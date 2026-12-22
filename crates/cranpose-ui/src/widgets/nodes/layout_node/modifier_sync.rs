@@ -10,6 +10,12 @@ use crate::{
     text_modifier_node::TextModifierElement,
 };
 
+#[derive(Clone, Copy)]
+enum ChainShape {
+    Packed,
+    Elements,
+}
+
 impl LayoutNode {
     fn record_source_trace(&mut self) {
         #[cfg(feature = "inspection")]
@@ -135,7 +141,7 @@ impl LayoutNode {
         in_place: Option<InPlaceUpdate>,
         mode: ModifierApply,
     ) -> bool {
-        self.run_chain_sync(mode, |chain, resolver, context| {
+        self.run_chain_sync(mode, ChainShape::Packed, |chain, resolver, context| {
             if in_place.is_some_and(|update| chain.update_packed_in_place(packed, update, context))
             {
                 return (true, ModifierInvalidations::new());
@@ -158,7 +164,7 @@ impl LayoutNode {
         text_tail: Option<&mut Option<TextModifierElement>>,
         mode: ModifierApply,
     ) -> bool {
-        self.run_chain_sync(mode, |chain, resolver, context| {
+        self.run_chain_sync(mode, ChainShape::Elements, |chain, resolver, context| {
             if in_place.is_some_and(|update| {
                 chain.update_elements_in_place(modifier, elements, update, context)
             }) {
@@ -176,6 +182,7 @@ impl LayoutNode {
     fn run_chain_sync(
         &mut self,
         mode: ModifierApply,
+        shape: ChainShape,
         reconcile: impl FnOnce(
             &mut crate::modifier::ModifierChainHandle,
             &mut crate::modifier::ModifierLocalAncestorResolver<'_>,
@@ -200,6 +207,14 @@ impl LayoutNode {
             reconcile(&mut self.modifier_chain, &mut resolver, &mut context);
         if is_unattached_fill {
             let curr_caps = self.modifier_capabilities();
+            match shape {
+                ChainShape::Packed => {
+                    if curr_caps.intersects(NodeCapabilities::DRAW) {
+                        self.mark_modifier_slices_dirty();
+                    }
+                }
+                ChainShape::Elements => self.mark_modifier_slices_dirty(),
+            }
             if curr_caps.contains(NodeCapabilities::WINDOW_ROOT) {
                 self.note_semantics_layout_change();
             }

@@ -22,7 +22,7 @@
 use std::{collections::VecDeque, num::NonZeroU32, ops::Range, sync::Arc};
 
 use cranpose_core::SceneUpdate;
-use cranpose_ui_graphics::{DrawPrimitive, Rect, ShapeRecorder};
+use cranpose_ui_graphics::{Color, CornerRadii, DrawPrimitive, Rect, ShapeRecorder};
 
 use super::{
     Item, ItemKind, SceneStore,
@@ -295,6 +295,8 @@ pub(super) struct ShapeChunks {
     // One bit a segment of the chunk that drops its dead shapes, set for
     // the segments a run names: room the next such chunk takes again.
     kept: Vec<u64>,
+    // Pre-size the next young chunk to `CHUNK_SHAPES` after a full close.
+    last_closed_full: bool,
 }
 
 struct ShapeChunk {
@@ -451,6 +453,32 @@ impl ShapeChunks {
         ShapeRun::new_in(&mut self.overflow, chunk, shapes, segments, coverage, print)
     }
 
+    #[inline(never)]
+    fn record_background(
+        &mut self,
+        runs: &mut ChunkedSlab<ShapeRun>,
+        (owner, print): (usize, u64),
+        rect: Rect,
+        radii: Option<CornerRadii>,
+        color: Color,
+    ) -> (ShapeRun, Option<Rect>) {
+        let chunk = self.writable_chunk(runs);
+        let entry = &mut self.chunks[chunk.index()];
+        let recorder = Arc::get_mut(&mut entry.recorder).expect("no packet holds a writable chunk");
+        let Some((segments, coverage)) = recorder.push_solid_background_span(rect, radii, color)
+        else {
+            let nothing = self.nothing();
+            let run =
+                ShapeRun::new_in(&mut self.overflow, nothing, 0, 0..0, Rect::default(), print);
+            return (run, None);
+        };
+        entry.take(owner, &segments, 1);
+        (
+            ShapeRun::new_in(&mut self.overflow, chunk, 1, segments, coverage, print),
+            Some(coverage),
+        )
+    }
+
     // A chunk with room that no packet holds: the open one, rid of the
     // shapes no item draws when it holds enough of them, an empty one
     // emptied of its old shapes, or a new one.
@@ -479,6 +507,8 @@ impl ShapeChunks {
                     return open;
                 }
             }
+            let closed_full = chunk.recorder.tables().shapes.len() >= CHUNK_SHAPES;
+            self.last_closed_full = closed_full;
             self.close(open);
         }
         let reused = self
@@ -492,11 +522,10 @@ impl ShapeChunks {
                 id
             }
             None => {
-                // Once a store holds a chunk already, subsequent young chunks
-                // start at `MIN_DEAD_SHAPES` (the smallest size compaction can
-                // run at), avoiding 0->4->8->16 reallocs without changing
-                // compaction points or tiny single-chunk scenes.
-                let initial = if self.chunks.values().next().is_some() {
+                // Pre-size subsequent chunks once one closes full.
+                let initial = if self.last_closed_full {
+                    CHUNK_SHAPES
+                } else if self.chunks.values().next().is_some() {
                     MIN_DEAD_SHAPES
                 } else {
                     0
@@ -751,6 +780,7 @@ impl ShapeChunks {
         self.overflow.cut_free_tail();
         self.overflow.trim_growth_slack();
         self.kept = Vec::new();
+        self.last_closed_full = false;
     }
 
     // The heap the chunks hold: their lists and every chunk's recorder.
@@ -851,6 +881,25 @@ impl SceneStore {
             .record(&mut self.shape_runs, (index, print), &mut record);
         self.shape_runs.put(index, run);
         Item::new(ItemKind::Shape, index)
+    }
+
+    pub(crate) fn add_background_shapes(
+        &mut self,
+        print: u64,
+        rect: Rect,
+        radii: Option<CornerRadii>,
+        color: Color,
+    ) -> (Item, Option<Rect>) {
+        let index = self.shape_runs.reserve();
+        let (run, coverage) = self.shape_chunks.record_background(
+            &mut self.shape_runs,
+            (index, print),
+            rect,
+            radii,
+            color,
+        );
+        self.shape_runs.put(index, run);
+        (Item::new(ItemKind::Shape, index), coverage)
     }
 
     // Records the shapes of the shape item `item` anew through `record`,

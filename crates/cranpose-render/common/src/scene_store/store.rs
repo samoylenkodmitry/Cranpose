@@ -503,6 +503,7 @@ impl SceneStore {
         self.generations.reserve_exact(more);
         self.facts.reserve_rows(self.tree.len() + more);
         self.node_records.reserve(nodes);
+        self.items.reserve_items(nodes);
     }
 
     /// Makes a record from `seed`, changed in the update in progress, with no
@@ -511,13 +512,17 @@ impl SceneStore {
     /// parent's items.
     pub fn insert(&mut self, seed: RecordSeed) -> RecordId {
         let update = self.update;
+        #[cfg(feature = "window-damage")]
+        let initial_flags = RecordFlags::REACH_STALE;
+        #[cfg(not(feature = "window-damage"))]
+        let initial_flags = RecordFlags::default();
         let tree = TreeRecord {
             parent: seed.parent,
             items: Span::default(),
             kind: seed.kind,
             #[cfg(feature = "window-damage")]
             reach_state: ReachStates::EMPTY,
-            flags: RecordFlags::default(),
+            flags: initial_flags,
             content_rev: update,
             place_rev: update,
             subtree_rev: update,
@@ -543,10 +548,12 @@ impl SceneStore {
         self.facts.open_row(id.index());
         self.node_records.claim(id, seed.kind, seed.node);
         match seed.parent {
-            Some(parent) => self.note_subtree_change(Some(parent)),
+            Some(parent) => {
+                self.note_subtree_change(Some(parent));
+                self.stale(parent.index());
+            }
             None => self.root = Some(id),
         }
-        self.stale_with_parent(id.index());
         #[cfg(feature = "window-damage")]
         own_marks::pend_inserted(self, id.index());
         self.log(RecordEvent::Inserted, id);

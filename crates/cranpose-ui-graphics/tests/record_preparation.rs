@@ -373,3 +373,78 @@ fn a_one_shape_recording_holds_room_for_one_record_and_one_segment() {
         "drawing it again into its allocation keeps that room"
     );
 }
+
+#[test]
+fn solid_background_span_matches_general_rect_and_round_rect_recording() {
+    let cases = [
+        (
+            Rect {
+                x: 4.0,
+                y: 8.0,
+                width: 32.0,
+                height: 18.0,
+            },
+            None,
+            Color(0.2, 0.4, 0.8, 1.0),
+        ),
+        (
+            Rect {
+                x: -2.5,
+                y: 3.5,
+                width: 40.0,
+                height: 24.0,
+            },
+            Some(CornerRadii::uniform(6.0)),
+            Color(0.9, 0.3, 0.1, 0.75),
+        ),
+        (
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 20.0,
+                height: 20.0,
+            },
+            Some(CornerRadii {
+                top_left: 1.0,
+                top_right: 2.0,
+                bottom_right: 3.0,
+                bottom_left: 4.0,
+            }),
+            Color(0.5, 0.5, 0.5, 0.0),
+        ),
+    ];
+    for (rect, radii, color) in cases {
+        let mut fast = cranpose_ui_graphics::ShapeRecorder::default();
+        let fast_res = fast.push_solid_background_span(rect, radii, color);
+
+        let mut general = cranpose_ui_graphics::ShapeRecorder::default();
+        let start = general.all_segments().end;
+        let shape_start = general.tables().shapes.len();
+        if let Some(radii) = radii {
+            general.push_round_rect(rect, &Brush::Solid(color), radii, None, BlendMode::SrcOver);
+        } else {
+            general.push_rect(rect, &Brush::Solid(color), None, BlendMode::SrcOver);
+        }
+        general.end_segment();
+        let general_segments = start..general.all_segments().end;
+        let general_shapes = general.tables().shapes.len() - shape_start;
+
+        if general_shapes == 0 {
+            assert_eq!(fast_res, None, "transparent background emits no shape");
+            assert_eq!(fast.tables().shapes.len(), 0);
+            continue;
+        }
+        let (fast_segments, fast_cov) = fast_res.expect("opaque background emits a shape");
+        assert_eq!(fast_segments, general_segments);
+        assert_eq!(Some(fast_cov), general.coverage_from(shape_start));
+        assert_eq!(fast.tables().shapes.len(), general.tables().shapes.len());
+        assert_eq!(
+            bytemuck::bytes_of(&fast.tables().shapes.get(0).unwrap()),
+            bytemuck::bytes_of(&general.tables().shapes.get(0).unwrap()),
+        );
+        assert_eq!(
+            fast.segments_in(&fast_segments).collect::<Vec<_>>(),
+            general.segments_in(&general_segments).collect::<Vec<_>>()
+        );
+    }
+}

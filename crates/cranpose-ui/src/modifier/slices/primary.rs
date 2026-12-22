@@ -73,6 +73,8 @@ impl DerefMut for PooledMultiSlice {
 }
 
 impl Drop for PooledMultiSlice {
+    #[cold]
+    #[inline(never)]
     fn drop(&mut self) {
         let Some(mut boxed) = self.0.take() else {
             return;

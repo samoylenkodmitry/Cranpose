@@ -212,7 +212,7 @@ impl LayoutNode {
         );
         shell
             .flags
-            .set(FLAG_SLICES_STALE | if is_virtual { FLAG_IS_VIRTUAL } else { 0 });
+            .set(if is_virtual { FLAG_IS_VIRTUAL } else { 0 });
         shell
     }
 
@@ -253,7 +253,7 @@ impl LayoutNode {
                 && parent.get().is_none()
                 && owner_context_id.get().is_none()
                 && semantics_reach.get().is_empty()
-                && (flags.get() & !FLAG_IS_VIRTUAL) == FLAG_SLICES_STALE,
+                && (flags.get() & !FLAG_IS_VIRTUAL) == 0,
             "only a shell fills"
         );
         let measure_policy = match shell {
@@ -264,7 +264,7 @@ impl LayoutNode {
             *parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
         }
         *density_id = crate::density::intern_density(environment.density);
-        flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | FLAG_SLICES_STALE);
+        flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
         modifier_chain.set_layout_direction(environment.direction);
         #[cfg(feature = "inspection")]
         {
@@ -293,10 +293,8 @@ impl LayoutNode {
         is_virtual: bool,
         direction: cranpose_ui_layout::LayoutDirection,
     ) -> Self {
-        let initial_flags = FLAG_NEEDS_SEMANTICS
-            | FLAG_NEEDS_REDRAW
-            | FLAG_SLICES_STALE
-            | if is_virtual { FLAG_IS_VIRTUAL } else { 0 };
+        let initial_flags =
+            FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | if is_virtual { FLAG_IS_VIRTUAL } else { 0 };
         Self {
             #[cfg(feature = "inspection")]
             source_trace: cranpose_core::source_trace::current_source_trace(),

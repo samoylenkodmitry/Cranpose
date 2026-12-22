@@ -117,11 +117,7 @@ impl SlicesStorage {
         } = *source;
         let parts = Some(parts);
         let caps = chain.capabilities();
-        let has_slice_work = caps.intersects(
-            NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
-        ) && (caps.intersects(NodeCapabilities::DRAW)
-            || crate::modifier::packed_chain::packed_of_chain(chain).is_none());
-        if !has_slice_work {
+        if !chain_has_slice_work(chain) {
             match self {
                 Self::Inline(slices) => slices.clear(),
                 Self::Shared(shared) => {
@@ -359,6 +355,15 @@ fn collect_packed_modifier_slices(
     } else if !slices.draw_commands().is_empty() {
         slices.primary.shrink_draws();
     }
+}
+
+#[inline]
+fn chain_has_slice_work(chain: &ModifierNodeChain) -> bool {
+    let caps = chain.capabilities();
+    caps.intersects(
+        NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
+    ) && (caps.intersects(NodeCapabilities::DRAW)
+        || crate::modifier::packed_chain::packed_of_chain(chain).is_none())
 }
 
 fn collect_modifier_slices_into(

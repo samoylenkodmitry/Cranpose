@@ -73,7 +73,57 @@ pub(super) fn read_placed_node_data<R>(
     level: Level,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    read_node_data(applier, node_id, |data| Some(read(placed(data, level)?)))?
+    #[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+    return read_fresh_placed_node_data(applier, node_id, level, read);
+    #[cfg(any(target_arch = "wasm32", target_os = "espidf"))]
+    {
+        read_node_data(applier, node_id, |data| Some(read(placed(data, level)?)))?
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "espidf")))]
+#[inline]
+fn read_fresh_placed_node_data<R>(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    level: Level,
+    read: impl FnOnce(SnapshotNodeData<'_>) -> R,
+) -> Option<R> {
+    if let Some(node) = applier.typed_mut::<LayoutNode>(node_id) {
+        let window_root = node.is_window_root();
+        if window_root && level == Level::Child {
+            return None;
+        }
+        let mut layout_state = node.layout_state();
+        if !layout_state.is_placed() {
+            return None;
+        }
+        if window_root {
+            layout_state = layout_state.at_origin();
+        }
+        if node.modifier_slices_stale() {
+            node.update_modifier_slices();
+        }
+        let needs_z = node.children().len() >= 2
+            && cranpose_ui::z_index_in_use()
+            && (cranpose_ui::z_index_modifier_in_use()
+                || node.with_layout_state(LayoutState::places_children_with_z_index));
+        if !needs_z {
+            let slices = node.modifier_slices();
+            let data = SnapshotNodeData {
+                layout_state,
+                modifier_slices: SlicesView::of(&slices),
+                children: SnapshotChildren::Packed(node.children()),
+                window_root,
+            };
+            return Some(read(data));
+        }
+        let node = applier.typed_ref::<LayoutNode>(node_id)?;
+        return erased_node_data(ReadNode::Layout(node), &*applier, |data, _| {
+            Some(read(placed(data, level)?))
+        })?;
+    }
+    read_fresh_subcompose_node_data(applier, node_id, |data| Some(read(placed(data, level)?)))?
 }
 
 // `data` as its parent lowers it at `level`: a window root lowers alone, at

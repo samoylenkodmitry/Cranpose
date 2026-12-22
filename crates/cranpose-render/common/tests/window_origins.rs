@@ -601,3 +601,70 @@ fn scrolled_row_content(
     }
     Box(Modifier::empty().size(pad), BoxSpec::default(), || {});
 }
+
+#[test]
+fn window_geometry_sinks_toggle_publishing_without_losing_late_attached_sinks() {
+    assert!(
+        !cranpose_ui::window_geometry_sinks_in_use(),
+        "no sink is attached before composition"
+    );
+    let show_sink = Rc::new(Cell::new(None::<MutableState<bool>>));
+    let show_sink_slot = Rc::clone(&show_sink);
+    let reported = Rc::new(Cell::new(unreported()));
+    let reported_slot = Rc::clone(&reported);
+    let mut composition = run_test_composition(move || {
+        let show = cranpose_core::remember(|| mutableStateOf(false)).with(|s| *s);
+        show_sink_slot.set(Some(show));
+        let reported = Rc::clone(&reported_slot);
+        Column(
+            Modifier::empty().size(VIEWPORT),
+            ColumnSpec::default(),
+            move || {
+                Box(
+                    Modifier::empty().size(Size::new(20.0, 30.0)),
+                    BoxSpec::default(),
+                    || {},
+                );
+                if show.get() {
+                    Box(
+                        Modifier::empty()
+                            .size(REPORTER)
+                            .report_window_rect(Rc::clone(&reported)),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                }
+            },
+        );
+    });
+    let root = composition.root().expect("a root");
+    let mut scene = initial_graph(&mut composition, root, VIEWPORT);
+    assert!(
+        !cranpose_ui::window_geometry_sinks_in_use(),
+        "plain boxes keep window geometry publishing off"
+    );
+
+    show_sink.get().expect("state").set(true);
+    update_scene(&mut composition, root, VIEWPORT, &mut scene);
+    assert!(
+        cranpose_ui::window_geometry_sinks_in_use(),
+        "attaching a reporter turns window geometry publishing on"
+    );
+    assert_eq!(
+        reported.get(),
+        Rect {
+            x: 0.0,
+            y: 30.0,
+            width: REPORTER.width,
+            height: REPORTER.height,
+        },
+        "a late-attached reporter receives its exact window rect on scoped update"
+    );
+
+    show_sink.get().expect("state").set(false);
+    update_scene(&mut composition, root, VIEWPORT, &mut scene);
+    assert!(
+        !cranpose_ui::window_geometry_sinks_in_use(),
+        "detaching the last reporter turns window geometry publishing back off"
+    );
+}

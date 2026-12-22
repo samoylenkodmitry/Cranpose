@@ -189,3 +189,74 @@ fn a_shadow_leaves_the_reach_unknown_until_a_clip_bounds_it() {
         );
     }
 }
+
+#[test]
+fn fresh_nested_backgrounds_and_clips_settle_reach_matching_painted_bounds() {
+    let mut composition = run_test_composition(|| {
+        Column(
+            Modifier::empty().size(Size::new(160.0, 120.0)),
+            ColumnSpec::default(),
+            || {
+                Box(
+                    Modifier::empty()
+                        .size(Size::new(60.0, 30.0))
+                        .background(Color::RED),
+                    BoxSpec::default(),
+                    || {
+                        Box(
+                            Modifier::empty()
+                                .size(Size::new(20.0, 10.0))
+                                .background(Color::BLUE),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    },
+                );
+                Box(
+                    Modifier::empty()
+                        .size(Size::new(50.0, 20.0))
+                        .clip_to_bounds()
+                        .background(Color::GREEN),
+                    BoxSpec::default(),
+                    || {
+                        Box(
+                            Modifier::empty()
+                                .size(Size::new(90.0, 40.0))
+                                .background(Color::WHITE),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    },
+                );
+            },
+        );
+    });
+    let root = composition.root().expect("a root");
+    let mut scene = initial_graph(&mut composition, root, VIEWPORT);
+    let child_reaches_before: Vec<_> = scene
+        .root_layer()
+        .expect("a root")
+        .children()
+        .map(LayerRef::reach)
+        .collect();
+    assert_eq!(
+        child_reaches_before,
+        vec![
+            Reach::Finite(Rect::from_size(Size::new(60.0, 30.0))),
+            Reach::Finite(Rect::from_size(Size::new(50.0, 20.0))),
+        ],
+        "fresh container children settle their own clipped reach inline during build"
+    );
+    scene.refresh_reach();
+    let after_refresh = scene.root_layer().expect("a root").reach();
+    assert_eq!(
+        after_refresh,
+        Reach::Finite(Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 60.0,
+            height: 50.0,
+        }),
+        "inline fresh reach clips the second box to 50x20 and unions with 60x30"
+    );
+}

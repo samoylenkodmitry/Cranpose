@@ -582,6 +582,10 @@ fn lower_and_track_child(
             list,
             owned: new_owned,
             remaining: 1,
+            #[cfg(feature = "window-damage")]
+            content_offset: cranpose_ui::Point::default(),
+            #[cfg(feature = "window-damage")]
+            own_reach: None,
         }),
     ) {
         if let Some(record) = item.as_child() {

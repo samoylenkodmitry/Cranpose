@@ -400,6 +400,35 @@ impl SceneStore {
     // Writes the owned leaves of `parent` after a full build or rewrite of
     // `parent`, releasing any prior owned leaves no longer present and claiming
     // the new ones.
+    // Writes items and owned leaves for a newly inserted record whose items,
+    // owned leaves and facts are still empty and whose revision matches `self.update`.
+    pub(crate) fn write_fresh_items_and_leaves(
+        &mut self,
+        id: RecordId,
+        items: &[Item],
+        leaves: &[OwnedLeaf],
+    ) {
+        let index = id.index();
+        debug_assert_eq!(self.tree[index].items.len(), 0, "fresh record has no items");
+        debug_assert!(
+            !self.owned_leaves.has_leaves(id),
+            "fresh record has no owned leaves"
+        );
+        if !items.is_empty() {
+            self.tree[index].items = self.items.write(Span::default(), items);
+        }
+        if !leaves.is_empty() {
+            self.owned_leaves.write(id, leaves, SpanGeneration::Keep);
+            for (slot, leaf) in leaves.iter().enumerate() {
+                self.node_records.claim_owned(
+                    id,
+                    u32::try_from(slot).expect("fewer than 2^32 owned leaves in one parent"),
+                    leaf.node_id(),
+                );
+            }
+        }
+    }
+
     pub(crate) fn write_owned_leaves(&mut self, parent: RecordId, leaves: &[OwnedLeaf]) {
         if leaves.is_empty() && !self.owned_leaves.has_leaves(parent) {
             return;

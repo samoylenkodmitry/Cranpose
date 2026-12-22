@@ -12,7 +12,7 @@ use super::{
         DirectOutcome, DirectScratch, LowerChildren, RecordFreshness, begin_direct_layer,
         complete_direct_layer,
     },
-    draw_recording::{background_item, text_item},
+    draw_recording::{background_item_with_coverage, text_item},
     inline_leaf::{lowers_inline, write_leaf_child},
     read_placed_node_data,
     text_node::{TextNodeParts, refresh_text_node},
@@ -22,8 +22,8 @@ use crate::graph::{CONTAINED_DRAW_SLACK, inflate_rect, rect_within};
 use crate::{
     NodeUpdate,
     scene_store::{
-        Item, ItemKind, LayerHead, LayerRef, OwnedLeaf, OwnedLeafFlags, OwnedLeafRef, RecordKind,
-        RecordSeed, SceneStore,
+        Item, ItemKind, LayerHead, LayerRef, OwnedLeaf, OwnedLeafFlags, OwnedLeafRef, Reach,
+        RecordKind, RecordSeed, SceneStore,
     },
 };
 
@@ -65,14 +65,15 @@ impl LeafOwnership {
     }
 }
 
-// Whether `node_id` of `data` can live directly in its parent's item span.
-pub(super) fn can_own_in_parent(
+// Whether an already-checked inline leaf `data` can live directly in its
+// parent's item span.
+#[inline]
+fn can_own_inline_in_parent(
     data: &SnapshotNodeData<'_>,
     node_id: NodeId,
     ownership: LeafOwnership,
 ) -> bool {
     ownership == LeafOwnership::Allowed
-        && lowers_inline(data)
         && node_id.0 <= u32::MAX as usize
         && !data.modifier_slices.motion_context_animated()
         && data.layout_state.content_offset() == Point::default()
@@ -81,6 +82,17 @@ pub(super) fn can_own_in_parent(
             .draw_commands()
             .iter()
             .all(|command| matches!(command, DrawCommand::Background(_)))
+}
+
+// Whether `node_id` of `data` can live directly in its parent's item span.
+pub(super) fn can_own_in_parent(
+    data: &SnapshotNodeData<'_>,
+    node_id: NodeId,
+    ownership: LeafOwnership,
+) -> bool {
+    ownership == LeafOwnership::Allowed
+        && lowers_inline(data)
+        && can_own_inline_in_parent(data, node_id, ownership)
 }
 
 // Whether an owned leaf of `data` fits compact item-index limits at
@@ -105,18 +117,6 @@ fn leaf_bounds(size: Size) -> Rect {
 }
 
 #[cfg(feature = "window-damage")]
-fn shape_contained(store: &SceneStore, item: Item, size: Size) -> bool {
-    store
-        .shapes_coverage(item)
-        .is_none_or(|covered| rect_within(covered, leaf_bounds(size)))
-}
-
-#[cfg(not(feature = "window-damage"))]
-fn shape_contained(_store: &SceneStore, _item: Item, _size: Size) -> bool {
-    false
-}
-
-#[cfg(feature = "window-damage")]
 fn text_contained(store: &SceneStore, item: Item, size: Size) -> bool {
     store.text(item).draws_within(leaf_bounds(size))
 }
@@ -128,7 +128,7 @@ fn text_contained(_store: &SceneStore, _item: Item, _size: Size) -> bool {
 
 // Writes the draws and text of a parent-owned leaf directly into `list` in
 // leaf-local coordinates, reusing items from `own` when updating in place, and
-// returns its `OwnedLeaf` descriptor.
+// returns its `OwnedLeaf` descriptor alongside its leaf-local reach.
 #[inline(never)]
 pub(super) fn write_owned_leaf_items(
     store: &mut SceneStore,
@@ -136,18 +136,35 @@ pub(super) fn write_owned_leaf_items(
     node_id: NodeId,
     data: &SnapshotNodeData<'_>,
     recorded_start: usize,
-) -> OwnedLeaf {
+) -> (OwnedLeaf, Reach) {
     let origin = data.layout_state.position();
     let size = data.layout_state.size();
     let slices = &data.modifier_slices;
     let start_in_list = list.len();
-    let mut contained = cfg!(feature = "window-damage");
+    #[cfg(feature = "window-damage")]
+    let bounds = leaf_bounds(size);
+    #[cfg(feature = "window-damage")]
+    let mut contained = true;
+    #[cfg(not(feature = "window-damage"))]
+    let contained = false;
+    #[cfg(feature = "window-damage")]
+    let mut leaf_reach = Reach::Empty;
+    #[cfg(not(feature = "window-damage"))]
+    let leaf_reach = Reach::Empty;
     for command in slices.draw_commands() {
         if let DrawCommand::Background(background) = command {
-            let item = background_item(store, own, background, size);
-            if contained {
-                contained = shape_contained(store, item, size);
+            let (item, coverage) = background_item_with_coverage(store, own, background, size);
+            #[cfg(feature = "window-damage")]
+            {
+                if let Some(covered) = coverage {
+                    leaf_reach = leaf_reach.union(Reach::Finite(covered));
+                    if contained {
+                        contained = rect_within(covered, bounds);
+                    }
+                }
             }
+            #[cfg(not(feature = "window-damage"))]
+            let _ = coverage;
             list.push(item);
         }
     }
@@ -156,13 +173,18 @@ pub(super) fn write_owned_leaf_items(
         && let Some(item) = text_item(store, own, (node_id, slices), size)
     {
         pixel_sensitive = true;
-        if contained {
-            contained = text_contained(store, item, size);
+        #[cfg(feature = "window-damage")]
+        {
+            let draw_bounds = store.text(item).draw_bounds();
+            leaf_reach = leaf_reach.union(Reach::of(draw_bounds));
+            if contained {
+                contained = draw_bounds.is_some_and(|drawn| rect_within(drawn, bounds));
+            }
         }
         list.push(item);
     }
     let item_len = list.len() - start_in_list;
-    OwnedLeaf::new(
+    let leaf = OwnedLeaf::new(
         node_id,
         origin,
         size,
@@ -173,13 +195,18 @@ pub(super) fn write_owned_leaf_items(
             contained,
         },
     )
-    .expect("fits_owned_slot verified node, start and length bounds")
+    .expect("fits_owned_slot verified node, start and length bounds");
+    (leaf, leaf_reach)
 }
 
 pub(super) struct ChildSink<'a> {
     pub(super) list: &'a mut Vec<Item>,
     pub(super) owned: &'a mut Vec<OwnedLeaf>,
     pub(super) remaining: usize,
+    #[cfg(feature = "window-damage")]
+    pub(super) content_offset: Point,
+    #[cfg(feature = "window-damage")]
+    pub(super) own_reach: Option<&'a mut Option<Reach>>,
 }
 
 // Lowers the placed child `node_id` directly into `out` as a parent-owned leaf
@@ -189,6 +216,40 @@ enum ChildLowering {
     Owned,
     Leaf(RecordId),
     Layer(RecordId, DirectOutcome),
+}
+
+#[inline]
+fn append_owned_leaf(
+    store: &mut SceneStore,
+    sink: &mut ChildSink<'_>,
+    node_id: NodeId,
+    data: &SnapshotNodeData<'_>,
+) {
+    let item_start = sink.list.len();
+    let (leaf, leaf_reach) = write_owned_leaf_items(
+        store,
+        (sink.list, &mut OwnDraws::none()),
+        node_id,
+        data,
+        item_start,
+    );
+    #[cfg(feature = "window-damage")]
+    if let Some(Some(parent_own)) = sink.own_reach.as_deref_mut() {
+        let origin = leaf.origin();
+        let shift_x = origin.x + sink.content_offset.x;
+        let shift_y = origin.y + sink.content_offset.y;
+        let placed = leaf_reach.mapped(|rect| rect.translate(shift_x, shift_y));
+        *parent_own = parent_own.union(placed);
+    }
+    #[cfg(not(feature = "window-damage"))]
+    let _ = leaf_reach;
+    if sink.owned.capacity() == 0 {
+        *sink.owned = store.lists.take_leaves();
+        if sink.remaining > 1 {
+            sink.owned.reserve(sink.remaining);
+        }
+    }
+    sink.owned.push(leaf);
 }
 
 pub(super) fn lower_child_into(
@@ -202,28 +263,15 @@ pub(super) fn lower_child_into(
     let mut children = LowerChildren::Zero;
     let mut child_context = context;
     let mut list = Vec::<Item>::new();
-    let mut owned = Vec::<OwnedLeaf>::new();
-
     let outcome = read_placed_node_data(applier, node_id, Level::Child, |data| {
-        if let Some(sink) = &mut out
-            && can_own_in_parent(&data, node_id, ownership)
-            && fits_owned_slot(&data, sink.list.len())
-        {
-            let item_start = sink.list.len();
-            let leaf = write_owned_leaf_items(
-                store,
-                (sink.list, &mut OwnDraws::none()),
-                node_id,
-                &data,
-                item_start,
-            );
-            if sink.owned.is_empty() && sink.remaining > 1 {
-                sink.owned.reserve(sink.remaining);
-            }
-            sink.owned.push(leaf);
-            return ChildLowering::Owned;
-        }
         if lowers_inline(&data) {
+            if let Some(sink) = &mut out
+                && can_own_inline_in_parent(&data, node_id, ownership)
+                && fits_owned_slot(&data, sink.list.len())
+            {
+                append_owned_leaf(store, sink, node_id, &data);
+                return ChildLowering::Owned;
+            }
             let record = store.insert(RecordSeed {
                 kind: RecordKind::Leaf,
                 node: Some(node_id),
@@ -241,7 +289,6 @@ pub(super) fn lower_child_into(
             children: &mut children,
             child_context: &mut child_context,
             list: &mut list,
-            owned: &mut owned,
         };
         let direct = begin_direct_layer(
             store,
@@ -263,7 +310,7 @@ pub(super) fn lower_child_into(
                 (node_id, Level::Child, record),
                 (context, child_context),
                 direct,
-                (children, list, owned),
+                (children, list),
             );
             record
         }
@@ -474,7 +521,7 @@ fn rewrite_owned_leaf(
     }
     let mut own = OwnDraws::of(parent, &old, &[]);
     let mut new_items = store.lists.take();
-    let new_leaf = write_owned_leaf_items(
+    let (new_leaf, _) = write_owned_leaf_items(
         store,
         (&mut new_items, &mut own),
         node_id,

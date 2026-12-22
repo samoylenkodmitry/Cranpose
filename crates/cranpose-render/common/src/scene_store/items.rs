@@ -144,6 +144,11 @@ struct SpanFreeList {
 }
 
 impl SpanFreeList {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.free.is_empty()
+    }
+
     fn free_span(&mut self, span: Span, classes: SizeClasses) {
         if span.len == 0 {
             return;
@@ -251,6 +256,43 @@ impl<T: Copy> SpanPool<T> {
         }
     }
 
+    // Reserves room for `additional` items past the pool's length.
+    pub(crate) fn reserve_items(&mut self, additional: usize) {
+        self.items.reserve(additional);
+    }
+
+    #[inline]
+    fn push_padded(&mut self, start: usize, cap: usize, items: &[T]) {
+        self.reserve_append(cap);
+        match items {
+            [only] => self.items.push(*only),
+            [first, second] => {
+                self.items.push(*first);
+                self.items.push(*second);
+            }
+            [first, second, third] if cap == 3 => {
+                self.items.push(*first);
+                self.items.push(*second);
+                self.items.push(*third);
+            }
+            _ => {
+                self.items.extend_from_slice(items);
+                self.items.resize(start + cap, items[0]);
+            }
+        }
+    }
+
+    // Writes `items` into a fresh empty span when no freed spans wait for reuse.
+    #[inline]
+    fn append_fresh(&mut self, items: &[T]) -> Span {
+        let len = u32::try_from(items.len()).expect("a record holds fewer than 2^32 entries");
+        let start = u32::try_from(self.items.len()).expect("fewer than 2^32 items");
+        let classes = SizeClasses::for_type::<T>();
+        let cap = classes.cap_of(classes.class_of(len));
+        self.push_padded(start as usize, cap, items);
+        Span { start, len }
+    }
+
     // Writes `items` into `span`'s room when they fit it, else into new
     // room, giving the old back.
     pub(crate) fn write(&mut self, span: Span, items: &[T]) -> Span {
@@ -258,6 +300,9 @@ impl<T: Copy> SpanPool<T> {
         if items.len() == span.len() {
             Self::write_into(&mut self.items[span.range()], items);
             return span;
+        }
+        if span.len == 0 && self.free.is_empty() {
+            return self.append_fresh(items);
         }
         match self.free.prepare(
             span,
@@ -271,23 +316,7 @@ impl<T: Copy> SpanPool<T> {
                 target
             }
             SpanAlloc::Append { target, cap } => {
-                self.reserve_append(cap);
-                match items {
-                    [only] => self.items.push(*only),
-                    [first, second] => {
-                        self.items.push(*first);
-                        self.items.push(*second);
-                    }
-                    [first, second, third] if cap == 3 => {
-                        self.items.push(*first);
-                        self.items.push(*second);
-                        self.items.push(*third);
-                    }
-                    _ => {
-                        self.items.extend_from_slice(items);
-                        self.items.resize(target.start as usize + cap, items[0]);
-                    }
-                }
+                self.push_padded(target.start as usize, cap, items);
                 target
             }
         }

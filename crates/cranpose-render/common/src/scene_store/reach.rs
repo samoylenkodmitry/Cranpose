@@ -155,7 +155,7 @@ fn own_item_reach(store: &SceneStore, item: Item) -> Option<Reach> {
 
 #[cfg(feature = "window-damage")]
 #[inline]
-fn child_reach_in_parent(
+pub(crate) fn child_reach_in_parent(
     store: &SceneStore,
     child: RecordId,
     parent_content_offset: Point,
@@ -320,9 +320,17 @@ pub(super) fn child_reach(child: LayerRef<'_>) -> Reach {
 // Sets `id`'s clipped reach from `own` and `children`. Caches `own` for later
 // `own_reach` reads and child-only refreshes.
 #[cfg(feature = "window-damage")]
-pub(super) fn settle(store: &mut SceneStore, id: RecordId, own: Reach, children: Reach) {
+#[inline]
+pub(crate) fn settle(store: &mut SceneStore, id: RecordId, own: Reach, children: Reach) {
     let index = id.index();
-    let clip = LayerRef::new(store, id).visual_clip_rect();
+    let flags = store.tree[index].flags;
+    let clip = if flags.contains(RecordFlags::CLIP_TO_BOUNDS)
+        || flags.contains(RecordFlags::HAS_GRAPHICS_LAYER)
+    {
+        LayerRef::new(store, id).visual_clip_rect()
+    } else {
+        None
+    };
     let clipped = own.union(children).within(clip);
     store.set_reach(index, clipped);
     store_own_reach(store, id, own, clipped);
@@ -450,4 +458,29 @@ pub(super) fn extent(layer: LayerRef<'_>) -> Extent {
         height: crate::layer_shadow::shadow_height(graphics_layer),
     });
     Extent { reach, caster }
+}
+
+#[cfg(feature = "window-damage")]
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl SceneStore {
+    #[inline]
+    pub(crate) fn is_reach_stale(&self, id: RecordId) -> bool {
+        self.tree[id.index()]
+            .flags
+            .contains(RecordFlags::REACH_STALE)
+    }
+
+    #[inline]
+    pub(crate) fn child_reach_in_parent(
+        &self,
+        child: RecordId,
+        parent_content_offset: Point,
+    ) -> Reach {
+        child_reach_in_parent(self, child, parent_content_offset)
+    }
+
+    #[inline]
+    pub(crate) fn settle_fresh_reach(&mut self, id: RecordId, own: Reach, children: Reach) {
+        settle(self, id, own, children);
+    }
 }
