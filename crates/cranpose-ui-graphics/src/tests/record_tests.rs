@@ -1311,7 +1311,7 @@ fn zigzag(count: usize) -> crate::Path {
     path
 }
 
-fn record_scope(draw: impl FnOnce(&mut DrawScopeDefault<'_>)) -> CommandRecording {
+fn record_scope(draw: impl FnOnce(&mut dyn DrawScope)) -> CommandRecording {
     let mut recording = CommandRecording::default();
     let mut scope = DrawScopeDefault::new(Size::new(200.0, 200.0), &mut recording);
     draw(&mut scope);
@@ -1332,7 +1332,7 @@ fn a_stroked_path_records_what_its_segments_drawn_one_by_one_record() {
         join: StrokeJoin::Round,
     };
     let path = zigzag(40);
-    let arc = |scope: &mut DrawScopeDefault<'_>| {
+    let arc = |scope: &mut dyn DrawScope| {
         scope.draw_arc(
             solid(),
             Point::new(100.0, 100.0),
@@ -1353,7 +1353,7 @@ fn a_stroked_path_records_what_its_segments_drawn_one_by_one_record() {
             lines.push(line);
         });
     }
-    let draw_lines = |scope: &mut DrawScopeDefault<'_>| {
+    let draw_lines = |scope: &mut dyn DrawScope| {
         for line in &lines {
             let stroke = Stroke {
                 cap: line.cap,

@@ -547,7 +547,8 @@ fn filled_path_primitives() -> Vec<DrawPrimitive> {
     path.close();
     let mut recording = cranpose_ui_graphics::CommandRecording::default();
     let mut scope = DrawScopeDefault::new(Size::new(72.0, 72.0), &mut recording);
-    scope.draw_path(&path, Brush::solid(FOREGROUND_COLOR), DrawStyle::Fill);
+    let paths: &mut dyn DrawScope = &mut scope;
+    paths.draw_path(&path, Brush::solid(FOREGROUND_COLOR), DrawStyle::Fill);
     scope.into_primitives()
 }
 

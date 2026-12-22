@@ -89,7 +89,8 @@ fn filled(path: &Path, brush: Brush, size: f32) -> Vec<DrawPrimitive> {
     let mut recording = cranpose_ui_graphics::CommandRecording::default();
     let mut scope = DrawScopeDefault::new(Size::new(size, size), &mut recording);
     scope.draw_rect(Brush::solid(Color::BLACK));
-    scope.draw_path(path, brush, DrawStyle::Fill);
+    let paths: &mut dyn DrawScope = &mut scope;
+    paths.draw_path(path, brush, DrawStyle::Fill);
     scope.into_primitives()
 }
 
