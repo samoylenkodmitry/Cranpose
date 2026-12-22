@@ -767,7 +767,7 @@ fn MinimalSegmentMixScreen() {
                     2 => tile
                         .draw_behind(move |scope| scope.draw_rect_blend(Brush::solid(base), blend)),
                     _ => tile.clip_to_bounds().draw_behind(move |scope| {
-                        scope.draw_rect_blend(Brush::solid(accent), blend)
+                        scope.draw_rect_blend(Brush::solid(accent), blend);
                     }),
                 };
                 Box(tile, BoxSpec::default(), || {});
