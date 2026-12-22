@@ -11,11 +11,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# A host short of disk builds from nothing, as before.
-readonly MIN_FREE_GB="${CRANPOSE_CI_KEEP_TARGET_MIN_FREE_GB:-150}"
-# What the targets of all jobs of one runner take together before a build. The
-# largest job writes 23 GB in one run. cargo never deletes the units of an
-# older Cargo.lock.
+# A host shorter of disk than this keeps no target: disk_guard.sh refuses a
+# build under 25 GB, and the build of this job comes on top.
+readonly MIN_FREE_GB="${CRANPOSE_CI_KEEP_TARGET_MIN_FREE_GB:-40}"
+# What the targets of all jobs of one runner take together before a build. cargo
+# never deletes the units of an older Cargo.lock.
 readonly MAX_GB="${CRANPOSE_CI_KEEP_TARGET_MAX_GB:-80}"
 
 if [ -e target ] && [ ! -L target ]; then
@@ -28,20 +28,20 @@ kept="$TARGETS/${GITHUB_JOB:?}"
 mkdir -p "$kept"
 touch "$kept"
 used_gb() { echo "$(( $(du -sk "$TARGETS" | cut -f1) / 1048576 ))"; }
+free_gb() { echo "$(( $(df -Pk "$TARGETS" | awk 'NR == 2 { print $4 }') / 1048576 ))"; }
 
-free_gb="$(( $(df -Pk "$TARGETS" | awk 'NR == 2 { print $4 }') / 1048576 ))"
-if [ "$free_gb" -lt "$MIN_FREE_GB" ]; then
-    echo "keep_target: $free_gb GB free, under $MIN_FREE_GB; this runner keeps no target" >&2
+# The target whose job ran longest ago goes first, the one of this job last.
+while [ -d "$kept" ] && { [ "$(free_gb)" -lt "$MIN_FREE_GB" ] || [ "$(used_gb)" -ge "$MAX_GB" ]; }; do
+    # shellcheck disable=SC2012 # the names are job ids of the workflows
+    oldest="$(ls -1t "$TARGETS" | tail -n 1)"
+    echo "keep_target: $(free_gb) GB free, $(used_gb) GB in the targets of this runner; $oldest goes" >&2
+    rm -rf "${TARGETS:?}/$oldest"
+done
+if [ "$(free_gb)" -lt "$MIN_FREE_GB" ]; then
+    echo "keep_target: $(free_gb) GB free, under $MIN_FREE_GB; this runner keeps no target" >&2
     rm -rf "$TARGETS"
     exit 0
 fi
-# The target whose job ran longest ago goes first, the one of this job last.
-while [ -d "$kept" ] && [ "$(used_gb)" -ge "$MAX_GB" ]; do
-    # shellcheck disable=SC2012 # the names are job ids of the workflows
-    oldest="$(ls -1t "$TARGETS" | tail -n 1)"
-    echo "keep_target: the targets of this runner take $MAX_GB GB or more; $oldest goes" >&2
-    rm -rf "${TARGETS:?}/$oldest"
-done
 mkdir -p "$kept"
 "$SCRIPT_DIR/trim_ci_target.sh" "$kept" 3
 # Only what cargo wrote lasts: a test, a script or a Python environment must
@@ -51,6 +51,11 @@ for entry in "$kept"/* "$kept"/.[!.]*; do
     if [ ! -e "$entry/.cargo-lock" ] && [ -z "$(find "$entry" -maxdepth 3 -name CACHEDIR.TAG -print -quit 2>/dev/null)" ]; then
         rm -rf "$entry"
     fi
+done
+# The iOS scripts put their bundles beside the build of a profile.
+find "$kept" -maxdepth 4 -name .cargo-lock -print | while IFS= read -r lock; do
+    find "$(dirname "$lock")" -mindepth 1 -maxdepth 1 -type d ! -name .fingerprint ! -name build \
+        ! -name deps ! -name examples ! -name incremental -exec rm -rf {} +
 done
 ln -sfn "$kept" target
 echo "keep_target: building into $kept; the targets of this runner take $(used_gb) GB" >&2

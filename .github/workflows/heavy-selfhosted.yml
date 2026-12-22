@@ -296,6 +296,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:

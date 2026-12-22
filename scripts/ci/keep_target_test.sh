@@ -27,10 +27,10 @@ job() {
 }
 build() {
     local target="$root/checkout/target"
-    mkdir -p "$target/ci/build" "$target/forks/debug/build" "$target/tmp" "$target/test-output"
+    mkdir -p "$target/ci/build" "$target/forks/debug/build" "$target/tmp" "$target/test-output" "$target/ci/Demo.app"
     printf 'Signature: 8a477f597d28d172789f06886806bc55\n' | tee "$target/CACHEDIR.TAG" > "$target/forks/CACHEDIR.TAG"
     touch "$target/ci/.cargo-lock" "$target/ci/build/unit" "$target/forks/debug/build/unit"
-    touch "$target/tmp/old" "$target/test-output/old" "$target/report.json"
+    touch "$target/tmp/old" "$target/test-output/old" "$target/ci/Demo.app/old" "$target/report.json"
 }
 
 job tests
@@ -55,6 +55,19 @@ job clippy 0 0
 check "a target that passes the limit alone starts again" \
     test -L "$root/checkout/target" -a -d "$root/checkout/target/" -a ! -e "$root/checkout/target/ci"
 build
+job tests
+build
+touch -t 202601010000 "$root/targets/tests"
+mkdir "$root/bin"
+cat > "$root/bin/df" <<DF
+#!/usr/bin/env bash
+if [ -e "$root/targets/tests" ]; then free=10; else free=60; fi
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/disk 0 0 %s 0%% /\\n' "\$((free * 1048576))"
+DF
+chmod +x "$root/bin/df"
+PATH="$root/bin:$PATH" job clippy 50
+check "a host short of disk drops the target whose job ran longest ago" test ! -e "$root/targets/tests"
+check "and keeps the build of this job once that is enough" test -e "$root/checkout/target/ci/build/unit"
 job clippy 100000000
-check "a host short of disk keeps no target" test ! -e "$root/checkout/target" -a ! -e "$root/targets"
+check "a host still short of disk keeps no target" test ! -e "$root/checkout/target" -a ! -e "$root/targets"
 exit "$failed"
