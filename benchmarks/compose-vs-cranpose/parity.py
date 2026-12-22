@@ -191,8 +191,10 @@ def compare(first, second, top, shift, tile, tile_delta, drift):
     heat = best.point(lambda value: 255 if value > tile_delta else value * 8).convert('RGB')
     for row in beyond:
         heat.paste((40, 60, 160), (0, row, columns, row + 1))
-    heat = heat.resize(first.size, Image.Resampling.NEAREST)
-    return sum(tiles) / len(tiles), 100.0 * changed / len(tiles), first, second, heat
+    # Each tile over the pixels it was cut from.
+    placed = Image.new('RGB', first.size)
+    placed.paste(heat.resize((columns * tile, rows * tile), Image.Resampling.NEAREST), (shift, shift))
+    return sum(tiles) / len(tiles), 100.0 * changed / len(tiles), first, second, placed
 
 
 def main():

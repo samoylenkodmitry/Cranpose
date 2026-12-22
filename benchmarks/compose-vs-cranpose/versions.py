@@ -67,7 +67,7 @@ SOURCES = {
     'makepad': 'benchmarks/compose-vs-cranpose/makepad-app/src/main.rs',
     'floem': 'benchmarks/compose-vs-cranpose/floem-app/src/gauntlet.rs',
     'fyne': 'benchmarks/compose-vs-cranpose/fyne-app/main.go',
-    'skjar': 'benchmarks/compose-vs-cranpose/skjar-app/main.odin',
+    'skjar': 'benchmarks/compose-vs-cranpose/skjar-app/scenes/src/lib.rs',
     'nativescript': 'benchmarks/compose-vs-cranpose/nativescript-app/app/app.ts',
     'lynx': 'benchmarks/compose-vs-cranpose/lynx-app/page/src/Gauntlet.tsx',
 }

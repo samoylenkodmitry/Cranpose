@@ -839,7 +839,7 @@ checks the redraw rate with the pointer resting over the probe on the benchmark 
 | `zgui` | `zgui-app`: zgui's elements under a CSS style sheet, with signals, on wgpu and Vello, pinned to a commit |
 | `floem` | `floem-app`: Floem's views over its signals, drawn by Vello on wgpu |
 | `fyne` | `fyne-app`: Fyne on OpenGL, canvas objects the app places itself |
-| `skjar` | `skjar-app`: Skjár, a toolkit for Odin, on Vulkan; Skjár's own Rust adapter of the native-canvas scenes (its `bench/cranpose`, at the commit `skjar-app/build.sh` pins) draws them as instanced quads in one draw call; Linux only |
+| `skjar` | `skjar-app`: Skjár, a toolkit for Odin, on Vulkan, pinned to a commit in `skjar-app/build.sh`; `skjar-app/scenes` draws the native-canvas scenes and the still wall through `skjar-app/main.odin` as instanced quads in one draw call; Linux only |
 
 What each framework lacks and how its app does without:
 
@@ -1129,8 +1129,9 @@ tile comparison, each way (`--no-pictures` leaves this out). The run keeps the
 percent of changed tiles of each subject (`pictures` of its screen), and the
 Performance tab marks a subject past 2% under its name, and one with no
 comparison: its numbers belong to another picture. `pictures/SCREEN` in the
-run's output holds each window, and a side-by-side image of each pair that
-differs: the subject, Compose, and the changed tiles of each.
+run's output holds each window whole, and at half its size as WebP with the
+changed tiles marked; `publish.py` puts the latter on the `perf-data` branch,
+and the tab shows them under the bars, beside Compose's.
 
 ### Why each audited subject reads what it does
 

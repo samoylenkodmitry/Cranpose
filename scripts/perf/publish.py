@@ -286,8 +286,8 @@ def main():
     stamp = run['started_at'][:10]
     device = run['device']['ro.product.model'].replace(' ', '-')
     file = f"runs/{stamp}-{run['kind']}-{(run.get('main') or 'manual')[:9]}-{device}.json"
-    logs = raw_logs(run, file, args.run.parent)
-    if publish(args.tree, lambda tree: stage_run(tree, run, file, stamp, device, logs), args.no_push):
+    beside = raw_logs(run, file, args.run.parent) + screen_pictures(run, file, args.run.parent)
+    if publish(args.tree, lambda tree: stage_run(tree, run, file, stamp, device, beside), args.no_push):
         print('published', file)
 
 
@@ -342,21 +342,53 @@ def raw_logs(run, file, source):
     return logs
 
 
-def stage_run(tree, run, file, stamp, device, logs):
-    """Adds `run` as `file`, the raw `logs` of its legs, and the run to the
-    index, drops the browser runs it supersedes, and returns the commit's
-    message. A browser run that a later run of another version supersedes
-    stages nothing and returns None."""
+def screen_pictures(run, file, source):
+    """The pictures the dashboard shows of each screen, in the folder of the
+    run's folder `source` that the screen's `pictures` names, with their places
+    beside the run on the branch, under `pictures/` and the run's name; each
+    screen then names its folder there."""
+    found = []
+    for scenario in run['scenarios']:
+        pictures = scenario.get('pictures', {})
+        shown = sorted((source / pictures['folder']).glob('*.webp')) if 'folder' in pictures else []
+        if shown:
+            pictures['folder'] = str(Path('pictures') / Path(file).stem / scenario['scenario'])
+            found += [(picture, f"{pictures['folder']}/{picture.name}") for picture in shown]
+        else:
+            pictures.pop('folder', None)
+    return found
+
+
+def drop_earlier_pictures(tree, index, latest):
+    """Takes the pictures of the runs before index entry `latest` out of `tree`
+    where the dashboard shows `latest` in their place."""
+    for entry in index['runs']:
+        if any(entry.get(key) != latest[key] for key in ('kind', 'device')) or \
+                entry['started_at'] >= latest['started_at']:
+            continue
+        for scenario in entry['scenarios'].values():
+            if folder := scenario.get('pictures', {}).pop('folder', None):
+                git('--literal-pathspecs', 'rm', '-q', '-r', '--ignore-unmatch', folder, cwd=tree)
+
+
+def stage_run(tree, run, file, stamp, device, beside):
+    """Adds `run` as `file`, the files `beside` it, its legs' raw logs and its
+    screens' pictures, and the run to the index, drops the browser runs and the
+    pictures it supersedes, and returns the commit's message. A browser run that
+    a later run of another version supersedes stages nothing and returns None."""
     index = json.loads((tree / 'index.json').read_text())
     index['runs'] = [entry for entry in index['runs'] if entry['file'] != file]
-    index['runs'].append(index_entry(run, file))
+    latest = index_entry(run, file)
+    index['runs'].append(latest)
     index['runs'].sort(key=lambda entry: entry['started_at'])
     superseded = superseded_browser_runs(index['runs'])
     if any(entry['file'] == file for entry in superseded):
-        machine, browser, _ = browser_of(index_entry(run, file))
+        machine, browser, _ = browser_of(latest)
         print(f'nothing to publish: a later {browser} run of another version on {machine} supersedes {file}')
         return None
-    for found, kept in logs:
+    if any('pictures' in scenario for scenario in latest['scenarios'].values()):
+        drop_earlier_pictures(tree, index, latest)
+    for found, kept in beside:
         (tree / kept).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(found, tree / kept)
     (tree / file).parent.mkdir(parents=True, exist_ok=True)
@@ -364,7 +396,7 @@ def stage_run(tree, run, file, stamp, device, logs):
     (tree / file).write_text(json.dumps(run, separators=(',', ':')) + '\n')
     dropped = drop_browser_runs(tree, index, superseded)
     write_index(tree, index)
-    git('add', 'index.json', file, *(kept for _, kept in logs), cwd=tree)
+    git('add', 'index.json', file, *(kept for _, kept in beside), cwd=tree)
     if run.get('release'):
         what = f"{run['release']} against main {(run.get('main') or '')[:9]}"
     else:

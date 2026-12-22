@@ -331,6 +331,11 @@ pub struct PerfPictures {
     // Why a subject has no comparison.
     #[serde(default)]
     pub missing: BTreeMap<String, String>,
+    // Where the branch keeps the windows' pictures, `reference.webp` and one a
+    // compared subject; none in a run that published none, or once a later run
+    // took its place.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 impl PerfPictures {
@@ -497,9 +502,20 @@ impl PerfRun {
         }
     }
 
+    pub(super) fn compared_pictures(&self, scenario: &str) -> Option<&PerfPictures> {
+        self.scenarios.get(scenario)?.pictures.as_ref()
+    }
+
     pub(super) fn picture_mark(&self, scenario: &str, subject: &str) -> Option<String> {
-        let pictures = self.scenarios.get(scenario)?.pictures.as_ref()?;
-        pictures.mark(subject)
+        self.compared_pictures(scenario)?.mark(subject)
+    }
+
+    // The subject's label, or its name where the run lists no such subject.
+    pub(super) fn label_of<'a>(&'a self, name: &'a str) -> &'a str {
+        self.subjects
+            .iter()
+            .find(|subject| subject.name == name)
+            .map_or(name, |subject| &subject.label)
     }
 
     // The comparison of pictures the run made, the same on each screen.

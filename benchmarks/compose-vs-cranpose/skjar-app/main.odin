@@ -1,10 +1,10 @@
-// The Skjár subject: the native-canvas scenes, through Skjár's own Rust adapter
-// (bench/cranpose/adapter.rs at the revision build.sh pins), drawn with Skjár's
-// glyph atlas, picture stream, clips, retained caches, rotations and instanced
-// quads. This file is a modified copy of Skjár's bench/cranpose/main.odin. It
-// adds what linux.py reads: the window title PERF_TITLE names, a scale of 1
-// with SKJAR_SCALE_ONE, and perf_data's own `PERF update` line, which
-// FrameIndex writes, as the only one.
+// The Skjár subject: the native-canvas scenes and the still wall, which scenes/
+// draws through the sk_* procedures here with Skjár's glyph atlas, picture
+// stream, clips, retained caches, rotations and instanced quads. This file is a
+// modified copy of Skjár's bench/cranpose/main.odin. It adds what linux.py
+// reads: the window title PERF_TITLE names, a scale of 1 with SKJAR_SCALE_ONE,
+// and perf_data's own `PERF update` line, which FrameIndex writes, as the only
+// one.
 //
 // Copyright (c) 2026 Kieran Hannigan t/a over|yonder tech
 //
