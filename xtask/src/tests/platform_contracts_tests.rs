@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 33] = [
+const EDITS: [(&str, &str, &str, &str, &str); 34] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -95,6 +95,13 @@ const EDITS: [(&str, &str, &str, &str, &str); 33] = [
         "scripts/ci/cancel_young_main_runs.sh",
         "true",
         "a push to main must run scripts/ci/cancel_young_main_runs.sh",
+    ),
+    (
+        ".github/workflows/cancel-superseded.yml",
+        "  replace-on-main:",
+        " --closed",
+        "",
+        "a push to main must run scripts/ci/cancel_pr_runs.sh",
     ),
     (
         ".github/workflows/nightly.yml",

@@ -62,7 +62,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A pull request that conflicts with main sends no event when it closes.
+      - name: Cancel the runs of pull requests that are closed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/cancel_pr_runs.sh --repo "$GITHUB_REPOSITORY" --closed
       - name: Cancel the older runs that have worked for under ten minutes
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cancel_young_main_runs.sh --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"

@@ -254,15 +254,21 @@ fn overlapping_runs(
     // for a day of quick merges: a run on main finishes, the newest merge waits.
     // Without the second half, a merge seconds after another waited out the
     // whole run of a commit nobody needed.
-    const REPLACES_YOUNG: &str = "scripts/ci/cancel_young_main_runs.sh";
+    // A pull request that conflicts with main sends no event when it closes,
+    // so the push also sweeps the runs of closed ones.
     let superseded = workflows.named("cancel-superseded.yml")?;
-    let replaces = superseded
-        .jobs()
-        .any(|(_, job)| runs(job).any(|run| run.contains(REPLACES_YOUNG)));
-    if !replaces || !superseded.triggers().contains(&"push") {
-        problems.push(format!(
-            "cancel-superseded.yml: a push to main must run {REPLACES_YOUNG}"
-        ));
+    for script in [
+        "scripts/ci/cancel_young_main_runs.sh",
+        "scripts/ci/cancel_pr_runs.sh --repo \"$GITHUB_REPOSITORY\" --closed",
+    ] {
+        let runs_it = superseded
+            .jobs()
+            .any(|(_, job)| runs(job).any(|run| run.contains(script)));
+        if !runs_it || !superseded.triggers().contains(&"push") {
+            problems.push(format!(
+                "cancel-superseded.yml: a push to main must run {script}"
+            ));
+        }
     }
     const KEEPS_MAIN: &str = "${{ github.ref != 'refs/heads/main' }}";
     for (file, cancels) in [
