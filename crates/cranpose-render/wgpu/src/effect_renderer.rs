@@ -289,10 +289,7 @@ struct CompositePassOptions {
 
 impl CompositePassOptions {
     fn unmasked_nearest(self, backend: wgpu::Backend) -> bool {
-        let mask = match self.rounded_mask {
-            Some(_) => composite::CompositeMask::Rounded,
-            None => composite::CompositeMask::None,
-        };
+        let mask = composite::CompositeMask::rounded(self.rounded_mask.is_some());
         composite::unmasked_nearest(backend, self.sample_mode, mask)
     }
 }

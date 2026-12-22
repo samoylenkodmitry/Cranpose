@@ -36,9 +36,10 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces the older run of a pull request. A run on main
-# finishes, and only the newest merge waits behind it: merges that came faster
-# than a run left main without a verdict for a day.
+# A newer push replaces the older run of a pull request. On main it replaces an
+# older run only while that run is young (`cancel-superseded.yml`); past ten
+# minutes the run finishes, and only the newest merge waits behind it: merges
+# that came faster than a run left main without a verdict for a day.
 concurrency:
   group: rust-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -49,6 +50,9 @@ env:
   GIT_CONFIG_COUNT: "1"
   GIT_CONFIG_KEY_0: core.fsmonitor
   GIT_CONFIG_VALUE_0: "false"
+  # A build of this board goes ahead of a measurement that waits for the host
+  # (scripts/dev_build_common.sh).
+  CRANPOSE_HOST_LOCK_FIRST: "1"
   CARGO_TERM_COLOR: always
   SCCACHE_CACHE_SIZE: 40G
   CARGO_INCREMENTAL: "0"

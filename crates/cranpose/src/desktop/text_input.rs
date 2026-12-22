@@ -15,7 +15,7 @@ pub(super) fn dispatch_ime_event(
             surface.on_ime_preedit(&text, cursor);
         }
         Ime::Commit(text) => {
-            let _ = surface.on_ime_preedit("", None);
+            surface.on_ime_preedit("", None);
             surface.on_paste(&text);
         }
         Ime::Enabled => {}

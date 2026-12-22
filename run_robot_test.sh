@@ -32,6 +32,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CARGO_RUNNER=("$SCRIPT_DIR/cargo-dev.sh")
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/scripts/dev_build_common.sh"
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/scripts/ci/worker_share.sh"
 
 if [ ! -x "${CARGO_RUNNER[0]}" ]; then
     CARGO_RUNNER=(cargo)
@@ -183,7 +185,8 @@ while [[ $# -gt 0 ]]; do
             echo "  --shard N/M     Run the deterministic shard N of M"
             echo "  --build-only    Build the robot binary and exit"
             echo "  --list-classes  Print each example's scheduling class and exit"
-            echo "  --classes C     Run only class C: all (default), parallel or serial"
+            echo "  --classes C     Run only class C: all (default), parallel, or serial, which is every"
+            echo "                  example that runs one at a time, the measured ones included"
             echo "  --skip-build    Reuse the existing robot binary"
             echo "  CRANPOSE_ROBOT_KEEP_FAILURE_RESULTS=0"
             echo "                  Remove per-example result artifacts even when the suite fails"
@@ -216,7 +219,7 @@ fi
 # -- from compiling beside the tests further down. It passes through the
 # turnstile first so that an exclusive acquirer already waiting (phase two of
 # some other robot job on this box) is not passed over -- see
-# host_capacity_turnstile_pass's comment in dev_build_common.sh.
+# host_capacity_shared_admission in dev_build_common.sh.
 #
 # Phase two, once the build is done: this fd is CLOSED and the exclusive side
 # taken on another. Converting in place would deadlock two suites that each
@@ -226,20 +229,29 @@ fi
 # `--list-classes` reads source files and exits. It neither builds nor
 # measures, so it takes no lock: queueing behind a robot suite to print a
 # partition would make the gate that checks it wait out the job it describes.
+take_shared_host_lock() {
+    exec 8>&-
+    if ! host_capacity_shared_admission; then
+        echo "Cannot acquire host capacity turnstile; refusing to run the robot suite." >&2
+        return 1
+    fi
+    exec 8>"$HOST_CAPACITY_LOCK_FILE"
+    if ! host_capacity_flock -s 8; then
+        echo "Cannot acquire shared host capacity; refusing to run the robot suite." >&2
+        return 1
+    fi
+    host_capacity_shared_admitted
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+        ci_work_begins
+    fi
+}
+
 if [ "$LIST_CLASSES" = "0" ]; then
     if ! host_capacity_lock_available; then
         echo "Cannot lock host capacity; refusing to run the robot suite." >&2
         exit 1
     fi
-    if ! host_capacity_turnstile_pass; then
-        echo "Cannot acquire host capacity turnstile; refusing to build the robot suite." >&2
-        exit 1
-    fi
-    exec 8>"$HOST_CAPACITY_LOCK_FILE"
-    if ! host_capacity_flock -s 8; then
-        echo "Cannot acquire shared host capacity; refusing to build the robot suite." >&2
-        exit 1
-    fi
+    take_shared_host_lock || exit 1
 fi
 
 # The strict frame-rate contracts inside the robot runners measure presented
@@ -326,14 +338,19 @@ robot_example_units() {
 
 # The tokens that make an example's result depend on how busy the machine is.
 #
-# Two kinds. A clock read or a frame statistic derived from one is the obvious
-# kind. The second is a wait with a budget -- `settle`, `wait_for_text`,
-# `scroll_until_...` all give the application a fixed number of attempts to
-# reach a state, and a loaded machine spends that budget without arriving.
-# Those assert on time without naming it: `robot_glass_tiles` came back
-# "a tile must settle back once the pointer leaves it" and
-# `robot_hacker_news_scroll` came back "long mock comment body 3 did not
-# become visible", both six-wide, both passing alone on the same commit.
+# A clock read or a frame statistic derived from one measures time: such an
+# example runs alone on a host the exclusive lock has emptied. So does one that
+# says `robot-class: measured` with its reason, or reaches a module that does.
+#
+# A wait with a budget -- `settle`, `wait_for_text`, `scroll_until_...` --
+# gives the application a fixed number of attempts to reach a state, and five
+# neighbours of the same suite, each an app with a GPU queue, spend that
+# budget without arriving. `robot_glass_tiles` came back "a tile must settle
+# back once the pointer leaves it" and `robot_hacker_news_scroll` came back
+# "long mock comment body 3 did not become visible", both six-wide, both
+# passing alone on the same commit. These run one at a time, but beside the
+# host's builds: alone on the host, they would stop every other job of it for
+# eleven minutes.
 #
 # `wait_for_idle` is deliberately absent. It pumps frames until the
 # application says it is idle, with no budget to overrun, and the 109
@@ -341,20 +358,26 @@ robot_example_units() {
 #
 # An example that names none of these asserts on pixels and structure alone,
 # and a neighbour on another core cannot change its answer.
-ROBOT_TIMING_SURFACE='Instant::now|\.elapsed\(|work_avg_ms|work_p95_ms|avg_ms|p95_ms|fps|frame_time|settle\(|wait_for_text|wait_for_no_text|scroll_until_'
+ROBOT_MEASURING_SURFACE='Instant::now|\.elapsed\(|work_avg_ms|work_p95_ms|avg_ms|p95_ms|fps|frame_time|robot-class: measured'
+ROBOT_WAITING_SURFACE='settle\(|wait_for_text|wait_for_no_text|scroll_until_'
 
-# Whether an example measures time, following the shared runner modules it
-# reaches: a runner that reads its frame statistics through perf_robot_stats
-# is load-sensitive whether or not it spells the field names itself.
-robot_example_is_serial() {
+# An example's class -- measured, serial or parallel -- by its source and the
+# shared runner modules it reaches: a runner that reads its frame statistics
+# through perf_robot_stats measures time whether or not it spells the field
+# names itself.
+robot_example_class() {
     local unit source
+    local sources=()
     while IFS= read -r unit; do
-        source="$(robot_source_path "$unit")" || continue
-        if grep -qE "$ROBOT_TIMING_SURFACE" "$source"; then
-            return 0
-        fi
+        source="$(robot_source_path "$unit")" && sources+=("$source")
     done < <(robot_example_units "$1")
-    return 1
+    if grep -qE "$ROBOT_MEASURING_SURFACE" "${sources[@]}"; then
+        echo measured
+    elif grep -qE "$ROBOT_WAITING_SURFACE" "${sources[@]}"; then
+        echo serial
+    else
+        echo parallel
+    fi
 }
 
 # Whether the suite can hand a windowed example a display server of its own.
@@ -410,7 +433,7 @@ robot_capability_skip_reason() {
 
     if ! command -v xdotool >/dev/null 2>&1; then
         case "$example" in
-            robot_counter_button_release_external_visual|robot_glass_backdrop_scroll_stability|robot_hacker_news_scroll_exact_external_contract|robot_leetcodedaily_full_layout_scroll_stability|robot_liquid_scroll_exact_external_contract|robot_liquid_*_cheatsheet|robot_markdown_default_visual_contract|robot_markdown_full_demo_code_block_visual_contract|robot_markdown_scroll_exact_external_contract|robot_presented_window_geometry|robot_presented_window_hidpi_geometry|robot_presented_window_redraw|robot_regression_hn_markdown_visual_contract|robot_regression_layout_jitter_contract|robot_regression_shader_visual_contract|robot_renderer_micro_contract|robot_shader_external_x11_drag|robot_shader_full_demo_external_perf|robot_shader_rect_external_animation|robot_tab_walk_text_visual_contract|robot_text_indent_scroll_stability|robot_text_scroll_exact_external_contract|robot_text_strikeout_presented|robot_underline_screenshot|robot_wsz_native_window_geometry)
+            robot_counter_button_release_external_visual|robot_drag_over_focus_loss|robot_glass_backdrop_scroll_stability|robot_hacker_news_scroll_exact_external_contract|robot_leetcodedaily_full_layout_scroll_stability|robot_liquid_scroll_exact_external_contract|robot_liquid_*_cheatsheet|robot_markdown_default_visual_contract|robot_markdown_full_demo_code_block_visual_contract|robot_markdown_scroll_exact_external_contract|robot_presented_window_geometry|robot_presented_window_hidpi_geometry|robot_presented_window_redraw|robot_regression_hn_markdown_visual_contract|robot_regression_layout_jitter_contract|robot_regression_shader_visual_contract|robot_renderer_micro_contract|robot_shader_external_x11_drag|robot_shader_full_demo_external_perf|robot_shader_rect_external_animation|robot_tab_walk_text_visual_contract|robot_text_indent_scroll_stability|robot_text_scroll_exact_external_contract|robot_text_strikeout_presented|robot_underline_screenshot|robot_wsz_native_window_geometry)
                 echo "requires an X11 session and xdotool"
                 return 0
                 ;;
@@ -515,11 +538,7 @@ fi
 # on a machine that cannot run half of them.
 if [ "$LIST_CLASSES" = "1" ]; then
     for example in "${EXAMPLES[@]}"; do
-        if robot_example_is_serial "$example"; then
-            echo "serial $example"
-        else
-            echo "parallel $example"
-        fi
+        echo "$(robot_example_class "$example") $example"
     done
     exit 0
 fi
@@ -542,8 +561,12 @@ fi
 
 PARALLEL_EXAMPLES=()
 SERIAL_EXAMPLES=()
+MEASURED_EXAMPLES=()
 for example in "${EXAMPLES[@]}"; do
-    if robot_example_is_serial "$example"; then
+    class="$(robot_example_class "$example")"
+    if [ "$class" = measured ]; then
+        MEASURED_EXAMPLES+=("$example")
+    elif [ "$class" = serial ]; then
         SERIAL_EXAMPLES+=("$example")
     elif robot_example_needs_real_window "$example" \
         && ! robot_private_display_available; then
@@ -574,11 +597,13 @@ if [ "$RUN_CLASSES" = "serial" ]; then
 fi
 if [ "$RUN_CLASSES" = "parallel" ]; then
     SERIAL_EXAMPLES=()
+    MEASURED_EXAMPLES=()
 fi
 if [ "$RUN_CLASSES" != "all" ]; then
     EXAMPLES=(
         ${PARALLEL_EXAMPLES[@]+"${PARALLEL_EXAMPLES[@]}"}
         ${SERIAL_EXAMPLES[@]+"${SERIAL_EXAMPLES[@]}"}
+        ${MEASURED_EXAMPLES[@]+"${MEASURED_EXAMPLES[@]}"}
     )
 fi
 
@@ -634,9 +659,10 @@ if [ "$BUILD_ONLY" = "1" ]; then
     exit 0
 fi
 
-# Phase two of the host lock is taken below, immediately before the serial
-# examples and nothing else. The parallel examples that precede it assert on
-# pixels and structure, so they keep the shared side the build already holds:
+# Phase two of the host lock is taken below, immediately before the measured
+# examples and nothing else. The examples that precede it assert on pixels,
+# structure and reached states, so they keep the shared side the build already
+# holds:
 # emptying the machine for them bought isolation their answers never needed,
 # and paid for it with the whole suite's wall time and with the exclusive
 # wait every other robot job on this box then queued behind.
@@ -678,6 +704,26 @@ take_exclusive_host_lock() {
     wait_for_host_quiet "the robot suite" | tee -a "$LOG_FILE"
 }
 
+# How long the measured examples keep the host from the jobs that wait for it.
+readonly MEASURED_BATCH_SECS="${CRANPOSE_ROBOT_MEASURED_BATCH_SECS:-120}"
+
+# Between two measured examples: once a batch is over, the jobs that wait for
+# the shared side go in, and the suite takes the host back after them.
+let_waiting_jobs_in() {
+    if [ "$((SECONDS - MEASURED_SINCE))" -lt "$MEASURED_BATCH_SECS" ] || ! host_capacity_shared_waits; then
+        return 0
+    fi
+    echo "Letting the jobs that wait for this host in" | tee -a "$LOG_FILE"
+    exec 9>&-
+    while host_capacity_shared_waits; do
+        sleep 0.2
+    done
+    # The wait for a quiet host holds the lock, so the next jobs wait it out
+    # too.
+    CRANPOSE_HOST_QUIET_MAX_WAIT_SECS=60 take_exclusive_host_lock || return
+    MEASURED_SINCE=$SECONDS
+}
+
 echo "============================================" | tee -a "$LOG_FILE"
 echo "Running Robot Test Suite" | tee -a "$LOG_FILE"
 echo "Found ${#EXAMPLES[@]} robot tests" | tee -a "$LOG_FILE"
@@ -696,6 +742,7 @@ echo "============================================" | tee -a "$LOG_FILE"
 RESULTS_DIR="$(create_local_temp_dir cranpose-robot-results)"
 cleanup_results_dir() {
     local status=$?
+    ci_work_ends
     if [ -d "$RESULTS_DIR" ]; then
         if [ "$status" -ne 0 ] && [ "$ROBOT_KEEP_FAILURE_RESULTS" != "0" ]; then
             echo "Preserving robot result artifacts after status $status: $RESULTS_DIR" | tee -a "$LOG_FILE"
@@ -919,6 +966,12 @@ run_test() {
             ;;
     esac
 
+    # The limit ends a robot that hangs. A robot that works takes longer beside
+    # the host's builds, and a timeout stops the whole suite.
+    if [ "${ROBOT_PHASE:-serial}" = "serial" ]; then
+        timeout_secs=$((timeout_secs * 2))
+    fi
+
     if [[ "$ROBOT_TEST_TIMEOUT_CAP_SECS" =~ ^[1-9][0-9]*$ ]] \
         && [ "$timeout_secs" -gt "$ROBOT_TEST_TIMEOUT_CAP_SECS" ]; then
         timeout_secs="$ROBOT_TEST_TIMEOUT_CAP_SECS"
@@ -957,10 +1010,10 @@ run_test() {
             echo "Host before attempt: $(host_state_summary)"
         } >> "$output_file"
 
-        # Only the serial phase waits for a quiet machine. In the parallel
-        # phase every worker is the load this would wait out, so the wait
-        # never ends and each worker is the reason the others are stuck.
-        if [ "${ROBOT_PHASE:-serial}" = "serial" ]; then
+        # Only an example that runs by itself waits for a cool machine. In the
+        # parallel phase every worker is the load this would wait out, so the
+        # wait never ends and each worker is the reason the others are stuck.
+        if [ "${ROBOT_PHASE:-serial}" != "parallel" ]; then
             if ! wait_for_host_capacity "robot $example attempt $attempt" >> "$output_file" 2>&1; then
                 echo "FAIL:host_not_ready" > "$result_file"
                 return 75
@@ -1121,6 +1174,12 @@ run_example_list() {
     echo "Running $# $phase-class examples one at a time" | tee -a "$LOG_FILE"
     local example run_status
     for example in "$@"; do
+        case "$phase" in
+            # A measurement that waits goes in between two serial examples:
+            # they take minutes, and every other job waits behind it.
+            serial) take_shared_host_lock || exit 1 ;;
+            measured) let_waiting_jobs_in || exit 1 ;;
+        esac
         RUN_EXAMPLES+=("$example")
         echo "Running $example..." | tee -a "$LOG_FILE"
         if run_test "$example"; then
@@ -1141,15 +1200,19 @@ run_example_list() {
 }
 
 run_example_list parallel ${PARALLEL_EXAMPLES[@]+"${PARALLEL_EXAMPLES[@]}"}
+if [ "$STOPPED_EARLY" = "0" ]; then
+    run_example_list serial ${SERIAL_EXAMPLES[@]+"${SERIAL_EXAMPLES[@]}"}
+fi
 
 # The exclusive lock is taken here and not a moment earlier: everything above
 # ran beside the fleet's builds, and only what follows needs the machine to
 # itself.
-if [ ${#SERIAL_EXAMPLES[@]} -gt 0 ] && [ "$STOPPED_EARLY" = "0" ]; then
+if [ ${#MEASURED_EXAMPLES[@]} -gt 0 ] && [ "$STOPPED_EARLY" = "0" ]; then
     if ! take_exclusive_host_lock; then
         exit 1
     fi
-    run_example_list serial "${SERIAL_EXAMPLES[@]}"
+    MEASURED_SINCE=$SECONDS
+    run_example_list measured "${MEASURED_EXAMPLES[@]}"
 fi
 
 # Wait for all tests to complete and gather results

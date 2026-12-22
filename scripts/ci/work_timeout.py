@@ -17,6 +17,22 @@ STOP_GRACE_SECS = 5.0
 KILL_WAIT_SECS = 5.0
 POLL_INTERVAL_SECS = 0.05
 MAX_PROBE_SECS = 0.5
+SHARE_INTERVAL_SECS = 5.0
+CPUS = os.cpu_count() or 1
+FULL_SPEED_LOAD = float(os.environ.get("CRANPOSE_HOST_FULL_SPEED_LOAD_PER_CPU") or 1) * CPUS
+
+
+def host_speed(own_share: float) -> float:
+    """The part of a second of work that a second on this host is worth.
+
+    A thread gets CPUs / load of a second once more threads than CPUs want to
+    run. The load counts the job's own threads too, so a job that keeps most of
+    the CPUs for itself is as fast as its part of them, whatever the load is.
+    """
+    try:
+        return max(FULL_SPEED_LOAD / max(FULL_SPEED_LOAD, os.getloadavg()[0]), min(1.0, own_share))
+    except OSError:
+        return 1.0
 
 
 def read_spent(budget_file: str) -> float:
@@ -57,19 +73,20 @@ def kill_probe(ps: subprocess.Popen[bytes]) -> None:
     ps.poll()
 
 
-def ps_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, list[str]]:
+def ps_rows(columns: str, deadline_fn: Callable[[], float]) -> list[list[str]] | None:
+    """Each process as its columns, or None when `ps` does not answer in time."""
     probe_cap = time.monotonic() + MAX_PROBE_SECS
     ps_bin = shutil.which("ps") or ("/bin/ps" if os.path.exists("/bin/ps") else "")
     if not ps_bin or time.monotonic() >= min(probe_cap, deadline_fn()):
-        return True, []
+        return None
     try:
         ps = subprocess.Popen(
-            [ps_bin, "-eo", "pgid=,pid=,stat=,comm="],
+            [ps_bin, "-eo", columns], env={**os.environ, "LC_ALL": "C"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             start_new_session=True, close_fds=True,
         )
     except OSError:
-        return True, []
+        return None
     assert ps.stdout is not None
     chunks, aborted, sel = [], False, selectors.DefaultSelector()
     try:
@@ -94,24 +111,50 @@ def ps_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, 
         if aborted:
             kill_probe(ps)
     if aborted:
-        return True, []
+        return None
     while ps.poll() is None:
         left = min(probe_cap, deadline_fn()) - time.monotonic()
         if left <= 0:
             kill_probe(ps)
-            return True, []
+            return None
         try:
             ps.wait(timeout=min(POLL_INTERVAL_SECS, left))
         except subprocess.TimeoutExpired:
             pass
     if ps.returncode != 0:
+        return None
+    last = columns.count(",")
+    return [line.split(None, last) for line in b"".join(chunks).decode("ascii", errors="replace").splitlines()]
+
+
+def ps_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, list[str]]:
+    rows = ps_rows("pgid=,pid=,stat=,comm=", deadline_fn)
+    if rows is None:
         return True, []
     live = [
         f"{p[1]}({p[3].strip() if len(p) == 4 else '?'})"
-        for line in b"".join(chunks).decode("ascii", errors="replace").splitlines()
-        if len(p := line.split(None, 3)) >= 3 and p[0].isdigit() and int(p[0]) == pgid and not p[2].startswith(("Z", "X", "x"))
+        for p in rows
+        if len(p) >= 3 and p[0].isdigit() and int(p[0]) == pgid and not p[2].startswith(("Z", "X", "x"))
     ]
     return bool(live), live
+
+
+def cpu_share(root: int, deadline_fn: Callable[[], float]) -> float | None:
+    """The part of the host's CPUs that a process and its descendants use now."""
+    rows = ps_rows("pid=,ppid=,pcpu=", deadline_fn)
+    if rows is None:
+        return None
+    percent = {int(row[0]): float(row[2]) for row in rows if len(row) == 3}
+    children: dict[int, list[int]] = {}
+    for row in rows:
+        if len(row) == 3:
+            children.setdefault(int(row[1]), []).append(int(row[0]))
+    total, tree = 0.0, [root]
+    while tree:
+        pid = tree.pop()
+        total += percent.get(pid, 0.0)
+        tree.extend(children.get(pid, []))
+    return total / 100 / CPUS
 
 
 def probe_live_members(pgid: int, deadline_fn: Callable[[], float]) -> tuple[bool, list[str]]:
@@ -186,7 +229,18 @@ def main(argv: list[str]) -> int:
     if remaining <= 0:
         print(f"with_host_lock: work budget of {budget_secs:.0f}s exhausted ({spent:.1f}s spent, lock wait excluded)", file=sys.stderr)
         return 124
-    started, budget_deadline = time.monotonic(), time.monotonic() + remaining
+    started = counted_until = time.monotonic()
+    budget_deadline = started + remaining
+    worked = 0.0
+    own_share, share_due = 0.0, started + SHARE_INTERVAL_SECS
+
+    def count_work() -> float:
+        nonlocal worked, counted_until
+        now = time.monotonic()
+        worked += (now - counted_until) * host_speed(own_share)
+        counted_until = now
+        return worked
+
     proc: subprocess.Popen[bytes] | None = None
     forwarded_signal, cancelled_at = 0, None
 
@@ -205,29 +259,36 @@ def main(argv: list[str]) -> int:
         signal_group(proc.pid, forwarded_signal)
     rc, timed_out = None, False
     while not forwarded_signal:
-        left = budget_deadline - time.monotonic()
+        left = remaining - count_work()
+        budget_deadline = counted_until + left
         if left <= 0:
             timed_out = True
             break
         try:
             rc = proc.wait(timeout=min(POLL_INTERVAL_SECS, left))
         except subprocess.TimeoutExpired:
+            if time.monotonic() >= share_due:
+                measured = cpu_share(proc.pid, lambda: 0.0 if forwarded_signal else budget_deadline)
+                own_share = own_share if measured is None else measured
+                share_due = time.monotonic() + SHARE_INTERVAL_SECS
             continue
         break
     if timed_out or forwarded_signal:
         send_sig = signal.SIGTERM if (timed_out and not forwarded_signal) else None
         if send_sig is not None:
-            elapsed = time.monotonic() - started
-            write_spent(budget_file, spent + elapsed)
-            print(f"with_host_lock: work budget of {budget_secs:.0f}s exhausted after {spent + elapsed:.1f}s of work (lock wait excluded); terminating step", file=sys.stderr)
+            write_spent(budget_file, spent + count_work())
+            print(f"with_host_lock: work budget of {budget_secs:.0f}s exhausted after {spent + worked:.1f}s of work (lock wait excluded); terminating step", file=sys.stderr)
         grace = (time.monotonic() + STOP_GRACE_SECS) if send_sig is not None else min((cancelled_at or time.monotonic()) + STOP_GRACE_SECS, budget_deadline)
         quiet, survivors = cleanup_group(proc, grace, budget_deadline, lambda: cancelled_at, send_signal=send_sig)
         if not quiet:
             detail = ", ".join(survivors) if survivors else "unknown"
             print(f"with_host_lock: process group {proc.pid} survived SIGKILL after {KILL_WAIT_SECS:.0f}s ({detail}); releasing lock", file=sys.stderr)
-        write_spent(budget_file, spent + (time.monotonic() - started))
+        write_spent(budget_file, spent + count_work())
         return 128 + forwarded_signal if forwarded_signal else 124
-    write_spent(budget_file, spent + (time.monotonic() - started))
+    write_spent(budget_file, spent + count_work())
+    elapsed = counted_until - started
+    if elapsed - worked >= 1:
+        print(f"with_host_lock: overloaded host; {elapsed:.0f}s count as {worked:.0f}s of the work budget", file=sys.stderr)
     assert rc is not None
     return 128 + (-rc) if rc < 0 else rc
 

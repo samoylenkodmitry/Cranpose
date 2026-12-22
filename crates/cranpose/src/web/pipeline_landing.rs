@@ -105,6 +105,9 @@ pub(crate) struct PipelineLanding {
     // Whether this is a recording run whose first screen is still to be
     // left in `RECORDED`.
     recording: Cell<bool>,
+    // The `id` of the canvas whose context the page's snippet may make ahead
+    // of the app (`first_screen_glsl`), or empty.
+    canvas_id: String,
     // Whether this launch already persisted its first-screen pipelines to
     // browser IndexedDB for faster reloads.
     saved_first_screen: Cell<bool>,
@@ -133,7 +136,11 @@ pub(super) fn recording_requested() -> bool {
 }
 
 impl PipelineLanding {
-    pub(super) fn new(target: GpuTarget, preference: WebBackendPreference) -> Self {
+    pub(super) fn new(
+        target: GpuTarget,
+        preference: WebBackendPreference,
+        canvas_id: String,
+    ) -> Self {
         let recording = recording_requested();
         if recording {
             cranpose_render_wgpu::list_first_screen_stages();
@@ -142,6 +149,7 @@ impl PipelineLanding {
             target: RefCell::new(target),
             stage: Rc::new(RefCell::new(Stage::Shown)),
             recording: Cell::new(recording),
+            canvas_id,
             saved_first_screen: Cell::new(false),
             save_timer_armed: Cell::new(false),
             cached_first_screen: RefCell::new(Vec::new()),
@@ -250,6 +258,7 @@ impl PipelineLanding {
         if !embedded.is_empty() {
             renderer.build_first_screen_pipelines(&embedded, surface_size);
         }
+        super::first_screen_glsl::built();
         let Some(blobs) = self
             .load_cached_blobs(wgpu::Backend::Gl, pending_cache)
             .await
@@ -435,11 +444,9 @@ impl PipelineLanding {
         self.recording.set(false);
         let global = js_sys::global();
         // Left before the pipelines, which the recording run waits for.
-        let _ = js_sys::Reflect::set(
-            &global,
-            &RECORDED_STAGES.into(),
-            &cranpose_render_wgpu::first_screen_stages().into(),
-        );
+        let size = self.target.borrow().surface_size;
+        let stages = cranpose_render_wgpu::first_screen_stages(size, &self.canvas_id);
+        let _ = js_sys::Reflect::set(&global, &RECORDED_STAGES.into(), &stages.into());
         let records = js_sys::Uint8Array::from(records.as_slice());
         if js_sys::Reflect::set(&global, &RECORDED.into(), &records).is_err() {
             log::warn!(

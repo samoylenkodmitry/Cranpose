@@ -33,7 +33,7 @@ pub enum FirstScreenGlslError {
     InUse,
 }
 
-const HEADER: &str = "cranpose-first-screen-glsl/1/";
+const HEADER: &str = "cranpose-first-screen-glsl/2/";
 
 static PROGRAMS: OnceLock<Vec<Program>> = OnceLock::new();
 
@@ -77,6 +77,7 @@ pub fn use_first_screen_glsl(file: Vec<u8>) -> Result<(), FirstScreenGlslError> 
         rest: Vec::leak(file),
     };
     let _header = fields.text();
+    let _canvas = fields.text();
     let programs = fields
         .programs()
         .filter(|_| fields.rest.is_empty())
@@ -95,13 +96,29 @@ pub fn list_first_screen_stages() {
 }
 
 /// The WebGL stages listed since [`list_first_screen_stages`], a line each
-/// as `cranpose-first-screen-glsl` reads them, and ends the listing.
-pub fn first_screen_stages() -> String {
-    LISTED
+/// as `cranpose-first-screen-glsl` reads them, and ends the listing. The page
+/// drew them to a canvas of `size` pixels whose `id` is `canvas`, empty where
+/// a page must not make the canvas's context ahead of its app.
+pub fn first_screen_stages((width, height): (u32, u32), canvas: &str) -> String {
+    let listed = LISTED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // An `id` the lines cannot carry names no canvas.
+    let canvas = if canvas.contains(['|', '\n', '\r']) {
+        ""
+    } else {
+        canvas
+    };
+    let run = format!("{width}x{height}|{canvas}|");
+    let mut lines = String::with_capacity(listed.len() * 2);
+    for line in listed.lines() {
+        lines.push_str(&run);
+        lines.push_str(line);
+        lines.push('\n');
+    }
+    lines
 }
 
 // A pipeline's stages as a line: `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`.
@@ -181,6 +198,7 @@ impl Fields<'static> {
         let mut programs = Vec::new();
         for _ in 0..self.number()? {
             let stages_line = self.text()?;
+            let _sizes = self.text()?;
             let mut names = stages_line.split('|').skip(1);
             let (vertex, fragment) = (names.next()?, names.next()?);
             let stages = [

@@ -12,7 +12,8 @@ use cranpose_render_common::{
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
 };
 use cranpose_render_wgpu::{
-    CapturedFrame, pipeline_disk_cache::whole_reads, pipelines_created, pipelines_created_off_frame,
+    CapturedFrame, CompileHoldGuard, pipeline_disk_cache::whole_reads, pipelines_created,
+    pipelines_created_off_frame,
 };
 use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawPrimitive, LiquidGlassRect, LiquidGlassSpec, Rect, RenderEffect,
@@ -456,6 +457,8 @@ fn squares() -> LayerNode {
 /// What `renderer`'s first frame waited for (see [`support::capture_waits`]);
 /// a frame that waited for nothing shows its squares.
 fn first_frame_waits(renderer: &mut support::LockedRenderer) -> u64 {
+    // A build the frame asks for cannot land before the frame counts it.
+    let _hold = CompileHoldGuard::install();
     let (frame, _, waits) = support::capture_with_waits(renderer, &squares(), 16, 16);
     if waits == 0 {
         assert!(frame.pixels.as_chunks::<4>().0.contains(&[255; 4]));

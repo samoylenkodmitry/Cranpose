@@ -100,6 +100,39 @@ impl AdapterContext {
     pub fn lock(&self) -> &glow::Context {
         &self.glow_context
     }
+
+    /// Takes the program the page linked of `stages` before this backend
+    /// started: the `Map` in the context's `linkedPrograms`, where the page
+    /// left one, holds such programs by their stages' texts one after the
+    /// other. The page linked it on this context, so the browser's GPU
+    /// process compiled it while the page still read its WebAssembly.
+    pub(super) fn take_linked_program<'a>(
+        &self,
+        stages: impl Iterator<Item = &'a str>,
+    ) -> Option<glow::Program> {
+        let context: &js_sys::Object = self.webgl2_context.as_ref();
+        let programs = js_sys::Reflect::get(context, &JsValue::from_str("linkedPrograms"))
+            .ok()?
+            .dyn_into::<js_sys::Map>()
+            .ok()?;
+        let key = JsValue::from_str(&stages.collect::<String>());
+        let program = programs.get(&key);
+        if program.is_undefined() {
+            return None;
+        }
+        programs.delete(&key);
+        // `glow` names only the programs that its own `create_program` made,
+        // so the context's `createProgram` answers that one call with this
+        // program.
+        let answer = js_sys::Map::new();
+        answer.set(&JsValue::UNDEFINED, &program);
+        let create_program = JsValue::from_str("createProgram");
+        let hand_over = bound_method(&answer, "get")?;
+        js_sys::Reflect::set(context, &create_program, &hand_over).ok()?;
+        let taken = unsafe { glow::HasContext::create_program(&self.glow_context) }.ok();
+        let _ = js_sys::Reflect::delete_property(context, &create_program);
+        taken
+    }
 }
 
 #[derive(Debug)]

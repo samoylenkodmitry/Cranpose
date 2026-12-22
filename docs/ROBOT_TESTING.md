@@ -18,7 +18,11 @@ headless test environment:
 # Run the full suite sequentially
 ./run_robot_test.sh --sequential
 
-# List runner scheduling classes
+# List runner scheduling classes. "parallel" examples run at once. "serial"
+# ones wait for a state with a budget: they run one at a time beside the host's
+# builds. "measured" ones read a clock or frame statistics: they run one at a
+# time under the exclusive host lock, which they give up every two minutes when
+# another job waits.
 ./run_robot_test.sh --list-classes
 ```
 

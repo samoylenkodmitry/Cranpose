@@ -606,6 +606,33 @@ fn browser_effect_cards_match_reference_after_delayed_compile_and_cache_reuse() 
     );
 }
 
+// A pane of an app shader no other test draws, `name` in its source, at the
+// left of row `y`: it shows red until its pipeline lands.
+fn unique_shader_pane(name: &str, y: f32) -> RenderNode {
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         // {name} {}
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             return vec4<f32>(0.0, 0.5, 1.0, 1.0);
+         }}",
+        std::process::id()
+    ));
+    shader.set_placeholder(Some(ShaderPlaceholder {
+        color: Color(1.0, 0.0, 0.0, 1.0),
+        shape: None,
+    }));
+    shader.set_position_independent(true);
+    RenderNode::Layer(Box::new(shared_test_support::layer_node(
+        rect(0.0, 0.0, 24.0, 16.0),
+        ProjectiveTransform::translation(8.0, y),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(shader)),
+            ..GraphicsLayer::default()
+        },
+        Vec::new(),
+    )))
+}
+
 #[test]
 fn a_final_frame_clears_a_superseded_placeholder_landing_so_shows_scene_settles() {
     let _lock = support::gpu_test_lock();
@@ -629,34 +656,12 @@ fn a_final_frame_clears_a_superseded_placeholder_landing_so_shows_scene_settles(
     support::wait_for_background_compiler_idle();
 
     let hold = cranpose_render_wgpu::CompileHoldGuard::install();
-    let mut shader = RuntimeShader::new(&format!(
-        "{RUNTIME_SHADER_PRELUDE_WGSL}
-         // superseded placeholder shader {}
-         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
-             return vec4<f32>(0.0, 0.5, 1.0, 1.0);
-         }}",
-        std::process::id()
-    ));
-    shader.set_placeholder(Some(ShaderPlaceholder {
-        color: Color(1.0, 0.0, 0.0, 1.0),
-        shape: None,
-    }));
-    shader.set_position_independent(true);
-    let unique_shader_pane = RenderNode::Layer(Box::new(shared_test_support::layer_node(
-        rect(0.0, 0.0, 24.0, 16.0),
-        ProjectiveTransform::translation(8.0, 70.0),
-        GraphicsLayer {
-            render_effect: Some(RenderEffect::runtime_shader(shader)),
-            ..GraphicsLayer::default()
-        },
-        Vec::new(),
-    )));
     let with_shader = support::page_graph(
         WIDTH,
         HEIGHT,
         vec![
             support::solid_rect(rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32), Color::BLACK),
-            unique_shader_pane,
+            unique_shader_pane("superseded placeholder shader", 70.0),
         ],
     );
     renderer.scene_mut().describe(&with_shader);
@@ -740,5 +745,73 @@ fn shows_scene_does_not_skip_a_due_deferred_fill() {
     assert!(
         !shows_scene,
         "a surface with a due deferred fill must render instead of claiming it shows the scene"
+    );
+}
+
+#[test]
+fn a_scene_held_for_its_pipelines_keeps_its_layers_and_shadows() {
+    let _lock = support::gpu_test_lock();
+    let mut renderer =
+        LockedRenderer::beside_locked_compiling_in_background().expect("GPU required");
+    let device = renderer.try_device().expect("device").clone();
+    let (texture, view) = support::swapchain_target(&device, WIDTH, HEIGHT);
+    // The limit of a host short of memory: a kept layer goes after a few
+    // frames that do not read it.
+    renderer.set_fresh_fill_limit(Some(cranpose_render_wgpu::FreshFillLimit {
+        fills: std::num::NonZeroU32::new(16).expect("sixteen fills"),
+        span: std::time::Duration::from_millis(1),
+        idle_bytes: 0,
+    }));
+    let draw = |renderer: &mut LockedRenderer, image_kept: bool| {
+        support::draw_settled(renderer, |r| {
+            r.render_swapchain_image_for_tests(&texture, &view, 0, 1, image_kept)
+        })
+        .expect("draw frame");
+        renderer.last_frame_stats().expect("frame stats")
+    };
+    let mut kept = crate::offscreen_shader_layers::distinct_offscreen_shader_cells(4, 16);
+    kept.push(support::drop_shadow(
+        rect(60.0, 40.0, 40.0, 24.0),
+        Color::BLACK,
+        8.0,
+    ));
+    let page = support::page_graph(WIDTH, HEIGHT, kept.clone());
+    renderer.scene_mut().describe(&page);
+    let _first = draw(&mut renderer, false);
+    support::wait_for_background_compiler_idle();
+    let filled = draw(&mut renderer, false);
+    assert_eq!(filled.effect_applies, 4, "the page fills its layers");
+    assert!(filled.blur_passes > 0, "the page blurs its shadow");
+    // The four fills count for the limit's span. A pane described within it has
+    // its compile put off, and the held frame that starts the compile draws.
+    support::wait_for_background_compiler_idle();
+
+    let hold = cranpose_render_wgpu::CompileHoldGuard::install();
+    let mut children = kept;
+    children.push(unique_shader_pane("shader of a held scene", 70.0));
+    renderer
+        .scene_mut()
+        .describe(&support::page_graph(WIDTH, HEIGHT, children));
+    let _placeholder = draw(&mut renderer, true);
+    // More frames than any host keeps an unread layer or shadow for.
+    for _ in 0..130 {
+        let held = draw(&mut renderer, true);
+        assert_eq!(held.pass_count, 0, "a held frame draws nothing: {held:?}");
+    }
+    assert!(renderer.awaits_pipelines(), "the shader still compiles");
+    drop(hold);
+    support::wait_for_background_compiler_idle();
+
+    let landed = draw(&mut renderer, false);
+    drop(renderer);
+    assert!(landed.pass_count > 0, "the pane's shader lands: {landed:?}");
+    assert_eq!(
+        (
+            landed.layer_cache_hits,
+            landed.layer_cache_misses,
+            landed.blur_passes
+        ),
+        (4, 0, 0),
+        "the page's layers and shadow stay kept: {landed:?}"
     );
 }

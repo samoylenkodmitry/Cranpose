@@ -53,6 +53,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/../dev_build_common.sh"
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/worker_share.sh"
 
 # Long enough for a neighbour's Android or wasm build to finish, short enough
 # to stay inside the robot job's 90-minute cap.
@@ -71,14 +73,6 @@ esac
 if [[ "$#" -eq 0 ]]; then
   echo "usage: $0 --shared|--exclusive <command> [args...]" >&2
   exit 64
-fi
-
-# Shared holders run side by side, so a worker's build at full parallelism
-# took the CPU from the CI job beside it and ran the job out of its work
-# budget. A shared command outside CI yields the CPU to CI jobs; a
-# measurement runs alone and keeps its priority.
-if [[ "$mode" == "shared" && "${GITHUB_ACTIONS:-}" != "true" ]]; then
-  set -- nice -n 19 "$@"
 fi
 
 if ! host_capacity_lock_available; then
@@ -115,7 +109,7 @@ if [[ "$mode" == "exclusive" ]]; then
   fail_on_timeout=1
   host_capacity_turnstile_hold
 else
-  host_capacity_turnstile_pass
+  host_capacity_shared_admission
 fi
 
 exec 9>"$HOST_CAPACITY_LOCK_FILE"
@@ -127,6 +121,18 @@ fi
 
 if [[ "$mode" == "exclusive" ]]; then
   host_capacity_turnstile_release
+else
+  host_capacity_shared_admitted
+  # Shared holders run side by side. A worker's build at full parallelism took
+  # the CPU from the CI job beside it and ran the job out of its work budget.
+  # A measurement runs alone and keeps its priority.
+  if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    ci_work_begins
+    trap ci_work_ends EXIT
+  else
+    worker_begins
+    set -- "${WORKER_PREFIX[@]}" "$@"
+  fi
 fi
 
 # Close lock descriptors with bare `exec` inside a forked subshell (not as a
@@ -181,7 +187,7 @@ trap 'forward_cancel INT 130' INT
 
 set -m
 (
-  exec 7>&- 8>&- 9>&-
+  exec 4>&- 7>&- 8>&- 9>&-
   # Catch TERM/INT so the recovery shell waits for its foreground command to
   # finish cleaning up before exiting and never starts an unwrapped rerun.
   # execve(2) resets caught signals to SIG_DFL for the child command itself.

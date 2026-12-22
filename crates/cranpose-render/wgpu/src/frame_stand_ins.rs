@@ -4,8 +4,9 @@
 use cranpose_ui_graphics::RenderEffect;
 use smallvec::SmallVec;
 
-use super::{FrameExecutor, PendingBackdrop, StandInMark};
+use super::{BatchedEffect, FrameExecutor, PendingBackdrop, StandInMark, shader_tail};
 use crate::{
+    effect_renderer::CompositeSampleMode,
     frame_graph::FrameCommandRecorder,
     pending_pipelines::{PendingPipeline, RetainedPixels},
 };
@@ -60,10 +61,32 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     }
 
     pub(super) fn backdrop_draws_now(&mut self, item: &PendingBackdrop<'_>) -> bool {
-        self.effect_draws_now(
+        let draws = self.effect_draws_now(
             item.effect,
             item.layer_pixel_rect(),
             item.capture_rect.pixel_size(),
-        )
+        );
+        if !draws && let Some(sample_mode) = result_blit_sampling(item) {
+            let renderer = &*self.renderer;
+            renderer.effect_renderer.await_result_blit(
+                &renderer.device,
+                sample_mode,
+                item.rounded_mask,
+                &mut |blit| renderer.pipelines.stand_ins.note(blit),
+            );
+        }
+        draws
+    }
+}
+
+// How the blit of a backdrop's finished effect samples it: a batched blur
+// stays at its reduced size. None for a shader that draws the backdrop itself.
+fn result_blit_sampling(item: &PendingBackdrop<'_>) -> Option<CompositeSampleMode> {
+    match item.batched {
+        Some(BatchedEffect::Blur(_)) => Some(CompositeSampleMode::Linear),
+        Some(BatchedEffect::Shader(_) | BatchedEffect::BlurThenShader(..)) => None,
+        None => shader_tail(item.effect)
+            .is_none_or(|(_, shader)| !item.composites_tail(shader))
+            .then_some(CompositeSampleMode::Nearest),
     }
 }

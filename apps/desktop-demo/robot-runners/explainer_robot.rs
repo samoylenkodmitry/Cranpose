@@ -32,6 +32,10 @@ pub(crate) fn app_hook(name: String, argument: String) -> Result<Option<String>,
 }
 
 // Lets `time` pass and the app draw a few frames.
+//
+// robot-class: measured. The article's scenes move by the clock, and the
+// runners judge what they show after a fixed time. Beside other jobs, at loads
+// of 62 and 140 on 12 CPUs, two of the nine failed.
 pub(crate) fn wait(robot: &Robot, time: Duration) {
     std::thread::sleep(time);
     if let Err(err) = robot.pump_frames(3) {

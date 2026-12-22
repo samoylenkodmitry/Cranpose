@@ -14,7 +14,7 @@ on:
   # host is quiet. GitHub's schedule fires 8 to 10 hours late, when CI and
   # builds hold the host lock between apps and the job ran past its limit
   # (2026-12-06 and 2026-12-07), so a scheduled run skips once tonight's
-  # dispatch succeeded.
+  # dispatch ran, red or green.
   schedule:
     - cron: '0 1 * * *'
   workflow_dispatch:

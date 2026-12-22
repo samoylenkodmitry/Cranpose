@@ -20,6 +20,10 @@ name: Nightly
 #     changes a few times a year, and they spend those minutes on the two
 #     Linux slots the robot suite cannot run without.
 #
+# The Linux jobs, about 200 runner-minutes, ask for `cranpose-night`, which two
+# of samarch-1's runners carry: `samarch-1-cranpose-night`, theirs alone, and
+# `samarch-1-cranpose-3`. A push that meets the nightly keeps the other two.
+#
 # Nothing here gates a merge. A red nightly is a bug report against main, and
 # the tree it names is still the tree everything else went green on.
 on:
@@ -64,10 +68,11 @@ jobs:
   # crontab on samarch-1 dispatches this board as well, so that a night is
   # only lost if both GitHub's scheduler and that box are down.
   #
-  # Two triggers would otherwise run the whole suite twice on the two Linux
-  # slots, so whichever arrives second asks whether tonight is already covered
-  # (nightly-decide.yml). The schedule fires hours after the dispatch, on a
-  # main that moved, so a scheduled run counts tonight's run of any commit.
+  # Two triggers would otherwise run the whole suite twice, so whichever
+  # arrives second asks whether tonight is already covered
+  # (nightly-decide.yml). The schedule fires hours after the dispatch, in
+  # working hours and on a main that moved, so a scheduled run counts
+  # tonight's run of any commit, whatever its result.
   decide:
     uses: ./.github/workflows/nightly-decide.yml
     with:
@@ -78,7 +83,7 @@ jobs:
     name: robot suite, both halves (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 120
     defaults:
       run:
@@ -160,15 +165,20 @@ jobs:
       - name: Provision toolchain
         id: provision
         run: scripts/ci/provision_toolchain.sh
-      - name: Run workspace tests
+      - name: Run the workspace tests beside the core and UI feature tests
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test
+        # The tests of the core and UI features need no GPU. They fill the
+        # cores that the workspace's GPU tests leave idle.
+        run: |
+          scripts/ci/side_by_side.sh -- \
+            just test-features-ui -- \
+            just test
       - name: Test the wgpu fork's Metal backend when forks/ changed
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just test-forks
 
   feature-tests-mac:
-    name: feature tests, localization and watchOS (mac)
+    name: feature tests (mac)
     needs: decide
     if: needs.decide.outputs.run == 'true'
     # macm3 runners carry `recent-repo`; macos-metal launch budgets calibrate M3 Pro.
@@ -183,18 +193,27 @@ jobs:
           persist-credentials: false
       - name: Provision toolchain
         id: provision
-        run: scripts/ci/provision_toolchain.sh
-      - name: Run watchOS and framebuffer feature tests
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, localization and watchOS (mac)') }}
-        run: just test-watchos
-      - name: Run localization feature tests
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, localization and watchOS (mac)') }}
-        run: just test-localization
+        run: |
+          scripts/ci/provision_toolchain.sh
+          scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
+      - name: Run the feature permutations
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests (mac)') }}
+        # Each chain builds one crate after another and keeps two or three cores
+        # busy, so four run at once, each in a target directory of its own.
+        run: |
+          scripts/ci/side_by_side.sh -- \
+            env CARGO_TARGET_DIR=target/watchos \
+              just test-watchos -- \
+            env CARGO_TARGET_DIR=target/localization \
+              just test-localization -- \
+            env CARGO_TARGET_DIR=target/ide \
+              just test-ide -- \
+            just test-features-platform
       - name: Run the deterministic slot-table model check
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, localization and watchOS (mac)') }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests (mac)') }}
         run: just test-property
       - name: Run the slot-table Criterion smoke
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, localization and watchOS (mac)') }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests (mac)') }}
         run: just bench-smoke
       - name: Build many-effect-layers launch bench (macOS)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
@@ -207,51 +226,6 @@ jobs:
             just effect-launch-gate target/effect-launch --metal-cache cold
             just effect-launch-gate target/effect-launch-warm --platform macos-metal-warm --metal-cache warm
           '
-
-  feature-tests-ui-mac:
-    name: feature tests, core and UI (mac)
-    needs: decide
-    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, core and UI (mac)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Provision toolchain
-        id: provision
-        run: scripts/ci/provision_toolchain.sh
-      - name: Run core and UI feature permutations
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-features-ui
-
-  feature-tests-platform-mac:
-    name: feature tests, platform and IDE (mac)
-    needs: decide
-    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, platform and IDE (mac)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Provision toolchain
-        id: provision
-        run: |
-          scripts/ci/provision_toolchain.sh
-          scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
-      - name: Run render, platform and services feature permutations
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-features-platform
-      - name: Test the inspection and preview features the IDE uses
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-ide
 
   clippy-mac:
     name: clippy + docs (mac)
@@ -269,9 +243,12 @@ jobs:
       - name: Provision toolchain
         id: provision
         run: scripts/ci/provision_toolchain.sh
-      - name: Run workspace clippy
+      - name: Run workspace clippy in the dev and the release profile
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy
+        run: |
+          scripts/ci/side_by_side.sh -- \
+            just clippy-release -- \
+            just clippy
       - name: Run clippy on the optional desktop backends
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just clippy-optional-backends
@@ -290,26 +267,6 @@ jobs:
       - name: Build documentation
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just doc
-
-  clippy-release-mac:
-    name: clippy in the release profile (mac)
-    needs: decide
-    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'clippy in the release profile (mac)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Provision toolchain
-        id: provision
-        run: scripts/ci/provision_toolchain.sh
-      - name: Run clippy in the release profile
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just clippy-release
 
   ios-build:
     name: iOS build (macOS)
@@ -521,7 +478,7 @@ jobs:
     name: workspace on the declared minimum Rust (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 30
     defaults:
       run:
@@ -541,7 +498,7 @@ jobs:
     name: dylint lints (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 30
     defaults:
       run:
@@ -560,7 +517,7 @@ jobs:
     name: benchmark app lints and tests (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 30
     defaults:
       run:
@@ -620,7 +577,7 @@ jobs:
     name: steady-frame ledger (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 90
     defaults:
       run:
@@ -694,7 +651,7 @@ jobs:
     name: each feature alone (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 45
     defaults:
       run:
@@ -744,7 +701,7 @@ jobs:
     name: mutants of the last day's changes (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 45
     defaults:
       run:

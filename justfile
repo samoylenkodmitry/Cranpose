@@ -181,10 +181,9 @@ optional_backend_features := "desktop,renderer-wgpu,camera-desktop,robot,audio-d
 
 # Portable checks for the experimental watchOS runtime and packager.
 test-watchos:
-    cargo test -p cranpose-render-pixels
-    cargo test -p cranpose --no-default-features --features watchos,embedded-default-font --test integration -- --test-threads=1
-    cargo test -p cranpose --no-default-features --features watchos,embedded-default-font,video --test integration -- --test-threads=1
-    cargo test -p cranpose --no-default-features --features framebuffer,embedded-default-font,cranpose-core/fixed-hash-seed --test framebuffer_memory
+    cargo test --profile ci -p cranpose --no-default-features --features watchos,embedded-default-font --test integration -- --test-threads=1
+    cargo test --profile ci -p cranpose --no-default-features --features watchos,embedded-default-font,video --test integration -- --test-threads=1
+    cargo test --profile ci -p cranpose --no-default-features --features framebuffer,embedded-default-font,cranpose-core/fixed-hash-seed --test framebuffer_memory
     cargo clippy -p cranpose --no-default-features --features watchos,embedded-default-font,video --all-targets -- -D warnings
     python3 -m unittest discover -s crates/cranpose/watchos/tests -v
 
@@ -680,6 +679,7 @@ ci-contract-gates:
     scripts/ci/pr_budget_test.sh
     scripts/ci/terminate_descendants_test.sh
     scripts/ci/cancel_pr_runs_test.sh
+    scripts/ci/cancel_young_main_runs_test.sh
     scripts/ci/nightly_should_run_test.sh
     scripts/ci/heavy_passed_test.sh
     scripts/ci/install_toolchains_test.sh
@@ -927,9 +927,18 @@ hooks:
 # silently never executes while the gate reports one failure. The same shape as
 # a step that stops its job -- one problem hides the rest, and the fix costs a
 # full second run to find the second one.
+#
+# On a Mac the GPU tests run one at a time (.config/nextest.toml) and leave the
+# other cores idle for minutes, so what needs no GPU builds and runs beside
+# the workspace's tests. `launch_counting` draws: only its build runs there.
 test: _disk-guard
-    cargo nextest run --cargo-profile ci --workspace --no-fail-fast
+    scripts/ci/side_by_side.sh -- \
+        just _test-beside-gpu -- \
+        cargo nextest run --cargo-profile ci --workspace --no-fail-fast
     cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-fail-fast
+
+_test-beside-gpu:
+    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-run
     scripts/ci/side_by_side.sh -- \
         cargo test --profile ci --workspace --exclude desktop-app-platform --doc -- \
         cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast
@@ -1370,7 +1379,7 @@ robot-accessibility-linux binary output:
 # navigation that restores a covered screen.
 robot-runtime-linux: _disk-guard
     cargo build --locked --profile ci -p desktop-app --features robot-app --example robot
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_secure_unicode_input robot_navigation_restoration; do \
+    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_drag_over_focus_loss robot_secure_unicode_input robot_navigation_restoration; do \
         dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" target/ci/examples/robot "$runner" || exit 1; \
     done
 

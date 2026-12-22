@@ -12,6 +12,8 @@ pub(crate) trait FocusTargetHandle {
 
 struct FocusInvalidationManager {
     active_focus_target: Option<NodeId>,
+    // At most one for each node that lost focus, the latest last.
+    handoffs: Vec<FocusHandoff>,
     focus_targets: HashMap<NodeId, Vec<Rc<dyn FocusTargetHandle>>>,
     // The focus groups, each with its restorer when it restores focus.
     focus_groups: HashMap<NodeId, Option<Rc<FocusRestorer>>>,
@@ -23,6 +25,7 @@ impl FocusInvalidationManager {
     fn new() -> Self {
         Self {
             active_focus_target: None,
+            handoffs: Vec::new(),
             focus_targets: HashMap::default(),
             focus_groups: HashMap::default(),
             pending_focus_requests: VecDeque::new(),
@@ -69,6 +72,8 @@ impl FocusInvalidationManager {
         handles.retain(|existing| !Rc::ptr_eq(existing, handle));
         if handles.is_empty() {
             self.focus_targets.remove(&node_id);
+            self.handoffs
+                .retain(|handoff| handoff.from != node_id && handoff.to != node_id);
             crate::semantics_dispatch::schedule_semantics_invalidation(node_id);
             if held_focus {
                 self.set_active_focus_target(None);
@@ -98,6 +103,10 @@ impl FocusInvalidationManager {
         }
         let previous = self.active_focus_target;
         self.set_active_focus_target(Some(node_id));
+        if let Some(from) = previous {
+            self.handoffs.retain(|handoff| handoff.from != from);
+            self.handoffs.push(FocusHandoff { from, to: node_id });
+        }
         previous
     }
 
@@ -117,6 +126,29 @@ impl FocusInvalidationManager {
     fn finish_focus_dispatch(&mut self) {
         self.dispatching_focus = false;
     }
+}
+
+/// Focus that went from one node straight to another, which asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusHandoff {
+    /// The node that lost focus.
+    pub from: NodeId,
+    /// The node that took it.
+    pub to: NodeId,
+}
+
+/// Hands each focus handoff between two live focus targets to `settle`, the
+/// oldest first, and forgets those it answers `true` for. A shell with
+/// several windows learns here which node a window held when a node of
+/// another window took focus.
+pub fn settle_focus_handoffs(mut settle: impl FnMut(FocusHandoff) -> bool) {
+    let mut handoffs = crate::render_state::with_focus_dispatch(|state| {
+        std::mem::take(&mut state.manager.borrow_mut().handoffs)
+    });
+    handoffs.retain(|&handoff| !settle(handoff));
+    crate::render_state::with_focus_dispatch(|state| {
+        state.manager.borrow_mut().handoffs = handoffs;
+    });
 }
 
 pub(crate) struct FocusInvalidationState {

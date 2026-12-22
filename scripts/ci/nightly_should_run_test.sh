@@ -80,7 +80,7 @@ cat > "$runs_file" <<JSON
 JSON
 out="$(verdict)"
 check "a nightly that already succeeded tonight stops a second one" test "$out" = "run=false"
-check "and says which run covered it" grep -q "already succeeded" "$work_dir/why"
+check "and says which run covered it" grep -q "already covered" "$work_dir/why"
 
 # One is running right now.
 cat > "$runs_file" <<JSON
@@ -162,7 +162,44 @@ cat > "$runs_file" <<JSON
 ]}
 JSON
 out="$(verdict --event schedule)"
-check "a scheduled run retries after tonight's dispatch failed" test "$out" = "run=true"
+check "a scheduled run does not repeat tonight's failed dispatch in working hours" \
+    test "$out" = "run=false"
+check "and names the result it counted" grep -q "(failure)" "$work_dir/why"
+
+out="$(verdict --event workflow_dispatch)"
+check "a dispatch after a red night on another commit runs" test "$out" = "run=true"
+
+cat > "$runs_file" <<JSON
+{"workflow_runs": [
+  {"id": 12, "head_sha": "$SHA", "status": "completed", "conclusion": "failure", "created_at": "$(recent 7)"}
+]}
+JSON
+out="$(verdict --event workflow_dispatch)"
+check "a person's dispatch repeats a red night on its own commit" test "$out" = "run=true"
+out="$(verdict --event schedule)"
+check "and the schedule does not" test "$out" = "run=false"
+
+cat > "$runs_file" <<JSON
+{"workflow_runs": [
+  {"id": 13, "head_sha": "$OTHER", "status": "in_progress", "conclusion": null, "created_at": "$(recent 5)"}
+]}
+JSON
+out="$(verdict --event schedule)"
+check "a scheduled run stops while tonight's dispatch still runs" test "$out" = "run=false"
+
+# A cancelled dispatch is still tonight's board if its jobs ran.
+cat > "$runs_file" <<JSON
+{"workflow_runs": [
+  {"id": 11, "head_sha": "$OTHER", "status": "completed", "conclusion": "cancelled", "created_at": "$(recent 6)"}
+]}
+JSON
+out="$(verdict --event schedule)"
+check "a scheduled run does not repeat a cancelled dispatch that worked" test "$out" = "run=false"
+printf '{"jobs": [{"conclusion": "success"}, {"conclusion": "cancelled"}]}\n' > "$jobs_file"
+out="$(verdict --event schedule)"
+printf '%s\n' "$worked" > "$jobs_file"
+check "a scheduled run covers a night whose dispatch was cancelled in the queue" \
+    test "$out" = "run=true"
 
 # A run that only decided to skip succeeded without testing anything.
 cat > "$runs_file" <<JSON

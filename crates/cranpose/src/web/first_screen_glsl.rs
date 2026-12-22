@@ -21,6 +21,18 @@
 // (`auto_instance`). The renderer waits for a fetch the page started
 // (`take`). The snippet sits in `snippets/<crate>/`, two folders below
 // the wasm's.
+//
+// Once the file is in, and the app has not started, the snippet makes the
+// canvas's WebGL2 context and links the programs of the first screen
+// recorded at the size nearest the canvas's: the browser's GPU process links
+// them while the page still reads its wasm. The GL backend takes them from
+// the context's `linkedPrograms` (`AdapterContext::take_linked_program` of
+// `forks/wgpu/wgpu-hal`). A read of the context waits for every link before
+// it, as a new canvas size does, so the snippet enables the extensions, makes
+// the reads of the app's start and answers them from there on, and gives the
+// canvas the size of `web_canvas_device_size`, all before its first link. The
+// context's attributes are the backend's own. On a Mate 20 X the first content
+// of a heavy page came 85 ms sooner on a first start (medians of 6 starts).
 
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -32,7 +44,98 @@ function fetchFile(force = false) {
     if (!force && (!__cranposeFirstScreenGlsl || globalThis.__cranposeRecordFirstScreen)) return;
     file ??= fetch(new URL("../../first_screen_glsl.txt", import.meta.url))
         .then((response) => (response.ok ? response.arrayBuffer() : null))
-        .catch(() => null);
+        .catch(() => null)
+        .then((buffer) => {
+            try { if (buffer && !probed && !taken) linkFirstScreen(new Uint8Array(buffer)); }
+            catch (error) { console.warn("[first-screen-glsl] " + error); }
+            return buffer;
+        });
+}
+let taken = false;
+let linked = null;
+function firstScreen(bytes) {
+    const decoder = new TextDecoder();
+    let at = 0;
+    const text = () => {
+        const colon = bytes.indexOf(58, at);
+        const end = colon + 1 + Number(decoder.decode(bytes.subarray(at, colon)));
+        const field = decoder.decode(bytes.subarray(colon + 1, end));
+        at = end;
+        return field;
+    };
+    const number = () => Number(text());
+    const skip = (fields) => { while (fields-- > 0) text(); };
+    const stage = () => {
+        const glsl = text();
+        skip(4 * number());
+        for (let textures = number(); textures > 0; textures--) {
+            skip(4);
+            skip(2 * number());
+        }
+        skip(2 * number() + 1);
+        return glsl;
+    };
+    if (!text().startsWith("cranpose-first-screen-glsl/2/")) return { canvas: "", programs: [] };
+    const canvas = text();
+    const programs = [];
+    for (let count = number(); count > 0; count--) {
+        skip(1);
+        programs.push({ sizes: text().split(" "), stages: [stage(), stage()] });
+    }
+    return { canvas, programs };
+}
+function linkFirstScreen(bytes) {
+    const { canvas: id, programs } = firstScreen(bytes);
+    const canvas = id && document.getElementById(id);
+    // A canvas with a context draws on that one alone: a page whose own probe
+    // refused WebGL2 goes on to draw pixels.
+    if (!(canvas instanceof HTMLCanvasElement) || (globalThis.__cranposeGpuProbe?.webgl2 ?? "ok") !== "ok") return;
+    const box = canvas.getBoundingClientRect();
+    const width = Math.round(box.width * devicePixelRatio);
+    const height = Math.round(box.height * devicePixelRatio);
+    if (!width || !height) return;
+    const distance = (size) => {
+        const [drawnWidth, drawnHeight] = size.split("x");
+        return Math.abs(Math.log(drawnWidth / width)) + Math.abs(Math.log(drawnHeight / height));
+    };
+    const nearest = Math.min(...programs.flatMap(({ sizes }) => sizes.map(distance)));
+    const own = programs.filter(({ sizes }) => sizes.some((size) => distance(size) === nearest));
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const gl = canvas.getContext("webgl2", { antialias: false, depth: true, stencil: true });
+    if (!gl) return;
+    linked = gl;
+    canvas.addEventListener("webglcontextlost", firstScreenBuilt, { once: true });
+    for (const name of ["KHR_parallel_shader_compile", "EXT_disjoint_timer_query_webgl2", "WEBGL_lose_context"]) gl.getExtension(name);
+    const adapter = gl.getExtension("WEBGL_debug_renderer_info");
+    const read = [gl.VERSION, gl.SHADING_LANGUAGE_VERSION, adapter?.UNMASKED_VENDOR_WEBGL, adapter?.UNMASKED_RENDERER_WEBGL];
+    const known = new Map(read.filter(Boolean).map((name) => [name, gl.getParameter(name)]));
+    const getParameter = gl.getParameter.bind(gl);
+    gl.getParameter = (name) => (known.has(name) ? known.get(name) : getParameter(name));
+    gl.linkedPrograms = new Map();
+    for (const { stages } of own) {
+        const program = gl.createProgram();
+        stages.forEach((glsl, index) => {
+            const shader = gl.createShader(index === 0 ? gl.VERTEX_SHADER : gl.FRAGMENT_SHADER);
+            gl.shaderSource(shader, glsl);
+            gl.compileShader(shader);
+            gl.attachShader(program, shader);
+            gl.deleteShader(shader);
+        });
+        gl.linkProgram(program);
+        // Chrome settles a link at the program's next use, 1-4 ms each on a
+        // Mate 20 X, and a use from the page would wait for it.
+        gl.validateProgram(program);
+        gl.flush();
+        gl.linkedPrograms.set(stages.join(""), program);
+    }
+}
+export function firstScreenBuilt() {
+    if (!linked) return;
+    linked.linkedPrograms?.forEach((program) => linked.deleteProgram(program));
+    delete linked.linkedPrograms;
+    delete linked.getParameter;
+    linked = null;
 }
 function preloadedWebGpu() {
     const pre = globalThis.__cranposeGpuProbe;
@@ -152,6 +255,7 @@ if (__cranposeFirstScreenGlsl && !globalThis.__cranposeRecordFirstScreen) {
     }
 }
 export function firstScreenGlsl(force) {
+    taken = true;
     if (force && !globalThis.__cranposeRecordFirstScreen) fetchFile(true);
     return file;
 }
@@ -173,6 +277,10 @@ extern "C" {
     // `undefined` where the page started none.
     #[wasm_bindgen(js_name = firstScreenGlsl)]
     fn fetched(force: bool) -> wasm_bindgen::JsValue;
+
+    // Deletes the programs the snippet linked and no pipeline took.
+    #[wasm_bindgen(js_name = firstScreenBuilt)]
+    fn drop_linked_programs();
 
     // Recorded first-screen pipeline bytes embedded into the snippet after build.
     #[wasm_bindgen(js_name = firstScreenPipelines)]
@@ -207,6 +315,11 @@ pub(super) async fn take() {
     if let Err(error) = cranpose_render_wgpu::use_first_screen_glsl(file) {
         log::warn!("[first-screen-glsl] {error}");
     }
+}
+
+// Ends the snippet's part in the first screen, once its pipelines are built.
+pub(super) fn built() {
+    drop_linked_programs();
 }
 
 // The snippet's single WebGPU adapter request promise.

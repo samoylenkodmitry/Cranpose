@@ -127,13 +127,13 @@ web-webgl          second resting_retained_bytes       2816000         0
 # calibrated from exclusive pre-#2835 (53ec0c8c9) pair (4470/4237 ms first, 66/56 ms second;
 # head ABAB faster at 4298/3961 ms and lower peak 15.30/18.11 MiB vs 15.74/18.22 MiB).
 # first launch_duration_ms keeps 6882 ms for cold CoreSimulator boot (6221 ms observed);
-# first peak_passes 35 2 covers pre-#2835 33..35 (run 48057244601 hit 35; head 33/35/35).
+# first peak_passes and footprints: 4 repeats at #3355, which draws a start's scene once.
 ios-sim-metal      first  frame0_passes                      4         0
-ios-sim-metal      first  peak_passes                       35         2
+ios-sim-metal      first  peak_passes                        9         0
 ios-sim-metal      first  resting_passes                     0         0
 ios-sim-metal      first  launch_duration_ms              6882         0
-ios-sim-metal      first  peak_footprint_bytes        16582576    147432
-ios-sim-metal      first  resting_footprint_bytes     14501808    180200
+ios-sim-metal      first  peak_footprint_bytes        13862832    180248
+ios-sim-metal      first  resting_footprint_bytes     12994480    147456
 ios-sim-metal      first  resting_retained_bytes             0         0
 ios-sim-metal      second frame0_passes                      4         0
 ios-sim-metal      second peak_passes                        8         0

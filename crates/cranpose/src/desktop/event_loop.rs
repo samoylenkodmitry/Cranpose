@@ -142,6 +142,8 @@ use frame_pacing::{
 #[path = "frame_telemetry.rs"]
 mod frame_telemetry;
 use frame_telemetry::log_desktop_frame_telemetry;
+#[path = "focus_change.rs"]
+mod focus_change;
 #[path = "held_press.rs"]
 mod held_press;
 #[path = "native_frame.rs"]
@@ -163,6 +165,7 @@ mod primary_surface;
 mod robot_driver;
 #[path = "robot_seat.rs"]
 mod robot_seat;
+use focus_change::{on_native_focus, on_primary_focus};
 use held_press::{
     HandedPress, HeldPressStep, PressBelongsHere, PressToHandOver, held_press_after_step,
     held_press_on_screen, held_press_step, native_window_press_anchor, press_belongs_here,
@@ -2649,8 +2652,8 @@ impl App {
                 Self::apply_native_window_resize(app, native, new_size.width, new_size.height);
                 sync_after_event = true;
             }
-            WindowEvent::Focused(true) => {
-                native_window_focused(app, native);
+            WindowEvent::Focused(focused) => {
+                on_native_focus(&self.native_window_platform_probe, app, native, focused);
             }
             WindowEvent::Moved(position) => {
                 native.vsync_interval = monitor_refresh_interval(&native.window);
@@ -4021,22 +4024,6 @@ fn restore_pointer_icon_the_window_system_drew_over(
     }
 }
 
-fn primary_window_focus_changed(app: &mut AppShell<WgpuRenderer>, focused: bool) {
-    if focused {
-        app.set_active_root(RootId::Primary);
-        app.refresh_pointer_icon();
-    } else {
-        cancel_app_input(app);
-    }
-}
-
-fn native_window_focused(app: &mut AppShell<WgpuRenderer>, native: &NativeWindowSurface) {
-    app.set_active_root(native.root_id());
-    if let Some(surface) = native_surface(app, native) {
-        surface.refresh_pointer_icon();
-    }
-}
-
 fn deliver_native_surface_event(
     app: &mut AppShell<WgpuRenderer>,
     native: &NativeWindowSurface,
@@ -4051,9 +4038,6 @@ fn deliver_native_surface_event(
             dispatch_keyboard_input(&mut surface, current_modifiers, event);
         }
         WindowEvent::Ime(ime_event) => dispatch_ime_event(&mut surface, ime_event),
-        WindowEvent::Focused(false) if native.active_drag.is_none() => {
-            cancel_surface_input(&mut surface);
-        }
         WindowEvent::PointerLeft { .. } if native.active_drag.is_none() => {
             surface.cancel_gesture_unless_pressed();
         }
@@ -4207,7 +4191,7 @@ fn cancel_app_input(app: &mut AppShell<WgpuRenderer>) {
 
 fn cancel_surface_input(surface: &mut SurfaceMut<'_, WgpuRenderer>) {
     surface.cancel_gesture();
-    let _ = surface.on_ime_preedit("", None);
+    surface.on_ime_preedit("", None);
 }
 
 fn logical_outer_position(window: &Arc<dyn Window>) -> Option<(f32, f32)> {
@@ -4791,7 +4775,7 @@ impl ApplicationHandler for App {
                 dispatch_keyboard_input(&mut app.primary(), self.current_modifiers, event);
             }
             WindowEvent::Focused(focused) => {
-                primary_window_focus_changed(app, focused);
+                on_primary_focus(&self.native_window_platform_probe, app, focused);
             }
             WindowEvent::Ime(ime_event) => {
                 dispatch_ime_event(&mut app.primary(), ime_event);
