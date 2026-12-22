@@ -229,7 +229,6 @@ fn pack_selected(
     cranpose_ui_graphics::shared_sort::sort_by(&mut selected, |a, b| {
         a.indexed.offset.cmp(&b.indexed.offset)
     });
-    let requested_keys: Vec<u64> = selected.iter().map(|card| card.key).collect();
     let mut batches = Vec::new();
     let mut direct = HashMap::default();
     let mut failed = Vec::new();
@@ -289,7 +288,7 @@ fn pack_selected(
         batches,
         direct,
         failed,
-        requested_keys,
+        requested_keys: Vec::new(),
     }
 }
 
@@ -494,29 +493,13 @@ impl RestoreWorker {
         }
     }
 
-    pub(crate) fn reap_finished(&mut self) {
-        if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
-            self.requests = None;
-            if let Some(thread) = self.thread.take()
-                && thread.join().is_err()
-            {
-                log::warn!("[kept-pixels] restore worker panicked");
-            }
-        }
+    pub(crate) fn is_running(&self) -> bool {
+        self.thread.is_some()
     }
 
-    pub(crate) fn send(&mut self, mut request: RestoreRequest) -> bool {
-        self.reap_finished();
-        if self.requests.is_none() && !self.spawn_thread() {
+    pub(crate) fn reap_finished(&mut self) -> bool {
+        if !self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
             return false;
-        }
-        if let Some(requests) = &self.requests {
-            match requests.send(request) {
-                Ok(()) => return true,
-                Err(mpsc::SendError(returned)) => {
-                    request = returned;
-                }
-            }
         }
         self.requests = None;
         if let Some(thread) = self.thread.take()
@@ -524,6 +507,31 @@ impl RestoreWorker {
         {
             log::warn!("[kept-pixels] restore worker panicked");
         }
+        true
+    }
+
+    pub(crate) fn try_send(&mut self, request: RestoreRequest) -> Result<(), RestoreRequest> {
+        if self.reap_finished() {
+            return Err(request);
+        }
+        let Some(requests) = &self.requests else {
+            return Err(request);
+        };
+        match requests.send(request) {
+            Ok(()) => Ok(()),
+            Err(mpsc::SendError(returned)) => {
+                self.requests = None;
+                if let Some(thread) = self.thread.take()
+                    && thread.join().is_err()
+                {
+                    log::warn!("[kept-pixels] restore worker panicked");
+                }
+                Err(returned)
+            }
+        }
+    }
+
+    pub(crate) fn respawn_and_send(&mut self, request: RestoreRequest) -> bool {
         if !self.spawn_thread() {
             return false;
         }
@@ -549,6 +557,55 @@ impl Drop for RestoreWorker {
     }
 }
 
+#[cfg(feature = "test-support")]
+static ABORT_RESTORE_WORKER: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "test-support")]
+static ABORTED_RESTORE_REQUESTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Forces the kept-pixel off-frame restore worker to exit without answering
+/// incoming requests while held, exercising recovery from idle-timeout races
+/// or worker panics through public renderer entry points.
+#[cfg(feature = "test-support")]
+pub struct KeptRestoreExitGuard {
+    start_aborted: u64,
+}
+
+#[cfg(feature = "test-support")]
+impl KeptRestoreExitGuard {
+    /// Installs a process-wide override making the restore worker drop requests
+    /// and exit unanswered until this guard is dropped.
+    pub fn install() -> Self {
+        let start_aborted = ABORTED_RESTORE_REQUESTS.load(std::sync::atomic::Ordering::Acquire);
+        ABORT_RESTORE_WORKER.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self { start_aborted }
+    }
+
+    /// How many restore requests were aborted while this guard has been held.
+    pub fn aborted_requests(&self) -> u64 {
+        ABORTED_RESTORE_REQUESTS
+            .load(std::sync::atomic::Ordering::Acquire)
+            .saturating_sub(self.start_aborted)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for KeptRestoreExitGuard {
+    fn drop(&mut self) {
+        ABORT_RESTORE_WORKER.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+#[cfg(all(not(target_os = "zkvm"), feature = "test-support"))]
+fn should_abort_restore_request() -> bool {
+    if ABORT_RESTORE_WORKER.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return false;
+    }
+    ABORTED_RESTORE_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    true
+}
+
 #[cfg(not(target_os = "zkvm"))]
 fn run_restore_worker(
     requests: &mpsc::Receiver<RestoreRequest>,
@@ -559,10 +616,17 @@ fn run_restore_worker(
             Ok(request) => request,
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return,
         };
+        #[cfg(feature = "test-support")]
+        if should_abort_restore_request() {
+            return;
+        }
+        let requested_keys: Vec<u64> = request.entries.iter().map(|&(key, _)| key).collect();
         let mut selected = Vec::with_capacity(request.entries.len());
+        let mut unpackable = Vec::new();
         let mut total_bytes = 0u64;
         for (key, indexed) in request.entries {
             let Some(card) = card_packing(key, indexed, request.format, request.policy) else {
+                unpackable.push(key);
                 continue;
             };
             let next = total_bytes.saturating_add(card.packed_bytes);
@@ -574,7 +638,7 @@ fn run_restore_worker(
         }
         let mut file = request.file.lock().unwrap_or_else(PoisonError::into_inner);
         let target_device = (!request.policy.direct_only_off_frame).then_some(&request.device);
-        let prepared = pack_selected(
+        let mut prepared = pack_selected(
             &mut file,
             &request.path,
             target_device,
@@ -584,6 +648,8 @@ fn run_restore_worker(
             selected,
         );
         drop(file);
+        prepared.requested_keys = requested_keys;
+        prepared.failed.extend(unpackable);
         if ready.send(prepared).is_err() {
             return;
         }
@@ -603,9 +669,19 @@ impl RestoreWorker {
         None
     }
 
-    pub(crate) fn reap_finished(&mut self) {}
+    pub(crate) const fn is_running(&self) -> bool {
+        false
+    }
 
-    pub(crate) fn send(&mut self, _request: RestoreRequest) -> bool {
+    pub(crate) fn reap_finished(&mut self) -> bool {
+        false
+    }
+
+    pub(crate) fn try_send(&mut self, request: RestoreRequest) -> Result<(), RestoreRequest> {
+        Err(request)
+    }
+
+    pub(crate) fn respawn_and_send(&mut self, _request: RestoreRequest) -> bool {
         false
     }
 

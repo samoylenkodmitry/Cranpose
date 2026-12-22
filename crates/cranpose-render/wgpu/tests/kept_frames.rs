@@ -314,14 +314,18 @@ const ODD_CELL_W: u32 = 19;
 const ODD_CELL_H: u32 = 13;
 const ODD_CELL_COUNT: u32 = 8;
 
-fn odd_width_shader_cell(variant: u32, slot: u32) -> cranpose_render_common::graph::RenderNode {
+fn gradient_shader_cell(
+    variant: u32,
+    size: (u32, u32),
+    origin: (f32, f32),
+) -> cranpose_render_common::graph::RenderNode {
     use cranpose_ui_graphics::{RUNTIME_SHADER_PRELUDE_WGSL, RuntimeShader};
 
     let denom = f32::from(u16::try_from(ODD_CELL_COUNT + 2).expect("denom fits u16"));
     let v = variant % 17;
     let shader = RuntimeShader::new(&format!(
         "{RUNTIME_SHADER_PRELUDE_WGSL}\n\
-         // odd-width-kept-variant-{variant}\n\
+         // kept-variant-{variant}\n\
          @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
              let c = f32({v}u + 1u) / {denom:.1};\n\
              let r = clamp(0.12 + 0.72 * input.uv.x * (0.4 + 0.6 * fract(c)), 0.0, 1.0);\n\
@@ -330,8 +334,12 @@ fn odd_width_shader_cell(variant: u32, slot: u32) -> cranpose_render_common::gra
              return vec4<f32>(r, g, b, 1.0);\n\
          }}"
     ));
-    crate::offscreen_shader_layers::offscreen_shader_cell_node(
-        shader,
+    crate::offscreen_shader_layers::offscreen_shader_cell_node(shader, size, origin)
+}
+
+fn odd_width_shader_cell(variant: u32, slot: u32) -> cranpose_render_common::graph::RenderNode {
+    gradient_shader_cell(
+        variant,
         (ODD_CELL_W, ODD_CELL_H),
         ((slot * ODD_CELL_W) as f32, 0.0),
     )
@@ -510,16 +518,16 @@ fn relaunch_kept_pixels_pack_odd_width_cells_and_handle_missing_entries() {
     );
 }
 
-fn seed_odd_width_kept_cache(eight_page: &LayerNode, width: u32, expected_eight: &[u8]) {
+fn seed_kept_cache(page: &LayerNode, width: u32, height: u32, expected: &[u8]) {
     let mut seed = support::LockedRenderer::beside_locked().expect("GPU required");
-    let seeded = draw_settled_swapchain_page(&mut seed, eight_page, width, ODD_CELL_H);
-    assert_first_and_last_rows_match("late seed", width, expected_eight, &seeded);
-    for _ in 0..64 {
+    let seeded = draw_settled_swapchain_page(&mut seed, page, width, height);
+    support::assert_same_bytes("kept cache seed", width, expected, &seeded);
+    for _ in 0..128 {
         if !seed.needs_frame_warmup() {
             break;
         }
         assert!(
-            seed.shows_scene(width, ODD_CELL_H),
+            seed.shows_scene(width, height),
             "unchanged seed page stays shown while readbacks advance"
         );
         #[expect(
@@ -530,7 +538,73 @@ fn seed_odd_width_kept_cache(eight_page: &LayerNode, width: u32, expected_eight:
     }
     let settled = !seed.needs_frame_warmup();
     drop(seed);
-    assert!(settled, "late seed readbacks must settle");
+    assert!(settled, "kept cache seed readbacks must settle");
+}
+
+fn seed_odd_width_kept_cache(eight_page: &LayerNode, width: u32, expected_eight: &[u8]) {
+    seed_kept_cache(eight_page, width, ODD_CELL_H, expected_eight);
+}
+
+fn relaunch_with_fill_limit(
+    first_page: &LayerNode,
+    (width, height): (u32, u32),
+    fills: u32,
+    span: std::time::Duration,
+) -> (support::LockedRenderer, wgpu::Texture, wgpu::TextureView) {
+    let mut relaunch = support::LockedRenderer::beside_locked().expect("GPU required");
+    drop(draw_first_relaunch_frame(
+        &mut relaunch,
+        first_page,
+        width,
+        height,
+    ));
+    relaunch.set_fresh_fill_limit(Some(cranpose_render_wgpu::FreshFillLimit {
+        fills: std::num::NonZeroU32::new(fills).expect("non-zero fills"),
+        span,
+        idle_bytes: 0,
+    }));
+    let device = relaunch.try_device().expect("device").clone();
+    let (texture, view) = support::swapchain_target(&device, width, height);
+    (relaunch, texture, view)
+}
+
+fn draw_until_restored_and_idle(
+    relaunch: &mut support::LockedRenderer,
+    texture: &wgpu::Texture,
+    view: &wgpu::TextureView,
+    label: &str,
+) -> (Vec<u8>, u64) {
+    let device = relaunch.try_device().expect("device").clone();
+    let queue = relaunch.try_queue_for_tests().expect("queue").clone();
+    let mut total_effect_applies = 0u64;
+    let mut restored_pixels = None;
+    let mut settled_idle = false;
+    for _ in 0..64 {
+        support::draw_settled(relaunch, |r| {
+            r.render_swapchain_image_for_tests(texture, view, 0, 2, false)
+        })
+        .expect("draw paced restore frame");
+        let stats = relaunch.last_frame_stats().expect("stats");
+        total_effect_applies += u64::from(stats.effect_applies);
+        if stats.placeholder_draws == 0 && restored_pixels.is_none() {
+            restored_pixels = Some(support::read_texture(&device, &queue, texture));
+        }
+        if restored_pixels.is_some() && !relaunch.needs_frame_warmup() {
+            settled_idle = true;
+            break;
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "poll off-frame restore worker completion in integration test"
+        )]
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pixels = restored_pixels.unwrap_or_else(|| panic!("{label}: cards never settled"));
+    assert!(
+        settled_idle,
+        "{label}: renderer must report !needs_frame_warmup() once settled"
+    );
+    (pixels, total_effect_applies)
 }
 
 fn assert_paced_late_restore(
@@ -539,55 +613,19 @@ fn assert_paced_late_restore(
     width: u32,
     expected_eight: &[u8],
 ) {
-    use std::{
-        num::NonZeroU32,
-        time::{Duration, Instant},
-    };
-
-    let mut relaunch = support::LockedRenderer::beside_locked().expect("GPU required");
-    drop(draw_first_relaunch_frame(
-        &mut relaunch,
+    let (mut relaunch, texture, view) = relaunch_with_fill_limit(
         two_page,
-        width,
-        ODD_CELL_H,
-    ));
-    relaunch.set_fresh_fill_limit(Some(cranpose_render_wgpu::FreshFillLimit {
-        fills: NonZeroU32::new(2).expect("two fills"),
-        span: Duration::from_millis(500),
-        idle_bytes: 0,
-    }));
-    let device = relaunch.try_device().expect("device").clone();
-    let queue = relaunch.try_queue_for_tests().expect("queue").clone();
-    let (texture, view) = support::swapchain_target(&device, width, ODD_CELL_H);
+        (width, ODD_CELL_H),
+        2,
+        std::time::Duration::from_millis(500),
+    );
     relaunch.scene_mut().describe(eight_page);
-    let started = Instant::now();
-    let mut saw_off_frame_restore = false;
-    let settled_pixels = loop {
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "paced late disk hit never settled"
-        );
-        support::draw_settled(&mut relaunch, |r| {
-            r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
-        })
-        .expect("draw paced late hit");
-        let stats = relaunch.last_frame_stats().expect("stats");
-        if stats.placeholder_draws == 0 {
-            if stats.effect_applies == 0 {
-                saw_off_frame_restore = true;
-            }
-            break support::read_texture(&device, &queue, &texture);
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "poll off-frame restore worker completion in integration test"
-        )]
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let (settled_pixels, total_effect_applies) =
+        draw_until_restored_and_idle(&mut relaunch, &texture, &view, "paced late restore");
     drop(relaunch);
-    assert!(
-        saw_off_frame_restore,
-        "paced late disk hits must restore from the off-frame worker without running shaders"
+    assert_eq!(
+        total_effect_applies, 2,
+        "only the 2 Frame-1 paced fills may run shaders; remaining 6 cards must restore off-frame"
     );
     assert_first_and_last_rows_match(
         "paced late off-frame restore",
@@ -604,8 +642,6 @@ fn assert_worker_spawn_failure_fallback(
     width: u32,
     expected_eight: &[u8],
 ) {
-    use std::{num::NonZeroU32, time::Duration};
-
     let mut relaunch = support::LockedRenderer::beside_locked().expect("GPU required");
     drop(draw_first_relaunch_frame(
         &mut relaunch,
@@ -615,8 +651,8 @@ fn assert_worker_spawn_failure_fallback(
     ));
     let guard = cranpose_render_wgpu::WorkerSpawnFailureGuard::install();
     relaunch.set_fresh_fill_limit(Some(cranpose_render_wgpu::FreshFillLimit {
-        fills: NonZeroU32::new(2).expect("two fills"),
-        span: Duration::from_millis(15),
+        fills: std::num::NonZeroU32::new(2).expect("two fills"),
+        span: std::time::Duration::from_millis(15),
         idle_bytes: 0,
     }));
     let settled = draw_settled_swapchain_page(&mut relaunch, eight_page, width, ODD_CELL_H);
@@ -633,6 +669,60 @@ fn assert_worker_spawn_failure_fallback(
         expected_eight,
         &settled,
     );
+}
+
+#[cfg(feature = "test-support")]
+fn assert_aborted_restore_worker_goes_idle(
+    two_page: &LayerNode,
+    eight_page: &LayerNode,
+    width: u32,
+    expected_eight: &[u8],
+) {
+    use std::time::{Duration, Instant};
+
+    let (mut relaunch, texture, view) =
+        relaunch_with_fill_limit(two_page, (width, ODD_CELL_H), 2, Duration::from_secs(10));
+    let exit_guard = cranpose_render_wgpu::KeptRestoreExitGuard::install();
+    relaunch.scene_mut().describe(eight_page);
+    support::draw_settled(&mut relaunch, |r| {
+        r.render_swapchain_image_for_tests(&texture, &view, 0, 2, false)
+    })
+    .expect("dispatch paced demand to aborting restore worker");
+
+    let wait_abort = Instant::now();
+    while exit_guard.aborted_requests() == 0 {
+        assert!(
+            wait_abort.elapsed() < Duration::from_secs(2),
+            "restore worker never consumed the aborted request"
+        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "wait for background restore worker to exit unanswered"
+        )]
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Switch back to the already-cached two-cell page: once the worker thread
+    // exits unanswered, `in_flight_keys` must clear and the renderer must go idle.
+    relaunch.scene_mut().describe(two_page);
+    drop(draw_until_restored_and_idle(
+        &mut relaunch,
+        &texture,
+        &view,
+        "aborted worker idle",
+    ));
+    drop(exit_guard);
+
+    // Keys released after the worker exit must remain re-demandable and restore cleanly.
+    relaunch.scene_mut().describe(eight_page);
+    let (pixels, recovery_applies) =
+        draw_until_restored_and_idle(&mut relaunch, &texture, &view, "aborted worker recovery");
+    drop(relaunch);
+    assert_eq!(
+        recovery_applies, 0,
+        "released keys must restore from the fresh worker without running shaders"
+    );
+    assert_first_and_last_rows_match("aborted worker recovery", width, expected_eight, &pixels);
 }
 
 #[test]
@@ -682,4 +772,63 @@ fn late_kept_pixel_hits_follow_miss_path_and_recover_from_worker_spawn_failure()
     assert_paced_late_restore(&two_page, &eight_page, width, &expected_eight);
     #[cfg(feature = "test-support")]
     assert_worker_spawn_failure_fallback(&two_page, &eight_page, width, &expected_eight);
+    #[cfg(feature = "test-support")]
+    assert_aborted_restore_worker_goes_idle(&two_page, &eight_page, width, &expected_eight);
+}
+
+#[test]
+fn over_budget_late_kept_pixel_demand_settles_idle_and_restores_all_cards() {
+    const CELL_W: u32 = 1024;
+    const CELL_H: u32 = 512;
+    const COLS: u32 = 2;
+    const ROWS: u32 = 3;
+    const PAGE_W: u32 = CELL_W * COLS;
+    const PAGE_H: u32 = CELL_H * ROWS;
+
+    let _lock = support::gpu_test_lock();
+    let files = crate::pipeline_cache_lifecycle::CacheFiles::new();
+    let cells: Vec<_> = (0..(COLS * ROWS))
+        .map(|slot| {
+            let col = slot % COLS;
+            let row = slot / COLS;
+            gradient_shader_cell(
+                40 + slot,
+                (CELL_W, CELL_H),
+                ((col * CELL_W) as f32, (row * CELL_H) as f32),
+            )
+        })
+        .collect();
+    let large_page = support::page_graph(PAGE_W, PAGE_H, cells);
+    let empty_page = support::page_graph(PAGE_W, PAGE_H, Vec::new());
+
+    let _ref_cache = files.select("kept-over-budget-ref.bin");
+    let expected_large = {
+        let mut reference = support::LockedRenderer::beside_locked().expect("GPU required");
+        let pixels = draw_settled_swapchain_page(&mut reference, &large_page, PAGE_W, PAGE_H);
+        drop(reference);
+        pixels
+    };
+
+    let _cache = files.select("kept-over-budget.bin");
+    seed_kept_cache(&large_page, PAGE_W, PAGE_H, &expected_large);
+
+    // Relaunch: Frame 0 draws an empty page so the 4 MiB launch preload batch
+    // is dropped. Frame 1 then demands 5 late 2 MiB cards (10 MiB > 8 MiB
+    // DEMAND_BATCH_BUDGET) in a single frame under a 10 s fill limit.
+    let (mut relaunch, texture, view) = relaunch_with_fill_limit(
+        &empty_page,
+        (PAGE_W, PAGE_H),
+        1,
+        std::time::Duration::from_secs(10),
+    );
+    relaunch.scene_mut().describe(&large_page);
+    let (pixels, total_effect_applies) =
+        draw_until_restored_and_idle(&mut relaunch, &texture, &view, "over-budget late restore");
+    drop(relaunch);
+
+    assert_eq!(
+        total_effect_applies, 1,
+        "only the 1 synchronous Frame-1 fill may run shaders; the other 5 cards (10 MiB) must restore off-frame across batches"
+    );
+    support::assert_same_bytes("over-budget late restore", PAGE_W, &expected_large, &pixels);
 }

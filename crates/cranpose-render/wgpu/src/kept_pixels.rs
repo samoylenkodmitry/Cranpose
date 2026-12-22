@@ -489,10 +489,11 @@ impl KeptPixels {
         if file.has_ready_entry(key, size, format) {
             return true;
         }
-        let indexed_match = file
-            .index
-            .get(&key)
-            .is_some_and(|indexed| head_matches_target(indexed.head, size, format));
+        let indexed_match = file.format == Some(format)
+            && file
+                .index
+                .get(&key)
+                .is_some_and(|indexed| head_matches_target(indexed.head, size, format));
         if indexed_match
             && file.can_restore_off_frame()
             && !file.in_flight_keys.contains(&key)
@@ -690,9 +691,6 @@ impl KeptPixels {
         if let Some(writer) = file.writer.as_mut() {
             writer.reap_finished();
         }
-        if let Some(worker) = file.restore_worker.as_mut() {
-            worker.reap_finished();
-        }
         if file.in_flight_keys.is_empty() {
             file.restore_worker = None;
         }
@@ -789,7 +787,7 @@ impl KeptFile {
         }
     }
 
-    fn poll_prepared(&mut self) {
+    fn drain_prepared(&mut self) {
         let Some(worker) = &self.restore_worker else {
             return;
         };
@@ -806,6 +804,23 @@ impl KeptFile {
             }
             self.ready_batches.extend(prepared.batches);
             self.ready_direct.extend(prepared.direct);
+        }
+    }
+
+    fn poll_prepared(&mut self) {
+        self.drain_prepared();
+        let worker_idle = match self.restore_worker.as_mut() {
+            Some(worker) => {
+                let _: bool = worker.reap_finished();
+                !worker.is_running()
+            }
+            None => true,
+        };
+        if worker_idle {
+            // Joining a finished worker establishes happens-before with every
+            // message it sent; drain once more before clearing unanswered keys.
+            self.drain_prepared();
+            self.in_flight_keys.clear();
         }
     }
 
@@ -853,8 +868,23 @@ impl KeptFile {
             policy,
             entries,
         };
-        if worker.send(request) {
-            self.in_flight_keys.extend(keys);
+        match worker.try_send(request) {
+            Ok(()) => {
+                self.in_flight_keys.extend(keys);
+            }
+            Err(returned) => {
+                // Any previous worker thread has exited and been joined; drain
+                // its final responses and clear unanswered keys before spawning.
+                self.drain_prepared();
+                self.in_flight_keys.clear();
+                if self
+                    .restore_worker
+                    .as_mut()
+                    .is_some_and(|worker| worker.respawn_and_send(returned))
+                {
+                    self.in_flight_keys.extend(keys);
+                }
+            }
         }
     }
 
