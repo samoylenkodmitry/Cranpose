@@ -25,6 +25,7 @@ impl SubcomposeSlot {
 
 struct MeasuredEntry {
     node_id: NodeId,
+    node_generation: u32,
     measured: MeasuredNode,
     placed: bool,
 }
@@ -55,6 +56,7 @@ impl MeasuredSlots {
         &mut self,
         slot: Option<SubcomposeSlot>,
         child_id: NodeId,
+        node_generation: u32,
         measured: &MeasuredNode,
     ) -> Option<SubcomposeSlot> {
         let assigned = if self.entries.is_empty() {
@@ -63,6 +65,7 @@ impl MeasuredSlots {
             if let Some(slot) = slot
                 && let Some(entry) = self.entries.get_mut(slot.index())
                 && entry.node_id == child_id
+                && entry.node_generation == node_generation
             {
                 entry.measured = *measured;
                 self.last_slot = Some(slot);
@@ -72,6 +75,7 @@ impl MeasuredSlots {
         };
         self.entries.push(MeasuredEntry {
             node_id: child_id,
+            node_generation,
             measured: *measured,
             placed: false,
         });
@@ -79,10 +83,15 @@ impl MeasuredSlots {
         assigned
     }
 
-    pub(crate) fn last_measured(&self, child_id: NodeId) -> Option<MeasuredNode> {
+    pub(crate) fn last_measured(
+        &self,
+        child_id: NodeId,
+        node_generation: u32,
+    ) -> Option<MeasuredNode> {
         let slot = self.last_slot?;
         let entry = self.entries.get(slot.index())?;
-        (entry.node_id == child_id).then_some(entry.measured)
+        (entry.node_id == child_id && entry.node_generation == node_generation)
+            .then_some(entry.measured)
     }
 
     pub(crate) fn has_entries(&self) -> bool {
@@ -93,9 +102,15 @@ impl MeasuredSlots {
         self.placed_count < self.entries.len()
     }
 
-    pub(crate) fn mark_placed(&mut self, slot: SubcomposeSlot, child_id: NodeId) {
+    pub(crate) fn mark_placed(
+        &mut self,
+        slot: SubcomposeSlot,
+        child_id: NodeId,
+        node_generation: u32,
+    ) {
         if let Some(entry) = self.entries.get_mut(slot.index())
             && entry.node_id == child_id
+            && entry.node_generation == node_generation
             && !entry.placed
         {
             entry.placed = true;
@@ -108,32 +123,17 @@ impl MeasuredSlots {
         &mut self,
         slot: Option<SubcomposeSlot>,
         child_id: NodeId,
+        node_generation: u32,
     ) -> Option<&MeasuredNode> {
-        let index = match slot {
-            Some(slot)
-                if self
-                    .entries
-                    .get(slot.index())
-                    .is_some_and(|entry| entry.node_id == child_id) =>
-            {
-                slot.index()
-            }
-            _ => self.find_index(child_id)?,
-        };
-        let entry = self.entries.get_mut(index)?;
+        let entry = self.entries.get_mut(slot?.index())?;
+        if entry.node_id != child_id || entry.node_generation != node_generation {
+            return None;
+        }
         if !entry.placed {
             entry.placed = true;
             self.placed_count += 1;
         }
         Some(&entry.measured)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn find_index(&self, child_id: NodeId) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| entry.node_id == child_id)
     }
 
     // Retains only children measured in this pass that were not placed.

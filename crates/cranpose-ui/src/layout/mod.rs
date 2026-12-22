@@ -1224,36 +1224,6 @@ impl LayoutBuilderState {
         Ok(measured)
     }
 
-    fn measure_layout_node(
-        self: &Rc<Self>,
-        node_id: NodeId,
-        constraints: Constraints,
-        mut query: CacheQuery,
-    ) -> Result<Option<MeasuredNode>, NodeError> {
-        let (applier, measure) = loop {
-            let Ok(mut applier) = self.applier.try_borrow() else {
-                return Ok(None);
-            };
-            match applier.with_node::<LayoutNode, _>(node_id, |node| {
-                self.visit_layout_node(node, constraints, query)
-            }) {
-                Ok(LayoutNodeVisit::Measure(measure)) => break (applier, measure),
-                Ok(LayoutNodeVisit::Cached(measured)) => return Ok(Some(measured)),
-                Ok(LayoutNodeVisit::Keep(node)) => {
-                    drop(applier);
-                    if let Some(kept) = self.keep_measurement(node_id, constraints, node)? {
-                        return Ok(Some(kept));
-                    }
-                    query = CacheQuery::Reuse;
-                }
-                Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
-                Err(err) => return Err(err),
-            }
-        };
-        self.measure_changed_layout_node(applier, node_id, constraints, measure)
-            .map(Some)
-    }
-
     /// The intrinsic size `kind` names of a layout node, through its modifier
     /// chain and measure policy, as Compose computes it: no measure, no
     /// placement, and the node's measurement cache stays as it was. `None`
@@ -1327,6 +1297,7 @@ impl LayoutBuilderState {
             parts,
             ignores_child_sizes,
         } = node;
+        let start_revision = parts.cache().revision();
         let mut next_state = 0;
         let kept = self.remeasure_changed_children(
             node_id,
@@ -1336,6 +1307,10 @@ impl LayoutBuilderState {
             |child_id| self.layout_child_change(parts.runtime_state(), &mut next_state, child_id),
             |_| {},
         )?;
+        let cache = parts.cache();
+        if cache.revision() != start_revision || !cache.has_measurement() {
+            return Ok(None);
+        }
         let Some(KeptChildren {
             measured: kept,
             resized,
@@ -1343,7 +1318,6 @@ impl LayoutBuilderState {
         else {
             return Ok(None);
         };
-        let cache = parts.cache();
         if resized {
             cache.store_resized_measurement(constraints, kept);
         } else {

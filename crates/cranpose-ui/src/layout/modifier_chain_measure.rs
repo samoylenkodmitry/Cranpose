@@ -7,8 +7,8 @@ use cranpose_core::{Applier, ApplierGuard, MemoryApplier, NodeError, NodeId};
 use cranpose_ui_layout::{Constraints, MeasurableList, Measurables, Placement};
 
 use super::{
-    LayoutBuilderState, LayoutNodeContext, LayoutNodeMeasure, LayoutRuntimeState, MeasuredNode,
-    ModifierChainInputs,
+    CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeMeasure, LayoutNodeVisit,
+    LayoutRuntimeState, MeasuredNode, ModifierChainInputs,
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     inherited_alignment_lines,
     layout_child_measurable::ChildMeasurableList,
@@ -41,11 +41,61 @@ impl ModifierChainMeasurement {
     }
 }
 
+pub(super) enum ChangedLayoutMeasure {
+    Done(MeasuredNode),
+    Retry(MeasuredNode),
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the chain measure in its file"
 )]
 impl LayoutBuilderState {
+    pub(super) fn measure_layout_node(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        constraints: Constraints,
+        mut query: CacheQuery,
+    ) -> Result<Option<MeasuredNode>, NodeError> {
+        let mut retried = false;
+        loop {
+            let Ok(mut applier) = self.applier.try_borrow() else {
+                return Ok(None);
+            };
+            match applier.with_node::<LayoutNode, _>(node_id, |node| {
+                self.visit_layout_node(node, constraints, query)
+            }) {
+                Ok(LayoutNodeVisit::Measure(measure)) => {
+                    match self.measure_changed_layout_node(
+                        applier,
+                        node_id,
+                        constraints,
+                        measure,
+                    )? {
+                        ChangedLayoutMeasure::Done(measured) => return Ok(Some(measured)),
+                        ChangedLayoutMeasure::Retry(measured) => {
+                            if retried {
+                                return Ok(Some(measured));
+                            }
+                            retried = true;
+                            query = CacheQuery::Reuse;
+                        }
+                    }
+                }
+                Ok(LayoutNodeVisit::Cached(measured)) => return Ok(Some(measured)),
+                Ok(LayoutNodeVisit::Keep(node)) => {
+                    drop(applier);
+                    if let Some(kept) = self.keep_measurement(node_id, constraints, node)? {
+                        return Ok(Some(kept));
+                    }
+                    query = CacheQuery::Reuse;
+                }
+                Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
     // Measures a layout node that `visit_layout_node` found changed, through
     // its modifier chain and measure policy, and stores the measurement in
     // the node's parts. Out of line: a kept or cached node, which most visits
@@ -61,10 +111,19 @@ impl LayoutBuilderState {
             chain,
             pools,
         }: LayoutNodeMeasure<'_>,
-    ) -> Result<MeasuredNode, NodeError> {
-        let measurement =
-            self.run_layout_node_measure(applier, (node_id, &parts), chain, constraints, pools)?;
+    ) -> Result<ChangedLayoutMeasure, NodeError> {
+        let start_revision = parts.cache().revision();
+        let (invalidated, measurement) = self.run_layout_node_measure(
+            applier,
+            (node_id, &parts, start_revision),
+            chain,
+            constraints,
+            pools,
+        )?;
         let measured = measurement.measured_node();
+        if invalidated {
+            return Ok(ChangedLayoutMeasure::Retry(measured));
+        }
 
         // The node's parts hold all its measure writes: no lookup of it.
         let layout_state = parts.layout_state();
@@ -82,17 +141,17 @@ impl LayoutBuilderState {
         );
         cache.clear_measure_and_layout_dirt();
         self.mark_invalidations(node_id, measurement.invalidations);
-        Ok(measured)
+        Ok(ChangedLayoutMeasure::Done(measured))
     }
 
     fn run_layout_node_measure(
         self: &Rc<Self>,
         mut applier: ApplierGuard<'_, MemoryApplier>,
-        (node_id, parts): (NodeId, &Rc<LayoutParts>),
+        (node_id, parts, start_revision): (NodeId, &Rc<LayoutParts>, u32),
         chain: ModifierChainInputs,
         constraints: Constraints,
         mut pools: Option<super::VecPools<'_>>,
-    ) -> Result<ModifierChainMeasurement, NodeError> {
+    ) -> Result<(bool, ModifierChainMeasurement), NodeError> {
         let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
         let _child_errors = if let Some(pools) = pools.as_ref() {
             let child_errors = self.child_error.enter();
@@ -135,6 +194,12 @@ impl LayoutBuilderState {
             }
             return Err(err);
         }
+        if parts.cache().revision() != start_revision {
+            for child in runtime_state.child_states().iter() {
+                child.record().set_measured_this_pass(false);
+            }
+            return Ok((true, measurement));
+        }
         runtime_state.coordinator_chain.note_measured_geometry(
             prev_geometry,
             (measurement.size, measurement.content_offset),
@@ -149,7 +214,7 @@ impl LayoutBuilderState {
                 placement_indices,
             );
         }
-        Ok(measurement)
+        Ok((false, measurement))
     }
 
     fn measure_chain_from_parts(
