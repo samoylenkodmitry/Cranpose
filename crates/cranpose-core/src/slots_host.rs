@@ -28,6 +28,14 @@ pub(crate) enum PassCompactionMode {
     Defer,
 }
 
+// Out of line: only a pass that removed much of the table leaves storage to
+// give back.
+#[inline(never)]
+fn compact_storage(table: &mut SlotTable, lifecycle: &mut slot::SlotLifecycleCoordinator) {
+    table.compact_storage();
+    lifecycle.compact_storage();
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SlotPassOutcome(u8);
 
@@ -727,8 +735,7 @@ impl SlotsHost {
             "pending drops must be flushed before pass cleanup"
         );
         if outcome.compacted() {
-            table.compact_storage();
-            lifecycle.compact_storage();
+            compact_storage(table, lifecycle);
         } else if outcome.trim_growth_slack() {
             table.trim_growth_slack();
         }

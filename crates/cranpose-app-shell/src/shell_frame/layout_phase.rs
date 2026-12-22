@@ -104,10 +104,21 @@ where
             return;
         }
 
-        let Some(root) = self.app.composition.root() else {
-            self.reset_layout_snapshots();
-            return;
-        };
+        match self.app.composition.root() {
+            Some(root) => self.lay_out_tree(
+                root,
+                has_scoped_repasses,
+                global_layout_invalidation || force_layout_pass,
+            ),
+            None => self.reset_layout_snapshots(),
+        }
+    }
+
+    // Lays out the tree of `root`: whole when `global`, else what asked for
+    // a layout. Out of line: a phase that finds nothing to lay out ends
+    // before this.
+    #[inline(never)]
+    fn lay_out_tree(&mut self, root: NodeId, has_scoped_repasses: bool, global: bool) {
         let viewport_size = self.surfaces[0].viewport_size();
         // Content that a measure composes, as `BoxWithConstraints` composes
         // its content, composes across frames on the frame's budget.
@@ -155,11 +166,7 @@ where
         match measured {
             Ok(_measurements) => {
                 self.forget_frame_snapshots();
-                self.record_layout_scene_nodes(
-                    global_layout_invalidation || force_layout_pass,
-                    has_scoped_repasses,
-                    suppressed_noted,
-                );
+                self.record_layout_scene_nodes(global, has_scoped_repasses, suppressed_noted);
             }
             Err(err) => {
                 log::error!("failed to compute layout: {err}");

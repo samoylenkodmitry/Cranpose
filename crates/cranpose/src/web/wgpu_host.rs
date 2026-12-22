@@ -303,6 +303,21 @@ async fn probe_atlas_viewport_bounds(
     if backend != wgpu::Backend::BrowserWebGpu {
         return AtlasViewportBounds::FixedLimit;
     }
+    let (probe, scope) = encode_viewport_probe(device);
+    let error = scope.pop().await;
+    probe.destroy();
+    if error.is_none() {
+        AtlasViewportBounds::FixedLimit
+    } else {
+        AtlasViewportBounds::WithinTarget
+    }
+}
+
+// Encodes a pass whose viewport is larger than its target, which it gives
+// back with the scope that holds its error. Out of line: a WebGL2 page
+// probes nothing.
+#[inline(never)]
+fn encode_viewport_probe(device: &wgpu::Device) -> (wgpu::Texture, wgpu::ErrorScopeGuard) {
     let probe = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Cranpose Viewport Probe"),
         size: wgpu::Extent3d {
@@ -343,13 +358,7 @@ async fn probe_atlas_viewport_bounds(
         pass.set_viewport(0.0, 0.0, 2.0, 2.0, 0.0, 1.0);
     }
     let _ = encoder.finish();
-    let error = scope.pop().await;
-    probe.destroy();
-    if error.is_none() {
-        AtlasViewportBounds::FixedLimit
-    } else {
-        AtlasViewportBounds::WithinTarget
-    }
+    (probe, scope)
 }
 
 // Turns the liquid glass material folds on when the page runs on a phone or

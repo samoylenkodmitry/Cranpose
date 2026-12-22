@@ -147,59 +147,7 @@ where
                     let mut holder = Holder::default();
                     loop {
                         let event = await_scope.await_pointer_event().await;
-
-                        if !holder.admits(&event) {
-                            continue;
-                        }
-
-                        if event.is_consumed() {
-                            if matches!(
-                                event.kind,
-                                PointerEventKind::Down
-                                    | PointerEventKind::Move
-                                    | PointerEventKind::Up
-                                    | PointerEventKind::Cancel
-                            ) {
-                                detector.on_cancel();
-                            }
-                            continue;
-                        }
-
-                        if let Some(ref guard) = guard
-                            && !guard()
-                        {
-                            if matches!(event.kind, PointerEventKind::Up | PointerEventKind::Cancel)
-                            {
-                                detector.on_cancel();
-                            }
-                            continue;
-                        }
-
-                        let should_consume = match event.kind {
-                            PointerEventKind::Down => detector.on_down(&event),
-                            PointerEventKind::Move => {
-                                detector.on_move(event.position, event.buttons, &event)
-                            }
-                            PointerEventKind::Up => detector.on_up(&event),
-                            PointerEventKind::Cancel => detector.on_cancel(),
-                            PointerEventKind::Scroll => detector.on_scroll(
-                                if axis.is_vertical() {
-                                    event.scroll_delta.y
-                                } else {
-                                    event.scroll_delta.x
-                                },
-                                &event,
-                            ),
-                            PointerEventKind::Zoom
-                            | PointerEventKind::RotaryScrollPre
-                            | PointerEventKind::RotaryScroll
-                            | PointerEventKind::Enter
-                            | PointerEventKind::Exit
-                            | PointerEventKind::ButtonDown(_)
-                            | PointerEventKind::ButtonUp(_) => false,
-                        };
-
-                        if should_consume {
+                        if holder.admits(&event) && detector.takes(&event, axis, guard.as_deref()) {
                             event.consume();
                         }
                     }
@@ -216,6 +164,52 @@ fn claim_scroll_pointer(node_id: Option<cranpose_core::NodeId>, pointer: Pointer
 }
 
 impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
+    // Feeds `event` to the gesture along `axis` while `guard` lets it scroll,
+    // and says whether the gesture takes it. Out of line: the input that
+    // awaits events also starts and ends without one.
+    #[inline(never)]
+    fn takes(&self, event: &PointerEvent, axis: Axis, guard: Option<&dyn Fn() -> bool>) -> bool {
+        if event.is_consumed() {
+            if matches!(
+                event.kind,
+                PointerEventKind::Down
+                    | PointerEventKind::Move
+                    | PointerEventKind::Up
+                    | PointerEventKind::Cancel
+            ) {
+                self.on_cancel();
+            }
+            return false;
+        }
+        if guard.is_some_and(|guard| !guard()) {
+            if matches!(event.kind, PointerEventKind::Up | PointerEventKind::Cancel) {
+                self.on_cancel();
+            }
+            return false;
+        }
+        match event.kind {
+            PointerEventKind::Down => self.on_down(event),
+            PointerEventKind::Move => self.on_move(event.position, event.buttons, event),
+            PointerEventKind::Up => self.on_up(event),
+            PointerEventKind::Cancel => self.on_cancel(),
+            PointerEventKind::Scroll => {
+                let delta = if axis.is_vertical() {
+                    event.scroll_delta.y
+                } else {
+                    event.scroll_delta.x
+                };
+                self.on_scroll(delta, event)
+            }
+            PointerEventKind::Zoom
+            | PointerEventKind::RotaryScrollPre
+            | PointerEventKind::RotaryScroll
+            | PointerEventKind::Enter
+            | PointerEventKind::Exit
+            | PointerEventKind::ButtonDown(_)
+            | PointerEventKind::ButtonUp(_) => false,
+        }
+    }
+
     pub(super) fn claim_pointer(&self, pointer: PointerId) {
         claim_scroll_pointer(self.node_id.get(), pointer);
     }

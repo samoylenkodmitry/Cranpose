@@ -32,13 +32,21 @@ impl InvalidScopes {
 
     pub(super) fn take(&self) -> Option<Vec<RecomposeScope>> {
         // An empty queue keeps its storage for the next invalidation.
-        let mut pending = {
+        let pending = {
             let mut queue = self.queue.borrow_mut();
             if queue.is_empty() {
                 return None;
             }
             std::mem::take(&mut *queue)
         };
+        self.live(pending)
+    }
+
+    // The scopes of `pending` that are still to recompose, ancestors first.
+    // Out of line: a composition also asks for them once after the last one,
+    // when none is left.
+    #[inline(never)]
+    fn live(&self, mut pending: Vec<Weak<RecomposeScopeInner>>) -> Option<Vec<RecomposeScope>> {
         let mut scopes = std::mem::take(&mut *self.spare.borrow_mut());
         scopes.extend(
             pending

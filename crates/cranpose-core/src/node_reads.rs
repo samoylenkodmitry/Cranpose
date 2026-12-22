@@ -177,10 +177,16 @@ impl NodeReads {
         for node in self.ran_again.borrow_mut().drain(..) {
             self.forget(node);
         }
-        let mut seen = self.seen.borrow_mut();
-        if seen.is_empty() {
-            return;
+        if !self.seen.borrow().is_empty() {
+            self.index_seen();
         }
+    }
+
+    // Out of line: few nodes read a state while they are measured or drawn,
+    // and every pass ends with the check before this.
+    #[inline(never)]
+    fn index_seen(&self) {
+        let mut seen = self.seen.borrow_mut();
         // A node that reads one state again and again notes it once.
         seen.dedup();
         {

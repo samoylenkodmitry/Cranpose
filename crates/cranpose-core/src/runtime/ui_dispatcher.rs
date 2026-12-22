@@ -57,7 +57,9 @@ impl UiDispatcherInner {
         }
     }
 
-    // Whether a message was there.
+    // Whether a message was there. Out of line: only work of other threads
+    // sends messages, and every pass drains more than once.
+    #[inline(never)]
     pub(super) fn run_messages(
         &self,
         messages: &mpsc::Receiver<UiMessage>,

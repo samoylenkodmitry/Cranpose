@@ -37,27 +37,34 @@ fn resolve_infallible_slot_binding_slow(
         log::error!(
             "runtime state is already bound to a different live applier; isolating with fresh slots and state"
         );
-        let isolated_state = Rc::new(ComposerRuntimeState::default());
-        if let Err(err) = isolated_state.try_bind_applier_host(applier, "Composer::new") {
-            log::error!("failed to bind applier host: {err}");
-        }
+        let isolated_state = fresh_state_for(applier);
         let isolated_slots = Rc::new(SlotsHost::new(SlotTable::new()));
         isolated_state.bind_slots_host(&isolated_slots);
         return (isolated_state, isolated_slots);
     }
-    if shared_state.was_bound_to_dead_applier() {
-        let fresh_state = Rc::new(ComposerRuntimeState::default());
-        if let Err(err) = fresh_state.try_bind_applier_host(applier, "Composer::new") {
-            log::error!("failed to bind applier host: {err}");
-        }
-        let bound_slots = bind_slots_host_to_runtime_state(&fresh_state, &slots);
-        return (fresh_state, bound_slots);
-    }
-    if let Err(err) = shared_state.try_bind_applier_host(applier, "Composer::new") {
-        log::error!("failed to bind applier host: {err}");
-    }
+    let shared_state = if shared_state.was_bound_to_dead_applier() {
+        fresh_state_for(applier)
+    } else {
+        bind_applier(&shared_state, applier);
+        shared_state
+    };
     let bound_slots = bind_slots_host_to_runtime_state(&shared_state, &slots);
     (shared_state, bound_slots)
+}
+
+// Out of line: only a composer whose state another applier holds, or a dead
+// one held, starts from a fresh state.
+#[inline(never)]
+fn fresh_state_for(applier: &Rc<dyn ApplierHost>) -> Rc<ComposerRuntimeState> {
+    let state = Rc::new(ComposerRuntimeState::default());
+    bind_applier(&state, applier);
+    state
+}
+
+fn bind_applier(state: &ComposerRuntimeState, applier: &Rc<dyn ApplierHost>) {
+    if let Err(err) = state.try_bind_applier_host(applier, "Composer::new") {
+        log::error!("failed to bind applier host: {err}");
+    }
 }
 
 pub(super) fn resolve_fallible_slot_state(

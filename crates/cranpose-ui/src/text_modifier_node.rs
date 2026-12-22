@@ -430,10 +430,21 @@ impl TextModifierNode {
             }
             return;
         }
-        let packed = pack_text_state(text, normalized, density);
         if !shared_style {
             self.style = Arc::clone(style);
         }
+        self.replace_text(text, normalized, density);
+    }
+
+    // Out of line: most elements give a text what it shows already.
+    #[inline(never)]
+    fn replace_text(
+        &mut self,
+        text: AnnotatedString,
+        options: TextLayoutOptions,
+        density: Density,
+    ) {
+        let packed = pack_text_state(text, options, density);
         let replaced = self.annotated_text();
         self.with_cache(|cache| self.preserve_inline_measured_widths(cache));
         self.text = packed.content;

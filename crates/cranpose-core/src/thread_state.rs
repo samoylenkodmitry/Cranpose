@@ -480,9 +480,14 @@ pub(crate) fn watch_thread_exit() {
 }
 
 pub(crate) fn release_when_idle() {
-    if !CELLS.with(|cells| cells.thread_exiting.get()) {
-        return;
+    if CELLS.with(|cells| cells.thread_exiting.get()) {
+        release_at_exit();
     }
+}
+
+// Out of line: a thread exits once, and the check before this runs on every pass.
+#[inline(never)]
+fn release_at_exit() {
     let Some(runtimes) = RUNTIMES
         .try_with(|state| (!state.has_live_runtime()).then(|| state.release()))
         .ok()
