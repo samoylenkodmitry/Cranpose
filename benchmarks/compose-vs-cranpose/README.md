@@ -839,7 +839,7 @@ checks the redraw rate with the pointer resting over the probe on the benchmark 
 | `zgui` | `zgui-app`: zgui's elements under a CSS style sheet, with signals, on wgpu and Vello, pinned to a commit |
 | `floem` | `floem-app`: Floem's views over its signals, drawn by Vello on wgpu |
 | `fyne` | `fyne-app`: Fyne on OpenGL, canvas objects the app places itself |
-| `skjar` | `skjar-app`: Skjár, a toolkit for Odin, on Vulkan; Skjár's own Rust adapter of the native-canvas scenes (its `bench/cranpose`, at the commit `skjar-app/build.sh` pins) draws them as instanced quads in one draw call; Linux only |
+| `skjar` | `skjar-app`: Skjár, a toolkit for Odin, on Vulkan, pinned to a commit in `skjar-app/build.sh`; `skjar-app/scenes` draws the native-canvas scenes and the still wall through `skjar-app/main.odin` as instanced quads in one draw call; Linux only |
 
 What each framework lacks and how its app does without:
 
