@@ -37,7 +37,7 @@ jobs:
   web:
     name: web demo in Chromium and Firefox (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'web' }}
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 60
     defaults:
       run:
@@ -121,7 +121,7 @@ jobs:
   linux-desktop:
     name: desktop demo accessibility (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'linux' }}
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: [self-hosted, Linux, cranpose-night]
     timeout-minutes: 40
     defaults:
       run:

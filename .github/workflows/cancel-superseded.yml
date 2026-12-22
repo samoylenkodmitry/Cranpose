@@ -14,22 +14,30 @@ name: Cancel superseded runs
 # under `pull_request: [closed]` without relying on `pull_request_target` (which
 # GitHub blocks by default on public repositories), and the job checks out only
 # the base branch's own script.
+#
+# A push to main has the other half of that problem. A run on main finishes, so
+# that quick merges cannot keep main without a verdict, and the newest merge
+# waits behind it. When two merges land within minutes, the first run is the one
+# nobody needs: the push cancels it while it is young
+# (`scripts/ci/cancel_young_main_runs.sh`).
 on:
   pull_request:
     types: [closed]
+  push:
+    branches: ["main"]
 
 permissions:
   actions: write
   contents: read
 
 concurrency:
-  group: cancel-superseded-${{ github.event.pull_request.number }}
+  group: cancel-superseded-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: false
 
 jobs:
   cancel:
     name: free the runners a closed pull request still holds
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -44,3 +52,17 @@ jobs:
           REPO: ${{ github.repository }}
           CURRENT_RUN_ID: ${{ github.run_id }}
         run: bash scripts/ci/cancel_pr_runs.sh --repo "$REPO" --head-sha "$HEAD_SHA" --exclude-run-id "$CURRENT_RUN_ID"
+
+  replace-on-main:
+    name: replace main's young runs with this push
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cancel the older runs that have worked for under ten minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/cancel_young_main_runs.sh --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"

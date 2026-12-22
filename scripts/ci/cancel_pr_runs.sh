@@ -76,16 +76,4 @@ if [ -z "$ids" ]; then
   exit 0
 fi
 
-failed=0
-while IFS= read -r id; do
-  [ -n "$id" ] || continue
-  echo "cancel_pr_runs: cancelling run $id"
-  if ! gh api -X POST "repos/$repo/actions/runs/$id/cancel"; then
-    echo "cancel_pr_runs: could not cancel run $id" >&2
-    failed=1
-  fi
-done <<EOF
-$ids
-EOF
-
-exit "$failed"
+printf '%s\n' "$ids" | "$(dirname "${BASH_SOURCE[0]}")/cancel_runs.sh" "$repo"
