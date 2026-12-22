@@ -1,14 +1,16 @@
 //! The motion after the release of a scroller's drag: a fling or a settle.
 
+use std::rc::Rc;
+
 use cranpose_core::current_runtime_handle;
-use cranpose_foundation::{MAX_FLING_VELOCITY, PointerEvent, ScrollId};
+use cranpose_foundation::{MAX_FLING_VELOCITY, PointerEvent, ScrollId, ScrollStop};
 
 use super::{
-    FlingAnimation, MIN_FLING_VELOCITY, ScrollGestureDetector, ScrollMotionContext, ScrollTarget,
+    FlingAnimation, MIN_FLING_VELOCITY, ScrollGestureDetector, ScrollMotionContext,
     SettleAnimation, SpringParams, fling_rest_position, set_last_fling_velocity,
 };
 
-impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
+impl ScrollGestureDetector {
     pub(super) fn on_up(&self, event: &PointerEvent) -> bool {
         self.finish_gesture(self.scroll_target.allows_fling().then_some(event))
     }
@@ -133,10 +135,10 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
             move || fling.cancel()
         });
         self.motion_context.set_active(true);
-        let scroll_target = self.scroll_target.clone();
+        let scroll_target = Rc::clone(&self.scroll_target);
         let motion_context = self.motion_context.clone();
         let initial_value = scroll_target.current_offset();
-        let scroll_target_for_fling = scroll_target.clone();
+        let scroll_target_for_fling = Rc::clone(&scroll_target);
         let detector_for_end = self.clone_for_watcher();
         let overscroll_for_fling = self.overscroll.clone();
 
@@ -182,8 +184,8 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
             move || settle.cancel()
         });
         self.motion_context.set_active(true);
-        let scroll_target_for_settle = self.scroll_target.clone();
-        let scroll_target_for_end = self.scroll_target.clone();
+        let scroll_target_for_settle = Rc::clone(&self.scroll_target);
+        let scroll_target_for_end = Rc::clone(&self.scroll_target);
         let detector_for_end = self.clone_for_watcher();
         let motion_context = self.motion_context.clone();
         settle.start_settle(
@@ -210,10 +212,10 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
     // jump or a press then stops it as it stops an animation.
     fn hold_running_scroll(&self, cancel: impl FnOnce() + 'static) -> Option<ScrollId> {
         let detector = self.clone_for_watcher();
-        self.scroll_target.start_scroll(move || {
+        self.scroll_target.start_scroll(ScrollStop::from(move || {
             cancel();
             detector.update_motion_active(&detector.motion_context);
-        })
+        }))
     }
 
     // Lets go of the running scroll `id` that a motion held, once it ended.

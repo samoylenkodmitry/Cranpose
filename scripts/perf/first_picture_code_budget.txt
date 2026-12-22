@@ -5,4 +5,4 @@
 # on the page it measured. The check allows 1% for what an unrelated change
 # moves between functions. Lower a value that fell; never raise one.
 functions 3553
-bytes 2636513
+bytes 2633918

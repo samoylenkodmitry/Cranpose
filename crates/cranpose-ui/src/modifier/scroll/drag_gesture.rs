@@ -8,8 +8,12 @@ use cranpose_foundation::{PointerEvent, PointerId};
 use cranpose_ui_layout::Axis;
 
 use super::{
-    Modifier, NestedTarget, PointerEventKind, ScrollGestureDetector, ScrollGestureState,
-    ScrollMotionContext, ScrollTarget,
+    Modifier, PointerEventKind, ScrollGestureDetector, ScrollGestureState, ScrollMotionContext,
+    scroll_target::{NestedTarget, ScrollTarget},
+};
+use crate::{
+    modifier::PointerInputScope,
+    nested_scroll::{NestedScrollParent, current_nested_scroll_parent},
 };
 
 // The first pointer that goes down holds the gesture, and the others pass by until it lifts: a
@@ -33,7 +37,7 @@ impl Holder {
     }
 }
 
-pub(super) struct DragGesture<S: ScrollTarget> {
+pub(super) struct DragGesture<S> {
     pub(super) target: S,
     pub(super) axis: Axis,
     pub(super) reverse_input: bool,
@@ -41,13 +45,13 @@ pub(super) struct DragGesture<S: ScrollTarget> {
     pub(super) guard: Option<Rc<dyn Fn() -> bool>>,
 }
 
-struct ScrollGestureLifetime<S: ScrollTarget> {
+struct ScrollGestureLifetime {
     gesture_state: Rc<RefCell<ScrollGestureState>>,
-    target: S,
+    target: Rc<dyn ScrollTarget>,
     motion_context: ScrollMotionContext,
 }
 
-impl<S: ScrollTarget> Drop for ScrollGestureLifetime<S> {
+impl Drop for ScrollGestureLifetime {
     fn drop(&mut self) {
         let state = std::mem::replace(
             &mut *self.gesture_state.borrow_mut(),
@@ -80,39 +84,30 @@ impl<S: ScrollTarget> Drop for ScrollGestureLifetime<S> {
 pub(super) fn nested_drag_gesture_input<K, S>(key: K, gesture: DragGesture<S>) -> Modifier
 where
     K: std::hash::Hash + 'static,
-    S: ScrollTarget + 'static,
+    S: ScrollTarget + Clone + 'static,
 {
-    let Some(parent) = crate::nested_scroll::current_nested_scroll_parent() else {
-        return drag_gesture_input(key, gesture);
-    };
-    let DragGesture {
-        target,
-        axis,
-        reverse_input,
-        motion_context,
-        guard,
-    } = gesture;
-    let identity = parent.identity();
-    drag_gesture_input(
-        (key, identity),
-        DragGesture {
-            target: NestedTarget {
-                target,
-                parent,
-                axis,
-            },
-            axis,
-            reverse_input,
-            motion_context,
-            guard,
-        },
-    )
+    match current_nested_scroll_parent() {
+        Some(parent) => gesture_input((key, parent.identity()), gesture, Some(parent)),
+        None => gesture_input(key, gesture, None),
+    }
 }
 
 pub(super) fn drag_gesture_input<K, S>(key: K, gesture: DragGesture<S>) -> Modifier
 where
     K: std::hash::Hash + 'static,
-    S: ScrollTarget + 'static,
+    S: ScrollTarget + Clone + 'static,
+{
+    gesture_input(key, gesture, None)
+}
+
+fn gesture_input<K, S>(
+    key: K,
+    gesture: DragGesture<S>,
+    parent: Option<NestedScrollParent>,
+) -> Modifier
+where
+    K: std::hash::Hash + 'static,
+    S: ScrollTarget + Clone + 'static,
 {
     let DragGesture {
         target,
@@ -121,40 +116,70 @@ where
         motion_context,
         guard,
     } = gesture;
-
     Modifier::empty().pointer_input(key, move |scope| {
-        let gesture_state = Rc::new(RefCell::new(ScrollGestureState::default()));
-        let detector = ScrollGestureDetector::new(
-            Rc::clone(&gesture_state),
-            target.clone(),
+        let gesture = DragGesture {
+            target: Rc::new(target.clone()) as Rc<dyn ScrollTarget>,
             axis,
             reverse_input,
-            motion_context.overscroll(),
-            motion_context.clone(),
-            scope.node_id(),
-        );
-        let guard = guard.clone();
-        let lifetime = ScrollGestureLifetime {
-            gesture_state: Rc::clone(&gesture_state),
-            target: target.clone(),
             motion_context: motion_context.clone(),
+            guard: guard.clone(),
         };
-
-        async move {
-            let _lifetime = lifetime;
-            scope
-                .await_pointer_event_scope(|await_scope| async move {
-                    let mut holder = Holder::default();
-                    loop {
-                        let event = await_scope.await_pointer_event().await;
-                        if holder.admits(&event) && detector.takes(&event, axis, guard.as_deref()) {
-                            event.consume();
-                        }
-                    }
-                })
-                .await;
-        }
+        run_drag_gesture(scope, gesture, parent.clone())
     })
+}
+
+// Feeds the pointer events of `scope` to the detector of `gesture`, inside the
+// nested scroll containers of `parent`.
+fn run_drag_gesture(
+    scope: PointerInputScope,
+    gesture: DragGesture<Rc<dyn ScrollTarget>>,
+    parent: Option<NestedScrollParent>,
+) -> impl Future<Output = ()> {
+    let DragGesture {
+        target,
+        axis,
+        reverse_input,
+        motion_context,
+        guard,
+    } = gesture;
+    let target = match parent {
+        Some(parent) => Rc::new(NestedTarget {
+            target,
+            parent,
+            axis,
+        }),
+        None => target,
+    };
+    let gesture_state = Rc::new(RefCell::new(ScrollGestureState::default()));
+    let detector = ScrollGestureDetector::new(
+        Rc::clone(&gesture_state),
+        Rc::clone(&target),
+        axis,
+        reverse_input,
+        motion_context.overscroll(),
+        motion_context.clone(),
+        scope.node_id(),
+    );
+    let lifetime = ScrollGestureLifetime {
+        gesture_state,
+        target,
+        motion_context,
+    };
+
+    async move {
+        let _lifetime = lifetime;
+        scope
+            .await_pointer_event_scope(|await_scope| async move {
+                let mut holder = Holder::default();
+                loop {
+                    let event = await_scope.await_pointer_event().await;
+                    if holder.admits(&event) && detector.takes(&event, axis, guard.as_deref()) {
+                        event.consume();
+                    }
+                }
+            })
+            .await;
+    }
 }
 
 fn claim_scroll_pointer(node_id: Option<cranpose_core::NodeId>, pointer: PointerId) {
@@ -163,7 +188,7 @@ fn claim_scroll_pointer(node_id: Option<cranpose_core::NodeId>, pointer: Pointer
     }
 }
 
-impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
+impl ScrollGestureDetector {
     // Feeds `event` to the gesture along `axis` while `guard` lets it scroll,
     // and says whether the gesture takes it. Out of line: the input that
     // awaits events also starts and ends without one.
