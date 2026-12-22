@@ -310,7 +310,8 @@ impl WebGpuError for CreateShaderModuleError {
 
 /// Why no module came of code in a backend's own language. It names no error
 /// of naga, which never reads such code.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreatePassthroughShaderModuleError {
     #[error("Failed to generate the backend-specific code")]
@@ -502,7 +503,8 @@ pub struct ProgrammableStageDescriptor<'a, SM = Arc<ShaderModule>> {
     pub zero_initialize_workgroup_memory: bool,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreatePipelineError {
     #[error(transparent)]
@@ -580,7 +582,8 @@ impl CreatePipelineError {
 /// Number of implicit bind groups derived at pipeline creation.
 pub type ImplicitBindGroupCount = u8;
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ImplicitLayoutError {
     #[error(transparent)]
@@ -762,7 +765,8 @@ impl ComputePipeline {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreatePipelineCacheError {
     #[error(transparent)]
@@ -1106,7 +1110,8 @@ pub struct PipelineCacheDescriptor<'a> {
     pub fallback: bool,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ColorStateError {
     #[error("Format {0:?} is not renderable")]
@@ -1145,7 +1150,8 @@ pub enum ColorStateError {
     OutputNotPresent,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum DepthStencilStateError {
     #[error("Format {0:?} is not renderable")]
@@ -1169,7 +1175,8 @@ pub enum DepthStencilStateError {
 /// Errors specific to render pipeline creation.
 ///
 /// These are usually returned as [`CreatePipelineError::Render`].
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum RenderError {
     #[error(transparent)]

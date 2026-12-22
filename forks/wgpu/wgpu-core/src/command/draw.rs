@@ -20,7 +20,8 @@ use crate::{
 };
 
 /// Error validating a draw call.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum DrawError {
     #[error("Blend constant needs to be set")]
@@ -88,7 +89,8 @@ impl WebGpuError for DrawError {
 
 /// Error encountered when encoding a render command.
 /// This is the shared error set between render bundles and passes.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum RenderCommandError {
     #[error(transparent)]

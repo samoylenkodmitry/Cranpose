@@ -21,7 +21,8 @@ mod utils;
 pub(crate) use dispatch::Dispatch;
 pub(crate) use draw::{Draw, DrawBatcher, DrawResources};
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 enum CreateIndirectValidationPipelineError {
     #[error(transparent)]

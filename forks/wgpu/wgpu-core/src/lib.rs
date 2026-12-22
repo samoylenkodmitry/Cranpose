@@ -67,6 +67,9 @@ extern crate std;
 extern crate wgpu_hal as hal;
 extern crate wgpu_types as wgt;
 
+#[macro_use]
+mod error_debug;
+
 mod as_hal;
 pub mod binding_model;
 pub mod command;

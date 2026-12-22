@@ -1114,6 +1114,8 @@ pub struct Adapter {
 impl Adapter {
     pub(crate) fn new(mut raw: hal::DynExposedAdapter, instance: Arc<Instance>) -> Arc<Self> {
         raw.features = crate::ray_tracing::buildable_features(raw.features);
+        #[cfg(webgl)]
+        crate::device::webgl_lacks::take_from(&mut raw);
         Arc::new(Self {
             raw,
             instance,
@@ -1439,7 +1441,8 @@ impl Drop for Adapter {
 crate::impl_resource_type!(Adapter);
 crate::impl_storage_item!(Adapter);
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum GetSurfaceSupportError {
     #[error("Surface is not supported for the specified backend {0}")]
@@ -1469,7 +1472,8 @@ pub enum RequestDeviceError {
     AdapterConsumed,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateSurfaceError {
     #[error("The backend {0} was not enabled on the instance.")]

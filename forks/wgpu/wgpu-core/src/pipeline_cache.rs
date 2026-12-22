@@ -6,7 +6,8 @@ use wgt::{
 
 pub const HEADER_LENGTH: usize = size_of::<PipelineCacheHeader>();
 
-#[derive(Debug, PartialEq, Eq, Clone, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(PartialEq, Eq, Clone, Error)]
 #[non_exhaustive]
 pub enum PipelineCacheValidationError {
     #[error("The pipeline cache data was truncated")]

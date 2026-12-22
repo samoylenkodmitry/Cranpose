@@ -704,7 +704,8 @@ impl Drop for PendingWrites {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum QueueWriteError {
     #[error(transparent)]
@@ -740,7 +741,8 @@ impl WebGpuError for QueueWriteError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum QueueSubmitError {
     #[error(transparent)]

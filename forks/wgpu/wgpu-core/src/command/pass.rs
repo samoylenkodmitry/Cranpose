@@ -18,7 +18,8 @@ use core::str;
 use thiserror::Error;
 use wgt::DynamicOffset;
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error(
     "Bind group index {index} is greater than the device's configured `max_bind_groups` limit {max}"
 )]
@@ -27,7 +28,8 @@ pub struct BindGroupIndexOutOfRange {
     pub max: u32,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("Pipeline must be set")]
 pub struct MissingPipeline;
 

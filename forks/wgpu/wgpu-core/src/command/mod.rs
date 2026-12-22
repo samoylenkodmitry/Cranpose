@@ -1293,7 +1293,7 @@ impl CommandEncoder {
                             "Begin encoding compute pass with '{}' label",
                             pass.label.as_deref().unwrap_or("")
                         );
-                        let res = compute::encode_compute_pass(&mut state, pass, timestamp_writes);
+                        let res = compute::encode_recorded_pass(&mut state, pass, timestamp_writes);
                         match res.as_ref() {
                             Err(err) => {
                                 api_log!("Finished encoding compute pass ({err:?})")
@@ -1781,7 +1781,8 @@ pub(crate) use pass_try;
 ///
 /// The exact behavior of these errors may change based on the resolution of
 /// <https://github.com/gpuweb/gpuweb/issues/5207>.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum EncoderStateError {
     /// Used internally by wgpu functions to indicate the encoder already
@@ -1831,7 +1832,8 @@ impl WebGpuError for EncoderStateError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CommandEncoderError {
     #[error(transparent)]
@@ -1923,7 +1925,8 @@ impl WebGpuError for CommandEncoderError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum DebugGroupError {
     #[error("Cannot pop debug group, because number of pushed debug groups is zero")]
@@ -1940,7 +1943,8 @@ impl WebGpuError for DebugGroupError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum TimestampWritesError {
     #[error(
@@ -2216,7 +2220,8 @@ pub enum DrawCommandFamily {
 /// The [`PassErrorScope::Bundle`] and [`PassErrorScope::Pass`] variants
 /// are used when the error occurs during the opening or closing of the
 /// pass or bundle.
-#[derive(Clone, Copy, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, Error)]
 pub enum PassErrorScope {
     // TODO: Extract out the 2 error variants below so that we can always
     // include the ResourceErrorIdent of the pass around all inner errors
@@ -2278,7 +2283,8 @@ pub enum PassErrorScope {
 }
 
 /// Variant of `EncoderStateError` that includes the pass scope.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("{scope}")]
 pub struct PassStateError {
     pub scope: PassErrorScope,

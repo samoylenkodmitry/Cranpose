@@ -33,7 +33,8 @@ pub fn enable_wgsl_on_gl() {
     let _ = CREATE_SHADER_MODULE.set(&FROM_SOURCE);
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[error("a WebGL device takes shaders written as WGSL only after `wgpu::enable_wgsl_on_gl()`")]
 struct WgslOnGlDisabled;
 

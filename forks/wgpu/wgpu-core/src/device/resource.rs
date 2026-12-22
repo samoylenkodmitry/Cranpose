@@ -560,7 +560,12 @@ impl Device {
         }
     }
 
+    #[cfg_attr(webgl, inline(always))]
     pub fn require_features(&self, feature: wgt::Features) -> Result<(), MissingFeatures> {
+        #[cfg(webgl)]
+        if super::webgl_lacks::any_feature(feature) {
+            return Err(MissingFeatures(feature));
+        }
         if self.features.contains(feature) {
             Ok(())
         } else {
@@ -568,10 +573,15 @@ impl Device {
         }
     }
 
+    #[cfg_attr(webgl, inline(always))]
     pub(crate) fn require_downlevel_flags(
         &self,
         flags: wgt::DownlevelFlags,
     ) -> Result<(), MissingDownlevelFlags> {
+        #[cfg(webgl)]
+        if super::webgl_lacks::any_downlevel_flag(flags) {
+            return Err(MissingDownlevelFlags(flags));
+        }
         if self.downlevel.flags.contains(flags) {
             Ok(())
         } else {
@@ -1877,6 +1887,17 @@ impl Device {
             Snatchable::new(ScopeGuard::into_inner(timestamp_normalization_bind_group)),
             indirect_validation_bind_groups,
         ))
+    }
+
+    /// What validates indirect draws and dispatches, once a buffer was created
+    /// for them. No WebGL device makes it.
+    pub(crate) fn indirect_validation(
+        &self,
+    ) -> Option<&crate::indirect_validation::IndirectValidation> {
+        #[cfg(webgl)]
+        return None;
+        #[cfg(not(webgl))]
+        self.indirect_validation.get()
     }
 
     fn get_or_init_indirect_validation(
@@ -3939,7 +3960,8 @@ impl Device {
             .insert_single(external_texture.clone());
 
         match decl.ty {
-            wgt::BindingType::ExternalTexture => {}
+            // No WebGL layout has such a binding.
+            wgt::BindingType::ExternalTexture if cfg!(not(webgl)) => {}
             _ => {
                 return Err(Error::WrongBindingType {
                     binding,
@@ -4203,7 +4225,8 @@ impl Device {
                     (res_index, num_bindings)
                 }
                 Br::TextureView(ref view) => match decl.ty {
-                    wgt::BindingType::ExternalTexture => {
+                    // No WebGL layout has such a binding.
+                    wgt::BindingType::ExternalTexture if cfg!(not(webgl)) => {
                         let et = self.create_external_texture_binding_from_view(
                             binding,
                             decl,

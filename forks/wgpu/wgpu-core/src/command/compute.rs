@@ -132,7 +132,8 @@ pub struct ComputePassDescriptor<'a, PTW = PassTimestampWrites> {
     pub timestamp_writes: Option<PTW>,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum DispatchError {
     #[error("Compute pipeline must be set")]
@@ -157,7 +158,8 @@ impl WebGpuError for DispatchError {
 }
 
 /// Error encountered when performing a compute pass.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum ComputePassErrorInner {
     #[error(transparent)]
     Device(#[from] DeviceError),
@@ -216,7 +218,8 @@ impl From<InvalidOrDestroyedResourceError> for ComputePassErrorInner {
 
 /// Error encountered when performing a compute pass, stored for later reporting
 /// when encoding ends.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("{scope}")]
 pub struct ComputePassError {
     pub scope: PassErrorScope,
@@ -585,6 +588,9 @@ impl ComputePass {
 
         cmd_buf_data.unlock_encoder()?;
 
+        #[cfg(webgl)]
+        by_use::link_encoder();
+
         let base = self.base.take();
 
         if let Err(ComputePassError {
@@ -616,6 +622,44 @@ impl ComputePass {
         if let Err(err) = self.end_inner() {
             self.device
                 .handle_error(err, self.label(), "ComputePass::end");
+        }
+    }
+}
+
+#[cfg(not(webgl))]
+pub(super) use encode_compute_pass as encode_recorded_pass;
+#[cfg(webgl)]
+pub(super) use by_use::encode_recorded_pass;
+
+/// A command encoder encodes every kind of pass that its commands can hold, so
+/// a page would carry the encoder of compute passes for no use. The end of a
+/// compute pass hands that encoder over here.
+#[cfg(webgl)]
+mod by_use {
+    use super::*;
+
+    type EncodeComputePass = fn(
+        &mut EncodingState<InnerCommandEncoder>,
+        BasePass<ArcComputeCommand, Infallible>,
+        Option<PassTimestampWrites>,
+    ) -> Result<(), ComputePassError>;
+
+    static ENCODER: wgpu_sync::OnceRef<'static, EncodeComputePass> = wgpu_sync::OnceRef::new();
+
+    pub(super) fn link_encoder() {
+        static ENCODE_COMPUTE_PASS: EncodeComputePass = encode_compute_pass;
+        // A slot that is already full holds the same function.
+        let _ = ENCODER.set(&ENCODE_COMPUTE_PASS);
+    }
+
+    pub(crate) fn encode_recorded_pass(
+        state: &mut EncodingState<InnerCommandEncoder>,
+        pass: BasePass<ArcComputeCommand, Infallible>,
+        timestamp_writes: Option<PassTimestampWrites>,
+    ) -> Result<(), ComputePassError> {
+        match ENCODER.get() {
+            Some(encode) => encode(state, pass, timestamp_writes),
+            None => unreachable!("`ComputePass::end` records the pass and links its encoder"),
         }
     }
 }
@@ -1035,7 +1079,7 @@ fn dispatch_workgroups_indirect(
         ),
     );
 
-    if let Some(indirect_validation) = state.pass.base.device.indirect_validation.get() {
+    if let Some(indirect_validation) = state.pass.base.device.indirect_validation() {
         let params = indirect_validation.dispatch.params(
             &state.pass.base.device.limits,
             offset,

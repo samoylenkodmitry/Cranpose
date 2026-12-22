@@ -51,7 +51,7 @@ struct InternalState {
     pipeline: Box<dyn hal::DynComputePipeline>,
 }
 
-#[derive(Debug, Clone, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum TimestampNormalizerInitError {
     #[error("Failed to initialize bind group layout")]
     BindGroupLayout(#[source] DeviceError),

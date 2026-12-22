@@ -30,7 +30,8 @@ mod compat {
             return Ok(());
         }
 
-        #[derive(Clone, Debug, Error)]
+        #[macro_rules_attribute::apply(error_debug!)]
+        #[derive(Clone, Error)]
         #[error("Exclusive pipelines don't match: expected {expected}, got {assigned}")]
         struct IncompatibleExclusivePipelines {
             expected: String,
@@ -58,7 +59,8 @@ mod compat {
             }
         }
 
-        #[derive(Clone, Debug, Error)]
+        #[macro_rules_attribute::apply(error_debug!)]
+        #[derive(Clone, Error)]
         enum EntryError {
             #[error("Entries with binding {binding} differ in visibility: expected {expected:?}, got {assigned:?}")]
             Visibility {
@@ -128,7 +130,8 @@ mod compat {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum BinderError {
     #[error("The current set {pipeline} expects a BindGroup to be set at index {index}")]
     MissingBindGroup {

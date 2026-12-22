@@ -17,7 +17,8 @@ use crate::{
     resource_log, Label,
 };
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum RayTracingPipelineError {
     #[error("The number of intersection shaders {0} is greater than 2^24")]

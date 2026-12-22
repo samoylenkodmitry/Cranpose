@@ -1907,6 +1907,7 @@ dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
  "log",
+ "macro_rules_attribute",
  "naga-types",
  "num-traits",
  "profiling",

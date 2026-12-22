@@ -43,7 +43,8 @@ use wgt::{AdapterInfo, AdapterLimitBucketInfo, DeviceType, Features, Limits};
 
 use crate::api_log;
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[error("Limit '{name}' value {requested} is better than allowed {allowed}")]
 pub struct FailedLimit {
