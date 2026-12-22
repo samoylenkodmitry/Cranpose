@@ -9,9 +9,20 @@ use std::{
 
 use crate::runtime::{TaskHandle, current_runtime_handle};
 
-#[cfg(all(not(any(target_arch = "wasm32", target_os = "zkvm")), debug_assertions))]
+#[cfg(all(
+    not(any(
+        target_arch = "wasm32",
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    )),
+    debug_assertions
+))]
 mod misuse;
-#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+#[cfg(not(any(
+    target_arch = "wasm32",
+    target_os = "zkvm",
+    all(target_os = "hermit", target_vendor = "cranos")
+)))]
 mod native;
 
 /// Failure to admit or complete blocking work.
@@ -80,7 +91,11 @@ impl Default for BlockingExecutorConfig {
 /// Web submissions return `Unsupported` without executing the closure.
 #[derive(Clone)]
 pub struct BlockingExecutor {
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cfg(not(any(
+        target_arch = "wasm32",
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    )))]
     inner: std::sync::Arc<native::Executor>,
 }
 
@@ -93,13 +108,21 @@ impl Default for BlockingExecutor {
 impl BlockingExecutor {
     /// Creates an executor without starting threads or reserving queue storage.
     pub fn new(config: BlockingExecutorConfig) -> Self {
-        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        )))]
         {
             Self {
                 inner: std::sync::Arc::new(native::Executor::new(config)),
             }
         }
-        #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        ))]
         {
             let _ = config;
             Self {}
@@ -116,13 +139,21 @@ impl BlockingExecutor {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        )))]
         {
             self.inner
                 .try_submit(work)
                 .map(|inner| BlockingTask { inner })
         }
-        #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        ))]
         {
             let _ = work;
             Err(BlockingError::Unsupported)
@@ -145,15 +176,27 @@ impl BlockingExecutor {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        )))]
         let pending = self.inner.submit(work);
         async move {
-            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+            #[cfg(not(any(
+                target_arch = "wasm32",
+                target_os = "zkvm",
+                all(target_os = "hermit", target_vendor = "cranos")
+            )))]
             {
                 let inner = pending.await?;
                 BlockingTask { inner }.await
             }
-            #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+            #[cfg(any(
+                target_arch = "wasm32",
+                target_os = "zkvm",
+                all(target_os = "hermit", target_vendor = "cranos")
+            ))]
             {
                 let _ = work;
                 Err(BlockingError::Unsupported)
@@ -164,7 +207,11 @@ impl BlockingExecutor {
     /// Stops admission and resolves waiting jobs with `Shutdown`.
     /// Does not wait for or interrupt running closures.
     pub fn shutdown(&self) {
-        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        )))]
         self.inner.shutdown();
     }
 }
@@ -172,9 +219,17 @@ impl BlockingExecutor {
 /// Completion of an admitted job. Dropping it cancels work still waiting to run.
 #[must_use = "dropping the task cancels waiting work"]
 pub struct BlockingTask<T> {
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cfg(not(any(
+        target_arch = "wasm32",
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    )))]
     inner: native::Pending<T>,
-    #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+    #[cfg(any(
+        target_arch = "wasm32",
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    ))]
     marker: std::marker::PhantomData<fn() -> T>,
 }
 
@@ -182,11 +237,19 @@ impl<T> Future for BlockingTask<T> {
     type Output = Result<T, BlockingError>;
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        )))]
         {
             self.get_mut().inner.poll(context)
         }
-        #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+        #[cfg(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        ))]
         {
             let _ = (self, context);
             Poll::Ready(Err(BlockingError::Unsupported))

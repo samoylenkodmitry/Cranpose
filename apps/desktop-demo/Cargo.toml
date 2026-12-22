@@ -108,8 +108,8 @@ cranpose-text = { path = "../../crates/cranpose-text" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = { version = "0.11", optional = true }
 
-# Bare-metal `zkvm` hosts (such as CranOS) use the deterministic fallback PRNG.
-[target.'cfg(not(target_os = "zkvm"))'.dependencies]
+# Bare-metal CranOS hosts use the deterministic fallback PRNG.
+[target.'cfg(not(any(target_os = "zkvm", all(target_os = "hermit", target_vendor = "cranos"))))'.dependencies]
 getrandom = { version = "0.4.4", features = ["wasm_js"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]

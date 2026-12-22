@@ -97,7 +97,7 @@ impl GpuTarget {
         atlas_viewport: AtlasViewportConfig,
     ) -> GpuRendererInit {
         let inline_only = crate::host_gl::on_host_gl_context(&self.device)
-            || cfg!(target_os = "zkvm")
+            || cfg!(cranos_target)
             || self.adapter_backend == wgpu::Backend::Noop;
         let pipeline_compilation = if inline_only {
             crate::pipeline_compiler::PipelineCompilation::Inline

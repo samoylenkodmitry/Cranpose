@@ -1,6 +1,14 @@
-#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+#[cfg(not(any(
+    target_arch = "wasm32",
+    target_os = "zkvm",
+    all(target_os = "hermit", target_vendor = "cranos")
+)))]
 use std::cell::{Cell, RefCell};
-#[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+#[cfg(not(any(
+    target_arch = "wasm32",
+    target_os = "zkvm",
+    all(target_os = "hermit", target_vendor = "cranos")
+)))]
 use std::rc::Rc;
 use std::{
     future::Future,
@@ -41,7 +49,11 @@ pub struct LaunchedEffectScope {
     active: Arc<AtomicBool>,
     runtime: RuntimeHandle,
     coroutines: CoroutineScope,
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cfg(not(any(
+        target_arch = "wasm32",
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    )))]
     continuations: Rc<RefCell<Vec<u64>>>,
 }
 
@@ -51,7 +63,11 @@ impl LaunchedEffectScope {
             active: Arc::new(AtomicBool::new(true)),
             coroutines: CoroutineScope::new(Some(runtime.clone())),
             runtime,
-            #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+            #[cfg(not(any(
+                target_arch = "wasm32",
+                target_os = "zkvm",
+                all(target_os = "hermit", target_vendor = "cranos")
+            )))]
             continuations: Rc::default(),
         }
     }
@@ -59,7 +75,11 @@ impl LaunchedEffectScope {
     fn cancel(&self) {
         self.active.store(false, Ordering::SeqCst);
         self.coroutines.close();
-        #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+        #[cfg(not(any(
+            target_arch = "wasm32",
+            target_os = "zkvm",
+            all(target_os = "hermit", target_vendor = "cranos")
+        )))]
         {
             let pending = std::mem::take(&mut *self.continuations.borrow_mut());
             for id in pending {
@@ -68,7 +88,11 @@ impl LaunchedEffectScope {
         }
     }
 
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cfg(not(any(
+        target_arch = "wasm32",
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    )))]
     fn release_continuation(&self, id: u64) {
         self.continuations.borrow_mut().retain(|entry| *entry != id);
     }
@@ -119,7 +143,11 @@ impl LaunchedEffectScope {
     /// completion there. The `on_ui` continuation runs on the runtime thread.
     /// It may capture `Rc` and `RefCell` state. It does not run once the
     /// effect is cancelled.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "zkvm")))]
+    #[cfg(not(any(
+        target_arch = "wasm32",
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    )))]
     pub fn launch_background<T, Work, Ui, Fut>(&self, work: Work, on_ui: Ui)
     where
         T: Send + 'static,
@@ -163,7 +191,11 @@ impl LaunchedEffectScope {
     /// On the web and single-threaded bare-metal targets (`zkvm`), `work` runs as a
     /// child task of the effect on the runtime thread. The `on_ui` continuation runs
     /// on the same thread. It does not run once the effect is cancelled.
-    #[cfg(any(target_arch = "wasm32", target_os = "zkvm"))]
+    #[cfg(any(
+        target_arch = "wasm32",
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    ))]
     pub fn launch_background<T, Work, Ui, Fut>(&self, work: Work, on_ui: Ui)
     where
         T: 'static,
