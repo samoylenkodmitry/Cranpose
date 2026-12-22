@@ -1650,7 +1650,7 @@ def take_picture(name, args, server, stage, home):
         # The frozen frame reaches the screen.
         time.sleep(0.5)
         shot = pictures.capture(watch.windows_of(tree(app.pid)), args.display, args.xauthority)
-        kept = args.output / 'pictures' / args.key
+        kept = pictures.kept_in(args.output, args.key)
         kept.mkdir(parents=True, exist_ok=True)
         shot.save(kept / f'{name}.png')
         return None
@@ -1731,7 +1731,7 @@ def screen_report(args, apps, screen, sizes=None):
             'app_bytes': {name: size for name, size in (sizes or {}).items() if name in shown},
             'legs': legs, 'failures': screen['failures'], 'unimplemented': skipped,
             **({'pictures': judged} if getattr(args, 'pictures', False) and (judged := pictures.judge(
-                args.output / 'pictures' / args.key, screen['no_picture'])) else {}),
+                args.output, args.key, screen['no_picture'])) else {}),
             'starts': {start: {'summary': summarize(legs, shown, start), 'verdicts': {},
                                'attempts': retried_attempts(legs, shown, start, screen['failures']),
                                'disturbers': disturbed_processes(legs, shown, start),

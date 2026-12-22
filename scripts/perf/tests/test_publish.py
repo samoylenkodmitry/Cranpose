@@ -242,6 +242,31 @@ class PublishPushTest(unittest.TestCase):
             stored = json.loads(git('show', 'perf-data:runs/2026-10-05-nightly-abc123def-EVR-AL00.json', cwd=origin))
             self.assertEqual(stored['scenarios'][0]['legs'][0]['mangohud_log'], kept)
 
+    def test_a_runs_pictures_land_beside_it_in_place_of_the_devices_earlier_ones(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            origin, repo = scratch_repo(root)
+            (root / 'pictures/gauntlet').mkdir(parents=True)
+            compared = {'reference': 'Compose', 'frame': 10, 'limit_pct': 2.0, 'missing': {}, 'folder': 'pictures/gauntlet'}
+            folders = []
+            for day, percent in (('05', 0.0), ('06', 7.2)):
+                (root / 'pictures/gauntlet/cranpose.webp').write_text(f'window of {day}')
+                (root / 'pictures/gauntlet/cranpose.png').write_text('the whole window stays on the machine')
+                night = run()
+                night['started_at'] = night['started_at'].replace('2026-10-05', f'2026-10-{day}')
+                night['scenarios'][0]['pictures'] = {**compared, 'changed_pct': {'cranpose': percent}}
+                (root / 'run.json').write_text(json.dumps(night))
+                published = publish_run(root, repo)
+                self.assertEqual(published.returncode, 0, published.stderr)
+                folders.append(f'pictures/2026-10-{day}-nightly-abc123def-EVR-AL00/gauntlet')
+            kept = git('ls-tree', '-r', '--name-only', 'perf-data', 'pictures', cwd=origin).splitlines()
+            self.assertEqual(kept, [f'{folders[1]}/cranpose.webp'])
+            self.assertEqual(git('show', f'perf-data:{kept[0]}', cwd=origin), 'window of 06')
+            index = json.loads(git('show', 'perf-data:index.json', cwd=origin))
+            nights = [entry['scenarios']['gauntlet']['pictures'] for entry in index['runs'][-2:]]
+            self.assertEqual([night.get('folder') for night in nights], [None, folders[1]])
+            self.assertEqual([night['changed_pct']['cranpose'] for night in nights], [0.0, 7.2])
+
     def test_a_refused_push_is_made_again_on_the_latest_data_commit(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

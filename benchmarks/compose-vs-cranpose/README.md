@@ -1129,8 +1129,9 @@ tile comparison, each way (`--no-pictures` leaves this out). The run keeps the
 percent of changed tiles of each subject (`pictures` of its screen), and the
 Performance tab marks a subject past 2% under its name, and one with no
 comparison: its numbers belong to another picture. `pictures/SCREEN` in the
-run's output holds each window, and a side-by-side image of each pair that
-differs: the subject, Compose, and the changed tiles of each.
+run's output holds each window whole, and at half its size as WebP with the
+changed tiles marked; `publish.py` puts the latter on the `perf-data` branch,
+and the tab shows them under the bars, beside Compose's.
 
 ### Why each audited subject reads what it does
 

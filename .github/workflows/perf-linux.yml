@@ -118,4 +118,5 @@ jobs:
             ${{ runner.temp }}/linux/**/*.json
             ${{ runner.temp }}/linux/**/*.log
             ${{ runner.temp }}/linux/mangohud/*.csv.gz
+            ${{ runner.temp }}/linux/pictures/**/*.webp
           retention-days: 30

@@ -29,7 +29,7 @@ mod grid;
 #[path = "../../../native-canvas/mod.rs"]
 mod scene;
 use grid::{BAR, Grid, HEADER};
-use scene::*;
+use scene::{Box2, Font, ImageId, Painter, Pictures, Rgb, WHITE, Workload, patchwork::tile};
 
 unsafe extern "C" {
     safe fn sk_rect(x: f32, y: f32, w: f32, h: f32, ink: u32, alpha: u8, radius: f32);
@@ -214,7 +214,7 @@ fn draw_wall(p: &mut Canvas, area: Box2, k: u32) {
     p.cached(0, area, |p| {
         for index in 0..grid.tiles {
             let b = cell(index);
-            patchwork::tile(p, b, index, b.h, wall_fill_rgb(index), 255);
+            tile(p, b, index, b.h, wall_fill_rgb(index), 255);
         }
     });
     let b = cell(wall_cursor(k, grid.tiles));

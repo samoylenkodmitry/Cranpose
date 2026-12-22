@@ -80,7 +80,7 @@ robot-app = ["logging", "cranpose-ui/test-helpers", "cranpose/desktop-menus", "c
 logging = ["dep:env_logger"]
 
 [dependencies]
-cranpose = { path = "../../crates/cranpose", default-features = false }
+cranpose = { path = "../../crates/cranpose", default-features = false, features = ["image-loading"] }
 cranpose-animation = { path = "../../crates/cranpose-animation" }
 cranpose-core = { path = "../../crates/cranpose-core" }
 cranpose-ui = { path = "../../crates/cranpose-ui" }
