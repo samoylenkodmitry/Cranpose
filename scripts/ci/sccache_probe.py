@@ -223,6 +223,17 @@ def clean_env_for_endpoint(var: str, val: str) -> dict[str, str]:
     return env
 
 
+def own_scope(env: dict[str, str]) -> list[str]:
+    """The words that start the daemon in a CPU group of its own.
+
+    It serves every job of the host, so it must not share the limit of the
+    worker whose build comes first (worker_share.sh)."""
+    runtime = env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}") if sys.platform == "linux" else ""
+    if not shutil.which("systemd-run") or not os.path.exists(f"{runtime}/systemd/private"):
+        return []
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--"]
+
+
 def start_daemon(bin_path: str, env: dict[str, str], deadline: float) -> bool:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -239,7 +250,7 @@ def start_daemon(bin_path: str, env: dict[str, str], deadline: float) -> bool:
     if os.name != "nt":
         kw["start_new_session"] = True
     try:
-        proc = subprocess.Popen([bin_path, "--start-server"], **kw)
+        proc = subprocess.Popen([*own_scope(denv), bin_path, "--start-server"], **kw)
     except OSError:
         return True
     try:

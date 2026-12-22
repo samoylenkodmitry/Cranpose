@@ -69,9 +69,12 @@ started() {
 PUSHED="1111111111111111111111111111111111111111"
 OLDER="2222222222222222222222222222222222222222"
 run() {
-    printf '{"id": %s, "path": ".github/workflows/%s", "status": "%s", "head_sha": "%s"}' "$1" "$2" "$3" "$4"
+    printf '{"id": %s, "path": ".github/workflows/%s", "status": "%s", "head_sha": "%s", "conclusion": %s, "updated_at": "%s"}' \
+        "$1" "$2" "$3" "$4" "${5:-null}" "$(minutes_ago "${6:-0}")"
 }
-cat > "$work_dir/runs.json" <<JSON
+# Main's runs, with the last verdict of the heavy board $1 minutes ago.
+board() {
+    cat > "$work_dir/runs.json" <<JSON
 {"workflow_runs": [
   $(run 120 rust.yml pending "$OLDER"),
   $(run 110 rust.yml pending "$PUSHED"),
@@ -81,9 +84,13 @@ cat > "$work_dir/runs.json" <<JSON
   $(run 105 heavy-selfhosted.yml in_progress "$OLDER"),
   $(run 104 rust.yml queued "$OLDER"),
   $(run 103 deploy.yml in_progress "$OLDER"),
-  $(run 102 rust.yml completed "$OLDER")
+  $(run 102 rust.yml completed "$OLDER" '"cancelled"' 1),
+  $(run 101 rust.yml completed "$OLDER" '"failure"' 20),
+  $(run 100 heavy-selfhosted.yml completed "$OLDER" '"success"' "$1")
 ]}
 JSON
+}
+board 29
 echo '{"jobs": []}' > "$work_dir/jobs/107"
 started 106 9
 started 105 11
@@ -103,15 +110,21 @@ check "a push replaces the older runs of both boards that are young or never sta
     test "$ids" = "104 106 107 "
 check "and succeeds" test "$status" -eq 0
 check "a run past the limit is left to finish, and the log says so" \
-    grep -q "run 105 .* 11 min: left to finish" "$work_dir/err"
+    grep -q "run 105 .* 11 min, .*: left to finish" "$work_dir/err"
 
 cancelled --young-minutes 5
 check "the limit is the caller's" test "$ids" = "104 107 "
 
+board 31
+cancelled
+check "a board without a verdict for half an hour keeps its young run" test "$ids" = "104 106 "
+cancelled --verdict-minutes 32
+check "the limit of that is the caller's too" test "$ids" = "104 106 107 "
+
 export YOUNG_RUNS_TEST_CANCEL_STATUS=1
 cancelled
 unset YOUNG_RUNS_TEST_CANCEL_STATUS
-check "a failed cancel is reported and does not stop the others" test "$status/$ids" = "1/104 106 107 "
+check "a failed cancel is reported and does not stop the others" test "$status/$ids" = "1/104 106 "
 
 echo '{"workflow_runs": []}' > "$work_dir/runs.json"
 cancelled
