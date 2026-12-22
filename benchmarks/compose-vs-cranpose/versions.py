@@ -67,6 +67,7 @@ SOURCES = {
     'makepad': 'benchmarks/compose-vs-cranpose/makepad-app/src/main.rs',
     'floem': 'benchmarks/compose-vs-cranpose/floem-app/src/gauntlet.rs',
     'fyne': 'benchmarks/compose-vs-cranpose/fyne-app/main.go',
+    'skjar': 'benchmarks/compose-vs-cranpose/skjar-app/main.odin',
     'nativescript': 'benchmarks/compose-vs-cranpose/nativescript-app/app/app.ts',
     'lynx': 'benchmarks/compose-vs-cranpose/lynx-app/page/src/Gauntlet.tsx',
 }
@@ -83,7 +84,7 @@ PLATFORM_APPS = {
                 'tauri', 'dioxus', 'xilem', 'rune', 'bui', 'ferro', 'zgui', 'floem', 'fyne', 'freya', 'vizia', 'makepad', 'electron'],
     # The desktop apps that build on Linux: all but Apple's two.
     'linux': ['gpui', 'compose', 'egui', 'slint', 'iced', 'avalonia', 'flutter', 'web', 'tauri', 'dioxus', 'xilem',
-              'rune', 'bui', 'ferro', 'zgui', 'floem', 'fyne', 'freya', 'vizia', 'makepad', 'electron'],
+              'rune', 'bui', 'ferro', 'zgui', 'floem', 'fyne', 'freya', 'vizia', 'makepad', 'electron', 'skjar'],
     'browser': BROWSER_APPS[1:],
 }
 
@@ -93,7 +94,7 @@ NAMES = {
     'egui': 'egui', 'slint': 'Slint', 'iced': 'iced', 'gpui': 'GPUI', 'swiftui': 'SwiftUI', 'appkit': 'AppKit',
     'web': 'Web', 'tauri': 'Tauri', 'dioxus': 'Dioxus', 'xilem': 'Xilem', 'rune': 'Rune', 'bui': 'BUI', 'ferro': 'FerroUI',
     'zgui': 'zgui', 'floem': 'Floem', 'freya': 'Freya', 'vizia': 'Vizia', 'makepad': 'Makepad', 'electron': 'Electron',
-    'fyne': 'Fyne', 'nativescript': 'NativeScript', 'lynx': 'Lynx',
+    'fyne': 'Fyne', 'nativescript': 'NativeScript', 'lynx': 'Lynx', 'skjar': 'Skjár',
 }
 
 SCENARIO_TITLES = {
@@ -318,6 +319,7 @@ PINS = {
                 lambda: github_head('zortax/zgui'), cargo_update('zgui-app'), git=True),
     'fyne': Pin(['fyne-app/go.mod'], r'fyne\.io/fyne/v2 v([\d.]+)', lambda: go_module('fyne.io/fyne/v2'),
                 go_tidy('fyne-app')),
+    'skjar': Pin(['skjar-app/build.sh'], r'skjar_rev=([0-9a-f]+)', lambda: github_head('overyonder/skjar'), git=True),
 }
 
 # Each Rust app's folder and the crate whose locked version names its

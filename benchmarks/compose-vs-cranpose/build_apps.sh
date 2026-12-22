@@ -545,6 +545,10 @@ linux)
     fi
     build fyne fyne-app/build/perf-compare-fyne fyne-app -- \
         attempt fyne "$here/fyne-app/build.sh"
+    # Skjár is an Odin toolkit: its build keeps Odin's compiler and Skjár's
+    # checkout in the cache.
+    build skjar skjar-app/build/perf-compare-skjar skjar-app perf-data chat-assets native-canvas wall-canvas -- \
+        attempt skjar "$here/skjar-app/build.sh" "$cache/skjar"
     build compose compose-desktop-app/build/compose/binaries/main/app/PerfCompose \
         compose-desktop-app shared-compose shared-kotlin -- \
         attempt compose-desktop bash -c "cd '$here/compose-desktop-app' && ./gradlew --no-daemon -q createDistributable"

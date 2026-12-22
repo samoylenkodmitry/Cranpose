@@ -143,6 +143,7 @@ APPS = {
                  '--force-device-scale-factor=1', '--enable-logging=stderr',
                  '--page={page}?tier={tier}&freeze={freeze}&scenario={scenario}&title={title}'],
     'fyne': [HERE / 'fyne-app/build/perf-compare-fyne'],
+    'skjar': [HERE / 'skjar-app/build/perf-compare-skjar'],
     # Without the basic password store Chrome waits for a desktop keyring and
     # never loads the page.
     'web': [CHROME, '--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check',
@@ -153,13 +154,15 @@ APPS = {
 # Each toolkit's own switch for a scale of 1, so every window is 1280 x 820
 # pixels whatever DPI the X server's resources name (`Xft.dpi`): winit's,
 # GPUI's, Avalonia's and FerroUI's (the first screen's factor), BUI's, Fyne's
-# and GTK's. Chrome and Electron take `--force-device-scale-factor=1`;
+# and GTK's. Skjár reads `Xft.dpi` alone, so `skjar-app` puts its window back
+# to a scale of 1 when `SKJAR_SCALE_ONE` is set. Chrome and Electron take
+# `--force-device-scale-factor=1`;
 # WebKitGTK scales a page by the font DPI, which `scale_one` sets to 96.
 # Cranpose scales its text by GNOME's `text-scaling-factor`, as GTK scales it
 # by the font DPI: `CRANPOSE_FONT_SCALE` sets it to 1.
 SCALE_ONE = {'WINIT_X11_SCALE_FACTOR': '1', 'GPUI_X11_SCALE_FACTOR': '1', 'AVALONIA_SCREEN_SCALE_FACTORS': '1',
              'FERROUI_SCREEN_SCALE_FACTORS': '1', 'BUI_UI_SCALE': '1', 'FYNE_SCALE': '1', 'GDK_SCALE': '1',
-             'CRANPOSE_FONT_SCALE': '1'}
+             'CRANPOSE_FONT_SCALE': '1', 'SKJAR_SCALE_ONE': '1'}
 # The apps that show the web page and read it from the harness's server.
 PAGE_APPS = {'web', 'tauri', 'electron'}
 # Apps whose executable loads sibling libraries or assets from its own folder.

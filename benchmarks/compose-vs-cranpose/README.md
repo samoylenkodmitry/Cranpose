@@ -269,6 +269,7 @@ line** and **1 cursor outline** change each frame:
 | `slint`, `gpui`, `rune`, `floem`, `xilem`, `iced`, `zgui` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Cached layer / cached view / lazy / memoized grid |
 | `freya`, `vizia` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Shared `wall-canvas/skia_wall.rs` offscreen Skia image blit |
 | `egui`, `bui`, `makepad` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Immediate / full redraw from pre-laid-out tile data |
+| `skjar` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Skjár's retained cache: the tiles draw once into its GPU cache atlas, which shows them as one textured quad |
 | `web`, `tauri`, `electron`, `dioxus`, `ferro` | Frame index `k` | 0 | 1 clock text + 1 cursor outline | Static DOM / control grid; cursor moved by transform |
 
 | Tier | Tile (points) | Grid | Tiles |
@@ -838,6 +839,7 @@ checks the redraw rate with the pointer resting over the probe on the benchmark 
 | `zgui` | `zgui-app`: zgui's elements under a CSS style sheet, with signals, on wgpu and Vello, pinned to a commit |
 | `floem` | `floem-app`: Floem's views over its signals, drawn by Vello on wgpu |
 | `fyne` | `fyne-app`: Fyne on OpenGL, canvas objects the app places itself |
+| `skjar` | `skjar-app`: Skjár, a toolkit for Odin, on Vulkan; Skjár's own Rust adapter of the native-canvas scenes (its `bench/cranpose`, at the commit `skjar-app/build.sh` pins) draws them as instanced quads in one draw call; Linux only |
 
 What each framework lacks and how its app does without:
 
@@ -875,6 +877,12 @@ What each framework lacks and how its app does without:
   window's bottom, and every row reports its height once laid out (Rune's
   `on_layout`, BUI's `bounds_of`, FerroUI's `on_size_changed`, zgui's node
   bounds).
+- Skjár reads its X11 scale from `Xft.dpi` alone: with `SKJAR_SCALE_ONE`
+  set, `skjar-app` puts its window back to 1280 x 820 at a scale of 1 before
+  the first frame. Skjár shapes no text: each glyph is its advance in one
+  atlas, which the app bakes at its start with every face and size the scenes
+  use. Skjár's licence asks whoever uses it by automated means, as the nightly
+  does, to star its GitHub repository from an account of their own.
 - Rune clips a paragraph with `max_lines` and draws the sparkline's fading
   fill as a gradient box under a white polygon above the line; the wall's
   tiles are one cached layer.
@@ -1024,7 +1032,9 @@ below the refresh.
 `build_apps.sh linux` builds the apps and writes why each other app did not
 build into `linux-unbuilt.txt`; each such app stays a subject of the run, its
 reason the failure of each of its starts, and the dashboard shows the reason
-in its row.
+in its row. Skjár's app needs Odin's compiler: `skjar-app/build.sh` builds it
+from source at the tag it pins, with the newest LLVM from 17 to 22 on the
+machine. The build cache keeps the compiler.
 Each app starts as `mangohud APP`, as MangoHud's README starts any app:
 MangoHud's Vulkan layer attaches to a Vulkan app and its OpenGL hooks to a GL
 one, and each leg records which one attached (`mangohud_attach`), which
