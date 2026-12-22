@@ -499,6 +499,7 @@ fn seed_kept_cache(page: &LayerNode, width: u32, height: u32, expected: &[u8]) {
     let seeded = draw_settled_swapchain_page(&mut seed, page, width, height);
     support::assert_same_bytes("kept cache seed", width, expected, &seeded);
     support::rest_shown(&mut seed, width, height);
+    drop(seed);
 }
 
 fn seed_odd_width_kept_cache(eight_page: &LayerNode, width: u32, expected_eight: &[u8]) {
