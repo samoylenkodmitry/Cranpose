@@ -1638,13 +1638,14 @@ def take_picture(name, args, server, stage, home):
     try:
         watch = PresentWatch(args.presentwatch, args.display, args.xauthority)
         app = App(name, args, server, stage, folder.name, home, folder, freeze=pictures.FREEZE)
-        deadline = time.monotonic() + PICTURE_TIMEOUT_S
+        allowed = REFERENCE_TIMEOUT_S if name == pictures.REFERENCE else PICTURE_TIMEOUT_S
+        deadline = time.monotonic() + allowed
         while not any('PERF frozen' in line for line in app.lines) and \
                 not (paged and server.heard_at('PERF frozen', since)):
             if not app.healthy():
                 return f'it ended before frame {pictures.FREEZE}'
             if time.monotonic() > deadline:
-                return f'it did not reach frame {pictures.FREEZE} in {PICTURE_TIMEOUT_S} s'
+                return f'it did not reach frame {pictures.FREEZE} in {allowed} s'
             time.sleep(0.1)
         # The frozen frame reaches the screen.
         time.sleep(0.5)
@@ -1761,8 +1762,10 @@ def driver_name(legs):
     return driver or kernel or None
 
 
-# How long a subject may take to the frame its picture is taken on.
+# How many seconds a subject may take to the frame its picture is taken on. The
+# reference has longer: without its picture no subject has a comparison.
 PICTURE_TIMEOUT_S = 30
+REFERENCE_TIMEOUT_S = 90
 
 
 # Version of this file's `PERF update` reader (2 = atomic emitter and validated
