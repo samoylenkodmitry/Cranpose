@@ -10,6 +10,7 @@ use super::{text_style, Palette, PerfProtocol, PerfRun, DATA_TREE_URL, SOURCE_UR
 // with the atomic single-write update emitters.
 const VALIDATED_UPDATE_READER: u32 = 2;
 const PRESENTED_FIRST_FRAME_READER: u32 = 2;
+const PICTURED_PAGE_READER: u32 = 3;
 
 const GAUNTLET_PROFILE_DOC_PATH: &str = "docs/benchmarks/linux_gauntlet_t16_profile.md";
 const PROFILED_LINUX_GAUNTLET_RUN: &str =
@@ -77,6 +78,19 @@ fn linux_first_frame(run: &PerfRun) -> &'static str {
         "First frame: the moment each app logged its first frame (before \
          protocol.first_frame_reader 2, which reads the first present that shows more than one \
          color from the X server and comes later)."
+    }
+}
+
+// The harness reads every page the same way, on each machine.
+fn page_first_frame(run: &PerfRun) -> &'static str {
+    if run.protocol.first_frame_reader.unwrap_or(1) >= PICTURED_PAGE_READER {
+        "First frame of a page: the first present with a picture of the app, which is its first \
+         draw to a GPU canvas or, on a page of elements, its first paint after the app logged its \
+         first frame. Loading texts, clears and blank frames do not count."
+    } else {
+        "First frame of a page: read too early in this run (before protocol.first_frame_reader 3). \
+         A blank frame after the app logged its first frame could count, on a phone up to 1.2 s \
+         before the app showed. Do not compare it with a newer run."
     }
 }
 
@@ -355,6 +369,7 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
             " counts presents outside the app in Vulkan or OpenGL calls.",
         ]),
         linux_first_frame(run).to_string(),
+        page_first_frame(run).to_string(),
         cat(&[
             "Headline and cost: ",
             &headline,
@@ -403,6 +418,7 @@ fn macos_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              pixels at 1/8 scale so only changed pictures count. CPU sums the app, child processes, \
              WebKit services and WindowServer; memory uses footprint and clocks use macmon."
                 .to_string(),
+            page_first_frame(run).to_string(),
             repeat_recipe(
                 "python3 benchmarks/compose-vs-cranpose/desktop.py --output \
                  benchmarks/compose-vs-cranpose/results/desktop --tier 16",
@@ -441,6 +457,7 @@ fn browser_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
                 &span,
             ]),
             cat(&["Counters: ", counter]),
+            page_first_frame(run).to_string(),
             recipe,
         ],
         None,

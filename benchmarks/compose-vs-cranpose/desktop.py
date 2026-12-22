@@ -97,7 +97,7 @@ from pathlib import Path
 import run_cleanup
 import versions
 from app_size import artifact_bytes
-from browser import BrowserServer
+from browser import FIRST_FRAME_READER_VERSION, BrowserServer
 from timelines import STARTS, per_second
 
 
@@ -1007,8 +1007,9 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
         after, ended = processes(), time.monotonic()
         taken = usage.stop()
         clocked, clock_samples = clocks.stop()
-        logged = 'PERF first_frame' in app.log.read_text(errors='replace')
-        page = server.page_record(since, launched, ended)
+        page, pictured = server.page_record(since, launched, ended), server.first_frame_at(since)
+        # A page that logged its first frame and showed no picture has none.
+        logged = 'PERF first_frame' in app.log.read_text(errors='replace') and (page is None or pictured is not None)
         mine = tree(app.pid, after, ended - app.started + 1)
         held = memory(mine, stage)
         if frames is not None:
@@ -1027,7 +1028,7 @@ def read_leg(name, args, work, server, stage, label, earlier, profile, program):
     # A process that spent nothing in the run adds nothing to any share.
     moved = {pid: cpu for pid, (_, cpu, _, _) in after.items() if pid not in before or before[pid][1] != cpu}
     return {'name': name, 'run_s': args.run, 'launched': launched, 'ended': ended, 'first_frame_logged': logged,
-            'first_frame_heard': server.heard_at('PERF first_frame', since),
+            'first_frame_heard': pictured,
             'frames': out.name if frames is not None else None,
             'cpu_before': {pid: before[pid][1] for pid in moved if pid in before}, 'cpu_after': moved,
             'window_server': [pid for pid, (_, _, _, command) in after.items() if command.endswith(WINDOW_SERVER)],
@@ -1076,12 +1077,12 @@ def frame_stats(frames, launched, run_s, drawn, logged):
     toward its rate and its seconds. The app's first frame is the first
     picture that shows more than the window's background (`first_content`). A
     web view's window also shows the page's own parts before the page draws:
-    a page whose first frame's line reached the server at `drawn` counts from
-    the first picture at or after it as well. Frame intervals count from the
-    first frame. A run whose app showed no window (`frames` is None), logged
-    no first frame (`logged` is false) or presented fewer than two frames
-    from its first is a slow start: it keeps its span and the frames of each
-    second, and has no first frame."""
+    a page that had its first picture of the app at `drawn`
+    (`BrowserServer.first_frame_at`) counts from there on as well. Frame
+    intervals count from the first frame. A run whose app showed no window
+    (`frames` is None), logged no first frame (`logged` is false) or presented
+    fewer than two frames from its first is a slow start: it keeps its span and
+    the frames of each second, and has no first frame."""
     times = [time for time in frames['times'] if launched <= time < launched + run_s] if frames else []
     content = frames.get('first_content') if frames else None
     first = len(times) if content is None else bisect.bisect_left(times, max(content, drawn or 0))
@@ -1471,7 +1472,8 @@ def run(args, apps, server, stage):
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
                      'max_other_cores': args.max_others,
                      'max_idle_other_cores': getattr(args, 'max_idle', MAX_IDLE_OTHERS),
-                     'max_idle_wait_s': getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S)},
+                     'max_idle_wait_s': getattr(args, 'max_idle_wait', MAX_IDLE_WAIT_S),
+                     'first_frame_reader': FIRST_FRAME_READER_VERSION},
         'scenarios': scenarios,
     }
 

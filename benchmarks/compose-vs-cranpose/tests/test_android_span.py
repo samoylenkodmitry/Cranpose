@@ -7,11 +7,13 @@ its presents since the start. The script's folder on the phone is a scratch
 folder of this host. Linux alone keeps `/proc/uptime` and `/proc/PID/stat`,
 which the script reads."""
 
+import contextlib
 import importlib.util
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -23,6 +25,7 @@ sys.path.insert(0, str(BENCHMARK))
 SPEC = importlib.util.spec_from_file_location('measure', BENCHMARK / 'measure.py')
 measure = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(measure)
+from browser import BrowserServer  # noqa: E402
 
 APP = 'cranpose'
 PACKAGE = measure.APPS[APP]['package']
@@ -83,8 +86,10 @@ class Phone(measure.Device):
                        FIXTURE_STATE=str(self.folder))
             return subprocess.run(['sh', str(script), *args[2:]], capture_output=True, text=True, env=env,
                                   timeout=timeout).stdout
-        if args == ('cat', '/proc/uptime'):
-            return Path('/proc/uptime').read_text()
+        if args[:2] == ('sh', '-c') and 'nowRTC' in args[2]:
+            wall, awake, booted = (int(time.clock_gettime(clock) * 1000) for clock in
+                                   (time.CLOCK_REALTIME, time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME))
+            return f'    nowRTC={wall}=2026-12-22 nowELAPSED={booted}\nUptime: {awake} Realtime: {booted}\n'
         if args[:1] == ('pidof',):
             return str(self.pid)
         if args == ('dumpsys', 'window'):
@@ -139,11 +144,10 @@ class WholeSpanTest(unittest.TestCase):
         self.assertLess(max(run['frame_ms']), run_s * 1000)
         self.assertEqual(run['frames'], int((run_s - 0.3) * FPS) + 1)
 
-
-    def test_a_browser_page_measures_first_frame_from_content_while_keeping_blank_presents(self):
-        from browser import BrowserServer
-        import threading
-
+    def page_run(self, said):
+        """A run of 3 s of a page in Chrome that presents blank frames from
+        about 0.3 s on and says each `(seconds, line)` of `said`, its
+        `{origin}` the page's time origin."""
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
             tools = scratch / 'tools'
@@ -151,38 +155,43 @@ class WholeSpanTest(unittest.TestCase):
             for name, text in (('am', AM), ('dumpsys', DUMPSYS), ('pidof', PIDOF), ('ps', PS)):
                 (tools / name).write_text(text.replace('PYTHON', sys.executable))
                 (tools / name).chmod(0o755)
-            server = BrowserServer(scratch)
-            self.addCleanup(server.server.server_close)
-            self.addCleanup(server.server.shutdown)
-            target = measure.PageTarget(server, 'cranpose', 8)
             app = subprocess.Popen(['sleep', '60'])
-            # Blank presents begin at ~0.3 s; emit PERF page first_frame at ~1.2 s after launch.
-            def emit_first_frame():
-                wait = threading.Event().wait
-                wait(0.15)
-                server.hear('PERF page visibility visible 150')
-                wait(1.05)
-                server.hear('PERF page first_frame 1200.0')
-                server.hear('PERF first_frame')
-            emitter = threading.Thread(target=emit_first_frame, daemon=True)
-            try:
-                args = SimpleNamespace(run=3.0, interval=0.5, load='default', extra='', started=time.monotonic(),
-                                       clock_ticks=100, screenshots=False)
-                phone = Phone(scratch, tools, app.pid, package=measure.CHROME,
-                              layer=f'{measure.CHROME_LAYER_PREFIX}#0')
-                emitter.start()
-                with patch.object(measure.time, 'sleep'):
-                    run = measure.measure_run(phone, target, 'gauntlet', args, scratch)
-                emitter.join(timeout=5)
-            finally:
-                app.kill()
-                app.wait()
-        self.assertIsNotNone(run['first_present_s'])
-        self.assertIsNotNone(run['first_frame_s'])
+            wait = threading.Event().wait
+
+            def page():
+                started, origin = time.monotonic(), time.time() * 1000
+                for seconds, line in said:
+                    wait(started + seconds - time.monotonic())
+                    server.hear(line.format(origin=origin))
+
+            speaker = threading.Thread(target=page, daemon=True)
+            with contextlib.closing(BrowserServer(scratch)) as server:
+                try:
+                    args = SimpleNamespace(run=3.0, interval=0.5, load='default', extra='', started=time.monotonic(),
+                                           clock_ticks=100, screenshots=False)
+                    phone = Phone(scratch, tools, app.pid, package=measure.CHROME,
+                                  layer=f'{measure.CHROME_LAYER_PREFIX}#0')
+                    speaker.start()
+                    with patch.object(measure.time, 'sleep'):
+                        run = measure.measure_run(phone, measure.PageTarget(server, 'cranpose', 8), 'gauntlet', args,
+                                                  scratch)
+                    speaker.join(timeout=5)
+                finally:
+                    app.kill()
+                    app.wait()
         self.assertLess(run['first_present_s'], 0.6, 'blank presents still recorded in first_present_s')
-        self.assertGreaterEqual(run['first_frame_s'], 1.15, 'first_frame_s waits for PERF first_frame')
-        self.assertGreater(run['first_frame_s'] - run['first_present_s'], 0.6)
         self.assertGreater(run['fps_by_second'][0], 0, 'fps_by_second keeps all presents from launch')
+        return run
+
+    def test_a_page_counts_from_its_first_picture_not_from_the_line_before_it(self):
+        run = self.page_run([(0.15, 'PERF page visibility visible 150'), (0.7, 'PERF first_frame'),
+                             (1.6, 'PERF page first_frame 700.0 presented 1200.0 since {origin:.1f}')])
+        self.assertGreaterEqual(run['first_frame_s'], 1.15)
+        self.assertLess(run['first_frame_s'], 1.6)
+
+    def test_a_page_with_no_picture_has_no_first_frame(self):
+        run = self.page_run([(0.15, 'PERF page visibility visible 150'), (0.7, 'PERF first_frame')])
+        self.assertIsNone(run['first_frame_s'])
 
 
 if __name__ == '__main__':

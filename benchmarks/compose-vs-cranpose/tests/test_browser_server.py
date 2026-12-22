@@ -136,23 +136,26 @@ class BrowserServerTest(unittest.TestCase):
         post(self.server, 'PERF first_frame')
         self.assertIsNone(self.server.page_record(since, started, time.monotonic()))
 
-    def test_first_frame_at_maps_page_clock_and_falls_back_to_arrival(self):
+    def test_a_pages_first_frame_is_its_latest_picture_on_the_hosts_clock(self):
         since = self.server.mark()
-        # Simulate a low-latency visibility report (clock 100 ms arriving at t=100.105)
-        # followed by a delayed first_frame beacon (clock 500 ms arriving 40 ms late at t=100.545).
+        # A report of the page's clock 100 arrives 5 ms later, those of its
+        # pictures 40 ms later: the least gap maps the clock.
         self.server.heard.extend([
             (100.105, 'PERF page visibility visible 100'),
-            (100.545, 'PERF page first_frame 500.0'),
-            (100.546, 'PERF first_frame'),
+            (100.246, 'PERF first_frame'),
+            (100.340, 'PERF page first_frame 300.0 presented 300.0 since 1797950650000.5'),
+            (100.540, 'PERF page first_frame 500.0 presented 500.0 since 1797950650000.5'),
+            (100.640, 'PERF page first_frame 500.0 presented 620.0 since 1797950650000.5'),
+            (100.641, 'PERF page first_frame 300.0 presented 400.0 since 1797950650000.5'),
         ])
         self.assertAlmostEqual(self.server.first_frame_at(since), 100.505, places=4)
+        self.assertAlmostEqual(self.server.first_frame_presented(since), 1797950650.6205, places=4)
 
-        fallback_since = self.server.mark()
-        self.server.heard.append((200.250, 'PERF first_frame'))
-        self.assertAlmostEqual(self.server.first_frame_at(fallback_since), 200.250, places=4)
-
-        empty_since = self.server.mark()
-        self.assertIsNone(self.server.first_frame_at(empty_since))
+    def test_a_page_that_logged_its_line_and_showed_no_picture_has_no_first_frame(self):
+        since = self.server.mark()
+        self.server.heard.extend([(200.100, 'PERF page visibility visible 100'), (200.250, 'PERF first_frame')])
+        self.assertIsNone(self.server.first_frame_at(since))
+        self.assertIsNone(self.server.first_frame_presented(since))
 
     def test_a_silent_page_times_out_with_its_last_lines(self):
         since = self.server.mark()

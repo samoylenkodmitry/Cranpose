@@ -662,10 +662,11 @@ class LegHealthTest(unittest.TestCase):
     FRAMES = {'capture_start': 0.0, 'composited': 2, 'link': {'hz': 60.0, 'max_gap_ms': 17.0, 'nominal_hz': 60.0},
               'display': {'id': 1, 'active': True, 'refresh_hz': 60.0, 'scale': 2.0}}
 
-    def read_leg(self, body, window):
+    def read_leg(self, body, window, page=None, pictured=None):
         """The readings of one launch of a program that runs `body`, its
         span 0.5 s; FrameCount finds a window of two pictures when `window`,
-        none otherwise."""
+        none otherwise. A program that shows a page has its record `page` and
+        the time `pictured` of its first picture."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             program = root / 'app'
@@ -683,8 +684,8 @@ class LegHealthTest(unittest.TestCase):
                 return frames
 
             clocks = SimpleNamespace(stop=lambda: ({}, []))
-            server = SimpleNamespace(base='http://127.0.0.1:9', mark=lambda: 0, heard_at=lambda *_: None,
-                                     page_record=lambda *_: None, hear_renderer_end=lambda _: None)
+            server = SimpleNamespace(base='http://127.0.0.1:9', mark=lambda: 0, first_frame_at=lambda *_: pictured,
+                                     page_record=lambda *_: page, hear_renderer_end=lambda _: None)
             args = SimpleNamespace(tier=16, scenario='gauntlet', browser=None, run=0.5)
             with patch.multiple(desktop, framecount=framecount, processes=dict, Clocks=lambda: clocks,
                                 Usage=lambda *_: SimpleNamespace(stop=list), tree=lambda *_: {7},
@@ -705,6 +706,13 @@ class LegHealthTest(unittest.TestCase):
     def test_an_app_still_starting_with_no_window_is_a_slow_start(self):
         readings = self.read_leg('time.sleep(60)', window=False)
         self.assertEqual((readings['frames'], readings['first_frame_logged']), (None, False))
+
+    def test_a_page_that_logged_its_first_frame_and_showed_no_picture_has_none(self):
+        body = "print('PERF first_frame', flush=True)\ntime.sleep(60)"
+        page = {'hidden': False}
+        self.assertFalse(self.read_leg(body, window=True, page=page)['first_frame_logged'])
+        shown = self.read_leg(body, window=True, page=page, pictured=7.0)
+        self.assertEqual((shown['first_frame_logged'], shown['first_frame_heard']), (True, 7.0))
 
 
 class AppStateTest(unittest.TestCase):

@@ -39,7 +39,7 @@ whose windows had no present, as a picture put on the CPU reaches a window
 without one, counts its first change (Damage extension) that shows more than
 one color; a change of an app that presents can be the server's own, a mapped
 window showing what its memory held before. A page counts from the first
-present at or after its first frame's line, as `desktop.py` counts it.
+present at or after its first picture of the app, as `desktop.py` counts it.
 
 Beside the presents, each app writes a line for each frame it moves on to,
 `PERF update K` (`perf_data::updates`, with `PERF_UPDATES` set), which the
@@ -117,6 +117,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from app_size import artifact_bytes
+from browser import FIRST_FRAME_READER_VERSION
 import desktop
 import pictures
 import run_cleanup
@@ -1319,8 +1320,8 @@ def measure(name, args, server, stage, label, home):
         run_s = args.run
         if app.read_error is not None:
             raise RuntimeError(f'{name} output reader failed: {app.read_error}')
-        drew = app.first_frame or (app.updates[0][0] if app.updates else None) or \
-            (server.heard_at('PERF first_frame', since) if paged else None)
+        drew = server.first_frame_at(since) if paged else \
+            app.first_frame or (app.updates[0][0] if app.updates else None)
         mine = tree(app.pid)
         mine_seen.update(mine)
         cpu = tree_ticks(mine, app.pid) / TICKS
@@ -1351,7 +1352,7 @@ def measure(name, args, server, stage, label, home):
     # The first frame is the X server's first present on a window of the
     # app's processes that showed more than one color. A web view shows the
     # page's own parts before the page draws: a page counts from its first
-    # frame's line on, as on a Mac.
+    # picture of the app on, as on a Mac.
     first = watch.first_frame(mine_seen, drew if paged else launched) if drew is not None else None
     if app.read_error is not None:
         raise RuntimeError(f'{name} output reader failed: {app.read_error}')
@@ -1774,11 +1775,6 @@ REFERENCE_TIMEOUT_S = 90
 # Version of this file's `PERF update` reader (2 = atomic emitter and validated
 # split-line reader).
 UPDATE_READER_VERSION = 2
-# What a leg's first frame reads (2 = the first present the X server completed
-# on a window of the app's processes that shows more than one color, or its
-# first such change when it had no present; a run without it took the app's own
-# `PERF first_frame` line).
-FIRST_FRAME_READER_VERSION = 2
 
 
 def main():

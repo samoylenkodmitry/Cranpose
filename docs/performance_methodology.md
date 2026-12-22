@@ -63,13 +63,27 @@ Two patterns appear in every app and are not measurement logic:
    text value derives from that integer index rather than wall time. Every
    framework therefore performs the same work per frame.
 2. **One-shot lifecycle markers:**
-   - `PERF first_frame` logs once as a liveness check. On native desktop and
-     Android, `first_frame_s` comes from `FrameCount.app` (`showsContent`), from
-     the X server on Linux (`presentwatch`: the app's first present that shows
-     more than one color, or its first such change when its windows had no
-     present) or from SurfaceFlinger. On desktop browser runs, `PERF
-     first_frame` acts only as a lower bound so the browser's own shell does
-     not count as page content.
+   - `PERF first_frame` logs once, while the app builds its first frame. On
+     native desktop and Android, `first_frame_s` comes from `FrameCount.app`
+     (`showsContent`), from the X server on Linux (`presentwatch`: the app's
+     first present that shows more than one color, or its first such change
+     when its windows had no present) or from SurfaceFlinger.
+   - A page of the harness has its first frame at its first picture of the app,
+     by one rule in the script that the harness adds to every page
+     (`PERF_SCRIPT` in
+     [`browser.py`](../benchmarks/compose-vs-cranpose/browser.py)). On a page
+     with a GPU canvas it is the first task, from the app's line on, in which a
+     draw reaches a canvas that covers its box: a WebGL draw or copy to the
+     canvas's own framebuffer, a WebGPU draw submitted with the canvas's
+     texture, or a worker's bitmap. On a page of elements and 2D canvases it is
+     the browser's first paint after the line that has content. Loading texts,
+     clears and draws to other targets do not count. `first_frame_s` is the
+     first present from there on. Chrome says when it presented a frame of
+     50 ms or more. The phone takes that time, as it counts every present. The
+     protocol's `first_frame_reader` is 3 for runs with this rule. Runs before
+     it counted from the app's line, on the phone up to 1.2 s before the app
+     showed. Phone runs before 2026-12-21 counted from Chrome's first present
+     of any kind.
    - `PERF frozen frame=N` fires only when `PERF_FREEZE > 0` during `--parity`
      screenshot comparisons. Nightly performance runs set `freeze = 0`.
 

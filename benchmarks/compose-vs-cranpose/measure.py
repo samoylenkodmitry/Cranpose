@@ -17,8 +17,10 @@ the rest of the run does, and the frames of every second are kept.
 
 import argparse
 import bisect
+import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -199,10 +201,21 @@ class Device:
             if result.returncode != 0:
                 raise RuntimeError(f'adb reverse tcp:{port} failed after the restart: {result.stderr.strip()}')
 
+    @contextlib.contextmanager
     def reverse(self, port):
-        """Lets the phone reach the host's `port` at its own localhost."""
+        """Lets the phone reach the host's `port` at its own localhost within
+        the `with` block: a link left behind stays for as long as the phone is
+        connected. A phone that does not answer at the end loses no run."""
         self.adb('reverse', f'tcp:{port}', f'tcp:{port}')
         self.reversed.append(port)
+        try:
+            yield
+        finally:
+            self.reversed.remove(port)
+            try:
+                self.adb('reverse', '--remove', f'tcp:{port}')
+            except RuntimeError as error:
+                print(f'adb kept the link of port {port}: {error}', flush=True)
 
     def install(self, app, apk):
         """Installs `apk` as `app`, in place of an install signed by another
@@ -442,7 +455,8 @@ def frame_stats(frames, t0, t1, vsync_ms, content_after=None):
     """The frames presented from `t0`, the launch, to `t1`, the run's end, in
     seconds on SurfaceFlinger's clock. When `content_after` is given (for a
     browser page whose shell paints blank frames before the app draws),
-    `first_frame_s` is the first present at or after `content_after` while
+    `first_frame_s` is the first present at or after `content_after`, none
+    when the page had no picture by the run's end (infinity), while
     `first_present_s` keeps the raw first present and `fps_by_second` still
     counts every present from launch. A run of fewer than two frames, an app
     that took most of it to start, has no intervals to report."""
@@ -924,10 +938,11 @@ class PageTarget:
         run's end at `ended` (`BrowserServer.page_record`)."""
         return self.server.page_record(self.mark, started, ended)
 
-    def first_frame_at(self):
-        """When the page logged `PERF first_frame` on the host's
-        `time.monotonic()` clock (`BrowserServer.first_frame_at`)."""
-        return self.server.first_frame_at(self.mark)
+    def first_frame_at(self, device):
+        """When Chrome presented the page's first picture, on SurfaceFlinger's
+        clock; infinity when it had none."""
+        shown = self.server.first_frame_presented(self.mark)
+        return math.inf if shown is None else shown - wall_ahead_of_presents(device)
 
     def memory(self, device, pids):
         """What every one of Chrome's processes holds, summed."""
@@ -963,13 +978,19 @@ class RunFailure(RuntimeError):
         self.page = page
 
 
-def uptime_offset(device):
-    """Seconds to add to host `time.monotonic()` to read the phone's
-    `/proc/uptime` clock, using the midpoint of one round trip."""
-    before = time.monotonic()
-    uptime = float(device.shell('cat', '/proc/uptime').split()[0])
-    after = time.monotonic()
-    return uptime - (before + after) / 2
+def wall_ahead_of_presents(device):
+    """How many seconds the phone's wall clock is ahead of the monotonic one
+    on which SurfaceFlinger dates presents, to a millisecond, which no round
+    trip to the host gives: a page's picture and its present can be 10 ms
+    apart. One service prints the wall clock and the time since the boot at
+    one moment, another that time and the part of it the phone was awake."""
+    clocks = device.shell('sh', '-c', 'dumpsys alarm | grep -m1 nowRTC; '
+                                      'dumpsys gfxinfo com.android.systemui | grep -m1 Realtime')
+    found = re.search(r'nowRTC=(\d+).* nowELAPSED=(\d+)\s+Uptime: (\d+) Realtime: (\d+)', clocks)
+    if not found:
+        raise RuntimeError(f'the phone does not tell its clocks: {clocks[:300]!r}')
+    wall, elapsed, awake, booted = map(int, found.groups())
+    return (wall - elapsed + booted - awake) / 1000
 
 
 def measured_span_s(output):
@@ -1012,7 +1033,6 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     run['extras'] = extras
     launched_host = time.monotonic()
     target.prepare(device)
-    host_to_uptime = uptime_offset(device) if isinstance(target, PageTarget) else None
     sent = time.monotonic()
     output = device.shell('sh', REMOTE_WINDOW, target.package, target.processes, target.layer_pattern,
                           f'{run_s:.2f}', str(args.interval), '1' if target.gfx else '0',
@@ -1044,11 +1064,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     # does not. A poll's newest present can only precede the poll, so the
     # smallest gap is the clock offset to within about one frame.
     offset = min(calibration, default=0.0)
-    content_after = None
-    if isinstance(target, PageTarget) and host_to_uptime is not None:
-        drawn = target.first_frame_at()
-        if drawn is not None:
-            content_after = drawn + host_to_uptime - offset
+    content_after = target.first_frame_at(device) if isinstance(target, PageTarget) else None
     stats = frame_stats(frames, launched - offset, launched + run_s - offset, vsync_ms,
                         content_after=content_after)
     frame_times = [actual / 1e9 + offset for actual in frames]

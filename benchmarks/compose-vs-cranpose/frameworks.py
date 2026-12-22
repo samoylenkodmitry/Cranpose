@@ -24,6 +24,7 @@ Usage: frameworks.py --serial SERIAL --output DIR [--apps compose,cranpose,...]
 """
 
 import argparse
+import contextlib
 import json
 import re
 import time
@@ -33,7 +34,7 @@ from pathlib import Path
 from ab import DECIDING, REPORTED, leg_record, summarize
 from android_benchmark_support import digest
 from app_size import artifact_bytes
-from browser import BrowserServer
+from browser import FIRST_FRAME_READER_VERSION, BrowserServer
 from measure import (APPS, CHROME, load_extras, STARTS, AppTarget, Device, PageTarget, RunFailure, device_lock,
                      figure, measure_run, stage_sampler)
 import versions
@@ -88,19 +89,26 @@ def measure_scenario(device, name, extras, targets, args, install_errors):
 
 def measure_frameworks(args):
     """Runs the whole comparison: the caller holds the device lock."""
+    device = Device(args.serial)
+    if not args.browser:
+        return compare(args, device, None)
+    with contextlib.closing(BrowserServer(args.browser)) as server, device.reverse(server.port):
+        return compare(args, device, server)
+
+
+def compare(args, device, server):
+    """The comparison on `device`, of the pages of `server` or, without one,
+    of the installed apps."""
     args.load, args.screenshots = 'heavy', False
     if args.tier is not None:
         args.load = 'default'
         args.extra = f'--ei tier {args.tier} {args.extra}'.strip()
     args.started = time.monotonic()
     args.output.mkdir(parents=True, exist_ok=True)
-    device = Device(args.serial)
     apps = args.apps.split(',')
     install_errors = {}
     apks = {app: args.install / f'{app}.apk' for app in apps} if args.install else {}
-    if args.browser:
-        server = BrowserServer(args.browser)
-        device.reverse(server.port)
+    if server:
         # The first tier keeps the scenario's name, so its series goes on;
         # each heavier tier is a scenario of its own.
         loads = [(args.scenario if index == 0 else f'{args.scenario}-tier-{tier}', f'tier {tier}, in Chrome',
@@ -157,7 +165,8 @@ def measure_frameworks(args):
         'release': args.release,
         'device': identity,
         'subjects': subjects,
-        'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds},
+        'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
+                     **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if server else {})},
         'scenarios': scenarios,
         'duration_s': round(time.monotonic() - args.started),
     }

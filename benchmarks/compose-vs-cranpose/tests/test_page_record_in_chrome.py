@@ -64,6 +64,119 @@ requestAnimationFrame(frame);
 console.log('PERF first_frame');
 </script></body></html>"""
 
+# A page that shows a loading text, then logs its first frame's line and only
+# later shows a picture: `line` runs first, `almost` 150 ms after it and
+# `picture` 150 ms after that, each in a task of its own.
+PICTURE_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"></head><body><p>Loading</p><canvas id="c" width="64" height="64"></canvas><script>
+var canvas = document.getElementById('c');
+var program = function (gl) {
+  var made = gl.createProgram();
+  [[gl.VERTEX_SHADER, 'void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); gl_PointSize = 64.0; }'],
+   [gl.FRAGMENT_SHADER, 'void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }']].forEach(function (stage) {
+    var shader = gl.createShader(stage[0]);
+    gl.shaderSource(shader, stage[1]);
+    gl.compileShader(shader);
+    gl.attachShader(made, shader);
+  });
+  gl.linkProgram(made);
+  gl.useProgram(made);
+};
+var line = function () { console.log('PERF first_frame'); };
+var almost = function () { };
+var picture, ready = Promise.resolve();
+CASE
+var show = function () { picture(); console.log('PERF test picture ' + performance.now().toFixed(1)); };
+ready.then(function () {
+  setTimeout(function () { line(); setTimeout(function () { almost(); setTimeout(show, 150); }, 150); }, 300);
+}, function () { console.log('PERF test picture not possible here'); });
+</script></body></html>"""
+# Each case's near miss shows nothing of the app, so its picture is the first.
+PICTURE_CASES = {
+    'a WebGL draw to the canvas, after a clear': """
+      var gl = canvas.getContext('webgl');
+      program(gl);
+      gl.drawArrays(gl.POINTS, 0, 1);  // A placeholder, before the line.
+      almost = function () { gl.clear(gl.COLOR_BUFFER_BIT); };
+      picture = function () { gl.drawArrays(gl.POINTS, 0, 1); };""",
+    'a WebGL draw to the whole canvas, after one to a canvas smaller than its box': """
+      canvas.style.width = canvas.style.height = '100px';
+      var gl = canvas.getContext('webgl');
+      program(gl);
+      almost = function () { gl.drawArrays(gl.POINTS, 0, 1); };
+      picture = function () { canvas.width = canvas.height = 100; almost(); };""",
+    'a WebGL2 copy to the canvas, after a draw to a target of its own': """
+      var gl = canvas.getContext('webgl2');
+      program(gl);
+      var aside = gl.createFramebuffer(), color = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 64, 64);
+      almost = function () {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, aside);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+        gl.drawArrays(gl.POINTS, 0, 1);
+      };
+      picture = function () {
+        almost();
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+        gl.blitFramebuffer(0, 0, 64, 64, 0, 0, 64, 64, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      };""",
+    'a WebGPU draw to the canvas, after a clear of it and a draw to a target of its own': """
+      var context = canvas.getContext('webgpu'), device, pipeline;
+      var pass = function (texture, draws) {
+        var encoder = device.createCommandEncoder();
+        var drawn = encoder.beginRenderPass({colorAttachments: [
+          {view: texture.createView(), loadOp: 'clear', storeOp: 'store'}]});
+        drawn.setPipeline(pipeline);
+        if (draws) drawn.draw(3);
+        drawn.end();
+        device.queue.submit([encoder.finish()]);
+      };
+      ready = navigator.gpu.requestAdapter().then(function (adapter) { return adapter.requestDevice(); }).then(function (got) {
+        device = got;
+        context.configure({device: device, format: 'rgba8unorm'});
+        var module = device.createShaderModule({code:
+          '@vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {' +
+          ' return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }' +
+          '@fragment fn f() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }'});
+        pipeline = device.createRenderPipeline({layout: 'auto', vertex: {module: module},
+                                                fragment: {module: module, targets: [{format: 'rgba8unorm'}]}});
+      });
+      almost = function () {
+        pass(context.getCurrentTexture(), false);
+        setTimeout(function () {
+          pass(device.createTexture({size: [64, 64], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT}), true);
+        }, 50);
+      };
+      picture = function () { pass(context.getCurrentTexture(), true); };""",
+    'a WebGL draw in a frame after the resize that logs the line, as egui draws': """
+      var gl = canvas.getContext('webgl');
+      program(gl);
+      line = function () {
+        new ResizeObserver(function (_, observer) {
+          observer.disconnect();
+          console.log('PERF first_frame');
+        }).observe(canvas);
+      };
+      picture = function () { gl.drawArrays(gl.POINTS, 0, 1); };""",
+    "a worker's bitmap, on a canvas the page puts up after the line": """
+      canvas.remove();
+      almost = function () { document.body.append(canvas); };
+      picture = function () {
+        var drawn = new OffscreenCanvas(64, 64);
+        drawn.getContext('2d').fillRect(0, 0, 64, 64);
+        canvas.getContext('bitmaprenderer').transferFromImageBitmap(drawn.transferToImageBitmap());
+      };""",
+    'elements and a 2D canvas, painted after the task that logs the line': """
+      line = function () { };
+      picture = function () {
+        console.log('PERF first_frame');
+        document.body.append('The app');
+        canvas.getContext('2d').fillRect(0, 0, 64, 64);
+        for (var until = performance.now() + 50; performance.now() < until;);
+      };""",
+}
+
 
 def chrome():
     found = os.environ.get('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
@@ -165,6 +278,33 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.assertGreater(updates[0][0], started)
         self.assertLess(updates[-1][0], time.monotonic())
         self.assertGreater(covered - updates[-1][0], 1.0)
+
+    def test_the_first_frame_is_the_first_picture_from_the_line_on(self):
+        for case, script in PICTURE_CASES.items():
+            with self.subTest(case), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                (Path(folder) / 'app').mkdir()
+                (Path(folder) / 'app' / 'index.html').write_text(PICTURE_PAGE.replace('CASE', script))
+                server = BrowserServer(Path(folder))
+                browser, pipe = tied_chrome([f'--user-data-dir={folder}/profile', f'{server.base}/app/index.html'])
+                try:
+                    if 'not possible' in server.wait_for('PERF test picture', 60):
+                        self.skipTest('this Chrome has no WebGPU adapter')
+                    # The page's beat comes each second, well after its picture.
+                    server.wait_for('PERF page beat', 10, server.mark())
+                    said = [line for _, line in server.heard]
+                    shown = float(next(line for line in said if 'PERF test picture' in line).split()[-1])
+                    first = float([line for line in said if line.startswith('PERF page first_frame')][-1].split()[3])
+                    self.assertEqual([line for line in said if line.startswith('PERF error')], [],
+                                     'the script adds no error of its own to the page')
+                    # The page says the time inside the task of its picture.
+                    self.assertGreaterEqual(first, shown - 1.0)
+                    self.assertLess(first, shown + 100.0)
+                    presented = server.first_frame_presented() - time.time()
+                    self.assertAlmostEqual(server.first_frame_at() - time.monotonic(), presented, delta=0.05)
+                finally:
+                    stop_chrome(browser, pipe)
+                    server.server.shutdown()
+                    server.server.server_close()
 
     def test_a_detached_probe_canvas_context_loss_is_distinguished_from_presenting_canvas(self):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
