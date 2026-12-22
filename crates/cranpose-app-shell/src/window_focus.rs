@@ -41,6 +41,7 @@ where
 
     // Notes the node `holder` holds and gives `root` back the node it held.
     fn give_back_focus(&mut self, root: RootId, focused: Option<NodeId>, holder: Option<usize>) {
+        self.note_focus_other_windows_took();
         if let (Some(node), Some(holder)) = (focused, holder) {
             self.surfaces[holder].held_focus = Some(node);
         }
@@ -63,6 +64,24 @@ where
             Ok(false) => {}
             Err(error) => log::warn!("the window's focus did not come back: {error}"),
         }
+    }
+
+    // Two windows that ask for focus in one composition pass it on before
+    // either becomes active, so the window that lost it notes its node here. A
+    // handoff waits while one of its windows has no surface yet.
+    fn note_focus_other_windows_took(&mut self) {
+        cranpose_ui::settle_focus_handoffs(|handoff| {
+            let (Some(loser), Some(taker)) = (
+                self.surface_holding(handoff.from),
+                self.surface_holding(handoff.to),
+            ) else {
+                return false;
+            };
+            if loser != taker {
+                self.surfaces[loser].held_focus = Some(handoff.from);
+            }
+            true
+        });
     }
 
     fn surface_holding(&mut self, node: NodeId) -> Option<usize> {

@@ -231,3 +231,28 @@ fn a_window_that_another_window_took_focus_from_while_it_stayed_active_takes_it_
         vec![("second", Key::Escape), ("second", Key::Escape)]
     );
 }
+
+// One overlay opens on each display in the same composition, and each asks
+// for focus: the last one takes it before any of them becomes active. The
+// platform may give the keys to either, and Escape must work there.
+#[test]
+fn windows_that_ask_for_focus_in_one_composition_each_keep_their_own() {
+    let pressed = Pressed::default();
+    let sink = Rc::clone(&pressed);
+    let (mut shell, _) = checking_shell(false, move || {
+        for name in ["notebook", "external"] {
+            KeyWindow(name, Rc::clone(&sink), Requesters::default());
+        }
+    });
+    shell.update();
+    let notebook = open(&mut shell, "notebook");
+    let external = open(&mut shell, "external");
+    shell.set_active_root(notebook);
+
+    assert!(escape(&mut shell, notebook), "the notebook handles Escape");
+    assert!(escape(&mut shell, external), "the external handles Escape");
+    assert_eq!(
+        *pressed.borrow(),
+        vec![("notebook", Key::Escape), ("external", Key::Escape)]
+    );
+}
