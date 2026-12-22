@@ -36,6 +36,62 @@ macro_rules! with_dollar_sign {
     }
 }
 
+#[inline(never)]
+fn eval_component_wise_vector(
+    eval: &mut ConstantEvaluator<'_>,
+    span: Span,
+    first_ty: Handle<Type>,
+    size: crate::VectorSize,
+    first_sanitized: Handle<Expression>,
+    rest_exprs: &[Handle<Expression>],
+    eval_scalar_group: &mut dyn FnMut(
+        &mut ConstantEvaluator<'_>,
+        Span,
+        &[Handle<Expression>],
+    ) -> Result<Handle<Expression>, ConstantEvaluatorError>,
+) -> Result<Expression, ConstantEvaluatorError> {
+    let err = ConstantEvaluatorError::InvalidMathArg;
+    let mut component_groups = Vec::with_capacity(1 + rest_exprs.len());
+    {
+        let Expression::Compose { ref components, .. } = eval.expressions[first_sanitized] else {
+            return Err(err);
+        };
+        let mut inner = ArrayVec::<_, { crate::VectorSize::MAX }>::new();
+        for item in crate::proc::flatten_compose(first_ty, components, eval.expressions, eval.types) {
+            inner.push(item);
+        }
+        component_groups.push(inner);
+    }
+    for &expr in rest_exprs {
+        let sanitized = eval.eval_zero_value_and_splat(expr, span)?;
+        match &eval.expressions[sanitized] {
+            &Expression::Compose { ty, ref components }
+                if eval.types[ty].inner == eval.types[first_ty].inner =>
+            {
+                let mut inner = ArrayVec::<_, { crate::VectorSize::MAX }>::new();
+                for item in crate::proc::flatten_compose(ty, components, eval.expressions, eval.types) {
+                    inner.push(item);
+                }
+                component_groups.push(inner);
+            }
+            _ => return Err(err),
+        }
+    }
+    let mut new_components = ArrayVec::<_, { crate::VectorSize::MAX }>::new();
+    let mut group = Vec::with_capacity(component_groups.len());
+    for idx in 0..(size as u8).into() {
+        group.clear();
+        for cs in &component_groups {
+            group.push(*cs.get(idx).ok_or_else(|| err.clone())?);
+        }
+        new_components.push(eval_scalar_group(eval, span, &group)?);
+    }
+    Ok(Expression::Compose {
+        ty: first_ty,
+        components: new_components.into_iter().collect(),
+    })
+}
+
 macro_rules! gen_component_wise_extractor {
     (
         $ident:ident -> $target:ident,
@@ -90,7 +146,8 @@ macro_rules! gen_component_wise_extractor {
         {
             assert!(N > 0);
             let err = ConstantEvaluatorError::InvalidMathArg;
-            let mut exprs = exprs.into_iter();
+            let first = exprs[0];
+            let rest = &exprs[1..];
 
             macro_rules! sanitize {
                 ($expr:expr) => {
@@ -99,12 +156,13 @@ macro_rules! gen_component_wise_extractor {
                 };
             }
 
-            let new_expr: Result<Expression, ConstantEvaluatorError> = match sanitize!(exprs.next().unwrap())? {
+            let first_sanitized = eval.eval_zero_value_and_splat(first, span)?;
+            let new_expr: Result<Expression, ConstantEvaluatorError> = match &eval.expressions[first_sanitized] {
                 $(
                     &Expression::Literal(Literal::$literal(x)) => {
                         let mut arr = ArrayVec::<_, N>::new();
                         arr.push(x);
-                        for expr in exprs {
+                        for &expr in rest {
                             match sanitize!(expr)? {
                                 &Expression::Literal(Literal::$literal(val)) => arr.push(val),
                                 _ => return Err(err),
@@ -114,67 +172,20 @@ macro_rules! gen_component_wise_extractor {
                         Ok(handler(comps)?.into())
                     },
                 )+
-                &Expression::Compose { ty, ref components } => match &eval.types[ty].inner {
+                &Expression::Compose { ty, .. } => match &eval.types[ty].inner {
                     &TypeInner::Vector { size, scalar } => match scalar.kind {
-                        $(ScalarKind::$scalar_kind)|* => {
-                            let first_ty = ty;
-                            let mut component_groups =
-                                ArrayVec::<ArrayVec<_, { crate::VectorSize::MAX }>, N>::new();
-                            {
-                                let mut inner = ArrayVec::new();
-                                for item in crate::proc::flatten_compose(
-                                    first_ty,
-                                    components,
-                                    eval.expressions,
-                                    eval.types,
-                                ) {
-                                    inner.push(item);
-                                }
-                                component_groups.push(inner);
-                            }
-                            for expr in exprs {
-                                match sanitize!(expr)? {
-                                    &Expression::Compose { ty, ref components }
-                                        if &eval.types[ty].inner
-                                            == &eval.types[first_ty].inner =>
-                                    {
-                                        let mut inner = ArrayVec::new();
-                                        for item in crate::proc::flatten_compose(
-                                            ty,
-                                            components,
-                                            eval.expressions,
-                                            eval.types,
-                                        ) {
-                                            inner.push(item);
-                                        }
-                                        component_groups.push(inner);
-                                    }
-                                    _ => return Err(err),
-                                }
-                            }
-                            let component_groups = component_groups.into_inner().unwrap();
-                            let mut new_components =
-                                ArrayVec::<_, { crate::VectorSize::MAX }>::new();
-                            for idx in 0..(size as u8).into() {
-                                let mut group_arr = ArrayVec::<_, N>::new();
-                                for cs in component_groups.iter() {
-                                    group_arr.push(
-                                        cs.get(idx).cloned().ok_or_else(|| err.clone())?,
-                                    );
-                                }
-                                let group = group_arr.into_inner().unwrap();
-                                new_components.push($ident(
-                                    eval,
-                                    span,
-                                    group,
-                                    handler,
-                                )?);
-                            }
-                            Ok(Expression::Compose {
-                                ty: first_ty,
-                                components: new_components.into_iter().collect(),
-                            })
-                        }
+                        $(ScalarKind::$scalar_kind)|* => eval_component_wise_vector(
+                            eval,
+                            span,
+                            ty,
+                            size,
+                            first_sanitized,
+                            rest,
+                            &mut |eval, span, group| {
+                                let arr: [Handle<Expression>; N] = group.try_into().unwrap();
+                                $ident(eval, span, arr, handler)
+                            },
+                        ),
                         _ => return Err(err),
                     },
                     _ => return Err(err),

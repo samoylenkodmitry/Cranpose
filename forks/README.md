@@ -82,8 +82,8 @@ kept swapchain images (`keep_presented_images` and
 background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
 `cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes` and `PipelineCache::has_unsaved_data`.
-`cranpose-naga` carries the SPIR-V opcode message and the `hit-objects`
-feature below; `cranpose-wgpu-naga-bridge` only requires it.
+`cranpose-naga` carries the SPIR-V opcode message, the `hit-objects`
+feature, and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
 
 | fork | upstream |
 | --- | --- |
@@ -879,6 +879,12 @@ The fork adds `current_allocated_bytes(&self) -> Option<u64>` across `wgpu_hal::
 ### BrowserWebGpu adapter vendor and architecture in `AdapterInfo`
 
 Upstream `wgpu`'s `webgpu` backend leaves `AdapterInfo::driver` and `AdapterInfo::driver_info` empty even though `webgpu_sys::GpuAdapterInfo` already exposes `vendor()` and `architecture()`. `map_adapter_info` in `forks/wgpu/wgpu/src/backend/webgpu.rs` populates `driver` with `adapter_info.vendor()` and `driver_info` with `adapter_info.architecture()` so browser renderers can gate Intel Gen12 Mesa ANV fast-clear workarounds on real adapter info without extra JS probes.
+
+### Concrete `glsl::write_string` and de-monomorphized `naga` passes
+
+Upstream `naga::back::glsl::Writer<'a, W>` is generic over `W: fmt::Write`, so every crate that writes GLSL into a `String` (`wgpu-hal` and `cranpose-render-wgpu`) monomorphized the full GLSL writer independently under its own optimization profile instead of `cranpose-naga`'s `opt-level = "z"`. Similarly, `ResolveContext::resolve` monomorphized per closure caller (3 copies) and `gen_component_wise_extractor!` duplicated its vector-compose loop across every arity and scalar extractor.
+
+`cranpose-naga` adds a concrete `naga::back::glsl::write_string(&mut String, ...)` helper compiled once inside `naga` (called by `wgpu-hal::gles::Device::naga_glsl`, `cranpose-render-wgpu`, and `cranpose-gl-templates`), delegates `ResolveContext::resolve` to a non-generic `resolve_dyn`, and shares one non-generic `eval_component_wise_vector` helper across `gen_component_wise_extractor!`. This removes ~194 KB from the shipped `perf-compare` WASM (-43 KB gzip -9) with identical GLSL output and public `Writer<'a, W>` API preserved.
 
 ### Update the fork
 

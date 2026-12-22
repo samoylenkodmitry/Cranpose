@@ -267,6 +267,15 @@ impl<'a> ResolveContext<'a> {
         expr: &crate::Expression,
         past: impl Fn(Handle<crate::Expression>) -> Result<&'a TypeResolution, ResolveError>,
     ) -> Result<TypeResolution, ResolveError> {
+        self.resolve_dyn(expr, &past)
+    }
+
+    #[inline(never)]
+    fn resolve_dyn(
+        &self,
+        expr: &crate::Expression,
+        past: &dyn Fn(Handle<crate::Expression>) -> Result<&'a TypeResolution, ResolveError>,
+    ) -> Result<TypeResolution, ResolveError> {
         use crate::TypeInner as Ti;
         let types = self.types;
         Ok(match *expr {

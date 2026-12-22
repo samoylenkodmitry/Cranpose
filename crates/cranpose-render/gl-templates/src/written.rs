@@ -148,7 +148,7 @@ fn write_glsl(
         binding_array: unchecked,
     };
     let mut written = String::new();
-    let reflection = glsl::Writer::new(
+    let reflection = glsl::write_string(
         &mut written,
         module,
         info,
@@ -156,7 +156,6 @@ fn write_glsl(
         &pipeline_options,
         policies,
     )
-    .and_then(|mut writer| writer.write())
     .map_err(|error| format!("{entry_point}: {error}"))?;
     Ok((written, reflection))
 }
