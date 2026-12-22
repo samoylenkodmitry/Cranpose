@@ -125,6 +125,9 @@ pub fn observe_media_commands(
     observer: impl Fn(MediaCommand) + Send + Sync + 'static,
 ) -> MediaObserver {
     let id = COMMAND_OBSERVERS.add(Arc::new(observer));
+    // A page hears the media keys through its player.
+    #[cfg(target_arch = "wasm32")]
+    super::media_player();
     MediaObserver {
         id,
         remove: |id| COMMAND_OBSERVERS.remove(id),

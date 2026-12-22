@@ -212,12 +212,14 @@ pub fn clear_platform_media_player() {
 
 /// The installed media player, or `None` where this platform has none.
 pub fn media_player() -> Option<MediaPlayerRef> {
+    #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+    PLATFORM_MEDIA.adopt(crate::web::media::player);
     PLATFORM_MEDIA.get()
 }
 
 /// Whether this platform can play media at all.
 pub fn media_playback_supported() -> bool {
-    PLATFORM_MEDIA.get().is_some()
+    media_player().is_some()
 }
 
 /// What the installed backend can do, or [`MediaCapabilities::default`] — every
@@ -475,7 +477,8 @@ pub fn play_media() -> Result<(), MediaError> {
 
 /// Stops without giving up the position.
 pub fn pause_media() {
-    if let Some(player) = media_player() {
+    // Not `media_player`: a player that nothing asked for plays nothing.
+    if let Some(player) = PLATFORM_MEDIA.get() {
         player.pause();
     }
 }
@@ -483,7 +486,9 @@ pub fn pause_media() {
 /// Stops, closes the item and releases the output device.
 pub fn stop_media() {
     PAUSED_BY_FOCUS.store(false, Ordering::Release);
-    if let Some(player) = media_player() {
+    // Not `media_player`: the end of every application comes here, and a page
+    // that plays nothing would link the player.
+    if let Some(player) = PLATFORM_MEDIA.get() {
         player.stop();
     }
     publish_playback_state(PlaybackState::Idle);

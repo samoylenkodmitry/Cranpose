@@ -50,6 +50,15 @@ web-http = [
     "dep:wasm-bindgen-futures",
     "dep:web-sys",
 ]
+# What a page has for the services by itself: its player, its motion sensor, its
+# notifications, its vibration and its share sheet. `cranpose` turns it on for
+# a page, and an application links the parts that it asks for.
+web-services = [
+    "dep:js-sys",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+]
 # Durable web preferences (browser localStorage).
 preferences-web = ["dep:wasm-bindgen", "dep:web-sys"]
 uri-native = ["dep:open"]
@@ -96,24 +105,52 @@ wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }
 rfd = { version = "0.18.0", default-features = false, optional = true, features = ["file-handle-inner"] }
 web-sys = { version = "0.3", features = [
+    "AnalyserNode",
+    "AudioContext",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioParam",
+    "BaseAudioContext",
+    "BiquadFilterNode",
+    "BiquadFilterType",
     "Blob",
     "BlobPropertyBag",
+    "ChannelCountMode",
+    "ChannelMergerNode",
+    "ChannelSplitterNode",
+    "DeviceOrientationEvent",
     "Document",
     "DomRectReadOnly",
     "Element",
+    "Event",
+    "EventTarget",
     "File",
     "FileList",
-    "HtmlElement",
-    "HtmlVideoElement",
+    "FilePropertyBag",
+    "GainNode",
     "Headers",
+    "HtmlAudioElement",
+    "HtmlElement",
+    "HtmlMediaElement",
+    "HtmlVideoElement",
+    "MediaElementAudioSourceNode",
     "MediaQueryList",
+    "Navigator",
+    "Notification",
+    "NotificationOptions",
+    "NotificationPermission",
+    "Performance",
     "ReadableStream",
     "ReadableStreamDefaultReader",
     "Request",
     "RequestInit",
     "RequestMode",
     "Response",
+    "Screen",
+    "ScreenOrientation",
+    "ShareData",
     "Storage",
+    "TimeRanges",
     "Url",
     "VideoColorPrimaries",
     "VideoColorSpace",

@@ -78,6 +78,8 @@ pub mod uri_handler;
 pub mod video_decoder;
 pub mod wearable;
 pub mod wearable_framed;
+#[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+mod web;
 pub mod writable_folder;
 
 pub use accessibility_options::{
@@ -406,6 +408,9 @@ pub use wearable::{
     set_platform_wearable_link, set_wearable_receiver, wearable_peers,
 };
 pub use wearable_framed::{Delivery, FramedWearableLink, WearableTransport};
+#[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+#[doc(hidden)]
+pub use web::media_element;
 pub use writable_folder::{
     FolderEntry, FolderError, FolderReader, FolderWriter, WritableFolderStore,
     WritableFolderStoreRef, open_writable_folder, set_writable_folder_store_factory,

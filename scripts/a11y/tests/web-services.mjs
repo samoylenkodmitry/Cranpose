@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// Opens the page of crates/cranpose-services/tests/services-web and watches
+// what its services ask of the browser. The page sets no service up, so each
+// must find the page's own part at the first call. A service that the
+// application cleared must stay away, before and after its first use.
+import assert from "node:assert/strict";
+import { launchChrome } from "../chrome.mjs";
+
+const url = process.argv[2];
+const output = process.argv[3];
+assert.ok(url && output, "pass the URL of the services page and an output directory");
+
+// Records the calls instead of what they would do to the person's desktop.
+const SPY = `
+    window.calls = [];
+    window.Notification = class {
+        static permission = 'granted';
+        constructor(title) { calls.push('notification ' + title); }
+        close() {}
+    };
+    navigator.vibrate = duration => calls.push('vibrate ' + duration) > 0;
+    navigator.canShare = () => true;
+    navigator.share = async data => { calls.push('share ' + data.files[0].name); };
+    const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+        ...src,
+        set(value) { calls.push('audio ' + value); src.set.call(this, value); },
+    });`;
+const USED = ["notification Title", "vibrate 20", "share a.txt", "audio data:audio/wav;base64,"];
+const GONE = { calls: [], said: "share Err(Unsupported), media Err(Unsupported), motion false" };
+
+const { cdp, close } = await launchChrome(["--window-size=400,400"], output);
+const open = async () => {
+    await cdp.send("Page.navigate", { url });
+    await cdp.until("window.services !== undefined");
+};
+const use = async () => {
+    const said = await cdp.evaluate("services.use_services()");
+    return { calls: await cdp.evaluate("calls.splice(0)"), said };
+};
+// The player empties its element when it goes, so the record starts anew here.
+const clear = () => cdp.evaluate("services.clear_services(); void calls.splice(0)");
+let failure;
+try {
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: SPY });
+    await open();
+    const first = await use();
+    assert.deepEqual(first.calls, USED, `not every service reached the browser: ${first.said}`);
+    const expression = "window.motion = new services.Motion(); undefined";
+    await cdp.send("Runtime.evaluate", { expression, userGesture: true });
+    await cdp.send("DeviceOrientation.setDeviceOrientationOverride", { alpha: 30, beta: 40, gamma: 10 });
+    await cdp.until("motion.reports()");
+    console.log("ok   each service finds the page's own part without a setup call");
+
+    await clear();
+    assert.deepEqual(await use(), GONE, "a service came back after it was cleared");
+    await open();
+    await clear();
+    assert.deepEqual(await use(), GONE, "a service that was cleared before its first use came back");
+    console.log("ok   a cleared service stays away, before and after its first use");
+} catch (error) {
+    failure = error;
+    console.log("FAIL " + error.message);
+    for (const line of cdp.logs.slice(-40)) console.log("     " + line);
+} finally {
+    await close();
+}
+if (failure) process.exit(1);

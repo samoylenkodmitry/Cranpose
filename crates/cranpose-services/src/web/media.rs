@@ -4,22 +4,25 @@ use std::{
     time::Duration,
 };
 
-use cranpose_services::{
-    EqualizerBand, EqualizerSettings, MediaCapabilities, MediaCommand, MediaError, MediaItem,
-    MediaMetadata, MediaObserver, MediaPlayer, MediaSamples, PlaybackProgress, PlaybackState,
-    observe_playback_progress, observe_playback_state, publish_media_command,
-    publish_media_samples, publish_playback_progress, publish_playback_state,
-};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
     AnalyserNode, AudioContext, BiquadFilterNode, BiquadFilterType, GainNode, HtmlAudioElement,
     MediaElementAudioSourceNode,
 };
 
+use super::media_element::{buffered_end, finite_seconds, seconds};
+use crate::media::{
+    EqualizerBand, EqualizerSettings, MediaCapabilities, MediaCommand, MediaError, MediaItem,
+    MediaMetadata, MediaObserver, MediaPlayer, MediaPlayerRef, MediaSamples,
+    OCTAVE_BAND_CENTERS_HZ, PlaybackProgress, PlaybackState, observe_playback_progress,
+    observe_playback_state, octave_equalizer_bands, publish_media_command, publish_media_samples,
+    publish_playback_progress, publish_playback_state,
+};
+
 const ANALYSIS_FFT_SIZE: u32 = 2048;
 const ANALYSIS_INTERVAL_MS: i32 = 16;
 
-const EQUALIZER_BAND_CENTERS_HZ: [f32; 10] = cranpose_services::OCTAVE_BAND_CENTERS_HZ;
+const EQUALIZER_BAND_CENTERS_HZ: [f32; 10] = OCTAVE_BAND_CENTERS_HZ;
 const EQUALIZER_RANGE_DB: f32 = 12.0;
 const EQUALIZER_BAND_Q: f32 = 1.41;
 
@@ -47,10 +50,12 @@ struct AudioGraph {
 
 struct WebMediaPlayer;
 
-pub(crate) fn install() {
+// The page's player, with its `<audio>` element and the handlers of the media
+// keys, or `None` where the browser has no such element.
+pub(crate) fn player() -> Option<MediaPlayerRef> {
     let Ok(element) = HtmlAudioElement::new() else {
         log::warn!("cranpose: this browser has no <audio> element; media playback is off");
-        return;
+        return None;
     };
     element.set_preload("auto");
     let listeners = attach_listeners(&element);
@@ -58,7 +63,7 @@ pub(crate) fn install() {
     let state_observer = observe_playback_state(sync_session_playback_state);
     let progress_observer = observe_playback_progress(sync_session_position_state);
     crate::thread_state::with(|state| {
-        *state.web.media_browser.borrow_mut() = Some(Browser {
+        *state.page.media_browser.borrow_mut() = Some(Browser {
             element,
             _element_listeners: listeners,
             _session_handlers: handlers,
@@ -68,11 +73,11 @@ pub(crate) fn install() {
             graph: None,
         });
     });
-    cranpose_services::set_platform_media_player(Arc::new(WebMediaPlayer));
+    Some(Arc::new(WebMediaPlayer))
 }
 
 fn with_browser<R>(action: impl FnOnce(&mut Browser) -> R) -> Option<R> {
-    crate::thread_state::with(|state| state.web.media_browser.borrow_mut().as_mut().map(action))
+    crate::thread_state::with(|state| state.page.media_browser.borrow_mut().as_mut().map(action))
 }
 
 fn attach_listeners(element: &HtmlAudioElement) -> Vec<Closure<dyn FnMut()>> {
@@ -146,27 +151,6 @@ fn publish_position() {
         return;
     };
     publish_playback_progress(progress);
-}
-
-pub(super) fn seconds(value: f64) -> Duration {
-    if value.is_finite() && value > 0.0 {
-        Duration::from_secs_f64(value)
-    } else {
-        Duration::ZERO
-    }
-}
-
-pub(super) fn finite_seconds(value: f64) -> Option<Duration> {
-    (value.is_finite() && value > 0.0).then(|| Duration::from_secs_f64(value))
-}
-
-pub(super) fn buffered_end(element: &web_sys::HtmlMediaElement) -> Option<Duration> {
-    let ranges = element.buffered();
-    let count = ranges.length();
-    if count == 0 {
-        return None;
-    }
-    ranges.end(count - 1).ok().map(seconds)
 }
 
 fn sync_session_playback_state(state: PlaybackState) {
@@ -600,7 +584,7 @@ impl MediaPlayer for WebMediaPlayer {
     }
 
     fn equalizer_bands(&self) -> Vec<EqualizerBand> {
-        cranpose_services::octave_equalizer_bands(EQUALIZER_RANGE_DB)
+        octave_equalizer_bands(EQUALIZER_RANGE_DB)
     }
 
     fn set_equalizer(&self, settings: &EqualizerSettings) {

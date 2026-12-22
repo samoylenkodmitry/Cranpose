@@ -1715,6 +1715,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-services-web"
+version = "0.32.0"
+dependencies = [
+ "console_error_panic_hook",
+ "cranpose-services",
+ "getrandom 0.4.4",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "cranpose-shader-passes"
 version = "0.32.0"
 dependencies = [

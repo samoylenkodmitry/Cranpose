@@ -11,13 +11,14 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use cranpose_services::{
-    DeviceMotionError, DeviceMotionPermission, DeviceMotionSensor, DisplayRotation, MotionClock,
-    MotionConfig, MotionReference, Quaternion, publish_device_motion,
-    publish_device_motion_permission, set_platform_device_motion,
-};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
+
+use crate::device_motion::{
+    DeviceMotionError, DeviceMotionPermission, DeviceMotionSensor, DeviceMotionSensorRef,
+    DisplayRotation, MotionClock, MotionConfig, MotionReference, Quaternion, publish_device_motion,
+    publish_device_motion_permission,
+};
 
 const NOT_ASKED: u8 = 0;
 const GRANTED: u8 = 1;
@@ -31,14 +32,13 @@ pub(crate) type Listener = (
     Closure<dyn FnMut(web_sys::DeviceOrientationEvent)>,
 );
 
-pub(crate) fn register() {
-    if constructor().is_none() {
-        return;
-    }
+// The page's sensor, or `None` where the browser has no such events.
+pub(crate) fn sensor() -> Option<DeviceMotionSensorRef> {
+    constructor()?;
     if request_function().is_some() {
         PERMISSION.store(NOT_ASKED, Ordering::Release);
     }
-    set_platform_device_motion(Arc::new(WebDeviceMotion));
+    Some(Arc::new(WebDeviceMotion))
 }
 
 fn constructor() -> Option<JsValue> {
@@ -150,7 +150,7 @@ impl DeviceMotionSensor for WebDeviceMotion {
             .add_event_listener_with_callback(event, handler.as_ref().unchecked_ref())
             .map_err(|error| DeviceMotionError::Failed(format!("{error:?}")))?;
         crate::thread_state::with(|state| {
-            *state.web.device_motion.borrow_mut() = Some((event, handler));
+            *state.page.device_motion.borrow_mut() = Some((event, handler));
         });
         Ok(())
     }
@@ -164,7 +164,7 @@ impl DeviceMotionSensor for WebDeviceMotion {
 
     fn stop(&self) {
         let listener =
-            crate::thread_state::with(|state| state.web.device_motion.borrow_mut().take());
+            crate::thread_state::with(|state| state.page.device_motion.borrow_mut().take());
         if let (Some((event, handler)), Some(window)) = (listener, web_sys::window()) {
             let _ =
                 window.remove_event_listener_with_callback(event, handler.as_ref().unchecked_ref());

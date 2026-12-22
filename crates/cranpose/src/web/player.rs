@@ -13,6 +13,7 @@ use cranpose_services::{
     PlayerError, PlayerSink, PlayerState, SubtitleConfiguration, SubtitleTrack, TrackEntry,
     TrackFormat, TrackGroup, TrackSelectionParameters, TrackType, Tracks, VideoCodec,
     VideoColorInfo, VideoContainer, VideoDecoder, VideoFrame, VideoRotation, VideoSize,
+    media_element::{buffered_end, finite_seconds, seconds},
     parse_subtitles, set_platform_player_factory,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -20,7 +21,6 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::HtmlVideoElement;
 
 use super::{
-    media::{buffered_end, finite_seconds, seconds},
     player_fetch::{
         WebManifestKind, classify_manifest, create_bytes_blob_url, fetch_blob_url, fetch_text,
     },

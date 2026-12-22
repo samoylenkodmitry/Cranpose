@@ -73,6 +73,27 @@ pub(super) fn platform() -> Option<DeviceMotionSensorRef> {
     PLATFORM.get().filter(|sensor| sensor.available())
 }
 
+// Takes the page's own sensor when an application first asks for one. The
+// public entry points call it, outside the lock that `refresh` takes.
+pub(super) fn adopt_page_sensor() {
+    #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+    {
+        let adopted = PLATFORM.adopt(|| {
+            let sensor = crate::web::device_motion::sensor()?;
+            CLOCK.store(clock_code(sensor.clock()), Ordering::Relaxed);
+            Some(sensor)
+        });
+        if adopted {
+            refresh();
+        }
+    }
+}
+
+fn asked_platform() -> Option<DeviceMotionSensorRef> {
+    adopt_page_sensor();
+    platform()
+}
+
 pub(super) fn latest() -> &'static LatestSample {
     &LATEST
 }
@@ -94,18 +115,18 @@ pub fn clear_platform_device_motion() {
 
 /// Whether this device can report its rotation to this application at all.
 pub fn device_motion_available() -> bool {
-    platform().is_some()
+    asked_platform().is_some()
 }
 
 /// Whether the application may read the sensor.
 pub fn device_motion_permission() -> DeviceMotionPermission {
-    platform().map_or(DeviceMotionPermission::Denied, |sensor| sensor.permission())
+    asked_platform().map_or(DeviceMotionPermission::Denied, |sensor| sensor.permission())
 }
 
 /// Asks the person for the sensor, where the platform asks at all; the web
 /// on iOS does, from a tap. A no-op where nothing needs asking.
 pub fn request_device_motion_permission() {
-    if let Some(sensor) = platform()
+    if let Some(sensor) = asked_platform()
         && sensor.permission() == DeviceMotionPermission::NotAsked
     {
         sensor.request_permission();
@@ -116,7 +137,7 @@ pub fn request_device_motion_permission() {
 /// nanoseconds, or `None` without a sensor. `now - timestamp_ns` is the age
 /// of a sample.
 pub fn device_motion_now_ns() -> Option<u64> {
-    platform().map(|sensor| sensor.now_ns())
+    asked_platform().map(|sensor| sensor.now_ns())
 }
 
 /// How far the display is turned from the natural orientation of the device
@@ -125,7 +146,7 @@ pub fn device_motion_now_ns() -> Option<u64> {
 /// into the platform, so a view that turns every frame reads it once per
 /// frame.
 pub fn device_motion_display_rotation() -> DisplayRotation {
-    platform().map_or_default(|sensor| sensor.display_rotation())
+    asked_platform().map_or_default(|sensor| sensor.display_rotation())
 }
 
 /// The newest sample, or `None` while the sensor is stopped or has not

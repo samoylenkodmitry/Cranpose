@@ -19,6 +19,7 @@ CHECKS = {
     'touch-scroll': ('scripts/a11y/tests/touch-scroll-budget.mjs', [], 180),
     'boot': ('scripts/a11y/tests/boot-messages.mjs', [], 120),
     'combined-floating': ('scripts/a11y/tests/combined-floating-fallback.mjs', [], 120),
+    'web-services': ('scripts/a11y/tests/web-services.mjs', [], 60),
     'shared-device': ('scripts/a11y/tests/shared-device-two-renderers.mjs', [], 180),
     'effect-launch-webgpu': ('scripts/a11y/tests/effect-launch-web.mjs', ['webgpu'], 240),
     'effect-launch-webgl': ('scripts/a11y/tests/effect-launch-web.mjs', ['gl'], 240),
