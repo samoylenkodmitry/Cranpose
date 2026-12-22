@@ -563,6 +563,19 @@ class HostLockProcesses(unittest.TestCase):
         self.assertIn("overloaded host", output)
         self.assertLess(float((self.root / "work-stretched").read_text()), 0.3)
 
+    def test_a_job_that_loads_the_host_itself_does_not_stretch_its_work_budget(self):
+        self.env["CRANPOSE_HOST_FULL_SPEED_LOAD_PER_CPU"] = "0.00001"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "0.5"
+        spin = "import time; end = time.monotonic() + 30\nwhile time.monotonic() < end: pass"
+        child = self.start(
+            "--shared",
+            "import os, subprocess, sys\n"
+            f"jobs = [subprocess.Popen([sys.executable, '-c', {spin!r}]) for _ in range(os.cpu_count())]\n"
+            "for job in jobs: job.wait()",
+        )
+        output, _ = child.communicate(timeout=PATIENCE_SECS)
+        self.assertEqual(child.returncode, 124, output)
+
     def write_daemon_script(self, name):
         script = self.root / name
         script.write_text(
