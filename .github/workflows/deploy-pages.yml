@@ -122,7 +122,8 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: [self-hosted, macOS, ARM64]
+    # It only asks GitHub to publish the uploaded site, so it takes no Mac.
+    runs-on: [self-hosted, Linux, cranpose-linux]
     needs: build
     steps:
       - name: Deploy to GitHub Pages
