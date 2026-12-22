@@ -80,7 +80,7 @@ function firstScreen(bytes) {
     const programs = [];
     for (let count = number(); count > 0; count--) {
         skip(1);
-        programs.push({ sizes: text().split(" "), stages: [stage(), stage()] });
+        programs.push({ sizes: text().split(" ").filter(Boolean), stages: [stage(), stage()] });
     }
     return { canvas, programs };
 }

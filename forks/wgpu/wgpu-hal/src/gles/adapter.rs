@@ -1034,7 +1034,6 @@ impl super::Adapter {
                     limits: limits.clone(),
                     options: backend_options,
                     shading_language_version,
-                    next_shader_id: Default::default(),
                     unread_links: Default::default(),
                     unreported_links: Default::default(),
                     completed_links: Default::default(),
