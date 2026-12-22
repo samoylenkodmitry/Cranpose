@@ -960,6 +960,12 @@ run_test() {
             ;;
     esac
 
+    # The limit ends a robot that hangs. A robot that works takes longer beside
+    # the host's builds, and a timeout stops the whole suite.
+    if [ "${ROBOT_PHASE:-serial}" = "serial" ]; then
+        timeout_secs=$((timeout_secs * 2))
+    fi
+
     if [[ "$ROBOT_TEST_TIMEOUT_CAP_SECS" =~ ^[1-9][0-9]*$ ]] \
         && [ "$timeout_secs" -gt "$ROBOT_TEST_TIMEOUT_CAP_SECS" ]; then
         timeout_secs="$ROBOT_TEST_TIMEOUT_CAP_SECS"

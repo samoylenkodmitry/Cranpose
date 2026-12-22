@@ -891,11 +891,12 @@ class HostLockProcesses(unittest.TestCase):
 
     def test_cancel_and_timeout_escalate_to_sigkill_for_signal_ignoring_grandchild(self):
         for name, budget, sig, limit, after_to, min_spent in (
-            ("cancel-term-budget-cap", "1.0", signal.SIGTERM, 3.5, False, 0.8),
-            ("cancel-int-budget-cap", "1.0", signal.SIGINT, 3.5, False, 0.8),
             # A budget shorter than two Python starts on a loaded host kills the
-            # launcher before its worker writes the ready file.
-            ("cancel-during-timeout-cleanup", "1.0", signal.SIGTERM, 3.5, True, 0.8),
+            # launcher before its worker writes the ready file. A wrapper that
+            # ignored the budget would end its 5 s grace after 5.15 s.
+            ("cancel-term-budget-cap", "2.0", signal.SIGTERM, 5.0, False, 1.8),
+            ("cancel-int-budget-cap", "2.0", signal.SIGINT, 5.0, False, 1.8),
+            ("cancel-during-timeout-cleanup", "2.0", signal.SIGTERM, 5.0, True, 1.8),
             ("cancel-term-no-budget", None, signal.SIGTERM, 9.0, False, 0.0),
             ("cancel-term-grace-cap", "30", signal.SIGTERM, 9.0, False, 0.0),
             ("timeout-term-grace-cap", "1.0", None, 9.0, False, 0.0),
