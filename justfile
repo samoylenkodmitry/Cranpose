@@ -931,18 +931,16 @@ hooks:
 #
 # On a Mac the GPU tests run one at a time (.config/nextest.toml) and leave the
 # other cores idle for minutes, so what needs no GPU builds and runs beside
-# the workspace's tests. `launch_counting` draws: only its build runs there.
+# the workspace's tests.
+#
+# `launch_counting` needs the bench's own feature, which changes no other
+# crate of the workspace build. A build of the bench alone compiles the
+# renderer again.
 test: _disk-guard
     scripts/ci/side_by_side.sh -- \
-        just _test-beside-gpu -- \
-        cargo nextest run --cargo-profile ci --workspace --no-fail-fast
-    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-fail-fast
-
-_test-beside-gpu:
-    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-run
-    scripts/ci/side_by_side.sh -- \
-        cargo test --profile ci --workspace --exclude desktop-app-platform --doc -- \
-        cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast
+        cargo test --profile ci --workspace --features effect-layers-bench/renderer-wgpu --exclude desktop-app-platform --doc -- \
+        cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast -- \
+        cargo nextest run --cargo-profile ci --workspace --features effect-layers-bench/renderer-wgpu --no-fail-fast
 
 # Feature permutations that the default build does not cover. The workspace
 # build turns on the desktop features of `cranpose`, so `cranpose` on its own
@@ -1046,6 +1044,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/dev/target_gc_test.sh
     scripts/dev/disk_guard_test.sh
     scripts/ci/trim_ci_target_test.sh
+    scripts/ci/keep_target_test.sh
     scripts/dev/worktree_done_test.sh
     node scripts/web/embed_first_screen_test.mjs
     scripts/dev/stale_worktrees_test.sh
