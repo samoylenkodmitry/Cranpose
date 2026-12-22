@@ -118,6 +118,10 @@
 # movable-heavy, movable-context-menu and movable-flip budgets come from
 # typed chunked node slabs in MemoryApplier, zero-lend scene lowering/translation,
 # and direct in-place bare-shell initialization on samarch-1.
+# The lowered wall-t20-start (realloc, realloc_bytes, group:other, instructions),
+# patchwork-t17, gauntlet-t16, feed, movable-heavy and idle-recycle-frames budgets,
+# plus the new scene-lower-fresh row (3 repeats and 5 heap shifts on samarch-1),
+# come from Step 1 fresh scene lowering, ShapeChunks pre-sizing, and inline reach.
 # The lowered steady, present, start, dashboard and movable budgets come from
 # the wgpu-core in-place lock/pass encoding and pre-sizing, UpdateLog lazy head,
 # inline slot explicit/movable/source storage, AnnotatedString::Builder reserve,
@@ -225,30 +229,30 @@ wall-t20         copied                         69          0
 wall-t20         realloc_bytes                  68          0
 wall-t20         peak_malloc                  3.00       0.00
 wall-t20-start   malloc                       3.07       0.01
-wall-t20-start   realloc                      0.02       0.00
+wall-t20-start   realloc                      0.01       0.00
 wall-t20-start   live                         2.67       0.01
 wall-t20-start   copied                         26          0
-wall-t20-start   realloc_bytes                 394          0
+wall-t20-start   realloc_bytes                 336          0
 wall-t20-start   group:node                   1.01       0.00
 wall-t20-start   group:parent-lists           0.40       0.00
 wall-t20-start   group:policies               0.00       0.00
 wall-t20-start   group:modifiers              0.60       0.00
 wall-t20-start   group:text                   0.84       0.01
 wall-t20-start   group:app                    0.40       0.00
-wall-t20-start   group:other                  0.24       0.00
-wall-t20-start   instructions             12548.83       0.52
+wall-t20-start   group:other                  0.22       0.00
+wall-t20-start   instructions             11603.50       0.52
 patchwork-t17    malloc                    8180.25       0.00
-patchwork-t17    realloc                     17.30       0.00
+patchwork-t17    realloc                     16.70       0.00
 patchwork-t17    live                        11.82       0.00
 patchwork-t17    copied                     259382          0
-patchwork-t17    realloc_bytes                8537          0
+patchwork-t17    realloc_bytes                7145          0
 patchwork-t17    peak_malloc              13116.00       0.00
-patchwork-t17    instructions          65503202.52     760.53
+patchwork-t17    instructions          62959884.68     760.53
 gauntlet-t16     malloc                    1362.62       0.55
-gauntlet-t16     realloc                      9.37       0.03
+gauntlet-t16     realloc                      8.37       0.03
 gauntlet-t16     live                         2.77       0.67
 gauntlet-t16     copied                     317172        374
-gauntlet-t16     realloc_bytes               28723          0
+gauntlet-t16     realloc_bytes               26403          0
 gauntlet-t16     peak_malloc               6513.00       0.00
 gauntlet-t12     malloc                     563.10       1.65
 gauntlet-t12     realloc                      1.82       0.05
@@ -256,21 +260,21 @@ gauntlet-t12     live                        78.05       3.95
 gauntlet-t12     copied                     142090        253
 gauntlet-t12     realloc_bytes                3419          0
 gauntlet-t12     peak_malloc               2461.00       5.00
-gauntlet-t12     instructions          34530378.29    2078.30
+gauntlet-t12     instructions          34512644.00    2078.30
 gauntlet-t12-a11y malloc                     591.24       1.65
 gauntlet-t12-a11y realloc                      2.76       0.05
 gauntlet-t12-a11y live                        77.24       3.95
 gauntlet-t12-a11y copied                     149421        253
 gauntlet-t12-a11y realloc_bytes                4787          0
 gauntlet-t12-a11y peak_malloc               2427.00       5.00
-gauntlet-t12-a11y instructions          35984040.65    2078.30
+gauntlet-t12-a11y instructions          34675155.17    2078.30
 feed             malloc                     240.11       0.00
 feed             realloc                      2.02       0.00
 feed             live                         8.95       0.00
 feed             copied                      20249          0
 feed             realloc_bytes                 849          0
 feed             peak_malloc                294.00       0.00
-feed             instructions           3756149.49     510.83
+feed             instructions           3494922.45     510.83
 ticker           malloc                     228.52       0.42
 ticker           realloc                      0.05       0.00
 ticker           live                        16.18       0.53
@@ -409,7 +413,7 @@ movable-heavy    realloc                    138.00       0.00
 movable-heavy    live                         0.00       0.00
 movable-heavy    copied                     690237       1387
 movable-heavy    realloc_bytes               20448          0
-movable-heavy    instructions          18405684.21    4278.20
+movable-heavy    instructions          18188512.80    4278.20
 movable-context-menu malloc                     139.05       0.00
 movable-context-menu realloc                  2.18       0.00
 movable-context-menu live                         2.08       0.00
@@ -436,7 +440,7 @@ idle-recycle-frames realloc                   0.00       0.00
 idle-recycle-frames live                      0.00       0.00
 idle-recycle-frames copied                       0          0
 idle-recycle-frames realloc_bytes                0          0
-idle-recycle-frames instructions         377088.67       3.79
+idle-recycle-frames instructions         350671.70       3.79
 node-sources     malloc                     0.00       0.00
 node-sources     realloc                    0.00       0.00
 node-sources     live                       0.00       0.00
@@ -503,3 +507,9 @@ subcompose-measure-toggle live               0.00       0.00
 subcompose-measure-toggle copied            37392          0
 subcompose-measure-toggle realloc_bytes         0          0
 subcompose-measure-toggle instructions   575974.37       0.01
+scene-lower-fresh malloc                     53.00       0.00
+scene-lower-fresh realloc                    59.00       0.00
+scene-lower-fresh live                        0.00       0.00
+scene-lower-fresh copied                      3416          0
+scene-lower-fresh realloc_bytes             299991          0
+scene-lower-fresh instructions          3674753.37       3.79

@@ -35,13 +35,15 @@ pub(super) struct LowerContext {
 }
 
 impl LowerContext {
-    pub(super) const ROOT: Self = Self {
-        inherited: Inherited {
-            motion_context_animated: false,
-            parent_content_offset: Point { x: 0.0, y: 0.0 },
-        },
-        parent_abs: Some(AbsOrigin::ROOT),
-    };
+    pub(super) fn root() -> Self {
+        Self {
+            inherited: Inherited {
+                motion_context_animated: false,
+                parent_content_offset: Point { x: 0.0, y: 0.0 },
+            },
+            parent_abs: cranpose_ui::window_geometry_sinks_in_use().then_some(AbsOrigin::ROOT),
+        }
+    }
 
     // What a child lowers with beneath `ancestors`.
     pub(super) fn beneath(ancestors: TranslateAncestorContext<'_>, store: &SceneStore) -> Self {
@@ -131,6 +133,16 @@ pub(super) fn assign_layer(store: &mut SceneStore, record: RecordId, head: &Laye
         .graphics_layer
         .is_some_and(|layer| layer.space.is_some());
     store.write_head(record, head);
+    if space {
+        note_space_change();
+    }
+}
+
+pub(super) fn assign_fresh_layer(store: &mut SceneStore, record: RecordId, head: &LayerHead<'_>) {
+    let space = head
+        .graphics_layer
+        .is_some_and(|layer| layer.space.is_some());
+    store.write_fresh_head(record, head);
     if space {
         note_space_change();
     }
@@ -452,7 +464,7 @@ pub(super) fn lower_root_into(
         store,
         node_id,
         Level::Root,
-        LowerContext::ROOT,
+        LowerContext::root(),
         root,
     );
     true
@@ -525,15 +537,19 @@ pub(super) fn with_node_layer_mode<R>(
     let shaped = shaped_graphics_layer(slices, local_bounds);
     let graphics_layer = shaped.as_deref();
     let mut child_abs = None;
-    super::publish_node_geometry(
-        layout_state,
-        slices,
-        graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT),
-        local_bounds,
-        context.parent_abs.as_ref(),
-        publish,
-        Some(&mut child_abs),
-    );
+    if context.parent_abs.is_some() {
+        super::publish_node_geometry(
+            layout_state,
+            slices,
+            graphics_layer.unwrap_or(&GraphicsLayer::DEFAULT),
+            local_bounds,
+            context.parent_abs.as_ref(),
+            publish,
+            Some(&mut child_abs),
+        );
+    } else if publish == GeometryPublish::Publish {
+        slices.publish_pointer_input_size(size);
+    }
     let content_offset = layout_state.content_offset();
     let head = node_layer_head(
         node_id,
@@ -633,6 +649,10 @@ pub(super) fn write_node_layer(
                                         list,
                                         owned,
                                         remaining: children.len() - index,
+                                        #[cfg(feature = "window-damage")]
+                                        content_offset: Point::default(),
+                                        #[cfg(feature = "window-damage")]
+                                        own_reach: None,
                                     }),
                                 );
                                 index += 1;

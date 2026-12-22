@@ -48,6 +48,36 @@ fn hash_f32_value<H: Hasher>(state: &mut H, value: f32) {
     state.write_u32(value.to_bits());
 }
 
+/// Whether any modifier node on this thread publishes window coordinates
+/// (`WindowRectReporterNode`, `SelectableTextNode`, or `TextFieldModifierNode`).
+/// While false, scene lowering skips propagating ancestor window transforms.
+pub fn window_geometry_sinks_in_use() -> bool {
+    crate::thread_state::cells(|cells| cells.window_geometry_sinks.get()) > 0
+}
+
+pub(crate) struct WindowGeometrySinkLease(());
+
+impl WindowGeometrySinkLease {
+    pub(crate) fn acquire() -> Self {
+        crate::thread_state::cells(|cells| {
+            cells
+                .window_geometry_sinks
+                .set(cells.window_geometry_sinks.get() + 1);
+        });
+        Self(())
+    }
+}
+
+impl Drop for WindowGeometrySinkLease {
+    fn drop(&mut self) {
+        crate::thread_state::cells(|cells| {
+            cells
+                .window_geometry_sinks
+                .set(cells.window_geometry_sinks.get().saturating_sub(1));
+        });
+    }
+}
+
 macro_rules! impl_layout_modifier_node {
     ($ty:ty) => {
         impl ModifierNode for $ty {
@@ -413,6 +443,7 @@ impl WindowRectSink for StateWindowRectSink {
 pub(crate) struct WindowRectReporterNode {
     sink: Rc<dyn WindowRectSink>,
     state: NodeState,
+    _window_sink_lease: WindowGeometrySinkLease,
 }
 
 impl WindowRectReporterNode {
@@ -420,6 +451,7 @@ impl WindowRectReporterNode {
         Self {
             sink,
             state: NodeState::new(),
+            _window_sink_lease: WindowGeometrySinkLease::acquire(),
         }
     }
 
@@ -497,6 +529,7 @@ impl_sink_reporter_element!(WindowRectReporterElement, WindowRectReporterNode);
 pub(crate) struct SelectableTextNode {
     sink: Rc<crate::selection_container::SelectableGeometry>,
     state: NodeState,
+    _window_sink_lease: WindowGeometrySinkLease,
 }
 
 impl SelectableTextNode {
@@ -504,6 +537,7 @@ impl SelectableTextNode {
         Self {
             sink,
             state: NodeState::new(),
+            _window_sink_lease: WindowGeometrySinkLease::acquire(),
         }
     }
 

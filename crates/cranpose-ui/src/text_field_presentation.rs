@@ -46,10 +46,20 @@ impl FieldPresentation {
 
 /// Keeps a field's presentation until its state, text or transformation
 /// changes, so a frame reads the shown text without copying it.
-#[derive(Default)]
 pub(crate) struct PresentationCache {
     transformation: RefCell<Option<OutputTransformation>>,
     entry: RefCell<Option<CachedPresentation>>,
+    _window_sink_lease: crate::modifier_nodes::WindowGeometrySinkLease,
+}
+
+impl Default for PresentationCache {
+    fn default() -> Self {
+        Self {
+            transformation: RefCell::new(None),
+            entry: RefCell::new(None),
+            _window_sink_lease: crate::modifier_nodes::WindowGeometrySinkLease::acquire(),
+        }
+    }
 }
 
 struct CachedPresentation {

@@ -55,74 +55,127 @@ fn flag_if(on: bool, flag: RecordFlags) -> RecordFlags {
     if on { flag } else { RecordFlags::default() }
 }
 
-#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
-impl SceneStore {
-    // Writes `head` as the head of `record` and notes a property change,
-    // unless the head stayed and the update already noted a change of the
-    // record.
-    pub(crate) fn write_head(&mut self, record: RecordId, head: &LayerHead<'_>) {
-        let &LayerHead {
-            kind,
-            local_bounds,
-            node_bounds,
-            transform_to_parent,
-            content_offset,
-            motion_context_animated,
-            own_motion_context_animated,
-            translated_content_context,
-            translated_content_offset,
-            origin_in_parent,
-            graphics_layer,
-            clip_to_bounds,
-            hit_test,
-            has_origin_sinks,
-            isolation,
-            cache_policy,
-        } = head;
-        let index = record.index();
-        let prev_rev = self.tree[index].subtree_rev;
-        let (record_kind, node) = kind.record();
-        if self.node(record) != Some(node) {
-            // A record that draws for another node starts a new run of changes.
-            self.strip_props(record);
-        }
-        let mut content_inputs_changed = self.set_kind(record, record_kind, Some(node));
-        content_inputs_changed |= self.set_content_offset(record, content_offset);
-        let size = node_bounds.unwrap_or(local_bounds);
-        content_inputs_changed |= self.write_size(record, size.width, size.height);
-        let placed_changed = self.set_placement(record, origin_in_parent, transform_to_parent);
-        let layer_write = self.write_graphics_layer(record, graphics_layer);
-        let layer_bounds = node_bounds.map(|_| local_bounds);
-        let props = (layer_bounds, translated_content_offset, hit_test);
-        if !props_stay(self.props(record), props, (isolation, cache_policy)) {
-            self.edit_props(record, |props| {
-                props.layer_bounds = layer_bounds;
-                props.translated_content_offset = translated_content_offset;
-                props.hit_test = hit_test.map(|handlers| HitTestNode {
-                    handlers: Rc::clone(handlers),
-                });
-                props.isolation = isolation;
-                props.cache_policy = cache_policy;
-            });
-            content_inputs_changed = true;
-        }
+impl LayerHead<'_> {
+    #[inline]
+    fn layer_bounds(&self) -> Option<Rect> {
+        self.node_bounds.map(|_| self.local_bounds)
+    }
+
+    #[inline]
+    fn apply_props(&self, props: &mut LayerProps) {
+        props.layer_bounds = self.layer_bounds();
+        props.translated_content_offset = self.translated_content_offset;
+        props.hit_test = self.hit_test.map(|handlers| HitTestNode {
+            handlers: Rc::clone(handlers),
+        });
+        props.isolation = self.isolation;
+        props.cache_policy = self.cache_policy;
+    }
+
+    #[inline]
+    fn record_flags(&self) -> RecordFlags {
         let after_children = matches!(
-            kind,
+            self.kind,
             HeadKind::Group {
                 phase: PrimitivePhase::AfterChildren,
                 ..
             }
         );
-        let flags = flag_if(clip_to_bounds, RecordFlags::CLIP_TO_BOUNDS)
-            | flag_if(motion_context_animated, RecordFlags::MOTION_ANIMATED)
+        flag_if(self.clip_to_bounds, RecordFlags::CLIP_TO_BOUNDS)
+            | flag_if(self.motion_context_animated, RecordFlags::MOTION_ANIMATED)
             | flag_if(
-                own_motion_context_animated,
+                self.own_motion_context_animated,
                 RecordFlags::OWN_MOTION_ANIMATED,
             )
-            | flag_if(translated_content_context, RecordFlags::TRANSLATED_CONTENT)
+            | flag_if(
+                self.translated_content_context,
+                RecordFlags::TRANSLATED_CONTENT,
+            )
             | flag_if(after_children, RecordFlags::AFTER_CHILDREN)
-            | flag_if(has_origin_sinks, RecordFlags::ORIGIN_SINKS);
-        content_inputs_changed |= self.write_flags(record, flags);
+            | flag_if(self.has_origin_sinks, RecordFlags::ORIGIN_SINKS)
+    }
+}
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl SceneStore {
+    // Writes `head` into a newly inserted `record` whose defaults are empty
+    // and whose revisions and `REACH_STALE` flag were already set by `insert`.
+    pub(crate) fn write_fresh_head(&mut self, record: RecordId, head: &LayerHead<'_>) {
+        let index = record.index();
+        let (record_kind, node) = head.kind.record();
+        debug_assert_eq!(
+            self.tree[index].kind, record_kind,
+            "fresh record kind matches head"
+        );
+        debug_assert_eq!(
+            self.node(record),
+            Some(node),
+            "fresh record node matches head"
+        );
+        debug_assert!(self.props(record).is_none(), "fresh record has no props");
+        debug_assert!(
+            self.graphics_layer(record).is_none(),
+            "fresh record has no graphics layer"
+        );
+        let size = head.node_bounds.unwrap_or(head.local_bounds);
+        self.geo[index].size = [size.width, size.height];
+        if head.transform_to_parent.is_some() {
+            self.set_placement(record, head.origin_in_parent, head.transform_to_parent);
+        } else {
+            self.geo[index].placement = [head.origin_in_parent.x, head.origin_in_parent.y];
+        }
+        if head.content_offset.x.to_bits() != 0 || head.content_offset.y.to_bits() != 0 {
+            self.set_content_offset(record, head.content_offset);
+        }
+        if head.graphics_layer.is_some() {
+            self.write_graphics_layer(record, head.graphics_layer);
+        }
+        let props = (
+            head.layer_bounds(),
+            head.translated_content_offset,
+            head.hit_test,
+        );
+        if !props_stay(None, props, (head.isolation, head.cache_policy)) {
+            self.edit_props(record, |entry| head.apply_props(entry));
+        }
+        let flags = head.record_flags();
+        if flags != RecordFlags::default() {
+            self.tree[index].flags = self.tree[index].flags.with(flags);
+        }
+    }
+
+    // Writes `head` as the head of `record` and notes a property change,
+    // unless the head stayed and the update already noted a change of the
+    // record.
+    pub(crate) fn write_head(&mut self, record: RecordId, head: &LayerHead<'_>) {
+        let index = record.index();
+        let prev_rev = self.tree[index].subtree_rev;
+        let (record_kind, node) = head.kind.record();
+        if self.node(record) != Some(node) {
+            // A record that draws for another node starts a new run of changes.
+            self.strip_props(record);
+        }
+        let mut content_inputs_changed = self.set_kind(record, record_kind, Some(node));
+        content_inputs_changed |= self.set_content_offset(record, head.content_offset);
+        let size = head.node_bounds.unwrap_or(head.local_bounds);
+        content_inputs_changed |= self.write_size(record, size.width, size.height);
+        let placed_changed =
+            self.set_placement(record, head.origin_in_parent, head.transform_to_parent);
+        let layer_write = self.write_graphics_layer(record, head.graphics_layer);
+        let props = (
+            head.layer_bounds(),
+            head.translated_content_offset,
+            head.hit_test,
+        );
+        if !props_stay(
+            self.props(record),
+            props,
+            (head.isolation, head.cache_policy),
+        ) {
+            self.edit_props(record, |entry| head.apply_props(entry));
+            content_inputs_changed = true;
+        }
+        content_inputs_changed |= self.write_flags(record, head.record_flags());
         let changed = content_inputs_changed || placed_changed || layer_write.changed();
         // A head that stayed adds nothing to a change the update already
         // noted for the record, as a redraw of its draws notes.

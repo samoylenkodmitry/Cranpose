@@ -5,10 +5,15 @@
 use std::{ops::Range, slice};
 
 use super::{
-    NO_SEGMENT_KEY, RecordLane, RecordSegment, RecordTables, ShapeRecorder,
-    materialize::materialize_shape, record_coverage,
+    BrushShading, FRAGMENT_KIND_FILL, NO_SEGMENT_KEY, OCCLUDER_MIN_AREA, RECORD_KIND_RECT,
+    RECORD_KIND_ROUND_RECT, RecordLane, RecordSegment, RecordTables, ShapeRecorder,
+    band_interior_area, fill_interior_area, materialize::materialize_shape, pack_flags,
+    record_coverage, rect_row,
 };
-use crate::{DrawPrimitive, Rect};
+use crate::{
+    BlendMode, Color, CornerRadii, DrawPrimitive, Rect, ShapeRecordBody, ShapeRecordCurve,
+    StrokeCap,
+};
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl ShapeRecorder {
@@ -42,6 +47,92 @@ impl ShapeRecorder {
     pub fn end_segment(&mut self) {
         self.last_segment_key = NO_SEGMENT_KEY;
         self.segment_waste = 0;
+    }
+
+    /// Records one solid `SrcOver` rect or round-rect background in a segment
+    /// of its own and returns its segment range and coverage, or `None` when
+    /// transparent. Matches [`Self::push_rect`] / [`Self::push_round_rect`]
+    /// followed by [`Self::end_segment`].
+    #[inline]
+    pub fn push_solid_background_span(
+        &mut self,
+        rect: Rect,
+        radii: Option<CornerRadii>,
+        color: Color,
+    ) -> Option<(Range<u32>, Rect)> {
+        let Color(r, g, b, a) = color;
+        if a <= 0.0 {
+            self.include_bounds(rect);
+            self.end_segment();
+            return None;
+        }
+        let (kind, radii_arr) = match radii {
+            Some(radii) => (
+                RECORD_KIND_ROUND_RECT,
+                [
+                    radii.top_left,
+                    radii.top_right,
+                    radii.bottom_right,
+                    radii.bottom_left,
+                ],
+            ),
+            None => (RECORD_KIND_RECT, [0.0; 4]),
+        };
+        let flags = pack_flags(kind, None, BlendMode::SrcOver, StrokeCap::Butt)
+            | BrushShading::Solid.flag();
+        let body = ShapeRecordBody {
+            rect: rect_row(rect),
+            color: [r, g, b, a],
+            stroke_width: 0.0,
+            flags,
+            brush: 0,
+            placement: 0,
+            arc_geometry: [0.0; 4],
+        };
+        let curve = ShapeRecordCurve {
+            radii: radii_arr,
+            arc_normalized: [0.0; 4],
+        };
+        self.include_bounds(rect);
+        let translucent = a < 1.0;
+        let area = rect.width * rect.height;
+        let (interiors, occluders) = match radii {
+            None => (false, !translucent && area >= OCCLUDER_MIN_AREA),
+            Some(_) => {
+                let rounded = radii_arr[0]
+                    .max(radii_arr[1])
+                    .max(radii_arr[2].max(radii_arr[3]))
+                    > 0.0;
+                let interiors = rounded
+                    && area > 0.0
+                    && band_interior_area(rect.width, rect.height, radii_arr) * 2.0 >= area;
+                let occluders = !translucent
+                    && area >= OCCLUDER_MIN_AREA
+                    && fill_interior_area(rect.width, rect.height, radii_arr) >= OCCLUDER_MIN_AREA;
+                (interiors, occluders)
+            }
+        };
+        let bare_interiors = interiors && translucent;
+        let tables = self.tables_mut();
+        let index = u32::try_from(tables.shapes.len()).expect("shape count fits in u32");
+        tables.shapes.push_row_with(|| body, || curve);
+        let seg_start = u32::try_from(tables.segments.len()).expect("segment count fits in u32");
+        tables.segments.push(RecordSegment {
+            lane: RecordLane::Shapes,
+            start: index,
+            count: 1,
+            blend: BlendMode::SrcOver,
+            gradient: false,
+            vertex_gradient: false,
+            brushes: 1,
+            kinds: 1u8 << FRAGMENT_KIND_FILL,
+            band_class: 0,
+            interiors,
+            occluders,
+            bare_interiors,
+        });
+        self.end_segment();
+        Some((seg_start..seg_start + 1, rect))
     }
 
     /// How many shapes the recorder holds before its storage grows.

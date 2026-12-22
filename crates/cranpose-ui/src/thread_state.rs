@@ -39,6 +39,10 @@ pub(crate) struct ThreadCells {
     // The `z_index` modifier nodes, plus the layout nodes whose last
     // placement gave a child a z index: while 0, nothing reorders siblings.
     pub(crate) z_order_reasons: Cell<usize>,
+    // Attached modifier nodes that publish window coordinates (`WindowRectReporterNode`,
+    // `SelectableTextNode`, `TextFieldModifierNode`): while 0, scene lowering skips
+    // propagating ancestor window transforms.
+    pub(crate) window_geometry_sinks: Cell<usize>,
     pub(crate) last_unhandled_key_handler_id: Cell<u64>,
     /// Whether the shell on this thread runs idle prefetch passes
     /// ([`crate::set_idle_prefetch_passes`]).
@@ -69,6 +73,7 @@ impl ThreadCells {
             modal_counting_contexts: Cell::new(0),
             z_index_nodes: Cell::new(0),
             z_order_reasons: Cell::new(0),
+            window_geometry_sinks: Cell::new(0),
             last_unhandled_key_handler_id: Cell::new(0),
             idle_prefetch_passes: Cell::new(false),
             active_app_context_id: Cell::new(0),
