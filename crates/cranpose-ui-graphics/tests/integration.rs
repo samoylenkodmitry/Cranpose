@@ -9,6 +9,7 @@ mod mesh_space;
 mod path_fill_slices;
 mod point_distance;
 mod record_preparation;
+mod shader_providers;
 mod shared_sort;
 mod transform_bounds;
 mod vector_path_fill;

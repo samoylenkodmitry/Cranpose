@@ -182,11 +182,15 @@ pub fn lookup_registered_precompiled(
     if PRECOMPILED_PROVIDER_COUNT.load(Ordering::Acquire) == 0 {
         return None;
     }
-    let providers = PRECOMPILED_PROVIDERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    providers
-        .iter()
+    let provider_at = |index: usize| {
+        PRECOMPILED_PROVIDERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(index)
+            .copied()
+    };
+    (0..)
+        .map_while(provider_at)
         .find_map(|provider| provider(source_hash, overrides_hash))
 }
 

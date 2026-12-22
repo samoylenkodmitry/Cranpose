@@ -1808,8 +1808,7 @@ fn cached_glass_layers<T: Clone>(
     move |density, dynamics| {
         let direction = glass_light_direction();
         let light = [direction.0, direction.1].map(f32::to_bits);
-        let mut cached = cached.borrow_mut();
-        if let Some(previous) = &*cached
+        if let Some(previous) = &*cached.borrow()
             && previous.density == density.to_bits()
             && previous.light == light
             && glass_dynamics_match(&previous.dynamics, &dynamics)
@@ -1832,12 +1831,12 @@ fn cached_glass_layers<T: Clone>(
             ..Default::default()
         };
         let value = assemble(layer);
-        *cached = Some(CachedGlassLayer {
+        cached.replace(Some(CachedGlassLayer {
             density: density.to_bits(),
             light,
             dynamics,
             value: value.clone(),
-        });
+        }));
         value
     }
 }
