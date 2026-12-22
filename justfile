@@ -112,9 +112,10 @@ clippy-budget-lower:
 
 # The type-aware lints of lints/ (cargo-dylint, on the pinned nightly): the
 # UI test of each lint, then each lint's sites against
-# scripts/ci/dylint_budget.toml. Nightly CI runs it.
+# scripts/ci/dylint_budget.toml. Both builds go under `target`, which CI's jobs
+# keep: 10 minutes at three cores from nothing, 2 to 4 on a kept build.
 dylint: _dylint-tools
-    cd lints/guard_across_callback && cargo test
+    cd lints/guard_across_callback && CARGO_TARGET_DIR={{quote(justfile_directory() / "target/dylint-lint")}} cargo test
     python3 scripts/ci/dylint_budget.py
 
 # Write the dylint counts that fell below their budget.
@@ -682,6 +683,7 @@ ci-contract-gates:
     scripts/ci/cancel_young_main_runs_test.sh
     scripts/ci/nightly_should_run_test.sh
     scripts/ci/heavy_passed_test.sh
+    scripts/ci/rerun_unacquired_test.sh
     scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
@@ -770,6 +772,21 @@ build-effect-launch:
 # scripts/perf/effect_launch_budget.txt. Nightly runs it.
 effect-launch-gate output="target/effect-launch" *args: build-effect-launch
     python3 scripts/perf/effect_launch_gate.py run-native --binary "${CARGO_TARGET_DIR:-target}/release/effect-layers-launch" --output {{quote(output)}} {{args}}
+
+# Build what `lone-gates` measures.
+build-lone-gates: build-effect-launch
+    scripts/perf/minimal_submit_gate.sh --build
+
+# The submit gate and the launch gate, which need the host for themselves: both
+# in one hold of its exclusive lock, for a second one may wait an hour. Nightly
+# runs it.
+lone-gates:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    just minimal-submit-gate || status=1
+    just effect-launch-gate || status=1
+    exit "$status"
 
 # Windows variant of `effect-launch-gate` (#2513). Runtime matrix runs it nightly.
 effect-launch-windows output="target/effect-launch" *args:
@@ -869,6 +886,16 @@ effect-launch-web backend output site="" *args: _disk-guard
     python3 scripts/a11y/web_robot.py --check "effect-launch-{{backend}}" --site "$stage" --output {{quote(output)}}
     python3 scripts/perf/effect_launch_gate.py check-report {{quote(output)}}/report.json --rows-out {{quote(output)}}/rows.txt {{args}}
 
+# The WebGPU and the WebGL2 launch gate, for one hold of the host's exclusive lock.
+effect-launch-web-both output site:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    for backend in webgpu webgl; do
+        just effect-launch-web "$backend" {{quote(output)}}"-$backend" {{quote(site)}} || status=1
+    done
+    exit "$status"
+
 # Build the watchOS simulator CPU framebuffer many-effect-layers launch bench (#2513).
 build-effect-launch-watchos:
     #!/usr/bin/env bash
@@ -930,18 +957,16 @@ hooks:
 #
 # On a Mac the GPU tests run one at a time (.config/nextest.toml) and leave the
 # other cores idle for minutes, so what needs no GPU builds and runs beside
-# the workspace's tests. `launch_counting` draws: only its build runs there.
+# the workspace's tests.
+#
+# `launch_counting` needs the bench's own feature, which changes no other
+# crate of the workspace build. A build of the bench alone compiles the
+# renderer again.
 test: _disk-guard
     scripts/ci/side_by_side.sh -- \
-        just _test-beside-gpu -- \
-        cargo nextest run --cargo-profile ci --workspace --no-fail-fast
-    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-fail-fast
-
-_test-beside-gpu:
-    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-run
-    scripts/ci/side_by_side.sh -- \
-        cargo test --profile ci --workspace --exclude desktop-app-platform --doc -- \
-        cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast
+        cargo test --profile ci --workspace --features effect-layers-bench/renderer-wgpu --exclude desktop-app-platform --doc -- \
+        cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast -- \
+        cargo nextest run --cargo-profile ci --workspace --features effect-layers-bench/renderer-wgpu --no-fail-fast
 
 # Feature permutations that the default build does not cover. The workspace
 # build turns on the desktop features of `cranpose`, so `cranpose` on its own
@@ -1028,7 +1053,11 @@ _benchmark-python:
 test-shell-helpers: _benchmark-python ci-contract-gates
     #!/usr/bin/env bash
     set -euo pipefail
+    # The longest go first: one that starts late runs on alone.
     scripts/ci/in_parallel.py --jobs 6 <<'COMMANDS'
+    python3 benchmarks/compose-vs-cranpose/tests/test_linux_cli.py
+    {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
+    python3 scripts/perf/tests/test_effect_launch_gate.py
     python3 scripts/ci/tests/test_host_lock.py
     python3 scripts/ci/tests/test_rustup_lock.py
     python3 scripts/ci/tests/test_wasm_feature_floor.py
@@ -1045,6 +1074,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/dev/target_gc_test.sh
     scripts/dev/disk_guard_test.sh
     scripts/ci/trim_ci_target_test.sh
+    scripts/ci/keep_target_test.sh
     scripts/dev/worktree_done_test.sh
     node scripts/web/embed_first_screen_test.mjs
     scripts/dev/stale_worktrees_test.sh
@@ -1056,7 +1086,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/native_bindings_test.py
     scripts/perf/steady_ledger_test.sh
     scripts/perf/minimal_submit_gate_test.sh
-    python3 scripts/perf/tests/test_effect_launch_gate.py
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py
@@ -1064,7 +1093,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_accounting.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_replay.py
     python3 benchmarks/compose-vs-cranpose/tests/test_linux_mangohud.py
-    python3 benchmarks/compose-vs-cranpose/tests/test_linux_cli.py
     cargo test --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
     python3 scripts/esp32/board_ab_test.py
     python3 scripts/esp32/board_run_test.py
@@ -1086,7 +1114,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_release_tree.py
     python3 benchmarks/compose-vs-cranpose/tests/test_git_pins.py
     python3 benchmarks/compose-vs-cranpose/tests/test_bump_resolve.py
-    {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
     {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_pictures.py
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
@@ -1209,6 +1236,7 @@ typos:
 # Workspace, lockfile and isolated-demo versions must agree.
 versions:
     cargo xtask versions
+    cargo xtask publish-order > /dev/null
 
 # Everything the architecture-budget job enforces.
 # This is the heavy job on the machine the robot suite measures on --
@@ -1568,8 +1596,8 @@ ios-run-coroflow:
       INFO_PLIST=apps/coroflow-demo/ios/Info.plist BUNDLE_ID=io.cranpose.coroflow \
       apps/ios-demo/ios/run-sim.sh
 
-robot-accessibility-ios app device output:
-    python3 scripts/a11y/ios_robot.py --app {{quote(app)}} --device {{quote(device)}} --output {{quote(output)}}
+robot-accessibility-ios app output:
+    python3 scripts/a11y/ios_robot.py --app {{quote(app)}} --output {{quote(output)}}
 
 liquid-reference-build destination="generic/platform=iOS Simulator":
     xcodebuild -project apps/liquid-reference/LiquidReference.xcodeproj -scheme LiquidReference -configuration Release -destination '{{destination}}' -derivedDataPath target/liquid-reference build
@@ -1872,7 +1900,7 @@ _disk-guard:
 # all seven on every pull request.
 
 # What a pull request is gated on. Run this before pushing.
-ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-forks test clippy clippy-linux clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
+ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-forks test clippy clippy-linux dylint clippy-release clippy-optional-backends clippy-svg clippy-hyphenation clippy-robot clippy-no-atomic64 clippy-wasm doc budgets complexity-gate duplication-gate source-budgets deny shear public-api-diff test-robot-discovery test-shell-helpers test-host-lock test-ci-filters test-features test-property bench-smoke test-ci-gate-reachability test-layout platform-contracts test-robot-suite-partition test-android-accessibility-contract test-ide
 
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 

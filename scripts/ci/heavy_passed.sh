@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+gh_api="$(dirname "${BASH_SOURCE[0]}")/gh_api.sh"
+
 usage() {
   cat >&2 <<'USAGE'
 usage: heavy_passed.sh --repo <owner/repo> --sha <sha>
@@ -37,7 +39,7 @@ empty() {
   exit 0
 }
 
-runs_json=$(gh api -H "Accept: application/vnd.github+json" \
+runs_json=$("$gh_api" -H "Accept: application/vnd.github+json" \
   "repos/$repo/actions/workflows/heavy-selfhosted.yml/runs?head_sha=$sha&per_page=20") \
   || empty "listing the heavy runs of $sha failed"
 run_ids=$(printf '%s' "$runs_json" | python3 -c '
@@ -48,7 +50,7 @@ for run in json.load(sys.stdin).get("workflow_runs", []):
 
 passed=()
 for run_id in $run_ids; do
-  jobs_json=$(gh api -H "Accept: application/vnd.github+json" \
+  jobs_json=$("$gh_api" -H "Accept: application/vnd.github+json" \
     "repos/$repo/actions/runs/$run_id/jobs?filter=all&per_page=100") \
     || empty "listing the jobs of heavy run $run_id failed"
   while IFS= read -r name; do

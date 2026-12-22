@@ -7,6 +7,15 @@ name: Runtime matrix
 # every platform or on the one `platform` names.
 on:
   workflow_call:
+    inputs:
+      linux:
+        description: the runner label that the Linux jobs ask for
+        type: string
+        required: true
+      mac:
+        description: the runner label that the Mac jobs ask for
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       platform:
@@ -37,8 +46,10 @@ jobs:
   web:
     name: web demo in Chromium and Firefox (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'web' }}
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 60
+    runs-on: [self-hosted, Linux, "${{ inputs.linux || 'cranpose-night' }}"]
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -71,15 +82,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: just build-effect-launch-web "$RUNNER_TEMP/effect-launch-site"
 
-      - name: Many-effect-layers launch passes and footprint gate (WebGPU)
+      - name: Many-effect-layers launch passes and footprint gate (WebGPU and WebGL2)
         if: ${{ !cancelled() }}
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web webgpu "$RUNNER_TEMP/web-results/effect-launch-webgpu" "$RUNNER_TEMP/effect-launch-site"
-
-      - name: Many-effect-layers launch passes and footprint gate (WebGL2)
-        if: ${{ !cancelled() }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web webgl "$RUNNER_TEMP/web-results/effect-launch-webgl" "$RUNNER_TEMP/effect-launch-site"
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web-both "$RUNNER_TEMP/web-results/effect-launch" "$RUNNER_TEMP/effect-launch-site"
 
       - name: Firefox keyboard checks
         if: ${{ !cancelled() }}
@@ -121,8 +127,10 @@ jobs:
   linux-desktop:
     name: desktop demo accessibility (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'linux' }}
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 40
+    runs-on: [self-hosted, Linux, "${{ inputs.linux || 'cranpose-night' }}"]
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2400"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -209,7 +217,7 @@ jobs:
   android-apks:
     name: Android robot APKs for the emulator (self-hosted)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'android' }}
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}"]
     timeout-minutes: 60
     defaults:
       run:
@@ -316,7 +324,7 @@ jobs:
     name: iOS simulator and macOS apps (self-hosted)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'apple' }}
     # macm3 runners carry `recent-repo` and the iOS simulator runtime used for ios-sim-metal calibration.
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
+    runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}", recent-repo]
     timeout-minutes: 30
     defaults:
       run:
@@ -391,13 +399,17 @@ jobs:
           path: ${{ runner.temp }}/macos-desktop
           if-no-files-found: ignore
 
-  # XCTest drives the demo's accessibility tree in an iPhone simulator on a
-  # hosted Mac, so the self-hosted Mac keeps its simulators free.
+  # XCTest drives the demo's accessibility tree in an iPhone simulator that the
+  # job creates and deletes, on the macm3 runners beside the build: on some
+  # nights GitHub has no free hosted Mac.
   ios-simulator:
     name: demo accessibility in the iOS simulator
     needs: apple-apps
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}", recent-repo]
     timeout-minutes: 40
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -407,14 +419,7 @@ jobs:
       - name: Accessibility robot
         run: |
           tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/ios-app.tar"
-          device="$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
-          groups = json.load(sys.stdin)["devices"]
-          print(next(d["udid"] for runtime, devices in sorted(groups.items(), reverse=True)
-                     if "iOS" in runtime for d in devices if d["name"].startswith("iPhone")))')"
-          echo "IOS_SIM_DEVICE=$device" >> "$GITHUB_ENV"
-          python3 scripts/a11y/ios_robot.py --app "$RUNNER_TEMP/CranposeDemo.app" \
-            --device "$device" --output "$RUNNER_TEMP/ios"
+          just robot-accessibility-ios "$RUNNER_TEMP/CranposeDemo.app" "$RUNNER_TEMP/ios"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

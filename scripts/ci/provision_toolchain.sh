@@ -42,4 +42,8 @@ command -v just >/dev/null || cargo install just --locked
 # 62s. It does not run doctests, so `just test` still runs those with cargo.
 cargo install cargo-nextest --locked --version 0.9.146
 
+if [[ "${CRANPOSE_CI_KEEP_TARGET:-}" == 1 ]]; then
+    "$SCRIPT_DIR/keep_target.sh"
+fi
+
 "$SCRIPT_DIR/start_sccache.sh"
