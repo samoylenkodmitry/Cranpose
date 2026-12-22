@@ -374,8 +374,8 @@ def drop_earlier_pictures(tree, index, latest):
 def stage_run(tree, run, file, stamp, device, beside):
     """Adds `run` as `file`, the files `beside` it, its legs' raw logs and its
     screens' pictures, and the run to the index, drops the browser runs and the
-    pictures it supersedes, and returns the commit's message. A browser run that a later run of another version supersedes
-    stages nothing and returns None."""
+    pictures it supersedes, and returns the commit's message. A browser run that
+    a later run of another version supersedes stages nothing and returns None."""
     index = json.loads((tree / 'index.json').read_text())
     index['runs'] = [entry for entry in index['runs'] if entry['file'] != file]
     latest = index_entry(run, file)
