@@ -32,6 +32,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CARGO_RUNNER=("$SCRIPT_DIR/cargo-dev.sh")
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/scripts/dev_build_common.sh"
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/scripts/ci/worker_share.sh"
 
 if [ ! -x "${CARGO_RUNNER[0]}" ]; then
     CARGO_RUNNER=(cargo)
@@ -239,6 +241,9 @@ take_shared_host_lock() {
         return 1
     fi
     host_capacity_shared_admitted
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+        ci_work_begins
+    fi
 }
 
 if [ "$LIST_CLASSES" = "0" ]; then
@@ -737,6 +742,7 @@ echo "============================================" | tee -a "$LOG_FILE"
 RESULTS_DIR="$(create_local_temp_dir cranpose-robot-results)"
 cleanup_results_dir() {
     local status=$?
+    ci_work_ends
     if [ -d "$RESULTS_DIR" ]; then
         if [ "$status" -ne 0 ] && [ "$ROBOT_KEEP_FAILURE_RESULTS" != "0" ]; then
             echo "Preserving robot result artifacts after status $status: $RESULTS_DIR" | tee -a "$LOG_FILE"

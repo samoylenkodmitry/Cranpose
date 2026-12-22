@@ -100,7 +100,9 @@ class HostLockProcesses(unittest.TestCase):
         for example in examples:
             (runners / f"{example}.rs").write_text(f"pub(crate) fn main() {{ {body} }}\n")
         repository = WRAPPER.parents[2]
-        for relative in ("run_robot_test.sh", "scripts/dev_build_common.sh", "scripts/ci/host_flock.py"):
+        for relative in (
+            "run_robot_test.sh", "scripts/dev_build_common.sh", "scripts/ci/host_flock.py", "scripts/ci/worker_share.sh",
+        ):
             shutil.copy2(repository / relative, fixture / relative)
         self.env["PATH"] += os.pathsep + os.environ["PATH"]
         # The host's temperature is not under test: a host above the guard's
@@ -128,6 +130,48 @@ class HostLockProcesses(unittest.TestCase):
                 output, _ = child.communicate(timeout=PATIENCE_SECS)
                 self.assertEqual(child.returncode, 0, output)
                 self.assertEqual(int(output.strip().splitlines()[-1]), expected, output)
+
+    def test_a_worker_gets_a_part_of_the_cpu_while_a_job_of_ci_works(self):
+        user_services = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
+        if not shutil.which("systemd-run") or not Path(f"/run/user/{os.getuid()}/systemd/private").exists():
+            self.skipTest("needs the user's systemd")
+        name = f"cranposetest{os.getpid()}.slice"
+        self.env.update(PATH=os.environ["PATH"], CRANPOSE_WORKER_SLICE=name)
+        self.addCleanup(subprocess.run, ["systemctl", "--user", "revert", name], capture_output=True, check=False)
+        worker_env = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        ci_env = dict(self.env, GITHUB_ACTIONS="true")
+
+        def limit():
+            return (user_services / name / "cpu.max").read_text().split()[0]
+
+        def works(env):
+            tag = len(self.children)
+            ready, release = self.root / f"works-{tag}", self.root / f"stop-{tag}"
+            child = self.start(
+                "--shared",
+                "from pathlib import Path; import sys, time\n"
+                "group = Path('/proc/self/cgroup').read_text()\n"
+                "Path(sys.argv[1] + '.new').write_text(sys.argv[3] + group)\n"
+                "Path(sys.argv[1] + '.new').rename(sys.argv[1])\n"
+                "while not Path(sys.argv[2]).exists(): time.sleep(0.02)",
+                ready, release, "$HOME ", env=env,
+            )
+            self.wait_file(ready)
+            return child, release, ready.read_text()
+
+        worker, stop_worker, seen = works(worker_env)
+        self.assertTrue(seen.startswith("$HOME "), "the command's words changed on the way")
+        self.assertIn(name, seen)
+        self.assertEqual(limit(), "max")
+        jobs = [works(ci_env), works(ci_env)]
+        for job, stop_job, seen in jobs:
+            self.assertNotIn(name, seen)
+            self.assertLess(int(limit()), os.cpu_count() * 100_000 / 2)
+            stop_job.touch()
+            self.assert_success(job)
+        self.assertEqual(limit(), "max")
+        stop_worker.touch()
+        self.assert_success(worker)
 
     def test_shared_commands_overlap(self):
         first, release = self.holder("--shared")
