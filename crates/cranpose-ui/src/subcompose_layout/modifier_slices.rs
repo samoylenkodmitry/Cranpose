@@ -11,7 +11,7 @@ impl SubcomposeLayoutNode {
         self.modifier_slices_snapshot
             .update(|| crate::modifier::SlicesSource {
                 chain: self.modifier_chain.chain(),
-                parts: &self.parts,
+                parts: self.parts.handle(),
                 density: self.inner.borrow().density.density(),
             });
     }
@@ -29,7 +29,7 @@ impl SubcomposeLayoutNode {
     fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {
         crate::modifier::SlicesSource {
             chain: self.modifier_chain.chain(),
-            parts: &self.parts,
+            parts: self.parts.handle(),
             density: self.inner.borrow().density.density(),
         }
     }

@@ -125,28 +125,6 @@ impl Default for CachedMeasurement {
 
 impl CachedMeasurement {
     #[inline]
-    pub(super) fn empty_with(
-        constraints: Constraints,
-        hold_box: Option<Box<ConstraintsHold>>,
-        full_box: Option<Box<FullMeasurement>>,
-    ) -> Self {
-        if let Some((kind, bounds)) = pack_compact_constraints(constraints) {
-            Self::Empty {
-                bounds,
-                kind,
-                hold_box,
-                full_box,
-            }
-        } else {
-            Self::EmptyFull(Box::new(EmptyFullState {
-                constraints,
-                hold_box,
-                full_box,
-            }))
-        }
-    }
-
-    #[inline]
     pub(super) fn is_unboxed_empty(&self) -> bool {
         matches!(
             self,

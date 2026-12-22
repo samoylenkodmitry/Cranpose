@@ -397,9 +397,6 @@ impl SceneStore {
         super::facts::forget_own(self, parent.index());
     }
 
-    // Writes the owned leaves of `parent` after a full build or rewrite of
-    // `parent`, releasing any prior owned leaves no longer present and claiming
-    // the new ones.
     // Writes items and owned leaves for a newly inserted record whose items,
     // owned leaves and facts are still empty and whose revision matches `self.update`.
     pub(crate) fn write_fresh_items_and_leaves(
@@ -429,6 +426,9 @@ impl SceneStore {
         }
     }
 
+    // Writes the owned leaves of `parent` after a full build or rewrite of
+    // `parent`, releasing any prior owned leaves no longer present and claiming
+    // the new ones.
     pub(crate) fn write_owned_leaves(&mut self, parent: RecordId, leaves: &[OwnedLeaf]) {
         if leaves.is_empty() && !self.owned_leaves.has_leaves(parent) {
             return;

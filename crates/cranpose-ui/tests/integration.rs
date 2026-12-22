@@ -40,6 +40,7 @@ mod measurement_holds;
 mod modifier_local_inheritance;
 mod packed_modifiers;
 mod parent_data_order;
+mod parts_slab_reentrancy;
 mod popup_placement;
 mod recycled_nodes;
 mod round_scaling_list_integration;

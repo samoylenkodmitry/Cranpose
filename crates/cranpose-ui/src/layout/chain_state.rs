@@ -3,7 +3,10 @@
 use std::cell::Cell;
 
 use super::ModifierChainInputs;
-use crate::modifier::{Point, Size};
+use crate::{
+    modifier::{Point, Size},
+    widgets::nodes::PartsIndex,
+};
 
 // Sentinel for a chain whose revision exceeded `u32::MAX - 1` (or was 0),
 // forcing a fresh walk rather than risking a false revision match. `0` means
@@ -77,25 +80,7 @@ pub(super) struct ChainState {
 
 const _: () = assert!(size_of::<ChainState>() <= 8, "ChainState stays at most 8 B");
 
-impl Drop for ChainState {
-    fn drop(&mut self) {
-        if self.flag(CHAIN_INNER_RARE_BIT) {
-            let key = self.table_key();
-            let _: Option<()> = crate::thread_state::try_with(|state| {
-                if let Ok(mut map) = state.rare_chain_inner_sizes.try_borrow_mut() {
-                    map.remove(&key);
-                }
-            });
-        }
-    }
-}
-
 impl ChainState {
-    #[inline]
-    fn table_key(&self) -> usize {
-        std::ptr::from_ref(self) as usize
-    }
-
     #[inline]
     pub(super) fn synced_inputs(&self) -> Option<SyncedInputs> {
         (self.revision != 0).then(|| SyncedInputs {
@@ -106,7 +91,12 @@ impl ChainState {
         })
     }
 
-    pub(super) fn set_synced(&mut self, revision: u32, inputs: ModifierChainInputs) {
+    pub(super) fn set_synced(
+        &mut self,
+        key: PartsIndex,
+        revision: u32,
+        inputs: ModifierChainInputs,
+    ) {
         self.revision = if revision == 0 || revision == REVISION_OVERFLOW {
             REVISION_OVERFLOW
         } else {
@@ -124,7 +114,7 @@ impl ChainState {
         }
         self.flags.set(flags);
         if !inputs.uses_chain {
-            self.clear_rare_inner_size();
+            self.clear_rare_inner_size(key);
         }
     }
 
@@ -150,12 +140,12 @@ impl ChainState {
     }
 
     #[inline]
-    pub(super) fn inner_size(&self, outer: Size, content_offset: Point) -> Size {
+    pub(super) fn inner_size(&self, key: PartsIndex, outer: Size, content_offset: Point) -> Size {
         let flags = self.flags.get();
         if (flags & CHAIN_INNER_ZERO_BIT) != 0 {
             Size::default()
         } else if (flags & CHAIN_INNER_RARE_BIT) != 0 {
-            self.rare_inner_size()
+            self.rare_inner_size(key)
         } else {
             symmetric_inner_size(outer, content_offset)
         }
@@ -163,8 +153,7 @@ impl ChainState {
 
     #[cold]
     #[inline(never)]
-    fn rare_inner_size(&self) -> Size {
-        let key = self.table_key();
+    fn rare_inner_size(&self, key: PartsIndex) -> Size {
         crate::thread_state::with(|state| {
             state
                 .rare_chain_inner_sizes
@@ -176,36 +165,50 @@ impl ChainState {
     }
 
     #[inline]
-    pub(super) fn store_inner_size(&self, outer: Size, content_offset: Point, inner: Size) {
+    pub(super) fn store_inner_size(
+        &self,
+        key: PartsIndex,
+        outer: Size,
+        content_offset: Point,
+        inner: Size,
+    ) {
         if same_size_bits(inner, Size::default()) {
             if self.flag(CHAIN_INNER_RARE_BIT) {
-                self.clear_rare_inner_size();
+                self.clear_rare_inner_size(key);
             }
             self.enable_flag(CHAIN_INNER_ZERO_BIT);
         } else if same_size_bits(symmetric_inner_size(outer, content_offset), inner) {
             if self.flag(CHAIN_INNER_RARE_BIT) {
-                self.clear_rare_inner_size();
+                self.clear_rare_inner_size(key);
             }
             self.clear_flag(CHAIN_INNER_ZERO_BIT);
         } else {
             self.clear_flag(CHAIN_INNER_ZERO_BIT);
-            self.set_rare_inner_size(inner);
+            self.set_rare_inner_size(key, inner);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn set_rare_inner_size(&self, inner: Size) {
-        let key = self.table_key();
+    fn set_rare_inner_size(&self, key: PartsIndex, inner: Size) {
         crate::thread_state::with(|state| {
             state.rare_chain_inner_sizes.borrow_mut().insert(key, inner);
         });
         self.enable_flag(CHAIN_INNER_RARE_BIT);
     }
 
-    pub(super) fn clear_rare_inner_size(&self) {
+    #[inline]
+    pub(super) fn has_rare_inner_size(&self) -> bool {
+        self.flag(CHAIN_INNER_RARE_BIT)
+    }
+
+    #[inline]
+    pub(super) fn clear_rare_inner_size_flag(&self) {
+        self.clear_flag(CHAIN_INNER_RARE_BIT);
+    }
+
+    pub(super) fn clear_rare_inner_size(&self, key: PartsIndex) {
         if self.flag(CHAIN_INNER_RARE_BIT) {
-            let key = self.table_key();
             crate::thread_state::with(|state| {
                 state.rare_chain_inner_sizes.borrow_mut().remove(&key);
             });

@@ -22,14 +22,16 @@ use super::{
         LinkSource, collect_packed_layouts, try_build_packed_nodes,
     },
     core::{Measurable, Placeable},
-    inherited_alignment_lines, policy_intrinsic,
+    inherited_alignment_lines,
+    layout_child_measure_state::ChildList,
+    policy_intrinsic,
 };
 use crate::{
     modifier::{Point, Rect as GeometryRect, Size},
     modifier_nodes::{
         FillElement, FractionalOffsetElement, OffsetElement, PaddingElement, SizeElement,
     },
-    widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts},
+    widgets::nodes::{IntrinsicKind, LayoutNode, PartsIndex},
 };
 
 /// The intrinsic size `kind` names, of a measurable.
@@ -75,7 +77,7 @@ enum CoordinatorLeaf<'a> {
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
-        child_states: &'a [Rc<LayoutParts>],
+        child_states: ChildList,
         placements: RefCell<&'a mut Vec<Placement>>,
         placement_indices: RefCell<&'a mut Vec<usize>>,
     },
@@ -119,7 +121,7 @@ impl<'a> CoordinatorFrame<'a> {
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
-        child_states: &'a [Rc<LayoutParts>],
+        child_states: ChildList,
         placements: &'a mut Vec<Placement>,
         placement_indices: &'a mut Vec<usize>,
     ) -> Self {
@@ -220,7 +222,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                 )
                 .with_alignment_lines(
                     inherited_alignment_lines(
-                        child_states,
+                        *child_states,
                         &placements,
                         &mut placement_indices.borrow_mut(),
                     )
@@ -375,13 +377,13 @@ enum RootKind {
 // A node's coordinators, beside what the chain's last sync and measure
 // left.
 #[derive(Default)]
-pub(super) struct CoordinatorChain {
+pub(crate) struct CoordinatorChain {
     state: ChainState,
     nodes: CoordinatorNodes,
 }
 
 impl CoordinatorChain {
-    pub(super) fn sync(&mut self, node: &LayoutNode) -> ModifierChainInputs {
+    pub(super) fn sync(&mut self, key: PartsIndex, node: &LayoutNode) -> ModifierChainInputs {
         let density = node.density();
         let chain = node.modifier_chain();
         let at = PrepareAt {
@@ -397,11 +399,12 @@ impl CoordinatorChain {
         } else {
             RootKind::Node
         };
-        self.walk_and_cache(chain, root, density, at, revision)
+        self.walk_and_cache(key, chain, root, density, at, revision)
     }
 
     pub(super) fn sync_subcompose(
         &mut self,
+        key: PartsIndex,
         density: crate::density::Density,
         chain: &crate::modifier::ModifierChainHandle,
     ) -> ModifierChainInputs {
@@ -413,7 +416,7 @@ impl CoordinatorChain {
         if let Some(inputs) = self.try_sync_cached(density, chain, at, revision) {
             return inputs;
         }
-        self.walk_and_cache(chain, RootKind::Node, density, at, revision)
+        self.walk_and_cache(key, chain, RootKind::Node, density, at, revision)
     }
 
     #[inline]
@@ -450,6 +453,7 @@ impl CoordinatorChain {
     #[inline(never)]
     fn walk_and_cache(
         &mut self,
+        key: PartsIndex,
         chain: &crate::modifier::ModifierChainHandle,
         root: RootKind,
         density: crate::density::Density,
@@ -457,7 +461,7 @@ impl CoordinatorChain {
         revision: u32,
     ) -> ModifierChainInputs {
         let inputs = self.walk(chain, root, density, at);
-        self.state.set_synced(revision, inputs);
+        self.state.set_synced(key, revision, inputs);
         // Other modifiers may place other coordinators.
         self.state.enable_flag(CHAIN_MOVED_BIT);
         inputs
@@ -596,7 +600,7 @@ impl CoordinatorChain {
     // through.
     pub(super) fn measured_hold(
         &self,
-        density: f32,
+        (key, density): (PartsIndex, f32),
         policy: &dyn MeasurePolicy,
         measurables: Measurables<'_>,
         trace: &ChainMeasureTrace,
@@ -620,7 +624,7 @@ impl CoordinatorChain {
         }
         let inner_size = trace
             .inner_size
-            .unwrap_or_else(|| self.state.inner_size(prev_geometry.0, prev_geometry.1));
+            .unwrap_or_else(|| self.state.inner_size(key, prev_geometry.0, prev_geometry.1));
         let mut wrapped = cranpose_ui_layout::WrappedHold {
             size: inner_size,
             hold: trace
@@ -822,6 +826,7 @@ impl CoordinatorChain {
     #[inline]
     pub(super) fn note_measured_geometry(
         &self,
+        key: PartsIndex,
         prev: (Size, Point),
         next: (Size, Point),
         inner_size: Option<Size>,
@@ -832,7 +837,7 @@ impl CoordinatorChain {
         if self.nodes.is_one() && prev.1 != next.1 {
             self.state.enable_flag(CHAIN_MOVED_BIT);
         }
-        let prev_inner = self.state.inner_size(prev.0, prev.1);
+        let prev_inner = self.state.inner_size(key, prev.0, prev.1);
         let next_inner = if let Some(inner) = inner_size {
             if prev_inner != inner {
                 self.state.enable_flag(CHAIN_MOVED_BIT);
@@ -841,11 +846,17 @@ impl CoordinatorChain {
         } else {
             prev_inner
         };
-        self.state.store_inner_size(next.0, next.1, next_inner);
+        self.state.store_inner_size(key, next.0, next.1, next_inner);
     }
 
-    pub(super) fn clear_rare_inner_size(&self) {
-        self.state.clear_rare_inner_size();
+    #[inline]
+    pub(crate) fn has_rare_inner_size(&self) -> bool {
+        self.state.has_rare_inner_size()
+    }
+
+    #[inline]
+    pub(crate) fn clear_rare_inner_size_flag(&self) {
+        self.state.clear_rare_inner_size_flag();
     }
 
     pub(super) fn take_moved(&self) -> bool {
@@ -863,6 +874,7 @@ impl CoordinatorChain {
     // fills it. `None` before a measure placed them.
     pub(super) fn placed_rect(
         &self,
+        key: PartsIndex,
         ordinal: usize,
         node_size: Size,
         content_offset: Point,
@@ -882,7 +894,10 @@ impl CoordinatorChain {
         };
         self.nodes.placed_rect(
             ordinal,
-            (node_size, self.state.inner_size(node_size, content_offset)),
+            (
+                node_size,
+                self.state.inner_size(key, node_size, content_offset),
+            ),
             trailing,
             (offset, content_offset),
         )

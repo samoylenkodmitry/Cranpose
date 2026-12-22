@@ -2,7 +2,7 @@ use cranpose_core::Node;
 use cranpose_ui_layout::Constraints;
 
 use super::MeasuredNode;
-use crate::widgets::nodes::LayoutNode;
+use crate::widgets::nodes::{LayoutNode, LayoutParts};
 
 // What the measure of a node asks of the node's measurement cache before it
 // measures. A parent that asked the cache for the same constraints and missed
@@ -25,13 +25,14 @@ impl CacheQuery {
     pub(super) fn measurement_to_keep(
         self,
         node: &LayoutNode,
+        parts: &LayoutParts,
         constraints: Constraints,
         cache_floor: u32,
     ) -> Option<MeasuredNode> {
-        if self != Self::Ask || node.needs_measure() || node.needs_layout() || node.is_virtual() {
+        let dirt = parts.cache().dirt();
+        if self != Self::Ask || dirt.measure || dirt.layout || node.is_virtual() {
             return None;
         }
-        let parts = node.layout_parts();
         (parts.cache().epoch() >= cache_floor)
             .then(|| parts.cached_measurement(constraints))
             .flatten()

@@ -1167,6 +1167,66 @@ fn a_thread_that_held_a_composition_frees_its_memory_at_exit() {
     }
 }
 
+// A large screen with thousands of nested layout nodes and child spans that
+// leaves releases its `PartsSlab` chunks and compacts `ChildSpanPool` back to
+// small-screen memory.
+fn large_screen_leaving_returns_parts_and_child_spans_to_small_screen() {
+    let run_large_then_small = || {
+        let large = run_test_composition(|| {
+            Column(Modifier::empty(), ColumnSpec::default(), || {
+                for _ in 0..80 {
+                    Row(Modifier::empty(), RowSpec::default(), || {
+                        for _ in 0..50 {
+                            Box(
+                                Modifier::empty().size_points(8.0, 8.0),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        }
+                    });
+                }
+            });
+        });
+        let root = large.root().expect("large root");
+        let handle = large.runtime_handle();
+        let applier = large.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
+        measure_layout(&applier, root, Size::new(500.0, 2000.0)).expect("large layout");
+        applier.borrow().clear_runtime_handle();
+        drop(large);
+
+        let small = run_test_composition(|| {
+            Column(Modifier::empty(), ColumnSpec::default(), || {
+                for _ in 0..8 {
+                    Box(
+                        Modifier::empty().size_points(10.0, 10.0),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                }
+            });
+        });
+        let root = small.root().expect("small root");
+        let handle = small.runtime_handle();
+        let applier = small.applier_handle();
+        applier.borrow().set_runtime_handle(handle);
+        measure_layout(&applier, root, Size::new(200.0, 200.0)).expect("small layout");
+        applier.borrow().clear_runtime_handle();
+        drop(small);
+    };
+
+    // Warm the single spare `PartsSlab` chunk and one-time thread-local tables.
+    run_large_then_small();
+    let region = Region::new(GLOBAL);
+    run_large_then_small();
+    let change = region.change();
+    let retained = change.bytes_allocated.cast_signed() - change.bytes_deallocated.cast_signed();
+    assert!(
+        retained <= 16 * 1024,
+        "large screen leaving retained {retained} bytes across slab/child-span pool ({change:?})"
+    );
+}
+
 /// One test, so no other test's allocations land in these regions: the
 /// counting allocator counts every thread.
 fn layout_and_modifiers_stay_within_their_allocation_budgets() {
@@ -1199,6 +1259,7 @@ fn layout_and_modifiers_stay_within_their_allocation_budgets() {
     resolving_text_direction_does_not_allocate();
     owned_bitmaps_allocate_only_metadata_and_clones_share_storage();
     owned_bitmaps_do_not_retain_spare_pixel_capacity();
+    large_screen_leaving_returns_parts_and_child_spans_to_small_screen();
     a_thread_that_held_a_composition_frees_its_memory_at_exit();
 }
 

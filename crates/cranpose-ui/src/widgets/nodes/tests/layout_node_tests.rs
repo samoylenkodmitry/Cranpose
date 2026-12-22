@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::Node;
 use cranpose_ui_graphics::Size as GeometrySize;
@@ -7,7 +7,7 @@ use cranpose_ui_layout::{Constraints, Measurables, MeasureResult, MeasureScope};
 use super::*;
 use crate::{
     MovedSceneNode,
-    widgets::nodes::{LayoutCells, layout_node_registry::layout_node_registry_stats},
+    widgets::nodes::{OwnedParts, layout_node_registry::layout_node_registry_stats},
 };
 
 /// The node that places the nodes of these tests.
@@ -402,9 +402,12 @@ fn layout_state_reports_the_changes_a_semantics_tree_reads() {
     let _app_context = crate::render_state::app_context_test_scope();
     let context = crate::render_state::require_current_app_context("a test");
     drain_semantics_layout_changes();
-    let state = LayoutCells::default();
+    let parts = OwnedParts::empty_policy();
+    let parts_ref = parts.parts_ref();
+    let key = parts_ref.index();
+    let state = parts_ref.parts().layout_state();
     let id = Some(NodeId(9));
-    state.set_content_offset(id, Point::default());
+    state.set_content_offset(key, id, Point::default());
     state.set_size(id, Size::default(), &context);
     state.clear_placed(id, &context);
     assert!(
@@ -423,8 +426,11 @@ fn layout_state_reports_the_changes_a_semantics_tree_reads() {
     );
     state.place(id, Point { x: 1.0, y: 0.0 }, PLACER, &context);
     assert_eq!(drain_semantics_layout_changes(), vec![NodeId(9)], "moved");
-    state.set_content_offset(id, Point { x: 2.0, y: 0.0 });
-    assert_eq!(state.snapshot().content_offset(), Point { x: 2.0, y: 0.0 });
+    state.set_content_offset(key, id, Point { x: 2.0, y: 0.0 });
+    assert_eq!(
+        state.snapshot(key).content_offset(),
+        Point { x: 2.0, y: 0.0 }
+    );
     assert_eq!(
         drain_semantics_layout_changes(),
         vec![NodeId(9)],
@@ -479,7 +485,9 @@ fn a_first_placement_reports_the_node_even_at_the_origin() {
     let context = crate::render_state::require_current_app_context("a test");
     context.placement_pass().begin();
     let id = Some(NodeId(7));
-    let state = LayoutCells::default();
+    let parts = OwnedParts::empty_policy();
+    let parts_ref = parts.parts_ref();
+    let state = parts_ref.parts().layout_state();
     state.place(id, origin(), PLACER, &context);
     assert!(state.is_placed());
     assert_eq!(crate::take_geometry_scene_nodes().reshaped, vec![NodeId(7)]);
@@ -490,7 +498,9 @@ fn a_node_its_pass_clears_and_places_where_it_was_reports_nothing() {
     let _app_context = crate::render_state::app_context_test_scope();
     let context = crate::render_state::require_current_app_context("a test");
     let id = Some(NodeId(7));
-    let state = LayoutCells::default();
+    let parts = OwnedParts::empty_policy();
+    let parts_ref = parts.parts_ref();
+    let state = parts_ref.parts().layout_state();
     state.place(id, origin(), PLACER, &context);
     let _ = crate::take_geometry_scene_nodes();
 
@@ -544,9 +554,13 @@ fn a_node_moved_again_before_a_take_is_reported_once_and_again_after_it() {
     let _app_context = crate::render_state::app_context_test_scope();
     let context = crate::render_state::require_current_app_context("a test");
     let first_id = Some(NodeId(7));
-    let first = LayoutCells::default();
+    let first_parts = OwnedParts::empty_policy();
+    let first_ref = first_parts.parts_ref();
+    let first = first_ref.parts().layout_state();
     let second_id = Some(NodeId(8));
-    let second = LayoutCells::default();
+    let second_parts = OwnedParts::empty_policy();
+    let second_ref = second_parts.parts_ref();
+    let second = second_ref.parts().layout_state();
     first.place(first_id, origin(), PLACER, &context);
     second.place(second_id, origin(), PLACER, &context);
     let _ = crate::take_geometry_scene_nodes();
@@ -570,7 +584,10 @@ fn a_node_its_pass_clears_and_never_places_is_left_unplaced() {
     let _app_context = crate::render_state::app_context_test_scope();
     let context = crate::render_state::require_current_app_context("a test");
     let id = Some(NodeId(7));
-    let state = LayoutCells::default();
+    let parts = OwnedParts::empty_policy();
+    let parts_ref = parts.parts_ref();
+    let key = parts_ref.index();
+    let state = parts_ref.parts().layout_state();
     state.place(id, origin(), PLACER, &context);
     context.placement_pass().begin();
     state.clear_placed(id, &context);
@@ -578,8 +595,8 @@ fn a_node_its_pass_clears_and_never_places_is_left_unplaced() {
         .placement_pass()
         .with_unplaced_nodes()
         .expect("the pass left a node unplaced");
-    assert!(state.snapshot().unplaced_in(pass));
-    assert!(!state.snapshot().unplaced_in(pass + 1));
+    assert!(state.snapshot(key).unplaced_in(pass));
+    assert!(!state.snapshot(key).unplaced_in(pass + 1));
 
     context.placement_pass().begin();
     assert_eq!(

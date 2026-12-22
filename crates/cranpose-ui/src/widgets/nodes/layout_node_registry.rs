@@ -2,10 +2,10 @@
 //! locals, through which a modifier chain resolves the locals its ancestors
 //! provide.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use cranpose_core::{
-    NodeId,
+    NodeId, PackedNodeId,
     collections::{
         id_pages::{IdPages, Vacant},
         map::HashMap,
@@ -25,65 +25,83 @@ pub(super) struct LayoutNodeRegistryDebugStats {
     pub(super) capacity: usize,
 }
 
-// A registered node's parent in one word: 0 is unregistered; 1 is a root with
-// no parent; `id + 2` is a parent id.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct RegisteredParent(usize);
+const BLOCK_LEN: usize = 64;
+const BLOCKS_PER_PAGE: usize = 4;
 
-impl RegisteredParent {
-    const UNREGISTERED: Self = Self(0);
-    const ROOT: Self = Self(1);
+// 64 consecutive node ids: each registered id keeps its optional parent in
+// `PackedNodeId` (4 B) and its registration bit in `registered` (1 bit). Four
+// blocks form one 256-node page (~4.16 B a node) with every valid packed
+// parent id representable.
+struct ParentBlock {
+    parents: [PackedNodeId; BLOCK_LEN],
+    registered: u64,
+}
 
-    fn of(parent: Option<NodeId>) -> Self {
-        match parent {
-            None => Self::ROOT,
-            Some(id) => Self(id.0.checked_add(2).expect("registered parent id overflow")),
-        }
-    }
-
-    fn is_registered(self) -> bool {
-        self != Self::UNREGISTERED
-    }
-
-    fn parent(self) -> Option<NodeId> {
-        (self.0 >= 2).then(|| NodeId(self.0 - 2))
+impl ParentBlock {
+    #[inline]
+    fn split(id: NodeId) -> (usize, usize, u64) {
+        let slot = id.0 & (BLOCK_LEN - 1);
+        (id.0 >> 6, slot, 1u64 << slot)
     }
 }
 
-impl Vacant for RegisteredParent {
+impl Vacant for ParentBlock {
     fn vacant() -> Self {
-        Self::UNREGISTERED
+        Self {
+            parents: [PackedNodeId::NONE; BLOCK_LEN],
+            registered: 0,
+        }
     }
 
     fn is_vacant(&self) -> bool {
-        *self == Self::UNREGISTERED
+        self.registered == 0
     }
 }
 
 // The parent of each registered node by node id: ids come from a counter,
-// so the pages hold the nodes of a screen side by side. A page of 256 parents
-// and a directory of 32 pages keep page allocations low on large screens while
-// holding a small screen in 1–2 KiB. The modifier locals sit apart, for the
-// few chains that hold any.
+// so the pages hold the nodes of a screen side by side. Four 64-node blocks
+// make a page of 256 parents, and a directory of 32 pages keeps page
+// allocations low on large screens while holding a small screen in ~1 KiB.
+// The modifier locals sit apart, for the few chains that hold any.
 pub(crate) struct LayoutNodeRegistryState {
-    parents: RefCell<IdPages<RegisteredParent, 256, 32>>,
+    parents: RefCell<IdPages<ParentBlock, BLOCKS_PER_PAGE, 32>>,
+    registered_count: Cell<usize>,
     locals: RefCell<HashMap<NodeId, ModifierLocalsHandle>>,
-    has_locals: std::cell::Cell<bool>,
+    has_locals: Cell<bool>,
 }
 
 impl LayoutNodeRegistryState {
     pub(crate) fn new() -> Self {
         Self {
             parents: RefCell::default(),
+            registered_count: Cell::new(0),
             locals: RefCell::default(),
-            has_locals: std::cell::Cell::new(false),
+            has_locals: Cell::new(false),
         }
     }
 
     fn register(&self, id: NodeId, node: &LayoutNode) {
-        self.parents
-            .borrow_mut()
-            .insert_held(id.0, RegisteredParent::of(node.parent()));
+        let (block_id, slot, bit) = ParentBlock::split(id);
+        let parent = PackedNodeId::new(node.parent());
+        let mut added = false;
+        let mut parents = self.parents.borrow_mut();
+        if let Some(block) = parents.entry_mut(block_id)
+            && block.registered != 0
+        {
+            added = (block.registered & bit) == 0;
+            block.registered |= bit;
+            block.parents[slot] = parent;
+        } else {
+            parents.update(block_id, |block| {
+                added = (block.registered & bit) == 0;
+                block.registered |= bit;
+                block.parents[slot] = parent;
+            });
+        }
+        drop(parents);
+        if added {
+            self.registered_count.set(self.registered_count.get() + 1);
+        }
         let capabilities = node.modifier_child_capabilities();
         if self.has_locals.get() || capabilities.contains(NodeCapabilities::MODIFIER_LOCALS) {
             self.keep_locals(id, capabilities, node.modifier_locals_handle());
@@ -91,9 +109,32 @@ impl LayoutNodeRegistryState {
     }
 
     fn unregister(&self, id: NodeId) {
-        self.parents
-            .borrow_mut()
-            .update(id.0, |slot| *slot = RegisteredParent::UNREGISTERED);
+        let (block_id, slot, bit) = ParentBlock::split(id);
+        let mut removed = false;
+        let mut emptied_block = false;
+        let mut parents = self.parents.borrow_mut();
+        if let Some(block) = parents.entry_mut(block_id)
+            && (block.registered & bit) != 0
+        {
+            removed = true;
+            if block.registered == bit {
+                emptied_block = true;
+            } else {
+                block.registered &= !bit;
+                block.parents[slot] = PackedNodeId::NONE;
+            }
+        }
+        if emptied_block {
+            parents.update(block_id, |block| {
+                block.registered &= !bit;
+                block.parents[slot] = PackedNodeId::NONE;
+            });
+        }
+        drop(parents);
+        if removed {
+            self.registered_count
+                .set(self.registered_count.get().saturating_sub(1));
+        }
         if self.has_locals.get() {
             let mut kept = self.locals.borrow_mut();
             kept.remove(&id);
@@ -135,9 +176,10 @@ impl LayoutNodeRegistryState {
         modifier_child_capabilities: NodeCapabilities,
         modifier_locals: Option<ModifierLocalsHandle>,
     ) {
-        let registered = match self.parents.borrow_mut().entry_mut(id.0) {
-            Some(slot) if slot.is_registered() => {
-                *slot = RegisteredParent::of(parent);
+        let (block_id, slot, bit) = ParentBlock::split(id);
+        let registered = match self.parents.borrow_mut().entry_mut(block_id) {
+            Some(block) if (block.registered & bit) != 0 => {
+                block.parents[slot] = PackedNodeId::new(parent);
                 true
             }
             _ => false,
@@ -149,10 +191,9 @@ impl LayoutNodeRegistryState {
 
     #[cfg(test)]
     fn stats(&self) -> LayoutNodeRegistryDebugStats {
-        let parents = self.parents.borrow();
         LayoutNodeRegistryDebugStats {
-            len: parents.occupied(),
-            capacity: parents.capacity(),
+            len: self.registered_count.get(),
+            capacity: self.parents.borrow().capacity() * BLOCK_LEN,
         }
     }
 
@@ -173,12 +214,13 @@ impl LayoutNodeRegistryState {
             if resolved.is_some() {
                 return resolved;
             }
+            let (block_id, slot, bit) = ParentBlock::split(node);
             current = self
                 .parents
                 .borrow()
-                .entry(node.0)
-                .copied()
-                .and_then(RegisteredParent::parent);
+                .entry(block_id)
+                .filter(|block| (block.registered & bit) != 0)
+                .and_then(|block| block.parents[slot].get());
         }
         None
     }

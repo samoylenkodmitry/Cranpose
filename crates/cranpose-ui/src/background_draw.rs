@@ -1,7 +1,5 @@
 //! What a background modifier draws, kept as plain data.
 
-use std::rc::Rc;
-
 use cranpose_ui_graphics::{
     BlendMode, CornerRadii, DrawScope, Rect, RoundedCornerShape, ShapeRecorder, Size,
 };
@@ -11,7 +9,7 @@ use crate::{
         Brush, Color, CoordinatorRect, coordinator_rect::CompactCoordinatorRect,
         packed::PackedColor,
     },
-    widgets::nodes::LayoutParts,
+    widgets::nodes::PartsHandle,
 };
 
 #[derive(Clone)]
@@ -63,12 +61,12 @@ impl BackgroundDraw {
     pub(crate) fn from_srgb_placed(
         color: [u8; 4],
         radius: f32,
-        parts: Option<&Rc<LayoutParts>>,
+        parts: Option<PartsHandle>,
         ordinal: usize,
     ) -> Self {
         let coordinator = match parts {
             Some(parts) => CompactCoordinatorRect::Placed {
-                parts: Rc::downgrade(parts),
+                parts,
                 ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
             },
             None => CompactCoordinatorRect::Node,

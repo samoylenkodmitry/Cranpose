@@ -175,7 +175,7 @@ impl LayoutState {
 // Counts a layout node whose last placement gave a child a z index among the
 // thread's reasons to order siblings, when `places`, or takes it out.
 pub(super) fn count_z_index_placer(places: bool) {
-    crate::thread_state::cells(|cells| {
+    let _: Option<()> = crate::thread_state::try_cells(|cells| {
         let reasons = &cells.z_order_reasons;
         reasons.set(if places {
             reasons.get() + 1

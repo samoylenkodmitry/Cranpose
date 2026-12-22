@@ -4,11 +4,12 @@
 use cranpose_core::{Applier, MemoryApplier, Node, NodeError, NodeId};
 use cranpose_foundation::SemanticsConfiguration;
 
+use super::MeasuredNode;
 use crate::{
     modifier::Point,
     render_state::AppContext,
     subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
-    widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
+    widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, PartsIndex},
 };
 
 pub(super) enum LiveLayoutNode<'a> {
@@ -78,43 +79,39 @@ impl LiveLayoutNode<'_> {
         matches!(self, Self::Layout(node) if Node::is_virtual(*node))
     }
 
-    pub(super) fn parts(&self) -> &LayoutParts {
+    pub(super) fn with_parts<R>(&self, f: impl FnOnce(&LayoutParts, PartsIndex) -> R) -> R {
         match self {
-            Self::Layout(node) => node.layout_parts(),
-            Self::Subcompose(node) => node.layout_parts(),
+            Self::Layout(node) => node.with_parts(f),
+            Self::Subcompose(node) => node.with_parts(f),
         }
     }
 
-    // The node's measurement cache, which holds its layout flags.
-    pub(super) fn cache(&self) -> &NodeCache {
-        self.parts().cache()
-    }
-
-    pub(super) fn is_placed(&self) -> bool {
-        self.parts().layout_state().is_placed()
+    pub(super) fn held_measurement(&self) -> Option<MeasuredNode> {
+        self.with_parts(|parts, _| parts.held_measurement())
     }
 
     // Whether the parent's last measure placed the node.
     pub(super) fn has_in_parent(&self) -> bool {
-        self.parts().record().has_in_parent()
+        self.with_parts(|parts, _| parts.record().has_in_parent())
     }
 
     // Where the parent's last measure placed the node, given the parent's
     // content offset.
     pub(super) fn in_parent(&self, parent_content_offset: Point) -> Option<Point> {
-        let parts = self.parts();
-        parts
-            .record()
-            .in_parent_offset_from(parent_content_offset, parts)
+        self.with_parts(|parts, _| {
+            parts
+                .record()
+                .in_parent_offset_from(parent_content_offset, parts)
+        })
     }
 
     // Notes that the parent's measure placed the node at its retained position.
     pub(super) fn keep_in_parent(&self) {
-        self.parts().record().mark_in_parent_placed();
+        self.with_parts(|parts, _| parts.record().mark_in_parent_placed());
     }
 
     pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
-        self.parts().record().subcompose_slot()
+        self.with_parts(|parts, key| parts.record().subcompose_slot(key))
     }
 
     pub(super) fn parent_data(&self) -> crate::modifier::SharedParentData {
@@ -126,16 +123,22 @@ impl LiveLayoutNode<'_> {
 
     // Places the node where `placer` placed it with `at`.
     pub(super) fn place(&self, at: ChildPlacement, placer: NodeId, context: &AppContext) {
-        self.parts()
-            .layout_state()
-            .place_child(self.id(), at, Some(placer), context);
+        let id = self.id();
+        self.with_parts(|parts, key| {
+            parts
+                .layout_state()
+                .place_child(key, id, at, Some(placer), context);
+        });
     }
 
     // Places the node again where `placer` last placed it.
     pub(super) fn stay_placed(&self, placer: NodeId, context: &AppContext) {
-        let state = self.parts().layout_state();
-        let position = state.position();
-        state.place(self.id(), position, Some(placer), context);
+        let id = self.id();
+        self.with_parts(|parts, _| {
+            let state = parts.layout_state();
+            let position = state.position();
+            state.place(id, position, Some(placer), context);
+        });
     }
 }
 

@@ -1,16 +1,8 @@
 //! Amplifies fresh scene lowering (`read_placed_node_data`, solid background
 //! spans, `ShapeChunks` chunk pre-sizing, `SpanPool` fresh appends, owned leaf
 //! lowering, and window-geometry sink gating) over a dense wall-like tile grid.
-//! Supports standalone JSON output (`--frames=...`) and `--steady-ledger` for
-//! `scripts/perf/steady_ledger.sh`.
 
-#![allow(
-    clippy::print_stderr,
-    clippy::print_stdout,
-    reason = "a benchmark prints its measurements and steady-ledger phase markers"
-)]
-
-use std::{hint::black_box, time::Instant};
+use std::hint::black_box;
 
 use cranpose_core::{Composition, MemoryApplier, location_key};
 use cranpose_render_common::graph_scene::Scene;
@@ -20,48 +12,13 @@ use cranpose_ui::{
     layout::{MeasureLayoutOptions, measure_layout_with_options},
 };
 
-#[path = "support/ledger_alloc.rs"]
-mod ledger_alloc;
-use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
+#[path = "support/steady_cli.rs"]
+mod steady_cli;
 
-const DEFAULT_WARMUP: usize = 16;
-const DEFAULT_FRAMES: usize = 128;
+use steady_cli::{LedgerRegion, OutputFormat, SteadyCliConfig, print_steady_report, time_steady};
+
 const GRID_ROWS: usize = 24;
 const GRID_COLS: usize = 24;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OutputFormat {
-    Json,
-    SteadyLedger,
-}
-
-struct Config {
-    warmup: usize,
-    frames: usize,
-    output: OutputFormat,
-}
-
-impl Config {
-    fn from_args() -> Self {
-        let mut warmup = DEFAULT_WARMUP;
-        let mut frames = DEFAULT_FRAMES;
-        let mut output = OutputFormat::Json;
-        for arg in std::env::args().skip(1) {
-            if arg == "--steady-ledger" {
-                output = OutputFormat::SteadyLedger;
-            } else if let Some(value) = arg.strip_prefix("--warmup=") {
-                warmup = value.parse().expect("valid --warmup=<usize>");
-            } else if let Some(value) = arg.strip_prefix("--frames=") {
-                frames = value.parse().expect("valid --frames=<usize>");
-            }
-        }
-        Self {
-            warmup,
-            frames,
-            output,
-        }
-    }
-}
 
 #[composable]
 fn TileGrid(rows: usize, cols: usize) {
@@ -116,7 +73,7 @@ fn steady_frames(composition: &mut Composition<MemoryApplier>, frames: usize) {
 }
 
 fn main() {
-    let config = Config::from_args();
+    let config = SteadyCliConfig::from_args(16, 128);
     let app_context = AppContext::new();
     app_context.enter(|| {
         let start_region = LedgerRegion::new();
@@ -141,53 +98,19 @@ fn main() {
         )
         .expect("layout pass");
         applier.borrow().clear_runtime_handle();
-        let PhaseCalls {
-            stats: started,
-            realloc_kept: start_kept,
-        } = start_region.change();
+        let started = start_region.change();
 
         for _ in 0..config.warmup {
             lower_once(&mut composition);
         }
 
-        let steady_region = LedgerRegion::new();
-        let started_at = Instant::now();
-        steady_frames(&mut composition, config.frames);
-        let elapsed_ns = started_at.elapsed().as_nanos();
-        let PhaseCalls {
-            stats: steady,
-            realloc_kept: steady_kept,
-        } = steady_region.change();
+        let ((), steady, elapsed_ns) =
+            time_steady(|| steady_frames(&mut composition, config.frames));
         black_box(&mut composition);
 
-        match config.output {
-            OutputFormat::SteadyLedger => {
-                std::mem::forget(composition);
-                let held = LEDGER.stats();
-                let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
-                println!(
-                    "steady_frames warmup={} frames={} start_malloc={} start_realloc={}                      start_free={} start_realloc_kept={start_kept} nodes=0 malloc={} realloc={} free={}                      realloc_kept={steady_kept} live_bytes={live_bytes}",
-                    config.warmup,
-                    config.frames,
-                    started.allocations,
-                    started.reallocations,
-                    started.deallocations,
-                    steady.allocations,
-                    steady.reallocations,
-                    steady.deallocations,
-                );
-            }
-            OutputFormat::Json => {
-                let ns_per_frame = if config.frames > 0 {
-                    elapsed_ns / config.frames as u128
-                } else {
-                    0
-                };
-                println!(
-                    "{{\"benchmark\":\"scene_lower\",\"frames\":{},\"allocations\":{},\"bytes_allocated\":{},\"elapsed_ns\":{elapsed_ns},\"ns_per_frame\":{ns_per_frame}}}",
-                    config.frames, steady.allocations, steady.bytes_allocated,
-                );
-            }
+        if config.output == OutputFormat::SteadyLedger {
+            std::mem::forget(composition);
         }
+        print_steady_report("scene_lower", &config, &started, &steady, elapsed_ns);
     });
 }

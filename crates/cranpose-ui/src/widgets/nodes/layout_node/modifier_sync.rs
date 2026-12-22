@@ -44,7 +44,7 @@ impl LayoutNode {
                 let modifier_changed = update.is_some() || !matched.structural;
                 self.sync_modifier_chain_packed(&modifier, packed, update, ModifierApply::Set);
                 if modifier_changed {
-                    self.parts.clear_cache();
+                    self.parts.with(|parts, _| parts.clear_cache());
                     self.request_semantics_update();
                 }
                 return;
@@ -75,7 +75,7 @@ impl LayoutNode {
         let modifier_changed = update.is_some() || !matched.structural;
         self.sync_modifier_chain_elements(modifier, elements, update, None, ModifierApply::Set);
         if modifier_changed {
-            self.parts.clear_cache();
+            self.parts.with(|parts, _| parts.clear_cache());
             self.request_semantics_update();
         }
     }
@@ -91,7 +91,7 @@ impl LayoutNode {
         }
         let non_draw_change = self.sync_modifier_chain(modifier, None, text, mode);
         if matches!(mode, ModifierApply::Set) && non_draw_change {
-            self.parts.clear_cache();
+            self.parts.with(|parts, _| parts.clear_cache());
             self.request_semantics_update();
         }
     }
@@ -308,7 +308,7 @@ impl LayoutNode {
         let mut context = self.modifier_chain.context(self.id.get());
         self.modifier_chain.invalidate_last(&mut context);
         self.dispatch_chain_update(&context.take_invalidations(), prev_caps, true);
-        self.parts.clear_cache();
+        self.parts.with(|parts, _| parts.clear_cache());
         self.request_semantics_update();
     }
 }

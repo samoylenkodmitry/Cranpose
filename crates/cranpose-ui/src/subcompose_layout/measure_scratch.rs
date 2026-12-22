@@ -125,7 +125,8 @@ impl MeasuredSlots {
         child_id: NodeId,
         node_generation: u32,
     ) -> Option<&MeasuredNode> {
-        let entry = self.entries.get_mut(slot?.index())?;
+        let slot = slot?;
+        let entry = self.entries.get_mut(slot.index())?;
         if entry.node_id != child_id || entry.node_generation != node_generation {
             return None;
         }

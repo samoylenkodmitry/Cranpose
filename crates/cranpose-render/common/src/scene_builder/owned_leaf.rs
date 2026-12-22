@@ -90,9 +90,7 @@ pub(super) fn can_own_in_parent(
     node_id: NodeId,
     ownership: LeafOwnership,
 ) -> bool {
-    ownership == LeafOwnership::Allowed
-        && lowers_inline(data)
-        && can_own_inline_in_parent(data, node_id, ownership)
+    lowers_inline(data) && can_own_inline_in_parent(data, node_id, ownership)
 }
 
 // Whether an owned leaf of `data` fits compact item-index limits at

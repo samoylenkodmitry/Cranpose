@@ -5,7 +5,7 @@
 
 use std::{
     ops::{Deref, DerefMut},
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
 use cranpose_ui_graphics::EdgeInsets;
@@ -20,7 +20,7 @@ use crate::{
     },
     text_modifier_node::TextPreparedLayoutHandle,
     thread_state,
-    widgets::nodes::LayoutParts,
+    widgets::nodes::PartsHandle,
 };
 
 const SPARE_MULTI_SLICES: usize = 64;
@@ -111,19 +111,19 @@ pub(super) enum PrimarySlice {
     // and `SlicesStorage` at 24 B.
     TextPlaced0 {
         layout: TextPreparedLayoutHandle,
-        parts: Weak<LayoutParts>,
+        parts: PartsHandle,
     },
     TextPlaced1 {
         layout: TextPreparedLayoutHandle,
-        parts: Weak<LayoutParts>,
+        parts: PartsHandle,
     },
     TextPlaced2 {
         layout: TextPreparedLayoutHandle,
-        parts: Weak<LayoutParts>,
+        parts: PartsHandle,
     },
     TextPlaced3 {
         layout: TextPreparedLayoutHandle,
-        parts: Weak<LayoutParts>,
+        parts: PartsHandle,
     },
     TextInset(Box<InsetTextSlice>),
     TextField(Rc<FieldText>),
@@ -144,7 +144,7 @@ pub(super) enum TextSliceRef<'a> {
     Node(&'a TextPreparedLayoutHandle),
     Placed {
         layout: &'a TextPreparedLayoutHandle,
-        parts: &'a Weak<LayoutParts>,
+        parts: PartsHandle,
         ordinal: usize,
     },
     Compact {
@@ -360,22 +360,22 @@ impl PrimarySlice {
             Self::TextNode(layout) => Some(TextSliceRef::Node(layout)),
             Self::TextPlaced0 { layout, parts } => Some(TextSliceRef::Placed {
                 layout,
-                parts,
+                parts: *parts,
                 ordinal: 0,
             }),
             Self::TextPlaced1 { layout, parts } => Some(TextSliceRef::Placed {
                 layout,
-                parts,
+                parts: *parts,
                 ordinal: 1,
             }),
             Self::TextPlaced2 { layout, parts } => Some(TextSliceRef::Placed {
                 layout,
-                parts,
+                parts: *parts,
                 ordinal: 2,
             }),
             Self::TextPlaced3 { layout, parts } => Some(TextSliceRef::Placed {
                 layout,
-                parts,
+                parts: *parts,
                 ordinal: 3,
             }),
             Self::TextInset(inset) => Some(TextSliceRef::Inset(inset)),
@@ -451,14 +451,11 @@ impl PrimarySlice {
     pub(super) fn set_single_text_placed0(
         &mut self,
         layout: TextPreparedLayoutHandle,
-        parts: Option<&Rc<LayoutParts>>,
+        parts: Option<PartsHandle>,
     ) {
         if matches!(self, Self::Empty) {
             *self = match parts {
-                Some(parts) => Self::TextPlaced0 {
-                    layout,
-                    parts: Rc::downgrade(parts),
-                },
+                Some(parts) => Self::TextPlaced0 { layout, parts },
                 None => Self::TextNode(layout),
             };
             return;

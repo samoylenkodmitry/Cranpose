@@ -6,11 +6,11 @@ use cranpose_ui::{
     Row, RowSpec, Size, SubcomposeLayout, SubcomposeMeasureScope,
 };
 
-fn test_key() -> Key {
+pub(crate) fn test_key() -> Key {
     location_key(file!(), line!(), column!())
 }
 
-fn measure_tree(
+pub(crate) fn measure_tree(
     context: &Rc<AppContext>,
     composition: &mut Composition<MemoryApplier>,
     size: Size,
@@ -26,7 +26,10 @@ fn measure_tree(
     })
 }
 
-fn find_box(root: &cranpose_ui::LayoutBox, id: NodeId) -> Option<&cranpose_ui::LayoutBox> {
+pub(crate) fn find_box(
+    root: &cranpose_ui::LayoutBox,
+    id: NodeId,
+) -> Option<&cranpose_ui::LayoutBox> {
     if root.node_id == id {
         return Some(root);
     }

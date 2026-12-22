@@ -1,15 +1,13 @@
 //! Where each layout modifier of a node's chain put its content, which is
 //! where the draw modifiers and the text after it draw.
 
-use std::rc::{Rc, Weak};
-
 use cranpose_ui_graphics::{EdgeInsets, Point, Rect, Size};
 
-use crate::widgets::nodes::LayoutParts;
+use crate::widgets::nodes::PartsHandle;
 
 #[derive(Clone)]
 pub(crate) struct InsetCoordinatorRect {
-    parts: Weak<LayoutParts>,
+    parts: Option<PartsHandle>,
     ordinal: u32,
     padding: EdgeInsets,
 }
@@ -27,16 +25,16 @@ pub(crate) enum CoordinatorRect {
     #[default]
     Node,
     Placed {
-        // The parts of the node whose layout places the coordinators, held weak:
-        // slices a renderer or a dispatcher keeps after the node left must not
-        // keep its layout alive.
-        parts: Weak<LayoutParts>,
+        // The parts of the node whose layout places the coordinators, held by
+        // generational handle: slices a renderer or a dispatcher keeps after
+        // the node left must not keep its layout alive or read a later node.
+        parts: PartsHandle,
         ordinal: u32,
     },
     // Top and bottom share one inset. Covers uniform and horizontal-asymmetric
     // padding inline with exact `f32` values.
     PlacedHorizontal {
-        parts: Weak<LayoutParts>,
+        parts: Option<PartsHandle>,
         ordinal: u16,
         left: f32,
         right: f32,
@@ -45,7 +43,7 @@ pub(crate) enum CoordinatorRect {
     // Left and right share one inset. Covers vertical-asymmetric padding
     // inline with exact `f32` values.
     PlacedVertical {
-        parts: Weak<LayoutParts>,
+        parts: Option<PartsHandle>,
         ordinal: u16,
         horizontal: f32,
         top: f32,
@@ -62,20 +60,20 @@ const _: () = assert!(
 // Compact 16-byte form of `CoordinatorRect` for zero, uniform, or exact
 // quarter/sixteenth-dp symmetric fallback padding, keeping `BackgroundDraw`
 // and `TextSlice` at 24 B without heap boxing common padded elements.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) enum CompactCoordinatorRect {
     Node,
     Placed {
-        parts: Weak<LayoutParts>,
+        parts: PartsHandle,
         ordinal: u32,
     },
     PlacedUniform {
-        parts: Weak<LayoutParts>,
+        parts: Option<PartsHandle>,
         ordinal: u16,
         inset: f32,
     },
     PlacedSymmetric {
-        parts: Weak<LayoutParts>,
+        parts: Option<PartsHandle>,
         ordinal: u8,
         horizontal_q16: u16,
         vertical_q16: u16,
@@ -114,12 +112,12 @@ const _: () = assert!(
 );
 
 impl CompactCoordinatorRect {
-    fn target(&self) -> Option<(&Weak<LayoutParts>, u32)> {
-        match self {
+    fn target(&self) -> Option<(Option<PartsHandle>, u32)> {
+        match *self {
             Self::Node => None,
-            Self::Placed { parts, ordinal } => Some((parts, *ordinal)),
-            Self::PlacedUniform { parts, ordinal, .. } => Some((parts, u32::from(*ordinal))),
-            Self::PlacedSymmetric { parts, ordinal, .. } => Some((parts, u32::from(*ordinal))),
+            Self::Placed { parts, ordinal } => Some((Some(parts), ordinal)),
+            Self::PlacedUniform { parts, ordinal, .. } => Some((parts, u32::from(ordinal))),
+            Self::PlacedSymmetric { parts, ordinal, .. } => Some((parts, u32::from(ordinal))),
         }
     }
 
@@ -139,23 +137,25 @@ impl CompactCoordinatorRect {
     }
 
     pub(crate) fn placed_rect(
-        parts: &Weak<LayoutParts>,
+        parts: PartsHandle,
         ordinal: usize,
         fallback: EdgeInsets,
         node_size: Size,
     ) -> Rect {
         parts
-            .upgrade()
-            .and_then(|parts| parts.placed_coordinator_rect(ordinal, node_size))
+            .with_live(|parts, key| parts.placed_coordinator_rect(key, ordinal, node_size))
+            .flatten()
             .unwrap_or_else(|| fallback.inset_rect(node_size))
     }
 
     pub(crate) fn rect(&self, node_size: Size) -> Rect {
         self.target()
             .and_then(|(parts, ordinal)| {
-                parts
-                    .upgrade()?
-                    .placed_coordinator_rect(ordinal as usize, node_size)
+                parts?
+                    .with_live(|parts, key| {
+                        parts.placed_coordinator_rect(key, ordinal as usize, node_size)
+                    })
+                    .flatten()
             })
             .unwrap_or_else(|| self.fallback_padding().inset_rect(node_size))
     }
@@ -214,15 +214,15 @@ impl CompactCoordinatorRect {
 }
 
 fn same_target(
-    a_target: Option<(&Weak<LayoutParts>, u32)>,
+    a_target: Option<(Option<PartsHandle>, u32)>,
     a_padding: EdgeInsets,
-    b_target: Option<(&Weak<LayoutParts>, u32)>,
+    b_target: Option<(Option<PartsHandle>, u32)>,
     b_padding: EdgeInsets,
 ) -> bool {
     match (a_target, b_target) {
         (None, None) => true,
         (Some((a_parts, a_ordinal)), Some((b_parts, b_ordinal))) => {
-            Weak::ptr_eq(a_parts, b_parts) && a_ordinal == b_ordinal && a_padding == b_padding
+            a_parts == b_parts && a_ordinal == b_ordinal && a_padding == b_padding
         }
         _ => false,
     }
@@ -273,14 +273,9 @@ impl CoordinatorRect {
         }
     }
 
-    pub(crate) fn new(
-        parts: Option<&Rc<LayoutParts>>,
-        ordinal: usize,
-        padding: EdgeInsets,
-    ) -> Self {
+    pub(crate) fn new(parts: Option<PartsHandle>, ordinal: usize, padding: EdgeInsets) -> Self {
         let ordinal = u32::try_from(ordinal).expect("coordinator ordinal overflow");
         if padding != EdgeInsets::default() {
-            let parts = parts.map_or_else(Weak::new, Rc::downgrade);
             if let Ok(short_ordinal) = u16::try_from(ordinal) {
                 if padding.top.to_bits() == padding.bottom.to_bits() {
                     return Self::PlacedHorizontal {
@@ -308,43 +303,37 @@ impl CoordinatorRect {
             }));
         }
         match parts {
-            Some(parts) => Self::Placed {
-                parts: Rc::downgrade(parts),
-                ordinal,
-            },
+            Some(parts) => Self::Placed { parts, ordinal },
             None => Self::Node,
         }
     }
 
-    fn target(&self) -> Option<(&Weak<LayoutParts>, u32)> {
+    fn target(&self) -> Option<(Option<PartsHandle>, u32)> {
         match self {
             Self::Node => None,
-            Self::Placed { parts, ordinal } => Some((parts, *ordinal)),
+            Self::Placed { parts, ordinal } => Some((Some(*parts), *ordinal)),
             Self::PlacedHorizontal { parts, ordinal, .. }
-            | Self::PlacedVertical { parts, ordinal, .. } => Some((parts, u32::from(*ordinal))),
-            Self::Inset(inset) => Some((&inset.parts, inset.ordinal)),
+            | Self::PlacedVertical { parts, ordinal, .. } => Some((*parts, u32::from(*ordinal))),
+            Self::Inset(inset) => Some((inset.parts, inset.ordinal)),
         }
     }
 
     // Whether `other` names the same coordinator of the same node, with the
     // same padding before it.
     pub(crate) fn same_as(&self, other: &Self) -> bool {
-        match (self.target(), other.target()) {
-            (None, None) => true,
-            (Some((a_parts, a_ordinal)), Some((b_parts, b_ordinal))) => {
-                Weak::ptr_eq(a_parts, b_parts)
-                    && a_ordinal == b_ordinal
-                    && self.fallback_padding() == other.fallback_padding()
-            }
-            _ => false,
-        }
+        same_target(
+            self.target(),
+            self.fallback_padding(),
+            other.target(),
+            other.fallback_padding(),
+        )
     }
 
     fn placed_rect(&self, node_size: Size) -> Option<Rect> {
         let (parts, ordinal) = self.target()?;
-        parts
-            .upgrade()?
-            .placed_coordinator_rect(ordinal as usize, node_size)
+        parts?
+            .with_live(|parts, key| parts.placed_coordinator_rect(key, ordinal as usize, node_size))
+            .flatten()
     }
 
     fn fallback_padding(&self) -> EdgeInsets {

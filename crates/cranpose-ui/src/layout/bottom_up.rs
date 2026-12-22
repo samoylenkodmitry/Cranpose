@@ -39,7 +39,9 @@ use super::{
     CacheQuery, ForParent, LayoutBuilderState, MeasuredNode,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
 };
-use crate::widgets::nodes::{LayoutDirt, LayoutNode, LayoutParts, NodeCache};
+use crate::widgets::nodes::{
+    LayoutDirt, LayoutNode, LayoutParts, LayoutReadGuard, NodeCache, decode_entry,
+};
 
 // The marks the pass cleared, with the node each was on.
 type Cleared = Vec<(NodeId, LayoutDirt)>;
@@ -108,7 +110,9 @@ impl PlanWalk {
         if ancestor.is_virtual() {
             return Step::SlotHost(ancestor.parent());
         }
-        if ancestor.is_window_root() || needs_layout_itself(ancestor.cache()) {
+        if ancestor.is_window_root()
+            || ancestor.with_parts(|parts, _| needs_layout_itself(parts.cache()))
+        {
             return Step::WalkDown;
         }
         if self.child == self.start {
@@ -119,13 +123,16 @@ impl PlanWalk {
                     None => {
                         return Step::StartHere(
                             ancestor.parent(),
-                            own_constraints(ancestor.cache()),
+                            ancestor.with_parts(|parts, _| own_constraints(parts.cache())),
                         );
                     }
                 },
             };
         }
-        cleared.push((id, ancestor.cache().take_layout_dirt()));
+        cleared.push((
+            id,
+            ancestor.with_parts(|parts, _| parts.cache().take_layout_dirt()),
+        ));
         Step::Up(ancestor.parent())
     }
 
@@ -198,6 +205,7 @@ impl LayoutBuilderState {
         root: NodeId,
         constraints: Constraints,
     ) -> Result<MeasuredNode, NodeError> {
+        let _read_guard = LayoutReadGuard::enter();
         // Each measure's state reads are kept for its node.
         self.context.measure_reads.observe(|| {
             match self.measure_dirty_nodes_first(root, constraints)? {
@@ -321,13 +329,17 @@ impl LayoutBuilderState {
         let mut applier = self.applier.try_borrow().ok()?;
         applier
             .with_node::<LayoutNode, _>(root, |node| {
-                if needs_layout_itself(node.cache())
-                    || Node::is_virtual(node)
-                    || node.cache().epoch() < self.cache_floor
-                {
+                if Node::is_virtual(node) {
                     return None;
                 }
-                node.layout_parts().cached_measurement(constraints)
+                node.with_parts(|parts, _| {
+                    if needs_layout_itself(parts.cache())
+                        || parts.cache().epoch() < self.cache_floor
+                    {
+                        return None;
+                    }
+                    parts.cached_measurement(constraints)
+                })
             })
             .ok()
             .flatten()
@@ -371,7 +383,7 @@ impl LayoutBuilderState {
                         && let Some(&(content, dirt)) = cleared.last()
                     {
                         let restored = read_live_layout_node(&mut applier, content, |content| {
-                            content.cache().restore_dirt(dirt);
+                            content.with_parts(|parts, _| parts.cache().restore_dirt(dirt));
                         });
                         if !matches!(restored, Ok(Some(()))) {
                             return Plan::WalkDown;
@@ -393,7 +405,7 @@ impl LayoutBuilderState {
         };
         for &(id, _) in cleared {
             let read = read_live_layout_node(&mut applier, id, |node| {
-                node.cache().clear_layout_dirt();
+                node.with_parts(|parts, _| parts.cache().clear_layout_dirt());
             });
             if read.is_err() {
                 return;
@@ -409,7 +421,7 @@ impl LayoutBuilderState {
         };
         for &(id, dirt) in cleared.iter().rev() {
             let _ = read_live_layout_node(&mut applier, id, |node| {
-                node.cache().restore_dirt(dirt);
+                node.with_parts(|parts, _| parts.cache().restore_dirt(dirt));
             });
         }
     }
@@ -427,7 +439,9 @@ impl LayoutBuilderState {
     ) -> Result<Climb, NodeError> {
         if measured_ancestors
             && !self
-                .read_node(start.dirty, |node| node.cache().dirt().any())
+                .read_node(start.dirty, |node| {
+                    node.with_parts(|parts, _| parts.cache().dirt().any())
+                })
                 .unwrap_or(false)
         {
             return Ok(Climb::Stopped {
@@ -469,7 +483,7 @@ impl LayoutBuilderState {
 
     fn read_for_parent(&self, node: NodeId) -> Option<ForParent> {
         self.read_node(node, |node| {
-            node.parts().held_measurement().map(|m| ForParent::of(&m))
+            node.held_measurement().map(|m| ForParent::of(&m))
         })
         .flatten()
     }
@@ -503,7 +517,7 @@ impl LayoutBuilderState {
             Ok(constraints) => Some((parent, constraints?)),
             Err(layout_parent) => {
                 let constraints = read_live_layout_node(&mut applier, child, |child| {
-                    own_constraints(child.cache())
+                    child.with_parts(|parts, _| own_constraints(parts.cache()))
                 })
                 .ok()??;
                 Some((layout_parent?, constraints?))
@@ -551,11 +565,13 @@ impl LayoutBuilderState {
                     // is from an earlier measure.
                     let placed = in_parent
                         && node.with_active_children(|children| children.contains(&child));
-                    keeps_measurement(node.layout_parts(), previous.filter(|_| placed), measured)
+                    node.with_parts(|parts, _| {
+                        keeps_measurement(parts, previous.filter(|_| placed), measured)
+                    })
                 }
             };
             if !unaffected {
-                node.cache().mark_needs_measure();
+                node.with_parts(|parts, _| parts.cache().mark_needs_measure());
             }
             let subcompose = matches!(node, LiveLayoutNode::Subcompose(_));
             (unaffected, subcompose, node.parent())
@@ -581,30 +597,31 @@ impl LayoutBuilderState {
         measured: &MeasuredNode,
         parent_data: Option<&crate::modifier::SharedParentData>,
     ) -> bool {
-        let (placed, record_data) = {
-            let runtime_state = parent.layout_runtime_state().borrow();
-            let child_states = runtime_state.child_states();
-            let Some(record) = child_states
-                .iter()
-                .map(|state| state.record())
-                .find(|record| record.child_id() == child)
-            else {
-                return false;
-            };
-            if record.read_intrinsics() {
+        let parent_handle = parent.parts_handle();
+        let Some((placed, record_data)) =
+            with_child_in_parent_span(parent_handle, child, true, |child_slot, child_handle| {
+                let record = child_slot.parts.record();
+                if record.read_intrinsics() {
+                    return None;
+                }
+                Some((
+                    record.has_in_parent(),
+                    parent_data
+                        .is_some()
+                        .then(|| record.parent_data_record(child_handle.index())),
+                ))
+            })
+        else {
+            return false;
+        };
+        if let (Some(record_data), Some(data)) = (record_data, parent_data) {
+            let parent_ref = parent.parts_ref();
+            if record_data.reads_parent_data_change(parent_ref.parts().runtime_state(), data) {
                 return false;
             }
-            (
-                record.has_in_parent(),
-                parent_data.is_some().then(|| record.parent_data_record()),
-            )
-        };
-        if let (Some(record_data), Some(data)) = (record_data, parent_data)
-            && record_data.reads_parent_data_change(parent.layout_runtime_state(), data)
-        {
-            return false;
         }
-        keeps_measurement(parent.layout_parts(), previous.filter(|_| placed), measured)
+        parent
+            .with_parts(|parts, _| keeps_measurement(parts, previous.filter(|_| placed), measured))
     }
 }
 
@@ -616,12 +633,14 @@ fn read_dirty_node(applier: &mut MemoryApplier, mut node: NodeId) -> Option<Dirt
             if live.is_virtual() {
                 return Err(live.parent());
             }
+            let (dirt, own) =
+                live.with_parts(|parts, _| (parts.cache().dirt(), own_constraints(parts.cache())));
             Ok(DirtyNode {
                 node,
-                dirt: live.cache().dirt(),
+                dirt,
                 window_root: live.is_window_root(),
                 parent: live.parent(),
-                own_constraints: own_constraints(live.cache()),
+                own_constraints: own,
             })
         });
         match read.ok()?? {
@@ -631,15 +650,46 @@ fn read_dirty_node(applier: &mut MemoryApplier, mut node: NodeId) -> Option<Dirt
     }
 }
 
+// Looks up `child` in `parent_handle`'s child span and passes its live slot to
+// `read`. When `strict_parent` is true, any entry no longer bound to
+// `parent_handle` aborts the lookup immediately.
+fn with_child_in_parent_span<R>(
+    parent_handle: crate::widgets::nodes::PartsHandle,
+    child: NodeId,
+    strict_parent: bool,
+    read: impl FnOnce(
+        &crate::widgets::nodes::PartsSlot,
+        crate::widgets::nodes::PartsHandle,
+    ) -> Option<R>,
+) -> Option<R> {
+    crate::thread_state::with(|state| {
+        let slab = state.parts_slab.borrow();
+        let parent_slot = slab.live_slot(parent_handle)?;
+        let span = parent_slot.children.get()?;
+        let pool = state.child_spans.borrow();
+        for &pair in pool.entries(span) {
+            let child_handle = decode_entry(pair)?;
+            let child_slot = slab.live_slot(child_handle)?;
+            let record = child_slot.parts.record();
+            if record.parent() != Some(parent_handle) {
+                if strict_parent {
+                    return None;
+                }
+                continue;
+            }
+            if record.child_id() == child {
+                return read(child_slot, child_handle);
+            }
+        }
+        None
+    })
+}
+
 // The constraints `parent`'s last measure gave `child`.
 fn given_constraints(parent: &LayoutNode, child: NodeId) -> Option<Constraints> {
-    parent
-        .layout_runtime_state()
-        .borrow()
-        .child_states()
-        .iter()
-        .find(|state| state.record().child_id() == child)
-        .and_then(|state| state.recorded_measured_constraints())
+    with_child_in_parent_span(parent.parts_handle(), child, false, |child_slot, _| {
+        child_slot.parts.recorded_measured_constraints()
+    })
 }
 
 // The constraints a node's cache holds, while no parent read its intrinsic

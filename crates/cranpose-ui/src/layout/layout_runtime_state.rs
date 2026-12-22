@@ -1,77 +1,26 @@
-//! What a layout node keeps between its measures: its children's records,
-//! its modifier coordinators and its measure policy.
+//! What a layout node keeps between its measures: its modifier coordinators
+//! and its measure policy.
 
-use std::{
-    cell::{Ref, RefCell},
-    ops::Deref,
-    rc::Rc,
-};
+use std::cell::RefCell;
 
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
 use super::{
     ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain,
-    layout_child_measure_state::LayoutChildren,
+    layout_child_measure_state::ChildList,
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
     widgets::{
         held_policy::StoredMeasurePolicy,
-        nodes::{LayoutNode, LayoutParts},
+        nodes::{LayoutNode, LayoutReadGuard, PartsIndex, PartsRef, decode_entry},
     },
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct ParentDataRecord {
     pub(super) bound_frame: bool,
-    pub(super) bound_key: Option<usize>,
-}
-
-struct PolicyLoan<'a> {
-    state: &'a RefCell<LayoutRuntimeState>,
-    policy: StoredMeasurePolicy,
-}
-
-impl Drop for PolicyLoan<'_> {
-    fn drop(&mut self) {
-        let replaced = {
-            let mut state = self.state.borrow_mut();
-            std::mem::replace(
-                &mut state.measure_policy,
-                std::mem::replace(&mut self.policy, StoredMeasurePolicy::empty()),
-            )
-        };
-        drop(replaced);
-    }
-}
-
-struct ParentDataLoan {
-    key: usize,
-    bound: Option<SharedParentData>,
-}
-
-impl ParentDataLoan {
-    fn new(key: usize, bound: SharedParentData) -> Self {
-        Self {
-            key,
-            bound: Some(bound),
-        }
-    }
-
-    fn data(&self) -> Option<&ParentData> {
-        self.bound.as_ref().and_then(SharedParentData::as_ref)
-    }
-}
-
-impl Drop for ParentDataLoan {
-    fn drop(&mut self) {
-        let replaced = self.bound.take().and_then(|bound| {
-            crate::thread_state::with(|state| {
-                state.child_parent_data.borrow_mut().insert(self.key, bound)
-            })
-        });
-        drop(replaced);
-    }
+    pub(super) bound_key: Option<PartsIndex>,
 }
 
 impl ParentDataRecord {
@@ -99,6 +48,7 @@ impl ParentDataRecord {
         runtime_state: &RefCell<LayoutRuntimeState>,
         data: &SharedParentData,
     ) -> bool {
+        let _guard = LayoutReadGuard::enter();
         let default_data = ParentData::default();
         LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
             data.read(|data| policy.reads_parent_data_change(&default_data, data))
@@ -108,32 +58,32 @@ impl ParentDataRecord {
     #[cold]
     #[inline(never)]
     fn reads_bound_parent_data_change(
-        key: usize,
+        key: PartsIndex,
         runtime_state: &RefCell<LayoutRuntimeState>,
         data: &SharedParentData,
     ) -> bool {
-        let taken = crate::thread_state::with(|state| {
-            let mut map = state.child_parent_data.borrow_mut();
-            if map
-                .get(&key)
-                .map_or_else(|| !data.is_some(), |bound| bound.same(data))
-            {
-                return Ok(());
+        let _guard = LayoutReadGuard::enter();
+        let bound = crate::thread_state::with(|state| {
+            let map = state.child_parent_data.borrow();
+            match map.get(&key) {
+                None if !data.is_some() => Ok(()),
+                Some(held) if held.same(data) => Ok(()),
+                other => Err(other.cloned()),
             }
-            Err(map.remove(&key))
         });
-        let Err(bound) = taken else {
+        let Err(bound) = bound else {
             return false;
         };
-        let loan = bound.map(|bound| ParentDataLoan::new(key, bound));
         let default_data = ParentData::default();
-        let before = loan
+        let before = bound
             .as_ref()
-            .and_then(ParentDataLoan::data)
+            .and_then(SharedParentData::as_ref)
             .unwrap_or(&default_data);
-        LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
+        let changed = LayoutRuntimeState::with_measure_policy(runtime_state, |policy| {
             data.read(|after| policy.reads_parent_data_change(before, after))
-        })
+        });
+        drop(bound);
+        changed
     }
 }
 
@@ -148,107 +98,95 @@ pub(super) enum NextChildChange {
 }
 
 pub(crate) struct LayoutRuntimeState {
-    // `None` until the node first binds a child: most nodes are leaves.
-    pub(super) children: Option<Rc<LayoutChildren>>,
-    pub(super) coordinator_chain: CoordinatorChain,
-    pub(super) measure_policy: StoredMeasurePolicy,
+    pub(crate) coordinator_chain: CoordinatorChain,
+    pub(crate) measure_policy: StoredMeasurePolicy,
 }
+
+const _: () = assert!(
+    size_of::<LayoutRuntimeState>() <= 40,
+    "LayoutRuntimeState stays at most 40 B"
+);
 
 impl LayoutRuntimeState {
     pub(crate) fn new(measure_policy: StoredMeasurePolicy) -> Self {
         Self {
-            children: None,
             coordinator_chain: CoordinatorChain::default(),
             measure_policy,
         }
     }
 
-    // Lets go of what the node held, as it leaves the tree for the recycle
-    // pool: its children, its coordinators and its measure policy. The
-    // children's list and frame keep their room for the node that comes in.
-    pub(crate) fn release_for_recycle(&mut self) {
-        self.release_children();
-        self.coordinator_chain.clear_rare_inner_size();
-        self.coordinator_chain = CoordinatorChain::default();
-        self.measure_policy = StoredMeasurePolicy::empty();
-    }
-
-    // Makes the state, which `release_for_recycle` let go of, the state of a
-    // new node that `policy` measures. Gives `policy` back while a child's
-    // record still holds the children's frame.
-    pub(crate) fn refill(
-        &mut self,
-        policy: StoredMeasurePolicy,
-    ) -> Result<(), StoredMeasurePolicy> {
-        if !self.restart_child_frame() {
-            return Err(policy);
-        }
-        self.measure_policy = policy;
-        Ok(())
-    }
-
-    // How many weak handles of the node's parts the state holds: a frame with
-    // nonzero-z-index children keeps one in `UiThreadState::z_index_parent_parts`.
-    pub(crate) fn own_parts_handles(&self) -> usize {
-        usize::from(
-            self.children
-                .as_ref()
-                .is_some_and(|children| children.frame.has_z_index_children()),
-        )
-    }
-
+    // Runs `read` on the node's measure policy without holding a borrow of
+    // `state` across the callback or overwriting a replacement policy.
     pub(super) fn with_measure_policy<R>(
         state: &RefCell<Self>,
         read: impl FnOnce(&dyn MeasurePolicy) -> R,
     ) -> R {
-        let policy = std::mem::take(&mut state.borrow_mut().measure_policy);
-        let loan = PolicyLoan { state, policy };
-        read(loan.policy.as_dyn())
+        let policy = state.borrow().measure_policy.clone();
+        read(policy.as_dyn())
     }
 
     #[inline]
     pub(super) fn next_child_change_state(
-        &self,
+        parent: &PartsRef,
         next_state: &mut usize,
         child_id: cranpose_core::NodeId,
     ) -> NextChildChange {
-        let child_states = self.child_states();
-        let Some((offset, state)) = child_states
-            .get(*next_state..)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-            .find(|(_, state)| state.record().child_id() == child_id)
-        else {
+        let Some(span) = parent.child_span() else {
             return NextChildChange::Missing;
         };
-        *next_state += offset + 1;
-        if !state.cache().dirt().any() {
-            return NextChildChange::Clean;
-        }
-        let record = state.record();
-        if record.read_intrinsics() {
-            return NextChildChange::Refuse;
-        }
-        let Some(constraints) = state.recorded_measured_constraints() else {
-            return NextChildChange::Refuse;
-        };
-        NextChildChange::Dirty {
-            constraints,
-            parent_data: record.parent_data_record(),
-        }
+        let parent_handle = parent.handle();
+        crate::thread_state::with(|state| {
+            let pool = state.child_spans.borrow();
+            let slab = state.parts_slab.borrow();
+            let entries = pool.entries(span);
+            let total = entries.len();
+            if *next_state >= total {
+                return NextChildChange::Missing;
+            }
+            for (offset, &pair) in entries.iter().enumerate().skip(*next_state) {
+                let Some(child_handle) = decode_entry(pair) else {
+                    return NextChildChange::Refuse;
+                };
+                let Some(child_slot) = slab.live_slot(child_handle) else {
+                    return NextChildChange::Refuse;
+                };
+                let record = child_slot.parts.record();
+                if record.parent() != Some(parent_handle) {
+                    return NextChildChange::Refuse;
+                }
+                if record.child_id() != child_id {
+                    continue;
+                }
+                *next_state = offset + 1;
+                if !child_slot.parts.cache().dirt().any() {
+                    return NextChildChange::Clean;
+                }
+                if record.read_intrinsics() {
+                    return NextChildChange::Refuse;
+                }
+                let Some(constraints) = child_slot.parts.recorded_measured_constraints() else {
+                    return NextChildChange::Refuse;
+                };
+                return NextChildChange::Dirty {
+                    constraints,
+                    parent_data: record.parent_data_record(child_handle.index()),
+                };
+            }
+            NextChildChange::Missing
+        })
     }
 
-    pub(super) fn bind_node(&mut self, node: &LayoutNode) -> ModifierChainInputs {
-        self.coordinator_chain.sync(node)
+    pub(super) fn bind_node(&mut self, key: PartsIndex, node: &LayoutNode) -> ModifierChainInputs {
+        self.coordinator_chain.sync(key, node)
     }
 
     pub(crate) fn bind_subcompose(
         &mut self,
+        key: PartsIndex,
         density: crate::density::Density,
         chain: &crate::modifier::ModifierChainHandle,
     ) -> SubcomposeChainPlan {
-        let inputs = self.coordinator_chain.sync_subcompose(density, chain);
+        let inputs = self.coordinator_chain.sync_subcompose(key, density, chain);
         if !inputs.uses_chain {
             SubcomposeChainPlan::Bypass {
                 offset: inputs.offset,
@@ -272,11 +210,15 @@ impl LayoutRuntimeState {
         self.measure_policy.as_dyn()
     }
 
-    // Gives the node `policy`; false when it holds that one already.
-    pub(crate) fn replace_measure_policy(&mut self, policy: StoredMeasurePolicy) -> bool {
+    // Gives the node `policy`; returns `(replaced, previous)` so the caller
+    // drops any custom policy outside slab borrows.
+    pub(crate) fn replace_measure_policy(
+        &mut self,
+        policy: StoredMeasurePolicy,
+    ) -> (bool, StoredMeasurePolicy) {
         let replaced = !self.measure_policy.same_as(&policy);
-        self.measure_policy = policy;
-        replaced
+        let previous = std::mem::replace(&mut self.measure_policy, policy);
+        (replaced, previous)
     }
 
     // Notes that a measure placed the node's coordinators, and says whether
@@ -289,26 +231,19 @@ impl LayoutRuntimeState {
 
     pub(crate) fn placed_coordinator_rect(
         &self,
+        key: PartsIndex,
         ordinal: usize,
         node_size: Size,
         content_offset: crate::modifier::Point,
     ) -> Option<GeometryRect> {
         self.coordinator_chain
-            .placed_rect(ordinal, node_size, content_offset)
+            .placed_rect(key, ordinal, node_size, content_offset)
     }
 }
 
-// Borrowed view of a parent's bound child records, holding the single
-// shared borrow of `LayoutChildren::list` when the node has children.
-pub(super) struct ChildStatesRef<'a>(pub(super) Option<Ref<'a, [Rc<LayoutParts>]>>);
-
-impl Deref for ChildStatesRef<'_> {
-    type Target = [Rc<LayoutParts>];
-
-    #[inline]
-    fn deref(&self) -> &[Rc<LayoutParts>] {
-        self.0.as_deref().unwrap_or(&[])
-    }
+// Re-export `ChildList` helper on `PartsRef` callers.
+pub(super) fn child_list_of(parent: &PartsRef) -> ChildList {
+    ChildList::of(parent)
 }
 
 #[derive(Default)]

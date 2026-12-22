@@ -246,7 +246,7 @@ fn runtime_metadata_for(
         .with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
             node.update_modifier_slices();
             let modifier_slices = node.modifier_slices_snapshot();
-            let placed = node.layout_parts().layout_state().z_index();
+            let placed = node.with_parts(|parts, key| parts.layout_state().z_index(key));
             node.with_modifier_chain(|chain| {
                 collect_shared_semantics_into(chain.chain(), semantics);
             });

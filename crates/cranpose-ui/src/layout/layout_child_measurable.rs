@@ -5,27 +5,27 @@
 
 use std::rc::Rc;
 
+use cranpose_core::NodeId;
 use cranpose_ui_layout::{
     AlignmentLines, Constraints, ConstraintsHold, FlexParentData, MeasurableList, Measurables,
     ParentData,
 };
 
-use super::{LayoutBuilderState, ModifierChainInputs, core::Placeable};
-use crate::{
-    modifier::Size,
-    widgets::nodes::{IntrinsicKind, LayoutParts},
+use super::{
+    LayoutBuilderState, ModifierChainInputs, core::Placeable, layout_child_measure_state::ChildList,
 };
+use crate::{modifier::Size, widgets::nodes::IntrinsicKind};
 
 // The children a node's measure policy measures, with the pass that measures
-// the node: a list on the stack of the node's measure, over the child parts
-// the node's runtime state holds.
+// the node: holds a copyable `ChildList` (never borrowing `ChildSpanPool`
+// across callbacks).
 pub(super) struct ChildMeasurableList<'a> {
-    children: &'a [Rc<LayoutParts>],
+    children: ChildList,
     pass: &'a Rc<LayoutBuilderState>,
 }
 
 impl<'a> ChildMeasurableList<'a> {
-    pub(super) fn new(children: &'a [Rc<LayoutParts>], pass: &'a Rc<LayoutBuilderState>) -> Self {
+    pub(super) fn new(children: ChildList, pass: &'a Rc<LayoutBuilderState>) -> Self {
         Self { children, pass }
     }
 
@@ -48,10 +48,11 @@ impl<'a> ChildMeasurableList<'a> {
     // no code of the app: callers look for the layer under the runtime
     // state's borrow.
     pub(super) fn popup_layer(&self) -> Option<usize> {
-        let last = self.children.last()?;
-        last.record()
-            .is_window_popup_layer()
-            .then_some(self.children.len() - 1)
+        let last = self.children.len().checked_sub(1)?;
+        self.children
+            .with_live(last, |parts, key| parts.record().is_window_popup_layer(key))
+            .unwrap_or(false)
+            .then_some(last)
     }
 
     // How many state reads the pass has kept.
@@ -61,11 +62,15 @@ impl<'a> ChildMeasurableList<'a> {
 
     fn intrinsic(
         &self,
-        parts: &LayoutParts,
+        index: usize,
         kind: IntrinsicKind,
         constraints: Constraints,
         extent: fn(Size) -> f32,
     ) -> f32 {
+        let Some(child) = self.children.resolve(index) else {
+            return 0.0;
+        };
+        let parts = child.parts();
         let record = parts.record();
         if record.measures() {
             record.set_read_intrinsics(true);
@@ -86,7 +91,7 @@ impl<'a> ChildMeasurableList<'a> {
         // A value that read a state holds only while the state does: the
         // measure that asked for it keeps the read and asks again, as
         // Compose, which keeps no intrinsic sizes, does.
-        if self.reads_seen() == seen {
+        if child.is_live() && self.reads_seen() == seen {
             cache.store_intrinsic(kind, value);
         }
         value
@@ -101,7 +106,10 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
-        let parts = &*self.children[index];
+        let Some(child) = self.children.resolve(index) else {
+            return Placeable::value(0.0, 0.0, NodeId::default());
+        };
+        let parts = child.parts();
         let measured = parts.measure_cached(self.pass, constraints);
         let (measured_size, size_for_parent) = measured.as_ref().map_or(
             (
@@ -117,33 +125,38 @@ impl MeasurableList for ChildMeasurableList<'_> {
             |measured| (measured.size, measured.size_for_parent()),
         );
         let child_id = parts.record().child_id();
-        if parts.layout_state().size() != measured_size
-            && let Some(layout_state) = parts.layout_node_state()
-        {
-            layout_state.set_size(Some(child_id), measured_size, &self.pass.context);
+        if child.is_live() {
+            if parts.layout_state().size() != measured_size
+                && let Some(layout_state) = parts.layout_node_state()
+            {
+                layout_state.set_size(Some(child_id), measured_size, &self.pass.context);
+            }
+            parts.record().set_measured_this_pass(measured.is_some());
         }
         let alignment_lines = measured
             .as_ref()
             .map_or_else(AlignmentLines::default, |node| {
                 node.alignment_lines_for_parent()
             });
-        parts.record().set_measured_this_pass(measured.is_some());
 
         Placeable::value(size_for_parent.width, size_for_parent.height, child_id)
             .with_alignment_lines(alignment_lines)
     }
 
     fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
-        let parts = &self.children[index];
-        if !parts.record().measured_this_pass() {
-            return None;
-        }
-        parts.held_size_and_hold()
+        self.children
+            .with_live(index, |parts, _| {
+                if !parts.record().measured_this_pass() {
+                    return None;
+                }
+                parts.held_size_and_hold()
+            })
+            .flatten()
     }
 
     fn min_intrinsic_width(&self, index: usize, height: f32) -> f32 {
         self.intrinsic(
-            &self.children[index],
+            index,
             IntrinsicKind::MinWidth(height),
             Constraints {
                 min_width: 0.0,
@@ -157,7 +170,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn max_intrinsic_width(&self, index: usize, height: f32) -> f32 {
         self.intrinsic(
-            &self.children[index],
+            index,
             IntrinsicKind::MaxWidth(height),
             Constraints {
                 min_width: 0.0,
@@ -171,7 +184,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn min_intrinsic_height(&self, index: usize, width: f32) -> f32 {
         self.intrinsic(
-            &self.children[index],
+            index,
             IntrinsicKind::MinHeight(width),
             Constraints {
                 min_width: width,
@@ -185,7 +198,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn max_intrinsic_height(&self, index: usize, width: f32) -> f32 {
         self.intrinsic(
-            &self.children[index],
+            index,
             IntrinsicKind::MaxHeight(width),
             Constraints {
                 min_width: 0.0,
@@ -198,10 +211,14 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
-        self.children[index].record().flex_parent_data()
+        self.children
+            .with_live(index, |parts, key| parts.record().flex_parent_data(key))
+            .flatten()
     }
 
     fn parent_data(&self, index: usize) -> ParentData {
-        self.children[index].record().parent_data()
+        self.children
+            .with_live(index, |parts, key| parts.record().parent_data(key))
+            .unwrap_or_default()
     }
 }

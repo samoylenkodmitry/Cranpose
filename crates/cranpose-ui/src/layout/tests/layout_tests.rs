@@ -9,7 +9,6 @@ use cranpose_ui_layout::{MeasurePolicy, MeasureResult, MeasureScope, Placement};
 use super::{
     core::{Alignment, Measurables},
     layout_child_measurable::ChildMeasurableList,
-    layout_child_measure_state::{LayoutChildBinding, LayoutChildren},
     *,
 };
 use crate::{
@@ -824,7 +823,9 @@ fn cache_epoch_not_incremented_when_no_dirty_nodes() -> Result<(), NodeError> {
         node.clear_needs_layout();
     })?;
 
-    let epoch_before = applier.with_node::<LayoutNode, _>(node_id, |node| node.cache().epoch())?;
+    let epoch_before = applier.with_node::<LayoutNode, _>(node_id, |node| {
+        node.with_parts(|parts, _| parts.cache().epoch())
+    })?;
 
     measure_layout(
         &mut applier,
@@ -835,7 +836,9 @@ fn cache_epoch_not_incremented_when_no_dirty_nodes() -> Result<(), NodeError> {
         },
     )?;
 
-    let epoch_after = applier.with_node::<LayoutNode, _>(node_id, |node| node.cache().epoch())?;
+    let epoch_after = applier.with_node::<LayoutNode, _>(node_id, |node| {
+        node.with_parts(|parts, _| parts.cache().epoch())
+    })?;
 
     assert_eq!(
         epoch_before, epoch_after,
@@ -860,7 +863,9 @@ fn cache_epoch_increments_when_nodes_dirty() -> Result<(), NodeError> {
         },
     )?;
 
-    let epoch_before = applier.with_node::<LayoutNode, _>(node_id, |node| node.cache().epoch())?;
+    let epoch_before = applier.with_node::<LayoutNode, _>(node_id, |node| {
+        node.with_parts(|parts, _| parts.cache().epoch())
+    })?;
 
     applier.with_node::<LayoutNode, _>(node_id, |node| {
         node.mark_needs_measure();
@@ -875,7 +880,9 @@ fn cache_epoch_increments_when_nodes_dirty() -> Result<(), NodeError> {
         },
     )?;
 
-    let epoch_after = applier.with_node::<LayoutNode, _>(node_id, |node| node.cache().epoch())?;
+    let epoch_after = applier.with_node::<LayoutNode, _>(node_id, |node| {
+        node.with_parts(|parts, _| parts.cache().epoch())
+    })?;
 
     assert!(
         epoch_after > epoch_before,
@@ -906,8 +913,9 @@ fn cache_epoch_is_isolated_by_app_context() -> Result<(), NodeError> {
         )?;
         Ok::<_, NodeError>(node_id)
     })?;
-    let first_epoch =
-        first_applier.with_node::<LayoutNode, _>(first_node, |node| node.cache().epoch())?;
+    let first_epoch = first_applier.with_node::<LayoutNode, _>(first_node, |node| {
+        node.with_parts(|parts, _| parts.cache().epoch())
+    })?;
 
     second_context.enter(|| {
         let second_node = second_applier.create(Box::new(LayoutNode::new(
@@ -943,8 +951,9 @@ fn cache_epoch_is_isolated_by_app_context() -> Result<(), NodeError> {
             },
         )
     })?;
-    let next_first_epoch =
-        first_applier.with_node::<LayoutNode, _>(first_node, |node| node.cache().epoch())?;
+    let next_first_epoch = first_applier.with_node::<LayoutNode, _>(first_node, |node| {
+        node.with_parts(|parts, _| parts.cache().epoch())
+    })?;
 
     assert_eq!(
         next_first_epoch,
@@ -1042,7 +1051,7 @@ fn selective_measure_with_tree_hierarchy() -> Result<(), NodeError> {
         node.clear_needs_layout();
     })?;
 
-    let epoch_before = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_before = node_cache_epoch(&mut applier, root_id)?;
 
     measure_layout(
         &mut applier,
@@ -1053,7 +1062,7 @@ fn selective_measure_with_tree_hierarchy() -> Result<(), NodeError> {
         },
     )?;
 
-    let epoch_after = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_after = node_cache_epoch(&mut applier, root_id)?;
 
     assert_eq!(
         epoch_before, epoch_after,
@@ -1122,7 +1131,7 @@ fn scoped_layout_repass_remeasures_only_dirty_subtree() -> Result<(), NodeError>
         })?;
     }
 
-    let epoch_before = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_before = node_cache_epoch(&mut applier, root_id)?;
 
     dirty_size.set(Size::new(10.0, 20.0));
     applier.with_node::<LayoutNode, _>(dirty_child, |node| {
@@ -1148,7 +1157,7 @@ fn scoped_layout_repass_remeasures_only_dirty_subtree() -> Result<(), NodeError>
     );
 
     let second = measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
-    let epoch_after = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_after = node_cache_epoch(&mut applier, root_id)?;
 
     assert_eq!(
         second.root_size().height,
@@ -1240,7 +1249,7 @@ fn scoped_layout_repass_remeasures_dirty_subcompose_child() -> Result<(), NodeEr
         "subcompose child should clear dirty flags after a successful measure pass"
     );
 
-    let epoch_before = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_before = node_cache_epoch(&mut applier, root_id)?;
 
     child_size.set(Size::new(10.0, 20.0));
     applier.with_node::<SubcomposeLayoutNode, _>(child_id, |node| {
@@ -1266,7 +1275,7 @@ fn scoped_layout_repass_remeasures_dirty_subcompose_child() -> Result<(), NodeEr
     );
 
     let second = measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
-    let epoch_after = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_after = node_cache_epoch(&mut applier, root_id)?;
 
     assert_eq!(
         second.root_size().height,
@@ -1288,6 +1297,12 @@ fn scoped_layout_repass_remeasures_dirty_subcompose_child() -> Result<(), NodeEr
     Ok(())
 }
 
+fn node_cache_epoch(applier: &mut MemoryApplier, node_id: NodeId) -> Result<u32, NodeError> {
+    applier.with_node::<LayoutNode, _>(node_id, |node| {
+        node.with_parts(|parts, _| parts.cache().epoch())
+    })
+}
+
 #[test]
 fn measure_layout_consumes_pending_scoped_repass_for_dirty_child() -> Result<(), NodeError> {
     let _app_context = crate::render_state::app_context_test_scope();
@@ -1304,7 +1319,7 @@ fn measure_layout_consumes_pending_scoped_repass_for_dirty_child() -> Result<(),
         ..
     } = measured_dirty_clean_leaves()?;
 
-    let epoch_before = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_before = node_cache_epoch(&mut applier, root_id)?;
 
     dirty_size.set(Size::new(10.0, 20.0));
     applier.with_node::<LayoutNode, _>(dirty_child, |node| {
@@ -1313,7 +1328,7 @@ fn measure_layout_consumes_pending_scoped_repass_for_dirty_child() -> Result<(),
     crate::schedule_layout_repass(dirty_child);
 
     let second = measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
-    let epoch_after = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_after = node_cache_epoch(&mut applier, root_id)?;
 
     assert_eq!(
         second.root_size().height,
@@ -1385,7 +1400,7 @@ fn measure_layout_consumes_pending_scoped_repass_for_subcompose_child() -> Resul
 
     let first = measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
     assert_eq!(first.root_size().height, 10.0);
-    let epoch_before = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_before = node_cache_epoch(&mut applier, root_id)?;
 
     child_size.set(Size::new(10.0, 20.0));
     applier.with_node::<SubcomposeLayoutNode, _>(child_id, |node| {
@@ -1394,7 +1409,7 @@ fn measure_layout_consumes_pending_scoped_repass_for_subcompose_child() -> Resul
     crate::schedule_layout_repass(child_id);
 
     let second = measure_layout(&mut applier, root_id, Size::new(100.0, 100.0))?;
-    let epoch_after = applier.with_node::<LayoutNode, _>(root_id, |node| node.cache().epoch())?;
+    let epoch_after = node_cache_epoch(&mut applier, root_id)?;
 
     assert_eq!(
         second.root_size().height,
@@ -1893,7 +1908,7 @@ fn tree_needs_layout_supports_subcompose_root_nodes() -> Result<(), NodeError> {
     )?);
 
     applier.with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
-        node.cache().clear_needs_measure();
+        node.with_parts(|parts, _| parts.cache().clear_needs_measure());
         node.clear_needs_layout();
     })?;
     assert!(!tree_needs_layout(
@@ -2082,32 +2097,35 @@ fn parent_data_uses_resolved_layout_properties() {
         Rc::new(MaxSizePolicy),
     );
     let node_id = applier.create(Box::new(layout_node));
+    let parent_node = LayoutNode::new(Modifier::empty(), Rc::new(MaxSizePolicy));
+    let parent_id = applier.create(Box::new(parent_node));
+    let mut child_ids = Vec::new();
+    applier
+        .with_node::<LayoutNode, _>(parent_id, |parent| {
+            Node::insert_child(parent, node_id);
+            parent.children.extend_packed_into(&mut child_ids);
+        })
+        .expect("parent available");
     let context = crate::render_state::require_current_app_context("a layout test");
     let builder = LayoutBuilder::new_with_epoch(ApplierHandle::new(applier), 1, &context);
-    let children = Rc::new(LayoutChildren::empty());
-    let state = builder
+    let _read_guard = LayoutReadGuard::enter();
+    let parent_parts = builder
         .state
         .applier
         .borrow()
-        .with_node::<LayoutNode, _>(node_id, |node| {
-            let parts = Rc::clone(node.layout_parts());
-            parts.bind_child(
-                node_id,
-                &LayoutChildBinding {
-                    parts: &parts,
-                    layout_node: true,
-                    parent_data: node.parent_data(),
-                    dirty: false,
-                    descendant_dirty: false,
-                },
-                (&children, None),
-                &builder.state,
-            );
-            parts
-        })
-        .expect("node available");
-    let child_states = [state];
-    let list = ChildMeasurableList::new(&child_states, &builder.state);
+        .with_node::<LayoutNode, _>(parent_id, |node| node.parts_ref())
+        .expect("parent available");
+    builder
+        .state
+        .bind_layout_children(
+            &mut builder.state.applier.borrow(),
+            &parent_parts,
+            &child_ids,
+            ChildPass::Measure,
+        )
+        .expect("children bind");
+    let child_list = layout_runtime_state::child_list_of(&parent_parts);
+    let list = ChildMeasurableList::new(child_list, &builder.state);
     let measurable = Measurables::new(&list).at(0);
     let parent_data = measurable
         .flex_parent_data()
@@ -3471,9 +3489,7 @@ fn placed_z_index_flag_tracks_child_transitions_and_removal() -> Result<(), Node
         applier.borrow().set_runtime_handle(handle);
         let _layout = applier.compute_layout(root, Size::new(200.0, 100.0))?;
         let places_with_z = applier.borrow().with_node::<LayoutNode, _>(root, |node| {
-            node.layout_parts()
-                .layout_state()
-                .places_children_with_z_index()
+            node.with_parts(|parts, _| parts.layout_state().places_children_with_z_index())
         })?;
         applier.borrow().clear_runtime_handle();
         assert_eq!(

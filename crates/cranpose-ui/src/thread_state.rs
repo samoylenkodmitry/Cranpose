@@ -20,7 +20,10 @@ use crate::{
     text::{draw_scope_text::DrawnTextStyles, shared_plain_text::SharedPlainText},
     text_modifier_node::RecentTextStyles,
     unhandled_keys::KeyHandler,
-    widgets::held_policy::RecentPolicies,
+    widgets::{
+        held_policy::RecentPolicies,
+        nodes::{ChildSpanPool, PartsIndex, PartsSlab},
+    },
 };
 
 // Each static path string with its parse, `None` when the data does not parse.
@@ -57,9 +60,13 @@ pub(crate) struct ThreadCells {
     pub(crate) cached_layout_env_static_epoch: Cell<u64>,
     pub(crate) cached_layout_env_host_epoch: Cell<u64>,
     pub(crate) cached_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
+    pub(crate) layout_read_depth: Cell<u32>,
 }
 
-const _: () = assert!(!std::mem::needs_drop::<ThreadCells>());
+const _: () = assert!(
+    !std::mem::needs_drop::<ThreadCells>(),
+    "ThreadCells must remain non-Drop"
+);
 
 impl ThreadCells {
     const fn new() -> Self {
@@ -86,6 +93,7 @@ impl ThreadCells {
             cached_layout_env_static_epoch: Cell::new(0),
             cached_layout_env_host_epoch: Cell::new(0),
             cached_layout_env: Cell::new(crate::widgets::layout::LayoutEnvironment::DEFAULT),
+            layout_read_depth: Cell::new(0),
         }
     }
 }
@@ -110,8 +118,8 @@ pub(crate) struct UiThreadState {
     pub(crate) unhandled_key_handlers: RefCell<Vec<(u64, KeyHandler)>>,
     pub(crate) empty_slices: OnceCell<Rc<ModifierNodeSlices>>,
     pub(crate) recent_policies: RecentPolicies,
-    // The parts every layout node shell of the thread shares.
-    pub(crate) shell_parts: OnceCell<Rc<crate::widgets::nodes::LayoutParts>>,
+    pub(crate) parts_slab: RefCell<PartsSlab>,
+    pub(crate) child_spans: RefCell<ChildSpanPool>,
     // Interned non-default layout-node densities (`0` is `Density::default()`,
     // `1..=2` sit in `node_densities_fast`, `3..` in `node_densities_extra`)
     // and coordinator-chain scale bits (`0` is `1.0_f32`).
@@ -126,15 +134,15 @@ pub(crate) struct UiThreadState {
         reason = "recycles heap-allocated Box<MultiSlice> buffers for PooledMultiSlice"
     )]
     pub(crate) spare_multi_slices: RefCell<Vec<Box<crate::modifier::MultiSlice>>>,
-    pub(crate) rare_layout_cells: RefCell<FixedHashMap<usize, (crate::modifier::Point, f32)>>,
-    pub(crate) rare_chain_inner_sizes: RefCell<FixedHashMap<usize, crate::modifier::Size>>,
-    pub(crate) child_parent_data: RefCell<FixedHashMap<usize, crate::modifier::SharedParentData>>,
+    pub(crate) rare_layout_cells: RefCell<FixedHashMap<PartsIndex, (crate::modifier::Point, f32)>>,
+    pub(crate) rare_chain_inner_sizes: RefCell<FixedHashMap<PartsIndex, crate::modifier::Size>>,
+    pub(crate) child_parent_data:
+        RefCell<FixedHashMap<PartsIndex, crate::modifier::SharedParentData>>,
     pub(crate) child_subcompose_slots:
-        RefCell<FixedHashMap<usize, crate::subcompose_layout::SubcomposeSlot>>,
+        RefCell<FixedHashMap<PartsIndex, crate::subcompose_layout::SubcomposeSlot>>,
     pub(crate) rare_text_measured_widths: RefCell<FixedHashMap<usize, (f32, f32)>>,
     pub(crate) kept_modifiers: KeptModifiers,
-    pub(crate) z_index_parent_parts:
-        RefCell<FixedHashMap<usize, Weak<crate::widgets::nodes::LayoutParts>>>,
+    pub(crate) z_index_child_counts: RefCell<FixedHashMap<PartsIndex, u32>>,
     pub(crate) rare_chain_states: RefCell<crate::modifier::RareChainStates>,
 }
 
@@ -156,7 +164,8 @@ impl UiThreadState {
             unhandled_key_handlers: RefCell::new(Vec::new()),
             empty_slices: OnceCell::new(),
             recent_policies: RecentPolicies::new(),
-            shell_parts: OnceCell::new(),
+            parts_slab: RefCell::new(PartsSlab::new()),
+            child_spans: RefCell::new(ChildSpanPool::new()),
             node_densities_fast: [Cell::new(None), Cell::new(None)],
             node_densities_extra: RefCell::new(Vec::new()),
             chain_scales_fast: [Cell::new(0), Cell::new(0)],
@@ -170,7 +179,7 @@ impl UiThreadState {
             child_subcompose_slots: RefCell::new(fixed_hash_map()),
             rare_text_measured_widths: RefCell::new(fixed_hash_map()),
             kept_modifiers: RefCell::new(Vec::new()),
-            z_index_parent_parts: RefCell::new(fixed_hash_map()),
+            z_index_child_counts: RefCell::new(fixed_hash_map()),
             rare_chain_states: RefCell::new(crate::modifier::RareChainStates::new()),
         }
     }
@@ -183,6 +192,10 @@ thread_local! {
 
 pub(crate) fn cells<R>(f: impl FnOnce(&ThreadCells) -> R) -> R {
     CELLS.with(f)
+}
+
+pub(crate) fn try_cells<R>(f: impl FnOnce(&ThreadCells) -> R) -> Option<R> {
+    CELLS.try_with(f).ok()
 }
 
 pub(crate) fn with<R>(f: impl FnOnce(&UiThreadState) -> R) -> R {

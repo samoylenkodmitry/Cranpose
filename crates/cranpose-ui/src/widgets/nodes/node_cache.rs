@@ -253,22 +253,13 @@ impl NodeCache {
 
     // Makes the cache that of a node not measured yet; the intrinsic sizes
     // keep their room, and the revision counts on.
-    pub(crate) fn start_over(&self) {
+    pub(crate) fn reset_for_reclaim(&self) {
         self.epoch.set(0);
-        let plain_empty = if self.flag(PLAIN_EMPTY_BIT) {
-            true
-        } else {
-            self.with_cache_mut(|cache| {
-                cache.clear_intrinsics();
-                cache.repack(|hold_box, full_box| {
-                    CachedMeasurement::empty_with(Constraints::tight(0.0, 0.0), hold_box, full_box)
-                });
-                cache.is_unboxed_empty()
-            })
-        };
+        if !self.flag(PLAIN_EMPTY_BIT) {
+            self.cache.take();
+        }
         let rev = self.revision_and_flags.get() & REVISION_MASK;
-        let flags =
-            DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | if plain_empty { PLAIN_EMPTY_BIT } else { 0 };
+        let flags = DIRT_MEASURE_BIT | DIRT_LAYOUT_BIT | PLAIN_EMPTY_BIT;
         self.revision_and_flags
             .set(rev | (u32::from(flags) << FLAGS_SHIFT));
     }

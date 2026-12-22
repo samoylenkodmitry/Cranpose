@@ -116,12 +116,13 @@ readonly LAYOUTS=(
     "subcompose-kept-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_kept_children"
     "subcompose-measure-toggle subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_measure_toggle"
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
+    "layout-parts-tree layout_parts_tree layout_parts_tree::steady_frames --steady-ledger"
 )
 # The layout whose start gets a row of its own, a layout node.
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the start of START_ROW and the dashboard.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide interleaved-keys single-insert-kept-tail "
+readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-measure-toggle scene-lower-fresh layout-parts-tree idle-recycle-frames node-sources node-sources-wide interleaved-keys single-insert-kept-tail "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
@@ -363,6 +364,10 @@ build() {
     if [ -f "$src/crates/cranpose-app-shell/benches/scene_lower.rs" ]; then
         build_bin "$side" scene_lower "$ws_target" \
             cargo bench -p cranpose-app-shell "${seed[@]}" --bench scene_lower --no-run
+    fi
+    if [ -f "$src/crates/cranpose-app-shell/benches/layout_parts_tree.rs" ]; then
+        build_bin "$side" layout_parts_tree "$ws_target" \
+            cargo bench -p cranpose-app-shell "${seed[@]}" --bench layout_parts_tree --no-run
     fi
 }
 

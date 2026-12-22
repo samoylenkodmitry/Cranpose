@@ -17,16 +17,6 @@ pub(crate) struct LayoutDirt {
 }
 
 impl LayoutDirt {
-    /// Nothing at or below the node needs measure or layout.
-    pub(crate) const CLEAN: Self = Self {
-        measure: false,
-        layout: false,
-        descendant: DescendantDirt {
-            layout: false,
-            measure: false,
-        },
-    };
-
     /// Whether the node or a node below it needs layout.
     pub(crate) fn any(self) -> bool {
         self.measure || self.layout || self.descendant.layout

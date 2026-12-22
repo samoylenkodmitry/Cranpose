@@ -30,7 +30,7 @@ use crate::{
     },
     text_field_modifier_node::TextFieldModifierNode,
     text_modifier_node::TextModifierNode,
-    widgets::nodes::LayoutParts,
+    widgets::nodes::PartsHandle,
 };
 
 /// Records `node`'s pointer icon when it declares one, leaving the icon already
@@ -196,7 +196,7 @@ impl Deref for ModifierSlicesRef<'_> {
 // What a layout node's slices are collected from.
 pub(crate) struct SlicesSource<'a> {
     pub(crate) chain: &'a ModifierNodeChain,
-    pub(crate) parts: &'a Rc<LayoutParts>,
+    pub(crate) parts: PartsHandle,
     pub(crate) density: f32,
 }
 
@@ -287,7 +287,7 @@ impl SlicesSnapshot {
 fn collect_packed_modifier_slices(
     packed: crate::modifier::packed::Packed,
     slices: &mut ModifierNodeSlices,
-    parts: Option<&Rc<LayoutParts>>,
+    parts: Option<PartsHandle>,
     density: f32,
     has_layout: bool,
 ) {
@@ -369,7 +369,7 @@ fn chain_has_slice_work(chain: &ModifierNodeChain) -> bool {
 fn collect_modifier_slices_into(
     chain: &ModifierNodeChain,
     slices: &mut ModifierNodeSlices,
-    parts: Option<&Rc<LayoutParts>>,
+    parts: Option<PartsHandle>,
     density: f32,
 ) {
     slices.clear();
@@ -477,7 +477,7 @@ fn collect_modifier_slices_into(
 fn try_collect_single_text_slice(
     chain: &ModifierNodeChain,
     caps: NodeCapabilities,
-    parts: Option<&Rc<LayoutParts>>,
+    parts: Option<PartsHandle>,
     slices: &mut ModifierNodeSlices,
 ) -> bool {
     if caps.contains(NodeCapabilities::POINTER_INPUT)
@@ -514,7 +514,7 @@ fn collect_pointer_input(node: &dyn ModifierNode, any: &dyn Any, slices: &mut Mo
 
 fn collect_layout_node(
     any: &dyn Any,
-    parts: Option<&Rc<LayoutParts>>,
+    parts: Option<PartsHandle>,
     (layout_ordinal, padding): (usize, EdgeInsets),
     slices: &mut ModifierNodeSlices,
 ) {
@@ -557,7 +557,7 @@ pub(crate) type TextFieldSliceCollector =
 #[inline(never)]
 fn collect_text_field_node(
     text_field_node: &TextFieldModifierNode,
-    parts: Option<&Rc<LayoutParts>>,
+    parts: Option<PartsHandle>,
     (layout_ordinal, padding): (usize, EdgeInsets),
     slices: &mut ModifierNodeSlices,
 ) {
@@ -598,15 +598,15 @@ struct Backgrounds {
 // draws at it belong to, which is `ordinal` under `padding`, whether a
 // layout modifier of the chain may displace them, and its entry.
 #[derive(Clone, Copy)]
-struct PlainSite<'a> {
-    parts: Option<&'a Rc<LayoutParts>>,
+struct PlainSite {
+    parts: Option<PartsHandle>,
     ordinal: usize,
     padding: EdgeInsets,
     displaceable: bool,
     modifier_index: usize,
 }
 
-impl PlainSite<'_> {
+impl PlainSite {
     fn coordinator(&self) -> CoordinatorRect {
         CoordinatorRect::new(self.parts, self.ordinal, self.padding)
     }
@@ -684,7 +684,7 @@ impl Backgrounds {
     fn take_plain_words(
         &mut self,
         (fns, words, caps): (&cranpose_foundation::PlainFns, &[u32], NodeCapabilities),
-        site: PlainSite<'_>,
+        site: PlainSite,
         density: f32,
         slices: &mut ModifierNodeSlices,
         layers: &mut LayerTrack,
@@ -738,7 +738,7 @@ impl Backgrounds {
     #[inline(never)]
     fn take_clip_to_bounds(
         &self,
-        site: PlainSite<'_>,
+        site: PlainSite,
         slices: &mut ModifierNodeSlices,
         layers: &mut LayerTrack,
     ) {
@@ -785,7 +785,7 @@ impl Backgrounds {
 #[inline(never)]
 fn collect_window_geometry_sink(
     any: &dyn Any,
-    (parts, ordinal, padding): (Option<&Rc<LayoutParts>>, usize, EdgeInsets),
+    (parts, ordinal, padding): (Option<PartsHandle>, usize, EdgeInsets),
     slices: &mut ModifierNodeSlices,
 ) {
     if let Some(reporter) = any.downcast_ref::<WindowRectReporterNode>() {
@@ -829,7 +829,7 @@ impl IndicationSite {
 // once it knows the chain's backgrounds.
 fn collect_draw_node(
     node: &dyn ModifierNode,
-    site: PlainSite<'_>,
+    site: PlainSite,
     slices: &mut ModifierNodeSlices,
     indication: &mut Option<IndicationSite>,
     layers: &mut LayerTrack,
@@ -876,7 +876,7 @@ fn collect_draw_node(
 #[inline(never)]
 fn collect_offset_node(
     offset_node: &OffsetPxNode,
-    site: PlainSite<'_>,
+    site: PlainSite,
     slices: &mut ModifierNodeSlices,
     layers: &mut LayerTrack,
 ) {
@@ -898,7 +898,7 @@ fn collect_offset_node(
 #[inline(never)]
 fn collect_graphics_layer_node(
     layer_node: &GraphicsLayerNode,
-    site: PlainSite<'_>,
+    site: PlainSite,
     slices: &mut ModifierNodeSlices,
     layers: &mut LayerTrack,
 ) {
@@ -928,7 +928,7 @@ fn as_kind<T: Any>(any: &dyn Any, kind: TypeId) -> Option<&T> {
 #[inline(never)]
 fn collect_draw_closures(
     draw_node: &dyn cranpose_foundation::DrawModifierNode,
-    site: PlainSite<'_>,
+    site: PlainSite,
     slices: &mut ModifierNodeSlices,
 ) {
     if let Some(closure) = draw_node.create_behind_draw_closure() {
@@ -945,7 +945,7 @@ fn collect_draw_closures(
 
 /// `command` drawn where Compose draws a draw modifier: in its coordinator's
 /// rect, sized to it, with what it records moved to that rect.
-fn placed_draw_command(command: DrawCommand, site: PlainSite<'_>) -> DrawCommand {
+fn placed_draw_command(command: DrawCommand, site: PlainSite) -> DrawCommand {
     if !site.displaceable {
         return command;
     }
@@ -953,7 +953,7 @@ fn placed_draw_command(command: DrawCommand, site: PlainSite<'_>) -> DrawCommand
 }
 
 #[inline(never)]
-fn placed_draw_command_displaced(command: DrawCommand, site: PlainSite<'_>) -> DrawCommand {
+fn placed_draw_command_displaced(command: DrawCommand, site: PlainSite) -> DrawCommand {
     match command {
         DrawCommand::Behind(draw) => {
             DrawCommand::Behind(wrap_placed_draw(draw, site.coordinator()))

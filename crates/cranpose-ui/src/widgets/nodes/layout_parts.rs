@@ -1,25 +1,21 @@
 //! What a node's layout shares: its layout state, measurement cache and
-//! runtime state, in one allocation.
+//! runtime state, stored inline in a thread-local `PartsSlab` slot.
 
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::{Rect, Size};
 use cranpose_ui_layout::{Constraints, ConstraintsHold, Placement};
 
-use super::{ChildPlacement, LayoutCells, NodeCache};
+use super::{ChildPlacement, LayoutCells, NodeCache, PartsIndex};
 use crate::{
     layout::{LayoutChildMeasureState, LayoutRuntimeState, MeasuredNode},
     render_state::AppContext,
-    widgets::held_policy::StoredMeasurePolicy,
 };
 
 // What layout reaches of a node without the applier, and what its parent's
-// record of it, its kept measurement and its draws' coordinator rects share:
-// one allocation, so the measure path that reads them fetches them together.
-// The fields keep their order: the runtime state, built from the node's
-// policy, goes into the block whole, and a first field of more than 128 B
-// that is built off the block goes in by a memcpy call.
+// record of it, its kept measurement and its draws' coordinator rects reach
+// through `PartsHandle`: one contiguous 128 B record inside `PartsSlot`.
 #[repr(C)]
 pub(crate) struct LayoutParts {
     cache: NodeCache,
@@ -29,11 +25,9 @@ pub(crate) struct LayoutParts {
     record: LayoutChildMeasureState,
 }
 
-// Past 344 B, the block an `Rc` of the parts takes moves to the C library
-// allocator's next size, which a scroll that makes nodes pays for.
 const _: () = assert!(
-    size_of::<LayoutParts>() <= 136,
-    "LayoutParts stays at most 136 B"
+    size_of::<LayoutParts>() <= 128,
+    "LayoutParts stays at most 128 B"
 );
 
 impl LayoutParts {
@@ -44,55 +38,6 @@ impl LayoutParts {
             runtime_state: RefCell::new(runtime_state),
             record: LayoutChildMeasureState::default(),
         }
-    }
-
-    // Parts with the empty measure policy, whose runtime state stays empty:
-    // a subcompose node measures its children through a policy of its own.
-    pub(crate) fn empty() -> Self {
-        Self::new(LayoutRuntimeState::new(StoredMeasurePolicy::empty()))
-    }
-
-    // Lets go of what the node held, as it leaves the tree for the recycle
-    // pool: its parent's record of it, its children and its measure policy.
-    // A record that matched the node's revision matches it no more. The
-    // block keeps its room for the node that takes it.
-    pub(crate) fn release_for_recycle(&self) {
-        self.cache.advance_revision();
-        self.record.start_over();
-        self.runtime_state.borrow_mut().release_for_recycle();
-    }
-
-    // Makes `parts`, which `release_for_recycle` let go of, the parts of a
-    // new node that `policy` measures, in place. Only parts that no one else
-    // reaches refill: no parent's list, no draw's coordinator rect and no
-    // child's record holds them. Gives `policy` back otherwise. Inlined: a
-    // shell made fresh shares its parts, and its fill reads the count alone.
-    #[inline]
-    pub(crate) fn refill(
-        parts: &Rc<Self>,
-        policy: StoredMeasurePolicy,
-    ) -> Result<(), StoredMeasurePolicy> {
-        // Another holder of the parts may be in a borrow of them: the count
-        // of holders comes before the borrow.
-        if Rc::strong_count(parts) != 1 {
-            return Err(policy);
-        }
-        Self::refill_held(parts, policy)
-    }
-
-    #[inline(never)]
-    fn refill_held(
-        parts: &Rc<Self>,
-        policy: StoredMeasurePolicy,
-    ) -> Result<(), StoredMeasurePolicy> {
-        let mut runtime_state = parts.runtime_state.borrow_mut();
-        if Rc::weak_count(parts) != runtime_state.own_parts_handles() {
-            return Err(policy);
-        }
-        runtime_state.refill(policy)?;
-        parts.cache.start_over();
-        parts.layout_state.start_over();
-        Ok(())
     }
 
     pub(crate) fn cache(&self) -> &NodeCache {
@@ -149,12 +94,14 @@ impl LayoutParts {
     // with `at`.
     pub(crate) fn place(
         &self,
+        key: PartsIndex,
         node_id: Option<NodeId>,
         at: ChildPlacement,
         placer: Option<NodeId>,
         context: &AppContext,
     ) {
-        self.layout_state.place_child(node_id, at, placer, context);
+        self.layout_state
+            .place_child(key, node_id, at, placer, context);
     }
 
     pub(crate) fn set_size(&self, node_id: Option<NodeId>, size: Size, context: &AppContext) {
@@ -181,21 +128,17 @@ impl LayoutParts {
     // Where the last measure placed the coordinator `ordinal` of a node of
     // `node_size`, as `CoordinatorRect` names it; `None` before layout placed
     // it.
-    pub(crate) fn placed_coordinator_rect(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
+    pub(crate) fn placed_coordinator_rect(
+        &self,
+        key: PartsIndex,
+        ordinal: usize,
+        node_size: Size,
+    ) -> Option<Rect> {
         self.runtime_state.borrow().placed_coordinator_rect(
+            key,
             ordinal,
             node_size,
-            self.layout_state.content_offset(),
+            self.layout_state.content_offset(key),
         )
-    }
-}
-
-// A node whose last placement gave a child a z index counts among the
-// scene's reasons to order siblings until its parts end.
-impl Drop for LayoutParts {
-    fn drop(&mut self) {
-        if self.layout_state.places_children_with_z_index() {
-            super::layout_state::count_z_index_placer(false);
-        }
     }
 }

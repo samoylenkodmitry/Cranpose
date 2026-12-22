@@ -13,14 +13,16 @@ use cranpose_foundation::{
     lazy::{LazyItemRoots, SmallNodeVec},
 };
 pub use cranpose_ui_layout::{Constraints, MeasureResult, Placement};
-use smallvec::SmallVec;
 use web_time::Instant;
 
 use crate::{
     layout::MeasuredNode,
     modifier::{ElementMatch, Modifier, ModifierChainHandle, ResolvedModifiers, Size},
     render_state::AppContext,
-    widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
+    widgets::nodes::{
+        ChildPlacement, LayoutNode, LayoutParts, LayoutState, OwnedParts, PartsHandle, PartsIndex,
+        PartsRef,
+    },
 };
 
 mod measure_scratch;
@@ -28,6 +30,7 @@ mod modifier_slices;
 mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
+mod tree_node;
 
 pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots, SubcomposeSlot};
 pub(crate) use retained_measure_scope::RetainedMeasureScope;
@@ -543,7 +546,7 @@ pub struct SubcomposeLayoutNode {
     needs_redraw: Cell<bool>,
     needs_pointer_pass: Cell<bool>,
     needs_focus_sync: Cell<bool>,
-    parts: Rc<LayoutParts>,
+    parts: OwnedParts,
     modifier_slices_snapshot: crate::modifier::SlicesSnapshot,
 }
 
@@ -562,7 +565,7 @@ impl SubcomposeLayoutNode {
             needs_redraw: Cell::new(true),
             needs_pointer_pass: Cell::new(false),
             needs_focus_sync: Cell::new(false),
-            parts: Rc::new(LayoutParts::empty()),
+            parts: OwnedParts::empty_policy(),
             modifier_slices_snapshot: crate::modifier::SlicesSnapshot::default(),
         };
         let (invalidations, _) = node.set_modifier_collect(modifier);
@@ -598,7 +601,7 @@ impl SubcomposeLayoutNode {
             needs_redraw: Cell::new(true),
             needs_pointer_pass: Cell::new(false),
             needs_focus_sync: Cell::new(false),
-            parts: Rc::new(LayoutParts::empty()),
+            parts: OwnedParts::empty_policy(),
             modifier_slices_snapshot: crate::modifier::SlicesSnapshot::default(),
         };
         let (invalidations, _) = node.set_modifier_collect(modifier);
@@ -722,19 +725,15 @@ impl SubcomposeLayoutNode {
             let inner = self.inner.borrow();
             (inner.density, Rc::clone(&inner.measured_children_scratch))
         };
-        let plan = self
-            .parts
-            .runtime_state()
-            .borrow_mut()
-            .bind_subcompose(density, &self.modifier_chain);
+        let parts = self.parts.parts_ref();
+        let plan = parts.parts().runtime_state().borrow_mut().bind_subcompose(
+            parts.index(),
+            density,
+            &self.modifier_chain,
+        );
         measured_children.borrow_mut().clear();
-        self.cache().clear_measurement();
-        crate::layout::SubcomposeMeasureStart::new(
-            self.handle(),
-            Rc::clone(&self.parts),
-            plan,
-            measured_children,
-        )
+        parts.parts().cache().clear_measurement();
+        crate::layout::SubcomposeMeasureStart::new(self.handle(), parts, plan, measured_children)
     }
 
     pub(crate) fn unplaced_measured(&self) -> Option<Rc<MeasuredChildren>> {
@@ -764,33 +763,49 @@ impl SubcomposeLayoutNode {
 
     /// Returns a clone of the current layout state.
     pub fn layout_state(&self) -> LayoutState {
-        self.parts.layout_state().snapshot()
+        self.parts
+            .with(|parts, key| parts.layout_state().snapshot(key))
     }
 
-    pub(crate) fn cache(&self) -> &NodeCache {
-        self.parts.cache()
+    pub(crate) fn content_offset(&self) -> crate::modifier::Point {
+        self.parts
+            .with(|parts, key| parts.layout_state().content_offset(key))
     }
 
-    pub(crate) fn layout_parts(&self) -> &Rc<LayoutParts> {
-        &self.parts
+    #[inline]
+    pub(crate) fn parts_handle(&self) -> PartsHandle {
+        self.parts.handle()
+    }
+
+    #[inline]
+    pub(crate) fn parts_ref(&self) -> PartsRef {
+        self.parts.parts_ref()
+    }
+
+    #[inline]
+    pub(crate) fn with_parts<R>(&self, f: impl FnOnce(&LayoutParts, PartsIndex) -> R) -> R {
+        self.parts.with(f)
     }
 
     // Updates the position of this node, which `placer` placed. Called
     // during placement. `LayoutState::place` self-reports actual moves to
     // the scene phase.
     pub(crate) fn place(&self, at: ChildPlacement, placer: Option<NodeId>, context: &AppContext) {
-        self.parts.place(self.id.get(), at, placer, context);
+        self.parts
+            .with(|parts, key| parts.place(key, self.id.get(), at, placer, context));
     }
 
     /// Updates the measured size of this node. Called during measurement. An
     /// actual change reports itself to the scene phase.
     pub fn set_measured_size(&self, size: Size, context: &AppContext) {
-        self.parts.set_size(self.id.get(), size, context);
+        self.parts
+            .with(|parts, _| parts.set_size(self.id.get(), size, context));
     }
 
     /// Clears the is_placed flag. Called at the start of a layout pass.
     pub fn clear_placed(&self, context: &AppContext) {
-        self.parts.clear_placed(self.id.get(), context);
+        self.parts
+            .with(|parts, _| parts.clear_placed(self.id.get(), context));
     }
 
     /// Semantics reported by this node's live modifier chain.
@@ -847,12 +862,14 @@ impl SubcomposeLayoutNode {
 
     /// Mark this node as needing measure. Also marks it as needing layout.
     pub fn mark_needs_measure(&self) {
-        self.parts.cache().mark_needs_measure();
+        self.parts
+            .with(|parts, _| parts.cache().mark_needs_measure());
     }
 
     /// Mark this node as needing layout (but not necessarily measure).
     pub fn mark_needs_layout_flag(&self) {
-        self.parts.cache().mark_needs_layout();
+        self.parts
+            .with(|parts, _| parts.cache().mark_needs_layout());
     }
 
     /// Mark this node as needing redraw without forcing measure/layout.
@@ -866,11 +883,13 @@ impl SubcomposeLayoutNode {
 
     /// Check if this node needs measure.
     pub fn needs_measure(&self) -> bool {
-        self.parts.cache().dirt().measure
+        self.parts.with(|parts, _| parts.cache().dirt().measure)
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_needs_layout(&self) {
-        self.parts.cache().clear_layout_dirt();
+        self.parts
+            .with(|parts, _| parts.cache().clear_layout_dirt());
     }
 
     /// Mark this node as needing semantics recomputation.
@@ -1024,143 +1043,6 @@ impl SubcomposeLayoutNode {
                     }
                 }
             }
-        }
-    }
-}
-
-impl cranpose_core::Node for SubcomposeLayoutNode {
-    fn mount(&mut self) {
-        self.modifier_chain.remount(self.id.get());
-        crate::modal_nodes::reach_changed(self.id.get());
-    }
-
-    fn unmount(&mut self) {
-        self.modifier_chain.chain_mut().detach_nodes();
-        if let Some(node_id) = self.id.get()
-            && let Some(context) = crate::render_state::current_app_context()
-        {
-            context.measure_reads.forget(node_id);
-        }
-    }
-
-    fn insert_child(&mut self, child: NodeId) -> bool {
-        let mut inner = self.inner.borrow_mut();
-        if inner.children.contains(&child) {
-            return false;
-        }
-        inner.children.push(child);
-        true
-    }
-
-    fn remove_child(&mut self, child: NodeId) -> bool {
-        let mut inner = self.inner.borrow_mut();
-        let at = inner.children.iter().rposition(|&id| id == child);
-        at.map(|at| inner.children.remove(at)).is_some()
-    }
-
-    fn move_child(&mut self, from: usize, to: usize) {
-        let mut inner = self.inner.borrow_mut();
-        if from == to || from >= inner.children.len() {
-            return;
-        }
-        let child = inner.children.remove(from);
-        let target = to.min(inner.children.len());
-        inner.children.insert(target, child);
-    }
-
-    fn update_children(&mut self, children: &[NodeId]) {
-        let mut inner = self.inner.borrow_mut();
-        inner.children.clear();
-        inner.children.extend_from_slice(children);
-    }
-
-    fn keeps_own_children(&self) -> bool {
-        true
-    }
-
-    fn collect_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {
-        out.clear();
-        self.with_active_children(|children| out.extend_from_slice(children));
-    }
-
-    fn collect_owned_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {
-        out.clear();
-        out.extend_from_slice(&self.inner.borrow().children);
-    }
-
-    fn owned_child_index(&self, child: NodeId) -> Option<usize> {
-        self.inner
-            .borrow()
-            .children
-            .iter()
-            .position(|&id| id == child)
-    }
-
-    fn set_node_id(&mut self, id: NodeId) {
-        let previous = self.id.replace(Some(id));
-        self.inner.borrow_mut().node_id = Some(id);
-        self.modifier_chain.move_to_node_later(previous, Some(id));
-        // The slices carry the node's id; they are collected again.
-        self.modifier_slices_snapshot.mark_stale();
-    }
-
-    fn on_attached_to_parent(&mut self, parent: NodeId) {
-        self.parent.set(Some(parent));
-    }
-
-    fn on_removed_from_parent(&mut self) {
-        self.parent.set(None);
-        self.inner.borrow().state.bump_content_generation();
-    }
-
-    fn parent(&self) -> Option<NodeId> {
-        self.parent.get()
-    }
-
-    fn mark_needs_layout(&self) {
-        self.parts.cache().mark_needs_layout();
-    }
-
-    fn needs_layout(&self) -> bool {
-        self.parts.cache().dirt().layout
-    }
-
-    fn mark_needs_measure(&self) {
-        Self::mark_needs_measure(self);
-    }
-
-    fn needs_measure(&self) -> bool {
-        Self::needs_measure(self)
-    }
-
-    fn mark_descendant_needs_layout(&self, measure: bool) {
-        self.parts.cache().mark_descendant_needs_layout(measure);
-    }
-
-    fn descendant_needs_layout(&self) -> bool {
-        self.parts.cache().dirt().descendant.layout
-    }
-
-    fn descendant_needs_measure(&self) -> bool {
-        self.parts.cache().dirt().descendant.measure
-    }
-
-    fn mark_needs_semantics(&self) {
-        self.needs_semantics.set(true);
-        crate::modal_nodes::reach_changed(self.id.get());
-    }
-
-    fn mark_descendant_needs_semantics(&self) {
-        self.needs_semantics.set(true);
-    }
-
-    fn needs_semantics(&self) -> bool {
-        self.needs_semantics.get()
-    }
-
-    fn set_parent_for_bubbling(&mut self, parent: NodeId) {
-        if self.parent.get().is_none() {
-            self.parent.set(Some(parent));
         }
     }
 }

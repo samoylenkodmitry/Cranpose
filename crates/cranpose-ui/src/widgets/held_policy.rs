@@ -47,6 +47,11 @@ impl StoredMeasurePolicy {
     }
 
     #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    #[inline]
     pub(crate) fn as_dyn(&self) -> &dyn MeasurePolicy {
         match &self.0 {
             None => &EMPTY_MEASURE_POLICY,

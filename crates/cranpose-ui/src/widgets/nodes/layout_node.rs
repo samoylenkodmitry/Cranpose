@@ -1,7 +1,4 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::{NodeId, NodeIdCell, RecyclableShell};
 use cranpose_foundation::{
@@ -15,7 +12,6 @@ use super::layout_invalidation_diag::log_layout_invalidation_dispatch;
 mod modifier_sync;
 mod tree_node;
 use crate::{
-    layout::LayoutRuntimeState,
     modifier::{
         Modifier, ModifierChainHandle, ModifierLocalsHandle, ModifierNodeSlices, Point,
         ResolvedModifiers, Size,
@@ -24,7 +20,8 @@ use crate::{
     widgets::{
         layout::{LayoutEnvironment, ModifierApply},
         nodes::{
-            ChildPlacement, LayoutDirt, LayoutParts, LayoutState, NodeCache, NodeChildren,
+            ChildPlacement, LayoutParts, LayoutState, NodeChildren, OwnedParts, PartsHandle,
+            PartsIndex, PartsRef,
             layout_node_registry::{
                 register_layout_node, resolve_modifier_local_from_parent_chain,
                 unregister_layout_node,
@@ -116,7 +113,7 @@ impl PackedSemanticsReach {
 /// thousands of nodes a frame, and on a phone its cost is the lines it loads.
 #[repr(C)]
 pub struct LayoutNode {
-    parts: Rc<LayoutParts>,
+    parts: OwnedParts,
     // The actual children of this node (folded view - includes virtual nodes as-is)
     pub(crate) children: NodeChildren,
 
@@ -173,23 +170,9 @@ impl LayoutNode {
         )
     }
 
-    // Fetches the shared empty parts in one out-of-line TLS hop so
-    // `new_recycled_shell` stays small enough to inline straight into a slab
-    // slot with no intermediate stack copy.
-    #[inline(never)]
-    fn default_shell_parts() -> Rc<LayoutParts> {
-        crate::thread_state::with(|state| {
-            Rc::clone(state.shell_parts.get_or_init(|| {
-                let parts = Rc::new(LayoutParts::empty());
-                parts.cache().set_dirt(LayoutDirt::CLEAN);
-                parts
-            }))
-        })
-    }
-
     // A node that waits in a recycle pool for the node that takes its place
-    // whole. It holds no parts of its own and no chain: the shells of a
-    // thread share one clean, empty block of parts.
+    // whole. It holds no parts slot of its own and no chain: `OwnedParts::EMPTY`
+    // avoids any TLS touch until `fill` allocates a slot.
     #[inline]
     fn flag(&self, bit: u8) -> bool {
         (self.flags.get() & bit) != 0
@@ -203,9 +186,8 @@ impl LayoutNode {
 
     #[inline]
     fn new_recycled_shell(is_virtual: bool) -> Self {
-        let parts = Self::default_shell_parts();
         let shell = Self::without_modifier(
-            parts,
+            OwnedParts::EMPTY,
             crate::density::DEFAULT_DENSITY_ID,
             is_virtual,
             LayoutEnvironment::default().direction,
@@ -225,13 +207,13 @@ impl LayoutNode {
     // Makes this shell, which `shell` names, the node a composition makes in
     // `environment` with `modifier` and `measure_policy`, in the place it
     // lies, so its box takes no new node whole. A shell holds a made node's
-    // values in every field but these. A pooled shell's parts take the node
-    // when nothing else holds them; a fresh shell shares the thread's.
+    // values in every field but these, and holds `OwnedParts::EMPTY` until
+    // filled.
     pub(crate) fn fill(
         &mut self,
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
         environment: LayoutEnvironment,
-        shell: RecyclableShell,
+        _shell: RecyclableShell,
     ) {
         let Self {
             parts,
@@ -256,13 +238,7 @@ impl LayoutNode {
                 && (flags.get() & !FLAG_IS_VIRTUAL) == 0,
             "only a shell fills"
         );
-        let measure_policy = match shell {
-            RecyclableShell::Fresh => Err(measure_policy),
-            RecyclableShell::Pooled => LayoutParts::refill(parts, measure_policy),
-        };
-        if let Err(measure_policy) = measure_policy {
-            *parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
-        }
+        *parts = OwnedParts::new(measure_policy);
         *density_id = crate::density::intern_density(environment.density);
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
         modifier_chain.set_layout_direction(environment.direction);
@@ -278,7 +254,7 @@ impl LayoutNode {
         is_virtual: bool,
         environment: LayoutEnvironment,
     ) -> Self {
-        let parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
+        let parts = OwnedParts::new(measure_policy);
         let density_id = crate::density::intern_density(environment.density);
         let mut node = Self::without_modifier(parts, density_id, is_virtual, environment.direction);
         node.sync_modifier_chain(&modifier, None, None, ModifierApply::Set);
@@ -288,7 +264,7 @@ impl LayoutNode {
     // A node with `parts` whose chain no modifier has reached yet.
     #[inline]
     fn without_modifier(
-        parts: Rc<LayoutParts>,
+        parts: OwnedParts,
         density_id: u16,
         is_virtual: bool,
         direction: cranpose_ui_layout::LayoutDirection,
@@ -328,7 +304,7 @@ impl LayoutNode {
         if self.flag(FLAG_SLICES_STALE) {
             let source = crate::modifier::SlicesSource {
                 chain: self.modifier_chain.chain(),
-                parts: &self.parts,
+                parts: self.parts.handle(),
                 density: self.density().density(),
             };
             self.modifier_slices.collect(&source);
@@ -339,7 +315,7 @@ impl LayoutNode {
     fn slices_source(&self) -> crate::modifier::SlicesSource<'_> {
         crate::modifier::SlicesSource {
             chain: self.modifier_chain.chain(),
-            parts: &self.parts,
+            parts: self.parts.handle(),
             density: self.density().density(),
         }
     }
@@ -487,18 +463,22 @@ impl LayoutNode {
         let next = crate::density::intern_density(density);
         if self.density_id != next {
             self.density_id = next;
-            self.parts.clear_cache();
+            self.parts.with(|parts, _| {
+                parts.clear_cache();
+                parts.cache().mark_needs_measure();
+            });
             self.mark_modifier_slices_dirty();
-            self.mark_needs_measure();
         }
     }
 
     /// Updates relative modifier placement for this node's composition scope.
     pub fn set_layout_direction(&mut self, direction: crate::LayoutDirection) {
         if self.modifier_chain.set_layout_direction(direction) {
-            self.parts.clear_cache();
+            self.parts.with(|parts, _| {
+                parts.clear_cache();
+                parts.cache().mark_needs_measure();
+            });
             self.mark_modifier_slices_dirty();
-            self.mark_needs_measure();
         }
     }
 
@@ -514,28 +494,34 @@ impl LayoutNode {
         &mut self,
         policy: crate::widgets::held_policy::StoredMeasurePolicy,
     ) {
-        if self
-            .parts
-            .runtime_state()
-            .borrow_mut()
-            .replace_measure_policy(policy)
-        {
-            self.parts.clear_cache();
-            self.mark_needs_measure();
-            if let Some(id) = self.id.get() {
-                cranpose_core::bubble_measure_dirty_in_composer(id);
+        let (replaced, previous) = self.parts.with(|parts, _| {
+            let (replaced, previous) = parts
+                .runtime_state()
+                .borrow_mut()
+                .replace_measure_policy(policy);
+            if replaced {
+                parts.clear_cache();
+                parts.cache().mark_needs_measure();
             }
+            (replaced, previous)
+        });
+        // Drop any custom policy outside `PartsSlab` borrows.
+        drop(previous);
+        if replaced && let Some(id) = self.id.get() {
+            cranpose_core::bubble_measure_dirty_in_composer(id);
         }
     }
 
     /// Mark this node as needing measure. Also marks it as needing layout.
     pub fn mark_needs_measure(&self) {
-        self.parts.cache().mark_needs_measure();
+        self.parts
+            .with(|parts, _| parts.cache().mark_needs_measure());
     }
 
     /// Mark this node as needing layout (but not necessarily measure).
     pub fn mark_needs_layout(&self) {
-        self.parts.cache().mark_needs_layout();
+        self.parts
+            .with(|parts, _| parts.cache().mark_needs_layout());
     }
 
     /// Mark this node as needing redraw without forcing measure/layout.
@@ -549,12 +535,12 @@ impl LayoutNode {
 
     /// Check if this node needs measure.
     pub fn needs_measure(&self) -> bool {
-        self.parts.cache().dirt().measure
+        self.parts.with(|parts, _| parts.cache().dirt().measure)
     }
 
     /// Check if this node needs layout.
     pub fn needs_layout(&self) -> bool {
-        self.parts.cache().dirt().layout
+        self.parts.with(|parts, _| parts.cache().dirt().layout)
     }
 
     /// Mark this node as needing semantics recomputation.
@@ -603,14 +589,16 @@ impl LayoutNode {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_needs_measure(&self) {
-        self.parts.cache().clear_needs_measure();
+        self.parts
+            .with(|parts, _| parts.cache().clear_needs_measure());
     }
 
-    /// Clears the node's layout flag and its descendants': a layout pass
-    /// visited them.
+    #[cfg(test)]
     pub(crate) fn clear_needs_layout(&self) {
-        self.parts.cache().clear_layout_dirt();
+        self.parts
+            .with(|parts, _| parts.cache().clear_layout_dirt());
     }
 
     /// Marks this node as needing a fresh pointer-input pass.
@@ -699,6 +687,7 @@ impl LayoutNode {
         }
         self.clear_bubbling_parent_only();
         self.parent.set(Some(parent));
+        self.parts.detach_from_parent_record();
         self.refresh_registry_state();
     }
 
@@ -706,6 +695,7 @@ impl LayoutNode {
     pub fn clear_parent(&self) {
         self.clear_bubbling_parent_only();
         self.parent.set(None);
+        self.parts.detach_from_parent_record();
         self.refresh_registry_state();
     }
 
@@ -721,10 +711,6 @@ impl LayoutNode {
         } else {
             self.parent.get()
         }
-    }
-
-    pub(crate) fn cache(&self) -> &NodeCache {
-        self.parts.cache()
     }
 
     /// Returns the padding, layout properties and offset that the modifier chain resolved to.
@@ -839,53 +825,58 @@ impl LayoutNode {
 
     /// Returns a clone of the current layout state.
     pub fn layout_state(&self) -> LayoutState {
-        self.parts.layout_state().snapshot()
+        self.parts
+            .with(|parts, key| parts.layout_state().snapshot(key))
     }
 
     /// Returns the measured size of this node.
     pub fn measured_size(&self) -> Size {
-        self.parts.layout_state().size()
+        self.parts.with(|parts, _| parts.layout_state().size())
     }
 
     /// Returns the position of this node relative to its parent.
     pub fn position(&self) -> Point {
-        self.parts.layout_state().position()
+        self.parts.with(|parts, _| parts.layout_state().position())
     }
 
     /// Returns true if this node has been placed in the current layout pass.
     pub fn is_placed(&self) -> bool {
-        self.parts.layout_state().is_placed()
+        self.parts.with(|parts, _| parts.layout_state().is_placed())
     }
 
     /// Updates the measured size of this node. Called during measurement. An
     /// actual change reports itself to the scene phase.
     pub fn set_measured_size(&self, size: Size, context: &AppContext) {
-        self.parts.set_size(self.id.get(), size, context);
+        self.parts
+            .with(|parts, _| parts.set_size(self.id.get(), size, context));
     }
 
     // Updates the position of this node, which `placer` placed. Called
     // during placement. `LayoutState::place` self-reports actual moves to
     // the scene phase.
     pub(crate) fn place(&self, at: ChildPlacement, placer: Option<NodeId>, context: &AppContext) {
-        self.parts.place(self.id.get(), at, placer, context);
+        self.parts
+            .with(|parts, key| parts.place(key, self.id.get(), at, placer, context));
     }
 
     /// Records the content offset (e.g. from padding).
     pub fn set_content_offset(&self, offset: Point) {
-        self.parts
-            .layout_state()
-            .set_content_offset(self.id.get(), offset);
+        self.parts.with(|parts, key| {
+            parts
+                .layout_state()
+                .set_content_offset(key, self.id.get(), offset);
+        });
     }
 
     /// Clears the is_placed flag. Called at the start of a layout pass.
     pub fn clear_placed(&self, context: &AppContext) {
-        self.parts.clear_placed(self.id.get(), context);
+        self.parts
+            .with(|parts, _| parts.clear_placed(self.id.get(), context));
     }
 
     fn note_semantics_layout_change(&self) {
         self.parts
-            .layout_state()
-            .note_semantics_change(self.id.get());
+            .with(|parts, _| parts.layout_state().note_semantics_change(self.id.get()));
     }
 
     /// Returns the semantics that the modifier chain reports, or `None` if it reports none.
@@ -941,43 +932,28 @@ impl LayoutNode {
 
     /// Runs `read` on the node's layout state.
     pub fn with_layout_state<R>(&self, read: impl FnOnce(&LayoutState) -> R) -> R {
-        read(&self.parts.layout_state().snapshot())
+        let state = self.layout_state();
+        read(&state)
     }
 
-    pub(crate) fn layout_parts(&self) -> &Rc<LayoutParts> {
-        &self.parts
+    #[inline]
+    pub(crate) fn parts_handle(&self) -> PartsHandle {
+        self.parts.handle()
     }
 
-    pub(crate) fn layout_runtime_state(&self) -> &RefCell<LayoutRuntimeState> {
-        self.parts.runtime_state()
+    #[inline]
+    pub(crate) fn parts_ref(&self) -> PartsRef {
+        self.parts.parts_ref()
     }
-}
-impl Clone for LayoutNode {
-    fn clone(&self) -> Self {
-        let mut node = Self {
-            #[cfg(feature = "inspection")]
-            source_trace: Rc::clone(&self.source_trace),
-            modifier_chain: ModifierChainHandle::for_layout_direction(
-                self.modifier_chain.layout_direction(),
-            ),
-            density_id: self.density_id,
-            children: self.children.clone(),
-            flags: Cell::new(self.flags.get() | FLAG_SLICES_STALE),
-            semantics_reach: Cell::new(self.semantics_reach.get().clear_reach()),
-            parent: NodeIdCell::new(self.parent.get()),
-            id: NodeIdCell::new(None),
-            owner_context_id: Cell::new(None),
-            modifier_slices: crate::modifier::SlicesStorage::default(),
-            parts: Rc::clone(&self.parts),
-        };
-        node.sync_modifier_chain(&self.modifier(), None, None, ModifierApply::Set);
-        node
+
+    #[inline]
+    pub(crate) fn with_parts<R>(&self, f: impl FnOnce(&LayoutParts, PartsIndex) -> R) -> R {
+        self.parts.with(f)
     }
 }
 
 impl Drop for LayoutNode {
     fn drop(&mut self) {
-        self.parts.cache().advance_revision();
         if let (Some(id), Some(owner_context_id)) = (self.id.get(), self.owner_context_id.get()) {
             unregister_layout_node(owner_context_id, id);
         }

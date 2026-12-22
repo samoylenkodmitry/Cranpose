@@ -30,9 +30,11 @@ impl Node for LayoutNode {
             return false;
         }
         self.children.push(child);
-        self.parts.clear_cache();
-        self.mark_needs_measure();
-        self.note_semantics_layout_change();
+        self.parts.with(|parts, _| {
+            parts.clear_cache();
+            parts.cache().mark_needs_measure();
+            parts.layout_state().note_semantics_change(self.id.get());
+        });
         true
     }
 
@@ -42,9 +44,11 @@ impl Node for LayoutNode {
         let at = self.children.iter().rposition(|id| id == child);
         let removed = at.map(|at| self.children.remove(at)).is_some();
         if removed {
-            self.parts.clear_cache();
-            self.mark_needs_measure();
-            self.note_semantics_layout_change();
+            self.parts.with(|parts, _| {
+                parts.clear_cache();
+                parts.cache().mark_needs_measure();
+                parts.layout_state().note_semantics_change(self.id.get());
+            });
         }
         removed
     }
@@ -56,17 +60,21 @@ impl Node for LayoutNode {
         let child = self.children.remove(from);
         let target = to.min(self.children.len());
         self.children.insert(target, child);
-        self.parts.clear_cache();
-        self.mark_needs_measure();
-        self.note_semantics_layout_change();
+        self.parts.with(|parts, _| {
+            parts.clear_cache();
+            parts.cache().mark_needs_measure();
+            parts.layout_state().note_semantics_change(self.id.get());
+        });
     }
 
     fn update_children(&mut self, children: &[NodeId]) {
         self.children.clear();
         self.children.extend_from_slice(children);
-        self.parts.clear_cache();
-        self.mark_needs_measure();
-        self.note_semantics_layout_change();
+        self.parts.with(|parts, _| {
+            parts.clear_cache();
+            parts.cache().mark_needs_measure();
+            parts.layout_state().note_semantics_change(self.id.get());
+        });
     }
 
     fn collect_children_into(&self, out: &mut SmallVec<[NodeId; 8]>) {
@@ -104,29 +112,11 @@ impl Node for LayoutNode {
         Self::needs_layout(self)
     }
 
-    fn mark_needs_measure(&self) {
-        Self::mark_needs_measure(self);
-    }
-
-    fn needs_measure(&self) -> bool {
-        Self::needs_measure(self)
-    }
-
-    fn mark_descendant_needs_layout(&self, measure: bool) {
-        self.parts.cache().mark_descendant_needs_layout(measure);
-    }
-
-    fn descendant_needs_layout(&self) -> bool {
-        self.parts.cache().dirt().descendant.layout
-    }
-
     fn is_virtual(&self) -> bool {
         self.flag(super::FLAG_IS_VIRTUAL)
     }
 
-    fn descendant_needs_measure(&self) -> bool {
-        self.parts.cache().dirt().descendant.measure
-    }
+    crate::widgets::nodes::delegate_parts_dirt_methods!();
 
     fn mark_needs_semantics(&self) {
         self.set_flag(super::FLAG_NEEDS_SEMANTICS, true);
@@ -177,7 +167,7 @@ impl Node for LayoutNode {
         if let (Some(id), Some(owner_context_id)) = (id.replace(None), owner_context_id.take()) {
             unregister_layout_node(owner_context_id, id);
         }
-        parts.release_for_recycle();
+        parts.retire();
         if children.capacity() > KEPT_CHILD_ROOM {
             *children = crate::widgets::nodes::NodeChildren::Empty;
         } else {
