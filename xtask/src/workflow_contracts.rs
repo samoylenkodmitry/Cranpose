@@ -337,9 +337,10 @@ fn pushes_go_first(
                     }
                     _ => None,
                 };
-                let asks = by_hour.map_or(!labels.contains(&NIGHT), |label| {
-                    labels.contains(&label.as_str())
-                });
+                let asks = match by_hour {
+                    Some(label) => labels.contains(&label.as_str()),
+                    None => !labels.contains(&NIGHT),
+                };
                 if labels.contains(&system) && !asks {
                     problems.push(format!(
                         "{file}: {name} asks for a wrong {system} runner: the nightly's jobs take \
