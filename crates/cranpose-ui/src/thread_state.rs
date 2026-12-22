@@ -61,6 +61,8 @@ pub(crate) struct ThreadCells {
     pub(crate) cached_layout_env_host_epoch: Cell<u64>,
     pub(crate) cached_layout_env: Cell<crate::widgets::layout::LayoutEnvironment>,
     pub(crate) layout_read_depth: Cell<u32>,
+    pub(crate) has_pending_parts_reclaim: Cell<bool>,
+    pub(crate) has_deferred_child_spans: Cell<bool>,
 }
 
 const _: () = assert!(
@@ -94,6 +96,8 @@ impl ThreadCells {
             cached_layout_env_host_epoch: Cell::new(0),
             cached_layout_env: Cell::new(crate::widgets::layout::LayoutEnvironment::DEFAULT),
             layout_read_depth: Cell::new(0),
+            has_pending_parts_reclaim: Cell::new(false),
+            has_deferred_child_spans: Cell::new(false),
         }
     }
 }
@@ -192,18 +196,30 @@ thread_local! {
     static STATE: UiThreadState = const { UiThreadState::new() };
 }
 
+#[inline]
 pub(crate) fn cells<R>(f: impl FnOnce(&ThreadCells) -> R) -> R {
     CELLS.with(f)
 }
 
+#[inline]
 pub(crate) fn try_cells<R>(f: impl FnOnce(&ThreadCells) -> R) -> Option<R> {
     CELLS.try_with(f).ok()
 }
 
+// Fast live-thread access to `STATE` without `with_or_fresh`'s `Option`
+// wrapper; callers that can run from a `Drop` during thread exit must use
+// `with` or `try_with` instead.
+#[inline]
+pub(crate) fn with_state<R>(f: impl FnOnce(&UiThreadState) -> R) -> R {
+    STATE.with(f)
+}
+
+#[inline]
 pub(crate) fn with<R>(f: impl FnOnce(&UiThreadState) -> R) -> R {
     cranpose_core::with_or_fresh(&STATE, UiThreadState::new, f)
 }
 
+#[inline]
 pub(crate) fn try_with<R>(f: impl FnOnce(&UiThreadState) -> R) -> Option<R> {
     STATE.try_with(f).ok()
 }

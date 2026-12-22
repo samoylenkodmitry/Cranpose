@@ -640,6 +640,25 @@ impl CoordinatorNodes {
     }
 
     #[inline]
+    pub(super) fn has_at_most_one_direct_y_offset(&self) -> bool {
+        let translates_y = |k| {
+            matches!(
+                k,
+                DirectLayoutKind::Padding
+                    | DirectLayoutKind::Offset
+                    | DirectLayoutKind::FractionalOffset
+            )
+        };
+        match self {
+            Self::Empty | Self::OnePassThrough(_) | Self::OneDirect { .. } => true,
+            Self::TwoDirect(pair) => {
+                !(translates_y(pair.unpack(0).0) && translates_y(pair.unpack(1).0))
+            }
+            _ => false,
+        }
+    }
+
+    #[inline]
     pub(super) fn clear(&mut self) {
         if !self.is_empty() {
             *self = Self::Empty;

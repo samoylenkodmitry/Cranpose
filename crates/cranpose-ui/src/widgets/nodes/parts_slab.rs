@@ -1,7 +1,7 @@
 //! Thread-local chunked storage for `LayoutParts` slots.
 //!
 //! Chunks ascend in size (`4, 4, 8, 16, 32, 64, 128, 256` on 64-bit; capped
-//! at `64` on 32-bit and `4` on `espidf`) so small screens pay no oversized
+//! at `64` on 32-bit and `8` on `espidf`) so small screens pay no oversized
 //! initial block while large screens batch 256 slots per `Rc<[PartsSlot]>`.
 //!
 //! Safety under reentrant layout and disposal follows "no physical reuse
@@ -20,11 +20,17 @@
 //! - A slab-level generation watermark survives chunk destruction and spare
 //!   recycling so an `(index, generation)` pair is never reissued.
 
-use std::{cell::Cell, marker::PhantomData, num::NonZeroU32, rc::Rc};
+use std::{cell::Cell, marker::PhantomData, rc::Rc};
+
+use smallvec::SmallVec;
 
 use super::{
     LayoutParts,
     child_span_pool::{ChildSpan, ChildSpanPool, decode_entry},
+    parts_handle::{
+        ChunkFreeBits, PARTS_CHUNK_MAX_LEN, PARTS_FIRST_CHUNK_LEN, PARTS_KEEP_SPARE_CHUNK,
+        PartsHandle, PartsIndex, next_live_gen, next_retired_gen,
+    },
 };
 use crate::{
     layout::LayoutRuntimeState,
@@ -32,44 +38,27 @@ use crate::{
     widgets::held_policy::StoredMeasurePolicy,
 };
 
-const FIRST_CHUNK_LEN: usize = 4;
+const FIRST_CHUNK_LEN: usize = PARTS_FIRST_CHUNK_LEN;
 const FIRST_SHIFT: u32 = FIRST_CHUNK_LEN.trailing_zeros();
-
-#[cfg(target_os = "espidf")]
-const MAX_CHUNK_LEN: usize = 4;
-#[cfg(all(not(target_os = "espidf"), target_pointer_width = "32"))]
-const MAX_CHUNK_LEN: usize = 64;
-#[cfg(all(not(target_os = "espidf"), not(target_pointer_width = "32")))]
-const MAX_CHUNK_LEN: usize = 256;
-
-#[cfg(target_os = "espidf")]
-const KEEP_SPARE_CHUNK: bool = false;
-#[cfg(not(target_os = "espidf"))]
-const KEEP_SPARE_CHUNK: bool = true;
+const MAX_CHUNK_LEN: usize = PARTS_CHUNK_MAX_LEN;
+const KEEP_SPARE_CHUNK: bool = PARTS_KEEP_SPARE_CHUNK;
 
 const MAX_SHIFT: u32 = MAX_CHUNK_LEN.trailing_zeros();
 const GROWTH_CHUNKS: usize = (MAX_SHIFT - FIRST_SHIFT + 1) as usize;
 
 #[inline]
 fn split_index(index: u32) -> (usize, usize) {
-    let idx = index as usize;
-    if idx >= MAX_CHUNK_LEN {
-        return (
-            (idx >> MAX_SHIFT) + (GROWTH_CHUNKS - 1),
-            idx & (MAX_CHUNK_LEN - 1),
-        );
-    }
-    if idx < FIRST_CHUNK_LEN {
-        return (0, idx);
-    }
-    let msb = 31 - index.leading_zeros();
-    let chunk_id = (msb - FIRST_SHIFT + 1) as usize;
-    let slot_in_chunk = (index ^ (1u32 << msb)) as usize;
-    (chunk_id, slot_in_chunk)
+    (
+        (index >> MAX_SHIFT) as usize,
+        (index as usize) & (MAX_CHUNK_LEN - 1),
+    )
 }
 
 #[inline]
 fn chunk_len(chunk_id: usize) -> usize {
+    if FIRST_CHUNK_LEN == MAX_CHUNK_LEN {
+        return MAX_CHUNK_LEN;
+    }
     if chunk_id == 0 {
         FIRST_CHUNK_LEN
     } else if chunk_id < GROWTH_CHUNKS {
@@ -81,78 +70,7 @@ fn chunk_len(chunk_id: usize) -> usize {
 
 #[inline]
 fn chunk_start(chunk_id: usize) -> u32 {
-    let start = if chunk_id == 0 {
-        0
-    } else if chunk_id < GROWTH_CHUNKS {
-        FIRST_CHUNK_LEN << (chunk_id - 1)
-    } else {
-        (chunk_id - GROWTH_CHUNKS + 1) * MAX_CHUNK_LEN
-    };
-    u32::try_from(start).expect("PartsSlab slot index fits in u32")
-}
-
-// Dense slot index into the current thread's `PartsSlab`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PartsIndex(pub(crate) u32);
-
-// Thread-bound generational handle to one `LayoutParts` slot (8 B, `Option`
-// stays 8 B via the `NonZeroU32` niche).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PartsHandle {
-    index: PartsIndex,
-    generation: NonZeroU32,
-    _not_send: PhantomData<Rc<()>>,
-}
-
-const _: () = assert!(size_of::<PartsHandle>() == 8, "PartsHandle stays 8 B");
-const _: () = assert!(
-    size_of::<Option<PartsHandle>>() == 8,
-    "Option<PartsHandle> stays 8 B"
-);
-
-impl std::fmt::Debug for PartsHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PartsHandle")
-            .field("index", &self.index.0)
-            .field("generation", &self.generation.get())
-            .finish()
-    }
-}
-
-impl PartsHandle {
-    #[inline]
-    fn new(index: PartsIndex, generation: NonZeroU32) -> Self {
-        Self {
-            index,
-            generation,
-            _not_send: PhantomData,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn index(self) -> PartsIndex {
-        self.index
-    }
-
-    #[inline]
-    pub(crate) fn to_raw(self) -> (u32, u32) {
-        (self.index.0, self.generation.get())
-    }
-
-    #[inline]
-    pub(crate) fn from_raw(index: u32, generation: u32) -> Option<Self> {
-        NonZeroU32::new(generation).map(|generation| Self::new(PartsIndex(index), generation))
-    }
-
-    #[inline]
-    pub(crate) fn with_live<R>(self, f: impl FnOnce(&LayoutParts, PartsIndex) -> R) -> Option<R> {
-        thread_state::try_with(|state| {
-            let slab = state.parts_slab.borrow();
-            let slot = slab.live_slot(self)?;
-            Some(f(&slot.parts, self.index))
-        })
-        .flatten()
-    }
+    u32::try_from(chunk_id << MAX_SHIFT).expect("PartsSlab slot index fits in u32")
 }
 
 // Unique owner of one `PartsSlot`, held by `LayoutNode` and
@@ -162,17 +80,21 @@ pub(crate) struct OwnedParts {
     handle: Option<PartsHandle>,
 }
 
-const _: () = assert!(size_of::<OwnedParts>() == 8, "OwnedParts stays 8 B");
+const _: () = assert!(
+    size_of::<OwnedParts>() == size_of::<PartsHandle>(),
+    "OwnedParts stays handle-sized"
+);
 
 impl OwnedParts {
     pub(crate) const EMPTY: Self = Self { handle: None };
 
     #[inline]
     pub(crate) fn new(policy: StoredMeasurePolicy) -> Self {
-        let handle = thread_state::with(|state| {
-            if !state.pending_parts_reclaim.borrow().is_empty()
-                && thread_state::cells(|cells| cells.layout_read_depth.get() == 0)
-            {
+        let should_drain = thread_state::cells(|cells| {
+            cells.has_pending_parts_reclaim.get() && cells.layout_read_depth.get() == 0
+        });
+        let handle = thread_state::with_state(|state| {
+            if should_drain {
                 drain_pending_in_state(state);
             }
             state.parts_slab.borrow_mut().allocate(policy)
@@ -195,51 +117,54 @@ impl OwnedParts {
     #[inline]
     pub(crate) fn parts_ref(&self) -> PartsRef {
         let handle = self.handle();
-        thread_state::with(|state| state.parts_slab.borrow().resolve(handle))
-            .expect("owned PartsHandle must be live")
+        thread_state::with_state(|state| state.parts_slab.borrow().owned_ref(handle))
     }
 
     #[inline]
     pub(crate) fn with<R>(&self, f: impl FnOnce(&LayoutParts, PartsIndex) -> R) -> R {
         let handle = self.handle();
-        thread_state::with(|state| {
+        thread_state::with_state(|state| {
             let slab = state.parts_slab.borrow();
-            let slot = slab
-                .live_slot(handle)
-                .expect("owned PartsHandle must be live");
-            f(&slot.parts, handle.index)
+            let slot = slab.owned_slot(handle);
+            f(&slot.parts, handle.index())
         })
     }
 
     #[inline]
     pub(crate) fn with_live_slot<R>(&self, f: impl FnOnce(LivePartsSlot<'_>) -> R) -> R {
         let handle = self.handle();
-        thread_state::with(|state| {
+        thread_state::with_state(|state| {
             let slab = state.parts_slab.borrow();
-            let (chunk, slot_in_chunk) = slab
-                .live_chunk_slot(handle)
-                .expect("owned PartsHandle must be live");
-            f(LivePartsSlot {
-                chunk,
-                handle,
-                slot_in_chunk,
-            })
+            let chunk = slab.owned_chunk(handle);
+            f(LivePartsSlot { chunk, handle })
         })
     }
 
-    #[inline]
+    #[cfg_attr(target_os = "espidf", inline(never))]
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn mark_descendant_needs_layout(&self, measure: bool) {
         self.with(|parts, _| parts.cache().mark_descendant_needs_layout(measure));
     }
 
-    #[inline]
+    #[cfg_attr(target_os = "espidf", inline(never))]
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn descendant_needs_layout(&self) -> bool {
         self.with(|parts, _| parts.cache().dirt().descendant.layout)
     }
 
-    #[inline]
+    #[cfg_attr(target_os = "espidf", inline(never))]
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn descendant_needs_measure(&self) -> bool {
         self.with(|parts, _| parts.cache().dirt().descendant.measure)
+    }
+
+    #[cfg_attr(target_os = "espidf", inline(never))]
+    #[cfg_attr(not(target_os = "espidf"), inline)]
+    pub(crate) fn layout_dirty(&self) -> bool {
+        self.with(|parts, _| {
+            let dirt = parts.cache().dirt();
+            dirt.layout || dirt.measure || dirt.descendant.layout || dirt.descendant.measure
+        })
     }
 
     // Retires the owned slot through the shared Drop/recycle path.
@@ -265,7 +190,7 @@ impl OwnedParts {
                 return None;
             }
             let old_parent = record.parent();
-            let dropped = record.release_taking_parent_data(handle.index, &slab);
+            let dropped = record.release_taking_parent_data(handle.index(), &slab);
             if let Some(parent_handle) = old_parent
                 && let Some(parent_slot) = slab.live_slot(parent_handle)
             {
@@ -288,13 +213,12 @@ impl Drop for OwnedParts {
 pub(crate) struct LivePartsSlot<'a> {
     chunk: &'a Rc<[PartsSlot]>,
     handle: PartsHandle,
-    slot_in_chunk: u16,
 }
 
 impl<'a> LivePartsSlot<'a> {
     #[inline]
     pub(crate) fn parts(&self) -> &'a LayoutParts {
-        &self.chunk[self.slot_in_chunk as usize].parts
+        &self.chunk[(self.handle.index().0 as usize) & (MAX_CHUNK_LEN - 1)].parts
     }
 
     #[inline]
@@ -302,7 +226,6 @@ impl<'a> LivePartsSlot<'a> {
         PartsRef {
             chunk: Rc::clone(self.chunk),
             handle: self.handle,
-            slot_in_chunk: self.slot_in_chunk,
         }
     }
 }
@@ -314,8 +237,9 @@ impl<'a> LivePartsSlot<'a> {
 pub(crate) struct PartsRef {
     chunk: Rc<[PartsSlot]>,
     handle: PartsHandle,
-    slot_in_chunk: u16,
 }
+
+const _: () = assert!(size_of::<PartsRef>() <= 24, "PartsRef stays at most 24 B");
 
 impl PartsRef {
     #[inline]
@@ -325,12 +249,12 @@ impl PartsRef {
 
     #[inline]
     pub(crate) fn index(&self) -> PartsIndex {
-        self.handle.index
+        self.handle.index()
     }
 
     #[inline]
     pub(crate) fn slot(&self) -> &PartsSlot {
-        &self.chunk[self.slot_in_chunk as usize]
+        &self.chunk[(self.handle.index().0 as usize) & (MAX_CHUNK_LEN - 1)]
     }
 
     #[inline]
@@ -340,7 +264,7 @@ impl PartsRef {
 
     #[inline]
     pub(crate) fn is_live(&self) -> bool {
-        self.slot().generation.get() == self.handle.generation.get()
+        self.slot().generation.get() == self.handle.generation()
     }
 
     #[inline]
@@ -379,21 +303,22 @@ impl PartsSlot {
     }
 }
 
-struct PartsChunk {
-    slots: Rc<[PartsSlot]>,
-    free: Vec<u16>,
+// Cold allocation/reclaim bookkeeping kept parallel to `PartsSlab::slot_chunks`
+// so hot reads only walk the dense 16-byte `Option<Rc<[PartsSlot]>>` table.
+struct PartsChunkMeta {
+    free: ChunkFreeBits,
+    len: u16,
     allocated: u16,
     occupied: u16,
     max_even_gen: u32,
     in_free_queue: bool,
 }
 
-impl PartsChunk {
+impl PartsChunkMeta {
     fn new(len: usize, watermark: u32) -> Self {
-        let slots: Rc<[PartsSlot]> = (0..len).map(|_| PartsSlot::vacant(watermark)).collect();
         Self {
-            slots,
-            free: Vec::new(),
+            free: ChunkFreeBits::default(),
+            len: u16::try_from(len).expect("chunk len fits in u16"),
             allocated: 0,
             occupied: 0,
             max_even_gen: watermark,
@@ -401,15 +326,19 @@ impl PartsChunk {
         }
     }
 
-    fn prepare_from_spare(&mut self, watermark: u32) {
+    fn clear_free_slots(&mut self) {
         self.free.clear();
+    }
+
+    fn prepare_from_spare(&mut self, slots: &[PartsSlot], watermark: u32) {
+        self.clear_free_slots();
         self.allocated = 0;
         self.occupied = 0;
         self.in_free_queue = true;
         if self.max_even_gen < watermark {
             self.max_even_gen = watermark;
         }
-        for slot in self.slots.iter() {
+        for slot in slots {
             if slot.generation.get() < watermark {
                 slot.generation.set(watermark);
             }
@@ -418,28 +347,34 @@ impl PartsChunk {
 
     #[inline]
     fn has_free_slot(&self) -> bool {
-        !self.free.is_empty() || (self.allocated as usize) < self.slots.len()
+        !self.free.is_empty() || self.allocated < self.len
     }
 
     #[inline]
     fn take_free_slot(&mut self) -> Option<usize> {
         if let Some(slot_in_chunk) = self.free.pop() {
-            return Some(slot_in_chunk as usize);
+            return Some(slot_in_chunk);
         }
         let next = self.allocated as usize;
-        if next < self.slots.len() {
+        if next < self.len as usize {
             self.allocated += 1;
             Some(next)
         } else {
             None
         }
     }
+
+    #[inline]
+    fn push_free_slot(&mut self, slot_in_chunk: usize) {
+        self.free.set(slot_in_chunk);
+    }
 }
 
 pub(crate) struct PartsSlab {
-    chunks: Vec<Option<PartsChunk>>,
+    slot_chunks: Vec<Option<Rc<[PartsSlot]>>>,
+    chunk_meta: Vec<Option<PartsChunkMeta>>,
     free_chunks: Vec<u32>,
-    spare: Option<PartsChunk>,
+    spare: Option<(Rc<[PartsSlot]>, PartsChunkMeta)>,
     retired_chunk_watermark: u32,
     live_slots: usize,
 }
@@ -447,7 +382,8 @@ pub(crate) struct PartsSlab {
 impl PartsSlab {
     pub(crate) const fn new() -> Self {
         Self {
-            chunks: Vec::new(),
+            slot_chunks: Vec::new(),
+            chunk_meta: Vec::new(),
             free_chunks: Vec::new(),
             spare: None,
             retired_chunk_watermark: 0,
@@ -455,12 +391,51 @@ impl PartsSlab {
         }
     }
 
+    // Fast path for `OwnedParts`, which exclusively owns its slot until
+    // `retire()` takes the handle.
+    #[inline]
+    fn owned_chunk(&self, handle: PartsHandle) -> &Rc<[PartsSlot]> {
+        let (chunk_id, slot_in_chunk) = split_index(handle.index().0);
+        let chunk = self.slot_chunks[chunk_id]
+            .as_ref()
+            .expect("owned PartsHandle chunk must exist");
+        debug_assert_eq!(
+            chunk[slot_in_chunk].generation.get(),
+            handle.generation(),
+            "owned PartsHandle must be live"
+        );
+        chunk
+    }
+
+    #[inline]
+    fn owned_slot(&self, handle: PartsHandle) -> &PartsSlot {
+        let (chunk_id, slot_in_chunk) = split_index(handle.index().0);
+        let chunk = self.slot_chunks[chunk_id]
+            .as_ref()
+            .expect("owned PartsHandle chunk must exist");
+        let slot = &chunk[slot_in_chunk];
+        debug_assert_eq!(
+            slot.generation.get(),
+            handle.generation(),
+            "owned PartsHandle must be live"
+        );
+        slot
+    }
+
+    #[inline]
+    fn owned_ref(&self, handle: PartsHandle) -> PartsRef {
+        PartsRef {
+            chunk: Rc::clone(self.owned_chunk(handle)),
+            handle,
+        }
+    }
+
     #[inline]
     pub(crate) fn live_slot(&self, handle: PartsHandle) -> Option<&PartsSlot> {
-        let (chunk_id, slot_in_chunk) = split_index(handle.index.0);
-        let chunk = self.chunks.get(chunk_id)?.as_ref()?;
-        let slot = &chunk.slots[slot_in_chunk];
-        (slot.generation.get() == handle.generation.get()).then_some(slot)
+        let (chunk_id, slot_in_chunk) = split_index(handle.index().0);
+        let slots = self.slot_chunks.get(chunk_id)?.as_deref()?;
+        let slot = slots.get(slot_in_chunk)?;
+        (slot.generation.get() == handle.generation()).then_some(slot)
     }
 
     #[inline]
@@ -469,54 +444,47 @@ impl PartsSlab {
     }
 
     #[inline]
-    fn live_chunk_slot(&self, handle: PartsHandle) -> Option<(&Rc<[PartsSlot]>, u16)> {
-        let (chunk_id, slot_in_chunk) = split_index(handle.index.0);
-        let chunk = self.chunks.get(chunk_id)?.as_ref()?;
-        let slot = &chunk.slots[slot_in_chunk];
-        if slot.generation.get() != handle.generation.get() {
-            return None;
-        }
-        Some((
-            &chunk.slots,
-            u16::try_from(slot_in_chunk).expect("slot index fits in u16"),
-        ))
+    pub(crate) fn live_chunk_and_slot(
+        &self,
+        handle: PartsHandle,
+    ) -> Option<(&Rc<[PartsSlot]>, &PartsSlot)> {
+        let (chunk_id, slot_in_chunk) = split_index(handle.index().0);
+        let chunk = self.slot_chunks.get(chunk_id)?.as_ref()?;
+        let slot = chunk.get(slot_in_chunk)?;
+        (slot.generation.get() == handle.generation()).then_some((chunk, slot))
     }
 
     #[inline]
-    pub(crate) fn resolve(&self, handle: PartsHandle) -> Option<PartsRef> {
-        let (chunk, slot_in_chunk) = self.live_chunk_slot(handle)?;
-        Some(PartsRef {
+    pub(crate) fn pin_chunk(chunk: &Rc<[PartsSlot]>, handle: PartsHandle) -> PartsRef {
+        PartsRef {
             chunk: Rc::clone(chunk),
             handle,
-            slot_in_chunk,
-        })
+        }
     }
 
     #[inline]
     fn resolve_chunk(&self, index: PartsIndex) -> Option<(Rc<[PartsSlot]>, usize)> {
         let (chunk_id, slot_in_chunk) = split_index(index.0);
-        let chunk = self.chunks.get(chunk_id)?.as_ref()?;
-        Some((Rc::clone(&chunk.slots), slot_in_chunk))
+        let chunk = self.slot_chunks.get(chunk_id)?.as_ref()?;
+        (slot_in_chunk < chunk.len()).then(|| (Rc::clone(chunk), slot_in_chunk))
     }
 
     pub(crate) fn allocate(&mut self, policy: StoredMeasurePolicy) -> PartsHandle {
         while let Some(&chunk_id_u32) = self.free_chunks.last() {
             let chunk_id = chunk_id_u32 as usize;
-            let Some(chunk) = self.chunks.get_mut(chunk_id).and_then(Option::as_mut) else {
+            let Some(meta) = self.chunk_meta.get_mut(chunk_id).and_then(Option::as_mut) else {
                 self.free_chunks.pop();
                 continue;
             };
-            let slot_in_chunk = chunk
-                .take_free_slot()
-                .expect("queued chunk has a free slot");
-            if !chunk.has_free_slot() {
-                chunk.in_free_queue = false;
+            let slot_in_chunk = meta.take_free_slot().expect("queued chunk has a free slot");
+            if !meta.has_free_slot() {
+                meta.in_free_queue = false;
                 self.free_chunks.pop();
             }
             return self.finish_allocate(chunk_id, slot_in_chunk, policy);
         }
         let chunk_id = self.allocate_chunk();
-        let slot_in_chunk = self.chunks[chunk_id]
+        let slot_in_chunk = self.chunk_meta[chunk_id]
             .as_mut()
             .expect("chunk allocated")
             .take_free_slot()
@@ -531,14 +499,13 @@ impl PartsSlab {
         slot_in_chunk: usize,
         policy: StoredMeasurePolicy,
     ) -> PartsHandle {
-        let chunk = self.chunks[chunk_id].as_mut().expect("chunk exists");
-        chunk.occupied += 1;
+        let meta = self.chunk_meta[chunk_id].as_mut().expect("chunk exists");
+        meta.occupied += 1;
         self.live_slots += 1;
-        let slot = &chunk.slots[slot_in_chunk];
+        let slots = self.slot_chunks[chunk_id].as_deref().expect("chunk exists");
+        let slot = &slots[slot_in_chunk];
         let prev_even = slot.generation.get();
-        debug_assert_eq!(prev_even & 1, 0, "free slot must have even generation");
-        let next_gen =
-            NonZeroU32::new(prev_even.wrapping_add(1)).expect("live generation is non-zero odd");
+        let next_gen = next_live_gen(prev_even);
         slot.generation.set(next_gen.get());
         if !policy.is_empty() {
             slot.parts.runtime_state().borrow_mut().measure_policy = policy;
@@ -557,25 +524,28 @@ impl PartsSlab {
             "allocate_chunk runs only after free_chunks empties"
         );
         let chunk_id = self
-            .chunks
+            .slot_chunks
             .iter()
             .position(Option::is_none)
             .unwrap_or_else(|| {
-                let id = self.chunks.len();
-                self.chunks.push(None);
+                let id = self.slot_chunks.len();
+                self.slot_chunks.push(None);
+                self.chunk_meta.push(None);
                 id
             });
         let len = chunk_len(chunk_id);
         let watermark = self.retired_chunk_watermark;
-        let chunk = if len == MAX_CHUNK_LEN
-            && let Some(mut spare) = self.spare.take()
+        let (slots, meta) = if len == MAX_CHUNK_LEN
+            && let Some((slots, mut meta)) = self.spare.take()
         {
-            spare.prepare_from_spare(watermark);
-            spare
+            meta.prepare_from_spare(&slots, watermark);
+            (slots, meta)
         } else {
-            PartsChunk::new(len, watermark)
+            let slots: Rc<[PartsSlot]> = (0..len).map(|_| PartsSlot::vacant(watermark)).collect();
+            (slots, PartsChunkMeta::new(len, watermark))
         };
-        self.chunks[chunk_id] = Some(chunk);
+        self.slot_chunks[chunk_id] = Some(slots);
+        self.chunk_meta[chunk_id] = Some(meta);
         self.free_chunks
             .push(u32::try_from(chunk_id).expect("chunk id fits in u32"));
         chunk_id
@@ -588,46 +558,48 @@ impl PartsSlab {
         &mut self,
         handle: PartsHandle,
         expected_retired_gen: u32,
-    ) -> Option<PartsChunk> {
-        let (chunk_id, slot_in_chunk) = split_index(handle.index.0);
-        let chunk = self.chunks.get_mut(chunk_id)?.as_mut()?;
-        if chunk.slots[slot_in_chunk].generation.get() != expected_retired_gen {
+    ) -> Option<Rc<[PartsSlot]>> {
+        let (chunk_id, slot_in_chunk) = split_index(handle.index().0);
+        let slots = self.slot_chunks.get(chunk_id)?.as_deref()?;
+        if slots.get(slot_in_chunk)?.generation.get() != expected_retired_gen {
             return None;
         }
-        if chunk.max_even_gen < expected_retired_gen {
-            chunk.max_even_gen = expected_retired_gen;
+        let meta = self.chunk_meta.get_mut(chunk_id)?.as_mut()?;
+        if meta.max_even_gen < expected_retired_gen {
+            meta.max_even_gen = expected_retired_gen;
         }
-        chunk.occupied -= 1;
+        meta.occupied -= 1;
         self.live_slots -= 1;
-        if chunk.occupied == 0 {
-            let mut empty = self.chunks[chunk_id].take().expect("chunk present");
-            if self.retired_chunk_watermark < empty.max_even_gen {
-                self.retired_chunk_watermark = empty.max_even_gen;
+        if meta.occupied == 0 {
+            let empty_slots = self.slot_chunks[chunk_id].take().expect("chunk present");
+            let mut empty_meta = self.chunk_meta[chunk_id].take().expect("meta present");
+            if self.retired_chunk_watermark < empty_meta.max_even_gen {
+                self.retired_chunk_watermark = empty_meta.max_even_gen;
             }
-            while self.chunks.last().is_some_and(Option::is_none) {
-                self.chunks.pop();
+            while self.slot_chunks.last().is_some_and(Option::is_none) {
+                self.slot_chunks.pop();
+                self.chunk_meta.pop();
             }
             if self.live_slots == 0 {
                 self.free_chunks.clear();
-                if self.chunks.capacity() > 16 {
-                    self.chunks.shrink_to(0);
+                if self.slot_chunks.capacity() > 16 {
+                    self.slot_chunks.shrink_to(0);
+                    self.chunk_meta.shrink_to(0);
                     self.free_chunks.shrink_to(0);
                 }
             }
-            if KEEP_SPARE_CHUNK && self.spare.is_none() && empty.slots.len() == MAX_CHUNK_LEN {
-                empty.free.clear();
-                empty.allocated = 0;
-                empty.in_free_queue = false;
-                self.spare = Some(empty);
+            if KEEP_SPARE_CHUNK && self.spare.is_none() && empty_slots.len() == MAX_CHUNK_LEN {
+                empty_meta.clear_free_slots();
+                empty_meta.allocated = 0;
+                empty_meta.in_free_queue = false;
+                self.spare = Some((empty_slots, empty_meta));
                 return None;
             }
-            return Some(empty);
+            return Some(empty_slots);
         }
-        chunk
-            .free
-            .push(u16::try_from(slot_in_chunk).expect("slot index fits in u16"));
-        if !chunk.in_free_queue {
-            chunk.in_free_queue = true;
+        meta.push_free_slot(slot_in_chunk);
+        if !meta.in_free_queue {
+            meta.in_free_queue = true;
             self.free_chunks
                 .push(u32::try_from(chunk_id).expect("chunk id fits in u32"));
         }
@@ -636,8 +608,8 @@ impl PartsSlab {
 
     pub(crate) fn compact_child_spans(&self, pool: &mut ChildSpanPool) {
         pool.compact_with(|rewrite| {
-            for chunk in self.chunks.iter().flatten() {
-                for slot in chunk.slots.iter() {
+            for slots in self.slot_chunks.iter().flatten() {
+                for slot in slots.iter() {
                     if (slot.generation.get() & 1) != 0
                         && let Some(old_span) = slot.children.get()
                     {
@@ -673,12 +645,13 @@ impl LayoutReadGuard {
 impl Drop for LayoutReadGuard {
     #[inline]
     fn drop(&mut self) {
-        let exited_outermost = thread_state::cells(|cells| {
+        let should_drain = thread_state::cells(|cells| {
             let next = cells.layout_read_depth.get().saturating_sub(1);
             cells.layout_read_depth.set(next);
             next == 0
+                && (cells.has_pending_parts_reclaim.get() || cells.has_deferred_child_spans.get())
         });
-        if exited_outermost {
+        if should_drain {
             drain_retired_parts();
         }
     }
@@ -697,10 +670,10 @@ pub(crate) fn debug_assert_layout_read_guard() {
 // notice the retired child. Returns `false` if already retired or reused.
 fn mark_slot_retired(state: &UiThreadState, slot: &PartsSlot, handle: PartsHandle) -> bool {
     let current_gen = slot.generation.get();
-    if current_gen != handle.generation.get() {
+    if current_gen != handle.generation() {
         return false;
     }
-    slot.generation.set(current_gen.wrapping_add(1));
+    slot.generation.set(next_retired_gen(current_gen));
     slot.parts.cache().advance_revision();
     if let Some(parent_handle) = slot.parts.record().parent()
         && let Ok(slab) = state.parts_slab.try_borrow()
@@ -711,14 +684,19 @@ fn mark_slot_retired(state: &UiThreadState, slot: &PartsSlot, handle: PartsHandl
     true
 }
 
+fn push_pending_reclaim(state: &UiThreadState, handle: PartsHandle) {
+    state.pending_parts_reclaim.borrow_mut().push(handle);
+    thread_state::cells(|cells| cells.has_pending_parts_reclaim.set(true));
+}
+
 fn retire_handle(handle: PartsHandle) {
     let _: Option<()> = thread_state::try_with(|state| {
         let resolved = {
             let Ok(slab) = state.parts_slab.try_borrow() else {
-                state.pending_parts_reclaim.borrow_mut().push(handle);
+                push_pending_reclaim(state, handle);
                 return;
             };
-            slab.resolve_chunk(handle.index)
+            slab.resolve_chunk(handle.index())
         };
         let Some((chunk, slot_in_chunk)) = resolved else {
             return;
@@ -729,55 +707,62 @@ fn retire_handle(handle: PartsHandle) {
 
         let active_read = thread_state::cells(|cells| cells.layout_read_depth.get() > 0);
         if active_read {
-            state.pending_parts_reclaim.borrow_mut().push(handle);
+            push_pending_reclaim(state, handle);
             return;
         }
 
         let (reclaimed, had_children) =
             reclaim_one_handle(state, handle, Some((chunk, slot_in_chunk)));
         if !reclaimed {
-            state.pending_parts_reclaim.borrow_mut().push(handle);
+            push_pending_reclaim(state, handle);
             return;
         }
         // Drain any reentrant retirements triggered while dropping policy or
         // parent data, and compact `ChildSpanPool` when a large screen leaves.
-        if thread_state::cells(|cells| cells.layout_read_depth.get() == 0)
-            && (had_children || !state.pending_parts_reclaim.borrow().is_empty())
-        {
+        if thread_state::cells(|cells| {
+            cells.layout_read_depth.get() == 0
+                && (had_children
+                    || cells.has_pending_parts_reclaim.get()
+                    || cells.has_deferred_child_spans.get())
+        }) {
             drain_pending_in_state(state);
         }
     });
 }
 
+#[cold]
+#[inline(never)]
 fn drain_retired_parts() {
     let _: Option<()> = thread_state::try_with(drain_pending_in_state);
 }
 
+#[cold]
+#[inline(never)]
 fn drain_pending_in_state(state: &UiThreadState) {
-    loop {
-        if thread_state::cells(|cells| cells.layout_read_depth.get() > 0) {
-            return;
-        }
-        let batch = {
+    let mut deferred_again: SmallVec<[PartsHandle; 4]> = SmallVec::new();
+    while thread_state::cells(|cells| cells.layout_read_depth.get() == 0) {
+        let next = {
             let mut pending = state.pending_parts_reclaim.borrow_mut();
+            let next = pending.pop();
             if pending.is_empty() {
-                break;
+                thread_state::cells(|cells| cells.has_pending_parts_reclaim.set(false));
             }
-            std::mem::take(&mut *pending)
+            next
         };
-        let mut deferred_again = Vec::new();
-        for handle in batch {
-            if !reclaim_one_handle(state, handle, None).0 {
-                deferred_again.push(handle);
-            }
-        }
-        if !deferred_again.is_empty() {
-            state
-                .pending_parts_reclaim
-                .borrow_mut()
-                .extend(deferred_again);
+        let Some(handle) = next else {
             break;
+        };
+        if !reclaim_one_handle(state, handle, None).0 {
+            deferred_again.push(handle);
         }
+    }
+    if !deferred_again.is_empty() {
+        state
+            .pending_parts_reclaim
+            .borrow_mut()
+            .extend(deferred_again);
+        thread_state::cells(|cells| cells.has_pending_parts_reclaim.set(true));
+        return;
     }
     if thread_state::cells(|cells| cells.layout_read_depth.get() == 0) {
         let should_compact = if let Ok(mut pool) = state.child_spans.try_borrow_mut() {
@@ -786,8 +771,19 @@ fn drain_pending_in_state(state: &UiThreadState) {
         } else {
             false
         };
+        let slab_empty = state
+            .parts_slab
+            .try_borrow()
+            .is_ok_and(|slab| slab.live_slots == 0);
+        if slab_empty
+            && let Ok(mut pending) = state.pending_parts_reclaim.try_borrow_mut()
+            && pending.is_empty()
+            && pending.capacity() > 64
+        {
+            pending.shrink_to(0);
+        }
         if should_compact
-            && state.pending_parts_reclaim.borrow().is_empty()
+            && !thread_state::cells(|cells| cells.has_pending_parts_reclaim.get())
             && let (Ok(slab), Ok(mut pool)) = (
                 state.parts_slab.try_borrow(),
                 state.child_spans.try_borrow_mut(),
@@ -837,7 +833,7 @@ fn detach_children_for_reclaim(
             && let Some(data) = child_slot
                 .parts
                 .record()
-                .release_taking_parent_data(child_handle.index, &slab)
+                .release_taking_parent_data(child_handle.index(), &slab)
         {
             dropped_parent_data.push(data);
         }
@@ -901,15 +897,16 @@ fn reclaim_one_handle(
             let Ok(slab) = state.parts_slab.try_borrow() else {
                 return (false, false);
             };
-            let Some(pair) = slab.resolve_chunk(handle.index) else {
+            let Some(pair) = slab.resolve_chunk(handle.index()) else {
                 return (true, false);
             };
             pair
         }
     };
     let slot = &chunk[slot_in_chunk];
-    let expected_retired_gen = handle.generation.get().wrapping_add(1);
-    if slot.generation.get() == handle.generation.get() {
+    let live_gen = handle.generation();
+    let expected_retired_gen = next_retired_gen(live_gen);
+    if slot.generation.get() == live_gen {
         let _: bool = mark_slot_retired(state, slot, handle);
     }
     if slot.generation.get() != expected_retired_gen {
@@ -921,7 +918,8 @@ fn reclaim_one_handle(
         return (false, false);
     }
 
-    let Some((old_policy, old_chain)) = take_runtime_for_reclaim(state, slot, handle.index) else {
+    let handle_index = handle.index();
+    let Some((old_policy, old_chain)) = take_runtime_for_reclaim(state, slot, handle_index) else {
         return (false, false);
     };
     let mut dropped_parent_data = Vec::new();
@@ -932,7 +930,7 @@ fn reclaim_one_handle(
         drop(old_chain);
         return (false, false);
     };
-    if !clear_sparse_entries_for_reclaim(state, slot, handle.index, &mut dropped_parent_data) {
+    if !clear_sparse_entries_for_reclaim(state, slot, handle_index, &mut dropped_parent_data) {
         drop(old_policy);
         drop(old_chain);
         drop(dropped_parent_data);
@@ -978,6 +976,10 @@ macro_rules! delegate_parts_dirt_methods {
 
         fn descendant_needs_measure(&self) -> bool {
             self.parts.descendant_needs_measure()
+        }
+
+        fn layout_dirty(&self) -> bool {
+            self.parts.layout_dirty()
         }
     };
 }

@@ -107,7 +107,7 @@ fn read_fresh_placed_node_data<R>(
         let needs_z = node.children().len() >= 2
             && cranpose_ui::z_index_in_use()
             && (cranpose_ui::z_index_modifier_in_use()
-                || node.with_layout_state(LayoutState::places_children_with_z_index));
+                || layout_state.places_children_with_z_index());
         if !needs_z {
             let slices = node.modifier_slices();
             let data = SnapshotNodeData {
@@ -253,14 +253,15 @@ fn read_fresh_node_data<R>(
         if node.modifier_slices_stale() {
             node.update_modifier_slices();
         }
+        let layout_state = node.layout_state();
         let needs_z = node.children().len() >= 2
             && cranpose_ui::z_index_in_use()
             && (cranpose_ui::z_index_modifier_in_use()
-                || node.with_layout_state(LayoutState::places_children_with_z_index));
+                || layout_state.places_children_with_z_index());
         if !needs_z {
             let slices = node.modifier_slices();
             let data = SnapshotNodeData {
-                layout_state: node.layout_state(),
+                layout_state,
                 modifier_slices: SlicesView::of(&slices),
                 children: SnapshotChildren::Packed(node.children()),
                 window_root: node.is_window_root(),
@@ -413,12 +414,13 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
 ) -> Option<R> {
     match node {
         ReadNode::Layout(node) => {
-            let places_by_z = || node.with_layout_state(LayoutState::places_children_with_z_index);
+            let layout_state = node.layout_state();
+            let places_by_z = || layout_state.places_children_with_z_index();
             let packed = SnapshotChildren::Packed(node.children());
             let z_order = z_ordered_children(applier.borrow(), places_by_z, packed);
             let slices = node.modifier_slices();
             let data = SnapshotNodeData {
-                layout_state: node.layout_state(),
+                layout_state,
                 modifier_slices: SlicesView::of(&slices),
                 children: z_order.as_deref().map_or(packed, SnapshotChildren::Slice),
                 window_root: node.is_window_root(),

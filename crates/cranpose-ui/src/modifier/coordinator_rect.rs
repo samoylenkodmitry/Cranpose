@@ -111,6 +111,14 @@ const _: () = assert!(
     "CompactCoordinatorRect stays at most 16 B"
 );
 
+#[cfg_attr(target_os = "espidf", inline(never))]
+#[cfg_attr(not(target_os = "espidf"), inline)]
+fn resolve_placed_rect(parts: PartsHandle, ordinal: usize, node_size: Size) -> Option<Rect> {
+    parts
+        .with_live(|parts, key| parts.placed_coordinator_rect(key, ordinal, node_size))
+        .flatten()
+}
+
 impl CompactCoordinatorRect {
     fn target(&self) -> Option<(Option<PartsHandle>, u32)> {
         match *self {
@@ -142,21 +150,13 @@ impl CompactCoordinatorRect {
         fallback: EdgeInsets,
         node_size: Size,
     ) -> Rect {
-        parts
-            .with_live(|parts, key| parts.placed_coordinator_rect(key, ordinal, node_size))
-            .flatten()
+        resolve_placed_rect(parts, ordinal, node_size)
             .unwrap_or_else(|| fallback.inset_rect(node_size))
     }
 
     pub(crate) fn rect(&self, node_size: Size) -> Rect {
         self.target()
-            .and_then(|(parts, ordinal)| {
-                parts?
-                    .with_live(|parts, key| {
-                        parts.placed_coordinator_rect(key, ordinal as usize, node_size)
-                    })
-                    .flatten()
-            })
+            .and_then(|(parts, ordinal)| resolve_placed_rect(parts?, ordinal as usize, node_size))
             .unwrap_or_else(|| self.fallback_padding().inset_rect(node_size))
     }
 
@@ -331,9 +331,7 @@ impl CoordinatorRect {
 
     fn placed_rect(&self, node_size: Size) -> Option<Rect> {
         let (parts, ordinal) = self.target()?;
-        parts?
-            .with_live(|parts, key| parts.placed_coordinator_rect(key, ordinal as usize, node_size))
-            .flatten()
+        resolve_placed_rect(parts?, ordinal as usize, node_size)
     }
 
     fn fallback_padding(&self) -> EdgeInsets {

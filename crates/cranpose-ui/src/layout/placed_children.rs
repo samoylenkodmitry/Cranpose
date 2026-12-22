@@ -71,7 +71,7 @@ impl PlacedChildren {
                 let Some(span) = *expected_span else {
                     return 0;
                 };
-                thread_state::with(|state| state.child_spans.borrow().len(span))
+                thread_state::with_state(|state| state.child_spans.borrow().len(span))
             }
             Self::Subcompose(node_id) => applier
                 .with_node::<SubcomposeLayoutNode, _>(*node_id, |node| {
@@ -144,7 +144,7 @@ impl PlacedChildren {
         };
         let parent_handle = parts.handle();
         let parent_content_offset = parts.parts().layout_state().content_offset(parts.index());
-        thread_state::with(|state| {
+        thread_state::with_state(|state| {
             let pool = state.child_spans.borrow();
             let Some(child_handle) = pool.get(span, index) else {
                 return ListedChild::End;

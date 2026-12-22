@@ -8,8 +8,10 @@ use super::MeasuredNode;
 use crate::{
     modifier::Point,
     render_state::AppContext,
-    subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
-    widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, PartsIndex},
+    subcompose_layout::SubcomposeLayoutNode,
+    widgets::nodes::{
+        ChildPlacement, LayoutNode, LayoutParts, LayoutState, PartsHandle, PartsIndex,
+    },
 };
 
 pub(super) enum LiveLayoutNode<'a> {
@@ -25,10 +27,18 @@ impl LiveLayoutNode<'_> {
         }
     }
 
-    fn id(&self) -> Option<NodeId> {
+    pub(super) fn id(&self) -> Option<NodeId> {
         match self {
             Self::Layout(node) => node.node_id(),
             Self::Subcompose(node) => node.id(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn parts_handle(&self) -> PartsHandle {
+        match self {
+            Self::Layout(node) => node.parts_handle(),
+            Self::Subcompose(node) => node.parts_handle(),
         }
     }
 
@@ -108,10 +118,6 @@ impl LiveLayoutNode<'_> {
     // Notes that the parent's measure placed the node at its retained position.
     pub(super) fn keep_in_parent(&self) {
         self.with_parts(|parts, _| parts.record().mark_in_parent_placed());
-    }
-
-    pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
-        self.with_parts(|parts, key| parts.record().subcompose_slot(key))
     }
 
     pub(super) fn parent_data(&self) -> crate::modifier::SharedParentData {

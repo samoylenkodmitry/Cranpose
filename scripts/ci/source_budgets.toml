@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 10752
+private_docs = 10751
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 323
@@ -64,7 +64,7 @@ limit = 1000
 "crates/cranpose-testing/src/robot_helpers.rs" = 1430
 "crates/cranpose-ui-graphics/src/geometry.rs" = 1860
 "crates/cranpose-ui-graphics/src/record.rs" = 1702
-"crates/cranpose-ui/src/layout/mod.rs" = 1484
+"crates/cranpose-ui/src/layout/mod.rs" = 1483
 "crates/cranpose-ui/src/render_state.rs" = 1216
 "crates/cranpose-ui/src/subcompose_layout.rs" = 1299
 "crates/cranpose-ui/src/text_field_modifier_node.rs" = 1486

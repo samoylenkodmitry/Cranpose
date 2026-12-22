@@ -710,3 +710,43 @@ fn retiring_parts_under_active_slab_borrows_queues_and_reclaims_policy() {
         "deferred retirement under mutable borrow must reclaim and drop policy"
     );
 }
+
+#[test]
+fn espidf_packed_parts_handle_roundtrips_at_last_index_and_wraps_generation() {
+    use crate::widgets::nodes::parts_handle::{
+        ESPIDF_GEN_MASK, ESPIDF_MAX_SLOTS, next_espidf_live_gen, next_espidf_retired_gen,
+        pack_espidf_handle, unpack_espidf_handle,
+    };
+
+    let last_index = ESPIDF_MAX_SLOTS - 1;
+    let max_odd_gen = ESPIDF_GEN_MASK;
+    for &(index, generation) in &[
+        (0, 1),
+        (last_index, 1),
+        (0, max_odd_gen),
+        (last_index, max_odd_gen),
+    ] {
+        let packed = pack_espidf_handle(index, generation);
+        assert_eq!(
+            unpack_espidf_handle(packed),
+            (index, generation),
+            "14+18 packed handle must preserve (index={index}, gen={generation})"
+        );
+    }
+
+    let wrapped_even = next_espidf_retired_gen(max_odd_gen);
+    assert_eq!(wrapped_even, 0, "retiring max 18-bit odd gen wraps to 0");
+    assert_eq!(
+        next_espidf_live_gen(wrapped_even).get(),
+        1,
+        "next live gen after 0 is odd 1"
+    );
+}
+
+#[test]
+#[should_panic(expected = "16384")]
+fn espidf_packed_parts_handle_panics_past_last_index() {
+    use crate::widgets::nodes::parts_handle::{ESPIDF_MAX_SLOTS, pack_espidf_handle};
+
+    let _packed = pack_espidf_handle(ESPIDF_MAX_SLOTS, 1);
+}

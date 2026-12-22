@@ -48,9 +48,14 @@ impl<'a> ChildMeasurableList<'a> {
     // no code of the app: callers look for the layer under the runtime
     // state's borrow.
     pub(super) fn popup_layer(&self) -> Option<usize> {
+        if !self.children.has_parent_data() {
+            return None;
+        }
         let last = self.children.len().checked_sub(1)?;
         self.children
-            .with_live(last, |parts, key| parts.record().is_window_popup_layer(key))
+            .with_live_in_state(last, |state, parts, key| {
+                parts.record().is_window_popup_layer_in(state, key)
+            })
             .unwrap_or(false)
             .then_some(last)
     }
@@ -211,14 +216,24 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
+        if !self.children.has_parent_data() {
+            return None;
+        }
         self.children
-            .with_live(index, |parts, key| parts.record().flex_parent_data(key))
+            .with_live_in_state(index, |state, parts, key| {
+                parts.record().flex_parent_data_in(state, key)
+            })
             .flatten()
     }
 
     fn parent_data(&self, index: usize) -> ParentData {
+        if !self.children.has_parent_data() {
+            return ParentData::default();
+        }
         self.children
-            .with_live(index, |parts, key| parts.record().parent_data(key))
+            .with_live_in_state(index, |state, parts, key| {
+                parts.record().parent_data_in(state, key)
+            })
             .unwrap_or_default()
     }
 }

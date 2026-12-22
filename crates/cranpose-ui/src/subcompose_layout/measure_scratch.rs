@@ -6,7 +6,7 @@ use cranpose_core::NodeId;
 use cranpose_foundation::lazy::LazyItemRoots;
 use cranpose_ui_layout::{MeasureResult, Placement};
 
-use crate::{layout::MeasuredNode, modifier::Size};
+use crate::{layout::MeasuredNode, modifier::Size, widgets::nodes::PartsHandle};
 
 // One-based slot inside a subcompose parent's measured-child scratch vector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ impl SubcomposeSlot {
 
 struct MeasuredEntry {
     node_id: NodeId,
-    node_generation: u32,
+    parts: PartsHandle,
     measured: MeasuredNode,
     placed: bool,
 }
@@ -56,7 +56,7 @@ impl MeasuredSlots {
         &mut self,
         slot: Option<SubcomposeSlot>,
         child_id: NodeId,
-        node_generation: u32,
+        parts: PartsHandle,
         measured: &MeasuredNode,
     ) -> Option<SubcomposeSlot> {
         let assigned = if self.entries.is_empty() {
@@ -64,9 +64,9 @@ impl MeasuredSlots {
         } else {
             if let Some(slot) = slot
                 && let Some(entry) = self.entries.get_mut(slot.index())
-                && entry.node_id == child_id
-                && entry.node_generation == node_generation
+                && entry.parts == parts
             {
+                entry.node_id = child_id;
                 entry.measured = *measured;
                 self.last_slot = Some(slot);
                 return Some(slot);
@@ -75,7 +75,7 @@ impl MeasuredSlots {
         };
         self.entries.push(MeasuredEntry {
             node_id: child_id,
-            node_generation,
+            parts,
             measured: *measured,
             placed: false,
         });
@@ -83,15 +83,10 @@ impl MeasuredSlots {
         assigned
     }
 
-    pub(crate) fn last_measured(
-        &self,
-        child_id: NodeId,
-        node_generation: u32,
-    ) -> Option<MeasuredNode> {
+    pub(crate) fn last_measured(&self, child_id: NodeId) -> Option<(PartsHandle, MeasuredNode)> {
         let slot = self.last_slot?;
         let entry = self.entries.get(slot.index())?;
-        (entry.node_id == child_id && entry.node_generation == node_generation)
-            .then_some(entry.measured)
+        (entry.node_id == child_id).then_some((entry.parts, entry.measured))
     }
 
     pub(crate) fn has_entries(&self) -> bool {
@@ -102,15 +97,9 @@ impl MeasuredSlots {
         self.placed_count < self.entries.len()
     }
 
-    pub(crate) fn mark_placed(
-        &mut self,
-        slot: SubcomposeSlot,
-        child_id: NodeId,
-        node_generation: u32,
-    ) {
+    pub(crate) fn mark_placed(&mut self, slot: SubcomposeSlot, parts: PartsHandle) {
         if let Some(entry) = self.entries.get_mut(slot.index())
-            && entry.node_id == child_id
-            && entry.node_generation == node_generation
+            && entry.parts == parts
             && !entry.placed
         {
             entry.placed = true;
@@ -122,12 +111,11 @@ impl MeasuredSlots {
     pub(crate) fn take_placed(
         &mut self,
         slot: Option<SubcomposeSlot>,
-        child_id: NodeId,
-        node_generation: u32,
+        parts: PartsHandle,
     ) -> Option<&MeasuredNode> {
         let slot = slot?;
         let entry = self.entries.get_mut(slot.index())?;
-        if entry.node_id != child_id || entry.node_generation != node_generation {
+        if entry.parts != parts {
             return None;
         }
         if !entry.placed {
@@ -150,8 +138,8 @@ impl MeasuredSlots {
         self.placed_count = 0;
     }
 
-    pub(crate) fn unplaced_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.entries.iter().map(|entry| entry.node_id)
+    pub(crate) fn unplaced_parts(&self) -> impl Iterator<Item = PartsHandle> + '_ {
+        self.entries.iter().map(|entry| entry.parts)
     }
 }
 

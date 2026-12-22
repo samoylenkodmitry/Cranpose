@@ -48,6 +48,9 @@ const REACH_MASK: u8 =
 // Set when `set_parent_for_bubbling` set `parent` on an unattached node
 // without a direct folded parent (`folded_parent()` returns `None`).
 const BUBBLING_PARENT_ONLY_BIT: u8 = 1 << 4;
+// Set while this node's runtime state holds `StoredMeasurePolicy::empty()`,
+// so recomposition of `EmptyMeasurePolicy` skips the slab borrow completely.
+const EMPTY_POLICY_BIT: u8 = 1 << 5;
 
 #[derive(Clone, Copy, Default)]
 struct PackedSemanticsReach(u8);
@@ -81,18 +84,18 @@ impl PackedSemanticsReach {
     }
 
     #[inline]
-    fn bubbling_parent_only(self) -> bool {
-        (self.0 & BUBBLING_PARENT_ONLY_BIT) != 0
+    fn bit(self, mask: u8) -> bool {
+        (self.0 & mask) != 0
     }
 
     #[inline]
-    fn with_bubbling_parent_only(self) -> Self {
-        Self(self.0 | BUBBLING_PARENT_ONLY_BIT)
+    fn set_bit(self, mask: u8) -> Self {
+        Self(self.0 | mask)
     }
 
     #[inline]
-    fn without_bubbling_parent_only(self) -> Self {
-        Self(self.0 & !BUBBLING_PARENT_ONLY_BIT)
+    fn clear_bit(self, mask: u8) -> Self {
+        Self(self.0 & !mask)
     }
 
     #[inline]
@@ -238,7 +241,11 @@ impl LayoutNode {
                 && (flags.get() & !FLAG_IS_VIRTUAL) == 0,
             "only a shell fills"
         );
+        let is_empty_policy = measure_policy.is_empty();
         *parts = OwnedParts::new(measure_policy);
+        if is_empty_policy {
+            semantics_reach.set(semantics_reach.get().set_bit(EMPTY_POLICY_BIT));
+        }
         *density_id = crate::density::intern_density(environment.density);
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
         modifier_chain.set_layout_direction(environment.direction);
@@ -254,9 +261,14 @@ impl LayoutNode {
         is_virtual: bool,
         environment: LayoutEnvironment,
     ) -> Self {
+        let is_empty_policy = measure_policy.is_empty();
         let parts = OwnedParts::new(measure_policy);
         let density_id = crate::density::intern_density(environment.density);
         let mut node = Self::without_modifier(parts, density_id, is_virtual, environment.direction);
+        if is_empty_policy {
+            node.semantics_reach
+                .set(node.semantics_reach.get().set_bit(EMPTY_POLICY_BIT));
+        }
         node.sync_modifier_chain(&modifier, None, None, ModifierApply::Set);
         node
     }
@@ -490,10 +502,16 @@ impl LayoutNode {
         ));
     }
 
+    #[inline]
+    pub(crate) fn has_empty_policy(&self) -> bool {
+        self.semantics_reach.get().bit(EMPTY_POLICY_BIT)
+    }
+
     pub(crate) fn set_stored_measure_policy(
         &mut self,
         policy: crate::widgets::held_policy::StoredMeasurePolicy,
     ) {
+        let is_empty_policy = policy.is_empty();
         let (replaced, previous) = self.parts.with(|parts, _| {
             let (replaced, previous) = parts
                 .runtime_state()
@@ -504,6 +522,12 @@ impl LayoutNode {
                 parts.cache().mark_needs_measure();
             }
             (replaced, previous)
+        });
+        let reach = self.semantics_reach.get();
+        self.semantics_reach.set(if is_empty_policy {
+            reach.set_bit(EMPTY_POLICY_BIT)
+        } else {
+            reach.clear_bit(EMPTY_POLICY_BIT)
         });
         // Drop any custom policy outside `PartsSlab` borrows.
         drop(previous);
@@ -886,22 +910,25 @@ impl LayoutNode {
 
     #[inline]
     fn is_bubbling_parent_only(&self) -> bool {
-        self.semantics_reach.get().bubbling_parent_only()
+        self.semantics_reach.get().bit(BUBBLING_PARENT_ONLY_BIT)
     }
 
     #[inline]
     fn mark_bubbling_parent_only(&self) {
         self.semantics_reach
-            .set(self.semantics_reach.get().with_bubbling_parent_only());
+            .set(self.semantics_reach.get().set_bit(BUBBLING_PARENT_ONLY_BIT));
     }
 
     #[inline]
     fn clear_bubbling_parent_only(&self) {
-        self.semantics_reach
-            .set(self.semantics_reach.get().without_bubbling_parent_only());
+        self.semantics_reach.set(
+            self.semantics_reach
+                .get()
+                .clear_bit(BUBBLING_PARENT_ONLY_BIT),
+        );
     }
 
-    /// Drops the cached reach and queues the node for the modal count.
+    // Drops the cached reach and queues the node for the modal count.
     fn forget_semantics_reach(&self) {
         self.semantics_reach
             .set(self.semantics_reach.get().clear_reach());

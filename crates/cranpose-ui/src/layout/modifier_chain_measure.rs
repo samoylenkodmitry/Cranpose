@@ -14,6 +14,7 @@ use super::{
     layout_child_measurable::ChildMeasurableList,
     layout_child_measure_state::{
         ChildList, clear_measured_this_pass, index_placements, place_measured_children,
+        place_measured_children_with_lines,
     },
 };
 use crate::{
@@ -25,6 +26,7 @@ pub(super) struct ModifierChainMeasurement {
     pub(super) size: Size,
     pub(super) inner_size: Option<Size>,
     pub(super) alignment_lines: cranpose_ui_layout::AlignmentLines,
+    pub(super) deferred_lines_y: Option<f32>,
     pub(super) content_offset: Point,
     pub(super) offset: Point,
     pub(super) window_root: bool,
@@ -43,42 +45,31 @@ impl ModifierChainMeasurement {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MeasureRetry {
-    Allowed,
-    Final,
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "the chain measure in its file"
 )]
 impl LayoutBuilderState {
+    #[cfg_attr(target_os = "espidf", inline(never))]
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(super) fn measure_layout_node(
         self: &Rc<Self>,
         node_id: NodeId,
         constraints: Constraints,
         mut query: CacheQuery,
     ) -> Result<Option<MeasuredNode>, NodeError> {
-        let mut retry = MeasureRetry::Allowed;
         loop {
             let Ok(mut applier) = self.applier.try_borrow() else {
                 return Ok(None);
             };
+            let mut pools = None;
             match applier.with_node::<LayoutNode, _>(node_id, |node| {
-                self.visit_layout_node(node, constraints, query)
+                self.visit_layout_node(node, constraints, query, &mut pools)
             }) {
                 Ok(LayoutNodeVisit::Measure(measure)) => {
-                    if let Some(measured) = self.measure_changed_layout_node(
-                        applier,
-                        (node_id, retry),
-                        constraints,
-                        measure,
-                    )? {
-                        return Ok(Some(measured));
-                    }
-                    retry = MeasureRetry::Final;
-                    query = CacheQuery::Reuse;
+                    return self
+                        .measure_changed_layout_node(applier, node_id, constraints, measure, pools)
+                        .map(Some);
                 }
                 Ok(LayoutNodeVisit::Cached(measured)) => return Ok(Some(measured)),
                 Ok(LayoutNodeVisit::Keep(node)) => {
@@ -102,14 +93,11 @@ impl LayoutBuilderState {
     pub(super) fn measure_changed_layout_node(
         self: &Rc<Self>,
         applier: ApplierGuard<'_, MemoryApplier>,
-        (node_id, retry): (NodeId, MeasureRetry),
+        node_id: NodeId,
         constraints: Constraints,
-        LayoutNodeMeasure {
-            parts,
-            chain,
-            pools,
-        }: LayoutNodeMeasure<'_>,
-    ) -> Result<Option<MeasuredNode>, NodeError> {
+        LayoutNodeMeasure { parts, chain }: LayoutNodeMeasure,
+        pools: Option<super::VecPools<'_>>,
+    ) -> Result<MeasuredNode, NodeError> {
         let start_revision = parts.parts().cache().revision();
         let (invalidated, measurement) = self.run_layout_node_measure(
             applier,
@@ -120,10 +108,10 @@ impl LayoutBuilderState {
         )?;
         let measured = measurement.measured_node();
         if !parts.is_live() {
-            return Ok(Some(measured));
+            return Ok(measured);
         }
-        if invalidated || parts.parts().cache().revision() != start_revision {
-            return Ok((retry == MeasureRetry::Final).then_some(measured));
+        if invalidated {
+            return self.retry_invalidated_layout_measure(node_id, constraints, measured);
         }
 
         // The node's parts hold all its measure writes: no lookup of it.
@@ -144,7 +132,38 @@ impl LayoutBuilderState {
         );
         cache.clear_measure_and_layout_dirt();
         self.mark_invalidations(node_id, measurement.invalidations);
-        Ok(Some(measured))
+        Ok(measured)
+    }
+
+    // Re-runs a layout measure once out of line when a child callback mutated
+    // this node's children or cache during the first attempt.
+    #[cold]
+    #[inline(never)]
+    fn retry_invalidated_layout_measure(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        constraints: Constraints,
+        fallback: MeasuredNode,
+    ) -> Result<MeasuredNode, NodeError> {
+        struct RetryReset<'a> {
+            slot: &'a std::cell::Cell<Option<NodeId>>,
+            prev: Option<NodeId>,
+        }
+        impl Drop for RetryReset<'_> {
+            fn drop(&mut self) {
+                self.slot.set(self.prev);
+            }
+        }
+        if self.retrying_node.get() == Some(node_id) {
+            return Ok(fallback);
+        }
+        let _guard = RetryReset {
+            slot: &self.retrying_node,
+            prev: self.retrying_node.replace(Some(node_id)),
+        };
+        Ok(self
+            .measure_layout_node(node_id, constraints, CacheQuery::Reuse)?
+            .unwrap_or(fallback))
     }
 
     fn run_layout_node_measure(
@@ -156,17 +175,17 @@ impl LayoutBuilderState {
         mut pools: Option<super::VecPools<'_>>,
     ) -> Result<(bool, ModifierChainMeasurement), NodeError> {
         let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
-        let _child_errors = if let Some(pools) = pools.as_ref() {
+        let (_child_errors, child_list) = if let Some(pools) = pools.as_ref() {
             let child_errors = self.child_error.enter();
-            self.bind_layout_children(
+            let child_list = self.bind_layout_children(
                 &mut applier,
                 parts,
                 &pools.child_ids,
                 super::ChildPass::Measure,
             )?;
-            Some(child_errors)
+            (Some(child_errors), child_list)
         } else {
-            None
+            (None, ChildList::empty(parts.handle()))
         };
         drop(applier);
 
@@ -175,7 +194,6 @@ impl LayoutBuilderState {
             Some(pools) => (&mut pools.placements, &mut pools.placement_indices),
             None => (&mut empty_placements, &mut empty_indices),
         };
-        let child_list = ChildList::of(parts);
         let key = parts.index();
         let slot_parts = parts.parts();
         let runtime_state = slot_parts.runtime_state().borrow();
@@ -202,9 +220,12 @@ impl LayoutBuilderState {
             return Err(err);
         }
         if !parts.is_live() {
-            if has_children {
-                clear_measured_this_pass(child_list);
-            }
+            finish_retired_layout_measure(
+                child_list,
+                placements,
+                placement_indices,
+                &mut measurement,
+            );
             return Ok((false, measurement));
         }
         if slot_parts.cache().revision() != start_revision {
@@ -220,16 +241,52 @@ impl LayoutBuilderState {
             measurement.inner_size,
         );
         measurement.moved_coordinators = runtime_state.take_moved_coordinators();
-        if has_children {
-            place_measured_children(
-                node_id,
-                child_list,
-                &self.context,
-                placements,
-                placement_indices,
-            );
-        }
+        self.finish_layout_node_placements(
+            node_id,
+            child_list,
+            (placements, placement_indices),
+            &mut measurement,
+        );
         Ok((false, measurement))
+    }
+
+    #[inline]
+    fn finish_layout_node_placements(
+        &self,
+        node_id: NodeId,
+        child_list: ChildList,
+        (placements, placement_indices): (&[Placement], &mut Vec<usize>),
+        measurement: &mut ModifierChainMeasurement,
+    ) {
+        if child_list.span().is_some() {
+            if let Some(translate_y) = measurement.deferred_lines_y {
+                let inherited = place_measured_children_with_lines(
+                    node_id,
+                    child_list,
+                    &self.context,
+                    placements,
+                    placement_indices,
+                );
+                let combined = inherited.with_overrides(measurement.alignment_lines);
+                measurement.alignment_lines = if translate_y != 0.0 {
+                    combined.translated(translate_y)
+                } else {
+                    combined
+                };
+            } else {
+                place_measured_children(
+                    node_id,
+                    child_list,
+                    &self.context,
+                    placements,
+                    placement_indices,
+                );
+            }
+        } else if let Some(translate_y) = measurement.deferred_lines_y
+            && translate_y != 0.0
+        {
+            measurement.alignment_lines = measurement.alignment_lines.translated(translate_y);
+        }
     }
 
     fn measure_chain_from_parts(
@@ -285,31 +342,34 @@ impl LayoutBuilderState {
 
         let density = cranpose_ui_layout::MeasureScope::density(&scope);
         let mut trace = std::cell::RefCell::new(ChainMeasureTrace::default());
-        let (size, accumulated, alignment_lines, invalidations) =
+        let (size, accumulated, alignment_lines, deferred_lines_y, invalidations) =
             if runtime_state.coordinator_chain.is_direct() {
                 measure_through_direct_chain(
                     runtime_state,
                     children,
                     child_states,
-                    (&scope, density, constraints),
+                    (&scope, density, constraints, chain.window_root),
                     (placements, placement_indices),
                     trace.get_mut(),
                 )
             } else {
-                measure_through_general_chain(
-                    runtime_state,
-                    children,
-                    child_states,
-                    &scope,
-                    constraints,
-                    (placements, placement_indices),
-                    &trace,
-                )
+                let (size, accumulated, alignment_lines, invalidations) =
+                    measure_through_general_chain(
+                        runtime_state,
+                        children,
+                        child_states,
+                        &scope,
+                        constraints,
+                        (placements, placement_indices),
+                        &trace,
+                    );
+                (size, accumulated, alignment_lines, None, invalidations)
             };
         let trace = trace.get_mut();
 
         let measurement = ModifierChainMeasurement {
             alignment_lines,
+            deferred_lines_y,
             size,
             inner_size: trace.inner_size,
             content_offset: Point {
@@ -409,6 +469,27 @@ impl LayoutBuilderState {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn finish_retired_layout_measure(
+    child_list: ChildList,
+    placements: &[Placement],
+    placement_indices: &mut Vec<usize>,
+    measurement: &mut ModifierChainMeasurement,
+) {
+    if child_list.span().is_some() {
+        if let Some(translate_y) = measurement.deferred_lines_y {
+            let inherited = inherited_alignment_lines(child_list, placements, placement_indices);
+            measurement.alignment_lines = inherited
+                .with_overrides(measurement.alignment_lines)
+                .translated(translate_y);
+        }
+        clear_measured_this_pass(child_list);
+    } else if let Some(translate_y) = measurement.deferred_lines_y {
+        measurement.alignment_lines = measurement.alignment_lines.translated(translate_y);
+    }
+}
+
 // Measures a window root's popup layer at the window root's own size and
 // places it over the whole node: the measure policy laid out the other
 // children only.
@@ -481,10 +562,21 @@ fn measure_through_direct_chain(
     runtime_state: &LayoutRuntimeState,
     children: Measurables<'_>,
     child_states: ChildList,
-    (scope, density, constraints): (&crate::density::DensityMeasureScope, f32, Constraints),
+    (scope, density, constraints, window_root): (
+        &crate::density::DensityMeasureScope,
+        f32,
+        Constraints,
+        bool,
+    ),
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
     trace: &mut ChainMeasureTrace,
-) -> (Size, Point, cranpose_ui_layout::AlignmentLines, u8) {
+) -> (
+    Size,
+    Point,
+    cranpose_ui_layout::AlignmentLines,
+    Option<f32>,
+    u8,
+) {
     let inner_constraints =
         runtime_state
             .coordinator_chain
@@ -493,6 +585,25 @@ fn measure_through_direct_chain(
         runtime_state
             .measure_policy()
             .measure_into(scope, children, inner_constraints, placements);
+    if !window_root
+        && runtime_state
+            .coordinator_chain
+            .has_at_most_one_direct_y_offset()
+    {
+        let (size, accumulated, _) = runtime_state.coordinator_chain.exit_direct(
+            inner_constraints,
+            measurement.size,
+            cranpose_ui_layout::AlignmentLines::default(),
+            trace,
+        );
+        return (
+            size,
+            accumulated,
+            measurement.alignment_lines,
+            Some(accumulated.y),
+            0,
+        );
+    }
     let inner_lines = inherited_alignment_lines(child_states, placements, placement_indices)
         .with_overrides(measurement.alignment_lines);
     let (size, accumulated, alignment_lines) = runtime_state.coordinator_chain.exit_direct(
@@ -501,7 +612,7 @@ fn measure_through_direct_chain(
         inner_lines,
         trace,
     );
-    (size, accumulated, alignment_lines, 0)
+    (size, accumulated, alignment_lines, None, 0)
 }
 
 fn measure_without_modifier_chain(
@@ -517,11 +628,20 @@ fn measure_without_modifier_chain(
         runtime_state
             .measure_policy()
             .measure_into(scope, children, constraints, placements);
+    let (alignment_lines, deferred_lines_y) = if chain.window_root {
+        (
+            inherited_alignment_lines(child_states, placements, placement_indices)
+                .with_overrides(measurement.alignment_lines),
+            None,
+        )
+    } else {
+        (measurement.alignment_lines, Some(0.0))
+    };
     ModifierChainMeasurement {
         size: measurement.size,
         inner_size: None,
-        alignment_lines: inherited_alignment_lines(child_states, placements, placement_indices)
-            .with_overrides(measurement.alignment_lines),
+        alignment_lines,
+        deferred_lines_y,
         content_offset: Point::default(),
         offset: chain.offset,
         window_root: chain.window_root,

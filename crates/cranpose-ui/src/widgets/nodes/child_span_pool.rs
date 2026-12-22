@@ -9,14 +9,18 @@
 
 use std::num::NonZeroU32;
 
-use super::parts_slab::PartsHandle;
+use super::parts_handle::{
+    CHILD_SPAN_COMPACT_MIN_WORDS, CHILD_SPAN_GROW_STEP_WORDS, ChildSpanEntry, PARTS_HANDLE_WORDS,
+    PartsHandle,
+};
 
+const ENTRY_WORDS: usize = PARTS_HANDLE_WORDS;
 const LEN_BITS: u32 = 27;
 const LEN_MASK: u32 = (1 << LEN_BITS) - 1;
 const CLASS_SHIFT: u32 = LEN_BITS;
 const SMALL_CAPS: [usize; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
 const NUM_CLASSES: usize = 28;
-const COMPACT_MIN_CAPACITY_WORDS: usize = 1024;
+const COMPACT_MIN_CAPACITY_WORDS: usize = CHILD_SPAN_COMPACT_MIN_WORDS;
 
 // One-based word offset of a parent's child span in `ChildSpanPool::words`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +83,7 @@ fn class_cap(class: usize) -> usize {
 
 #[inline]
 fn span_words_for_class(class: usize) -> usize {
-    1 + class_cap(class) * 2
+    1 + class_cap(class) * ENTRY_WORDS
 }
 
 #[inline]
@@ -95,8 +99,8 @@ fn encode_header(class: usize, len: usize) -> u32 {
 }
 
 #[inline]
-pub(crate) fn decode_entry(pair: [u32; 2]) -> Option<PartsHandle> {
-    PartsHandle::from_raw(pair[0], pair[1])
+pub(crate) fn decode_entry(entry: ChildSpanEntry) -> Option<PartsHandle> {
+    PartsHandle::from_raw(entry)
 }
 
 pub(crate) struct ChildSpanPool {
@@ -135,21 +139,15 @@ impl ChildSpanPool {
 
     #[inline]
     pub(crate) fn get(&self, span: ChildSpan, index: usize) -> Option<PartsHandle> {
-        let start = span.offset();
-        let len = (self.words[start] & LEN_MASK) as usize;
-        if index >= len {
-            return None;
-        }
-        let base = start + 1 + index * 2;
-        PartsHandle::from_raw(self.words[base], self.words[base + 1])
+        decode_entry(*self.entries(span).get(index)?)
     }
 
     #[inline]
-    pub(crate) fn entries(&self, span: ChildSpan) -> &[[u32; 2]] {
+    pub(crate) fn entries(&self, span: ChildSpan) -> &[ChildSpanEntry] {
         let start = span.offset();
         let len = (self.words[start] & LEN_MASK) as usize;
-        self.words[start + 1..start + 1 + len * 2]
-            .as_chunks::<2>()
+        self.words[start + 1..start + 1 + len * ENTRY_WORDS]
+            .as_chunks::<ENTRY_WORDS>()
             .0
     }
 
@@ -159,10 +157,11 @@ impl ChildSpanPool {
             return;
         }
         let start = span.offset();
-        let base_a = start + 1 + a * 2;
-        let base_b = start + 1 + b * 2;
-        self.words.swap(base_a, base_b);
-        self.words.swap(base_a + 1, base_b + 1);
+        let base_a = start + 1 + a * ENTRY_WORDS;
+        let base_b = start + 1 + b * ENTRY_WORDS;
+        for word in 0..ENTRY_WORDS {
+            self.words.swap(base_a + word, base_b + word);
+        }
     }
 
     #[inline]
@@ -186,7 +185,14 @@ impl ChildSpanPool {
             return span;
         }
         let start = self.words.len();
-        self.words.resize(start + span_words, 0);
+        let needed = start + span_words;
+        if let Some(step) = CHILD_SPAN_GROW_STEP_WORDS
+            && needed > self.words.capacity()
+        {
+            let target = needed.next_multiple_of(step);
+            self.words.reserve_exact(target - self.words.len());
+        }
+        self.words.resize(needed, 0);
         self.words[start] = encode_header(class, 0);
         ChildSpan::from_offset(start)
     }
@@ -211,7 +217,7 @@ impl ChildSpanPool {
         let next_class = (self.words[next_start] >> CLASS_SHIFT) as usize;
         self.words[next_start] = encode_header(next_class, old_len);
         if old_len > 0 {
-            let copy_words = old_len * 2;
+            let copy_words = old_len * ENTRY_WORDS;
             self.words
                 .copy_within(old_start + 1..old_start + 1 + copy_words, next_start + 1);
         }
@@ -231,16 +237,21 @@ impl ChildSpanPool {
         };
         let start = span.offset();
         let class = (self.words[start] >> CLASS_SHIFT) as usize;
-        let (idx, generation) = handle.to_raw();
-        let base = start + 1 + len * 2;
-        self.words[base] = idx;
-        self.words[base + 1] = generation;
+        let raw = handle.to_raw();
+        let base = start + 1 + len * ENTRY_WORDS;
+        self.words[base..base + ENTRY_WORDS].copy_from_slice(&raw);
         self.words[start] = encode_header(class, len + 1);
         span
     }
 
     pub(crate) fn free(&mut self, span: ChildSpan) {
-        let active_read = crate::thread_state::cells(|cells| cells.layout_read_depth.get() > 0);
+        let active_read = crate::thread_state::cells(|cells| {
+            let active = cells.layout_read_depth.get() > 0;
+            if active {
+                cells.has_deferred_child_spans.set(true);
+            }
+            active
+        });
         if active_read {
             self.deferred_frees.push(span);
         } else {
@@ -249,12 +260,12 @@ impl ChildSpanPool {
     }
 
     pub(crate) fn flush_deferred_frees(&mut self) {
-        if self.deferred_frees.is_empty() {
-            return;
-        }
-        let deferred = std::mem::take(&mut self.deferred_frees);
-        for span in deferred {
+        while let Some(span) = self.deferred_frees.pop() {
             self.release_now(span);
+        }
+        crate::thread_state::cells(|cells| cells.has_deferred_child_spans.set(false));
+        if self.live_spans == 0 && self.deferred_frees.capacity() > COMPACT_MIN_CAPACITY_WORDS {
+            self.deferred_frees.shrink_to(0);
         }
     }
 
@@ -317,7 +328,7 @@ impl ChildSpanPool {
             new_words.resize(new_start + span_words, 0);
             new_words[new_start] = encode_header(class, len);
             if len > 0 {
-                let copy = len * 2;
+                let copy = len * ENTRY_WORDS;
                 new_words[new_start + 1..new_start + 1 + copy]
                     .copy_from_slice(&old_words[old_start + 1..old_start + 1 + copy]);
             }

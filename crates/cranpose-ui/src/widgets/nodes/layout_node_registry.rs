@@ -13,7 +13,14 @@ use cranpose_core::{
 };
 use cranpose_foundation::NodeCapabilities;
 
-use super::LayoutNode;
+use super::{
+    LayoutNode,
+    parts_handle::{
+        REGISTRY_BLOCK_LEN as BLOCK_LEN, REGISTRY_BLOCK_SHIFT as BLOCK_SHIFT,
+        REGISTRY_BLOCKS_PER_PAGE as BLOCKS_PER_PAGE, REGISTRY_INLINE_PAGES as INLINE_PAGES,
+        RegistryBlockMask as BlockMask,
+    },
+};
 use crate::modifier::{
     ModifierLocalSource, ModifierLocalToken, ModifierLocalsHandle, ResolvedModifierLocal,
 };
@@ -25,23 +32,20 @@ pub(super) struct LayoutNodeRegistryDebugStats {
     pub(super) capacity: usize,
 }
 
-const BLOCK_LEN: usize = 64;
-const BLOCKS_PER_PAGE: usize = 4;
-
-// 64 consecutive node ids: each registered id keeps its optional parent in
-// `PackedNodeId` (4 B) and its registration bit in `registered` (1 bit). Four
-// blocks form one 256-node page (~4.16 B a node) with every valid packed
-// parent id representable.
+// Consecutive node ids: each registered id keeps its optional parent in
+// `PackedNodeId` (4 B) and its registration bit in `registered` (1 bit).
+// Four 64-node blocks form one 256-node page (~4.16 B a node) on standard
+// targets; `espidf` uses single 32-node blocks (132 B, align 4).
 struct ParentBlock {
     parents: [PackedNodeId; BLOCK_LEN],
-    registered: u64,
+    registered: BlockMask,
 }
 
 impl ParentBlock {
     #[inline]
-    fn split(id: NodeId) -> (usize, usize, u64) {
+    fn split(id: NodeId) -> (usize, usize, BlockMask) {
         let slot = id.0 & (BLOCK_LEN - 1);
-        (id.0 >> 6, slot, 1u64 << slot)
+        (id.0 >> BLOCK_SHIFT, slot, (1 as BlockMask) << slot)
     }
 }
 
@@ -64,7 +68,7 @@ impl Vacant for ParentBlock {
 // allocations low on large screens while holding a small screen in ~1 KiB.
 // The modifier locals sit apart, for the few chains that hold any.
 pub(crate) struct LayoutNodeRegistryState {
-    parents: RefCell<IdPages<ParentBlock, BLOCKS_PER_PAGE, 32>>,
+    parents: RefCell<IdPages<ParentBlock, BLOCKS_PER_PAGE, INLINE_PAGES>>,
     registered_count: Cell<usize>,
     locals: RefCell<HashMap<NodeId, ModifierLocalsHandle>>,
     has_locals: Cell<bool>,

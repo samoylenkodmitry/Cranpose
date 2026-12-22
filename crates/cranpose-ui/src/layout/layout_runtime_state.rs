@@ -5,10 +5,9 @@ use std::cell::RefCell;
 
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
-use super::{
-    ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain,
-    layout_child_measure_state::ChildList,
-};
+#[cfg(test)]
+use super::layout_child_measure_state::ChildList;
+use super::{ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain};
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
     widgets::{
@@ -66,7 +65,7 @@ impl ParentDataRecord {
         data: &SharedParentData,
     ) -> bool {
         let _guard = LayoutReadGuard::enter();
-        let bound = crate::thread_state::with(|state| {
+        let bound = crate::thread_state::with_state(|state| {
             let map = state.child_parent_data.borrow();
             match map.get(&key) {
                 None if !data.is_some() => Ok(()),
@@ -139,7 +138,7 @@ impl LayoutRuntimeState {
             return NextChildChange::Missing;
         };
         let parent_handle = parent.handle();
-        crate::thread_state::with(|state| {
+        crate::thread_state::with_state(|state| {
             let pool = state.child_spans.borrow();
             let slab = state.parts_slab.borrow();
             let entries = pool.entries(span);
@@ -245,7 +244,7 @@ impl LayoutRuntimeState {
     }
 }
 
-// Re-export `ChildList` helper on `PartsRef` callers.
+#[cfg(test)]
 pub(super) fn child_list_of(parent: &PartsRef) -> ChildList {
     ChildList::of(parent)
 }

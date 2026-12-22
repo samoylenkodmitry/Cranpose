@@ -699,6 +699,11 @@ impl CoordinatorChain {
         self.state.flag(CHAIN_ALL_DIRECT_BIT)
     }
 
+    #[inline]
+    pub(super) fn has_at_most_one_direct_y_offset(&self) -> bool {
+        self.nodes.has_at_most_one_direct_y_offset()
+    }
+
     pub(super) fn enter_direct(
         &self,
         mut constraints: Constraints,

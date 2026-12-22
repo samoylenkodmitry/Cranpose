@@ -241,14 +241,27 @@ impl<P: MeasurePolicy + Clone + PartialEq> PolicyUpdate for P {
     }
 
     fn update(&self, node: &mut LayoutNode) {
-        let held = node.with_parts(|parts, _| {
-            let runtime_state = parts.runtime_state().borrow();
-            let current: &dyn std::any::Any = runtime_state.measure_policy();
-            current.downcast_ref::<P>() == Some(self)
-        });
-        if !held {
-            node.set_stored_measure_policy(held_policy(self));
+        if std::any::TypeId::of::<P>()
+            == std::any::TypeId::of::<crate::layout::policies::EmptyMeasurePolicy>()
+        {
+            if !node.has_empty_policy() {
+                update_policy_slow(self, node);
+            }
+            return;
         }
+        update_policy_slow(self, node);
+    }
+}
+
+#[cfg_attr(target_os = "espidf", inline(never))]
+fn update_policy_slow<P: MeasurePolicy + Clone + PartialEq>(policy: &P, node: &mut LayoutNode) {
+    let held = node.with_parts(|parts, _| {
+        let runtime_state = parts.runtime_state().borrow();
+        let current: &dyn std::any::Any = runtime_state.measure_policy();
+        current.downcast_ref::<P>() == Some(policy)
+    });
+    if !held {
+        node.set_stored_measure_policy(held_policy(policy));
     }
 }
 
