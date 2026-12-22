@@ -18,7 +18,7 @@ import os
 import re
 import sys
 
-MODES = ("uncached", "cached-layer", "retained-chunk")
+MODES = ("uncached", "cached-layer", "retained-chunk", "segment-mix")
 GATED = ("rest", "frees")
 DIAGNOSTICS = ("total", "alloc", "bin", "crw")
 ALLOCATOR = frozenset(

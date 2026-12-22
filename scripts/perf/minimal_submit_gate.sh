@@ -2,7 +2,7 @@
 # Per-frame instruction gate for the minimal single-node submit bench (#2192).
 #
 # Runs the bench's draw/upload assertions and measures, a frame of
-# measure_minimal_frames across uncached, cached-layer and retained-chunk,
+# measure_minimal_frames across uncached, cached-layer, retained-chunk and segment-mix,
 # the Callgrind instructions of every object less the allocator calls', and
 # the frees, against scripts/perf/minimal_submit_budget.txt. The total, the
 # allocator's instructions, and the self instructions of BIN
@@ -19,7 +19,7 @@ set -euo pipefail
 
 readonly WARMUP_FRAMES=4
 readonly COUNTED_FRAMES=200
-readonly MODES=(uncached cached-layer retained-chunk)
+readonly MODES=(uncached cached-layer retained-chunk segment-mix)
 readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 
 tools="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

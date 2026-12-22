@@ -23,7 +23,7 @@ use cranpose_render_wgpu::{
     RenderStatsSnapshot, WgpuRenderer,
 };
 use cranpose_ui::text::{SpanStyle, TextUnit};
-use cranpose_ui_graphics::{Brush, Color, CornerRadii, GraphicsLayer, Rect, Stroke};
+use cranpose_ui_graphics::{BlendMode, Brush, Color, CornerRadii, GraphicsLayer, Rect, Stroke};
 use perf_compare::{
     GauntletLoad, GauntletScreen, PatchworkLoad, PatchworkScreen, WallLoad, WallScreen,
 };
@@ -74,6 +74,7 @@ enum MinimalMode {
     Uncached,
     CachedLayer,
     RetainedChunk,
+    SegmentMix,
 }
 
 impl MinimalMode {
@@ -86,8 +87,9 @@ impl MinimalMode {
             "uncached" => Self::Uncached,
             "cached-layer" => Self::CachedLayer,
             "retained-chunk" => Self::RetainedChunk,
+            "segment-mix" => Self::SegmentMix,
             other => panic!(
-                "unknown --mode={other} (expected all, uncached, cached-layer, or retained-chunk)"
+                "unknown --mode={other} (expected all, uncached, cached-layer, retained-chunk, or segment-mix)"
             ),
         }
     }
@@ -97,6 +99,11 @@ const DEFAULT_TIER: usize = 20;
 const DEFAULT_FRAMES: usize = 3;
 const DEFAULT_MINIMAL_FRAMES: usize = 200;
 const MINIMAL_LOGICAL_SIZE: u32 = 64;
+// Tiles of the segment mix: eight a row, each overlapping its neighbours.
+const SEGMENT_MIX_TILES: usize = 64;
+// The blend modes a pipeline draws directly, one a tile in turn: a change of
+// blend opens a shape segment, which kinds and brushes alone merge into one.
+const SEGMENT_MIX_BLENDS: [BlendMode; 3] = [BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut];
 const DENSITY_SCALE: u32 = 2;
 const DENSITY: f32 = DENSITY_SCALE as f32;
 const LOGICAL_WIDTH: u32 = 1280;
@@ -722,6 +729,53 @@ fn MinimalRetainedChunkScreen() {
     );
 }
 
+// Overlapping tiles that cycle a stroked round rect, a gradient round rect, a
+// fill and a clipped fill through the direct blend modes: every tile opens a
+// shape segment, so a cost each segment pays shows here once a tile.
+#[composable]
+fn MinimalSegmentMixScreen() {
+    let radii = CornerRadii::uniform(2.0);
+    let stroke = Stroke::new(1.0);
+    Box(
+        Modifier::empty().padding(2.0).size_points(60.0, 60.0),
+        BoxSpec::default(),
+        move || {
+            for index in 0..SEGMENT_MIX_TILES {
+                let x = (index & 7) as f32 * 7.0;
+                let y = (index >> 3) as f32 * 7.0;
+                let tone = u8::try_from((index * 23) & 0x7f).unwrap_or(0);
+                let base = Color::from_rgb_u8(80 + tone, 110, 180);
+                let accent = Color::from_rgb_u8(200, 90 + tone, 100);
+                let blend = SEGMENT_MIX_BLENDS[index % SEGMENT_MIX_BLENDS.len()];
+                let tile = Modifier::empty().offset(x, y).size_points(8.0, 8.0);
+                let tile = match index & 3 {
+                    0 => tile.draw_behind(move |scope| {
+                        scope.draw_round_rect_stroked_blend(
+                            Brush::solid(accent),
+                            radii,
+                            stroke,
+                            blend,
+                        );
+                    }),
+                    1 => tile.draw_behind(move |scope| {
+                        scope.draw_round_rect_blend(
+                            Brush::linear_gradient(vec![base, accent]),
+                            radii,
+                            blend,
+                        );
+                    }),
+                    2 => tile
+                        .draw_behind(move |scope| scope.draw_rect_blend(Brush::solid(base), blend)),
+                    _ => tile.clip_to_bounds().draw_behind(move |scope| {
+                        scope.draw_rect_blend(Brush::solid(accent), blend);
+                    }),
+                };
+                Box(tile, BoxSpec::default(), || {});
+            }
+        },
+    );
+}
+
 fn build_minimal_shell(
     adapter: &wgpu::Adapter,
     device: &Arc<wgpu::Device>,
@@ -785,6 +839,7 @@ fn run_minimal_screen(
     let run_uncached = matches!(mode, MinimalMode::All | MinimalMode::Uncached);
     let run_cached_layer = matches!(mode, MinimalMode::All | MinimalMode::CachedLayer);
     let run_retained_chunk = matches!(mode, MinimalMode::All | MinimalMode::RetainedChunk);
+    let run_segment_mix = matches!(mode, MinimalMode::All | MinimalMode::SegmentMix);
 
     if run_uncached {
         let mut shell = build_minimal_shell(adapter, device, queue, phys, MinimalUncachedScreen);
@@ -829,6 +884,14 @@ fn run_minimal_screen(
                 stats.draw_calls,
             );
         }
+    }
+    if run_segment_mix {
+        let mut shell = build_minimal_shell(adapter, device, queue, phys, MinimalSegmentMixScreen);
+        for _ in 0..warmup {
+            render_full(&mut shell, &target);
+        }
+        let (avg_ms, stats) = measure_minimal_frames(&mut shell, &target, frames);
+        report(Screen::Minimal, "segment_mix", frames, avg_ms, &stats);
     }
 }
 

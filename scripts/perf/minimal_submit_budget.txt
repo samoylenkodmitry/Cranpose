@@ -11,6 +11,10 @@
 # one binary. `frees` is the calls into free from outside the allocator.
 # A metric fails when it rises past budget + spread. Lower the budget in the
 # commit that earns the cut.
+# The segment-mix rows come from three runs on samarch-1 at the head of
+# their PR on main 1a81c6b33: 64 overlapping tiles, each a shape segment.
+# A slot lookup ahead of the WebGL-only clip-superset flag raised the row by
+# 1,314 Ir a frame there, uncached by 313.
 # mode          metric        budget   spread
 uncached        rest       310009.0     38.0
 uncached        frees          93.47     0.05
@@ -18,3 +22,5 @@ cached-layer    rest       191095.9     53.7
 cached-layer    frees          71.64     0.05
 retained-chunk  rest       186091.8     48.3
 retained-chunk  frees          69.78     0.05
+segment-mix     rest      1228056.1     61.0
+segment-mix     frees          96.50     0.05
