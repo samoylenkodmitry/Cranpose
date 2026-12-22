@@ -54,7 +54,7 @@ pub(super) fn create<F: FnMut() + 'static>(
     shell
         .renderer()
         .set_fresh_fill_limit(ANDROID_FRESH_FILL_LIMIT);
-    crate::accessibility::install_inspector(&mut shell, inputs.settings.developer_inspector);
+    inputs.settings.developer_tools.install(&mut shell);
     shell.set_safe_area(android_platform_env().safe_area());
     let tv =
         android_platform_env().configuration().ui_mode_type == cranpose_ui::UiModeType::Television;

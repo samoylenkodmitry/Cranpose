@@ -629,16 +629,9 @@ fn reuse_texts<'a>(mut buffer: Vec<String>, texts: impl Iterator<Item = &'a str>
     buffer
 }
 
-#[cfg_attr(test, allow(dead_code, reason = "platform runtimes call it"))]
-pub(crate) fn install_inspector<R: Renderer>(shell: &mut AppShell<R>, enabled: Option<bool>)
-where
-    R::Error: Debug,
-{
-    shell.set_inspector_projector(
-        enabled
-            .unwrap_or(cfg!(debug_assertions))
-            .then_some(inspector_nodes),
-    );
+#[cfg(cranpose_platform_shell)]
+pub(crate) fn install_inspector(shell: &mut crate::platform_shell::PlatformShell) {
+    shell.set_inspector_projector(Some(inspector_nodes));
 }
 
 #[cfg_attr(test, allow(dead_code, reason = "platform runtimes call it"))]
@@ -1002,13 +995,6 @@ fn fill_node_element(
 /// Pages a scroll container for a screen reader that asked for the next or
 /// the previous page. The deltas are in layout pixels, positive toward the
 /// end of the content. Answers whether the container moved.
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn scroll_by(root: &SemanticsNode, node_id: NodeId, dx: f32, dy: f32) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
         return false;
@@ -1022,13 +1008,6 @@ pub(crate) fn scroll_by(root: &SemanticsNode, node_id: NodeId, dx: f32, dy: f32)
 /// Puts the row at `index` in view for a screen reader that asked for it by
 /// number, rather than paging until the row shows up. The index counts rows
 /// from zero. Answers whether the list moved.
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn scroll_to_index(root: &SemanticsNode, node_id: NodeId, index: usize) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
         return false;
@@ -1060,13 +1039,6 @@ pub(crate) fn row_count(element: &AccessibilityElement) -> usize {
 
 /// How far one reader page moves a container: most of what it shows, so the
 /// last row of one page is still on the next.
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn page_delta(element: &AccessibilityElement, forward: bool) -> (f32, f32) {
     let sign = if forward { 1.0 } else { -1.0 };
     if element.details().vertical_scroll.is_some() {
@@ -1080,12 +1052,7 @@ pub(crate) fn page_delta(element: &AccessibilityElement, forward: bool) -> (f32,
 /// context and a mutable snapshot, the way the shell runs a click or a key,
 /// so the handler may write state and invalidate layout. Marks the shell
 /// dirty when the action reports a change, and answers that report.
-#[cfg(any(
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
+#[cfg(cranpose_platform_shell)]
 pub(crate) fn run_reader_action<R>(
     shell: &mut AppShell<R>,
     act: impl FnOnce(&SemanticsNode) -> bool,
@@ -1211,13 +1178,6 @@ fn project_canvas_children(
     }
 }
 
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn perform_custom_action(
     root: &SemanticsNode,
     node_id: NodeId,
@@ -1301,13 +1261,6 @@ pub(crate) fn reader_actions(element: &AccessibilityElement) -> Vec<String> {
 /// its own way to change one: a VoiceOver swipe up, TalkBack's set-progress
 /// action, an accesskit value, or an arrow key on the web mirror. `value` is in
 /// the control's own range. Answers whether the control took it.
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn set_progress(root: &SemanticsNode, node_id: NodeId, value: f32) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
         return false;
@@ -1484,13 +1437,6 @@ pub(crate) fn set_expanded(root: &SemanticsNode, node_id: NodeId, open: bool) ->
 
 /// Sends away the control a screen reader asked to send away. Answers whether
 /// the control took the ask.
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn dismiss(root: &SemanticsNode, node_id: NodeId) -> bool {
     let Some(node) = find_semantics_node(root, node_id) else {
         return false;
@@ -1678,13 +1624,6 @@ pub(crate) fn live_region_announcements(
 /// The title of each pane that opened or changed since the last publish, so a
 /// reader hears where it is when the app moves on. Nothing on the first
 /// publish, which would read the first screen's title over its content.
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn pane_title_announcements(
     previous: &[AccessibilityElement],
     current: &[AccessibilityElement],
@@ -1736,13 +1675,6 @@ fn spoken_text(element: &AccessibilityElement) -> String {
 
 /// What a reader hears about a control whose content is wrong: "invalid" and
 /// the reason the app gave.
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn error_text(element: &AccessibilityElement) -> Option<String> {
     element
         .details()
@@ -1835,13 +1767,6 @@ pub(crate) fn spoken_changes(
         .collect()
 }
 
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    cranpose_web_runtime
-))]
 pub(crate) fn find_semantics_node(node: &SemanticsNode, node_id: NodeId) -> Option<&SemanticsNode> {
     if node.hidden {
         return None;

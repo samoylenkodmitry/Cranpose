@@ -414,8 +414,7 @@ pub async fn run(
     )));
     app.borrow_mut()
         .set_semantics_enabled(settings.web_accessibility_on_start);
-    app.borrow_mut().set_dev_options(settings.dev_options);
-    crate::accessibility::install_inspector(&mut app.borrow_mut(), settings.developer_inspector);
+    settings.developer_tools.install(&mut app.borrow_mut());
     let platform = Rc::new(RefCell::new(WebPlatform::default()));
     platform.borrow_mut().set_scale_factor(scale_factor);
 

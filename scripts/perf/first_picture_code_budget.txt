@@ -4,5 +4,5 @@
 # `just web-first-picture-code` counts it, and the performance nightly does
 # on the page it measured. The check allows 1% for what an unrelated change
 # moves between functions. Lower a value that fell; never raise one.
-functions 3566
-bytes 2652072
+functions 3553
+bytes 2636513

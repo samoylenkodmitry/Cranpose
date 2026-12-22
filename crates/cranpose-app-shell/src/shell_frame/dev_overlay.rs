@@ -23,11 +23,17 @@ struct DevOverlayControl {
     mode: FramePacingMode,
 }
 
+// How a surface draws its dev overlay.
+pub(crate) type DrawDevOverlay<R> = fn(&ShellApp, &mut RootSurface<R>);
+
 // A surface's dev overlay: its line of frame statistics and the frame pacing
 // controls in it, built again when the viewport changes or the line is
 // older than DEV_OVERLAY_REFRESH_INTERVAL.
-#[derive(Default)]
-pub(crate) struct DevOverlay {
+pub(crate) struct DevOverlay<R: Renderer> {
+    // Draws the overlay while the options ask for one on this surface. Only
+    // `AppShell::set_dev_options` names the function, so an app that sets no
+    // options carries none of its code.
+    pub(crate) draw: Option<DrawDevOverlay<R>>,
     controls: Vec<DevOverlayControl>,
     text: String,
     // The line laid out with the app's fonts.
@@ -35,6 +41,20 @@ pub(crate) struct DevOverlay {
     pub(crate) last_refresh: Option<Instant>,
     viewport: Option<Size>,
     showing_rate: bool,
+}
+
+impl<R: Renderer> Default for DevOverlay<R> {
+    fn default() -> Self {
+        Self {
+            draw: None,
+            controls: Vec::new(),
+            text: String::new(),
+            layout: None,
+            last_refresh: None,
+            viewport: None,
+            showing_rate: false,
+        }
+    }
 }
 
 #[cold]
@@ -57,7 +77,7 @@ pub(crate) fn draw_dev_overlay<R: Renderer>(app: &ShellApp, surface: &mut RootSu
     }
 }
 
-impl DevOverlay {
+impl<R: Renderer> DevOverlay<R> {
     pub(crate) fn invalidate(&mut self) {
         self.text.clear();
         self.layout = None;

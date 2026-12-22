@@ -181,21 +181,9 @@ pub use android::meta_entitlement::{
 pub use android::permission_prompt::{
     AndroidPermission, android_permission, request_android_permissions,
 };
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    cranpose_web_runtime
-))]
+#[cfg(any(test, cranpose_platform_shell))]
 mod accessibility;
-#[cfg(any(
-    test,
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    cranpose_web_runtime
-))]
+#[cfg(any(test, cranpose_platform_shell))]
 mod accessibility_publish_policy;
 mod android_entry;
 #[cfg_attr(
@@ -219,6 +207,8 @@ mod app_launcher;
 mod context_menu_reader;
 #[cfg(feature = "framebuffer")]
 pub mod framebuffer;
+#[cfg(cranpose_platform_shell)]
+mod platform_shell;
 #[cfg(feature = "preview")]
 pub mod preview;
 #[cfg(all(test, feature = "renderer-wgpu"))]
@@ -567,14 +557,7 @@ pub mod prelude {
     pub use crate::{CheckItem, KeyShortcut, Menu, MenuBar, MenuEntry, MenuItem, Tray, TraySpec};
 }
 
-#[cfg(any(
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    cranpose_web_runtime,
-    feature = "embed",
-    feature = "framebuffer"
-))]
+#[cfg(any(feature = "embed", feature = "framebuffer", cranpose_platform_shell))]
 pub(crate) mod platform_env;
 
 #[cfg(any(

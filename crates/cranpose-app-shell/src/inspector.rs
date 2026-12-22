@@ -299,6 +299,7 @@ where
     /// inspector drawing and input handling, including on secondary surfaces.
     pub fn set_inspector_projector(&mut self, projector: Option<InspectorProjector>) {
         self.app.inspector_projector = projector;
+        self.refresh_inspector = projector.map(|_| refresh as RefreshInspector<R>);
         for surface in &mut self.surfaces {
             surface.inspector = DeveloperInspector {
                 insets: surface.inspector.insets,
@@ -447,26 +448,14 @@ where
     }
 }
 
-pub(crate) fn refresh<R: Renderer>(
-    app: &mut ShellApp,
-    surface: &mut RootSurface<R>,
-    revision: u64,
-) -> bool {
-    match app.inspector_projector {
-        Some(projector) => refresh_with(app, surface, revision, projector),
-        None => false,
-    }
-}
+// Brings the inspector overlay of a surface up to date with the semantics of
+// the given revision, and returns whether the overlay changed.
+pub(crate) type RefreshInspector<R> = fn(&mut ShellApp, &mut RootSurface<R>, u64) -> bool;
 
-/// Brings the inspector overlay of `surface` up to date. Out of line, as an
-/// app seldom installs the inspector.
-#[inline(never)]
-fn refresh_with<R: Renderer>(
-    app: &mut ShellApp,
-    surface: &mut RootSurface<R>,
-    revision: u64,
-    projector: InspectorProjector,
-) -> bool {
+fn refresh<R: Renderer>(app: &mut ShellApp, surface: &mut RootSurface<R>, revision: u64) -> bool {
+    let Some(projector) = app.inspector_projector else {
+        return false;
+    };
     let viewport = surface.viewport_size();
     if surface.inspector.viewport != Some(viewport) {
         surface.inspector.viewport = Some(viewport);

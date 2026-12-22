@@ -539,8 +539,9 @@ where
         let mut result = FrameUpdateResult::default();
         for surface in &mut self.surfaces {
             let mut frame = render_surface(&mut self.app, surface, &frame);
-            frame.result.visual_changed |=
-                inspector::refresh(&mut self.app, surface, inspector_revision);
+            if let Some(refresh) = self.refresh_inspector {
+                frame.result.visual_changed |= refresh(&mut self.app, surface, inspector_revision);
+            }
             surface.last_update = frame.result;
             surface.frame_owed |= frame.result.visual_changed;
             result.visual_changed |= frame.result.visual_changed;
@@ -578,8 +579,8 @@ where
     app.fps_monitor.set_suppress_next_frame(false);
     let structure_changed = !dirt.render_only_dirty && !dirt.use_visual_update();
     rebuild_surface_scene(app, surface, frame, scene_dirty, dirt);
-    if dev_overlay_belongs_on(surface.id, app.dev_options.fps_counter) {
-        draw_dev_overlay(app, surface);
+    if let Some(draw) = surface.dev_overlay.draw {
+        draw(app, surface);
     }
     surface.scoped_layout_scene_nodes.clear();
     surface.scoped_moved_scene_nodes.clear();
@@ -616,10 +617,12 @@ where
             "skip"
         },
     );
-    let overlay_on_surface = dev_overlay_belongs_on(surface.id, app.dev_options.fps_counter);
-    let overlay_idle_due = overlay_on_surface && surface.dev_overlay.idle_refresh_due(app);
-    if (dirt.render_only_dirty || overlay_idle_due) && overlay_on_surface {
-        draw_dev_overlay(app, surface);
+    let draw_overlay = surface.dev_overlay.draw;
+    let overlay_idle_due = draw_overlay.is_some() && surface.dev_overlay.idle_refresh_due(app);
+    if (dirt.render_only_dirty || overlay_idle_due)
+        && let Some(draw) = draw_overlay
+    {
+        draw(app, surface);
     }
     if dirt.render_only_dirty {
         app.fps_monitor.set_suppress_next_frame(false);
@@ -682,10 +685,6 @@ fn rebuild_surface_scene<R>(
             SceneRecords::Owed
         }
     };
-}
-
-fn dev_overlay_belongs_on(id: RootId, fps_counter: bool) -> bool {
-    fps_counter && matches!(id, RootId::Primary)
 }
 
 // Brings the boxes of `surface.scoped_draw_nodes` in the surface's layout tree
@@ -804,7 +803,3 @@ fn refresh_layout_box_data(
         refresh_layout_box_data(applier, child, refresh_scope, dirty_nodes);
     }
 }
-
-#[cfg(test)]
-#[path = "tests/shell_frame_tests.rs"]
-mod tests;

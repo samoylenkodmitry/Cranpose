@@ -53,6 +53,7 @@ pub(crate) struct RendererFrontend {
     pub(crate) dev_overlay: SceneStore,
     pub(crate) fps_overlay: Option<FpsOverlay>,
     pub(crate) inspector_overlay: Option<OverlayLayer>,
+    describe_dev_overlay: Option<fn(&mut Self)>,
     // The scenes of packets that came back, cleared, for the next packets
     // to write: the scene returned last goes out first.
     spare_scenes: Vec<FrameScenes>,
@@ -116,12 +117,24 @@ impl RendererFrontend {
         #[cfg(not(target_arch = "wasm32"))]
         self.pending_background_work.set(false);
     }
-    pub(crate) fn refresh_dev_overlay(&mut self) {
+    // Draws the layers that lie over the scene, after a call set one. Only
+    // these calls name the function that writes the layers' records, so an
+    // app that sets no layer carries none of its code.
+    pub(crate) fn show_dev_overlay(&mut self) {
+        self.describe_dev_overlay = Some(Self::describe_layers);
+        self.refresh_dev_overlay();
+    }
+
+    fn refresh_dev_overlay(&mut self) {
         self.recycle_kept_packet();
-        if self.fps_overlay.is_none() && self.inspector_overlay.is_none() {
-            self.dev_overlay.clear();
-            return;
+        let layered = self.fps_overlay.is_some() || self.inspector_overlay.is_some();
+        match self.describe_dev_overlay {
+            Some(describe) if layered => describe(self),
+            _ => self.dev_overlay.clear(),
         }
+    }
+
+    fn describe_layers(&mut self) {
         let window = self
             .fps_overlay
             .as_ref()
@@ -173,6 +186,7 @@ impl RendererFrontend {
             dev_overlay: SceneStore::new(),
             fps_overlay: None,
             inspector_overlay: None,
+            describe_dev_overlay: None,
             spare_scenes: Vec::with_capacity(MAX_FRAMES_IN_FLIGHT),
             root_shown: Vec::new(),
             root_shown_retention: RoomRetention::default(),

@@ -305,7 +305,7 @@ impl WindowRootDescriptor for TestWindow {
     }
 }
 
-fn test_window(width: f32, height: f32) -> Rc<dyn WindowRootDescriptor> {
+pub(crate) fn test_window(width: f32, height: f32) -> Rc<dyn WindowRootDescriptor> {
     Rc::new(TestWindow {
         size: Cell::new(Size::new(width, height)),
     })

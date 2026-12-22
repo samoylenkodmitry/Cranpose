@@ -4449,7 +4449,7 @@ impl ApplicationHandler for App {
             viewport,
             probe.initial_display_scale(initial_scale as f32),
         );
-        crate::accessibility::install_inspector(&mut app, self.settings.developer_inspector);
+        self.settings.developer_tools.install(&mut app);
         let mut accessibility = super::accessibility::DesktopAccessibilityBridge::new(
             window.as_ref(),
             self.event_proxy.clone(),
@@ -4465,9 +4465,8 @@ impl ApplicationHandler for App {
         .or(self.primary_wrap_size);
         show_primary_when_it_has_content(&self.primary_shown, &mut app, window.as_ref(), headless);
 
-        let mut dev_options = self.settings.dev_options.clone();
-        dev_options.frame_pacing_mode = self.frame_pacing_mode();
-        app.set_dev_options(dev_options);
+        let tools = &self.settings.developer_tools;
+        app.set_dev_options(tools.overlay_options(self.frame_pacing_mode()));
 
         DesktopTextInput::install(&mut app.primary(), &window);
         app.set_screen_origin(native_window_surface_origin(
