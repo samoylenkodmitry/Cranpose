@@ -182,16 +182,12 @@ pub fn lookup_registered_precompiled(
     if PRECOMPILED_PROVIDER_COUNT.load(Ordering::Acquire) == 0 {
         return None;
     }
-    let providers: Vec<PrecompiledVariantProvider> = PRECOMPILED_PROVIDERS
+    let providers = PRECOMPILED_PROVIDERS
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    for provider in providers {
-        if let Some(precompiled) = provider(source_hash, overrides_hash) {
-            return Some(precompiled);
-        }
-    }
-    None
+        .unwrap_or_else(PoisonError::into_inner);
+    providers
+        .iter()
+        .find_map(|provider| provider(source_hash, overrides_hash))
 }
 
 /// Registers build-time WebGL GLSL templates for one built-in runtime shader.

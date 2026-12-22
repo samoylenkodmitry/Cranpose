@@ -47,6 +47,13 @@ impl ShaderPipelineCache {
     }
 
     #[cfg(target_arch = "wasm32")]
+    pub(crate) fn has_pending_recorded_updates(&self) -> bool {
+        (!self.pending_first_screen.is_empty() || !self.pending_recorded.is_empty())
+            && cranpose_ui_graphics::runtime_shader_registry::registered_runtime_shader_source_count(
+            ) != self.seen_source_count
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn flush_pending_recorded(&mut self, sources: &[&'static str]) {
         if self.pending_first_screen.is_empty() && self.pending_recorded.is_empty() {
             return;

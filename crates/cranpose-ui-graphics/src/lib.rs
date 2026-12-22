@@ -16,10 +16,10 @@
 /// ```
 pub mod accessibility;
 
-// A framework shader as the build script wrote it: `shaders/NAME` without
-// its comments.
 extern crate self as cranpose_ui_graphics;
 
+// A framework shader as the build script wrote it: `shaders/NAME` without
+// its comments.
 macro_rules! framework_wgsl {
     ($name:literal) => {
         include_str!(concat!(env!("OUT_DIR"), "/shaders/", $name))

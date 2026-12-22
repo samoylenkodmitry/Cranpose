@@ -17,14 +17,14 @@ use crate::{
     reason = "pipeline landings in their file"
 )]
 impl GpuRenderer {
-    // Starts a frame whose fresh fills follow `packet`'s limit: once a
-    // pipeline a placeholder waited for has landed, the retained layers whose
-    // awaited pipelines have landed are dropped.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn flush_pending_recorded_shaders(&mut self) {
         self.effect_renderer.flush_pending_recorded_shaders();
     }
 
+    // Starts a frame whose fresh fills follow `packet`'s limit: once a
+    // pipeline a placeholder waited for has landed, the retained layers whose
+    // awaited pipelines have landed are dropped.
     pub(super) fn begin_kept_frame(&mut self, packet: &FramePacket) -> StandInMark {
         #[cfg(target_arch = "wasm32")]
         self.effect_renderer.flush_pending_recorded_shaders();

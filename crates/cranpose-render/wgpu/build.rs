@@ -247,7 +247,7 @@ mod templates {
     pub(super) fn write() -> Result<(), String> {
         let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?;
         // UI and Liquid runtime shader GLSL templates are emitted and
-        // registered by their owning crates (`cranpose-ui`, `cranpose-liquid`)
+        // registered by their owning crates (`cranpose-ui-graphics`, `cranpose-liquid`)
         // so apps that never construct those effects dead-strip them.
         let modules = MODULES
             .into_iter()
