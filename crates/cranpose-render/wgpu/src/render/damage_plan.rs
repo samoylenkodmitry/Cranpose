@@ -259,6 +259,13 @@ impl FrameDamagePlan {
         !self.stand_ins.is_none()
     }
 
+    // Whether the frame draws nothing over the stand-ins its target shows. The
+    // kept layers and shadows do not age by it: the frame that draws the
+    // landed pipelines reads them, however many frames wait for it.
+    pub(super) fn waits_undrawn(&self) -> bool {
+        self.keeps_stand_ins() && self.repaint == Repaint::Nothing
+    }
+
     // The frame as its target holds it once drawn: with the stand-ins it
     // kept and, while it may show `stand_ins`, the parts it drew, the whole
     // window when it drew whole.

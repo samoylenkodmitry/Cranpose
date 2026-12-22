@@ -327,7 +327,7 @@ impl GpuRenderer {
                 if plan.as_ref().is_some_and(|p| p.repaint == Repaint::Nothing) {
                     self.layer_cache.note_unchanged_disk_shown();
                 }
-                self.flush_deferred_offscreen_releases(&mut submit.executor);
+                self.flush_deferred_offscreen_releases(plan.as_ref(), &mut submit.executor);
                 self.record_pool_sizes(&submit.executor);
                 self.effect_renderer
                     .merge_and_reset_debug_counters(&self.frame_stats);
@@ -634,13 +634,21 @@ impl GpuRenderer {
         self.end_frame_pools(executor);
     }
 
-    fn flush_deferred_offscreen_releases(&mut self, executor: &mut WgpuFrameGraphExecutor) {
+    fn flush_deferred_offscreen_releases(
+        &mut self,
+        plan: Option<&FrameDamagePlan>,
+        executor: &mut WgpuFrameGraphExecutor,
+    ) {
         self.gates.end_frame(&mut self.layer_cache);
         for target in self.deferred_offscreen_releases.drain(..) {
             self.effect_renderer.release_offscreen(target);
         }
-        self.layer_cache.end_frame();
-        self.shadow_surfaces.end_frame(&self.frame_stats);
+        if plan.is_some_and(FrameDamagePlan::waits_undrawn) {
+            self.layer_cache.end_waiting_frame();
+        } else {
+            self.layer_cache.end_frame();
+            self.shadow_surfaces.end_frame(&self.frame_stats);
+        }
         self.return_released_layer_targets(executor);
         self.end_frame_pools(executor);
     }
