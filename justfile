@@ -683,6 +683,9 @@ precommit: fmt-check typos workflow-lint complexity-gate duplication-gate wrappe
 # and is not -- widening the load-sensitive predicate without rerunning this
 # took main red.
 ci-contract-gates:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scripts/ci/in_parallel.py --jobs 6 <<'COMMANDS'
     scripts/ci/robot_scheduling_classes_test.sh
     scripts/ci/robot_worker_contract_test.sh
     scripts/ci/pr_budget_test.sh
@@ -696,6 +699,7 @@ ci-contract-gates:
     scripts/ci/msrv_toolchain_test.sh
     scripts/ci/release_sync_test.sh
     scripts/ci/workflow_lint_test.sh
+    COMMANDS
 
 # Check the workspace with the oldest toolchain the crates declare
 # (`rust-version`), so the declared minimum stays true.
