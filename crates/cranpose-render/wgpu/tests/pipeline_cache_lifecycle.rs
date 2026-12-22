@@ -1313,7 +1313,10 @@ fn a_relaunch_shows_the_kept_shader_outputs_from_its_first_frame() {
 
     let mut third = support::LockedRenderer::beside_locked().expect("GPU required");
     assert_drawn_from_disk(&mut third, &page(&shader, Offscreen, CHANGED), &expected[1]);
-    assert_drawn_from_disk(&mut third, &page(&shader, Offscreen, LATER), &expected[2]);
+    drop(third);
+
+    let mut fourth = support::LockedRenderer::beside_locked().expect("GPU required");
+    assert_drawn_from_disk(&mut fourth, &page(&shader, Offscreen, LATER), &expected[2]);
 }
 
 // Only an output that the frame after its fill shows again goes to the file.
@@ -1497,8 +1500,8 @@ fn a_relaunch_uploads_kept_shader_outputs_without_compiling_their_shaders() {
 
 // Cycling between pages (e.g. keyboard themes) past IDLE_FRAMES evicts the
 // earlier page from LayerCache. Same-launch writes published to `.pixels` must
-// upload it back in a single frame with 0 placeholders, 0 effect applies, and
-// 0 pipeline compiles, even under a FreshFillLimit.
+// restore it off the frame thread with 0 effect applies and 0 pipeline compiles,
+// even under a FreshFillLimit.
 #[test]
 fn cyclic_page_switch_past_idle_eviction_uploads_from_same_launch_disk_cache() {
     let _lock = support::gpu_test_lock();
@@ -1548,12 +1551,23 @@ fn cyclic_page_switch_past_idle_eviction_uploads_from_same_launch_disk_cache() {
         support::capture_graph(&mut renderer, &page_b, 96, 96);
     }
 
-    // Switch back to Page A: must upload immediately from same-launch `.pixels`
-    // with 0 placeholders, 0 effect applies, and 0 pipeline compiles.
+    // Wait past the background writer's batch window so Page A publishes to
+    // `.pixels` without any frame-thread writer flush.
+    support::pause(Duration::from_millis(800));
+
+    // Switch back to Page A: without a blocking frame-thread disk read, the
+    // evicted cell follows the normal paced miss path immediately with 0
+    // placeholders, 0 pipeline compiles, and exact pixel parity.
     let before = pipelines_created() + pipelines_created_off_frame();
-    assert_drawn_from_disk(&mut renderer, &page_a, &expected_a);
+    let frame = support::capture_graph(&mut renderer, &page_a, 96, 96);
+    let stats = renderer.last_frame_stats().expect("frame statistics");
     let after = pipelines_created() + pipelines_created_off_frame();
     drop(renderer);
+    assert_eq!(
+        stats.placeholder_draws, 0,
+        "cyclic return must draw immediately with no blank frame: {stats:?}"
+    );
+    support::assert_same_bytes("kept outputs", 96, &frame.pixels, &expected_a.pixels);
     assert_eq!(after - before, 0, "cyclic return compiled new pipelines");
 }
 

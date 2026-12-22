@@ -139,7 +139,8 @@ pub fn optional_device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
         | wgpu::Features::TIMESTAMP_QUERY
         | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
         | wgpu::Features::TEXTURE_FORMAT_NV12
-        | wgpu::Features::TEXTURE_FORMAT_P010;
+        | wgpu::Features::TEXTURE_FORMAT_P010
+        | wgpu::Features::UNRESTRICTED_BYTES_PER_ROW;
     if matches!(
         adapter.get_info().device_type,
         wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu

@@ -67,7 +67,7 @@ impl Drop for WorkerSpawnFailureGuard {
     }
 }
 
-pub(super) fn should_fail_spawn() -> bool {
+pub(crate) fn should_fail_spawn() -> bool {
     if FAIL_WORKER_SPAWNS.load(Ordering::Acquire) == 0 {
         return false;
     }

@@ -98,6 +98,7 @@ enum Message {
         used: HashSet<u64>,
     },
     // Flushes any buffered outputs at once and signals completion.
+    #[cfg(test)]
     Flush(mpsc::Sender<()>),
 }
 
@@ -393,7 +394,7 @@ impl Writer {
     }
 
     // Waits until every batch sent so far is flushed and published.
-    #[cfg(any(not(target_os = "ios"), test))]
+    #[cfg(test)]
     pub(crate) fn flush(&self) {
         let Some(messages) = &self.messages else {
             return;
@@ -406,7 +407,7 @@ impl Writer {
 
     // Waits up to `timeout` for pending batches to flush, returning whether
     // the writer completed before the deadline.
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(test)]
     pub(crate) fn flush_timeout(&self, timeout: Duration) -> bool {
         let Some(messages) = &self.messages else {
             return true;
@@ -489,6 +490,7 @@ fn run(
     let mut total = initial_total;
     let mut drawn: Vec<Drawn> = Vec::new();
     let mut used = HashSet::default();
+    #[cfg(test)]
     let mut flushes: Vec<mpsc::Sender<()>> = Vec::new();
     loop {
         if drawn.is_empty() {
@@ -500,6 +502,7 @@ fn run(
                     drawn = batch;
                     used = batch_used;
                 }
+                #[cfg(test)]
                 Ok(Message::Flush(ack)) => {
                     let _sent = ack.send(());
                     continue;
@@ -521,6 +524,7 @@ fn run(
                     drawn.extend(batch);
                     used = batch_used;
                 }
+                #[cfg(test)]
                 Ok(Message::Flush(ack)) => {
                     flushes.push(ack);
                     break false;
@@ -531,6 +535,7 @@ fn run(
         };
         let batch = std::mem::take(&mut drawn);
         total = write_batch(path, launch, most_bytes, total, batch, &used, publish);
+        #[cfg(test)]
         for ack in flushes.drain(..) {
             let _sent = ack.send(());
         }

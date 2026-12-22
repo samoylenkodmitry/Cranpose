@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use super::note_texture_copy;
+use super::{FrameCommandStats, note_texture_copy, note_upload_write};
 use crate::offscreen::OffscreenTarget;
 
 /// A region of one texture copied texel for texel into another of a
@@ -68,6 +68,58 @@ pub(super) fn encode_texture_region_copy(
         },
     );
     note_texture_copy(copy.size);
+}
+
+// A texture filled from a byte range of a COPY_SRC buffer outside any pass.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+pub(crate) struct BufferToTextureCopy<'a> {
+    pub(crate) buffer: &'a wgpu::Buffer,
+    pub(crate) offset: u64,
+    pub(crate) bytes_per_row: u32,
+    pub(crate) rows_per_image: u32,
+    pub(crate) dest: &'a OffscreenTarget,
+    pub(crate) size: [u32; 2],
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn encode_buffer_to_texture_copy(
+    encoder: &mut wgpu::CommandEncoder,
+    copy: BufferToTextureCopy<'_>,
+) {
+    encoder.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: copy.buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: copy.offset,
+                bytes_per_row: Some(copy.bytes_per_row),
+                rows_per_image: Some(copy.rows_per_image),
+            },
+        },
+        texel_copy_info(copy.dest, [0, 0]),
+        wgpu::Extent3d {
+            width: copy.size[0],
+            height: copy.size[1],
+            depth_or_array_layers: 1,
+        },
+    );
+    note_texture_copy(copy.size);
+}
+
+// Writes `data` to `destination`, counted as one upload write of the frame.
+pub(crate) fn upload_texture(
+    queue: &wgpu::Queue,
+    destination: wgpu::TexelCopyTextureInfo<'_>,
+    data: &[u8],
+    data_layout: wgpu::TexelCopyBufferLayout,
+    size: wgpu::Extent3d,
+) -> FrameCommandStats {
+    queue.write_texture(destination, data, data_layout, size);
+    note_upload_write();
+    FrameCommandStats {
+        upload_bytes: data.len() as u64,
+        ..FrameCommandStats::default()
+    }
 }
 
 // A texture region copied into a buffer the CPU reads.

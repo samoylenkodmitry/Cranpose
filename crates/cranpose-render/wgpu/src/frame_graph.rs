@@ -14,7 +14,11 @@ pub(crate) use mapped_pool::{
     mapped_open_capacity, take_largest_fitting,
 };
 use pass_timing::{GpuPassTimingReport, PassTimer};
-pub(crate) use texture_copies::{TextureCopyStats, TextureRegionCopy, copy_compatible};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use texture_copies::BufferToTextureCopy;
+pub(crate) use texture_copies::{
+    TextureCopyStats, TextureRegionCopy, copy_compatible, upload_texture,
+};
 pub(crate) use transient_pool::TransientTexturePool;
 use web_time::Instant;
 
@@ -647,7 +651,7 @@ impl WgpuFrameGraphExecutor {
     }
 }
 
-fn note_upload_write() {
+pub(super) fn note_upload_write() {
     crate::thread_state::with(|state| {
         let calls = &state.upload_write_calls;
         calls.set(calls.get().saturating_add(1));
@@ -843,8 +847,10 @@ pub(crate) trait FrameCommandRecorder {
         descriptor: FrameTextureDescriptor,
         target: Rc<OffscreenTarget>,
     );
-    /// Copies a region between two textures of copy-compatible formats.
+    // Copies a region between two textures of copy-compatible formats.
     fn copy_texture_region(&mut self, copy: TextureRegionCopy<'_>);
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy_buffer_to_texture(&mut self, copy: BufferToTextureCopy<'_>);
     fn record_passes(&mut self, count: u32);
     fn record_pass(&mut self) {
         self.record_passes(1);
@@ -970,6 +976,11 @@ impl FrameCommandRecorder for PassContext<'_> {
 
     fn copy_texture_region(&mut self, copy: TextureRegionCopy<'_>) {
         texture_copies::encode_texture_region_copy(self.encoder, copy);
+        self.tally.copies.note(copy.size);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy_buffer_to_texture(&mut self, copy: BufferToTextureCopy<'_>) {
+        texture_copies::encode_buffer_to_texture_copy(self.encoder, copy);
         self.tally.copies.note(copy.size);
     }
 
@@ -1729,22 +1740,6 @@ impl UploadRing {
 pub(crate) const TEST_READBACK: wgpu::BufferUsages = wgpu::BufferUsages::COPY_SRC;
 #[cfg(not(test))]
 pub(crate) const TEST_READBACK: wgpu::BufferUsages = wgpu::BufferUsages::empty();
-
-// Writes `data` to `destination`, counted as one upload write of the frame.
-pub(crate) fn upload_texture(
-    queue: &wgpu::Queue,
-    destination: wgpu::TexelCopyTextureInfo<'_>,
-    data: &[u8],
-    data_layout: wgpu::TexelCopyBufferLayout,
-    size: wgpu::Extent3d,
-) -> FrameCommandStats {
-    queue.write_texture(destination, data, data_layout, size);
-    note_upload_write();
-    FrameCommandStats {
-        upload_bytes: data.len() as u64,
-        ..FrameCommandStats::default()
-    }
-}
 
 /// A buffer of `usage` that holds `contents` from its creation: written
 /// where it is mapped in the mapped mode, and copied from the staging buffer

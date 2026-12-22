@@ -633,6 +633,31 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ))
     }
 
+    pub(super) fn restore_kept_shader(
+        &mut self,
+        child: &ChildLayer,
+        place: &ShaderPlace,
+        key: LayerRasterCacheKey,
+        stored_key: u64,
+    ) -> Option<Option<ResolvedComposite>> {
+        let (width, height) = place.size;
+        let kept = Rc::new(self.renderer.acquire_retained_surface(width, height));
+        let stats = self.renderer.layer_cache.disk.encode_restore(
+            self.recorder,
+            &self.renderer.queue,
+            stored_key,
+            &kept,
+        )?;
+        self.renderer.layer_cache.fills.note_disk_upload();
+        self.renderer
+            .frame_stats
+            .record_layer_cache_miss(&key, width, height);
+        self.renderer.frame_stats.record_command_stats(stats);
+        let retained = Retained::surface(Rc::clone(&kept), RetainedPixels::Final);
+        self.renderer.stage_layer_insert(key, retained, None);
+        Some(composite_kept_shader(child, place, key, kept, None))
+    }
+
     // The output of a layer its shader alone draws, which the app draws
     // offscreen: from the layer cache, or drawn into it from its first
     // frame while the frame's fills allow. Past them the layer shows its
@@ -662,28 +687,14 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let stored_key = disk_key(&key);
         let pixels = u64::from(width) * u64::from(height);
         let format = self.renderer.pipelines.composition_format;
-        let stored = self
+        if self
             .renderer
             .layer_cache
             .disk
-            .holds(stored_key, place.size, format);
-        if stored {
-            let kept = Rc::new(self.renderer.acquire_retained_surface(width, height));
-            let uploaded =
-                self.renderer
-                    .layer_cache
-                    .disk
-                    .upload(&self.renderer.queue, stored_key, &kept);
-            if let Some(stats) = uploaded {
-                self.renderer.layer_cache.fills.note_disk_upload();
-                self.renderer
-                    .frame_stats
-                    .record_layer_cache_miss(&key, width, height);
-                self.renderer.frame_stats.record_command_stats(stats);
-                let retained = Retained::surface(Rc::clone(&kept), RetainedPixels::Final);
-                self.renderer.stage_layer_insert(key, retained, None);
-                return Some(composite_kept_shader(child, place, key, kept, None));
-            }
+            .has_ready(stored_key, place.size, format)
+            && let Some(composite) = self.restore_kept_shader(child, place, key, stored_key)
+        {
+            return Some(composite);
         }
         if let Some(deferral) = self.renderer.layer_cache.fills.deferral(pixels) {
             let stats = &self.renderer.frame_stats;

@@ -205,11 +205,28 @@ pub(crate) struct LayerCache {
 }
 
 impl LayerCache {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
-        Self::with_budget(GpuMemoryBudget::default().bytes())
+        Self::with_budget_and_disk(GpuMemoryBudget::default().bytes(), KeptPixels::load())
     }
 
+    pub(crate) fn for_device(
+        device: &wgpu::Device,
+        composition_format: wgpu::TextureFormat,
+        backend: wgpu::Backend,
+    ) -> Self {
+        Self::with_budget_and_disk(
+            GpuMemoryBudget::default().bytes(),
+            KeptPixels::load_for_device(device, composition_format, backend),
+        )
+    }
+
+    #[cfg(test)]
     fn with_budget(max_bytes: u64) -> Self {
+        Self::with_budget_and_disk(max_bytes, KeptPixels::load())
+    }
+
+    fn with_budget_and_disk(max_bytes: u64, disk: KeptPixels) -> Self {
         Self {
             entries: BoundedLruCache::with_capacity_at_least_one(MAX_ENTRIES),
             ledger: AllocationLedger::default(),
@@ -225,7 +242,7 @@ impl LayerCache {
             node_keyed_entries: 0,
             evict_scratch: Vec::new(),
             fills: FillBudget::default(),
-            disk: KeptPixels::load(),
+            disk,
         }
     }
 
