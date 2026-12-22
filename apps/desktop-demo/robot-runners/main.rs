@@ -77,6 +77,7 @@ runners! {
     robot_documentation_home,
     robot_documentation_links,
     robot_double_click,
+    robot_drag_over_focus_loss,
     robot_drag_selection,
     robot_explainer_paint,
     robot_explainer_lamp,
