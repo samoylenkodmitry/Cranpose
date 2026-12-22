@@ -158,6 +158,7 @@ fn shader(foreground: bool) -> RuntimeShader {
     static SHADER: OnceLock<RuntimeShader> = OnceLock::new();
     let mut shader = SHADER
         .get_or_init(|| {
+            crate::web_shaders::register_liquid_control_content();
             let mut shader = RuntimeShader::new(cranpose_ui_graphics::LIQUID_CONTROL_CONTENT_WGSL);
             shader.set_position_independent(true);
             shader.set_batched_source(true);

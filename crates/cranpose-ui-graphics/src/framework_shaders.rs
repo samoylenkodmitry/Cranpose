@@ -93,6 +93,130 @@ pub const RUNTIME_MODULES: [(&str, &str); 10] = [
     ("GPU_TEXT_BRUSH_EFFECT", GPU_TEXT_BRUSH_EFFECT_WGSL),
 ];
 
+/// Compile-time `(hash, len)` identity of [`crate::LIQUID_GLASS_WGSL`].
+pub const LIQUID_GLASS_IDENTITY: (u64, usize) =
+    runtime_shader_identity!("glass_geometry.wgsl", "liquid_glass.wgsl");
+/// Compile-time `(hash, len)` identity of [`crate::GRADIENT_BLUR_WGSL`].
+pub const GRADIENT_BLUR_IDENTITY: (u64, usize) = runtime_shader_identity!("gradient_blur.wgsl");
+/// Compile-time `(hash, len)` identity of [`crate::GRADIENT_CUT_MASK_WGSL`].
+pub const GRADIENT_CUT_MASK_IDENTITY: (u64, usize) =
+    runtime_shader_identity!("runtime_shader_region.wgsl", "gradient_cut_mask.wgsl");
+/// Compile-time `(hash, len)` identity of [`crate::ROUNDED_ALPHA_MASK_WGSL`].
+pub const ROUNDED_ALPHA_MASK_IDENTITY: (u64, usize) =
+    runtime_shader_identity!("runtime_shader_region.wgsl", "rounded_alpha_mask.wgsl");
+/// Compile-time `(hash, len)` identity of [`crate::GRADIENT_FADE_DST_OUT_WGSL`].
+pub const GRADIENT_FADE_DST_OUT_IDENTITY: (u64, usize) =
+    runtime_shader_identity!("runtime_shader_region.wgsl", "gradient_fade_dst_out.wgsl");
+/// Compile-time `(hash, len)` identity of [`crate::LIQUID_VIBRANCY_WGSL`].
+pub const LIQUID_VIBRANCY_IDENTITY: (u64, usize) = runtime_shader_identity!(
+    "runtime_shader_region.wgsl",
+    "glass_geometry.wgsl",
+    "liquid_vibrancy.wgsl"
+);
+/// Compile-time `(hash, len)` identity of [`crate::LIQUID_TAB_LIGHTING_WGSL`].
+pub const LIQUID_TAB_LIGHTING_IDENTITY: (u64, usize) = runtime_shader_identity!(
+    "runtime_shader_region.wgsl",
+    "glass_geometry.wgsl",
+    "liquid_tab_lighting.wgsl"
+);
+/// Compile-time `(hash, len)` identity of [`crate::LIQUID_CONTROL_CONTENT_WGSL`].
+pub const LIQUID_CONTROL_CONTENT_IDENTITY: (u64, usize) = runtime_shader_identity!(
+    "runtime_shader_region.wgsl",
+    "glass_geometry.wgsl",
+    "liquid_control_content.wgsl"
+);
+/// Compile-time `(hash, len)` identity of [`crate::LIQUID_FLOATING_LIGHTING_WGSL`].
+pub const LIQUID_FLOATING_LIGHTING_IDENTITY: (u64, usize) = runtime_shader_identity!(
+    "runtime_shader_region.wgsl",
+    "glass_geometry.wgsl",
+    "liquid_floating_lighting.wgsl"
+);
+/// Compile-time `(hash, len)` identity of [`GPU_TEXT_BRUSH_EFFECT_WGSL`].
+pub const GPU_TEXT_BRUSH_EFFECT_IDENTITY: (u64, usize) =
+    runtime_shader_identity!("runtime_shader_region.wgsl", "gpu_text_brush_effect.wgsl");
+
+/// Compile-time `(name, FNV-1a-64 hash, byte length)` identities of every
+/// built-in runtime shader module, evaluated without referencing any WGSL bytes
+/// in `.rodata`.
+pub const RUNTIME_MODULE_IDENTITIES: [(&str, u64, usize); 10] = [
+    (
+        "LIQUID_GLASS",
+        LIQUID_GLASS_IDENTITY.0,
+        LIQUID_GLASS_IDENTITY.1,
+    ),
+    (
+        "GRADIENT_BLUR",
+        GRADIENT_BLUR_IDENTITY.0,
+        GRADIENT_BLUR_IDENTITY.1,
+    ),
+    (
+        "GRADIENT_CUT_MASK",
+        GRADIENT_CUT_MASK_IDENTITY.0,
+        GRADIENT_CUT_MASK_IDENTITY.1,
+    ),
+    (
+        "ROUNDED_ALPHA_MASK",
+        ROUNDED_ALPHA_MASK_IDENTITY.0,
+        ROUNDED_ALPHA_MASK_IDENTITY.1,
+    ),
+    (
+        "GRADIENT_FADE_DST_OUT",
+        GRADIENT_FADE_DST_OUT_IDENTITY.0,
+        GRADIENT_FADE_DST_OUT_IDENTITY.1,
+    ),
+    (
+        "LIQUID_VIBRANCY",
+        LIQUID_VIBRANCY_IDENTITY.0,
+        LIQUID_VIBRANCY_IDENTITY.1,
+    ),
+    (
+        "LIQUID_TAB_LIGHTING",
+        LIQUID_TAB_LIGHTING_IDENTITY.0,
+        LIQUID_TAB_LIGHTING_IDENTITY.1,
+    ),
+    (
+        "LIQUID_CONTROL_CONTENT",
+        LIQUID_CONTROL_CONTENT_IDENTITY.0,
+        LIQUID_CONTROL_CONTENT_IDENTITY.1,
+    ),
+    (
+        "LIQUID_FLOATING_LIGHTING",
+        LIQUID_FLOATING_LIGHTING_IDENTITY.0,
+        LIQUID_FLOATING_LIGHTING_IDENTITY.1,
+    ),
+    (
+        "GPU_TEXT_BRUSH_EFFECT",
+        GPU_TEXT_BRUSH_EFFECT_IDENTITY.0,
+        GPU_TEXT_BRUSH_EFFECT_IDENTITY.1,
+    ),
+];
+
+/// Returns the stable built-in runtime module name matching `(source_hash, source_len)`.
+pub const fn runtime_module_name(source_hash: u64, source_len: usize) -> Option<&'static str> {
+    let mut index = 0;
+    while index < RUNTIME_MODULE_IDENTITIES.len() {
+        let (name, hash, len) = RUNTIME_MODULE_IDENTITIES[index];
+        if hash == source_hash && len == source_len {
+            return Some(name);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Returns the stable built-in runtime module name matching `source_hash`.
+pub const fn runtime_module_name_by_hash(source_hash: u64) -> Option<&'static str> {
+    let mut index = 0;
+    while index < RUNTIME_MODULE_IDENTITIES.len() {
+        let (name, hash, _) = RUNTIME_MODULE_IDENTITIES[index];
+        if hash == source_hash {
+            return Some(name);
+        }
+        index += 1;
+    }
+    None
+}
+
 /// Changes whenever any framework WGSL file does, and with nothing else, so a
 /// cache of what a driver compiled from these shaders can tell its blob was
 /// filled by other ones.

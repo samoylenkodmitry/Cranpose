@@ -84,14 +84,11 @@ impl Default for GradientBlurProfile {
 /// WGSL implementation of a per-fragment Gaussian-style blur kernel.
 pub static GRADIENT_BLUR_WGSL: &str = runtime_shader_wgsl!("gradient_blur.wgsl");
 
-static GRADIENT_BLUR_SOURCE_HASH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-
 /// Reports whether `shader` uses the built-in gradient-blur WGSL program.
 pub fn is_gradient_blur_shader(shader: &RuntimeShader) -> bool {
-    crate::opaque_resting_glass::matches_shader_source(
+    crate::opaque_resting_glass::matches_shader_identity(
         shader,
-        GRADIENT_BLUR_WGSL,
-        &GRADIENT_BLUR_SOURCE_HASH,
+        crate::framework_shaders::GRADIENT_BLUR_IDENTITY,
     )
 }
 
@@ -103,6 +100,7 @@ fn build_gradient_blur_shader(
 ) -> RuntimeShader {
     let start_radius_px = start_radius_px.max(0.0);
     let end_radius_px = end_radius_px.max(0.0);
+    register_builtin_shader_once!(GRADIENT_BLUR_WGSL);
     let mut shader = RuntimeShader::new(GRADIENT_BLUR_WGSL);
     shader.set_position_independent(true);
     shader.set_float(0, start_radius_px);

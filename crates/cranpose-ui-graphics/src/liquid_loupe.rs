@@ -56,6 +56,7 @@ impl Default for LiquidLoupeSpec {
 pub fn liquid_loupe_effect(node_size: (f32, f32), spec: &LiquidLoupeSpec) -> RenderEffect {
     let (w, h) = (node_size.0.max(1.0), node_size.1.max(1.0));
     let activity = spec.activity.clamp(0.0, 1.0);
+    register_builtin_shader_once!(LIQUID_GLASS_WGSL);
     let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
     shader.set_float2(0, w, h);
     shader.set_float2(2, w * 0.5, h * 0.5);

@@ -27,6 +27,70 @@ impl ShaderPipelineCache {
             self.slot(key)
                 .for_draw(&self.recorder, self.factory.backend, || job.build());
         }
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        if self.factory.backend == wgpu::Backend::Gl && self.forced_hash == 0 {
+            self.build_first_screen_webgl_exact(records);
+        }
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    fn build_first_screen_webgl_exact(&mut self, records: &[&ShaderPipelineRecord]) {
+        for &record in records {
+            let key = super::PipelineKey {
+                source: record.source,
+                overrides: record.overrides,
+                forced: 0,
+            };
+            if self.pipelines.contains_key(&key) {
+                continue;
+            }
+            let Some(name) =
+                cranpose_ui_graphics::framework_shaders::runtime_module_name_by_hash(record.source)
+            else {
+                continue;
+            };
+            let constants: Vec<(&str, f64)> = record
+                .constants
+                .iter()
+                .map(|(n, v)| (n.as_str(), *v))
+                .collect();
+            let entries = (crate::render::FULLSCREEN_VS, "effect_fs");
+            let Some(program) = crate::first_screen_glsl::program(name, entries, &constants) else {
+                continue;
+            };
+            let label = format!(
+                "runtime-shader source={:016x} overrides={:016x} forced=0000000000000000 constants={}",
+                key.source,
+                key.overrides,
+                constants.len(),
+            );
+            let color = wgpu::ColorTargetState {
+                format: self.factory.format,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            };
+            let device = self.factory.device.clone();
+            let pipeline_cache = self.factory.pipeline_cache.clone();
+            let layout = self.factory.layout.clone();
+            let backend = self.factory.backend;
+            self.slot(key).for_draw(&self.recorder, backend, move || {
+                let exact_module =
+                    device.create_shader_module_glsl_templates(Some(name), program)?;
+                Some(crate::shared_shader::create_fullscreen_strip_pipeline(
+                    &device,
+                    pipeline_cache.as_ref(),
+                    &label,
+                    "RuntimeShader Effect Pipeline",
+                    &layout,
+                    crate::shared_shader::StripStages {
+                        vertex: (&exact_module, crate::render::FULLSCREEN_VS),
+                        fragment: (&exact_module, "effect_fs"),
+                        fragment_constants: &[],
+                    },
+                    (color, None),
+                ))
+            });
+        }
     }
 
     // Queues on the warm-up lane every recorded framework shader pipeline.

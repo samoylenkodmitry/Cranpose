@@ -49,6 +49,29 @@ macro_rules! runtime_shader_wgsl {
     };
 }
 
+// Compile-time `(hash, len)` identity of a runtime shader without referencing
+// its static `.rodata` bytes.
+macro_rules! runtime_shader_identity {
+    ($($name:literal),+ $(,)?) => {{
+        const TEXT: &str = concat!(
+            framework_wgsl!("runtime_shader_prelude.wgsl"),
+            $(framework_wgsl!($name)),+
+        );
+        (crate::runtime_shader_source_hash(TEXT), TEXT.len())
+    }};
+}
+
+// Registers a built-in WGSL source once on wasm32; compiles away on native.
+macro_rules! register_builtin_shader_once {
+    ($source:expr) => {{
+        #[cfg(target_arch = "wasm32")]
+        {
+            static REGISTERED: std::sync::Once = std::sync::Once::new();
+            REGISTERED.call_once(|| crate::register_runtime_shader_source($source));
+        }
+    }};
+}
+
 pub mod alpha_mask;
 mod blurred_edge_treatment;
 mod brush;
@@ -84,6 +107,7 @@ mod rare_list;
 mod record;
 pub mod render_effect;
 mod render_hash;
+pub mod runtime_shader_registry;
 mod runtime_shader_source;
 mod runtime_shader_uniforms;
 mod shader_warm_up;
@@ -147,6 +171,13 @@ pub use precompiled_shader::{
 pub use record::*;
 pub use render_effect::*;
 pub use render_hash::*;
+pub use runtime_shader_registry::{
+    PrecompiledVariantProvider, RuntimeGlslBinding, RuntimeGlslBlock, RuntimeGlslMacro,
+    RuntimeGlslMacroKind, RuntimeGlslStage, RuntimeGlslTemplate, RuntimeGlslTexture,
+    lookup_registered_gl_templates, lookup_registered_precompiled, register_runtime_gl_templates,
+    register_runtime_precompiled_provider, register_runtime_shader_source, register_web_gpu_shader,
+    registered_runtime_shader_sources,
+};
 pub use runtime_shader_source::{
     canonical_shader_overrides_hash, runtime_shader_overrides_hash, runtime_shader_source_hash,
 };

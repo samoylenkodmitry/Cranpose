@@ -95,6 +95,9 @@ pub(crate) fn lookup_precompiled_facts(
     if let Some(pre) = manifest_runtime_shaders::precompiled_variant(source_hash, 0) {
         return Some(from(&pre));
     }
+    if let Some(pre) = cranpose_ui_graphics::lookup_registered_precompiled(source_hash, 0) {
+        return Some(from(&pre));
+    }
     framework_runtime_shaders::precompiled_variant(source_hash, 0).map(|pre| from(&pre))
 }
 
@@ -120,6 +123,11 @@ pub(crate) fn lookup_precompiled(
         return Some(pre);
     }
     if let Some(pre) = manifest_runtime_shaders::precompiled_variant(source_hash, overrides_hash) {
+        return Some(Arc::new(pre));
+    }
+    if let Some(pre) =
+        cranpose_ui_graphics::lookup_registered_precompiled(source_hash, overrides_hash)
+    {
         return Some(Arc::new(pre));
     }
     framework_runtime_shaders::precompiled_variant(source_hash, overrides_hash).map(Arc::new)

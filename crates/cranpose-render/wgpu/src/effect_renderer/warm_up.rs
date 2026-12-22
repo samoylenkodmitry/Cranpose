@@ -3,7 +3,6 @@ use cranpose_ui_graphics::{BlendMode, RuntimeShader};
 use super::{
     BLUR_TILE_MODES, CompositeVariant, EffectRenderer,
     blur_pipelines::{BlurPipeline, blur_family},
-    framework_shader_sources,
 };
 use crate::{
     fixed_pipeline::{FixedPipeline, FixedPipelineJobFactory},
@@ -103,4 +102,18 @@ impl EffectRenderer {
             self.shader_cache.warm(shader);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn framework_shader_sources() -> impl Iterator<Item = &'static str> {
+    cranpose_ui_graphics::BUILTIN_RUNTIME_SHADER_SOURCES
+        .into_iter()
+        .chain([crate::pipeline::GPU_TEXT_BRUSH_EFFECT_SHADER])
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn framework_shader_sources() -> impl Iterator<Item = &'static str> {
+    cranpose_ui_graphics::registered_runtime_shader_sources()
+        .into_iter()
+        .chain([crate::pipeline::GPU_TEXT_BRUSH_EFFECT_SHADER])
 }

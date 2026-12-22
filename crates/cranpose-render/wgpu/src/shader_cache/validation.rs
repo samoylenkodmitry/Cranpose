@@ -12,67 +12,104 @@ pub(super) fn declared_override(text: &'static str, name: &str) -> Option<&'stat
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
-fn webgl_builtin_runtime_templates(
-    source: &str,
-) -> Option<(&'static str, &'static [wgpu::hal::GlslTemplate])> {
-    use cranpose_ui_graphics as ui;
+fn convert_registered_gl_templates(
+    templates: &'static [cranpose_ui_graphics::RuntimeGlslTemplate],
+) -> &'static [wgpu::hal::GlslTemplate] {
+    use cranpose_ui_graphics::{RuntimeGlslBinding, RuntimeGlslMacroKind, RuntimeGlslStage};
+    use wgpu::hal;
 
-    use crate::gl_templates;
-    [
-        (
-            "LIQUID_GLASS",
-            ui::LIQUID_GLASS_WGSL,
-            gl_templates::LIQUID_GLASS,
-        ),
-        (
-            "GRADIENT_BLUR",
-            ui::GRADIENT_BLUR_WGSL,
-            gl_templates::GRADIENT_BLUR,
-        ),
-        (
-            "GRADIENT_CUT_MASK",
-            ui::GRADIENT_CUT_MASK_WGSL,
-            gl_templates::GRADIENT_CUT_MASK,
-        ),
-        (
-            "ROUNDED_ALPHA_MASK",
-            ui::ROUNDED_ALPHA_MASK_WGSL,
-            gl_templates::ROUNDED_ALPHA_MASK,
-        ),
-        (
-            "GRADIENT_FADE_DST_OUT",
-            ui::GRADIENT_FADE_DST_OUT_WGSL,
-            gl_templates::GRADIENT_FADE_DST_OUT,
-        ),
-        (
-            "LIQUID_VIBRANCY",
-            ui::LIQUID_VIBRANCY_WGSL,
-            gl_templates::LIQUID_VIBRANCY,
-        ),
-        (
-            "LIQUID_TAB_LIGHTING",
-            ui::LIQUID_TAB_LIGHTING_WGSL,
-            gl_templates::LIQUID_TAB_LIGHTING,
-        ),
-        (
-            "LIQUID_CONTROL_CONTENT",
-            ui::LIQUID_CONTROL_CONTENT_WGSL,
-            gl_templates::LIQUID_CONTROL_CONTENT,
-        ),
-        (
-            "LIQUID_FLOATING_LIGHTING",
-            ui::LIQUID_FLOATING_LIGHTING_WGSL,
-            gl_templates::LIQUID_FLOATING_LIGHTING,
-        ),
-        (
+    let binding = |b: RuntimeGlslBinding| naga::ResourceBinding {
+        group: b.group,
+        binding: b.binding,
+    };
+    let converted: Vec<hal::GlslTemplate> = templates
+        .iter()
+        .map(|t| {
+            let macros: Vec<hal::GlslMacro> = t
+                .macros
+                .iter()
+                .map(|m| hal::GlslMacro {
+                    constant: m.constant,
+                    name: m.name,
+                    kind: match m.kind {
+                        RuntimeGlslMacroKind::Bool => hal::GlslMacroKind::Bool,
+                        RuntimeGlslMacroKind::Sint => hal::GlslMacroKind::Sint,
+                        RuntimeGlslMacroKind::Uint => hal::GlslMacroKind::Uint,
+                        RuntimeGlslMacroKind::Float => hal::GlslMacroKind::Float,
+                    },
+                })
+                .collect();
+            let blocks: Vec<hal::GlslBlock> = t
+                .blocks
+                .iter()
+                .map(|b| hal::GlslBlock {
+                    name: b.name,
+                    storage: b.storage,
+                    binding: binding(b.binding),
+                })
+                .collect();
+            let textures: Vec<hal::GlslTexture> = t
+                .textures
+                .iter()
+                .map(|tx| hal::GlslTexture {
+                    name: tx.name,
+                    storage: tx.storage,
+                    binding: binding(tx.binding),
+                    sampler: tx.sampler.map(binding),
+                })
+                .collect();
+            hal::GlslTemplate {
+                entry_point: t.entry_point,
+                stage: match t.stage {
+                    RuntimeGlslStage::Vertex => ShaderStage::Vertex,
+                    RuntimeGlslStage::Fragment => ShaderStage::Fragment,
+                },
+                glsl: t.glsl,
+                macros: macros.leak(),
+                blocks: blocks.leak(),
+                textures: textures.leak(),
+                varyings: t.varyings,
+                clip_distance_count: t.clip_distance_count,
+            }
+        })
+        .collect();
+    converted.leak()
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+fn webgl_builtin_runtime_templates(
+    source_hash: u64,
+    source_len: usize,
+) -> Option<(&'static str, &'static [wgpu::hal::GlslTemplate])> {
+    use std::sync::{Mutex, OnceLock, PoisonError};
+
+    use cranpose_ui_graphics::framework_shaders::GPU_TEXT_BRUSH_EFFECT_IDENTITY;
+
+    if (source_hash, source_len) == GPU_TEXT_BRUSH_EFFECT_IDENTITY {
+        return Some((
             "GPU_TEXT_BRUSH_EFFECT",
-            ui::framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL,
-            gl_templates::GPU_TEXT_BRUSH_EFFECT,
-        ),
-    ]
-    .into_iter()
-    .find(|&(_, wgsl, _)| wgsl == source)
-    .map(|(name, _, templates)| (name, templates))
+            crate::gl_templates::GPU_TEXT_BRUSH_EFFECT,
+        ));
+    }
+    type ConvertedCache = cranpose_ui_graphics::FxHashMap<
+        (u64, usize),
+        (&'static str, &'static [wgpu::hal::GlslTemplate]),
+    >;
+    static CACHE: OnceLock<Mutex<ConvertedCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Default::default()));
+    if let Some(&hit) = cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&(source_hash, source_len))
+    {
+        return Some(hit);
+    }
+    let (name, raw) =
+        cranpose_ui_graphics::lookup_registered_gl_templates(source_hash, source_len)?;
+    let converted = (name, convert_registered_gl_templates(raw));
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = *guard.entry((source_hash, source_len)).or_insert(converted);
+    Some(entry)
 }
 
 // What a runtime shader's module tells of the shader.
@@ -101,7 +138,7 @@ pub(super) fn create_runtime_shader_module(
 ) -> Option<RuntimeShaderModule> {
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     if backend == wgpu::Backend::Gl
-        && let Some((name, templates)) = webgl_builtin_runtime_templates(source)
+        && let Some((name, templates)) = webgl_builtin_runtime_templates(source_hash, source.len())
         && let Some(module) = device.create_shader_module_glsl_templates(Some(name), templates)
     {
         return Some(RuntimeShaderModule {
@@ -111,7 +148,11 @@ pub(super) fn create_runtime_shader_module(
         });
     }
     #[cfg(target_arch = "wasm32")]
-    if crate::effect_renderer::framework_shader_sources().any(|wgsl| wgsl == source) {
+    if let Some(builtin_name) =
+        cranpose_ui_graphics::framework_shaders::runtime_module_name(source_hash, source.len())
+    {
+        #[cfg(not(feature = "gl-templates"))]
+        drop(builtin_name);
         crate::render::pipeline_builds::record_runtime_module_fallback();
         return Some(RuntimeShaderModule {
             module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -120,7 +161,7 @@ pub(super) fn create_runtime_shader_module(
             }),
             facts: ModuleFacts::UNKNOWN,
             #[cfg(feature = "gl-templates")]
-            builtin_gl_name: None,
+            builtin_gl_name: Some(builtin_name),
         });
     }
     let (parsed, info, facts) = match validate_runtime_shader_with_info(source, backend) {

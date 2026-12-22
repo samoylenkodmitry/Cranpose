@@ -55,6 +55,15 @@ southeast-asian-line-breaks = ["cranpose-text/southeast-asian-line-breaks"]
 text-hyphenation = ["cranpose-text/hyphenation"]
 # `Hyphens.Auto` with the dictionaries of every language built in.
 text-hyphenation-embedded = ["text-hyphenation", "cranpose-text/hyphenation-embedded"]
+# On the web, build-time WebGL GLSL templates for UI modifier effects
+# (`gradient_blur`, `gradient_cut_mask`, `rounded_alpha_mask`,
+# `gradient_fade_dst_out`) registered on first use so apps that never call them
+# dead-strip them under LTO. Enabled by `cranpose-render-wgpu/gl-templates`.
+gl-templates = ["dep:cranpose-gl-templates", "dep:cranpose-ui-graphics"]
+
+[build-dependencies]
+cranpose-gl-templates = { workspace = true, optional = true }
+cranpose-ui-graphics = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Integration tests lay text out with Cranpose Test Mono.
