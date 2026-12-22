@@ -1,10 +1,30 @@
 // The Skjár subject: the native-canvas scenes, through Skjár's own Rust adapter
 // (bench/cranpose/adapter.rs at the revision build.sh pins), drawn with Skjár's
 // glyph atlas, picture stream, clips, retained caches, rotations and instanced
-// quads. It follows Skjár's bench/cranpose/main.odin (Copyright (c) 2026 Kieran
-// Hannigan t/a over|yonder tech, MIT licence) and adds what linux.py reads:
-// the window title PERF_TITLE names, a scale of 1 with SKJAR_SCALE_ONE, and
-// perf_data's own `PERF update` line, which FrameIndex writes, as the only one.
+// quads. This file is a modified copy of Skjár's bench/cranpose/main.odin. It
+// adds what linux.py reads: the window title PERF_TITLE names, a scale of 1
+// with SKJAR_SCALE_ONE, and perf_data's own `PERF update` line, which
+// FrameIndex writes, as the only one.
+//
+// Copyright (c) 2026 Kieran Hannigan t/a over|yonder tech
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
 package main
 
 import ui "packages:skjar"
@@ -31,10 +51,14 @@ foreign scenes {
 WIDTH :: 1280
 HEIGHT :: 820
 
+// A wrapped paragraph's lines are 1.4 em apart with the glyphs centred in
+// each, as the Parity rules and the other native-canvas painters set them; a
+// single line keeps the height below.
 Face :: struct {
-	font:              ui.Font,
-	block:             ui.Paragraph,
-	baseline, leading: f32,
+	font:                              ui.Font,
+	block:                             ui.Paragraph,
+	baseline, leading:                 f32,
+	paragraph_baseline, paragraph_gap: f32,
 }
 
 // The scene calls back synchronously on the main thread, and the Rust side
@@ -93,6 +117,8 @@ bake :: proc(root: string, scale, tile, density: f32) -> [dynamic]u8 {
 				f.leading = 1.17 * em
 			}
 			f.baseline = (f.leading - height) * 0.5 + f.font.ascent
+			f.paragraph_gap = 1.4 * em
+			f.paragraph_baseline = (f.paragraph_gap - height) * 0.5 + f.font.ascent
 		}
 	}
 	return atlas.pixels
@@ -169,7 +195,7 @@ sk_size :: proc "c" (s: [^]u8, n: int, em: f32, weight: u8, width: f32, result: 
 		result^ = {ui.measure_line(&f.font, value), f.leading}
 	} else {
 		f.block = ui.wrap(&ctx, value, width, &f.font)
-		result^ = {width, f32(f.block.count) * f.leading}
+		result^ = {width, f32(f.block.count) * f.paragraph_gap}
 	}
 }
 
@@ -185,15 +211,15 @@ sk_text :: proc "c" (
 ) {
 	context = host
 	f := face_at(em, weight)
-	base := y + f.baseline
 	if wrap {
 		// The chat measures each message before it paints it. Patchwork's
 		// changing paragraph comes with no measure, so it wraps here.
 		if !gauntlet do f.block = ui.wrap(&ctx, string(data[:n]), w, &f.font)
-		ui.paragraph(&ctx, x, &base, f.block, ink, f.leading, int(h / f.leading + 0.5))
+		base := y + f.paragraph_baseline
+		ui.paragraph(&ctx, x, &base, f.block, ink, f.paragraph_gap, int(h / f.paragraph_gap + 0.5))
 		return
 	}
-	ui.push_line(&ctx, &f.font, x, base, string(data[:n]), ink)
+	ui.push_line(&ctx, &f.font, x, y + f.baseline, string(data[:n]), ink)
 }
 
 @(export)

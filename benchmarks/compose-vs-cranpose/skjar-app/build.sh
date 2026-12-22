@@ -17,6 +17,10 @@ repo=$(cd "$here/../../.." && pwd)
 mkdir -p "${1:?usage: build.sh CACHE}"
 cache=$(cd "$1" && pwd)
 odin_tag=dev-2026-12
+# main.odin exports the sk_* procedures that bench/cranpose/adapter.rs calls at
+# this revision. They cross a C ABI, so an adapter of another revision whose
+# calls differ links and draws wrong with no error: a new revision brings
+# main.odin in step with its adapter.
 skjar_rev=b90ff06e9d24f6809529e678d8676af0720563ee
 
 # The llvm-config of the newest LLVM Odin builds against (17 to 22), or none,
