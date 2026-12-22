@@ -156,9 +156,9 @@ drain_and_exit() {
   draining=1
   set +m
   signal_child "$cancel_signal"
-  # Allow work_timeout.py its 5s grace + 5s kill wait (+1s integer SECONDS slack) to kill its session and log survivors.
-  grace_secs=5
-  if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then grace_secs=11; fi
+  # Allow work_timeout.py its grace + 5s kill wait (+1s integer SECONDS slack) to kill its session and log survivors.
+  grace_secs="${CRANPOSE_HOST_STOP_GRACE_SECS:-5}"
+  if [[ -n "${CRANPOSE_HOST_WORK_BUDGET_SECS:-}" ]]; then grace_secs=$((grace_secs + 6)); fi
   grace_end=$((SECONDS + grace_secs))
   kill_end=$((grace_end + 5))
   killed_group=0

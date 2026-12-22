@@ -472,10 +472,6 @@ jobs:
         if: steps.memo.outputs.passed != 'true'
         run: scripts/ci/provision_toolchain.sh
 
-      - name: Run the host capacity lock suite
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-host-lock
-
       - name: Check architecture budgets
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just budgets

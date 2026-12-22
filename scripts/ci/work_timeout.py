@@ -13,7 +13,7 @@ import sys
 import time
 from typing import Callable
 
-STOP_GRACE_SECS = 5.0
+STOP_GRACE_SECS = float(os.environ.get("CRANPOSE_HOST_STOP_GRACE_SECS") or 5)
 KILL_WAIT_SECS = 5.0
 POLL_INTERVAL_SECS = 0.05
 MAX_PROBE_SECS = 0.5
