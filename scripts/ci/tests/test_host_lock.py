@@ -871,18 +871,20 @@ class HostLockProcesses(unittest.TestCase):
             worker_pid = int(worker_pid_file.read_text().strip())
             if sig is not None and not cancel_after_timeout:
                 os.kill(wrapper.pid, sig)
+                started = time.monotonic()
                 time.sleep(0.15)
             else:
                 time.sleep(float(budget_secs) + 0.15)
             self.assertIsNone(wrapper.poll(), "wrapper exited while unresponsive grandchild ran")
             self.assertTrue(self.pid_is_live(worker_pid), "grandchild died before grace expired")
             self.assert_lock_held()
-            queued = self.start_queued_exclusive(queued_entered, max_wait=int(max_elapsed) + 2)
+            queued = self.start_queued_exclusive(queued_entered, max_wait=PATIENCE_SECS)
             time.sleep(0.1)
             self.assertFalse(queued_entered.exists(), "queued job started before SIGKILL stopped work")
             if cancel_after_timeout:
                 os.kill(wrapper.pid, sig)
-            out, _ = wrapper.communicate(timeout=max_elapsed)
+                started = time.monotonic()
+            out, _ = wrapper.communicate(timeout=PATIENCE_SECS)
             self.assertLess(time.monotonic() - started, max_elapsed, out)
             self.assertEqual(wrapper.returncode, 128 + int(sig) if sig is not None else 124, out)
             self.assertFalse(self.pid_is_live(worker_pid), "wrapper released lock while grandchild stayed live")
@@ -895,13 +897,13 @@ class HostLockProcesses(unittest.TestCase):
 
     def test_cancel_and_timeout_escalate_to_sigkill_for_signal_ignoring_grandchild(self):
         for name, budget, sig, limit, after_to, min_spent in (
-            # A budget shorter than two Python starts on a loaded host kills the
-            # launcher before its worker writes the ready file. A wrapper that
-            # ignored the budget would end its 5 s grace after 5.15 s.
-            ("cancel-term-budget-cap", "2.0", signal.SIGTERM, 5.0, False, 1.8),
-            ("cancel-int-budget-cap", "2.0", signal.SIGINT, 5.0, False, 1.8),
-            # The cleanup after a timeout would end after 7 s without the cancel.
-            ("cancel-during-timeout-cleanup", "2.0", signal.SIGTERM, 6.5, True, 1.8),
+            # The limit counts from the cancel. A wrapper that ignored the budget
+            # would end its 5 s grace after it. A budget shorter than two Python
+            # starts on a loaded host kills the launcher before its worker writes
+            # the ready file.
+            ("cancel-term-budget-cap", "2.0", signal.SIGTERM, 4.5, False, 1.8),
+            ("cancel-int-budget-cap", "2.0", signal.SIGINT, 4.5, False, 1.8),
+            ("cancel-during-timeout-cleanup", "2.0", signal.SIGTERM, 4.5, True, 1.8),
             ("cancel-term-no-budget", None, signal.SIGTERM, 9.0, False, 0.0),
             ("cancel-term-grace-cap", "30", signal.SIGTERM, 9.0, False, 0.0),
             ("timeout-term-grace-cap", "1.0", None, 9.0, False, 0.0),
@@ -966,7 +968,7 @@ class HostLockProcesses(unittest.TestCase):
         )
         fake_ps.chmod(0o755)
         try:
-            self.assert_unresponsive_grandchild_escalates("hang-ps", "2.0", signal.SIGTERM, max_elapsed=5.0)
+            self.assert_unresponsive_grandchild_escalates("hang-ps", "2.0", signal.SIGTERM, max_elapsed=4.5)
             rows = [tuple(map(int, line.split())) for line in ps_log.read_text().splitlines() if line.strip()]
             self.assertTrue(rows, "expected hanging ps probe to run")
             for pid, pgid in rows:
@@ -997,14 +999,13 @@ class HostLockProcesses(unittest.TestCase):
             "import ctypes, os, signal, subprocess, sys, time; from pathlib import Path\n"
             "assert ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0\n"
             "wrap, lim, lcode, wcode, att, wpid_f, info_f, unused_f, rdy_f = sys.argv[1:10]\n"
-            "t0 = time.monotonic()\n"
             "proc = subprocess.Popen([wrap, '--shared', sys.executable, '-c', lcode, att, wpid_f, "
             "wcode, info_f, unused_f, unused_f, rdy_f, str(int(signal.SIGTERM))], "
             "stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n"
             "while not Path(rdy_f).exists(): time.sleep(0.02)\n"
             "wpid, wpgid = map(int, Path(info_f).read_text().split())\n"
-            "os.kill(proc.pid, signal.SIGTERM)\n"
-            "out, _ = proc.communicate(timeout=float(lim))\n"
+            "os.kill(proc.pid, signal.SIGTERM); t0 = time.monotonic()\n"
+            "out, _ = proc.communicate()\n"
             "os.killpg(wpgid, 0); os.waitpid(wpid, 0)\n"
             "assert proc.returncode == 143 and time.monotonic() - t0 < float(lim), (proc.returncode, out)\n"
             "sys.stdout.write(out)\n"
@@ -1016,7 +1017,7 @@ class HostLockProcesses(unittest.TestCase):
             res = subprocess.run(
                 [sys.executable, "-c", subreaper_code, str(WRAPPER), str(timeout_secs),
                  launcher_code, worker_code, str(attempts), str(wpid_file), str(info), str(unused), str(ready)],
-                env=self.env, capture_output=True, text=True, timeout=timeout_secs + 5, check=False,
+                env=self.env, capture_output=True, text=True, timeout=PATIENCE_SECS, check=False,
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             queued = self.start_queued_exclusive(queued_entered, max_wait=3)
@@ -1029,7 +1030,7 @@ class HostLockProcesses(unittest.TestCase):
 
     def test_subreaper_ignores_zombie_and_logs_survivor_then_releases_lock(self):
         with self.subTest(case="unreaped-zombie-ignored"):
-            self.run_subreaper_cancel("zombie", "2.0", 5.0)
+            self.run_subreaper_cancel("zombie", "2.0", 4.5)
         with self.subTest(case="sigkill-survivor-logged-and-lock-released"):
             fake_ps = (
                 "#!{py}\nfrom pathlib import Path\n"
