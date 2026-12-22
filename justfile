@@ -682,6 +682,7 @@ ci-contract-gates:
     scripts/ci/cancel_young_main_runs_test.sh
     scripts/ci/nightly_should_run_test.sh
     scripts/ci/heavy_passed_test.sh
+    scripts/ci/rerun_unacquired_test.sh
     scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
