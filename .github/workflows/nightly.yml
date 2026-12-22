@@ -165,9 +165,14 @@ jobs:
       - name: Provision toolchain
         id: provision
         run: scripts/ci/provision_toolchain.sh
-      - name: Run workspace tests
+      - name: Run the workspace tests beside the core and UI feature tests
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test
+        # The tests of the core and UI features need no GPU. They fill the
+        # cores that the workspace's GPU tests leave idle.
+        run: |
+          scripts/ci/side_by_side.sh -- \
+            just test-features-ui -- \
+            just test
       - name: Test the wgpu fork's Metal backend when forks/ changed
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just test-forks
@@ -212,26 +217,6 @@ jobs:
             just effect-launch-gate target/effect-launch --metal-cache cold
             just effect-launch-gate target/effect-launch-warm --platform macos-metal-warm --metal-cache warm
           '
-
-  feature-tests-ui-mac:
-    name: feature tests, core and UI (mac)
-    needs: decide
-    if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'feature tests, core and UI (mac)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Provision toolchain
-        id: provision
-        run: scripts/ci/provision_toolchain.sh
-      - name: Run core and UI feature permutations
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-features-ui
 
   feature-tests-platform-mac:
     name: feature tests, platform and IDE (mac)

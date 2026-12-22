@@ -181,10 +181,9 @@ optional_backend_features := "desktop,renderer-wgpu,camera-desktop,robot,audio-d
 
 # Portable checks for the experimental watchOS runtime and packager.
 test-watchos:
-    cargo test -p cranpose-render-pixels
-    cargo test -p cranpose --no-default-features --features watchos,embedded-default-font --test integration -- --test-threads=1
-    cargo test -p cranpose --no-default-features --features watchos,embedded-default-font,video --test integration -- --test-threads=1
-    cargo test -p cranpose --no-default-features --features framebuffer,embedded-default-font,cranpose-core/fixed-hash-seed --test framebuffer_memory
+    cargo test --profile ci -p cranpose --no-default-features --features watchos,embedded-default-font --test integration -- --test-threads=1
+    cargo test --profile ci -p cranpose --no-default-features --features watchos,embedded-default-font,video --test integration -- --test-threads=1
+    cargo test --profile ci -p cranpose --no-default-features --features framebuffer,embedded-default-font,cranpose-core/fixed-hash-seed --test framebuffer_memory
     cargo clippy -p cranpose --no-default-features --features watchos,embedded-default-font,video --all-targets -- -D warnings
     python3 -m unittest discover -s crates/cranpose/watchos/tests -v
 
@@ -928,9 +927,18 @@ hooks:
 # silently never executes while the gate reports one failure. The same shape as
 # a step that stops its job -- one problem hides the rest, and the fix costs a
 # full second run to find the second one.
+#
+# On a Mac the GPU tests run one at a time (.config/nextest.toml) and leave the
+# other cores idle for minutes, so what needs no GPU builds and runs beside
+# the workspace's tests. `launch_counting` draws: only its build runs there.
 test: _disk-guard
-    cargo nextest run --cargo-profile ci --workspace --no-fail-fast
+    scripts/ci/side_by_side.sh -- \
+        just _test-beside-gpu -- \
+        cargo nextest run --cargo-profile ci --workspace --no-fail-fast
     cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-fail-fast
+
+_test-beside-gpu:
+    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-run
     scripts/ci/side_by_side.sh -- \
         cargo test --profile ci --workspace --exclude desktop-app-platform --doc -- \
         cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast

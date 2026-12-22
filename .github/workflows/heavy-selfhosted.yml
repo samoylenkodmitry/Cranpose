@@ -72,9 +72,14 @@ jobs:
         if: steps.memo.outputs.passed != 'true'
         run: scripts/ci/provision_toolchain.sh
 
-      - name: Run workspace tests
+      - name: Run the workspace tests beside the core and UI feature tests
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test
+        # The tests of the core and UI features need no GPU. They fill the
+        # cores that the workspace's GPU tests leave idle.
+        run: |
+          scripts/ci/side_by_side.sh -- \
+            just test-features-ui -- \
+            just test
 
       - name: Test the wgpu fork's Metal backend when forks/ changed
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
@@ -126,41 +131,6 @@ jobs:
       - name: Run the slot-table Criterion smoke
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just bench-smoke
-
-      - name: Remember that this tree passed
-        if: ${{ success() && steps.memo.outputs.passed != 'true' }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
-
-  feature-tests-ui-mac:
-    name: feature tests, core and UI (mac)
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
-    timeout-minutes: 65
-    env:
-      CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Skip work this exact tree already passed
-        id: memo
-        if: github.run_attempt == 1
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
-
-      - name: Provision toolchain
-        id: provision
-        if: steps.memo.outputs.passed != 'true'
-        run: scripts/ci/provision_toolchain.sh
-
-      - name: Run core and UI feature permutations
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just test-features-ui
 
       - name: Remember that this tree passed
         if: ${{ success() && steps.memo.outputs.passed != 'true' }}
