@@ -1029,6 +1029,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     #!/usr/bin/env bash
     set -euo pipefail
     scripts/ci/in_parallel.py --jobs 6 <<'COMMANDS'
+    python3 scripts/ci/tests/test_host_lock.py
     python3 scripts/ci/tests/test_rustup_lock.py
     python3 scripts/ci/tests/test_wasm_feature_floor.py
     python3 scripts/ci/tests/test_side_by_side.py
@@ -1098,12 +1099,11 @@ test-shell-helpers: _benchmark-python ci-contract-gates
 # measurement runs, and the turnstile that keeps a stream of builds from
 # starving that measurement. It drives the real scripts against a private
 # lock pair under a scratch directory, so a run here cannot disturb -- or be
-# disturbed by -- a job actually holding the machine's lock. Needs flock(1):
-# on macOS the wrapper runs unlocked, and the lock cases say they skipped.
+# disturbed by -- a job actually holding the machine's lock.
 
-# The host capacity lock's own suite.
+# The host capacity lock's own suite; `test-shell-helpers` runs it too.
 test-host-lock:
-    scripts/ci/with_host_lock_test.sh
+    python3 scripts/ci/tests/test_host_lock.py
 
 # Every `just <recipe>` this repo's rust.yml invokes, checked against `ci`
 # and `ci-full`'s own dependency graph in this file. `clippy-wasm` reached

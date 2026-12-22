@@ -679,7 +679,7 @@ wait_for_host_capacity() {
 # takes creating, deleting and locking these exact files while real CI jobs on
 # the same machine are holding them, which is how the fix was verified and is
 # not a thing to repeat. The two overrides point a test at a private pair
-# instead; scripts/ci/with_host_lock_test.sh is the only caller that sets them,
+# instead; scripts/ci/tests/test_host_lock.py is the only caller that sets them,
 # so every real build and measurement still meets on the defaults.
 readonly HOST_CAPACITY_LOCK_FILE="${CRANPOSE_HOST_LOCK_FILE:-/tmp/cranpose-host-capacity.lock}"
 readonly HOST_CAPACITY_TURNSTILE_FILE="${CRANPOSE_HOST_LOCK_TURNSTILE_FILE:-/tmp/cranpose-host-capacity.turnstile.lock}"
