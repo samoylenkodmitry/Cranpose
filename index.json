@@ -313528,7 +313528,8 @@
        "xilem": 16.9,
        "zgui": 27.9
       },
-      "missing": {}
+      "missing": {},
+      "folder": "pictures/2026-12-22-frameworks-548494956-12th-Gen-Intel-Core-i5-12400-\u00b7-Intel(R)-UHD-Graphics-730-(ADL-S-GT1)-\u00b7-Linux/gauntlet"
      },
      "starts": {
       "first": {
@@ -314376,7 +314377,8 @@
       "missing": {
        "flutter": "it did not reach frame 10 in 30 s",
        "fyne": "it did not reach frame 10 in 30 s"
-      }
+      },
+      "folder": "pictures/2026-12-22-frameworks-548494956-12th-Gen-Intel-Core-i5-12400-\u00b7-Intel(R)-UHD-Graphics-730-(ADL-S-GT1)-\u00b7-Linux/wall"
      },
      "starts": {
       "first": {
@@ -315184,7 +315186,8 @@
        "xilem": 17.9,
        "zgui": 10.5
       },
-      "missing": {}
+      "missing": {},
+      "folder": "pictures/2026-12-22-frameworks-548494956-12th-Gen-Intel-Core-i5-12400-\u00b7-Intel(R)-UHD-Graphics-730-(ADL-S-GT1)-\u00b7-Linux/patchwork"
      },
      "starts": {
       "first": {
