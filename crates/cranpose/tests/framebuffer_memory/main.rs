@@ -51,6 +51,9 @@ const BAR_BOUND: isize = 4 * 1024;
 // drew once: lists that grew once, the reach of each item and the areas a
 // frame changes, 16 bytes a bar each. The 200 bars themselves hold about
 // 65 KB, so a copy of what the canvas draws holds several times this.
+// `just test-watchos` builds this test with `cranpose-core/fixed-hash-seed`:
+// a 32-bit target hashes with no seed, and a random one moves when a table
+// grows by more than the bound leaves.
 const REDRAW_BOUND: isize = 12 * 1024;
 
 fn run(framebuffer: &mut Framebuffer, frames: Range<u64>, pixels: &mut [u8]) {
