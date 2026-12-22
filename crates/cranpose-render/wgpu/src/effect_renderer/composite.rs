@@ -22,6 +22,12 @@ pub(super) enum CompositeMask {
     Rounded,
 }
 
+impl CompositeMask {
+    pub(super) fn rounded(masked: bool) -> Self {
+        if masked { Self::Rounded } else { Self::None }
+    }
+}
+
 // Whether a blit samples nearest texels through no mask, which its own
 // specialized pipeline draws. On WebGL2, the general blit already returns
 // before the mask when unmasked, so one program serves both masked and
@@ -105,11 +111,7 @@ impl EffectRenderer {
                 unmasked_nearest(
                     self.adapter_backend,
                     sample_mode,
-                    if masked {
-                        CompositeMask::Rounded
-                    } else {
-                        CompositeMask::None
-                    },
+                    CompositeMask::rounded(masked),
                 ),
                 PassDepth::Off,
             ),

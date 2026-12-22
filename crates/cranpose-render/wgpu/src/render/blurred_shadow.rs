@@ -133,6 +133,12 @@ impl GpuRenderer {
             (pixel_radius, pixel_radius),
             &mut |pending| missing.push(pending),
         ) {
+            self.await_shadow_blits(
+                shadow,
+                (source_device.width, source_device.height),
+                (pixel_radius, root_scale),
+                &mut |pending| missing.push(pending),
+            );
             self.pipelines
                 .note_placeholder_deps(&self.frame_stats, &missing);
             return None;
@@ -168,6 +174,32 @@ impl GpuRenderer {
         self.frame_txn
             .stage_shadow_insert(key, Rc::clone(&source), owner, pixels);
         Some((source, false, content))
+    }
+
+    // Awaits the blits that `resolve_blurred_shadow` and `blur_shadow_surface`
+    // draw a left-out shadow's blur with: a bilinear one from its scratch size,
+    // and one of whole texels for a result of the surface's `size`.
+    #[inline(never)]
+    fn await_shadow_blits(
+        &self,
+        shadow: &ShadowDraw,
+        size: (u32, u32),
+        (pixel_radius, root_scale): (f32, f32),
+        missing: &mut impl FnMut(crate::pending_pipelines::PendingPipeline),
+    ) {
+        let mask = shadow_composite_mask(shadow, shadow_anchor(shadow), root_scale);
+        let scratch =
+            crate::effect_renderer::blur_scratch_size(pixel_radius, pixel_radius, size.0, size.1);
+        if scratch != size {
+            let mode = CompositeSampleMode::Linear;
+            self.effect_renderer
+                .await_result_blit(&self.device, mode, mask, missing);
+        }
+        if scratch == size || shadow.post_blur_cutouts.is_some() {
+            let mode = CompositeSampleMode::Nearest;
+            self.effect_renderer
+                .await_result_blit(&self.device, mode, mask, missing);
+        }
     }
 
     #[inline(never)]

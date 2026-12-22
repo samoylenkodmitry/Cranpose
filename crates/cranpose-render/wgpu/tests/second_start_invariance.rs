@@ -9,9 +9,9 @@ use cranpose_render_wgpu::{
     CompileHoldGuard, pipelines_created, shader_stages_folded, spirv_cache_hits,
 };
 use cranpose_ui_graphics::{
-    Brush, Color, CompositingStrategy, CornerRadii, DrawPrimitive, GraphicsLayer,
-    RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RuntimeShader, ShaderPlaceholder, Size,
-    Stroke,
+    BlendMode, Brush, Color, CompositingStrategy, CornerRadii, DrawPrimitive, GraphicsLayer,
+    LayerShape, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RoundedCornerShape, RuntimeShader,
+    ShaderPlaceholder, ShadowPrimitive, Size, Stroke,
 };
 
 use crate::{
@@ -771,6 +771,90 @@ fn atomic_swap_in_prevents_partial_intermediate_frames_across_multiple_shaders()
         &settled.pixels,
         &expected.pixels,
     );
+}
+
+fn blurred_backdrop(shape: LayerShape) -> RenderNode {
+    let bounds = Rect::from_size(Size::new(160.0, 90.0));
+    RenderNode::Layer(Box::new(shared_test_support::layer_node(
+        bounds,
+        ProjectiveTransform::translation(20.0, 24.0),
+        GraphicsLayer {
+            backdrop_effect: Some(RenderEffect::blur(4.0)),
+            shape,
+            clip: true,
+            ..GraphicsLayer::default()
+        },
+        vec![support::solid_rect(bounds, Color(1.0, 1.0, 1.0, 0.15))],
+    )))
+}
+
+fn wide_drop_shadow(cutout: bool) -> RenderNode {
+    let shape = Box::new(DrawPrimitive::Rect {
+        rect: Rect {
+            x: 90.0,
+            y: 90.0,
+            width: 140.0,
+            height: 80.0,
+        },
+        brush: Brush::solid(Color(0.0, 0.0, 0.0, 0.8)),
+        stroke: None,
+    });
+    support::draw_node(
+        DrawPrimitive::Shadow(ShadowPrimitive::Drop {
+            cutout: cutout.then(|| shape.clone()),
+            shape,
+            blur_radius: 24.0,
+            blend_mode: BlendMode::SrcOver,
+        }),
+        None,
+    )
+}
+
+// A launch leaves an effect out while its blur compiles. The blit that draws the
+// blur's result lands with it, so the next frame draws the effect whole and no
+// further frame redraws the scene.
+#[test]
+fn a_left_out_blur_is_drawn_whole_by_the_frame_after_it_lands() {
+    let _lock = support::gpu_test_lock();
+    let rounded = LayerShape::Rounded(RoundedCornerShape::uniform(12.0));
+    for (label, left_out) in [
+        ("backdrop", blurred_backdrop(LayerShape::Rectangle)),
+        ("rounded backdrop", blurred_backdrop(rounded)),
+        ("wide shadow", wide_drop_shadow(false)),
+        ("wide shadow around its shape", wide_drop_shadow(true)),
+    ] {
+        let mut children = support::striped_page(WIDTH, HEIGHT);
+        children.push(left_out);
+        let scene = support::page_graph(WIDTH, HEIGHT, children);
+        let device = device_for_mode(false, "left-out-blur");
+        let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
+
+        let hold = CompileHoldGuard::install();
+        let _frame0 = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
+        let stats0 = renderer.last_frame_stats().expect("frame 0 stats");
+        assert_eq!(
+            stats0.blur_passes, 0,
+            "{label}: Frame 0 must leave the blur out: {stats0:?}"
+        );
+        drop(hold);
+        support::wait_for_background_compiler_idle();
+
+        let _frame1 = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
+        let stats1 = renderer.last_frame_stats().expect("frame 1 stats");
+        drop(renderer);
+        assert!(
+            stats1.blur_passes > 0,
+            "{label}: Frame 1 must draw the blur: {stats1:?}"
+        );
+        // A general shape pipeline may still draw for its specialization: its
+        // pixels are final, and only these stand-ins redraw the scene.
+        let redrawn_stand_ins = (
+            stats1.placeholder_draws,
+            stats1.instant_draws,
+            stats1.kept_stand_in_pixels,
+        );
+        assert_eq!(redrawn_stand_ins, (0, 0, 0), "{label}: {stats1:?}");
+    }
 }
 
 // Fresh installs and updated builds stay `Cold`: when background compiles are
