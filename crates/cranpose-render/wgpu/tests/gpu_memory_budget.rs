@@ -403,8 +403,11 @@ fn oversized_frame_buffers_reclaim_after_startup_spike() {
             r.render_swapchain_image_for_tests(&texture, &view, frame % 2, 2, false)
         })
         .expect("draw small frame");
+        // A surface paces its frames, but nothing paces those drawn into a
+        // texture: on a loaded host they run ahead of the GPU, and each frame
+        // in flight holds a staging chunk.
+        let _poll = device.poll(wgpu::PollType::wait_indefinitely());
     }
-    let _poll = device.poll(wgpu::PollType::wait_indefinitely());
     // One settled frame after the GPU drains ensures any oversized mapped
     // generation whose `map_async` completed during the poll is collected
     // and pruned before reading the allocator report.
@@ -433,8 +436,10 @@ fn oversized_frame_buffers_reclaim_after_startup_spike() {
     drop(renderer);
 
     if let (Some(spike_bytes), Some(steady_bytes)) = (after_spike, after_steady) {
+        // The first frame's offscreen target goes by itself, so a smaller sum
+        // alone does not show that a buffer shrank.
         assert!(
-            steady_bytes < spike_bytes,
+            steady_bytes < spike_bytes / 2,
             "steady frames after a startup spike must reclaim oversized GPU buffers (spike={spike_bytes} steady={steady_bytes})"
         );
     }
