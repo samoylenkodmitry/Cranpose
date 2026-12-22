@@ -113,7 +113,7 @@ pub fn first_screen_stages((width, height): (u32, u32), canvas: &str) -> String 
     };
     let mut lines = String::with_capacity(listed.len() * 2);
     for line in listed.lines() {
-        let _ = writeln!(lines, "{width}x{height}|{canvas}|{line}");
+        let _: std::fmt::Result = writeln!(lines, "{width}x{height}|{canvas}|{line}");
     }
     lines
 }
