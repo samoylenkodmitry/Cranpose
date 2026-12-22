@@ -46,59 +46,46 @@ toolchains:
 # rustfmt.toml sets unstable import options, so formatting is the one gate that
 # runs on nightly rather than on the pinned stable.
 
-# Format the workspace and the benchmark apps, each its own workspace.
-fmt:
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --all
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --all --manifest-path apps/isolated-demo/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path apps/esp32-demo/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/esp32/slint-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/egui-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/slint-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/iced-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/gpui-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/tauri-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/dioxus-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/xilem-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/rune-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/bui-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/ferro-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/zgui-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/floem-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/freya-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/vizia-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/makepad-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/compose-vs-cranpose/skjar-app/scenes/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/layout-parity/cranpose-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --manifest-path benchmarks/shopbench/Cargo.toml
+# Format the workspace and the benchmark apps, each its own workspace. One at a
+# time: some share source files.
+fmt: (_fmt "1")
 
 # Verify formatting without touching the tree. This is the CI gate.
-fmt-check:
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --all --check
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --all --check --manifest-path apps/isolated-demo/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path apps/esp32-demo/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/esp32/slint-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/egui-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/slint-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/iced-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/gpui-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/tauri-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/dioxus-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/xilem-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/rune-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/bui-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/ferro-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/zgui-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/floem-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/freya-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/vizia-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/makepad-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/compose-vs-cranpose/skjar-app/scenes/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/layout-parity/cranpose-app/Cargo.toml
-    RUSTUP_TOOLCHAIN={{nightly}} cargo fmt --check --manifest-path benchmarks/shopbench/Cargo.toml
+fmt-check: (_fmt "6" "--check")
+
+_fmt jobs *check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {
+        echo "cargo fmt --all {{check}}"
+        echo "cargo fmt --all {{check}} --manifest-path apps/isolated-demo/Cargo.toml"
+        for app in \
+            apps/esp32-demo \
+            benchmarks/esp32/slint-app \
+            benchmarks/compose-vs-cranpose/cranpose-app \
+            benchmarks/compose-vs-cranpose/perf-data \
+            benchmarks/compose-vs-cranpose/egui-app \
+            benchmarks/compose-vs-cranpose/slint-app \
+            benchmarks/compose-vs-cranpose/iced-app \
+            benchmarks/compose-vs-cranpose/gpui-app \
+            benchmarks/compose-vs-cranpose/tauri-app \
+            benchmarks/compose-vs-cranpose/dioxus-app \
+            benchmarks/compose-vs-cranpose/xilem-app \
+            benchmarks/compose-vs-cranpose/rune-app \
+            benchmarks/compose-vs-cranpose/bui-app \
+            benchmarks/compose-vs-cranpose/ferro-app \
+            benchmarks/compose-vs-cranpose/zgui-app \
+            benchmarks/compose-vs-cranpose/floem-app \
+            benchmarks/compose-vs-cranpose/freya-app \
+            benchmarks/compose-vs-cranpose/vizia-app \
+            benchmarks/compose-vs-cranpose/makepad-app \
+            benchmarks/compose-vs-cranpose/skjar-app/scenes \
+            benchmarks/layout-parity/cranpose-app \
+            benchmarks/shopbench
+        do
+            echo "cargo fmt {{check}} --manifest-path $app/Cargo.toml"
+        done
+    } | RUSTUP_TOOLCHAIN={{nightly}} scripts/ci/in_parallel.py --jobs {{jobs}}
 
 # --- lint ------------------------------------------------------------------
 
