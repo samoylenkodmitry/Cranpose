@@ -1,7 +1,10 @@
 use std::cell::Cell;
 
 pub(super) fn demo_random_u32() -> u32 {
-    #[cfg(not(target_os = "zkvm"))]
+    #[cfg(not(any(
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    )))]
     {
         let mut buf = [0u8; 4];
         match getrandom::fill(&mut buf) {
@@ -9,7 +12,10 @@ pub(super) fn demo_random_u32() -> u32 {
             Err(_) => fallback_demo_random_u32(),
         }
     }
-    #[cfg(target_os = "zkvm")]
+    #[cfg(any(
+        target_os = "zkvm",
+        all(target_os = "hermit", target_vendor = "cranos")
+    ))]
     {
         fallback_demo_random_u32()
     }

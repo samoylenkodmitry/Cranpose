@@ -10,7 +10,7 @@ mod anv_fast_clear;
     not(target_vendor = "apple"),
     not(target_os = "windows"),
     not(target_os = "android"),
-    not(target_os = "zkvm")
+    not(cranos_target)
 ))]
 mod anv_hal;
 mod apple_pool;

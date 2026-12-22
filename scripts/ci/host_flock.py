@@ -33,15 +33,25 @@ def acquire_fd(fd, operation, *, nonblocking=False, wait_seconds=None):
         time.sleep(min(0.05, remaining))
 
 
-@contextlib.contextmanager
 def exclusive_lock(max_wait_seconds=None):
+    """The machine alone: for a measurement."""
+    return _capacity_lock("exclusive", max_wait_seconds)
+
+
+def shared_lock(max_wait_seconds=None):
+    """Beside builds, never beside a measurement: for work that takes cores."""
+    return _capacity_lock("shared", max_wait_seconds)
+
+
+@contextlib.contextmanager
+def _capacity_lock(mode, max_wait_seconds):
     import fcntl
 
     lock_path = os.environ.get("CRANPOSE_HOST_LOCK_FILE") or DEFAULT_LOCK_FILE
     held = os.environ.get("CRANPOSE_HOST_LOCK_HELD")
     held_file = os.environ.get("CRANPOSE_HOST_LOCK_HELD_FILE")
     same_lock_file = not held_file or held_file == lock_path
-    if same_lock_file and held == "exclusive":
+    if same_lock_file and held in ("exclusive", mode):
         yield
         return
     if same_lock_file and held == "shared":
@@ -64,11 +74,16 @@ def exclusive_lock(max_wait_seconds=None):
             raise TimeoutError(
                 f"host lock: gave up waiting for turnstile {turnstile_path} after {max_wait_seconds:.0f}s"
             )
+        # Only a measurement keeps the turnstile while it waits: builds queue
+        # behind it there, so a stream of them cannot starve it.
+        if mode == "shared":
+            turnstile.close()
         lock = open(lock_path, "a")
+        operation = fcntl.LOCK_EX if mode == "exclusive" else fcntl.LOCK_SH
         remaining = max(0.0, deadline - time.monotonic())
-        if not acquire_fd(lock.fileno(), fcntl.LOCK_EX, wait_seconds=remaining):
+        if not acquire_fd(lock.fileno(), operation, wait_seconds=remaining):
             raise TimeoutError(
-                f"host lock: gave up waiting for exclusive lock {lock_path} after {max_wait_seconds:.0f}s"
+                f"host lock: gave up waiting for {mode} lock {lock_path} after {max_wait_seconds:.0f}s"
             )
     except BaseException:
         if lock is not None:
@@ -76,10 +91,10 @@ def exclusive_lock(max_wait_seconds=None):
         turnstile.close()
         raise
 
-    # Release the turnstile once the exclusive lock is held so waiting readers
+    # Release the turnstile once the lock is held so waiting readers
     # queue on the capacity lock and pass when this leg releases it.
     turnstile.close()
-    os.environ["CRANPOSE_HOST_LOCK_HELD"] = "exclusive"
+    os.environ["CRANPOSE_HOST_LOCK_HELD"] = mode
     os.environ["CRANPOSE_HOST_LOCK_HELD_FILE"] = lock_path
     try:
         yield

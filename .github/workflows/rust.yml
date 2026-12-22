@@ -1,9 +1,11 @@
 name: Rust
 
-# Fleet-only CI: every job runs on the repo's self-hosted Linux runners.
+# Fleet-only CI: every job runs on the repo's self-hosted runners.
 # Every pull_request job rejects fork heads before allocating a runner.
 #
-# Pull request lane (Linux only, seven jobs):
+# Pull request lane, seven jobs. The three wasm jobs run on `cranpose-wasm`
+# runners, macm3's: a wasm build is the same on every host, and samarch-1 has
+# the one Linux GPU. Every other job runs on samarch-1.
 #   - `lint + gates`: format, versions, typos, quality/budget/contract gates
 #   - `clippy + docs (linux)`: Linux workspace clippy and docs
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
@@ -16,8 +18,8 @@ name: Rust
 # heavy-selfhosted.yml (main after a merge, opt-in `ci-full` PR label, or
 # workflow_dispatch) and in nightly.yml.
 #
-# Every job uses `tree_memo.sh` so a merge to main that keeps the pull
-# request's exact tree skips repeating work this host already passed.
+# Every job but the two wasm builds uses `tree_memo.sh` so a merge to main that
+# keeps the pull request's exact tree skips work its host already passed.
 #
 # Shell steps take the host capacity lock in shared mode and enforce a
 # 20-minute work budget (`CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"`) after the
@@ -34,10 +36,12 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces the older run on both pull requests and main.
+# A newer push replaces the older run of a pull request. A run on main
+# finishes, and only the newest merge waits behind it: merges that came faster
+# than a run left main without a verdict for a day.
 concurrency:
   group: rust-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # The self-hosted runners' git config may enable core.fsmonitor; CI runs
@@ -54,8 +58,6 @@ jobs:
   lint:
     name: lint + gates
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Needs no GPU and no Emscripten, so it also takes samarch's overflow
-    # runner beside samarch-1's two.
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
     defaults:
@@ -166,7 +168,6 @@ jobs:
   clippy-linux:
     name: clippy + docs (linux)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    # Needs no GPU and no Emscripten, so samarch's overflow runner can take it.
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
     defaults:
@@ -250,8 +251,12 @@ jobs:
   wasm-checks:
     name: wasm clippy + emscripten
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: cranpose-wasm
     timeout-minutes: 65
+    env:
+      # macm3 runs four jobs at once on 12 cores and 36 GB: at full width they
+      # took 7 GB of its swap.
+      CARGO_BUILD_JOBS: "6"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -295,10 +300,10 @@ jobs:
   wasm-gpu:
     name: wasm build (gpu)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: cranpose-wasm
     timeout-minutes: 65
-    outputs:
-      memo_passed: ${{ steps.memo.outputs.passed }}
+    env:
+      CARGO_BUILD_JOBS: "6"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -308,14 +313,6 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # `web checks` packages the GPU and CPU bundles together and skips only
-      # when both builds skip, so both check all three markers.
-      - name: Skip work this exact tree already passed
-        id: memo
-        if: github.run_attempt == 1
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/wasm-gpu" "${{ github.workflow }}/wasm-cpu" "${{ github.workflow }}/web-checks"
-
       - name: Detect a docs-only change
         id: changes
         shell: bash --noprofile --norc -eo pipefail {0}
@@ -323,7 +320,7 @@ jobs:
 
       - name: Provision toolchain
         id: provision
-        if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
+        if: steps.changes.outputs.docs_only != 'true'
         run: |
           scripts/ci/provision_toolchain.sh
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
@@ -331,41 +328,39 @@ jobs:
           wasm-opt --version || echo "no system binaryen; wasm-pack supplies its own"
 
       - name: Build GPU web demo
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just web gpu
 
       - name: Check the GPU web demo's wasm size
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just web-size-budget gpu
 
       - name: Check the GPU web demo's wasm features
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just wasm-feature-floor apps/desktop-demo/pkg/desktop_app_bg.wasm
 
       - name: Check the GPU web demo ships its first-screen GLSL
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: ls apps/desktop-demo/pkg/first_screen_glsl.txt
 
       - name: Keep the GPU web bundle for `web checks`
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: web-demo-gpu
           path: apps/desktop-demo/pkg
           retention-days: 3
 
-      - name: Remember that this tree passed
-        if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
-
   wasm-cpu:
     name: wasm build (cpu)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, cranpose-heavy]
+    runs-on: cranpose-wasm
     timeout-minutes: 65
-    outputs:
-      memo_passed: ${{ steps.memo.outputs.passed }}
+    env:
+      CARGO_BUILD_JOBS: "6"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -375,12 +370,6 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Skip work this exact tree already passed
-        id: memo
-        if: github.run_attempt == 1
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/wasm-gpu" "${{ github.workflow }}/wasm-cpu" "${{ github.workflow }}/web-checks"
-
       - name: Detect a docs-only change
         id: changes
         shell: bash --noprofile --norc -eo pipefail {0}
@@ -388,7 +377,7 @@ jobs:
 
       - name: Provision toolchain
         id: provision
-        if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
+        if: steps.changes.outputs.docs_only != 'true'
         run: |
           scripts/ci/provision_toolchain.sh
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
@@ -396,29 +385,26 @@ jobs:
           wasm-opt --version || echo "no system binaryen; wasm-pack supplies its own"
 
       - name: Build CPU fallback web demo
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just web cpu
 
       - name: Check the CPU web demo's wasm size
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just web-size-budget cpu
 
       - name: Check the CPU web demo's wasm features
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
         run: just wasm-feature-floor apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm
 
       - name: Keep the CPU web bundle for `web checks`
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: web-demo-cpu
           path: apps/desktop-demo/pkg/cpu
           retention-days: 3
-
-      - name: Remember that this tree passed
-        if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
 
   web-checks:
     name: web checks
@@ -437,11 +423,11 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # This job skips only when both wasm builds skipped.
       - name: Skip work this exact tree already passed
         id: memo
+        if: github.run_attempt == 1
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: echo "passed=${{ needs.wasm-gpu.outputs.memo_passed == 'true' && needs.wasm-cpu.outputs.memo_passed == 'true' }}" >> "$GITHUB_OUTPUT"
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
 
       - name: Detect a docs-only change
         id: changes

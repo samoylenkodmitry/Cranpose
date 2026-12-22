@@ -1247,6 +1247,24 @@ pub(crate) fn pause(wait: Duration) {
     std::thread::sleep(wait);
 }
 
+// Shows the drawn scene again until the renderer asks for no more frames, as
+// an idle window does while the GPU answers its kept-pixel read-backs. The
+// answer takes as long as the machine is busy, so only the deadline bounds it.
+pub(crate) fn rest_shown(renderer: &mut LockedRenderer, width: u32, height: u32) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while renderer.needs_frame_warmup() {
+        assert!(
+            renderer.shows_scene(width, height),
+            "an unchanged scene stays shown while its kept-pixel read-backs advance"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "kept-pixel read-backs settle across unchanged frames"
+        );
+        pause(Duration::from_millis(5));
+    }
+}
+
 // A launch with no record builds its stand-ins, its text pipeline and its
 // solid rect pipeline as it starts. Once they land and the renderer rests,
 // its startup workers exit, and its compiler holds no live worker and no job.

@@ -128,8 +128,9 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just xr-smoke-gles
 
+      # Five builds with their own features: ten minutes of the robot job.
       - name: Check X11 cursors and drawing without DRI3
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just x11
 
       - name: Run the robot suite's measuring half
@@ -610,7 +611,7 @@ jobs:
   # The steady-frame ledger (#2247): allocator calls and copied bytes a
   # steady frame of every bench layout against their budgets. valgrind's DHAT
   # counts the copies; the runners with these labels are samarch-1's, which
-  # have valgrind (the overflow runner carries no `cranpose-heavy`). The
+  # have valgrind. The
   # measurement takes about a minute on samarch-1; the fat LTO build takes
   # up to about 12 minutes from a cold target. Its valgrind jobs wait for the
   # exclusive host lock, which the robot suite (120-minute cap) may hold, and
@@ -737,8 +738,8 @@ jobs:
 
   # Mutation testing of the last day's Rust changes (cargo-mutants): the job
   # summary lists the mutants no test caught. A report, stopped after 25
-  # minutes, placed on cranpose-linux so the overflow Linux runner shares load
-  # without queueing behind Mac-only jobs or hosted macos-15 capacity limits.
+  # minutes, placed on cranpose-linux so it queues behind no Mac-only job and
+  # no hosted macos-15 capacity limit.
   mutants:
     name: mutants of the last day's changes (linux)
     needs: decide

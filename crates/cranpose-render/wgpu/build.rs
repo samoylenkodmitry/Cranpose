@@ -40,14 +40,18 @@ fn main() {
     println!("cargo::rerun-if-env-changed=CRANPOSE_STRICT_SHADERS");
 
     println!("cargo::rustc-check-cfg=cfg(vulkan_spirv_cache)");
+    println!("cargo::rustc-check-cfg=cfg(cranos_target)");
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_vendor = std::env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
     let is_wasm = target_arch == "wasm32";
+    let is_cranos = target_os == "zkvm" || (target_os == "hermit" && target_vendor == "cranos");
+    if is_cranos {
+        println!("cargo::rustc-cfg=cranos_target");
+    }
     if !is_wasm
-        && !matches!(
-            target_os.as_str(),
-            "macos" | "ios" | "watchos" | "windows" | "zkvm"
-        )
+        && !is_cranos
+        && !matches!(target_os.as_str(), "macos" | "ios" | "watchos" | "windows")
     {
         println!("cargo::rustc-cfg=vulkan_spirv_cache");
     }

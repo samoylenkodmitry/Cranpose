@@ -3,6 +3,7 @@ self-hosted-runner:
     - cranpose-heavy
     - cranpose-linux
     - cranpose-mac
+    - cranpose-wasm
     - device-e32r35t
     - device-es3c35p
     - device-mate

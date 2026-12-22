@@ -5,8 +5,8 @@ name: heavy (self-hosted)
 #
 # Normal pull requests do not run any job here so they never starve the Mac
 # runners or occupy the Linux GPU slots before review. Every job runs:
-#   - on every push to `main` (with `cancel-in-progress: true` so a newer merge
-#     replaces an older main run),
+#   - on every push to `main` (a run finishes, and the newest merge waits
+#     behind it),
 #   - on `workflow_dispatch` for any branch, or
 #   - on a same-repository pull request carrying the `ci-full` label.
 #
@@ -22,11 +22,12 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces the older run on both pull requests and main. An
-# unrelated label event gets its own group so it never cancels an active run.
+# A newer push replaces the older run of a pull request; a run on main
+# finishes. An unrelated label event gets its own group so it never cancels an
+# active run.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-full' && format('heavy-noop-{0}', github.run_id) || format('heavy-{0}', github.ref) }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # The self-hosted Macs' runner user has core.fsmonitor on in ~/.gitconfig,
@@ -363,10 +364,6 @@ jobs:
       - name: Check the wgpu fork's Vulkan synchronization
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
         run: just vulkan-sync
-
-      - name: Check X11 cursors and drawing without DRI3
-        if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
-        run: just x11
 
       - name: sccache stats
         if: always() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'

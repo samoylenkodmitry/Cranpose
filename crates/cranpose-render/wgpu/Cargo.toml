@@ -83,7 +83,7 @@ rustix = { version = "1.1", features = ["thread"] }
 
 # Emits and caches runtime-folded SPIR-V stages on every target whose wgpu
 # build enables the Vulkan backend (Linux, Android, BSD/other Unix).
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "ios", target_os = "watchos", target_os = "windows", target_os = "zkvm")))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "macos", target_os = "ios", target_os = "watchos", target_os = "windows", target_os = "zkvm", all(target_os = "hermit", target_vendor = "cranos"))))'.dependencies]
 naga = { workspace = true, features = ["spv-out"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -107,7 +107,7 @@ wgpu = { workspace = true, features = [
     "naga-ir",
 ] }
 
-[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_os = "linux", target_os = "windows", target_os = "macos", target_os = "zkvm")))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios", target_os = "linux", target_os = "windows", target_os = "macos", target_os = "zkvm", all(target_os = "hermit", target_vendor = "cranos"))))'.dependencies]
 wgpu = { workspace = true, features = [
     "std",
     "vulkan",
@@ -117,9 +117,8 @@ wgpu = { workspace = true, features = [
     "naga-ir",
 ] }
 
-# Single-threaded bare-metal `std` targets (such as CranOS) supply a driver
-# through `wgpu::custom` without Vulkan.
-[target.'cfg(target_os = "zkvm")'.dependencies]
+# Bare-metal CranOS targets supply a driver through `wgpu::custom` without Vulkan.
+[target.'cfg(any(target_os = "zkvm", all(target_os = "hermit", target_vendor = "cranos")))'.dependencies]
 wgpu = { workspace = true, features = [
     "std",
     "wgsl",

@@ -274,6 +274,27 @@ class HostLockProcesses(unittest.TestCase):
             self.assert_success(child)
         self.assertTrue(entered.exists())
 
+    def test_python_shared_lock_runs_beside_builds_and_waits_for_a_measurement(self):
+        build, release = self.holder("--shared")
+        with patch.dict(os.environ, self.env, clear=True):
+            try:
+                with HOST_FLOCK.shared_lock(max_wait_seconds=2):
+                    self.assertEqual(os.environ.get("CRANPOSE_HOST_LOCK_HELD"), "shared")
+                    with HOST_FLOCK.shared_lock(max_wait_seconds=0.1):
+                        pass
+                self.assertNotIn("CRANPOSE_HOST_LOCK_HELD", os.environ)
+            finally:
+                release.touch()
+                self.assert_success(build)
+            measurement, release = self.holder("--exclusive")
+            try:
+                with self.assertRaises(TimeoutError):
+                    with HOST_FLOCK.shared_lock(max_wait_seconds=0.2):
+                        pass
+            finally:
+                release.touch()
+                self.assert_success(measurement)
+
     def test_python_exclusive_lock_times_out_and_refuses_upgrade_from_shared(self):
         with patch.dict(os.environ, {**self.env, "CRANPOSE_HOST_LOCK_HELD": "shared"}, clear=True):
             with self.assertRaises(RuntimeError):
@@ -907,6 +928,8 @@ class HostLockProcesses(unittest.TestCase):
             "just robot-accessibility-linux", "just perf-linux-measure", "just perf-esp32",
             "just steady-ledger", "just minimal-submit-gate",
         )
+        # They read a built bundle for about a second.
+        light = ("just web-size-budget", "just wasm-feature-floor")
         unlocked = []
         for path in sorted(workflows.glob("*.yml")):
             text = path.read_text()
@@ -919,7 +942,7 @@ class HostLockProcesses(unittest.TestCase):
                     tag in header
                     for tag in (
                         "cranpose-heavy", "cranpose-linux", "self-hosted, Linux",
-                        "display-samarch1", "device-es3c35p", "device-e32r35t",
+                        "display-samarch1", "device-es3c35p", "device-e32r35t", "cranpose-wasm",
                     )
                 ):
                     continue
@@ -936,7 +959,8 @@ class HostLockProcesses(unittest.TestCase):
                         or (shell is not None and "with_host_lock.sh" in shell.group(1))
                         or any(marker in step_body for marker in self_locking_markers)
                     )
-                    if not step_locked and any(marker in step_body for marker in heavy_markers):
+                    work = re.sub("|".join(light), "", step_body)
+                    if not step_locked and any(marker in work for marker in heavy_markers):
                         unlocked.append(f"{path.name}:{job}:{step_name}")
         self.assertEqual(unlocked, [], f"Heavy Linux self-hosted steps missing host lock: {unlocked}")
 
