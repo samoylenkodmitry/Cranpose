@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # A pull request's answer must stay within twenty minutes of actual work and
-# must not occupy Mac runners. Waiting for the host capacity lock on samarch-1
+# must not wait for the `cranpose-mac` runners, which the main lane fills. The
+# wasm jobs ask for `cranpose-wasm`, macm3's runners for them. Waiting for the host capacity lock on samarch-1
 # does not count against work time: jobs wrapped in `with_host_lock.sh` enforce
 # a 20-minute work budget (1200s) and allow up to 65 minutes wall time (45m max
 # lock wait + 20m work) so a queued measurement never cancels a waiting job.
@@ -66,7 +67,7 @@ def judge(path, name, attrs, job_lines, workflow_env):
 
     runs_on = attrs.get("runs-on", "")
     if "macOS" in runs_on or "cranpose-mac" in runs_on:
-        failures.append(f"{path.name}:{name} runs on macOS in the pull-request lane ({runs_on})")
+        failures.append(f"{path.name}:{name} asks for the Mac runners in the pull-request lane ({runs_on})")
 
     timeout = attrs.get("timeout-minutes")
     if timeout is None:
@@ -144,7 +145,7 @@ if checked == 0:
 
 if failures:
     print(
-        f"FAIL: pull-request lane checks must stay Linux-only and within {WORK_BUDGET_MIN}m of work:",
+        f"FAIL: pull-request lane checks must stay off the Mac runners and within {WORK_BUDGET_MIN}m of work:",
         file=sys.stderr,
     )
     for line in failures:
@@ -152,7 +153,7 @@ if failures:
     sys.exit(1)
 
 print(
-    f"pull-request budget: all {checked} Linux job(s) capped at {WORK_BUDGET_MIN}m of work "
+    f"pull-request budget: all {checked} job(s) capped at {WORK_BUDGET_MIN}m of work "
     f"(up to {LOCK_WALL_BUDGET_MIN}m wall time when waiting on the host lock)"
 )
 PYTHON_BUDGET

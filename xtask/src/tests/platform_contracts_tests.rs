@@ -78,8 +78,8 @@ const EDITS: [(&str, &str, &str, &str, &str); 29] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
+        "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}",
         "cancel-in-progress: true",
-        "cancel-in-progress: false",
         "rust.yml: cancel-in-progress",
     ),
     (
@@ -87,7 +87,7 @@ const EDITS: [(&str, &str, &str, &str, &str); 29] = [
         "  lint:",
         "runs-on: [self-hosted, Linux, cranpose-linux]",
         "runs-on: [self-hosted, macOS, ARM64, cranpose-mac]",
-        "rust.yml: lint runs on macOS",
+        "rust.yml: lint asks for the Mac runners",
     ),
     (
         ".github/workflows/nightly.yml",

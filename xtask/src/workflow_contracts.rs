@@ -249,7 +249,14 @@ fn overlapping_runs(
     _root: &Path,
     problems: &mut Vec<String>,
 ) -> Result<(), String> {
-    for file in ["rust.yml", "heavy-selfhosted.yml", "build-one.yml"] {
+    // A merge that replaced main's running checks left main without a verdict
+    // for a day of quick merges: a run on main finishes, the newest merge waits.
+    const KEEPS_MAIN: &str = "${{ github.ref != 'refs/heads/main' }}";
+    for (file, cancels) in [
+        ("rust.yml", Yaml::String(KEEPS_MAIN.to_owned())),
+        ("heavy-selfhosted.yml", Yaml::String(KEEPS_MAIN.to_owned())),
+        ("build-one.yml", Yaml::Boolean(true)),
+    ] {
         let concurrency = &workflows.named(file)?.yaml["concurrency"];
         if !concurrency["group"]
             .as_str()
@@ -259,10 +266,10 @@ fn overlapping_runs(
                 "{file}: the concurrency group must be per ref, so a newer push supersedes the older run"
             ));
         }
-        if concurrency["cancel-in-progress"] != Yaml::Boolean(true) {
+        if concurrency["cancel-in-progress"] != cancels {
             problems.push(format!(
-                "{file}: cancel-in-progress must be true: an older run on a pull request or main \
-                 must yield to the newer push"
+                "{file}: cancel-in-progress must be {cancels:?}: a pull request's older run yields \
+                 to the newer push, and a run on main finishes"
             ));
         }
     }
@@ -584,8 +591,8 @@ fn pinned_actions(
     Ok(())
 }
 
-// Pull requests run fast Linux checks only; Mac, mobile, robot and budget jobs
-// live on main (or opt-in `ci-full` PR label / workflow_dispatch) and nightly.
+// Pull requests run fast Linux and wasm checks only; Mac, mobile, robot and budget
+// jobs live on main (or opt-in `ci-full` PR label / workflow_dispatch) and nightly.
 fn merge_board(
     workflows: &Workflows,
     _root: &Path,
@@ -594,17 +601,19 @@ fn merge_board(
     let pull_request = workflows.named("rust.yml")?;
     let heavy = workflows.named("heavy-selfhosted.yml")?;
     let nightly = workflows.named("nightly.yml")?;
-    check_pr_lane_linux_only(pull_request, problems);
+    check_pr_lane_leaves_macs(pull_request, problems);
     check_heavy_opt_in(heavy, nightly, problems)?;
     check_lane_recipes(pull_request, heavy, nightly, problems);
     Ok(())
 }
 
-fn check_pr_lane_linux_only(pull_request: &Workflow, problems: &mut Vec<String>) {
+// The main lane fills the `cranpose-mac` runners for half an hour a merge; the
+// wasm jobs of a pull request ask for macm3's `cranpose-wasm` runners instead.
+fn check_pr_lane_leaves_macs(pull_request: &Workflow, problems: &mut Vec<String>) {
     for (name, job) in pull_request.jobs() {
         if mentions(&job["runs-on"], "macOS") || mentions(&job["runs-on"], "cranpose-mac") {
             problems.push(format!(
-                "rust.yml: {name} runs on macOS; pull requests must stay on Linux runners"
+                "rust.yml: {name} asks for the Mac runners, which the main lane fills"
             ));
         }
     }

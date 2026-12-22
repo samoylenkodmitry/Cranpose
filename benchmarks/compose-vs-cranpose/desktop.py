@@ -1282,6 +1282,12 @@ def host_lock(enabled):
         time.sleep(HOST_LOCK_YIELD_S)
 
 
+def builds_lock(enabled):
+    """Takes the host capacity lock beside builds, for work that takes cores and
+    measures nothing."""
+    return HOST_FLOCK.shared_lock() if enabled else contextlib.nullcontext()
+
+
 def idle_others(span_s=IDLE_SPAN_S):
     """The cores the machine's processes spend while no app runs, over
     `span_s`: its own background load."""
