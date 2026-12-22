@@ -236,7 +236,7 @@ cranpose_page() {
     node=$(command -v node || echo /opt/homebrew/bin/node)
     if "$node" "$here/../../scripts/web/record_first_screen.mjs" "$here/browser-dist" cranpose/index.html "$recorded" tier=8 tier=16 tier=8; then
         "$node" "$here/../../scripts/web/embed_first_screen.mjs" "$here/browser-dist/cranpose/pkg" "$recorded/first_screen_pipelines.bin"
-        cargo run -q --manifest-path "$here/../../Cargo.toml" -p cranpose-gl-templates \
+        cargo run -q --manifest-path "$here/../../Cargo.toml" -p cranpose-shader-precompile \
             --bin cranpose-first-screen-glsl -- \
             "$recorded/first_screen_stages.txt" "$here/browser-dist/cranpose/pkg/first_screen_glsl.txt"
     else
