@@ -23,6 +23,7 @@ enum ShadowLane {
     AfterPaint,
 }
 
+#[expect(clippy::multiple_inherent_impl, reason = "overlays in their file")]
 impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
     /// Places the images starting a run of items: a src-over image is held
     /// beside the held glyphs, an image of another blend mode draws what is
