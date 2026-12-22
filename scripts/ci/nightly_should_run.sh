@@ -17,14 +17,18 @@ together would run the whole suite twice on the two Linux slots. This answers
 "has tonight's nightly already happened", so whichever trigger arrives second
 becomes a fifteen-second no-op.
 
-GitHub's schedule fires hours late: 7 to 8 hours after the crontab dispatch
-in November 2026. By then main has usually moved, so a scheduled run (`--event
-schedule`) counts a run of any commit from the last 12 hours. Any other
-trigger counts only a run of its own commit, inside `--window-hours`.
+GitHub's schedule fires hours late: 5 to 11 hours after the crontab dispatch
+in December 2026, in working hours. It is there for the night
+whose dispatch never came. So a scheduled run (`--event schedule`) counts a
+run of any commit from the last 12 hours, whatever its result: in the week
+before 2026-12-22 it repeated a whole failed nightly beside the day's pushes
+every day, and each repeat failed again.
 
-A failed run does not count: a retry is exactly what should happen. Neither
-does a run that only decided to skip, nor one that arrived after this one.
-`--force` is for a human who wants the board rerun regardless.
+Any other trigger counts only a run of its own commit, inside
+`--window-hours`, and a failed one does not count: a person who asks again
+wants the retry. No trigger counts a run that only decided to skip, nor one
+that arrived after this one. `--force` is for a human who wants the board
+rerun regardless.
 USAGE
 }
 
@@ -34,7 +38,7 @@ run_id=""
 workflow="nightly.yml"
 event=""
 window_hours=20
-# The schedule fires up to about 8 hours after the crontab dispatch.
+# The schedule fires up to about 11 hours after the crontab dispatch.
 schedule_window_hours=12
 force=0
 while [ "$#" -gt 0 ]; do
@@ -86,13 +90,14 @@ now = datetime.datetime.now(datetime.timezone.utc)
 
 
 def did_work(other):
-    # A run that only decided to skip ran one job; a nightly runs more.
+    # A run that only decided to skip ran one job; a nightly runs more. A job
+    # cancelled in the queue ran nothing.
     listing = subprocess.run(
         ["gh", "api", "repos/" + repo + "/actions/runs/" + str(other) + "/jobs?per_page=100"],
         check=True, capture_output=True, text=True,
     ).stdout
     ran = [job for job in json.loads(listing)["jobs"]
-           if job.get("conclusion") not in (None, "skipped")]
+           if job.get("conclusion") not in (None, "skipped", "cancelled")]
     return len(ran) > 1
 
 
@@ -118,9 +123,10 @@ for run in runs:
         answer = "false"
         reason = "run " + str(other) + " is already " + str(status)
         break
-    if run.get("conclusion") == "success" and did_work(other):
+    if (any_commit or run.get("conclusion") == "success") and did_work(other):
         answer = "false"
-        reason = "run " + str(other) + " already succeeded on " + str(run.get("head_sha"))[:9]
+        reason = "run " + str(other) + " already covered " + str(run.get("head_sha"))[:9] \
+            + " (" + str(run.get("conclusion")) + ")"
         break
 
 sys.stdout.write(answer + "\t" + reason + "\n")

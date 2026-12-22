@@ -64,10 +64,11 @@ jobs:
   # crontab on samarch-1 dispatches this board as well, so that a night is
   # only lost if both GitHub's scheduler and that box are down.
   #
-  # Two triggers would otherwise run the whole suite twice on the two Linux
-  # slots, so whichever arrives second asks whether tonight is already covered
-  # (nightly-decide.yml). The schedule fires hours after the dispatch, on a
-  # main that moved, so a scheduled run counts tonight's run of any commit.
+  # Two triggers would otherwise run the whole suite twice, so whichever
+  # arrives second asks whether tonight is already covered
+  # (nightly-decide.yml). The schedule fires hours after the dispatch, in
+  # working hours and on a main that moved, so a scheduled run counts
+  # tonight's run of any commit, whatever its result.
   decide:
     uses: ./.github/workflows/nightly-decide.yml
     with:
