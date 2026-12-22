@@ -17,6 +17,19 @@ STOP_GRACE_SECS = 5.0
 KILL_WAIT_SECS = 5.0
 POLL_INTERVAL_SECS = 0.05
 MAX_PROBE_SECS = 0.5
+# Past this load the threads that wait for a CPU outnumber those that run by
+# three to one, so a second here is worth less than a second of work: at a load
+# of 126 to 220 on 10 CPUs, a job of 10 minutes ran out of a budget of 20 (run
+# 51025089870, 2026-12-22).
+FULL_SPEED_LOAD = float(os.environ.get("CRANPOSE_HOST_FULL_SPEED_LOAD_PER_CPU") or 4) * (os.cpu_count() or 1)
+
+
+def host_speed() -> float:
+    """The part of a second of work that a second on this host is worth."""
+    try:
+        return FULL_SPEED_LOAD / max(FULL_SPEED_LOAD, os.getloadavg()[0])
+    except OSError:
+        return 1.0
 
 
 def read_spent(budget_file: str) -> float:
@@ -186,7 +199,17 @@ def main(argv: list[str]) -> int:
     if remaining <= 0:
         print(f"with_host_lock: work budget of {budget_secs:.0f}s exhausted ({spent:.1f}s spent, lock wait excluded)", file=sys.stderr)
         return 124
-    started, budget_deadline = time.monotonic(), time.monotonic() + remaining
+    started = counted_until = time.monotonic()
+    budget_deadline = started + remaining
+    worked = 0.0
+
+    def count_work() -> float:
+        nonlocal worked, counted_until
+        now = time.monotonic()
+        worked += (now - counted_until) * host_speed()
+        counted_until = now
+        return worked
+
     proc: subprocess.Popen[bytes] | None = None
     forwarded_signal, cancelled_at = 0, None
 
@@ -205,7 +228,8 @@ def main(argv: list[str]) -> int:
         signal_group(proc.pid, forwarded_signal)
     rc, timed_out = None, False
     while not forwarded_signal:
-        left = budget_deadline - time.monotonic()
+        left = remaining - count_work()
+        budget_deadline = counted_until + left
         if left <= 0:
             timed_out = True
             break
@@ -217,17 +241,19 @@ def main(argv: list[str]) -> int:
     if timed_out or forwarded_signal:
         send_sig = signal.SIGTERM if (timed_out and not forwarded_signal) else None
         if send_sig is not None:
-            elapsed = time.monotonic() - started
-            write_spent(budget_file, spent + elapsed)
-            print(f"with_host_lock: work budget of {budget_secs:.0f}s exhausted after {spent + elapsed:.1f}s of work (lock wait excluded); terminating step", file=sys.stderr)
+            write_spent(budget_file, spent + count_work())
+            print(f"with_host_lock: work budget of {budget_secs:.0f}s exhausted after {spent + worked:.1f}s of work (lock wait excluded); terminating step", file=sys.stderr)
         grace = (time.monotonic() + STOP_GRACE_SECS) if send_sig is not None else min((cancelled_at or time.monotonic()) + STOP_GRACE_SECS, budget_deadline)
         quiet, survivors = cleanup_group(proc, grace, budget_deadline, lambda: cancelled_at, send_signal=send_sig)
         if not quiet:
             detail = ", ".join(survivors) if survivors else "unknown"
             print(f"with_host_lock: process group {proc.pid} survived SIGKILL after {KILL_WAIT_SECS:.0f}s ({detail}); releasing lock", file=sys.stderr)
-        write_spent(budget_file, spent + (time.monotonic() - started))
+        write_spent(budget_file, spent + count_work())
         return 128 + forwarded_signal if forwarded_signal else 124
-    write_spent(budget_file, spent + (time.monotonic() - started))
+    write_spent(budget_file, spent + count_work())
+    elapsed = counted_until - started
+    if elapsed - worked >= 1:
+        print(f"with_host_lock: overloaded host; {elapsed:.0f}s count as {worked:.0f}s of the work budget", file=sys.stderr)
     assert rc is not None
     return 128 + (-rc) if rc < 0 else rc
 

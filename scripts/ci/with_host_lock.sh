@@ -115,7 +115,7 @@ if [[ "$mode" == "exclusive" ]]; then
   fail_on_timeout=1
   host_capacity_turnstile_hold
 else
-  host_capacity_turnstile_pass
+  host_capacity_shared_admission
 fi
 
 exec 9>"$HOST_CAPACITY_LOCK_FILE"
@@ -127,6 +127,8 @@ fi
 
 if [[ "$mode" == "exclusive" ]]; then
   host_capacity_turnstile_release
+else
+  host_capacity_shared_admitted
 fi
 
 # Close lock descriptors with bare `exec` inside a forked subshell (not as a

@@ -19,6 +19,8 @@ HOST_FLOCK_SPEC = importlib.util.spec_from_file_location(
 HOST_FLOCK = importlib.util.module_from_spec(HOST_FLOCK_SPEC)
 HOST_FLOCK_SPEC.loader.exec_module(HOST_FLOCK)
 
+TOUCH = "from pathlib import Path; import sys; Path(sys.argv[1]).touch()"
+
 
 class HostLockProcesses(unittest.TestCase):
     def setUp(self):
@@ -34,12 +36,15 @@ class HostLockProcesses(unittest.TestCase):
         self.env.pop("CRANPOSE_HOST_LOCK_HELD_FILE", None)
         self.env.pop("CRANPOSE_HOST_WORK_BUDGET_SECS", None)
         self.env.pop("CRANPOSE_HOST_WORK_BUDGET_FILE", None)
+        self.env.pop("CRANPOSE_HOST_LOCK_FIRST", None)
         self.env.update(
             PATH=str(self.bin),
             CRANPOSE_USE_SCCACHE="0",
             CRANPOSE_HOST_LOCK_FILE=str(self.root / "capacity.lock"),
             CRANPOSE_HOST_LOCK_TURNSTILE_FILE=str(self.root / "turnstile.lock"),
             CRANPOSE_HOST_LOCK_MAX_WAIT_SECS="2",
+            # The host's load is not under test.
+            CRANPOSE_HOST_FULL_SPEED_LOAD_PER_CPU="1000000",
         )
         self.children = []
         self.addCleanup(self.stop_children)
@@ -80,6 +85,26 @@ class HostLockProcesses(unittest.TestCase):
         self.wait_file(ready)
         return child, release
 
+    def goes_first(self):
+        return dict(self.env, CRANPOSE_HOST_LOCK_FIRST="1")
+
+    def robot_fixture(self, body, *examples):
+        """The robot runner beside examples whose source says `body`."""
+        fixture = self.root / "robot-fixture"
+        (fixture / "scripts/ci").mkdir(parents=True)
+        runners = fixture / "apps/desktop-demo/robot-runners"
+        runners.mkdir(parents=True)
+        for example in examples:
+            (runners / f"{example}.rs").write_text(f"pub(crate) fn main() {{ {body} }}\n")
+        repository = WRAPPER.parents[2]
+        for relative in ("run_robot_test.sh", "scripts/dev_build_common.sh", "scripts/ci/host_flock.py"):
+            shutil.copy2(repository / relative, fixture / relative)
+        self.env["PATH"] += os.pathsep + os.environ["PATH"]
+        # The host's temperature is not under test: a host above the guard's
+        # limit would wait out a cooldown and overrun the timeout.
+        self.env.update(CRANPOSE_USE_LOCAL_TMPDIR="0", CARGO_BUILD_JOBS="1", CRANPOSE_HOST_GUARD="0")
+        return fixture
+
     def assert_success(self, child):
         output, _ = child.communicate(timeout=5)
         self.assertEqual(child.returncode, 0, output)
@@ -113,7 +138,7 @@ class HostLockProcesses(unittest.TestCase):
     def test_exclusive_waits_for_shared_command(self):
         first, release = self.holder("--shared")
         entered = self.root / "exclusive-entered"
-        second = self.start("--exclusive", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", entered)
+        second = self.start("--exclusive", TOUCH, entered)
         time.sleep(0.2)
         self.assertFalse(entered.exists(), "Exclusive command overlapped shared work")
         release.touch()
@@ -121,11 +146,102 @@ class HostLockProcesses(unittest.TestCase):
         self.assert_success(second)
         self.assertTrue(entered.exists())
 
+    def test_a_job_that_goes_first_passes_a_waiting_measurement(self):
+        build, build_release = self.holder("--shared")
+        measured = self.root / "measured"
+        measurement = self.start("--exclusive", TOUCH, measured)
+        time.sleep(0.3)
+        ordinary = self.start("--shared", TOUCH, self.root / "ordinary")
+        first = self.start("--shared", TOUCH, self.root / "first", env=self.goes_first())
+        self.assert_success(first)
+        self.assertFalse(measured.exists(), "The measurement ran beside a build")
+        self.assertFalse((self.root / "ordinary").exists(), "A plain build passed a waiting measurement")
+        build_release.touch()
+        self.assert_success(build)
+        self.assert_success(measurement)
+        self.assert_success(ordinary)
+
+    def test_a_job_that_goes_first_waits_for_a_running_measurement(self):
+        measurement, release = self.holder("--exclusive")
+        entered = self.root / "first"
+        first = self.start("--shared", TOUCH, entered, env=self.goes_first())
+        time.sleep(0.3)
+        self.assertFalse(entered.exists(), "A build ran beside a measurement")
+        release.touch()
+        self.assert_success(measurement)
+        self.assert_success(first)
+
+    def test_an_overdue_measurement_stops_a_job_that_goes_first(self):
+        self.env.update(CRANPOSE_HOST_LOCK_OVERDUE_SECS="1", CRANPOSE_HOST_LOCK_MAX_WAIT_SECS="20")
+        build, build_release = self.holder("--shared")
+        order = self.root / "order"
+        note = "import sys; open(sys.argv[1], 'a').write(sys.argv[2])"
+        measurement = self.start("--exclusive", note, order, "measurement ")
+        time.sleep(2)
+        first = self.start("--shared", note, order, "first", env=self.goes_first())
+        time.sleep(0.5)
+        self.assertFalse(order.exists(), "A job passed an overdue measurement")
+        build_release.touch()
+        for child in (build, measurement, first):
+            self.assert_success(child)
+        self.assertEqual(order.read_text(), "measurement first")
+
+    def run_robot_suite(self, body, job_mode="--shared", job_secs=0, status=0):
+        """Runs two robots with that body, and a job that arrives during the first one."""
+        fixture = self.robot_fixture(body, "robot_lock_a", "robot_lock_b")
+        log = self.root / "order"
+        robot = fixture / "target/robot/examples/robot"
+        robot.parent.mkdir(parents=True)
+        robot.write_text(
+            f"#!/bin/sh\necho \"start $1\" >> '{log}'\nsleep 1\necho \"end $1\" >> '{log}'\n"
+        )
+        robot.chmod(0o755)
+        self.env.update(
+            CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_HOST_LOCK_MAX_WAIT_SECS="3",
+            CRANPOSE_ROBOT_MEASURED_BATCH_SECS="0",
+        )
+        self.env.pop("CARGO_TARGET_DIR", None)
+        self.env.pop("CARGO_BUILD_TARGET", None)
+        suite = subprocess.Popen(
+            [str(fixture / "run_robot_test.sh"), "--skip-build", "--classes", "serial"],
+            cwd=fixture, env=self.env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )
+        self.children.append(suite)
+        self.wait_file(log)
+        job = self.start(
+            job_mode,
+            "import sys, time; open(sys.argv[1], 'a').write('job\\n'); time.sleep(float(sys.argv[2]))",
+            log, str(job_secs),
+        )
+        output, _ = suite.communicate(timeout=30)
+        self.assertEqual(suite.returncode, status, output)
+        self.assert_success(job)
+        return log.read_text().splitlines(), output
+
+    def test_the_robot_suite_lets_a_job_in_between_two_robots(self):
+        between = ["start robot_lock_a", "end robot_lock_a", "job", "start robot_lock_b", "end robot_lock_b"]
+        for body, job_mode in (("Instant::now()", "--shared"), ("settle()", "--exclusive")):
+            with self.subTest(body=body, job_mode=job_mode):
+                order, output = self.run_robot_suite(body, job_mode)
+                self.assertEqual(order, between, output)
+                shutil.rmtree(self.root / "robot-fixture")
+                (self.root / "order").unlink()
+
+    def test_robots_that_only_wait_run_beside_other_jobs(self):
+        order, output = self.run_robot_suite("settle()")
+        self.assertLess(order.index("job"), order.index("end robot_lock_a"), output)
+        self.assertLess(order.index("end robot_lock_a"), order.index("start robot_lock_b"), output)
+
+    def test_a_robot_suite_that_cannot_take_the_host_back_fails(self):
+        order, output = self.run_robot_suite("Instant::now()", job_secs=5, status=1)
+        self.assertNotIn("start robot_lock_b", order, output)
+
     def test_python_measurement_blocks_wrapper(self):
         entered = self.root / "entered"
         with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            child = self.start("--shared", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", entered)
+            child = self.start("--shared", TOUCH, entered)
             time.sleep(0.2)
             self.assertFalse(entered.exists(), "Build overlapped a Python measurement")
             fcntl.flock(lock, fcntl.LOCK_UN)
@@ -195,7 +311,7 @@ class HostLockProcesses(unittest.TestCase):
     def test_missing_backends_refuse_to_run_command(self):
         (self.bin / "python3").unlink()
         entered = self.root / "unprotected"
-        child = self.start("--shared", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", entered)
+        child = self.start("--shared", TOUCH, entered)
         output, _ = child.communicate(timeout=5)
         self.assertNotEqual(child.returncode, 0, output)
         self.assertFalse(entered.exists())
@@ -204,7 +320,7 @@ class HostLockProcesses(unittest.TestCase):
         entered = self.root / "timed-out"
         with open(self.env["CRANPOSE_HOST_LOCK_FILE"], "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
-            child = self.start("--exclusive", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", entered)
+            child = self.start("--exclusive", TOUCH, entered)
             output, _ = child.communicate(timeout=5)
             self.assertNotEqual(child.returncode, 0, output)
         self.assertFalse(entered.exists())
@@ -227,28 +343,18 @@ class HostLockProcesses(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.faulty_backend(fault)
                 entered = self.root / fault
-                child = self.start("--shared", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", entered)
+                child = self.start("--shared", TOUCH, entered)
                 output, _ = child.communicate(timeout=5)
                 self.assertNotEqual(child.returncode, 0, output)
                 self.assertFalse(entered.exists(), output)
 
     def test_robot_build_stops_when_backend_fails(self):
-        fixture = self.root / "robot-fixture"
-        (fixture / "scripts").mkdir(parents=True)
-        runners = fixture / "apps/desktop-demo/robot-runners"
-        runners.mkdir(parents=True)
-        (runners / "robot_lock_fixture.rs").write_text("pub(crate) fn main() {}\n")
-        repository = WRAPPER.parents[2]
-        for relative in ("run_robot_test.sh", "scripts/dev_build_common.sh"):
-            shutil.copy2(repository / relative, fixture / relative)
-        self.env["PATH"] += os.pathsep + os.environ["PATH"]
+        fixture = self.robot_fixture("", "robot_lock_fixture")
         called = self.root / "cargo-called"
         cargo = self.bin / "cargo"
         cargo.write_text(f"#!/bin/sh\n: > '{called}'\nexit 79\n")
         cargo.chmod(0o755)
-        # The host's temperature is not under test: a host above the guard's
-        # limit would wait out a cooldown and overrun the timeout.
-        self.env.update(CRANPOSE_ROBOT_PARALLEL="1", CRANPOSE_USE_LOCAL_TMPDIR="0", CARGO_BUILD_JOBS="1", CRANPOSE_HOST_GUARD="0")
+        self.env["CRANPOSE_ROBOT_PARALLEL"] = "1"
         for fault in ("none", "all", "shared"):
             with self.subTest(fault=fault):
                 self.faulty_backend(fault)
@@ -265,7 +371,7 @@ class HostLockProcesses(unittest.TestCase):
         with patch.dict(os.environ, self.env, clear=True):
             with HOST_FLOCK.exclusive_lock(max_wait_seconds=2):
                 self.assertEqual(os.environ.get("CRANPOSE_HOST_LOCK_HELD"), "exclusive")
-                child = self.start("--shared", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", entered)
+                child = self.start("--shared", TOUCH, entered)
                 time.sleep(0.2)
                 self.assertFalse(entered.exists(), "Build overlapped Python exclusive_lock")
                 with HOST_FLOCK.exclusive_lock(max_wait_seconds=0.1):
@@ -354,6 +460,17 @@ class HostLockProcesses(unittest.TestCase):
         output, _ = third.communicate(timeout=5)
         self.assertEqual(third.returncode, 124, output)
         self.assertNotIn("should not run", output)
+
+    def test_an_overloaded_host_stretches_the_work_budget(self):
+        # Any load is over this limit, so a second counts as almost nothing.
+        self.env["CRANPOSE_HOST_FULL_SPEED_LOAD_PER_CPU"] = "0.00001"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "0.5"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_FILE"] = str(self.root / "work-stretched")
+        child = self.start("--shared", "import time; time.sleep(1.5)")
+        output, _ = child.communicate(timeout=10)
+        self.assertEqual(child.returncode, 0, output)
+        self.assertIn("overloaded host", output)
+        self.assertLess(float((self.root / "work-stretched").read_text()), 0.3)
 
     def write_daemon_script(self, name):
         script = self.root / name

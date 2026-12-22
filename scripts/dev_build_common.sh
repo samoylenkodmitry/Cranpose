@@ -683,6 +683,15 @@ wait_for_host_capacity() {
 # so every real build and measurement still meets on the defaults.
 readonly HOST_CAPACITY_LOCK_FILE="${CRANPOSE_HOST_LOCK_FILE:-/tmp/cranpose-host-capacity.lock}"
 readonly HOST_CAPACITY_TURNSTILE_FILE="${CRANPOSE_HOST_LOCK_TURNSTILE_FILE:-/tmp/cranpose-host-capacity.turnstile.lock}"
+# Every shared acquirer holds this file shared while it waits for the lock, so
+# that a measurement of many parts sees it and lets it in between two of them
+# (run_robot_test.sh).
+readonly HOST_CAPACITY_WAITERS_FILE="$HOST_CAPACITY_LOCK_FILE.waiters"
+# A measurement that has waited HOST_CAPACITY_OVERDUE_SECS holds this file until
+# it has the lock. A step of CI works for 20 minutes at most, so a measurement
+# that no new job passes any more gets the lock within its 45 minutes.
+readonly HOST_CAPACITY_OVERDUE_FILE="$HOST_CAPACITY_LOCK_FILE.overdue"
+readonly HOST_CAPACITY_OVERDUE_SECS="${CRANPOSE_HOST_LOCK_OVERDUE_SECS:-1200}"
 
 host_capacity_lock_available() {
     { command -v flock >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; } \
@@ -698,18 +707,47 @@ host_capacity_flock() {
     fi
 }
 
-# Reader side: fd 7, tapped and released immediately. Call this before
-# requesting the real lock in shared mode.
-host_capacity_turnstile_pass() {
-    host_capacity_turnstile_hold || return
-    host_capacity_turnstile_release
+# Reader side: call this before requesting the real lock in shared mode, and
+# host_capacity_shared_admitted once that request ends. The reader taps a gate
+# on fd 7, then marks its wait on fd 6.
+#
+# The gate is the turnstile. A job of a push or a pull request
+# (`CRANPOSE_HOST_LOCK_FIRST=1` in rust.yml and heavy-selfhosted.yml) taps the
+# gate of the overdue measurement instead, so it goes ahead of a measurement
+# that has not waited long: one step of main's robot job waited 12 minutes for
+# the nightly on 2026-12-22.
+host_capacity_shared_admission() {
+    local gate="$HOST_CAPACITY_TURNSTILE_FILE"
+    if [ "${CRANPOSE_HOST_LOCK_FIRST:-}" = "1" ]; then
+        gate="$HOST_CAPACITY_OVERDUE_FILE"
+    fi
+    host_capacity_gate_hold "$gate" || return
+    exec 7>&-
+    exec 6>"$HOST_CAPACITY_WAITERS_FILE" && host_capacity_flock -s 6
+}
+
+host_capacity_shared_admitted() {
+    exec 6>&-
+}
+
+# Whether a shared acquirer waits for the lock.
+host_capacity_shared_waits() {
+    local status=0
+    exec 6>"$HOST_CAPACITY_WAITERS_FILE" || return 1
+    host_capacity_flock -n -x 6 || status=$?
+    exec 6>&-
+    [ "$status" -eq 1 ]
 }
 
 # Writer side: fd 7, held open on return. Call this before requesting the
 # real lock in exclusive mode, and call host_capacity_turnstile_release once
 # that exclusive acquire succeeds.
 host_capacity_turnstile_hold() {
-    exec 7>"$HOST_CAPACITY_TURNSTILE_FILE" || return
+    host_capacity_gate_hold "$HOST_CAPACITY_TURNSTILE_FILE"
+}
+
+host_capacity_gate_hold() {
+    exec 7>"$1" || return
     if ! host_capacity_flock -x 7; then
         exec 7>&-
         return 1
@@ -749,11 +787,24 @@ host_capacity_flock_wait() {
     echo "host lock: busy -- waiting for $label..."
     local started_at
     started_at=$(date +%s)
-    if host_capacity_flock -w "$max_wait_secs" "$flock_mode" "$fd"; then
+    status=1
+    if [ "$flock_mode" = "-x" ] && [ "$max_wait_secs" -gt "$HOST_CAPACITY_OVERDUE_SECS" ]; then
+        status=0
+        host_capacity_flock -w "$HOST_CAPACITY_OVERDUE_SECS" -x "$fd" || status=$?
+        max_wait_secs=$((max_wait_secs - HOST_CAPACITY_OVERDUE_SECS))
+        if [ "$status" -eq 1 ]; then
+            echo "host lock: $label is overdue; no other job goes ahead of it now"
+            exec 5>"$HOST_CAPACITY_OVERDUE_FILE" && host_capacity_flock -x 5
+        fi
+    fi
+    if [ "$status" -eq 1 ]; then
+        status=0
+        host_capacity_flock -w "$max_wait_secs" "$flock_mode" "$fd" || status=$?
+    fi
+    exec 5>&-
+    if [ "$status" -eq 0 ]; then
         echo "host lock: took $label after $(( $(date +%s) - started_at ))s"
         return 0
-    else
-        status=$?
     fi
     if [ "$status" -ne 1 ]; then
         echo "host lock: backend failed for $label (status $status)" >&2
@@ -761,12 +812,12 @@ host_capacity_flock_wait() {
     fi
 
     if [ "$fail_on_timeout" = "1" ]; then
-        echo "host lock: gave up waiting for $label after ${max_wait_secs}s." \
+        echo "host lock: gave up waiting for $label after $(( $(date +%s) - started_at ))s." \
              "Refusing to measure beside a build instead of reporting an unmeasured number." >&2
         return 1
     fi
 
-    echo "host lock: gave up waiting for $label after ${max_wait_secs}s" \
+    echo "host lock: gave up waiting for $label after $(( $(date +%s) - started_at ))s" \
          "and started anyway. TREAT ANY TIMING RESULT BELOW AS UNMEASURED."
     return 0
 }
