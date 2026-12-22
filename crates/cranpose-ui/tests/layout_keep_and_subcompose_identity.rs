@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{Applier, Composition, Key, MemoryApplier, Node, NodeId, SlotId, location_key};
+use cranpose_core::{Applier, Composition, Key, MemoryApplier, NodeId, SlotId, location_key};
 use cranpose_ui::{
     AppContext, Box, BoxSpec, Column, ColumnSpec, LayoutEngine, MeasureResult, Modifier, Placement,
     Row, RowSpec, Size, SubcomposeLayout, SubcomposeMeasureScope,
@@ -67,7 +67,7 @@ fn subcompose_measure_removing_measured_sibling_and_refilling_same_id() {
                     let measured_a = scope.measure(first[0], constraints);
                     let id_a = measured_a.node_id();
 
-                    let _ = scope.subcompose(SlotId::new(0), 2u32, || {});
+                    drop(scope.subcompose(SlotId::new(0), 2u32, || {}));
 
                     let second = scope.subcompose(SlotId::new(1), 1u32, || {
                         Box(
@@ -123,10 +123,16 @@ impl MoveState {
         let q = self.q_id.get().expect("q");
         let c = self.c_id.get().expect("c");
         let mut applier = applier.borrow();
-        let _ = applier.get_mut(p).map(|n| n.remove_child(c));
-        let _ = applier.get_mut(c).map(Node::on_removed_from_parent);
-        let _ = applier.get_mut(q).map(|n| n.insert_child(c));
-        let _ = applier.get_mut(c).map(|n| n.on_attached_to_parent(q));
+        assert!(
+            applier.get_mut(p).expect("p").remove_child(c),
+            "C must be removed from P"
+        );
+        applier.get_mut(c).expect("c").on_removed_from_parent();
+        assert!(
+            applier.get_mut(q).expect("q").insert_child(c),
+            "C must be inserted into Q"
+        );
+        applier.get_mut(c).expect("c").on_attached_to_parent(q);
         cranpose_core::bubble_measure_dirty(&mut *applier as &mut dyn Applier, q);
     }
 }
@@ -164,7 +170,7 @@ fn run_move_child_from_p_to_q(fixed_row_constraints: bool) {
                             let trig =
                                 SubcomposeLayout(Modifier::empty(), move |scope, constraints| {
                                     let step = u32::from(state_m.do_move.get());
-                                    let _ = scope.subcompose(SlotId::new(0), step, || {});
+                                    drop(scope.subcompose(SlotId::new(0), step, || {}));
                                     state_m.move_c_from_p_to_q(&applier_m);
                                     let (w, h) = constraints.constrain(40.0, 10.0);
                                     MeasureResult::new(Size::new(w, h), Vec::new())
@@ -196,7 +202,8 @@ fn run_move_child_from_p_to_q(fixed_row_constraints: bool) {
     );
     assert_eq!(
         find_box(tree1.root(), q).expect("q1").rect.size(),
-        Size::new(0.0, 0.0)
+        Size::new(0.0, 0.0),
+        "Q starts empty"
     );
 
     state.do_move.set(true);
