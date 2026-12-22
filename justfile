@@ -1552,8 +1552,8 @@ ios-run-coroflow:
       INFO_PLIST=apps/coroflow-demo/ios/Info.plist BUNDLE_ID=io.cranpose.coroflow \
       apps/ios-demo/ios/run-sim.sh
 
-robot-accessibility-ios app device output:
-    python3 scripts/a11y/ios_robot.py --app {{quote(app)}} --device {{quote(device)}} --output {{quote(output)}}
+robot-accessibility-ios app output:
+    python3 scripts/a11y/ios_robot.py --app {{quote(app)}} --output {{quote(output)}}
 
 liquid-reference-build destination="generic/platform=iOS Simulator":
     xcodebuild -project apps/liquid-reference/LiquidReference.xcodeproj -scheme LiquidReference -configuration Release -destination '{{destination}}' -derivedDataPath target/liquid-reference build
