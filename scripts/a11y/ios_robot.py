@@ -10,10 +10,11 @@ import shutil
 import subprocess
 
 
-# A hosted runner's simulator once left a launch unserviced for 30 seconds while it showed only
-# its home screen (nightly 42557380010, 2026-11-09), which fails a test for a reason outside the
-# app. A failed run therefore repeats once, and the report keeps the first run's failures.
+# A simulator once left a launch unserviced for 30 seconds while it showed only its home screen
+# (nightly 42557380010, 2026-11-09), which fails a test for a reason outside the app. A run whose
+# every failure is that one repeats once, with a warning on the job. Any other failure is the app's.
 ATTEMPTS = 2
+UNSERVICED_LAUNCH = 'Timed out attempting to launch app'
 # The first run builds the app and the tests, which took 14.5 minutes of the former 15-minute limit
 # on the hosted runner on 2026-11-09. The second run finds them built.
 FIRST_RUN_SECONDS = 1500
@@ -207,10 +208,13 @@ def run_robot(args, simulator):
                 verify_recovery_log(app_log)
                 break
             except (subprocess.CalledProcessError, AssertionError):
-                if attempt == ATTEMPTS:
+                failures = summary.get('testFailures', [])
+                unserviced = failures and all(UNSERVICED_LAUNCH in f['failureText'] for f in failures)
+                if attempt == ATTEMPTS or not unserviced:
                     raise
-                earlier_failures.append(summary.get('testFailures', []))
+                earlier_failures.append(failures)
                 report['earlier_failures'] = earlier_failures
+                print(f'::warning title=iOS robot::the simulator left {len(failures)} launches unserviced; the run repeats')
         report['status'] = 'passed'
     except BaseException as error:
         report.update(status='failed', error=str(error))

@@ -237,9 +237,9 @@ XCTest tests inspect names, traits and numeric values, activate native elements,
 tap and type through the native keyboard, move the app to the background and
 back, and check its recovery after a loss of the GPU device. All seven must
 execute and pass with zero skips or expected failures. A
-run with a failed test repeats once, because a hosted simulator can leave a
-launch unserviced; the report keeps the failures of the first run in
-`earlier_failures`. Each run's result bundle (`results-N.xcresult`) includes
+run whose every failure is a launch left unserviced by the simulator repeats
+once, with a warning on the job and the failures in `earlier_failures`. Any other
+failure fails the robot. Each run's result bundle (`results-N.xcresult`) includes
 native hierarchy and screenshot attachments; `xcodebuild-N.log` and the
 executable hash accompany the report. `just clippy-ios` checks the shipped
 simulator feature set;

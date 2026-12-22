@@ -45,6 +45,10 @@ struct GpuResources {
 // What a redraw left the display.
 enum Redraw {
     Presented,
+    // The display already shows the scene as far as it can be drawn. The
+    // renderer may still wait for a pipeline or for a fill it held back, and
+    // nothing wakes the app when that is ready.
+    Unchanged,
     // The surface gave no image or had to be configured again, so the frame
     // it owes is still to draw.
     Owed,
@@ -431,7 +435,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
             update_result.visual_changed,
             &mut shell.primary(),
         ) else {
-            return Redraw::Settled;
+            return Redraw::Unchanged;
         };
 
         self.present_surface()
@@ -458,11 +462,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
                     SurfaceRenderAction::Unchanged => {
                         gpu.surface_dirty = false;
                         self.initial_present_pending = false;
-                        if shell.frame_schedule().needs_frame {
-                            Redraw::Owed
-                        } else {
-                            Redraw::Settled
-                        }
+                        Redraw::Unchanged
                     }
                     SurfaceRenderAction::Retry => {
                         gpu.surface_dirty = true;
@@ -498,6 +498,10 @@ impl<F: FnMut() + 'static> IosApp<F> {
     fn redraw(&mut self) {
         objc2::rc::autoreleasepool(|_| match self.render() {
             Redraw::Presented => self.request_owed_frame(),
+            Redraw::Unchanged => {
+                self.touch_moved = false;
+                self.request_owed_frame();
+            }
             // Nothing else asks iOS to draw this frame again.
             Redraw::Owed => self.event_proxy.wake_up(),
             Redraw::Settled => {
@@ -625,11 +629,13 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
     fn new_events(&mut self, event_loop: &dyn ActiveEventLoop, cause: winit::event::StartCause) {
         if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. }) {
             self.publish_held_accessibility();
-            // A timed event came due: the next redraw updates the shell.
-            if let (Some(shell), Some(window)) = (&self.shell, &self.window)
-                && shell.frame_schedule().needs_update
-            {
-                window.request_redraw();
+            // A timed event came due: the next redraw updates the shell or
+            // draws what the renderer held back.
+            if let (Some(shell), Some(window)) = (&self.shell, &self.window) {
+                let schedule = shell.frame_schedule();
+                if schedule.needs_update || schedule.needs_frame {
+                    window.request_redraw();
+                }
             }
             self.pump_off_screen(event_loop);
         }

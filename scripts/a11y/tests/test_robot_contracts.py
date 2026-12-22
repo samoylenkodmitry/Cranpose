@@ -241,7 +241,7 @@ esac
         return dict(IosContractTests.summary(), passedTests=4, failedTests=2, result='Failed',
                     testFailures=[self.FAILURE])
 
-    def run_main(self, runs):
+    def run_main(self, runs, expected=subprocess.CalledProcessError):
         """Runs main() with `runs`, each an (exit status, summary) pair, as xcodebuild's runs in order.
         Returns the report, the number of runs that happened and the error main raised, if any. Keeps
         the calls of `xcrun` in `self.calls`, with the folder of the run as `FOLDER`."""
@@ -270,7 +270,7 @@ esac
                     contextlib.redirect_stdout(io.StringIO()):
                 try:
                     ios_robot.main()
-                except subprocess.CalledProcessError as error:
+                except expected as error:
                     raised = error
             self.assertFalse(folder.exists())
             self.calls = Path(f'{xcrun}.calls').read_text().replace(str(folder), 'FOLDER').splitlines()
@@ -304,11 +304,15 @@ esac
         self.assertIsInstance(raised, subprocess.CalledProcessError)
         self.assertEqual((report['status'], runs), ('failed', 2))
 
-    def test_a_run_that_exits_cleanly_with_a_skipped_test_is_repeated(self):
+    def test_a_failure_of_the_app_fails_the_robot_at_once(self):
+        blank = dict(self.failed_summary(), testFailures=[
+            self.FAILURE, {'failureText': 'XCTAssertTrue failed - The app drew no screen in 90 seconds'}])
         skipped = dict(IosContractTests.summary(), passedTests=6, skippedTests=1)
-        report, runs, raised = self.run_main([(0, skipped), (0, IosContractTests.summary())])
-        self.assertIsNone(raised)
-        self.assertEqual((report['status'], runs), ('passed', 2))
+        for status, summary in ((65, blank), (0, skipped)):
+            with self.subTest(status=status):
+                report, runs, _ = self.run_main([(status, summary), (0, IosContractTests.summary())],
+                                                expected=(subprocess.CalledProcessError, AssertionError))
+                self.assertEqual((report['status'], runs), ('failed', 1))
 
 
 class IosPrepareTests(unittest.TestCase):
