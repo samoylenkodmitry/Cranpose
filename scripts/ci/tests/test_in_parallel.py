@@ -1,6 +1,6 @@
 import subprocess
 import sys
-import time
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,13 +14,19 @@ def run(commands, *options):
 
 class InParallelTest(unittest.TestCase):
     def test_commands_run_at_once_up_to_the_count_of_jobs(self):
-        started = time.monotonic()
-        done = run("sleep 1\n" * 4, "--jobs", "4")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertLess(time.monotonic() - started, 3.0, "four sleeps of a second in turn take four")
-        started = time.monotonic()
-        self.assertEqual(run("sleep 0.5\n" * 4, "--jobs", "1").returncode, 0)
-        self.assertGreater(time.monotonic() - started, 2.0, "one job at a time runs them in turn")
+        # Each command waits for the other's file, so the pair passes only side
+        # by side; alone, the first gives up.
+        with tempfile.TemporaryDirectory() as folder:
+            def pair(tries):
+                return "".join(
+                    f"touch {folder}/{mine}; for i in $(seq {tries}); do [ -e {folder}/{other} ] && exit 0; "
+                    f"sleep 0.1; done; exit 1\n" for mine, other in (("a", "b"), ("b", "a")))
+
+            self.assertEqual(run(pair(300), "--jobs", "2").returncode, 0)
+            for name in ("a", "b"):
+                (Path(folder) / name).unlink()
+            alone = run(pair(5), "--jobs", "1")
+            self.assertEqual(alone.stdout.count("FAIL"), 1, alone.stdout)
 
     def test_a_failure_shows_its_output_fails_the_run_and_stops_no_other_command(self):
         done = run("echo quiet\n\necho loud; exit 3\nsleep 0.5; echo late > /dev/null\n")

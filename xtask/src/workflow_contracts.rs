@@ -611,9 +611,10 @@ fn merge_board(
 // wasm jobs of a pull request ask for macm3's `cranpose-wasm` runners instead.
 fn check_pr_lane_leaves_macs(pull_request: &Workflow, problems: &mut Vec<String>) {
     for (name, job) in pull_request.jobs() {
-        if mentions(&job["runs-on"], "macOS") || mentions(&job["runs-on"], "cranpose-mac") {
+        let runs_on = &job["runs-on"];
+        if runs_on.as_str() != Some("cranpose-wasm") && !mentions(runs_on, "Linux") {
             problems.push(format!(
-                "rust.yml: {name} asks for the Mac runners, which the main lane fills"
+                "rust.yml: {name} must ask for Linux or for `cranpose-wasm` alone: the main lane fills the Mac runners"
             ));
         }
     }
