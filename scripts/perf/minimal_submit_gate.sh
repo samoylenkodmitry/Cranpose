@@ -10,6 +10,7 @@
 # diagnostics.
 #
 #   minimal_submit_gate.sh                 build, assert, measure, compare
+#   minimal_submit_gate.sh --build         build and stop
 #   minimal_submit_gate.sh --binary PATH   gate an existing bench binary
 #   minimal_submit_gate.sh --repeats N     measure N repeats and print budget lines
 #   minimal_submit_gate.sh --compare R B   compare rows file R against budget B
@@ -29,6 +30,7 @@ dir="$root/target/minimal-submit-gate"
 binary=""
 repeats=0
 skip_assert=0
+build_only=0
 
 die() {
     echo "minimal_submit_gate: $*" >&2
@@ -67,6 +69,10 @@ while [ "$#" -gt 0 ]; do
         ;;
     --skip-assert)
         skip_assert=1
+        shift
+        ;;
+    --build)
+        build_only=1
         shift
         ;;
     *)
@@ -147,6 +153,9 @@ if [ -z "$binary" ]; then
     build_bench
 elif [ ! -x "$binary" ]; then
     die "binary is not executable: $binary"
+fi
+if [ "$build_only" -eq 1 ]; then
+    exit 0
 fi
 
 bin_basename="$(basename "$binary")"

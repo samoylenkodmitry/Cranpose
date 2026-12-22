@@ -78,15 +78,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: just build-effect-launch-web "$RUNNER_TEMP/effect-launch-site"
 
-      - name: Many-effect-layers launch passes and footprint gate (WebGPU)
+      - name: Many-effect-layers launch passes and footprint gate (WebGPU and WebGL2)
         if: ${{ !cancelled() }}
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web webgpu "$RUNNER_TEMP/web-results/effect-launch-webgpu" "$RUNNER_TEMP/effect-launch-site"
-
-      - name: Many-effect-layers launch passes and footprint gate (WebGL2)
-        if: ${{ !cancelled() }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web webgl "$RUNNER_TEMP/web-results/effect-launch-webgl" "$RUNNER_TEMP/effect-launch-site"
+        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-web-both "$RUNNER_TEMP/web-results/effect-launch" "$RUNNER_TEMP/effect-launch-site"
 
       - name: Firefox keyboard checks
         if: ${{ !cancelled() }}

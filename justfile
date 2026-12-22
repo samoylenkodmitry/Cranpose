@@ -773,6 +773,21 @@ build-effect-launch:
 effect-launch-gate output="target/effect-launch" *args: build-effect-launch
     python3 scripts/perf/effect_launch_gate.py run-native --binary "${CARGO_TARGET_DIR:-target}/release/effect-layers-launch" --output {{quote(output)}} {{args}}
 
+# Build what `lone-gates` measures.
+build-lone-gates: build-effect-launch
+    scripts/perf/minimal_submit_gate.sh --build
+
+# The submit gate and the launch gate, which need the host for themselves: both
+# in one hold of its exclusive lock, for a second one may wait an hour. Nightly
+# runs it.
+lone-gates:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    just minimal-submit-gate || status=1
+    just effect-launch-gate || status=1
+    exit "$status"
+
 # Windows variant of `effect-launch-gate` (#2513). Runtime matrix runs it nightly.
 effect-launch-windows output="target/effect-launch" *args:
     python scripts/ci/with_github_curl_auth.py -- cargo build --locked --release -p effect-layers-bench --features renderer-wgpu --bin effect-layers-launch
@@ -870,6 +885,16 @@ effect-launch-web backend output site="" *args: _disk-guard
     fi
     python3 scripts/a11y/web_robot.py --check "effect-launch-{{backend}}" --site "$stage" --output {{quote(output)}}
     python3 scripts/perf/effect_launch_gate.py check-report {{quote(output)}}/report.json --rows-out {{quote(output)}}/rows.txt {{args}}
+
+# The WebGPU and the WebGL2 launch gate, for one hold of the host's exclusive lock.
+effect-launch-web-both output site:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    for backend in webgpu webgl; do
+        just effect-launch-web "$backend" {{quote(output)}}"-$backend" {{quote(site)}} || status=1
+    done
+    exit "$status"
 
 # Build the watchOS simulator CPU framebuffer many-effect-layers launch bench (#2513).
 build-effect-launch-watchos:
