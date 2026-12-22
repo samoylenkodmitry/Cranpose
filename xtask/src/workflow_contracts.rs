@@ -316,9 +316,8 @@ fn overlapping_runs(
 }
 
 // The nightly's two dozen jobs once held the runners and the host lock that a
-// push waits for. The Linux ones have runners of their own, the Mac ones ask
-// for the runners that the hour leaves to them, and the boards of a push pass a
-// measurement that waits for the lock until it is overdue.
+// push waits for. They ask for the runners that the hour leaves to them, and the
+// boards of a push pass a measurement that waits for the lock until it is overdue.
 fn pushes_go_first(
     workflows: &Workflows,
     _root: &Path,
@@ -326,25 +325,27 @@ fn pushes_go_first(
 ) -> Result<(), String> {
     const NIGHT: &str = "cranpose-night";
     const FIRST: &str = "CRANPOSE_HOST_LOCK_FIRST";
-    const MAC_BY_HOUR: [&str; 2] = [
-        "${{ needs.decide.outputs.mac }}",
-        "${{ inputs.mac || 'cranpose-night' }}",
-    ];
     for workflow in &workflows.0 {
         let file = workflow.file.as_str();
-        let nightly = ["nightly.yml", "runtime-matrix.yml"].contains(&file);
         for (name, job) in workflow.jobs() {
             let labels = runner_labels(job);
-            if labels.contains(&"Linux") && labels.contains(&NIGHT) != nightly {
-                problems.push(format!(
-                    "{file}: {name} must ask for `{NIGHT}` if it is a job of the nightly, and only then"
-                ));
-            }
-            let any_mac = !labels.iter().any(|label| MAC_BY_HOUR.contains(label));
-            if nightly && labels.contains(&"macOS") && any_mac {
-                problems.push(format!(
-                    "{file}: {name} must ask for the Mac runner that nightly_mac_label.sh names"
-                ));
+            for (system, output) in [("Linux", "linux"), ("macOS", "mac")] {
+                let by_hour = match file {
+                    "nightly.yml" => Some(format!("${{{{ needs.decide.outputs.{output} }}}}")),
+                    "runtime-matrix.yml" => {
+                        Some(format!("${{{{ inputs.{output} || '{NIGHT}' }}}}"))
+                    }
+                    _ => None,
+                };
+                let asks = by_hour.map_or(!labels.contains(&NIGHT), |label| {
+                    labels.contains(&label.as_str())
+                });
+                if labels.contains(&system) && !asks {
+                    problems.push(format!(
+                        "{file}: {name} asks for a wrong {system} runner: the nightly's jobs take \
+                         those of nightly_labels.sh, and no other job takes `{NIGHT}`"
+                    ));
+                }
             }
         }
         let first = workflow.yaml["env"][FIRST].as_str() == Some("1");

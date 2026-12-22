@@ -106,23 +106,23 @@ const EDITS: [(&str, &str, &str, &str, &str); 35] = [
     (
         ".github/workflows/nightly.yml",
         "  robot-suite:",
-        "runs-on: [self-hosted, Linux, cranpose-night]",
-        "runs-on: [self-hosted, Linux, cranpose-heavy]",
-        "nightly.yml: robot-suite must ask for `cranpose-night`",
+        "'${{ needs.decide.outputs.linux }}'",
+        "cranpose-heavy",
+        "nightly.yml: robot-suite asks for a wrong Linux runner",
     ),
     (
         ".github/workflows/nightly.yml",
         "  esp32:",
         "'${{ needs.decide.outputs.mac }}'",
         "cranpose-mac",
-        "nightly.yml: esp32 must ask for the Mac runner",
+        "nightly.yml: esp32 asks for a wrong macOS runner",
     ),
     (
         ".github/workflows/heavy-selfhosted.yml",
         "  architecture-budget:",
         "runs-on: [self-hosted, Linux, cranpose-linux]",
         "runs-on: [self-hosted, Linux, cranpose-night]",
-        "heavy-selfhosted.yml: architecture-budget must ask for `cranpose-night` if",
+        "heavy-selfhosted.yml: architecture-budget asks for a wrong Linux runner",
     ),
     (
         ".github/workflows/nightly.yml",

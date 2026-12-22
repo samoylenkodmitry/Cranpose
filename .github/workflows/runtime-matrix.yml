@@ -8,6 +8,10 @@ name: Runtime matrix
 on:
   workflow_call:
     inputs:
+      linux:
+        description: the runner label that the Linux jobs ask for
+        type: string
+        required: true
       mac:
         description: the runner label that the Mac jobs ask for
         type: string
@@ -42,7 +46,7 @@ jobs:
   web:
     name: web demo in Chromium and Firefox (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'web' }}
-    runs-on: [self-hosted, Linux, cranpose-night]
+    runs-on: [self-hosted, Linux, "${{ inputs.linux || 'cranpose-night' }}"]
     timeout-minutes: 180
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
@@ -123,7 +127,7 @@ jobs:
   linux-desktop:
     name: desktop demo accessibility (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'linux' }}
-    runs-on: [self-hosted, Linux, cranpose-night]
+    runs-on: [self-hosted, Linux, "${{ inputs.linux || 'cranpose-night' }}"]
     timeout-minutes: 180
     env:
       CRANPOSE_HOST_WORK_BUDGET_SECS: "2400"
