@@ -4,8 +4,9 @@ name: nightly decide
 # hours late and is sometimes dropped, and a dispatch from samarch-1's
 # crontab, which is reliable while that box is up. Whichever arrives second
 # asks scripts/ci/nightly_should_run.sh whether tonight is already covered
-# and becomes a fifteen-second no-op. A failed run is not covered: a retry is
-# what should happen.
+# and becomes a fifteen-second no-op. A late schedule counts a failed run too:
+# it would repeat the night beside the day's pushes. A person who dispatches
+# the board again gets the retry.
 
 on:
   workflow_call:

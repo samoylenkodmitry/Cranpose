@@ -19,7 +19,7 @@ on:
   # crontab on samarch-1 dispatches it at 02:00 UTC as well. The schedule
   # fires hours late, when macm3's exclusive measurements would starve the
   # mac jobs of the working day, so a scheduled run skips once tonight's
-  # dispatch succeeded. A dispatch skips a main this Mac already measured.
+  # dispatch ran, red or green. A dispatch skips a main this Mac already measured.
   schedule:
     - cron: '30 1 * * *'
   workflow_dispatch:
