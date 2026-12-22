@@ -138,7 +138,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=12
+readonly FORMAT=13
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
@@ -158,7 +158,7 @@ die() {
 # run_jobs hands to xargs. RUN names the run's directory, SIDE the binaries.
 # The process runs its binary from a fresh directory under $SHARED/exe whose
 # path has the same length on every run, in that directory, with an
-# environment of PATH and HOME alone: the client's stack holds the
+# environment of a fixed PATH and HOME alone: the client's stack holds the
 # executable's path and the environment, and strings of another length move
 # every stack address, and with them the instructions of the copies and
 # hashes that read them. A base's binaries and a head's then count alike for
@@ -171,7 +171,9 @@ job() {
     exe=$(mktemp -d "$SHARED/exe/XXXXXXXX")
     trap 'rm -rf "$exe"' EXIT
     cd "$exe"
-    local clean=(env -i "PATH=$PATH" "HOME=$HOME")
+    # A caller's PATH of another length moved the instructions by up to 0.1%.
+    local clean=(env -i "PATH=/usr/bin:/bin" "HOME=$HOME") valgrind
+    valgrind=$(command -v valgrind)
     local fb=""
     case $kind in fb-*) fb=$(fixed_path "$dir/bin/$side-framebuffer_frame") ;; esac
     local warmup=$WARMUP_FRAMES
@@ -179,9 +181,9 @@ job() {
     local window=(--warmup="$warmup" --frames="$COUNTED_FRAMES")
     # Whole stacks, which place each copy or block in its phase, with full
     # source paths, which place a block in its group.
-    local dhat=(valgrind --tool=dhat --num-callers=500 --read-inline-info=yes --fullpath-after=
+    local dhat=("$valgrind" --tool=dhat --num-callers=500 --read-inline-info=yes --fullpath-after=
         --dhat-out-file="$out.$kind.json")
-    local callgrind=(valgrind --tool=callgrind --callgrind-out-file="$out.$kind.out")
+    local callgrind=("$valgrind" --tool=callgrind --callgrind-out-file="$out.$kind.out")
     if [ -n "${STEADY_LEDGER_HEAP_SHIFT:-}" ]; then
         clean+=("SHIFT=$STEADY_LEDGER_HEAP_SHIFT" "LD_PRELOAD=$SHARED/heap_shift.so")
     fi
@@ -272,13 +274,12 @@ jobs_of() {
 }
 
 # Runs the job lines on stdin, as many at once as the host has cores, under
-# the host's exclusive lock: the jobs take every core, so a build or a CI job
-# beside them runs out of its time. A caller that holds the host lock (the
-# nightly holds it shared) keeps its mode, because an exclusive take inside a
-# shared hold waits for itself.
+# the host's shared lock. Valgrind counts instructions, blocks and bytes, which
+# a build beside it does not change. Outside CI the lock runs the jobs at the
+# lowest priority, so they take no time from a CI job.
 run_jobs() {
     command -v valgrind > /dev/null || die "valgrind 3.15 or newer is needed (DHAT's copy mode)"
-    "$lock" "--${CRANPOSE_HOST_LOCK_HELD:-exclusive}" xargs -P "$(nproc)" -L 1 "$self" --dir "$dir" --job
+    "$lock" --shared xargs -P "$(nproc)" -L 1 "$self" --dir "$dir" --job
 }
 
 ledger() {

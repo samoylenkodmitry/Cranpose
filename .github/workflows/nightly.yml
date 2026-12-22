@@ -568,10 +568,9 @@ jobs:
   # The steady-frame ledger (#2247): allocator calls and copied bytes a
   # steady frame of every bench layout against their budgets. valgrind's DHAT
   # counts the copies; the runners with these labels are samarch-1's, which
-  # have valgrind. The
-  # measurement takes about a minute on samarch-1; the fat LTO build takes
-  # up to about 12 minutes from a cold target. Its valgrind jobs wait for the
-  # exclusive host lock, which the robot suite (120-minute cap) may hold, and
+  # have valgrind. The measurement takes about a minute on samarch-1; the fat
+  # LTO build takes up to about 12 minutes from a cold target. Both wait for the
+  # shared host lock, which the robot suite (120-minute cap) may hold alone, and
   # a 45-minute cap cancelled the job twice inside that wait.
   steady-ledger:
     name: steady-frame ledger (linux)
@@ -588,9 +587,8 @@ jobs:
         id: provision
         run: scripts/ci/provision_toolchain.sh
       - name: Measure the steady frames against their budgets
-        # steady_ledger.sh takes the host lock itself: shared for its builds,
-        # exclusive for its valgrind jobs, which take every core. An outer
-        # shared lock would hold those jobs shared beside other CI jobs.
+        # steady_ledger.sh takes the host lock itself, shared, once for each
+        # build and once for its valgrind jobs, so a measurement gets in between.
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just steady-ledger
       - name: Arena occlusion-cut scan benchmark
