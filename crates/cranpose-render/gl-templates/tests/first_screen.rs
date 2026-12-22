@@ -1,17 +1,29 @@
 use cranpose_gl_templates::{first_screen_glsl, module_templates, rust_source};
 use cranpose_ui_graphics::framework_shaders::{MODULES, RUNTIME_MODULES, SOURCES_KEY};
 
-const BLIT: &str = "BLIT|blit_vs|blit_fs|BLIT_UNMASKED_NEAREST=1";
+const BLIT: &str = "1080x2340|app|BLIT|blit_vs|blit_fs|BLIT_UNMASKED_NEAREST=1";
+
+// The file's first `count` fields.
+fn fields(mut file: &str, count: usize) -> Option<Vec<&str>> {
+    let mut fields = Vec::new();
+    while fields.len() < count {
+        let (length, rest) = file.split_once(':')?;
+        let (field, rest) = rest.split_at_checked(length.parse().ok()?)?;
+        fields.push(field);
+        file = rest;
+    }
+    Some(fields)
+}
 
 #[test]
 fn a_stage_of_a_module_the_framework_lacks_fails_the_file() {
-    let error = first_screen_glsl(&MODULES, SOURCES_KEY, "RETIRED|vs|fs|").unwrap_err();
+    let error = first_screen_glsl(&MODULES, SOURCES_KEY, "1x1|app|RETIRED|vs|fs|").unwrap_err();
     assert!(error.contains("RETIRED"), "{error}");
 }
 
 #[test]
 fn a_constant_the_shader_lacks_fails_the_file() {
-    let listed = "BLIT|blit_vs|blit_fs|RETIRED_CONSTANT=1";
+    let listed = "1x1|app|BLIT|blit_vs|blit_fs|RETIRED_CONSTANT=1";
     let error = first_screen_glsl(&MODULES, SOURCES_KEY, listed).unwrap_err();
     assert!(error.contains("RETIRED_CONSTANT"), "{error}");
 }
@@ -24,13 +36,26 @@ fn a_program_two_runs_listed_is_written_once() {
 }
 
 #[test]
-fn the_file_names_the_shaders_it_was_written_from() {
-    let file = first_screen_glsl(&MODULES, SOURCES_KEY, BLIT).unwrap();
-    let header = format!("cranpose-first-screen-glsl/1/{SOURCES_KEY}");
-    assert!(
-        file.starts_with(&format!("{}:{header}", header.len())),
-        "{file}"
+fn the_file_names_its_shaders_its_canvas_and_the_sizes_of_each_program() {
+    let desktop = BLIT.replace("1080x2340", "2560x1600");
+    let file = first_screen_glsl(&MODULES, SOURCES_KEY, &format!("{BLIT}\n{desktop}")).unwrap();
+    assert_eq!(
+        fields(&file, 5).unwrap(),
+        [
+            format!("cranpose-first-screen-glsl/2/{SOURCES_KEY}").as_str(),
+            "app",
+            "1",
+            "BLIT|blit_vs|blit_fs|BLIT_UNMASKED_NEAREST=1",
+            "1080x2340 2560x1600",
+        ]
     );
+}
+
+#[test]
+fn runs_that_drew_to_two_canvases_name_none() {
+    let other = BLIT.replace("|app|", "|other|");
+    let file = first_screen_glsl(&MODULES, SOURCES_KEY, &format!("{BLIT}\n{other}")).unwrap();
+    assert_eq!(fields(&file, 2).unwrap()[1], "");
 }
 
 #[test]
@@ -54,7 +79,7 @@ fn short_circuit_constant_operands_fold_out_dead_branches() {
     let out = first_screen_glsl(
         &[("PROBE", wgsl)],
         1,
-        "PROBE|vs|fs|ENABLE_TINT=0,FORCE_OPAQUE=1",
+        "1x1|app|PROBE|vs|fs|ENABLE_TINT=0,FORCE_OPAQUE=1",
     )
     .unwrap();
     assert!(!out.contains("0.9123"), "dead && branch remained:\n{out}");
@@ -77,7 +102,7 @@ fn runtime_short_circuit_locals_collapse_to_inline_operators() {
             return vec4<f32>(0.0);
         }
     ";
-    let exact = first_screen_glsl(&[("LOGIC", wgsl)], 1, "LOGIC|vs|fs|").unwrap();
+    let exact = first_screen_glsl(&[("LOGIC", wgsl)], 1, "1x1|app|LOGIC|vs|fs|").unwrap();
     assert!(exact.contains("&&"), "expected inline &&:\n{exact}");
     assert!(exact.contains("||"), "expected inline ||:\n{exact}");
     assert!(
@@ -98,7 +123,7 @@ fn blur_clamp_and_vibrancy_mask_drop_dead_branches_and_keep_balanced_parens() {
     let blur = first_screen_glsl(
         &MODULES,
         SOURCES_KEY,
-        "BLUR|fullscreen_vs|blur_downsample_fs|BLUR_BLOCK=4,BLUR_TILE_MODE=0",
+        "1x1|app|BLUR|fullscreen_vs|blur_downsample_fs|BLUR_BLOCK=4,BLUR_TILE_MODE=0",
     )
     .unwrap();
     assert!(
@@ -109,7 +134,7 @@ fn blur_clamp_and_vibrancy_mask_drop_dead_branches_and_keep_balanced_parens() {
     let vibrancy = first_screen_glsl(
         &RUNTIME_MODULES,
         SOURCES_KEY,
-        "LIQUID_VIBRANCY|fullscreen_vs|effect_fs|VIBRANCY_MASK=1",
+        "1x1|app|LIQUID_VIBRANCY|fullscreen_vs|effect_fs|VIBRANCY_MASK=1",
     )
     .unwrap();
     assert!(

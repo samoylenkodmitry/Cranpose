@@ -59,9 +59,14 @@ pub(super) async fn start(
 
     let (buffer_width, buffer_height) = metrics.buffer;
     // Sized before its context exists, the canvas gets its drawing buffer
-    // at this size; sized after, WebGL makes it again.
-    canvas.set_width(buffer_width);
-    canvas.set_height(buffer_height);
+    // at this size; sized after, WebGL makes it again, and waits for every
+    // program the page's snippet links (`first_screen_glsl`).
+    if canvas.width() != buffer_width {
+        canvas.set_width(buffer_width);
+    }
+    if canvas.height() != buffer_height {
+        canvas.set_height(buffer_height);
+    }
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
         .map_err(|e| format!("failed to create surface: {e:?}"))?;
@@ -121,6 +126,7 @@ pub(super) async fn start(
         &surface_config,
         atlas_viewport_bounds,
         preference,
+        early_context_canvas(canvas, settings.gpu_requirements),
     );
     landing.start(&mut renderer, pending_cache).await;
 
@@ -154,6 +160,7 @@ fn open_pipeline_landing(
     config: &wgpu::SurfaceConfiguration,
     atlas_viewport_bounds: AtlasViewportBounds,
     preference: WebBackendPreference,
+    canvas_id: String,
 ) -> Rc<PipelineLanding> {
     let surface_format = crate::surface_format::display_surface_view_format(config.format);
     Rc::new(PipelineLanding::new(
@@ -168,7 +175,22 @@ fn open_pipeline_landing(
             atlas_viewport_bounds,
         },
         preference,
+        canvas_id,
     ))
+}
+
+// The `id` of `canvas` where the page's snippet may make its context ahead of
+// the app, or empty. An app with GPU requirements of its own asks its context
+// for every extension, and each ask would wait for the snippet's links.
+fn early_context_canvas(
+    canvas: &HtmlCanvasElement,
+    requirements: crate::GpuRequirements,
+) -> String {
+    if requirements == crate::GpuRequirements::default() {
+        canvas.id()
+    } else {
+        String::new()
+    }
 }
 
 fn configure_surface(

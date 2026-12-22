@@ -259,6 +259,18 @@ for every extension, as upstream's does, so other users of the fork, such
 as a game engine making its own device, keep them all. On the Mate the
 page's extension asks went from 12-24 ms to under 2 ms.
 
+### WebGL takes programs the page linked ahead
+
+A page can link its first programs on the canvas's WebGL2 context while the
+browser still reads its WebAssembly, so the browser's GPU process compiles
+them in that time. The page leaves them in a `Map` in the context's
+`linkedPrograms`, each by the texts of its vertex and fragment stages one
+after the other. The device takes a program with the same texts out of that
+map instead of compiling and linking its own, and reads its link and sets its
+bindings as it does for its own. `glow` names only the programs that its own
+`create_program` made, so the context's `createProgram` answers that one call
+with the page's program. Upstream has no such way in.
+
 ### GL programs are read when a submission first needs one
 
 WebGL answers a program query only once the GPU process has run every
