@@ -256,11 +256,10 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             .renderer
             .layer_cache
             .disk
-            .holds(stored_key, place.size, format)
+            .has_ready(stored_key, place.size, format)
+            && let Some(composite) = self.restore_kept_shader(child, place, key, stored_key)
         {
-            if let Some(composite) = self.kept_shader_output(child, effect, shader, place) {
-                record_shader_only_outcome(node, composite, resolved, nested_slot);
-            }
+            record_shader_only_outcome(node, composite, resolved, nested_slot);
             return;
         }
         let pixels = u64::from(width) * u64::from(height);

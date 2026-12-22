@@ -656,33 +656,41 @@ fn animated_downscale_press_composites_kept_shader_without_refills() {
     support::assert_same_bytes("scale 1.0 parity", W, &rest_ref.pixels, &back.pixels);
 }
 
+pub(crate) fn offscreen_shader_cell_node(
+    mut shader: RuntimeShader,
+    (width, height): (u32, u32),
+    (x, y): (f32, f32),
+) -> RenderNode {
+    shader.set_position_independent(true);
+    let mut node = shared_test_support::layer_node(
+        Rect::from_size(cranpose_ui_graphics::Size::new(width as f32, height as f32)),
+        ProjectiveTransform::translation(x, y),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::runtime_shader(shader)),
+            compositing_strategy: CompositingStrategy::Offscreen,
+            ..GraphicsLayer::default()
+        },
+        Vec::new(),
+    );
+    node.isolation.explicit_offscreen = true;
+    node.cache_policy = CachePolicy::Offscreen;
+    RenderNode::Layer(Box::new(node))
+}
+
 // `count` adjacent `cell x cell` offscreen shader-only layers, each using a
 // distinct position-independent runtime shader so each compiles its own pipeline.
 pub(crate) fn distinct_offscreen_shader_cells(count: u32, cell: u32) -> Vec<RenderNode> {
     let denom = f32::from(u16::try_from(count + 1).expect("shader cell count fits u16"));
     (0..count)
         .map(|i| {
-            let mut s = RuntimeShader::new(&format!(
+            let shader = RuntimeShader::new(&format!(
                 "{RUNTIME_SHADER_PRELUDE_WGSL}\n\
                  @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{\n\
                      let c = f32({i}u + 1u) / {denom:.1};\n\
                      return vec4<f32>(c, 0.4, 1.0 - c, 1.0);\n\
                  }}"
             ));
-            s.set_position_independent(true);
-            let mut node = shared_test_support::layer_node(
-                Rect::from_size(cranpose_ui_graphics::Size::new(cell as f32, cell as f32)),
-                ProjectiveTransform::translation((i * cell) as f32, 0.0),
-                GraphicsLayer {
-                    render_effect: Some(RenderEffect::runtime_shader(s)),
-                    compositing_strategy: CompositingStrategy::Offscreen,
-                    ..GraphicsLayer::default()
-                },
-                Vec::new(),
-            );
-            node.isolation.explicit_offscreen = true;
-            node.cache_policy = CachePolicy::Offscreen;
-            RenderNode::Layer(Box::new(node))
+            offscreen_shader_cell_node(shader, (cell, cell), ((i * cell) as f32, 0.0))
         })
         .collect()
 }

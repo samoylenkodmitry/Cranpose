@@ -18,6 +18,8 @@ pub(crate) use landing::Landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use spawn_failure::WorkerSpawnFailureGuard;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub(crate) use spawn_failure::should_fail_spawn;
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 pub use worker_pool::background_compile_threads;
 #[cfg(not(target_arch = "wasm32"))]
 use worker_pool::{CallContext, Pool, StandInLanded, Workers};
