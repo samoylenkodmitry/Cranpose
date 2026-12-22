@@ -1236,6 +1236,7 @@ typos:
 # Workspace, lockfile and isolated-demo versions must agree.
 versions:
     cargo xtask versions
+    cargo xtask publish-order > /dev/null
 
 # Everything the architecture-budget job enforces.
 # This is the heavy job on the machine the robot suite measures on --
