@@ -2,13 +2,20 @@
 // the exact compiling pipelines a stand-in waited on, and the composites a
 // launch with no record builds as its first frame starts.
 
-use cranpose_ui_graphics::{RenderEffect, SubstrateSpec, TileMode};
+use cranpose_ui_graphics::{BlendMode, RenderEffect, SubstrateSpec, TileMode};
 
 use super::{
-    BLUR_TILE_MODES, EffectRenderer, blur_block, blur_pipelines::BlurPipeline, blur_scratch_size,
+    BLUR_TILE_MODES, CompositeSampleMode, CompositeVariant, EffectRenderer, RoundedCompositeMask,
+    blur_block,
+    blur_pipelines::BlurPipeline,
+    blur_scratch_size,
+    composite::{CompositeMask, unmasked_nearest},
     substrate_scratch_size,
 };
-use crate::pending_pipelines::{PendingKind, PendingPipeline};
+use crate::{
+    pending_pipelines::{PendingKind, PendingPipeline},
+    render::PassDepth,
+};
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -23,30 +30,20 @@ impl EffectRenderer {
         device: &wgpu::Device,
         composite: crate::render::scene_families::LayerComposite,
     ) {
-        use cranpose_ui_graphics::BlendMode::SrcOver;
-
-        use super::{
-            CompositeSampleMode, CompositeVariant,
-            composite::{CompositeMask, unmasked_nearest},
-        };
         use crate::{pipeline_compiler::CompileLane, render::scene_families::LayerComposite};
 
-        let (lane, depth) = (CompileLane::WarmUp, crate::render::PassDepth::Off);
+        let (lane, depth) = (CompileLane::WarmUp, PassDepth::Off);
         drop(match composite {
             LayerComposite::GridBlit { masked } => {
-                let mask = if masked {
-                    CompositeMask::Rounded
-                } else {
-                    CompositeMask::None
-                };
+                let mask = CompositeMask::rounded(masked);
                 let sampling =
                     unmasked_nearest(self.adapter_backend, CompositeSampleMode::Nearest, mask);
                 let variant = CompositeVariant::new(sampling, depth);
-                self.prefetch_blit(lane, device, SrcOver, variant)
+                self.prefetch_blit(lane, device, BlendMode::SrcOver, variant)
             }
             LayerComposite::FlatProjective => {
                 let texels = CompositeVariant::new(true, depth);
-                self.prefetch_projective(lane, device, SrcOver, texels)
+                self.prefetch_projective(lane, device, BlendMode::SrcOver, texels)
             }
         });
     }
@@ -136,6 +133,27 @@ impl EffectRenderer {
         let (width, height) = source_size;
         let scratch = blur_scratch_size(radius_x, radius_y, width, height);
         self.blur_pipelines_ready(device, tile_mode, source_size, scratch, missing)
+    }
+
+    // Queues the source-over blit that draws the finished result of an effect
+    // this frame leaves out, and records it into `missing` while it compiles:
+    // the frame that draws the effect then has the blit too.
+    pub(crate) fn await_result_blit(
+        &self,
+        device: &wgpu::Device,
+        sample_mode: CompositeSampleMode,
+        rounded_mask: Option<RoundedCompositeMask>,
+        missing: &mut impl FnMut(PendingPipeline),
+    ) {
+        let mask = CompositeMask::rounded(rounded_mask.is_some());
+        let sampling = unmasked_nearest(self.adapter_backend, sample_mode, mask);
+        let variant = CompositeVariant::new(sampling, PassDepth::Off);
+        let (blit, _, _) = self.blit_pipeline_target(BlendMode::SrcOver, variant);
+        if !blit.ready_or_queue(&self.compiler, self.adapter_backend, || {
+            self.blit_pipeline_job(device, BlendMode::SrcOver, variant)
+        }) {
+            missing(PendingPipeline::fixed(blit, PendingKind::Other));
+        }
     }
 
     fn blur_pipeline_ready(

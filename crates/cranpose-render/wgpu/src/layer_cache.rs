@@ -467,8 +467,6 @@ impl LayerCache {
         self.retired.clear();
     }
 
-    /// Ends a frame, releasing the rasters no frame has read for
-    /// [`IDLE_FRAMES`], down to the idle floor.
     pub(crate) fn note_unchanged_disk_shown(&mut self) {
         if !self.disk.awaits_frame() {
             return;
@@ -490,9 +488,17 @@ impl LayerCache {
         self.disk.trim_idle();
     }
 
-    pub(crate) fn end_frame(&mut self) {
+    // Ends a frame that waits for pipelines and draws nothing, which ages no
+    // entry.
+    pub(crate) fn end_waiting_frame(&mut self) {
         self.fills.end_frame();
         self.disk.end_frame();
+    }
+
+    // Ends a frame, releasing the rasters no frame has read for `idle_frames`,
+    // down to the idle floor.
+    pub(crate) fn end_frame(&mut self) {
+        self.end_waiting_frame();
         self.frame += 1;
         let oldest_kept = self.frame.saturating_sub(self.idle_frames);
         while self.ledger.bytes > self.idle_floor
