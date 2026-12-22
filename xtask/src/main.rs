@@ -2739,10 +2739,9 @@ fn cargo_metadata_json(manifest_path: Option<&Path>) -> Result<String, String> {
         .map_err(|error| format!("cargo metadata returned invalid UTF-8: {error}"))
 }
 
-/// `cargo xtask publish-order`: ported from the `json`-only (no `tomllib`)
-/// heredoc in `publish.yml`'s `publish` job. Resolves every cranpose
-/// workspace crate's non-dev dependency edges into a publish order and
-/// writes it to `publish-order.txt`, one crate per line, for the shell's
+/// `cargo xtask publish-order`: resolves the dependency edges between the
+/// cranpose workspace crates into a publish order and writes it to
+/// `publish-order.txt`, one crate per line, for the shell's
 /// `while IFS= read -r crate; do ...; done < publish-order.txt` loop.
 fn publish_order() -> Result<(), String> {
     let metadata_json = cargo_metadata_json(None)?;
@@ -2774,12 +2773,12 @@ fn resolve_publish_order(metadata_json: &str) -> Result<Vec<String>, String> {
 
 /// A cranpose workspace package's position among `workspace_members` (the
 /// tie-breaker `topological_publish_order` sorts by), keyed by name, paired
-/// with which other cranpose packages each one depends on non-dev.
+/// with the cranpose packages that the registry must serve before it.
 type PublishGraph = (BTreeMap<String, usize>, BTreeMap<String, BTreeSet<String>>);
 
 /// Every cranpose workspace package, its position among `workspace_members`
-/// (the tie-breaker `topological_publish_order` sorts by), and which other
-/// cranpose packages it depends on non-dev.
+/// (the tie-breaker `topological_publish_order` sorts by), and the
+/// cranpose packages that the registry must serve before it.
 fn cranpose_publish_graph(metadata: &serde_json::Value) -> Result<PublishGraph, String> {
     let workspace_member_ids = metadata
         .get("workspace_members")
@@ -2848,16 +2847,17 @@ fn cranpose_package_entry(
         return Ok(None);
     }
 
-    // Dev-deps never gate publish order (path-only dev-deps are stripped
-    // from published manifests); counting them creates false cycles like
-    // liquid -> testing -> cranpose -> liquid.
+    // cargo strips a dev-dependency named by path only from the published
+    // manifest. One with a version stays in it, so the registry must serve
+    // that version first.
     let dependencies = package
         .get("dependencies")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
         .filter(|dependency| {
-            dependency.get("kind").and_then(serde_json::Value::as_str) != Some("dev")
+            let field = |key: &str| dependency.get(key).and_then(serde_json::Value::as_str);
+            field("kind") != Some("dev") || field("req").is_some_and(|req| req != "*")
         })
         .filter_map(|dependency| {
             dependency

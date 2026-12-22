@@ -157,3 +157,51 @@ fn coroflow_is_published_before_the_crates_that_use_it() {
         "coroflow is released with Cranpose; other crates are not"
     );
 }
+
+const DEV_DEPENDENCY_METADATA: &str = r#"{
+    "workspace_members": ["cranpose-gl-templates 0.1.0", "cranpose-ui-graphics 0.1.0"],
+    "packages": [
+        {"id": "cranpose-gl-templates 0.1.0", "name": "cranpose-gl-templates",
+         "dependencies": [{"name": "cranpose-ui-graphics", "kind": "dev", "req": "REQ"}]},
+        {"id": "cranpose-ui-graphics 0.1.0", "name": "cranpose-ui-graphics",
+         "dependencies": [USED]}
+    ]
+}"#;
+
+#[test]
+fn a_dev_dependency_with_a_version_is_published_first() {
+    let metadata = DEV_DEPENDENCY_METADATA
+        .replace("REQ", "^0.1.0")
+        .replace("USED", "");
+
+    let order = resolve_publish_order(&metadata).expect("the order resolves");
+
+    assert_eq!(
+        order,
+        vec![
+            "cranpose-ui-graphics".to_owned(),
+            "cranpose-gl-templates".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn only_a_path_dev_dependency_may_close_a_cycle() {
+    let cycle = DEV_DEPENDENCY_METADATA.replace(
+        "USED",
+        r#"{"name": "cranpose-gl-templates", "kind": null, "req": "^0.1.0"}"#,
+    );
+
+    let order = resolve_publish_order(&cycle.replace("REQ", "*")).expect("the order resolves");
+    let error = resolve_publish_order(&cycle.replace("REQ", "^0.1.0"))
+        .expect_err("the registry can serve neither crate first");
+
+    assert_eq!(
+        order,
+        vec![
+            "cranpose-gl-templates".to_owned(),
+            "cranpose-ui-graphics".to_owned()
+        ]
+    );
+    assert!(error.contains("cranpose-gl-templates"), "{error}");
+}
