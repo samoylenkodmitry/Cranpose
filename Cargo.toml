@@ -392,6 +392,14 @@ opt-level = 3
 debug = 1
 strip = "none"
 
+# Tests of what a release build compiles out, such as debug assertions: its
+# code without the link-time optimisation, which took 227 s of samarch-1's
+# test job for one crate.
+[profile.release-tests]
+inherits = "release"
+lto = false
+codegen-units = 16
+
 # Fast profile for local robot runners and headless UI checks.
 [profile.robot]
 inherits = "dev"

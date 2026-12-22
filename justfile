@@ -683,6 +683,9 @@ precommit: fmt-check typos workflow-lint complexity-gate duplication-gate wrappe
 # and is not -- widening the load-sensitive predicate without rerunning this
 # took main red.
 ci-contract-gates:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scripts/ci/in_parallel.py --jobs 6 <<'COMMANDS'
     scripts/ci/robot_scheduling_classes_test.sh
     scripts/ci/robot_worker_contract_test.sh
     scripts/ci/pr_budget_test.sh
@@ -696,6 +699,7 @@ ci-contract-gates:
     scripts/ci/msrv_toolchain_test.sh
     scripts/ci/release_sync_test.sh
     scripts/ci/workflow_lint_test.sh
+    COMMANDS
 
 # Check the workspace with the oldest toolchain the crates declare
 # (`rust-version`), so the declared minimum stays true.
@@ -937,8 +941,9 @@ hooks:
 test: _disk-guard
     cargo nextest run --cargo-profile ci --workspace --no-fail-fast
     cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-fail-fast
-    cargo test --profile ci --workspace --exclude desktop-app-platform --doc
-    cargo nextest run --release -p cranpose-core --no-fail-fast
+    scripts/ci/side_by_side.sh -- \
+        cargo test --profile ci --workspace --exclude desktop-app-platform --doc -- \
+        cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast
 
 # Feature permutations that the default build does not cover. The workspace
 # build turns on the desktop features of `cranpose`, so `cranpose` on its own
@@ -1023,9 +1028,13 @@ _benchmark-python:
 
 # The shell helpers agents run by hand, pinned so they cannot rot.
 test-shell-helpers: _benchmark-python ci-contract-gates
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scripts/ci/in_parallel.py --jobs 6 <<'COMMANDS'
     python3 scripts/ci/tests/test_rustup_lock.py
     python3 scripts/ci/tests/test_wasm_feature_floor.py
     python3 scripts/ci/tests/test_side_by_side.py
+    python3 scripts/ci/tests/test_in_parallel.py
     python3 scripts/ci/tests/test_with_github_curl_auth.py
     python3 benchmarks/layout-parity/tests/test_compare.py
     scripts/ci/clippy_budget_test.sh
@@ -1085,6 +1094,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf/nightly_test.py
     python3 scripts/perf/report_test.py
     python3 scripts/perf/propose_versions_test.py
+    COMMANDS
 
 # Covers the shared/exclusive lock that keeps builds off the machine while a
 # measurement runs, and the turnstile that keeps a stream of builds from

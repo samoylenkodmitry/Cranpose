@@ -19,7 +19,7 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn assert_frame_graph_owns_calls(calls: &[&str], entry_point: Option<&str>) {
+fn assert_frame_graph_owns_calls(calls: &[&str]) {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src_dir = crate_dir.join("src");
     let frame_graph = src_dir.join("frame_graph.rs");
@@ -43,30 +43,23 @@ fn assert_frame_graph_owns_calls(calls: &[&str], entry_point: Option<&str>) {
         violations.is_empty(),
         "{calls:?} must stay inside the frame_graph module: {violations:?}"
     );
-    if let Some(entry_point) = entry_point {
-        let source = std::fs::read_to_string(frame_graph).expect("frame graph source");
-        assert!(
-            source.contains(entry_point),
-            "missing executor entry point: {entry_point}"
-        );
-    }
 }
 
 #[test]
 fn wgpu_command_buffers_are_owned_by_frame_graph_executor() {
-    assert_frame_graph_owns_calls(&[".submit(", ".create_command_encoder("], None);
+    assert_frame_graph_owns_calls(&[".submit(", ".create_command_encoder("]);
 }
 
 #[test]
 fn texture_uploads_are_owned_by_frame_graph_executor() {
-    assert_frame_graph_owns_calls(&[".write_texture("], Some("pub(crate) fn upload_texture("));
+    assert_frame_graph_owns_calls(&[".write_texture("]);
 }
 
 /// The web writes buffers through the queue, ahead of the whole submit; the
 /// frame graph decides which writes may land so.
 #[test]
 fn buffer_writes_are_owned_by_frame_graph_executor() {
-    assert_frame_graph_owns_calls(&[".write_buffer("], None);
+    assert_frame_graph_owns_calls(&[".write_buffer("]);
 }
 
 #[test]

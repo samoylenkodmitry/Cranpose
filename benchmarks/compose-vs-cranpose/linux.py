@@ -1666,8 +1666,9 @@ def take_picture(name, args, server, stage, home):
 def measure_screens(screens, apps, server, stage, sizes=None):
     """Every app's rounds on every screen, `screens` holding each screen's
     arguments: one app at a time under the host lock, on all its screens, so
-    CI jobs on the host take the lock between apps. Each screen's report, and
-    how long each app held the lock at most."""
+    CI jobs on the host take the lock between apps. An app's pictures and their
+    comparison run beside CI jobs. Each screen's report, and how long each app
+    held the lock at most."""
     first = screens[0]
     found = {args.key: {'legs': [], 'failures': [], 'no_picture': {}} for args in screens}
     held = {}
@@ -1681,14 +1682,16 @@ def measure_screens(screens, apps, server, stage, sizes=None):
                 for args in screens:
                     if desktop.shows(name, args.scenario):
                         measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
-                        if round_index == 0 and getattr(args, 'pictures', False) and args.present == first.present:
-                            launched = any(leg['subject'] == name for leg in found[args.key]['legs'])
-                            if reason := take_picture(name, args, server, stage, home) if launched \
-                                    else 'no launch of it was measured':
-                                found[args.key]['no_picture'][name] = reason
                 held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
-    # Comparing the pictures takes every core for a minute or two.
-    with desktop.host_lock(first.host_lock and getattr(first, 'pictures', False)):
+            pictured = [args for args in screens if round_index == 0 and getattr(args, 'pictures', False)
+                        and args.present == first.present and desktop.shows(name, args.scenario)]
+            with desktop.builds_lock(first.host_lock and pictured):
+                for args in pictured:
+                    launched = any(leg['subject'] == name for leg in found[args.key]['legs'])
+                    if reason := take_picture(name, args, server, stage, home) if launched \
+                            else 'no launch of it was measured':
+                        found[args.key]['no_picture'][name] = reason
+    with desktop.builds_lock(first.host_lock and getattr(first, 'pictures', False)):
         return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
 
 
