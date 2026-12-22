@@ -931,18 +931,16 @@ hooks:
 #
 # On a Mac the GPU tests run one at a time (.config/nextest.toml) and leave the
 # other cores idle for minutes, so what needs no GPU builds and runs beside
-# the workspace's tests. `launch_counting` draws: only its build runs there.
+# the workspace's tests.
+#
+# `launch_counting` needs the bench's own feature, which changes no other
+# crate of the workspace build. A build of the bench alone compiles the
+# renderer again.
 test: _disk-guard
     scripts/ci/side_by_side.sh -- \
-        just _test-beside-gpu -- \
-        cargo nextest run --cargo-profile ci --workspace --no-fail-fast
-    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-fail-fast
-
-_test-beside-gpu:
-    cargo nextest run --cargo-profile ci -p effect-layers-bench --features renderer-wgpu --test launch_counting --no-run
-    scripts/ci/side_by_side.sh -- \
-        cargo test --profile ci --workspace --exclude desktop-app-platform --doc -- \
-        cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast
+        cargo test --profile ci --workspace --features effect-layers-bench/renderer-wgpu --exclude desktop-app-platform --doc -- \
+        cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast -- \
+        cargo nextest run --cargo-profile ci --workspace --features effect-layers-bench/renderer-wgpu --no-fail-fast
 
 # Feature permutations that the default build does not cover. The workspace
 # build turns on the desktop features of `cranpose`, so `cranpose` on its own
@@ -1029,7 +1027,11 @@ _benchmark-python:
 test-shell-helpers: _benchmark-python ci-contract-gates
     #!/usr/bin/env bash
     set -euo pipefail
+    # The longest go first: one that starts late runs on alone.
     scripts/ci/in_parallel.py --jobs 6 <<'COMMANDS'
+    python3 benchmarks/compose-vs-cranpose/tests/test_linux_cli.py
+    {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
+    python3 scripts/perf/tests/test_effect_launch_gate.py
     python3 scripts/ci/tests/test_host_lock.py
     python3 scripts/ci/tests/test_rustup_lock.py
     python3 scripts/ci/tests/test_wasm_feature_floor.py
@@ -1046,6 +1048,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     scripts/dev/target_gc_test.sh
     scripts/dev/disk_guard_test.sh
     scripts/ci/trim_ci_target_test.sh
+    scripts/ci/keep_target_test.sh
     scripts/dev/worktree_done_test.sh
     node scripts/web/embed_first_screen_test.mjs
     scripts/dev/stale_worktrees_test.sh
@@ -1057,7 +1060,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/native_bindings_test.py
     scripts/perf/steady_ledger_test.sh
     scripts/perf/minimal_submit_gate_test.sh
-    python3 scripts/perf/tests/test_effect_launch_gate.py
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py
@@ -1065,7 +1067,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_accounting.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_replay.py
     python3 benchmarks/compose-vs-cranpose/tests/test_linux_mangohud.py
-    python3 benchmarks/compose-vs-cranpose/tests/test_linux_cli.py
     cargo test --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
     python3 scripts/esp32/board_ab_test.py
     python3 scripts/esp32/board_run_test.py
@@ -1087,7 +1088,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_release_tree.py
     python3 benchmarks/compose-vs-cranpose/tests/test_git_pins.py
     python3 benchmarks/compose-vs-cranpose/tests/test_bump_resolve.py
-    {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
     {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_pictures.py
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py

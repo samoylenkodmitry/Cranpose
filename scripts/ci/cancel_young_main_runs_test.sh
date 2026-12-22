@@ -37,6 +37,11 @@ for arg in "$@"; do
             ;;
         *actions/runs/*/jobs*)
             id="${arg#*actions/runs/}"
+            if [ -s "$YOUNG_RUNS_TEST_DIR/failures" ]; then
+                sed -i.bak 1d "$YOUNG_RUNS_TEST_DIR/failures"
+                echo "gh: HTTP 502 for run ${id%%/*}" >&2
+                exit 1
+            fi
             cat "$YOUNG_RUNS_TEST_DIR/jobs/${id%%/*}"
             exit 0
             ;;
@@ -57,13 +62,14 @@ then = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes
 print(then.strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
 }
 
-# The jobs of run $1, whose first job a runner started $2 minutes ago.
+# The jobs of run $1, whose first job a runner started $2 minutes ago and
+# ended with the conclusion $3.
 started() {
     printf '{"jobs": [
-      {"runner_name": "", "started_at": "%s"},
-      {"runner_name": "linux", "started_at": "%s"},
-      {"runner_name": "mac", "started_at": "%s"}]}\n' \
-        "$(minutes_ago 90)" "$(minutes_ago "$2")" "$(minutes_ago 1)" > "$work_dir/jobs/$1"
+      {"name": "a", "runner_name": "", "started_at": "%s", "conclusion": null},
+      {"name": "b", "runner_name": "linux", "started_at": "%s", "conclusion": "%s"},
+      {"name": "c", "runner_name": "mac", "started_at": "%s", "conclusion": null}]}\n' \
+        "$(minutes_ago 90)" "$(minutes_ago "$2")" "${3:-success}" "$(minutes_ago 1)" > "$work_dir/jobs/$1"
 }
 
 PUSHED="1111111111111111111111111111111111111111"
@@ -102,7 +108,7 @@ cancelled() {
     status=0
     PATH="$work_dir/bin:$PATH" "$SCRIPT" --repo owner/repo --sha "$PUSHED" --run-id 108 "$@" \
         > "$work_dir/out" 2> "$work_dir/err" || status=$?
-    ids="$(sort "$work_dir/cancelled" | tr '\n' ' ')"
+    ids="$(sort -u "$work_dir/cancelled" | tr '\n' ' ')"
 }
 
 cancelled
@@ -121,10 +127,24 @@ check "a board without a verdict for half an hour keeps its young run" test "$id
 cancelled --verdict-minutes 32
 check "the limit of that is the caller's too" test "$ids" = "104 106 107 "
 
+started 105 25 failure
+cancelled
+check "a run with a failed job yields at any age: that is its verdict" test "$ids" = "104 105 106 "
+started 105 11
+
 export YOUNG_RUNS_TEST_CANCEL_STATUS=1
 cancelled
 unset YOUNG_RUNS_TEST_CANCEL_STATUS
 check "a failed cancel is reported and does not stop the others" test "$status/$ids" = "1/104 106 "
+
+echo one > "$work_dir/failures"
+cancelled
+check "a call that fails once is made again" test "$status/$ids" = "0/104 106 "
+printf '%s\n' one two three four > "$work_dir/failures"
+cancelled
+check "a call that keeps failing ends the job" test "$status/$ids" = "1/"
+check "and the log holds GitHub's message" grep -q "HTTP 502 for run 10" "$work_dir/err"
+rm "$work_dir/failures"
 
 echo '{"workflow_runs": []}' > "$work_dir/runs.json"
 cancelled

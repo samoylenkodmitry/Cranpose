@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+gh_api="$(dirname "${BASH_SOURCE[0]}")/gh_api.sh"
+
 usage() {
   cat >&2 <<'USAGE'
 usage: rerun_unacquired.sh --repo <owner/repo> --run-id <id> --attempt <n>
@@ -39,12 +41,12 @@ if [ -z "$repo" ] || [ -z "$run_id" ] || [ -z "$attempt" ]; then
   exit 2
 fi
 
-unfinished="$(gh api --paginate "repos/$repo/actions/runs/$run_id/jobs?per_page=100" \
+unfinished="$("$gh_api" --paginate "repos/$repo/actions/runs/$run_id/jobs?per_page=100" \
   --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')"
 unacquired=()
 others=0
 for job in $unfinished; do
-  notes="$(gh api "repos/$repo/check-runs/$job/annotations" --jq '.[].message')"
+  notes="$("$gh_api" "repos/$repo/check-runs/$job/annotations" --jq '.[].message')"
   if grep -q "not acquired by Runner of type hosted" <<< "$notes"; then
     unacquired+=("$job")
   else
@@ -61,7 +63,7 @@ if [ "$attempt" -ge "$max_attempts" ]; then
   exit 1
 fi
 if [ "$others" -eq 0 ]; then
-  gh api -X POST "repos/$repo/actions/runs/$run_id/rerun-failed-jobs"
+  "$gh_api" -X POST "repos/$repo/actions/runs/$run_id/rerun-failed-jobs"
 else
-  gh api -X POST "repos/$repo/actions/jobs/${unacquired[0]}/rerun"
+  "$gh_api" -X POST "repos/$repo/actions/jobs/${unacquired[0]}/rerun"
 fi

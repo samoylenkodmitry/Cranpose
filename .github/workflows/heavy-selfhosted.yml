@@ -49,9 +49,12 @@ jobs:
   tests-mac:
     name: tests (mac)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    # The two longest Mac jobs run on macm3 alone: the owner's Mac takes a job
+    # while it is idle, and load that arrives later slows it to the end.
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac-long]
     timeout-minutes: 65
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
@@ -93,9 +96,10 @@ jobs:
   feature-tests-mac:
     name: feature tests (mac)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, cranpose-mac-long]
     timeout-minutes: 65
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
@@ -151,6 +155,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
     timeout-minutes: 65
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"
     defaults:
       run:
@@ -212,6 +217,8 @@ jobs:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
+    env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -452,6 +459,7 @@ jobs:
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 90
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:

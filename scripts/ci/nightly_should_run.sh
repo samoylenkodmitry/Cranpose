@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+gh_api="$(dirname "${BASH_SOURCE[0]}")/gh_api.sh"
+
 usage() {
   cat >&2 <<'USAGE'
 usage: nightly_should_run.sh --repo <owner/repo> --sha <sha> --run-id <id>
@@ -66,7 +68,7 @@ if [ "$force" -eq 1 ]; then
   exit 0
 fi
 
-runs_json=$(gh api -H "Accept: application/vnd.github+json" \
+runs_json=$("$gh_api" -H "Accept: application/vnd.github+json" \
   "repos/$repo/actions/workflows/$workflow/runs?per_page=100")
 
 if [ "$event" = "schedule" ]; then

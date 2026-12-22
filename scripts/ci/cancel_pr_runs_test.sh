@@ -48,7 +48,10 @@ for arg in "$@"; do
             ;;
     esac
 done
-cat "$CANCEL_PR_RUNS_TEST_RUNS"
+case "$*" in
+    *"/pulls?state=open"*) printf 'owner/repo:open-branch\nfork/repo:other-branch\n' ;;
+    *) cat "$CANCEL_PR_RUNS_TEST_RUNS" ;;
+esac
 GH
 chmod +x "$bin_dir/gh"
 
@@ -96,6 +99,29 @@ check "the excluded cancel run itself is left alone" \
     not_matched 'actions/runs/106/cancel' "$calls_file"
 check "exactly the two superseded runs were cancelled" test "$cancelled" -eq 2
 
+
+this_repository='{"full_name": "owner/repo"}'
+of_branch() {
+    printf '{"id": %s, "event": "%s", "status": "%s", "head_sha": "%s", "head_branch": "%s", "path": ".github/workflows/%s", "head_repository": %s}' \
+        "$1" "$2" "$3" "$OTHER_SHA" "$4" "$5" "${6:-$this_repository}"
+}
+cat > "$runs_file" <<JSON
+{"workflow_runs": [
+  $(of_branch 201 pull_request in_progress closed-branch rust.yml),
+  $(of_branch 202 pull_request queued other-branch rust.yml),
+  $(of_branch 203 pull_request in_progress open-branch rust.yml),
+  $(of_branch 204 pull_request completed closed-branch rust.yml),
+  $(of_branch 205 push in_progress main rust.yml),
+  $(of_branch 206 pull_request in_progress closed-branch cancel-superseded.yml),
+  $(of_branch 207 pull_request queued open-branch rust.yml null)
+]}
+JSON
+: > "$calls_file"
+status=0
+PATH="$bin_dir:$PATH" bash "$SCRIPT" --repo owner/repo --closed > "$work_dir/out" 2> "$work_dir/err" || status=$?
+check "the sweep succeeds" test "$status" -eq 0
+check "the sweep takes the runs of closed pull requests and nothing else" \
+    test "$(sed -n 's#.*actions/runs/\([0-9]*\)/cancel.*#\1#p' "$calls_file" | tr '\n' ' ')" = "201 202 207 "
 
 cat > "$runs_file" <<'JSON'
 {"workflow_runs": []}
