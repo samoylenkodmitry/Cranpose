@@ -6,8 +6,9 @@ usage() {
 usage: cancel_young_main_runs.sh --repo <owner/repo> --sha <sha> --run-id <id>
                                  [--young-minutes <n>] [--verdict-minutes <n>]
 
-Cancels main's older Rust and heavy runs that a push to <sha> replaces while
-they are young: the first job started under --young-minutes ago, or none has.
+Cancels main's older Rust and heavy runs that a push to <sha> replaces: those
+with a failed job, which is a verdict already, and those that are young: the
+first job started under --young-minutes ago, or none has.
 <id> is a run of the push itself, so every older run has a lower id. A board
 that has passed or failed no commit for --verdict-minutes keeps its older run.
 
@@ -61,13 +62,17 @@ def minutes_since(stamp):
     return (now - datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds() / 60
 
 
-def minutes_of_work(run):
+def jobs_of(run):
     listing = subprocess.run(
         ["gh", "api", "repos/" + repo + "/actions/runs/" + str(run) + "/jobs?per_page=100"],
         check=True, capture_output=True, text=True,
     ).stdout
+    return json.loads(listing)["jobs"]
+
+
+def minutes_of_work(jobs):
     # A queued job carries a start time too; only a runner makes it real.
-    return max((minutes_since(job["started_at"]) for job in json.loads(listing)["jobs"]
+    return max((minutes_since(job["started_at"]) for job in jobs
                 if job.get("runner_name") and job.get("started_at")), default=0.0)
 
 
@@ -82,10 +87,13 @@ for run in runs:
         continue
     if run["status"] == "completed" or run["head_sha"] == sha or int(run["id"]) >= run_id:
         continue
-    age, silence = minutes_of_work(run["id"]), minutes_since_verdict(run["path"])
-    replaced = age < young and silence < verdict_limit
-    print("run %s of %s worked %.0f min, last verdict %.0f min ago: %s" % (
-        run["id"], run["head_sha"][:9], age, silence, "replaced" if replaced else "left to finish"), file=sys.stderr)
+    jobs = jobs_of(run["id"])
+    age, silence = minutes_of_work(jobs), minutes_since_verdict(run["path"])
+    failed = [job["name"] for job in jobs if job.get("conclusion") == "failure"]
+    replaced = bool(failed) or age < young and silence < verdict_limit
+    print("run %s of %s worked %.0f min, last verdict %.0f min ago, failed: %s: %s" % (
+        run["id"], run["head_sha"][:9], age, silence, ", ".join(failed) or "none",
+        "replaced" if replaced else "left to finish"), file=sys.stderr)
     if replaced:
         print(run["id"])
 ' "$repo" "$sha" "$run_id" "$young_minutes" "$verdict_minutes")

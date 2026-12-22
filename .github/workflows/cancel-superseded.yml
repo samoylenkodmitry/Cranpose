@@ -67,7 +67,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cancel_pr_runs.sh --repo "$GITHUB_REPOSITORY" --closed
-      - name: Cancel the older runs that have worked for under ten minutes
+      - name: Cancel the older runs that failed or have worked for under ten minutes
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}

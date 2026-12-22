@@ -244,7 +244,8 @@ fn runs_self_hosted(job: &Yaml) -> bool {
 }
 
 // A newer push replaces the older run of a pull request at once, and the older
-// run of main only while that run is young; nightly runs uncancelled.
+// run of main only once it failed or while it is young; nightly runs
+// uncancelled.
 fn overlapping_runs(
     workflows: &Workflows,
     _root: &Path,

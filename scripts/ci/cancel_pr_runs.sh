@@ -11,9 +11,9 @@ commit that no longer needs one. GitHub keeps pull_request runs going after the
 pull request is merged or closed, so on this repository's five self-hosted
 runners a merged branch can hold every slot for the length of a robot build.
 
---closed takes the runs of every pull request that is not open any more. A
-pull request that conflicts with main sends no event when it is closed: on
-2026-12-22 one kept all three Linux runners from main that way.
+--closed takes the runs of every pull request that is not open any more: one
+that conflicts with main sends no event when it closes, so the call for its
+head commit never comes.
 USAGE
 }
 
