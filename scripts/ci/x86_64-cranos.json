@@ -15,8 +15,10 @@
     "host_tools": false,
     "tier": 3
   },
-  "os": "zkvm",
-  "singlethread": true,
+  "has-thread-local": true,
+  "os": "hermit",
+  "vendor": "cranos",
+  "tls-model": "local-exec",
   "panic-strategy": "abort",
   "plt-by-default": false,
   "position-independent-executables": false,

@@ -952,9 +952,15 @@ fn ReferenceStatusBar() {
                             host.set_system_bar_icons(cranpose::SystemBarIcons::Light);
                         }
                     };
-                    #[cfg(not(target_os = "zkvm"))]
+                    #[cfg(not(any(
+                        target_os = "zkvm",
+                        all(target_os = "hermit", target_vendor = "cranos")
+                    )))]
                     drop(std::thread::spawn(apply));
-                    #[cfg(target_os = "zkvm")]
+                    #[cfg(any(
+                        target_os = "zkvm",
+                        all(target_os = "hermit", target_vendor = "cranos")
+                    ))]
                     apply();
                 },
             );
