@@ -20,6 +20,7 @@ use cranpose_ui_graphics::{
     RoundedCornerShape,
 };
 use khronos_egl as egl;
+use wgpu::util::DeviceExt as _;
 
 use crate::{
     first_screen_pipelines::{
@@ -31,6 +32,11 @@ use crate::{
 const SIZE: u32 = 64;
 // Mesa's display without a window system, which a test box without a display server has
 const PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31DD;
+// Above every name a test's context gives its shaders and programs
+const PROGRAM_NAMES: u32 = 1024;
+// The bindings of the samplers of `TwoTexels`
+const LINEAR: u32 = 1;
+const NEAREST: u32 = 2;
 
 // An EGL context of the test's own, current on the test's thread.
 struct HostContext {
@@ -99,6 +105,18 @@ impl HostContext {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::GL;
         Ok(unsafe { wgpu::Instance::new(descriptor).create_adapter_from_hal(exposed) })
+    }
+
+    // How many programs the context holds.
+    fn programs(&self) -> usize {
+        let is_program = self
+            .egl
+            .get_proc_address("glIsProgram")
+            .expect("glIsProgram");
+        let is_program: extern "system" fn(u32) -> u8 = unsafe { std::mem::transmute(is_program) };
+        (1..PROGRAM_NAMES)
+            .filter(|&name| is_program(name) != 0)
+            .count()
     }
 }
 
@@ -271,5 +289,219 @@ fn gl_clip_superset_and_unified_blit_reuse_recorded_programs_with_identical_pixe
             diffs, 0,
             "GL pixel diff fractional_clip={fractional_clip}: diffs={diffs}, worst={worst}, first={first_diff:?}"
         );
+    }
+}
+
+const TEXEL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+// A row of a black and a white texel, bound with a linear and a nearest sampler.
+struct TwoTexels {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layout: wgpu::PipelineLayout,
+    bound: wgpu::BindGroup,
+}
+
+impl TwoTexels {
+    fn on(adapter: &wgpu::Adapter) -> Self {
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("GL device");
+        let texels = device.create_texture_with_data(
+            &queue,
+            &texel_texture(2, wgpu::TextureUsages::TEXTURE_BINDING),
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[0, 0, 0, 0, 255, 255, 255, 0],
+        );
+        let texels = texels.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = |filter| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            })
+        };
+        let (linear, nearest) = (
+            sampler(wgpu::FilterMode::Linear),
+            sampler(wgpu::FilterMode::Nearest),
+        );
+        let sampled = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let filtering = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let bindings = [
+            (0, sampled, wgpu::BindingResource::TextureView(&texels)),
+            (LINEAR, filtering, wgpu::BindingResource::Sampler(&linear)),
+            (NEAREST, filtering, wgpu::BindingResource::Sampler(&nearest)),
+        ];
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &bindings
+                .clone()
+                .map(|(binding, ty, _)| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty,
+                    count: None,
+                }),
+        });
+        let bound = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &bind_group_layout,
+            entries: &bindings
+                .map(|(binding, _, resource)| wgpu::BindGroupEntry { binding, resource }),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        Self {
+            device,
+            queue,
+            layout,
+            bound,
+        }
+    }
+
+    // A shader that reads the row 7/16 of the way across it, through the
+    // sampler at `binding`.
+    fn shader(&self, binding: u32) -> wgpu::ShaderModule {
+        let source = format!(
+            "@group(0) @binding(0) var texels: texture_2d<f32>;
+            @group(0) @binding({binding}) var texel_sampler: sampler;
+            @vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {{
+                let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
+                return vec4<f32>(corner * 4.0 - 1.0, 0.0, 1.0);
+            }}
+            @fragment fn fs() -> @location(0) vec4<f32> {{
+                return textureSampleLevel(texels, texel_sampler, vec2<f32>(0.4375, 0.5), 0.0);
+            }}"
+        );
+        self.device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            })
+    }
+
+    fn pipeline(
+        &self,
+        module: &wgpu::ShaderModule,
+        blend: Option<wgpu::BlendState>,
+    ) -> wgpu::RenderPipeline {
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&self.layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: TEXEL_FORMAT,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
+
+    // The red that `pipeline` draws over a quarter of red.
+    fn red(&self, pipeline: &wgpu::RenderPipeline) -> u8 {
+        let target = self.device.create_texture(&texel_texture(
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        ));
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.25,
+                            ..wgpu::Color::BLACK
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.bound, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+        support::read_texture(&self.device, &self.queue, &target)[0]
+    }
+}
+
+fn texel_texture(width: u32, usage: wgpu::TextureUsages) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TEXEL_FORMAT,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    }
+}
+
+#[test]
+fn gl_pipelines_share_a_program_only_when_their_shaders_and_slots_agree() {
+    let host = match HostContext::make_current() {
+        Ok(host) => host,
+        Err(error) => panic!("this test needs EGL with GLES 3: {error}"),
+    };
+    let texels = TwoTexels::on(&host.adapter().expect("GL adapter"));
+    let before = host.programs();
+    let linear = texels.shader(LINEAR);
+    let covers = texels.pipeline(&linear, None);
+    let sum = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    let adds = texels.pipeline(
+        &linear,
+        Some(wgpu::BlendState {
+            color: sum,
+            alpha: sum,
+        }),
+    );
+    assert_eq!(host.programs() - before, 1, "one shader, two blends");
+    let covers_nearest = texels.pipeline(&texels.shader(NEAREST), None);
+    assert_eq!(host.programs() - before, 2, "another sampler for the row");
+
+    // The linear filter mixes 3/8 of the white texel in.
+    for (pipeline, expected) in [(&covers, 96), (&adds, 159), (&covers_nearest, 0)] {
+        let red = texels.red(pipeline);
+        assert!(red.abs_diff(expected) <= 1, "{red}, expected {expected}");
     }
 }

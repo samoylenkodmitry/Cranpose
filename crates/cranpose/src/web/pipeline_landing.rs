@@ -404,7 +404,7 @@ impl PipelineLanding {
 
     // Persists the first screen's pipelines once it settles: into JS globals
     // during a recording run, or into browser IndexedDB for faster reloads.
-    fn leave_recorded(&self, renderer: &WgpuRenderer) {
+    fn leave_recorded(&self, renderer: &mut WgpuRenderer) {
         if !self.recording.get() && self.saved_first_screen.get() {
             self.persist_visited(renderer);
             return;
@@ -444,8 +444,7 @@ impl PipelineLanding {
         self.recording.set(false);
         let global = js_sys::global();
         // Left before the pipelines, which the recording run waits for.
-        let size = self.target.borrow().surface_size;
-        let stages = cranpose_render_wgpu::first_screen_stages(size, &self.canvas_id);
+        let stages = self.recorded_stages(renderer, &records);
         let _ = js_sys::Reflect::set(&global, &RECORDED_STAGES.into(), &stages.into());
         let records = js_sys::Uint8Array::from(records.as_slice());
         if js_sys::Reflect::set(&global, &RECORDED.into(), &records).is_err() {
@@ -453,6 +452,23 @@ impl PipelineLanding {
                 "[pipeline-records] the first screen's pipelines could not be left in {RECORDED}"
             );
         }
+    }
+
+    // The WebGL stages of a recording run whose first screen drew with the
+    // pipelines in `records`. The run built more than those, as the rest of a
+    // blur's family for a later screen: a page that linked them ahead of its
+    // first frame would keep that frame waiting. So a new renderer builds from
+    // `records` as a start does, and only its stages take the canvas's size.
+    fn recorded_stages(&self, renderer: &mut WgpuRenderer, records: &[u8]) -> String {
+        let mut stages = cranpose_render_wgpu::first_screen_stages(None, &self.canvas_id);
+        if !stages.is_empty() {
+            let size = self.target.borrow().surface_size;
+            cranpose_render_wgpu::list_first_screen_stages();
+            self.install(renderer);
+            renderer.build_first_screen_pipelines(records, size);
+            stages += &cranpose_render_wgpu::first_screen_stages(Some(size), &self.canvas_id);
+        }
+        stages
     }
 
     fn persist_visited(&self, renderer: &WgpuRenderer) {

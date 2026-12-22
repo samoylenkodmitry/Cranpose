@@ -1723,7 +1723,7 @@ impl crate::Queue for super::Queue {
                 } else {
                     super::device::LinkReadMode::Blocking
                 };
-                for program in shared.program_cache.lock().values().flatten() {
+                for program in shared.program_cache.lock().values() {
                     let _ = unsafe {
                         program.try_read_link(
                             gl,

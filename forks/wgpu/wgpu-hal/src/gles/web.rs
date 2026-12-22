@@ -105,7 +105,9 @@ impl AdapterContext {
     /// started: the `Map` in the context's `linkedPrograms`, where the page
     /// left one, holds such programs by their stages' texts one after the
     /// other. The page linked it on this context, so the browser's GPU
-    /// process compiled it while the page still read its WebAssembly.
+    /// process compiled it while the page still read its WebAssembly. GLSL
+    /// ES 3.00 writes the location of every vertex input and fragment output
+    /// in the text, so the page binds none before its link.
     pub(super) fn take_linked_program<'a>(
         &self,
         stages: impl Iterator<Item = &'a str>,

@@ -52,6 +52,17 @@ fn the_file_names_its_shaders_its_canvas_and_the_sizes_of_each_program() {
 }
 
 #[test]
+fn a_program_the_first_screen_did_not_draw_with_names_no_size() {
+    let later = BLIT.replace("1080x2340", "");
+    let sizes = |stages: &str| {
+        let file = first_screen_glsl(&MODULES, SOURCES_KEY, stages).unwrap();
+        fields(&file, 5).unwrap()[4].to_owned()
+    };
+    assert_eq!(sizes(&later), "");
+    assert_eq!(sizes(&format!("{later}\n{BLIT}")), "1080x2340");
+}
+
+#[test]
 fn runs_that_drew_to_two_canvases_name_none() {
     let other = BLIT.replace("|app|", "|other|");
     let file = first_screen_glsl(&MODULES, SOURCES_KEY, &format!("{BLIT}\n{other}")).unwrap();

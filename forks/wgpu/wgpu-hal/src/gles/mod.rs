@@ -118,13 +118,12 @@ pub use fence::Fence;
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::{fmt, ops::Range};
 use wgpu_sync::{
-    atomic::{AtomicU32, AtomicU8, AtomicUsize},
+    atomic::{AtomicU8, AtomicUsize},
     Mutex,
 };
 
 use arrayvec::ArrayVec;
 use glow::HasContext;
-use naga::FastHashMap;
 
 use crate::{CopyExtent, TextureDescriptor};
 
@@ -302,7 +301,6 @@ struct AdapterShared {
     workarounds: Workarounds,
     options: wgt::GlBackendOptions,
     shading_language_version: naga::back::glsl::Version,
-    next_shader_id: AtomicU32,
     program_cache: Mutex<ProgramCache>,
     /// Programs whose link no command read yet: while any, a submission
     /// reads the links of the programs it uses before its commands.
@@ -338,7 +336,6 @@ impl fmt::Debug for AdapterShared {
             workarounds,
             options,
             shading_language_version,
-            next_shader_id,
             program_cache: _,
             unread_links,
             unreported_links,
@@ -354,7 +351,6 @@ impl fmt::Debug for AdapterShared {
             .field("workarounds", workarounds)
             .field("options", options)
             .field("shading_language_version", shading_language_version)
-            .field("next_shader_id", next_shader_id)
             .field("unread_links", unread_links)
             .field("unreported_links", unreported_links)
             .field("completed_links", completed_links)
@@ -673,8 +669,6 @@ pub struct BindGroup {
 
 impl crate::DynBindGroup for BindGroup {}
 
-type ShaderId = u32;
-
 #[derive(Debug)]
 pub enum ShaderModuleSource {
     Naga(crate::NagaShader),
@@ -686,7 +680,6 @@ pub enum ShaderModuleSource {
 pub struct ShaderModule {
     source: ShaderModuleSource,
     label: Option<String>,
-    id: ShaderId,
 }
 
 impl crate::DynShaderModule for ShaderModule {}
@@ -797,23 +790,25 @@ struct ColorTargetDesc {
     blend: Option<BlendDesc>,
 }
 
+/// A stage's GLSL as [`ProgramCacheKey`] tells it from another. The texts of
+/// one screen's programs come to hundreds of KiB, so none is kept.
 #[derive(Debug, PartialEq, Eq, Hash)]
-struct ProgramStage {
-    naga_stage: naga::ShaderStage,
-    shader_id: ShaderId,
-    entry_point: String,
-    zero_initialize_workgroup_memory: bool,
-    constant_hash: Vec<u8>,
+struct StageText {
+    len: usize,
+    /// By the program cache's own hasher.
+    hash: u64,
 }
 
+/// What two pipelines draw with one program by: the texts of its stages, and
+/// the slots of its bindings, which are the program's state.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct ProgramCacheKey {
-    stages: ArrayVec<ProgramStage, 3>,
+    stages: ArrayVec<StageText, { crate::MAX_CONCURRENT_SHADER_STAGES }>,
     group_to_binding_to_slot: Box<[Option<Box<[u8]>>]>,
-    force_point_size: bool,
+    sampler_map: SamplerBindMap,
 }
 
-type ProgramCache = FastHashMap<ProgramCacheKey, Result<Arc<PipelineInner>, crate::PipelineError>>;
+type ProgramCache = hashbrown::HashMap<ProgramCacheKey, Arc<PipelineInner>>;
 
 #[derive(Debug)]
 pub struct RenderPipeline {

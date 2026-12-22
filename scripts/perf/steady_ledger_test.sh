@@ -182,9 +182,8 @@ output=$(STEADY_LEDGER_SHARED="$work_dir/lock-remote-shared" \
 check "remote base-tar extracts and acquires host shared lock before fatlto.lock" 2 \
     "LOCK_ORDER mode=--shared fatlto=unset" "$output" "$actual"
 
-# The valgrind jobs take every core: alone they hold the host exclusive lock;
-# under a caller that holds the host lock they keep its mode, since an
-# exclusive take inside a shared hold would wait for itself.
+# The valgrind jobs count, so they share the host with builds: a measurement
+# that waits for the exclusive lock stops every worker behind it.
 jobs_shared="$work_dir/jobs-shared"
 mkdir -p "$jobs_shared/base/cafe/bin" "$jobs_shared/base/tree/src/scripts/ci" "$work_dir/fake-bin"
 # The script rebuilds a kept base whose marker names another BUILD.
@@ -201,7 +200,7 @@ actual=0
 output=$(env -u CRANPOSE_HOST_LOCK_HELD PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
     bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
     actual=$?
-check "valgrind jobs take the host exclusive lock" 3 "RUN_JOBS mode=--exclusive held=unset" "$output" "$actual"
+check "valgrind jobs take the host shared lock" 3 "RUN_JOBS mode=--shared held=unset" "$output" "$actual"
 actual=0
 output=$(env CRANPOSE_HOST_LOCK_HELD=shared PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$jobs_shared" \
     bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||

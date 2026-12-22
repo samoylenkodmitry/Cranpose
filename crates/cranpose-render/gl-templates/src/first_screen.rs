@@ -10,8 +10,9 @@
 //! its second the `id` of the canvas the page drew to, empty where the page
 //! named none or the runs named several, its third the number of programs.
 //! Each program then has its line, `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
-//! then the sizes of the canvases it drew a first screen to, `WIDTHxHEIGHT`
-//! in pixels apart by spaces, then its vertex stage and its fragment stage,
+//! then the sizes of the canvases whose first screen draws with it,
+//! `WIDTHxHEIGHT` in pixels apart by spaces, empty for one that the page
+//! builds later, then its vertex stage and its fragment stage,
 //! each as: the GLSL;
 //! the number of blocks, then each block's name, `1` for storage or `0`,
 //! group and binding; the number of textures, then each texture's name,
@@ -28,7 +29,8 @@ use crate::Generated;
 /// The file of the exact GLSL of each stage listed in `stages`, one line a
 /// program of a run: `WIDTHxHEIGHT|CANVAS|MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
 /// the size in pixels and the `id` of the canvas the run drew to, the name of
-/// a module of `modules`, its entry points and the pipeline's constants.
+/// a module of `modules`, its entry points and the pipeline's constants. The
+/// size is empty for a program that the run's first screen did not draw with.
 /// `sources_key` is the key of the shaders `modules` holds: a page whose
 /// shaders differ refuses the file.
 pub fn first_screen_glsl(
@@ -49,7 +51,10 @@ pub fn first_screen_glsl(
         else {
             return Err(format!("not a stage line: {line}"));
         };
-        listed.entry(program).or_default().insert(size);
+        let sizes = listed.entry(program).or_default();
+        if !size.is_empty() {
+            sizes.insert(size);
+        }
         canvases.insert(canvas);
     }
     let canvas = match canvases.first() {
