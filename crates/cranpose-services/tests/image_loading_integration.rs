@@ -36,12 +36,10 @@ impl Server {
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let (counted, held, png) = (Arc::clone(&counted), Arc::clone(&held), png.clone());
-                std::thread::spawn(move || {
+                std::thread::spawn(move || -> std::io::Result<()> {
                     let mut reader = BufReader::new(&stream);
                     let mut line = String::new();
-                    if reader.read_line(&mut line).is_err() {
-                        return;
-                    }
+                    reader.read_line(&mut line)?;
                     let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
                     *lock(&counted).entry(path.clone()).or_default() += 1;
                     let (gate, opened) = &*held;
@@ -54,12 +52,12 @@ impl Server {
                     } else {
                         ("404 Not Found", b"missing")
                     };
-                    let _ = write!(
+                    write!(
                         stream,
                         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
-                    );
-                    let _ = stream.write_all(body);
+                    )?;
+                    stream.write_all(body)
                 });
             }
         });
@@ -126,6 +124,10 @@ fn an_image_decodes_at_the_size_it_is_drawn_and_the_memory_cache_keeps_it() {
     );
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the server answers only once both requests wait"
+)]
 #[test]
 fn requests_for_one_image_share_one_download() {
     let server = Server::start();
@@ -144,7 +146,7 @@ fn requests_for_one_image_share_one_download() {
         })
     };
     let (first, second) = pollster::block_on(futures_util::future::join(first, second));
-    let _ = release.join();
+    release.join().expect("the server answers");
     assert_eq!(first.expect("first"), second.expect("second"));
     assert_eq!(server.hits("/photo.png"), 1);
 }
@@ -164,6 +166,10 @@ fn a_new_loader_reads_what_the_last_one_downloaded_from_disk() {
     );
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test waits for the server's thread to see the request"
+)]
 #[test]
 fn a_request_nobody_waits_for_stops_and_the_next_one_downloads_again() {
     let server = Server::start();

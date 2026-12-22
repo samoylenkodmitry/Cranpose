@@ -117,9 +117,12 @@ fn missing_lines(run: &PerfRun, pictures: &PerfPictures) -> Vec<String> {
 // How many boxes at least `least` wide fit in `width` side by side, up to
 // `most`, and the width of each.
 fn columns(width: f32, least: f32, most: usize) -> (usize, f32) {
-    let count = (((width + GAP) / (least + GAP)) as usize).clamp(1, most);
-    let gaps = GAP * (count - 1) as f32;
-    (count, ((width - gaps) / count as f32).floor())
+    let width_of = |count: usize| (width - GAP * (count - 1) as f32) / count as f32;
+    let count = (1..=most)
+        .rev()
+        .find(|&count| width_of(count) >= least)
+        .unwrap_or(1);
+    (count, width_of(count).floor())
 }
 
 #[composable]

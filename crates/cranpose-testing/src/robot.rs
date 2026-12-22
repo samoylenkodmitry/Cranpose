@@ -138,6 +138,10 @@ where
     /// # Panics
     ///
     /// Panics if `condition` still fails once `timeout` has passed.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test's thread leaves the processor to the one it waits for"
+    )]
     #[track_caller]
     pub fn wait_until(&mut self, timeout: Duration, mut condition: impl FnMut(&mut Self) -> bool) {
         let deadline = Instant::now() + timeout;

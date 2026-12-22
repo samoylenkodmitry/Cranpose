@@ -139,7 +139,7 @@ pub enum ImageLoadError {
 }
 
 /// How much the shared [`ImageLoader`] keeps.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageCacheLimits {
     /// The bytes of decoded pixels the memory cache holds.
     pub memory_bytes: usize,
@@ -244,6 +244,7 @@ impl ImageLoader {
         if let Some(weak) = load.downgrade() {
             in_flight.insert(request.clone(), weak);
         }
+        drop(in_flight);
         Err(load)
     }
 
@@ -563,8 +564,12 @@ impl DiskCache {
             return None;
         }
         // Reading counts as use for the eviction order.
-        if let Ok(file) = std::fs::File::options().append(true).open(&path) {
-            let _ = file.set_modified(std::time::SystemTime::now());
+        let used = std::fs::File::options()
+            .append(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(std::time::SystemTime::now()));
+        if let Err(error) = used {
+            log::debug!("image loading: could not mark a cached file as used: {error}");
         }
         contents.drain(..=header);
         Some(contents)
