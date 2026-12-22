@@ -20,7 +20,7 @@ use crate::{
     },
     text_modifier_node::TextPreparedLayoutHandle,
     thread_state,
-    widgets::nodes::PartsHandle,
+    widgets::nodes::{LayoutParts, PartsHandle},
 };
 
 const SPARE_MULTI_SLICES: usize = 64;
@@ -185,6 +185,23 @@ impl<'a> TextSliceRef<'a> {
             Self::Compact { coordinator, .. } => coordinator.rect(node_size),
             Self::Inset(inset) => inset.coordinator.rect(node_size),
             Self::Field(field) => field.coordinator.rect(node_size),
+        }
+    }
+
+    #[inline]
+    pub(super) fn rect_in(self, node_size: Size, known: (PartsHandle, &LayoutParts)) -> Rect {
+        match self {
+            Self::Node(_) => Rect::from_size(node_size),
+            Self::Placed { parts, ordinal, .. } => CompactCoordinatorRect::placed_rect_in(
+                parts,
+                ordinal,
+                EdgeInsets::default(),
+                node_size,
+                known,
+            ),
+            Self::Compact { coordinator, .. } => coordinator.rect_in(node_size, known),
+            Self::Inset(inset) => inset.coordinator.rect_in(node_size, known),
+            Self::Field(field) => field.coordinator.rect_in(node_size, known),
         }
     }
 }

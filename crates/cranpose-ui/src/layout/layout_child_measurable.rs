@@ -14,18 +14,18 @@ use cranpose_ui_layout::{
 use super::{
     LayoutBuilderState, ModifierChainInputs, core::Placeable, layout_child_measure_state::ChildList,
 };
-use crate::{modifier::Size, widgets::nodes::IntrinsicKind};
+use crate::{modifier::Size, thread_state, widgets::nodes::IntrinsicKind};
 
 // The children a node's measure policy measures, with the pass that measures
-// the node: holds a copyable `ChildList` (never borrowing `ChildSpanPool`
-// across callbacks).
+// the node: reads directly from the parent's pinned `ChildList` slice without
+// borrowing `ChildSpanPool` or `PartsSlab` per child.
 pub(super) struct ChildMeasurableList<'a> {
-    children: ChildList,
+    children: ChildList<'a>,
     pass: &'a Rc<LayoutBuilderState>,
 }
 
 impl<'a> ChildMeasurableList<'a> {
-    pub(super) fn new(children: ChildList, pass: &'a Rc<LayoutBuilderState>) -> Self {
+    pub(super) fn new(children: ChildList<'a>, pass: &'a Rc<LayoutBuilderState>) -> Self {
         Self { children, pass }
     }
 
@@ -52,11 +52,12 @@ impl<'a> ChildMeasurableList<'a> {
             return None;
         }
         let last = self.children.len().checked_sub(1)?;
-        self.children
-            .with_live_in_state(last, |state, parts, key| {
-                parts.record().is_window_popup_layer_in(state, key)
-            })
-            .unwrap_or(false)
+        let child = self.children.live_child(last)?;
+        let record = child.parts().record();
+        if !record.has_parent_data() {
+            return None;
+        }
+        thread_state::with_state(|state| record.is_window_popup_layer_in(state, child.index()))
             .then_some(last)
     }
 
@@ -72,7 +73,7 @@ impl<'a> ChildMeasurableList<'a> {
         constraints: Constraints,
         extent: fn(Size) -> f32,
     ) -> f32 {
-        let Some(child) = self.children.resolve(index) else {
+        let Some(child) = self.children.live_child(index) else {
             return 0.0;
         };
         let parts = child.parts();
@@ -90,7 +91,7 @@ impl<'a> ChildMeasurableList<'a> {
         let value = match parts.layout_intrinsic(self.pass, kind) {
             Some(value) => value,
             None => parts
-                .measure_cached(self.pass, constraints)
+                .measure_cached(self.pass, child, constraints)
                 .map_or(0.0, |node| extent(node.size_for_parent())),
         };
         // A value that read a state holds only while the state does: the
@@ -111,11 +112,11 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
-        let Some(child) = self.children.resolve(index) else {
+        let Some(child) = self.children.live_child(index) else {
             return Placeable::value(0.0, 0.0, NodeId::default());
         };
         let parts = child.parts();
-        let measured = parts.measure_cached(self.pass, constraints);
+        let measured = parts.measure_cached(self.pass, child, constraints);
         let (measured_size, size_for_parent) = measured.as_ref().map_or(
             (
                 Size {
@@ -149,14 +150,12 @@ impl MeasurableList for ChildMeasurableList<'_> {
     }
 
     fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {
-        self.children
-            .with_live(index, |parts, _| {
-                if !parts.record().measured_this_pass() {
-                    return None;
-                }
-                parts.held_size_and_hold()
-            })
-            .flatten()
+        let child = self.children.live_child(index)?;
+        let parts = child.parts();
+        if !parts.record().measured_this_pass() {
+            return None;
+        }
+        parts.held_size_and_hold()
     }
 
     fn min_intrinsic_width(&self, index: usize, height: f32) -> f32 {
@@ -219,21 +218,25 @@ impl MeasurableList for ChildMeasurableList<'_> {
         if !self.children.has_parent_data() {
             return None;
         }
-        self.children
-            .with_live_in_state(index, |state, parts, key| {
-                parts.record().flex_parent_data_in(state, key)
-            })
-            .flatten()
+        let child = self.children.live_child(index)?;
+        let record = child.parts().record();
+        if !record.has_parent_data() {
+            return None;
+        }
+        thread_state::with_state(|state| record.flex_parent_data_in(state, child.index()))
     }
 
     fn parent_data(&self, index: usize) -> ParentData {
         if !self.children.has_parent_data() {
             return ParentData::default();
         }
-        self.children
-            .with_live_in_state(index, |state, parts, key| {
-                parts.record().parent_data_in(state, key)
-            })
-            .unwrap_or_default()
+        let Some(child) = self.children.live_child(index) else {
+            return ParentData::default();
+        };
+        let record = child.parts().record();
+        if !record.has_parent_data() {
+            return ParentData::default();
+        }
+        thread_state::with_state(|state| record.parent_data_in(state, child.index()))
     }
 }

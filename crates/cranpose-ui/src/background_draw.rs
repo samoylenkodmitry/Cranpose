@@ -9,7 +9,7 @@ use crate::{
         Brush, Color, CoordinatorRect, coordinator_rect::CompactCoordinatorRect,
         packed::PackedColor,
     },
-    widgets::nodes::PartsHandle,
+    widgets::nodes::{LayoutParts, PartsHandle},
 };
 
 #[derive(Clone)]
@@ -145,19 +145,43 @@ impl BackgroundDraw {
     /// The rect the background fills in a node of `size`, with the radii of
     /// its corners when a corner shape rounds it.
     pub fn shape_in(&self, size: Size) -> (Rect, Option<CornerRadii>) {
+        self.resolve_shape(size, None)
+    }
+
+    #[inline]
+    pub(crate) fn shape_in_parts(
+        &self,
+        size: Size,
+        known: (PartsHandle, &LayoutParts),
+    ) -> (Rect, Option<CornerRadii>) {
+        self.resolve_shape(size, Some(known))
+    }
+
+    #[inline]
+    fn resolve_shape(
+        &self,
+        size: Size,
+        known: Option<(PartsHandle, &LayoutParts)>,
+    ) -> (Rect, Option<CornerRadii>) {
         match &self.fill {
             BackgroundFill::Srgb {
                 radius,
                 coordinator,
                 ..
             } => {
-                let rect = coordinator.rect(size);
+                let rect = match known {
+                    Some(known) => coordinator.rect_in(size, known),
+                    None => coordinator.rect(size),
+                };
                 let radii = (!radius.is_nan())
                     .then(|| RoundedCornerShape::uniform(*radius).resolve(rect.width, rect.height));
                 (rect, radii)
             }
             BackgroundFill::General(general) => {
-                let rect = general.coordinator.rect(size);
+                let rect = match known {
+                    Some(known) => general.coordinator.rect_in(size, known),
+                    None => general.coordinator.rect(size),
+                };
                 let radii = general
                     .shape
                     .map(|shape| shape.resolve(rect.width, rect.height));

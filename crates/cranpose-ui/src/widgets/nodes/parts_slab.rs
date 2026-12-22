@@ -190,7 +190,7 @@ impl OwnedParts {
                 return None;
             }
             let old_parent = record.parent();
-            let dropped = record.release_taking_parent_data(handle.index(), &slab);
+            let dropped = record.release_taking_parent_data_in(handle.index(), state, &slab);
             if let Some(parent_handle) = old_parent
                 && let Some(parent_slot) = slab.live_slot(parent_handle)
             {
@@ -219,6 +219,13 @@ impl<'a> LivePartsSlot<'a> {
     #[inline]
     pub(crate) fn parts(&self) -> &'a LayoutParts {
         &self.chunk[(self.handle.index().0 as usize) & (MAX_CHUNK_LEN - 1)].parts
+    }
+
+    #[inline]
+    pub(crate) fn children(&self) -> Option<ChildSpan> {
+        self.chunk[(self.handle.index().0 as usize) & (MAX_CHUNK_LEN - 1)]
+            .children
+            .get()
     }
 
     #[inline]
@@ -408,7 +415,7 @@ impl PartsSlab {
     }
 
     #[inline]
-    fn owned_slot(&self, handle: PartsHandle) -> &PartsSlot {
+    pub(crate) fn owned_slot(&self, handle: PartsHandle) -> &PartsSlot {
         let (chunk_id, slot_in_chunk) = split_index(handle.index().0);
         let chunk = self.slot_chunks[chunk_id]
             .as_ref()
@@ -830,10 +837,11 @@ fn detach_children_for_reclaim(
         if let Some(child_handle) = decode_entry(pair)
             && let Some(child_slot) = slab.live_slot(child_handle)
             && child_slot.parts.record().parent() == Some(handle)
-            && let Some(data) = child_slot
-                .parts
-                .record()
-                .release_taking_parent_data(child_handle.index(), &slab)
+            && let Some(data) = child_slot.parts.record().release_taking_parent_data_in(
+                child_handle.index(),
+                state,
+                &slab,
+            )
         {
             dropped_parent_data.push(data);
         }

@@ -12,6 +12,7 @@ mod layout_parts;
 mod layout_state;
 mod node_cache;
 mod node_children;
+mod node_geometry;
 pub(crate) mod node_pool_limit;
 mod parts_handle;
 mod parts_slab;
@@ -28,6 +29,7 @@ pub(crate) use layout_state::{ChildPlacement, PlacementPass};
 pub(crate) use node_cache::NodeCache;
 pub use node_children::{ChildIdIter, ChildIds};
 pub(crate) use node_children::{NodeChildren, PackedChildId};
+pub use node_geometry::NodeGeometry;
 pub(crate) use parts_handle::{ChildSpanEntry, PartsHandle, PartsIndex};
 pub(crate) use parts_slab::{
     LayoutReadGuard, LivePartsSlot, OwnedParts, PartsRef, PartsSlab, PartsSlot,

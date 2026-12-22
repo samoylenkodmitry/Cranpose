@@ -252,7 +252,12 @@ impl<'a> NodeContent<'a> {
         );
         if self.slices.has_text() {
             let text = (self.draws.commands.node_id, self.slices);
-            list.extend(text_item(store, own, text, self.draws.target.size));
+            list.extend(text_item(
+                store,
+                own,
+                text,
+                text.1.text_content_rect(self.draws.target.size),
+            ));
         }
         over
     }
@@ -510,6 +515,7 @@ pub(super) fn with_node_layer<R>(
     node_id: NodeId,
     slices: &SlicesView<'_>,
     layout_state: &LayoutState,
+    precomputed_bounds: Option<Rect>,
     context: LowerContext,
     write: impl FnOnce(&LayerHead<'_>, LowerContext) -> R,
 ) -> R {
@@ -517,6 +523,7 @@ pub(super) fn with_node_layer<R>(
         node_id,
         slices,
         layout_state,
+        precomputed_bounds,
         context,
         GeometryPublish::Publish,
         write,
@@ -527,13 +534,23 @@ pub(super) fn with_node_layer_mode<R>(
     node_id: NodeId,
     slices: &SlicesView<'_>,
     layout_state: &LayoutState,
+    precomputed_bounds: Option<Rect>,
     context: LowerContext,
     publish: GeometryPublish,
     write: impl FnOnce(&LayerHead<'_>, LowerContext) -> R,
 ) -> R {
     let size = layout_state.size();
     let placement = layout_state.position();
-    let (local_bounds, node_bounds) = layer_and_node_bounds(slices, size);
+    let (local_bounds, node_bounds) = match precomputed_bounds {
+        Some(layer_bounds) => {
+            let node_bounds = Rect::from_size(size);
+            (
+                layer_bounds,
+                (layer_bounds != node_bounds).then_some(node_bounds),
+            )
+        }
+        None => layer_and_node_bounds(slices, size),
+    };
     let shaped = shaped_graphics_layer(slices, local_bounds);
     let graphics_layer = shaped.as_deref();
     let mut child_abs = None;
@@ -582,8 +599,10 @@ pub(super) fn write_node_layer(
     context: LowerContext,
     target: RecordId,
 ) {
+    let precomputed_bounds = data.layer_bounds();
     let SnapshotNodeData {
         layout_state,
+        geometry: _,
         modifier_slices: slices,
         children,
         window_root: _,
@@ -596,6 +615,7 @@ pub(super) fn write_node_layer(
         node_id,
         &slices,
         &layout_state,
+        Some(precomputed_bounds),
         context,
         |head, child_context| {
             let draws = DrawTarget {

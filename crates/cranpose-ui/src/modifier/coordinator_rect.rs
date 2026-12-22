@@ -3,7 +3,7 @@
 
 use cranpose_ui_graphics::{EdgeInsets, Point, Rect, Size};
 
-use crate::widgets::nodes::PartsHandle;
+use crate::widgets::nodes::{LayoutParts, PartsHandle};
 
 #[derive(Clone)]
 pub(crate) struct InsetCoordinatorRect {
@@ -119,6 +119,40 @@ fn resolve_placed_rect(parts: PartsHandle, ordinal: usize, node_size: Size) -> O
         .flatten()
 }
 
+#[inline]
+fn resolve_placed_rect_in(
+    parts: PartsHandle,
+    ordinal: usize,
+    node_size: Size,
+    known: (PartsHandle, &LayoutParts),
+) -> Option<Rect> {
+    if known.0 == parts {
+        return known
+            .1
+            .placed_coordinator_rect(parts.index(), ordinal, node_size);
+    }
+    resolve_placed_rect(parts, ordinal, node_size)
+}
+
+#[inline]
+fn resolve_target_rect(
+    spec: (Option<(Option<PartsHandle>, u32)>, EdgeInsets),
+    node_size: Size,
+    known: Option<(PartsHandle, &LayoutParts)>,
+) -> Rect {
+    let (target, fallback) = spec;
+    target
+        .and_then(|(parts, ordinal)| {
+            let parts = parts?;
+            let ordinal = ordinal as usize;
+            match known {
+                Some(known) => resolve_placed_rect_in(parts, ordinal, node_size, known),
+                None => resolve_placed_rect(parts, ordinal, node_size),
+            }
+        })
+        .unwrap_or_else(|| fallback.inset_rect(node_size))
+}
+
 impl CompactCoordinatorRect {
     fn target(&self) -> Option<(Option<PartsHandle>, u32)> {
         match *self {
@@ -154,10 +188,26 @@ impl CompactCoordinatorRect {
             .unwrap_or_else(|| fallback.inset_rect(node_size))
     }
 
+    #[inline]
+    pub(crate) fn placed_rect_in(
+        parts: PartsHandle,
+        ordinal: usize,
+        fallback: EdgeInsets,
+        node_size: Size,
+        known: (PartsHandle, &LayoutParts),
+    ) -> Rect {
+        resolve_placed_rect_in(parts, ordinal, node_size, known)
+            .unwrap_or_else(|| fallback.inset_rect(node_size))
+    }
+
     pub(crate) fn rect(&self, node_size: Size) -> Rect {
-        self.target()
-            .and_then(|(parts, ordinal)| resolve_placed_rect(parts?, ordinal as usize, node_size))
-            .unwrap_or_else(|| self.fallback_padding().inset_rect(node_size))
+        resolve_target_rect((self.target(), self.fallback_padding()), node_size, None)
+    }
+
+    #[inline]
+    pub(crate) fn rect_in(&self, node_size: Size, known: (PartsHandle, &LayoutParts)) -> Rect {
+        let spec = (self.target(), self.fallback_padding());
+        resolve_target_rect(spec, node_size, Some(known))
     }
 
     pub(crate) fn same_as(&self, other: &Self) -> bool {
@@ -367,6 +417,12 @@ impl CoordinatorRect {
     pub(crate) fn rect(&self, node_size: Size) -> Rect {
         self.placed_rect(node_size)
             .unwrap_or_else(|| self.fallback_padding().inset_rect(node_size))
+    }
+
+    #[inline]
+    pub(crate) fn rect_in(&self, node_size: Size, known: (PartsHandle, &LayoutParts)) -> Rect {
+        let spec = (self.target(), self.fallback_padding());
+        resolve_target_rect(spec, node_size, Some(known))
     }
 
     /// The insets from the edges of a node of `node_size` to [`Self::rect`].

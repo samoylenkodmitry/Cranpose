@@ -2116,16 +2116,17 @@ fn parent_data_uses_resolved_layout_properties() {
         .borrow()
         .with_node::<LayoutNode, _>(parent_id, |node| node.parts_ref())
         .expect("parent available");
-    builder
+    let mut bound_children = Vec::new();
+    let child_list = builder
         .state
         .bind_layout_children(
             &mut builder.state.applier.borrow(),
             &parent_parts,
             &child_ids,
+            &mut bound_children,
             ChildPass::Measure,
         )
         .expect("children bind");
-    let child_list = layout_runtime_state::child_list_of(&parent_parts);
     let list = ChildMeasurableList::new(child_list, &builder.state);
     let measurable = Measurables::new(&list).at(0);
     let parent_data = measurable

@@ -848,6 +848,7 @@ impl LayoutNode {
     }
 
     /// Returns a clone of the current layout state.
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub fn layout_state(&self) -> LayoutState {
         self.parts
             .with(|parts, key| parts.layout_state().snapshot(key))
@@ -958,6 +959,7 @@ impl LayoutNode {
     }
 
     /// Runs `read` on the node's layout state.
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub fn with_layout_state<R>(&self, read: impl FnOnce(&LayoutState) -> R) -> R {
         let state = self.layout_state();
         read(&state)

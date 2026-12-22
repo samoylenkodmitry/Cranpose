@@ -4,10 +4,50 @@
 use std::{any::Any, borrow::Borrow};
 
 use cranpose_core::{MemoryApplier, NodeId, TypedNodes};
-use cranpose_ui::{LayoutNode, Point, Size, SubcomposeLayoutNode, widgets::LayoutState};
+use cranpose_ui::{
+    LayoutNode, Point, Size, SubcomposeLayoutNode,
+    widgets::{LayoutState, NodeGeometry},
+};
 use cranpose_ui_graphics::shared_sort;
 
 use super::{Level, SlicesView, SnapshotNodeData};
+
+impl SnapshotNodeData<'_> {
+    #[inline]
+    pub(super) fn layer_bounds(&self) -> cranpose_ui::Rect {
+        self.geometry.map_or_else(
+            || self.modifier_slices.layer_bounds(self.layout_state.size()),
+            |geometry| geometry.layer_bounds(),
+        )
+    }
+
+    #[inline]
+    pub(super) fn text_content_rect(&self) -> cranpose_ui::Rect {
+        self.geometry.map_or_else(
+            || {
+                self.modifier_slices
+                    .text_content_rect(self.layout_state.size())
+            },
+            |geometry| geometry.text_content_rect(),
+        )
+    }
+
+    #[inline]
+    pub(super) fn background_shape(
+        &self,
+        index: usize,
+        background: &cranpose_ui::BackgroundDraw,
+    ) -> (cranpose_ui::Rect, Option<cranpose_ui_graphics::CornerRadii>) {
+        if index == 0
+            && let Some(shape) = self
+                .geometry
+                .and_then(|geometry| geometry.first_background_shape())
+        {
+            return shape;
+        }
+        background.shape_in(self.layout_state.size())
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum SnapshotChildren<'a> {
@@ -94,30 +134,30 @@ fn read_fresh_placed_node_data<R>(
         if window_root && level == Level::Child {
             return None;
         }
-        let mut layout_state = node.layout_state();
-        if !layout_state.is_placed() {
-            return None;
-        }
-        if window_root {
-            layout_state = layout_state.at_origin();
-        }
         if node.modifier_slices_stale() {
             node.update_modifier_slices();
+        }
+        let slices = node.modifier_slices();
+        let geometry = NodeGeometry::of_placed(node, &slices)?;
+        let mut layout_state = geometry.layout_state();
+        if window_root {
+            layout_state = layout_state.at_origin();
         }
         let needs_z = node.children().len() >= 2
             && cranpose_ui::z_index_in_use()
             && (cranpose_ui::z_index_modifier_in_use()
                 || layout_state.places_children_with_z_index());
         if !needs_z {
-            let slices = node.modifier_slices();
             let data = SnapshotNodeData {
                 layout_state,
+                geometry: Some(geometry),
                 modifier_slices: SlicesView::of(&slices),
                 children: SnapshotChildren::Packed(node.children()),
                 window_root,
             };
             return Some(read(data));
         }
+        drop(slices);
         let node = applier.typed_ref::<LayoutNode>(node_id)?;
         return erased_node_data(ReadNode::Layout(node), &*applier, |data, _| {
             Some(read(placed(data, level)?))
@@ -262,6 +302,7 @@ fn read_fresh_node_data<R>(
             let slices = node.modifier_slices();
             let data = SnapshotNodeData {
                 layout_state,
+                geometry: None,
                 modifier_slices: SlicesView::of(&slices),
                 children: SnapshotChildren::Packed(node.children()),
                 window_root: node.is_window_root(),
@@ -421,6 +462,7 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
             let slices = node.modifier_slices();
             let data = SnapshotNodeData {
                 layout_state,
+                geometry: None,
                 modifier_slices: SlicesView::of(&slices),
                 children: z_order.as_deref().map_or(packed, SnapshotChildren::Slice),
                 window_root: node.is_window_root(),
@@ -436,6 +478,7 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
                 let z_order = z_ordered_children(applier.borrow(), places_by_z, slice);
                 let data = SnapshotNodeData {
                     layout_state,
+                    geometry: None,
                     modifier_slices: SlicesView::of(&slices),
                     children: SnapshotChildren::Slice(z_order.as_deref().unwrap_or(children)),
                     window_root: false,

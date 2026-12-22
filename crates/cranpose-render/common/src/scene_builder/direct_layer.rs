@@ -266,6 +266,7 @@ pub(super) fn begin_direct_layer(
 ) -> DirectOutcome {
     let SnapshotNodeData {
         layout_state,
+        geometry: _,
         modifier_slices: slices,
         children: node_children,
         window_root: _,
@@ -281,6 +282,7 @@ pub(super) fn begin_direct_layer(
         node_id,
         slices,
         layout_state,
+        Some(data.layer_bounds()),
         context,
         |head, next_context| {
             let ownership = LeafOwnership::from_head(head);
@@ -304,7 +306,8 @@ pub(super) fn begin_direct_layer(
                 (false, Some(Reach::Empty))
             } else if !has_text && let [DrawCommand::Background(background)] = draw_commands {
                 scratch.list.reserve(written + 1);
-                let (item, coverage) = add_background_with_coverage(store, background, size);
+                let shape = data.background_shape(0, background);
+                let (item, coverage) = add_background_with_coverage(store, background, shape);
                 scratch.list.push(item);
                 let reach = coverage.map_or(Reach::Empty, Reach::Finite);
                 (false, Some(reach))
@@ -352,6 +355,7 @@ fn finish_direct_layer(
     finish: DirectFinish,
 ) {
     let _: Option<()> = read_placed_node_data(applier, node_id, level, |data| {
+        let local_bounds = data.layer_bounds();
         let SnapshotNodeData {
             layout_state,
             modifier_slices: slices,
@@ -361,6 +365,7 @@ fn finish_direct_layer(
             node_id,
             &slices,
             &layout_state,
+            Some(local_bounds),
             context,
             GeometryPublish::Skip,
             |head, _| {

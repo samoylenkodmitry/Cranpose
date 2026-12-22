@@ -100,6 +100,7 @@ impl LayoutCells {
     }
 
     // The state as a reader outside layout sees it.
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn snapshot(&self, key: PartsIndex) -> LayoutState {
         LayoutState {
             size: self.size.get(),

@@ -1,14 +1,14 @@
 //! The measure of a layout node through its modifier chain and measure
 //! policy.
 
-use std::rc::Rc;
+use std::{ops::Deref, rc::Rc};
 
 use cranpose_core::{Applier, ApplierGuard, MemoryApplier, NodeError, NodeId};
 use cranpose_ui_layout::{Constraints, MeasurableList, Measurables, Placement};
 
 use super::{
-    CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeMeasure, LayoutNodeVisit,
-    LayoutRuntimeState, MeasuredNode, ModifierChainInputs,
+    CacheQuery, KeptNode, LayoutBuilderState, LayoutNodeContext, LayoutRuntimeState, MeasuredNode,
+    ModifierChainInputs, VecPools,
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     inherited_alignment_lines,
     layout_child_measurable::ChildMeasurableList,
@@ -21,6 +21,34 @@ use crate::{
     modifier::{Point, Size},
     widgets::nodes::{LayoutNode, PartsIndex, PartsRef},
 };
+
+enum MeasureParts<'a> {
+    Borrowed(&'a PartsRef),
+    Owned(PartsRef),
+}
+
+impl Deref for MeasureParts<'_> {
+    type Target = PartsRef;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(parts) => parts,
+            Self::Owned(parts) => parts,
+        }
+    }
+}
+
+enum LayoutNodeVisit<'a> {
+    Cached(MeasuredNode),
+    Keep(KeptNode),
+    Measure(LayoutNodeMeasure<'a>),
+}
+
+struct LayoutNodeMeasure<'a> {
+    parts: MeasureParts<'a>,
+    chain: ModifierChainInputs,
+}
 
 pub(super) struct ModifierChainMeasurement {
     pub(super) size: Size,
@@ -55,6 +83,7 @@ impl LayoutBuilderState {
     pub(super) fn measure_layout_node(
         self: &Rc<Self>,
         node_id: NodeId,
+        known_parts: Option<&PartsRef>,
         constraints: Constraints,
         mut query: CacheQuery,
     ) -> Result<Option<MeasuredNode>, NodeError> {
@@ -64,7 +93,7 @@ impl LayoutBuilderState {
             };
             let mut pools = None;
             match applier.with_node::<LayoutNode, _>(node_id, |node| {
-                self.visit_layout_node(node, constraints, query, &mut pools)
+                self.visit_layout_node(node, known_parts, constraints, query, &mut pools)
             }) {
                 Ok(LayoutNodeVisit::Measure(measure)) => {
                     return self
@@ -85,18 +114,115 @@ impl LayoutBuilderState {
         }
     }
 
+    #[inline]
+    fn visit_layout_node<'a, 'p>(
+        &'a self,
+        node: &mut LayoutNode,
+        known_parts: Option<&'p PartsRef>,
+        constraints: Constraints,
+        query: CacheQuery,
+        pools_slot: &mut Option<VecPools<'a>>,
+    ) -> LayoutNodeVisit<'p> {
+        let parts = if let Some(known) = known_parts
+            && node.parts_handle() == known.handle()
+        {
+            match self.check_layout_cache(
+                node,
+                known.parts(),
+                known.child_span(),
+                constraints,
+                query,
+                || known.clone(),
+            ) {
+                Some(visit) => return visit,
+                None => MeasureParts::Borrowed(known),
+            }
+        } else {
+            match node.with_live_slot(|slot| {
+                match self.check_layout_cache(
+                    node,
+                    slot.parts(),
+                    slot.children(),
+                    constraints,
+                    query,
+                    || slot.pin(),
+                ) {
+                    Some(visit) => Ok(visit),
+                    None => Err(MeasureParts::Owned(slot.pin())),
+                }
+            }) {
+                Ok(visit) => return visit,
+                Err(parts) => parts,
+            }
+        };
+
+        let chain = parts
+            .parts()
+            .runtime_state()
+            .borrow_mut()
+            .bind_node(parts.index(), node);
+        if !node.children.is_empty() || parts.child_span().is_some() {
+            let mut pools = VecPools::acquire(&self.frame_arena);
+            node.children.extend_packed_into(&mut pools.child_ids);
+            *pools_slot = Some(pools);
+        }
+        LayoutNodeVisit::Measure(LayoutNodeMeasure { parts, chain })
+    }
+
+    #[inline]
+    fn check_layout_cache<'p>(
+        &self,
+        node: &LayoutNode,
+        parts: &crate::widgets::nodes::LayoutParts,
+        children: Option<crate::widgets::nodes::ChildSpan>,
+        constraints: Constraints,
+        query: CacheQuery,
+        pin: impl FnOnce() -> PartsRef,
+    ) -> Option<LayoutNodeVisit<'p>> {
+        parts.clear_placed(node.node_id(), &self.context);
+        if parts.cache().is_plain_empty() {
+            parts.cache().set_epoch(self.cache_epoch);
+            return None;
+        }
+        if let Some(measured) =
+            query.measurement_to_keep(node, parts, constraints, self.cache_floor)
+        {
+            if children.is_none() {
+                parts.store_kept_measurement(constraints);
+                parts.cache().clear_layout_dirt();
+                return Some(LayoutNodeVisit::Cached(measured));
+            }
+            return Some(LayoutNodeVisit::Keep(KeptNode {
+                measured,
+                parts: pin(),
+                ignores_child_sizes: parts.cache().ignores_child_sizes(),
+            }));
+        }
+        parts.activate_cache(self.cache_epoch);
+        if query.reuses()
+            && !parts.cache().dirt().any()
+            && let Some(cached) = parts.reuse_measurement(constraints)
+        {
+            parts.cache().clear_needs_measure();
+            parts.cache().clear_layout_dirt();
+            return Some(LayoutNodeVisit::Cached(cached));
+        }
+        parts.cache().clear_measurement();
+        None
+    }
+
     // Measures a layout node that `visit_layout_node` found changed, through
     // its modifier chain and measure policy, and stores the measurement in
     // the node's parts. Out of line: a kept or cached node, which most visits
     // find, returns without the stack room and registers of the measure.
     #[inline(never)]
-    pub(super) fn measure_changed_layout_node(
+    fn measure_changed_layout_node(
         self: &Rc<Self>,
         applier: ApplierGuard<'_, MemoryApplier>,
         node_id: NodeId,
         constraints: Constraints,
-        LayoutNodeMeasure { parts, chain }: LayoutNodeMeasure,
-        pools: Option<super::VecPools<'_>>,
+        LayoutNodeMeasure { parts, chain }: LayoutNodeMeasure<'_>,
+        pools: Option<VecPools<'_>>,
     ) -> Result<MeasuredNode, NodeError> {
         let start_revision = parts.parts().cache().revision();
         let (invalidated, measurement) = self.run_layout_node_measure(
@@ -162,7 +288,7 @@ impl LayoutBuilderState {
             prev: self.retrying_node.replace(Some(node_id)),
         };
         Ok(self
-            .measure_layout_node(node_id, constraints, CacheQuery::Reuse)?
+            .measure_layout_node(node_id, None, constraints, CacheQuery::Reuse)?
             .unwrap_or(fallback))
     }
 
@@ -172,28 +298,36 @@ impl LayoutBuilderState {
         (node_id, parts, start_revision): (NodeId, &PartsRef, u32),
         chain: ModifierChainInputs,
         constraints: Constraints,
-        mut pools: Option<super::VecPools<'_>>,
+        mut pools: Option<VecPools<'_>>,
     ) -> Result<(bool, ModifierChainMeasurement), NodeError> {
         let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
-        let (_child_errors, child_list) = if let Some(pools) = pools.as_ref() {
-            let child_errors = self.child_error.enter();
-            let child_list = self.bind_layout_children(
-                &mut applier,
-                parts,
-                &pools.child_ids,
-                super::ChildPass::Measure,
-            )?;
-            (Some(child_errors), child_list)
-        } else {
-            (None, ChildList::empty(parts.handle()))
+        let has_children = pools.is_some();
+        let (_child_errors, child_list, placements, placement_indices) = match pools.as_mut() {
+            Some(pools) => {
+                let child_errors = self.child_error.enter();
+                let child_list = self.bind_layout_children(
+                    &mut applier,
+                    parts,
+                    &pools.child_ids,
+                    &mut pools.bound_children,
+                    super::ChildPass::Measure,
+                )?;
+                (
+                    Some(child_errors),
+                    child_list,
+                    &mut pools.placements,
+                    &mut pools.placement_indices,
+                )
+            }
+            None => (
+                None,
+                ChildList::empty(parts.handle()),
+                &mut empty_placements,
+                &mut empty_indices,
+            ),
         };
         drop(applier);
 
-        let has_children = pools.is_some();
-        let (placements, placement_indices) = match pools.as_mut() {
-            Some(pools) => (&mut pools.placements, &mut pools.placement_indices),
-            None => (&mut empty_placements, &mut empty_indices),
-        };
         let key = parts.index();
         let slot_parts = parts.parts();
         let runtime_state = slot_parts.runtime_state().borrow();
@@ -254,11 +388,11 @@ impl LayoutBuilderState {
     fn finish_layout_node_placements(
         &self,
         node_id: NodeId,
-        child_list: ChildList,
+        child_list: ChildList<'_>,
         (placements, placement_indices): (&[Placement], &mut Vec<usize>),
         measurement: &mut ModifierChainMeasurement,
     ) {
-        if child_list.span().is_some() {
+        if !child_list.is_empty() {
             if let Some(translate_y) = measurement.deferred_lines_y {
                 let inherited = place_measured_children_with_lines(
                     node_id,
@@ -295,7 +429,7 @@ impl LayoutBuilderState {
             NodeId,
             &PartsRef,
             &LayoutRuntimeState,
-            ChildList,
+            ChildList<'_>,
         ),
         (chain, constraints): (ModifierChainInputs, Constraints),
         buffers: (&mut Vec<Placement>, &mut Vec<usize>),
@@ -318,7 +452,7 @@ impl LayoutBuilderState {
         self: &Rc<Self>,
         (node_id, key): (NodeId, PartsIndex),
         runtime_state: &LayoutRuntimeState,
-        child_states: ChildList,
+        child_states: ChildList<'_>,
         prev_geometry: (Size, Point),
         (chain, constraints): (ModifierChainInputs, Constraints),
         (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
@@ -472,12 +606,12 @@ impl LayoutBuilderState {
 #[cold]
 #[inline(never)]
 fn finish_retired_layout_measure(
-    child_list: ChildList,
+    child_list: ChildList<'_>,
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
     measurement: &mut ModifierChainMeasurement,
 ) {
-    if child_list.span().is_some() {
+    if !child_list.is_empty() {
         if let Some(translate_y) = measurement.deferred_lines_y {
             let inherited = inherited_alignment_lines(child_list, placements, placement_indices);
             measurement.alignment_lines = inherited
@@ -496,7 +630,7 @@ fn finish_retired_layout_measure(
 #[cold]
 #[inline(never)]
 fn place_popup_layer(
-    (child_list, child_states): (&ChildMeasurableList<'_>, ChildList),
+    (child_list, child_states): (&ChildMeasurableList<'_>, ChildList<'_>),
     measurement: &ModifierChainMeasurement,
     placements: &mut Vec<Placement>,
     placement_indices: &mut Vec<usize>,
@@ -525,7 +659,7 @@ fn place_popup_layer(
 fn measure_through_general_chain(
     runtime_state: &LayoutRuntimeState,
     children: Measurables<'_>,
-    child_states: ChildList,
+    child_states: ChildList<'_>,
     scope: &crate::density::DensityMeasureScope,
     constraints: Constraints,
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
@@ -561,7 +695,7 @@ fn measure_through_general_chain(
 fn measure_through_direct_chain(
     runtime_state: &LayoutRuntimeState,
     children: Measurables<'_>,
-    child_states: ChildList,
+    child_states: ChildList<'_>,
     (scope, density, constraints, window_root): (
         &crate::density::DensityMeasureScope,
         f32,
@@ -619,7 +753,7 @@ fn measure_without_modifier_chain(
     runtime_state: &LayoutRuntimeState,
     scope: &crate::density::DensityMeasureScope,
     children: Measurables<'_>,
-    child_states: ChildList,
+    child_states: ChildList<'_>,
     constraints: Constraints,
     chain: ModifierChainInputs,
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),

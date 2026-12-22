@@ -98,6 +98,7 @@ impl std::ops::Deref for SlicesView<'_> {
 
 struct SnapshotNodeData<'a> {
     layout_state: cranpose_ui::widgets::LayoutState,
+    geometry: Option<cranpose_ui::widgets::NodeGeometry>,
     modifier_slices: SlicesView<'a>,
     children: SnapshotChildren<'a>,
     window_root: bool,
@@ -795,10 +796,11 @@ fn update_layer_properties(
         };
         let previous = HitGraphState::of(store.layer(target));
         let previous_motion = store.layer(target).motion_context_animated();
-        let child_context = with_node_layer(node_id, slices, state, context, |head, children| {
-            assign_layer(store, target, head);
-            children
-        });
+        let child_context =
+            with_node_layer(node_id, slices, state, None, context, |head, children| {
+                assign_layer(store, target, head);
+                children
+            });
         if child_context.inherited.motion_context_animated != previous_motion {
             let next_motion = if child_context.inherited.motion_context_animated {
                 MotionState::Animated

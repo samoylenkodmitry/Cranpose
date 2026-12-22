@@ -560,6 +560,20 @@ impl ModifierNodeSlices {
             .map_or_else(|| Rect::from_size(node_size), |layer| layer.rect(node_size))
     }
 
+    #[inline]
+    pub(crate) fn layer_bounds_in(
+        &self,
+        size: Size,
+        known: (
+            crate::widgets::nodes::PartsHandle,
+            &crate::widgets::nodes::LayoutParts,
+        ),
+    ) -> Rect {
+        self.layer()
+            .and_then(|l| l.coordinator.as_ref())
+            .map_or_else(|| Rect::from_size(size), |c| c.rect_in(size, known))
+    }
+
     /// Publishes geometry in window coordinates through the same transform as
     /// rendering; none without a `transform`, inside a mesh surface whose
     /// scene publishes it. `clip` is the window rect the node's ancestors
@@ -664,15 +678,23 @@ impl ModifierNodeSlices {
     /// the text in, after every layout modifier before it.
     #[inline]
     pub fn text_content_rect(&self, node_size: Size) -> Rect {
-        self.primary.text().map_or(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                width: node_size.width,
-                height: node_size.height,
-            },
-            |text| text.rect(node_size),
-        )
+        self.primary
+            .text()
+            .map_or_else(|| Rect::from_size(node_size), |text| text.rect(node_size))
+    }
+
+    #[inline]
+    pub(crate) fn text_content_rect_in(
+        &self,
+        size: Size,
+        known: (
+            crate::widgets::nodes::PartsHandle,
+            &crate::widgets::nodes::LayoutParts,
+        ),
+    ) -> Rect {
+        self.primary
+            .text()
+            .map_or_else(|| Rect::from_size(size), |t| t.rect_in(size, known))
     }
 
     /// Returns the style of the text the node shows, or `None` when the node shows no text.

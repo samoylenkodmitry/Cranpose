@@ -76,6 +76,7 @@ fn prepare_translate_layer(
     let inherited = ancestors.inherited;
     let SnapshotNodeData {
         layout_state,
+        geometry: _,
         modifier_slices,
         children: fresh_children,
         window_root,

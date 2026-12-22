@@ -1,4 +1,6 @@
 // Placement indexing and alignment line inheritance across measured children.
+// Reads directly from the parent's pinned `ChildList` slice with zero
+// thread-local lookups or `ChildSpanPool`/`PartsSlab` borrows.
 
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::shared_sort::sort_positions;
@@ -8,8 +10,7 @@ use super::ChildList;
 use crate::{
     modifier::Point,
     render_state::AppContext,
-    thread_state,
-    widgets::nodes::{ChildSpanEntry, PartsHandle, PartsSlab, decode_entry},
+    widgets::nodes::{PartsHandle, PartsRef},
 };
 
 fn placement_position(placement: Option<&Placement>) -> Point {
@@ -19,95 +20,59 @@ fn placement_position(placement: Option<&Placement>) -> Point {
     })
 }
 
-fn with_nonempty_span_lines(
-    children: ChildList,
+pub(in crate::layout) fn inherited_alignment_lines(
+    children: ChildList<'_>,
+    placements: &[Placement],
     placement_indices: &mut Vec<usize>,
-    read: impl FnOnce(PartsHandle, &[ChildSpanEntry], &PartsSlab, &mut Vec<usize>) -> AlignmentLines,
 ) -> AlignmentLines {
-    let Some(span) = children.span() else {
-        return AlignmentLines::default();
-    };
-    if children.is_empty() {
+    let bound = children.bound();
+    if bound.is_empty() {
         return AlignmentLines::default();
     }
     placement_indices.clear();
     let parent_handle = children.parent();
-    thread_state::with_state(|state| {
-        let pool = state.child_spans.borrow();
-        let slab = state.parts_slab.borrow();
-        read(parent_handle, pool.entries(span), &slab, placement_indices)
-    })
-}
-
-pub(in crate::layout) fn inherited_alignment_lines(
-    children: ChildList,
-    placements: &[Placement],
-    placement_indices: &mut Vec<usize>,
-) -> AlignmentLines {
-    with_nonempty_span_lines(
-        children,
-        placement_indices,
-        |parent_handle, entries, slab, placement_indices| {
-            if placements.len() == entries.len() {
-                let mut lines = AlignmentLines::default();
-                let mut in_order = true;
-                for (&pair, placement) in entries.iter().zip(placements) {
-                    let Some(child_handle) = decode_entry(pair) else {
-                        in_order = false;
-                        break;
-                    };
-                    let Some(child_slot) = slab.live_slot(child_handle) else {
-                        in_order = false;
-                        break;
-                    };
-                    let child = &child_slot.parts;
-                    let record = child.record();
-                    if record.parent() != Some(parent_handle)
-                        || placement.node_id != record.child_id()
-                    {
-                        in_order = false;
-                        break;
-                    }
-                    if record.measured_this_pass()
-                        && let Some(child_lines) = child.cache().held_alignment_lines()
-                    {
-                        lines.merge(child_lines.translated(placement.y));
-                    }
-                }
-                if in_order {
-                    return lines;
-                }
+    if placements.len() == bound.len() {
+        let mut lines = AlignmentLines::default();
+        let mut in_order = true;
+        for (child_ref, placement) in bound.iter().zip(placements) {
+            if !child_ref.is_live() {
+                in_order = false;
+                break;
             }
-            inherited_alignment_lines_indexed(
-                parent_handle,
-                entries,
-                slab,
-                placements,
-                placement_indices,
-            )
-        },
-    )
+            let child = child_ref.parts();
+            let record = child.record();
+            if record.parent() != Some(parent_handle) || placement.node_id != record.child_id() {
+                in_order = false;
+                break;
+            }
+            if record.measured_this_pass()
+                && let Some(child_lines) = child.cache().held_alignment_lines()
+            {
+                lines.merge(child_lines.translated(placement.y));
+            }
+        }
+        if in_order {
+            return lines;
+        }
+    }
+    inherited_alignment_lines_indexed(parent_handle, bound, placements, placement_indices)
 }
 
 #[cold]
 #[inline(never)]
 fn inherited_alignment_lines_indexed(
     parent_handle: PartsHandle,
-    entries: &[ChildSpanEntry],
-    slab: &PartsSlab,
+    bound: &[PartsRef],
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
 ) -> AlignmentLines {
     fill_sorted_placement_indices(placements, placement_indices);
     let mut lines = AlignmentLines::default();
-    for (index, &pair) in entries.iter().enumerate() {
-        let Some(child_handle) = decode_entry(pair) else {
+    for (index, child_ref) in bound.iter().enumerate() {
+        if !child_ref.is_live() {
             continue;
-        };
-        let Some(child_slot) = slab.live_slot(child_handle) else {
-            continue;
-        };
-        let child = &child_slot.parts;
+        }
+        let child = child_ref.parts();
         let record = child.record();
         if record.parent() != Some(parent_handle) || !record.measured_this_pass() {
             continue;
@@ -125,33 +90,26 @@ fn inherited_alignment_lines_indexed(
 // in their order, which `placement_for_child` then reads by position, and
 // otherwise fills it with the placements' positions by child id.
 pub(in crate::layout) fn index_placements(
-    children: ChildList,
+    children: ChildList<'_>,
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
 ) {
     placement_indices.clear();
-    let Some(span) = children.span() else {
+    let bound = children.bound();
+    if bound.is_empty() {
         if !placements.is_empty() {
             fill_sorted_placement_indices(placements, placement_indices);
         }
         return;
-    };
+    }
     let parent_handle = children.parent();
-    let in_child_order = thread_state::with_state(|state| {
-        let pool = state.child_spans.borrow();
-        let slab = state.parts_slab.borrow();
-        let entries = pool.entries(span);
-        placements.len() == entries.len()
-            && placements.iter().zip(entries).all(|(placement, &pair)| {
-                decode_entry(pair)
-                    .and_then(|handle| slab.live_slot(handle))
-                    .is_some_and(|slot| {
-                        let record = slot.parts.record();
-                        record.parent() == Some(parent_handle)
-                            && placement.node_id == record.child_id()
-                    })
-            })
-    });
+    let in_child_order = placements.len() == bound.len()
+        && placements.iter().zip(bound).all(|(placement, child_ref)| {
+            child_ref.is_live() && {
+                let record = child_ref.parts().record();
+                record.parent() == Some(parent_handle) && placement.node_id == record.child_id()
+            }
+        });
     if !in_child_order {
         fill_sorted_placement_indices(placements, placement_indices);
     }
@@ -185,117 +143,104 @@ pub(in crate::layout) fn placement_for_child<'a>(
 
 // Places the children the last measure measured and notes in each child's
 // record where the measure placed it; skips children that retired or moved
-// away during the pass.
+// away during the pass. Caller has already checked that the parent is live.
 pub(in crate::layout) fn place_measured_children(
     parent_id: NodeId,
-    children: ChildList,
+    children: ChildList<'_>,
     context: &AppContext,
     placements: &[Placement],
     placement_indices: &[usize],
 ) {
-    let Some(span) = children.span() else {
+    let bound = children.bound();
+    if bound.is_empty() {
         return;
-    };
-    let parent_handle = children.parent();
-    thread_state::with_state(|state| {
-        let pool = state.child_spans.borrow();
-        let slab = state.parts_slab.borrow();
-        if !slab.is_live(parent_handle) {
-            return;
-        }
-        place_children_indexed(
-            (parent_id, parent_handle),
-            pool.entries(span),
-            0,
-            (&slab, context),
-            (placements, placement_indices),
-            None,
-        );
-    });
+    }
+    place_children_indexed(
+        (parent_id, children.parent()),
+        bound,
+        0,
+        context,
+        (placements, placement_indices),
+        None,
+    );
 }
 
 // Single-pass fusion of `inherited_alignment_lines` and
 // `place_measured_children` for policies whose alignment lines are only
-// needed after measurement completes: walks `ChildSpanPool` and `PartsSlab`
-// once in the common in-order case and falls back to indexed lookup on any
-// mismatch or unplaced child.
+// needed after measurement completes: walks pinned `PartsRef`s once in the
+// common in-order case and falls back to indexed lookup on any mismatch.
 pub(in crate::layout) fn place_measured_children_with_lines(
     parent_id: NodeId,
-    children: ChildList,
+    children: ChildList<'_>,
     context: &AppContext,
     placements: &[Placement],
     placement_indices: &mut Vec<usize>,
 ) -> AlignmentLines {
-    with_nonempty_span_lines(
-        children,
-        placement_indices,
-        |parent_handle, entries, slab, placement_indices| {
-            if !slab.is_live(parent_handle) {
-                return AlignmentLines::default();
+    let bound = children.bound();
+    if bound.is_empty() {
+        return AlignmentLines::default();
+    }
+    placement_indices.clear();
+    let parent_handle = children.parent();
+    let mut lines = AlignmentLines::default();
+    if placements.len() == bound.len() {
+        for (index, (child_ref, placement)) in bound.iter().zip(placements).enumerate() {
+            if !child_ref.is_live() {
+                return finish_placed_children_indexed(
+                    (parent_id, parent_handle),
+                    bound,
+                    index,
+                    context,
+                    (placements, placement_indices),
+                    lines,
+                );
             }
-            let mut lines = AlignmentLines::default();
-            if placements.len() == entries.len() {
-                for (index, (&pair, placement)) in entries.iter().zip(placements).enumerate() {
-                    let Some((child_handle, child_slot)) =
-                        decode_entry(pair).and_then(|h| Some((h, slab.live_slot(h)?)))
-                    else {
-                        return finish_placed_children_indexed(
-                            (parent_id, parent_handle),
-                            entries,
-                            index,
-                            (slab, context),
-                            (placements, placement_indices),
-                            lines,
-                        );
-                    };
-                    let child = &child_slot.parts;
-                    let record = child.record();
-                    let child_id = record.child_id();
-                    if record.parent() != Some(parent_handle) || placement.node_id != child_id {
-                        return finish_placed_children_indexed(
-                            (parent_id, parent_handle),
-                            entries,
-                            index,
-                            (slab, context),
-                            (placements, placement_indices),
-                            lines,
-                        );
-                    }
-                    if !record.take_measured_this_pass() {
-                        record.clear_in_parent();
-                        child.unplace(context);
-                        continue;
-                    }
-                    if let Some(child_lines) = child.cache().held_alignment_lines() {
-                        lines.merge(child_lines.translated(placement.y));
-                    }
-                    let Some(offset) = child.cache().held_offset() else {
-                        record.clear_in_parent();
-                        continue;
-                    };
-                    child.place_at(
-                        (parent_id, slab),
-                        (child_id, child_handle.index()),
-                        Point {
-                            x: placement.x + offset.x,
-                            y: placement.y + offset.y,
-                        },
-                        placement.z_index,
-                        context,
-                    );
-                    record.mark_in_parent_placed();
-                }
-                return lines;
+            let child = child_ref.parts();
+            let record = child.record();
+            let child_id = record.child_id();
+            if record.parent() != Some(parent_handle) || placement.node_id != child_id {
+                return finish_placed_children_indexed(
+                    (parent_id, parent_handle),
+                    bound,
+                    index,
+                    context,
+                    (placements, placement_indices),
+                    lines,
+                );
             }
-            finish_placed_children_indexed(
-                (parent_id, parent_handle),
-                entries,
-                0,
-                (slab, context),
-                (placements, placement_indices),
-                lines,
-            )
-        },
+            if !record.take_measured_this_pass() {
+                record.clear_in_parent();
+                child.unplace(context);
+                continue;
+            }
+            if let Some(child_lines) = child.cache().held_alignment_lines() {
+                lines.merge(child_lines.translated(placement.y));
+            }
+            let Some(offset) = child.cache().held_offset() else {
+                record.clear_in_parent();
+                continue;
+            };
+            child.place_at(
+                parent_id,
+                (child_id, child_ref.index()),
+                Point {
+                    x: placement.x + offset.x,
+                    y: placement.y + offset.y,
+                },
+                placement.z_index,
+                context,
+            );
+            record.mark_in_parent_placed();
+        }
+        return lines;
+    }
+    finish_placed_children_indexed(
+        (parent_id, parent_handle),
+        bound,
+        0,
+        context,
+        (placements, placement_indices),
+        lines,
     )
 }
 
@@ -303,9 +248,9 @@ pub(in crate::layout) fn place_measured_children_with_lines(
 #[inline(never)]
 fn finish_placed_children_indexed(
     parent: (NodeId, PartsHandle),
-    entries: &[ChildSpanEntry],
+    bound: &[PartsRef],
     start_index: usize,
-    env: (&PartsSlab, &AppContext),
+    context: &AppContext,
     (placements, placement_indices): (&[Placement], &mut Vec<usize>),
     mut lines: AlignmentLines,
 ) -> AlignmentLines {
@@ -314,9 +259,9 @@ fn finish_placed_children_indexed(
     }
     place_children_indexed(
         parent,
-        entries,
+        bound,
         start_index,
-        env,
+        context,
         (placements, placement_indices),
         Some(&mut lines),
     );
@@ -325,20 +270,17 @@ fn finish_placed_children_indexed(
 
 fn place_children_indexed(
     (parent_id, parent_handle): (NodeId, PartsHandle),
-    entries: &[ChildSpanEntry],
+    bound: &[PartsRef],
     start_index: usize,
-    (slab, context): (&PartsSlab, &AppContext),
+    context: &AppContext,
     (placements, placement_indices): (&[Placement], &[usize]),
     mut lines: Option<&mut AlignmentLines>,
 ) {
-    for (index, &pair) in entries.iter().enumerate().skip(start_index) {
-        let Some(child_handle) = decode_entry(pair) else {
+    for (index, child_ref) in bound.iter().enumerate().skip(start_index) {
+        if !child_ref.is_live() {
             continue;
-        };
-        let Some(child_slot) = slab.live_slot(child_handle) else {
-            continue;
-        };
-        let child = &child_slot.parts;
+        }
+        let child = child_ref.parts();
         let record = child.record();
         if record.parent() != Some(parent_handle) {
             continue;
@@ -365,8 +307,8 @@ fn place_children_indexed(
                 y: placement.y + offset.y,
             };
             child.place_at(
-                (parent_id, slab),
-                (child_id, child_handle.index()),
+                parent_id,
+                (child_id, child_ref.index()),
                 position,
                 placement.z_index,
                 context,
@@ -380,21 +322,14 @@ fn place_children_indexed(
 
 // Clears `measured_this_pass` on live children of `children` when a child
 // measure errored or the parent's revision changed mid-measure.
-pub(in crate::layout) fn clear_measured_this_pass(children: ChildList) {
-    let Some(span) = children.span() else {
-        return;
-    };
+pub(in crate::layout) fn clear_measured_this_pass(children: ChildList<'_>) {
     let parent_handle = children.parent();
-    thread_state::with_state(|state| {
-        let pool = state.child_spans.borrow();
-        let slab = state.parts_slab.borrow();
-        for &pair in pool.entries(span) {
-            if let Some(child_handle) = decode_entry(pair)
-                && let Some(child_slot) = slab.live_slot(child_handle)
-                && child_slot.parts.record().parent() == Some(parent_handle)
-            {
-                child_slot.parts.record().set_measured_this_pass(false);
+    for child_ref in children.bound() {
+        if child_ref.is_live() {
+            let record = child_ref.parts().record();
+            if record.parent() == Some(parent_handle) {
+                record.set_measured_this_pass(false);
             }
         }
-    });
+    }
 }

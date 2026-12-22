@@ -175,6 +175,32 @@ impl ChildSpanPool {
         self.words[start] = encode_header(class, new_len);
     }
 
+    // Writes `handle` directly into `index` of a pre-sized span without
+    // updating the header word on every element; caller commits the length
+    // once via `set_len`.
+    #[inline]
+    pub(crate) fn write_fresh_entry(&mut self, span: ChildSpan, index: usize, handle: PartsHandle) {
+        let start = span.offset();
+        debug_assert!(
+            index < class_cap(self.class_of(span)),
+            "fresh child span entry index must fit within span capacity"
+        );
+        let raw = handle.to_raw();
+        let base = start + 1 + index * ENTRY_WORDS;
+        self.words[base..base + ENTRY_WORDS].copy_from_slice(&raw);
+    }
+
+    #[inline]
+    pub(crate) fn set_len(&mut self, span: ChildSpan, len: usize) {
+        let start = span.offset();
+        let class = (self.words[start] >> CLASS_SHIFT) as usize;
+        debug_assert!(
+            len <= class_cap(class),
+            "child span length must fit within span capacity"
+        );
+        self.words[start] = encode_header(class, len);
+    }
+
     pub(crate) fn alloc(&mut self, min_cap: usize) -> ChildSpan {
         let class = class_for(min_cap.max(1));
         let span_words = span_words_for_class(class);

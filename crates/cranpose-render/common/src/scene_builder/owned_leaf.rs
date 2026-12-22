@@ -149,9 +149,10 @@ pub(super) fn write_owned_leaf_items(
     let mut leaf_reach = Reach::Empty;
     #[cfg(not(feature = "window-damage"))]
     let leaf_reach = Reach::Empty;
-    for command in slices.draw_commands() {
+    for (index, command) in slices.draw_commands().iter().enumerate() {
         if let DrawCommand::Background(background) = command {
-            let (item, coverage) = background_item_with_coverage(store, own, background, size);
+            let shape = data.background_shape(index, background);
+            let (item, coverage) = background_item_with_coverage(store, own, background, shape);
             #[cfg(feature = "window-damage")]
             {
                 if let Some(covered) = coverage {
@@ -168,7 +169,7 @@ pub(super) fn write_owned_leaf_items(
     }
     let mut pixel_sensitive = false;
     if slices.has_text()
-        && let Some(item) = text_item(store, own, (node_id, slices), size)
+        && let Some(item) = text_item(store, own, (node_id, slices), data.text_content_rect())
     {
         pixel_sensitive = true;
         #[cfg(feature = "window-damage")]
@@ -426,7 +427,7 @@ fn try_retext_owned_leaf(
     }
     let origin = data.layout_state.position();
     let size = data.layout_state.size();
-    let parts = TextNodeParts::of(node_id, slices, size);
+    let parts = TextNodeParts::with_rect(node_id, slices, data.text_content_rect());
     if !refresh_text_node(store.text_mut(parent, item), &parts) {
         return None;
     }

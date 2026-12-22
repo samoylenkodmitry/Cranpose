@@ -77,7 +77,7 @@ enum CoordinatorLeaf<'a> {
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
-        child_states: ChildList,
+        child_states: ChildList<'a>,
         placements: RefCell<&'a mut Vec<Placement>>,
         placement_indices: RefCell<&'a mut Vec<usize>>,
     },
@@ -121,7 +121,7 @@ impl<'a> CoordinatorFrame<'a> {
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
-        child_states: ChildList,
+        child_states: ChildList<'a>,
         placements: &'a mut Vec<Placement>,
         placement_indices: &'a mut Vec<usize>,
     ) -> Self {

@@ -1,9 +1,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{
-    ModifierNodeSlices, PreparedTextLayout, Rect, Size, TextOverflow, TextPanResolver,
-};
+use cranpose_ui::{ModifierNodeSlices, PreparedTextLayout, Rect, TextOverflow, TextPanResolver};
 
 use super::{
     SnapshotNodeData, TranslateAncestorContext, TranslatedContainer, Wrapping,
@@ -30,12 +28,11 @@ pub(super) struct TextNodeParts {
 }
 
 impl TextNodeParts {
-    // The text `slices` of node `node_id` draw at `size`.
     #[inline]
-    pub(super) fn of(node_id: NodeId, slices: &ModifierNodeSlices, size: Size) -> Self {
+    pub(super) fn with_rect(node_id: NodeId, slices: &ModifierNodeSlices, text_rect: Rect) -> Self {
         Self {
             node_id,
-            text_rect: slices.text_content_rect(size),
+            text_rect,
             text_pan: slices.text_pan_resolver(),
             measured_layout: slices.measured_text_layout(),
         }
@@ -73,7 +70,7 @@ pub(super) fn translate_leaf_text(
         return Some(false);
     };
     let before_own = OwnDrawsStamp::of(store.layer(container));
-    let parts = TextNodeParts::of(node_id, slices, layout_state.size());
+    let parts = TextNodeParts::with_rect(node_id, slices, data.text_content_rect());
     if !refresh_text_node(drawn_text(store, container)?, &parts) {
         return None;
     }

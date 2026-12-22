@@ -3,22 +3,21 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{MemoryApplier, NodeError, NodeId, NodeIdCell};
+use cranpose_core::{NodeId, NodeIdCell, collections::FixedHashMap};
 use cranpose_ui_layout::{Constraints, FlexParentData, ParentData};
-use smallvec::SmallVec;
 
 use super::{CacheQuery, LayoutBuilderState, MeasuredNode};
 use crate::{
     modifier::{Point, SharedParentData},
     render_state::AppContext,
-    subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
+    subcompose_layout::SubcomposeSlot,
     thread_state::{self, UiThreadState},
     widgets::nodes::{
-        ChildSpan, ChildSpanEntry, IntrinsicKind, LayoutCells, LayoutNode, LayoutParts,
-        PackedChildId, PartsHandle, PartsIndex, PartsRef, PartsSlab, decode_entry,
+        IntrinsicKind, LayoutCells, LayoutParts, PartsHandle, PartsIndex, PartsRef, PartsSlab,
     },
 };
 
+mod bind;
 mod child_list;
 mod placements;
 
@@ -56,181 +55,6 @@ impl ChildPass {
     #[inline]
     pub(super) fn measures(self) -> bool {
         self == Self::Measure
-    }
-}
-
-#[expect(
-    clippy::multiple_inherent_impl,
-    reason = "the bind of a parent's child records in their file"
-)]
-impl LayoutBuilderState {
-    pub(super) fn bind_layout_children(
-        &self,
-        applier: &mut MemoryApplier,
-        parent: &PartsRef,
-        child_ids: &[PackedChildId],
-        pass: ChildPass,
-    ) -> Result<ChildList, NodeError> {
-        let parent_handle = parent.handle();
-        let mut dropped_data: SmallVec<[SharedParentData; 2]> = SmallVec::new();
-        if child_ids.is_empty() {
-            if let Some(old_span) = parent.slot().children.take() {
-                thread_state::with_state(|state| {
-                    let slab = state.parts_slab.borrow();
-                    let mut pool = state.child_spans.borrow_mut();
-                    release_span_entries(
-                        parent_handle,
-                        pool.entries(old_span),
-                        state,
-                        &slab,
-                        &mut dropped_data,
-                    );
-                    pool.free(old_span);
-                });
-            }
-            drop(dropped_data);
-            return Ok(ChildList::empty(parent_handle));
-        }
-
-        let result = thread_state::with_state(|state| -> Result<ChildList, NodeError> {
-            let slab = state.parts_slab.borrow();
-            let mut pool = state.child_spans.borrow_mut();
-            let mut span = pool.ensure_capacity(parent.child_span(), child_ids.len());
-            parent.set_child_span(Some(span));
-
-            let mut bound = 0usize;
-            let mut any_parent_data = false;
-            for child in child_ids {
-                let child_id = child.id();
-                if let Some(existing_handle) = pool.get(span, bound)
-                    && let Some(child_slot) = slab.live_slot(existing_handle)
-                    && child_slot.parts.record().node_id.get() == Some(child_id)
-                    && child_slot.parts.rebind_unchanged(parent_handle, pass, self)
-                {
-                    any_parent_data |= child_slot.parts.record().has_parent_data();
-                    bound += 1;
-                    continue;
-                }
-                let Some(binding) = read_child_binding(applier, child_id)? else {
-                    continue;
-                };
-                let updated_span = place_handle_at(&mut pool, span, bound, binding.handle);
-                if updated_span != span {
-                    span = updated_span;
-                    parent.set_child_span(Some(span));
-                }
-                if let Some(child_slot) = slab.live_slot(binding.handle) {
-                    child_slot.parts.bind_child(
-                        (child_id, binding.handle.index()),
-                        &binding,
-                        (parent_handle, pass),
-                        self,
-                        (state, &slab),
-                        &mut dropped_data,
-                    );
-                    any_parent_data |= child_slot.parts.record().has_parent_data();
-                }
-                bound += 1;
-            }
-
-            let current_len = pool.len(span);
-            if bound < current_len {
-                let tail = &pool.entries(span)[bound..];
-                release_span_entries(parent_handle, tail, state, &slab, &mut dropped_data);
-                if bound == 0 {
-                    parent.set_child_span(None);
-                    pool.free(span);
-                    return Ok(ChildList::empty(parent_handle));
-                }
-                pool.truncate(span, bound);
-            }
-            let list = ChildList::from_bound(parent_handle, (bound > 0).then_some(span), bound);
-            Ok(if any_parent_data {
-                list.with_parent_data()
-            } else {
-                list
-            })
-        });
-        drop(dropped_data);
-        result
-    }
-}
-
-fn read_child_binding(
-    applier: &mut MemoryApplier,
-    child_id: NodeId,
-) -> Result<Option<LayoutChildBinding>, NodeError> {
-    match applier.with_node::<LayoutNode, _>(child_id, |child| LayoutChildBinding {
-        handle: child.parts_handle(),
-        layout_node: true,
-        parent_data: child.parent_data(),
-    }) {
-        Ok(binding) => Ok(Some(binding)),
-        Err(NodeError::TypeMismatch { .. }) => {
-            match applier.with_node::<SubcomposeLayoutNode, _>(child_id, |child| {
-                LayoutChildBinding {
-                    handle: child.parts_handle(),
-                    layout_node: false,
-                    parent_data: child.parent_data(),
-                }
-            }) {
-                Ok(binding) => Ok(Some(binding)),
-                Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => Ok(None),
-                Err(err) => Err(err),
-            }
-        }
-        Err(NodeError::Missing { .. }) => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
-fn place_handle_at(
-    pool: &mut crate::widgets::nodes::ChildSpanPool,
-    span: ChildSpan,
-    position: usize,
-    handle: PartsHandle,
-) -> ChildSpan {
-    let len = pool.len(span);
-    if position == len {
-        return pool.push(span, handle);
-    }
-    if pool.get(span, position) == Some(handle) {
-        return span;
-    }
-    let existing = pool.entries(span)[position..]
-        .iter()
-        .position(|&pair| decode_entry(pair) == Some(handle))
-        .map(|offset| position + offset);
-    let (span, from) = match existing {
-        Some(from) => (span, from),
-        None => {
-            let span = pool.push(span, handle);
-            (span, len)
-        }
-    };
-    pool.swap(span, position, from);
-    span
-}
-
-fn release_span_entries(
-    parent: PartsHandle,
-    entries: &[ChildSpanEntry],
-    state: &UiThreadState,
-    slab: &PartsSlab,
-    dropped_data: &mut SmallVec<[SharedParentData; 2]>,
-) {
-    for &pair in entries {
-        if let Some(child_handle) = decode_entry(pair)
-            && let Some(child_slot) = slab.live_slot(child_handle)
-            && child_slot.parts.record().parent() == Some(parent)
-            && let Some(data) = child_slot.parts.record().release_taking_parent_data_in(
-                child_handle.index(),
-                state,
-                slab,
-            )
-        {
-            dropped_data.push(data);
-        }
     }
 }
 
@@ -325,26 +149,30 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn subcompose_slot(&self, key: PartsIndex) -> Option<SubcomposeSlot> {
-        self.flag(FLAG_HAS_SUBCOMPOSE_SLOT).then(|| {
-            thread_state::with_state(|s| s.child_subcompose_slots.borrow().get(&key).copied())
-        })?
+    pub(super) fn subcompose_slot_in(
+        &self,
+        slots: &FixedHashMap<PartsIndex, SubcomposeSlot>,
+        key: PartsIndex,
+    ) -> Option<SubcomposeSlot> {
+        self.flag(FLAG_HAS_SUBCOMPOSE_SLOT)
+            .then(|| slots.get(&key).copied())?
     }
 
-    pub(super) fn set_subcompose_slot(&self, key: PartsIndex, slot: Option<SubcomposeSlot>) {
+    pub(super) fn set_subcompose_slot_in(
+        &self,
+        state: &UiThreadState,
+        key: PartsIndex,
+        slot: Option<SubcomposeSlot>,
+    ) {
         let Some(slot) = slot else {
-            self.clear_subcompose_slot(key);
+            if self.flag(FLAG_HAS_SUBCOMPOSE_SLOT) {
+                state.child_subcompose_slots.borrow_mut().remove(&key);
+                self.set_flag(FLAG_HAS_SUBCOMPOSE_SLOT, false);
+            }
             return;
         };
-        thread_state::with_state(|s| s.child_subcompose_slots.borrow_mut().insert(key, slot));
+        state.child_subcompose_slots.borrow_mut().insert(key, slot);
         self.set_flag(FLAG_HAS_SUBCOMPOSE_SLOT, true);
-    }
-
-    fn clear_subcompose_slot(&self, key: PartsIndex) {
-        if self.flag(FLAG_HAS_SUBCOMPOSE_SLOT) {
-            thread_state::with_state(|s| s.child_subcompose_slots.borrow_mut().remove(&key));
-            self.set_flag(FLAG_HAS_SUBCOMPOSE_SLOT, false);
-        }
     }
 
     #[inline]
@@ -442,8 +270,14 @@ impl LayoutChildMeasureState {
     }
 
     // The child the record is of.
+    #[inline]
     pub(super) fn child_id(&self) -> NodeId {
         self.node_id.get().unwrap_or_default()
+    }
+
+    #[inline]
+    pub(super) fn matches_node_id(&self, child_id: NodeId) -> bool {
+        self.node_id.get() == Some(child_id)
     }
 
     // Whether the pass that binds the record measures its parent.
@@ -518,13 +352,19 @@ impl LayoutChildMeasureState {
         &self,
         state: &UiThreadState,
         key: PartsIndex,
-        data: &SharedParentData,
+        data: SharedParentData,
     ) -> Option<SharedParentData> {
         if data.is_some() {
-            let replaced = state
-                .child_parent_data
-                .borrow_mut()
-                .insert(key, data.clone());
+            let mut map = state.child_parent_data.borrow_mut();
+            if self.flag(FLAG_HAS_PARENT_DATA)
+                && let Some(existing) = map.get_mut(&key)
+            {
+                if existing.same(&data) {
+                    return None;
+                }
+                return Some(std::mem::replace(existing, data));
+            }
+            let replaced = map.insert(key, data);
             self.set_flag(FLAG_HAS_PARENT_DATA, true);
             replaced
         } else {
@@ -579,24 +419,19 @@ impl LayoutChildMeasureState {
         }
     }
 
-    fn note_z_index(&self, slab: &PartsSlab, z: ChildZIndex) {
+    fn note_z_index(&self, z: ChildZIndex) {
         if self.flag(FLAG_COUNTED_Z_INDEX) == matches!(z, ChildZIndex::NonZero) {
             return;
         }
-        thread_state::with(|state| self.note_z_index_in(state, slab, z));
+        thread_state::with(|state| {
+            let slab = state.parts_slab.borrow();
+            self.note_z_index_in(state, &slab, z);
+        });
     }
 
     // Takes the record from the parent that holds it, returning any removed
     // `SharedParentData` so the caller drops it outside slab/map borrows.
-    pub(crate) fn release_taking_parent_data(
-        &self,
-        key: PartsIndex,
-        slab: &PartsSlab,
-    ) -> Option<SharedParentData> {
-        thread_state::with(|state| self.release_taking_parent_data_in(key, state, slab))
-    }
-
-    fn release_taking_parent_data_in(
+    pub(crate) fn release_taking_parent_data_in(
         &self,
         key: PartsIndex,
         state: &UiThreadState,
@@ -707,11 +542,11 @@ impl LayoutParts {
     pub(super) fn bind_child(
         &self,
         (child_id, child_key): (NodeId, PartsIndex),
-        binding: &LayoutChildBinding,
+        binding: LayoutChildBinding,
         (parent, pass): (PartsHandle, ChildPass),
         builder: &LayoutBuilderState,
         (state, slab): (&UiThreadState, &PartsSlab),
-        dropped_data: &mut SmallVec<[SharedParentData; 2]>,
+        dropped_data: &mut Vec<SharedParentData>,
     ) {
         let record = self.record();
         let measures = pass.measures();
@@ -739,7 +574,7 @@ impl LayoutParts {
                 record.note_z_index_in(state, slab, z_state);
             }
             if binding.parent_data.is_some()
-                && let Some(old) = record.set_parent_data_in(state, child_key, &binding.parent_data)
+                && let Some(old) = record.set_parent_data_in(state, child_key, binding.parent_data)
             {
                 dropped_data.push(old);
             }
@@ -763,7 +598,7 @@ impl LayoutParts {
             ChildZIndex::of(self.layout_state().z_index(child_key)),
         );
         record.set_flag(FLAG_LAYOUT_NODE, binding.layout_node);
-        if let Some(old) = record.set_parent_data_in(state, child_key, &binding.parent_data) {
+        if let Some(old) = record.set_parent_data_in(state, child_key, binding.parent_data) {
             dropped_data.push(old);
         }
     }
@@ -771,7 +606,7 @@ impl LayoutParts {
     // Binds the record again to the layout node it holds, for `parent`,
     // without a look at the node, while the node's cache has the revision of
     // the record's last read.
-    fn rebind_unchanged(
+    pub(super) fn rebind_unchanged(
         &self,
         parent: PartsHandle,
         pass: ChildPass,
@@ -806,7 +641,7 @@ impl LayoutParts {
     #[inline]
     pub(super) fn place_at(
         &self,
-        (parent_id, slab): (NodeId, &PartsSlab),
+        parent_id: NodeId,
         (child_id, child_key): (NodeId, PartsIndex),
         position: Point,
         z_index: f32,
@@ -815,9 +650,16 @@ impl LayoutParts {
         let layout_state = self.layout_state();
         layout_state.place(Some(child_id), position, Some(parent_id), context);
         if layout_state.z_index(child_key).to_bits() != z_index.to_bits() {
-            self.record().note_z_index(slab, ChildZIndex::of(z_index));
-            layout_state.set_z_index(child_key, Some(child_id), z_index);
+            self.place_at_z_index(child_key, child_id, z_index);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn place_at_z_index(&self, child_key: PartsIndex, child_id: NodeId, z_index: f32) {
+        self.record().note_z_index(ChildZIndex::of(z_index));
+        self.layout_state()
+            .set_z_index(child_key, Some(child_id), z_index);
     }
 
     // Counts the child unplaced in this pass: its parent's last measure
@@ -866,6 +708,7 @@ impl LayoutParts {
     pub(super) fn measure_cached(
         &self,
         pass: &Rc<LayoutBuilderState>,
+        child: &PartsRef,
         constraints: Constraints,
     ) -> Option<MeasuredNode> {
         let record = self.record();
@@ -894,7 +737,7 @@ impl LayoutParts {
         } else {
             CacheQuery::Missed
         };
-        match pass.measure_node(record.child_id(), constraints, query) {
+        match pass.measure_node_with_parts(record.child_id(), Some(child), constraints, query) {
             Ok(measured) => {
                 record.set_force_remeasure(false);
                 if measures && !self.cache().has_measurement() {
@@ -915,7 +758,7 @@ impl LayoutParts {
 }
 
 fn decrement_parent_z_index_count(
-    counts: &mut cranpose_core::collections::FixedHashMap<PartsIndex, u32>,
+    counts: &mut FixedHashMap<PartsIndex, u32>,
     parent_key: PartsIndex,
     parent_slot: &crate::widgets::nodes::PartsSlot,
 ) {

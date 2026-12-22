@@ -46,7 +46,7 @@ use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy
 use for_parent::ForParent;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
 use frame_layout_arena::VecPools;
-use keep_measurement::{KeptChildren, KeptNode};
+use keep_measurement::KeptNode;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
 use layout_child_measure_state::{ChildPass, inherited_alignment_lines};
 use layout_node_data::{role_from_modifier_slices, snapshot_node_data};
@@ -897,22 +897,9 @@ pub(crate) struct LayoutBuilderState {
     /// The context the pass lays out in, which takes the nodes whose
     /// geometry it changed.
     context: Rc<AppContext>,
-    /// The threshold of the measure telemetry, read once a pass: `None`
-    /// while the telemetry is off.
+    // The threshold of the measure telemetry, read once a pass: `None`
+    // while the telemetry is off.
     measure_telemetry_ms: Option<f64>,
-}
-
-enum LayoutNodeVisit {
-    Cached(MeasuredNode),
-    /// Only nodes below this one changed: its measurement holds unless a
-    /// changed child measures differently.
-    Keep(KeptNode),
-    Measure(LayoutNodeMeasure),
-}
-
-struct LayoutNodeMeasure {
-    parts: PartsRef,
-    chain: ModifierChainInputs,
 }
 
 #[expect(
@@ -1034,13 +1021,23 @@ impl LayoutBuilderState {
         constraints: Constraints,
         query: CacheQuery,
     ) -> Result<MeasuredNode, NodeError> {
+        self.measure_node_with_parts(node_id, None, constraints, query)
+    }
+
+    fn measure_node_with_parts(
+        self: &Rc<Self>,
+        node_id: NodeId,
+        known_parts: Option<&PartsRef>,
+        constraints: Constraints,
+        query: CacheQuery,
+    ) -> Result<MeasuredNode, NodeError> {
         debug_assert_layout_read_guard();
         let Some(threshold_ms) = self.measure_telemetry_ms else {
             return self
-                .measure_node_untimed(node_id, constraints, query)
+                .measure_node_untimed(node_id, known_parts, constraints, query)
                 .map(|(_, measured)| measured);
         };
-        self.measure_node_timed(node_id, constraints, query, threshold_ms)
+        self.measure_node_timed(node_id, known_parts, constraints, query, threshold_ms)
     }
 
     // Out of line, so a measure without telemetry keeps no room for its
@@ -1049,12 +1046,14 @@ impl LayoutBuilderState {
     fn measure_node_timed(
         self: &Rc<Self>,
         node_id: NodeId,
+        known_parts: Option<&PartsRef>,
         constraints: Constraints,
         query: CacheQuery,
         threshold_ms: f64,
     ) -> Result<MeasuredNode, NodeError> {
         let start = Instant::now();
-        let (kind, measured) = self.measure_node_untimed(node_id, constraints, query)?;
+        let (kind, measured) =
+            self.measure_node_untimed(node_id, known_parts, constraints, query)?;
         let children = || {
             self.with_applier_result(
                 |applier| Ok(PlacedChildren::of(applier, node_id).len(applier)),
@@ -1071,14 +1070,17 @@ impl LayoutBuilderState {
         Ok(measured)
     }
 
-    /// The measurement of `node_id` and the kind of node it is.
+    // The measurement of `node_id` and the kind of node it is.
     fn measure_node_untimed(
         self: &Rc<Self>,
         node_id: NodeId,
+        known_parts: Option<&PartsRef>,
         constraints: Constraints,
         query: CacheQuery,
     ) -> Result<(&'static str, MeasuredNode), NodeError> {
-        if let Some(measured) = self.measure_layout_node(node_id, constraints, query)? {
+        if let Some(measured) =
+            self.measure_layout_node(node_id, known_parts, constraints, query)?
+        {
             return Ok(("layout", measured));
         }
         self.measure_subcompose_node(node_id, constraints)
@@ -1193,6 +1195,7 @@ impl LayoutBuilderState {
             &mut applier,
             &parts,
             &pools.child_ids,
+            &mut pools.bound_children,
             ChildPass::Intrinsics,
         )?;
         drop(applier);
@@ -1218,59 +1221,6 @@ impl LayoutBuilderState {
             Some(err) => Err(err),
             None => Ok(Some(value)),
         }
-    }
-
-    #[inline]
-    fn visit_layout_node<'a>(
-        &'a self,
-        node: &mut LayoutNode,
-        constraints: Constraints,
-        query: CacheQuery,
-        pools_slot: &mut Option<VecPools<'a>>,
-    ) -> LayoutNodeVisit {
-        let parts = match node.with_live_slot(|slot| {
-            let parts = slot.parts();
-            parts.clear_placed(node.node_id(), &self.context);
-            if parts.cache().is_plain_empty() {
-                parts.cache().set_epoch(self.cache_epoch);
-            } else {
-                if let Some(measured) =
-                    query.measurement_to_keep(node, parts, constraints, self.cache_floor)
-                {
-                    return Ok(LayoutNodeVisit::Keep(KeptNode {
-                        measured,
-                        parts: slot.pin(),
-                        ignores_child_sizes: parts.cache().ignores_child_sizes(),
-                    }));
-                }
-                parts.activate_cache(self.cache_epoch);
-                if query.reuses()
-                    && !parts.cache().dirt().any()
-                    && let Some(cached) = parts.reuse_measurement(constraints)
-                {
-                    parts.cache().clear_needs_measure();
-                    parts.cache().clear_layout_dirt();
-                    return Ok(LayoutNodeVisit::Cached(cached));
-                }
-                parts.cache().clear_measurement();
-            }
-            Err(slot.pin())
-        }) {
-            Ok(visit) => return visit,
-            Err(parts) => parts,
-        };
-
-        let chain = parts
-            .parts()
-            .runtime_state()
-            .borrow_mut()
-            .bind_node(parts.index(), node);
-        if !node.children.is_empty() || parts.child_span().is_some() {
-            let mut pools = VecPools::acquire(&self.frame_arena);
-            node.children.extend_packed_into(&mut pools.child_ids);
-            *pools_slot = Some(pools);
-        }
-        LayoutNodeVisit::Measure(LayoutNodeMeasure { parts, chain })
     }
 }
 

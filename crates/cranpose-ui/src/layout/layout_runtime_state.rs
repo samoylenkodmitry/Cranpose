@@ -5,16 +5,14 @@ use std::cell::RefCell;
 
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
-#[cfg(test)]
-use super::layout_child_measure_state::ChildList;
 use super::{ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain};
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
     widgets::{
         held_policy::StoredMeasurePolicy,
         nodes::{
-            LayoutNode, LayoutReadGuard, PartsIndex, PartsRef, debug_assert_layout_read_guard,
-            decode_entry,
+            ChildSpan, LayoutNode, LayoutReadGuard, PartsIndex, PartsRef,
+            debug_assert_layout_read_guard, decode_entry,
         },
     },
 };
@@ -89,11 +87,12 @@ impl ParentDataRecord {
     }
 }
 
-pub(super) enum NextChildChange {
-    Missing,
-    Clean,
+pub(super) enum NextLayoutChild {
+    End,
+    Stale,
     Refuse,
     Dirty {
+        child_id: cranpose_core::NodeId,
         constraints: Constraints,
         parent_data: ParentDataRecord,
     },
@@ -127,55 +126,56 @@ impl LayoutRuntimeState {
         read(policy.as_dyn())
     }
 
+    // Scans `parent`'s bound child span from `*index` under one thread-local
+    // access and one `ChildSpanPool`/`PartsSlab` borrow, skipping unplaced and
+    // clean children until hitting a dirty child, stale entry, refusal or end.
     #[inline]
-    pub(super) fn next_child_change_state(
+    pub(super) fn next_dirty_layout_child(
         parent: &PartsRef,
-        next_state: &mut usize,
-        child_id: cranpose_core::NodeId,
-    ) -> NextChildChange {
+        expected_span: Option<ChildSpan>,
+        index: &mut usize,
+    ) -> NextLayoutChild {
         debug_assert_layout_read_guard();
-        let Some(span) = parent.child_span() else {
-            return NextChildChange::Missing;
+        if !parent.is_live() || parent.child_span() != expected_span {
+            return NextLayoutChild::Stale;
+        }
+        let Some(span) = expected_span else {
+            return NextLayoutChild::End;
         };
         let parent_handle = parent.handle();
         crate::thread_state::with_state(|state| {
             let pool = state.child_spans.borrow();
             let slab = state.parts_slab.borrow();
             let entries = pool.entries(span);
-            let total = entries.len();
-            if *next_state >= total {
-                return NextChildChange::Missing;
-            }
-            for (offset, &pair) in entries.iter().enumerate().skip(*next_state) {
+            while *index < entries.len() {
+                let pair = entries[*index];
                 let Some(child_handle) = decode_entry(pair) else {
-                    return NextChildChange::Refuse;
+                    return NextLayoutChild::Stale;
                 };
                 let Some(child_slot) = slab.live_slot(child_handle) else {
-                    return NextChildChange::Refuse;
+                    return NextLayoutChild::Stale;
                 };
                 let record = child_slot.parts.record();
                 if record.parent() != Some(parent_handle) {
-                    return NextChildChange::Refuse;
+                    return NextLayoutChild::Stale;
                 }
-                if record.child_id() != child_id {
+                *index += 1;
+                if !record.has_in_parent() || !child_slot.parts.cache().dirt().any() {
                     continue;
                 }
-                *next_state = offset + 1;
-                if !child_slot.parts.cache().dirt().any() {
-                    return NextChildChange::Clean;
-                }
                 if record.read_intrinsics() {
-                    return NextChildChange::Refuse;
+                    return NextLayoutChild::Refuse;
                 }
                 let Some(constraints) = child_slot.parts.recorded_measured_constraints() else {
-                    return NextChildChange::Refuse;
+                    return NextLayoutChild::Refuse;
                 };
-                return NextChildChange::Dirty {
+                return NextLayoutChild::Dirty {
+                    child_id: record.child_id(),
                     constraints,
                     parent_data: record.parent_data_record(child_handle.index()),
                 };
             }
-            NextChildChange::Missing
+            NextLayoutChild::End
         })
     }
 
@@ -242,11 +242,6 @@ impl LayoutRuntimeState {
         self.coordinator_chain
             .placed_rect(key, ordinal, node_size, content_offset)
     }
-}
-
-#[cfg(test)]
-pub(super) fn child_list_of(parent: &PartsRef) -> ChildList {
-    ChildList::of(parent)
 }
 
 #[derive(Default)]

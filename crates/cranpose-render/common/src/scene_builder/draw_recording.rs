@@ -618,9 +618,8 @@ fn update_reused_background(
     record: RecordId,
     item: Item,
     background: &BackgroundDraw,
-    size: Size,
+    shape: (Rect, Option<CornerRadii>),
 ) -> Item {
-    let shape = background.shape_in(size);
     let print = background_print(shape, background.color());
     if store.shapes_print(item) != print {
         store.redraw_shapes(record, item, print, |recorder| {
@@ -636,9 +635,10 @@ pub(super) fn background_item(
     background: &BackgroundDraw,
     size: Size,
 ) -> Item {
+    let shape = background.shape_in(size);
     match own.take(store, |_, item| item.kind() == ItemKind::Shape) {
-        Some((record, item)) => update_reused_background(store, record, item, background, size),
-        None => add_background_with_coverage(store, background, size).0,
+        Some((record, item)) => update_reused_background(store, record, item, background, shape),
+        None => add_background_with_coverage(store, background, shape).0,
     }
 }
 
@@ -646,12 +646,12 @@ pub(super) fn background_item_with_coverage(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
     background: &BackgroundDraw,
-    size: Size,
+    shape: (Rect, Option<CornerRadii>),
 ) -> (Item, Option<Rect>) {
     let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Shape) else {
-        return add_background_with_coverage(store, background, size);
+        return add_background_with_coverage(store, background, shape);
     };
-    let item = update_reused_background(store, record, item, background, size);
+    let item = update_reused_background(store, record, item, background, shape);
     #[cfg(feature = "window-damage")]
     let coverage = store.shapes_coverage(item);
     #[cfg(not(feature = "window-damage"))]
@@ -725,9 +725,9 @@ pub(super) fn text_item(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
     (node_id, slices): (NodeId, &ModifierNodeSlices),
-    size: Size,
+    text_rect: Rect,
 ) -> Option<Item> {
-    let parts = TextNodeParts::of(node_id, slices, size);
+    let parts = TextNodeParts::with_rect(node_id, slices, text_rect);
     let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Text) else {
         return text_node_from_parts(&parts).map(|text| store.add_text(text));
     };
@@ -753,9 +753,8 @@ fn opens_group(recording: &CommandRecording, segments: &Range<u32>) -> bool {
 pub(super) fn add_background_with_coverage(
     store: &mut SceneStore,
     background: &BackgroundDraw,
-    size: Size,
+    shape: (Rect, Option<CornerRadii>),
 ) -> (Item, Option<Rect>) {
-    let shape = background.shape_in(size);
     let color = background.color();
     let print = background_print(shape, color);
     store.add_background_shapes(print, shape.0, shape.1, color)

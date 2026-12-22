@@ -24,7 +24,7 @@ use crate::{
 // parent's layer: it sets no graphics layer and no clip, chains no draws
 // before a layer, handles no pointer, publishes no window geometry, does
 // not translate content, and its layer would be its own rect.
-fn slices_lower_inline(slices: &ModifierNodeSlices, size: Size) -> bool {
+fn slices_lower_inline(slices: &ModifierNodeSlices, size: Size, layer_bounds: Rect) -> bool {
     !slices.has_outer_wrapper()
         && !slices.clip_to_bounds()
         && !slices.has_graphics_layer()
@@ -32,14 +32,18 @@ fn slices_lower_inline(slices: &ModifierNodeSlices, size: Size) -> bool {
         && !slices_hit_something(slices)
         && slices.pointer_input_size_sinks().is_empty()
         && !modifier_slices_have_origin_sinks(slices)
-        && slices.layer_bounds(size) == Rect::from_size(size)
+        && layer_bounds == Rect::from_size(size)
 }
 
 // Whether the child node of `data` draws in its parent's layer.
 pub(super) fn lowers_inline(data: &SnapshotNodeData<'_>) -> bool {
     data.children.is_empty()
         && !data.window_root
-        && slices_lower_inline(&data.modifier_slices, data.layout_state.size())
+        && slices_lower_inline(
+            &data.modifier_slices,
+            data.layout_state.size(),
+            data.layer_bounds(),
+        )
 }
 
 // Writes the placed child `node_id` of `data` into `record`, whose items
@@ -188,6 +192,7 @@ fn layer_from_content(
         node_id,
         &data.modifier_slices,
         &data.layout_state,
+        Some(data.layer_bounds()),
         context,
         |head, _| assign_layer(store, record, head),
     );
@@ -260,7 +265,10 @@ fn retext_inline(
     let Some(text) = drawn_text(store, record) else {
         return false;
     };
-    if !refresh_text_node(text, &TextNodeParts::of(node_id, slices, size)) {
+    if !refresh_text_node(
+        text,
+        &TextNodeParts::with_rect(node_id, slices, data.text_content_rect()),
+    ) {
         return false;
     }
     place_inline(store, record, data, context);

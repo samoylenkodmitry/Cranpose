@@ -762,6 +762,7 @@ impl SubcomposeLayoutNode {
     }
 
     /// Returns a clone of the current layout state.
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub fn layout_state(&self) -> LayoutState {
         self.parts
             .with(|parts, key| parts.layout_state().snapshot(key))
@@ -858,6 +859,10 @@ impl SubcomposeLayoutNode {
     pub fn with_active_children<R>(&self, f: impl FnOnce(&[NodeId]) -> R) -> R {
         let children = Rc::clone(&self.inner.borrow().last_placements);
         f(&children)
+    }
+
+    pub(crate) fn active_children_rc(&self) -> Rc<Vec<NodeId>> {
+        Rc::clone(&self.inner.borrow().last_placements)
     }
 
     /// Mark this node as needing measure. Also marks it as needing layout.

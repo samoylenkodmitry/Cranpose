@@ -110,30 +110,48 @@ impl PlanWalk {
         if ancestor.is_virtual() {
             return Step::SlotHost(ancestor.parent());
         }
-        if ancestor.is_window_root()
-            || ancestor.with_parts(|parts, _| needs_layout_itself(parts.cache()))
-        {
+        if ancestor.is_window_root() {
             return Step::WalkDown;
         }
-        if self.child == self.start {
-            self.constraints = match ancestor {
-                LiveLayoutNode::Layout(node) => given_constraints(node, self.child),
-                LiveLayoutNode::Subcompose(_) => match self.own.filter(|_| !self.changed_itself) {
-                    Some(constraints) => Some(constraints),
-                    None => {
-                        return Step::StartHere(
-                            ancestor.parent(),
-                            ancestor.with_parts(|parts, _| own_constraints(parts.cache())),
-                        );
-                    }
-                },
-            };
+        let handle = ancestor.parts_handle();
+        let is_layout = matches!(ancestor, LiveLayoutNode::Layout(_));
+        let check_child = self.child == self.start;
+        enum AncestorAction {
+            WalkDown,
+            StartSubcompose(Option<Constraints>),
+            Continue(Option<Constraints>, LayoutDirt),
         }
-        cleared.push((
-            id,
-            ancestor.with_parts(|parts, _| parts.cache().take_layout_dirt()),
-        ));
-        Step::Up(ancestor.parent())
+        let action = crate::thread_state::with_state(|state| {
+            let slab = state.parts_slab.borrow();
+            let slot = slab.owned_slot(handle);
+            let cache = slot.parts.cache();
+            if needs_layout_itself(cache) {
+                return AncestorAction::WalkDown;
+            }
+            let constraints = if check_child {
+                if is_layout {
+                    given_constraints_in_slab(state, &slab, handle, slot, self.child)
+                } else if let Some(constraints) = self.own.filter(|_| !self.changed_itself) {
+                    Some(constraints)
+                } else {
+                    return AncestorAction::StartSubcompose(own_constraints(cache));
+                }
+            } else {
+                None
+            };
+            AncestorAction::Continue(constraints, cache.take_layout_dirt())
+        });
+        match action {
+            AncestorAction::WalkDown => Step::WalkDown,
+            AncestorAction::StartSubcompose(own) => Step::StartHere(ancestor.parent(), own),
+            AncestorAction::Continue(constraints, dirt) => {
+                if check_child {
+                    self.constraints = constraints;
+                }
+                cleared.push((id, dirt));
+                Step::Up(ancestor.parent())
+            }
+        }
     }
 
     fn passed(&mut self, id: NodeId) {
@@ -683,6 +701,28 @@ fn with_child_in_parent_span<R>(
         }
         None
     })
+}
+
+// The constraints `parent_slot`'s last measure gave `child`, read under an
+// existing `PartsSlab` borrow.
+fn given_constraints_in_slab(
+    state: &crate::thread_state::UiThreadState,
+    slab: &crate::widgets::nodes::PartsSlab,
+    parent_handle: crate::widgets::nodes::PartsHandle,
+    parent_slot: &crate::widgets::nodes::PartsSlot,
+    child: NodeId,
+) -> Option<Constraints> {
+    let span = parent_slot.children.get()?;
+    let pool = state.child_spans.borrow();
+    for &pair in pool.entries(span) {
+        let child_handle = decode_entry(pair)?;
+        let child_slot = slab.live_slot(child_handle)?;
+        let record = child_slot.parts.record();
+        if record.parent() == Some(parent_handle) && record.child_id() == child {
+            return child_slot.parts.recorded_measured_constraints();
+        }
+    }
+    None
 }
 
 // The constraints `parent`'s last measure gave `child`.
