@@ -62,14 +62,20 @@ class BrowserTiersTest(unittest.TestCase):
             self.assertEqual(len(scenario['legs']), 4)
             self.assertEqual(scenario['starts']['first']['summary']['egui']['fps'], 50.0)
 
-    def test_a_hidden_page_disturbs_its_leg_and_a_stall_on_a_shown_page_is_measured(self):
-        shown = {'hidden': False, 'visibility': [[0.9, 'visible']], 'gpu_events': [], 'errors': [],
+    def test_a_leg_with_a_hidden_or_a_stalled_page_is_measured_once_more(self):
+        shown = {'hidden': False, 'stalled': False, 'visibility': [[0.9, 'visible']], 'gpu_events': [], 'errors': [],
                  'error_count': 0, 'last_beat_s': 9.9, 'frame_requests': 580, 'last_frame_request_s': 9.9}
         hidden = {**shown, 'hidden': True, 'visibility': [[0.9, 'visible'], [3.1, 'hidden']]}
-        stalled = {**shown, 'frame_requests': 130, 'last_frame_request_s': 3.2}
-        # Two rounds of a first and a second start: the first round's second
-        # start is hidden, the second round's stops drawing on a shown page.
-        measured = iter([(50.0, shown), (10.0, hidden), (50.0, shown), (8.0, stalled)])
+        stops = {**shown, 'frame_requests': 130, 'last_frame_request_s': 3.2}
+        stalled = {**stops, 'stalled': True, 'waits_for_frame_since_s': 3.2}
+        # Two rounds of a first and a second start. The first round's first
+        # start stalls and its second start is hidden; each is measured again.
+        # The second round's first start stops asking for frames, which is the
+        # app's own doing, and its second start stalls at both attempts, which
+        # counts as the app's own too.
+        measured = iter([(1.0, stalled), (50.0, shown), (10.0, hidden), (40.0, shown),
+                         (8.0, stops), (2.0, stalled), (3.0, stalled)])
+        cleared = []
 
         def measure_run(device, target, scenario, args, destination):
             fps, page = next(measured)
@@ -86,17 +92,20 @@ class BrowserTiersTest(unittest.TestCase):
                     patch.object(frameworks, 'Device', lambda serial: BrowserPhone([''])), \
                     patch.object(frameworks, 'BrowserServer', lambda root: SimpleNamespace(port=1, close=lambda: None)), \
                     patch.object(frameworks, 'device_lock', lambda serial: contextlib.nullcontext()), \
-                    patch.object(frameworks.PageTarget, 'reset', lambda target, device: None), \
+                    patch.object(frameworks.PageTarget, 'reset', lambda target, device: cleared.append(target)), \
                     patch.object(frameworks, 'measure_run', measure_run):
                 frameworks.main()
             run = json.loads((output / 'frameworks.json').read_text())
         [scenario] = run['scenarios']
-        self.assertEqual([(leg['start'], leg['fps'], leg['disturbed']) for leg in scenario['legs']],
-                         [('first', 50.0, False), ('second', 10.0, True), ('first', 50.0, False),
-                          ('second', 8.0, False)])
-        self.assertEqual(scenario['legs'][3]['page']['last_frame_request_s'], 3.2)
-        self.assertEqual(scenario['starts']['second']['summary']['cranpose']['fps'], 8.0,
-                         'the hidden leg stays out of the median; the stall on a shown page is in it')
+        self.assertEqual([(leg['start'], leg['attempt'], leg['fps'], leg['disturbed']) for leg in scenario['legs']],
+                         [('first', 1, 1.0, True), ('first', 2, 50.0, False),
+                          ('second', 1, 10.0, True), ('second', 2, 40.0, False),
+                          ('first', 1, 8.0, False),
+                          ('second', 1, 2.0, True), ('second', 2, 3.0, False)])
+        self.assertEqual(len(cleared), 3, 'a first start begins on cleared data at its second attempt too')
+        self.assertEqual(scenario['legs'][0]['page']['waits_for_frame_since_s'], 3.2)
+        medians = {start: scenario['starts'][start]['summary']['cranpose']['fps'] for start in ('first', 'second')}
+        self.assertEqual(medians, {'first': 29.0, 'second': 21.5}, 'the disturbed legs stay out of the medians')
 
 
 if __name__ == '__main__':

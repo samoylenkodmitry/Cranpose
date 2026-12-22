@@ -976,14 +976,18 @@ puts one script in each page's head that forwards those lines to the server,
 because Chrome on a phone logs a page's console nowhere a harness can read.
 The script also reports the page itself: its visibility at its start and at
 each change, each lost or restored WebGL context and each lost WebGPU device,
-and once a second a beat with the page's clock and its last frame request.
+and once a second a beat with the page's clock, its last frame request and
+since when it waits for a frame.
 Each leg of a page keeps them with its console errors and uncaught errors as
 `page`: the seconds after the start command at which each arrived up to the
 leg's end, and when
-the page last asked for a frame. A leg whose page was hidden after it was
-shown is `disturbed`: it stays in the run, out of the medians. A page that
-stops drawing while shown, or loses its GPU device after its first frame, is
-measured as it drew.
+the page last asked for a frame. `frameworks.py` measures a leg once more when
+its page was hidden after it was shown, or `stalled`: the browser never
+answered a frame request of a shown page, which had waited for more than 2 s at
+the leg's end while the page's timers ran. The first leg is `disturbed`: it
+stays in the run, out of the medians. A page that stalls at its second attempt
+too, waits for a slow frame, stops drawing while shown, or loses its GPU device
+after its first frame, is measured as it drew.
 
 `desktop.py --browser DIR` opens each page in its own Chrome app window, as
 it opens the plain page, and counts frames, CPU, memory and clocks as for any

@@ -166,17 +166,24 @@ PERF_SCRIPT = """\
   // What a leg's record needs of the page (`BrowserServer.page_record`): when
   // it was hidden, when it lost its WebGL context or its WebGPU device, and
   // until when it asked for frames. A beat each second carries the page's
-  // clock and its last frame request: a beat that stops says the page's
-  // thread stopped running.
+  // clock, its last frame request and since when it waits for a frame: a beat
+  // that stops says the page's thread stopped running.
   var now = function () { return Math.round(performance.now()); };
   var visibility = function () { report('PERF page visibility ' + document.visibilityState + ' ' + now()); };
   visibility();
   document.addEventListener('visibilitychange', visibility);
-  var lastRequest = -1, requests = 0;
+  // The browser answers every request made before a frame in that frame, so
+  // one callback of the script's own beside the first says when it came.
+  var lastRequest = -1, requests = 0, waitsSince = -1;
   var requestFrame = window.requestAnimationFrame;
+  var frameCame = function () { waitsSince = -1; };
   window.requestAnimationFrame = function (callback) {
     lastRequest = performance.now();
     requests++;
+    if (waitsSince < 0) {
+      waitsSince = lastRequest;
+      requestFrame.call(window, frameCame);
+    }
     return requestFrame.call(window, callback);
   };
   // The frames the page's app moved on to, each `TIME:FRAME` on the page's
@@ -188,7 +195,7 @@ PERF_SCRIPT = """\
     (updates = updates || []).push(performance.now().toFixed(1) + ':' + frame);
   };
   setInterval(function () {
-    report('PERF page beat ' + now() + ' ' + Math.round(lastRequest) + ' ' + requests);
+    report('PERF page beat ' + now() + ' ' + Math.round(lastRequest) + ' ' + requests + ' ' + Math.round(waitsSince));
     if (updates) {
       report(('PERF page updates ' + now() + ' ' + updates.join(' ')).trim());
       updates = [];
@@ -238,7 +245,7 @@ SCRIPT_TAG = b'<script src="/__perf.js"></script>'
 # The lines the script posts of the page itself, times on the page's clock in
 # milliseconds; a beat's request is -1 before the page's first.
 PAGE_VISIBILITY = re.compile(r'PERF page visibility (?P<state>\w+) \d+$')
-PAGE_BEAT = re.compile(r'PERF page beat (?P<clock>\d+) (?P<request>-?\d+) (?P<requests>\d+)$')
+PAGE_BEAT = re.compile(r'PERF page beat (?P<clock>\d+) (?P<request>-?\d+) (?P<requests>\d+) (?P<waits>-?\d+)$')
 PAGE_UPDATES = re.compile(r'PERF page updates (?P<clock>\d+)(?P<frames>( [\d.]+:\d+)*)$')
 PAGE_FIRST_FRAME = re.compile(r'PERF page first_frame (?P<clock>[\d.]+) presented (?P<presented>[\d.]+) '
                               r'since (?P<origin>[\d.]+)$')
@@ -249,6 +256,11 @@ PAGE_GPU_EVENT = re.compile(
 )
 # A page that logs an error each frame would fill its leg's record.
 PAGE_ERRORS_KEPT = 20
+# How long a frame request waits at a leg's end before the page counts as
+# stalled, and how long before that end the page's last beat, one a second,
+# still says that its timers ran.
+STALL_S = 2.0
+BEATS_ENDED_S = 2.0
 
 
 def with_script(page):
@@ -382,24 +394,32 @@ class BrowserServer:
         and uncaught errors (a Rust panic logs one; Cranpose logs a
         `[gpu-device]` one when it loses its device), the first uncaught
         error apart from the first `PAGE_ERRORS_KEPT` errors kept (`fatal`),
-        its last beat and its last frame request. `hidden` says the page was hidden after it was
-        shown, or never shown: a page that opens hidden while its tab comes
-        up is not. None when no page spoke."""
+        its last beat, its last frame request and, when the browser never
+        answered one, since when the page waits for a frame. `hidden` says the
+        page was hidden after it was shown, or never shown: a page that opens
+        hidden while its tab comes up is not. `stalled` says the browser
+        stopped the frames of a shown page for good: at the leg's end a frame
+        request had waited for more than `STALL_S` while the page's timers
+        ran. A frame that comes late, however late, stalls nothing. None when
+        no page spoke."""
         with self.condition:
             lines = [(round(at - started, 2), line) for at, line in self.heard[since:] if started <= at <= ended]
         if not any(line.startswith('PERF page ') for _, line in lines):
             return None
         record = {'hidden': False, 'visibility': [], 'gpu_events': [], 'errors': [], 'error_count': 0,
-                  'fatal': None, 'last_beat_s': None, 'frame_requests': 0, 'last_frame_request_s': None}
+                  'fatal': None, 'last_beat_s': None, 'frame_requests': 0, 'last_frame_request_s': None,
+                  'waits_for_frame_since_s': None}
         for at, line in lines:
             if found := PAGE_VISIBILITY.match(line):
                 record['visibility'].append([at, found['state']])
             elif found := PAGE_BEAT.match(line):
-                clock, request = int(found['clock']), int(found['request'])
+                clock = int(found['clock'])
                 record['last_beat_s'] = at
                 record['frame_requests'] = int(found['requests'])
-                # The beat's own clock dates its last request on the host's.
-                record['last_frame_request_s'] = round(at - (clock - request) / 1000, 2) if request >= 0 else None
+                # The beat's own clock dates its requests on the host's.
+                for key, asked in (('last_frame_request_s', found['request']),
+                                   ('waits_for_frame_since_s', found['waits'])):
+                    record[key] = round(at - (clock - int(asked)) / 1000, 2) if int(asked) >= 0 else None
             elif found := PAGE_GPU_EVENT.match(line):
                 record['gpu_events'].append([at, found['event'], found['detail'][:300]])
             elif line.startswith(('PERF console.error', 'PERF error')):
@@ -412,6 +432,9 @@ class BrowserServer:
         states = [state for _, state in record['visibility']]
         shown = next((index for index, state in enumerate(states) if state == 'visible'), None)
         record['hidden'] = bool(states) and (shown is None or 'hidden' in states[shown:])
+        asked, beat = record['waits_for_frame_since_s'], record['last_beat_s']
+        record['stalled'] = (not record['hidden'] and asked is not None and beat - asked > STALL_S
+                             and ended - started - beat < BEATS_ENDED_S)
         return record
 
     def _page_clock_offset(self, lines):

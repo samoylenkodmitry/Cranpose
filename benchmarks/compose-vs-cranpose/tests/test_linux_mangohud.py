@@ -451,7 +451,7 @@ class PageUpdatesTest(unittest.TestCase):
     def test_a_pages_frames_go_onto_the_hosts_clock_and_cover_until_its_last_report(self):
         server = linux.desktop.BrowserServer(BENCHMARK)
         server.hear('PERF page updates 1000 900.0:1 950.5:2')
-        server.hear('PERF page beat 1000 950 2')
+        server.hear('PERF page beat 1000 950 2 950')
         # A second with no frame still says how far the reports reach.
         server.hear('PERF page updates 2000')
         updates, covered = server.page_updates(0)

@@ -17,7 +17,8 @@ nightly hands over the builds macm3 made. `--browser DIR` measures the pages
 `build_apps.sh browser DIR` built instead, each open in Chrome on the phone at
 each of `--tiers`, one scenario a tier, and writes a run of kind `browser`.
 Each of its legs keeps what the page said of itself (`BrowserServer.page_record`);
-a leg whose page was hidden stays in the run, marked `disturbed`, out of the
+a leg whose page was hidden, or whose browser stopped its frames for good, is
+measured once more and stays in the run, marked `disturbed`, out of the
 medians.
 Usage: frameworks.py --serial SERIAL --output DIR [--apps compose,cranpose,...]
                      [--install DIR | --browser DIR --tiers N,N] [--main COMMIT]
@@ -42,6 +43,15 @@ import versions
 DEFAULT_APPS = 'compose,cranpose,views,flutter,rn,nativescript,lynx,maui,avalonia,egui,slint,web'
 
 
+def page_note(leg):
+    """What the log says of the page of `leg` besides its figures."""
+    page = leg.get('page') or {}
+    state = next((state for state in ('hidden', 'stalled') if page.get(state)), None)
+    if state is None:
+        return ''
+    return f' the page was {state}, attempt {leg["attempt"]}{", disturbed" if leg["disturbed"] else ""}'
+
+
 def measure_scenario(device, name, extras, targets, args, install_errors):
     """Measures every app of `targets` (app to target) on one scenario: its
     record in the run."""
@@ -62,21 +72,27 @@ def measure_scenario(device, name, extras, targets, args, install_errors):
                                 for start in STARTS)
                 continue
             for start in STARTS:
-                try:
-                    run = measure_run(device, target, name, args, args.output)
-                except (RuntimeError, ValueError) as failure:
-                    print(f'{app:10} {start:6} failed: {failure}', flush=True)
-                    # Kept, so the dashboard shows why the app has no frames.
-                    failures.append({'subject': app, 'round': round_index, 'start': start,
-                                     'error': str(failure)[:300],
-                                     **({'page': failure.page} if isinstance(failure, RunFailure) and failure.page
-                                        else {})})
-                    continue
-                legs.append(leg_record(run, app, len(legs), start))
-                print(f'{app:10} {start:6} fps {run["fps"]:5.1f} cpu/f {figure(run["cpu_ms_per_frame"], "6.1f")} '
-                      f'frames {run["frames"]:4d} first frame {figure(run["first_frame_s"], "4.1f")} s '
-                      f'run {run["run_s"]:4.1f} s'
-                      f'{" disturbed, the page was hidden" if legs[-1].get("disturbed") else ""}', flush=True)
+                # A second attempt only after a disturbed first one.
+                for attempt in (1, 2):
+                    try:
+                        if attempt == 2 and start == STARTS[0]:
+                            target.reset(device)
+                        run = measure_run(device, target, name, args, args.output)
+                    except (RuntimeError, ValueError) as failure:
+                        print(f'{app:10} {start:6} failed: {failure}', flush=True)
+                        # Kept, so the dashboard shows why the app has no frames.
+                        failures.append({'subject': app, 'round': round_index, 'start': start, 'attempt': attempt,
+                                         'error': str(failure)[:300],
+                                         **({'page': failure.page} if isinstance(failure, RunFailure) and failure.page
+                                            else {})})
+                        break
+                    leg = leg_record(run, app, len(legs), start, attempt)
+                    legs.append(leg)
+                    print(f'{app:10} {start:6} fps {run["fps"]:5.1f} cpu/f {figure(run["cpu_ms_per_frame"], "6.1f")} '
+                          f'frames {run["frames"]:4d} first frame {figure(run["first_frame_s"], "4.1f")} s '
+                          f'run {run["run_s"]:4.1f} s{page_note(leg)}', flush=True)
+                    if not leg.get('disturbed'):
+                        break
     return {
         'scenario': name,
         'extras': extras,

@@ -73,12 +73,13 @@ def verdict(a_values, b_values, threshold, relative, higher_is_better, last):
     return None
 
 
-def leg_record(run, subject, order, start):
+def leg_record(run, subject, order, start, attempt=1):
     return {
         'subject': subject,
         'order': order,
         # The app's first start after its data was cleared, or its second.
         'start': start,
+        'attempt': attempt,
         'fps': run['fps'],
         'frames': run['frames'],
         'run_s': run['run_s'],
@@ -107,15 +108,16 @@ def leg_record(run, subject, order, start):
         'temperature_after': run['temperature_after'],
         # The run at each of the sampler's intervals.
         'samples': run['samples'],
-        **page_fields(run.get('page')),
+        **page_fields(run.get('page'), attempt),
     }
 
 
-def page_fields(page):
+def page_fields(page, attempt):
     """A page's leg: what the page said of itself, and whether it was
-    disturbed. Only a hidden page disturbs a leg; a page that stalls while
-    shown is measured as it drew."""
-    return {'page': page, 'disturbed': page['hidden']} if page else {}
+    disturbed: its page was hidden, or the browser stopped its frames for good
+    (`BrowserServer.page_record`). A page stalled again at a second attempt is
+    measured as it drew: that is what it does to its browser."""
+    return {'page': page, 'disturbed': page['hidden'] or (page['stalled'] and attempt == 1)} if page else {}
 
 
 def summarize(legs, subjects, metrics, start):
