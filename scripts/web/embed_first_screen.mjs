@@ -3,8 +3,10 @@
 // Embeds recorded first-screen pipeline bytes into the wasm-bindgen snippet
 // emitted by `crates/cranpose/src/web/first_screen_glsl.rs` and enables the
 // early `first_screen_glsl.txt` fetch without recompiling the wasm module.
+// Then puts the snippets into the page's module (fold_snippets.mjs).
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { foldSnippets } from "./fold_snippets.mjs";
 
 const GLSL_MARKER = "let __cranposeFirstScreenGlsl = false;";
 const GLSL_ENABLED = "let __cranposeFirstScreenGlsl = true;";
@@ -73,3 +75,4 @@ if (!updated.includes(GLSL_ENABLED) || !updated.includes(`"${b64}"`)) {
 
 await writeFile(file, updated, "utf8");
 console.log(`Embedded ${pipelines.length} bytes of first-screen pipelines in ${file}`);
+console.log(`Put ${await foldSnippets(pkgDir)} snippets into the page's module`);

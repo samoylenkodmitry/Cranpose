@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Records a web app's first-screen pipelines in headless Chrome, embeds them
-# into the wasm-bindgen snippet under <pkg-dir>/snippets/, and writes the
-# matching exact WebGL stages to <pkg-dir>/first_screen_glsl.txt.
+# into the wasm-bindgen snippet under <pkg-dir>/snippets/, puts the snippets
+# into the page's module, and writes the matching exact WebGL stages to
+# <pkg-dir>/first_screen_glsl.txt.
 set -euo pipefail
 
 if [ "$#" -ne 5 ]; then
