@@ -43,7 +43,9 @@ jobs:
     name: web demo in Chromium and Firefox (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'web' }}
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -127,7 +129,9 @@ jobs:
     name: desktop demo accessibility (linux)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'linux' }}
     runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 40
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2400"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
