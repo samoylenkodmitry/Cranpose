@@ -21,6 +21,7 @@ import {
     validateFirstFrameCommitStats,
     waitForFirstFrameCommitStats,
 } from "../first-frame-commit.mjs";
+import { FIRST_SCREEN_LINKS_PROBE, firstScreenLinkErrors, firstScreenLinks } from "../first-screen-links.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -541,6 +542,27 @@ async function firstFrameCommitsBeforeFrameOne() {
     errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
     results.push({ page: "(first-frame-commit)", errors, console: cdp.logs.slice(start) });
     console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (first-frame-commit) ${summary}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
+async function firstScreenLinksAheadOfTheApp() {
+    logStep("(first-screen-links)");
+    const start = cdp.logs.length;
+    const errors = [];
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST_SCREEN_LINKS_PROBE });
+    let summary = "";
+    try {
+        await open("", backend);
+        const links = await firstScreenLinks(cdp);
+        errors.push(...firstScreenLinkErrors(links));
+        summary = `ahead=${links.ahead} drawnWith=${links.drawnWith} deleted=${links.deleted}`;
+        await leave();
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
+    results.push({ page: "(first-screen-links)", errors, console: cdp.logs.slice(start) });
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (first-screen-links) ${summary}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
@@ -1586,6 +1608,7 @@ try {
         await corePipelineFailureFallsBackToWebGl();
     }
     if (backend === "gl") {
+        await firstScreenLinksAheadOfTheApp();
         await textSelectionMenuAndLoupe();
         await sameAsWebGpu();
         await backroomsParallelLinkLanding();

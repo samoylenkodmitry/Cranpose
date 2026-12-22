@@ -83,17 +83,18 @@ struct CompilationContext<'a> {
     /// Whether the vertex stage writes `gl_PointSize`: only a pipeline that
     /// draws points needs it, and WebGL counts it against the varyings.
     force_point_size: bool,
+    /// The vertex inputs and fragment outputs whose location the stage's text
+    /// does not name: the program binds them before it links.
+    varyings: &'a mut Vec<(naga::ShaderStage, String, u32)>,
 }
 
 impl CompilationContext<'_> {
     fn consume_reflection(
         self,
-        gl: &glow::Context,
         module: &naga::Module,
         ep_info: &naga::valid::FunctionInfo,
         reflection_info: naga::back::glsl::ReflectionInfo,
         naga_stage: naga::ShaderStage,
-        program: glow::Program,
     ) {
         for (handle, var) in module.global_variables.iter() {
             if ep_info[handle].is_empty() {
@@ -149,7 +150,7 @@ impl CompilationContext<'_> {
 
         for (name, location) in reflection_info.varying {
             assert_eq!(location.index, 0);
-            bind_varying(gl, program, naga_stage, &name, location.location);
+            self.varyings.push((naga_stage, name, location.location));
         }
 
         *self.immediates_items = reflection_info.immediates_items;
@@ -161,12 +162,7 @@ impl CompilationContext<'_> {
 
     /// Binds the names a template's GLSL gives its resources, as
     /// `consume_reflection` binds those of GLSL naga writes.
-    fn consume_template(
-        self,
-        gl: &glow::Context,
-        template: &crate::GlslTemplate,
-        program: glow::Program,
-    ) {
+    fn consume_template(self, template: &crate::GlslTemplate) {
         for block in template.blocks {
             let register = if block.storage {
                 super::BindingRegister::StorageBuffers
@@ -192,7 +188,8 @@ impl CompilationContext<'_> {
             }
         }
         for &(name, location) in template.varyings {
-            bind_varying(gl, program, template.stage, name, location);
+            self.varyings
+                .push((template.stage, name.to_owned(), location));
         }
         if template.stage == naga::ShaderStage::Vertex {
             *self.clip_distance_count = template.clip_distance_count;
@@ -782,70 +779,58 @@ impl super::Device {
         crate::PipelineError::Linkage(has_stages, unsafe { gl.get_program_info_log(program) })
     }
 
-    fn create_shader(
+    /// The GLSL of a stage of a program.
+    fn stage_glsl<'a>(
         gl: &glow::Context,
         naga_stage: naga::ShaderStage,
-        stage: &crate::ProgrammableStage<super::ShaderModule>,
+        stage: &'a crate::ProgrammableStage<'a, super::ShaderModule>,
         context: CompilationContext,
-        program: glow::Program,
-    ) -> Result<(glow::Shader, naga::ShaderStage), crate::PipelineError> {
-        let source = 'outer: {
-            use naga::back::glsl;
-            let pipeline_options = glsl::PipelineOptions {
-                shader_stage: naga_stage,
-                entry_point: stage.entry_point.to_owned(),
-                multiview: context
-                    .multiview_mask
-                    .map(|a| NonZeroU32::new(a.get().count_ones()).unwrap()),
-            };
-
-            let naga = match stage.module.source {
-                super::ShaderModuleSource::Naga(ref naga) => naga,
-                super::ShaderModuleSource::Passthrough { ref source } => {
-                    break 'outer Cow::Borrowed(source);
-                }
-                super::ShaderModuleSource::Templates(templates) => {
-                    let template = templates
-                        .iter()
-                        .find(|template| {
-                            template.stage == naga_stage
-                                && template.entry_point == stage.entry_point
-                        })
-                        .ok_or(crate::PipelineError::EntryPoint(naga_stage))?;
-                    let stages = map_naga_stage(naga_stage);
-                    if context.multiview_mask.is_some()
-                        || (context.force_point_size && naga_stage == naga::ShaderStage::Vertex)
-                    {
-                        return Err(crate::PipelineError::Linkage(
-                            stages,
-                            "a GLSL template neither draws multiview nor writes the point size"
-                                .to_owned(),
-                        ));
-                    }
-                    let glsl = template
-                        .expand(stage.constants)
-                        .map_err(|msg| crate::PipelineError::PipelineConstants(stages, msg))?;
-                    context.consume_template(gl, template, program);
-                    break 'outer Cow::Owned(glsl);
-                }
-            };
-
-            Cow::Owned(Self::naga_glsl(
-                gl,
-                naga,
-                (naga_stage, stage),
-                context,
-                program,
-                &pipeline_options,
-            )?)
+    ) -> Result<Cow<'a, str>, crate::PipelineError> {
+        use naga::back::glsl;
+        let pipeline_options = glsl::PipelineOptions {
+            shader_stage: naga_stage,
+            entry_point: stage.entry_point.to_owned(),
+            multiview: context
+                .multiview_mask
+                .map(|a| NonZeroU32::new(a.get().count_ones()).unwrap()),
         };
 
-        unsafe { Self::compile_shader(gl, &source, naga_stage, stage.module.label.as_deref()) }
+        let naga = match stage.module.source {
+            super::ShaderModuleSource::Naga(ref naga) => naga,
+            super::ShaderModuleSource::Passthrough { ref source } => {
+                return Ok(Cow::Borrowed(source));
+            }
+            super::ShaderModuleSource::Templates(templates) => {
+                let template = templates
+                    .iter()
+                    .find(|template| {
+                        template.stage == naga_stage && template.entry_point == stage.entry_point
+                    })
+                    .ok_or(crate::PipelineError::EntryPoint(naga_stage))?;
+                let stages = map_naga_stage(naga_stage);
+                if context.multiview_mask.is_some()
+                    || (context.force_point_size && naga_stage == naga::ShaderStage::Vertex)
+                {
+                    return Err(crate::PipelineError::Linkage(
+                        stages,
+                        "a GLSL template neither draws multiview nor writes the point size"
+                            .to_owned(),
+                    ));
+                }
+                let glsl = template
+                    .expand(stage.constants)
+                    .map_err(|msg| crate::PipelineError::PipelineConstants(stages, msg))?;
+                context.consume_template(template);
+                return Ok(Cow::Owned(glsl));
+            }
+        };
+
+        Self::naga_glsl(gl, naga, (naga_stage, stage), context, &pipeline_options).map(Cow::Owned)
     }
 
     /// The GLSL naga writes for a stage of a module it holds as IR. The
     /// built-in shaders take GLSL templates, so this stays out of
-    /// [`Self::create_shader`]: a WebAssembly page compiles a function whole at
+    /// [`Self::stage_glsl`]: a WebAssembly page compiles a function whole at
     /// its first call, and every pipeline's first call would compile naga's
     /// writer with it.
     #[inline(never)]
@@ -854,7 +839,6 @@ impl super::Device {
         naga: &crate::NagaShader,
         (naga_stage, stage): (naga::ShaderStage, &crate::ProgrammableStage<super::ShaderModule>),
         context: CompilationContext,
-        program: glow::Program,
         pipeline_options: &naga::back::glsl::PipelineOptions,
     ) -> Result<String, crate::PipelineError> {
         use naga::back::glsl;
@@ -932,12 +916,10 @@ impl super::Device {
         log::debug!("Naga generated shader:\n{output}");
 
         context.consume_reflection(
-            gl,
             &module,
             info.get_entry_point(entry_point_index),
             reflection_info,
             naga_stage,
-            program,
         );
         Ok(output)
     }
@@ -981,15 +963,13 @@ impl super::Device {
             })
             .or_insert_with(|| {
                 let created = unsafe {
-                    Self::create_program(
+                    self.create_program(
                         gl,
                         shaders,
                         layout,
                         label,
                         multiview_mask,
                         force_point_size,
-                        self.shared.shading_language_version,
-                        self.shared.private_caps,
                     )
                 };
                 if created.is_ok() {
@@ -1016,33 +996,20 @@ impl super::Device {
     }
 
     unsafe fn create_program<'a>(
+        &self,
         gl: &glow::Context,
         shaders: ArrayVec<ShaderStage<'a>, { crate::MAX_CONCURRENT_SHADER_STAGES }>,
         layout: &super::PipelineLayout,
         #[cfg_attr(target_family = "wasm", allow(unused))] label: Option<&str>,
         multiview_mask: Option<NonZeroU32>,
         force_point_size: bool,
-        glsl_version: naga::back::glsl::Version,
-        private_caps: PrivateCapabilities,
     ) -> Result<Arc<super::PipelineInner>, crate::PipelineError> {
-        let glsl_version = match glsl_version {
-            naga::back::glsl::Version::Embedded { version, .. } => format!("{version} es"),
-            naga::back::glsl::Version::Desktop(version) => format!("{version}"),
-        };
-        let program = unsafe { gl.create_program() }.unwrap();
-        #[cfg(native)]
-        if let Some(label) = label {
-            if private_caps.contains(PrivateCapabilities::DEBUG_FNS) {
-                let name = program.0.get();
-                unsafe { gl.object_label(glow::PROGRAM, name, Some(label)) };
-            }
-        }
-
         let mut name_binding_map = NameBindingMap::default();
         let mut immediates_items = ArrayVec::<_, { crate::MAX_CONCURRENT_SHADER_STAGES }>::new();
         let mut sampler_map = [None; super::MAX_TEXTURE_SLOTS];
         let mut has_stages = wgt::ShaderStages::empty();
-        let mut shaders_to_delete = ArrayVec::<_, { crate::MAX_CONCURRENT_SHADER_STAGES }>::new();
+        let mut stages = ArrayVec::<_, { crate::MAX_CONCURRENT_SHADER_STAGES }>::new();
+        let mut varyings = Vec::new();
         let mut clip_distance_count = 0;
 
         for &(naga_stage, stage) in &shaders {
@@ -1059,38 +1026,46 @@ impl super::Device {
                 multiview_mask,
                 clip_distance_count: &mut clip_distance_count,
                 force_point_size,
+                varyings: &mut varyings,
             };
 
-            let shader = Self::create_shader(gl, naga_stage, stage, context, program)?;
-            shaders_to_delete.push(shader);
+            let glsl = Self::stage_glsl(gl, naga_stage, stage, context)?;
+            stages.push((naga_stage, glsl, stage.module.label.as_deref()));
         }
 
         // Create empty fragment shader if only vertex shader is present
         if has_stages == wgt::ShaderStages::VERTEX {
-            let shader_src = format!("#version {glsl_version}\n void main(void) {{}}",);
+            let glsl_version = match self.shared.shading_language_version {
+                naga::back::glsl::Version::Embedded { version, .. } => format!("{version} es"),
+                naga::back::glsl::Version::Desktop(version) => format!("{version}"),
+            };
             log::debug!("Only vertex shader is present. Creating an empty fragment shader",);
-            let shader = unsafe {
-                Self::compile_shader(
-                    gl,
-                    &shader_src,
-                    naga::ShaderStage::Fragment,
-                    Some("(wgpu internal) dummy fragment shader"),
-                )
-            }?;
-            shaders_to_delete.push(shader);
+            stages.push((
+                naga::ShaderStage::Fragment,
+                Cow::Owned(format!("#version {glsl_version}\n void main(void) {{}}")),
+                Some("(wgpu internal) dummy fragment shader"),
+            ));
         }
 
-        for &(shader, _) in shaders_to_delete.iter() {
-            unsafe { gl.attach_shader(program, shader) };
-        }
-        unsafe { gl.link_program(program) };
-        // WebGL keeps commands in the page's buffer until a flush or a read
-        // sends them: without one the GPU process starts this link only when
-        // the queue reads it.
         #[cfg(webgl)]
-        unsafe {
-            gl.flush()
+        let linked_ahead = self
+            .shared
+            .context
+            .take_linked_program(stages.iter().map(|(_, glsl, _)| glsl.as_ref()));
+        #[cfg(not(webgl))]
+        let linked_ahead = None;
+        let (program, shaders) = match linked_ahead {
+            Some(program) => (program, ArrayVec::new()),
+            None => unsafe { Self::link_program(gl, &stages, &varyings) }?,
         };
+        let private_caps = self.shared.private_caps;
+        #[cfg(native)]
+        if let Some(label) = label {
+            if private_caps.contains(PrivateCapabilities::DEBUG_FNS) {
+                let name = program.0.get();
+                unsafe { gl.object_label(glow::PROGRAM, name, Some(label)) };
+            }
+        }
 
         log::debug!("\tLinked program {program:?}");
 
@@ -1104,7 +1079,7 @@ impl super::Device {
             clip_distance_count,
             link: Mutex::new(super::ProgramLink {
                 pending: Some(Box::new(PendingLink {
-                    shaders: shaders_to_delete,
+                    shaders,
                     has_stages,
                     name_binding_map,
                     immediates_items,
@@ -1115,13 +1090,46 @@ impl super::Device {
             }),
         }))
     }
+
+    /// Compiles `stages`, each its text and label, and links a program of
+    /// them with `varyings` at their locations. The program's link is still
+    /// to be read, and its shaders deleted then.
+    unsafe fn link_program(
+        gl: &glow::Context,
+        stages: &[(naga::ShaderStage, Cow<'_, str>, Option<&str>)],
+        varyings: &[(naga::ShaderStage, String, u32)],
+    ) -> Result<(glow::Program, Shaders), crate::PipelineError> {
+        let program = unsafe { gl.create_program() }.unwrap();
+        for (naga_stage, name, location) in varyings {
+            bind_varying(gl, program, *naga_stage, name, *location);
+        }
+        let mut shaders = Shaders::new();
+        for (naga_stage, glsl, label) in stages {
+            shaders.push(unsafe { Self::compile_shader(gl, glsl, *naga_stage, *label) }?);
+        }
+        for &(shader, _) in shaders.iter() {
+            unsafe { gl.attach_shader(program, shader) };
+        }
+        unsafe { gl.link_program(program) };
+        // WebGL keeps commands in the page's buffer until a flush or a read
+        // sends them: without one the GPU process starts this link only when
+        // the queue reads it.
+        #[cfg(webgl)]
+        unsafe {
+            gl.flush()
+        };
+        Ok((program, shaders))
+    }
 }
+
+/// The shaders of a program, each with its stage.
+type Shaders = ArrayVec<(glow::Shader, naga::ShaderStage), { crate::MAX_CONCURRENT_SHADER_STAGES }>;
 
 /// What reading a program's link needs: its shaders, kept until then for
 /// the log of one that failed, and the names its uniforms are found by.
 #[derive(Debug)]
 pub(super) struct PendingLink {
-    shaders: ArrayVec<(glow::Shader, naga::ShaderStage), { crate::MAX_CONCURRENT_SHADER_STAGES }>,
+    shaders: Shaders,
     has_stages: wgt::ShaderStages,
     name_binding_map: NameBindingMap,
     immediates_items:
