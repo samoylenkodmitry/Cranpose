@@ -27,9 +27,11 @@ job() {
 }
 build() {
     local target="$root/checkout/target"
-    mkdir -p "$target/ci/build" "$target/forks/debug/build" "$target/tmp" "$target/test-output" "$target/ci/Demo.app"
-    printf 'Signature: 8a477f597d28d172789f06886806bc55\n' | tee "$target/CACHEDIR.TAG" > "$target/forks/CACHEDIR.TAG"
-    touch "$target/ci/.cargo-lock" "$target/ci/build/unit" "$target/forks/debug/build/unit"
+    local lints="$target/lints/dylint/target/nightly"
+    mkdir -p "$target/ci/build" "$target/forks/debug/build" "$target/tmp" "$target/test-output" "$target/ci/Demo.app" \
+        "$lints/debug/build"
+    printf 'Signature: 8a477f597d28d172789f06886806bc55\n' | tee "$target/CACHEDIR.TAG" "$lints/CACHEDIR.TAG" > "$target/forks/CACHEDIR.TAG"
+    touch "$target/ci/.cargo-lock" "$target/ci/build/unit" "$target/forks/debug/build/unit" "$lints/debug/build/unit"
     touch "$target/tmp/old" "$target/test-output/old" "$target/ci/Demo.app/old" "$target/report.json"
 }
 
@@ -38,6 +40,7 @@ build
 job tests
 check "the next run of a job finds its build" test -e "$root/checkout/target/ci/build/unit"
 check "and that of a recipe with a target of its own" test -e "$root/checkout/target/forks/debug/build/unit"
+check "and that of cargo-dylint" test -e "$root/checkout/target/lints/dylint/target/nightly/debug/build/unit"
 check "and nothing that another program wrote" \
     test "$(find "$root/checkout/target/" -name old -o -name report.json)" = ""
 job clippy

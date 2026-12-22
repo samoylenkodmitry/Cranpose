@@ -46,9 +46,10 @@ mkdir -p "$kept"
 "$SCRIPT_DIR/trim_ci_target.sh" "$kept" 3
 # Only what cargo wrote lasts: a test, a script or a Python environment must
 # not find the files of an earlier run. cargo puts a lock into the directory of
-# a profile and a tag into each target, one of a script's own too.
+# a profile and a tag into each target, one of a script's own too. The tag of
+# cargo-dylint lies deepest, in dylint/target/<toolchain>.
 for entry in "$kept"/* "$kept"/.[!.]*; do
-    if [ ! -e "$entry/.cargo-lock" ] && [ -z "$(find "$entry" -maxdepth 3 -name CACHEDIR.TAG -print -quit 2>/dev/null)" ]; then
+    if [ ! -e "$entry/.cargo-lock" ] && [ -z "$(find "$entry" -maxdepth 4 -name CACHEDIR.TAG -print -quit 2>/dev/null)" ]; then
         rm -rf "$entry"
     fi
 done
