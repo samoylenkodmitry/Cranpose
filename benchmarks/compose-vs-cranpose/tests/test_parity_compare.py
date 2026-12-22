@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw
 
 BENCHMARK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCHMARK))
-from parity import compare, compare_pair  # noqa: E402
+from parity import compare  # noqa: E402
 
 WIDTH, HEIGHT, HEADER = 540, 1000, 120
 SCROLL = 300
@@ -52,14 +52,20 @@ def scene(row_height, blocks=lambda row, block: True, color=lambda rgb: rgb, pan
     return picture
 
 
+# Several tests need the same comparison, which takes seconds of a core.
+measured = {}
+
+
+def changed_one_way(first, second, drift=160):
+    key = first.tobytes(), second.tobytes(), drift
+    if key not in measured:
+        measured[key] = compare(first, second, 0, 8, 48, 12.0, drift)[1]
+    return measured[key]
+
+
 def changed(first, second, drift=160):
     """The percent of changed tiles in the worse way, as the gate decides."""
-    return max(result[1] for result in compare_pair(first, second, 0, 8, 48, 12.0, drift))
-
-
-def changed_one_way(first, second):
-    return compare(first, second, 0, 8, 48, 12.0, 160)[1]
-
+    return max(changed_one_way(first, second, drift), changed_one_way(second, first, drift))
 
 
 class ParityCompareTest(unittest.TestCase):

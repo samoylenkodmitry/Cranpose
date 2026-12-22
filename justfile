@@ -1027,7 +1027,11 @@ _benchmark-python:
 test-shell-helpers: _benchmark-python ci-contract-gates
     #!/usr/bin/env bash
     set -euo pipefail
+    # The longest go first: one that starts late runs on alone.
     scripts/ci/in_parallel.py --jobs 6 <<'COMMANDS'
+    python3 benchmarks/compose-vs-cranpose/tests/test_linux_cli.py
+    {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
+    python3 scripts/perf/tests/test_effect_launch_gate.py
     python3 scripts/ci/tests/test_host_lock.py
     python3 scripts/ci/tests/test_rustup_lock.py
     python3 scripts/ci/tests/test_wasm_feature_floor.py
@@ -1056,7 +1060,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/native_bindings_test.py
     scripts/perf/steady_ledger_test.sh
     scripts/perf/minimal_submit_gate_test.sh
-    python3 scripts/perf/tests/test_effect_launch_gate.py
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
     python3 benchmarks/compose-vs-cranpose/tests/test_run_samples.py
@@ -1064,7 +1067,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_accounting.py
     python3 benchmarks/compose-vs-cranpose/tests/test_desktop_replay.py
     python3 benchmarks/compose-vs-cranpose/tests/test_linux_mangohud.py
-    python3 benchmarks/compose-vs-cranpose/tests/test_linux_cli.py
     cargo test --manifest-path benchmarks/compose-vs-cranpose/perf-data/Cargo.toml
     python3 scripts/esp32/board_ab_test.py
     python3 scripts/esp32/board_run_test.py
@@ -1086,7 +1088,6 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_release_tree.py
     python3 benchmarks/compose-vs-cranpose/tests/test_git_pins.py
     python3 benchmarks/compose-vs-cranpose/tests/test_bump_resolve.py
-    {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_parity_compare.py
     {{benchmark_python}} benchmarks/compose-vs-cranpose/tests/test_pictures.py
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
