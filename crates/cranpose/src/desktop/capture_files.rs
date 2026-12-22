@@ -48,6 +48,9 @@ pub(crate) fn write_rgba_png(
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    // An app waits for this file to show the screen. The default compression
+    // takes over ten times as long: 700 ms against 55 ms for a 4K display.
+    encoder.set_compression(png::Compression::Fastest);
     let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
     writer
         .write_image_data(rgba)
