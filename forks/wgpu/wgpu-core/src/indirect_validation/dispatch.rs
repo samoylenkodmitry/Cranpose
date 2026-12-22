@@ -296,11 +296,11 @@ impl ValidationPipeline {
                 inner,
             })
         })?;
-        let hal_shader = hal::ShaderInput::Naga(hal::NagaShader {
-            module: alloc::sync::Arc::new(module),
-            info: alloc::sync::Arc::new(info),
-            debug_source: None,
-        });
+        let hal_shader = hal::ShaderInput::Naga(hal::NagaShader::new(
+            alloc::sync::Arc::new(module),
+            alloc::sync::Arc::new(info),
+            None,
+        ));
         let module_label = format!("(wgpu internal) Indirect {name} validation shader module");
         let hal_desc = hal::ShaderModuleDescriptor {
             label: hal_label(Some(module_label.as_str()), instance_flags),

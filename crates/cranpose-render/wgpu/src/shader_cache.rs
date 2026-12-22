@@ -889,8 +889,6 @@ mod warm_up;
 use slot::PipelineIdentity;
 use slot::{PipelineKey, PipelineSlot};
 use validation::holds;
-#[cfg(test)]
-use validation::validate_runtime_shader_source;
 pub(crate) use validation::{
     BuiltAppShader, create_shaded_shader_module, create_volume_shader_module,
 };

@@ -52,8 +52,6 @@ use text_effect::{mask_style, push_text_effect};
 
 const GPU_TEXT_BRUSH_EFFECT_MAX_STOPS: usize = 16;
 const GPU_TEXT_BRUSH_EFFECT_FIRST_STOP_SLOT: usize = 8;
-pub(crate) const GPU_TEXT_BRUSH_EFFECT_SHADER: &str =
-    cranpose_ui_graphics::framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL;
 
 fn tile_mode_to_shader_uniform(tile_mode: TileMode) -> f32 {
     match tile_mode {
@@ -194,7 +192,9 @@ fn build_gpu_text_effect(
 
     let stroke_padding = stroke_effect_padding_for_draw_mode(&material.draw_mode);
     let effect_rect = expand_text_effect_rect(text_rect, stroke_padding);
-    let mut shader = RuntimeShader::new(GPU_TEXT_BRUSH_EFFECT_SHADER);
+    let mut shader = RuntimeShader::of_framework(
+        &cranpose_ui_graphics::runtime_shader_registry::GPU_TEXT_BRUSH_EFFECT,
+    );
     shader.set_position_independent(true);
     shader.set_batched_source(true);
     shader.set_input_padding(stroke_padding);

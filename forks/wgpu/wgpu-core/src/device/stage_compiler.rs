@@ -17,6 +17,16 @@ use crate::{
     validation,
 };
 
+/// Validates a stage of a Naga module against the pipeline of a
+/// [`StageCompiler`] and generates its hal module.
+pub(crate) type CompileNagaStage = fn(
+    &mut StageCompiler<'_>,
+    &pipeline::ShaderModule,
+    (&hal::NagaShader, wgt::ShaderRuntimeChecks),
+    (validation::ShaderStageForValidation, &str),
+    &naga::back::PipelineConstants,
+) -> Result<Box<dyn hal::DynShaderModule>, CreatePipelineError>;
+
 /// State for validating and compiling a pipeline's programmable stages.
 ///
 /// Lifecycle:
@@ -39,7 +49,7 @@ use crate::{
 ///     generated just for this pipeline.
 ///
 /// [`to_hal`]: CompiledStage::to_hal
-pub(super) struct StageCompiler<'d> {
+pub struct StageCompiler<'d> {
     device: &'d Arc<Device>,
 
     /// The primitive topology for render and mesh pipelines. `None` on compute pipelines.
@@ -63,7 +73,7 @@ pub(super) struct StageCompiler<'d> {
 /// pipeline descriptor.
 ///
 /// [`to_hal`]: Self::to_hal
-pub(super) struct CompiledStage<'a> {
+pub struct CompiledStage<'a> {
     module: StageModule<'a>,
     pub entry_point: String,
     constants: Cow<'a, naga::back::PipelineConstants>,
@@ -160,67 +170,15 @@ impl<'d> StageCompiler<'d> {
             ShaderModuleState::NagaModule {
                 ref shader,
                 runtime_checks,
+                compile,
             } => {
-                let (module, info) = naga::back::pipeline_constants::process_overrides(
-                    &shader.module,
-                    &shader.info,
-                    Some((stage.to_naga(), &entry_point)),
+                let raw = compile(
+                    self,
+                    shader_module,
+                    (shader, runtime_checks),
+                    (stage, &entry_point),
                     &desc.constants,
-                )
-                .map_err(|error| CreatePipelineError::PipelineConstants {
-                    stage: stage_bit,
-                    message: error.to_string(),
-                })?;
-
-                let interface =
-                    validation::Interface::new(&module, &info, self.device.limits.clone());
-                self.io = interface
-                    .check_stage(
-                        &mut self.resources,
-                        &entry_point,
-                        stage,
-                        core::mem::take(&mut self.io),
-                        self.primitive_topology,
-                    )
-                    .map_err(stage_err)?;
-                self.validated |= stage_bit;
-
-                // `process_overrides` returns a fresh copy when the module has overrides
-                // or more than one entry point. Otherwise the hal module shares the
-                // shader module's IR.
-                let hal_shader = hal::ShaderInput::Naga(hal::NagaShader {
-                    module: match module {
-                        Cow::Borrowed(_) => Arc::clone(&shader.module),
-                        Cow::Owned(module) => Arc::new(module),
-                    },
-                    info: match info {
-                        Cow::Borrowed(_) => Arc::clone(&shader.info),
-                        Cow::Owned(info) => Arc::new(info),
-                    },
-                    debug_source: shader.debug_source.clone(),
-                });
-                let hal_desc = hal::ShaderModuleDescriptor {
-                    label: hal_label(
-                        Some(shader_module.label.as_str()).filter(|label| !label.is_empty()),
-                        self.device.instance_flags,
-                    ),
-                    runtime_checks,
-                };
-                let raw = unsafe {
-                    self.device
-                        .raw()
-                        .create_shader_module(&hal_desc, hal_shader)
-                }
-                .map_err(|error| match error {
-                    hal::ShaderError::Device(error) => {
-                        CreatePipelineError::Device(self.device.handle_hal_error(error))
-                    }
-                    hal::ShaderError::Compilation(message) => CreatePipelineError::Internal {
-                        stage: stage_bit,
-                        message,
-                    },
-                })?;
-
+                )?;
                 Ok(CompiledStage {
                     module: StageModule::Generated(GeneratedModule {
                         device: self.device,
@@ -262,4 +220,79 @@ impl CompiledStage<'_> {
             zero_initialize_workgroup_memory: self.zero_initialize_workgroup_memory,
         }
     }
+}
+
+/// The code of the stages of a module that naga holds as IR. Only such a
+/// module names it.
+pub(super) fn compile_naga_stage(
+    compiler: &mut StageCompiler<'_>,
+    shader_module: &pipeline::ShaderModule,
+    (shader, runtime_checks): (&hal::NagaShader, wgt::ShaderRuntimeChecks),
+    (stage, entry_point): (validation::ShaderStageForValidation, &str),
+    constants: &naga::back::PipelineConstants,
+) -> Result<Box<dyn hal::DynShaderModule>, CreatePipelineError> {
+    let stage_bit = stage.to_wgt_bit();
+    let stage_err = |error| CreatePipelineError::Stage {
+        stage: stage_bit,
+        error,
+    };
+    let (module, info) = naga::back::pipeline_constants::process_overrides(
+        &shader.module,
+        &shader.info,
+        Some((stage.to_naga(), entry_point)),
+        constants,
+    )
+    .map_err(|error| CreatePipelineError::PipelineConstants {
+        stage: stage_bit,
+        message: error.to_string(),
+    })?;
+
+    let interface =
+        validation::Interface::new(&module, &info, compiler.device.limits.clone());
+    compiler.io = interface
+        .check_stage(
+            &mut compiler.resources,
+            entry_point,
+            stage,
+            core::mem::take(&mut compiler.io),
+            compiler.primitive_topology,
+        )
+        .map_err(stage_err)?;
+    compiler.validated |= stage_bit;
+
+    // `process_overrides` returns a fresh copy when the module has overrides
+    // or more than one entry point. Otherwise the hal module shares the
+    // shader module's IR.
+    let hal_shader = hal::ShaderInput::Naga(hal::NagaShader::new(
+        match module {
+            Cow::Borrowed(_) => Arc::clone(&shader.module),
+            Cow::Owned(module) => Arc::new(module),
+        },
+        match info {
+            Cow::Borrowed(_) => Arc::clone(&shader.info),
+            Cow::Owned(info) => Arc::new(info),
+        },
+        shader.debug_source.clone(),
+    ));
+    let hal_desc = hal::ShaderModuleDescriptor {
+        label: hal_label(
+            Some(shader_module.label.as_str()).filter(|label| !label.is_empty()),
+            compiler.device.instance_flags,
+        ),
+        runtime_checks,
+    };
+    unsafe {
+        compiler.device
+            .raw()
+            .create_shader_module(&hal_desc, hal_shader)
+    }
+    .map_err(|error| match error {
+        hal::ShaderError::Device(error) => {
+            CreatePipelineError::Device(compiler.device.handle_hal_error(error))
+        }
+        hal::ShaderError::Compilation(message) => CreatePipelineError::Internal {
+            stage: stage_bit,
+            message,
+        },
+    })
 }

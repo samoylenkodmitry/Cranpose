@@ -168,14 +168,14 @@ mod platform {
     pub(super) use crate::web::video_converter::WebVideoConverter as Converter;
     #[cfg(target_os = "windows")]
     pub(super) use crate::windows::d3d12_converter::D3d12Converter as Converter;
-    use crate::{GpuContext, gpu_context};
+    use crate::{GpuContext, gpu_context::framework_gpu_context};
 
     pub(super) const SUPPORTED: bool = true;
 
     pub(super) type Gpu = Option<GpuContext>;
 
     pub(super) fn gpu() -> Gpu {
-        gpu_context()
+        framework_gpu_context()
     }
 
     pub(super) fn converter_of(gpu: &Gpu) -> Option<Converter> {

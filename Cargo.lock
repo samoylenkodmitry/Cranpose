@@ -1739,6 +1739,7 @@ name = "cranpose-shader-passes"
 version = "0.32.0"
 dependencies = [
  "cranpose-naga",
+ "cranpose-shader-passes",
 ]
 
 [[package]]
@@ -1840,6 +1841,8 @@ dependencies = [
  "arrayvec",
  "bytemuck",
  "cranpose-gl-templates",
+ "cranpose-shader-passes",
+ "cranpose-wgpu",
  "cursor-icon",
  "foldhash",
  "portable-atomic",

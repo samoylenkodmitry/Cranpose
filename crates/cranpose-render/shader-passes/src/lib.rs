@@ -3,13 +3,20 @@
 //! constants decide, and [`flatten`] inlines its calls and splits its struct
 //! variables. The renderer runs them on each native pipeline's stages, and
 //! the web build on the stages a WebGL page's first screen compiles.
+//!
+//! [`AppShader`] is the check of a shader that an app brings.
 
+mod app_shader;
+mod app_shader_slot;
 mod facts;
 mod flatten;
 mod fold;
 mod operands;
+mod shade_alpha;
 mod trusted_backdrop;
 
+pub use app_shader::{AppShader, AppShaderError, AppShaderFacts, AppShaderKind, AppShaderTarget};
+pub use app_shader_slot::{check_app_shader, enable_app_shaders};
 pub use facts::{fragment_position_independent, queries_input_size};
 pub use flatten::{Unsupported, flatten};
 pub use fold::fold;

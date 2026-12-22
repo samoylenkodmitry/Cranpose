@@ -64,6 +64,7 @@ macro_rules! runtime_shader_identity {
 }
 
 pub mod alpha_mask;
+mod app_wgsl;
 mod blurred_edge_treatment;
 mod brush;
 mod brush_sampler;
@@ -74,6 +75,7 @@ mod draw_group;
 mod draw_placement;
 mod effect_capture_rect;
 mod float;
+mod framework_shader;
 pub mod framework_shaders;
 mod fx_hash;
 mod geometry;
@@ -141,6 +143,7 @@ pub use content_pool::*;
 pub use draw_group::*;
 pub use draw_placement::DrawPlacement;
 pub use effect_capture_rect::effect_capture_rect;
+pub use framework_shader::FrameworkShader;
 pub use fx_hash::*;
 pub use geometry::*;
 pub use gradient_blur::*;

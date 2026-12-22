@@ -2734,7 +2734,6 @@ pub struct CommandEncoderDescriptor<'a, Q: DynQueue + ?Sized> {
 }
 
 /// Naga shader module.
-#[derive(Default)]
 pub struct NagaShader {
     /// Shader module IR.
     pub module: Arc<naga::Module>,
@@ -2742,6 +2741,28 @@ pub struct NagaShader {
     pub info: Arc<naga::valid::ModuleInfo>,
     /// Source codes for debug
     pub debug_source: Option<DebugSource>,
+    /// Writes the GLSL of the module's stages. The shader brings the function,
+    /// so a program that makes no `NagaShader` links no GLSL writer.
+    #[cfg(gles)]
+    pub(crate) write_glsl: gles::WriteGlsl,
+}
+
+impl NagaShader {
+    /// A shader of a module, what validation learned of it, and its source
+    /// for a debugger.
+    pub fn new(
+        module: Arc<naga::Module>,
+        info: Arc<naga::valid::ModuleInfo>,
+        debug_source: Option<DebugSource>,
+    ) -> Self {
+        Self {
+            module,
+            info,
+            debug_source,
+            #[cfg(gles)]
+            write_glsl: gles::Device::naga_glsl,
+        }
+    }
 }
 
 // Custom implementation avoids the need to generate Debug impl code

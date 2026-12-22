@@ -6,6 +6,9 @@ use cranpose_core::{OwnedMutableState, RuntimeHandle, runtime::RuntimeId};
 /// textures Cranpose shows, such as a game engine rendering into an
 /// [`ExternalTexture`](crate::prelude::ExternalTexture).
 ///
+/// A page with a device of its own calls `wgpu::enable_wgsl_on_gl()` before it
+/// makes a shader of WGSL. [`gpu_context`] does so for the device of Cranpose.
+///
 /// Work submitted to [`queue`](Self::queue) before Cranpose draws a frame is
 /// finished before that frame samples its results, so a texture drawn on this
 /// device is shown without a copy.
@@ -167,7 +170,18 @@ impl Drop for SlotRegistration {
 /// platforms that do not share their device yet. On desktop a lost device is
 /// replaced and this returns the new one, so code that made GPU resources
 /// on the old device keys them on the context and makes them again.
+///
+/// In a page this call also lets the device take shaders written as WGSL, by
+/// `wgpu::enable_wgsl_on_gl()`.
 pub fn gpu_context() -> Option<GpuContext> {
+    #[cfg(target_arch = "wasm32")]
+    wgpu::enable_wgsl_on_gl();
+    framework_gpu_context()
+}
+
+// `gpu_context` for the framework's own passes, whose shaders come with their
+// GLSL: a page that uses only these links no WGSL compiler.
+pub(crate) fn framework_gpu_context() -> Option<GpuContext> {
     let runtime = cranpose_core::composer_context::try_with_composer(
         cranpose_core::Composer::runtime_handle,
     )?;

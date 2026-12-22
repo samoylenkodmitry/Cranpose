@@ -669,6 +669,8 @@ impl MeshSurfaces {
     /// The content on `owner`, which places the layer, and on each of
     /// `more`.
     pub fn new(owner: MeshSurface, more: Vec<MeshSurface>) -> Self {
+        // An app's `Volume` or `Shaded` reaches a renderer in this type alone.
+        crate::app_wgsl::enable_app_wgsl();
         Self { owner, more }
     }
 

@@ -18,10 +18,12 @@ use crate::{
     present::{ConfigureSurfaceError, Presentation},
     resource::ResourceType,
     resource_log,
-    timestamp_normalization::TimestampNormalizerInitError,
     weak_vec::WeakVec,
     DOWNLEVEL_WARNING_MESSAGE,
 };
+
+#[cfg(not(webgl))]
+use crate::timestamp_normalization::TimestampNormalizerInitError;
 
 use wgt::{Backend, Backends, InstanceFlags, PowerPreference};
 
@@ -1454,6 +1456,7 @@ pub enum RequestDeviceError {
     Device(#[from] DeviceError),
     #[error(transparent)]
     LimitsExceeded(#[from] FailedLimit),
+    #[cfg(not(webgl))]
     #[error("Failed to initialize Timestamp Normalizer")]
     TimestampNormalizerInitFailed(#[from] TimestampNormalizerInitError),
     #[error("Unsupported features were requested: {0}")]

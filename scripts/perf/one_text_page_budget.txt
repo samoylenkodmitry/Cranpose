@@ -8,8 +8,8 @@
 # A growth inside the slack leaves the budget as it is. Only a commit that
 # earns a cut changes it, to the lower value.
 slack 0.1
-bytes 7812175
-gzip 2791719
+bytes 6686100
+gzip 2406129
 #
 # The check fails when the page's wasm or script holds the text after `absent`.
 # Each text belongs to a part that a page links only when its application asks
@@ -25,3 +25,5 @@ absent DeviceOrientationEvent
 absent vibrate
 # The share sheet:
 absent canShare
+# The parser of WGSL, for a page whose application writes a shader:
+absent no definition in scope for identifier

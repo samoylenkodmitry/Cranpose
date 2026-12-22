@@ -118,3 +118,18 @@ static_assertions::assert_impl_all!(ShaderModuleDescriptor<'_>: Send, Sync);
 /// only WGSL source code strings are accepted.
 pub type ShaderModuleDescriptorPassthrough<'a> =
     wgt::CreateShaderModuleDescriptorPassthrough<'a, Label<'a>>;
+
+/// Lets this page's WebGL devices take shaders written as WGSL.
+///
+/// WebGL compiles GLSL alone. `wgpu` turns WGSL into GLSL with `naga`, which is
+/// a large part of a page's WebAssembly. A page whose shaders are all GLSL
+/// templates needs no `naga`, so only a page that calls this function carries
+/// it. Without the call [`Device::create_shader_module`] answers a WebGL device
+/// with a validation error that names this function.
+///
+/// Call it before the first such module. No device has to exist yet. A second
+/// call does nothing, and so does any call on another platform.
+pub fn enable_wgsl_on_gl() {
+    #[cfg(webgl)]
+    wgc::device::enable_wgsl_on_gl();
+}

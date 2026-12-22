@@ -34,7 +34,16 @@ default = []
 # is linked so `cranpose-ui-graphics` and `cranpose-liquid` register their
 # build-time WebGL GLSL templates and pre-folded WebGPU shaders on first use.
 # Left off for native and CPU-only web builds so registration compiles away.
-web-gpu-shaders = ["dep:cranpose-gl-templates"]
+web-gpu-shaders = [
+    "dep:cranpose-gl-templates",
+    "dep:cranpose-shader-passes",
+    "dep:wgpu",
+]
+
+# An app's WGSL links naga into its page (`app_wgsl`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cranpose-shader-passes = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 
 [build-dependencies]
 cranpose-gl-templates = { workspace = true, optional = true }

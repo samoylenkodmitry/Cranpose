@@ -14,5 +14,13 @@ description = "Folds and flattens naga shader stages before a driver compiles th
 [lints]
 workspace = true
 
+[features]
+# The GLSL writer, which tells whether an app's shader runs on a GL device.
+glsl = ["naga/glsl-out"]
+
 [dependencies]
-naga = { workspace = true }
+naga = { workspace = true, features = ["wgsl-in"] }
+
+[dev-dependencies]
+# The tests also check shaders for a GL device.
+cranpose-shader-passes = { path = ".", features = ["glsl"] }

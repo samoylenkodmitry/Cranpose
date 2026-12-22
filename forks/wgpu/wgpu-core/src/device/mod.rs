@@ -25,10 +25,14 @@ mod life;
 pub mod queue;
 pub mod ray_tracing;
 pub mod resource;
-mod stage_compiler;
+pub(crate) mod stage_compiler;
 pub(crate) mod surface_config;
 #[cfg(any(feature = "trace", feature = "replay"))]
 pub mod trace;
+#[cfg(webgl)]
+mod wgsl_on_gl;
+#[cfg(webgl)]
+pub use wgsl_on_gl::enable_wgsl_on_gl;
 pub use {life::WaitIdleError, resource::Device};
 
 pub const SHADER_STAGE_COUNT: usize = hal::MAX_CONCURRENT_SHADER_STAGES;

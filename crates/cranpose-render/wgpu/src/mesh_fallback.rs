@@ -48,28 +48,6 @@ mod pipeline {
     const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
         wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
 
-    const MESH_WGSL: &str = r"
-struct Vertex {
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-}
-
-struct Shaded {
-    @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-}
-
-@vertex
-fn vs_mesh(vertex: Vertex) -> Shaded {
-    return Shaded(vec4<f32>(vertex.position, 1.0), vertex.color);
-}
-
-@fragment
-fn fs_mesh(shaded: Shaded) -> @location(0) vec4<f32> {
-    return shaded.color;
-}
-";
-
     /// The creation of the fallback pipeline for targets of `format`, in a
     /// pass with the depth pre-pass's buffer when `depth`.
     pub(crate) fn mesh_pipeline_job(
@@ -80,10 +58,8 @@ fn fs_mesh(shaded: Shaded) -> @location(0) vec4<f32> {
     ) -> FixedPipelineJob {
         let device = Arc::clone(device);
         Box::new(move || {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Mesh Fallback Shader"),
-                source: wgpu::ShaderSource::Wgsl(MESH_WGSL.into()),
-            });
+            let module =
+                crate::shaders::MESH_FALLBACK.device_module(&device, "Mesh Fallback Shader");
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Mesh Fallback Layout"),
                 bind_group_layouts: &[],

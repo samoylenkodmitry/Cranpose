@@ -62,9 +62,8 @@ fn lighting_shader() -> RuntimeShader {
     static SHADER: OnceLock<RuntimeShader> = OnceLock::new();
     SHADER
         .get_or_init(|| {
-            crate::web_shaders::register_liquid_floating_lighting();
             let mut shader =
-                RuntimeShader::new(cranpose_ui_graphics::LIQUID_FLOATING_LIGHTING_WGSL);
+                RuntimeShader::of_framework(&crate::web_shaders::LIQUID_FLOATING_LIGHTING);
             shader.set_position_independent(true);
             shader.set_batched_source(true);
             shader

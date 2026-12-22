@@ -1,11 +1,10 @@
 use std::sync::atomic::Ordering;
 
+use cranpose_shader_passes::{AppShader, AppShaderKind, AppShaderTarget};
 use cranpose_ui_graphics::RuntimeShader;
 use web_time::{Duration, Instant};
 
-use super::{
-    PipelineCacheTarget, ShaderPipelineCache, ShaderPipelineFit, validate_runtime_shader_source,
-};
+use super::{PipelineCacheTarget, ShaderPipelineCache, ShaderPipelineFit};
 use crate::{
     effect_renderer::{EffectRenderer, framework_shader_sources},
     pipeline_compiler::{CompileLane, PipelineCompiler, tests::hold_warm_ups},
@@ -328,41 +327,13 @@ return textureSample(input_texture, input_sampler, input.uv);
     )
 }
 
-#[test]
-fn validator_accepts_valid_runtime_shader() {
-    assert!(validate_runtime_shader_source(&valid_shader(), wgpu::Backend::Vulkan).is_ok());
-}
-
-#[test]
-fn validator_rejects_invalid_wgsl() {
-    let invalid = "this is not wgsl";
-    assert!(validate_runtime_shader_source(invalid, wgpu::Backend::Vulkan).is_err());
-}
-
-#[test]
-fn validator_rejects_missing_required_entry_points() {
-    let missing_effect_fs = r"
-@vertex
-fn fullscreen_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-let x = f32(i32(i & 1u) * 2 - 1);
-let y = f32(i32(i >> 1u) * 2 - 1);
-return vec4<f32>(x, y, 0.0, 1.0);
-}
-";
-    assert!(validate_runtime_shader_source(missing_effect_fs, wgpu::Backend::Vulkan).is_err());
-}
-
 // The web hands the framework's shaders to the browser unvalidated.
 #[test]
 fn framework_runtime_shaders_validate_for_every_backend() {
     for (index, source) in framework_shader_sources().enumerate() {
-        for backend in [
-            wgpu::Backend::Gl,
-            wgpu::Backend::BrowserWebGpu,
-            wgpu::Backend::Vulkan,
-        ] {
-            if let Err(error) = validate_runtime_shader_source(source, backend) {
-                panic!("framework shader {index} on {backend:?}: {error}");
+        for target in [AppShaderTarget::Gl, AppShaderTarget::NotGl] {
+            if let Err(error) = AppShader::parse(source, AppShaderKind::Effect, target) {
+                panic!("framework shader {index} on {target:?}: {error}");
             }
         }
     }

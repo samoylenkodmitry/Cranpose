@@ -1374,7 +1374,9 @@ web-combined-check output: _disk-guard
     python3 scripts/a11y/web_robot.py --check combined-floating --site "$stage" --output {{quote(output)}}
 
 # Build the standalone two-renderer WebGPU probe and verify independent per-renderer
-# submit validation pools and error recovery on one shared browser GPUDevice.
+# submit validation pools and error recovery on one shared browser GPUDevice. The
+# page also takes a WebGL device and hands it WGSL before and after
+# `wgpu::enable_wgsl_on_gl()`.
 web-shared-device-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1383,6 +1385,7 @@ web-shared-device-check output: _disk-guard
     cp crates/cranpose-render/wgpu/tests/shared-device-web/index.html "$stage/index.html"
     just _web-page crates/cranpose-render/wgpu/tests/shared-device-web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check shared-device --site "$stage" --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check webgl-errors --site "$stage" --output {{quote(output)}}/webgl-errors
 
 # Build a page that uses what a browser has for the services and check in
 # headless Chrome that each works without a setup call and stays cleared.

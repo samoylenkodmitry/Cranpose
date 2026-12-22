@@ -399,12 +399,8 @@ impl Ring {
 impl SrgbEncoder {
     fn new(gpu: &GpuContext, target: wgpu::TextureFormat) -> Self {
         let device = &gpu.device;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("external frame encode"),
-            source: wgpu::ShaderSource::Wgsl(
-                cranpose_macros::include_wgsl!("external_frames_encode.wgsl").into(),
-            ),
-        });
+        let module = cranpose_render_wgpu::PictureShader::ExternalFrameEncode
+            .module(device, "external frame encode");
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("external frame encode"),
             entries: &[wgpu::BindGroupLayoutEntry {

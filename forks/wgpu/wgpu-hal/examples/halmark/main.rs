@@ -171,11 +171,11 @@ impl<A: hal::Api> Example<A> {
             )
             .validate(&module)
             .unwrap();
-            hal::NagaShader {
-                module: std::sync::Arc::new(module),
-                info: std::sync::Arc::new(info),
-                debug_source: None,
-            }
+            hal::NagaShader::new(
+                std::sync::Arc::new(module),
+                std::sync::Arc::new(info),
+                None,
+            )
         };
         let shader_desc = hal::ShaderModuleDescriptor {
             label: None,

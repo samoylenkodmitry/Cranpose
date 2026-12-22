@@ -3,6 +3,8 @@
 // independent per-renderer error recovery.
 #![cfg(target_arch = "wasm32")]
 
+mod webgl_errors;
+
 use std::{
     cell::Cell,
     future::Future,

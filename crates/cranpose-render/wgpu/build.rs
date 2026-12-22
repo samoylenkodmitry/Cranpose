@@ -1,7 +1,7 @@
 //! On the web with the `gl-templates` feature, writes
-//! `OUT_DIR/gl_templates.rs`: the GLSL templates of each built-in fixed and
-//! runtime shader module (`cranpose_gl_templates`), which a WebGL device builds
-//! pipelines from instead of running naga on the page.
+//! `OUT_DIR/gl_templates.rs`: the GLSL templates of each built-in fixed shader
+//! module (`cranpose_gl_templates`), which a WebGL device builds pipelines from
+//! instead of running naga on the page.
 //!
 //! Writes `OUT_DIR/framework_runtime_shaders.rs` and
 //! `OUT_DIR/manifest_runtime_shaders.rs`:
@@ -242,16 +242,15 @@ fn resolve_apple_gpu_archs(has_manifest: bool) -> Vec<String> {
 
 #[cfg(feature = "gl-templates")]
 mod templates {
-    use cranpose_ui_graphics::framework_shaders::{GPU_TEXT_BRUSH_EFFECT_WGSL, MODULES};
+    use cranpose_ui_graphics::framework_shaders::MODULES;
 
     pub(super) fn write() -> Result<(), String> {
         let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?;
-        // UI and Liquid runtime shader GLSL templates are emitted and
-        // registered by their owning crates (`cranpose-ui-graphics`, `cranpose-liquid`)
+        // Runtime shader GLSL templates are emitted and registered by their
+        // owning crates (`cranpose-ui-graphics`, `cranpose-liquid`)
         // so apps that never construct those effects dead-strip them.
         let modules = MODULES
             .into_iter()
-            .chain([("GPU_TEXT_BRUSH_EFFECT", GPU_TEXT_BRUSH_EFFECT_WGSL)])
             .map(|(name, wgsl)| {
                 cranpose_gl_templates::module_templates(wgsl)
                     .map(|templates| (name, templates))
