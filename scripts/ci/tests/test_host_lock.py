@@ -100,7 +100,9 @@ class HostLockProcesses(unittest.TestCase):
         for example in examples:
             (runners / f"{example}.rs").write_text(f"pub(crate) fn main() {{ {body} }}\n")
         repository = WRAPPER.parents[2]
-        for relative in ("run_robot_test.sh", "scripts/dev_build_common.sh", "scripts/ci/host_flock.py"):
+        for relative in (
+            "run_robot_test.sh", "scripts/dev_build_common.sh", "scripts/ci/host_flock.py", "scripts/ci/worker_share.sh",
+        ):
             shutil.copy2(repository / relative, fixture / relative)
         self.env["PATH"] += os.pathsep + os.environ["PATH"]
         # The host's temperature is not under test: a host above the guard's
@@ -128,6 +130,73 @@ class HostLockProcesses(unittest.TestCase):
                 output, _ = child.communicate(timeout=PATIENCE_SECS)
                 self.assertEqual(child.returncode, 0, output)
                 self.assertEqual(int(output.strip().splitlines()[-1]), expected, output)
+
+    def test_a_worker_gets_a_part_of_the_cpu_while_a_job_of_ci_works(self):
+        user_services = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
+        if not shutil.which("systemd-run") or not Path(f"/run/user/{os.getuid()}/systemd/private").exists():
+            self.skipTest("needs the user's systemd")
+        real_name = subprocess.run(
+            ["bash", "-c", '. "$0"; . "$1"; echo "$WORKER_SLICE"', WRAPPER.parents[1] / "dev_build_common.sh",
+             WRAPPER.parent / "worker_share.sh"], capture_output=True, text=True, check=True).stdout.strip()
+        name = real_name.replace(".slice", f"{os.getpid()}.slice")
+        self.env.update(PATH=os.environ["PATH"], CRANPOSE_WORKER_SLICE=name)
+        for action in ("revert", "stop"):
+            self.addCleanup(subprocess.run, ["systemctl", "--user", action, name], capture_output=True, check=False)
+        worker_env = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        ci_env = dict(self.env, GITHUB_ACTIONS="true")
+
+        def limit():
+            return (user_services / name / "cpu.max").read_text().split()[0]
+
+        def works(env):
+            tag = len(self.children)
+            ready, release = self.root / f"works-{tag}", self.root / f"stop-{tag}"
+            child = self.start(
+                "--shared",
+                "from pathlib import Path; import sys, time\n"
+                "group = Path('/proc/self/cgroup').read_text()\n"
+                "Path(sys.argv[1] + '.new').write_text(sys.argv[3] + group)\n"
+                "Path(sys.argv[1] + '.new').rename(sys.argv[1])\n"
+                "while not Path(sys.argv[2]).exists(): time.sleep(0.02)",
+                ready, release, "$HOME ", env=env,
+            )
+            self.wait_file(ready)
+            return child, release, ready.read_text()
+
+        worker, stop_worker, seen = works(worker_env)
+        self.assertTrue(seen.startswith("$HOME "), "the command's words changed on the way")
+        self.assertIn(name, seen)
+        self.assertEqual(limit(), "max")
+        beside_the_runners = int((user_services / "app.slice" / "cpu.weight").read_text())
+        self.assertLess(int((user_services / name / "cpu.weight").read_text()), beside_the_runners / 5)
+        jobs = [works(ci_env), works(ci_env)]
+        for job, stop_job, seen in jobs:
+            self.assertNotIn(name, seen)
+            self.assertLess(int(limit()), os.cpu_count() * 100_000 / 2)
+            stop_job.touch()
+            self.assert_success(job)
+        self.assertEqual(limit(), "max")
+        stop_worker.touch()
+        self.assert_success(worker)
+
+    @unittest.skipUnless(shutil.which("taskpolicy"), "needs macOS")
+    def test_a_worker_on_macos_leaves_the_cpu_to_a_job_of_ci(self):
+        self.env["PATH"] = os.environ["PATH"]
+        spin = (
+            "import os, subprocess, sys\n"
+            "code = 'import resource, sys, time; start = float(sys.argv[1]); time.sleep(max(0, start - time.time()))\\n"
+            "while time.time() < start + 2: pass\\n"
+            "used = resource.getrusage(0); print(used.ru_utime)'\n"
+            "loops = [subprocess.Popen([sys.executable, '-c', code, sys.argv[1]], stdout=subprocess.PIPE) for _ in range(os.cpu_count())]\n"
+            "print(sum(float(loop.communicate()[0]) for loop in loops))"
+        )
+        worker_env = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        # Both spin over the same two seconds.
+        together = time.time() + 4
+        worker = self.start("--shared", spin, together, env=worker_env)
+        job = self.start("--shared", spin, together, env=dict(self.env, GITHUB_ACTIONS="true"))
+        used = [float(child.communicate(timeout=PATIENCE_SECS)[0].splitlines()[-1]) for child in (worker, job)]
+        self.assertLess(used[0], used[1] / 2)
 
     def test_shared_commands_overlap(self):
         first, release = self.holder("--shared")
@@ -493,6 +562,19 @@ class HostLockProcesses(unittest.TestCase):
         self.assertEqual(child.returncode, 0, output)
         self.assertIn("overloaded host", output)
         self.assertLess(float((self.root / "work-stretched").read_text()), 0.3)
+
+    def test_a_job_that_loads_the_host_itself_does_not_stretch_its_work_budget(self):
+        self.env["CRANPOSE_HOST_FULL_SPEED_LOAD_PER_CPU"] = "0.00001"
+        self.env["CRANPOSE_HOST_WORK_BUDGET_SECS"] = "0.5"
+        spin = "import time; end = time.monotonic() + 30\nwhile time.monotonic() < end: pass"
+        child = self.start(
+            "--shared",
+            "import os, subprocess, sys\n"
+            f"jobs = [subprocess.Popen([sys.executable, '-c', {spin!r}]) for _ in range(os.cpu_count())]\n"
+            "for job in jobs: job.wait()",
+        )
+        output, _ = child.communicate(timeout=PATIENCE_SECS)
+        self.assertEqual(child.returncode, 124, output)
 
     def write_daemon_script(self, name):
         script = self.root / name
