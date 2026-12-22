@@ -43,9 +43,9 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(found['missing'], {'makepad': 'the app shows no window'})
 
     def test_without_the_reference_no_subject_passes_for_matching(self):
-        found, _ = self.judge({'cranpose': screen()}, {'compose': 'it ended before frame 120'})
+        found, _ = self.judge({'cranpose': screen()}, {'compose': 'it ended before frame 10'})
         self.assertEqual(found['changed_pct'], {})
-        self.assertEqual(found['missing']['cranpose'], "Compose's picture is missing: it ended before frame 120")
+        self.assertEqual(found['missing']['cranpose'], "Compose's picture is missing: it ended before frame 10")
 
     def test_a_screen_with_no_picture_at_all_has_no_comparison(self):
         self.assertIsNone(self.judge({})[0])

@@ -3,8 +3,7 @@ package dev.perfcompare.compose
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -20,6 +19,8 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import dev.perfcompare.shared.AVATAR_SIZE
 import dev.perfcompare.shared.avatarArgb
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.io.File
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
@@ -86,20 +87,25 @@ fun main() = application {
     var firstFrameLogged = false
     val state = rememberWindowState(size = DpSize(1280.dp, 820.dp))
     Window(onCloseRequest = ::exitApplication, state = state, title = windowTitle, resizable = false) {
-        LaunchedEffect(Unit) {
-            // The window's size counts its title bar, so the window grows by
-            // what its content lacks of 1280 x 820. The content has its size
-            // once the window shows its first frames.
-            var waited = 0
-            while (window.contentPane.height == 0 && waited < 120) {
-                withFrameNanos { }
-                waited++
-            }
+        // The window's size counts its title bar, so the window grows by what
+        // its content lacks of 1280 x 820, each time the content's size says
+        // so: on Linux the title bar's size arrives after the first frames.
+        DisposableEffect(Unit) {
             val content = window.contentPane
-            state.size = DpSize(
-                (1280 + (window.width - content.width)).dp,
-                (820 + (window.height - content.height)).dp,
-            )
+            fun fit() {
+                if (content.height > 0 && (content.width != 1280 || content.height != 820)) {
+                    state.size = DpSize(
+                        (1280 + window.width - content.width).dp,
+                        (820 + window.height - content.height).dp,
+                    )
+                }
+            }
+            val resized = object : ComponentAdapter() {
+                override fun componentResized(event: ComponentEvent) = fit()
+            }
+            content.addComponentListener(resized)
+            fit()
+            onDispose { content.removeComponentListener(resized) }
         }
         Column(
             Modifier

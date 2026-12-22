@@ -1124,7 +1124,7 @@ paces FIFO presents at one a second, while IMMEDIATE presents run at the
 app's own pace.
 
 After its measured legs each subject shows each screen once more, stopped on
-frame 120, and `pictures.py` holds its window to Compose's by `parity.py`'s
+frame 10, and `pictures.py` holds its window to Compose's by `parity.py`'s
 tile comparison, each way (`--no-pictures` leaves this out). The run keeps the
 percent of changed tiles of each subject (`pictures` of its screen), and the
 Performance tab marks a subject past 2% under its name, and one with no

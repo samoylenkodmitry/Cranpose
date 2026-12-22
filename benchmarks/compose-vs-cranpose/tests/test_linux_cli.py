@@ -209,7 +209,7 @@ class LinuxCommandLineTest(unittest.TestCase):
                 report, _ = self.run_linux(rate=30, burst=0, run_s=2, fixture={'FIXTURE_RED_FROM': red_from},
                                            pictures_of=('compose', 'rune'))
                 (found,) = [scenario['pictures'] for scenario in report['scenarios']]
-                self.assertEqual((found['reference'], found['frame'], found['missing']), ('Compose', 120, {}))
+                self.assertEqual((found['reference'], found['frame'], found['missing']), ('Compose', 10, {}))
                 self.assertEqual(found['changed_pct'], {'rune': changed})
 
     def test_a_subject_with_no_measured_launch_has_no_picture(self):

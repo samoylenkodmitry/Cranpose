@@ -166,8 +166,9 @@ APPS = {
 SCALE_ONE = {'WINIT_X11_SCALE_FACTOR': '1', 'GPUI_X11_SCALE_FACTOR': '1', 'AVALONIA_SCREEN_SCALE_FACTORS': '1',
              'FERROUI_SCREEN_SCALE_FACTORS': '1', 'BUI_UI_SCALE': '1', 'FYNE_SCALE': '1', 'GDK_SCALE': '1',
              'CRANPOSE_FONT_SCALE': '1', 'SKJAR_SCALE_ONE': '1'}
-# Makepad draws its caption in its own window, 28 px above the screen.
-WINDOW = {'makepad': (1280, 848)}
+# The windows that hold more than the screen: Makepad draws its caption in its
+# own, 28 px, and AWT counts Xfce's title bar and borders in Compose's.
+WINDOW = {'makepad': (1280, 848), 'compose': (1284, 854)}
 # The apps that show the web page and read it from the harness's server.
 PAGE_APPS = {'web', 'tauri', 'electron'}
 # Apps whose executable loads sibling libraries or assets from its own folder.
@@ -1685,7 +1686,9 @@ def measure_screens(screens, apps, server, stage, sizes=None):
                                     else 'no launch of it was measured':
                                 found[args.key]['no_picture'][name] = reason
                 held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
-    return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
+    # Comparing the pictures takes every core for a minute or two.
+    with desktop.host_lock(first.host_lock and getattr(first, 'pictures', False)):
+        return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
 
 
 retried_attempts = desktop.retried_attempts
@@ -1759,7 +1762,7 @@ def driver_name(legs):
 
 
 # How long a subject may take to the frame its picture is taken on.
-PICTURE_TIMEOUT_S = 60
+PICTURE_TIMEOUT_S = 30
 
 
 # Version of this file's `PERF update` reader (2 = atomic emitter and validated

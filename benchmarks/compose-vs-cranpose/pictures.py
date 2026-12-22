@@ -16,7 +16,9 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 REFERENCE = 'compose'
-FREEZE = 120
+# Late enough for every element to show, and before the lists scrolled far: rows
+# a pixel taller or shorter would put other rows on the screen by frame 120.
+FREEZE = 10
 LIMIT_PCT = 2.0
 # `parity.py`'s own defaults, with nothing left out at the top: a window has no
 # status bar.
@@ -79,7 +81,7 @@ def _difference(pair):
     return changed
 
 
-def judge(folder, failures, label='Compose', workers=4):
+def judge(folder, failures, label='Compose', workers=None):
     """What the pictures `folder` holds, one PNG a subject, say of each
     subject: the percent of its tiles that differ from the reference's, or why
     it has no comparison; None where no picture was taken."""

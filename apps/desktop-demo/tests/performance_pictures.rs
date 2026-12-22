@@ -6,7 +6,7 @@ use std::rc::Rc;
 use cranpose_testing::robot::create_headless_robot_test;
 use desktop_app::app::performance_dashboard::{FrameSource, PerfIndex, PerformanceDashboard};
 
-const PICTURES: &str = r#""pictures": {"reference": "Compose", "frame": 120, "limit_pct": 2.0,
+const PICTURES: &str = r#""pictures": {"reference": "Compose", "frame": 10, "limit_pct": 2.0,
   "changed_pct": {"cranpose": 1.4, "skjar": 35.6}, "missing": {"makepad": "the app shows no window"}},"#;
 
 fn index(pictures: &str) -> String {
@@ -50,7 +50,7 @@ fn a_card_marks_the_subject_whose_picture_differs_and_the_one_not_compared() {
     );
     assert!(
         texts.iter().any(|text| text.starts_with(
-            "Pictures: each subject's window stopped on frame 120 is compared with Compose's"
+            "Pictures: each subject's window stopped on frame 10 is compared with Compose's"
         )),
         "the card says how it compared them: {texts:?}"
     );
