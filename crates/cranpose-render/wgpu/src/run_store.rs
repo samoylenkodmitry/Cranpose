@@ -367,7 +367,7 @@ fn stored_capacity(needed: usize, growth: CapacityGrowth) -> usize {
 /// The usage of an arena table, short of how the CPU writes it.
 fn buffer_usage(mode: RunBufferMode, index: usize) -> wgpu::BufferUsages {
     if index == BODY_BUFFER || index == CURVE_BUFFER {
-        if mode.trig_fill {
+        if mode.trig_fill.is_some() {
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE
         } else {
             wgpu::BufferUsages::VERTEX
@@ -383,7 +383,7 @@ fn tables_hold_arcs(tables: &RecordTables) -> bool {
 
 fn active_fill(mode: RunBufferMode, fill: Option<&ArcTrigFill>) -> Option<&ArcTrigFill> {
     mode.trig_fill
-        .then(|| fill.expect("a store whose mode fills arc trig rows was handed its fill"))
+        .map(|_| fill.expect("a store whose mode fills arc trig rows was handed its fill"))
 }
 
 fn segment_holds_arcs(segment: &RecordSegment) -> bool {
@@ -793,7 +793,7 @@ impl RunStore {
 
     pub(crate) fn attach_trig_fill(&mut self, fill: ArcTrigFill) {
         debug_assert!(
-            self.mode.trig_fill,
+            self.mode.trig_fill.is_some(),
             "only a filling mode runs the arc trig fill"
         );
         self.trig_fill = Some(fill);

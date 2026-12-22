@@ -650,7 +650,7 @@ impl GpuRenderer {
             &uniform_bind_group_layout,
             &run_store,
         );
-        if run_store.mode().trig_fill {
+        if run_store.mode().trig_fill.is_some() {
             let fill = ArcTrigFill::new(
                 &device,
                 adapter_backend,

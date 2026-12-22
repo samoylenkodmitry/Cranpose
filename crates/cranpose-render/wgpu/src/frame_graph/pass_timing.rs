@@ -85,6 +85,28 @@ enum FrameSlot {
     Dropped,
 }
 
+// The timer of a frame graph's passes, while the diagnostic switch asks for
+// one.
+#[derive(Default)]
+pub(super) struct PassTiming(Option<PassTimer>);
+
+impl PassTiming {
+    pub(super) fn for_device(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self(PassTimer::for_device(device, queue))
+    }
+
+    // A build without the switches never has a timer. The compiler cannot
+    // tell from the field, so the constant tells it, and the timer's code
+    // leaves such a build.
+    pub(super) fn timer(&self) -> Option<&PassTimer> {
+        if cranpose_core::Diagnostics::BUILT_IN {
+            self.0.as_ref()
+        } else {
+            None
+        }
+    }
+}
+
 pub(crate) struct PassTimer {
     frame_slot: Cell<FrameSlot>,
     resolve_buffer: wgpu::Buffer,
@@ -103,7 +125,7 @@ pub(crate) struct PassTimer {
 
 impl PassTimer {
     #[expect(clippy::print_stderr, reason = "explains why no timings come")]
-    pub(crate) fn for_device(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
+    fn for_device(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
         if !cranpose_core::DIAGNOSTICS.gpu_pass_timing.flag() {
             return None;
         }

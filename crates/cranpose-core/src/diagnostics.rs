@@ -241,6 +241,12 @@ pub struct Diagnostics {
     pub wgpu_render_stage_telemetry_ms: Diagnostic,
 }
 
+impl Diagnostics {
+    /// Whether this build reads the switches: the `diagnostics` feature.
+    /// Code that only a switch reaches leaves the build under this constant.
+    pub const BUILT_IN: bool = cfg!(feature = "diagnostics");
+}
+
 /// The framework's diagnostic and ablation switches.
 pub static DIAGNOSTICS: Diagnostics = Diagnostics {
     a11y_sync: Diagnostic::new("CRANPOSE_A11Y_SYNC"),

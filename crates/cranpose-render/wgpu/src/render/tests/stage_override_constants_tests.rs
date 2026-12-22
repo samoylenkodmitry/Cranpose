@@ -208,7 +208,7 @@ fn all_shape_entry_pairs() -> BTreeSet<(&'static str, &'static str)> {
                             };
                             let program = key.program(RunBufferMode {
                                 storage: false,
-                                trig_fill: false,
+                                trig_fill: None,
                             });
                             pairs.insert((program.vertex_entry, program.fragment_entry));
                         }
@@ -231,7 +231,7 @@ fn shape_stage_constants_match_reachable_overrides_for_every_entry_point() {
     }
     .program(RunBufferMode {
         storage: false,
-        trig_fill: false,
+        trig_fill: None,
     });
     let declared_program_keys: BTreeSet<String> = sample_program
         .constants

@@ -493,7 +493,7 @@ fn an_arena_append_wants_pipelines_for_the_records_its_window_takes() {
         &device,
         RunBufferMode {
             storage: true,
-            trig_fill: false,
+            trig_fill: None,
         },
         UploadMode::Copied,
     );
@@ -519,7 +519,7 @@ fn an_arena_chunk_that_fills_up_wants_only_the_records_it_took() {
         &device,
         RunBufferMode {
             storage: false,
-            trig_fill: false,
+            trig_fill: None,
         },
         UploadMode::Copied,
     );
@@ -549,7 +549,7 @@ fn storage_store(device: &wgpu::Device, upload: UploadMode) -> RunStore {
         device,
         RunBufferMode {
             storage: true,
-            trig_fill: false,
+            trig_fill: None,
         },
         upload,
     )

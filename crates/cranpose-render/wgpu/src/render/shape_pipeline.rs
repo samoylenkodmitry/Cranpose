@@ -36,7 +36,7 @@ pub(super) fn shape_shader(
 }
 
 fn shape_shader_code(mode: RunBufferMode) -> ShaderCode {
-    if mode.trig_fill {
+    if mode.trig_fill.is_some() {
         ShaderCode::wgsl(|| Cow::Owned(shaders::filling_shape_shader()))
     } else if mode.storage {
         ShaderCode::wgsl(|| Cow::Owned(shaders::storage_shape_shader()))
@@ -660,7 +660,10 @@ impl ShapePipelineKey {
             ("SHAPE_TURNS", turns.constant()),
             ("SHAPE_TIER", f64::from(tier as u8)),
             ("SHAPE_BANDS", f64::from(u8::from(mode.storage))),
-            ("SHAPE_TRIG_FILLED", f64::from(u8::from(mode.trig_fill))),
+            (
+                "SHAPE_TRIG_FILLED",
+                f64::from(u8::from(mode.trig_fill.is_some())),
+            ),
             ("SHAPE_FLAT", f64::from(u8::from(variant.ablation.material))),
             ("SHAPE_DISCARD", f64::from(u8::from(variant.ablation.fill))),
         ];
