@@ -72,6 +72,9 @@ class PresentAtLaunch:
     def stop(self):
         pass
 
+    def windows_of(self, pids):
+        return []
+
     def first_frame(self, _pids, since):
         return since
 

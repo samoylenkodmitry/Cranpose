@@ -728,13 +728,17 @@ class PresentWatch:
         if self.process.stderr is not None:
             self.process.stderr.close()
 
+    def windows_of(self, pids):
+        """The windows whose client is one of `pids`, in the order they came."""
+        return [window for window, pid in self.owners.items() if pid in pids]
+
     def first_frame(self, pids, since):
         """The first present at or after `since` on a window whose client is
         one of `pids`, from the window's first present that showed more than
         one color on, or None. The changes of the windows stand in for their
         presents when they had none: a picture put on the CPU reaches a window
         without a present."""
-        windows = {window for window, pid in self.owners.items() if pid in pids}
+        windows = set(self.windows_of(pids))
         kind = 'present' if any(window in windows for _, window in self.seen['present']) else 'change'
         return min((stamp for stamp, window in self.seen[kind]
                     if window in windows and (kind, window) in self.content
@@ -1325,8 +1329,7 @@ def measure(name, args, server, stage, label, home):
         ram = resident_mb(mine)
         hooks, apis = attachments(mine)
         render_ms, gpu_drivers, gpu_ram_mb = gpu_work(mine)
-        window, geom = window_info(app.pid, args.display, args.xauthority,
-                                   [window for window, pid in watch.owners.items() if pid in mine])
+        window, geom = window_info(app.pid, args.display, args.xauthority, watch.windows_of(mine))
         control.finish()
         counted = page_updates_until(server, since, deadline) if paged else app.updates
         # The app's state is read before the harness stops it: an app that
@@ -1644,9 +1647,7 @@ def take_picture(name, args, server, stage, home):
             time.sleep(0.1)
         # The frozen frame reaches the screen.
         time.sleep(0.5)
-        mine = tree(app.pid)
-        shot = pictures.capture([window for window, pid in watch.owners.items() if pid in mine],
-                                args.display, args.xauthority)
+        shot = pictures.capture(watch.windows_of(tree(app.pid)), args.display, args.xauthority)
         kept = args.output / 'pictures' / args.key
         kept.mkdir(parents=True, exist_ok=True)
         shot.save(kept / f'{name}.png')
