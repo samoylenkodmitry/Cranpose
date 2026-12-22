@@ -1171,7 +1171,10 @@ fn stage_patched_package(
         return Ok(options.clone());
     }
 
+    // `target` can be a link, and cargo reports its sources by the path it got.
     let manifest_path = absolute_path(workspace, manifest_path);
+    let manifest_path = fs::canonicalize(&manifest_path)
+        .map_err(|error| format!("failed to resolve `{}`: {error}", manifest_path.display()))?;
     let package_dir = manifest_path
         .parent()
         .ok_or_else(|| format!("`{}` has no package directory", manifest_path.display()))?;
@@ -1180,10 +1183,7 @@ fn stage_patched_package(
         .ok_or_else(|| format!("`{}` has no package directory name", package_dir.display()))?;
     let staged = workspace.join(PATCHED_PACKAGE_STAGE).join(package_dir_name);
 
-    let source_roots = package_source_roots(&manifest_path)?;
-    let package_dir = fs::canonicalize(package_dir)
-        .map_err(|error| format!("failed to resolve `{}`: {error}", package_dir.display()))?;
-    stage_package(&package_dir, &staged, &source_roots)?;
+    stage_package(package_dir, &staged, &package_source_roots(&manifest_path)?)?;
 
     Ok(CargoBinaryOptions {
         manifest_path: Some(staged.join("Cargo.toml")),

@@ -663,25 +663,43 @@ fn bundle_uses_supplied_signing_identity() {
     );
 }
 
-#[test]
-fn patched_isolated_build_never_touches_the_tracked_package() {
-    let workspace = unique_temp_dir();
+fn isolated_demo(workspace: &Path) -> CargoBinaryOptions {
     let package_dir = workspace.join("apps/isolated-demo");
     fs::create_dir_all(package_dir.join("src")).expect("create package");
     fs::write(package_dir.join("Cargo.toml"), MINIMAL_MANIFEST).expect("write manifest");
     fs::write(package_dir.join("Cargo.lock"), PUBLISHED_LOCKFILE).expect("write lockfile");
     fs::write(package_dir.join("src/main.rs"), b"fn main() {}").expect("write source");
-    fs::create_dir_all(package_dir.join("android/app/build")).expect("create gradle output");
-    fs::write(package_dir.join("android/app/build/huge.apk"), b"output").expect("write output");
-
-    let options = CargoBinaryOptions {
+    CargoBinaryOptions {
         package: "isolated-demo".to_owned(),
         bin: "isolated-demo".to_owned(),
         profile: "release-small".to_owned(),
         target: None,
         manifest_path: Some(PathBuf::from("apps/isolated-demo/Cargo.toml")),
         patch_workspace_cranpose: true,
-    };
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_package_reached_through_a_link_is_staged() {
+    let root = unique_temp_dir();
+    let options = isolated_demo(&root.join("workspace"));
+    let link = root.join("link");
+    std::os::unix::fs::symlink(root.join("workspace"), &link).expect("link the workspace");
+
+    let staged = stage_patched_package(&link, &options).expect("stage patched package");
+
+    let manifest = staged.manifest_path.expect("a staged manifest");
+    assert!(manifest.with_file_name("src").join("main.rs").exists());
+}
+
+#[test]
+fn patched_isolated_build_never_touches_the_tracked_package() {
+    let workspace = unique_temp_dir();
+    let options = isolated_demo(&workspace);
+    let package_dir = workspace.join("apps/isolated-demo");
+    fs::create_dir_all(package_dir.join("android/app/build")).expect("create gradle output");
+    fs::write(package_dir.join("android/app/build/huge.apk"), b"output").expect("write output");
 
     let staged = stage_patched_package(&workspace, &options).expect("stage patched package");
 
