@@ -9,12 +9,11 @@ use cranpose_services::local_uri_handler;
 use cranpose_ui::{
     composable, text::FontWeight, Alignment, Box, BoxSpec, Brush, Canvas, Color, Column,
     ColumnSpec, CornerRadii, DrawScope, LinearArrangement, Modifier, PointerEventKind,
-    PointerInputScope, Rect, Row, RowSpec, Stroke, Text, TextOptions, TextOverflow,
-    TextWithOptions, VerticalAlignment,
+    PointerInputScope, Rect, Row, RowSpec, Stroke, TextWithOptions, VerticalAlignment,
 };
 
 use super::{
-    figure,
+    at_most_lines, figure,
     focus::{faded, Focus},
     launch_chart::LaunchLine,
     motion::{fade, settle, GONE},
@@ -380,21 +379,16 @@ fn RowName(palette: Palette, row: SubjectRow, weight: f32) {
         }),
         None => name,
     };
-    let lines = |lines: usize| TextOptions {
-        overflow: TextOverflow::Ellipsis,
-        max_lines: Some(lines),
-        ..TextOptions::default()
-    };
     let label_style = text_style(
         12.0,
         faded(palette.text, weight),
         row.emphasized.then_some(FontWeight::BOLD),
     );
     let Some(picture) = row.picture else {
-        TextWithOptions(row.label, name, label_style, lines(2));
+        TextWithOptions(row.label, name, label_style, at_most_lines(2));
         return;
     };
-    let (label, one_line) = (row.label, lines(1));
+    let (label, one_line) = (row.label, at_most_lines(1));
     Column(name, ColumnSpec::default(), move || {
         TextWithOptions(
             label.clone(),
@@ -440,11 +434,7 @@ fn RowBar(palette: Palette, focus: Focus, row: SubjectRow, look: BarLook, picked
                     row.value.clone(),
                     Modifier::empty().fill_max_width().padding_horizontal(4.0),
                     text_style(11.0, faded(note_color, look.weight), None),
-                    TextOptions {
-                        overflow: TextOverflow::Ellipsis,
-                        max_lines: Some(1),
-                        ..TextOptions::default()
-                    },
+                    at_most_lines(1),
                 );
                 return;
             }
@@ -452,7 +442,7 @@ fn RowBar(palette: Palette, focus: Focus, row: SubjectRow, look: BarLook, picked
             Canvas(Modifier::empty().fill_max_size(), move |scope| {
                 draw_bar(scope, palette, color, look);
             });
-            Text(
+            TextWithOptions(
                 row.value.clone(),
                 Modifier::empty().padding_horizontal(9.0),
                 text_style(
@@ -460,6 +450,7 @@ fn RowBar(palette: Palette, focus: Focus, row: SubjectRow, look: BarLook, picked
                     faded(palette.text, look.weight),
                     Some(FontWeight::BOLD),
                 ),
+                at_most_lines(1),
             );
         },
     );

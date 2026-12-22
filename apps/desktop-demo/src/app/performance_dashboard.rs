@@ -15,7 +15,7 @@ use cranpose_ui::{
     VerticalAlignment,
 };
 
-use super::demo_text::text_style;
+use super::demo_text::{at_most_lines, text_style};
 
 mod card_how;
 mod chart_view;

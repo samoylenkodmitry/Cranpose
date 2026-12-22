@@ -183,15 +183,27 @@ fn a_card_shows_each_window_closest_first_and_a_click_puts_one_beside_the_refere
     robot.wait_for_idle();
     let texts = robot.get_all_text();
     assert_eq!(
-        texts[title + 2..title + 6],
+        texts[title + 4..title + 11],
         [
+            "Cranpose",
+            "1.4% of the tiles differ",
             "Skjár b90ff06e",
             "35.6% of the tiles differ",
             "Compose",
             "the expected picture",
+            "No picture of Makepad 1.0.0: the app shows no window.",
         ],
-        "the window opens beside the reference: {texts:?}"
+        "the window opens where it stood, beside the reference: {texts:?}"
     );
+
+    robot.find_by_text("35.6% of the tiles differ").click();
+    robot.wait_for_idle();
+    let expected = robot
+        .get_all_text()
+        .iter()
+        .filter(|text| *text == "the expected picture")
+        .count();
+    assert_eq!(expected, 1, "a second click closes it");
 }
 
 #[test]

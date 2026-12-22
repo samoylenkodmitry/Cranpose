@@ -9,14 +9,15 @@ use cranpose_ui::{
     composable,
     text::FontWeight,
     widgets::{BoxWithConstraints, BoxWithConstraintsScope, FlowRow, FlowSpec},
-    Color, Column, ColumnSpec, ContentScale, LinearArrangement, Modifier, Size, Text, TextOptions,
-    TextOverflow, TextWithOptions,
+    Color, Column, ColumnSpec, ContentScale, LinearArrangement, Modifier, Size, Text,
+    TextWithOptions,
 };
 
-use super::{runs::PerfPictures, text_style, Palette, PerfRun, DATA_URL};
+use super::{at_most_lines, runs::PerfPictures, text_style, Palette, PerfRun, DATA_URL};
 
 const GAP: f32 = 12.0;
-// The least width of a window in the grid, and of one of a pair side by side.
+// The least width of a window in the grid, where two always stand side by side,
+// and of one of an opened pair.
 const CELL_WIDTH: f32 = 200.0;
 const MOST_CELLS: usize = 12;
 const PAIR_WIDTH: f32 = 420.0;
@@ -34,7 +35,7 @@ struct Window {
 
 // The pictures of `scenario`'s windows, the reference's first, then from the
 // closest to it to the furthest, and why a subject has none. A click on one
-// shows it large beside the reference.
+// opens it there, large and beside the reference.
 #[composable]
 pub(super) fn ScreenPictures(palette: Palette, run: Rc<PerfRun>, scenario: String) {
     let opened = cranpose_core::rememberMutableStateOf(|| None::<String>);
@@ -134,36 +135,36 @@ fn WindowGrid(
     opened: MutableState<Option<String>>,
     width: f32,
 ) {
-    let spacing = FlowSpec::default()
-        .main_axis_spacing(GAP)
-        .cross_axis_spacing(GAP);
-    Column(
-        Modifier::empty().fill_max_width(),
-        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(GAP)),
-        move || {
-            let open = opened.get();
-            let shown = windows
-                .iter()
-                .skip(1)
-                .find(|window| open.as_ref() == Some(&window.name));
-            if let Some(window) = shown {
-                let pair = [window.clone(), windows[0].clone()];
-                let (_, side) = columns(width, PAIR_WIDTH, 2);
-                let folder = folder.clone();
-                FlowRow(Modifier::empty().fill_max_width(), spacing, move || {
-                    for window in &pair {
-                        WindowPicture(palette, window.clone(), folder.clone(), side, None);
-                    }
+    let (_, side) = columns(width, CELL_WIDTH.min((width - GAP) / 2.0), MOST_CELLS);
+    let (_, large) = columns(width, PAIR_WIDTH, 2);
+    Windows(move || {
+        let open = opened.get();
+        for (index, window) in windows.iter().enumerate() {
+            let (window, folder) = (window.clone(), folder.clone());
+            if index == 0 {
+                WindowPicture(palette, window, folder, side, None);
+            } else if open.as_ref() == Some(&window.name) {
+                let reference = windows[0].clone();
+                Windows(move || {
+                    WindowPicture(palette, window.clone(), folder.clone(), large, Some(opened));
+                    WindowPicture(palette, reference.clone(), folder.clone(), large, None);
                 });
+            } else {
+                WindowPicture(palette, window, folder, side, Some(opened));
             }
-            let (_, side) = columns(width, CELL_WIDTH, MOST_CELLS);
-            let (windows, folder) = (windows.clone(), folder.clone());
-            FlowRow(Modifier::empty().fill_max_width(), spacing, move || {
-                for window in &windows {
-                    WindowPicture(palette, window.clone(), folder.clone(), side, Some(opened));
-                }
-            });
-        },
+        }
+    });
+}
+
+// Rows of windows over the whole width.
+#[composable]
+fn Windows(content: impl FnMut() + 'static) {
+    FlowRow(
+        Modifier::empty().fill_max_width(),
+        FlowSpec::default()
+            .main_axis_spacing(GAP)
+            .cross_axis_spacing(GAP),
+        content,
     );
 }
 
@@ -221,10 +222,6 @@ fn render_line(text: String, size: f32, color: Color) {
         text,
         Modifier::empty(),
         text_style(size, color, None),
-        TextOptions {
-            overflow: TextOverflow::Ellipsis,
-            max_lines: Some(1),
-            ..TextOptions::default()
-        },
+        at_most_lines(1),
     );
 }
