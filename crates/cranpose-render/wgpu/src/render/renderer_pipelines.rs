@@ -715,9 +715,10 @@ impl RendererPipelines {
         self.mesh_pipelines[depth.index()].built()
     }
 
-    /// Lays out as fallback triangles the run draws of `draws` in `range`
-    /// whose shape pipelines still compile, each record of `tables` placed
-    /// by `placement`.
+    // Lays out as fallback triangles the run draws of `draws` in `range`
+    // whose shape pipelines still compile, each record of `tables` placed by
+    // `placement`. Out of line: a launch with its pipelines draws none.
+    #[inline(never)]
     pub(super) fn mesh_unready(
         &self,
         draws: &[RunDrawCall],

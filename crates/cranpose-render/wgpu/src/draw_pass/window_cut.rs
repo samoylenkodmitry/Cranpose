@@ -142,6 +142,8 @@ impl WindowCut {
     // Cuts `segments` to each of `parts` in turn, in their order, prepending
     // one `fill_base` per part when present. Writing into a pre-sized output
     // avoids growing `segments`, draining the source prefix, and rotating fills.
+    // Out of line: a page drawn whole is not cut.
+    #[inline(never)]
     pub(crate) fn cut_with_fills<'a>(
         &'a mut self,
         segments: &mut smallvec::SmallVec<[PassSegment<'a>; 4]>,

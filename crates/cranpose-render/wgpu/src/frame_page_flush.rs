@@ -13,7 +13,7 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     geometry::SegmentTransform,
     layer_cache::{LayerRemoval, Retained},
-    opaque_prefix::{PrefixContext, opaque_prefix},
+    opaque_prefix::{OpaquePrefix, PrefixContext, opaque_prefix},
     pending_pipelines::RetainedPixels,
     render::admission_gate::AdmissionGate,
     scene::DrawOp,
@@ -258,12 +258,29 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             *load_op = Some(wgpu::LoadOp::Clear(fill.clear));
             return Ok(Some(FirstRun::Window(1..u32::MAX)));
         }
-        let Some(prefix) = opaque_prefix(&context, ops) else {
-            return Ok(None);
-        };
-        if drawn_beneath(prefix.z_index, composites, first_in_place_z) {
-            return Ok(None);
+        match opaque_prefix(&context, ops)
+            .filter(|prefix| !drawn_beneath(prefix.z_index, composites, first_in_place_z))
+        {
+            Some(prefix) => {
+                self.keep_opaque_prefix(pass, &ops[..1], (&prefix, base), composites, load_op)
+            }
+            None => Ok(None),
         }
+    }
+
+    // Replays `prefix`, the op `op` draws over `base`, from the layer cache,
+    // or draws it into the page and keeps it there. Out of line: most pages
+    // start with a clear.
+    #[inline(never)]
+    fn keep_opaque_prefix(
+        &mut self,
+        pass: &mut LayerPass<'_>,
+        op: &[DrawOp],
+        (prefix, base): (&OpaquePrefix, wgpu::LoadOp<wgpu::Color>),
+        composites: &mut Vec<ResolvedComposite>,
+        load_op: &mut Option<wgpu::LoadOp<wgpu::Color>>,
+    ) -> Result<Option<FirstRun>, String> {
+        let page_size = (pass.page.texture.width, pass.page.texture.height);
         let (x, y, width, height) = prefix.device_rect;
         let (pw, ph) = (width as u32, height as u32);
         if let Some(retained) = self.renderer.cached_layer(&prefix.key) {
@@ -274,7 +291,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             if let Some(gate) = self.renderer.gates.fills.get_mut(&prefix.command) {
                 gate.hit(prefix.key);
             }
-            composites.insert(0, prefix_blit(&prefix, texture));
+            composites.insert(0, prefix_blit(prefix, texture));
             return Ok(Some(FirstRun::Window(prefix.records..u32::MAX)));
         }
         // A frame that draws a window of the page draws only that part of
@@ -304,7 +321,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return Ok(None);
         }
-        let held = self.encode_prefix(pass, &ops[..1], (base, prefix.records))?;
+        let held = self.encode_prefix(pass, op, (base, prefix.records))?;
         let texture = Rc::new(self.renderer.acquire_retained_surface(pw, ph));
         let copy = pass
             .page

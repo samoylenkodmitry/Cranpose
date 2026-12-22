@@ -183,7 +183,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
 
     // Prepares `composite`, drawn through its runtime shader, over `dest`
     // within `scissor`, both in the target, which starts `offset` into the
-    // segment's device space.
+    // segment's device space. Out of line: few composites have a shader.
+    #[inline(never)]
     fn shader_item(
         &mut self,
         renderer: &mut GpuRenderer,

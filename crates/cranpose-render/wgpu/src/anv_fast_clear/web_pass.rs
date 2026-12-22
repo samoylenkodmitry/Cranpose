@@ -140,27 +140,10 @@ impl WebPreClearResources {
             pipelines: [build(PassDepth::Off), build(PassDepth::On)],
         }
     }
-}
 
-pub(crate) struct AnvFastClear {
-    resources: Option<WebPreClearResources>,
-}
-
-impl AnvFastClear {
-    pub(crate) fn new(target: &GpuTarget, composition_format: wgpu::TextureFormat) -> Self {
-        let resources = if target.anv_fast_clear_bug {
-            log::info!("[gpu-init] Intel Gen12 Mesa ANV fast-clear pre-fill enabled");
-            Some(WebPreClearResources::new(
-                &target.device,
-                composition_format,
-            ))
-        } else {
-            None
-        };
-        Self { resources }
-    }
-
-    pub(crate) fn prepare_pass<C: FrameCommandRecorder>(
+    // Out of line: only a device with the bug fills.
+    #[inline(never)]
+    fn fill_blended<C: FrameCommandRecorder>(
         &self,
         device: &wgpu::Device,
         recorder: &mut C,
@@ -168,11 +151,8 @@ impl AnvFastClear {
         pass: PreClearPass<'_>,
         load_op: &mut wgpu::LoadOp<wgpu::Color>,
     ) -> PreClearToken {
-        let Some(resources) = &self.resources else {
-            return PreClearToken::Empty;
-        };
         // Never replace LoadOp::Clear before the pre-clear pipeline has landed.
-        if !resources.pipelines[pass.depth.index()].is_ready() {
+        if !self.pipelines[pass.depth.index()].is_ready() {
             return PreClearToken::Empty;
         }
         let wgpu::LoadOp::Clear(color) = *load_op else {
@@ -229,6 +209,39 @@ impl AnvFastClear {
             depth: pass.depth,
             instances: upload,
             count,
+        }
+    }
+}
+
+pub(crate) struct AnvFastClear {
+    resources: Option<WebPreClearResources>,
+}
+
+impl AnvFastClear {
+    pub(crate) fn new(target: &GpuTarget, composition_format: wgpu::TextureFormat) -> Self {
+        let resources = if target.anv_fast_clear_bug {
+            log::info!("[gpu-init] Intel Gen12 Mesa ANV fast-clear pre-fill enabled");
+            Some(WebPreClearResources::new(
+                &target.device,
+                composition_format,
+            ))
+        } else {
+            None
+        };
+        Self { resources }
+    }
+
+    pub(crate) fn prepare_pass<C: FrameCommandRecorder>(
+        &self,
+        device: &wgpu::Device,
+        recorder: &mut C,
+        segments: PassSegments<'_>,
+        pass: PreClearPass<'_>,
+        load_op: &mut wgpu::LoadOp<wgpu::Color>,
+    ) -> PreClearToken {
+        match &self.resources {
+            Some(resources) => resources.fill_blended(device, recorder, segments, pass, load_op),
+            None => PreClearToken::Empty,
         }
     }
 

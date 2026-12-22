@@ -424,6 +424,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         )
     }
 
+    // Out of line: most surfaces carry no effect.
+    #[inline(never)]
     pub(super) fn shader_effect_over_surface(
         &mut self,
         (child, surface, effect): (&ChildLayer, &SurfaceRender, &RenderEffect),

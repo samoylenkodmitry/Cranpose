@@ -202,6 +202,8 @@ fn record_path_fill(
 /// Rasterizes the `side` of `path`'s edge into a cached image and
 /// records it, blended by `blend_mode`. A gradient `brush` resolves
 /// against `brush_rect`.
+// Out of line: the slicer takes most paths.
+#[inline(never)]
 pub(crate) fn record_vector_path(
     recording: &mut CommandRecorder<'_>,
     path: &VectorPath,

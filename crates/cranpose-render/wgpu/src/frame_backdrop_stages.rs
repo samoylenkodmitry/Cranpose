@@ -9,7 +9,7 @@ use std::{
 
 use cranpose_core::NodeId;
 use cranpose_render_common::raster_cache::{LayerRasterCacheKey, RasterScale};
-use cranpose_ui_graphics::{MAX_SUBSTRATES, Rect, SubstrateSpec};
+use cranpose_ui_graphics::{MAX_SUBSTRATES, Rect, RenderEffect, SubstrateSpec};
 
 use super::{
     Blocker, ChildFrame, CompositeSource, FrameExecutor, LayerPass, MAX_ATLAS_DIM, PendingBackdrop,
@@ -48,6 +48,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if stages.is_empty() {
             return Ok(());
         }
+        self.run_pending_stages(pass, stages)
+    }
+
+    // Out of line: only a page with backdrop effects has stages.
+    #[inline(never)]
+    fn run_pending_stages<'scene>(
+        &mut self,
+        pass: &mut LayerPass<'scene>,
+        stages: &mut ResolveStages<'scene>,
+    ) -> Result<(), String> {
         let mut plan = std::mem::take(&mut self.renderer.stage_side_scratch.plan);
         let pending = stages.sort_in_place(&mut plan.sort_order);
         let stage_count = pending.last().map_or(0, |item| item.stage + 1);
@@ -339,12 +349,24 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         child: &ChildLayer,
         frame: &ChildFrame,
     ) -> Result<Option<ResolvedComposite>, String> {
+        let staged = !self.renderer.ablation.stages;
+        match pass.layer.backdrop_read(child).filter(|_| staged) {
+            Some(read) => self.resolve_backdrop_read(pass, child, frame, read),
+            None => Ok(None),
+        }
+    }
+
+    // Out of line: few children read their backdrop.
+    #[inline(never)]
+    fn resolve_backdrop_read(
+        &mut self,
+        pass: &mut LayerPass<'_>,
+        child: &ChildLayer,
+        frame: &ChildFrame,
+        (backdrop, alpha): (&RenderEffect, f32),
+    ) -> Result<Option<ResolvedComposite>, String> {
         let scale = pass.scale;
         let (snap, dest, z) = (frame.snap, frame.dest, child.z_index);
-        let staged = !self.renderer.ablation.stages;
-        let Some((backdrop, alpha)) = pass.layer.backdrop_read(child).filter(|_| staged) else {
-            return Ok(None);
-        };
         let Some(visible) = backdrop_written(child, backdrop, snap, scale, &pass.window()) else {
             return Ok(None);
         };

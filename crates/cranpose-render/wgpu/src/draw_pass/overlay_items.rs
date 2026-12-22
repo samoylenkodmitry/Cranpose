@@ -265,6 +265,19 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             }
             return Ok(());
         }
+        self.text_as_image(renderer, text, run, scratch)
+    }
+
+    // Draws a text whose glyphs the atlas does not hold. Out of line: few
+    // texts are animated or too large for the atlas.
+    #[inline(never)]
+    fn text_as_image(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        text: &'s TextDraw,
+        run: &SegmentRun<'s, '_>,
+        scratch: &mut PassScratch,
+    ) -> Result<(), String> {
         self.flush(renderer, run.binding, scratch);
         let mark = scratch.image_mark();
         let mut parts = renderer.draw_parts();

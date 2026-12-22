@@ -17,9 +17,15 @@ use crate::{
 impl EffectRenderer {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn flush_pending_recorded_shaders(&mut self) {
-        if !self.shader_cache.has_pending_recorded_updates() {
-            return;
+        if self.shader_cache.has_pending_recorded_updates() {
+            self.queue_recorded_updates();
         }
+    }
+
+    // Out of line: every frame asks, and updates arrive once or twice a launch.
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn queue_recorded_updates(&mut self) {
         let sources: Vec<_> = framework_shader_sources().collect();
         self.shader_cache.flush_pending_recorded(&sources);
     }

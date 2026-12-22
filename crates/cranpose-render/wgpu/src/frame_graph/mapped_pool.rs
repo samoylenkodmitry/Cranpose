@@ -110,6 +110,8 @@ impl<T: MappedBuffers> MappedPool<T> {
         self.free.retain(|item| keep_item(item));
     }
 
+    // Out of line, as `recycle_ring` is.
+    #[inline(never)]
     pub(crate) fn recycle_frame(
         &mut self,
         items: impl IntoIterator<Item = T>,
@@ -234,6 +236,8 @@ impl<T: MappedBuffers> MappedPool<T> {
         }
     }
 
+    // Out of line: `take` and `behind` collect twice each.
+    #[inline(never)]
     fn collect_pending(&mut self) {
         let mut index = 0;
         while index < self.mapping.len() {
@@ -331,6 +335,8 @@ impl MappedBuffers for UploadGeneration {
     }
 }
 
+// Out of line: a device that copies its uploads maps nothing.
+#[inline(never)]
 pub(crate) fn recycle_ring(
     generations: &mut Vec<UploadGeneration>,
     keep: u64,

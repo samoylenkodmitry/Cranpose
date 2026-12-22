@@ -176,7 +176,9 @@ pub(super) struct PendingMesh {
 #[expect(clippy::multiple_inherent_impl, reason = "3D steps in their files")]
 impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // Renders the content of a mesh surface, whole, once, and holds it
-    // for its scene's pass on each of its meshes.
+    // for its scene's pass on each of its meshes. Out of line: few pages
+    // draw in 3D.
+    #[inline(never)]
     pub(super) fn resolve_mesh_child(
         &mut self,
         pass: &mut LayerPass<'_>,
@@ -312,11 +314,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         pass: &mut LayerPass<'scene>,
         stages: &mut super::ResolveStages<'scene>,
     ) -> Result<(), String> {
-        let Some(first) = pass.meshes.first() else {
-            return Ok(());
-        };
-        let first_z = first.z;
-        let scene = Arc::clone(&first.mesh.scene);
+        match pass.meshes.first() {
+            Some(first) => {
+                let first = (first.z, Arc::clone(&first.mesh.scene));
+                self.draw_scene(pass, stages, first)
+            }
+            None => Ok(()),
+        }
+    }
+
+    // Out of line: only a page with a 3D scene holds surfaces.
+    #[inline(never)]
+    fn draw_scene<'scene>(
+        &mut self,
+        pass: &mut LayerPass<'scene>,
+        stages: &mut super::ResolveStages<'scene>,
+        (first_z, scene): (usize, Arc<SceneDraw>),
+    ) -> Result<(), String> {
         self.run_stages(pass, stages)?;
         // A scene that averages its samples into a blank page replaces the page's clear
         let into_page = pass.resolves_into_page(&scene, first_z);

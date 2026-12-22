@@ -66,6 +66,8 @@ fn is_sorted<T>(items: &[T], compare: &mut impl FnMut(&T, &T) -> Ordering) -> bo
         .all(|pair| compare(&pair[0], &pair[1]) != Ordering::Greater)
 }
 
+// Out of line: most lists are short or in order already.
+#[inline(never)]
 fn sort_with_positions<T>(
     items: &mut [T],
     order: &mut [usize],

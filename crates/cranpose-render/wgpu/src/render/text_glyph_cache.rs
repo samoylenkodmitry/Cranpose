@@ -9,8 +9,9 @@ use cranpose_render_common::text_atlas::{AtlasGlyph, RunInk};
 use cranpose_ui_graphics::{ImageBitmap, Rect};
 
 use super::{
-    GlyphAtlasEntry, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances, GlyphQuads,
-    ImageUvRect, TargetRect, TurnedGlyph, ViewportUniformParams, draw_rect_is_visible_in_viewport,
+    DrawSpace, GlyphAtlasEntry, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances,
+    GlyphQuads, ImageUvRect, TargetRect, TurnedGlyph, ViewportUniformParams,
+    draw_rect_is_visible_in_viewport, for_each_visible_glyph,
     glyph_atlas::TextGlyphAtlas,
     glyph_atlas_uv_rect, glyph_cut_edges, glyph_rect_aligned, scissor_rect_for_layer,
     shared_glyph_clip,
@@ -472,7 +473,8 @@ pub(super) fn text_draw_scissor(
 // Emits a cached shared text run at its current placement, skipping run-key
 // hashing, LRU lookups, atlas UV math and color clamping, and updates the
 // entry's latest prepared instances and command so a subsequent equal frame
-// takes the direct `Exact` path.
+// takes the direct `Exact` path. Out of line: only a text that moved comes here.
+#[inline(never)]
 pub(super) fn emit_cached_text_run(
     (item_cache, slot): (&mut TextItemCache, u32),
     atlas: &TextGlyphAtlas,
@@ -826,6 +828,39 @@ pub(super) fn keep_run_slices(
     if let Some(atlas_entries) = run.atlas_entries {
         entries.give(atlas_entries);
     }
+}
+
+// Appends the glyphs of the run at `raster_rect` that `space` shows, cut to
+// `cut`, under its turn when it has one. Out of line: most texts show whole.
+#[inline(never)]
+pub(super) fn append_visible_glyphs(
+    (raster_rect, quads): (Rect, GlyphRunQuads<'_>),
+    (clip, cut): (Option<Rect>, Option<[f32; 4]>),
+    DrawSpace { viewport, scale }: DrawSpace,
+    instances: &mut GlyphInstances,
+) -> (GlyphQuads, GlyphExtent) {
+    let mut extent = GlyphExtent::EMPTY;
+    let turn = viewport.transform;
+    if !turn.is_identity() {
+        let turned = &mut instances.turned;
+        for_each_visible_glyph(raster_rect, quads, (clip, cut), viewport, scale, |glyph| {
+            turned.push(TurnedGlyph::new(glyph, turn));
+        });
+        return (GlyphQuads::Turned, extent);
+    }
+    let plain = &mut instances.plain;
+    let mut aligned = true;
+    for_each_visible_glyph(raster_rect, quads, (clip, cut), viewport, scale, |glyph| {
+        aligned &= glyph_rect_aligned(glyph.rect, viewport.offset);
+        extent.add(glyph.rect);
+        plain.push(glyph);
+    });
+    let kind = if aligned {
+        GlyphQuads::Aligned
+    } else {
+        GlyphQuads::Plain
+    };
+    (kind, extent)
 }
 
 #[cfg(test)]

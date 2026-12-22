@@ -752,7 +752,7 @@ fn projective_pipeline_job(
         crate::render::create_render_pipeline_logged(
             &device,
             cache.as_ref(),
-            &format!("effect {label}"),
+            format_args!("effect {label}"),
             wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(shader.layout()),

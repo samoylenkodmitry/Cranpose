@@ -221,6 +221,20 @@ pub(super) fn prepare_flush<'scene>(
         release_unblocked_composites(pass, end, &mut scratch.release_composites);
         return ops_src;
     }
+    hold_behind_blockers(pass, &ops_src, end, scratch);
+    FlushedOps::Released
+}
+
+// Releases the ops and the first `end` pending composites that no blocker of
+// `pass` covers, and defers the others. Out of line: only a page whose
+// backdrops wait has blockers.
+#[inline(never)]
+fn hold_behind_blockers(
+    pass: &mut LayerPass<'_>,
+    ops_src: &FlushedOps<'_>,
+    end: usize,
+    scratch: &mut LayerFlushScratch,
+) {
     scratch.release_drain.extend(pass.pending.drain(..end));
     let (scene, scale) = (pass.layer, pass.scale);
     let blocker_count = pass.blockers.len();
@@ -262,7 +276,6 @@ pub(super) fn prepare_flush<'scene>(
     }
     pass.blockers.truncate(blocker_count);
     ensure_sorted_by_key(pass.deferred, draw_op_z);
-    FlushedOps::Released
 }
 
 #[expect(

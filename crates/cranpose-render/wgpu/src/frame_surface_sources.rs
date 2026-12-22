@@ -425,7 +425,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // effect, so it lives in the layer cache once the same output was
     // wanted two frames running: an animated effect over still content is
     // drawn afresh, and content that changes carries its effect with it.
-    // None while the effect's pipelines compile.
+    // None while the effect's pipelines compile. Out of line: most surfaces
+    // carry no effect.
+    #[inline(never)]
     fn effect_over_surface(
         &mut self,
         child: &ChildLayer,
