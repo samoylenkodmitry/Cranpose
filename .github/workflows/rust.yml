@@ -64,6 +64,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
+    env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -174,6 +176,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
+    env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -220,6 +224,7 @@ jobs:
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       # Disable Mesa's persistent on-disk shader cache so background-compiler
       # readiness tests observe cold pipeline compilation instead of instant
       # disk cache hits across CI runs on the same runner.
@@ -258,6 +263,7 @@ jobs:
     runs-on: cranpose-wasm
     timeout-minutes: 65
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       # macm3 runs four jobs at once on 12 cores and 36 GB: at full width they
       # took 7 GB of its swap.
       CARGO_BUILD_JOBS: "6"
@@ -307,6 +313,7 @@ jobs:
     runs-on: cranpose-wasm
     timeout-minutes: 65
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       CARGO_BUILD_JOBS: "6"
     defaults:
       run:
@@ -364,6 +371,7 @@ jobs:
     runs-on: cranpose-wasm
     timeout-minutes: 65
     env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
       CARGO_BUILD_JOBS: "6"
     defaults:
       run:
@@ -418,6 +426,8 @@ jobs:
     # 20-minute work budget on a loaded samarch-1.
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
+    env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
