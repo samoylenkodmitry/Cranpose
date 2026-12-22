@@ -92,6 +92,14 @@ class IndexEntryTest(unittest.TestCase):
         self.assertEqual(sorted(starts['second']['summary']), ['cranpose'],
                          'a release that knows no such screen has no medians there')
 
+    def test_an_entry_says_how_far_each_picture_is_from_the_expected_one_where_the_run_compared_them(self):
+        measured = run()
+        self.assertNotIn('pictures', publish.index_entry(measured, 'runs/x.json')['scenarios']['gauntlet'])
+        pictures = {'reference': 'Compose', 'frame': 120, 'limit_pct': 2.0, 'changed_pct': {'cranpose': 35.6},
+                    'missing': {'cranpose-release': 'the app shows no window'}}
+        measured['scenarios'][0]['pictures'] = pictures
+        self.assertEqual(publish.index_entry(measured, 'runs/x.json')['scenarios']['gauntlet']['pictures'], pictures)
+
     def test_an_entry_keeps_each_starts_confirmed_regressions_with_its_medians(self):
         nightly = {**run(), 'confirmed_regressions': {'gauntlet': {'second': ['fps']}}}
         starts = publish.index_entry(nightly, 'runs/x.json')['scenarios']['gauntlet']['starts']

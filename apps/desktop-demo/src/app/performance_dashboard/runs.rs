@@ -309,9 +309,39 @@ pub struct PerfScenario {
     // Subjects whose benchmark app lacked this layout at the measured revision.
     #[serde(default)]
     pub unimplemented: Vec<String>,
+    // How far each subject's picture of the screen is from the expected one;
+    // none in a run that compared no pictures.
+    #[serde(default)]
+    pub pictures: Option<PerfPictures>,
     /// The results of each start, by its name in [`STARTS`].
     #[serde(default)]
     pub starts: BTreeMap<String, PerfStart>,
+}
+
+// Every subject's window on one frozen frame, held tile by tile to the
+// reference's.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PerfPictures {
+    pub reference: String,
+    pub frame: u32,
+    // The percent of changed tiles past which a picture differs.
+    pub limit_pct: f64,
+    #[serde(default)]
+    pub changed_pct: BTreeMap<String, f64>,
+    // Why a subject has no comparison.
+    #[serde(default)]
+    pub missing: BTreeMap<String, String>,
+}
+
+impl PerfPictures {
+    // What the subject's row says of its picture; nothing where it matches.
+    fn mark(&self, subject: &str) -> Option<String> {
+        if self.missing.contains_key(subject) {
+            return Some("picture not compared".to_string());
+        }
+        let changed = *self.changed_pct.get(subject)?;
+        (changed > self.limit_pct).then(|| format!("picture differs {changed:.0}%"))
+    }
 }
 
 impl PerfScenario {
@@ -465,6 +495,18 @@ impl PerfRun {
         } else {
             format!("This run recorded no measurement for {}", subject.label)
         }
+    }
+
+    pub(super) fn picture_mark(&self, scenario: &str, subject: &str) -> Option<String> {
+        let pictures = self.scenarios.get(scenario)?.pictures.as_ref()?;
+        pictures.mark(subject)
+    }
+
+    // The comparison of pictures the run made, the same on each screen.
+    pub(super) fn pictures(&self) -> Option<&PerfPictures> {
+        self.scenarios
+            .values()
+            .find_map(|case| case.pictures.as_ref())
     }
 
     pub(super) fn start(&self, scenario: &str, start: &str) -> Option<&PerfStart> {

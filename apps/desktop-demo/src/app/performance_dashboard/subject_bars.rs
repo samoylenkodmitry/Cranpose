@@ -7,9 +7,10 @@ use cranpose_core::key;
 use cranpose_foundation::SemanticsWidgetRole;
 use cranpose_services::local_uri_handler;
 use cranpose_ui::{
-    composable, text::FontWeight, Alignment, Box, BoxSpec, Brush, Canvas, Color, CornerRadii,
-    DrawScope, LinearArrangement, Modifier, PointerEventKind, PointerInputScope, Rect, Row,
-    RowSpec, Stroke, Text, TextOptions, TextOverflow, TextWithOptions, VerticalAlignment,
+    composable, text::FontWeight, Alignment, Box, BoxSpec, Brush, Canvas, Color, Column,
+    ColumnSpec, CornerRadii, DrawScope, LinearArrangement, Modifier, PointerEventKind,
+    PointerInputScope, Rect, Row, RowSpec, Stroke, Text, TextOptions, TextOverflow,
+    TextWithOptions, VerticalAlignment,
 };
 
 use super::{
@@ -22,7 +23,8 @@ use super::{
     text_style, Metric, Palette, PerfRun, PerfSubject, Selection, SOURCE_URL,
 };
 
-// A row holds two lines of its name, which a narrow card wraps.
+// A row holds two lines of its name, which a narrow card wraps, or one and the
+// mark of a picture that differs.
 const ROW_HEIGHT: f32 = 32.0;
 const BAR_HEIGHT: f32 = 22.0;
 
@@ -175,6 +177,7 @@ fn build_subject_row(
         color: line.map_or(ctx.palette.baseline, |line| line.color),
         emphasized: line.is_some_and(|line| line.emphasized),
         disturbed,
+        picture: ctx.run.picture_mark(&ctx.selection.scenario, &subject.name),
         share,
         value,
     }
@@ -314,6 +317,8 @@ struct SubjectRow {
     color: Color,
     emphasized: bool,
     disturbed: bool,
+    // That the subject's picture of the screen is not the expected one.
+    picture: Option<String>,
     share: Option<f32>,
     value: String,
 }
@@ -375,20 +380,35 @@ fn RowName(palette: Palette, row: SubjectRow, weight: f32) {
         }),
         None => name,
     };
-    TextWithOptions(
-        row.label,
-        name,
-        text_style(
-            12.0,
-            faded(palette.text, weight),
-            row.emphasized.then_some(FontWeight::BOLD),
-        ),
-        TextOptions {
-            overflow: TextOverflow::Ellipsis,
-            max_lines: Some(2),
-            ..TextOptions::default()
-        },
+    let lines = |lines: usize| TextOptions {
+        overflow: TextOverflow::Ellipsis,
+        max_lines: Some(lines),
+        ..TextOptions::default()
+    };
+    let label_style = text_style(
+        12.0,
+        faded(palette.text, weight),
+        row.emphasized.then_some(FontWeight::BOLD),
     );
+    let Some(picture) = row.picture else {
+        TextWithOptions(row.label, name, label_style, lines(2));
+        return;
+    };
+    let (label, label_lines, mark_lines) = (row.label, lines(1), lines(1));
+    Column(name, ColumnSpec::default(), move || {
+        TextWithOptions(
+            label.clone(),
+            Modifier::empty(),
+            label_style.clone(),
+            label_lines.clone(),
+        );
+        TextWithOptions(
+            picture.clone(),
+            Modifier::empty(),
+            text_style(10.0, faded(palette.open, weight), None),
+            mark_lines.clone(),
+        );
+    });
 }
 
 // A subject's value on its bar, which a click picks; with no bar, why it has

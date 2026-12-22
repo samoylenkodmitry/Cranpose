@@ -287,6 +287,18 @@ fn linux_headline(run: &PerfRun, summary: super::runs::MeasuredSummary) -> Strin
     }
 }
 
+// What the marks beside the names say of the pictures, where the run compared
+// them.
+fn picture_line(run: &PerfRun) -> Option<String> {
+    let pictures = run.pictures()?;
+    Some(format!(
+        "Pictures: each subject's window stopped on frame {} is compared with {}'s, tile by tile. \
+         A subject with more than {}% of its tiles changed is marked with the share that differs: \
+         its numbers belong to another picture. One without a comparison is marked too.",
+        pictures.frame, pictures.reference, pictures.limit_pct
+    ))
+}
+
 fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
     let version = run.protocol.mangohud.as_deref().unwrap_or("MangoHud");
     let display = run.protocol.display.as_deref().unwrap_or("X11 display");
@@ -319,7 +331,7 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
     );
     recipe.push_str(" --presents ");
     recipe.push_str(linux_presents(run));
-    let lines = vec![
+    let mut lines = vec![
         cat(&[
             "Machine, display and window: ",
             &run.device,
@@ -361,8 +373,9 @@ fn linux_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
          three times, with persistent disturbers named); a failed leg states no first frame or why \
          MangoHud logged no present."
             .to_string(),
-        recipe,
     ];
+    lines.extend(picture_line(run));
+    lines.push(recipe);
     let raw_logs = run.mangohud_logs().as_deref().map(|logs| {
         (
             "MangoHud's raw log of each launch",

@@ -2,8 +2,8 @@
 asks: `mangohud` runs the program it is given, and the program, a script in
 the place `build_apps.sh` puts an app, prints PERF lines, answers MangoHud's
 control socket and writes MangoHud's log; `xrandr`, `xdotool` and `xwininfo`
-describe a 60 Hz display with the app's window on it, and `xset` and `xrdb`
-leave the host's X servers alone. The display's number is one no X server
+describe a 60 Hz display with the app's window on it, `xwd` dumps that
+window's picture, and `xset` and `xrdb` leave the host's X servers alone. The display's number is one no X server
 of the host holds. The harness's files
 are copied beside that program, in the repository's layout with its
 `scripts` beside them, so the run finds it as a built app."""
@@ -36,6 +36,9 @@ if os.environ.get('FIXTURE_SILENT'):
 now_us = round(time.monotonic() * 1e6)
 with open(os.environ['FIXTURE_PRESENT_LOG'], 'a') as present_log:
     present_log.write(f'window 1 0 {{os.getpid()}}\\npresent 1 {{now_us}}\\ncontent present 1 {{now_us}}\\n')
+if os.environ['PERF_FREEZE'] != '0':
+    print(f"PERF frozen frame={{os.environ['PERF_FREEZE']}}", flush=True)
+    time.sleep(3600)
 if 'FIXTURE_UPDATES' in os.environ:
     print('PERF first_frame', flush=True)
     for frame in range(1, int(os.environ['FIXTURE_UPDATES']) + 1):
@@ -96,6 +99,21 @@ while True:
     time.sleep(0.01)
 '''
 
+# A gray window, all of it red from the dump `FIXTURE_RED_FROM` on.
+XWD = '''#!{python}
+import os, struct, sys
+with open(os.environ['FIXTURE_PRESENT_LOG'] + '.dumps', 'a+') as dumps:
+    dumps.write('dump\\n')
+    dumps.seek(0)
+    taken = len(dumps.readlines())
+side = 480
+words = [0] * 25
+words[0], words[4], words[5], words[11], words[12] = 100, side, side, 32, side * 4
+red = taken >= int(os.environ.get('FIXTURE_RED_FROM', '99'))
+pixel = bytes([40, 40, 220, 0]) if red else bytes([200, 200, 200, 0])
+sys.stdout.buffer.write(struct.pack('>25I', *words) + pixel * side * side)
+'''
+
 CC_TOOL = '''#!/bin/sh
 out=""
 src=""
@@ -119,7 +137,7 @@ TOOLS = {
                'DP-1 connected primary 1920x1080+0+0 597mm x 336mm\n   1920x1080     60.00*+\nEOF\n'),
     'xdotool': '#!/bin/sh\nif [ "$1" = search ]; then echo 0x1; else echo Fixture; fi\n',
     'xwininfo': ('#!/bin/sh\ncat <<EOF\nAbsolute upper-left X:  0\nAbsolute upper-left Y:  0\n'
-                 'Width: 1280\nHeight: 820\nEOF\n'),
+                 'Width: 1280\nHeight: 820\nMap State: IsViewable\nEOF\n'),
     'xset': '#!/bin/sh\n',
     'xrdb': '#!/bin/sh\n',
 }
@@ -128,11 +146,12 @@ DISPLAY = ':4271'
 
 @unittest.skipUnless(sys.platform == 'linux', 'linux.py reads /proc and inotify')
 class LinuxCommandLineTest(unittest.TestCase):
-    def run_linux(self, rate, burst, run_s, silent=False, fixture=None, legs=2):
+    def run_linux(self, rate, burst, run_s, silent=False, fixture=None, legs=2, pictures_of=()):
         """Runs `linux.py --apps rune` on the patchwork for `run_s` seconds a
         leg with vsync requested, the app drawing nothing when `silent` and
         with the program's `fixture` variables; returns the run's report and
-        its `legs` Rune legs."""
+        its `legs` Rune legs. The run takes pictures only of the apps
+        `pictures_of`, which it runs instead."""
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         here, tools = scratch / 'repo/benchmarks/compose-vs-cranpose', scratch / 'tools'
         here.mkdir(parents=True)
@@ -142,10 +161,14 @@ class LinuxCommandLineTest(unittest.TestCase):
             shutil.copy(module, here / module.name)
         for data in ('fonts', 'chat-assets', 'presentwatch'):
             (here / data).symlink_to(BENCHMARK / data)
-        program = here / 'rune-app/target/release/perf-compare-rune'
-        program.parent.mkdir(parents=True)
-        program.write_text(PROGRAM.format(python=sys.executable))
-        program.chmod(0o755)
+        for path in ('rune-app/target/release/perf-compare-rune',
+                     'compose-desktop-app/build/compose/binaries/main/app/PerfCompose/bin/PerfCompose'):
+            program = here / path
+            program.parent.mkdir(parents=True)
+            program.write_text(PROGRAM.format(python=sys.executable))
+            program.chmod(0o755)
+        (tools / 'xwd').write_text(XWD.format(python=sys.executable))
+        (tools / 'xwd').chmod(0o755)
         (tools / 'presentwatch-stub').write_text(PRESENTWATCH.format(python=sys.executable))
         (tools / 'presentwatch-stub').chmod(0o755)
         for name, text in TOOLS.items():
@@ -157,7 +180,8 @@ class LinuxCommandLineTest(unittest.TestCase):
                        **({'FIXTURE_SILENT': '1'} if silent else {}), **(fixture or {})}
         output = scratch / 'output'
         run = subprocess.run(
-            [sys.executable, str(here / 'linux.py'), '--output', str(output), '--apps', 'rune',
+            [sys.executable, str(here / 'linux.py'), '--output', str(output), '--apps', ','.join(pictures_of) or 'rune',
+             '--pictures' if pictures_of else '--no-pictures',
              '--scenario', 'patchwork:11', '--run', str(run_s), '--presents', 'vsync', '--display', DISPLAY,
              '--xauthority', str(scratch / 'Xauthority'), '--no-host-lock', '--max-others', '1000',
              '--max-idle-others', '1000'],
@@ -178,6 +202,22 @@ class LinuxCommandLineTest(unittest.TestCase):
             self.assertEqual(len(leg['fps_by_second']), 7, leg['start'])
             self.assertNotIn('stopped', leg)
         self.assertNotIn('stop_below_fps', report['protocol'])
+
+    def test_a_subject_whose_window_is_not_composes_is_past_the_limit_and_one_that_is_is_not(self):
+        for red_from, changed in (('99', 0.0), ('2', 100.0)):
+            with self.subTest(red_from=red_from):
+                report, _ = self.run_linux(rate=30, burst=0, run_s=2, fixture={'FIXTURE_RED_FROM': red_from},
+                                           pictures_of=('compose', 'rune'))
+                (found,) = [scenario['pictures'] for scenario in report['scenarios']]
+                self.assertEqual((found['reference'], found['frame'], found['missing']), ('Compose', 120, {}))
+                self.assertEqual(found['changed_pct'], {'rune': changed})
+
+    def test_a_subject_with_no_measured_launch_has_no_picture(self):
+        report, _ = self.run_linux(rate=30, burst=0, run_s=2, legs=0, pictures_of=('compose', 'rune'),
+                                   fixture={'FIXTURE_UPDATES': '30', 'FIXTURE_PANIC': '1'})
+        (found,) = [scenario['pictures'] for scenario in report['scenarios']]
+        self.assertEqual(found['changed_pct'], {})
+        self.assertEqual(found['missing'], {name: 'no launch of it was measured' for name in ('compose', 'rune')})
 
     def test_an_app_still_starting_at_the_end_of_its_span_is_a_slow_start(self):
         _, legs = self.run_linux(rate=4, burst=0, run_s=3, silent=True)

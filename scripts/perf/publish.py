@@ -167,6 +167,8 @@ def index_entry(run, file):
                 'legs': len(scenario['legs']),
                 'app_bytes': scenario.get('app_bytes', {}),
                 'unimplemented': scenario.get('unimplemented', []),
+                # How far each subject's picture of the screen is from the reference's.
+                **({'pictures': scenario['pictures']} if scenario.get('pictures') else {}),
                 'starts': {
                     start: {
                         'summary': {name: {metric: judged['summary'][name][metric]

@@ -117,6 +117,7 @@ from typing import NamedTuple
 
 from app_size import artifact_bytes
 import desktop
+import pictures
 import run_cleanup
 import versions
 from timelines import STARTS, per_second
@@ -1088,18 +1089,18 @@ class App:
     """One app started through `mangohud`, its output read by a thread that
     stamps each `PERF update` line as it arrives."""
 
-    def __init__(self, name, args, server, stage, label, home, folder):
+    def __init__(self, name, args, server, stage, label, home, folder, freeze=0):
         self.name = name
         self.log = stage / f'{label}.log'
         profile = home / 'profile'
         page = f'{server.base}/index.html' if server else ''
         title = versions.window_title(name, args.scenario, args.tier)
-        values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': 0, 'page': page,
+        values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': freeze, 'page': page,
                   'profile': profile, 'title': urllib.parse.quote(title)}
         command = ['mangohud', *(str(part).format(**values) for part in APPS[name])]
         environment = {**os.environ, **args.scale, 'MESA_SHADER_CACHE_DIR': str(home / 'mesa-shader-cache'),
                        'XAUTHORITY': args.xauthority, 'DISPLAY': args.display,
-                       'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(args.tier), 'PERF_FREEZE': '0',
+                       'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(args.tier), 'PERF_FREEZE': str(freeze),
                        'PERF_TITLE': title,
                        'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets'),
                        'PERF_UPDATES': '1', 'MANGOHUD_CONFIG': mangohud_config(folder, args.present)}
@@ -1606,13 +1607,52 @@ def measure_starts(name, args, server, stage, round_index, idle, home, screen):
         screen['legs'] += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
 
 
+def take_picture(name, args, server, stage, home):
+    """`name`'s window on `args`' screen, stopped on frame `pictures.FREEZE`,
+    into the screen's folder of pictures; why there is none, where there is
+    none."""
+    folder = stage / f'{args.key}-{name}-picture'
+    folder.mkdir()
+    wake_display(args.display, args.xauthority)
+    since = server.mark() if server else 0
+    paged = server is not None and name in PAGE_APPS
+    watch = app = None
+    try:
+        watch = PresentWatch(args.presentwatch, args.display, args.xauthority)
+        app = App(name, args, server, stage, folder.name, home, folder, freeze=pictures.FREEZE)
+        deadline = time.monotonic() + PICTURE_TIMEOUT_S
+        while not any('PERF frozen' in line for line in app.lines) and \
+                not (paged and server.heard_at('PERF frozen', since)):
+            if not app.healthy():
+                return f'it ended before frame {pictures.FREEZE}'
+            if time.monotonic() > deadline:
+                return f'it did not reach frame {pictures.FREEZE} in {PICTURE_TIMEOUT_S} s'
+            time.sleep(0.1)
+        # The frozen frame reaches the screen.
+        time.sleep(0.5)
+        mine = tree(app.pid)
+        shot = pictures.capture([window for window, pid in watch.owners.items() if pid in mine],
+                                args.display, args.xauthority)
+        kept = args.output / 'pictures' / args.key
+        kept.mkdir(parents=True, exist_ok=True)
+        shot.save(kept / f'{name}.png')
+        return None
+    except (RuntimeError, subprocess.CalledProcessError) as error:
+        return str(error)
+    finally:
+        if app is not None:
+            app.stop(args.output)
+        if watch is not None:
+            watch.stop()
+
+
 def measure_screens(screens, apps, server, stage, sizes=None):
     """Every app's rounds on every screen, `screens` holding each screen's
     arguments: one app at a time under the host lock, on all its screens, so
     CI jobs on the host take the lock between apps. Each screen's report, and
     how long each app held the lock at most."""
     first = screens[0]
-    found = {args.key: {'legs': [], 'failures': []} for args in screens}
+    found = {args.key: {'legs': [], 'failures': [], 'no_picture': {}} for args in screens}
     held = {}
     for round_index in range(first.rounds):
         for name in apps:
@@ -1624,6 +1664,11 @@ def measure_screens(screens, apps, server, stage, sizes=None):
                 for args in screens:
                     if desktop.shows(name, args.scenario):
                         measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
+                        if round_index == 0 and getattr(args, 'pictures', False) and args.present == first.present:
+                            launched = any(leg['subject'] == name for leg in found[args.key]['legs'])
+                            if reason := take_picture(name, args, server, stage, home) if launched \
+                                    else 'no launch of it was measured':
+                                found[args.key]['no_picture'][name] = reason
                 held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
     return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
 
@@ -1663,6 +1708,8 @@ def screen_report(args, apps, screen, sizes=None):
                                             f'{PRESENT[args.present]["label"]}',
             'app_bytes': {name: size for name, size in (sizes or {}).items() if name in shown},
             'legs': legs, 'failures': screen['failures'], 'unimplemented': skipped,
+            **({'pictures': judged} if getattr(args, 'pictures', False) and (judged := pictures.judge(
+                args.output / 'pictures' / args.key, screen['no_picture'])) else {}),
             'starts': {start: {'summary': summarize(legs, shown, start), 'verdicts': {},
                                'attempts': retried_attempts(legs, shown, start, screen['failures']),
                                'disturbers': disturbed_processes(legs, shown, start),
@@ -1696,6 +1743,10 @@ def driver_name(legs):
     return driver or kernel or None
 
 
+# How long a subject may take to the frame its picture is taken on.
+PICTURE_TIMEOUT_S = 60
+
+
 # Version of this file's `PERF update` reader (2 = atomic emitter and validated
 # split-line reader).
 UPDATE_READER_VERSION = 2
@@ -1725,6 +1776,8 @@ def main():
     parser.add_argument('--max-idle-others', dest='max_idle', type=float, default=desktop.MAX_IDLE_OTHERS)
     parser.add_argument('--max-idle-wait', dest='max_idle_wait', type=float, default=desktop.MAX_IDLE_WAIT_S)
     parser.add_argument('--host-lock', action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument('--pictures', action=argparse.BooleanOptionalAction, default=True,
+                        help="hold each subject's picture of each screen to Compose's")
     args = parser.parse_args()
     args.release = args.release or None
     if not shutil.which('mangohud'):
