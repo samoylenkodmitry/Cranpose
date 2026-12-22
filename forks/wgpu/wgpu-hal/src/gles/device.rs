@@ -916,7 +916,7 @@ impl super::Device {
         } else {
             &context.layout.naga_options
         };
-        let mut writer = glsl::Writer::new(
+        let reflection_info = glsl::write_string(
             &mut output,
             &module,
             &info,
@@ -925,11 +925,6 @@ impl super::Device {
             policies,
         )
         .map_err(|e| {
-            let msg = format!("{e}");
-            crate::PipelineError::Linkage(map_naga_stage(naga_stage), msg)
-        })?;
-
-        let reflection_info = writer.write().map_err(|e| {
             let msg = format!("{e}");
             crate::PipelineError::Linkage(map_naga_stage(naga_stage), msg)
         })?;

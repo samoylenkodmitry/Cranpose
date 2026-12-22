@@ -507,3 +507,21 @@ pub fn supported_capabilities() -> valid::Capabilities {
         | Caps::STORAGE_TEXTURE_16BIT_NORM_FORMATS
         | Caps::LINEAR_INTERPOLATION
 }
+
+/// Writes a validated [`Module`](crate::Module) into a GLSL [`String`].
+///
+/// Keeping the concrete `Writer<&mut String>` monomorphization inside `naga`
+/// avoids duplicating the GLSL writer across caller crates and lets it inherit
+/// `naga`'s size-oriented profile.
+#[inline(never)]
+pub fn write_string(
+    out: &mut String,
+    module: &crate::Module,
+    info: &valid::ModuleInfo,
+    options: &Options,
+    pipeline_options: &PipelineOptions,
+    policies: proc::BoundsCheckPolicies,
+) -> Result<ReflectionInfo, Error> {
+    let mut writer = Writer::new(out, module, info, options, pipeline_options, policies)?;
+    writer.write()
+}

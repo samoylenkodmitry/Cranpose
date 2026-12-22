@@ -383,7 +383,7 @@ fn validate_glsl_portability(
         &naga::back::PipelineConstants::default(),
     )
     .map_err(|err| format!("override resolution failed for `{entry_point}`: {err}"))?;
-    let mut writer = glsl::Writer::new(
+    glsl::write_string(
         &mut glsl_source,
         &module,
         &module_info,
@@ -391,12 +391,8 @@ fn validate_glsl_portability(
         &pipeline_options,
         naga::proc::BoundsCheckPolicies::default(),
     )
-    .map_err(|err| format!("GL/WebGL portability validation failed for `{entry_point}`: {err}"))?;
-
-    writer
-        .write()
-        .map(|_| ())
-        .map_err(|err| format!("GL/WebGL portability emission failed for `{entry_point}`: {err}"))
+    .map(|_| ())
+    .map_err(|err| format!("GL/WebGL portability validation failed for `{entry_point}`: {err}"))
 }
 
 #[cfg(not(any(test, feature = "backend-gles", target_arch = "wasm32")))]
