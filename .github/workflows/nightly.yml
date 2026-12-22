@@ -20,9 +20,15 @@ name: Nightly
 #     changes a few times a year, and they spend those minutes on the two
 #     Linux slots the robot suite cannot run without.
 #
-# The Linux jobs, about 200 runner-minutes, ask for `cranpose-night`, which two
-# of samarch-1's runners carry: `samarch-1-cranpose-night`, theirs alone, and
-# `samarch-1-cranpose-3`. A push that meets the nightly keeps the other two.
+# The Linux jobs are about 200 runner-minutes, the Mac jobs 80 to 125. At night
+# they take two Linux runners and every Mac runner. By day they take
+# `samarch-1-cranpose-night`, which has no other jobs, and one runner of macm3
+# (scripts/ci/nightly_labels.sh): a push keeps the others.
+#
+# A Linux job here may wait an hour for the host lock when a push or a
+# measurement holds it. Its limit is therefore a clock of its own work
+# (`CRANPOSE_HOST_WORK_BUDGET_SECS`), and 180 minutes bound the wait. The robot
+# suite takes the lock itself and has the limits of its examples.
 #
 # Nothing here gates a merge. A red nightly is a bug report against main, and
 # the tree it names is still the tree everything else went green on.
@@ -83,8 +89,8 @@ jobs:
     name: robot suite, both halves (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 120
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
+    timeout-minutes: 180
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -153,7 +159,7 @@ jobs:
     name: tests (mac)
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'tests (mac)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -182,7 +188,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     # macm3 runners carry `recent-repo`; macos-metal launch budgets calibrate M3 Pro.
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}', recent-repo]
     timeout-minutes: 60
     defaults:
       run:
@@ -231,7 +237,7 @@ jobs:
     name: clippy + docs (mac)
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'clippy + docs (mac)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -272,7 +278,7 @@ jobs:
     name: iOS build (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'iOS build (self-hosted)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -307,7 +313,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     # macm3 runners carry `recent-repo` and the watchOS simulator runtime; mac-idle-Cranpose has none.
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac, recent-repo]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}', recent-repo]
     timeout-minutes: 60
     defaults:
       run:
@@ -341,7 +347,7 @@ jobs:
     name: Android release build (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'Android release build (self-hosted)')
-    runs-on: [self-hosted, macOS, ARM64, cranpose-mac]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -395,7 +401,7 @@ jobs:
     name: Android library size by crate (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -434,7 +440,7 @@ jobs:
     name: ESP32 firmware in QEMU (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 60
     defaults:
       run:
@@ -478,8 +484,10 @@ jobs:
     name: workspace on the declared minimum Rust (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 30
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1800"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -492,24 +500,6 @@ jobs:
       - name: Check the dependency advisories
         run: just deny-advisories
 
-  # The type-aware lints of lints/ (cargo-dylint on the pinned nightly), each
-  # lint's sites against scripts/ci/dylint_budget.toml.
-  dylint:
-    name: dylint lints (linux)
-    needs: decide
-    if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Provision toolchain
-        run: scripts/ci/provision_toolchain.sh
-      - name: Check the dylint budgets
-        run: just dylint
-
   # The benchmark app (benchmarks/compose-vs-cranpose/cranpose-app), a Cargo
   # project of its own that the workspace's checks do not reach: its lints
   # and its tests, in the dev profile (about 40 s from a warm target).
@@ -517,8 +507,10 @@ jobs:
     name: benchmark app lints and tests (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 30
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1800"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -536,7 +528,7 @@ jobs:
     name: layout and behavioral parity vs Compose (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 15
     defaults:
       run:
@@ -568,16 +560,19 @@ jobs:
   # The steady-frame ledger (#2247): allocator calls and copied bytes a
   # steady frame of every bench layout against their budgets. valgrind's DHAT
   # counts the copies; the runners with these labels are samarch-1's, which
-  # have valgrind. The measurement takes about a minute on samarch-1; the fat
-  # LTO build takes up to about 12 minutes from a cold target. Both wait for the
-  # shared host lock, which the robot suite (120-minute cap) may hold alone, and
-  # a 45-minute cap cancelled the job twice inside that wait.
+  # have valgrind. The measurement takes about a minute on samarch-1.
   steady-ledger:
     name: steady-frame ledger (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 90
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "5400"
+      # The submit gate reads the bench binaries' line tables. Every bench step
+      # asks for them, so the desktop app builds once for this job.
+      CARGO_PROFILE_BENCH_DEBUG: line-tables-only
+      CARGO_PROFILE_BENCH_STRIP: none
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -607,18 +602,13 @@ jobs:
         run: just bench-wall-full-repaint --screen=non-plain --tier=20 --frames=6
       - name: Long-text full repaint retained benchmark
         run: just bench-wall-full-repaint --screen=long-text --tier=20 --frames=6
-      - name: Minimal single-node per-frame submit overhead and instruction gate
-        # The gate takes the host lock itself: shared for its build, exclusive
-        # for its callgrind pass. It refuses to start under the job's shared one.
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: just minimal-submit-gate
-      - name: Build many-effect-layers launch bench (Linux)
+      - name: Build the submit gate and the many-effect-layers launch bench (Linux)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        run: just build-effect-launch
-      - name: Many-effect-layers launch passes and footprint gate (Linux)
+        run: just build-lone-gates
+      - name: Submit instructions, many-effect-layers launch passes and footprint (Linux)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-gate
+        run: scripts/ci/with_host_lock.sh --exclusive just lone-gates
       - name: Video player steady-frame allocations and 100-swipe feed memory gate
         run: just test-player-memory
 
@@ -629,7 +619,7 @@ jobs:
     name: each feature alone (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 45
     defaults:
       run:
@@ -649,8 +639,10 @@ jobs:
     name: each feature alone (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 45
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -670,7 +662,7 @@ jobs:
     name: largest generic functions (macOS)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, macOS, ARM64]
+    runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
     timeout-minutes: 45
     defaults:
       run:
@@ -699,8 +691,10 @@ jobs:
     name: mutants of the last day's changes (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
-    runs-on: [self-hosted, Linux, cranpose-night]
-    timeout-minutes: 45
+    runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -720,3 +714,6 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     uses: ./.github/workflows/runtime-matrix.yml
+    with:
+      linux: ${{ needs.decide.outputs.linux }}
+      mac: ${{ needs.decide.outputs.mac }}

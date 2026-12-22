@@ -10,6 +10,7 @@
 # diagnostics.
 #
 #   minimal_submit_gate.sh                 build, assert, measure, compare
+#   minimal_submit_gate.sh --build         build and stop
 #   minimal_submit_gate.sh --binary PATH   gate an existing bench binary
 #   minimal_submit_gate.sh --repeats N     measure N repeats and print budget lines
 #   minimal_submit_gate.sh --compare R B   compare rows file R against budget B
@@ -29,6 +30,7 @@ dir="$root/target/minimal-submit-gate"
 binary=""
 repeats=0
 skip_assert=0
+build_only=0
 
 die() {
     echo "minimal_submit_gate: $*" >&2
@@ -67,6 +69,10 @@ while [ "$#" -gt 0 ]; do
         ;;
     --skip-assert)
         skip_assert=1
+        shift
+        ;;
+    --build)
+        build_only=1
         shift
         ;;
     *)
@@ -109,30 +115,28 @@ build_bench() {
 }
 
 # A build beside the pass moves the GPU's timing, and with it the frees and
-# the instructions a frame: the pass holds the host's exclusive lock.
-exclusive() {
+# the instructions a frame: the passes run under the host's exclusive lock,
+# taken once for all of them.
+measure_alone() {
     local lock="$root/scripts/ci/with_host_lock.sh"
-    if [ "${CRANPOSE_HOST_LOCK_HELD:-}" = exclusive ]; then
-        "$@"
-    elif [ -x "$lock" ]; then
-        "$lock" --exclusive "$@"
-    else
-        "$@"
+    if [ "${CRANPOSE_HOST_LOCK_HELD:-}" = exclusive ] || [ ! -x "$lock" ]; then
+        return
     fi
+    if [ "${CRANPOSE_HOST_LOCK_HELD:-}" = shared ]; then
+        die "the callgrind pass needs the exclusive host lock: run the gate outside a shared one"
+    fi
+    exec "$lock" --exclusive "$tools/minimal_submit_gate.sh" --skip-assert \
+        --binary "$binary" --budget "$budget" --dir "$dir" --repeats "$repeats"
 }
 
 # Run modes sequentially so GPU fences do not contend across concurrent
 # Valgrind processes and force extra UploadRing staging chunks.
 run_one_callgrind_pass() {
     local out_dir=$1
-    # Checked here and not in `exclusive`, whose output goes to the mode's log.
-    if [ "${CRANPOSE_HOST_LOCK_HELD:-}" = shared ]; then
-        die "the callgrind pass needs the exclusive host lock: run the gate outside a shared one"
-    fi
     mkdir -p "$out_dir"
     local mode
     for mode in "${MODES[@]}"; do
-        if ! exclusive env CRANPOSE_BACKGROUND_PIPELINES=0 valgrind --tool=callgrind \
+        if ! env CRANPOSE_BACKGROUND_PIPELINES=0 valgrind --tool=callgrind \
             --callgrind-out-file="$out_dir/${mode}.out" \
             --collect-atstart=no --toggle-collect="*measure_minimal_frames*" \
             "$binary" --screen=minimal --mode="$mode" \
@@ -150,6 +154,9 @@ if [ -z "$binary" ]; then
 elif [ ! -x "$binary" ]; then
     die "binary is not executable: $binary"
 fi
+if [ "$build_only" -eq 1 ]; then
+    exit 0
+fi
 
 bin_basename="$(basename "$binary")"
 mkdir -p "$dir"
@@ -157,6 +164,8 @@ mkdir -p "$dir"
 if [ "$skip_assert" -eq 0 ] && [ "$repeats" -eq 0 ]; then
     "$binary" --screen=minimal --frames="$COUNTED_FRAMES" --warmup="$WARMUP_FRAMES"
 fi
+
+measure_alone
 
 if [ "$repeats" -gt 0 ]; then
     run_dirs=()

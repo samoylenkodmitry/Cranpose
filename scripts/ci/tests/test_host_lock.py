@@ -376,7 +376,10 @@ class HostLockProcesses(unittest.TestCase):
             f"while [ ! -e '{arrived}' ]; do sleep 0.02; done\necho \"end $1\" >> '{log}'\n"
         )
         robot.chmod(0o755)
-        self.env.update(CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_MEASURED_BATCH_SECS="0")
+        self.env.update(
+            CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_MEASURED_BATCH_SECS="0",
+            CRANPOSE_ROBOT_KEEP_FAILURE_RESULTS="0",
+        )
         self.env.pop("CARGO_TARGET_DIR", None)
         self.env.pop("CARGO_BUILD_TARGET", None)
         suite = self.spawn(
@@ -1232,7 +1235,7 @@ class HostLockProcesses(unittest.TestCase):
         self_locking_markers = (
             "with_host_lock.sh", "run_robot_test.sh", "just robot-linux",
             "just robot-accessibility-linux", "just perf-linux-measure", "just perf-esp32",
-            "just steady-ledger", "just minimal-submit-gate",
+            "just steady-ledger",
         )
         # They read a built bundle for about a second.
         light = ("just web-size-budget", "just wasm-feature-floor")

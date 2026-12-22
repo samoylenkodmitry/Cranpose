@@ -125,7 +125,16 @@ fn assert_deferred_until_trigger(
         return;
     }
 
-    support::wait_for_background_compiler_idle();
+    // The route before this one may leave workers that finish their last job,
+    // and the count below takes in every live worker of the process.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while background_compile_threads() > 0 {
+        assert!(
+            Instant::now() < deadline,
+            "{route_label}: the workers of the route before must end"
+        );
+        support::pause(Duration::from_millis(5));
+    }
     let off_before = pipelines_created_off_frame();
     let mut renderer = WgpuRenderer::new(&[support::TEST_FONT]);
     let (wake_tx, _wake_rx) = std::sync::mpsc::channel::<()>();

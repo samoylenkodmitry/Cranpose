@@ -19,6 +19,8 @@ cranpose-shader-passes = { workspace = true }
 naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
 
 [dev-dependencies]
-cranpose-ui-graphics = { workspace = true }
+# By path only: cranpose-ui-graphics depends on this crate, so the registry
+# cannot serve it first.
+cranpose-ui-graphics = { path = "../../cranpose-ui-graphics" }
 # The GL backend's template expansion, which the tests run the templates through.
 wgpu-hal = { package = "cranpose-wgpu-hal", path = "../../../forks/wgpu/wgpu-hal" }

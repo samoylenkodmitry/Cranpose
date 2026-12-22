@@ -228,17 +228,18 @@ skipped tests, runner failures, missing results, and unexpected test counts.
 
 ```sh
 just ios-sim
-just robot-accessibility-ios target/aarch64-apple-ios-sim/debug/CranposeDemo.app SIMULATOR_UUID /tmp/a11y-ios
+just robot-accessibility-ios target/aarch64-apple-ios-sim/debug/CranposeDemo.app /tmp/a11y-ios
 ```
 
-Select an available simulator UUID from `xcrun simctl list devices available`.
-The runner boots that simulator if necessary and installs the app. Four XCTest
-tests inspect names, traits and numeric values, activate native elements, tap
-and type through the native keyboard, and move the app to the background and
-back. All four must execute and pass with zero skips or expected failures. A
-run with a failed test repeats once, because a hosted simulator can leave a
-launch unserviced; the report keeps the failures of the first run in
-`earlier_failures`. Each run's result bundle (`results-N.xcresult`) includes
+The runner creates an iPhone 17 Pro simulator on the newest iOS runtime, in a
+device set of its own under `/Users/Shared`, and deletes it at the end. Seven
+XCTest tests inspect names, traits and numeric values, activate native elements,
+tap and type through the native keyboard, move the app to the background and
+back, and check its recovery after a loss of the GPU device. All seven must
+execute and pass with zero skips or expected failures. A
+run whose every failure is a launch left unserviced by the simulator repeats
+once, with a warning on the job and the failures in `earlier_failures`. Any other
+failure fails the robot. Each run's result bundle (`results-N.xcresult`) includes
 native hierarchy and screenshot attachments; `xcodebuild-N.log` and the
 executable hash accompany the report. `just clippy-ios` checks the shipped
 simulator feature set;

@@ -1,0 +1,36 @@
+name: Restart jobs that got no hosted machine
+
+# GitHub cancels a job that got no hosted machine for 15 minutes, so a night
+# without free Macs is red with nothing wrong in the tree. The end of a run
+# starts this workflow. So does the end of each restart, which bounds the
+# restarts by the number of the attempt and leaves no machine waiting.
+on:
+  workflow_run:
+    workflows: [Nightly, Runtime matrix]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: rerun-unacquired-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: restart the jobs that got no machine
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restart them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: scripts/ci/rerun_unacquired.sh --repo "$GITHUB_REPOSITORY" --run-id "$RUN_ID" --attempt "$ATTEMPT"

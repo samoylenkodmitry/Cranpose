@@ -244,7 +244,8 @@ fn runs_self_hosted(job: &Yaml) -> bool {
 }
 
 // A newer push replaces the older run of a pull request at once, and the older
-// run of main only while that run is young; nightly runs uncancelled.
+// run of main only once it failed or while it is young; nightly runs
+// uncancelled.
 fn overlapping_runs(
     workflows: &Workflows,
     _root: &Path,
@@ -254,15 +255,21 @@ fn overlapping_runs(
     // for a day of quick merges: a run on main finishes, the newest merge waits.
     // Without the second half, a merge seconds after another waited out the
     // whole run of a commit nobody needed.
-    const REPLACES_YOUNG: &str = "scripts/ci/cancel_young_main_runs.sh";
+    // A pull request that conflicts with main sends no event when it closes,
+    // so the push also sweeps the runs of closed ones.
     let superseded = workflows.named("cancel-superseded.yml")?;
-    let replaces = superseded
-        .jobs()
-        .any(|(_, job)| runs(job).any(|run| run.contains(REPLACES_YOUNG)));
-    if !replaces || !superseded.triggers().contains(&"push") {
-        problems.push(format!(
-            "cancel-superseded.yml: a push to main must run {REPLACES_YOUNG}"
-        ));
+    for script in [
+        "scripts/ci/cancel_young_main_runs.sh",
+        "scripts/ci/cancel_pr_runs.sh --repo \"$GITHUB_REPOSITORY\" --closed",
+    ] {
+        let runs_it = superseded
+            .jobs()
+            .any(|(_, job)| runs(job).any(|run| run.contains(script)));
+        if !runs_it || !superseded.triggers().contains(&"push") {
+            problems.push(format!(
+                "cancel-superseded.yml: a push to main must run {script}"
+            ));
+        }
     }
     const KEEPS_MAIN: &str = "${{ github.ref != 'refs/heads/main' }}";
     for (file, cancels) in [
@@ -309,8 +316,8 @@ fn overlapping_runs(
 }
 
 // The nightly's two dozen jobs once held the runners and the host lock that a
-// push waits for. They have runners of their own, and the boards of a push pass
-// a measurement that waits for the lock until it is overdue.
+// push waits for. They ask for the runners that the hour leaves to them, and the
+// boards of a push pass a measurement that waits for the lock until it is overdue.
 fn pushes_go_first(
     workflows: &Workflows,
     _root: &Path,
@@ -320,13 +327,26 @@ fn pushes_go_first(
     const FIRST: &str = "CRANPOSE_HOST_LOCK_FIRST";
     for workflow in &workflows.0 {
         let file = workflow.file.as_str();
-        let nightly = ["nightly.yml", "runtime-matrix.yml"].contains(&file);
         for (name, job) in workflow.jobs() {
             let labels = runner_labels(job);
-            if labels.contains(&"Linux") && labels.contains(&NIGHT) != nightly {
-                problems.push(format!(
-                    "{file}: {name} must ask for `{NIGHT}` if it is a job of the nightly, and only then"
-                ));
+            for (system, output) in [("Linux", "linux"), ("macOS", "mac")] {
+                let by_hour = match file {
+                    "nightly.yml" => Some(format!("${{{{ needs.decide.outputs.{output} }}}}")),
+                    "runtime-matrix.yml" => {
+                        Some(format!("${{{{ inputs.{output} || '{NIGHT}' }}}}"))
+                    }
+                    _ => None,
+                };
+                let asks = match by_hour {
+                    Some(label) => labels.contains(&label.as_str()),
+                    None => !labels.contains(&NIGHT),
+                };
+                if labels.contains(&system) && !asks {
+                    problems.push(format!(
+                        "{file}: {name} asks for a wrong {system} runner: the nightly's jobs take \
+                         those of nightly_labels.sh, and no other job takes `{NIGHT}`"
+                    ));
+                }
             }
         }
         let first = workflow.yaml["env"][FIRST].as_str() == Some("1");

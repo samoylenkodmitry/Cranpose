@@ -74,7 +74,7 @@ fn problems_after_edit(file: &str, after: &str, from: &str, to: &str) -> String 
 
 // Each edit breaks one rule: the file, the text the edit comes after, the text
 // it replaces, its replacement, and a part of the problem that names the rule.
-const EDITS: [(&str, &str, &str, &str, &str); 33] = [
+const EDITS: [(&str, &str, &str, &str, &str); 35] = [
     (
         ".github/workflows/rust.yml",
         "concurrency:",
@@ -97,18 +97,32 @@ const EDITS: [(&str, &str, &str, &str, &str); 33] = [
         "a push to main must run scripts/ci/cancel_young_main_runs.sh",
     ),
     (
+        ".github/workflows/cancel-superseded.yml",
+        "  replace-on-main:",
+        " --closed",
+        "",
+        "a push to main must run scripts/ci/cancel_pr_runs.sh",
+    ),
+    (
         ".github/workflows/nightly.yml",
         "  robot-suite:",
-        "runs-on: [self-hosted, Linux, cranpose-night]",
-        "runs-on: [self-hosted, Linux, cranpose-heavy]",
-        "nightly.yml: robot-suite must ask for `cranpose-night`",
+        "'${{ needs.decide.outputs.linux }}'",
+        "cranpose-heavy",
+        "nightly.yml: robot-suite asks for a wrong Linux runner",
+    ),
+    (
+        ".github/workflows/nightly.yml",
+        "  esp32:",
+        "'${{ needs.decide.outputs.mac }}'",
+        "cranpose-mac",
+        "nightly.yml: esp32 asks for a wrong macOS runner",
     ),
     (
         ".github/workflows/heavy-selfhosted.yml",
         "  architecture-budget:",
         "runs-on: [self-hosted, Linux, cranpose-linux]",
         "runs-on: [self-hosted, Linux, cranpose-night]",
-        "heavy-selfhosted.yml: architecture-budget must ask for `cranpose-night` if",
+        "heavy-selfhosted.yml: architecture-budget asks for a wrong Linux runner",
     ),
     (
         ".github/workflows/nightly.yml",

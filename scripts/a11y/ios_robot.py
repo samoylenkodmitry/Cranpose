@@ -1,16 +1,20 @@
 import argparse
+import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
 
 
-# The hosted runner's simulator once left a launch unserviced for 30 seconds while it showed only
-# its home screen (nightly 42557380010, 2026-11-09), which fails a test for a reason outside the
-# app. A failed run therefore repeats once, and the report keeps the first run's failures.
+# A simulator once left a launch unserviced for 30 seconds while it showed only its home screen
+# (nightly 42557380010, 2026-11-09), which fails a test for a reason outside the app. A run whose
+# every failure is that one repeats once, with a warning on the job. Any other failure is the app's.
 ATTEMPTS = 2
+UNSERVICED_LAUNCH = 'Timed out attempting to launch app'
 # The first run builds the app and the tests, which took 14.5 minutes of the former 15-minute limit
 # on the hosted runner on 2026-11-09. The second run finds them built.
 FIRST_RUN_SECONDS = 1500
@@ -30,42 +34,91 @@ PREPARE_ATTEMPTS = 3
 STEP_SECONDS = 300
 
 
-def boot(device_id):
+# The run keeps the device set, the app and the build in one folder on the internal volume. On
+# macm3 a simulator process that opens a file on the external volume, where the runners work, can
+# stop at a privacy dialog of that host.
+SCRATCH_ROOT = '/Users/Shared'
+DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro'
+
+
+class Simulator:
+    """A new iPhone on the newest iOS runtime, in a device set of its own under `folder`."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.device_set = folder / 'devices'
+        self.device = None
+
+    def simctl(self, *args, **kwargs):
+        return command('xcrun', 'simctl', '--set', str(self.device_set), *args, **kwargs)
+
+    def try_simctl(self, *args):
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            subprocess.run(['xcrun', 'simctl', '--set', str(self.device_set), *args], check=False, timeout=120)
+
+    def create(self):
+        self.device_set.mkdir(parents=True)
+        runtimes = json.loads(self.simctl('list', 'runtimes', 'available', '--json'))['runtimes']
+        runtime = max((r for r in runtimes if r['platform'] == 'iOS'),
+                      key=lambda r: [int(part) for part in r['version'].split('.')])
+        self.device = self.simctl('create', 'Cranpose robot', DEVICE_TYPE, runtime['identifier']).strip()
+
+    def delete(self):
+        if self.folder.exists():
+            self.try_simctl('delete', 'all')
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def own_simulator():
+    simulator = Simulator(
+        Path(SCRATCH_ROOT) / f"cranpose-ios-robot-{os.environ.get('RUNNER_NAME', os.getpid())}")
+    # A killed job of this runner leaves its simulator running.
+    simulator.delete()
+    try:
+        simulator.create()
+        yield simulator
+    finally:
+        simulator.delete()
+
+
+def boot(simulator):
     """Boots the simulator, unless it runs already, and waits until it is ready."""
-    devices = json.loads(command('xcrun', 'simctl', 'list', 'devices', 'available', '--json'))
-    device = next(d for group in devices['devices'].values() for d in group if d['udid'] == device_id)
-    state = device['state']
+    devices = json.loads(simulator.simctl('list', 'devices', 'available', '--json'))
+    state = next(d['state'] for group in devices['devices'].values() for d in group
+                 if d['udid'] == simulator.device)
     if state == 'Shutting Down':
-        subprocess.run(['xcrun', 'simctl', 'shutdown', device_id], check=False, timeout=120)
+        simulator.try_simctl('shutdown', simulator.device)
         state = 'Shutdown'
     if state not in ('Booted', 'Booting'):
-        command('xcrun', 'simctl', 'boot', device_id)
-    command('xcrun', 'simctl', 'bootstatus', device_id, '-b', timeout=STEP_SECONDS)
+        simulator.simctl('boot', simulator.device)
+    simulator.simctl('bootstatus', simulator.device, '-b', timeout=STEP_SECONDS)
 
 
-def prepare(device_id, app, report):
+def prepare(simulator, app, report):
     """Boots the simulator and installs the app on it."""
     for attempt in range(1, PREPARE_ATTEMPTS + 1):
         try:
-            boot(device_id)
-            command('xcrun', 'simctl', 'install', device_id, str(app), timeout=STEP_SECONDS)
+            boot(simulator)
+            simulator.simctl('install', simulator.device, str(app), timeout=STEP_SECONDS)
             report['prepare_attempts'] = attempt
             return
         except subprocess.TimeoutExpired:
             if attempt == PREPARE_ATTEMPTS:
                 raise
-            subprocess.run(['xcrun', 'simctl', 'shutdown', device_id], check=False, timeout=120)
+            simulator.try_simctl('shutdown', simulator.device)
 
 
-def run_tests(device_id, output, attempt):
+def run_tests(simulator, output, attempt):
     """Runs the XCTest suite once and returns the process result and the test summary."""
     results = output.resolve() / f'results-{attempt}.xcresult'
     with (output / f'xcodebuild-{attempt}.log').open('w') as log:
         result = subprocess.run([
             'xcodebuild', '-project', 'apps/liquid-reference/LiquidReference.xcodeproj',
             '-scheme', 'LiquidReference', '-configuration', 'Release',
-            '-destination', f'platform=iOS Simulator,id={device_id}',
-            '-derivedDataPath', 'target/accessibility-ios-tests',
+            f'-DVTSimulatorSetLocation={simulator.device_set}',
+            '-destination', f'platform=iOS Simulator,id={simulator.device}',
+            '-derivedDataPath', str(simulator.folder / 'build'),
             '-resultBundlePath', str(results), '-parallel-testing-enabled', 'NO',
             '-only-testing:LiquidReferenceTests/AccessibilityRobotTests', 'test'],
             stdout=log, stderr=subprocess.STDOUT, check=False,
@@ -116,44 +169,52 @@ def verify_recovery_log(app_log):
         )
 
 
-def read_app_log(device_id, bundle_id):
+def read_app_log(simulator, bundle_id):
     # `xcodebuild` can leave the simulator shut down once tests finish; ensure
     # it is booted before reading the persisted unified log store.
-    boot(device_id)
-    return command(
-        'xcrun', 'simctl', 'spawn', device_id, 'log', 'show', '--last', '1h', '--style', 'compact',
+    boot(simulator)
+    return simulator.simctl(
+        'spawn', simulator.device, 'log', 'show', '--last', '1h', '--style', 'compact',
         '--predicate', f'subsystem == "{bundle_id}"')
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--app', type=Path, required=True)
-    parser.add_argument('--device', required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    with own_simulator() as simulator:
+        run_robot(args, simulator)
+
+
+def run_robot(args, simulator):
     args.output.mkdir(parents=True, exist_ok=False)
     info = plistlib.loads((args.app / 'Info.plist').read_bytes())
     binary = args.app / info['CFBundleExecutable']
-    report = {'platform': 'ios-simulator', 'device': args.device, 'status': 'running',
+    report = {'platform': 'ios-simulator', 'device': simulator.device, 'status': 'running',
               'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()}
     app_log = None
     try:
-        prepare(args.device, args.app.resolve(), report)
+        app = shutil.copytree(args.app, simulator.folder / args.app.name, symlinks=True)
+        prepare(simulator, app, report)
         earlier_failures = []
         for attempt in range(1, ATTEMPTS + 1):
-            result, summary = run_tests(args.device, args.output, attempt)
+            result, summary = run_tests(simulator, args.output, attempt)
             report['summary'] = summary
             try:
                 result.check_returncode()
                 verify_summary(summary)
-                app_log = read_app_log(args.device, info['CFBundleIdentifier'])
+                app_log = read_app_log(simulator, info['CFBundleIdentifier'])
                 verify_recovery_log(app_log)
                 break
             except (subprocess.CalledProcessError, AssertionError):
-                if attempt == ATTEMPTS:
+                failures = summary.get('testFailures', [])
+                unserviced = failures and all(UNSERVICED_LAUNCH in f['failureText'] for f in failures)
+                if attempt == ATTEMPTS or not unserviced:
                     raise
-                earlier_failures.append(summary.get('testFailures', []))
+                earlier_failures.append(failures)
                 report['earlier_failures'] = earlier_failures
+                print(f'::warning title=iOS robot::the simulator left {len(failures)} launches unserviced; the run repeats')
         report['status'] = 'passed'
     except BaseException as error:
         report.update(status='failed', error=str(error))
@@ -165,7 +226,7 @@ def main():
         # The app's own log: its pipeline builds and frames it could not draw.
         try:
             if app_log is None:
-                app_log = read_app_log(args.device, info['CFBundleIdentifier'])
+                app_log = read_app_log(simulator, info['CFBundleIdentifier'])
             (args.output / 'app.log').write_text(app_log)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             report['app_log_error'] = str(error)

@@ -219,37 +219,73 @@ class IosContractTests(unittest.TestCase):
 
 
 class IosRepeatTests(unittest.TestCase):
-    """The robot's main() with each xcodebuild run replaced by a canned result."""
+    """The robot's main() against a stand-in `xcrun` that records its calls, with each xcodebuild run
+    replaced by a canned result."""
 
     FAILURE = {'failureText': 'Failed to launch io.cranpose.demo: Timed out attempting to launch app.'}
+    XCRUN = """#!/bin/sh
+echo "$*" >> "$0.calls"
+case "$*" in
+    *'list runtimes'*) cat "$0.runtimes" ;;
+    *'list devices'*) echo '{"devices": {"iOS": [{"udid": "OWN", "state": "Booted"}]}}' ;;
+    *' create '*) echo OWN ;;
+    *'log show'*) cat "$0.log" ;;
+esac
+"""
+    RUNTIMES = {'runtimes': [
+        {'platform': 'iOS', 'version': '26.5', 'identifier': 'ios-26-5'},
+        {'platform': 'iOS', 'version': '26.10', 'identifier': 'ios-26-10'},
+        {'platform': 'watchOS', 'version': '27.0', 'identifier': 'watchos-27-0'}]}
 
     def failed_summary(self):
         return dict(IosContractTests.summary(), passedTests=4, failedTests=2, result='Failed',
                     testFailures=[self.FAILURE])
 
-    @staticmethod
-    def run_main(runs):
+    def run_main(self, runs, expected=subprocess.CalledProcessError):
         """Runs main() with `runs`, each an (exit status, summary) pair, as xcodebuild's runs in order.
-        Returns the report, the number of runs that happened and the error main raised, if any."""
+        Returns the report, the number of runs that happened and the error main raised, if any. Keeps
+        the calls of `xcrun` in `self.calls`, with the folder of the run as `FOLDER`."""
         with tempfile.TemporaryDirectory() as root:
             app = Path(root) / 'Demo.app'
             app.mkdir()
             (app / 'Info.plist').write_bytes(plistlib.dumps(
                 {'CFBundleExecutable': 'Demo', 'CFBundleIdentifier': 'io.cranpose.demo'}))
             (app / 'Demo').write_bytes(b'binary')
+            xcrun = Path(root) / 'xcrun'
+            xcrun.write_text(self.XCRUN)
+            xcrun.chmod(0o755)
+            Path(f'{xcrun}.runtimes').write_text(json.dumps(self.RUNTIMES))
+            Path(f'{xcrun}.log').write_text(IosContractTests.valid_recovery_log())
+            folder = Path(root) / 'cranpose-ios-robot-mac-1'
+            (folder / 'devices').mkdir(parents=True)
+            (folder / 'left-by-a-killed-job').touch()
             output = Path(root) / 'out'
             canned = [(subprocess.CompletedProcess([], status), summary) for status, summary in runs]
-            argv = ['ios_robot.py', '--app', str(app), '--device', 'UDID', '--output', str(output)]
+            argv = ['ios_robot.py', '--app', str(app), '--output', str(output)]
+            environment = {'PATH': f"{root}:{os.environ['PATH']}", 'RUNNER_NAME': 'mac-1'}
             raised = None
-            with patch.object(sys, 'argv', argv), patch.object(ios_robot, 'boot'), \
-                    patch.object(ios_robot, 'command', return_value=IosContractTests.valid_recovery_log()), \
+            with patch.object(sys, 'argv', argv), patch.dict(os.environ, environment), \
+                    patch.object(ios_robot, 'SCRATCH_ROOT', root), \
                     patch.object(ios_robot, 'run_tests', side_effect=canned) as run_tests, \
                     contextlib.redirect_stdout(io.StringIO()):
                 try:
                     ios_robot.main()
-                except subprocess.CalledProcessError as error:
+                except expected as error:
                     raised = error
+            self.assertFalse(folder.exists())
+            self.calls = Path(f'{xcrun}.calls').read_text().replace(str(folder), 'FOLDER').splitlines()
             return json.loads((output / 'report.json').read_text()), run_tests.call_count, raised
+
+    def test_a_run_lives_in_a_simulator_of_its_own(self):
+        for status in (0, 65):
+            with self.subTest(status=status):
+                report, _, raised = self.run_main([(status, IosContractTests.summary())] * 2)
+                self.assertEqual((raised is None, report['device']), (status == 0, 'OWN'))
+                self.assertTrue(all(call.startswith('simctl --set FOLDER/devices ') for call in self.calls))
+                verbs = [call.split(' ', 3)[3] for call in self.calls]
+                self.assertEqual((verbs[0], verbs[-1]), ('delete all', 'delete all'))
+                self.assertIn(f'create Cranpose robot {ios_robot.DEVICE_TYPE} ios-26-10', verbs)
+                self.assertIn('install OWN FOLDER/Demo.app', verbs)
 
     def test_a_passing_run_is_not_repeated(self):
         report, runs, raised = self.run_main([(0, IosContractTests.summary())])
@@ -268,22 +304,31 @@ class IosRepeatTests(unittest.TestCase):
         self.assertIsInstance(raised, subprocess.CalledProcessError)
         self.assertEqual((report['status'], runs), ('failed', 2))
 
-    def test_a_run_that_exits_cleanly_with_a_skipped_test_is_repeated(self):
+    def test_a_failure_of_the_app_fails_the_robot_at_once(self):
+        blank = dict(self.failed_summary(), testFailures=[
+            self.FAILURE, {'failureText': 'XCTAssertTrue failed - The app drew no screen in 90 seconds'}])
         skipped = dict(IosContractTests.summary(), passedTests=6, skippedTests=1)
-        report, runs, raised = self.run_main([(0, skipped), (0, IosContractTests.summary())])
-        self.assertIsNone(raised)
-        self.assertEqual((report['status'], runs), ('passed', 2))
+        for status, summary in ((65, blank), (0, skipped)):
+            with self.subTest(status=status):
+                report, runs, _ = self.run_main([(status, summary), (0, IosContractTests.summary())],
+                                                expected=(subprocess.CalledProcessError, AssertionError))
+                self.assertEqual((report['status'], runs), ('failed', 1))
 
 
 class IosPrepareTests(unittest.TestCase):
     """The robot's boot and install with simctl replaced: `hangs` installs time out before one works."""
 
     @staticmethod
-    def prepare(hangs):
+    def simulator():
+        simulator = ios_robot.Simulator(Path('own'))
+        simulator.device = 'UDID'
+        return simulator
+
+    def prepare(self, hangs):
         installs = []
 
         def simctl(*args, **kwargs):
-            if args[2] == 'install':
+            if args[4] == 'install':
                 installs.append(kwargs.get('timeout'))
                 if len(installs) <= hangs:
                     raise subprocess.TimeoutExpired(list(args), kwargs.get('timeout'))
@@ -295,7 +340,7 @@ class IosPrepareTests(unittest.TestCase):
                 patch.object(ios_robot, 'command', side_effect=simctl), \
                 patch.object(ios_robot.subprocess, 'run') as shutdown:
             try:
-                ios_robot.prepare('UDID', Path('Demo.app'), report)
+                ios_robot.prepare(self.simulator(), Path('Demo.app'), report)
             except subprocess.TimeoutExpired as error:
                 raised = error
         return report, installs, boot.call_count, shutdown.call_count, raised
@@ -320,8 +365,8 @@ class IosPrepareTests(unittest.TestCase):
     def test_reading_the_app_log_boots_the_simulator_first(self):
         order = []
 
-        def fake_boot(device_id):
-            order.append(('boot', device_id))
+        def fake_boot(simulator):
+            order.append(('boot', simulator.device))
 
         def fake_command(*args, **kwargs):
             order.append(('command', args))
@@ -329,11 +374,11 @@ class IosPrepareTests(unittest.TestCase):
 
         with patch.object(ios_robot, 'boot', side_effect=fake_boot), \
                 patch.object(ios_robot, 'command', side_effect=fake_command):
-            result = ios_robot.read_app_log('UDID', 'io.cranpose.demo')
+            result = ios_robot.read_app_log(self.simulator(), 'io.cranpose.demo')
         self.assertEqual(result, 'log output')
         self.assertEqual(order[0], ('boot', 'UDID'))
         self.assertEqual(order[1][0], 'command')
-        self.assertEqual(order[1][1][:4], ('xcrun', 'simctl', 'spawn', 'UDID'))
+        self.assertEqual(order[1][1][4:6], ('spawn', 'UDID'))
 
     def test_boot_handles_shutting_down_and_booting_states(self):
         for state, expect_shutdown, expect_boot in [
@@ -346,17 +391,17 @@ class IosPrepareTests(unittest.TestCase):
 
                 def fake_command(*args, **kwargs):
                     calls.append(args)
-                    if args[:3] == ('xcrun', 'simctl', 'list'):
+                    if args[4] == 'list':
                         return json.dumps({'devices': {'iOS': [{'udid': 'UDID', 'state': state}]}})
                     return ''
 
                 with patch.object(ios_robot, 'command', side_effect=fake_command), \
                         patch.object(ios_robot.subprocess, 'run') as shutdown:
-                    ios_robot.boot('UDID')
+                    ios_robot.boot(self.simulator())
                 self.assertEqual(shutdown.call_count, int(expect_shutdown))
-                boot_calls = [c for c in calls if c[:3] == ('xcrun', 'simctl', 'boot')]
+                boot_calls = [c for c in calls if c[4] == 'boot']
                 self.assertEqual(len(boot_calls), int(expect_boot))
-                self.assertEqual(calls[-1][:4], ('xcrun', 'simctl', 'bootstatus', 'UDID'))
+                self.assertEqual(calls[-1][4:6], ('bootstatus', 'UDID'))
 
 
 class WebDriverSessionTests(unittest.TestCase):
