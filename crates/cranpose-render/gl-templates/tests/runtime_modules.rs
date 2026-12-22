@@ -71,9 +71,9 @@ fn runtime_modules_generate_webgl_templates_and_exact_first_screen_glsl() {
     }
 
     let stages = "\
-LIQUID_GLASS|fullscreen_vs|effect_fs|GLASS_INTERIOR_GUARD=1,GLASS_TAIL_OFF=1
-LIQUID_VIBRANCY|fullscreen_vs|effect_fs|VIBRANCY_MASK=1
-LIQUID_CONTROL_CONTENT|fullscreen_vs|effect_fs|CONTROL_FOREGROUND=0
+1x1|app|LIQUID_GLASS|fullscreen_vs|effect_fs|GLASS_INTERIOR_GUARD=1,GLASS_TAIL_OFF=1
+1x1|app|LIQUID_VIBRANCY|fullscreen_vs|effect_fs|VIBRANCY_MASK=1
+1x1|app|LIQUID_CONTROL_CONTENT|fullscreen_vs|effect_fs|CONTROL_FOREGROUND=0
 ";
     let exact = first_screen_glsl(&RUNTIME_MODULES, SOURCES_KEY, stages)
         .expect("exact first_screen_glsl for runtime shaders");

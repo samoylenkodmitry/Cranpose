@@ -5,10 +5,14 @@
 //!
 //! The file is UTF-8 text made of fields, each its length in bytes in
 //! decimal, a colon, then its bytes. Its first field is
-//! `cranpose-first-screen-glsl/1/` and the key of the framework shaders it
+//! `cranpose-first-screen-glsl/2/` and the key of the framework shaders it
 //! was written from (`cranpose_ui_graphics::framework_shaders::SOURCES_KEY`),
-//! its second the number of programs. Each program then has its line as
-//! listed, then its vertex stage and its fragment stage, each as: the GLSL;
+//! its second the `id` of the canvas the page drew to, empty where the page
+//! named none or the runs named several, its third the number of programs.
+//! Each program then has its line, `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
+//! then the sizes of the canvases it drew a first screen to, `WIDTHxHEIGHT`
+//! in pixels apart by spaces, then its vertex stage and its fragment stage,
+//! each as: the GLSL;
 //! the number of blocks, then each block's name, `1` for storage or `0`,
 //! group and binding; the number of textures, then each texture's name,
 //! storage, group, binding, `1` and the sampler's group and binding or `0`
@@ -22,25 +26,42 @@ use naga::{Module, back::PipelineConstants, valid};
 use crate::Generated;
 
 /// The file of the exact GLSL of each stage listed in `stages`, one line a
-/// program: `MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`, the name of a module of
-/// `modules`, its entry points and the pipeline's constants. `sources_key` is
-/// the key of the shaders `modules` holds: a page whose shaders differ
-/// refuses the file.
+/// program of a run: `WIDTHxHEIGHT|CANVAS|MODULE|VERTEX|FRAGMENT|NAME=VALUE,...`,
+/// the size in pixels and the `id` of the canvas the run drew to, the name of
+/// a module of `modules`, its entry points and the pipeline's constants.
+/// `sources_key` is the key of the shaders `modules` holds: a page whose
+/// shaders differ refuses the file.
 pub fn first_screen_glsl(
     modules: &[(&str, &str)],
     sources_key: u64,
     stages: &str,
 ) -> Result<String, String> {
-    let listed: BTreeSet<&str> = stages
+    let mut listed: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut canvases = BTreeSet::new();
+    for line in stages
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .collect();
+    {
+        let mut fields = line.splitn(3, '|');
+        let (Some(size), Some(canvas), Some(program)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(format!("not a stage line: {line}"));
+        };
+        listed.entry(program).or_default().insert(size);
+        canvases.insert(canvas);
+    }
+    let canvas = match canvases.first() {
+        Some(canvas) if canvases.len() == 1 => canvas,
+        _ => "",
+    };
     let mut parsed: BTreeMap<&str, (Module, valid::ModuleInfo)> = BTreeMap::new();
     let mut file = Fields::default();
-    file.text(&format!("cranpose-first-screen-glsl/1/{sources_key}"));
+    file.text(&format!("cranpose-first-screen-glsl/2/{sources_key}"));
+    file.text(canvas);
     file.number(listed.len());
-    for line in listed {
+    for (line, sizes) in listed {
         let [name, vertex, fragment, constants] = line.split('|').collect::<Vec<_>>()[..] else {
             return Err(format!("not a stage line: {line}"));
         };
@@ -57,6 +78,7 @@ pub fn first_screen_glsl(
         let (module, info) = &parsed[name];
         let values = pipeline_constants(constants)?;
         file.text(line);
+        file.text(&sizes.into_iter().collect::<Vec<_>>().join(" "));
         for (entry, stage) in [
             (vertex, naga::ShaderStage::Vertex),
             (fragment, naga::ShaderStage::Fragment),

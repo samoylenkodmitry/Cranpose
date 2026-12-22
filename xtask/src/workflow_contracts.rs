@@ -52,7 +52,7 @@ pub(crate) fn problems(root: &Path) -> Result<Vec<String>, String> {
     let workflows = Workflows::load(&root.join(WORKFLOWS))?;
     let checks: [Check; 13] = [
         overlapping_runs,
-        night_runners,
+        pushes_go_first,
         fsmonitor,
         publish_checkout,
         release_trigger,
@@ -308,14 +308,16 @@ fn overlapping_runs(
     Ok(())
 }
 
-// The nightly's nine Linux jobs once held every runner that a push waits for.
-// They ask for runners of their own, and no other board does.
-fn night_runners(
+// The nightly's two dozen jobs once held the runners and the host lock that a
+// push waits for. They have runners of their own, and the boards of a push pass
+// a measurement that waits for the lock until it is overdue.
+fn pushes_go_first(
     workflows: &Workflows,
     _root: &Path,
     problems: &mut Vec<String>,
 ) -> Result<(), String> {
     const NIGHT: &str = "cranpose-night";
+    const FIRST: &str = "CRANPOSE_HOST_LOCK_FIRST";
     for workflow in &workflows.0 {
         let file = workflow.file.as_str();
         let nightly = ["nightly.yml", "runtime-matrix.yml"].contains(&file);
@@ -326,6 +328,12 @@ fn night_runners(
                     "{file}: {name} must ask for `{NIGHT}` if it is a job of the nightly, and only then"
                 ));
             }
+        }
+        let first = workflow.yaml["env"][FIRST].as_str() == Some("1");
+        if first != ["rust.yml", "heavy-selfhosted.yml"].contains(&file) {
+            problems.push(format!(
+                "{file}: rust.yml and heavy-selfhosted.yml, and no other board, set {FIRST}: \"1\""
+            ));
         }
     }
     Ok(())
