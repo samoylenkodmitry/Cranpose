@@ -23,6 +23,7 @@ CHECKS = {
     'effect-launch-webgpu': ('scripts/a11y/tests/effect-launch-web.mjs', ['webgpu'], 240),
     'effect-launch-webgl': ('scripts/a11y/tests/effect-launch-web.mjs', ['gl'], 240),
     'gauntlet-programs': ('scripts/a11y/tests/gauntlet-programs.mjs', [], 300),
+    'first-picture-code': ('scripts/a11y/tests/first-picture-code.mjs', ['scripts/perf/first_picture_code_budget.txt'], 60),
 }
 
 

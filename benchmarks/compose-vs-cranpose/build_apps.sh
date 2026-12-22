@@ -11,6 +11,8 @@
 #                                linux.py run it as `cranpose-release`
 #   build_apps.sh browser DIR    every app that targets the browser, as DIR/APP/index.html
 #                                with DIR/versions.json naming their versions
+#   build_apps.sh cranpose-page DIR
+#                                Cranpose's page alone, as DIR/index.html
 #   build_apps.sh linux          on Linux, every desktop app that builds there, where
 #                                linux.py runs them, with linux-versions.json naming
 #                                their versions and linux-unbuilt.txt why each other
@@ -36,7 +38,7 @@ if [ -d /media/data/ci-cache/gauntlet ]; then
     default_cache=/media/data/ci-cache/gauntlet
 fi
 cache=${PERF_BUILD_CACHE:-$default_cache}
-mode=${1:?usage: build_apps.sh desktop | android DIR | release TAG | browser DIR | linux}
+mode=${1:?usage: build_apps.sh desktop | android DIR | release TAG | browser DIR | cranpose-page DIR | linux}
 mkdir -p "$cache"
 
 export PATH="$cache/flutter/bin:$HOME/flutter/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
@@ -229,8 +231,12 @@ wasm_page() {
 # --browser), while WebGL records tier 8 on both viewports so clip-superset
 # reuse covers every gauntlet tier (1..16) with one shared GLSL set. A
 # recording that fails leaves the first build.
+# Its app reads the whole workspace, which moves every night, so no earlier
+# build stands in for it.
 cranpose_page() {
-    wasm_page cranpose cranpose-app "$@"
+    step cranpose-web
+    rust_target cranpose-app
+    wasm_page cranpose cranpose-app --no-default-features --features web,renderer-wgpu
     local recorded=$here/cranpose-app/target/first-screen
     local node
     node=$(command -v node || echo /opt/homebrew/bin/node)
@@ -439,10 +445,7 @@ browser)
     mkdir -p "$out" "$dist"
     prepare_sdks
     tools=$(toolchains)
-    # Cranpose's app reads the whole workspace, which moves every night.
-    step cranpose-web
-    rust_target cranpose-app
-    cranpose_page --no-default-features --features web,renderer-wgpu
+    cranpose_page
     # egui's shell on WebGL2, as on the phone's OpenGL ES.
     rust_target egui-app
     build egui-browser browser-dist/egui egui-app perf-data fonts -- \
@@ -475,6 +478,11 @@ browser)
         attempt web bash -c "cd '$here/web-app' && npm ci --ignore-scripts --no-audit --no-fund && npx tsc -p tsconfig.json && rm -rf '$dist/web' && mkdir -p '$dist/web/fonts' && cp -R www/. '$dist/web/' && cp '$here/fonts/'*.ttf '$dist/web/fonts/'"
     ditto "$dist" "$out"
     python3 "$here/versions.py" write "$out/versions.json" --platform browser
+    ;;
+cranpose-page)
+    out=${2:?usage: build_apps.sh cranpose-page DIR}
+    cranpose_page
+    copy "$here/browser-dist/cranpose" "$out"
     ;;
 release)
     repo_root=$(git -C "$here" rev-parse --show-toplevel)
