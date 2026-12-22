@@ -27,6 +27,9 @@ where
     ) -> Self {
         let mut shell = Self::assemble(renderer, root_key, build, buffer_size, viewport, scale);
         shell.run_initial_frame();
+        for surface in &mut shell.surfaces {
+            surface.renderer.flush_pending_recorded_shaders();
+        }
         shell
     }
 
@@ -98,6 +101,7 @@ where
                 log::error!("initial render failed: {err}");
             }
         });
+        renderer.flush_pending_recorded_shaders();
         renderer.scene_mut().clear();
         let app = ShellApp {
             app_context,

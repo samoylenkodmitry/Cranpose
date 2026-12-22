@@ -1725,6 +1725,7 @@ dependencies = [
 name = "cranpose-shader-precompile"
 version = "0.32.0"
 dependencies = [
+ "cranpose-gl-templates",
  "cranpose-naga",
  "cranpose-shader-passes",
  "cranpose-ui-graphics",
@@ -1794,7 +1795,6 @@ dependencies = [
  "cranpose-animation",
  "cranpose-core",
  "cranpose-foundation",
- "cranpose-gl-templates",
  "cranpose-localization",
  "cranpose-macros",
  "cranpose-text",
@@ -1819,6 +1819,7 @@ version = "0.32.0"
 dependencies = [
  "arrayvec",
  "bytemuck",
+ "cranpose-gl-templates",
  "cursor-icon",
  "foldhash",
  "portable-atomic",

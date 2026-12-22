@@ -24,7 +24,7 @@ if node "$REPO_ROOT/scripts/web/record_first_screen.mjs" "$SITE_DIR" "$ENTRY_HTM
     node "$REPO_ROOT/scripts/web/embed_first_screen.mjs" \
         "$PKG_DIR" \
         "$RECORDED_DIR/first_screen_pipelines.bin"
-    cargo run -q --manifest-path "$REPO_ROOT/Cargo.toml" -p cranpose-gl-templates \
+    cargo run -q --manifest-path "$REPO_ROOT/Cargo.toml" -p cranpose-shader-precompile \
         --bin cranpose-first-screen-glsl -- \
         "$RECORDED_DIR/first_screen_stages.txt" "$GLSL_OUT"
 else

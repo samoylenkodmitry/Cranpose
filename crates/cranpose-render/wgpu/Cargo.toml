@@ -36,7 +36,6 @@ gl-templates = [
     "dep:cranpose-gl-templates",
     "dep:cranpose-ui-graphics",
     "cranpose-ui-graphics/web-gpu-shaders",
-    "cranpose-ui/gl-templates",
 ]
 # Embed the framework fallback font (~1.3 MiB) used when the app provides no fonts.
 embedded-default-font = ["cranpose-render-common/embedded-default-font"]

@@ -353,6 +353,10 @@ pub trait Renderer {
     /// beside its scene's. AppShell calls it at rest, when no frame waits.
     fn trim(&mut self) {}
 
+    /// Builds any pending recorded runtime shader pipelines whose built-in WGSL
+    /// sources registered during composition.
+    fn flush_pending_recorded_shaders(&mut self) {}
+
     /// Takes in the fonts installed since the renderer last looked (see
     /// `installed_fonts::install_font_file`). A renderer that installed the
     /// app's text measurer installs one with the new faces, so text lays out

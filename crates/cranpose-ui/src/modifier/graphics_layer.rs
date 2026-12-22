@@ -32,10 +32,8 @@ fn backdrop_gradient_blur_layer(
     let start_px = start_radius.to_px(density).max(Px::ZERO);
     let end_px = end_radius.to_px(density).max(Px::ZERO);
     GraphicsLayer {
-        backdrop_effect: (start_px.0 > 0.0 || end_px.0 > 0.0).then(|| {
-            crate::web_shaders::register_gradient_blur();
-            gradient_blur_effect(start_px.0, end_px.0, direction, profile)
-        }),
+        backdrop_effect: (start_px.0 > 0.0 || end_px.0 > 0.0)
+            .then(|| gradient_blur_effect(start_px.0, end_px.0, direction, profile)),
         shape: LayerShape::Rectangle,
         clip: true,
         ..Default::default()
@@ -567,7 +565,6 @@ impl Modifier {
         area_height: f32,
         spec: GradientCutMaskSpec,
     ) -> Self {
-        crate::web_shaders::register_gradient_cut_mask();
         let layer = GraphicsLayer {
             render_effect: Some(gradient_cut_mask_effect(&spec, area_width, area_height)),
             ..Default::default()
@@ -591,7 +588,6 @@ impl Modifier {
         if !has_radius && !has_feather {
             return self;
         }
-        crate::web_shaders::register_rounded_alpha_mask();
         let layer = GraphicsLayer {
             render_effect: Some(rounded_alpha_mask_effect(
                 area_width,
@@ -614,7 +610,6 @@ impl Modifier {
         area_height: f32,
         spec: GradientFadeMaskSpec,
     ) -> Self {
-        crate::web_shaders::register_gradient_fade_dst_out();
         let layer = GraphicsLayer {
             render_effect: Some(gradient_fade_dst_out_effect(&spec, area_width, area_height)),
             ..Default::default()

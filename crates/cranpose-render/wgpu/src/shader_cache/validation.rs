@@ -13,9 +13,11 @@ pub(super) fn declared_override(text: &'static str, name: &str) -> Option<&'stat
 
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
 fn convert_registered_gl_templates(
-    templates: &'static [cranpose_ui_graphics::RuntimeGlslTemplate],
+    templates: &'static [cranpose_ui_graphics::runtime_shader_registry::RuntimeGlslTemplate],
 ) -> &'static [wgpu::hal::GlslTemplate] {
-    use cranpose_ui_graphics::{RuntimeGlslBinding, RuntimeGlslMacroKind, RuntimeGlslStage};
+    use cranpose_ui_graphics::runtime_shader_registry::{
+        RuntimeGlslBinding, RuntimeGlslMacroKind, RuntimeGlslStage,
+    };
     use wgpu::hal;
 
     let binding = |b: RuntimeGlslBinding| naga::ResourceBinding {
@@ -83,7 +85,8 @@ fn webgl_builtin_runtime_templates(
 ) -> Option<(&'static str, &'static [wgpu::hal::GlslTemplate])> {
     use std::sync::{Mutex, OnceLock, PoisonError};
 
-    use cranpose_ui_graphics::framework_shaders::GPU_TEXT_BRUSH_EFFECT_IDENTITY;
+    const GPU_TEXT_BRUSH_EFFECT_IDENTITY: (u64, usize) =
+        cranpose_ui_graphics::framework_shaders::runtime_module_identity("GPU_TEXT_BRUSH_EFFECT");
 
     if (source_hash, source_len) == GPU_TEXT_BRUSH_EFFECT_IDENTITY {
         return Some((
@@ -105,7 +108,10 @@ fn webgl_builtin_runtime_templates(
         return Some(hit);
     }
     let (name, raw) =
-        cranpose_ui_graphics::lookup_registered_gl_templates(source_hash, source_len)?;
+        cranpose_ui_graphics::runtime_shader_registry::lookup_registered_gl_templates(
+            source_hash,
+            source_len,
+        )?;
     let converted = (name, convert_registered_gl_templates(raw));
     let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
     let entry = *guard.entry((source_hash, source_len)).or_insert(converted);
@@ -148,11 +154,19 @@ pub(super) fn create_runtime_shader_module(
         });
     }
     #[cfg(target_arch = "wasm32")]
-    if let Some(builtin_name) =
-        cranpose_ui_graphics::framework_shaders::runtime_module_name(source_hash, source.len())
-    {
+    if let Some(builtin_name) = cranpose_ui_graphics::framework_shaders::runtime_module_name(
+        source_hash,
+        Some(source.len()),
+    ) {
+        #[cfg(feature = "gl-templates")]
+        let builtin_gl_name = (backend == wgpu::Backend::Gl).then(|| {
+            log::warn!(
+                "[runtime-shader-fallback] built-in {builtin_name} fell back to WGSL on WebGL"
+            );
+            builtin_name
+        });
         #[cfg(not(feature = "gl-templates"))]
-        drop(builtin_name);
+        let _ = builtin_name;
         crate::render::pipeline_builds::record_runtime_module_fallback();
         return Some(RuntimeShaderModule {
             module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -161,7 +175,7 @@ pub(super) fn create_runtime_shader_module(
             }),
             facts: ModuleFacts::UNKNOWN,
             #[cfg(feature = "gl-templates")]
-            builtin_gl_name: Some(builtin_name),
+            builtin_gl_name,
         });
     }
     let (parsed, info, facts) = match validate_runtime_shader_with_info(source, backend) {

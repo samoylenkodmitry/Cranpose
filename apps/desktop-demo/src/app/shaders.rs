@@ -2039,16 +2039,15 @@ fn EffectPreviewCard(
             .padding(8.0),
         BoxSpec::default(),
         move || {
+            let effect_for_layer = effect.clone();
             Box(
                 Modifier::empty()
                     .size_points(preview_w, preview_h)
-                    .graphics_layer({
-                        let effect_for_layer = effect.clone();
-                        move || GraphicsLayer {
-                            render_effect: effect_for_layer.clone(),
-                            ..Default::default()
-                        }
+                    .graphics_layer(move || GraphicsLayer {
+                        render_effect: effect_for_layer.clone(),
+                        ..Default::default()
                     })
+                    .clip_to_bounds()
                     .rounded_corners(12.0),
                 BoxSpec::default(),
                 {

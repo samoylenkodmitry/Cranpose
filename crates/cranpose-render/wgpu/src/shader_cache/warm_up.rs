@@ -19,6 +19,19 @@ impl ShaderPipelineCache {
         records: &[&ShaderPipelineRecord],
         sources: &[&'static str],
     ) {
+        self.build_first_screen_matched(records, sources);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.seen_source_count = cranpose_ui_graphics::runtime_shader_registry::registered_runtime_shader_source_count();
+            retain_unbuilt_records(&mut self.pending_first_screen, &self.pipelines, records);
+        }
+    }
+
+    fn build_first_screen_matched(
+        &mut self,
+        records: &[&ShaderPipelineRecord],
+        sources: &[&'static str],
+    ) {
         for (key, constants) in self.decode_recorded_sources_slice(records, sources) {
             if self.pipelines.contains_key(&key) {
                 continue;
@@ -30,6 +43,33 @@ impl ShaderPipelineCache {
         #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
         if self.factory.backend == wgpu::Backend::Gl && self.forced_hash == 0 {
             self.build_first_screen_webgl_exact(records);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn flush_pending_recorded(&mut self, sources: &[&'static str]) {
+        if self.pending_first_screen.is_empty() && self.pending_recorded.is_empty() {
+            return;
+        }
+        let count =
+            cranpose_ui_graphics::runtime_shader_registry::registered_runtime_shader_source_count();
+        if count == self.seen_source_count {
+            return;
+        }
+        self.seen_source_count = count;
+        if !self.pending_first_screen.is_empty() {
+            let pending = std::mem::take(&mut self.pending_first_screen);
+            let refs: Vec<&ShaderPipelineRecord> = pending.iter().collect();
+            self.build_first_screen_matched(&refs, sources);
+            self.pending_first_screen = filter_unbuilt_records(pending, &self.pipelines);
+        }
+        if !self.pending_recorded.is_empty() {
+            let pending = std::mem::take(&mut self.pending_recorded);
+            let refs: Vec<&ShaderPipelineRecord> = pending.iter().collect();
+            for (key, constants) in self.decode_records_slice(&refs, sources) {
+                self.queue_warm_up(key, constants);
+            }
+            self.pending_recorded = filter_unbuilt_records(pending, &self.pipelines);
         }
     }
 
@@ -45,7 +85,7 @@ impl ShaderPipelineCache {
                 continue;
             }
             let Some(name) =
-                cranpose_ui_graphics::framework_shaders::runtime_module_name_by_hash(record.source)
+                cranpose_ui_graphics::framework_shaders::runtime_module_name(record.source, None)
             else {
                 continue;
             };
@@ -106,6 +146,11 @@ impl ShaderPipelineCache {
     ) {
         for (key, constants) in self.decode_records_slice(records, sources) {
             self.queue_warm_up(key, constants);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.seen_source_count = cranpose_ui_graphics::runtime_shader_registry::registered_runtime_shader_source_count();
+            retain_unbuilt_records(&mut self.pending_recorded, &self.pipelines, records);
         }
     }
 
@@ -197,4 +242,41 @@ impl ShaderPipelineCache {
             self.queue_warm_up(key, constants);
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn record_pipeline_key(record: &ShaderPipelineRecord) -> super::PipelineKey {
+    super::PipelineKey {
+        source: record.source,
+        overrides: record.overrides,
+        forced: 0,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn retain_unbuilt_records(
+    pending: &mut Vec<ShaderPipelineRecord>,
+    built: &cranpose_ui_graphics::FxHashMap<super::PipelineKey, super::PipelineSlot>,
+    records: &[&ShaderPipelineRecord],
+) {
+    for &record in records {
+        if !built.contains_key(&record_pipeline_key(record))
+            && !pending.iter().any(|existing| {
+                existing.source == record.source && existing.overrides == record.overrides
+            })
+        {
+            pending.push(record.clone());
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn filter_unbuilt_records(
+    pending: Vec<ShaderPipelineRecord>,
+    built: &cranpose_ui_graphics::FxHashMap<super::PipelineKey, super::PipelineSlot>,
+) -> Vec<ShaderPipelineRecord> {
+    pending
+        .into_iter()
+        .filter(|record| !built.contains_key(&record_pipeline_key(record)))
+        .collect()
 }

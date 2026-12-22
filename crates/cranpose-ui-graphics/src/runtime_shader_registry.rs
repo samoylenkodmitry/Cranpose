@@ -1,10 +1,5 @@
-//! Gate-by-use registry for built-in runtime shader sources, WebGPU
+//! Internal gate-by-use registry for built-in runtime shader sources, WebGPU
 //! pre-folded variants, and WebGL GLSL templates.
-//!
-//! Higher-level crates (`cranpose-ui`, `cranpose-liquid`) register their own
-//! built-in runtime shader accelerators on first construction so applications
-//! that never construct an effect dead-strip its WGSL, pre-folded WebGPU WGSL,
-//! and WebGL GLSL templates under LTO.
 
 use std::sync::{
     Mutex, PoisonError,
@@ -12,6 +7,15 @@ use std::sync::{
 };
 
 use crate::PrecompiledShader;
+
+#[cfg(all(target_arch = "wasm32", feature = "web-gpu-shaders"))]
+mod gl_templates {
+    #![allow(
+        dead_code,
+        reason = "each shader static is linked only if its effect constructor is used"
+    )]
+    include!(concat!(env!("OUT_DIR"), "/ui_graphics_gl_templates.rs"));
+}
 
 /// Shader stage of a [`RuntimeGlslTemplate`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,10 +84,6 @@ pub struct RuntimeGlslTexture {
 }
 
 /// Renderer-agnostic static description of one WebGL2 GLSL stage template.
-///
-/// Mirrors `wgpu::hal::GlslTemplate` in pure data so crates above
-/// `cranpose-ui-graphics` can ship per-shader templates without depending on
-/// `wgpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RuntimeGlslTemplate {
     /// WGSL entry-point identifier.
@@ -124,9 +124,6 @@ static GL_TEMPLATES: Mutex<Vec<RegisteredGlTemplates>> = Mutex::new(Vec::new());
 static GL_TEMPLATE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Runs `register` only when a web GPU renderer (`web-gpu-shaders`) is linked.
-///
-/// Native and CPU-only web builds compile this call away completely so
-/// build-time WebGL/WebGPU shader tables are never retained in those binaries.
 #[inline]
 pub fn register_web_gpu_shader(register: impl FnOnce()) {
     #[cfg(feature = "web-gpu-shaders")]
@@ -135,8 +132,7 @@ pub fn register_web_gpu_shader(register: impl FnOnce()) {
     drop(register);
 }
 
-/// Registers a built-in runtime shader WGSL source so recorded pipeline
-/// warm-ups can rebuild pipelines for shaders this application actually uses.
+/// Registers a built-in runtime shader WGSL source for warm-up and pending first-screen flushes.
 pub fn register_runtime_shader_source(source: &'static str) {
     let mut sources = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
     if !sources.iter().any(|existing| {
@@ -145,6 +141,12 @@ pub fn register_runtime_shader_source(source: &'static str) {
         sources.push(source);
         SOURCE_COUNT.store(sources.len(), Ordering::Release);
     }
+}
+
+/// Returns the number of registered built-in runtime shader WGSL sources.
+#[inline]
+pub fn registered_runtime_shader_source_count() -> usize {
+    SOURCE_COUNT.load(Ordering::Acquire)
 }
 
 /// Returns all built-in runtime shader WGSL sources registered so far.
@@ -158,8 +160,7 @@ pub fn registered_runtime_shader_sources() -> Vec<&'static str> {
         .clone()
 }
 
-/// Registers a precompiled runtime shader provider (for example build-time
-/// pre-folded WebGPU Liquid Glass presets).
+/// Registers a precompiled runtime shader provider (such as pre-folded WebGPU presets).
 pub fn register_runtime_precompiled_provider(provider: PrecompiledVariantProvider) {
     let mut providers = PRECOMPILED_PROVIDERS
         .lock()
@@ -173,8 +174,7 @@ pub fn register_runtime_precompiled_provider(provider: PrecompiledVariantProvide
     }
 }
 
-/// Looks up `(source_hash, overrides_hash)` across all registered precompiled
-/// shader providers.
+/// Looks up `(source_hash, overrides_hash)` across all registered precompiled shader providers.
 pub fn lookup_registered_precompiled(
     source_hash: u64,
     overrides_hash: u64,
@@ -194,8 +194,7 @@ pub fn lookup_registered_precompiled(
     None
 }
 
-/// Registers build-time WebGL GLSL templates for one built-in runtime shader
-/// identified by `(source_hash, source_len)`.
+/// Registers build-time WebGL GLSL templates for one built-in runtime shader.
 pub fn register_runtime_gl_templates(
     name: &'static str,
     source_hash: u64,
@@ -229,6 +228,57 @@ pub fn lookup_registered_gl_templates(
     list.iter()
         .find(|entry| entry.source_hash == source_hash && entry.source_len == source_len)
         .map(|entry| (entry.name, entry.templates))
+}
+
+macro_rules! register_graphics_builtin_once {
+    ($name:literal, $wgsl:expr, $tmpl:ident) => {{
+        #[cfg(target_arch = "wasm32")]
+        {
+            static REGISTERED: std::sync::Once = std::sync::Once::new();
+            REGISTERED.call_once(|| {
+                #[cfg(feature = "web-gpu-shaders")]
+                {
+                    let (hash, len) =
+                        const { crate::framework_shaders::runtime_module_identity($name) };
+                    register_runtime_gl_templates($name, hash, len, gl_templates::$tmpl);
+                }
+                register_runtime_shader_source($wgsl);
+            });
+        }
+    }};
+}
+
+/// Registers `LIQUID_GLASS_WGSL` and its WebGL GLSL templates once on `wasm32`.
+pub fn register_liquid_glass_shader() {
+    register_graphics_builtin_once!("LIQUID_GLASS", crate::LIQUID_GLASS_WGSL, LIQUID_GLASS);
+}
+
+pub(crate) fn register_gradient_blur_shader() {
+    register_graphics_builtin_once!("GRADIENT_BLUR", crate::GRADIENT_BLUR_WGSL, GRADIENT_BLUR);
+}
+
+pub(crate) fn register_gradient_cut_mask_shader() {
+    register_graphics_builtin_once!(
+        "GRADIENT_CUT_MASK",
+        crate::GRADIENT_CUT_MASK_WGSL,
+        GRADIENT_CUT_MASK
+    );
+}
+
+pub(crate) fn register_rounded_alpha_mask_shader() {
+    register_graphics_builtin_once!(
+        "ROUNDED_ALPHA_MASK",
+        crate::ROUNDED_ALPHA_MASK_WGSL,
+        ROUNDED_ALPHA_MASK
+    );
+}
+
+pub(crate) fn register_gradient_fade_dst_out_shader() {
+    register_graphics_builtin_once!(
+        "GRADIENT_FADE_DST_OUT",
+        crate::GRADIENT_FADE_DST_OUT_WGSL,
+        GRADIENT_FADE_DST_OUT
+    );
 }
 
 #[cfg(test)]

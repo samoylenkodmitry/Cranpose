@@ -116,7 +116,6 @@ mod thread_state;
 mod two_dimensional_focus_search;
 mod ui_strings;
 mod unhandled_keys;
-mod web_shaders;
 pub mod widgets;
 mod word_boundaries;
 pub mod zoom;

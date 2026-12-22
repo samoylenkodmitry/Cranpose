@@ -99,6 +99,10 @@ impl Renderer for WebRenderer {
         delegate_renderer!(self, r => r.trim());
     }
 
+    fn flush_pending_recorded_shaders(&mut self) {
+        delegate_renderer!(self, r => r.flush_pending_recorded_shaders());
+    }
+
     fn apply_installed_fonts(&mut self, app_context: &cranpose_ui::AppContext) {
         delegate_renderer!(self, r => r.apply_installed_fonts(app_context));
     }

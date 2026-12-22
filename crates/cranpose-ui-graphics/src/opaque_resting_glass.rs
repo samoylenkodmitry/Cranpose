@@ -1,6 +1,6 @@
 use crate::{
     GLASS_ACTIVITY_UNIFORM, GLASS_FOREGROUND_CONTENT_UNIFORM, GLASS_RESTING_TINT_UNIFORM,
-    RenderEffect, RuntimeShader, framework_shaders::LIQUID_GLASS_IDENTITY,
+    RenderEffect, RuntimeShader, framework_shaders::runtime_module_identity,
 };
 
 const CONTENT_MASK_UNIFORM: usize = 112;
@@ -18,7 +18,7 @@ pub(crate) fn matches_shader_identity(shader: &RuntimeShader, (hash, len): (u64,
 
 /// Reports whether `shader` uses the built-in liquid-glass WGSL program.
 pub fn is_liquid_glass_shader(shader: &RuntimeShader) -> bool {
-    matches_shader_identity(shader, LIQUID_GLASS_IDENTITY)
+    matches_shader_identity(shader, const { runtime_module_identity("LIQUID_GLASS") })
 }
 
 /// Reports whether `shader` is the built-in liquid-glass content mask. It scales

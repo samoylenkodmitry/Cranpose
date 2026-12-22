@@ -1803,6 +1803,7 @@ fn cached_glass_layers<T: Clone>(
     separate_content: bool,
     assemble: impl Fn(GraphicsLayer) -> T,
 ) -> impl Fn(f32, GlassDynamics) -> T {
+    crate::web_shaders::register_liquid_glass();
     let cached = RefCell::new(None::<CachedGlassLayer<T>>);
     move |density, dynamics| {
         let direction = glass_light_direction();

@@ -24,80 +24,84 @@ mod webgpu_folded {
 fn register_shader_template(
     name: &'static str,
     (hash, len): (u64, usize),
-    templates: &'static [cranpose_ui_graphics::RuntimeGlslTemplate],
+    templates: &'static [cranpose_ui_graphics::runtime_shader_registry::RuntimeGlslTemplate],
 ) {
-    cranpose_ui_graphics::register_web_gpu_shader(|| {
-        cranpose_ui_graphics::register_runtime_gl_templates(name, hash, len, templates);
+    cranpose_ui_graphics::runtime_shader_registry::register_web_gpu_shader(|| {
+        cranpose_ui_graphics::runtime_shader_registry::register_runtime_gl_templates(
+            name, hash, len, templates,
+        );
     });
 }
 
 pub(crate) fn register_liquid_glass() {
-    #[cfg(target_arch = "wasm32")]
-    cranpose_ui_graphics::register_runtime_shader_source(cranpose_ui_graphics::LIQUID_GLASS_WGSL);
+    // Register pre-folded WebGPU presets before registering the WGSL source so
+    // any pending first-screen flush observes both together.
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
-    cranpose_ui_graphics::register_web_gpu_shader(|| {
-        let (hash, len) = cranpose_ui_graphics::framework_shaders::LIQUID_GLASS_IDENTITY;
-        cranpose_ui_graphics::register_runtime_gl_templates(
-            "LIQUID_GLASS",
-            hash,
-            len,
-            gl_templates::LIQUID_GLASS,
-        );
-        cranpose_ui_graphics::register_runtime_precompiled_provider(
+    cranpose_ui_graphics::runtime_shader_registry::register_web_gpu_shader(|| {
+        cranpose_ui_graphics::runtime_shader_registry::register_runtime_precompiled_provider(
             webgpu_folded::precompiled_variant,
         );
     });
+    cranpose_ui_graphics::runtime_shader_registry::register_liquid_glass_shader();
 }
 
 pub(crate) fn register_liquid_vibrancy() {
-    #[cfg(target_arch = "wasm32")]
-    cranpose_ui_graphics::register_runtime_shader_source(
-        cranpose_ui_graphics::LIQUID_VIBRANCY_WGSL,
-    );
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     register_shader_template(
         "LIQUID_VIBRANCY",
-        cranpose_ui_graphics::framework_shaders::LIQUID_VIBRANCY_IDENTITY,
+        const { cranpose_ui_graphics::framework_shaders::runtime_module_identity("LIQUID_VIBRANCY") },
         gl_templates::LIQUID_VIBRANCY,
+    );
+    #[cfg(target_arch = "wasm32")]
+    cranpose_ui_graphics::runtime_shader_registry::register_runtime_shader_source(
+        cranpose_ui_graphics::LIQUID_VIBRANCY_WGSL,
     );
 }
 
 pub(crate) fn register_liquid_tab_lighting() {
-    #[cfg(target_arch = "wasm32")]
-    cranpose_ui_graphics::register_runtime_shader_source(
-        cranpose_ui_graphics::LIQUID_TAB_LIGHTING_WGSL,
-    );
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     register_shader_template(
         "LIQUID_TAB_LIGHTING",
-        cranpose_ui_graphics::framework_shaders::LIQUID_TAB_LIGHTING_IDENTITY,
+        const { cranpose_ui_graphics::framework_shaders::runtime_module_identity("LIQUID_TAB_LIGHTING") },
         gl_templates::LIQUID_TAB_LIGHTING,
+    );
+    #[cfg(target_arch = "wasm32")]
+    cranpose_ui_graphics::runtime_shader_registry::register_runtime_shader_source(
+        cranpose_ui_graphics::LIQUID_TAB_LIGHTING_WGSL,
     );
 }
 
 pub(crate) fn register_liquid_control_content() {
-    #[cfg(target_arch = "wasm32")]
-    cranpose_ui_graphics::register_runtime_shader_source(
-        cranpose_ui_graphics::LIQUID_CONTROL_CONTENT_WGSL,
-    );
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     register_shader_template(
         "LIQUID_CONTROL_CONTENT",
-        cranpose_ui_graphics::framework_shaders::LIQUID_CONTROL_CONTENT_IDENTITY,
+        const {
+            cranpose_ui_graphics::framework_shaders::runtime_module_identity(
+                "LIQUID_CONTROL_CONTENT",
+            )
+        },
         gl_templates::LIQUID_CONTROL_CONTENT,
+    );
+    #[cfg(target_arch = "wasm32")]
+    cranpose_ui_graphics::runtime_shader_registry::register_runtime_shader_source(
+        cranpose_ui_graphics::LIQUID_CONTROL_CONTENT_WGSL,
     );
 }
 
 pub(crate) fn register_liquid_floating_lighting() {
-    #[cfg(target_arch = "wasm32")]
-    cranpose_ui_graphics::register_runtime_shader_source(
-        cranpose_ui_graphics::LIQUID_FLOATING_LIGHTING_WGSL,
-    );
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     register_shader_template(
         "LIQUID_FLOATING_LIGHTING",
-        cranpose_ui_graphics::framework_shaders::LIQUID_FLOATING_LIGHTING_IDENTITY,
+        const {
+            cranpose_ui_graphics::framework_shaders::runtime_module_identity(
+                "LIQUID_FLOATING_LIGHTING",
+            )
+        },
         gl_templates::LIQUID_FLOATING_LIGHTING,
+    );
+    #[cfg(target_arch = "wasm32")]
+    cranpose_ui_graphics::runtime_shader_registry::register_runtime_shader_source(
+        cranpose_ui_graphics::LIQUID_FLOATING_LIGHTING_WGSL,
     );
 }
 

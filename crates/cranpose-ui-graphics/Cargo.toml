@@ -31,10 +31,13 @@ thiserror = "2.0.21"
 [features]
 default = []
 # Internal: activated when a web GPU renderer (`cranpose-render-wgpu/gl-templates`)
-# is linked so UI and Liquid Glass crates register their build-time WebGL GLSL
-# templates and pre-folded WebGPU shaders on first use. Left off for native and
-# CPU-only web builds so registration closures compile away completely.
-web-gpu-shaders = []
+# is linked so `cranpose-ui-graphics` and `cranpose-liquid` register their
+# build-time WebGL GLSL templates and pre-folded WebGPU shaders on first use.
+# Left off for native and CPU-only web builds so registration compiles away.
+web-gpu-shaders = ["dep:cranpose-gl-templates"]
+
+[build-dependencies]
+cranpose-gl-templates = { workspace = true, optional = true }
 
 [[test]]
 name = "integration"

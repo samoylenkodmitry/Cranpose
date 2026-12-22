@@ -1,5 +1,5 @@
-//! Writes build-time WebGL GLSL templates and WebGPU pre-folded Liquid Glass
-//! variants on `wasm32` when `gl-templates` is active.
+//! Writes build-time WebGL GLSL templates for Liquid widget shaders and WebGPU
+//! pre-folded Liquid Glass variants on `wasm32` when `gl-templates` is active.
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
@@ -11,7 +11,6 @@ fn main() {
         if let Err(error) = cranpose_gl_templates::write_wasm_graphics_templates(
             "liquid_gl_templates.rs",
             &[
-                ("LIQUID_GLASS", ui::LIQUID_GLASS_WGSL),
                 ("LIQUID_VIBRANCY", ui::LIQUID_VIBRANCY_WGSL),
                 ("LIQUID_TAB_LIGHTING", ui::LIQUID_TAB_LIGHTING_WGSL),
                 ("LIQUID_CONTROL_CONTENT", ui::LIQUID_CONTROL_CONTENT_WGSL),

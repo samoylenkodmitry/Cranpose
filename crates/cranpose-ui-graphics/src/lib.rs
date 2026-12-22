@@ -18,6 +18,8 @@ pub mod accessibility;
 
 // A framework shader as the build script wrote it: `shaders/NAME` without
 // its comments.
+extern crate self as cranpose_ui_graphics;
+
 macro_rules! framework_wgsl {
     ($name:literal) => {
         include_str!(concat!(env!("OUT_DIR"), "/shaders/", $name))
@@ -61,17 +63,6 @@ macro_rules! runtime_shader_identity {
     }};
 }
 
-// Registers a built-in WGSL source once on wasm32; compiles away on native.
-macro_rules! register_builtin_shader_once {
-    ($source:expr) => {{
-        #[cfg(target_arch = "wasm32")]
-        {
-            static REGISTERED: std::sync::Once = std::sync::Once::new();
-            REGISTERED.call_once(|| crate::register_runtime_shader_source($source));
-        }
-    }};
-}
-
 pub mod alpha_mask;
 mod blurred_edge_treatment;
 mod brush;
@@ -107,6 +98,7 @@ mod rare_list;
 mod record;
 pub mod render_effect;
 mod render_hash;
+#[doc(hidden)]
 pub mod runtime_shader_registry;
 mod runtime_shader_source;
 mod runtime_shader_uniforms;
@@ -171,13 +163,6 @@ pub use precompiled_shader::{
 pub use record::*;
 pub use render_effect::*;
 pub use render_hash::*;
-pub use runtime_shader_registry::{
-    PrecompiledVariantProvider, RuntimeGlslBinding, RuntimeGlslBlock, RuntimeGlslMacro,
-    RuntimeGlslMacroKind, RuntimeGlslStage, RuntimeGlslTemplate, RuntimeGlslTexture,
-    lookup_registered_gl_templates, lookup_registered_precompiled, register_runtime_gl_templates,
-    register_runtime_precompiled_provider, register_runtime_shader_source, register_web_gpu_shader,
-    registered_runtime_shader_sources,
-};
 pub use runtime_shader_source::{
     canonical_shader_overrides_hash, runtime_shader_overrides_hash, runtime_shader_source_hash,
 };

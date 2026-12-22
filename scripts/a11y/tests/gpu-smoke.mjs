@@ -33,7 +33,7 @@ assert.ok(url && output, "pass the URL of the packaged web demo and an output di
 // and a lost device under [gpu-device].
 const BACKENDS = {
     webgpu: { name: "WebGPU", selected: "BrowserWebGpu", failure: /WGSL|\[Invalid \w+|WebGPU/ },
-    gl: { name: "WebGL2", selected: "Gl", failure: /did not link|GL_INVALID|WebGL: |\[first-screen-glsl\]/ },
+    gl: { name: "WebGL2", selected: "Gl", failure: /did not link|GL_INVALID|WebGL: |\[first-screen-glsl\]|\[runtime-shader-fallback\]/ },
 };
 const BACKEND = BACKENDS[backend];
 assert.ok(BACKEND, `the backend is one of ${Object.keys(BACKENDS).join(", ")}`);
@@ -1413,6 +1413,78 @@ async function deferredSubmitLifecycle() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
+
+// On WebGL2, opening the text selection menu and dragging a selection handle
+// for the loupe on a tab with no cranpose-liquid widgets must still draw from
+// prebuilt GLSL templates (zero [runtime-shader-fallback] warnings).
+async function textSelectionMenuAndLoupe() {
+    logStep("(text-selection-menu-loupe)");
+    const start = cdp.logs.length;
+    const errors = [];
+    await open("tab=text-input", backend);
+    await cdp.until(ENABLE_MIRROR);
+    const fieldSel = `[data-cranpose-node][aria-label="Basic text field"]`;
+    await cdp.until(`!!document.querySelector('${fieldSel}')`);
+    const rect = await cdp.evaluate(`(() => {
+        const r = document.querySelector('${fieldSel}').getBoundingClientRect();
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+    })()`);
+    const pressX = Math.round(rect.left + 28);
+    const pressY = Math.round(rect.top + rect.height * 0.5);
+    // Long-press (> 500 ms) on "Type here..." to select a word and open LiquidTextMenu.
+    await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: pressX, y: pressY, id: 1 }],
+    });
+    await pause(700);
+    await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+    });
+    const copyBtn = `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === 'Copy')`;
+    let menuOpened = false;
+    try {
+        await cdp.until(`!!(${copyBtn})`, 4000);
+        menuOpened = true;
+    } catch {
+        errors.push(`long-press on Basic text field at (${pressX}, ${pressY}) did not open the text selection menu`);
+    }
+    // Drag the SelectionEnd handle (just below the line at the end of "Type") to open SelectionLoupe.
+    // While dragging, TextSelectionMenu hides (`drag_pos.is_none()` becomes false) and SelectionLoupe draws.
+    const handleY = Math.round(rect.top + rect.height * 0.5 + 18);
+    const handleStartX = Math.round(rect.left + 44);
+    await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: handleStartX, y: handleY, id: 2 }],
+    });
+    let loupeDragged = false;
+    for (let step = 1; step <= 6; step++) {
+        await pause(45);
+        await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: handleStartX + step * 10, y: handleY, id: 2 }],
+        });
+        if (!loupeDragged && await cdp.evaluate(`!(${copyBtn})`)) {
+            loupeDragged = true;
+        }
+    }
+    await pause(120);
+    await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+    });
+    if (!loupeDragged) {
+        errors.push(`dragging SelectionEnd handle from (${handleStartX}, ${handleY}) did not engage SelectionLoupe`);
+    }
+    await waitForSettledFrame(backend);
+    await leave();
+    const lines = cdp.logs.slice(start);
+    errors.push(...lines.filter(line => FAILURE.test(line)));
+    results.push({ page: "(text-selection-menu-loupe)", errors, console: lines });
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (text-selection-menu-loupe) menuOpened=${menuOpened} loupeDragged=${loupeDragged}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
 // Prints each distinct error once in full, with the pages that showed it.
 function printErrors() {
     const pages = new Map();
@@ -1454,6 +1526,7 @@ try {
         await corePipelineFailureFallsBackToWebGl();
     }
     if (backend === "gl") {
+        await textSelectionMenuAndLoupe();
         await sameAsWebGpu();
         await backroomsParallelLinkLanding();
     }

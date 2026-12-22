@@ -116,7 +116,7 @@ pub fn gradient_cut_mask_effect(
     area_width: f32,
     area_height: f32,
 ) -> RenderEffect {
-    register_builtin_shader_once!(GRADIENT_CUT_MASK_WGSL);
+    crate::runtime_shader_registry::register_gradient_cut_mask_shader();
     let mut shader = RuntimeShader::new(GRADIENT_CUT_MASK_WGSL);
     shader.set_position_independent(true);
     shader.set_batched_source(true);
@@ -153,7 +153,7 @@ pub fn rounded_corner_alpha_mask_effect(
     corner_radii: CornerRadii,
     edge_feather: f32,
 ) -> RenderEffect {
-    register_builtin_shader_once!(ROUNDED_ALPHA_MASK_WGSL);
+    crate::runtime_shader_registry::register_rounded_alpha_mask_shader();
     let mut shader = RuntimeShader::new(ROUNDED_ALPHA_MASK_WGSL);
     shader.set_position_independent(true);
     shader.set_batched_source(true);
@@ -179,7 +179,7 @@ pub fn gradient_fade_dst_out_effect(
     area_width: f32,
     area_height: f32,
 ) -> RenderEffect {
-    register_builtin_shader_once!(GRADIENT_FADE_DST_OUT_WGSL);
+    crate::runtime_shader_registry::register_gradient_fade_dst_out_shader();
     let mut shader = RuntimeShader::new(GRADIENT_FADE_DST_OUT_WGSL);
     shader.set_position_independent(true);
     shader.set_batched_source(true);
