@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The robot suite runs its examples in two classes: the ones whose answers a
-# busy machine can change run one at a time on an empty box, and everything
-# else runs in parallel. Misfiling an example is not a red test -- a parallel
-# example that secretly measures time goes flaky, and a serial one that does
-# not just costs wall time -- so the classification is checked here rather
+# The robot suite runs its examples in three classes: the measured ones run
+# one at a time on an empty box, the serial ones, which only wait for a state
+# with a budget, one at a time beside other jobs, and everything else runs in
+# parallel. Misfiling an example is not a red test -- a parallel example that
+# secretly measures time goes flaky, and a measured one that does not keeps
+# every other job off the host -- so the classification is checked here rather
 # than trusted.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -26,7 +27,7 @@ check() {
 classes_file="$(mktemp)"
 trap 'rm -f "$classes_file"' EXIT
 (cd "$REPO_ROOT" && "$RUNNER" --list-classes 2>/dev/null) \
-    | grep -E '^(parallel|serial) ' > "$classes_file"
+    | grep -E '^(parallel|serial|measured) ' > "$classes_file"
 
 class_of() {
     awk -v name="$1" '$2 == name { print $1 }' "$classes_file"
@@ -43,8 +44,10 @@ classified=$(grep -c '' "$classes_file")
 check "every discovered example is classified ($discovered)" \
     [ "$discovered" -eq "$classified" ]
 
-check "an example that compares frame work is serial" \
-    [ "$(class_of robot_text_handle_cycle_stability)" = serial ]
+check "an example that says it is measured is measured" \
+    [ "$(class_of robot_explainer_how)" = measured ]
+check "an example that compares frame work is measured" \
+    [ "$(class_of robot_text_handle_cycle_stability)" = measured ]
 
 # Not a named example on the parallel side. `robot_lazy_list` was that name
 # until it turned out to define its own `wait_for_text`, which is a bounded
@@ -56,7 +59,7 @@ check "an example that compares frame work is serial" \
 parallel_count=$(awk '$1 == "parallel"' "$classes_file" | grep -c '')
 check "most examples still run in parallel ($parallel_count of $classified)" \
     [ "$parallel_count" -ge "$((classified / 2))" ]
-check "some examples run serially ($((classified - parallel_count)))" \
+check "some examples run one at a time ($((classified - parallel_count)))" \
     [ "$parallel_count" -lt "$classified" ]
 
 capture_command="$(cd "$REPO_ROOT" && just --dry-run robot-captures 2>&1)"
@@ -65,7 +68,7 @@ check "the capture recipe declares examples" [ -n "$capture_examples" ]
 fast_command="$(cd "$REPO_ROOT" && just --dry-run robot-linux-fast 2>&1)"
 for example in $capture_examples; do
     check "$example belongs to the serial capture suite" \
-        [ "$(class_of "$example")" = serial ]
+        [ "$(class_of "$example")" != parallel ]
     check "the fast suite does not start an empty capture run for $example" \
         bash -c '! grep -q -- "--example $2" <<< "$1"' _ "$fast_command" "$example"
 done
@@ -110,6 +113,13 @@ pub(crate) fn main() {
     let _ = frame_stats::sample();
 }
 RS
+cat > "$fixture/apps/desktop-demo/robot-runners/robot_waits.rs" <<'RS'
+use crate::shared_waits::settle;
+
+pub(crate) fn main() {
+    settle(40);
+}
+RS
 cat > "$fixture/apps/desktop-demo/robot-runners/robot_plain.rs" <<'RS'
 pub(crate) fn main() {
     println!("pixels only");
@@ -131,11 +141,13 @@ check "a class filter that selects nothing says so" \
 check "and does not call it a pass" \
     grep -q "This is not a pass" <<< "$empty_class_output"
 
-fixture_classes="$(cd "$fixture" && "$RUNNER" --list-classes 2>/dev/null | grep -E '^(parallel|serial) ')"
-check "an example that measures only through a module is serial" \
-    grep -qx "serial robot_via_module" <<< "$fixture_classes"
-check "an example that reaches the module through a wrapped import list is serial" \
-    grep -qx "serial robot_via_wrapped_import" <<< "$fixture_classes"
+fixture_classes="$(cd "$fixture" && "$RUNNER" --list-classes 2>/dev/null | grep -E '^(parallel|serial|measured) ')"
+check "an example that measures only through a module is measured" \
+    grep -qx "measured robot_via_module" <<< "$fixture_classes"
+check "an example that reaches the module through a wrapped import list is measured" \
+    grep -qx "measured robot_via_wrapped_import" <<< "$fixture_classes"
+check "an example that waits with a budget and reads no clock is serial" \
+    grep -qx "serial robot_waits" <<< "$fixture_classes"
 check "a fixture example with no measurement is parallel" \
     grep -qx "parallel robot_plain" <<< "$fixture_classes"
 check "a module without a main is not itself an example" \
