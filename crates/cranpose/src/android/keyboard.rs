@@ -440,11 +440,11 @@ pub(super) fn dispatch_android_ime_event(
 ) {
     match event {
         AndroidImeEvent::CommitText { text, .. } => {
-            let _ = shell.on_ime_preedit("", None);
+            shell.on_ime_preedit("", None);
             let _ = shell.on_paste(&text);
         }
         AndroidImeEvent::SetComposingText { text, cursor_bytes } => {
-            let _ = shell.on_ime_preedit(&text, Some((cursor_bytes, cursor_bytes)));
+            shell.on_ime_preedit(&text, Some((cursor_bytes, cursor_bytes)));
         }
         AndroidImeEvent::SetComposingRegion {
             start_bytes,

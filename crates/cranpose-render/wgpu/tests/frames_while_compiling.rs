@@ -782,6 +782,9 @@ fn a_scene_held_for_its_pipelines_keeps_its_layers_and_shadows() {
     let filled = draw(&mut renderer, false);
     assert_eq!(filled.effect_applies, 4, "the page fills its layers");
     assert!(filled.blur_passes > 0, "the page blurs its shadow");
+    // The four fills count for the limit's span. A pane described within it has
+    // its compile put off, and the held frame that starts the compile draws.
+    support::wait_for_background_compiler_idle();
 
     let hold = cranpose_render_wgpu::CompileHoldGuard::install();
     let mut children = kept;
