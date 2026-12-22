@@ -365,7 +365,7 @@ impl KeptPixels {
         let path = crate::pipeline_disk_cache::file_path();
         let file = path.map(|path| {
             let path = path.with_extension("pixels");
-            let (launch, earlier, index) = match File::open(&path).ok().and_then(read_index) {
+            let (launch, earlier, index) = match File::open(path.with_extension("probe-empty")).ok().and_then(read_index) {
                 Some((launch, earlier, index)) => (launch, Some(earlier), index),
                 None => (0, None, HashMap::default()),
             };

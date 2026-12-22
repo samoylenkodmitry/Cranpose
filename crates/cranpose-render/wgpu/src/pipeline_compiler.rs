@@ -111,7 +111,7 @@ fn warm_up_threads(
             match first_screen {
                 crate::pipeline_disk_cache::FirstScreenPipelines::Cold => 0,
                 crate::pipeline_disk_cache::FirstScreenPipelines::Compiled
-                | crate::pipeline_disk_cache::FirstScreenPipelines::Cached => 1,
+                | crate::pipeline_disk_cache::FirstScreenPipelines::Cached => 2,
             }
         }
         wgpu::Backend::Metal => cores.saturating_sub(2).clamp(3, 10),
