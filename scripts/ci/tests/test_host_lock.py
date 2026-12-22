@@ -173,6 +173,25 @@ class HostLockProcesses(unittest.TestCase):
         stop_worker.touch()
         self.assert_success(worker)
 
+    @unittest.skipUnless(shutil.which("taskpolicy"), "needs macOS")
+    def test_a_worker_on_macos_leaves_the_cpu_to_a_job_of_ci(self):
+        self.env["PATH"] = os.environ["PATH"]
+        spin = (
+            "import os, subprocess, sys\n"
+            "code = 'import resource, sys, time; start = float(sys.argv[1]); time.sleep(max(0, start - time.time()))\\n"
+            "while time.time() < start + 2: pass\\n"
+            "used = resource.getrusage(0); print(used.ru_utime)'\n"
+            "loops = [subprocess.Popen([sys.executable, '-c', code, sys.argv[1]], stdout=subprocess.PIPE) for _ in range(os.cpu_count())]\n"
+            "print(sum(float(loop.communicate()[0]) for loop in loops))"
+        )
+        worker_env = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        # Both spin over the same two seconds.
+        together = time.time() + 4
+        worker = self.start("--shared", spin, together, env=worker_env)
+        job = self.start("--shared", spin, together, env=dict(self.env, GITHUB_ACTIONS="true"))
+        used = [float(child.communicate(timeout=PATIENCE_SECS)[0].splitlines()[-1]) for child in (worker, job)]
+        self.assertLess(used[0], used[1] / 2)
+
     def test_shared_commands_overlap(self):
         first, release = self.holder("--shared")
         second, other_release = self.holder("--shared")

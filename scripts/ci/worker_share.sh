@@ -10,6 +10,10 @@
 # weight against the runners beside it. The runners that are system services
 # sit in a branch of the tree that this weight does not reach. For them the
 # slice also has a limit, while a job of CI works.
+#
+# macOS has no such groups, and a nice value does nothing there: at a load of
+# 131 on 12 CPUs, six processes at nice 19 got 19.8 CPU seconds and six at nice
+# 0 got 19.9. Under `taskpolicy -c utility` they got 0.7 against 20.3.
 
 readonly WORKER_SLICE="${CRANPOSE_WORKER_SLICE:-cranpose-worker.slice}"
 readonly WORKER_SLICE_WEIGHT=10
@@ -55,6 +59,9 @@ ci_work_ends() {
 # shellcheck disable=SC2034 # with_host_lock.sh reads it
 worker_begins() {
     WORKER_PREFIX=(nice -n 19)
+    if command -v taskpolicy >/dev/null 2>&1; then
+        WORKER_PREFIX=(taskpolicy -c utility)
+    fi
     worker_slice_available || return 0
     share_cpu_with_ci
     WORKER_PREFIX=(
