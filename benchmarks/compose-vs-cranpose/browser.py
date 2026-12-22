@@ -20,6 +20,14 @@ from pathlib import Path
 
 import versions
 
+# What a run's `first_frame_s` reads, in its protocol. 3 = the first present
+# from the page's first picture of the app on (`PERF_SCRIPT`). Before it a page
+# counted from the app's `PERF first_frame` line, which comes before the
+# picture. 2 = on Linux, a program counts from the first present the X server
+# completed on its windows that shows more than one color, or its first such
+# change when it had no present; before it from its own line.
+FIRST_FRAME_READER_VERSION = 3
+
 # Every app reports through the console, whatever its framework calls it:
 # `log::info!`, `print`, `println`. The wrapped methods still print there.
 PERF_SCRIPT = """\
@@ -31,17 +39,115 @@ PERF_SCRIPT = """\
   var report = function (text) {
     try { navigator.sendBeacon('/__perf', text); } catch (error) { }
   };
-  var firstFrameReported = false;
+  // The page's first frame is its first picture of the app: the end of the
+  // first task, from the one that logs `PERF first_frame` on, in which a draw
+  // reaches a GPU canvas of the page. An app logs the line while it builds
+  // the frame; a phone draws it up to 1.5 s later, and Chrome presents frames
+  // of its own in between. A page that draws on no GPU canvas shows its
+  // elements and 2D canvases when the browser first paints after the line.
+  var said = null, gpuCanvases = [], unhook = [];
+  var firstPicture = function (at, presented) {
+    report('PERF page first_frame ' + at.toFixed(1) + ' presented ' + (presented || at).toFixed(1) +
+           ' since ' + performance.timeOrigin.toFixed(1));
+  };
+  // Chrome presents a paint up to 0.2 s after it, with an earlier, blank one
+  // in between, and says when for a frame of 50 ms or more: the one that did
+  // the picture's `work`. Its time and the screen's differ by less than the
+  // 3 ms taken off, two presents by more.
+  var sayPresented = function (work, at) {
+    if (!(PerformanceObserver.supportedEntryTypes || []).includes('long-animation-frame')) return;
+    new PerformanceObserver(function (list, observer) {
+      list.getEntries().forEach(function (frame) {
+        if (frame.startTime > work) observer.disconnect();
+        else if (frame.paintTime >= work && frame.presentationTime) firstPicture(at, frame.presentationTime - 3);
+      });
+    }).observe({type: 'long-animation-frame', buffered: true});
+  };
+  var sayFirstFrame = function () {
+    if (said !== null) return;
+    said = performance.now();
+    // An observer first hears in a task after the browser's next paint, or
+    // after this one when the line comes while the browser renders.
+    new IntersectionObserver(function (_, hearing) {
+      hearing.disconnect();
+      var painted = performance.now();
+      new PerformanceObserver(function (list, observer) {
+        var content = list.getEntriesByName('first-contentful-paint')[0];
+        if (!content) return;
+        observer.disconnect();
+        if (gpuCanvases.some(function (canvas) { return canvas.isConnected; })) return;
+        var contentPainted = content.paintTime || content.startTime, later = contentPainted > said;
+        var at = later ? contentPainted : painted;
+        firstPicture(at);
+        sayPresented(later ? contentPainted : said, at);
+      }).observe({type: 'paint', buffered: true});
+    }).observe(document.documentElement);
+  };
+  // Until a page's first picture, the draws of each task and whether they
+  // reach a canvas of the page. WebGL: a draw into the canvas's own
+  // framebuffer, or one into another that the task then copies there. WebGPU:
+  // a draw submitted in a task that took the canvas's texture. A worker's
+  // picture: the bitmap handed to the canvas. A clear is no draw. A canvas
+  // with fewer pixels than its box shows a stretched piece of the app: Slint
+  // draws two frames before it sizes the canvas.
+  var drawTargets = new WeakMap(), drew = false, texture = null, reached = null, inTask = false;
+  var endOfTask = function () {
+    var picture = said !== null && reached !== null &&
+      reached.width + 1 >= reached.clientWidth && reached.height + 1 >= reached.clientHeight;
+    drew = inTask = false;
+    texture = reached = null;
+    if (!picture) return;
+    unhook.forEach(function (restore) { restore(); });
+    var at = performance.now();
+    firstPicture(at);
+    sayPresented(at, at);
+  };
+  var hook = function (type, names, before) {
+    if (!type) return;
+    names.forEach(function (name) {
+      var original = type.prototype[name];
+      if (!original) return;
+      type.prototype[name] = function () {
+        if (!inTask) {
+          inTask = true;
+          Promise.resolve().then(endOfTask);
+        }
+        before(this, arguments);
+        return original.apply(this, arguments);
+      };
+      unhook.push(function () { type.prototype[name] = original; });
+    });
+  };
+  [window.WebGLRenderingContext, window.WebGL2RenderingContext].forEach(function (type) {
+    var showsCanvas = function (gl) { return !drawTargets.get(gl) && gl.canvas.isConnected; };
+    hook(type, ['bindFramebuffer'], function (gl, bound) {
+      if (bound[0] !== 0x8CA8) drawTargets.set(gl, bound[1]);  // Not READ_FRAMEBUFFER.
+    });
+    hook(type, ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'],
+         function (gl) {
+           drew = true;
+           if (showsCanvas(gl)) reached = gl.canvas;
+         });
+    hook(type, ['blitFramebuffer'], function (gl) { if (drew && showsCanvas(gl)) reached = gl.canvas; });
+  });
+  hook(window.GPUCanvasContext, ['getCurrentTexture'], function (context) {
+    if (context.canvas.isConnected) texture = context.canvas;
+  });
+  [window.GPURenderPassEncoder, window.GPURenderBundleEncoder].forEach(function (type) {
+    hook(type, ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect'], function () { drew = true; });
+  });
+  hook(window.GPURenderPassEncoder, ['executeBundles'], function () { drew = true; });
+  hook(window.GPUQueue, ['submit'], function () { if (drew && texture) reached = texture; });
+  hook(window.ImageBitmapRenderingContext, ['transferFromImageBitmap'], function (context) {
+    if (context.canvas.isConnected) reached = context.canvas;
+  });
   ['log', 'info', 'debug', 'warn', 'error'].forEach(function (method) {
     var original = console[method].bind(console);
     console[method] = function () {
       try {
         var text = Array.prototype.map.call(arguments, String).join(' ');
         if (text.indexOf('PERF ') >= 0) {
-          if (!firstFrameReported && text.indexOf('PERF first_frame') >= 0) {
-            firstFrameReported = true;
-            report('PERF page first_frame ' + performance.now().toFixed(1));
-          }
+          if (text.indexOf('PERF first_frame') >= 0) sayFirstFrame();
           report(text);
         }
         // What a page says when it fails is what a run's log needs, though
@@ -98,7 +204,7 @@ PERF_SCRIPT = """\
   [window.HTMLCanvasElement, window.OffscreenCanvas].forEach(function (type) {
     if (!type) return;
     var getContext = type.prototype.getContext;
-    type.prototype.getContext = function () {
+    type.prototype.getContext = function (kind) {
       if (!watched.has(this)) {
         watched.add(this);
         this.addEventListener('webglcontextlost', function (event) {
@@ -110,7 +216,9 @@ PERF_SCRIPT = """\
           report('PERF page ' + kind + ' ' + now());
         });
       }
-      return getContext.apply(this, arguments);
+      var context = getContext.apply(this, arguments);
+      if (context && kind !== '2d' && gpuCanvases.indexOf(this) < 0) gpuCanvases.push(this);
+      return context;
     };
   });
   if (window.GPUAdapter) {
@@ -132,7 +240,8 @@ SCRIPT_TAG = b'<script src="/__perf.js"></script>'
 PAGE_VISIBILITY = re.compile(r'PERF page visibility (?P<state>\w+) \d+$')
 PAGE_BEAT = re.compile(r'PERF page beat (?P<clock>\d+) (?P<request>-?\d+) (?P<requests>\d+)$')
 PAGE_UPDATES = re.compile(r'PERF page updates (?P<clock>\d+)(?P<frames>( [\d.]+:\d+)*)$')
-PAGE_FIRST_FRAME = re.compile(r'PERF page first_frame (?P<clock>\d+(?:\.\d+)?)$')
+PAGE_FIRST_FRAME = re.compile(r'PERF page first_frame (?P<clock>[\d.]+) presented (?P<presented>[\d.]+) '
+                              r'since (?P<origin>[\d.]+)$')
 PAGE_CLOCK = re.compile(r'PERF page (?:visibility \w+|beat|updates|first_frame) (?P<clock>\d+(?:\.\d+)?)\b')
 PAGE_GPU_EVENT = re.compile(
     r'PERF page (?P<event>(?:probe_)?context_lost|(?:probe_)?context_restored|device_lost) \d+ ?(?P<detail>.*)$',
@@ -309,20 +418,31 @@ class BrowserServer:
         gaps = [at - float(found['clock']) / 1000 for at, line in lines if (found := PAGE_CLOCK.match(line))]
         return min(gaps) if gaps else None
 
-    def first_frame_at(self, since=0):
-        """When the page logged `PERF first_frame`, mapped from its
-        `performance.now()` clock onto the host's `time.monotonic()` by the
-        least arrival gap across the page's timestamped reports; falls back to
-        the arrival time of `PERF first_frame` when no page clock accompanied it,
-        or None while none has."""
+    def _first_picture(self, since):
+        """The page's report of its first picture of the app (`PERF_SCRIPT`)
+        and the lines heard since `since`; None while it has none. A page that
+        puts up its GPU canvas after the line says its elements' paint, then
+        the canvas's picture, and each again once it was presented: the latest
+        picture is the app's, and its last report holds."""
         with self.condition:
             lines = list(self.heard[since:])
-        marked = next((found for _, line in lines if (found := PAGE_FIRST_FRAME.match(line))), None)
-        if marked is not None:
-            offset = self._page_clock_offset(lines)
-            if offset is not None:
-                return offset + float(marked['clock']) / 1000
-        return next((at for at, line in lines if 'PERF first_frame' in line), None)
+        pictures = [found for _, line in reversed(lines) if (found := PAGE_FIRST_FRAME.match(line))]
+        return max(pictures, key=lambda found: float(found['clock']), default=None), lines
+
+    def first_frame_at(self, since=0):
+        """When a page on this host had its first picture, mapped from its
+        `performance.now()` clock onto `time.monotonic()` by the least arrival
+        gap across the page's timestamped reports; None while it has none."""
+        picture, lines = self._first_picture(since)
+        return self._page_clock_offset(lines) + float(picture['clock']) / 1000 if picture else None
+
+    def first_frame_presented(self, since=0):
+        """When the browser presented the page's first picture, on the wall
+        clock of the page's own machine, for a harness that counts every
+        present of the browser, blank ones too. The time of the picture where
+        the browser does not say."""
+        picture, _ = self._first_picture(since)
+        return (float(picture['origin']) + float(picture['presented'])) / 1000 if picture else None
 
     def page_updates(self, since):
         """The frames a page's app moved on to, as its reports heard since

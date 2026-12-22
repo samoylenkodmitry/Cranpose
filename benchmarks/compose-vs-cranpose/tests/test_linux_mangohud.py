@@ -1461,7 +1461,7 @@ class AppSizeClocksAndDrmMemoryTest(unittest.TestCase):
 
             report = json.loads((work / 'report.json').read_text())
             self.assertEqual(report['protocol']['requested_presents'], ['vsync'])
-            self.assertEqual(report['protocol']['first_frame_reader'], 2)
+            self.assertEqual(report['protocol']['first_frame_reader'], 3)
             entry = publish.index_entry(report, 'runs/partial.json')
             scenario = entry['scenarios']['gauntlet']
             self.assertIn('egui', scenario['app_bytes'])

@@ -71,9 +71,10 @@ pub struct PerfProtocol {
     // atomic writer + validated split-line reader).
     #[serde(default)]
     pub update_reader: Option<u32>,
-    // What a Linux leg's first frame reads (2 = the first present the X
-    // server completed on a window of the app that shows more than one
-    // color; before it, the app's own first-frame line).
+    // What a leg's first frame reads: `FIRST_FRAME_READER_VERSION` of the
+    // benchmark's `browser.py` (3 = a page's first picture of the app; 2 = on
+    // Linux, the first present with more than one color; before them, the
+    // app's own first-frame line).
     #[serde(default)]
     pub first_frame_reader: Option<u32>,
     // Graphics driver logged by MangoHud and Linux DRM fdinfo.

@@ -51,12 +51,26 @@ class AdbRecoveryTest(unittest.TestCase):
             environment = {'PATH': f'{tools}{os.pathsep}{os.environ["PATH"]}', 'ADB_CALLS': str(calls)}
             with patch.dict(os.environ, environment):
                 device = measure.Device('SERIAL')
-                device.reverse(8123)
-                device.shell('cat', '/proc/uptime', timeout=1)
+                with device.reverse(8123):
+                    device.shell('cat', '/proc/uptime', timeout=1)
             lines = calls.read_text().splitlines()
         self.assertEqual(lines[lines.index('kill-server'):],
                          ['kill-server', 'start-server', '-s SERIAL wait-for-device',
-                          '-s SERIAL reverse tcp:8123 tcp:8123', '-s SERIAL shell cat /proc/uptime'], lines)
+                          '-s SERIAL reverse tcp:8123 tcp:8123', '-s SERIAL shell cat /proc/uptime',
+                          '-s SERIAL reverse --remove tcp:8123'], lines)
+
+    def test_a_failed_run_closes_its_port_and_a_phone_that_left_hides_no_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tools, calls = Path(folder), Path(folder) / 'calls'
+            adb = tools / 'adb'
+            adb.write_text('#!/bin/sh\necho "$*" >> "$ADB_CALLS"\ncase "$*" in *--remove*) exit 1;; esac\n')
+            adb.chmod(adb.stat().st_mode | stat.S_IEXEC)
+            environment = {'PATH': f'{tools}{os.pathsep}{os.environ["PATH"]}', 'ADB_CALLS': str(calls)}
+            with patch.dict(os.environ, environment), self.assertRaisesRegex(ValueError, 'the run failed'):
+                with measure.Device('SERIAL').reverse(8123):
+                    raise ValueError('the run failed')
+            lines = calls.read_text().splitlines()
+        self.assertEqual(lines, ['-s SERIAL reverse tcp:8123 tcp:8123', '-s SERIAL reverse --remove tcp:8123'])
 
     def test_a_hung_relay_install_reconnects_only_the_tv(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1716,6 +1716,41 @@ fn a_linux_card_says_whether_its_first_frame_is_the_first_present_or_the_apps_li
 }
 
 #[test]
+fn every_card_with_pages_says_whether_they_count_from_a_picture_or_from_a_line_before_it() {
+    let pictured = "First frame of a page: the first present with a picture of the app";
+    let early = "First frame of a page: read too early in this run";
+    // The Linux, the Mac's and the browser's cards; an Android app and a
+    // board show no page of the harness.
+    let old = labels_of(
+        LINUX_V2_AND_ALL_CARDS_INDEX,
+        FrameSource::Files(Rc::default()),
+    );
+    let new = labels_of(
+        &LINUX_V2_AND_ALL_CARDS_INDEX.replace(
+            r#""protocol": {"#,
+            r#""protocol": {"first_frame_reader": 3, "#,
+        ),
+        FrameSource::Files(Rc::default()),
+    );
+    let cards = |labels: &[String], text: &str| {
+        labels
+            .iter()
+            .filter(|label| label.starts_with(text))
+            .count()
+    };
+    assert_eq!(
+        (cards(&old, pictured), cards(&old, early)),
+        (0, 3),
+        "{old:?}"
+    );
+    assert_eq!(
+        (cards(&new, pictured), cards(&new, early)),
+        (3, 0),
+        "{new:?}"
+    );
+}
+
+#[test]
 fn a_linux_run_without_update_reader_2_keeps_the_update_reader_provisional_warning() {
     let index = r#"{"runs": [{
       "file": "runs/2026-11-30-frameworks-abc-Intel-Linux.json", "kind": "frameworks",
