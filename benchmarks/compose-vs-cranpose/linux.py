@@ -58,7 +58,8 @@ it moved on to frames it never showed. On a leg whose presents show them held
 to the display's refresh, drawn on the GPU or the CPU, so is one whose
 updates before MangoHud's first row outnumber the refreshes in that span. A leg whose
 window the window manager
-left at another size than 1280 x 820 is marked `window_mismatch`. A start of
+left at another size than 1280 x 820, or whose size nothing could read, is
+marked `window_mismatch`. A start of
 an app whose legs MangoHud logged no present of names what MangoHud did in
 its processes (`no_presents`), and an app that did not build stays a subject
 of the run with its reason as the failure of each of its starts. Each leg
@@ -117,6 +118,7 @@ from typing import NamedTuple
 
 from app_size import artifact_bytes
 import desktop
+import pictures
 import run_cleanup
 import versions
 from timelines import STARTS, per_second
@@ -156,13 +158,17 @@ APPS = {
 # GPUI's, Avalonia's and FerroUI's (the first screen's factor), BUI's, Fyne's
 # and GTK's. Skjár reads `Xft.dpi` alone, so `skjar-app` puts its window back
 # to a scale of 1 when `SKJAR_SCALE_ONE` is set. Chrome and Electron take
-# `--force-device-scale-factor=1`;
+# `--force-device-scale-factor=1`; Makepad takes the scale of the X server's
+# DPI from `MAKEPAD_X11_SCALE` and undoes it.
 # WebKitGTK scales a page by the font DPI, which `scale_one` sets to 96.
 # Cranpose scales its text by GNOME's `text-scaling-factor`, as GTK scales it
 # by the font DPI: `CRANPOSE_FONT_SCALE` sets it to 1.
 SCALE_ONE = {'WINIT_X11_SCALE_FACTOR': '1', 'GPUI_X11_SCALE_FACTOR': '1', 'AVALONIA_SCREEN_SCALE_FACTORS': '1',
              'FERROUI_SCREEN_SCALE_FACTORS': '1', 'BUI_UI_SCALE': '1', 'FYNE_SCALE': '1', 'GDK_SCALE': '1',
              'CRANPOSE_FONT_SCALE': '1', 'SKJAR_SCALE_ONE': '1'}
+# The windows that hold more than the screen: Makepad draws its caption in its
+# own, 28 px, and AWT counts Xfce's title bar and borders in Compose's.
+WINDOW = {'makepad': (1280, 848), 'compose': (1284, 854)}
 # The apps that show the web page and read it from the harness's server.
 PAGE_APPS = {'web', 'tauri', 'electron'}
 # Apps whose executable loads sibling libraries or assets from its own folder.
@@ -289,10 +295,14 @@ def scans_out(found):
 
 
 def scale_one(resources):
-    """`SCALE_ONE` and GTK's font DPI multiplier that brings the DPI the X
-    server's `resources` (`xrdb -query`) name back to 96."""
+    """`SCALE_ONE` and what brings the DPI the X server's `resources` (`xrdb
+    -query`) name back to 96: GTK's font DPI multiplier, and for Makepad that
+    DPI's scale."""
     dpi = re.search(r'^Xft\.dpi:\s*([\d.]+)', resources, re.M)
-    return {**SCALE_ONE, **({'GDK_DPI_SCALE': f'{96 / float(dpi.group(1)):.4f}'} if dpi else {})}
+    if not dpi:
+        return dict(SCALE_ONE)
+    scale = float(dpi.group(1)) / 96
+    return {**SCALE_ONE, 'GDK_DPI_SCALE': f'{1 / scale:.4f}', 'MAKEPAD_X11_SCALE': f'{scale:.6f}'}
 
 
 def x_resources(display, xauthority):
@@ -719,13 +729,17 @@ class PresentWatch:
         if self.process.stderr is not None:
             self.process.stderr.close()
 
+    def windows_of(self, pids):
+        """The windows whose client is one of `pids`, in the order they came."""
+        return [window for window, pid in self.owners.items() if pid in pids]
+
     def first_frame(self, pids, since):
         """The first present at or after `since` on a window whose client is
         one of `pids`, from the window's first present that showed more than
         one color on, or None. The changes of the windows stand in for their
         presents when they had none: a picture put on the CPU reaches a window
         without a present."""
-        windows = {window for window, pid in self.owners.items() if pid in pids}
+        windows = set(self.windows_of(pids))
         kind = 'present' if any(window in windows for _, window in self.seen['present']) else 'change'
         return min((stamp for stamp, window in self.seen[kind]
                     if window in windows and (kind, window) in self.content
@@ -993,9 +1007,11 @@ def drawn_on_cpu(render_ms, mangohud_gpu):
     return not render_ms or any(name in (mangohud_gpu or '').lower() for name in CPU_RENDERERS)
 
 
-def _visible_window(pid, display=None, xauthority=None):
+def _visible_window(pid, display=None, xauthority=None, owned=()):
     """`(window_id, xwininfo_text, env)` for the first visible window of `pid`
-    wider than 100 px on the X screen, or `(None, None, None)`."""
+    wider than 100 px on the X screen, or `(None, None, None)`. An app that
+    names no `_NET_WM_PID`, as Makepad's, has the largest of the windows
+    `owned` that the X server says are its."""
     if not shutil.which('xdotool') or not shutil.which('xwininfo'):
         return None, None, None
     env = dict(os.environ)
@@ -1005,6 +1021,8 @@ def _visible_window(pid, display=None, xauthority=None):
         env['XAUTHORITY'] = xauthority
     windows = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(pid)], capture_output=True,
                              text=True, env=env).stdout.split()
+    if not windows and (largest := pictures.largest_window(owned, env)):
+        windows = [str(largest)]
     for window in windows:
         info = subprocess.run(['xwininfo', '-id', window], capture_output=True, text=True, env=env).stdout
         width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
@@ -1013,13 +1031,13 @@ def _visible_window(pid, display=None, xauthority=None):
     return None, None, None
 
 
-def window_info(pid, display=None, xauthority=None):
+def window_info(pid, display=None, xauthority=None, owned=()):
     """`(size_str, geometry)` of the visible window of `pid` on the X screen,
     by its `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed.
     `geometry` is `(x, y, width, height)` only when `xwininfo` reports both
     absolute coordinates; otherwise `geometry` is None so a multi-monitor setup
     never guesses `(0, 0)`."""
-    _, info, _ = _visible_window(pid, display, xauthority)
+    _, info, _ = _visible_window(pid, display, xauthority, owned)
     if info is None:
         return None, None
     width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
@@ -1088,18 +1106,18 @@ class App:
     """One app started through `mangohud`, its output read by a thread that
     stamps each `PERF update` line as it arrives."""
 
-    def __init__(self, name, args, server, stage, label, home, folder):
+    def __init__(self, name, args, server, stage, label, home, folder, freeze=0):
         self.name = name
         self.log = stage / f'{label}.log'
         profile = home / 'profile'
         page = f'{server.base}/index.html' if server else ''
         title = versions.window_title(name, args.scenario, args.tier)
-        values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': 0, 'page': page,
+        values = {'scenario': args.scenario, 'tier': args.tier, 'freeze': freeze, 'page': page,
                   'profile': profile, 'title': urllib.parse.quote(title)}
         command = ['mangohud', *(str(part).format(**values) for part in APPS[name])]
         environment = {**os.environ, **args.scale, 'MESA_SHADER_CACHE_DIR': str(home / 'mesa-shader-cache'),
                        'XAUTHORITY': args.xauthority, 'DISPLAY': args.display,
-                       'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(args.tier), 'PERF_FREEZE': '0',
+                       'PERF_SCENARIO': args.scenario, 'PERF_TIER': str(args.tier), 'PERF_FREEZE': str(freeze),
                        'PERF_TITLE': title,
                        'PERF_FONTS': str(stage / 'fonts'), 'PERF_CHAT': str(stage / 'chat-assets'),
                        'PERF_UPDATES': '1', 'MANGOHUD_CONFIG': mangohud_config(folder, args.present)}
@@ -1312,7 +1330,7 @@ def measure(name, args, server, stage, label, home):
         ram = resident_mb(mine)
         hooks, apis = attachments(mine)
         render_ms, gpu_drivers, gpu_ram_mb = gpu_work(mine)
-        window, geom = window_info(app.pid, args.display, args.xauthority)
+        window, geom = window_info(app.pid, args.display, args.xauthority, watch.windows_of(mine))
         control.finish()
         counted = page_updates_until(server, since, deadline) if paged else app.updates
         # The app's state is read before the harness stops it: an app that
@@ -1367,7 +1385,8 @@ def measure(name, args, server, stage, label, home):
         'drawn_on_cpu': is_cpu_drawn,
         # The window manager left the window at another size than every
         # app asks for: a screen smaller than the window clamps it.
-        'window_mismatch': window is not None and window != '{} x {}'.format(*desktop.DESKTOP_WINDOW),
+        # A window nobody could read may have any size.
+        'window_mismatch': window != '{} x {}'.format(*WINDOW.get(name, desktop.DESKTOP_WINDOW)),
         'no_scanout': not scans_out(outputs()),
         'mangohud_log': f'mangohud/{label}.csv.gz' if logs else None,
         'mangohud_rows': len(rows),
@@ -1606,13 +1625,51 @@ def measure_starts(name, args, server, stage, round_index, idle, home, screen):
         screen['legs'] += [{'subject': name, 'round': round_index, 'start': start, **leg} for leg in measured]
 
 
+def take_picture(name, args, server, stage, home):
+    """`name`'s window on `args`' screen, stopped on frame `pictures.FREEZE`,
+    into the screen's folder of pictures; why there is none, where there is
+    none."""
+    folder = stage / f'{args.key}-{name}-picture'
+    folder.mkdir()
+    wake_display(args.display, args.xauthority)
+    since = server.mark() if server else 0
+    paged = server is not None and name in PAGE_APPS
+    watch = app = None
+    try:
+        watch = PresentWatch(args.presentwatch, args.display, args.xauthority)
+        app = App(name, args, server, stage, folder.name, home, folder, freeze=pictures.FREEZE)
+        allowed = REFERENCE_TIMEOUT_S if name == pictures.REFERENCE else PICTURE_TIMEOUT_S
+        deadline = time.monotonic() + allowed
+        while not any('PERF frozen' in line for line in app.lines) and \
+                not (paged and server.heard_at('PERF frozen', since)):
+            if not app.healthy():
+                return f'it ended before frame {pictures.FREEZE}'
+            if time.monotonic() > deadline:
+                return f'it did not reach frame {pictures.FREEZE} in {allowed} s'
+            time.sleep(0.1)
+        # The frozen frame reaches the screen.
+        time.sleep(0.5)
+        shot = pictures.capture(watch.windows_of(tree(app.pid)), args.display, args.xauthority)
+        kept = args.output / 'pictures' / args.key
+        kept.mkdir(parents=True, exist_ok=True)
+        shot.save(kept / f'{name}.png')
+        return None
+    except (RuntimeError, subprocess.CalledProcessError) as error:
+        return str(error)
+    finally:
+        if app is not None:
+            app.stop(args.output)
+        if watch is not None:
+            watch.stop()
+
+
 def measure_screens(screens, apps, server, stage, sizes=None):
     """Every app's rounds on every screen, `screens` holding each screen's
     arguments: one app at a time under the host lock, on all its screens, so
     CI jobs on the host take the lock between apps. Each screen's report, and
     how long each app held the lock at most."""
     first = screens[0]
-    found = {args.key: {'legs': [], 'failures': []} for args in screens}
+    found = {args.key: {'legs': [], 'failures': [], 'no_picture': {}} for args in screens}
     held = {}
     for round_index in range(first.rounds):
         for name in apps:
@@ -1624,8 +1681,15 @@ def measure_screens(screens, apps, server, stage, sizes=None):
                 for args in screens:
                     if desktop.shows(name, args.scenario):
                         measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
+                        if round_index == 0 and getattr(args, 'pictures', False) and args.present == first.present:
+                            launched = any(leg['subject'] == name for leg in found[args.key]['legs'])
+                            if reason := take_picture(name, args, server, stage, home) if launched \
+                                    else 'no launch of it was measured':
+                                found[args.key]['no_picture'][name] = reason
                 held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
-    return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
+    # Comparing the pictures takes every core for a minute or two.
+    with desktop.host_lock(first.host_lock and getattr(first, 'pictures', False)):
+        return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
 
 
 retried_attempts = desktop.retried_attempts
@@ -1663,6 +1727,8 @@ def screen_report(args, apps, screen, sizes=None):
                                             f'{PRESENT[args.present]["label"]}',
             'app_bytes': {name: size for name, size in (sizes or {}).items() if name in shown},
             'legs': legs, 'failures': screen['failures'], 'unimplemented': skipped,
+            **({'pictures': judged} if getattr(args, 'pictures', False) and (judged := pictures.judge(
+                args.output / 'pictures' / args.key, screen['no_picture'])) else {}),
             'starts': {start: {'summary': summarize(legs, shown, start), 'verdicts': {},
                                'attempts': retried_attempts(legs, shown, start, screen['failures']),
                                'disturbers': disturbed_processes(legs, shown, start),
@@ -1696,6 +1762,12 @@ def driver_name(legs):
     return driver or kernel or None
 
 
+# How many seconds a subject may take to the frame its picture is taken on. The
+# reference has longer: without its picture no subject has a comparison.
+PICTURE_TIMEOUT_S = 30
+REFERENCE_TIMEOUT_S = 90
+
+
 # Version of this file's `PERF update` reader (2 = atomic emitter and validated
 # split-line reader).
 UPDATE_READER_VERSION = 2
@@ -1725,6 +1797,8 @@ def main():
     parser.add_argument('--max-idle-others', dest='max_idle', type=float, default=desktop.MAX_IDLE_OTHERS)
     parser.add_argument('--max-idle-wait', dest='max_idle_wait', type=float, default=desktop.MAX_IDLE_WAIT_S)
     parser.add_argument('--host-lock', action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument('--pictures', action=argparse.BooleanOptionalAction, default=True,
+                        help="hold each subject's picture of each screen to Compose's")
     args = parser.parse_args()
     args.release = args.release or None
     if not shutil.which('mangohud'):

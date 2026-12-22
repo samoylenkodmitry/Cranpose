@@ -307,7 +307,19 @@ impl AppMain for App {
     fn handle_event(&mut self, cx: &mut Cx, event: &Event) {
         if matches!(event, Event::Startup) {
             let title = perf_data::launch().window_title("Makepad");
-            cx.windows[CxWindowPool::id_zero()].create_title = title.clone();
+            let window = &mut cx.windows[CxWindowPool::id_zero()];
+            window.create_title = title.clone();
+            // Makepad opens an X window at the X server's font DPI and has a
+            // setting for the scale it draws at, but none for the window's
+            // size: `linux.py` names that DPI's scale, and the window asks
+            // for so much less. The half pixel outlives its rounding down.
+            if let Some(scale) = std::env::var("MAKEPAD_X11_SCALE")
+                .ok()
+                .and_then(|scale| scale.parse::<f64>().ok())
+            {
+                window.dpi_override = Some(1.0);
+                window.create_inner_size = Some(dvec2(1280.5, 848.5) / scale);
+            }
             self.ui
                 .label(id!(main_window.caption_bar.caption_label.label))
                 .set_text(cx, &title);
