@@ -3,7 +3,6 @@ use cranpose_ui_graphics::{BlendMode, RuntimeShader};
 use super::{
     BLUR_TILE_MODES, CompositeVariant, EffectRenderer,
     blur_pipelines::{BlurPipeline, blur_family},
-    framework_shader_sources,
 };
 use crate::{
     fixed_pipeline::{FixedPipeline, FixedPipelineJobFactory},
@@ -16,6 +15,15 @@ use crate::{
     reason = "effect pipeline warm-ups in their file"
 )]
 impl EffectRenderer {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn flush_pending_recorded_shaders(&mut self) {
+        if !self.shader_cache.has_pending_recorded_updates() {
+            return;
+        }
+        let sources: Vec<_> = framework_shader_sources().collect();
+        self.shader_cache.flush_pending_recorded(&sources);
+    }
+
     pub(crate) fn warm_recorded_shaders(&mut self, records: &PipelineRecords) {
         let records: Vec<_> = records.shaders.iter().map(|s| &s.entry).collect();
         let sources: Vec<_> = framework_shader_sources().collect();
@@ -103,4 +111,18 @@ impl EffectRenderer {
             self.shader_cache.warm(shader);
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn framework_shader_sources() -> impl Iterator<Item = &'static str> {
+    cranpose_ui_graphics::BUILTIN_RUNTIME_SHADER_SOURCES
+        .into_iter()
+        .chain([crate::pipeline::GPU_TEXT_BRUSH_EFFECT_SHADER])
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn framework_shader_sources() -> impl Iterator<Item = &'static str> {
+    cranpose_ui_graphics::runtime_shader_registry::registered_runtime_shader_sources()
+        .into_iter()
+        .chain([crate::pipeline::GPU_TEXT_BRUSH_EFFECT_SHADER])
 }

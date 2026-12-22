@@ -26,6 +26,14 @@ localization = ["cranpose-ui/localization"]
 # Month and weekday names, the first day of the week and date read-outs of
 # the date picker in the app's language.
 localization-formatting = ["localization", "cranpose-ui/localization-formatting"]
+# On the web, build-time WebGL GLSL templates and WebGPU pre-folded Liquid
+# Glass variants registered on first widget use so apps without Liquid Glass
+# dead-strip them completely. Enabled by `cranpose/web-shell`.
+gl-templates = [
+    "dep:cranpose-gl-templates",
+    "dep:cranpose-shader-precompile",
+    "dep:cranpose-ui-graphics",
+]
 
 [dependencies]
 cranpose-core = { workspace = true, features = ["internal"] }
@@ -37,6 +45,11 @@ cranpose-animation = { workspace = true }
 cranpose-foundation = { workspace = true }
 cranpose-services = { workspace = true, default-features = false }
 thiserror = "2.0.21"
+
+[build-dependencies]
+cranpose-gl-templates = { workspace = true, optional = true }
+cranpose-shader-precompile = { workspace = true, optional = true }
+cranpose-ui-graphics = { workspace = true, optional = true }
 
 [dev-dependencies]
 cranpose-render-common = { path = "../cranpose-render/common" }

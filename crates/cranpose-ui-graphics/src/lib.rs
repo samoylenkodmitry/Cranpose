@@ -16,6 +16,8 @@
 /// ```
 pub mod accessibility;
 
+extern crate self as cranpose_ui_graphics;
+
 // A framework shader as the build script wrote it: `shaders/NAME` without
 // its comments.
 macro_rules! framework_wgsl {
@@ -47,6 +49,18 @@ macro_rules! runtime_shader_wgsl {
     ($($name:literal),+ $(,)?) => {
         static_framework_wgsl!("runtime_shader_prelude.wgsl", $($name),+)
     };
+}
+
+// Compile-time `(hash, len)` identity of a runtime shader without referencing
+// its static `.rodata` bytes.
+macro_rules! runtime_shader_identity {
+    ($($name:literal),+ $(,)?) => {{
+        const TEXT: &str = concat!(
+            framework_wgsl!("runtime_shader_prelude.wgsl"),
+            $(framework_wgsl!($name)),+
+        );
+        (crate::runtime_shader_source_hash(TEXT), TEXT.len())
+    }};
 }
 
 pub mod alpha_mask;
@@ -84,6 +98,8 @@ mod rare_list;
 mod record;
 pub mod render_effect;
 mod render_hash;
+#[doc(hidden)]
+pub mod runtime_shader_registry;
 mod runtime_shader_source;
 mod runtime_shader_uniforms;
 mod shader_warm_up;

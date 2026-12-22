@@ -12,6 +12,7 @@ pub mod motion;
 mod palette;
 pub mod theme;
 mod thread_state;
+mod web_shaders;
 pub mod widgets;
 
 pub use appearance::{GlassTintAmount, InvalidGlassTintAmount};

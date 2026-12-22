@@ -414,6 +414,7 @@ pub fn liquid_typography() -> LiquidTypography {
 /// palette also sets [`cranpose_ui::local_on_light_surface`] for text selection.
 #[composable]
 pub fn LiquidTheme(spec: LiquidThemeSpec, content: impl FnOnce()) {
+    crate::web_shaders::register_liquid_glass();
     let options = cranpose_services::local_accessibility_options().current();
     let colors = spec.palette.colors(options);
     let typography = if options.bold_text {

@@ -107,8 +107,9 @@ fn build_framework_bundles(
 ) {
     let mut bundle = RuntimeShaderBundle::new("framework_runtime_shaders");
     if is_wasm {
+        // WebGPU pre-folded Liquid Glass presets are emitted by `cranpose-liquid`
+        // and registered on first use so apps without Liquid Glass dead-strip them.
         bundle = bundle.with_target(PrecompileTarget::WebWgsl);
-        bundle.add_framework_webgpu_folded_shaders();
     } else {
         let arch_refs: Vec<&str> = apple_gpu_archs.iter().map(String::as_str).collect();
         bundle = bundle
@@ -241,13 +242,16 @@ fn resolve_apple_gpu_archs(has_manifest: bool) -> Vec<String> {
 
 #[cfg(feature = "gl-templates")]
 mod templates {
-    use cranpose_ui_graphics::framework_shaders::{MODULES, RUNTIME_MODULES};
+    use cranpose_ui_graphics::framework_shaders::{GPU_TEXT_BRUSH_EFFECT_WGSL, MODULES};
 
     pub(super) fn write() -> Result<(), String> {
         let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?;
+        // UI and Liquid runtime shader GLSL templates are emitted and
+        // registered by their owning crates (`cranpose-ui-graphics`, `cranpose-liquid`)
+        // so apps that never construct those effects dead-strip them.
         let modules = MODULES
             .into_iter()
-            .chain(RUNTIME_MODULES)
+            .chain([("GPU_TEXT_BRUSH_EFFECT", GPU_TEXT_BRUSH_EFFECT_WGSL)])
             .map(|(name, wgsl)| {
                 cranpose_gl_templates::module_templates(wgsl)
                     .map(|templates| (name, templates))

@@ -114,5 +114,39 @@ fn main() -> io::Result<()> {
             stripped.as_bytes(),
         ))
     })?;
-    fs::write(out.join("framework_shaders_key.rs"), format!("{key:#018x}"))
+    fs::write(out.join("framework_shaders_key.rs"), format!("{key:#018x}"))?;
+    #[cfg(feature = "web-gpu-shaders")]
+    write_wasm_gl_templates(out)?;
+    Ok(())
+}
+
+#[cfg(feature = "web-gpu-shaders")]
+fn write_wasm_gl_templates(out: &Path) -> io::Result<()> {
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
+        return Ok(());
+    }
+    let shaders_dir = out.join("shaders");
+    let prelude = fs::read_to_string(shaders_dir.join("runtime_shader_prelude.wgsl"))?;
+    let assemble = |parts: &[&str]| -> io::Result<String> {
+        let mut combined = prelude.clone();
+        for part in parts {
+            combined.push_str(&fs::read_to_string(shaders_dir.join(part))?);
+        }
+        Ok(combined)
+    };
+    let liquid_glass = assemble(&["glass_geometry.wgsl", "liquid_glass.wgsl"])?;
+    let gradient_blur = assemble(&["gradient_blur.wgsl"])?;
+    let gradient_cut_mask = assemble(&["runtime_shader_region.wgsl", "gradient_cut_mask.wgsl"])?;
+    let rounded_alpha_mask = assemble(&["runtime_shader_region.wgsl", "rounded_alpha_mask.wgsl"])?;
+    let gradient_fade_dst_out =
+        assemble(&["runtime_shader_region.wgsl", "gradient_fade_dst_out.wgsl"])?;
+    let modules = [
+        ("LIQUID_GLASS", liquid_glass.as_str()),
+        ("GRADIENT_BLUR", gradient_blur.as_str()),
+        ("GRADIENT_CUT_MASK", gradient_cut_mask.as_str()),
+        ("ROUNDED_ALPHA_MASK", rounded_alpha_mask.as_str()),
+        ("GRADIENT_FADE_DST_OUT", gradient_fade_dst_out.as_str()),
+    ];
+    cranpose_gl_templates::write_wasm_graphics_templates("ui_graphics_gl_templates.rs", &modules)
+        .map_err(io::Error::other)
 }

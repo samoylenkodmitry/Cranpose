@@ -1,7 +1,7 @@
 //! The exact GLSL of the WebGL stages a page's first screen compiles, which
 //! a page built with first-screen records fetches beside its wasm
 //! (`first_screen_glsl.txt`, written by `cranpose-first-screen-glsl` of
-//! `cranpose-gl-templates`, whose `first_screen_glsl` tells the format). A
+//! `cranpose-shader-precompile`, whose `first_screen_glsl` tells the format). A
 //! pipeline whose module, entry points and constants match a program of the
 //! file compiles the program's GLSL, specialized, folded and flattened at
 //! build time, instead of its stages' templates. On a Mate 20 X a shape

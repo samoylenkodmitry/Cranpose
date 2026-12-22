@@ -537,6 +537,7 @@ pub const GLASS_ADAPTIVE_NEIGHBOURHOOD_DP: f32 = 16.0;
 /// outer warp, inner warp, and chromatic lighting, omitting an identity outer warp.
 /// Content masks and other refraction modes use one image.
 pub fn liquid_glass_runtime_effect(shader: RuntimeShader) -> RenderEffect {
+    crate::runtime_shader_registry::register_liquid_glass_shader();
     if (1.5..2.5).contains(&slot(shader.uniforms(), GLASS_REFRACTION_MODE_UNIFORM))
         && slot(shader.uniforms(), 112) <= 0.5
         && slot(shader.uniforms(), GLASS_OPTICAL_STAGE_UNIFORM) == 0.0

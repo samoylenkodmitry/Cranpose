@@ -1,8 +1,6 @@
-use std::sync::OnceLock;
-
 use crate::{
     GLASS_ACTIVITY_UNIFORM, GLASS_FOREGROUND_CONTENT_UNIFORM, GLASS_RESTING_TINT_UNIFORM,
-    LIQUID_GLASS_WGSL, RenderEffect, RuntimeShader,
+    RenderEffect, RuntimeShader, framework_shaders::runtime_module_identity,
 };
 
 const CONTENT_MASK_UNIFORM: usize = 112;
@@ -10,30 +8,17 @@ const OPTICAL_STAGE_UNIFORM: usize = 147;
 const ONE_BITS: u32 = 1.0_f32.to_bits();
 const TWO_BITS: u32 = 2.0_f32.to_bits();
 
-static LIQUID_GLASS_SOURCE_HASH: OnceLock<u64> = OnceLock::new();
-
 fn uniform(shader: &RuntimeShader, index: usize) -> f32 {
     shader.uniforms().get(index).copied().unwrap_or(0.0)
 }
 
-pub(crate) fn matches_shader_source(
-    shader: &RuntimeShader,
-    expected_source: &str,
-    cached_hash: &OnceLock<u64>,
-) -> bool {
-    let source = shader.source();
-    if std::ptr::eq(source.as_ptr(), expected_source.as_ptr())
-        && source.len() == expected_source.len()
-    {
-        return true;
-    }
-    let expected = *cached_hash.get_or_init(|| RuntimeShader::new(expected_source).source_hash());
-    shader.source_hash() == expected && source == expected_source
+pub(crate) fn matches_shader_identity(shader: &RuntimeShader, (hash, len): (u64, usize)) -> bool {
+    shader.source_hash() == hash && shader.source().len() == len
 }
 
 /// Reports whether `shader` uses the built-in liquid-glass WGSL program.
 pub fn is_liquid_glass_shader(shader: &RuntimeShader) -> bool {
-    matches_shader_source(shader, LIQUID_GLASS_WGSL, &LIQUID_GLASS_SOURCE_HASH)
+    matches_shader_identity(shader, const { runtime_module_identity("LIQUID_GLASS") })
 }
 
 /// Reports whether `shader` is the built-in liquid-glass content mask. It scales

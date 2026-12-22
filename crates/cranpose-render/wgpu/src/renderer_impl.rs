@@ -275,6 +275,13 @@ impl Renderer for WgpuRenderer {
         RendererCapabilities::GPU
     }
 
+    fn flush_pending_recorded_shaders(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let PresentBackend::Sync(sync) = &mut self.backend {
+            sync.renderer.flush_pending_recorded_shaders();
+        }
+    }
+
     fn attach_app_context_services(&mut self, app_context: &cranpose_ui::AppContext) {
         crate::precompiled_shaders::register_bundled_metal_archives();
         install_text_fonts(app_context, &self.frontend.text_fonts);

@@ -2,25 +2,61 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use crate::Template;
 
+#[derive(Clone, Copy)]
+enum OutputTarget {
+    WgpuHal,
+    UiGraphics,
+}
+
 /// The Rust source of a static for each of `modules`, named as given, that
 /// holds the module's templates as `wgpu::hal::GlslTemplate`s, for a crate
 /// that depends on `wgpu`. It imports `wgpu`'s `hal` and `naga` once and names
 /// every type through them. Each piece of GLSL the templates share is written
 /// once, without the indentation and the blank lines of its lines.
 pub fn rust_source(modules: &[(&str, Vec<Template>)]) -> String {
+    emit_rust_source(modules, OutputTarget::WgpuHal)
+}
+
+/// The Rust source of a static for each of `modules`, named as given, that
+/// holds the module's templates as
+/// `cranpose_ui_graphics::runtime_shader_registry::RuntimeGlslTemplate`s, for
+/// crates that do not depend on `wgpu`.
+pub fn rust_source_graphics(modules: &[(&str, Vec<Template>)]) -> String {
+    emit_rust_source(modules, OutputTarget::UiGraphics)
+}
+
+fn emit_rust_source(modules: &[(&str, Vec<Template>)], target: OutputTarget) -> String {
+    let (header, tmpl_ty, stage_prefix, macro_ty, macro_kind_prefix, block_ty, tex_ty) =
+        match target {
+            OutputTarget::WgpuHal => (
+                "use wgpu::{hal, naga};\n",
+                "hal::GlslTemplate",
+                "naga::ShaderStage",
+                "hal::GlslMacro",
+                "hal::GlslMacroKind",
+                "hal::GlslBlock",
+                "hal::GlslTexture",
+            ),
+            OutputTarget::UiGraphics => (
+                "use cranpose_ui_graphics::runtime_shader_registry as reg;\n",
+                "reg::RuntimeGlslTemplate",
+                "reg::RuntimeGlslStage",
+                "reg::RuntimeGlslMacro",
+                "reg::RuntimeGlslMacroKind",
+                "reg::RuntimeGlslBlock",
+                "reg::RuntimeGlslTexture",
+            ),
+        };
     let mut pool: BTreeMap<String, usize> = BTreeMap::new();
     let mut pieces_out = String::new();
     let mut statics = String::new();
     for (name, templates) in modules {
-        let _ = write!(
-            statics,
-            "pub(crate) static {name}: &[hal::GlslTemplate] = &["
-        );
+        let _ = write!(statics, "pub(crate) static {name}: &[{tmpl_ty}] = &[");
         for template in templates {
             let generated = &template.generated;
             let _ = write!(
                 statics,
-                "hal::GlslTemplate {{ entry_point: {:?}, stage: naga::ShaderStage::{:?}, glsl: &[",
+                "{tmpl_ty} {{ entry_point: {:?}, stage: {stage_prefix}::{:?}, glsl: &[",
                 template.entry_point, template.stage
             );
             for piece in pieces(&generated.glsl).map(crate::written::compact) {
@@ -35,31 +71,31 @@ pub fn rust_source(modules: &[(&str, Vec<Template>)]) -> String {
             for (name, kind) in &generated.macros {
                 let _ = write!(
                     statics,
-                    "hal::GlslMacro {{ constant: {name:?}, name: \"CP_{name}\", kind: hal::GlslMacroKind::{kind:?} }},"
+                    "{macro_ty} {{ constant: {name:?}, name: \"CP_{name}\", kind: {macro_kind_prefix}::{kind:?} }},",
                 );
             }
             statics.push_str("], blocks: &[");
             for block in &generated.blocks {
                 let _ = write!(
                     statics,
-                    "hal::GlslBlock {{ name: {:?}, storage: {}, binding: {} }},",
+                    "{block_ty} {{ name: {:?}, storage: {}, binding: {} }},",
                     block.name,
                     block.storage,
-                    resource_binding(block.binding)
+                    resource_binding(block.binding, target)
                 );
             }
             statics.push_str("], textures: &[");
             for texture in &generated.textures {
                 let sampler = match texture.sampler {
-                    Some(sampler) => format!("Some({})", resource_binding(sampler)),
+                    Some(sampler) => format!("Some({})", resource_binding(sampler, target)),
                     None => "None".to_string(),
                 };
                 let _ = write!(
                     statics,
-                    "hal::GlslTexture {{ name: {:?}, storage: {}, binding: {}, sampler: {sampler} }},",
+                    "{tex_ty} {{ name: {:?}, storage: {}, binding: {}, sampler: {sampler} }},",
                     texture.name,
                     texture.storage,
-                    resource_binding(texture.binding)
+                    resource_binding(texture.binding, target)
                 );
             }
             statics.push_str("], varyings: &[");
@@ -74,7 +110,7 @@ pub fn rust_source(modules: &[(&str, Vec<Template>)]) -> String {
         }
         statics.push_str("];\n");
     }
-    format!("use wgpu::{{hal, naga}};\n{pieces_out}{statics}")
+    format!("{header}{pieces_out}{statics}")
 }
 
 /// `glsl` cut where templates are likely to share what follows: after the
@@ -102,9 +138,49 @@ fn pieces(glsl: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn resource_binding(binding: naga::ResourceBinding) -> String {
+fn resource_binding(binding: naga::ResourceBinding, target: OutputTarget) -> String {
+    let ty = match target {
+        OutputTarget::WgpuHal => "naga::ResourceBinding",
+        OutputTarget::UiGraphics => "reg::RuntimeGlslBinding",
+    };
     format!(
-        "naga::ResourceBinding {{ group: {}, binding: {} }}",
+        "{ty} {{ group: {}, binding: {} }}",
         binding.group, binding.binding
     )
+}
+
+/// Compiles each `(name, wgsl)` pair into GLSL templates and writes
+/// `OUT_DIR/<out_file>` using [`rust_source_graphics`] when targeting `wasm32`.
+///
+/// On non-wasm targets this is a no-op so host/native build scripts skip naga
+/// lowering completely.
+pub fn write_wasm_graphics_templates(
+    out_file: &str,
+    modules: &[(&str, &str)],
+) -> Result<(), String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "build script reads cargo target env"
+    )]
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
+        return Ok(());
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "build script reads cargo OUT_DIR"
+    )]
+    let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?;
+    let compiled = modules
+        .iter()
+        .map(|&(name, wgsl)| {
+            crate::module_templates(wgsl)
+                .map(|templates| (name, templates))
+                .map_err(|error| format!("{name}: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    std::fs::write(
+        std::path::Path::new(&out).join(out_file),
+        rust_source_graphics(&compiled),
+    )
+    .map_err(|error| format!("write {out_file}: {error}"))
 }

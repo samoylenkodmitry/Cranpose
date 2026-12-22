@@ -32,7 +32,11 @@ backend-gles = ["wgpu/gles", "naga/glsl-out"]
 # On the web, GLSL templates of the built-in shaders, written at build time:
 # a WebGL device builds their pipelines without naga on the page. The `web`
 # feature of `cranpose` turns it on.
-gl-templates = ["dep:cranpose-gl-templates", "dep:cranpose-ui-graphics"]
+gl-templates = [
+    "dep:cranpose-gl-templates",
+    "dep:cranpose-ui-graphics",
+    "cranpose-ui-graphics/web-gpu-shaders",
+]
 # Embed the framework fallback font (~1.3 MiB) used when the app provides no fonts.
 embedded-default-font = ["cranpose-render-common/embedded-default-font"]
 # Fonts an app installs while it runs; see `cranpose-render-common`.

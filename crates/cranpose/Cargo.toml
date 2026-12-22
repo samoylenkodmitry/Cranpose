@@ -157,6 +157,7 @@ android = [
 web-shell = [
     "cranpose-platform-web",
     "cranpose-render-wgpu?/gl-templates",
+    "cranpose-liquid/gl-templates",
     "dep:wasm-bindgen",
     "dep:web-sys",
     "dep:js-sys",

@@ -3,7 +3,7 @@
 //! [`LiquidModifierExt::glass_effect`] — the analogue of SwiftUI's
 //! `.glassEffect(_:in:)`.
 
-use std::{cell::RefCell, sync::OnceLock};
+use std::cell::RefCell;
 
 use cranpose_ui::{Modifier, current_density};
 use cranpose_ui_graphics::{
@@ -19,9 +19,9 @@ use cranpose_ui_graphics::{
     GLASS_PHYSICAL_REFRACTION_DEPTH_UNIFORM, GLASS_REFRACTION_CURVE_UNIFORM,
     GLASS_REFRACTION_MODE_UNIFORM, GLASS_RESTING_EDGE_SHARPNESS_UNIFORM,
     GLASS_RESTING_TINT_UNIFORM, GLASS_SPECULAR_HIGHLIGHT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM,
-    GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LIQUID_GLASS_WGSL, LayerShape,
-    PlaceholderShape, Rect, RenderEffect, RoundedCornerShape, RuntimeShader, TileMode,
-    liquid_glass_placeholder, liquid_glass_runtime_effect, specialize_liquid_glass,
+    GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LayerShape, PlaceholderShape, Rect,
+    RenderEffect, RoundedCornerShape, RuntimeShader, TileMode, liquid_glass_placeholder,
+    liquid_glass_runtime_effect, specialize_liquid_glass,
 };
 
 use crate::{
@@ -1452,16 +1452,11 @@ impl ResolvedGlass {
             .filter(|value| value.is_finite())
             .unwrap_or(1.0)
             .clamp(0.0, 1.0);
-        static SHADER: OnceLock<RuntimeShader> = OnceLock::new();
-        let mut shader = SHADER
-            .get_or_init(|| {
-                let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
-                shader.set_float(GLASS_ACTIVITY_UNIFORM, 1.0);
-                shader.set_float2(GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM, 0.0, 0.0);
-                specialize_liquid_glass(&mut shader);
-                shader
-            })
-            .clone();
+        let mut shader = crate::web_shaders::cached_liquid_glass_shader(|shader| {
+            shader.set_float(GLASS_ACTIVITY_UNIFORM, 1.0);
+            shader.set_float2(GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM, 0.0, 0.0);
+            specialize_liquid_glass(shader);
+        });
         if let Some(morph) = dynamics.morph.as_ref() {
             set_morph_uniforms(&mut shader, morph, activity);
         } else {
@@ -1808,6 +1803,7 @@ fn cached_glass_layers<T: Clone>(
     separate_content: bool,
     assemble: impl Fn(GraphicsLayer) -> T,
 ) -> impl Fn(f32, GlassDynamics) -> T {
+    crate::web_shaders::register_liquid_glass();
     let cached = RefCell::new(None::<CachedGlassLayer<T>>);
     move |density, dynamics| {
         let direction = glass_light_direction();

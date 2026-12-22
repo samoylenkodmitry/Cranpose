@@ -146,6 +146,12 @@ pub(crate) struct ShaderPipelineCache {
     /// cache holds: a draw builds one in its frame as a cache hit.
     #[cfg(not(target_arch = "wasm32"))]
     cached: FxHashSet<PipelineIdentity>,
+    #[cfg(target_arch = "wasm32")]
+    pending_first_screen: Vec<ShaderPipelineRecord>,
+    #[cfg(target_arch = "wasm32")]
+    pending_recorded: Vec<ShaderPipelineRecord>,
+    #[cfg(target_arch = "wasm32")]
+    seen_source_count: usize,
     recorder: crate::pipeline_recorder::PipelineRecorder,
 }
 
@@ -192,6 +198,12 @@ impl ShaderPipelineCache {
             noted: FxHashSet::default(),
             #[cfg(not(target_arch = "wasm32"))]
             cached: FxHashSet::default(),
+            #[cfg(target_arch = "wasm32")]
+            pending_first_screen: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            pending_recorded: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            seen_source_count: 0,
             recorder,
         }
     }

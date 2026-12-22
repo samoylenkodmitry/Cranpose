@@ -11,6 +11,7 @@ fn shader() -> RuntimeShader {
     static SHADER: OnceLock<RuntimeShader> = OnceLock::new();
     SHADER
         .get_or_init(|| {
+            crate::web_shaders::register_liquid_tab_lighting();
             let mut shader = RuntimeShader::new(cranpose_ui_graphics::LIQUID_TAB_LIGHTING_WGSL);
             // A framework source is not analyzed on the web, so it declares
             // what the analysis found elsewhere.
