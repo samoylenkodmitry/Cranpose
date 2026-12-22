@@ -324,18 +324,29 @@ fn footer(p: &mut impl Painter, inner: Box2, post: &Post, s: f32) {
 
 fn cluster(p: &mut impl Painter, mut b: Box2, id: usize, depth: usize, s: f32) -> f32 {
     let font = Font::regular(9. * s, WHITE);
-    let line = p.size("M", font, None).1;
-    let height = (depth + 1) as f32 * (line + 3. * s) - s;
+    // Compose lays out a text line, a padding and a gap in whole pixels, so
+    // the small ones of a high tier vanish: kept as fractions, 49 levels
+    // stood a fifth taller than Compose's.
+    let scale = p.scale();
+    let whole = |length: f32| (length * scale).round() / scale;
+    let line = whole(p.size("M", font, None).1);
+    let (edge, start, gap) = (whole(s), whole(3. * s), whole(2. * s));
+    let height = (depth + 1) as f32 * (line + 3. * edge) - edge;
     b.h = height;
     for level in (0..=depth).rev() {
         p.rect(b, LEVEL_BACKGROUND_RGB[level % 2], 255, 4. * s);
-        let w = (b.w - 8. * s) / 3.;
+        let w = (b.w - start - edge - 2. * gap) / 3.;
         for i in 0..3 {
-            let chip = b.at(3. * s + i as f32 * (w + 2. * s), s, w, line);
+            let chip = b.at(start + i as f32 * (w + gap), edge, w, line);
             p.rect(chip, PALETTE_RGB[(level + i + id) % 8], 255, 2. * s);
             p.text(chip, &format!("C{id}.L{level}.{i}"), font, false);
         }
-        b = b.at(3. * s, line + 2. * s, b.w - 4. * s, b.h - line - 3. * s);
+        b = b.at(
+            start,
+            line + 2. * edge,
+            b.w - start - edge,
+            b.h - line - 3. * edge,
+        );
     }
     height
 }

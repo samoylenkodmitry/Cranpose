@@ -1116,11 +1116,21 @@ cache, config and data folders (`APP_STATE`), and Mesa's shader cache and
 Chrome's profile, which sit in a folder of each app's own: a first start is
 the app's first after its install. The window is 1280 x 820
 (`DESKTOP_WINDOW`); each leg records the window's size as the window manager
-left it, marked `window_mismatch` when it differs. A display whose GPU
+left it, marked `window_mismatch` when it differs or nothing could read it.
+A display whose GPU
 drives no connected output scans nothing out: every leg is then marked
 `no_scanout` and `perf-publish` refuses the run. On such a screen the X server
 paces FIFO presents at one a second, while IMMEDIATE presents run at the
 app's own pace.
+
+After its measured legs each subject shows each screen once more, stopped on
+frame 120, and `pictures.py` holds its window to Compose's by `parity.py`'s
+tile comparison, each way (`--no-pictures` leaves this out). The run keeps the
+percent of changed tiles of each subject (`pictures` of its screen), and the
+Performance tab marks a subject past 2% under its name, and one with no
+comparison: its numbers belong to another picture. `pictures/SCREEN` in the
+run's output holds each window, and a side-by-side image of each pair that
+differs: the subject, Compose, and the changed tiles of each.
 
 ### Why each audited subject reads what it does
 

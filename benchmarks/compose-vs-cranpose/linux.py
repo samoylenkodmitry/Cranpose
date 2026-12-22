@@ -58,7 +58,8 @@ it moved on to frames it never showed. On a leg whose presents show them held
 to the display's refresh, drawn on the GPU or the CPU, so is one whose
 updates before MangoHud's first row outnumber the refreshes in that span. A leg whose
 window the window manager
-left at another size than 1280 x 820 is marked `window_mismatch`. A start of
+left at another size than 1280 x 820, or whose size nothing could read, is
+marked `window_mismatch`. A start of
 an app whose legs MangoHud logged no present of names what MangoHud did in
 its processes (`no_presents`), and an app that did not build stays a subject
 of the run with its reason as the failure of each of its starts. Each leg
@@ -157,13 +158,16 @@ APPS = {
 # GPUI's, Avalonia's and FerroUI's (the first screen's factor), BUI's, Fyne's
 # and GTK's. Skjár reads `Xft.dpi` alone, so `skjar-app` puts its window back
 # to a scale of 1 when `SKJAR_SCALE_ONE` is set. Chrome and Electron take
-# `--force-device-scale-factor=1`;
+# `--force-device-scale-factor=1`; Makepad takes the scale of the X server's
+# DPI from `MAKEPAD_X11_SCALE` and undoes it.
 # WebKitGTK scales a page by the font DPI, which `scale_one` sets to 96.
 # Cranpose scales its text by GNOME's `text-scaling-factor`, as GTK scales it
 # by the font DPI: `CRANPOSE_FONT_SCALE` sets it to 1.
 SCALE_ONE = {'WINIT_X11_SCALE_FACTOR': '1', 'GPUI_X11_SCALE_FACTOR': '1', 'AVALONIA_SCREEN_SCALE_FACTORS': '1',
              'FERROUI_SCREEN_SCALE_FACTORS': '1', 'BUI_UI_SCALE': '1', 'FYNE_SCALE': '1', 'GDK_SCALE': '1',
              'CRANPOSE_FONT_SCALE': '1', 'SKJAR_SCALE_ONE': '1'}
+# Makepad draws its caption in its own window, 28 px above the screen.
+WINDOW = {'makepad': (1280, 848)}
 # The apps that show the web page and read it from the harness's server.
 PAGE_APPS = {'web', 'tauri', 'electron'}
 # Apps whose executable loads sibling libraries or assets from its own folder.
@@ -290,10 +294,14 @@ def scans_out(found):
 
 
 def scale_one(resources):
-    """`SCALE_ONE` and GTK's font DPI multiplier that brings the DPI the X
-    server's `resources` (`xrdb -query`) name back to 96."""
+    """`SCALE_ONE` and what brings the DPI the X server's `resources` (`xrdb
+    -query`) name back to 96: GTK's font DPI multiplier, and for Makepad that
+    DPI's scale."""
     dpi = re.search(r'^Xft\.dpi:\s*([\d.]+)', resources, re.M)
-    return {**SCALE_ONE, **({'GDK_DPI_SCALE': f'{96 / float(dpi.group(1)):.4f}'} if dpi else {})}
+    if not dpi:
+        return dict(SCALE_ONE)
+    scale = float(dpi.group(1)) / 96
+    return {**SCALE_ONE, 'GDK_DPI_SCALE': f'{1 / scale:.4f}', 'MAKEPAD_X11_SCALE': f'{scale:.6f}'}
 
 
 def x_resources(display, xauthority):
@@ -994,9 +1002,11 @@ def drawn_on_cpu(render_ms, mangohud_gpu):
     return not render_ms or any(name in (mangohud_gpu or '').lower() for name in CPU_RENDERERS)
 
 
-def _visible_window(pid, display=None, xauthority=None):
+def _visible_window(pid, display=None, xauthority=None, owned=()):
     """`(window_id, xwininfo_text, env)` for the first visible window of `pid`
-    wider than 100 px on the X screen, or `(None, None, None)`."""
+    wider than 100 px on the X screen, or `(None, None, None)`. An app that
+    names no `_NET_WM_PID`, as Makepad's, has the largest of the windows
+    `owned` that the X server says are its."""
     if not shutil.which('xdotool') or not shutil.which('xwininfo'):
         return None, None, None
     env = dict(os.environ)
@@ -1006,6 +1016,8 @@ def _visible_window(pid, display=None, xauthority=None):
         env['XAUTHORITY'] = xauthority
     windows = subprocess.run(['xdotool', 'search', '--onlyvisible', '--pid', str(pid)], capture_output=True,
                              text=True, env=env).stdout.split()
+    if not windows and (largest := pictures.largest_window(owned, env)):
+        windows = [str(largest)]
     for window in windows:
         info = subprocess.run(['xwininfo', '-id', window], capture_output=True, text=True, env=env).stdout
         width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
@@ -1014,13 +1026,13 @@ def _visible_window(pid, display=None, xauthority=None):
     return None, None, None
 
 
-def window_info(pid, display=None, xauthority=None):
+def window_info(pid, display=None, xauthority=None, owned=()):
     """`(size_str, geometry)` of the visible window of `pid` on the X screen,
     by its `_NET_WM_PID`, where `xdotool` and `xwininfo` are installed.
     `geometry` is `(x, y, width, height)` only when `xwininfo` reports both
     absolute coordinates; otherwise `geometry` is None so a multi-monitor setup
     never guesses `(0, 0)`."""
-    _, info, _ = _visible_window(pid, display, xauthority)
+    _, info, _ = _visible_window(pid, display, xauthority, owned)
     if info is None:
         return None, None
     width, height = re.search(r'Width: (\d+)', info), re.search(r'Height: (\d+)', info)
@@ -1313,7 +1325,8 @@ def measure(name, args, server, stage, label, home):
         ram = resident_mb(mine)
         hooks, apis = attachments(mine)
         render_ms, gpu_drivers, gpu_ram_mb = gpu_work(mine)
-        window, geom = window_info(app.pid, args.display, args.xauthority)
+        window, geom = window_info(app.pid, args.display, args.xauthority,
+                                   [window for window, pid in watch.owners.items() if pid in mine])
         control.finish()
         counted = page_updates_until(server, since, deadline) if paged else app.updates
         # The app's state is read before the harness stops it: an app that
@@ -1368,7 +1381,8 @@ def measure(name, args, server, stage, label, home):
         'drawn_on_cpu': is_cpu_drawn,
         # The window manager left the window at another size than every
         # app asks for: a screen smaller than the window clamps it.
-        'window_mismatch': window is not None and window != '{} x {}'.format(*desktop.DESKTOP_WINDOW),
+        # A window nobody could read may have any size.
+        'window_mismatch': window != '{} x {}'.format(*WINDOW.get(name, desktop.DESKTOP_WINDOW)),
         'no_scanout': not scans_out(outputs()),
         'mangohud_log': f'mangohud/{label}.csv.gz' if logs else None,
         'mangohud_rows': len(rows),
