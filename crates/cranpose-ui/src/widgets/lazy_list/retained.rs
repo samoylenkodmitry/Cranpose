@@ -41,8 +41,8 @@ pub(super) fn measure_lazy_list_retained(
     measure_kept_items(scope, constraints, axis, content, context)
 }
 
-// Out of line: a list that shows its items once keeps none.
-#[inline(never)]
+// Out of line in a page: a list that shows its items once keeps none.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn measure_kept_items(
     scope: &mut RetainedMeasureScope<'_>,
     constraints: Constraints,

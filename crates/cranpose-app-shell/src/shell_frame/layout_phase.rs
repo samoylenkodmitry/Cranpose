@@ -115,9 +115,9 @@ where
     }
 
     // Lays out the tree of `root`: whole when `global`, else what asked for
-    // a layout. Out of line: a phase that finds nothing to lay out ends
-    // before this.
-    #[inline(never)]
+    // a layout. Out of line in a page: a phase that finds nothing to lay out
+    // ends before this.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn lay_out_tree(&mut self, root: NodeId, has_scoped_repasses: bool, global: bool) {
         let viewport_size = self.surfaces[0].viewport_size();
         // Content that a measure composes, as `BoxWithConstraints` composes

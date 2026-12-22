@@ -436,8 +436,8 @@ impl TextModifierNode {
         self.replace_text(text, normalized, density);
     }
 
-    // Out of line: most elements give a text what it shows already.
-    #[inline(never)]
+    // Out of line in a page: most elements give a text what it shows already.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn replace_text(
         &mut self,
         text: AnnotatedString,

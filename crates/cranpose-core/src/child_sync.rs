@@ -293,8 +293,8 @@ fn sync_children(
     reconcile_children(applier, parent_id, expected_children, !children_changed)
 }
 
-// Out of line: a parent rarely changes one of many children.
-#[inline(never)]
+// Out of line in a page: a parent rarely changes one of many children.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn sync_children_by_position(
     applier: &mut dyn Applier,
     parent_id: NodeId,
@@ -351,8 +351,9 @@ fn sync_children_by_position(
     Ok(())
 }
 
-// Out of line: a parent gets its children once, before any of them changes.
-#[inline(never)]
+// Out of line in a page: a parent gets its children once, before any of them
+// changes.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn sync_children_small(
     applier: &mut dyn Applier,
     parent_id: NodeId,

@@ -130,8 +130,8 @@ fn record_stroke_outline(
     crate::thread_state::with(|state| state.stroke_outline.replace(outline));
 }
 
-// Out of line: most strokes are solid.
-#[inline(never)]
+// Out of line in a page: most strokes are solid.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn for_each_contour_dash(
     contour: &PathContour,
     dash: DashPathEffect,

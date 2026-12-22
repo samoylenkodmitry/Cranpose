@@ -242,8 +242,9 @@ impl PathSlicer {
     }
 
     // Slices any contours by a sweep over their edges from left to right. Out
-    // of line: most paths are one contour that an upright line crosses twice.
-    #[inline(never)]
+    // of line in a page: most paths are one contour that an upright line
+    // crosses twice.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn slice_by_sweep<'a>(
         &mut self,
         contours: impl IntoIterator<Item = &'a [Point]>,
