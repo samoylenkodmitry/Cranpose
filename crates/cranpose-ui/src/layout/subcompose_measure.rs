@@ -8,11 +8,10 @@ use cranpose_foundation::lazy::LazyItemRoots;
 use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
 use super::{
-    CacheQuery, KeptChildren, LayoutBuilderState, MeasuredNode,
+    CacheQuery, LayoutBuilderState, MeasuredNode,
     coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
-    placed_children::PlacedChildren,
     placed_root_measurements::PlacedRootMeasurements,
 };
 use crate::{
@@ -22,7 +21,7 @@ use crate::{
         MeasureCallbacks, MeasuredChildren, MeasuredSlots, SubcomposeLayoutNode,
         SubcomposeLayoutNodeHandle,
     },
-    widgets::nodes::{ChildPlacement, LayoutParts},
+    widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts},
 };
 
 #[derive(Clone, Copy)]
@@ -382,15 +381,7 @@ impl LayoutBuilderState {
         {
             return Ok(None);
         }
-        let kept = self.remeasure_changed_children(
-            node_id,
-            &PlacedChildren::Subcompose(node_id),
-            cached,
-            false,
-            |child_id| self.subcompose_child_change(child_id),
-            |child_id| self.mark_measured_without_policy(child_id),
-        )?;
-        let Some(KeptChildren { measured: kept, .. }) = kept else {
+        let Some(kept) = self.keep_subcompose_children(node_id, cached)? else {
             return Ok(None);
         };
         self.with_applier_result(|applier| {
@@ -409,6 +400,24 @@ impl LayoutBuilderState {
         constraints: Constraints,
         measured_children: &MeasuredChildren,
     ) -> Result<MeasuredNode, NodeError> {
+        if self.measure_telemetry_ms.is_none()
+            && let Ok(applier) = self.applier.try_borrow()
+            && let Some(node) = applier.typed_ref::<LayoutNode>(node_id)
+        {
+            let parts = node.layout_parts();
+            if node.children.is_empty()
+                && !parts.cache().is_plain_empty()
+                && parts.runtime_state().borrow().children.is_none()
+                && let Some(measured) =
+                    CacheQuery::Ask.measurement_to_keep(node, constraints, self.cache_floor)
+            {
+                node.clear_placed(&self.context);
+                parts.store_kept_measurement(constraints);
+                parts.cache().clear_layout_dirt();
+                record_subcompose_child_slot(measured_children, parts, node_id, &measured);
+                return Ok(measured);
+            }
+        }
         let measured = self.measure_node(node_id, constraints, CacheQuery::Ask)?;
         if let Ok(mut applier) = self.applier.try_borrow() {
             let _recorded = read_live_layout_node(&mut applier, node_id, |node| {

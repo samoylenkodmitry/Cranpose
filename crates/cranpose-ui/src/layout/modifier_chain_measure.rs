@@ -12,7 +12,7 @@ use super::{
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     inherited_alignment_lines,
     layout_child_measurable::ChildMeasurableList,
-    layout_child_measure_state::index_placements,
+    layout_child_measure_state::{DeferredParentDataDrop, index_placements},
 };
 use crate::{
     modifier::{Point, Size},
@@ -96,17 +96,22 @@ impl LayoutBuilderState {
         let (mut empty_placements, mut empty_indices) = (Vec::new(), Vec::new());
         let _child_errors = if let Some(pools) = pools.as_ref() {
             let child_errors = self.child_error.enter();
-            self.bind_layout_children(
+            let mut dropped_parent_data = DeferredParentDataDrop::default();
+            let bind_result = self.bind_layout_children(
                 &mut applier,
                 (node_id, parts),
                 &pools.child_ids,
                 super::ChildPass::Measure,
-            )?;
+                &mut dropped_parent_data,
+            );
+            drop(applier);
+            dropped_parent_data.finish();
+            bind_result?;
             Some(child_errors)
         } else {
+            drop(applier);
             None
         };
-        drop(applier);
 
         let has_children = pools.is_some();
         let (placements, placement_indices) = match pools.as_mut() {
