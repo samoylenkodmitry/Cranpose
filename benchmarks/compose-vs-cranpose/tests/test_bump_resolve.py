@@ -239,7 +239,10 @@ class BuildAppsRevertTest(unittest.TestCase):
                 (tools / name).write_text(text)
                 (tools / name).chmod(0o755)
             (tools / 'writer.py').write_text(WRITER)
-            identity = {'GIT_AUTHOR_NAME': 'fixture', 'GIT_AUTHOR_EMAIL': 'fixture@localhost',
+            # The host's own configuration may sign every commit, which asks for a
+            # passphrase on its screen.
+            identity = {'GIT_CONFIG_GLOBAL': os.devnull,
+                        'GIT_AUTHOR_NAME': 'fixture', 'GIT_AUTHOR_EMAIL': 'fixture@localhost',
                         'GIT_COMMITTER_NAME': 'fixture', 'GIT_COMMITTER_EMAIL': 'fixture@localhost'}
             for command in (['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture']):
                 subprocess.run(['git', *command], cwd=root / 'repo', check=True, env={**os.environ, **identity})

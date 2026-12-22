@@ -253,6 +253,10 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: cranpose-wasm
     timeout-minutes: 65
+    env:
+      # macm3 runs four jobs at once on 12 cores and 36 GB: at full width they
+      # took 7 GB of its swap.
+      CARGO_BUILD_JOBS: "6"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -298,6 +302,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: cranpose-wasm
     timeout-minutes: 65
+    env:
+      CARGO_BUILD_JOBS: "6"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -353,6 +359,8 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: cranpose-wasm
     timeout-minutes: 65
+    env:
+      CARGO_BUILD_JOBS: "6"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
