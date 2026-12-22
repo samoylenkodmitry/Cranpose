@@ -448,20 +448,25 @@ fn browser_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
     } else {
         "Repeat: just perf-browser SERIAL OUTPUT PAGES_DIR".to_string()
     };
-    how_content(
-        palette,
-        vec![
-            cat(&["Browser and machine: ", &run.device, "."]),
-            cat(&[
-                "Starts and span: a cold first start with browser data and compiled shader caches cleared, then a warm second start from cache. ",
-                &span,
-            ]),
-            cat(&["Counters: ", counter]),
-            page_first_frame(run).to_string(),
-            recipe,
-        ],
-        None,
-    )
+    let mut lines = vec![
+        cat(&["Browser and machine: ", &run.device, "."]),
+        cat(&[
+            "Starts and span: a cold first start with browser data and compiled shader caches cleared, then a warm second start from cache. ",
+            &span,
+        ]),
+        cat(&["Counters: ", counter]),
+        page_first_frame(run).to_string(),
+    ];
+    if !desktop {
+        lines.push(
+            "Marks: 2 attempts means the browser hid the page in the first launch or stopped its \
+             frames for good; that launch stays in the data, out of the medians. A page stalled in \
+             both launches counts as it drew."
+                .to_string(),
+        );
+    }
+    lines.push(recipe);
+    how_content(palette, lines, None)
 }
 
 fn android_how_note(palette: Palette, run: &PerfRun) -> NoteContent {

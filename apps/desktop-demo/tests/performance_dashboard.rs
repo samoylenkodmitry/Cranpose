@@ -2152,6 +2152,37 @@ fn the_linux_gauntlet_profile_note_appears_only_for_the_profiled_run_and_links_e
 }
 
 #[test]
+fn a_phones_browser_card_names_a_page_measured_again_and_says_why() {
+    let repeated = BROWSER_INDEX
+        .replace(
+            r#""first": {"summary": {"web": {"fps": 13.5}}}"#,
+            r#""first": {"summary": {"web": {"fps": 13.5}}, "attempts": {"web": 2}}"#,
+        )
+        .replace(
+            r#""device": "Apple M3 Pro · Chrome 156", "protocol": {"#,
+            r#""device": "Apple M3 Pro · Chrome 156", "protocol": {"max_other_cores": 1.5, "#,
+        )
+        .replace(
+            r#""device": "Apple M3 Pro · Chrome 155", "protocol": {"#,
+            r#""device": "Apple M3 Pro · Chrome 155", "protocol": {"max_other_cores": 1.5, "#,
+        );
+    let shown = labels_of(&repeated, FrameSource::Files(Rc::default()));
+    assert!(
+        shown
+            .iter()
+            .any(|label| label.contains("13.5 · 2 attempts")),
+        "the bar of the page measured again says so: {shown:?}"
+    );
+    // The phone's card explains it. The Mac's harness repeats a leg for other
+    // reasons.
+    let explained = shown
+        .iter()
+        .filter(|label| label.starts_with("Marks: 2 attempts means the browser hid the page"))
+        .count();
+    assert_eq!(explained, 1, "{shown:?}");
+}
+
+#[test]
 fn a_linux_card_shows_retry_attempts_and_names_persistent_disturbers() {
     let index = serde_json::json!({"runs": [{
         "file": "runs/linux-disturbed.json",

@@ -78,21 +78,21 @@ class BrowserServerTest(unittest.TestCase):
             self.server.wait_for('PERF ready', 5, since)
 
     def test_what_a_page_said_of_itself_in_a_leg_is_its_record(self):
-        post(self.server, 'PERF page beat 9000 8990 540')
+        post(self.server, 'PERF page beat 9000 8990 540 8990')
         since = self.server.mark()
         started = time.monotonic()
-        for line in ('PERF page visibility visible 120', 'PERF first_frame', 'PERF page beat 1120 1100 31',
+        for line in ('PERF page visibility visible 120', 'PERF first_frame', 'PERF page beat 1120 1100 31 1100',
                      'PERF page probe_context_lost 1200 ',
                      'PERF page context_lost 1500 ', 'PERF page context_restored 1700',
                      'PERF page device_lost 1800 unknown the GPU process exited',
                      # wasm-logger's styled arguments, as the console script joins them.
                      'PERF console.error: %cERROR%c render.rs:1068%c [gpu-device] device lost (Unknown): gone',
                      'PERF console.error: panicked at src/lib.rs:7:5: index out of bounds',
-                     'PERF error Uncaught RuntimeError: unreachable', 'PERF page beat 2120 1300 40',
+                     'PERF error Uncaught RuntimeError: unreachable', 'PERF page beat 2120 1300 40 -1',
                      'PERF page visibility hidden 2500'):
             post(self.server, line)
         ended = time.monotonic()
-        post(self.server, 'PERF page beat 3120 3100 99')
+        post(self.server, 'PERF page beat 3120 3100 99 3100')
         record = self.server.page_record(since, started, ended)
         self.assertTrue(record['hidden'])
         self.assertEqual([state for _, state in record['visibility']], ['visible', 'hidden'])
@@ -115,11 +115,30 @@ class BrowserServerTest(unittest.TestCase):
         since = self.server.mark()
         started = time.monotonic()
         post(self.server, 'PERF page visibility visible 80')
-        post(self.server, 'PERF page beat 1080 -1 0')
+        post(self.server, 'PERF page beat 1080 -1 0 -1')
         record = self.server.page_record(since, started, time.monotonic())
         self.assertFalse(record['hidden'])
         self.assertIsNone(record['last_frame_request_s'])
         self.assertEqual(record['frame_requests'], 0)
+
+    def test_a_shown_page_whose_last_frame_request_waits_at_the_end_is_stalled(self):
+        # The page's state, then its last beat: at 9 s of its clock with its
+        # last frame request and since when it waits for a frame, arriving
+        # some seconds before the leg's end.
+        for case, state, waits, before_end, stalled in (
+                ('waits since 1.2 s', 'visible', 1200, 0.5, True),
+                ('waits for a slow frame', 'visible', 7500, 0.5, False),
+                ('asked for no frame', 'visible', -1, 0.5, False),
+                ('its thread stopped too', 'visible', 1200, 4.0, False),
+                ('hidden', 'hidden', 1200, 0.5, False)):
+            with self.subTest(case):
+                since = self.server.mark()
+                started = time.monotonic() - 1.0
+                post(self.server, 'PERF page visibility visible 80')
+                post(self.server, f'PERF page visibility {state} 90')
+                post(self.server, f'PERF page beat 9000 7500 40 {waits}')
+                record = self.server.page_record(since, started, time.monotonic() + before_end)
+                self.assertEqual((record['stalled'], record['hidden']), (stalled, state == 'hidden'))
 
     def test_a_page_that_opens_hidden_while_its_tab_comes_up_is_not_hidden(self):
         for states, hidden in ((['hidden', 'visible'], False), (['hidden', 'visible', 'hidden'], True),

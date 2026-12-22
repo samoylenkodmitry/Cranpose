@@ -43,6 +43,15 @@ console.log('PERF first_frame');
 </script></body></html>"""
 
 
+# Asks for frames without an end and draws nothing on a GPU.
+LOOP_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"></head><body><p>Frames</p><script>
+var frame = function () { requestAnimationFrame(frame); };
+requestAnimationFrame(frame);
+console.log('PERF first_frame');
+</script></body></html>"""
+
+
 # Detached probe canvas deliberately loses its context while the connected
 # presenting canvas stays alive.
 PROBE_ONLY_PAGE = """<!doctype html>
@@ -223,8 +232,9 @@ def stop_chrome(browser, pipe):
         os.close(end)
 
 
-def renderers(browser):
-    """The renderer processes Chrome `browser` started."""
+def processes(browser, kind):
+    """The processes of `kind` that Chrome `browser` started: `renderer`, or
+    `gpu-process`, which also paces the frames of every page."""
     table = [line.split(None, 2) for line in subprocess.run(
         ['ps', '-A', '-o', 'pid=,ppid=,command='], capture_output=True, text=True, check=True).stdout.splitlines()]
     children = {}
@@ -234,7 +244,7 @@ def renderers(browser):
     while pending:
         for pid, command in children.get(pending.pop(), []):
             pending.append(pid)
-            if '--type=renderer' in command:
+            if f'--type={kind}' in command:
                 found.append(pid)
     return found
 
@@ -278,6 +288,37 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.assertGreater(updates[0][0], started)
         self.assertLess(updates[-1][0], time.monotonic())
         self.assertGreater(covered - updates[-1][0], 1.0)
+
+    def test_only_a_page_whose_frames_never_come_back_is_stalled(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / 'app').mkdir()
+        (Path(folder.name) / 'app' / 'index.html').write_text(LOOP_PAGE)
+        server = BrowserServer(Path(folder.name))
+        self.addCleanup(server.server.server_close)
+        self.addCleanup(server.server.shutdown)
+        since, started = server.mark(), time.monotonic()
+        browser, pipe = tied_chrome([f'--user-data-dir={folder.name}/profile', f'{server.base}/app/index.html'])
+        self.addCleanup(stop_chrome, browser, pipe)
+        beat = lambda: server.wait_for('PERF page beat', 30, server.mark())  # noqa: E731
+        record = lambda: server.page_record(since, started, time.monotonic())  # noqa: E731
+        beat()
+        [gpu] = processes(browser, 'gpu-process')
+        self.addCleanup(os.kill, gpu, signal.SIGCONT)
+        # The GPU is busy for 3 s: no frame comes, and the page's timers run.
+        os.kill(gpu, signal.SIGSTOP)
+        time.sleep(3.0)
+        before = record()['frame_requests']
+        self.assertGreater(record()['last_beat_s'] - record()['waits_for_frame_since_s'], 1.0)
+        os.kill(gpu, signal.SIGCONT)
+        beat()
+        beat()
+        self.assertGreater(record()['frame_requests'], before + 5, 'the frames came back')
+        self.assertEqual((record()['stalled'], record()['hidden']), (False, False))
+        # Now they stay away until the leg's end.
+        os.kill(gpu, signal.SIGSTOP)
+        time.sleep(4.0)
+        self.assertEqual((record()['stalled'], record()['hidden']), (True, False), record())
 
     def test_the_first_frame_is_the_first_picture_from_the_line_on(self):
         for case, script in PICTURE_CASES.items():
@@ -346,7 +387,7 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.addCleanup(stop_chrome, browser, pipe)
         server.wait_for('PERF first_frame', 60, since)
         # The renderer dies right after the page's first frame.
-        killed = renderers(browser)
+        killed = processes(browser, 'renderer')
         self.assertTrue(killed, 'Chrome started no renderer')
         for pid in killed:
             os.kill(pid, signal.SIGKILL)

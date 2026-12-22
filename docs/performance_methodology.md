@@ -77,13 +77,21 @@ Two patterns appear in every app and are not measurement logic:
      canvas's own framebuffer, a WebGPU draw submitted with the canvas's
      texture, or a worker's bitmap. On a page of elements and 2D canvases it is
      the browser's first paint after the line that has content. Loading texts,
-     clears and draws to other targets do not count. `first_frame_s` is the
+     clears and draws to other targets do not count. The script does not see a
+     canvas moved to a worker with `transferControlToOffscreen`: such a page
+     would have no first frame. No subject has one. `first_frame_s` is the
      first present from there on. Chrome says when it presented a frame of
      50 ms or more. The phone takes that time, as it counts every present. The
      protocol's `first_frame_reader` is 3 for runs with this rule. Runs before
      it counted from the app's line, on the phone up to 1.2 s before the app
      showed. Phone runs before 2026-12-21 counted from Chrome's first present
      of any kind.
+   - On the phone a page's leg is measured once more when the page was hidden or
+     when Chrome stopped its frames for good. A frame request then waited for
+     more than 2 s at the leg's end, on a shown page whose timers ran. The first
+     leg stays in the data, out of the medians. The card shows 2 attempts. A
+     page that stalls again counts as it drew. A frame that comes late is a
+     result of the page and changes nothing.
    - `PERF frozen frame=N` fires only when `PERF_FREEZE > 0` during `--parity`
      screenshot comparisons. Nightly performance runs set `freeze = 0`.
 
