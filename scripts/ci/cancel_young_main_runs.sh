@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+gh_api="$(dirname "${BASH_SOURCE[0]}")/gh_api.sh"
+
 usage() {
   cat >&2 <<'USAGE'
 usage: cancel_young_main_runs.sh --repo <owner/repo> --sha <sha> --run-id <id>
@@ -45,7 +47,7 @@ if [ -z "$repo" ] || [ -z "$sha" ] || [ -z "$run_id" ]; then
   exit 2
 fi
 
-runs_json=$(gh api -H "Accept: application/vnd.github+json" \
+runs_json=$("$gh_api" -H "Accept: application/vnd.github+json" \
   "repos/$repo/actions/runs?branch=main&event=push&per_page=100")
 
 ids=$(printf '%s' "$runs_json" | python3 -c '
@@ -54,7 +56,8 @@ import json
 import subprocess
 import sys
 
-repo, sha, run_id, young, verdict_limit = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
+gh_api, repo, sha = sys.argv[1:4]
+run_id, young, verdict_limit = int(sys.argv[4]), float(sys.argv[5]), float(sys.argv[6])
 now = datetime.datetime.now(datetime.timezone.utc)
 
 
@@ -64,8 +67,8 @@ def minutes_since(stamp):
 
 def jobs_of(run):
     listing = subprocess.run(
-        ["gh", "api", "repos/" + repo + "/actions/runs/" + str(run) + "/jobs?per_page=100"],
-        check=True, capture_output=True, text=True,
+        [gh_api, "repos/" + repo + "/actions/runs/" + str(run) + "/jobs?per_page=100"],
+        check=True, stdout=subprocess.PIPE, text=True,
     ).stdout
     return json.loads(listing)["jobs"]
 
@@ -96,7 +99,7 @@ for run in runs:
         "replaced" if replaced else "left to finish"), file=sys.stderr)
     if replaced:
         print(run["id"])
-' "$repo" "$sha" "$run_id" "$young_minutes" "$verdict_minutes")
+' "$gh_api" "$repo" "$sha" "$run_id" "$young_minutes" "$verdict_minutes")
 
 if [ -z "$ids" ]; then
   echo "cancel_young_main_runs: no older run on main to replace"

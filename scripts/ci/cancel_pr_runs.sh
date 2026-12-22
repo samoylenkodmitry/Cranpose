@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+gh_api="$(dirname "${BASH_SOURCE[0]}")/gh_api.sh"
+
 usage() {
   cat >&2 <<'USAGE'
 usage: cancel_pr_runs.sh --repo <owner/repo> --head-sha <sha> [--exclude-run-id <id>]
@@ -60,10 +62,10 @@ fi
 
 query="event=pull_request&per_page=100"
 [ -z "$head_sha" ] || query="$query&head_sha=$head_sha"
-runs_json=$(gh api -H "Accept: application/vnd.github+json" "repos/$repo/actions/runs?$query")
+runs_json=$("$gh_api" -H "Accept: application/vnd.github+json" "repos/$repo/actions/runs?$query")
 open_heads=""
 if [ "$closed" = true ]; then
-  open_heads=$(gh api --paginate "repos/$repo/pulls?state=open&per_page=100" \
+  open_heads=$("$gh_api" --paginate "repos/$repo/pulls?state=open&per_page=100" \
     --jq '.[].head | (.repo.full_name // "") + ":" + .ref')
 fi
 
