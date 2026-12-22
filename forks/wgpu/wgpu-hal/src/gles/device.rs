@@ -11,6 +11,7 @@ use alloc::{
 use core::{
     cmp::max,
     convert::TryInto,
+    hash::BuildHasher as _,
     num::NonZeroU32,
     ptr,
     sync::atomic::{AtomicUsize, Ordering},
@@ -239,7 +240,7 @@ impl super::Device {
             } else {
                 LinkReadMode::Blocking
             };
-            for program in self.shared.program_cache.lock().values().flatten() {
+            for program in self.shared.program_cache.lock().values() {
                 // SAFETY: the context is current while `gl` holds its lock.
                 match unsafe { program.try_read_link(gl, &self.shared.unread_links, None, mode) } {
                     LinkStatus::Ready => {}
@@ -924,78 +925,11 @@ impl super::Device {
         Ok(output)
     }
 
+    /// The program of `shaders` with the slots of `layout`: the one of an
+    /// earlier pipeline whose stages have the same texts and whose bindings
+    /// have the same slots, or a new one. The modules cannot tell: core makes
+    /// one for each pipeline of a shader it holds as IR.
     unsafe fn create_pipeline<'a>(
-        &self,
-        gl: &glow::Context,
-        shaders: ArrayVec<ShaderStage<'a>, { crate::MAX_CONCURRENT_SHADER_STAGES }>,
-        layout: &super::PipelineLayout,
-        #[cfg_attr(target_family = "wasm", allow(unused))] label: Option<&str>,
-        multiview_mask: Option<NonZeroU32>,
-        force_point_size: bool,
-    ) -> Result<Arc<super::PipelineInner>, crate::PipelineError> {
-        let mut program_stages = ArrayVec::new();
-        let group_to_binding_to_slot = layout
-            .group_infos
-            .iter()
-            .map(|group| group.as_ref().map(|group| group.binding_to_slot.clone()))
-            .collect::<Vec<_>>();
-        for &(naga_stage, stage) in &shaders {
-            program_stages.push(super::ProgramStage {
-                naga_stage: naga_stage.to_owned(),
-                shader_id: stage.module.id,
-                entry_point: stage.entry_point.to_owned(),
-                zero_initialize_workgroup_memory: stage.zero_initialize_workgroup_memory,
-                constant_hash: Self::create_constant_hash(stage),
-            });
-        }
-        let mut guard = self
-            .shared
-            .program_cache
-            .try_lock()
-            .expect("Couldn't acquire program_cache lock");
-        // This guard ensures that we can't accidentally destroy a program whilst we're about to reuse it
-        // The only place that destroys a pipeline is also locking on `program_cache`
-        let program = guard
-            .entry(super::ProgramCacheKey {
-                stages: program_stages,
-                group_to_binding_to_slot: group_to_binding_to_slot.into_boxed_slice(),
-                force_point_size,
-            })
-            .or_insert_with(|| {
-                let created = unsafe {
-                    self.create_program(
-                        gl,
-                        shaders,
-                        layout,
-                        label,
-                        multiview_mask,
-                        force_point_size,
-                    )
-                };
-                if created.is_ok() {
-                    self.shared.unread_links.fetch_add(1, Ordering::Release);
-                    self.shared.unreported_links.fetch_add(1, Ordering::Release);
-                }
-                created
-            })
-            .to_owned()?;
-        drop(guard);
-
-        Ok(program)
-    }
-
-    fn create_constant_hash(stage: &crate::ProgrammableStage<super::ShaderModule>) -> Vec<u8> {
-        let mut buf: Vec<u8> = Vec::new();
-
-        for (key, value) in stage.constants.iter() {
-            buf.extend_from_slice(key.as_bytes());
-            buf.extend_from_slice(&value.to_ne_bytes());
-        }
-
-        buf
-    }
-
-    unsafe fn create_program<'a>(
         &self,
         gl: &glow::Context,
         shaders: ArrayVec<ShaderStage<'a>, { crate::MAX_CONCURRENT_SHADER_STAGES }>,
@@ -1047,6 +981,32 @@ impl super::Device {
             ));
         }
 
+        let mut guard = self
+            .shared
+            .program_cache
+            .try_lock()
+            .expect("Couldn't acquire program_cache lock");
+        let key = super::ProgramCacheKey {
+            stages: stages
+                .iter()
+                .map(|(_, glsl, _)| super::StageText {
+                    len: glsl.len(),
+                    hash: guard.hasher().hash_one(glsl),
+                })
+                .collect(),
+            group_to_binding_to_slot: layout
+                .group_infos
+                .iter()
+                .map(|group| group.as_ref().map(|group| group.binding_to_slot.clone()))
+                .collect(),
+            sampler_map,
+        };
+        // This guard ensures that we can't accidentally destroy a program whilst we're about to reuse it
+        // The only place that destroys a pipeline is also locking on `program_cache`
+        if let Some(program) = guard.get(&key) {
+            return Ok(Arc::clone(program));
+        }
+
         #[cfg(webgl)]
         let linked_ahead = self
             .shared
@@ -1073,7 +1033,7 @@ impl super::Device {
         // process to compile and link the program, which it does one
         // program at a time. The queue reads the link at the program's
         // first use, so the caller records and submits work meanwhile.
-        Ok(Arc::new(super::PipelineInner {
+        let program = Arc::new(super::PipelineInner {
             program,
             sampler_map,
             clip_distance_count,
@@ -1088,7 +1048,11 @@ impl super::Device {
                 })),
                 linked: None,
             }),
-        }))
+        });
+        guard.insert(key, Arc::clone(&program));
+        self.shared.unread_links.fetch_add(1, Ordering::Release);
+        self.shared.unreported_links.fetch_add(1, Ordering::Release);
+        Ok(program)
     }
 
     /// Compiles `stages`, each its text and label, and links a program of
@@ -2240,7 +2204,6 @@ impl crate::Device for super::Device {
                 }
             },
             label: desc.label.map(|str| str.to_string()),
-            id: self.shared.next_shader_id.fetch_add(1, Ordering::Relaxed),
         })
     }
 
@@ -2353,10 +2316,7 @@ impl crate::Device for super::Device {
         if Arc::strong_count(&pipeline.inner) == 2 {
             let gl = &self.shared.context.lock();
             let mut program_cache = self.shared.program_cache.lock();
-            program_cache.retain(|_, v| match *v {
-                Ok(ref p) => p.program != pipeline.inner.program,
-                Err(_) => false,
-            });
+            program_cache.retain(|_, program| program.program != pipeline.inner.program);
             unsafe {
                 pipeline
                     .inner
@@ -2394,10 +2354,7 @@ impl crate::Device for super::Device {
         if Arc::strong_count(&pipeline.inner) == 2 {
             let gl = &self.shared.context.lock();
             let mut program_cache = self.shared.program_cache.lock();
-            program_cache.retain(|_, v| match *v {
-                Ok(ref p) => p.program != pipeline.inner.program,
-                Err(_) => false,
-            });
+            program_cache.retain(|_, program| program.program != pipeline.inner.program);
             unsafe {
                 pipeline
                     .inner

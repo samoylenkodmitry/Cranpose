@@ -181,7 +181,7 @@ pipeline of Cranpose's renderer has exactly those 14 vectors, so every
 frame that drew with it failed validation and drew nothing.
 
 The fork's GL device writes `gl_PointSize` only in the vertex stage of a
-pipeline whose topology is a point list; the program cache keys on it.
+pipeline whose topology is a point list.
 
 ### GL shaders drop the branches their constants decide
 
@@ -270,6 +270,17 @@ map instead of compiling and linking its own, and reads its link and sets its
 bindings as it does for its own. `glow` names only the programs that its own
 `create_program` made, so the context's `createProgram` answers that one call
 with the page's program. Upstream has no such way in.
+
+### GL pipelines share a program by its GLSL
+
+Upstream's GL device keeps its programs by the ids of their shader modules.
+Core makes a module for each pipeline of a shader it holds as IR, and
+Cranpose makes one for each pipeline of a template with constants. So two
+pipelines that differed in their blend or depth state alone compiled and
+linked the same GLSL twice. The fork's device keeps a program by the GLSL of
+its stages and the slots of its bindings, which are the program's state. A
+texture that two shaders read through different samplers has the same GLSL in
+both and another slot, so each has its own program.
 
 ### GL programs are read when a submission first needs one
 
