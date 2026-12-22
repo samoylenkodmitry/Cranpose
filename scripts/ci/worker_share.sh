@@ -15,7 +15,8 @@
 # 131 on 12 CPUs, six processes at nice 19 got 19.8 CPU seconds and six at nice
 # 0 got 19.9. Under `taskpolicy -c utility` they got 0.7 against 20.3.
 
-readonly WORKER_SLICE="${CRANPOSE_WORKER_SLICE:-cranpose-worker.slice}"
+# A dash would make it a child of another slice, whose weight would then count.
+readonly WORKER_SLICE="${CRANPOSE_WORKER_SLICE:-cranposeworkers.slice}"
 readonly WORKER_SLICE_WEIGHT=10
 readonly WORKER_CPU_PERCENT_BESIDE_CI=25
 # Every job of CI that works under the shared lock holds this file shared.

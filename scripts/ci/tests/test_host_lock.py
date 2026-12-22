@@ -135,9 +135,13 @@ class HostLockProcesses(unittest.TestCase):
         user_services = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service")
         if not shutil.which("systemd-run") or not Path(f"/run/user/{os.getuid()}/systemd/private").exists():
             self.skipTest("needs the user's systemd")
-        name = f"cranposetest{os.getpid()}.slice"
+        real_name = subprocess.run(
+            ["bash", "-c", '. "$0"; . "$1"; echo "$WORKER_SLICE"', WRAPPER.parents[1] / "dev_build_common.sh",
+             WRAPPER.parent / "worker_share.sh"], capture_output=True, text=True, check=True).stdout.strip()
+        name = real_name.replace(".slice", f"{os.getpid()}.slice")
         self.env.update(PATH=os.environ["PATH"], CRANPOSE_WORKER_SLICE=name)
-        self.addCleanup(subprocess.run, ["systemctl", "--user", "revert", name], capture_output=True, check=False)
+        for action in ("revert", "stop"):
+            self.addCleanup(subprocess.run, ["systemctl", "--user", action, name], capture_output=True, check=False)
         worker_env = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
         ci_env = dict(self.env, GITHUB_ACTIONS="true")
 
@@ -163,6 +167,8 @@ class HostLockProcesses(unittest.TestCase):
         self.assertTrue(seen.startswith("$HOME "), "the command's words changed on the way")
         self.assertIn(name, seen)
         self.assertEqual(limit(), "max")
+        beside_the_runners = int((user_services / "app.slice" / "cpu.weight").read_text())
+        self.assertLess(int((user_services / name / "cpu.weight").read_text()), beside_the_runners / 5)
         jobs = [works(ci_env), works(ci_env)]
         for job, stop_job, seen in jobs:
             self.assertNotIn(name, seen)
