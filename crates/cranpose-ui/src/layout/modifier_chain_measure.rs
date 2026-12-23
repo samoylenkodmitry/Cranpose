@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     modifier::{Point, Size},
-    widgets::nodes::{LayoutNode, LayoutParts},
+    widgets::nodes::{LayoutNode, LayoutParts, MeasuredHold},
 };
 
 pub(super) struct ModifierChainMeasurement {
@@ -26,7 +26,7 @@ pub(super) struct ModifierChainMeasurement {
     pub(super) content_offset: Point,
     pub(super) offset: Point,
     pub(super) window_root: bool,
-    pub(super) hold: Option<cranpose_ui_layout::ConstraintsHold>,
+    pub(super) hold: MeasuredHold,
     pub(super) ignores_child_sizes: bool,
     pub(super) invalidations: u8,
     pub(super) moved_coordinators: bool,
@@ -265,8 +265,7 @@ impl LayoutBuilderState {
         let state = parts.layout_state();
         let prev_geometry = (state.size(), state.content_offset());
         let measurement = self.measure_through_modifier_chain(
-            node_id,
-            runtime_state,
+            (node_id, parts, runtime_state),
             prev_geometry,
             chain,
             constraints,
@@ -277,8 +276,7 @@ impl LayoutBuilderState {
 
     pub(super) fn measure_through_modifier_chain(
         self: &Rc<Self>,
-        node_id: NodeId,
-        runtime_state: &LayoutRuntimeState,
+        (node_id, parts, runtime_state): (NodeId, &LayoutParts, &LayoutRuntimeState),
         prev_geometry: (Size, Point),
         chain: ModifierChainInputs,
         constraints: Constraints,
@@ -325,8 +323,7 @@ impl LayoutBuilderState {
                     &trace,
                 )
             };
-        let trace = trace.get_mut();
-
+        let trace = &*trace.get_mut();
         let measurement = ModifierChainMeasurement {
             alignment_lines,
             size,
@@ -338,16 +335,27 @@ impl LayoutBuilderState {
             offset: chain.offset,
             window_root: chain.window_root,
             hold: if chain.window_root {
-                None
+                MeasuredHold::default()
             } else {
-                runtime_state.coordinator_chain.measured_hold(
-                    density,
-                    runtime_state.measure_policy(),
-                    children,
-                    trace,
-                    size,
-                    prev_geometry,
-                )
+                // A changed text answers the first question with no hold, to
+                // save the work. The second answer is its hold.
+                let mut first = true;
+                loop {
+                    let held = runtime_state.coordinator_chain.measured_hold(
+                        density,
+                        runtime_state.measure_policy(),
+                        children,
+                        trace,
+                        size,
+                        prev_geometry,
+                    );
+                    if held.hold.is_some()
+                        || !std::mem::take(&mut first)
+                        || !parts.cache().needs_hold()
+                    {
+                        break held;
+                    }
+                }
             },
             ignores_child_sizes: !chain.window_root
                 && runtime_state.coordinator_chain.ignores_child_sizes(
@@ -544,12 +552,15 @@ fn measure_without_modifier_chain(
         content_offset: Point::default(),
         offset: chain.offset,
         window_root: chain.window_root,
-        hold: if chain.window_root {
-            None
-        } else {
-            runtime_state
-                .measure_policy()
-                .measure_hold(children, constraints, measurement.size)
+        hold: MeasuredHold {
+            hold: if chain.window_root {
+                None
+            } else {
+                runtime_state
+                    .measure_policy()
+                    .measure_hold(children, constraints, measurement.size)
+            },
+            alone: false,
         },
         ignores_child_sizes: !chain.window_root
             && runtime_state
