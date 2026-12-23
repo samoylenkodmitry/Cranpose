@@ -31,10 +31,15 @@ fn menu_header_row(item: &LiquidMenuItem, rows: &MenuRows) {
         ..
     } = *rows;
     let label = item.label.clone();
+    // The gray of iOS 27's section titles, 152 over white and 109 over black.
+    let ink = colors
+        .label
+        .with_alpha(if colors.is_dark { 0.345 } else { 0.40 });
     let style = TextStyle {
         span_style: SpanStyle {
-            color: Some(colors.secondary_label),
+            color: Some(ink),
             font_size: TextUnit::Sp(13.0),
+            font_weight: Some(FontWeight::MEDIUM),
             ..typography.footnote.span_style.clone()
         },
         ..typography.footnote.clone()
