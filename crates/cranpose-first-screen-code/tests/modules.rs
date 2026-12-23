@@ -35,9 +35,11 @@ fn marks_of_another_module_move_nothing() {
 }
 
 #[test]
-fn a_module_with_debug_sections_stays() {
-    let debug = module(1, "(@custom \".debug_info\" \"offsets\")");
-    assert!(matches!(mark_blocks(&debug), Err(Error::DebugSections)));
+fn a_module_with_offsets_into_its_code_stays() {
+    for name in [".debug_info", "metadata.code.branch_hint"] {
+        let own = module(1, &format!("(@custom \"{name}\" \"offsets\")"));
+        assert!(matches!(mark_blocks(&own), Err(Error::CodeOffsets(of)) if of == name));
+    }
 }
 
 #[test]

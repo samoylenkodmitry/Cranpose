@@ -20,6 +20,9 @@ const ORDER: [u8; 13] = [
 
 const HEADER: usize = 8;
 
+// How the names of the sections that hold offsets into the code begin.
+const OF_CODE_OFFSETS: [&str; 2] = [".debug", "metadata.code."];
+
 pub(crate) fn place(range: &Range<u64>) -> Range<usize> {
     offset(range.start)..offset(range.end)
 }
@@ -42,9 +45,12 @@ impl<'a> Sections<'a> {
         let mut all = Vec::new();
         for payload in Parser::new(0).parse_all(wasm) {
             let payload = payload?;
-            if matches!(&payload, Payload::CustomSection(section) if section.name().starts_with(".debug"))
+            if let Payload::CustomSection(section) = &payload
+                && OF_CODE_OFFSETS
+                    .iter()
+                    .any(|name| section.name().starts_with(name))
             {
-                return Err(Error::DebugSections);
+                return Err(Error::CodeOffsets(section.name().to_owned()));
             }
             if let Some((id, body)) = payload.as_section() {
                 all.push((id, Cow::Borrowed(&wasm[place(&body)])));
