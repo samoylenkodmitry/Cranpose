@@ -592,7 +592,10 @@ fn run_compiled_relaunch_order(
     let hold_during = if hold_before.is_some() {
         hold_before
     } else {
-        assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
+        assert!(
+            relaunch.wait_for_background_pipelines(Duration::from_secs(30)),
+            "builds end in time"
+        );
         Some(CompileHoldGuard::install())
     };
     let before0 = pipelines_created();
@@ -612,7 +615,10 @@ fn run_compiled_relaunch_order(
         "compiled {label}: headless renderer without wake callback must ask for swap-in frame"
     );
     drop(hold_during);
-    assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
+    assert!(
+        relaunch.wait_for_background_pipelines(Duration::from_secs(30)),
+        "builds end in time"
+    );
     assert!(
         relaunch.needs_frame_warmup(),
         "compiled {label}: completing awaited pipelines must wake the swap-in frame"
