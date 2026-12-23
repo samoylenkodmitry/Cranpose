@@ -10,8 +10,8 @@ usage: heavy_passed.sh --repo <owner/repo> --sha <sha>
 Prints `heavy_passed=<JSON list>` on stdout for $GITHUB_OUTPUT: the names of
 the jobs of heavy-selfhosted.yml that passed on <sha>, in any run or attempt.
 
-The nightly repeats most of main's heavy lane, because a newer merge cancels
-the heavy run of an older one and a day could pass without those checks. When
+The nightly repeats main's heavy lane, which starts every three hours and so
+misses the last merges of a day (start_heavy_if_due.sh). When
 the heavy lane already passed a job on the nightly's own commit, the nightly
 skips its copy of that job. Any failure to ask GitHub prints an empty list, so
 the nightly then runs everything.

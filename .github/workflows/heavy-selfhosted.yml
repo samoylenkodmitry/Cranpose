@@ -5,15 +5,13 @@ name: heavy (self-hosted)
 #
 # Normal pull requests do not run any job here so they never starve the Mac
 # runners or occupy the Linux GPU slots before review. Every job runs:
-#   - on every push to `main` (a run that has worked for ten minutes finishes,
-#     and the newest merge waits behind it),
+#   - on `main`, started by the first push three hours after the last run began,
+#     or at once after a run that failed (`scripts/ci/start_heavy_if_due.sh`),
 #   - on `workflow_dispatch` for any branch, or
 #   - on a same-repository pull request carrying the `ci-full` label.
 #
 # Fork pull requests are rejected before allocating a runner.
 on:
-  push:
-    branches: ["main"]
   pull_request:
     branches: ["main"]
     types: [opened, synchronize, reopened, labeled]
@@ -22,9 +20,8 @@ on:
 permissions:
   contents: read
 
-# A newer push replaces the older run of a pull request. On main it replaces an
-# older run only while that run is young (`cancel-superseded.yml`). An unrelated
-# label event gets its own group so it never cancels an active run.
+# A newer push replaces the older run of a pull request. On main a run finishes.
+# An unrelated label event gets its own group so it never cancels an active run.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-full' && format('heavy-noop-{0}', github.run_id) || format('heavy-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

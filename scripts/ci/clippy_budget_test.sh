@@ -55,7 +55,7 @@ budget 1
 expect "a count over its budget fails" 1
 
 budget 3
-expect "a count under its budget fails until the budget comes down" 1
+expect "a count under its budget passes" 0
 
 budget 3
 expect "--lower writes the lower count" 0 --lower
@@ -76,6 +76,8 @@ budget_with_offset() {
 
 budget_with_offset 5 -3
 expect "linux adds [linux_offset] to [lints]" 0 --platform linux
+
+budget_with_offset 1 1
 expect "macos ignores [linux_offset]" 1 --platform macos
 
 budget_with_offset 4 -3

@@ -8,16 +8,16 @@ usage() {
 usage: cancel_young_main_runs.sh --repo <owner/repo> --sha <sha> --run-id <id>
                                  [--young-minutes <n>] [--verdict-minutes <n>]
 
-Cancels main's older Rust and heavy runs that a push to <sha> replaces: those
-with a failed job, which is a verdict already, and those that are young: the
-first job started under --young-minutes ago, or none has.
+Cancels main's older Rust runs that a push to <sha> replaces: those with a
+failed job, which is a verdict already, and those that are young: the first job
+started under --young-minutes ago, or none has.
 <id> is a run of the push itself, so every older run has a lower id. A board
 that has passed or failed no commit for --verdict-minutes keeps its older run.
 
 A run on main finishes (`cancel-in-progress` is off there), so that quick
 merges cannot keep main without a verdict. The newest merge then waits behind
 it for its whole length. On 2026-12-22 two merges landed 4 seconds apart, and
-the second one's heavy run waited over 40 minutes for the first one's. Of the
+the second one's run waited over 40 minutes for the first one's. Of the
 199 gaps between pushes to main from 2026-12-13 to 2026-12-22, 34 were under
 10 minutes. So a young run yields to the merge behind it. When every job waits
 for a runner, a run stays young for longer: later that day five merges in 70
@@ -86,7 +86,7 @@ def minutes_since_verdict(board):
 
 runs = json.load(sys.stdin)["workflow_runs"]
 for run in runs:
-    if run["path"].split("/")[-1] not in ("rust.yml", "heavy-selfhosted.yml"):
+    if run["path"].split("/")[-1] != "rust.yml":
         continue
     if run["status"] == "completed" or run["head_sha"] == sha or int(run["id"]) >= run_id:
         continue
