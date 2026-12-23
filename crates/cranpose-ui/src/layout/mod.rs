@@ -14,6 +14,7 @@ mod layout_child_measurable;
 mod layout_child_measure_state;
 mod layout_node_data;
 mod layout_runtime_state;
+mod layout_tree_build;
 mod live_layout_node;
 mod measure_telemetry;
 mod modifier_chain_measure;
@@ -38,7 +39,6 @@ use cranpose_core::{
 use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsWidgetRole,
 };
-use cranpose_ui_graphics::ProjectiveTransform;
 use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy};
 use for_parent::ForParent;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
@@ -46,8 +46,9 @@ use frame_layout_arena::VecPools;
 use keep_measurement::KeptNode;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
 use layout_child_measure_state::{ChildPass, DeferredParentDataDrop, inherited_alignment_lines};
-use layout_node_data::{role_from_modifier_slices, snapshot_node_data};
+use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
+use layout_tree_build::build_layout_tree;
 use live_layout_node::live_layout_node;
 use placed_children::PlacedChildren;
 pub use semantics_tree::{
@@ -70,6 +71,7 @@ use self::{
 };
 pub use self::{
     layout_node_data::{LayoutNodeData, LayoutNodeKind},
+    layout_tree_build::build_layout_tree_from_applier,
     reveal::can_skip_scroll_reveal_from_applier,
     semantics_details::SemanticsDetails,
     semantics_update::{build_semantics_tree_from_applier, update_semantics_tree_from_applier},
@@ -377,27 +379,6 @@ pub fn build_semantics_tree_from_layout_tree(layout_tree: &LayoutTree) -> Semant
     ))
 }
 
-/// Builds a layout snapshot from retained layout state in the live applier tree.
-///
-/// Renderers use retained node state directly. This function exists for debug,
-/// robot, and tests that need an owned [`LayoutTree`] without forcing every
-/// layout pass to allocate one.
-pub fn build_layout_tree_from_applier(
-    applier: &mut MemoryApplier,
-    root: NodeId,
-) -> Result<Option<LayoutTree>, NodeError> {
-    let origin = layout_tree_origin(live_layout_node(applier, root).map(|node| node.state()));
-    let mut child_stack = Vec::new();
-    place_layout_box(
-        applier,
-        root,
-        origin,
-        Some(ProjectiveTransform::identity()),
-        &mut child_stack,
-    )
-    .map(|root| root.map(LayoutTree::new))
-}
-
 /// Whether any box placed under `root` has area, as
 /// [`build_layout_tree_from_applier`] would place it: the walk stops at the
 /// first such box and reads no node's modifiers or semantics.
@@ -467,17 +448,6 @@ fn walk_placed_boxes(
     Ok(false)
 }
 
-fn layout_tree_origin(root: Option<LayoutState>) -> Point {
-    let Some(state) = root else {
-        return Point::default();
-    };
-    let position = state.position();
-    Point {
-        x: -position.x,
-        y: -position.y,
-    }
-}
-
 /// Places the root at the origin, the one placement no parent makes, and
 /// names what the pass left unplaced.
 fn finish_placement(applier: &MemoryApplier, root: NodeId, context: &AppContext) {
@@ -487,72 +457,6 @@ fn finish_placement(applier: &MemoryApplier, root: NodeId, context: &AppContext)
     if let Some(pass) = context.placement_pass().with_unplaced_nodes() {
         record_unplaced_nodes(applier, pass, context);
     }
-}
-
-/// Places `node_id`'s box and its subtree. `child_stack` is shared by the
-/// whole walk: each node pushes its children above its parent's, reads them
-/// from there while its descendants push and pop above them, and pops them
-/// when done, so no node's child list is copied out of the applier.
-fn place_layout_box(
-    applier: &mut MemoryApplier,
-    node_id: NodeId,
-    parent_content_origin: Point,
-    parent_transform: Option<ProjectiveTransform>,
-    child_stack: &mut Vec<NodeId>,
-) -> Result<Option<LayoutBox>, NodeError> {
-    let first_child = child_stack.len();
-    let Some(state) = live_layout_node(applier, node_id).map(|node| {
-        let state = node.state();
-        if state.is_placed() {
-            node.extend_children(child_stack);
-        }
-        state
-    }) else {
-        return Ok(None);
-    };
-    if !state.is_placed() {
-        return Ok(None);
-    }
-
-    let top_left = Point {
-        x: parent_content_origin.x + state.position().x,
-        y: parent_content_origin.y + state.position().y,
-    };
-    let (data, window_transform) =
-        snapshot_node_data(applier, node_id, top_left, state.size(), parent_transform)?;
-    let origin = layout_node_data::apply_parent_transform(
-        top_left,
-        data.modifier_slices.placement_offset(),
-        parent_transform,
-    );
-    let rect = GeometryRect::from_origin_size(origin, state.size());
-    let child_origin = Point {
-        x: top_left.x + state.content_offset().x,
-        y: top_left.y + state.content_offset().y,
-    };
-    let end = child_stack.len();
-    let mut children = Vec::with_capacity(end - first_child);
-    for index in first_child..end {
-        let child_id = child_stack[index];
-        if crate::modifier::is_window_root(applier, child_id) {
-            continue;
-        }
-        if let Some(child) = place_layout_box(
-            applier,
-            child_id,
-            child_origin,
-            window_transform,
-            child_stack,
-        )? {
-            children.push(child);
-        }
-    }
-    child_stack.truncate(first_child);
-
-    Ok(Some(LayoutBox {
-        node_generation: applier.node_generation(node_id),
-        ..LayoutBox::new(node_id, rect, state.content_offset(), data, children)
-    }))
 }
 
 /// The modal the semantics tree of `root` would be rooted at, found without
@@ -1345,64 +1249,6 @@ fn record_layout_box_allocation_stats(
     for child in &layout_box.children {
         record_layout_box_allocation_stats(child, stats);
     }
-}
-
-fn build_layout_tree(
-    applier: &mut MemoryApplier,
-    node_id: NodeId,
-    node: &MeasuredNode,
-) -> Result<LayoutTree, NodeError> {
-    fn place(
-        applier: &mut MemoryApplier,
-        node_id: NodeId,
-        node: &MeasuredNode,
-        origin: Point,
-        parent_transform: Option<ProjectiveTransform>,
-    ) -> Result<LayoutBox, NodeError> {
-        let top_left = Point {
-            x: origin.x + node.offset.x,
-            y: origin.y + node.offset.y,
-        };
-        let rect = GeometryRect {
-            x: top_left.x,
-            y: top_left.y,
-            width: node.size.width,
-            height: node.size.height,
-        };
-        let (data, window_transform) =
-            snapshot_node_data(applier, node_id, top_left, node.size, parent_transform)?;
-        let placed = PlacedChildren::of(applier, node_id);
-        let mut children = Vec::with_capacity(placed.len(applier));
-        placed.visit(applier, |applier, child_id, offset, child| {
-            if crate::modifier::is_window_root(applier, child_id) {
-                return Ok(());
-            }
-            let child_origin = Point {
-                x: top_left.x + offset.x,
-                y: top_left.y + offset.y,
-            };
-            children.push(place(
-                applier,
-                child_id,
-                child,
-                child_origin,
-                window_transform,
-            )?);
-            Ok(())
-        })?;
-        Ok(LayoutBox {
-            node_generation: applier.node_generation(node_id),
-            ..LayoutBox::new(node_id, rect, node.content_offset, data, children)
-        })
-    }
-
-    Ok(LayoutTree::new(place(
-        applier,
-        node_id,
-        node,
-        Point { x: 0.0, y: 0.0 },
-        Some(ProjectiveTransform::identity()),
-    )?))
 }
 
 fn normalize_constraints(mut constraints: Constraints) -> Constraints {
