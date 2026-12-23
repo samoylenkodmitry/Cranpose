@@ -18,6 +18,7 @@ use crate::{
     fixed_pipeline::FixedPipelineJob,
     gpu_stats::FrameStats,
     instant_triangles::{InstantBlend, InstantBuffers, InstantDraw, InstantStandIn},
+    mesh_fallback::MeshBlend,
     pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     rrect_shadow::create_rrect_shadow_pipeline,
@@ -27,8 +28,6 @@ use crate::{
 };
 
 pub(super) const RRECT_SHADOW_PIPELINES: [&str; 2] = ["shadow/rrect", "shadow/rrect/depth"];
-
-pub(super) const MESH_FALLBACK_PIPELINES: [&str; 2] = ["mesh/fallback", "mesh/fallback/depth"];
 
 // The shaders of images, glyphs and round rect shadows, whose pipelines
 // bind the viewport uniform and, but for shadows, a texture: `layouts`.
@@ -101,10 +100,11 @@ pub(crate) struct RendererPipelines {
     pub(crate) glyph_atlas_pipeline: [FixedPipeline; 6],
     /// Round rect shadow pipelines without and with a depth buffer.
     pub(crate) rrect_shadow_pipeline: [FixedPipeline; 2],
-    /// The pipelines shape draws take while their own compile, without and
-    /// with a depth buffer (see [`crate::mesh_fallback`]). The web's frames
-    /// build their shape pipelines, or stand one in.
-    pub(crate) mesh_pipelines: [FixedPipeline; 2],
+    /// The pipelines shape draws take while their own compile, for each
+    /// [`MeshBlend`] without and with a depth buffer (see
+    /// [`crate::mesh_fallback`]). The web's frames build their shape
+    /// pipelines, or stand one in.
+    pub(crate) mesh_pipelines: [FixedPipeline; 4],
     pub(crate) instant: Option<crate::instant_triangles::InstantPipelines>,
     pub(crate) image_shader: SharedShader,
     pub(crate) glyph_atlas_shader: SharedShader,
@@ -144,7 +144,7 @@ impl RendererPipelines {
                 && !self.device.serializes_background_compiles()
             {
                 self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
-                self.queue_mesh_stand_in(PassDepth::Off);
+                self.queue_mesh_stand_in(PassDepth::Off, MeshBlend::Paint);
             }
         }
     }
@@ -280,12 +280,14 @@ impl RendererPipelines {
     }
 
     pub(crate) fn ensure_run_pipelines(&mut self, pipelines: &mut PipelineDemand) {
-        let mut queued_any = false;
+        let mut queued = [false; MeshBlend::ALL.len()];
         for key in pipelines.drain() {
-            queued_any |= self.shape_pipelines.ensure(key);
+            queued[MeshBlend::of(key.blend_mode) as usize] |= self.shape_pipelines.ensure(key);
         }
-        if queued_any {
-            self.queue_mesh_stand_in(PassDepth::Off);
+        for blend in MeshBlend::ALL {
+            if queued[blend as usize] {
+                self.queue_mesh_stand_in(PassDepth::Off, blend);
+            }
         }
     }
 
@@ -348,19 +350,16 @@ impl RendererPipelines {
         );
         #[cfg(not(target_arch = "wasm32"))]
         {
-            awaited.extend(self.mesh_pipelines[PassDepth::On.index()].prefetch(
-                CompileLane::Demanded,
-                &self.compiler,
-                self.adapter_backend,
-                || {
-                    crate::mesh_fallback::mesh_pipeline_job(
-                        &self.device,
-                        self.pipeline_cache.clone(),
-                        self.composition_format,
-                        PassDepth::On,
-                    )
-                },
-            ));
+            for blend in MeshBlend::ALL {
+                if self.blends_triangles(blend) {
+                    awaited.extend(self.mesh_resource(depth, blend).prefetch(
+                        lane,
+                        &self.compiler,
+                        self.adapter_backend,
+                        || self.mesh_pipeline_job(depth, blend),
+                    ));
+                }
+            }
             if let Some(instant) = &self.instant {
                 for blend in InstantBlend::ALL {
                     if blend != InstantBlend::SrcOver
@@ -387,7 +386,11 @@ impl RendererPipelines {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.queue_mesh_stand_in(PassDepth::On);
+            for blend in MeshBlend::ALL {
+                if self.blends_triangles(blend) {
+                    self.queue_mesh_stand_in(depth, blend);
+                }
+            }
             for blend in InstantBlend::ALL {
                 let active = blend == InstantBlend::SrcOver
                     || self
@@ -710,8 +713,22 @@ impl RendererPipelines {
     /// The fallback pipeline for a pass with a depth buffer or not, once it
     /// is built; none on the web, which leaves every fallback out of its
     /// build.
-    pub(super) fn mesh_pipeline(&self, depth: PassDepth) -> Option<&wgpu::RenderPipeline> {
-        self.mesh_pipelines[depth.index()].built()
+    pub(super) fn mesh_pipeline(
+        &self,
+        depth: PassDepth,
+        blend: MeshBlend,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.mesh_resource(depth, blend).built()
+    }
+
+    // Whether passes stand in triangles at all: those that erase come after
+    // those that paint.
+    pub(super) fn draws_triangles(&self, depth: PassDepth) -> bool {
+        self.mesh_pipeline(depth, MeshBlend::Paint).is_some()
+    }
+
+    pub(super) fn mesh_resource(&self, depth: PassDepth, blend: MeshBlend) -> &FixedPipeline {
+        &self.mesh_pipelines[blend.slot(depth)]
     }
 
     // Lays out as fallback triangles the run draws of `draws` in `range`
@@ -736,11 +753,15 @@ impl RendererPipelines {
             if self.draws_with_own_pipeline(draw) {
                 continue;
             }
-            let indices =
-                meshes
-                    .builder
-                    .push_records(tables, draw.records.clone(), placement, target);
-            meshes.set(index, indices);
+            let laid = meshes
+                .builder
+                .push_records(tables, draw.records.clone(), placement, target);
+            // Left out until its pipeline lands: painted over what it
+            // replaces, a translucent shape would show it.
+            if draw.key.blend_mode == BlendMode::Src && !laid.opaque {
+                continue;
+            }
+            meshes.set(index, laid.indices);
         }
     }
 
