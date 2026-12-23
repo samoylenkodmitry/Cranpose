@@ -877,7 +877,7 @@ pub fn LiquidMenu(
                                                         &items,
                                                         menu_display_rows(&items, rows_up),
                                                         &rows,
-                                                    )
+                                                    );
                                                 }
                                             },
                                         );

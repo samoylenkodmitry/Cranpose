@@ -41,12 +41,9 @@ fn pane_tint_preserves_the_sharp_source_at_every_percentage() {
         let RenderEffect::Shader { shader } = effect else {
             panic!("the sharp backdrop must not be destroyed by a preceding blur");
         };
+        assert_eq!(shader.uniforms()[GLASS_PANE_BLEND_UNIFORM], 24.0);
         assert_eq!(
-            shader.uniforms()[cranpose_ui_graphics::GLASS_PANE_BLEND_UNIFORM],
-            24.0
-        );
-        assert_eq!(
-            shader.uniforms()[cranpose_ui_graphics::GLASS_PANE_BLEND_UNIFORM + 1],
+            shader.uniforms()[GLASS_PANE_BLEND_UNIFORM + 1],
             percent / 100.0
         );
         assert_eq!(
