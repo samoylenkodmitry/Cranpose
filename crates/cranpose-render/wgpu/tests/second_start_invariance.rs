@@ -854,7 +854,10 @@ fn assert_drawn_whole_once_landed(label: &str, scene: &LayerNode, renderer_lande
     let start = (!renderer_landed).then(CompileHoldGuard::install);
     let device = device_without_driver_cache("left-out-blur");
     let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
-    assert!(!renderer_landed || renderer.wait_for_background_pipelines(landed));
+    assert!(
+        !renderer_landed || renderer.wait_for_background_pipelines(landed),
+        "{label}"
+    );
 
     let hold = CompileHoldGuard::install();
     drop(start);
@@ -862,7 +865,7 @@ fn assert_drawn_whole_once_landed(label: &str, scene: &LayerNode, renderer_lande
     let stats0 = renderer.last_frame_stats().expect("frame 0 stats");
     assert_eq!(stats0.blur_passes, 0, "{label}: {stats0:?}");
     drop(hold);
-    assert!(renderer.wait_for_background_pipelines(landed));
+    assert!(renderer.wait_for_background_pipelines(landed), "{label}");
 
     let hold = CompileHoldGuard::install();
     let _frame1 = support::capture_graph(&mut renderer, scene, WIDTH, HEIGHT);
