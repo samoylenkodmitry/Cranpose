@@ -1,13 +1,10 @@
 // How a layer's own primitives, draw runs and text become raster items.
 
 use cranpose_render_common::{
-    Brush,
     graph::{DrawPrimitiveNode, ProjectiveTransform, TextPrimitiveNode},
-    layer_shadow::ShadowRRect,
-    layer_transform::{apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::{
         DrawPrimitiveSink, ImageDrawParams, PrimitiveClipSpace, ShapeDrawParams, TextDrawParams,
-        draw_shape_params_for_primitive, emit_draw_primitive, resolve_primitive_clip,
+        emit_draw_primitive, resolve_primitive_clip,
     },
     scene_store::{ItemRef, LayerRef, OwnedLeaf},
     text_raster::GlyphInk,
@@ -15,11 +12,8 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::{BlendMode, DrawPrimitive, GraphicsLayer, Point, Rect};
 
 use super::{
-    PrimitiveRenderContext, RasterLayerBounds, TextPlacement,
-    layer_shadow::{
-        blur_samples, expanded_shape_rect, push_blurred_shape_samples, scale_brush_alpha,
-    },
-    push_text_style_draws, rigid_snap_anchor,
+    PrimitiveRenderContext, RasterLayerBounds, TextPlacement, push_text_style_draws,
+    rigid_snap_anchor, shape_shadow::push_shadow_primitive,
 };
 use crate::scene::{ImageDraw, RasterScene, TextDraw};
 
@@ -260,172 +254,4 @@ pub(crate) fn push_draw_primitive(
         blend_mode,
         motion_context_animated,
     );
-}
-
-pub(super) fn push_shadow_primitive(
-    shadow_prim: &cranpose_ui_graphics::ShadowPrimitive,
-    layer_bounds: Rect,
-    layer: &GraphicsLayer,
-    clip: Option<Rect>,
-    scene: &mut RasterScene,
-) {
-    let scale = layer_uniform_scale(layer);
-    match shadow_prim {
-        cranpose_ui_graphics::ShadowPrimitive::Drop {
-            shape,
-            cutout,
-            blur_radius,
-            blend_mode,
-        } => {
-            let blur_radius = blur_radius * scale;
-            let Some(shape_pair) =
-                shape_pair_for_primitive(shape, layer_bounds, layer, *blend_mode)
-            else {
-                return;
-            };
-            let cutout_pair = match cutout {
-                Some(cutout) => {
-                    let Some(pair) =
-                        shape_pair_for_primitive(cutout, layer_bounds, layer, BlendMode::DstOut)
-                    else {
-                        return;
-                    };
-                    Some(pair)
-                }
-                None => None,
-            };
-            let Some(cutout_pair) = cutout_pair else {
-                push_drop_shadow(scene, &shape_pair.0, shape_pair.1, clip, blur_radius);
-                return;
-            };
-            push_cut_shape_samples(scene, (shape_pair, cutout_pair), clip, blur_radius);
-        }
-        cranpose_ui_graphics::ShadowPrimitive::Inner {
-            fill,
-            cutout,
-            blur_radius,
-            blend_mode,
-            clip_rect,
-        } => {
-            let Some(fill_pair) = shape_pair_for_primitive(fill, layer_bounds, layer, *blend_mode)
-            else {
-                return;
-            };
-            let Some(cutout_pair) =
-                shape_pair_for_primitive(cutout, layer_bounds, layer, BlendMode::DstOut)
-            else {
-                return;
-            };
-            let abs_clip = Rect {
-                x: clip_rect.x + layer_bounds.x,
-                y: clip_rect.y + layer_bounds.y,
-                width: clip_rect.width,
-                height: clip_rect.height,
-            };
-            let transformed_clip = apply_layer_to_rect(abs_clip, layer_bounds, layer);
-            let effective_clip = clip.map_or(Some(transformed_clip), |parent_clip| {
-                parent_clip.intersect(transformed_clip)
-            });
-            push_cut_shape_samples(
-                scene,
-                (fill_pair, cutout_pair),
-                effective_clip,
-                blur_radius * scale,
-            );
-        }
-    }
-}
-
-fn push_drop_shadow(
-    scene: &mut RasterScene,
-    shape: &crate::scene::DrawShape,
-    blend_mode: BlendMode,
-    clip: Option<Rect>,
-    blur_radius: f32,
-) {
-    if blend_mode == BlendMode::SrcOver
-        && let Brush::Solid(color) = shape.brush
-        && let crate::scene::Outline::Fill(rounded) = shape.outline
-    {
-        if color.a() <= 0.0 {
-            return;
-        }
-        if blur_radius <= f32::EPSILON {
-            scene.push_shape(shape.rect, shape.brush.clone(), rounded, clip, blend_mode);
-            return;
-        }
-        let radii = rounded.map_or([0.0; 4], |shape_radii| {
-            let resolved = shape_radii.resolve(shape.rect.width, shape.rect.height);
-            [
-                resolved.top_left,
-                resolved.top_right,
-                resolved.bottom_right,
-                resolved.bottom_left,
-            ]
-        });
-        if let Some(shadow) = ShadowRRect::drop_shadow(shape.rect, radii, blur_radius) {
-            scene.push_shadow(shadow, color, clip);
-            return;
-        }
-    }
-    push_blurred_shape_samples(scene, shape, blend_mode, clip, blur_radius);
-}
-
-fn shape_pair_for_primitive(
-    prim: &DrawPrimitive,
-    layer_bounds: Rect,
-    layer: &GraphicsLayer,
-    blend_mode: BlendMode,
-) -> Option<(crate::scene::DrawShape, BlendMode)> {
-    let params = draw_shape_params_for_primitive(prim, layer_bounds, layer, None, blend_mode)?;
-    let blend_mode = params.blend_mode;
-    Some((crate::scene::DrawShape::of_params(params), blend_mode))
-}
-
-// Pushes `shape` and then `cutout`, which cuts it, under `clip`: widened and
-// faded by each blur sample of `blur_radius`, outermost first, or as they
-// are where the radius gives no samples.
-fn push_cut_shape_samples(
-    scene: &mut RasterScene,
-    (shape, cutout): (
-        (crate::scene::DrawShape, BlendMode),
-        (crate::scene::DrawShape, BlendMode),
-    ),
-    clip: Option<Rect>,
-    blur_radius: f32,
-) {
-    let samples = blur_samples(blur_radius.max(1.0));
-    if samples.is_empty() {
-        scene.push_shape(
-            shape.0.rect,
-            shape.0.brush,
-            shape.0.outline.rounded(),
-            clip,
-            shape.1,
-        );
-        scene.push_shape(
-            cutout.0.rect,
-            cutout.0.brush,
-            cutout.0.outline.rounded(),
-            clip,
-            cutout.1,
-        );
-        return;
-    }
-    for sample in samples.iter().rev() {
-        scene.push_shape(
-            expanded_shape_rect(&shape.0, sample.expansion),
-            scale_brush_alpha(shape.0.brush.clone(), sample.weight),
-            shape.0.outline.rounded(),
-            clip,
-            shape.1,
-        );
-        scene.push_shape(
-            expanded_shape_rect(&cutout.0, sample.expansion),
-            scale_brush_alpha(cutout.0.brush.clone(), sample.weight),
-            cutout.0.outline.rounded(),
-            clip,
-            cutout.1,
-        );
-    }
 }

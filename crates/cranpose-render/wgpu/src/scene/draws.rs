@@ -285,6 +285,7 @@ pub(crate) struct ShadowDraw {
     pub texts: Vec<TextDraw>,
     pub blur_radius: f32,
     pub clip: Option<Rect>,
+    // What the blurred casters show within: an inner shadow's own box.
     pub rounded_clip: Option<LayerRoundedClip>,
     pub z_index: usize,
 }

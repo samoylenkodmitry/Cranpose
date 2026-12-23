@@ -8,7 +8,7 @@ use cranpose_render_common::{
 };
 use cranpose_render_wgpu::CapturedFrame;
 use cranpose_ui_graphics::{
-    BlendMode, Brush, Color, DrawPrimitive, GraphicsLayer, Rect, ShadowPrimitive, Size,
+    BlendMode, Brush, Color, CornerRadii, DrawPrimitive, GraphicsLayer, Rect, ShadowPrimitive, Size,
 };
 use support::{ReferenceEdge, region_pixels, solid_rect};
 
@@ -526,5 +526,114 @@ fn a_shadow_surface_ends_where_its_kernel_does() {
                 "the shadow reaches ({x}, {y}), past its kernel's reach of {reach}"
             );
         }
+    }
+}
+
+// The share of each pixel that `holds` holds, from 4 by 4 points.
+fn coverage(holds: impl Fn(f32, f32) -> bool) -> Vec<f32> {
+    let points = [0.125, 0.375, 0.625, 0.875];
+    let mut coverage = Vec::new();
+    for y in 0..FRAME {
+        for x in 0..FRAME {
+            let held = points
+                .iter()
+                .flat_map(|dy| points.iter().map(move |dx| (x as f32 + dx, y as f32 + dy)))
+                .filter(|&(x, y)| holds(x, y))
+                .count();
+            coverage.push(held as f32 / 16.0);
+        }
+    }
+    coverage
+}
+
+fn in_round_rect(bounds: Rect, radius: f32, x: f32, y: f32) -> bool {
+    let past = |at: f32, start: f32, length: f32| {
+        ((at - start - length / 2.0).abs() - (length / 2.0 - radius)).max(0.0)
+    };
+    past(x, bounds.x, bounds.width).hypot(past(y, bounds.y, bounds.height)) <= radius
+}
+
+#[test]
+fn an_inner_shadow_is_what_the_blurred_cutout_leaves_of_its_box() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        eprintln!("skipping (headless WGPU init failed)");
+        return;
+    };
+    const RADIUS: f32 = 10.0;
+    let outer = CASTER;
+    let hole = rect(
+        outer.x + 3.0,
+        outer.y + 5.0,
+        outer.width - 4.0,
+        outer.height - 4.0,
+    );
+    let held = coverage(|x, y| in_round_rect(outer, RADIUS, x, y));
+    let hole_held = coverage(|x, y| in_round_rect(hole, RADIUS, x, y));
+    let size = FRAME as usize;
+    let across = |colors: [Color; 2]| Brush::horizontal_gradient(colors.to_vec(), 0.0, outer.width);
+    let half = Color(0.0, 0.0, 0.0, 0.5);
+    for (name, brush, blur_radius) in [
+        ("solid", Brush::solid(Color::BLACK), 12.0),
+        ("one color", across([Color::BLACK; 2]), 12.0),
+        ("gradient", across([Color::BLACK, half]), 12.0),
+        ("wide", Brush::solid(Color::BLACK), WIDE_RADIUS),
+    ] {
+        let fades = name == "gradient";
+        let round = |bounds, brush| {
+            Box::new(DrawPrimitive::RoundRect {
+                rect: bounds,
+                brush,
+                radii: CornerRadii::uniform(RADIUS),
+                stroke: None,
+            })
+        };
+        let shadow = DrawPrimitive::Shadow(ShadowPrimitive::Inner {
+            fill: round(outer, brush),
+            cutout: round(hole, Brush::solid(Color::WHITE)),
+            blur_radius,
+            blend_mode: BlendMode::SrcOver,
+            clip_rect: outer,
+        });
+        let page = support::page_graph(
+            FRAME,
+            FRAME,
+            vec![
+                solid_rect(rect(0.0, 0.0, FRAME as f32, FRAME as f32), BACKGROUND),
+                support::draw_node(shadow, None),
+            ],
+        );
+        let frame = support::capture_graph(&mut renderer, &page, FRAME, FRAME);
+        let blurred = support::reference_blur(
+            &hole_held,
+            size,
+            size,
+            1,
+            blur_radius,
+            ReferenceEdge::Transparent,
+        );
+        let alpha: Vec<f32> = (0..size * size)
+            .map(|at| {
+                let along = ((at % size) as f32 + 0.5 - outer.x) / outer.width;
+                let brush_alpha = if fades {
+                    1.0 - 0.5 * along.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                brush_alpha * held[at] * (1.0 - blurred[at])
+            })
+            .collect();
+        // A pixel that the box's edge cuts takes its share by the distance to
+        // the edge, which 16 points do not measure.
+        let (worst, at) = (0..size * size)
+            .filter(|&at| held[at] == 0.0 || held[at] == 1.0)
+            .map(|at| {
+                let pixel = rect((at % size) as f32, (at / size) as f32, 1.0, 1.0);
+                worst_deviation(&frame, &alpha, pixel)
+            })
+            .fold(
+                (0.0, (0, 0)),
+                |worst, one| if one.0 > worst.0 { one } else { worst },
+            );
+        assert!(worst <= DOWNSCALE_BUDGET, "{name}: {worst} at {at:?}");
     }
 }

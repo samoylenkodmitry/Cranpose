@@ -4,7 +4,7 @@ use std::{
 };
 
 use cranpose_core::{NodeId, collections::bounded_lru::BoundedLruCache};
-use cranpose_ui_graphics::{BlendMode, FxHasher, Rect};
+use cranpose_ui_graphics::{FxHasher, Rect};
 
 use super::{expand_rect, mask_rect};
 use crate::{
@@ -421,8 +421,8 @@ pub(super) fn shadow_surface_cache_key(
     }
 }
 
-// Where a shadow's casters draw: its shapes' bounds and the parts of its
-// texts' boxes where their glyphs put ink.
+// Where a shadow's casters draw what shows: its shapes' bounds within its
+// mask and the parts of its texts' boxes where their glyphs put ink.
 pub(crate) fn shadow_draw_bounds(shadow: &ShadowDraw) -> Option<Rect> {
     shadow
         .shapes
@@ -436,26 +436,22 @@ pub(crate) fn shadow_draw_bounds(shadow: &ShadowDraw) -> Option<Rect> {
                 .map(|text| text.glyph_reach(text.rect, text.scale())),
         )
         .reduce(|a, b| a.union(b))
+        .and_then(|bounds| match shadow.rounded_clip {
+            Some(clip) => bounds.intersect(clip.rect),
+            None => Some(bounds),
+        })
 }
 
 /// The rounded mask a shadow's composite applies, in the scene's device
-/// pixels: an inner shadow masks itself to its fill shape, and a shadow
-/// lowered out of a clipped layer masks itself to that layer's rounded clip.
+/// pixels.
 pub(crate) fn shadow_composite_mask(
     shadow: &ShadowDraw,
     snap_anchor: Option<SnapAnchor>,
     root_scale: f32,
 ) -> Option<RoundedCompositeMask> {
-    inner_shadow_composite_mask(shadow, root_scale).or_else(|| {
-        shadow.rounded_clip.map(|clip| RoundedCompositeMask {
-            rect: mask_rect(anchored_device_rect(clip.rect, snap_anchor, root_scale)),
-            radii: [
-                clip.radii[0] * root_scale,
-                clip.radii[1] * root_scale,
-                clip.radii[2] * root_scale,
-                clip.radii[3] * root_scale,
-            ],
-        })
+    shadow.rounded_clip.map(|clip| RoundedCompositeMask {
+        rect: mask_rect(anchored_device_rect(clip.rect, snap_anchor, root_scale)),
+        radii: clip.radii.map(|radius| radius * root_scale),
     })
 }
 
@@ -510,48 +506,5 @@ pub(super) fn device_pixel_bounds(
         y,
         width,
         height,
-    })
-}
-
-fn inner_shadow_composite_mask(
-    shadow: &ShadowDraw,
-    root_scale: f32,
-) -> Option<RoundedCompositeMask> {
-    let run = shadow.shapes.as_ref()?;
-    if !run
-        .tables()
-        .shapes
-        .iter()
-        .any(|record| record.blend_mode() == BlendMode::DstOut)
-    {
-        return None;
-    }
-    let fill = run.tables().shapes.get(0)?;
-    let rect = run.placement.translated_bounds(fill.stored_rect());
-    if rect.width <= 0.0 || rect.height <= 0.0 {
-        return None;
-    }
-    let resolved =
-        cranpose_ui_graphics::RoundedCornerShape::with_radii(cranpose_ui_graphics::CornerRadii {
-            top_left: fill.radii[0],
-            top_right: fill.radii[1],
-            bottom_right: fill.radii[2],
-            bottom_left: fill.radii[3],
-        })
-        .resolve(rect.width, rect.height);
-    let radii = [
-        resolved.top_left * root_scale,
-        resolved.top_right * root_scale,
-        resolved.bottom_left * root_scale,
-        resolved.bottom_right * root_scale,
-    ];
-
-    Some(RoundedCompositeMask {
-        rect: mask_rect(anchored_device_rect(
-            rect,
-            run.placement.snap_anchor(),
-            root_scale,
-        )),
-        radii,
     })
 }

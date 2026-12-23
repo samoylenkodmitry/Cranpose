@@ -73,10 +73,9 @@ fn stages_folded(meanwhile: impl FnOnce(&mut support::LockedRenderer)) -> u64 {
     support::capture_graph(&mut renderer, &second, WIDTH, HEIGHT);
     drop(hold);
     support::capture_graph_settled(&mut renderer, &second, WIDTH, HEIGHT);
-    assert!(
-        renderer.wait_for_background_pipelines(LANDING),
-        "the pipelines never landed"
-    );
+    let landed = renderer.wait_for_background_pipelines(LANDING);
+    drop(renderer);
+    assert!(landed, "the pipelines never landed");
     shader_stages_folded() - before
 }
 
@@ -123,5 +122,6 @@ fn a_first_frame_keeps_its_picture_while_one_compiler_thread_is_held() {
     assert_eq!(pipelines_created(), in_frame, "a frame built a pipeline");
     drop(hold);
     let settled = support::capture_graph_settled(&mut renderer, &scene, SCENE.0, SCENE.1);
+    drop(renderer);
     support::assert_same_bytes("the settled scene", SCENE.0, &settled.pixels, &expected);
 }

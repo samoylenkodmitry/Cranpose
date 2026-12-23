@@ -13,8 +13,8 @@ use cranpose_ui_graphics::{
     CornerRadii, DrawPrimitive, ImageBitmap, ImageSampling, LayerShape, RoundedCornerShape, Size,
 };
 
-use super::{draw_child::push_shadow_primitive, *};
-use crate::{draw::RenderItem, scene::RasterScene, text_draws::laid_out};
+use super::*;
+use crate::{draw::RenderItem, scene::RasterScene, shadow::ShadowDraw, text_draws::laid_out};
 
 fn with_test_app_context<R>(block: impl FnOnce() -> R) -> R {
     let app_context = cranpose_ui::AppContext::new();
@@ -230,12 +230,12 @@ fn a_layer_shadow_draws_skias_ambient_then_spot_pass() {
         Some(RoundedCornerShape::uniform(8.0)),
         light,
     );
-    let drawn: Vec<_> = scene
-        .shadows
-        .iter()
-        .map(|shadow| (shadow.shadow, shadow.color))
+    let drawn: Vec<_> = scene.shadows.clone();
+    let expected: Vec<_> = geometry
+        .passes()
+        .map(|(shadow, color)| ShadowDraw::elevation(shadow, color, None))
         .collect();
-    assert_eq!(drawn, geometry.passes().collect::<Vec<_>>());
+    assert_eq!(drawn, expected);
     assert!(scene.shapes.is_empty(), "a shadow draws no blurred shapes");
 }
 
@@ -592,53 +592,5 @@ fn push_text_style_draws_non_solid_brush_contract_does_not_fallback_to_first_sto
     assert_ne!(
         scene.texts[0].color, first_stop,
         "non-solid brush text should not degrade to first-stop fallback color"
-    );
-}
-
-#[test]
-fn inner_shadow_primitive_blur_emits_multiple_samples() {
-    let mut scene = RasterScene::new();
-    let layer_bounds = Rect {
-        x: 0.0,
-        y: 0.0,
-        width: 24.0,
-        height: 16.0,
-    };
-
-    push_shadow_primitive(
-        &cranpose_ui_graphics::ShadowPrimitive::Inner {
-            fill: Box::new(DrawPrimitive::Rect {
-                rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 24.0,
-                    height: 16.0,
-                },
-                brush: Brush::solid(Color::WHITE),
-                stroke: None,
-            }),
-            cutout: Box::new(DrawPrimitive::Rect {
-                rect: Rect {
-                    x: 3.0,
-                    y: 4.0,
-                    width: 12.0,
-                    height: 6.0,
-                },
-                brush: Brush::solid(Color::WHITE),
-                stroke: None,
-            }),
-            blur_radius: 5.0,
-            blend_mode: BlendMode::SrcOver,
-            clip_rect: layer_bounds,
-        },
-        layer_bounds,
-        &GraphicsLayer::default(),
-        None,
-        &mut scene,
-    );
-
-    assert!(
-        scene.shapes.len() > 2,
-        "blurred inner shadow should emit repeated fill/cutout samples"
     );
 }

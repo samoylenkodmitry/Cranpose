@@ -21,7 +21,7 @@ use crate::{
 
 const SIZE: (u32, u32) = (340, 280);
 const HEADER_LEN: usize = 24;
-const STAGE_HEAD_LEN: usize = 33;
+const STAGE_HEAD_LEN: usize = 41;
 const MAX_STAGES: usize = 256;
 
 // A rounded card with a gradient, which the other scene of these tests lacks,
@@ -115,7 +115,8 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 }
 
 fn number(bytes: &[u8], at: usize) -> usize {
-    u32::from_le_bytes(*bytes[at..].first_chunk().expect("a number")) as usize
+    let number = u64::from_le_bytes(*bytes[at..].first_chunk().expect("a number"));
+    usize::try_from(number).expect("a length")
 }
 
 // The stages of a file, each as the bytes that hold it.
@@ -124,7 +125,7 @@ fn stages_of(path: &Path) -> Vec<Vec<u8>> {
     let mut rest = &file[HEADER_LEN..];
     let mut stages = Vec::new();
     while !rest.is_empty() {
-        let len = STAGE_HEAD_LEN + number(rest, 24) + number(rest, 28);
+        let len = STAGE_HEAD_LEN + number(rest, 24) + number(rest, 32);
         let (stage, behind) = rest.split_at(len);
         stages.push(stage.to_vec());
         rest = behind;
@@ -213,7 +214,7 @@ fn a_stage_file_past_its_limit_is_left_unread() {
         let code = STAGE_HEAD_LEN + number(&stage, 24);
         stage[..8].copy_from_slice(&index.to_le_bytes());
         stage.resize(code + 1024 * 1024, 0);
-        stage[28..32].copy_from_slice(&(1024 * 1024u32).to_le_bytes());
+        stage[32..40].copy_from_slice(&(1024 * 1024u64).to_le_bytes());
         stages.push(stage);
     }
     write_stages(&file, &stages);
