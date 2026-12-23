@@ -333,20 +333,22 @@ impl Sheet {
     }
 
     // Moves the sheet down by `delta`, up when it is negative, within the
-    // window; returns how far it moved.
+    // window; returns how far it moved. Both lengths are those inside the
+    // sheet, which the pointer crosses faster while the sheet is shrunk.
     fn drag_by(&self, delta: f32) -> f32 {
         let Some(height) = self.full.get().filter(|_| self.hiding.get().is_none()) else {
             return 0.0;
         };
+        let scale = self.window.get().scale(self.attachment(self.raised()));
         let lowered = (1.0 - self.shown()) * height;
-        let moved = (lowered + delta).clamp(0.0, height) - lowered;
+        let moved = (lowered + delta * scale).clamp(0.0, height) - lowered;
         if moved != 0.0 {
             self.dragged.set(true);
             self.shown
                 .borrow_mut()
                 .snapTo(1.0 - (lowered + moved) / height);
         }
-        moved
+        moved / scale
     }
 
     // Brings a released sheet to rest: a fast release goes to the next
