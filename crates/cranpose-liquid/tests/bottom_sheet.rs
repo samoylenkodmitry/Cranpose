@@ -409,7 +409,8 @@ fn a_reader_opens_and_lowers_a_tall_sheet() {
 // The tag of the box that fills a sheet.
 const FILL: &str = "fill";
 
-// A sheet whose content takes all the height it gets.
+// A sheet whose content takes all the height it gets, and taps: the bounds of
+// a control are those on the screen, where the sheet's scale shows.
 fn filled_screen(skip_partially_expanded: bool) -> Screen {
     let dismissed = Rc::new(Cell::new(0));
     let counted = Rc::clone(&dismissed);
@@ -422,7 +423,10 @@ fn filled_screen(skip_partially_expanded: bool) -> Screen {
                 move || counted.set(counted.get() + 1),
                 || {
                     Box(
-                        Modifier::empty().fill_max_size().test_tag(FILL),
+                        Modifier::empty()
+                            .fill_max_size()
+                            .test_tag(FILL)
+                            .clickable(|_| {}),
                         BoxSpec::default(),
                         || {},
                     );
@@ -452,7 +456,8 @@ fn fill_edges(screen: &mut Screen) -> [f32; 4] {
 
 fn assert_edges(actual: [f32; 4], expected: [f32; 4]) {
     for (actual, expected) in actual.into_iter().zip(expected) {
-        assert_approx_eq(actual, expected, 0.1, "an edge of the content");
+        // A layout rounds a height to a whole point.
+        assert_approx_eq(actual, expected, 0.5, "an edge of the content");
     }
 }
 
