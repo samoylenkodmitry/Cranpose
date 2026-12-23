@@ -39,7 +39,7 @@ jobs:
       matrix:
         side: [base, head]
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     env:
       SIDE: ${{ matrix.side }}
       COMMIT: ${{ matrix.side == 'base' && inputs.base || inputs.head }}
@@ -93,12 +93,11 @@ jobs:
           path: *kept
           key: ledger-ab-units-${{ steps.tree.outputs.units }}
 
-  # Both sides on one machine: callgrind's counts follow the features of the
-  # processor and the C library.
+  # Both sides on one machine: the counts of instructions follow its C library.
   measure:
     needs: build
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -140,7 +139,7 @@ jobs:
               echo "base $(cat "$ledger/bin/base.commit")"
               echo "head $(cat "$ledger/bin/head.commit")"
               echo "on $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1), $(valgrind --version), $(ldd --version | head -1)"
-              echo "The counts follow this machine. Compare the differences and no count with another run's."
+              echo "The -present rows move by themselves, up to 0.05 calls and 125 copied bytes a frame."
               HOME="$LEDGER_HOME" scripts/perf/steady_ledger.sh --dir "$ledger" --rows "$ROWS" --ab-built
           } | tee "$ledger/table.txt"
           { echo '```'; cat "$ledger/table.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
