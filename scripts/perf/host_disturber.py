@@ -587,20 +587,27 @@ def run_with_single_retry(
     *,
     prepare_retry: Callable[[], None] | None = None,
     quiet_fn: Callable[[DisturbanceConfig], dict | None] = wait_until_quiet,
+    slow_fn: Callable[[dict], str | None] | None = None,
 ) -> dict:
-    """Runs `run_attempt(1)` and reruns once with `run_attempt(2)` when marked disturbed."""
+    """Runs `run_attempt(1)` and reruns once with `run_attempt(2)` when marked disturbed
+    or when `slow_fn` names a time over its limit. The rerun carries the first attempt."""
     first = run_attempt(1)
     first["attempts"] = 1
-    if not first.get("disturbed"):
-        return first
-    detail = format_disturbance(first)
-    suffix = f" ({detail})" if detail else ""
-    print(f"[{label}] attempt 1 disturbed{suffix}; rerunning once", flush=True)
+    if first.get("disturbed"):
+        detail = format_disturbance(first)
+        reason = f"disturbed ({detail})" if detail else "disturbed"
+    else:
+        slow = slow_fn(first) if slow_fn is not None else None
+        if slow is None:
+            return first
+        reason = f"slow ({slow})"
+    print(f"[{label}] attempt 1 {reason}; rerunning once", flush=True)
     if prepare_retry is not None:
         prepare_retry()
     quiet_fn(config)
     second = run_attempt(2)
     second["attempts"] = MAX_LEG_ATTEMPTS
+    second["first_attempt"] = first
     return second
 
 

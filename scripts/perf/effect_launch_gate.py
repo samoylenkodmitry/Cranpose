@@ -68,6 +68,10 @@ ANON_OF_TOTAL = {
     "peak_footprint_bytes": "peak_anon_bytes",
     "resting_footprint_bytes": "resting_anon_bytes",
 }
+# The report's name of a metric, where it differs from the budget's.
+ENTRY_FIELD_OF_METRIC = {
+    "resting_retained_bytes": "resting_retained_texture_bytes",
+}
 FOOTPRINT_METRICS = frozenset({
     "peak_footprint_bytes",
     "resting_footprint_bytes",
@@ -664,19 +668,50 @@ def rows_from_report(
     starts = validated["starts"]
     rows: dict[tuple[str, str, str], int] = {}
     for start in STARTS:
-        entry = starts[start]
-        rows[(platform, start, "frame0_passes")] = entry["frame0_passes"]
-        rows[(platform, start, "peak_passes")] = entry["peak_passes"]
-        rows[(platform, start, "resting_passes")] = entry["resting_passes"]
-        rows[(platform, start, "first_frame_ms")] = entry["first_frame_ms"]
-        rows[(platform, start, "launch_duration_ms")] = entry["launch_duration_ms"]
-        rows[(platform, start, "peak_footprint_bytes")] = entry["peak_footprint_bytes"]
-        rows[(platform, start, "resting_footprint_bytes")] = entry["resting_footprint_bytes"]
-        rows[(platform, start, "resting_retained_bytes")] = entry["resting_retained_texture_bytes"]
-        for anon in ANON_OF_TOTAL.values():
-            if anon in entry:
-                rows[(platform, start, anon)] = require_int(entry, anon, f"{platform} {start}", minimum=1)
+        rows.update(rows_of_start(platform, start, starts[start]))
     return rows
+
+
+def rows_of_start(platform: str, start: str, entry: dict) -> dict[tuple[str, str, str], int]:
+    rows = {
+        (platform, start, metric): entry[ENTRY_FIELD_OF_METRIC.get(metric, metric)]
+        for metric in METRICS
+    }
+    for anon in ANON_OF_TOTAL.values():
+        if anon in entry:
+            rows[(platform, start, anon)] = require_int(entry, anon, f"{platform} {start}", minimum=1)
+    return rows
+
+
+def budget_margin(key: tuple[str, str, str], budget: int, spread: int) -> int:
+    platform, _, metric = key
+    return spread + metric_slack(metric, budget, platform)
+
+
+SlowCheck = Callable[[dict], str | None]
+
+
+def slow_second_start(
+    platform: str, budgets: dict[tuple[str, str, str], tuple[int, int]]
+) -> SlowCheck:
+    """Names the times of a second start over their limits, where nothing else is
+    over. A second start lasts a few display frames, so one late wake of the host
+    puts it over. A compile wait of the framework is there in the rerun too."""
+
+    def slow(entry: dict) -> str | None:
+        over: dict[str, str] = {}
+        for key, value in rows_of_start(platform, "second", entry).items():
+            if key not in budgets:
+                continue
+            budget, spread = budgets[key]
+            limit = budget + budget_margin(key, budget, spread)
+            if value > limit:
+                over[key[2]] = f"{key[2]} {value} > {limit}"
+        if not over or not TIME_METRICS.issuperset(over):
+            return None
+        return ", ".join(over.values())
+
+    return slow
 
 
 def reported_only(key: tuple[str, str, str], rows: dict[tuple[str, str, str], int]) -> bool:
@@ -797,8 +832,7 @@ def compare_rows(
             failed = True
             continue
         budget, spread = budgets[key]
-        slack = metric_slack(metric, budget, platform)
-        margin = spread + slack
+        margin = budget_margin(key, budget, spread)
         limit = budget + margin
         low = budget - margin
         delta = actual - budget
@@ -851,6 +885,12 @@ def print_launch_summary(report: dict) -> None:
             )
         if entry.get("attempts", 1) > 1:
             extra += f" attempts={entry['attempts']}"
+        if "first_attempt" in entry:
+            earlier = entry["first_attempt"]
+            extra += (
+                f" attempt_1_first_ms={earlier['first_frame_ms']}"
+                f" attempt_1_launch_ms={earlier['launch_duration_ms']}"
+            )
         if "other_cores" in entry:
             extra += f" other_cores={entry['other_cores']:.2f}"
         if "forks_per_sec" in entry:
@@ -1685,7 +1725,7 @@ def _rerun_cold_first_if_disturbed(
 
 
 def run_native_repeats(
-    args: argparse.Namespace, count: int, metal_mode: str | None
+    args: argparse.Namespace, count: int, metal_mode: str | None, slow_second: SlowCheck | None
 ) -> list[dict]:
     binary = Path(args.binary).resolve(strict=True)
     disturbance = disturbance_config_from_args(args)
@@ -1699,6 +1739,7 @@ def run_native_repeats(
                         binary_override=staged_exe,
                         on_spawn=set_child_pid,
                         retry_first=False,
+                        slow_second=slow_second,
                     )
 
             reports.append(
@@ -1709,10 +1750,14 @@ def run_native_repeats(
         with staged_darwin_bundle(binary, "warm") as (staged_exe, set_child_pid):
             warmup_darwin_metal_cache(args, staged_exe, on_spawn=set_child_pid)
             return [
-                run_pair_native(args, binary_override=staged_exe, on_spawn=set_child_pid)
+                run_pair_native(
+                    args, binary_override=staged_exe, on_spawn=set_child_pid, slow_second=slow_second
+                )
                 for _ in range(count)
             ]
-    return [run_pair_native(args, binary_override=binary) for _ in range(count)]
+    return [
+        run_pair_native(args, binary_override=binary, slow_second=slow_second) for _ in range(count)
+    ]
 
 
 def run_pair_native(
@@ -1721,6 +1766,7 @@ def run_pair_native(
     binary_override: Path | None = None,
     on_spawn: Callable[[int | None], None] | None = None,
     retry_first: bool = True,
+    slow_second: SlowCheck | None = None,
 ) -> dict:
     binary = binary_override if binary_override is not None else Path(args.binary).resolve(strict=True)
     disturbance = disturbance_config_from_args(args)
@@ -1765,6 +1811,7 @@ def run_pair_native(
                     serial, args.platform, "second", extra_args, args.timeout, disturbance_config=disturbance
                 ),
                 disturbance,
+                slow_fn=slow_second,
             )
         finally:
             subprocess.run(
@@ -1825,7 +1872,11 @@ def run_pair_native(
             else:
                 prepare = (lambda: cache_file.unlink(missing_ok=True)) if start == "first" else None
                 starts_out[start] = host_disturber.run_with_single_retry(
-                    f"{args.platform} {start}", run_one, disturbance, prepare_retry=prepare
+                    f"{args.platform} {start}",
+                    run_one,
+                    disturbance,
+                    prepare_retry=prepare,
+                    slow_fn=slow_second if start == "second" else None,
                 )
         return {"platform": args.platform, "starts": starts_out}
 
@@ -1873,6 +1924,7 @@ def run_apple_sim_session(
     spec: AppleSimSpec,
     *,
     retry_first_in_place: bool | None = None,
+    slow_second: SlowCheck | None = None,
 ) -> list[dict]:
     binary = Path(args.binary).resolve(strict=True)
     disturbance = disturbance_config_from_args(args)
@@ -1950,7 +2002,11 @@ def run_apple_sim_session(
                     else:
                         prepare = (lambda cf=cache_file: cf.unlink(missing_ok=True)) if start == "first" else None
                         starts_out[start] = host_disturber.run_with_single_retry(
-                            f"{args.platform} {start}", run_one, disturbance, prepare_retry=prepare
+                            f"{args.platform} {start}",
+                            run_one,
+                            disturbance,
+                            prepare_retry=prepare,
+                            slow_fn=slow_second if start == "second" else None,
                         )
                 reports.append({"platform": args.platform, "starts": starts_out})
             return reports
@@ -1959,7 +2015,7 @@ def run_apple_sim_session(
 
 
 def run_apple_sim_repeats(
-    args: argparse.Namespace, count: int, spec: AppleSimSpec
+    args: argparse.Namespace, count: int, spec: AppleSimSpec, slow_second: SlowCheck | None
 ) -> list[dict]:
     sweep_stale_apple_sim_sets(spec)
     disturbance = disturbance_config_from_args(args)
@@ -1971,7 +2027,7 @@ def run_apple_sim_repeats(
     for batch in batch_sizes:
         def run_batch(b: int = batch) -> list[dict]:
             try:
-                return run_apple_sim_session(args, b, spec)
+                return run_apple_sim_session(args, b, spec, slow_second=slow_second)
             except RuntimeError as error:
                 if not any(token in str(error) for token in CORESIMULATOR_DIED):
                     raise
@@ -1979,7 +2035,7 @@ def run_apple_sim_repeats(
                     f"CoreSimulator died; retrying {spec.label} bench once in a new device set",
                     flush=True,
                 )
-                return run_apple_sim_session(args, b, spec)
+                return run_apple_sim_session(args, b, spec, slow_second=slow_second)
 
         if spec.use_cache_file and batch == 1:
             reports.append(
@@ -2047,15 +2103,16 @@ def cmd_run_native(args: argparse.Namespace) -> int:
     if output is not None:
         output.mkdir(parents=True, exist_ok=True)
     count = max(1, args.repeats)
+    slow_second = slow_second_start(args.platform, budget.rows) if budget is not None else None
     with translate_sigterm_to_exit(), acquire_host_lock():
         if sys.platform == "darwin":
             recover_abandoned_darwin_runs(darwin_user_cache_dir())
         if args.watchos_sim:
-            reports = run_apple_sim_repeats(args, count, WATCHOS_SIM_SPEC)
+            reports = run_apple_sim_repeats(args, count, WATCHOS_SIM_SPEC, slow_second)
         elif args.ios_sim:
-            reports = run_apple_sim_repeats(args, count, IOS_SIM_SPEC)
+            reports = run_apple_sim_repeats(args, count, IOS_SIM_SPEC, slow_second)
         else:
-            reports = run_native_repeats(args, count, metal_mode)
+            reports = run_native_repeats(args, count, metal_mode, slow_second)
     expected_span = budget.span_secs if budget is not None else args.span_secs
     for rep, report in enumerate(reports, start=1):
         validate_report(report, args.platform, expected_span_secs=expected_span)
