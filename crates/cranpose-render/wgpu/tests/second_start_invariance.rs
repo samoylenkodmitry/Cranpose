@@ -311,7 +311,7 @@ fn cached_second_start_never_compiles_on_frame0_and_settles_identically() {
             "cached held: Frame 0 must stand in until workers finish: {stats0:?}"
         );
         drop(hold);
-        support::wait_for_background_compiler_idle();
+        assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
         let before_frame1 = pipelines_created();
         let frame1 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
         let frame1_builds = pipelines_created() - before_frame1;
@@ -324,11 +324,11 @@ fn cached_second_start_never_compiles_on_frame0_and_settles_identically() {
     let (frame_warmed, stats_warmed, created0_warmed, frame1_builds_warmed) = {
         let device = device_for_mode(true, "second-start-cached-warmed");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
-        support::wait_for_background_compiler_idle();
+        assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
         let before0 = pipelines_created();
         let _frame0 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
         let created0 = pipelines_created() - before0;
-        support::wait_for_background_compiler_idle();
+        assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
         let before_frame1 = pipelines_created();
         let frame1 = support::capture_graph(&mut relaunch, &scene, WIDTH, HEIGHT);
         let frame1_builds = pipelines_created() - before_frame1;
@@ -592,7 +592,7 @@ fn run_compiled_relaunch_order(
     let hold_during = if hold_before.is_some() {
         hold_before
     } else {
-        support::wait_for_background_compiler_idle();
+        assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
         Some(CompileHoldGuard::install())
     };
     let before0 = pipelines_created();
@@ -612,7 +612,7 @@ fn run_compiled_relaunch_order(
         "compiled {label}: headless renderer without wake callback must ask for swap-in frame"
     );
     drop(hold_during);
-    support::wait_for_background_compiler_idle();
+    assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
     assert!(
         relaunch.needs_frame_warmup(),
         "compiled {label}: completing awaited pipelines must wake the swap-in frame"
@@ -837,7 +837,7 @@ fn a_left_out_blur_is_drawn_whole_by_the_frame_after_it_lands() {
             "{label}: Frame 0 must leave the blur out: {stats0:?}"
         );
         drop(hold);
-        support::wait_for_background_compiler_idle();
+        assert!(renderer.wait_for_background_pipelines(Duration::from_secs(30)));
 
         let _frame1 = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
         let stats1 = renderer.last_frame_stats().expect("frame 1 stats");
