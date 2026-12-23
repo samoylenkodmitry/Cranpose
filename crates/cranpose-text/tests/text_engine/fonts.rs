@@ -1,6 +1,6 @@
 // The repository's fonts, read for tests.
 
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
 
 use cranpose_text::{
     FontFamily, FontFamilyResolver, FontRequest, FontStyle, FontWeight, LayoutInput,
@@ -116,6 +116,21 @@ pub(crate) fn lay_out_with(
     lay_out_between(resolver, (text, 16.0), style, (min_width, width), options)
 }
 
+// `text` in `spans` with the plain paragraph, options and lengths, at any width.
+pub(crate) fn plain_input<'a>(text: &'a str, spans: &'a [ShapingSpan<'a>]) -> LayoutInput<'a> {
+    static PLAIN: LazyLock<ParagraphStyle> = LazyLock::new(ParagraphStyle::default);
+    LayoutInput {
+        text,
+        spans,
+        placeholders: &[],
+        paragraph: &PLAIN,
+        lengths: ParagraphLengths::default(),
+        min_width: 0.0,
+        max_width: f32::INFINITY,
+        options: TextLayoutOptions::default(),
+    }
+}
+
 // Lays `text` out in one span of the default family at 400 and `size`, with
 // `paragraph`, `lengths` and `options`, from `min_width` up to `max_width`.
 pub(crate) fn lay_out_between(
@@ -132,13 +147,12 @@ pub(crate) fn lay_out_between(
     }];
     TextLayouter::default().layout(
         &LayoutInput {
-            text,
-            spans: &spans,
             paragraph,
             lengths,
             min_width,
             max_width,
             options,
+            ..plain_input(text, &spans)
         },
         resolver,
     )

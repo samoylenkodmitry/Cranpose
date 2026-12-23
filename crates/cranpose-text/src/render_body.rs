@@ -1,6 +1,12 @@
-use compact_str::CompactString;
+use std::hash::{Hash, Hasher};
 
-use crate::{LinkKey, ParagraphStyle, RangeStyle, SpanStyle, StringAnnotation};
+use compact_str::CompactString;
+use cranpose_ui_graphics::FxHasher;
+
+use crate::{
+    LinkKey, ParagraphStyle, Placeholder, RangeStyle, SpanStyle, StringAnnotation,
+    style::hash_text_unit,
+};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RenderExtras {
@@ -8,6 +14,17 @@ pub(crate) struct RenderExtras {
     pub(crate) paragraph_styles: Vec<RangeStyle<ParagraphStyle>>,
     pub(crate) string_annotations: Vec<RangeStyle<StringAnnotation>>,
     pub(crate) links: Vec<RangeStyle<LinkKey>>,
+    pub(crate) placeholders: Vec<RangeStyle<Placeholder>>,
+}
+
+impl RenderExtras {
+    fn is_empty(&self) -> bool {
+        self.span_styles.is_empty()
+            && self.paragraph_styles.is_empty()
+            && self.string_annotations.is_empty()
+            && self.links.is_empty()
+            && self.placeholders.is_empty()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +47,15 @@ const _: () = assert!(
 );
 
 impl RenderBody {
+    // `text` with `extras`, plain when they hold nothing.
+    pub(crate) fn from_parts(text: String, extras: RenderExtras) -> Self {
+        if extras.is_empty() {
+            Self::Plain(text.into())
+        } else {
+            Self::Styled(Box::new(StyledRenderString { text, extras }))
+        }
+    }
+
     #[inline]
     pub(crate) fn as_str(&self) -> &str {
         match self {
@@ -47,26 +73,35 @@ impl RenderBody {
     }
 }
 
-pub(crate) fn render_hash_impl(
-    text: &str,
-    span_styles: &[RangeStyle<SpanStyle>],
-    paragraph_styles: &[RangeStyle<ParagraphStyle>],
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = cranpose_ui_graphics::FxHasher::default();
+// The hash of a plain `text`: that of `text` with no styles.
+pub(crate) fn plain_render_hash(text: &str) -> u64 {
+    let mut hasher = FxHasher::default();
     text.hash(&mut hasher);
-    span_styles.len().hash(&mut hasher);
-    for span in span_styles {
-        span.range.start.hash(&mut hasher);
-        span.range.end.hash(&mut hasher);
+    0_usize.hash(&mut hasher);
+    0_usize.hash(&mut hasher);
+    hasher.finish()
+}
+
+// The hash of `text` with its styles in `extras`.
+pub(crate) fn styled_render_hash(text: &str, extras: &RenderExtras) -> u64 {
+    let mut hasher = FxHasher::default();
+    text.hash(&mut hasher);
+    extras.span_styles.len().hash(&mut hasher);
+    for span in &extras.span_styles {
+        span.range.hash(&mut hasher);
         span.item.render_hash().hash(&mut hasher);
     }
-    paragraph_styles.len().hash(&mut hasher);
-    for paragraph in paragraph_styles {
-        paragraph.range.start.hash(&mut hasher);
-        paragraph.range.end.hash(&mut hasher);
+    extras.paragraph_styles.len().hash(&mut hasher);
+    for paragraph in &extras.paragraph_styles {
+        paragraph.range.hash(&mut hasher);
         paragraph.item.render_hash().hash(&mut hasher);
+    }
+    for placeholder in &extras.placeholders {
+        placeholder.range.hash(&mut hasher);
+        hash_text_unit(placeholder.item.width, &mut hasher);
+        hash_text_unit(placeholder.item.height, &mut hasher);
+        let align = placeholder.item.placeholder_vertical_align;
+        align.hash(&mut hasher);
     }
     hasher.finish()
 }

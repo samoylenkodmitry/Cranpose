@@ -8,20 +8,21 @@ use std::{
 use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 use cranpose_text::{
     AdvanceRounding, CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
-    FontStyle, FontWeight, LayoutInput, ParagraphIntrinsics, ParagraphLengths, RenderString,
-    Retired, TextLayout, TextLayouter, paragraph_line_box,
+    FontStyle, FontWeight, ParagraphIntrinsics, Placeholder, RangeStyle, RenderString, Retired,
+    TextLayout, TextLayouter, paragraph_line_box,
 };
-use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Size};
+use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Rect, Size};
 
 pub use super::prepared_text_layout::PreparedTextLayout;
 use super::{
     AnnotatedString, LineBox, SharedTextStyle,
     layout_cache::{CacheAdmission, Cached, LayoutCache, Miss},
-    layout_input::{ParagraphSpans, TextUnits},
+    layout_input::{ParagraphSpans, SharedLengths, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
     scaled_drawing::scaled_drawing,
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
-    style::{TextMotion, TextStyle},
+    style::TextStyle,
+    styled_paragraphs::{StyledParagraphs, TextInput},
     text_frame::TextFrame,
     text_key::TextKey,
 };
@@ -369,9 +370,18 @@ impl TextService {
         let slot = Rc::get_mut(&mut spare)?;
         let style = source.shared_style();
         source.with_annotated(|text| {
-            self.with_input(text, &style, frame, units, |layouter, input, fonts| {
-                layouter.layout_into(input, fonts, &mut slot.layout);
-            });
+            self.with_input(
+                text,
+                &style,
+                frame,
+                units,
+                |layouter, input, fonts| match input {
+                    TextInput::Whole(input) => {
+                        layouter.layout_into(input, fonts, &mut slot.layout);
+                    }
+                    TextInput::Paragraphs(stack) => slot.layout = stack.layout(layouter, fonts),
+                },
+            );
             slot.retext(text, style, frame);
         });
         Some(spare)
@@ -462,24 +472,13 @@ impl TextService {
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> TextLayout {
-        self.with_input(
-            text,
-            style,
-            frame,
-            units,
-            |layouter, input, fonts| match shaped {
-                Some(shaped) => layouter.relayout(input, fonts, shaped),
-                None => layouter.layout(input, fonts),
-            },
-        )
-    }
-
-    // What rounds along the lines of a text in `style`.
-    fn advances_of(&self, style: &TextStyle) -> AdvanceRounding {
-        match style.paragraph_style.text_motion {
-            Some(TextMotion::Animated) => AdvanceRounding::None,
-            Some(TextMotion::Static) | None => self.static_advances.get(),
-        }
+        self.with_input(text, style, frame, units, |layouter, input, fonts| {
+            match (input, shaped) {
+                (TextInput::Whole(input), Some(shaped)) => layouter.relayout(input, fonts, shaped),
+                (TextInput::Whole(input), None) => layouter.layout(input, fonts),
+                (TextInput::Paragraphs(stack), _) => stack.layout(layouter, fonts),
+            }
+        })
     }
 
     // Runs `lay_out` on the layouter with the input of `text` in `style` in
@@ -490,25 +489,55 @@ impl TextService {
         style: &TextStyle,
         frame: TextFrame,
         units: TextUnits,
-        lay_out: impl FnOnce(&mut TextLayouter, &LayoutInput<'_>, &FontFamilyResolver) -> R,
+        lay_out: impl FnOnce(&mut TextLayouter, TextInput<'_>, &FontFamilyResolver) -> R,
     ) -> R {
+        if !text.paragraph_styles().is_empty() || !text.placeholders().is_empty() {
+            return self.with_paragraphs((text, style), frame, units, lay_out);
+        }
         let paragraph = ParagraphSpans::new(text, style, units);
         let fonts = self.fonts.borrow();
         let spans = paragraph.spans(&fonts);
-        let input = LayoutInput {
-            text: text.text(),
-            spans: &spans,
-            paragraph: &style.paragraph_style,
-            lengths: ParagraphLengths {
-                advances: self.advances_of(style),
-                min_height: self.min_lines_height(style, frame.options.min_lines, units),
-                ..paragraph.lengths
-            },
-            min_width: frame.min_width,
-            max_width: frame.max_width,
-            options: frame.options,
-        };
-        lay_out(&mut self.layouter.borrow_mut(), &input, &fonts)
+        let input = paragraph.input(
+            (text.text(), style),
+            (&spans, &[]),
+            frame,
+            self.shared_lengths(style, frame, units),
+        );
+        let layouter = &mut self.layouter.borrow_mut();
+        lay_out(layouter, TextInput::Whole(&input), &fonts)
+    }
+
+    // `with_input` for a text with styles for paragraphs of its own or
+    // placeholders. Out of line, as most text has neither.
+    #[inline(never)]
+    fn with_paragraphs<R>(
+        &self,
+        (text, style): (&AnnotatedString, &TextStyle),
+        frame: TextFrame,
+        units: TextUnits,
+        lay_out: impl FnOnce(&mut TextLayouter, TextInput<'_>, &FontFamilyResolver) -> R,
+    ) -> R {
+        let shared = self.shared_lengths(style, frame, units);
+        let fonts = self.fonts.borrow();
+        let paragraphs = StyledParagraphs::of(text, style);
+        paragraphs.with_stack((frame, units, shared), &fonts, |stack| {
+            let layouter = &mut self.layouter.borrow_mut();
+            lay_out(layouter, TextInput::Paragraphs(stack), &fonts)
+        })
+    }
+
+    // What the whole of a text in `style` with sizes in `units` lays out by in
+    // `frame`, whatever its paragraphs' own styles say.
+    fn shared_lengths(
+        &self,
+        style: &TextStyle,
+        frame: TextFrame,
+        units: TextUnits,
+    ) -> SharedLengths {
+        SharedLengths {
+            still: self.static_advances.get(),
+            min_height: self.min_lines_height(style, frame.options.min_lines, units),
+        }
     }
 
     // The intrinsic widths of `text` in `style`, with sizes in `units`.
@@ -530,9 +559,16 @@ impl TextService {
             return found;
         }
         let frame = TextFrame::unbounded(TextLayoutOptions::default());
-        let found = self.with_input(text, style, frame, units, |layouter, input, fonts| {
-            layouter.intrinsics(input, fonts)
-        });
+        let found = self.with_input(
+            text,
+            style,
+            frame,
+            units,
+            |layouter, input, fonts| match input {
+                TextInput::Whole(input) => layouter.intrinsics(input, fonts),
+                TextInput::Paragraphs(stack) => stack.intrinsics(layouter, fonts),
+            },
+        );
         if let Some(key) = key {
             self.intrinsics.borrow_mut().push(key, found);
         }
@@ -798,6 +834,27 @@ pub(crate) fn offset_in_drawn_text(
     prepare_borrowed(text, style, TextFrame::drawn(size, options), host_units())
         .layout
         .offset_for_position(point.x, point.y)
+}
+
+// Where each placeholder of `text` sits as a node's content of `size` draws
+// the text, in the content's coordinates and in text order; `None` for one
+// the line limit or an ellipsis cuts off: Compose's `placeholderRects`.
+pub(crate) fn placeholder_rects(
+    text: &AnnotatedString,
+    style: &TextStyle,
+    options: TextLayoutOptions,
+    size: Size,
+) -> Vec<Option<Rect>> {
+    let units = host_units();
+    let prepared = prepare_borrowed(text, style, TextFrame::drawn(size, options), units);
+    let spans = ParagraphSpans::new(text, style, units);
+    let grid = units.density.density();
+    let rect = |held: &RangeStyle<Placeholder>| {
+        let placeholder = spans.placeholder_box(held)?;
+        let layout = &prepared.layout;
+        layout.placeholder_rect(held.range.start, &placeholder, grid)
+    };
+    text.placeholders().iter().map(rect).collect()
 }
 
 /// The byte offset of the caret nearest to the point (`x`, `y`) of `text`

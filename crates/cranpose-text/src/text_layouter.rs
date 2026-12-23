@@ -25,16 +25,17 @@ use crate::{
     line_hold::{fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
-    paragraph::{LineBreak, ResolvedTextDirection},
+    paragraph::{LineBreak, ResolvedTextDirection, TextAlign},
     paragraph_intrinsics::ParagraphIntrinsics,
     paragraph_measures::ParagraphMeasures,
     script::Script,
+    shaped_glyphs::ShapedGlyphs,
     shaped_item::{
-        Piece, ShapedItem, face_index, hyphen, item_at, part_glyphs, set_cluster, shape_inserted,
-        shape_item, spaced_width,
+        Piece, ShapedItem, face_index, hold_placeholders, hyphen, item_at, part_glyphs,
+        set_cluster, shape_inserted, shape_item, spaced_width,
     },
     shaper::Shaper,
-    text_layout::{LayoutLine, TextLayout},
+    text_layout::{LayoutLine, TextLayout, WidthRange},
     typeface::Typeface,
 };
 #[cfg(feature = "hyphenation")]
@@ -62,7 +63,7 @@ pub struct TextLayouter {
     spare_glyphs: LaidGlyphs,
     faces: crate::small_one::SmallOneWord<Typeface>,
     line_box: LastLineBox,
-    pending_hold: Option<crate::text_layout::WidthRange>,
+    pending_hold: Option<WidthRange>,
     pending_shaped: usize,
     #[cfg(feature = "hyphenation")]
     hyphens: HyphenBreaks,
@@ -356,6 +357,23 @@ impl TextLayouter {
             .measure(&self.items, input, faces, &self.glyphs);
     }
 
+    // Ends the layout of a text whose paragraphs it laid out one by one:
+    // `built` holds their lines, which reach down to `bottom`, `glyphs` their
+    // glyphs and `hold` the widths at which all keep their lines. `input`
+    // holds what counts for the whole text.
+    pub(crate) fn finish_paragraphs(
+        &mut self,
+        (built, glyphs): (BuiltLines, ShapedGlyphs),
+        hold: Option<WidthRange>,
+        (input, bottom): (&LayoutInput<'_>, f32),
+        layout: &mut LayoutBody,
+    ) {
+        (self.pending_shaped, self.pending_hold) = (glyphs.len(), hold);
+        self.built = built;
+        *self.glyphs = glyphs;
+        self.finish_lines(input, bottom, layout);
+    }
+
     // Ends a layout whose lines reach down to `bottom`: the layout takes the
     // glyphs and at least the paragraph's least height, and its lines align
     // across the paragraph's width.
@@ -497,6 +515,9 @@ impl TextLayouter {
                     },
                 });
             });
+        if !input.placeholders.is_empty() {
+            hold_placeholders(input, resolver, faces, &mut self.items, &mut self.glyphs);
+        }
         // Glyphs spaced closer than their advances overlap past a line's ends.
         if self.items.iter().any(|item| item.spacing < 0.0) {
             self.shaper.note_ink_reach(InkReach::Lines);

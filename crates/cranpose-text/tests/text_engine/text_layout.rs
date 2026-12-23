@@ -5,7 +5,7 @@ use cranpose_text::{
 };
 
 use crate::fonts::{
-    ARABIC_VF, DEVANAGARI_VF, ROBOTO, ROBOTO_BOLD, TEST_WIDE, lay_out, span, typeface,
+    ARABIC_VF, DEVANAGARI_VF, ROBOTO, ROBOTO_BOLD, TEST_WIDE, lay_out, plain_input, span, typeface,
 };
 
 fn layout(
@@ -310,6 +310,7 @@ fn a_layout_names_the_bold_and_the_italic_its_faces_lack() {
     let input = |spans| LayoutInput {
         text,
         spans,
+        placeholders: &[],
         paragraph: &paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,
@@ -425,6 +426,7 @@ fn assert_laying_out_into_one_layout_matches_new_ones(
         let layout_input = LayoutInput {
             text,
             spans: &spans,
+            placeholders: &[],
             paragraph: &paragraph,
             lengths: ParagraphLengths::default(),
             min_width: 0.0,
@@ -503,18 +505,7 @@ fn a_line_grows_to_hold_text_shifted_off_its_baseline() {
                 ..span(5..10, &family, 400)
             },
         ];
-        TextLayouter::default().layout(
-            &LayoutInput {
-                text: "plainmoved",
-                spans: &spans,
-                paragraph: &ParagraphStyle::default(),
-                lengths: ParagraphLengths::default(),
-                min_width: 0.0,
-                max_width: f32::INFINITY,
-                options: TextLayoutOptions::default(),
-            },
-            &resolver,
-        )
+        TextLayouter::default().layout(&plain_input("plainmoved", &spans), &resolver)
     };
     let plain = laid_with_shift(0.0);
     let raised = laid_with_shift(6.0);
@@ -611,6 +602,7 @@ fn a_layout_from_the_glyphs_of_another_size_gives_what_a_new_one_gives() {
     let at_small = LayoutInput {
         text,
         spans: &small,
+        placeholders: &[],
         paragraph: &paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,
@@ -619,6 +611,7 @@ fn a_layout_from_the_glyphs_of_another_size_gives_what_a_new_one_gives() {
     };
     let at_large = LayoutInput {
         spans: &large,
+        placeholders: &[],
         ..at_small
     };
     let mut layouter = TextLayouter::default();
@@ -661,6 +654,7 @@ fn a_layout_from_the_glyphs_of_another_width_gives_what_a_new_one_gives() {
         let input = |(max_width, options)| LayoutInput {
             text,
             spans: &spans,
+            placeholders: &[],
             paragraph: &paragraph,
             lengths: ParagraphLengths::default(),
             min_width: 0.0,
@@ -739,6 +733,7 @@ fn short_and_long_glyph_runs_preserve_glyph_positions_and_ink_reach_across_reuse
             let input = LayoutInput {
                 text: sample,
                 spans: &spans,
+                placeholders: &[],
                 paragraph: &paragraph,
                 lengths: ParagraphLengths::default(),
                 min_width: 0.0,

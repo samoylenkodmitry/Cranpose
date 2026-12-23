@@ -21,4 +21,15 @@ impl SynthesizedStyle {
         }
         self.italic |= synthesis.italic;
     }
+
+    // What the glyphs of this and of `other` ask.
+    pub(crate) fn join(self, other: Self) -> Self {
+        Self {
+            bold_size: match (self.bold_size, other.bold_size) {
+                (Some(size), Some(other)) => Some(size.max(other)),
+                (size, other) => size.or(other),
+            },
+            italic: self.italic | other.italic,
+        }
+    }
 }

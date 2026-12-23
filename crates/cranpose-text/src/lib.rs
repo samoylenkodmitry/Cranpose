@@ -53,6 +53,10 @@ mod line_text;
 pub mod paragraph;
 mod paragraph_intrinsics;
 mod paragraph_measures;
+/// Paragraphs in styles of their own, one below another.
+pub mod paragraph_stack;
+/// Room left in a line of text for content that is not text.
+pub mod placeholder;
 mod plain_chars;
 mod plain_glyphs;
 mod plain_kerning;
@@ -115,6 +119,8 @@ pub use paragraph::{
     resolve_text_direction,
 };
 pub use paragraph_intrinsics::ParagraphIntrinsics;
+pub use paragraph_stack::{ParagraphStack, StackedParagraph};
+pub use placeholder::{Placeholder, PlaceholderBox, PlaceholderVerticalAlign};
 pub use retired::Retired;
 pub use script::Script;
 pub use shaped_glyphs::{GlyphOffset, ShapedGlyph, ShapedGlyphs};

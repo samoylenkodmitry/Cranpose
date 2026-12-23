@@ -18,6 +18,8 @@ pub mod grid;
 pub(crate) mod held_policy;
 pub mod icon;
 pub mod image;
+/// Content that is not text inside a line of text.
+pub mod inline_text_content;
 mod laid_caret;
 pub mod layout;
 pub mod lazy_list;
@@ -66,6 +68,7 @@ pub use foreach::*;
 pub use grid::*;
 pub use icon::*;
 pub use image::*;
+pub use inline_text_content::*;
 pub use layout::*;
 pub use lazy_list::*;
 pub use linked_text::*;

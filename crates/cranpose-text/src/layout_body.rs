@@ -20,6 +20,7 @@ const FLAG_FOLLOWS_MAX: u8 = 1 << 3;
 const FLAG_SYNTHESIZED_ITALIC: u8 = 1 << 4;
 const HOLD_SHIFT: u8 = 5;
 const HOLD_MASK: u8 = 0b11 << HOLD_SHIFT;
+const FLAG_LINES_ALIGN_APART: u8 = 1 << 7;
 const HOLD_NONE: u8 = 0;
 const HOLD_ALL: u8 = 1;
 const HOLD_FROM_WIDEST: u8 = 2;
@@ -503,7 +504,7 @@ impl LayoutBody {
     // Whether `align` places every line at its indent whatever the width:
     // the start and the left do, of lines that run left to right.
     pub(crate) fn keeps_lines_at_indent(&self, align: TextAlign) -> bool {
-        !self.flag(FLAG_RTL)
+        self.flags() & (FLAG_RTL | FLAG_LINES_ALIGN_APART) == 0
             && matches!(
                 align,
                 TextAlign::Start | TextAlign::Left | TextAlign::Unspecified
@@ -524,9 +525,22 @@ impl LayoutBody {
             let line = single.line(self.height, self.widest);
             return line_left(&line, width, align).to_bits() != single.left.to_bits();
         }
-        self.lines.any_many_line(|line| {
-            line.stretch != 0.0 || line_left(line, width, align).to_bits() != line.left.to_bits()
-        })
+        // Placing lines that align in ways of their own tells.
+        self.flag(FLAG_LINES_ALIGN_APART)
+            || self.lines.any_many_line(|line| {
+                line.stretch != 0.0
+                    || line_left(line, width, align).to_bits() != line.left.to_bits()
+            })
+    }
+
+    // Places the lines across `width` as `own` says for each, and as `align`
+    // says where that is `Unspecified`. A line on its own keeps what its own
+    // paragraph says too.
+    pub(crate) fn align_lines_apart(&mut self, own: &[TextAlign], width: f32, align: TextAlign) {
+        self.lines.promote_many(self.line_context());
+        self.lines.set_aligns(own);
+        self.set_flag(FLAG_LINES_ALIGN_APART, true);
+        self.align_lines(width, align);
     }
 
     // Places each line across `width` as `align` says, stretching justified
@@ -560,6 +574,7 @@ impl LayoutBody {
                 break;
             };
             let faces = first_face.unwrap_or(extra_faces);
+            let align = line.flags.align_in(align);
             let (before_left, before_stretch) = (line.left, line.stretch);
             line.stretch = 0.0;
             for run in runs.iter_mut() {

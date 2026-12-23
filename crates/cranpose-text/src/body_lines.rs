@@ -6,6 +6,7 @@ use crate::{
     bidi_level::BidiLevel,
     index_range::IndexRange,
     line_flags::LineFlags,
+    paragraph::TextAlign,
     text_layout::{LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
 };
@@ -516,6 +517,29 @@ impl BodyLines {
                 LargeStorage::Paired(pairs) => pairs.iter().any(|(line, _)| pred(line)),
                 LargeStorage::PairedTwo(pairs) => pairs.iter().any(|(line, _)| pred(line)),
                 LargeStorage::Separate { lines, .. } => lines.iter().any(pred),
+            },
+        }
+    }
+
+    // Notes how each line aligns in its own paragraph, for lines that are not
+    // in the compact form.
+    pub(crate) fn set_aligns(&mut self, own: &[TextAlign]) {
+        let set = |(line, own): (&mut LayoutLine, &TextAlign)| line.flags.set_align(*own);
+        match self {
+            Self::Empty { .. } | Self::Single { .. } | Self::SingleExtra { .. } => {}
+            Self::Small { small, .. } => small.lines.iter_mut().zip(own).for_each(set),
+            Self::Large { large, .. } => match &mut large.storage {
+                LargeStorage::Paired(pairs) => {
+                    let lines = pairs.iter_mut().map(|(line, _)| line);
+                    lines.zip(own).for_each(set);
+                }
+                LargeStorage::PairedTwo(pairs) => {
+                    let lines = pairs.iter_mut().map(|(line, _)| line);
+                    lines.zip(own).for_each(set);
+                }
+                LargeStorage::Separate { lines, .. } => {
+                    lines.iter_mut().zip(own).for_each(set);
+                }
             },
         }
     }

@@ -3,9 +3,10 @@ use std::ops::Range;
 use crate::{
     ParagraphStyle, SpanStyle,
     annotated_string::{
-        AnnotatedString, LinkAnnotation, LinkKey, RangeStyle, RenderString, StringAnnotation,
-        count_overlapping_ranges,
+        AnnotatedString, INLINE_CONTENT_TAG, LinkAnnotation, LinkKey, RangeStyle, RenderString,
+        StringAnnotation, count_overlapping_ranges,
     },
+    render_body::RenderExtras,
 };
 
 /// A builder to construct `AnnotatedString`.
@@ -252,6 +253,25 @@ impl Builder {
         self
     }
 
+    /// Leaves room for the inline content `id` of a text widget, which
+    /// `alternate_text` stands for where the widget has no such content and
+    /// for a screen reader. Compose's `appendInlineContent`, whose alternate
+    /// text is U+FFFD unless a caller gives another.
+    ///
+    /// # Panics
+    ///
+    /// When `alternate_text` is empty, as the content would have no place in
+    /// the text.
+    pub fn append_inline_content(self, id: &str, alternate_text: &str) -> Self {
+        assert!(
+            !alternate_text.is_empty(),
+            "the alternate text of inline content holds a character"
+        );
+        self.push_string_annotation(INLINE_CONTENT_TAG, id)
+            .append(alternate_text)
+            .pop()
+    }
+
     /// Pushes a [`LinkAnnotation`] covering subsequent appended text.
     /// Call `pop` when done, or use `with_link` for the block form.
     ///
@@ -330,10 +350,13 @@ impl Builder {
         AnnotatedString::of_parts(
             RenderString::from_parts(
                 self.text,
-                finished_ranges(self.span_styles),
-                finished_ranges(self.paragraph_styles),
-                finished_ranges(self.string_annotations),
-                links,
+                RenderExtras {
+                    span_styles: finished_ranges(self.span_styles),
+                    paragraph_styles: finished_ranges(self.paragraph_styles),
+                    string_annotations: finished_ranges(self.string_annotations),
+                    links,
+                    placeholders: Vec::new(),
+                },
             ),
             handlers,
         )

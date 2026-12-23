@@ -21,6 +21,11 @@ impl IndexRange {
     pub(crate) fn range(self) -> Range<usize> {
         self.start()..self.end()
     }
+
+    // The range as far past `at` as it is past zero.
+    pub(crate) fn after(self, at: usize) -> Self {
+        Self::from(at + self.start()..at + self.end())
+    }
 }
 
 impl From<Range<usize>> for IndexRange {

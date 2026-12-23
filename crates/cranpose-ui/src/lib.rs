@@ -342,6 +342,7 @@ pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors
 pub use unhandled_keys::{UnhandledKeyEvents, dispatch_unhandled_key_event};
 pub use widgets::{
     clickable_text::ClickableText,
+    inline_text_content::{BasicTextWithInlineContent, InlineTextContent},
     lazy_list::{
         GridCells, LazyColumn, LazyColumnSpec, LazyGridState, LazyHorizontalGrid,
         LazyHorizontalGridSpec, LazyHorizontalStaggeredGrid, LazyHorizontalStaggeredGridSpec,

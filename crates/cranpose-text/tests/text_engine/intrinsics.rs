@@ -26,6 +26,7 @@ fn intrinsics(
         &LayoutInput {
             text,
             spans: &spans,
+            placeholders: &[],
             paragraph: &ParagraphStyle::default(),
             lengths,
             min_width: 0.0,

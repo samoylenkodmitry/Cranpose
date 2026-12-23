@@ -106,6 +106,19 @@ impl FontExtent {
         }
     }
 
+    // The extent of a line of this one that holds text of `face`, `shift`
+    // above its baseline. Text shifted up reaches higher above the baseline,
+    // and text shifted down lower, as Android widens a run's metrics by its
+    // shift.
+    #[inline]
+    pub(crate) fn holding(self, face: Self, shift: f32) -> Self {
+        Self::new(
+            self.ascent.max(face.ascent + shift.max(0.0)),
+            self.descent.max(face.descent - shift.min(0.0)),
+            self.line_gap.max(face.line_gap),
+        )
+    }
+
     /// Ascent plus descent — the height the font needs with no leading at all.
     pub fn natural(self) -> f32 {
         self.ascent + self.descent

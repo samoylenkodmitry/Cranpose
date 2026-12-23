@@ -7,6 +7,7 @@ use crate::{
     layout_input::{LayoutInput, ParagraphLengths},
     line_box::FontExtent,
     shaped_item::{Piece, scale},
+    shaping_span::ShapingSpan,
     text_layout::LineRun,
     typeface::Typeface,
 };
@@ -52,6 +53,16 @@ pub(crate) fn place_runs(
     (first..out.len(), width)
 }
 
+// The extent of `face` at `scale` pixels per design unit.
+pub(crate) fn font_extent(face: &Typeface, scale: f32) -> FontExtent {
+    let metrics = face.line_metrics();
+    FontExtent::new(
+        metrics.ascent * scale,
+        -metrics.descent * scale,
+        metrics.line_gap * scale,
+    )
+}
+
 // The tallest ascent and deepest descent of the typefaces of a line's
 // pieces, so a fallback font taller than the text's own font
 // makes room for itself, as Android's fallback line spacing does. A line
@@ -63,14 +74,34 @@ pub(crate) fn line_extent(
     layout: &LayoutBody,
     start: usize,
 ) -> FontExtent {
-    let extent = |face: &Typeface, scale: f32| {
-        let metrics = face.line_metrics();
-        FontExtent::new(
-            metrics.ascent * scale,
-            -metrics.descent * scale,
-            metrics.line_gap * scale,
-        )
-    };
+    // One test a line, so a text with no placeholder pays nothing for them.
+    if pieces.is_empty() || !input.placeholders.is_empty() {
+        return rare_extent(pieces, input, resolver, layout, start);
+    }
+    pieces
+        .iter()
+        .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
+            line.holding(piece_extent(piece, layout), piece.baseline_shift)
+        })
+}
+
+// The extent of the typeface of `piece` at the size its text asks for.
+#[inline]
+fn piece_extent(piece: &Piece, layout: &LayoutBody) -> FontExtent {
+    font_extent(&layout.faces()[piece.face], piece.advances.of_line())
+}
+
+// The extent of a line with no text or in a text with placeholders, whose room
+// a line holds too.
+#[inline(never)]
+fn rare_extent(
+    pieces: &[Piece],
+    input: &LayoutInput<'_>,
+    resolver: &FontFamilyResolver,
+    layout: &LayoutBody,
+    start: usize,
+) -> FontExtent {
+    let none = FontExtent::new(0.0, 0.0, 0.0);
     if pieces.is_empty() {
         let span = input
             .spans
@@ -80,21 +111,22 @@ pub(crate) fn line_extent(
         return span
             .and_then(|span| {
                 let face = resolver.resolve(span.font)?;
-                Some(extent(face, scale(span, face)))
+                Some(font_extent(face, scale(span, face)))
             })
-            .unwrap_or_else(|| FontExtent::new(0.0, 0.0, 0.0));
+            .unwrap_or(none);
     }
-    // A span shifted up reaches higher above the line's baseline, and one
-    // shifted down lower, as Android widens a run's metrics by its shift.
-    pieces
-        .iter()
-        .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
-            let face = extent(&layout.faces()[piece.face], piece.advances.of_line());
-            let shift = piece.baseline_shift;
-            FontExtent::new(
-                line.ascent.max(face.ascent + shift.max(0.0)),
-                line.descent.max(face.descent - shift.min(0.0)),
-                line.line_gap.max(face.line_gap),
-            )
+    pieces.iter().fold(none, |line, piece| {
+        let face = piece_extent(piece, layout);
+        let line = line.holding(face, piece.baseline_shift);
+        // An ellipsis stands at the text it replaces and holds none of it.
+        let holds = |span: &ShapingSpan<'_>| {
+            !piece.text.is_empty() && span.range.contains(&piece.text.start)
+        };
+        let mut placeholders = input.placeholders.iter();
+        let held = placeholders.find(|held| input.spans.get(held.span).is_some_and(holds));
+        held.map_or(line, |held| {
+            let widened = held.line_extent(face, input.lengths.grid);
+            line.holding(widened, piece.baseline_shift)
         })
+    })
 }

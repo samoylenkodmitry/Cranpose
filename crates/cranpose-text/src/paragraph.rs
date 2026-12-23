@@ -16,7 +16,8 @@ pub enum TextAlign {
     Right,
     /// Centers each line within the paragraph width.
     Center,
-    /// Justified alignment. Lines are not stretched yet; they align like `Start`.
+    /// Stretches the spaces of each line but the last of a paragraph to the
+    /// paragraph width; that last line aligns like `Start`.
     Justify,
     /// Aligns lines to the start edge: left for left-to-right text, right otherwise.
     Start,
