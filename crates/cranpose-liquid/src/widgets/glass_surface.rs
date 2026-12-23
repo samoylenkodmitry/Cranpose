@@ -85,9 +85,9 @@ pub(crate) fn sheet_material(foreground: Color, radius: f32) -> Glass {
 }
 
 // A panel over the screen. The pane mixes the backdrop blurred by a sigma of
-// 6 points with one blurred by 28. A black line of the opacity `outline`
-// stands around it, faint at the top and the bottom, where a light lies
-// inside the edge.
+// 6 points with one blurred by a wide sigma, 28 points in a sheet and 36 in a
+// menu. A black line of the opacity `outline` stands around it, faint at the
+// top and the bottom, where a light lies inside the edge.
 fn panel_material(foreground: Color, radius: f32, tone: GlassFaceTone, outline: f32) -> Glass {
     let dark = !foreground_is_dark(foreground);
     let mut glass = surface_material(foreground)

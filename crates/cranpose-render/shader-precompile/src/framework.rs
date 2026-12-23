@@ -87,7 +87,8 @@ fn add_liquid_glass_presets(bundle: &mut RuntimeShaderBundle, seen: &mut FxHashS
     push_unique(bundle, seen, "liquid_glass_general", LIQUID_GLASS_WGSL, &[]);
 
     // Shared non-folded Liquid Glass pipeline (default on iOS, macOS, Desktop):
-    // covers virtually all standard glass surfaces without a popover tail or a panel's still pane.
+    // covers virtually all standard glass surfaces without a popover
+    // tail or the still pane of a panel.
     push_glass_preset(bundle, seen, "liquid_glass_shared", false, |_| {});
     push_glass_preset(bundle, seen, "liquid_glass_popover", false, |shader| {
         shader.set_float(GLASS_TAIL_UNIFORM, 12.0);
