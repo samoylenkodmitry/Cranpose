@@ -39,6 +39,7 @@ mod kept_pixels_restore;
 #[cfg(not(target_arch = "wasm32"))]
 mod shared_device_pipelines;
 pub use kept_pixels_file::kept_pixels_build_key;
+mod kept_texture;
 mod layer_cache;
 mod renderer_impl;
 pub use fast_cores::pin_current_thread_to_fast_cores;
@@ -222,6 +223,8 @@ pub struct WgpuRenderer {
     #[cfg(target_arch = "wasm32")]
     on_submit_settled: Option<std::rc::Rc<dyn Fn()>>,
     atlas_viewport: gpu_target::AtlasViewportConfig,
+    // The texture that `render_kept_texture` drew into last.
+    kept_texture: Option<wgpu::Texture>,
     // The backend made ready to take the frames over, and the present
     // threads that stop on their own time after they drew the frames.
     #[cfg(not(target_arch = "wasm32"))]
@@ -262,6 +265,7 @@ impl WgpuRenderer {
             #[cfg(target_arch = "wasm32")]
             on_submit_settled: None,
             atlas_viewport: gpu_target::AtlasViewportConfig::default(),
+            kept_texture: None,
             #[cfg(not(target_arch = "wasm32"))]
             next: next_backend::Next::None,
             #[cfg(not(target_arch = "wasm32"))]

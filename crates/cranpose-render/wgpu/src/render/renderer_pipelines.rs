@@ -280,9 +280,6 @@ impl RendererPipelines {
         let mut queued_any = false;
         for key in pipelines.drain() {
             queued_any |= self.shape_pipelines.ensure(key);
-            if let Some(interior) = key.interior() {
-                queued_any |= self.shape_pipelines.ensure(interior);
-            }
         }
         if queued_any {
             self.queue_mesh_stand_in(PassDepth::Off);
@@ -335,10 +332,10 @@ impl RendererPipelines {
         keys: &PipelineDemand,
         awaited: &mut Vec<Pending<wgpu::RenderPipeline>>,
     ) {
-        for key in keys.keys() {
-            self.shape_pipelines
-                .demand_with_interior(key, &mut |pending| awaited.push(pending));
-        }
+        awaited.extend(
+            keys.keys()
+                .filter_map(|key| self.shape_pipelines.demand(key)),
+        );
         let (depth, lane) = (PassDepth::On, CompileLane::Demanded);
         let aligned = self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Aligned);
         awaited.extend(
