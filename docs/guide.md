@@ -4140,7 +4140,7 @@ Card(Modifier::empty().padding(16.0), || {
 
 #### LiquidListSection
 
-Group related rows under a section title.
+Group related rows under a section title, on a flat card of the surface color. Place it on a background of another color.
 
 ```rust preview=list_section
 use cranpose::liquid::prelude::*;
