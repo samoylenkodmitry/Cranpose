@@ -1,304 +1,40 @@
 //! A modal sheet that slides up from the bottom of the window, as Compose's
 //! `ModalBottomSheet`.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::rc::Rc;
 
-use cranpose_animation::{Animatable, AnimationSpec, AnimationType, Easing};
-use cranpose_core::{
-    DisposableEffect, MutableState, RuntimeHandle, internal::FrameCallbackRegistration, remember,
-    with_current_composer,
-};
+use cranpose_core::{DisposableEffect, derivedStateOf, remember};
 use cranpose_foundation::SemanticsExpand;
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Alignment, Axis, GraphicsLayer, HorizontalAlignment, Modifier, NestedScroll,
-    NestedScrollConnection, NestedScrollSource, Rect, ScrollableState, Size,
+    Alignment, Axis, HorizontalAlignment, Modifier, NestedScroll, NestedScrollConnection,
+    ScrollableState, Size,
     widgets::{
-        Box, BoxSpec, Column, ColumnSpec, DEFAULT_SCRIM, DialogSpec, DialogWithFadingScrim,
-        local_popup_viewport,
+        Box, BoxSpec, Column, ColumnSpec, DialogSpec, DialogWithFadingScrim, local_popup_viewport,
     },
     window_insets,
 };
-use cranpose_ui_graphics::{Brush, CornerRadii};
+use cranpose_ui_graphics::{Brush, Color, CornerRadii};
 
-use crate::theme::liquid_colors;
-
-/// How long the sheet takes to open or close, as Compose's sheet does.
-const MOTION_MS: u64 = 300;
-/// A release faster than this, in dp per second, opens or closes the sheet
-/// wherever it is.
-const FLING_VELOCITY: f32 = 800.0;
-/// How close to a rest the sheet counts as there.
-const GONE: f32 = 0.01;
-/// The space a tall sheet leaves above it.
-const TOP_GAP: f32 = 48.0;
-const MAX_WIDTH: f32 = 640.0;
-const CORNER_RADIUS: f32 = 16.0;
-const HANDLE_SIZE: Size = Size {
-    width: 32.0,
-    height: 4.0,
+use super::{
+    alert_dialog::{card_material, modal_dim},
+    sheet_state::{LiquidSheetState, MAX_WIDTH, Sheet, SheetConnection, SheetWindow},
 };
-const HANDLE_PADDING: f32 = 12.0;
+use crate::{
+    material::{LiquidModifierExt, LiquidShape},
+    theme::liquid_colors,
+};
 
-fn sheet_motion() -> AnimationType {
-    AnimationType::Tween(AnimationSpec::tween(MOTION_MS, Easing::FastOutSlowInEasing))
-}
+// The corners at the sheet's full size, 37 points on a floating one.
+const CORNER_RADIUS: f32 = 38.5;
+const HANDLE_SIZE: Size = Size {
+    width: 60.0,
+    height: 4.2,
+};
+// The space above the grabber and below it.
+const HANDLE_PADDING: f32 = 5.9;
 
-/// Opens, moves and closes one [`LiquidModalBottomSheet`].
-///
-/// Compose's `SheetState`, from [`rememberLiquidSheetState`].
-#[derive(Clone)]
-pub struct LiquidSheetState(Rc<Sheet>);
-
-impl PartialEq for LiquidSheetState {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl LiquidSheetState {
-    /// Slides the sheet out of the window, then calls its `on_dismiss`.
-    /// A Done button in the sheet closes it this way.
-    pub fn hide(&self) {
-        self.0.hide();
-    }
-
-    /// Opens the sheet to its full height.
-    pub fn expand(&self) {
-        self.0.settle_to(1.0);
-    }
-
-    /// Lowers the sheet to half the window, when its content is taller than
-    /// that and the state does not skip the partly open sheet. Answers
-    /// whether it could.
-    pub fn partial_expand(&self) -> bool {
-        self.0
-            .partial()
-            .map(|partial| self.0.settle_to(partial))
-            .is_some()
-    }
-
-    /// Whether the sheet is at, or on its way to, its full height. A
-    /// composable that reads it recomposes when that changes.
-    pub fn is_expanded(&self) -> bool {
-        self.0.expanded.get()
-    }
-}
-
-/// Remembers the state of one sheet. A sheet whose content is taller than
-/// half the window opens to half the window, and a drag opens it fully,
-/// unless `skip_partially_expanded` is set. Compose's
-/// `rememberModalBottomSheetState(skipPartiallyExpanded)`.
-#[composable]
-pub fn rememberLiquidSheetState(skip_partially_expanded: bool) -> LiquidSheetState {
-    with_current_composer(|composer| {
-        let runtime = composer.runtime_handle();
-        composer
-            .remember(move || {
-                LiquidSheetState(Rc::new(Sheet::new(runtime, skip_partially_expanded)))
-            })
-            .with(Clone::clone)
-    })
-}
-
-struct Sheet {
-    runtime: RuntimeHandle,
-    /// How far the sheet is in the window: `0.0` below it, `1.0` at its full
-    /// height.
-    shown: RefCell<Animatable<f32>>,
-    /// The sheet's bounds from its last layout.
-    bounds: Rc<Cell<Rect>>,
-    /// The window's height from the last composition.
-    window_height: Cell<f32>,
-    skip_partial: bool,
-    /// Whether the sheet rests, or goes, at its full height.
-    expanded: MutableState<bool>,
-    /// The current drag moved the sheet.
-    dragged: Cell<bool>,
-    hiding: Cell<bool>,
-    on_dismiss: RefCell<Rc<dyn Fn()>>,
-    /// Waits for the first layout, or for the end of the slide out.
-    watcher: RefCell<Option<FrameCallbackRegistration>>,
-}
-
-impl Sheet {
-    fn new(runtime: RuntimeHandle, skip_partial: bool) -> Self {
-        Self {
-            shown: RefCell::new(Animatable::new(0.0, runtime.clone())),
-            expanded: MutableState::with_runtime(false, runtime.clone()),
-            runtime,
-            bounds: Rc::new(Cell::new(Rect::EMPTY)),
-            window_height: Cell::new(0.0),
-            skip_partial,
-            dragged: Cell::new(false),
-            hiding: Cell::new(false),
-            on_dismiss: RefCell::new(Rc::new(|| {})),
-            watcher: RefCell::new(None),
-        }
-    }
-
-    fn shown(&self) -> f32 {
-        self.shown.borrow().state().value()
-    }
-
-    /// Where the partly open sheet rests: half the window, when the sheet is
-    /// taller than that.
-    fn partial(&self) -> Option<f32> {
-        let height = self.bounds.get().height;
-        let half = self.window_height.get() * 0.5;
-        (!self.skip_partial && height > half && half > 0.0).then(|| half / height)
-    }
-
-    /// Slides the sheet to `shown` of its height.
-    fn settle_to(&self, shown: f32) {
-        self.hiding.set(false);
-        self.expanded.set(shown >= 1.0);
-        self.shown.borrow_mut().animateTo(shown, sheet_motion());
-    }
-
-    /// Opens the sheet partly, or fully when it is short, once its first
-    /// layout gives its height.
-    fn open(self: &Rc<Self>) {
-        self.hiding.set(false);
-        if self.bounds.get().height > 0.0 {
-            self.settle_to(self.partial().unwrap_or(1.0));
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        let registration = self.runtime.frame_clock().with_frame_nanos(move |_| {
-            if let Some(sheet) = weak.upgrade() {
-                sheet.watcher.borrow_mut().take();
-                sheet.open();
-            }
-        });
-        *self.watcher.borrow_mut() = Some(registration);
-    }
-
-    /// Puts the sheet back below the window, for the next time it opens.
-    fn reset(&self) {
-        self.watcher.borrow_mut().take();
-        self.hiding.set(false);
-        self.dragged.set(false);
-        self.expanded.set(false);
-        self.shown.borrow_mut().snapTo(0.0);
-    }
-
-    /// Moves the sheet down by `delta`, up when it is negative, within the
-    /// window; returns how far it moved.
-    fn drag_by(&self, delta: f32) -> f32 {
-        let height = self.bounds.get().height;
-        if height <= 0.0 || self.hiding.get() {
-            return 0.0;
-        }
-        let lowered = (1.0 - self.shown()) * height;
-        let moved = (lowered + delta).clamp(0.0, height) - lowered;
-        if moved != 0.0 {
-            self.dragged.set(true);
-            self.shown
-                .borrow_mut()
-                .snapTo(1.0 - (lowered + moved) / height);
-        }
-        moved
-    }
-
-    /// Brings a released sheet to rest: a fast release goes to the next
-    /// rest the way it went, a slow one to the nearest, and a rest below the
-    /// lowest open one closes the sheet. Returns whether the drag moved the
-    /// sheet.
-    fn release(self: &Rc<Self>, velocity: f32) -> bool {
-        if !self.dragged.replace(false) {
-            return false;
-        }
-        let shown = self.shown();
-        let partial = self.partial();
-        let rest = if velocity > FLING_VELOCITY {
-            partial.filter(|partial| shown > partial + GONE)
-        } else if velocity < -FLING_VELOCITY {
-            Some(1.0)
-        } else {
-            [Some(0.0), partial, Some(1.0)]
-                .into_iter()
-                .flatten()
-                .min_by(|a, b| (a - shown).abs().total_cmp(&(b - shown).abs()))
-                .filter(|rest| *rest > 0.0)
-        };
-        match rest {
-            Some(rest) => self.settle_to(rest),
-            None => self.hide(),
-        }
-        true
-    }
-
-    fn hide(self: &Rc<Self>) {
-        if self.hiding.replace(true) {
-            return;
-        }
-        self.expanded.set(false);
-        self.shown.borrow_mut().animateTo(0.0, sheet_motion());
-        watch_hidden(self);
-    }
-}
-
-/// Calls `on_dismiss` on the frame the sheet has left the window.
-fn watch_hidden(sheet: &Rc<Sheet>) {
-    let weak = Rc::downgrade(sheet);
-    let registration = sheet.runtime.frame_clock().with_frame_nanos(move |_| {
-        let Some(sheet) = weak.upgrade() else {
-            return;
-        };
-        sheet.watcher.borrow_mut().take();
-        if !sheet.hiding.get() {
-            return;
-        }
-        if sheet.shown.borrow().is_running() {
-            watch_hidden(&sheet);
-            return;
-        }
-        let on_dismiss = Rc::clone(&sheet.on_dismiss.borrow());
-        on_dismiss();
-    });
-    *sheet.watcher.borrow_mut() = Some(registration);
-}
-
-/// A list in the sheet scrolls as long as it can; what it leaves of a
-/// downward drag at its top lowers the sheet, and an upward drag first
-/// raises a lowered sheet.
-struct SheetConnection(Rc<Sheet>);
-
-impl NestedScrollConnection for SheetConnection {
-    fn on_pre_scroll(&self, axis: Axis, available: f32, source: NestedScrollSource) -> f32 {
-        if axis != Axis::Vertical || source != NestedScrollSource::Drag || available >= 0.0 {
-            return 0.0;
-        }
-        self.0.drag_by(available)
-    }
-
-    fn on_post_scroll(
-        &self,
-        axis: Axis,
-        _consumed: f32,
-        available: f32,
-        source: NestedScrollSource,
-    ) -> f32 {
-        if axis != Axis::Vertical || source != NestedScrollSource::Drag || available <= 0.0 {
-            return 0.0;
-        }
-        self.0.drag_by(available)
-    }
-
-    fn on_pre_fling(&self, axis: Axis, velocity: f32) -> f32 {
-        if axis == Axis::Vertical && self.0.release(velocity) {
-            velocity
-        } else {
-            0.0
-        }
-    }
-}
-
-/// A reader opens a partly open sheet and lowers an open one.
+// A reader opens a partly open sheet and lowers an open one.
 fn sheet_actions(
     sheet: Rc<Sheet>,
     expanded: bool,
@@ -358,13 +94,17 @@ pub fn LiquidModalBottomSheet(
     // The sheet's own surface moves it through the connection, as a list does.
     let surface_drag = remember(|| ScrollableState::new(|_| 0.0)).with(Clone::clone);
     let viewport = local_popup_viewport().current().get();
-    sheet.window_height.set(viewport.height);
+    let insets = window_insets().combined();
+    sheet.enter(SheetWindow {
+        width: viewport.width.min(MAX_WIDTH),
+        height: viewport.height,
+        top_inset: insets.top,
+        bottom_inset: insets.bottom,
+    });
     let expanded = sheet.expanded.get();
     let can_lower = expanded && !sheet.skip_partial;
-    let insets = window_insets().combined();
-    let max_height = (viewport.height - insets.top - TOP_GAP).max(0.0);
-    let surface = liquid_colors().surface;
-    let handle = liquid_colors().tertiary_label;
+    let bottom_inset = insets.bottom;
+    let scrim = Color::BLACK.with_alpha(modal_dim());
     let content = Rc::new(content);
     let scrim_sheet = Rc::clone(&sheet);
     let dismissing = Rc::clone(&sheet);
@@ -372,7 +112,7 @@ pub fn LiquidModalBottomSheet(
         DialogSpec::default()
             .with_window_insets(false)
             .with_alignment(Alignment::BOTTOM_CENTER),
-        DEFAULT_SCRIM,
+        scrim,
         move || scrim_sheet.shown(),
         move |_reason| dismissing.hide(),
         move || {
@@ -380,62 +120,98 @@ pub fn LiquidModalBottomSheet(
             let content = Rc::clone(&content);
             let surface_drag = surface_drag.clone();
             NestedScroll(Rc::clone(&connection), move || {
-                let layer_sheet = Rc::clone(&sheet);
-                let modifier = Modifier::empty()
-                    .width_in(0.0, MAX_WIDTH)
-                    .fill_max_width()
-                    .height_in(0.0, max_height)
-                    .report_window_rect(Rc::clone(&sheet.bounds))
-                    .graphics_layer(move || {
-                        // Below the window until the first layout gives a height.
-                        let height = layer_sheet.bounds.get().height;
-                        let travel = if height > 0.0 {
-                            height
-                        } else {
-                            viewport.height
-                        };
-                        GraphicsLayer {
-                            translation_y: (1.0 - layer_sheet.shown()) * travel,
-                            ..GraphicsLayer::default()
-                        }
-                    })
+                let modifier = sheet_size(&sheet)
+                    .then(sheet_surface(&sheet))
                     .scrollable(Axis::Vertical, surface_drag)
                     .semantics(sheet_actions(Rc::clone(&sheet), expanded, can_lower))
-                    .draw_behind(move |scope| {
-                        scope.draw_round_rect(
-                            Brush::solid(surface),
-                            CornerRadii {
-                                top_left: CORNER_RADIUS,
-                                top_right: CORNER_RADIUS,
-                                bottom_right: 0.0,
-                                bottom_left: 0.0,
-                            },
-                        );
-                    })
-                    .padding_each(0.0, 0.0, 0.0, insets.bottom);
+                    .padding_each(0.0, 0.0, 0.0, bottom_inset);
+                let grabber = !sheet.skip_partial;
                 let content = Rc::clone(&content);
                 Column(
                     modifier,
                     ColumnSpec::default()
                         .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
                     move || {
-                        Box(
-                            Modifier::empty()
-                                .padding_vertical(HANDLE_PADDING)
-                                .size(HANDLE_SIZE)
-                                .draw_behind(move |scope| {
-                                    scope.draw_round_rect(
-                                        Brush::solid(handle),
-                                        CornerRadii::uniform(HANDLE_SIZE.height * 0.5),
-                                    );
-                                }),
-                            BoxSpec::default(),
-                            || {},
-                        );
+                        Grabber(grabber);
                         content();
                     },
                 );
             });
         },
+    );
+}
+
+// The sheet's layout, which follows the drag only above the lowest rest, and
+// its layer, which follows it everywhere.
+#[composable(no_skip)]
+fn sheet_size(sheet: &Rc<Sheet>) -> Modifier {
+    let raised = derivedStateOf({
+        let sheet = Rc::clone(sheet);
+        move || sheet.raised()
+    });
+    let measured = remember({
+        let sheet = Rc::clone(sheet);
+        move || {
+            Modifier::empty().layout(move |_, content, constraints| {
+                sheet.measure(raised.get(), content, constraints)
+            })
+        }
+    })
+    .with(Clone::clone);
+    let layer = Rc::clone(sheet);
+    measured.graphics_layer(move || layer.layer())
+}
+
+// The card's glass under the opaque face it turns into on its way to the
+// top. The attached sheet is that face alone.
+#[composable(no_skip)]
+fn sheet_surface(sheet: &Rc<Sheet>) -> Modifier {
+    let attached = {
+        let sheet = Rc::clone(sheet);
+        derivedStateOf(move || sheet.attachment(sheet.raised()) >= 1.0)
+    };
+    let colors = liquid_colors();
+    let glass = if attached.get() {
+        Modifier::empty()
+    } else {
+        Modifier::empty()
+            .glass_effect(card_material(&colors).shape(LiquidShape::RoundedRect(CORNER_RADIUS)))
+    };
+    let (face, sheet) = (colors.surface, Rc::clone(sheet));
+    glass.draw_behind(move |scope| {
+        let attachment = sheet.attachment(sheet.raised());
+        if attachment > 0.0 {
+            let bottom = CORNER_RADIUS * (1.0 - attachment);
+            scope.draw_round_rect(
+                Brush::solid(face.with_alpha(face.a() * attachment)),
+                CornerRadii {
+                    top_left: CORNER_RADIUS,
+                    top_right: CORNER_RADIUS,
+                    bottom_right: bottom,
+                    bottom_left: bottom,
+                },
+            );
+        }
+    })
+}
+
+// The strip above the content, with the grabber when `shown`.
+#[composable]
+fn Grabber(shown: bool) {
+    let color = liquid_colors().tertiary_label;
+    Box(
+        Modifier::empty()
+            .padding_vertical(HANDLE_PADDING)
+            .size(HANDLE_SIZE)
+            .draw_behind(move |scope| {
+                if shown {
+                    scope.draw_round_rect(
+                        Brush::solid(color),
+                        CornerRadii::uniform(HANDLE_SIZE.height * 0.5),
+                    );
+                }
+            }),
+        BoxSpec::default(),
+        || {},
     );
 }

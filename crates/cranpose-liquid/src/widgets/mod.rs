@@ -39,6 +39,7 @@ mod scroll_edge_effect;
 mod search_field;
 mod segmented;
 mod selection;
+mod sheet_state;
 mod slider;
 mod slider_gesture;
 mod slider_motion;
@@ -61,7 +62,7 @@ mod wheel_picker;
 
 pub use activity_indicator::{LiquidActivityIndicator, LiquidActivityIndicatorSize};
 pub use alert_dialog::{LiquidAlertDialog, LiquidAlertRole, LiquidAlertScope};
-pub use bottom_sheet::{LiquidModalBottomSheet, LiquidSheetState, rememberLiquidSheetState};
+pub use bottom_sheet::LiquidModalBottomSheet;
 pub use button::{
     GlassButton, GlassButtonLabel, GlassButtonSize, GlassButtonSpec, GlassButtonStyle,
     GlassIconButton,
@@ -104,6 +105,7 @@ pub use scroll_edge_effect::{
 };
 pub use search_field::{LiquidSearchField, LiquidSearchFieldSpec, SearchBar, SearchField};
 pub use segmented::{LiquidSegmentedControl, LiquidSegmentedControlScope};
+pub use sheet_state::{LiquidSheetState, rememberLiquidSheetState};
 pub use slider::LiquidSlider;
 pub use snackbar::{
     LiquidSnackbarHost, LiquidSnackbarHostState, SnackbarDuration, SnackbarResult, SnackbarShown,
