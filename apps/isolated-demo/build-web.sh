@@ -73,6 +73,12 @@ if [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ] && [ -x "$RECORD_HELPER" 
         index.html \
         "$SCRIPT_DIR/target/first-screen" \
         "$SCRIPT_DIR/pkg"
+    "$REPO_ROOT/scripts/web/move_unrun_branches.sh" \
+        "$REPO_ROOT" \
+        "$SCRIPT_DIR" \
+        index.html \
+        "$SCRIPT_DIR/target/first-screen" \
+        "$SCRIPT_DIR/pkg/isolated_demo_bg.wasm"
 fi
 
 if [ -f "pkg/isolated_demo_bg.wasm" ]; then
