@@ -636,7 +636,8 @@ impl WatcherJob {
     }
 
     fn persist_at_exit(&mut self) {
-        let _: Result<(), FolderBusy> = self.persist(HeldFolder::WriteAnyway);
+        let written = self.persist(HeldFolder::WriteAnyway);
+        debug_assert!(written.is_ok(), "an exit writes though the folder is held");
     }
 }
 

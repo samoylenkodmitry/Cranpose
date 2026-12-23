@@ -735,6 +735,10 @@ fn an_updated_build_prepares_the_later_screens_of_its_last_launch_after_its_firs
 /// Two processes of one app draw their own screens and write one file. The
 /// one that writes last keeps what the other one recorded meanwhile.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the variable tells the second process of this test what it is"
+)]
 fn two_processes_keep_the_records_of_both() {
     const OTHER: &str = "CRANPOSE_CACHE_LIFECYCLE_OTHER";
     if std::env::var_os(OTHER).is_some() {
