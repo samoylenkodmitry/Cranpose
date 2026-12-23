@@ -77,21 +77,8 @@ mod web_microphone;
 #[cfg(all(feature = "web-audio", target_arch = "wasm32"))]
 mod page;
 
-/// How long before its sound a render call runs, in seconds, on top of the
-/// buffer of the device itself.
-///
-/// A browser gives a page no real-time callback on the thread that runs the
-/// composition, so the Web Audio backend renders this far ahead. A picture
-/// that follows a renderer's clock on that backend shows the clock this much
-/// earlier than the sound.
 #[cfg(all(feature = "web-audio", target_arch = "wasm32"))]
-pub const RENDER_LEAD_SECONDS: f32 = web_audio::LEAD_SECONDS as f32;
-
-/// How long before its sound a render call runs, in seconds, on top of the
-/// buffer of the device itself. Zero here: the device calls the renderer on
-/// its own real-time thread.
-#[cfg(not(all(feature = "web-audio", target_arch = "wasm32")))]
-pub const RENDER_LEAD_SECONDS: f32 = 0.0;
+mod render_lead;
 
 /// The rate a renderer is built for before the device reports the one it
 /// negotiated. AAudio only tells you after the stream is open, so every
@@ -162,8 +149,8 @@ pub trait AudioSink: Send + Sync {
     /// How long a frame takes from the renderer to the output hardware. The time runs from the
     /// render call that writes the frame to the moment that the device presents it. It covers
     /// the buffer of the device and the delay that the device adds. It leaves out
-    /// [`RENDER_LEAD_SECONDS`], which the Web Audio backend adds before the render call. It also
-    /// leaves out a link beyond the device, such as Bluetooth.
+    /// [`render_lead`](AudioSink::render_lead), which the Web Audio backend adds before the render
+    /// call. It also leaves out a link beyond the device, such as Bluetooth.
     ///
     /// `None` means that the platform has no value yet or has none at all. AAudio has a value a
     /// moment after the stream starts. The value follows the device while the stream runs, so a
@@ -183,6 +170,17 @@ pub trait AudioSink: Send + Sync {
         None
     }
 
+    /// How long before its sound a render call runs now, on top of the buffer of the device.
+    ///
+    /// A browser gives a page no real-time callback on the thread that runs the composition, so
+    /// the Web Audio backend renders ahead: by 100 ms, and by up to 400 ms while the page has
+    /// frames that take longer. A picture that follows a renderer's clock shows the clock this
+    /// much earlier than the sound. Every other backend renders on the device's own thread and
+    /// returns zero.
+    fn render_lead(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// How many frames one render call fills, where the device fixes that number. AAudio reports
     /// `AAudioStream_getFramesPerBurst`. The hosts of cpal report the buffer size of the stream
     /// when it opened. AVAudioSession reports `IOBufferDuration` in frames. Web Audio reports the 1024 frames of
@@ -198,7 +196,8 @@ pub trait AudioSink: Send + Sync {
     /// audible glitch. A renderer that writes silence because its own queue is empty does not
     /// raise the count, so the count tells an empty queue of the renderer from an empty buffer
     /// of the device. AAudio reports `AAudioStream_getXRunCount`, as the thread that owns the
-    /// stream read it a fraction of a second ago.
+    /// stream read it a fraction of a second ago. Web Audio counts the frames of the page that
+    /// took longer than [`render_lead`](AudioSink::render_lead).
     ///
     /// `None` means that the platform keeps no count.
     fn underrun_count(&self) -> Option<u32> {

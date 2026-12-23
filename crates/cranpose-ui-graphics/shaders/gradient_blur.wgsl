@@ -1,4 +1,6 @@
 override HAS_DIM: bool = false;
+// The wide substrate alone, blended with the sharp source.
+override SHARP_AND_WIDE: bool = false;
 
 fn get_float(index: u32) -> f32 {
     return u[index / 4u][index % 4u];
@@ -63,6 +65,9 @@ fn has_substrate(slot: u32) -> bool {
 }
 
 fn has_substrates() -> bool {
+    if (SHARP_AND_WIDE) {
+        return has_substrate(232u);
+    }
     return has_substrate(232u) && has_substrate(228u);
 }
 
@@ -213,6 +218,14 @@ fn sample_blur(input_uv: vec2<f32>, texture_size: vec2<f32>, axis: f32) -> vec4<
     // source blends with the half level directly.
     if (has_substrates()) {
         let wide_radius = max(get_float(0u), get_float(1u));
+        if (SHARP_AND_WIDE) {
+            let share = clamp(radius_px / wide_radius, 0.0, 1.0);
+            let wide = textureSampleLevel(input_texture, input_sampler, substrate_uv(232u, input_uv), 0.0);
+            if (target_blended) {
+                return wide * share;
+            }
+            return mix(textureSampleLevel(input_texture, input_sampler, map_uv(map, input_uv), 0.0), wide, share);
+        }
         let half_radius = wide_radius * 0.5;
         let quarter = has_substrate(224u);
         let quarter_radius = select(0.0, wide_radius * 0.25, quarter);

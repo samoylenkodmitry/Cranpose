@@ -1,0 +1,20 @@
+use wasmparser::BinaryReaderError;
+
+/// Why a module stays as it is.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The module holds a section, named here, with offsets into its code,
+    /// such as the lines for a debugger or the hints for its branches. They
+    /// would no longer fit the code.
+    #[error("its section {0} holds offsets into the code")]
+    CodeOffsets(String),
+    /// The marks were not recorded on this module.
+    #[error("the marks belong to another module")]
+    OtherModule,
+    /// The module is not valid wasm.
+    #[error("the module is not valid: {0}")]
+    Module(#[from] BinaryReaderError),
+    /// The module written is not valid wasm.
+    #[error("the module with its branches moved is not valid: {0}")]
+    Moved(BinaryReaderError),
+}

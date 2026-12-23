@@ -152,12 +152,13 @@ check "an A/B archives the repository's top from a subdirectory" 2 "holds no ste
 # --exclusive turnstile waiter.
 lock_repo="$work_dir/lock-repo"
 mkdir -p "$lock_repo/scripts/ci" "$lock_repo/scripts/perf"
-touch "$lock_repo/Cargo.toml" "$lock_repo/scripts/dev_build_common.sh"
+touch "$lock_repo/Cargo.toml" "$lock_repo/scripts/dev_build_common.sh" "$lock_repo/scripts/ci/worker_share.sh"
 cp "$HERE"/steady_ledger.sh "$HERE"/steady_ledger.py "$lock_repo/scripts/perf/"
 cat > "$lock_repo/scripts/ci/with_host_lock.sh" <<'LOCK'
 #!/usr/bin/env bash
 set -euo pipefail
-echo "LOCK_ORDER mode=$1 fatlto=${STEADY_LEDGER_FATLTO:-unset}"
+. "${BASH_SOURCE[0]%/*}/worker_share.sh"
+echo "LOCK_ORDER mode=$1 fatlto=${STEADY_LEDGER_FATLTO:-unset} first=${CRANPOSE_WORKER_FIRST:-unset}"
 shift
 exec "$@"
 LOCK
@@ -172,14 +173,9 @@ output=$(cd "$lock_repo" && STEADY_LEDGER_SHARED="$work_dir/lock-shared" \
 check "base build acquires host shared lock before fatlto.lock" 2 \
     "LOCK_ORDER mode=--shared fatlto=unset" "$output" "$actual"
 
-# A job of CI builds while a worker's A/B holds the lock of the fat LTO builds.
 if command -v flock > /dev/null; then
-    mkdir -p "$work_dir/home/hotpath"
-    actual=0
-    output=$(cd "$lock_repo" && exec 4> "$work_dir/home/hotpath/fatlto.lock" && flock 4 &&
-        env -u STEADY_LEDGER_SHARED HOME="$work_dir/home" GITHUB_ACTIONS=true timeout 60 \
-            bash scripts/perf/steady_ledger.sh --dir "$work_dir/ci-run" --base HEAD 2>&1) || actual=$?
-    check "a build of CI does not wait for a worker's" 2 "holds no steady_frames example" "$output" "$actual"
+    check "the holder of fatlto.lock goes ahead of the other workers' commands" 2 \
+        "fatlto=unset first=1" "$output" "$actual"
 fi
 
 # Remote --base-tar starts with $lock unset and extracts with_host_lock.sh from
@@ -216,6 +212,58 @@ output=$(env CRANPOSE_HOST_LOCK_HELD=shared PATH="$work_dir/fake-bin:$PATH" STEA
     bash "$HERE/steady_ledger.sh" --dir "$work_dir/jobs-run" --base-tar "$work_dir/none.tar" cafe 2>&1) ||
     actual=$?
 check "valgrind jobs run inside a caller's shared hold" 3 "RUN_JOBS mode=--shared held=shared" "$output" "$actual"
+
+# Two lanes measure one base at the same time: one of them runs its jobs, the
+# other takes the rows. A run that dies leaves nothing that the next one reads.
+# The base holds the framebuffer bench alone, so its one row is the dashboard's
+# four jobs, and valgrind only writes down that it ran.
+once_tools="$work_dir/once-tools"
+once_shared="$work_dir/once-shared"
+once_base="$once_shared/base/cafe"
+once_log="$work_dir/once.log"
+mkdir -p "$once_tools" "$once_base/bin" "$once_base/runs/base.killed" "$once_shared/base/tree/src/scripts/ci"
+cp "$HERE/steady_ledger.sh" "$once_tools/"
+cat > "$once_tools/steady_ledger.py" <<'LEDGER'
+import os, sys
+if sys.argv[1] == "trace":
+    sys.stdout.write(sys.stdin.read())
+else:
+    print("dashboard", sum(".fb-" in name for name in os.listdir(sys.argv[2])))
+LEDGER
+cp "$jobs_shared/base/cafe/bin/built" "$once_base/bin/built"
+printf '#!/bin/sh\n' > "$once_base/bin/base-framebuffer_frame"
+printf '#!/bin/sh\necho job >> "%s"\nsleep 1\ntest ! -e "%s"\n' "$once_log" "$once_log.broken" \
+    > "$work_dir/fake-bin/valgrind"
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$once_shared/base/tree/src/scripts/ci/with_host_lock.sh"
+chmod +x "$once_base/bin/base-framebuffer_frame" "$once_shared/base/tree/src/scripts/ci/with_host_lock.sh"
+
+# once LANE: one lane's run of the base; prints its rows.
+once() {
+    PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$once_shared" bash "$once_tools/steady_ledger.sh" \
+        --dir "$work_dir/once-$1" --base-tar - cafe > "$work_dir/once-$1.log" 2>&1 &&
+        cat "$once_base"/rows.*.txt
+}
+
+if command -v flock > /dev/null; then
+    touch "$once_log.broken"
+    actual=0
+    once broken > /dev/null || actual=$?
+    check "a base whose job fails keeps no rows and no runs, nor those of a killed lane" 123 \
+        '^bin measure.lock runs runs/\*$' "$(cd "$once_base" && echo * runs/*)" "$actual"
+    rm "$once_log.broken" "$once_log"
+
+    once a > "$work_dir/once-a.rows" &
+    lane_a=$!
+    once b > "$work_dir/once-b.rows" &
+    lane_b=$!
+    actual=0
+    wait "$lane_a" || actual=$?
+    wait "$lane_b" || actual=$?
+    check "two lanes that measure one base at once run its jobs once" 0 "^4$" \
+        "$(grep -c job "$once_log")" "$actual"
+    check "both lanes take the rows of that run" 0 "^dashboard 4 dashboard 4$" \
+        "$(cat "$work_dir/once-a.rows" "$work_dir/once-b.rows" | xargs)" "$actual"
+fi
 
 if [ "$failures" -gt 0 ]; then
     echo "$failures steady ledger check(s) failed" >&2

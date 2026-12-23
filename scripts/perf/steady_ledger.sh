@@ -38,7 +38,9 @@
 #   steady_ledger.sh --compare ROWS BUDGET GROUPS
 #                                        compare a rows file with a budget
 #
-# Every fat LTO build takes ~/hotpath/fatlto.lock, one at a time a host.
+# Every fat LTO build takes ~/hotpath/fatlto.lock, one at a time a host. A base
+# is measured under a lock of its own, once: a second A/B from it waits for the
+# rows of the first.
 #
 # The `steady_frames` example of the bench app counts the calls with
 # stats_alloc. valgrind's DHAT in copy mode counts the bytes that memcpy
@@ -133,10 +135,9 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves
 # them, on the host of --host too, under the same path below the home
 # directory: a second directory gives a host a second build slot, with bases
-# of its own. A job of CI has such a directory: the nightly's ledger waited 44
-# of its 125 minutes for the workers' builds. FORMAT names the rows that this
-# script writes; a new one measures a kept base again.
-readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath${GITHUB_ACTIONS:+/ci}}"
+# of its own. FORMAT names the rows that this script writes; a new one
+# measures a kept base again.
+readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
@@ -292,27 +293,36 @@ rows_of() {
     ledger rows "$dir/runs/$1" "$COUNTED_FRAMES" "$START_ROW" "$tools/steady_ledger_groups.txt" "$SOURCE_ROOT"
 }
 
-# Runs a command that makes a fat LTO build, one at a time on the host, under
-# SHARED/fatlto.lock. CI's slot adds one build beside the workers', on a host
-# with 62 GB. The bench app's build took 3.9 GB at most, its swap included,
-# and desktop-app's took 5.4 GB before its LTO step. Takes the host shared
-# lock before fatlto.lock so this script never inverts the lock order of CI
+# Runs a command under the lock FILE, one at a time on the host. Takes the host
+# shared lock before FILE so this script never inverts the lock order of CI
 # jobs that already hold the host shared lock when they invoke
 # steady_ledger.sh (which otherwise deadlocks beside a queued --exclusive
 # turnstile waiter). flock closes the lock in the command, so that no daemon
-# that the build starts keeps it. A host without flock(1) (macOS) builds
-# without fatlto.lock.
-fatlto() {
+# that the command starts keeps it. A host without flock(1) (macOS) runs it
+# without FILE.
+alone() {
+    local file=$1
+    shift
     local run=("$@")
-    if [ -z "${STEADY_LEDGER_FATLTO:-}" ] && command -v flock > /dev/null; then
-        mkdir -p "$SHARED"
-        run=(env STEADY_LEDGER_FATLTO=held flock -o "$SHARED/fatlto.lock" "${run[@]}")
+    if command -v flock > /dev/null; then
+        mkdir -p "${file%/*}"
+        run=(flock -o "$file" "${run[@]}")
     fi
     if [ -n "$lock" ] && [ -x "$lock" ]; then
         "$lock" --shared "${run[@]}"
     else
         "${run[@]}"
     fi
+}
+
+# Runs a command that makes a fat LTO build under SHARED/fatlto.lock.
+fatlto() {
+    if [ -n "${STEADY_LEDGER_FATLTO:-}" ]; then
+        "$@"
+        return
+    fi
+    local -x CRANPOSE_WORKER_FIRST=1
+    alone "$SHARED/fatlto.lock" env STEADY_LEDGER_FATLTO=held "$@"
 }
 
 build_bin() {
@@ -408,14 +418,16 @@ ensure_lock() {
     fi
     if [ -f "$tar" ] && tar -tf "$tar" scripts/ci/with_host_lock.sh > /dev/null 2>&1; then
         mkdir -p "$dir/lock"
-        tar -x -C "$dir/lock" -f "$tar" scripts/ci/with_host_lock.sh scripts/dev_build_common.sh
+        tar -x -C "$dir/lock" -f "$tar" scripts/ci scripts/dev_build_common.sh
         lock="$dir/lock/scripts/ci/with_host_lock.sh"
     fi
 }
 
 # Builds and measures the base SHA from TAR, unless a lane did so before;
 # leaves dir at the base's directory. All bases build in one tree, with the
-# fat LTO lock held from the unpack to the last build (--build-base).
+# fat LTO lock held from the unpack to the last build (--build-base). One lane
+# measures it under the base's own lock (--measure-base); the others wait there
+# for its rows.
 ensure_base() {
     local tar=$1 sha=$2
     dir=$(base_dir "$sha")
@@ -426,10 +438,24 @@ ensure_base() {
     fi
     use_tree "$SHARED/base/tree/src"
     if [ ! -f "$dir/rows.$FORMAT.txt" ]; then
-        jobs_of base base instructions | run_jobs
-        rows_of base > "$dir/rows.$FORMAT.txt.part"
-        mv "$dir/rows.$FORMAT.txt.part" "$dir/rows.$FORMAT.txt"
+        alone "$dir/measure.lock" "$self" --dir "$dir" --measure-base
     fi
+}
+
+# Measures the base in dir. The runs go into a directory of their own, which
+# becomes runs/base when every row is there, so a run that dies leaves no
+# output that a later one reads. A killed run leaves its directory behind; the
+# lock says that nobody writes there any more.
+measure_base() {
+    rm -rf -- "$dir"/runs/base "$dir"/runs/base.*
+    mkdir -p "$dir/runs"
+    base_run=$(mktemp -d "$dir/runs/base.XXXXXX")
+    trap 'rm -rf -- "$base_run"' EXIT
+    local name=${base_run##*/}
+    jobs_of "$name" base instructions | run_jobs
+    rows_of "$name" > "$base_run/rows"
+    mv "$base_run/rows" "$dir/rows.$FORMAT.txt"
+    mv "$base_run" "$dir/runs/base"
 }
 
 # An A/B on this host: the base from BASE_TAR (or as kept), HEAD_TAR built
@@ -473,6 +499,7 @@ while [ $# -gt 0 ]; do
     --ab-tars) mode="ab-tars"; args=("$2" "$3" "$4"); shift 4 ;;
     --base-tar) mode="base-tar"; args=("$2" "$3"); shift 3 ;;
     --build-base) mode="build-base"; args=("$2"); shift 2 ;;
+    --measure-base) mode="measure-base"; shift ;;
     --compare) mode=compare; args=("$2" "$3" "$4"); shift 4 ;;
     --job) mode=job; shift; args=("$@"); break ;;
     *) die "unknown argument $1 (see the head of $self)" ;;
@@ -489,6 +516,14 @@ build-base)
     unpack "${args[0]}" "$SHARED/base/tree"
     build base "$SHARED/base/tree/target-app" "$SHARED/base/tree/target-ws"
     echo "$BUILD" > "$dir/bin/built"
+    exit
+    ;;
+measure-base)
+    # Under the base's lock; a lane can have measured this base while this one
+    # waited for it.
+    [ ! -f "$dir/rows.$FORMAT.txt" ] || exit 0
+    use_tree "$SHARED/base/tree/src"
+    measure_base
     exit
     ;;
 esac

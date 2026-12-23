@@ -48,6 +48,7 @@ fn a_tap_under_the_effect_reaches_the_content_in_either_style() {
     for style in [
         LiquidScrollEdgeEffectStyle::Soft,
         LiquidScrollEdgeEffectStyle::Hard,
+        LiquidScrollEdgeEffectStyle::Bar,
     ] {
         let (mut robot, log) = screen(Some(style));
         tap(&mut robot, 200.0, 50.0);

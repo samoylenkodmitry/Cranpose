@@ -132,7 +132,7 @@ impl PresentDamage {
                 // An image that comes without a frame while more such images
                 // may follow takes the frame whole.
                 let lighter = whole_when_lighter(damage.clone(), frame, &mut self.pool);
-                let keeping = keeps_copy(&lighter, frame);
+                let keeping = ClearedImages::unseen_keep_copy(&lighter, frame);
                 self.cleared.catch_up_from =
                     catches_up(&lighter, frame).then_some(frame.packet.frame_id);
                 self.pool.give_damage(lighter.damage);

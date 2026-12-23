@@ -2,15 +2,14 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Dp, Modifier, ScrollState,
+    EdgeInsets, Modifier, ScrollState,
     text::{SpanStyle, TextStyle},
     widgets::{Box, BoxSpec, Row, RowSpec, Text},
 };
-use cranpose_ui_graphics::{
-    Brush, Color, GradientBlurDirection, GradientBlurProfile, GraphicsLayer,
-};
+use cranpose_ui_graphics::GraphicsLayer;
 use cranpose_ui_layout::{Alignment, VerticalAlignment};
 
+use super::scroll_edge_effect::{LiquidScrollEdge, bar_frost};
 use crate::theme::{liquid_colors, liquid_typography};
 
 /// Configuration for [`LiquidNavBar`].
@@ -20,6 +19,11 @@ pub struct LiquidNavBarSpec {
     pub title: String,
     /// Scroll distance (dp) over which the large title collapses.
     pub collapse_range: f32,
+    /// What the system draws over the window's edges at the bar's place: the
+    /// status bar above it and a notch at its sides. The bar keeps its title
+    /// and its buttons inside and frosts the content up to the window's top.
+    /// Zero for a bar that stands below the status bar.
+    pub window_insets: EdgeInsets,
 }
 
 impl LiquidNavBarSpec {
@@ -29,16 +33,21 @@ impl LiquidNavBarSpec {
         Self {
             title: title.into(),
             collapse_range: 52.0,
+            window_insets: EdgeInsets::default(),
         }
+    }
+
+    /// Returns the spec of a bar at the window's top edge, under the system bars that `insets`
+    /// measure. Compose's `windowInsets` of a `TopAppBar`: pass
+    /// `local_safe_area_insets().current()`.
+    pub fn with_window_insets(mut self, insets: EdgeInsets) -> Self {
+        self.window_insets = insets;
+        self
     }
 }
 
 const BAR_HEIGHT: f32 = 52.0;
 const LARGE_TITLE_HEIGHT: f32 = 52.0;
-const BAND_BLUR_TOP_DP: f32 = 18.0;
-const BAND_BLUR_BOTTOM_DP: f32 = 0.35;
-const SCRIM_TOP_ALPHA: f32 = 0.82;
-const SCRIM_MIDDLE_ALPHA: f32 = 0.40;
 
 /// A large-title navigation bar driven by the content's [`ScrollState`]
 /// (offset 0 = top). `leading`/`trailing` compose the bar buttons.
@@ -49,9 +58,10 @@ const SCRIM_MIDDLE_ALPHA: f32 = 0.40;
 /// large title composes UNDER the band, so mid-collapse it slides beneath
 /// the blur instead of floating readable next to the inline title.
 ///
-/// The band is the crown the showcase and cranscan headers wear: a gradient
-/// blur, frosted at the top edge and sharp where the content emerges, under
-/// a scrim of the background colour, both fading in with the collapse.
+/// The band is the frost that iOS draws under a navigation bar,
+/// [`LiquidScrollEdgeEffectStyle::Bar`](super::LiquidScrollEdgeEffectStyle::Bar):
+/// it covers the content from the window's top edge to a hairline at the
+/// bar's bottom edge and fades in with the collapse.
 ///
 /// Place the bar *after* the scrolling content inside a `Box` so its blur
 /// reads the content sliding underneath.
@@ -76,43 +86,26 @@ pub fn LiquidNavBar(
 
     let progress = (scroll_offset / spec.collapse_range.max(1.0)).clamp(0.0, 1.0);
     let title = spec.title;
+    let insets = spec.window_insets;
 
     Box(modifier, BoxSpec::default(), move || {
-        let large_alpha = (1.0 - progress * 1.6).clamp(0.0, 1.0);
-        if large_alpha > 0.0 {
-            let style = TextStyle {
-                span_style: SpanStyle {
-                    color: Some(colors.label.with_alpha(large_alpha)),
-                    ..typography.large_title.span_style.clone()
-                },
-                ..typography.large_title.clone()
-            };
-            let slide = -scroll_offset.min(collapse_range);
-            let large_title = title.clone();
+        LargeTitle(
+            title.clone(),
+            progress,
+            -scroll_offset.min(collapse_range),
+            insets,
+        );
+
+        if progress > 0.0 {
+            let band = Modifier::empty()
+                .fill_max_width()
+                .height(insets.top + BAR_HEIGHT);
             Box(
-                Modifier::empty()
-                    .offset(16.0, BAR_HEIGHT)
-                    .height(LARGE_TITLE_HEIGHT)
-                    .graphics_layer(move || GraphicsLayer {
-                        translation_y: slide,
-                        ..Default::default()
-                    }),
-                BoxSpec::default().content_alignment(Alignment::new(
-                    cranpose_ui_layout::HorizontalAlignment::Start,
-                    VerticalAlignment::CenterVertically,
-                )),
-                move || {
-                    let modifier = if progress < 0.5 {
-                        Modifier::empty()
-                    } else {
-                        Modifier::empty().hide_from_accessibility()
-                    };
-                    Text(large_title.clone(), modifier, style.clone());
-                },
+                bar_frost(band, LiquidScrollEdge::Top, &colors, progress),
+                BoxSpec::default(),
+                || {},
             );
         }
-
-        Box(band(progress, colors.background), BoxSpec::default(), || {});
 
         let inline_alpha = ((progress - 0.5) * 2.0).clamp(0.0, 1.0);
         let inline_title = title.clone();
@@ -121,6 +114,7 @@ pub fn LiquidNavBar(
         let trailing = Rc::clone(&trailing);
         Row(
             Modifier::empty()
+                .padding_each(insets.left, insets.top, insets.right, 0.0)
                 .fill_max_width()
                 .height(BAR_HEIGHT)
                 .padding_horizontal(10.0),
@@ -153,29 +147,43 @@ pub fn LiquidNavBar(
     });
 }
 
-// The band over the content: a gradient blur under a scrim of the
-// background colour, both fading in with the collapse `progress`.
-fn band(progress: f32, background: Color) -> Modifier {
-    // An infinite end names the band's bottom edge.
-    let scrim = Brush::vertical_gradient(
-        vec![
-            background.with_alpha(SCRIM_TOP_ALPHA * progress),
-            background.with_alpha(SCRIM_MIDDLE_ALPHA * progress),
-            background.with_alpha(0.0),
-        ],
-        0.0,
-        f32::INFINITY,
+// The title under the bar, which slides up by `slide` and fades out over the
+// first part of the collapse.
+#[composable]
+fn LargeTitle(title: String, progress: f32, slide: f32, insets: EdgeInsets) {
+    let alpha = (1.0 - progress * 1.6).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    let typography = liquid_typography().large_title;
+    let style = TextStyle {
+        span_style: SpanStyle {
+            color: Some(liquid_colors().label.with_alpha(alpha)),
+            ..typography.span_style.clone()
+        },
+        ..typography
+    };
+    Box(
+        Modifier::empty()
+            .offset(insets.left + 16.0, insets.top + BAR_HEIGHT)
+            .height(LARGE_TITLE_HEIGHT)
+            .graphics_layer(move || GraphicsLayer {
+                translation_y: slide,
+                ..Default::default()
+            }),
+        BoxSpec::default().content_alignment(Alignment::new(
+            cranpose_ui_layout::HorizontalAlignment::Start,
+            VerticalAlignment::CenterVertically,
+        )),
+        move || {
+            let modifier = if progress < 0.5 {
+                Modifier::empty()
+            } else {
+                Modifier::empty().hide_from_accessibility()
+            };
+            Text(title.clone(), modifier, style.clone());
+        },
     );
-    Modifier::empty()
-        .fill_max_width()
-        .height(BAR_HEIGHT)
-        .backdrop_gradient_blur(
-            Dp(BAND_BLUR_TOP_DP * progress),
-            Dp(BAND_BLUR_BOTTOM_DP * progress),
-            GradientBlurDirection::TopToBottom,
-            GradientBlurProfile::GAUSSIAN,
-        )
-        .draw_behind(move |scope| scope.draw_rect(scrim.clone()))
 }
 
 pub(super) fn large_title_settle_policy(collapse_range: f32) -> cranpose_ui::ScrollSettlePolicy {
@@ -192,7 +200,8 @@ pub(super) fn large_title_settle_policy(collapse_range: f32) -> cranpose_ui::Scr
 }
 
 /// Total height the bar family occupies while expanded (inline bar + large
-/// title) — content's top padding.
+/// title) below the top of its window insets: with them, the content's top
+/// padding.
 pub fn liquid_nav_bar_expanded_height() -> f32 {
     BAR_HEIGHT + LARGE_TITLE_HEIGHT
 }

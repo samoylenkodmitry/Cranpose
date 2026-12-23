@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use ab_glyph_rasterizer::Rasterizer;
+use ab_glyph_rasterizer::{Rasterizer, point};
 use cranpose_core::collections::{bounded_lru::BoundedLruCache, recent_slots::RecentSlots};
 use cranpose_text::{GlyphId, GlyphOutline, OutlineSegment, OutlineTransform, Typeface};
 use cranpose_ui_graphics::whole;
-use tiny_skia::{FillRule, LineCap, LineJoin, Mask, PathBuilder, Stroke, Transform};
+use tiny_skia::{LineCap, LineJoin, PathBuilder, PathSegment, Stroke};
 
 use crate::text_mask_gamma::unit_to_u8;
 
@@ -154,32 +154,7 @@ pub fn rasterize_glyph(
         _ if raster.embolden > 0.0 => Some((raster.embolden, StrokeKind::StrokeAndFill)),
         _ => None,
     };
-    match stroked {
-        Some((width, kind)) => stroked_mask(&outline, width, kind),
-        None => filled_mask(&outline, rasterizer),
-    }
-}
-
-fn filled_mask(outline: &GlyphOutline, rasterizer: &mut Rasterizer) -> Option<GlyphMask> {
-    let (width, height) = (usize_of(outline.width()), usize_of(outline.height()));
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let mut alpha = vec![0u8; width * height];
-    outline.draw(rasterizer, |x, y, coverage| {
-        if let Some(pixel) = alpha.get_mut(usize_of(y) * width + usize_of(x)) {
-            *pixel = unit_to_u8(coverage);
-        }
-    });
-    let ink = GlyphInk::of(&alpha, width);
-    Some(GlyphMask {
-        alpha: alpha.into(),
-        width,
-        height,
-        left: outline.left(),
-        top: outline.top(),
-        ink,
-    })
+    outline_mask(&outline, stroked, rasterizer)
 }
 
 #[derive(Clone, Copy)]
@@ -190,17 +165,57 @@ enum StrokeKind {
     StrokeAndFill,
 }
 
-// The outline stroked `width` wide, with the fill under it for
-// `StrokeAndFill`, its box grown to hold the stroke.
-fn stroked_mask(outline: &GlyphOutline, width: f32, kind: StrokeKind) -> Option<GlyphMask> {
-    let pad = whole::to_i32(whole::ceil(width * 0.5 * STROKE_MITER_LIMIT)).max(1) + 1;
-    let raster_width = outline.width() + 2 * u32::try_from(pad).ok()?;
-    let raster_height = outline.height() + 2 * u32::try_from(pad).ok()?;
-    let mut mask = Mask::new(raster_width, raster_height)?;
-    let path = outline_path(outline, f32_of(pad))?;
-    if let StrokeKind::StrokeAndFill = kind {
-        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+// The outline filled, or stroked as wide as `stroked` says, in a box that
+// holds the stroke too.
+fn outline_mask(
+    outline: &GlyphOutline,
+    stroked: Option<(f32, StrokeKind)>,
+    rasterizer: &mut Rasterizer,
+) -> Option<GlyphMask> {
+    let pad = stroked.map_or(0, |(width, _)| {
+        whole::to_i32(whole::ceil(width * 0.5 * STROKE_MITER_LIMIT)).max(1) + 1
+    });
+    let padding = usize::try_from(pad).ok()?;
+    let width = usize_of(outline.width()) + 2 * padding;
+    let height = usize_of(outline.height()) + 2 * padding;
+    if width == 0 || height == 0 {
+        return None;
     }
+    let mut alpha = vec![0u8; width * height];
+    if !matches!(stroked, Some((_, StrokeKind::Stroke))) {
+        outline.draw(rasterizer, |x, y, coverage| {
+            let at = (usize_of(y) + padding) * width + usize_of(x) + padding;
+            if let Some(pixel) = alpha.get_mut(at) {
+                *pixel = unit_to_u8(coverage);
+            }
+        });
+    }
+    if let Some((stroke_width, _)) = stroked
+        && let Some(stroke) = stroke_outline(outline, f32_of(pad), stroke_width)
+    {
+        rasterizer.reset(width, height);
+        draw_closed(&stroke, rasterizer);
+        rasterizer.for_each_pixel_2d(|x, y, coverage| {
+            if let Some(pixel) = alpha.get_mut(usize_of(y) * width + usize_of(x)) {
+                let under = f32::from(*pixel) / 255.0;
+                *pixel = unit_to_u8(under + (1.0 - under) * coverage.min(1.0));
+            }
+        });
+    }
+    let ink = GlyphInk::of(&alpha, width);
+    Some(GlyphMask {
+        alpha: alpha.into(),
+        width,
+        height,
+        left: outline.left() - pad,
+        top: outline.top() - pad,
+        ink,
+    })
+}
+
+// What a stroke `width` wide along the outline covers, moved `pad` pixels
+// right and down.
+fn stroke_outline(outline: &GlyphOutline, pad: f32, width: f32) -> Option<tiny_skia::Path> {
     let stroke = Stroke {
         width,
         line_cap: LineCap::Butt,
@@ -208,18 +223,39 @@ fn stroked_mask(outline: &GlyphOutline, width: f32, kind: StrokeKind) -> Option<
         miter_limit: STROKE_MITER_LIMIT,
         ..Stroke::default()
     };
-    mask.stroke_path(&path, &stroke, true, Transform::identity());
-    let alpha = mask.take();
-    let width = usize_of(raster_width);
-    let ink = GlyphInk::of(&alpha, width);
-    Some(GlyphMask {
-        alpha: alpha.into(),
-        width,
-        height: usize_of(raster_height),
-        left: outline.left() - pad,
-        top: outline.top() - pad,
-        ink,
-    })
+    outline_path(outline, pad)?.stroke(&stroke, 1.0)
+}
+
+// Adds the contours of `path` to the drawing of `rasterizer`, each closed.
+fn draw_closed(path: &tiny_skia::Path, rasterizer: &mut Rasterizer) {
+    let at = |to: tiny_skia::Point| point(to.x, to.y);
+    let mut start = point(0.0, 0.0);
+    let mut pen = start;
+    for segment in path.segments().chain([PathSegment::Close]) {
+        match segment {
+            PathSegment::MoveTo(to) => {
+                rasterizer.draw_line(pen, start);
+                start = at(to);
+                pen = start;
+            }
+            PathSegment::LineTo(to) => {
+                rasterizer.draw_line(pen, at(to));
+                pen = at(to);
+            }
+            PathSegment::QuadTo(control, to) => {
+                rasterizer.draw_quad(pen, at(control), at(to));
+                pen = at(to);
+            }
+            PathSegment::CubicTo(first, second, to) => {
+                rasterizer.draw_cubic(pen, at(first), at(second), at(to));
+                pen = at(to);
+            }
+            PathSegment::Close => {
+                rasterizer.draw_line(pen, start);
+                pen = start;
+            }
+        }
+    }
 }
 
 // The outline as a path moved `pad` pixels right and down, each contour

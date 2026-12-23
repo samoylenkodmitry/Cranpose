@@ -4140,13 +4140,20 @@ Card(Modifier::empty().padding(16.0), || {
 
 #### LiquidListSection
 
-Group related rows under a section title.
+Group related rows under a section title, on a flat card of the surface color. Place it on a background of another color.
 
 ```rust preview=list_section
 use cranpose::liquid::prelude::*;
 
 LiquidListSection(Modifier::empty(), "Account", || {
-    Text("Ada", Modifier::empty(), liquid_typography().body);
+    LiquidListRow(
+        Modifier::empty(),
+        LiquidListRowSpec::default().with_separator(false),
+        || {},
+        || {
+            Text("Ada", Modifier::empty(), liquid_typography().body);
+        },
+    );
 });
 ```
 
@@ -4475,24 +4482,23 @@ SearchField(Modifier::empty().fill_max_width(), query, "Search books");
 #### LiquidNavBar
 
 Collapse the title as the content scrolls. Share the `ScrollState` with the content.
+Place the bar after the content in a `Box`: the bar frosts the content that scrolls under it.
+A bar at the top of the window takes the insets of the system bars: `LiquidNavBarSpec::new("Library").with_window_insets(local_safe_area_insets().current())`. Its frost then covers the status bar too.
+`LiquidScrollEdgeEffect` with `LiquidScrollEdgeEffectStyle::Bar` draws the same frost under a bar of your own.
 
 ```rust preview=nav_bar
 use cranpose::liquid::prelude::*;
 
 let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
-Column(
+Box(
     Modifier::empty().fill_max_size(),
-    ColumnSpec::default(),
+    BoxSpec::default(),
     move || {
-        LiquidNavBar(
-            Modifier::empty(),
-            LiquidNavBarSpec::new("Library"),
-            scroll,
-            || {},
-            || {},
-        );
         Column(
-            Modifier::empty().weight(1.0).vertical_scroll(scroll, false),
+            Modifier::empty()
+                .fill_max_size()
+                .vertical_scroll(scroll, false)
+                .padding_each(0.0, liquid_nav_bar_expanded_height(), 0.0, 0.0),
             ColumnSpec::default(),
             || {
                 for index in 0..30 {
@@ -4503,6 +4509,13 @@ Column(
                     );
                 }
             },
+        );
+        LiquidNavBar(
+            Modifier::empty().fill_max_width(),
+            LiquidNavBarSpec::new("Library"),
+            scroll,
+            || {},
+            || {},
         );
     },
 );

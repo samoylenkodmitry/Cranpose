@@ -49,6 +49,11 @@ pub enum GradientBlurLevels {
     /// through the blur as it does under the iOS scroll edge effect. The
     /// renderer blurs one level fewer.
     SharpAndHalf,
+    /// The wide radius alone: a row blends the sharp content with the wide
+    /// level by the share its radius has of the wide one. Every detail of the
+    /// content shows through that share alike, as it does near the inner edge
+    /// of the frost under an iOS bar. The renderer blurs one level.
+    SharpAndWide,
 }
 
 /// How a gradient blur moves from its start radius to its end radius. The
@@ -120,6 +125,10 @@ fn build_gradient_blur_shader(
             shader.set_substrates(&[level(1.0), level(0.5), level(0.25)]);
         }
         GradientBlurLevels::SharpAndHalf => shader.set_substrates(&[level(1.0), level(0.5)]),
+        GradientBlurLevels::SharpAndWide => {
+            shader.set_substrates(&[level(1.0)]);
+            shader.set_override("SHARP_AND_WIDE", 1.0);
+        }
     }
     shader
 }

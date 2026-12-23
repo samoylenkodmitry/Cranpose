@@ -105,7 +105,7 @@ const UPPER_HALF: std::ops::Range<usize> = 31..96;
 
 // The pixels of `page` under a gradient blur from 17 pixels at the top to
 // each `(end, profile)`.
-fn blurred(blurs: [(f32, GradientBlurProfile); 2]) -> [Vec<u8>; 2] {
+fn blurred<const N: usize>(blurs: [(f32, GradientBlurProfile); N]) -> [Vec<u8>; N] {
     let mut renderer = support::headless_renderer().expect("gradient reference needs a GPU");
     blurs.map(|(end, profile)| {
         let effect = gradient_blur_effect(17.0, end, GradientBlurDirection::TopToBottom, profile);
@@ -177,6 +177,39 @@ fn sharp_and_half_levels_keep_fine_detail_below_half_the_radius() {
     assert!(
         kept.0 * 10 > kept.1 * 11,
         "below half the radius the sharp content shows through: {kept:?}"
+    );
+}
+
+#[test]
+fn sharp_and_wide_levels_let_every_detail_through_by_one_share() {
+    // The ramp ends halfway, so the lower half holds the end radius.
+    let profile = GradientBlurProfile {
+        ramp_end: 0.5,
+        levels: GradientBlurLevels::SharpAndWide,
+        ..GradientBlurProfile::GAUSSIAN
+    };
+    let lower_half = 98..163;
+    let [gaussian, wide, sharp, blend] = blurred([
+        (17.0, GradientBlurProfile::GAUSSIAN),
+        (17.0, profile),
+        (0.0, profile),
+        (8.5, profile),
+    ]);
+    assert!(gaussian == wide, "the whole radius is the wide level alone");
+    let blended = rows(&blend, lower_half.clone());
+    let ends = rows(&wide, lower_half.clone())
+        .iter()
+        .zip(rows(&sharp, lower_half));
+    let furthest = ends
+        .zip(blended)
+        .map(|((&wide, &sharp), &blend)| {
+            (u16::from(wide) + u16::from(sharp)).abs_diff(2 * u16::from(blend))
+        })
+        .max();
+    // Two blends that round to a byte each, doubled.
+    assert!(
+        furthest.is_some_and(|difference| difference <= 3),
+        "half the radius is half the sharp content: {furthest:?}"
     );
 }
 

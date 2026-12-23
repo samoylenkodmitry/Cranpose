@@ -1,7 +1,7 @@
 // The Mali GPU's active cycles, read from the GPU-wide hardware counters by a
 // process of its own, so the measured app runs untouched.
-// Usage: mali_cycles INTERVAL_MS
-// Every INTERVAL_MS until it is killed, prints `M <uptime s> <cycles>`: the
+// Usage: mali_cycles INTERVAL_MS LAST_S
+// Every INTERVAL_MS until it is killed or has run LAST_S seconds, prints `M <uptime s> <cycles>`: the
 // cycles the GPU was active since the line before, at the time on
 // /proc/uptime's clock (CLOCK_BOOTTIME). Each line is flushed as it is
 // printed, so a sampler that kills the process keeps every line. A GPU it
@@ -39,8 +39,9 @@ int failed(const char *step, const char *reason) {
 
 int main(int argc, char **argv) {
     const int interval_ms = argc > 1 ? std::atoi(argv[1]) : 0;
-    if (interval_ms <= 0) {
-        std::fprintf(stderr, "usage: mali_cycles INTERVAL_MS\n");
+    const int last_s = argc > 2 ? std::atoi(argv[2]) : 0;
+    if (interval_ms <= 0 || last_s <= 0) {
+        std::fprintf(stderr, "usage: mali_cycles INTERVAL_MS LAST_S\n");
         return 2;
     }
     auto gpu = hwcpipe::gpu(0);
@@ -65,7 +66,8 @@ int main(int argc, char **argv) {
     }
     hwcpipe::counter_sample sample;
     auto next = std::chrono::steady_clock::now();
-    for (;;) {
+    const auto last = next + std::chrono::seconds(last_s);
+    while (next < last) {
         next += std::chrono::milliseconds(interval_ms);
         std::this_thread::sleep_until(next);
         if (auto ec = sampler.sample_now()) {
@@ -80,4 +82,5 @@ int main(int argc, char **argv) {
         std::printf("M %.3f %llu\n", uptime_s(), static_cast<unsigned long long>(cycles));
         std::fflush(stdout);
     }
+    return 0;
 }

@@ -15,6 +15,13 @@ mod operands;
 mod shade_alpha;
 mod trusted_backdrop;
 
+/// Names the code of these passes: it changes with any of their source files,
+/// so a cache of the shaders that they wrote drops what other code wrote.
+pub const SOURCE_KEY: u64 = match u64::from_str_radix(env!("SHADER_PASSES_SOURCE_KEY"), 10) {
+    Ok(key) => key,
+    Err(_) => panic!("the build script writes a number"),
+};
+
 pub use app_shader::{AppShader, AppShaderError, AppShaderFacts, AppShaderKind, AppShaderTarget};
 pub use app_shader_slot::{check_app_shader, enable_app_shaders};
 pub use facts::{fragment_position_independent, queries_input_size};

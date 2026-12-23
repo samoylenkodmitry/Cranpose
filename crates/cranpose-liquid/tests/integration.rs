@@ -11,6 +11,7 @@ mod list_row;
 #[cfg(feature = "localization")]
 mod localization;
 mod menu_button;
+mod nav_bar;
 mod pop_up_button;
 mod provided_colors;
 mod pull_to_refresh;

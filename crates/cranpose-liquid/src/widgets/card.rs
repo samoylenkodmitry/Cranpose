@@ -17,6 +17,8 @@ use crate::{
 };
 
 const CARD_RADIUS: f32 = 20.0;
+// The iOS 27 inset grouped section, measured on the simulator at 3x.
+const SECTION_RADIUS: f32 = 26.0;
 
 // The iOS 27 list row, measured on the simulator at 3x in plain and inset
 // grouped tables 300 to 402 points wide. A row with one line of text takes
@@ -75,7 +77,9 @@ pub fn LiquidCard(modifier: Modifier, content: impl FnMut() + 'static) {
     Box(modifier.then(base), BoxSpec::default(), content);
 }
 
-/// A titled group of rows on one card (iOS grouped list section).
+/// A titled group of rows on one flat card, iOS's inset grouped list section.
+/// The card has the surface color and cuts its rows at its rounded corners.
+/// Place it on a background of another color: [`LiquidCard`] is the glass one.
 #[composable]
 pub fn LiquidListSection(
     modifier: Modifier,
@@ -102,16 +106,15 @@ pub fn LiquidListSection(
             );
         }
         let content = Rc::clone(&content);
-        LiquidCard(Modifier::empty().fill_max_width(), move || {
+        let card = Modifier::empty()
+            .fill_max_width()
+            .rounded_corners(SECTION_RADIUS)
+            .background(colors.surface)
+            .clip_to_bounds();
+        CompositionLocalProvider([local_in_list_section().provides(true)], move || {
             let content = Rc::clone(&content);
-            CompositionLocalProvider([local_in_list_section().provides(true)], move || {
-                Column(
-                    Modifier::empty().fill_max_width(),
-                    ColumnSpec::default(),
-                    move || {
-                        (content.borrow_mut())();
-                    },
-                );
+            Column(card, ColumnSpec::default(), move || {
+                (content.borrow_mut())();
             });
         });
     });

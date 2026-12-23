@@ -3,7 +3,8 @@
 framework comparison.
 
 Every app is measured in rounds, one by default, every app once a round, the
-order reversed each round so heat and time fall on all alike. In a round an
+order reversed each round so heat and time fall on all alike. Main and the
+release follow one another and change places every day (`in_turn`). In a round an
 app starts twice: first with its data cleared, as its install leaves it (in
 the browser, Chrome's data, its compiled GPU programs among them), then a
 second time. Legs are `ab.py`'s: one launch measured from its start command
@@ -36,8 +37,8 @@ from ab import DECIDING, REPORTED, leg_record, summarize
 from android_benchmark_support import digest
 from app_size import artifact_bytes
 from browser import FIRST_FRAME_READER_VERSION, BrowserServer
-from measure import (APPS, CHROME, load_extras, STARTS, AppTarget, Device, PageTarget, RunFailure, device_lock,
-                     figure, measure_run, stage_sampler)
+from measure import (APPS, CHROME, load_extras, PRESENT_CLOCK_VERSION, STARTS, AppTarget, Device, PageTarget, RunFailure,
+                     device_lock, figure, measure_run, stage_sampler)
 import versions
 
 DEFAULT_APPS = 'compose,cranpose,views,flutter,rn,nativescript,lynx,maui,avalonia,egui,slint,web'
@@ -50,6 +51,13 @@ def page_note(leg):
     if state is None:
         return ''
     return f' the page was {state}, attempt {leg["attempt"]}{", disturbed" if leg["disturbed"] else ""}'
+
+
+def in_turn(apps, day):
+    """`apps` by name, main and the release one after the other on the same
+    warm device, the release first on every other `day`: a place in the run
+    favors neither."""
+    return sorted(apps, key=lambda app: (app.removesuffix('-release'), app.endswith('-release') != bool(day % 2)))
 
 
 def measure_scenario(device, name, extras, targets, args, install_errors):
@@ -182,6 +190,7 @@ def compare(args, device, server):
         'device': identity,
         'subjects': subjects,
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'rounds': args.rounds,
+                     'present_clock': PRESENT_CLOCK_VERSION,
                      **({'first_frame_reader': FIRST_FRAME_READER_VERSION} if server else {})},
         'scenarios': scenarios,
         'duration_s': round(time.monotonic() - args.started),
@@ -220,8 +229,9 @@ def main():
         if args.browser:
             args.apps = ','.join(name for name in versions.BROWSER_APPS if (args.browser / name / 'index.html').exists())
         elif args.install:
-            apps = sorted(apk.stem for apk in args.install.glob('*.apk')
-                          if apk.stem != 'cranpose-release' or args.release)
+            apps = in_turn((apk.stem for apk in args.install.glob('*.apk')
+                            if apk.stem != 'cranpose-release' or args.release),
+                           datetime.now(timezone.utc).toordinal())
             if not apps:
                 parser.error(f'no benchmark APKs in {args.install}')
             args.apps = ','.join(apps)

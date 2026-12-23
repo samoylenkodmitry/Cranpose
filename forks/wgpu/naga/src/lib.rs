@@ -126,6 +126,13 @@ pub mod valid;
 
 use alloc::string::String;
 
+/// Names the code of this crate: it changes with any of its source files, so
+/// a cache of the shaders that it wrote drops what other code wrote.
+pub const SOURCE_KEY: u64 = match u64::from_str_radix(env!("NAGA_SOURCE_KEY"), 10) {
+    Ok(key) => key,
+    Err(_) => panic!("the build script writes a number"),
+};
+
 pub use crate::arena::{Arena, Handle, Range, UniqueArena};
 pub use crate::span::{SourceLocation, Span, SpanContext, WithSpan};
 

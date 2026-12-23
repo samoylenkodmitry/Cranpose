@@ -2,7 +2,8 @@ use cranpose_text::{FontFamily, FontFamilyResolver, FontRequest, FontStyle, Font
 
 use crate::fonts::{
     DEJAVU, DEJAVU_MONO, DEVANAGARI, DEVANAGARI_VF, NOTO_SANS_LATIN, NOTO_SANS_MERGED, ROBOTO,
-    ROBOTO_BOLD, ROBOTO_MEDIUM, TWEMOJI, bytes, typeface,
+    ROBOTO_BOLD, ROBOTO_MEDIUM, TEST_HAN_DESIGN, TEST_HAN_KR, TEST_HAN_PAGE, TEST_HAN_SC, TWEMOJI,
+    bytes, typeface,
 };
 
 fn request(family: &FontFamily, weight: u16, style: FontStyle) -> FontRequest<'_> {
@@ -23,8 +24,18 @@ fn runs<'a>(
     text: &'a str,
     request: FontRequest<'_>,
 ) -> Vec<(&'a str, String)> {
+    runs_in(resolver, text, request, None)
+}
+
+// `runs` of a text in `language`.
+fn runs_in<'a>(
+    resolver: &FontFamilyResolver,
+    text: &'a str,
+    request: FontRequest<'_>,
+    language: Option<&str>,
+) -> Vec<(&'a str, String)> {
     let mut runs = Vec::new();
-    resolver.runs(text, request, |range, typeface| {
+    resolver.runs(text, request, language, |range, typeface| {
         runs.push((
             text.get(range).expect("runs end on character boundaries"),
             typeface.family_names()[0].clone(),
@@ -249,9 +260,14 @@ fn typefaces_that_tie_in_one_family_split_the_text_by_coverage() {
     let resolver = FontFamilyResolver::new([latin, merged, typeface(DEJAVU)]);
     let mut runs = Vec::new();
 
-    resolver.runs("a❤, b", plain(&FontFamily::Default), |range, typeface| {
-        runs.push((range, typeface.content_hash()));
-    });
+    resolver.runs(
+        "a❤, b",
+        plain(&FontFamily::Default),
+        None,
+        |range, typeface| {
+            runs.push((range, typeface.content_hash()));
+        },
+    );
 
     // Both are Noto Sans at 400; only the second maps the heart, and the
     // comma and the space stay with it.
@@ -259,4 +275,76 @@ fn typefaces_that_tie_in_one_family_split_the_text_by_coverage() {
         runs,
         [(0..1, latin_hash), (1..6, merged_hash), (6..7, latin_hash)]
     );
+}
+
+const HAN_SC: &str = "Cranpose Test Han SC";
+const HAN_JAPANESE: &str = "Cranpose Test Han Design";
+const HAN_TRADITIONAL: &str = "Cranpose Test Han Page";
+
+fn han_resolver(first: &str) -> FontFamilyResolver {
+    FontFamilyResolver::new([first, TEST_HAN_SC, TEST_HAN_DESIGN, TEST_HAN_PAGE].map(typeface))
+}
+
+#[test]
+fn han_characters_take_the_typeface_of_their_language() {
+    let resolver = han_resolver(ROBOTO);
+    for (language, family) in [
+        (None, HAN_SC),
+        (Some("en-US"), HAN_SC),
+        (Some("zh"), HAN_SC),
+        (Some("zh-CN"), HAN_SC),
+        (Some("zh-Hans-HK"), HAN_SC),
+        (Some("ja"), HAN_JAPANESE),
+        (Some("ja-JP"), HAN_JAPANESE),
+        (Some("zh-TW"), HAN_TRADITIONAL),
+        (Some("zh-Hant"), HAN_TRADITIONAL),
+        // No font draws the forms of Hong Kong: those of Taiwan are closer.
+        (Some("zh-HK"), HAN_TRADITIONAL),
+        (Some("yue-Hant-HK"), HAN_TRADITIONAL),
+        // No font draws Korean forms.
+        (Some("ko"), HAN_SC),
+    ] {
+        assert_eq!(
+            runs_in(&resolver, "a直。あb", plain(&FontFamily::Default), language),
+            [
+                ("a", "Roboto".to_owned()),
+                ("直。あ", family.to_owned()),
+                ("b", "Roboto".to_owned())
+            ],
+            "{language:?}"
+        );
+    }
+}
+
+#[test]
+fn a_korean_word_of_hangul_and_hanja_comes_from_one_typeface() {
+    let resolver = FontFamilyResolver::new([TEST_HAN_SC, TEST_HAN_KR].map(typeface));
+    for (word, language, family) in [
+        ("한直骨한", "ko", "Cranpose Test Han KR"),
+        ("한", "ko-KR", "Cranpose Test Han KR"),
+        ("한直骨한", "zh", HAN_SC),
+    ] {
+        assert_eq!(
+            runs_in(&resolver, word, plain(&FontFamily::Default), Some(language)),
+            [(word, family.to_owned())],
+            "{language}"
+        );
+    }
+}
+
+#[test]
+fn text_of_the_default_family_leaves_a_first_font_with_the_forms_of_another_language() {
+    let resolver = han_resolver(TEST_HAN_SC);
+    let family_in = |family: &FontFamily, language| {
+        runs_in(&resolver, "直 骨", plain(family), Some(language))
+            .into_iter()
+            .map(|(_, family)| family)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(family_in(&FontFamily::Default, "ja"), [HAN_JAPANESE]);
+    assert_eq!(family_in(&FontFamily::Default, "zh"), [HAN_SC]);
+    // A family the text asks for draws all it has.
+    let named = FontFamily::Named(HAN_SC.into());
+    assert_eq!(family_in(&named, "ja"), [HAN_SC]);
 }

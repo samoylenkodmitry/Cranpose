@@ -122,8 +122,8 @@ jobs:
         id: provision
         run: scripts/ci/provision_toolchain.sh
 
-      # Both robot classes run nightly as separate steps so main's cancelled
-      # merge runs never leave a day without the full robot suite.
+      # Both robot classes run nightly as separate steps: the heavy lane sees one
+      # merge in several, and no day may end without the full robot suite.
       - name: Run the robot suite's parallel half
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'robot suite (self-hosted Linux)') }}
         # run_robot_test.sh acquires the host lock itself; an outer lock deadlocks.
@@ -437,13 +437,21 @@ jobs:
         id: provision
         run: |
           scripts/ci/provision_toolchain.sh
-          scripts/ci/rustup_locked.sh target add aarch64-linux-android
+          scripts/ci/rustup_locked.sh target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            i686-linux-android \
+            x86_64-linux-android
           command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
           test -f "$ANDROID_NDK_HOME/source.properties"
 
       - name: Report the library's size by crate
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just android-size-report >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build Android release APK
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'Android release APK (macOS)') }}
+        run: just android
 
       - name: sccache stats
         if: always()
@@ -663,13 +671,13 @@ jobs:
   # Linux counterpart of `features` (~12 min on samarch-1). `llvm-lines` runs on
   # macOS below to balance the Linux runner minutes inside the 1-hour cap.
   features-linux:
-    name: each feature alone (linux)
+    name: each feature alone, architecture budgets (linux)
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, Linux, '${{ needs.decide.outputs.linux }}']
     timeout-minutes: 180
     env:
-      CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -678,9 +686,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Provision toolchain
+        id: provision
         run: scripts/ci/provision_toolchain.sh
       - name: Check each feature alone
         run: just features
+      - name: Check architecture budgets
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'architecture budgets (linux)') }}
+        run: just budgets
 
   # The generic functions that copy most IR into the desktop binary, as a
   # report. Runs on self-hosted macOS (~5.5 min against ~10.7 min on Linux) so
