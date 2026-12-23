@@ -78,12 +78,7 @@ impl<T: Clone + PartialEq + 'static> ComputedState<T> {
 struct ComputedInner<T: Clone + PartialEq + 'static> {
     calculation: Box<dyn Fn() -> T>,
     this: Weak<Self>,
-    /// The value the readers in compositions read last, which they
-    /// subscribe to, and the runtime it lives in: set again whenever a
-    /// state the calculation read changed, it recomposes them when the value
-    /// differs.
     read: OnceCell<(OwnedMutableState<T>, RuntimeHandle)>,
-    /// A refresh waits in the runtime's queue.
     refresh_queued: Cell<bool>,
 }
 
@@ -94,8 +89,6 @@ impl<T: Clone + PartialEq + 'static> ComputedInner<T> {
 }
 
 impl<T: Clone + PartialEq + 'static> Calculation for ComputedInner<T> {
-    /// The value is worked out again before the runtime's next
-    /// recomposition.
     fn read_changed(&self) {
         let Some((_, runtime)) = self.read.get() else {
             return;
