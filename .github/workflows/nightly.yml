@@ -615,8 +615,8 @@ jobs:
         id: provision
         run: scripts/ci/provision_toolchain.sh
       - name: Measure the steady frames against their budgets
-        # steady_ledger.sh takes the host lock itself, shared, once for each
-        # build and once for its valgrind jobs, so a measurement gets in between.
+        # steady_ledger.sh takes the host lock itself, shared, once for its
+        # builds and once for its valgrind jobs, so a measurement gets in between.
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just steady-ledger
       - name: Arena occlusion-cut scan benchmark

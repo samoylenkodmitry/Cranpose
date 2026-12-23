@@ -227,7 +227,7 @@ cat > "$once_tools/steady_ledger.py" <<'LEDGER'
 import os, sys
 if sys.argv[1] == "trace":
     sys.stdout.write(sys.stdin.read())
-else:
+elif sys.argv[1] == "rows":
     print("dashboard", sum(".fb-" in name for name in os.listdir(sys.argv[2])))
 LEDGER
 cp "$jobs_shared/base/cafe/bin/built" "$once_base/bin/built"
@@ -263,6 +263,61 @@ if command -v flock > /dev/null; then
         "$(grep -c job "$once_log")" "$actual"
     check "both lanes take the rows of that run" 0 "^dashboard 4 dashboard 4$" \
         "$(cat "$work_dir/once-a.rows" "$work_dir/once-b.rows" | xargs)" "$actual"
+
+    # Two lanes run an A/B from that base at the same time. cargo writes down
+    # whose tree it builds and what, and each binary only succeeds.
+    ab_tree="$work_dir/ab-tree"
+    mkdir -p "$ab_tree/scripts/ci" "$ab_tree/crates/cranpose-core" "$ab_tree/crates/cranpose-app-shell/benches" \
+        "$ab_tree/benchmarks/compose-vs-cranpose/cranpose-app/examples"
+    touch "$ab_tree/crates/cranpose-core/Cargo.toml" \
+        "$ab_tree/crates/cranpose-app-shell/benches/movable_content.rs" \
+        "$ab_tree/crates/cranpose-app-shell/benches/subcompose_chain.rs" \
+        "$ab_tree/benchmarks/compose-vs-cranpose/cranpose-app/examples/steady_frames.rs"
+    cp "$once_shared/base/tree/src/scripts/ci/with_host_lock.sh" "$ab_tree/scripts/ci/"
+    ab_log="$work_dir/ab.log"
+    cat > "$work_dir/fake-bin/cargo" <<CARGO
+#!/usr/bin/env bash
+while [ "\$1" != --example ] && [ "\$1" != --bench ]; do shift; done
+echo "\$(cat lane) \$2" >> "$ab_log"
+sleep 0.2
+mkdir -p "\$CARGO_TARGET_DIR"
+printf '#!/bin/sh\n' > "\$CARGO_TARGET_DIR/\$2"
+chmod +x "\$CARGO_TARGET_DIR/\$2"
+echo "{\"name\":\"\$2\",\"executable\":\"\$CARGO_TARGET_DIR/\$2\"}"
+CARGO
+    chmod +x "$work_dir/fake-bin/cargo"
+    # ab_lane LANE ARGS...: the A/B of LANE's tree with the base.
+    ab_lane() {
+        local lane=$1
+        shift
+        mkdir -p "$work_dir/ab-$lane"
+        cp -R "$ab_tree" "$work_dir/ab-$lane/tree"
+        echo "$lane" > "$work_dir/ab-$lane/tree/lane"
+        tar -c -C "$work_dir/ab-$lane/tree" -f "$work_dir/ab-$lane/head.tar" .
+        PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$once_shared" \
+            bash "$once_tools/steady_ledger.sh" --dir "$work_dir/ab-$lane" "$@" \
+            --ab-tars - "$work_dir/ab-$lane/head.tar" cafe 2>&1
+    }
+    ab_lane a > "$work_dir/ab-a.out" &
+    lane_a=$!
+    ab_lane b > "$work_dir/ab-b.out" &
+    lane_b=$!
+    actual=0
+    wait "$lane_a" || actual=$?
+    wait "$lane_b" || actual=$?
+    check "a lane builds all its binaries before the next lane builds one" 0 "^4 [ab] 4 [ab]$" \
+        "$(cut -d' ' -f1 "$ab_log" | uniq -c | xargs)" "$actual"
+
+    rm "$ab_log"
+    actual=0
+    output=$(ab_lane c --rows "movable-lazy dashboard") || actual=$?
+    check "--rows builds the binaries of its rows alone" 0 "^c framebuffer_frame c movable_content$" \
+        "$(xargs < "$ab_log")" "$actual"
+    check "--rows names the rows that it leaves out" 0 \
+        "^left out by --rows: wall-t20 .* charts movable-heavy .* scene-lower-fresh$" "$output" "$actual"
+    actual=0
+    output=$(ab_lane d --rows "movable-lazi") || actual=$?
+    check "--rows refuses a row that does not exist" 2 "no row movable-lazi" "$output" "$actual"
 fi
 
 if [ "$failures" -gt 0 ]; then
