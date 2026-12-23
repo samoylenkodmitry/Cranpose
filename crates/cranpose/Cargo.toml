@@ -93,6 +93,7 @@ desktop-shell = [
     "dep:objc2",
     "dep:objc2-app-kit",
     "dep:objc2-core-foundation",
+    "dep:objc2-core-graphics",
     "dep:objc2-io-kit",
     "dep:objc2-quartz-core",
     "dep:block2",
