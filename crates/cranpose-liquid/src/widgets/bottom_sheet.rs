@@ -61,8 +61,9 @@ fn sheet_actions(
 ///
 /// Show it while the app's flag is set, and clear the flag in `on_dismiss`.
 /// The sheet slides up when it is composed, to half the window when its
-/// content is taller than that (see [`rememberLiquidSheetState`]); a drag
-/// moves it between that and its full height, and readers get expand and
+/// content is taller than that (see
+/// [`rememberLiquidSheetState`](crate::widgets::rememberLiquidSheetState)); a
+/// drag moves it between that and its full height, and readers get expand and
 /// collapse actions. A drag down, a tap on the scrim around it, the back
 /// gesture and `state.hide()` slide it out and then call `on_dismiss`. A
 /// scrolling list in the sheet hands the sheet the drag it leaves at its
