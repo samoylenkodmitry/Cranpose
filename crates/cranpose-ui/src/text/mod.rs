@@ -9,6 +9,7 @@ pub mod measure;
 mod prepared_text_layout;
 pub(crate) mod recent_values;
 mod returning_texts;
+mod scaled_drawing;
 pub(crate) mod shared_plain_text;
 mod shared_text;
 mod short_plain_interner;
