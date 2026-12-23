@@ -15,6 +15,7 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantBlend,
     lazy_resource::Pending,
+    mesh_fallback::MeshBlend,
     pipeline_compiler::CompileLane,
     render::{GlyphKind, GpuRenderer, ImageSlot, PassDepth, PassFrame, RunStage},
     retained_pass::RetainedChunk,
@@ -144,7 +145,8 @@ impl GpuRenderer {
         }
         self.pipelines.ensure_run_pipelines(&mut prep.pipelines);
         if self.run_store.awaited_trig().is_some() {
-            self.pipelines.queue_mesh_stand_in(PassDepth::Off);
+            self.pipelines
+                .queue_mesh_stand_in(PassDepth::Off, MeshBlend::Paint);
         }
         let mut batches = prep.batches;
         scratch.arena_draws = prep.arena_draws;
