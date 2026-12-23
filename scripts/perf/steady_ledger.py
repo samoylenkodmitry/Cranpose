@@ -298,6 +298,7 @@ def self_instructions(path):
     here = function = there = None
     of_call = False
     own = Counter()
+    callee, CALLS[path] = None, {}
 
     def names(table, value, plain=lambda name: name):
         named = NAMED.fullmatch(value)
@@ -320,15 +321,19 @@ def self_instructions(path):
             elif key == "fn":
                 function = names(functions, value, plain_in(here))
             elif key == "cfn":
-                names(functions, value, plain_in(there))
+                callee = names(functions, value, plain_in(there))
             elif key == "calls":
                 of_call, there = True, here
+                CALLS[path].setdefault(callee, Counter())[function] += int(value.split()[0])
             elif line[0] in "0123456789+-*":
                 if not of_call:
                     own[function] += sum(int(cost) for cost in line.split()[1:2])
                 of_call = False
     return own
 
+
+# The callers of each function of a profile with their calls.
+CALLS = {}
 
 # The functions that a row names at most. One line sums the others.
 FUNCTIONS_SHOWN = 400
@@ -353,6 +358,12 @@ def functions(base_run, head_run, frames, start_row):
             lines.append((f"{len(others)} others", sum(base[name] for name in others), sum(head[name] for name in others)))
         for name, before, after in lines:
             print(f"  {before:>14,.1f} {after:>14,.1f} {after - before:>+12,.1f}  {name}")
+        print(f"calls of {row}")
+        for name in sorted((name for name in head if head[name] > 3000), key=lambda name: -head[name]):
+            callers = CALLS[path].get(name, Counter())
+            was = sum(CALLS[bases[row][0]].get(name, Counter()).values()) / bases[row][1]
+            by = "; ".join(f"{calls / count:,.0f} {caller[:110]}" for caller, calls in callers.most_common(4))
+            print(f"  #{head[name]:>12,.0f} {was:>9,.1f} {sum(callers.values()) / count:>9,.1f}  {name[:140]}  <- {by}")
     return 0
 
 
