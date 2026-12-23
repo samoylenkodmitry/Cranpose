@@ -18,6 +18,9 @@
 # PACKAGE:name for its other processes), with the CPU it spent since it
 # started: the app's whole run from its launch.
 #
+# Two CLOCKS lines, read before the start command and after the run, tell how
+# far /proc/uptime is ahead of the clock on which SurfaceFlinger dates presents.
+#
 # Each interval also reads every process's CPU ticks and resident pages (PU,
 # PS and PM lines) with the shell's own `read`, which starts no process, so
 # the samples cost the device next to nothing.
@@ -45,11 +48,11 @@ FIND_S=10
 # (`mali_cycles/`): its M lines come at the end of the output.
 MALI_READER=/data/local/tmp/mali_cycles
 MALI_LOG=/data/local/tmp/perf_window_mali.$$
+LATENCY_LOG=/data/local/tmp/perf_window_latency.$$
+STOP=/data/local/tmp/perf_window_stop.$$
+POLL=/data/local/tmp/perf_window_poll.$$
 MALI=
-if [ -x "$MALI_READER" ]; then
-  "$MALI_READER" 100 > "$MALI_LOG" 2>&1 &
-  MALI=$!
-fi
+POLLER=
 stop_mali() {
   if [ -n "$MALI" ]; then
     kill "$MALI" 2>/dev/null
@@ -57,17 +60,40 @@ stop_mali() {
     MALI=
   fi
 }
+# Ends what samples beside the run and removes its files.
+clean_up() {
+  if [ -n "$POLLER" ]; then
+    kill "$POLLER" 2>/dev/null
+    wait "$POLLER" 2>/dev/null
+  fi
+  stop_mali
+  rm -f "$LATENCY_LOG" "$STOP" "$POLL" "$MALI_LOG"
+}
+# An adb that drops the script closes its output, so the next line it prints
+# ends it (PIPE). The samplers write to files: nothing else would end them.
+trap 'clean_up; exit 1' HUP INT PIPE TERM
 end_early() {
   echo "$1"
-  stop_mali
-  rm -f "$MALI_LOG"
+  clean_up
   exit 0
 }
+if [ -x "$MALI_READER" ]; then
+  # The start command and the search for the app take 10 s each at most. The
+  # reader ends by itself where nothing is left to end it.
+  "$MALI_READER" 100 "$(awk -v run="$RUN_S" 'BEGIN { print int(run) + 60 }')" > "$MALI_LOG" 2>&1 &
+  MALI=$!
+fi
+
+# One process reads the time awake and the time since the boot at one moment.
+# The whole answer is read, so no dump runs on beside the launch.
+clocks() { echo "CLOCKS $(dumpsys gfxinfo com.android.systemui | grep '^Uptime: ')"; }
+CLOCKS=$(clocks)
 
 read -r LAUNCHED idle < /proc/uptime
 echo "LAUNCH $LAUNCHED"
 started=$(am start -W "$@" 2>&1)
 echo "$started"
+echo "$CLOCKS"
 case "$started" in
   *"Status: ok"* | *"Status: timeout"*) ;;
   *) end_early LAUNCH_FAILED ;;
@@ -122,9 +148,6 @@ LAYER=$(echo "$LAYERS" | head -n 1)
 # The Mali GPU clock where the kernel exposes it (kHz on the Pixel 9 Pro);
 # the Kirin 980 reports its clocks on the F line instead.
 MALI_CLOCK=/sys/class/misc/mali0/device/cur_freq
-LATENCY_LOG=/data/local/tmp/perf_window_latency.$$
-STOP=/data/local/tmp/perf_window_stop.$$
-POLL=/data/local/tmp/perf_window_poll.$$
 
 snap() {
   for pid in $PIDS; do
@@ -150,8 +173,17 @@ latency() {
   echo "LAT_END"
 }
 
+# The poller ends when the script says so, 5 s past the run's end, or when the
+# script is gone; then it cleans up in its place. It asks with the shell's own
+# commands, which start no process.
 (
   while [ -n "$LAYER" ] && [ ! -e "$STOP" ]; do
+    if ! kill -0 $$ 2>/dev/null; then
+      clean_up
+      break
+    fi
+    read -r up idle < /proc/uptime
+    [ "${up%%.*}" -lt $((${END%%.*} + 5)) ] || break
     latency > "$POLL"
     cat "$POLL"
     sleep "$INTERVAL"
@@ -198,12 +230,14 @@ for pid in $(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($
   done
 done
 echo WHOLE_END
+clocks
 touch "$STOP"
 wait "$POLLER"
+POLLER=
 latency >> "$LATENCY_LOG"
 cat "$LATENCY_LOG"
 cat "$MALI_LOG" 2>/dev/null
-rm -f "$LATENCY_LOG" "$STOP" "$POLL" "$MALI_LOG"
+clean_up
 thermal
 if [ "$GFX" = 1 ]; then
   echo GFX_BEGIN

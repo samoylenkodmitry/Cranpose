@@ -8,12 +8,12 @@ use std::rc::Rc;
 use cranpose_liquid::prelude::*;
 use cranpose_testing::robot_assertions::assert_approx_eq;
 use cranpose_ui::{
-    LayoutBox, Modifier, execute_draw_commands,
+    Modifier,
     widgets::{Box, BoxSpec, Column, ColumnSpec},
 };
-use cranpose_ui_graphics::{DrawPrimitive, Rect};
+use cranpose_ui_graphics::Rect;
 
-use crate::reader::{Robot, liquid_screen, tap};
+use crate::reader::{Robot, boxes, is_about, lines, liquid_screen, tap};
 
 const EXACT: f32 = 0.01;
 const TITLES: [&str; 3] = ["First", "Second", "Third"];
@@ -47,47 +47,6 @@ fn rows(width: f32, height: f32, section: bool) -> (Robot, crate::reader::Log) {
         } else {
             Column(place, ColumnSpec::default(), list);
         }
-    })
-}
-
-// Every laid out box of the screen, a parent before its children.
-fn boxes<T>(robot: &mut Robot, mut found: impl FnMut(&LayoutBox) -> Vec<T>) -> Vec<T> {
-    fn visit<T>(node: &LayoutBox, found: &mut dyn FnMut(&LayoutBox) -> Vec<T>, all: &mut Vec<T>) {
-        all.extend(found(node));
-        for child in &node.children {
-            visit(child, found, all);
-        }
-    }
-    robot.shell_mut().with_layout_tree(|tree| {
-        let mut all = Vec::new();
-        visit(
-            tree.expect("a laid out screen").root(),
-            &mut found,
-            &mut all,
-        );
-        all
-    })
-}
-
-fn is_about(length: f32, expected: f32) -> bool {
-    (length - expected).abs() < EXACT
-}
-
-// The rectangles 1 point tall that the screen draws, in window points.
-fn separators(robot: &mut Robot) -> Vec<Rect> {
-    boxes(robot, |node| {
-        let commands = node.node_data.modifier_slices().draw_commands();
-        execute_draw_commands(commands, node.rect.size())
-            .into_iter()
-            .filter_map(|primitive| match primitive {
-                DrawPrimitive::Rect { rect, .. } if is_about(rect.height, 1.0) => Some(Rect {
-                    x: node.rect.x + rect.x,
-                    y: node.rect.y + rect.y,
-                    ..rect
-                }),
-                _ => None,
-            })
-            .collect()
     })
 }
 
@@ -141,9 +100,9 @@ fn separators_run_between_the_margins_of_each_list() {
         let (mut robot, _) = rows(width, 20.0, section);
         let case = format!("{width} points wide, in a section: {section}");
         assert_approx_eq(blocks(&mut robot)[0].x, left, EXACT, &case);
-        let lines = separators(&mut robot);
-        assert_eq!(lines.len(), 3, "{case}");
-        for (index, line) in lines.into_iter().enumerate() {
+        let found = lines(&mut robot, 1.0);
+        assert_eq!(found.len(), 3, "{case}");
+        for (index, line) in found.into_iter().enumerate() {
             assert_approx_eq(line.y, 52.0 * index as f32 + 51.0, EXACT, &case);
             assert_approx_eq(line.x, left, EXACT, &case);
             assert_approx_eq(line.x + line.width, right, EXACT, &case);

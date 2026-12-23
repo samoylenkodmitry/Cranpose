@@ -44,6 +44,23 @@ window.
   `dumpsys SurfaceFlinger --latency <layer>` on the device. Frame counts,
   `first_frame_s`, and intervals come from SurfaceFlinger presentation
   timestamps.
+- **Clock:** The start command is stamped with `/proc/uptime`, which counts the
+  time since the boot. SurfaceFlinger's clock stops while the phone sleeps. The
+  header of `dumpsys gfxinfo` holds both clocks, read by one process at one
+  moment. The window reads it before the start command and after the run. Each
+  leg publishes the offset (`clock_offset_s`) and the distance between the two
+  reads (`clock_offset_spread_s`, at most 1 ms on the measured devices). The
+  protocol's `present_clock` is 2 for these runs. Runs before 2026-12-23 took
+  the offset from the least gap between a latency poll's stamp and its newest
+  present. `dumpsys` lists presents later than that stamp, so every frame of
+  such a run counts too early: by 30 to 130 ms on the Mi TV Stick, 30 to 45 ms
+  on the Galaxy Tab S7+ and 10 to 25 ms on the Mate 20 X. The error differed
+  from launch to launch. The published files of those runs do not hold the
+  polls, so nobody can correct them.
+- **Cold starts:** `am start -W` names the launch state. A leg whose app ran
+  before the start fails with that state as its reason.
+- **Order:** Main and the release run one after the other and change places
+  every day.
 - **CPU, memory, clocks, and thermals:** `/proc/<pid>/stat` and
   `/proc/<pid>/task/*/stat` provide CPU ticks. `dumpsys meminfo` provides PSS
   and GPU memory (`GL mtrack` and `EGL mtrack`), while `/proc/<pid>/statm`

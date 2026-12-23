@@ -964,11 +964,23 @@ hooks:
 # `launch_counting` needs the bench's own feature, which changes no other
 # crate of the workspace build. A build of the bench alone compiles the
 # renderer again.
+#
+# cargo runs one build at a time in a target directory. The build of the doc
+# tests compiles only the libraries, one after another. While it came first,
+# 180 test binaries waited 90 s for it and ten of twelve cores idled. So the
+# test binaries build first, and the doc tests start beside their run.
 test: _disk-guard
     scripts/ci/side_by_side.sh -- \
-        cargo test --profile ci --workspace --features effect-layers-bench/renderer-wgpu --exclude desktop-app-platform --doc -- \
         cargo nextest run --cargo-profile release-tests -p cranpose-core --no-fail-fast -- \
-        cargo nextest run --cargo-profile ci --workspace --features effect-layers-bench/renderer-wgpu --no-fail-fast
+        just _test-workspace
+
+workspace-tests := "--workspace --features effect-layers-bench/renderer-wgpu"
+
+_test-workspace:
+    cargo nextest run --cargo-profile ci {{workspace-tests}} --no-run
+    scripts/ci/side_by_side.sh -- \
+        cargo test --profile ci {{workspace-tests}} --exclude desktop-app-platform --doc -- \
+        cargo nextest run --cargo-profile ci {{workspace-tests}} --no-fail-fast
 
 # Feature permutations that the default build does not cover. The workspace
 # build turns on the desktop features of `cranpose`, so `cranpose` on its own
@@ -1110,6 +1122,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_browser_tiers.py
     python3 benchmarks/compose-vs-cranpose/tests/test_shared_apks.py
     python3 benchmarks/compose-vs-cranpose/tests/test_starts.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_present_clock.py
     python3 benchmarks/compose-vs-cranpose/tests/test_android_span.py
     python3 benchmarks/compose-vs-cranpose/tests/test_window_launch.py
     python3 benchmarks/compose-vs-cranpose/tests/test_window_titles.py

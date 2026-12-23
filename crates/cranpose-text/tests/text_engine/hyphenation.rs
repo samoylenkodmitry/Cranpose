@@ -225,6 +225,9 @@ fn a_word_breaks_at_the_same_letters_in_every_case() {
         // The lowercase of the dotted capital is two characters.
         ("tr", "istanbulluların", "İSTANBULLULARIN"),
         ("el", "ελληνικος", "ΕΛΛΗΝΙΚΟΣ"),
+        // The apostrophe after a word leaves its last sigma a final one.
+        ("el", "επιλογής'", "ΕΠΙΛΟΓΉΣ'"),
+        ("el", "ενημερiωση", "ΕΝΗΜΕΡİΩΣΗ"),
     ] {
         let points = letters_before(locale, small);
 

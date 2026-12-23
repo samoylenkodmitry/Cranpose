@@ -37,8 +37,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from measure import (APPS, load_extras, REMOTE_MALI_CYCLES, REMOTE_WINDOW, STARTS, AppTarget, Device, device_lock,
-                     figure, measure_run, memory_mb, stage_sampler)
+from measure import (APPS, load_extras, PRESENT_CLOCK_VERSION, REMOTE_MALI_CYCLES, REMOTE_WINDOW, STARTS, AppTarget, Device,
+                     device_lock, figure, measure_run, memory_mb, stage_sampler)
 
 # Metric: (threshold, whether the threshold is relative, whether more is better).
 DECIDING = {
@@ -84,6 +84,9 @@ def leg_record(run, subject, order, start, attempt=1):
         'frames': run['frames'],
         'run_s': run['run_s'],
         'first_frame_s': run['first_frame_s'],
+        # What put the presents on the launch's clock (`measure.clock_offset`).
+        'clock_offset_s': run['clock_offset_s'],
+        'clock_offset_spread_s': run['clock_offset_spread_s'],
         # What `am start -W` reported, in milliseconds: TotalTime, from the
         # start command to the window the system counts as drawn, and
         # WaitTime, the command's own wait. A first frame far past them was
@@ -212,6 +215,7 @@ def compare_builds(args):
         'subjects': [{'name': name, 'package': APPS[name]['package'], 'label': label}
                      for name, label in ((args.a, args.label_a), (args.b, args.label_b))],
         'protocol': {'run_s': args.run, 'starts': list(STARTS), 'max_pairs': args.max_pairs,
+                     'present_clock': PRESENT_CLOCK_VERSION,
                      'deciding': {metric: rule[0] for metric, rule in DECIDING.items()}},
         'scenarios': [],
     }

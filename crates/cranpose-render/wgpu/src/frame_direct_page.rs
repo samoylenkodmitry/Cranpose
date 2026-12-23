@@ -3,11 +3,12 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use cranpose_ui_graphics::{BlendMode, SubstrateSpec, is_gradient_blur_shader};
+use cranpose_ui_graphics::BlendMode;
 
 use super::{
     AtlasPlacement, BatchedEffect, CompositeSampleMode, CompositeSource, LayerPass, MAX_SUBSTRATES,
-    PendingBackdrop, StageSideRegions, region_tuple, stage_plan::StageLayout,
+    PendingBackdrop, StageSideRegions, region_tuple,
+    stage_plan::{StageLayout, target_blended_gradient_blur_levels},
 };
 use crate::{
     draw_pass::{ResolvedComposite, ResolvedCompositeKind, SourceContent},
@@ -72,21 +73,10 @@ fn target_blended_gradient_blur_member(
     items: &[PendingBackdrop<'_>],
     layout: &StageLayout,
 ) -> bool {
-    let Some(BatchedEffect::Shader(shader)) = items[index].batched else {
-        return false;
-    };
-    let substrates = &layout.substrates[index];
-    is_gradient_blur_shader(shader)
-        && substrates.len() >= 2
-        && substrates.iter().enumerate().all(|(order, planned)| {
-            matches!(planned.spec, SubstrateSpec::Blur { .. })
-                && layout.side[index]
-                    .substrates
-                    .get(order)
-                    .copied()
-                    .flatten()
-                    .is_some()
-        })
+    target_blended_gradient_blur_levels(&items[index]).is_some_and(|levels| {
+        let slots = &layout.side[index].substrates;
+        slots.len() == levels.len() && slots.iter().all(Option::is_some)
+    })
 }
 
 pub(super) fn source_mode(

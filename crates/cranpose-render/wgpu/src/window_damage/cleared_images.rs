@@ -1,17 +1,17 @@
 use super::{
-    COPY_COVERAGE, COPY_ITEMS, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow,
-    Held, Since,
+    COPY_LIMIT, CopyLimit, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow, Held,
+    OwnSake, START_COPY_LIMIT, Since,
 };
 use crate::{draw_pass::op_draw_bounds, scene::DrawOpKind, scenes::SceneView};
 
 // The frames drawn into presentable images whose pixels the renderer does
 // not know: images that come cleared, and the images a swapchain hands out
-// while one may come holding no frame. From the first frame of a page whose
-// draws cover the window more than twice, and from the first frame that
-// changes a small part of such a page, the composition target keeps the
-// frame, draws only what changes, and is copied whole into each image; the
-// first frame that changes most of the window draws straight into its image
-// again and lets the target go.
+// while one may come holding no frame. From the first frame that changes a
+// small part of a page past `COPY_LIMIT`, and from the first frame of a
+// heavier one, the composition target keeps the frame, draws only what
+// changes, and is copied whole into each image; the first frame that changes
+// most of the window draws straight into its image again and lets the target
+// go.
 #[derive(Default)]
 pub(crate) struct ClearedImages {
     /// The frame drawn straight into an image last.
@@ -39,9 +39,9 @@ impl ClearedImages {
     }
 
     /// What `frame`, drawn into the composition target that keeps the frame
-    /// before for these images, changes there; a frame whose draws cover
-    /// less than [`COPY_COVERAGE`] windows costs less drawn whole, unless its
-    /// packet holds the draws of a part of the window only.
+    /// before for these images, changes there; a frame below [`COPY_LIMIT`]
+    /// costs less drawn whole, unless its packet holds the draws of a part of
+    /// the window only.
     pub(crate) fn copied_damage(
         &self,
         damages: &FrameDamages,
@@ -50,6 +50,20 @@ impl ClearedImages {
         pool: &mut DamageRectsPool,
     ) -> Since {
         whole_when_lighter(damages.since(kept, frame, pool), frame, pool)
+    }
+
+    // Whether the composition target keeps a copy of `frame`, which changes
+    // `since` against the frame presented before, for the swapchain images
+    // that may still arrive holding no frame. The copy of a first frame pays
+    // only when the next frames change a part of the window, which that frame
+    // cannot tell: below `START_COPY_LIMIT` the second frame decides, drawn
+    // whole once more.
+    pub(crate) fn unseen_keep_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
+        if since.own_sake == Some(OwnSake::NoFrame) {
+            !START_COPY_LIMIT.exceeds(frame)
+        } else {
+            keeps_copy(since, frame)
+        }
     }
 
     /// Hands the frame just copied into the composition target to the
@@ -74,9 +88,9 @@ impl ClearedImages {
     }
 }
 
-// `since`, or the whole window for a frame whose draws cover less than
-// COPY_COVERAGE windows: it costs less drawn whole than copied, unless its
-// packet holds the draws of a part of the window only.
+// `since`, or the whole window for a frame below COPY_LIMIT: it costs less
+// drawn whole than copied, unless its packet holds the draws of a part of
+// the window only.
 pub(crate) fn whole_when_lighter(
     mut since: Since,
     frame: &FrameWindow<'_>,
@@ -84,7 +98,7 @@ pub(crate) fn whole_when_lighter(
 ) -> Since {
     if matches!(since.damage, Damage::Part(_))
         && frame.packet.culled.is_none()
-        && covers_less(frame)
+        && COPY_LIMIT.exceeds(frame)
     {
         pool.give_damage(std::mem::replace(&mut since.damage, Damage::Full));
     }
@@ -102,43 +116,41 @@ pub(crate) fn whole_when_lighter(
 pub(crate) fn keeps_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
     match &since.damage {
         Damage::Part(_) => true,
-        Damage::Full => since.own_sake.is_some() && !covers_less(frame),
+        Damage::Full => since.own_sake.is_some() && !COPY_LIMIT.exceeds(frame),
         Damage::Skipped => false,
     }
 }
 
-// Whether drawing `frame` whole costs less than keeping a composition copy:
-// fewer than `COPY_ITEMS` draw items and fewer than `COPY_COVERAGE` windows
-// of covered pixels.
-fn covers_less(frame: &FrameWindow<'_>) -> bool {
-    let (width, height) = frame.viewport;
-    let window = DeviceRect {
-        x: 0.0,
-        y: 0.0,
-        width: width as f32,
-        height: height as f32,
-    };
-    let mut budget = WholeBudget {
-        window,
-        scale: frame.packet.root_scale,
-        area_limit: COPY_COVERAGE * window.width * window.height,
-        covered: 0.0,
-        items: 0,
-    };
-    if !budget.layer_fits(frame.packet.root()) {
-        return false;
+impl CopyLimit {
+    // Whether `frame` has fewer draw items and covers fewer pixels.
+    fn exceeds(self, frame: &FrameWindow<'_>) -> bool {
+        let (width, height) = frame.viewport;
+        let window = DeviceRect {
+            x: 0.0,
+            y: 0.0,
+            width: width as f32,
+            height: height as f32,
+        };
+        let mut budget = WholeBudget {
+            window,
+            scale: frame.packet.root_scale,
+            item_limit: self.items,
+            area_limit: self.windows * window.width * window.height,
+            covered: 0.0,
+            items: 0,
+        };
+        budget.layer_fits(frame.packet.root())
+            && frame
+                .packet
+                .overlay()
+                .is_none_or(|overlay| budget.layer_fits(overlay))
     }
-    if let Some(overlay) = frame.packet.overlay()
-        && !budget.layer_fits(overlay)
-    {
-        return false;
-    }
-    true
 }
 
 struct WholeBudget {
     window: DeviceRect,
     scale: f32,
+    item_limit: usize,
     area_limit: f32,
     covered: f32,
     items: usize,
@@ -156,7 +168,7 @@ impl WholeBudget {
             .items
             .saturating_add(layer.draw_ops().len())
             .saturating_add(layer.children().len());
-        if self.items >= COPY_ITEMS {
+        if self.items >= self.item_limit {
             return false;
         }
         for op in layer.draw_ops() {
@@ -171,7 +183,7 @@ impl WholeBudget {
             };
             if extra > 0 {
                 self.items = self.items.saturating_add(extra);
-                if self.items >= COPY_ITEMS {
+                if self.items >= self.item_limit {
                     return false;
                 }
             }
@@ -196,13 +208,13 @@ impl WholeBudget {
             .items
             .saturating_add(layer.draw_ops().len())
             .saturating_add(layer.children().len());
-        if self.items >= COPY_ITEMS {
+        if self.items >= self.item_limit {
             return false;
         }
         for run in layer.runs() {
             let extra = (run.record_count() as usize).saturating_sub(1);
             self.items = self.items.saturating_add(extra);
-            if self.items >= COPY_ITEMS {
+            if self.items >= self.item_limit {
                 return false;
             }
         }
