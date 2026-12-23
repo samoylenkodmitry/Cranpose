@@ -28,13 +28,17 @@ impl DisplayMode {
 
         let display = u32::try_from(monitor.native_id()).ok()?;
         let mode = CGDisplayCopyDisplayMode(display)?;
-        let hertz = CGDisplayMode::refresh_rate(Some(&mode));
+        let width = u32::try_from(CGDisplayMode::pixel_width(Some(&mode))).ok()?;
+        let height = u32::try_from(CGDisplayMode::pixel_height(Some(&mode))).ok()?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the cast saturates, and a rate below zero counts as none"
+        )]
+        let millihertz = (CGDisplayMode::refresh_rate(Some(&mode)) * 1000.0).round() as u32;
         Some(Self {
-            size: PhysicalSize::new(
-                CGDisplayMode::pixel_width(Some(&mode)) as u32,
-                CGDisplayMode::pixel_height(Some(&mode)) as u32,
-            ),
-            refresh_rate_millihertz: NonZeroU32::new((hertz * 1000.0).round() as u32)
+            size: PhysicalSize::new(width, height),
+            refresh_rate_millihertz: NonZeroU32::new(millihertz)
                 .or_else(|| highest_rate_millihertz(display)),
         })
     }
