@@ -23,7 +23,7 @@ use crate::{
         ResolvedComposite, SourceContent,
         pass_segment::{OpsSpan, PassSegmentScratch},
     },
-    effect_renderer::{BlurInput, BlurRegion, EffectReads},
+    effect_renderer::{BlurRegion, EffectReads},
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
     },
@@ -188,14 +188,9 @@ impl BlurBatchScratch {
             };
             let item = &self.group[i];
             let rect = (slot.x, slot.y, item.scratch_size.0, item.scratch_size.1);
-            self.emit.regions.push(BlurRegion {
-                source: item.source_region,
-                scratch: rect,
-                dest: rect,
-                blur: item.blur,
-                read: None,
-                input: BlurInput::Source,
-            });
+            self.emit
+                .regions
+                .push(BlurRegion::alone(item.source_region, rect, rect, item.blur));
             self.emit.chain_members.push((i, rect));
         }
         !self.emit.regions.is_empty()

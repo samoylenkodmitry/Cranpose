@@ -3,6 +3,7 @@ use cranpose_ui_graphics::SubstrateSpec;
 
 use super::{
     BlurSpec,
+    blur_tail::tail_picture_size,
     scratch_targets::{blur_scratch_size, scratch_size_at},
 };
 
@@ -15,18 +16,19 @@ const WIDE_BLUR_BLOCK: u32 = 4;
 const WIDE_BLUR_RATIO: f32 = 4.0;
 
 // What a substrate of a capture takes: its slot in the scratch textures of
-// the side passes, and the picture that the shader reads.
+// the side passes, and the picture that the shader reads. It reads none of a
+// tail.
 #[derive(Clone, Copy)]
 pub(crate) struct SubstrateSizes {
     pub(crate) scratch: (u32, u32),
-    pub(crate) picture: (u32, u32),
+    pub(crate) picture: Option<(u32, u32)>,
 }
 
 impl SubstrateSizes {
     fn equal(size: (u32, u32)) -> Self {
         Self {
             scratch: size,
-            picture: size,
+            picture: Some(size),
         }
     }
 }
@@ -60,13 +62,7 @@ impl<'a> CaptureSubstrates<'a> {
                 radius_px: radius_x.max(radius_y),
                 scratch: blur_scratch_size(radius_x, radius_y, size.0, size.1),
             }),
-            None => specs.iter().find_map(|spec| match *spec {
-                SubstrateSpec::Blur { radius_px } => Some(AveragedBlur {
-                    radius_px,
-                    scratch: substrate_scratch_size(radius_px, size),
-                }),
-                _ => None,
-            }),
+            None => first_blur(specs, size),
         };
         Self {
             specs,
@@ -86,7 +82,7 @@ impl<'a> CaptureSubstrates<'a> {
         let sizes = match spec {
             SubstrateSpec::Mean => SubstrateSizes {
                 scratch: (1, height),
-                picture: (1, 1),
+                picture: Some((1, 1)),
             },
             SubstrateSpec::Average { block } => {
                 SubstrateSizes::equal((width.div_ceil(block).max(1), height.div_ceil(block).max(1)))
@@ -105,12 +101,28 @@ impl<'a> CaptureSubstrates<'a> {
                 let across = scratch.0.div_ceil(WIDE_BLUR_BLOCK);
                 SubstrateSizes {
                     scratch: (across, scratch.1),
-                    picture: (across, scratch.1.div_ceil(WIDE_BLUR_BLOCK)),
+                    picture: Some((across, scratch.1.div_ceil(WIDE_BLUR_BLOCK))),
                 }
             }
+            SubstrateSpec::Tail { radius_px, .. } => SubstrateSizes {
+                scratch: first_blur(self.specs, self.size).map_or((1, 1), |first| {
+                    tail_picture_size(radius_px, first.scratch, width)
+                }),
+                picture: None,
+            },
         };
         (spec, sizes)
     }
+}
+
+fn first_blur(specs: &[SubstrateSpec], size: (u32, u32)) -> Option<AveragedBlur> {
+    specs.iter().find_map(|spec| match *spec {
+        SubstrateSpec::Blur { radius_px } => Some(AveragedBlur {
+            radius_px,
+            scratch: substrate_scratch_size(radius_px, size),
+        }),
+        _ => None,
+    })
 }
 
 // The scratch a substrate blur of `radius_px` runs at: a low-frequency copy

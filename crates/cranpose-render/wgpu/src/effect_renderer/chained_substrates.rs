@@ -1,7 +1,7 @@
-use cranpose_ui_graphics::{MAX_SUBSTRATES, RuntimeShader, SubstrateSpec, TileMode};
+use cranpose_ui_graphics::{MAX_SUBSTRATES, RuntimeShader, SubstrateSpec};
 
 use super::{
-    BlurInput, BlurRegion, BlurSpec, CaptureSubstrates, SubstrateAverage, SubstrateRegion,
+    BlurRegion, BlurTail, CaptureSubstrates, SubstrateAverage, SubstrateBlurs, SubstrateRegion,
     SubstrateRegions,
 };
 
@@ -26,39 +26,32 @@ impl ChainedSubstrates {
         };
         let substrates = CaptureSubstrates::new(shader.substrates(), None, (width, height));
         let source = (0, 0, width, height);
-        for (index, (spec, sizes)) in substrates.iter().enumerate() {
-            let scratch = (0, layout.height, sizes.scratch.0, sizes.scratch.1);
-            let dest = (0, layout.height, sizes.picture.0, sizes.picture.1);
-            layout.regions[index] = Some((
-                0.0,
-                layout.height as f32,
-                sizes.picture.0 as f32,
-                sizes.picture.1 as f32,
-            ));
+        let mut slots = [(0, 0, 0, 0); MAX_SUBSTRATES];
+        let mut tail = None;
+        for ((spec, sizes), slot) in substrates.iter().zip(&mut slots) {
+            *slot = (0, layout.height, sizes.scratch.0, sizes.scratch.1);
             layout.height += sizes.scratch.1;
+            tail = tail.or(BlurTail::new(spec, Some(*slot)));
+        }
+        let mut blurs = SubstrateBlurs::new(source, None, None, tail);
+        for (index, (spec, sizes)) in substrates.iter().enumerate() {
+            let scratch = slots[index];
+            let Some(picture) = sizes.picture else {
+                continue;
+            };
+            let dest = (scratch.0, scratch.1, picture.0, picture.1);
+            layout.regions[index] =
+                Some((dest.0 as f32, dest.1 as f32, dest.2 as f32, dest.3 as f32));
             let average = match spec {
-                SubstrateSpec::Blur { radius_px } | SubstrateSpec::WideBlur { radius_px } => {
-                    let input = match (spec, layout.blurs.first()) {
-                        (SubstrateSpec::WideBlur { .. }, Some(first)) => {
-                            BlurInput::AverageOf(first.scratch)
-                        }
-                        (_, Some(_)) => BlurInput::Source,
-                        (_, None) => {
-                            BlurInput::shared_with(substrates.iter().map(|(spec, _)| spec))
-                        }
-                    };
-                    layout.blurs.push(BlurRegion {
-                        source,
-                        scratch,
-                        dest,
-                        blur: BlurSpec::uniform(radius_px, TileMode::Clamp),
-                        read: None,
-                        input,
-                    });
-                    continue;
-                }
                 SubstrateSpec::Average { block } => SubstrateAverage::Block(block),
                 SubstrateSpec::Mean => SubstrateAverage::Mean,
+                SubstrateSpec::Blur { .. }
+                | SubstrateSpec::WideBlur { .. }
+                | SubstrateSpec::Tail { .. } => {
+                    let all = substrates.iter().map(|(spec, sizes)| (spec, sizes.scratch));
+                    layout.blurs.extend(blurs.next(spec, scratch, picture, all));
+                    continue;
+                }
             };
             layout.averages.push(SubstrateRegion {
                 source,

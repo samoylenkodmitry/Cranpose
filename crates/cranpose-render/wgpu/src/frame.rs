@@ -13,7 +13,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RuntimeShader,
-    ShaderPlaceholder, SubstrateSpec, TileMode, expand_rect,
+    ShaderPlaceholder, SubstrateSpec, expand_rect,
 };
 
 use crate::{
@@ -27,7 +27,7 @@ use crate::{
     effect_renderer::{
         BlurInput, BlurRegion, BlurSpec, CompositeSampleMode, EffectReads,
         EffectScratchTargetProvider, EffectTarget, RoundedCompositeMask, SubstrateAverage,
-        SubstrateRegion, SubstrateRegions, blur_scratch_size,
+        SubstrateBlurs, SubstrateRegion, SubstrateRegions, blur_scratch_size,
     },
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
@@ -1363,7 +1363,8 @@ fn stage_blur_regions(
             dest: scratch,
             blur: *blur,
             read: member_read_texels(&items[index], placement, scale),
-            input: BlurInput::shared_with(view.substrates(index).iter().map(|s| s.spec)),
+            input: BlurInput::shared_with_wide(view.substrates(index).iter().map(|s| s.spec)),
+            tail: None,
         });
     }
     Ok(())
@@ -1407,8 +1408,12 @@ fn stage_substrate_regions(
     for (member, (index, placement)) in view.members.iter().enumerate() {
         let (source_width, source_height) = items[*index].capture_rect.pixel_size();
         let source = (placement.x, placement.y, source_width, source_height);
-        let mut averaged_slot = blurred[member];
+        let read = member_read_texels(&items[*index], *placement, scale);
+        let mut blurs = SubstrateBlurs::new(source, read, blurred[member], view.tail(*index));
         for (order, planned) in view.substrates(*index).iter().enumerate() {
+            if matches!(planned.spec, SubstrateSpec::Tail { .. }) {
+                continue;
+            }
             if ablate {
                 member_regions[member][order] = Some(region_tuple(source));
                 continue;
@@ -1417,7 +1422,6 @@ fn stage_substrate_regions(
             let Some(scratch) = view.side(*index).substrates.get(order).copied().flatten() else {
                 return Err("a substrate outgrew the atlas that held it".into());
             };
-            let read = member_read_texels(&items[*index], *placement, scale);
             let slot = (!keep_in_result)
                 .then_some(planned.atlas_slot)
                 .flatten()
@@ -1443,24 +1447,15 @@ fn stage_substrate_regions(
                     });
                     average_slots.push(slot);
                 }
-                SubstrateSpec::Blur { radius_px } | SubstrateSpec::WideBlur { radius_px } => {
-                    let input = match (planned.spec, averaged_slot) {
-                        (SubstrateSpec::WideBlur { .. }, Some(slot)) => BlurInput::AverageOf(slot),
-                        (_, Some(_)) => BlurInput::Source,
-                        (_, None) => {
-                            BlurInput::shared_with(view.substrates(*index).iter().map(|s| s.spec))
-                        }
-                    };
-                    averaged_slot.get_or_insert(scratch);
-                    regions.push(BlurRegion {
-                        source,
-                        scratch,
-                        dest: (scratch.0, scratch.1, width, height),
-                        blur: BlurSpec::uniform(radius_px, TileMode::Clamp),
-                        read,
-                        input,
-                    });
-                    region_slots.push(slot);
+                SubstrateSpec::Blur { .. }
+                | SubstrateSpec::WideBlur { .. }
+                | SubstrateSpec::Tail { .. } => {
+                    let all = view.substrates(*index).iter();
+                    let all = all.map(|planned| (planned.spec, planned.work_size));
+                    if let Some(region) = blurs.next(planned.spec, scratch, planned.size, all) {
+                        regions.push(region);
+                        region_slots.push(slot);
+                    }
                 }
             }
             member_regions[member][order] = Some(region_tuple(match slot {

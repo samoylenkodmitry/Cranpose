@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 
 use cranpose_core::collections::bounded_lru::BoundedLruCache;
-use cranpose_render_common::geometry::{BLUR_TAP_PAIRS, BlurKernel};
+use cranpose_render_common::geometry::{BlurKernel, KernelCentre};
 use cranpose_ui::Axis;
 use cranpose_ui_graphics::{BlendMode, MAX_SUBSTRATES, RenderEffect, RuntimeShader, TileMode};
 
@@ -28,6 +28,7 @@ mod blit_labels;
 mod blur_draw;
 mod blur_pipelines;
 mod blur_region;
+mod blur_tail;
 mod capture_substrates;
 mod chained_substrates;
 mod composite;
@@ -41,11 +42,13 @@ mod uniform_values;
 mod upload_specs;
 mod warm_up;
 use blur_draw::{
-    BlurDraw, BlurFilter, BlurSource, BlurSourceSet, BlurUniformSpec, PreparedBlurDraw, blur_block,
+    BlurDraw, BlurFilter, BlurSource, BlurSourceSet, BlurUniformSpec, BlurUniforms,
+    PreparedBlurDraw, blur_block,
 };
 use blur_pipelines::BlurPipelines;
 use blur_region::kernel_margin;
-pub(crate) use blur_region::{BlurInput, BlurRegion};
+pub(crate) use blur_region::{BlurInput, BlurRegion, SubstrateBlurs};
+pub(crate) use blur_tail::BlurTail;
 pub(crate) use capture_substrates::CaptureSubstrates;
 use chained_substrates::ChainedSubstrates;
 use glass_interior::GlassInteriorPipeline;
@@ -158,7 +161,7 @@ pub(crate) struct EffectRenderer {
     blur_uniform_bind_group_layout: wgpu::BindGroupLayout,
     blur_prepared_draws: Vec<PreparedBlurDraw>,
     pub(super) shader_prepared_draws: Vec<PreparedShaderDraw>,
-    blur_kernels: RefCell<BoundedLruCache<u32, BlurKernel>>,
+    blur_kernels: RefCell<BoundedLruCache<(u32, KernelCentre), BlurKernel>>,
     offset_shader: SharedShader,
     offset_pipeline: FixedPipeline,
     offset_uniform_bind_group_layout: wgpu::BindGroupLayout,
@@ -190,17 +193,6 @@ pub(crate) struct EffectRenderer {
     pub(crate) debug_blur_pixels: Cell<u64>,
     debug_shader_fallback_draws: Cell<u32>,
     debug_shader_specialized_draws: Cell<u32>,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct BlurUniforms {
-    direction_and_radius: [f32; 4],
-    texture_size_and_tile_mode: [f32; 4],
-    source_region: [f32; 4],
-    dest_region: [f32; 4],
-    pairs: [[f32; 4]; BLUR_TAP_PAIRS],
-    kernel: [f32; 4],
 }
 
 #[repr(C)]
@@ -1171,43 +1163,6 @@ impl EffectRenderer {
         self.blur_prepared_draws = prepared;
     }
 
-    /// The uniforms of one blur pass sampling `sampled`, reading its
-    /// `source` region and writing the `dest` region of the target; the
-    /// radius counts kernel steps, the coarser of a source texel and a
-    /// destination pixel.
-    fn blur_uniforms(
-        &self,
-        axis: Axis,
-        sampled: (u32, u32),
-        source: [f32; 4],
-        dest: [f32; 4],
-        radius: (f32, f32),
-        tile_mode: TileMode,
-    ) -> BlurUniforms {
-        let (direction, kernel_radius) = match axis {
-            Axis::Horizontal => ([1.0, 0.0], radius.0),
-            Axis::Vertical => ([0.0, 1.0], radius.1),
-        };
-        let key = kernel_radius.to_bits();
-        let mut kernels = self.blur_kernels.borrow_mut();
-        let kernel = kernels.find_or_insert_with(key, |_| BlurKernel::of_radius(kernel_radius));
-        BlurUniforms {
-            direction_and_radius: [direction[0], direction[1], radius.0, radius.1],
-            texture_size_and_tile_mode: [
-                sampled.0 as f32,
-                sampled.1 as f32,
-                tile_mode_uniform_value(tile_mode),
-                0.0,
-            ],
-            source_region: source,
-            dest_region: dest,
-            pairs: kernel
-                .pairs
-                .map(|pair| [pair.inner, pair.outer, pair.offset, pair.weight]),
-            kernel: [kernel.pair_count as f32, kernel.total_weight, 0.0, 0.0],
-        }
-    }
-
     /// Blurs `source` into `dest` through `scratch`: a wide blur first
     /// averages each block of source texels into a scratch-size downsample
     /// and runs its horizontal pass over that, so no source texel is skipped;
@@ -1305,7 +1260,7 @@ impl EffectRenderer {
                     radius,
                     tile_mode,
                 },
-                filter: BlurFilter::Kernel,
+                filter: BlurFilter::Kernel(None),
                 scissor: horizontal_scissor,
             }),
         );
@@ -1328,7 +1283,7 @@ impl EffectRenderer {
                     radius,
                     tile_mode,
                 },
-                filter: BlurFilter::Kernel,
+                filter: BlurFilter::Kernel(None),
                 scissor: dest_scissor,
             }),
         );
@@ -1509,13 +1464,13 @@ impl EffectRenderer {
     ) -> impl Iterator<Item = BlurDraw> + 'a {
         let atlas_size = (atlas.width, atlas.height);
         let result_size = (result.width, result.height);
-        let blur_draws = regions.iter().map(move |region| {
+        let blur_draws = regions.iter().flat_map(move |region| {
             let (source, source_region) = region.input();
             let sampled = match source {
                 BlurSource::Primary => atlas_size,
                 BlurSource::Secondary => result_size,
             };
-            BlurDraw {
+            let blur = BlurDraw {
                 source,
                 uniforms: BlurUniformSpec {
                     axis: Axis::Horizontal,
@@ -1525,9 +1480,10 @@ impl EffectRenderer {
                     radius: region.kernel_radius(),
                     tile_mode: region.blur.tile_mode,
                 },
-                filter: BlurFilter::Kernel,
+                filter: BlurFilter::Kernel(None),
                 scissor: Some(region.horizontal_scissor()),
-            }
+            };
+            std::iter::once(blur).chain(region.tail_picture_draw(blur))
         });
         let mean_draws = substrates
             .iter()
@@ -1565,7 +1521,7 @@ impl EffectRenderer {
                 radius: region.kernel_radius(),
                 tile_mode: region.blur.tile_mode,
             },
-            filter: BlurFilter::Kernel,
+            filter: BlurFilter::Kernel(region.tail_read()),
             scissor: Some(region.vertical_scissor()),
         });
         let mean_draws = substrates

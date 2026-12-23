@@ -1,11 +1,10 @@
+use cranpose_render_common::geometry::BLUR_TAP_PAIRS;
+
 use super::BlurUniforms;
 
 #[test]
 fn blur_uniforms_use_vec4_packing_for_gl_backends() {
-    assert_eq!(
-        size_of::<BlurUniforms>(),
-        64 + 16 * super::BLUR_TAP_PAIRS + 16
-    );
+    assert_eq!(size_of::<BlurUniforms>(), 64 + 16 * BLUR_TAP_PAIRS + 32);
     assert_eq!(std::mem::offset_of!(BlurUniforms, direction_and_radius), 0);
     assert_eq!(
         std::mem::offset_of!(BlurUniforms, texture_size_and_tile_mode),
@@ -14,7 +13,11 @@ fn blur_uniforms_use_vec4_packing_for_gl_backends() {
     assert_eq!(std::mem::offset_of!(BlurUniforms, pairs), 64);
     assert_eq!(
         std::mem::offset_of!(BlurUniforms, kernel),
-        64 + 16 * super::BLUR_TAP_PAIRS
+        64 + 16 * BLUR_TAP_PAIRS
+    );
+    assert_eq!(
+        std::mem::offset_of!(BlurUniforms, tail),
+        80 + 16 * BLUR_TAP_PAIRS
     );
 }
 

@@ -41,14 +41,18 @@ pub(super) enum BlurPipeline {
     Mean,
     Downsample { block: u32, tile_mode: usize },
     Kernel { tile_mode: usize },
+    // The two programs of a blur with a tail. Both clamp to the region.
+    KernelWithTail,
+    TailPicture,
 }
 
 impl BlurPipeline {
     /// The tile mode whose blur family this pipeline belongs to: its
-    /// kernel and its downsample of each block. The mean has none.
+    /// kernel and its downsample of each block. The mean and the programs of a
+    /// tail have none.
     pub(super) fn family(self) -> Option<usize> {
         match self {
-            Self::Mean => None,
+            Self::Mean | Self::KernelWithTail | Self::TailPicture => None,
             Self::Downsample { tile_mode, .. } | Self::Kernel { tile_mode } => Some(tile_mode),
         }
     }
@@ -70,6 +74,8 @@ pub(super) struct BlurPipelines {
     kernels: [FixedPipeline; BLUR_TILE_MODES.len()],
     downsamples: [[FixedPipeline; BLUR_DOWNSAMPLE_BLOCKS.len()]; BLUR_TILE_MODES.len()],
     mean: FixedPipeline,
+    kernel_with_tail: FixedPipeline,
+    tail_picture: FixedPipeline,
     // One bit per tile mode whose blur family is queued for warm-up.
     families_queued: Cell<u8>,
     // Paced on WebGL, as runtime shaders are (see `PipelineCompiler::paced`):
@@ -99,6 +105,9 @@ impl BlurPipelines {
                 labels.map(|label| pipeline_cache.fixed_pipeline(surface_format, label))
             }),
             mean: pipeline_cache.fixed_pipeline(surface_format, "effect/mean"),
+            kernel_with_tail: pipeline_cache
+                .fixed_pipeline(surface_format, "effect/blur/clamp/with-tail"),
+            tail_picture: pipeline_cache.fixed_pipeline(surface_format, "effect/blur/tail"),
             families_queued: Cell::new(0),
             compiler,
             pipeline_cache: pipeline_cache.cache.clone(),
@@ -118,6 +127,8 @@ impl BlurPipelines {
     pub(super) fn resource(&self, pipeline: BlurPipeline) -> &FixedPipeline {
         match pipeline {
             BlurPipeline::Mean => &self.mean,
+            BlurPipeline::KernelWithTail => &self.kernel_with_tail,
+            BlurPipeline::TailPicture => &self.tail_picture,
             BlurPipeline::Kernel { tile_mode } => &self.kernels[tile_mode],
             BlurPipeline::Downsample { block, tile_mode } => {
                 let index = BLUR_DOWNSAMPLE_BLOCKS
@@ -134,6 +145,8 @@ impl BlurPipelines {
     pub(super) fn job(&self, device: &wgpu::Device, pipeline: BlurPipeline) -> FixedPipelineJob {
         match pipeline {
             BlurPipeline::Mean => self.mean_job(device),
+            BlurPipeline::KernelWithTail => self.kernel_with_tail_job(device),
+            BlurPipeline::TailPicture => self.tail_picture_job(device),
             BlurPipeline::Kernel { tile_mode } => self.kernel_job(device, tile_mode),
             BlurPipeline::Downsample { block, tile_mode } => {
                 self.downsample_job(device, block, tile_mode)
@@ -181,6 +194,36 @@ impl BlurPipelines {
                 shader: &self.shader,
                 entries: (crate::render::FULLSCREEN_VS, "blur_fs"),
                 constants: &[("BLUR_TILE_MODE", tile_mode as f64)],
+            },
+            self.surface_format,
+            (wgpu::BlendState::REPLACE, None),
+        )
+    }
+
+    fn kernel_with_tail_job(&self, device: &wgpu::Device) -> FixedPipelineJob {
+        fullscreen_pipeline_job(
+            device,
+            self.pipeline_cache.as_ref(),
+            "Blur With Tail Pipeline",
+            ShaderEntry {
+                shader: &self.shader,
+                entries: (crate::render::FULLSCREEN_VS, "blur_fs"),
+                constants: &[("BLUR_TILE_MODE", 0.0), ("BLUR_HAS_TAIL", 1.0)],
+            },
+            self.surface_format,
+            (wgpu::BlendState::REPLACE, None),
+        )
+    }
+
+    fn tail_picture_job(&self, device: &wgpu::Device) -> FixedPipelineJob {
+        fullscreen_pipeline_job(
+            device,
+            self.pipeline_cache.as_ref(),
+            "Blur Tail Pipeline",
+            ShaderEntry {
+                shader: &self.shader,
+                entries: (crate::render::FULLSCREEN_VS, "blur_tail_fs"),
+                constants: &[("BLUR_TILE_MODE", 0.0)],
             },
             self.surface_format,
             (wgpu::BlendState::REPLACE, None),

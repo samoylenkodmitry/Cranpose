@@ -34,6 +34,23 @@ pub enum SubstrateSpec {
         /// Blur radius of the Gaussian, in device pixels.
         radius_px: f32,
     },
+    /// A second Gaussian, far wider than the blurs before it in the list, that
+    /// the renderer mixes into them. The shader reads it in those blurs and gets
+    /// no region of its own for it. The renderer makes it from the averaged
+    /// picture that it keeps for the first blur, in the passes that blur: it
+    /// reads no source texel again and adds no pass. Its kernel ends 32 texels
+    /// of that picture from its middle along x.
+    Tail {
+        /// Blur radius of the Gaussian, in device pixels.
+        radius_px: f32,
+        /// The share of it in the mix with the first blur, from 0 to 1. A blur
+        /// after the first takes the part of the share that its radius has of
+        /// the first one's.
+        share: f32,
+        /// How far each channel of the mix with the first blur moves to the
+        /// second Gaussian where that is lighter, from 0 to 1.
+        lighten: f32,
+    },
 }
 
 impl SubstrateSpec {
@@ -45,6 +62,18 @@ impl SubstrateSpec {
             | (Self::WideBlur { radius_px: a }, Self::WideBlur { radius_px: b }) => {
                 a.to_bits() == b.to_bits()
             }
+            (
+                Self::Tail {
+                    radius_px: a,
+                    share: b,
+                    lighten: c,
+                },
+                Self::Tail {
+                    radius_px: d,
+                    share: e,
+                    lighten: f,
+                },
+            ) => [a, b, c].map(|value| value.to_bits()) == [d, e, f].map(|value| value.to_bits()),
             _ => false,
         }
     }
@@ -64,6 +93,16 @@ impl SubstrateSpec {
             Self::WideBlur { radius_px } => {
                 3u8.hash(state);
                 radius_px.to_bits().hash(state);
+            }
+            Self::Tail {
+                radius_px,
+                share,
+                lighten,
+            } => {
+                4u8.hash(state);
+                [radius_px, share, lighten]
+                    .map(|value| value.to_bits())
+                    .hash(state);
             }
         }
     }

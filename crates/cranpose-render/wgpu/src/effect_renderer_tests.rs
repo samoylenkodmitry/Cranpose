@@ -41,7 +41,7 @@ fn capture_blur_batch(
                     radius: (8.0, 8.0),
                     tile_mode: *mode,
                 },
-                filter: downsample.map_or(BlurFilter::Kernel, BlurFilter::Downsample),
+                filter: downsample.map_or(BlurFilter::Kernel(None), BlurFilter::Downsample),
                 scissor: Some(dest_rect),
             }
         })
@@ -356,19 +356,21 @@ fn cached_blur_kernels_preserve_fractional_radii_axes_and_eviction() {
         ])
     {
         for axis in [Axis::Horizontal, Axis::Vertical] {
-            let uniforms = renderer.blur_uniforms(
+            let uniforms = BlurUniformSpec {
                 axis,
-                (64, 32),
-                region_uniform((3, 5, 17, 19)),
-                region_uniform((7, 11, 17, 19)),
+                sampled: (64, 32),
+                source: region_uniform((3, 5, 17, 19)),
+                dest: region_uniform((7, 11, 17, 19)),
                 radius,
-                TileMode::Mirror,
-            );
-            let expected = BlurKernel::of_radius(if axis.is_horizontal() {
+                tile_mode: TileMode::Mirror,
+            }
+            .uniforms(&renderer, KernelCentre::Texel, None);
+            let radius_px = if axis.is_horizontal() {
                 radius.0
             } else {
                 radius.1
-            });
+            };
+            let expected = BlurKernel::of_radius(radius_px, KernelCentre::Texel);
             assert_eq!(
                 uniforms.pairs,
                 expected

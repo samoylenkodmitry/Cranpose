@@ -5,7 +5,7 @@
 //! for edge-to-edge system-bar treatments where content should move smoothly
 //! from sharp to fully frosted without a visible material boundary.
 
-use crate::{RenderEffect, RuntimeShader, SubstrateSpec};
+use crate::{MAX_SUBSTRATES, RenderEffect, RuntimeShader, SubstrateSpec};
 
 /// Axis and direction used to interpolate the blur radius.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -36,9 +36,25 @@ impl GradientBlurDirection {
     }
 }
 
+/// A second blur, far wider than the first, mixed into a gradient blur. Bright
+/// and dark areas of the content then glow through the frost far past its own
+/// radius, as they do under an iOS bar. The renderer mixes it into the blurred
+/// levels where it makes them, at their small size ([`SubstrateSpec::Tail`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientBlurTail {
+    /// The radius of the second blur as a multiple of the wide radius.
+    pub radius_scale: f32,
+    /// The share of the second blur in the wide level, from 0 to 1. The half
+    /// level has half of it.
+    pub share: f32,
+    /// How far each channel of the wide level moves to the second blur where
+    /// that is lighter, from 0 to 1.
+    pub lighten: f32,
+}
+
 /// The blur levels a gradient blur blends between to realise the radius
 /// each fragment asks for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum GradientBlurLevels {
     /// The wide radius and its half and quarter: each row reads close to a
     /// Gaussian blur at its own radius.
@@ -48,12 +64,27 @@ pub enum GradientBlurLevels {
     /// blends the sharp content with the half level, so fine detail shows
     /// through the blur as it does under the iOS scroll edge effect. The
     /// renderer blurs one level fewer.
-    SharpAndHalf,
+    SharpAndHalf {
+        /// The wider blur mixed into these levels.
+        tail: Option<GradientBlurTail>,
+    },
     /// The wide radius alone: a row blends the sharp content with the wide
     /// level by the share its radius has of the wide one. Every detail of the
     /// content shows through that share alike, as it does near the inner edge
     /// of the frost under an iOS bar. The renderer blurs one level.
-    SharpAndWide,
+    SharpAndWide {
+        /// The wider blur mixed into the wide level.
+        tail: Option<GradientBlurTail>,
+    },
+}
+
+impl GradientBlurLevels {
+    fn tail(self) -> Option<GradientBlurTail> {
+        match self {
+            Self::Gaussian => None,
+            Self::SharpAndHalf { tail } | Self::SharpAndWide { tail } => tail,
+        }
+    }
 }
 
 /// How a gradient blur moves from its start radius to its end radius. The
@@ -113,23 +144,29 @@ fn build_gradient_blur_shader(
     shader.set_float(3, profile.ramp_start);
     shader.set_float(4, profile.ramp_end.max(profile.ramp_start + f32::EPSILON));
     let wide_radius_px = start_radius_px.max(end_radius_px);
+    // The tail repeats the last row past this padding.
     shader.set_device_input_padding(wide_radius_px.ceil());
     shader.set_batched_source(true);
     // The renderer blurs the capture by each level's share of the wide
-    // radius, widest first.
+    // radius, widest first, and the tail last.
     let level = |share: f32| SubstrateSpec::Blur {
         radius_px: wide_radius_px * share,
     };
+    let mut substrates = arrayvec::ArrayVec::<SubstrateSpec, MAX_SUBSTRATES>::new();
+    substrates.push(level(1.0));
     match profile.levels {
-        GradientBlurLevels::Gaussian => {
-            shader.set_substrates(&[level(1.0), level(0.5), level(0.25)]);
-        }
-        GradientBlurLevels::SharpAndHalf => shader.set_substrates(&[level(1.0), level(0.5)]),
-        GradientBlurLevels::SharpAndWide => {
-            shader.set_substrates(&[level(1.0)]);
-            shader.set_override("SHARP_AND_WIDE", 1.0);
-        }
+        GradientBlurLevels::Gaussian => substrates.extend([level(0.5), level(0.25)]),
+        GradientBlurLevels::SharpAndHalf { .. } => substrates.push(level(0.5)),
+        GradientBlurLevels::SharpAndWide { .. } => shader.set_override("SHARP_AND_WIDE", 1.0),
     }
+    if let Some(tail) = profile.levels.tail() {
+        substrates.push(SubstrateSpec::Tail {
+            radius_px: wide_radius_px * tail.radius_scale,
+            share: tail.share,
+            lighten: tail.lighten,
+        });
+    }
+    shader.set_substrates(&substrates);
     shader
 }
 

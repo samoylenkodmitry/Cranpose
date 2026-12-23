@@ -284,7 +284,13 @@ fn strip_and_projective_vertex_entries_reach_no_overrides_and_fragments_match() 
             &["BLIT_UNMASKED_NEAREST"],
         ),
         ("BLUR", wgsl::BLUR_WGSL, "fullscreen_vs", &[]),
-        ("BLUR", wgsl::BLUR_WGSL, "blur_fs", &["BLUR_TILE_MODE"]),
+        (
+            "BLUR",
+            wgsl::BLUR_WGSL,
+            "blur_fs",
+            &["BLUR_HAS_TAIL", "BLUR_TILE_MODE"],
+        ),
+        ("BLUR", wgsl::BLUR_WGSL, "blur_tail_fs", &["BLUR_TILE_MODE"]),
         ("BLUR", wgsl::BLUR_WGSL, "blur_mean_fs", &[]),
         (
             "BLUR",

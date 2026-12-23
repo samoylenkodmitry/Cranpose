@@ -5,7 +5,8 @@ struct BlurUniforms {
     source_region: vec4<f32>,             // x, y, width, height in source texels; zero = whole
     dest_region: vec4<f32>,               // x, y, width, height in destination pixels; zero = whole
     pairs: array<vec4<f32>, 16>,
-    kernel: vec4<f32>,
+    kernel: vec4<f32>,                    // pairs, total weight, the tail's share and lightening
+    tail: vec4<f32>,                      // x, y, width, height of the tail's picture in source texels
 }
 
 @group(0) @binding(0) var input_texture: texture_2d<f32>;
@@ -17,6 +18,9 @@ struct BlurUniforms {
 override BLUR_BLOCK: i32 = 2;
 
 override BLUR_TILE_MODE: u32 = 0u;
+
+// Whether the vertical pass mixes the tail's picture into the blur.
+override BLUR_HAS_TAIL: bool = false;
 
 fn inside_unit_bounds(uv: vec2<f32>) -> f32 {
     let inside = uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0;
@@ -216,5 +220,65 @@ fn blur_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     if (pair_count > 13) { color = color + kernel_pair(frame, axis, blur.pairs[13], 27.0); }
     if (pair_count > 14) { color = color + kernel_pair(frame, axis, blur.pairs[14], 29.0); }
     if (pair_count > 15) { color = color + kernel_pair(frame, axis, blur.pairs[15], 31.0); }
-    return color / max(blur.kernel.y, 0.00001);
+    color = color / max(blur.kernel.y, 0.00001);
+    if (BLUR_HAS_TAIL) {
+        return with_tail(color, frame.local);
+    }
+    return color;
+}
+
+// The tail of a blur: a second blur, far wider, whose picture has a pixel for a
+// block of texels that is even on both axes. The horizontal pass draws the
+// picture: the kernel along x from between two texels, and along y the average
+// of the block, two rows a fetch. A row past the region has no share in it.
+@fragment
+fn blur_tail_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    let frame = kernel_frame(input);
+    let rows = blur.source_region.w / blur.dest_region.w;
+    let below = (1.0 - frame.local.y) * blur.source_region.w;
+    let pair_count = i32(blur.kernel.x);
+    var color = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var y = 1.0 - 0.5 * rows; y < 0.5 * rows; y += 2.0) {
+        let inside = clamp(0.5 * (below - y + 1.0), 0.0, 1.0);
+        var row = kernel_tap(frame, vec2<f32>(0.0, y));
+        for (var pair = 0; pair < pair_count; pair += 1) {
+            let tap = blur.pairs[pair];
+            row += (kernel_tap(frame, vec2<f32>(-tap.z, y)) + kernel_tap(frame, vec2<f32>(tap.z, y))) * tap.w;
+        }
+        color += row * inside;
+        total += inside;
+    }
+    return color / (max(total, 0.00001) * max(blur.kernel.y, 0.00001));
+}
+
+// The weights of two rows of the tail's picture, `distance` rows from the
+// fragment: a bell that ends three rows away, times the part of each row that
+// lies inside the picture.
+fn tail_weights(rows: vec2<f32>, distance: vec2<f32>) -> vec2<f32> {
+    let bell = max(1.0 - distance * distance / 9.0, vec2<f32>(0.0));
+    return bell * bell * clamp(min(rows + 1.0, blur.tail.w - rows), vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
+// `color` with the tail at the place `local` of the region mixed in: six rows of
+// its picture, two a fetch.
+fn with_tail(color: vec4<f32>, local: vec2<f32>) -> vec4<f32> {
+    let texture_size = max(blur.texture_size_and_tile_mode.xy, vec2<f32>(1.0, 1.0));
+    let place = local * blur.tail.zw;
+    let x = clamp(place.x, 0.5, ceil(blur.tail.z) - 0.5);
+    let first = floor(place.y + 0.5) - 3.0;
+    var tail = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var pair = 0; pair < 3; pair += 1) {
+        let rows = first + 2.0 * f32(pair) + vec2<f32>(0.0, 1.0);
+        let weights = tail_weights(rows, rows + 0.5 - place.y);
+        let weight = weights.x + weights.y;
+        let y = rows.x + 0.5 + weights.y / max(weight, 0.00001);
+        let uv = (blur.tail.xy + vec2<f32>(x, y)) / texture_size;
+        tail += textureSampleLevel(input_texture, input_sampler, uv, 0.0) * weight;
+        total += weight;
+    }
+    tail = tail / max(total, 0.00001);
+    let mixed = mix(color, tail, blur.kernel.z);
+    return mix(mixed, max(mixed, tail), blur.kernel.w);
 }

@@ -277,6 +277,18 @@ impl ShaderModuleBundle {
             &[],
             &["fullscreen_vs", "blur_mean_fs"],
         );
+        self.add_specialized_entries(
+            "BLUR_TAIL",
+            framework_shaders::BLUR_WGSL,
+            &[("BLUR_TILE_MODE", 0.0)],
+            &["fullscreen_vs", "blur_tail_fs"],
+        );
+        self.add_specialized_entries(
+            "BLUR_KERNEL_WITH_TAIL",
+            framework_shaders::BLUR_WGSL,
+            &[("BLUR_TILE_MODE", 0.0), ("BLUR_HAS_TAIL", 1.0)],
+            &["fullscreen_vs", "blur_fs"],
+        );
         for tile_mode in 0..4u32 {
             self.add_specialized_entries(
                 format!("BLUR_KERNEL_{tile_mode}"),

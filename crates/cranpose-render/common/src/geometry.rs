@@ -42,7 +42,9 @@ pub fn effect_blur_block(effect: &RenderEffect) -> u32 {
                 SubstrateSpec::Blur { radius_px } | SubstrateSpec::WideBlur { radius_px } => {
                     substrate_scratch_block(*radius_px)
                 }
-                SubstrateSpec::Average { .. } | SubstrateSpec::Mean => 1,
+                SubstrateSpec::Average { .. }
+                | SubstrateSpec::Mean
+                | SubstrateSpec::Tail { .. } => 1,
             })
             .max()
             .unwrap_or(1),
@@ -185,6 +187,17 @@ pub struct BlurTapPair {
     pub weight: f32,
 }
 
+/// Where a pixel of a blur pass stands on the texels that the pass reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KernelCentre {
+    /// On the centre of a texel.
+    Texel,
+    /// Between two texels, as in a pass whose pixels stand for an even number of
+    /// texels each. The fetch in the middle takes half of either. A pass that
+    /// drops the taps outside its region needs its pixels on texels.
+    Corner,
+}
+
 /// The separable Gaussian kernel of a blur of `radius` source texels as the
 /// blur pass samples it: `pair_count` pairs on each side, `total_weight` the
 /// kernel's sum with the centre tap's one, computed once per draw.
@@ -201,7 +214,7 @@ pub struct BlurKernel {
 impl BlurKernel {
     /// The kernel of a blur of `radius` texels: sigma is half the radius,
     /// the taps on one side its ceiling, at most `BLUR_MAX_TAPS`.
-    pub fn of_radius(radius: f32) -> Self {
+    pub fn of_radius(radius: f32, centre: KernelCentre) -> Self {
         let radius = radius.max(0.0);
         let sigma = (radius * 0.5).max(0.001);
         let tap_count = (radius.ceil() as u32).min(BLUR_MAX_TAPS);
@@ -209,11 +222,15 @@ impl BlurKernel {
         let mut pairs = [BlurTapPair::default(); BLUR_TAP_PAIRS];
         let mut total_weight = 1.0f32;
         let mut pair_count = 0;
-        for i in (1..=tap_count).step_by(2) {
-            let fi = i as f32;
+        let (first, mut taken) = match centre {
+            KernelCentre::Texel => (1.0, 0.0),
+            KernelCentre::Corner => (0.5, 0.5),
+        };
+        for i in (0..tap_count).step_by(2) {
+            let fi = first + i as f32;
             let fj = fi + 1.0;
-            let inner = (-(fi * fi) * inv_2sigma2).exp();
-            let outer = if i < tap_count {
+            let inner = ((-(fi * fi) * inv_2sigma2).exp() - std::mem::take(&mut taken)).max(0.0);
+            let outer = if i + 1 < tap_count {
                 (-(fj * fj) * inv_2sigma2).exp()
             } else {
                 0.0

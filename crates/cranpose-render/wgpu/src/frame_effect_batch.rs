@@ -23,7 +23,7 @@ use super::{
 use crate::{
     draw_pass::SourceContent,
     effect_renderer::{
-        AtlasBlurOutput, AtlasSideWork, BlurInput, BlurRegion, BlurSpec, CompositeSampleMode,
+        AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode,
         blur_scratch_size,
     },
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, copy_compatible},
@@ -500,19 +500,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 continue;
             };
             let item = &ctx.group[i];
-            emit.regions.push(BlurRegion {
-                source: item.source_region,
-                scratch: (s_slot.x, s_slot.y, item.scratch_size.0, item.scratch_size.1),
-                dest: (
+            emit.regions.push(BlurRegion::alone(
+                item.source_region,
+                (s_slot.x, s_slot.y, item.scratch_size.0, item.scratch_size.1),
+                (
                     dest_slot.x,
                     dest_slot.y,
                     item.surface_size.0,
                     item.surface_size.1,
                 ),
-                blur: item.blur,
-                read: None,
-                input: BlurInput::Source,
-            });
+                item.blur,
+            ));
             emit.pure_members.push((i, cache, dest_slot));
         }
         if emit.regions.is_empty() {

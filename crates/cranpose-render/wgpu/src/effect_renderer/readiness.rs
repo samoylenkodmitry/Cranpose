@@ -204,6 +204,10 @@ impl EffectRenderer {
                 let kernel = BlurPipeline::Kernel { tile_mode: clamp };
                 self.blur_pipeline_ready(device, kernel, missing)
             }
+            SubstrateSpec::Tail { .. } => {
+                let picture = self.blur_pipeline_ready(device, BlurPipeline::TailPicture, missing);
+                self.blur_pipeline_ready(device, BlurPipeline::KernelWithTail, missing) & picture
+            }
         }
     }
 

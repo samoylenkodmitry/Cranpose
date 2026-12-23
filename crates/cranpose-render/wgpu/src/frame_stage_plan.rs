@@ -21,7 +21,7 @@ use super::{
 use crate::{
     capture_hash::{hash_capture_composites, hash_capture_ops},
     draw_pass::ResolvedComposite,
-    effect_renderer::CaptureSubstrates,
+    effect_renderer::{BlurTail, CaptureSubstrates},
     offscreen::OffscreenTarget,
 };
 
@@ -148,6 +148,15 @@ impl AtlasView<'_> {
     pub(super) fn side(&self, index: usize) -> &SideSlots {
         &self.layout.side[index]
     }
+
+    // The tail that the blurs of item `index` mix in.
+    pub(super) fn tail(&self, index: usize) -> Option<BlurTail> {
+        let slots = &self.side(index).substrates;
+        self.substrates(index)
+            .iter()
+            .zip(slots)
+            .find_map(|(planned, slot)| BlurTail::new(planned.spec, *slot))
+    }
 }
 
 #[derive(Default)]
@@ -197,6 +206,16 @@ impl StageLayout {
                 SubstrateSpec::WideBlur { radius_px } => {
                     3u8.hash(&mut hasher);
                     radius_px.to_bits().hash(&mut hasher);
+                }
+                SubstrateSpec::Tail {
+                    radius_px,
+                    share,
+                    lighten,
+                } => {
+                    4u8.hash(&mut hasher);
+                    [radius_px, share, lighten]
+                        .map(f32::to_bits)
+                        .hash(&mut hasher);
                 }
             }
             planned.size.hash(&mut hasher);
@@ -337,7 +356,9 @@ pub(super) fn target_blended_gradient_blur_levels<'a>(
         && levels.iter().all(|spec| {
             matches!(
                 spec,
-                SubstrateSpec::Blur { .. } | SubstrateSpec::WideBlur { .. }
+                SubstrateSpec::Blur { .. }
+                    | SubstrateSpec::WideBlur { .. }
+                    | SubstrateSpec::Tail { .. }
             )
         }))
     .then_some(levels)
@@ -460,8 +481,8 @@ impl StagePlanScratch {
             for (spec, sizes) in
                 CaptureSubstrates::new(batched.substrates(), before, capture).iter()
             {
-                let size = sizes.picture;
-                let atlas_slot = if in_atlas {
+                let size = sizes.picture.unwrap_or(sizes.scratch);
+                let atlas_slot = if in_atlas && sizes.picture.is_some() {
                     let Some(slot) = self
                         .packer
                         .place_from(placement.atlas, size.0, size.1)

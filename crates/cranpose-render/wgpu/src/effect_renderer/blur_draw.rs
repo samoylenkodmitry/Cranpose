@@ -1,7 +1,8 @@
+use cranpose_render_common::geometry::{BLUR_TAP_PAIRS, BlurKernel, KernelCentre};
 use cranpose_ui::Axis;
 use cranpose_ui_graphics::TileMode;
 
-use super::{BlurUniforms, EffectRenderer, blur_pipelines::BlurPipeline, tile_mode_uniform_value};
+use super::{EffectRenderer, blur_pipelines::BlurPipeline, tile_mode_uniform_value};
 use crate::{frame_graph::UniformUpload, offscreen::OffscreenTarget};
 
 /// The block of source texels one pixel of a blur's scratch stands for: one
@@ -64,29 +65,93 @@ pub(super) struct BlurUniformSpec {
 
 #[derive(Clone, Copy)]
 pub(super) enum BlurFilter {
-    Kernel,
+    // The kernel, with the picture of the tail that it mixes in.
+    Kernel(Option<TailRead>),
+    TailPicture,
     Downsample(u32),
     Mean,
 }
 
+// Where the vertical pass reads the picture of a tail, and the tail's share and
+// lightening.
+#[derive(Clone, Copy)]
+pub(super) struct TailRead {
+    pub(super) region: [f32; 4],
+    pub(super) mix: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct BlurUniforms {
+    pub(super) direction_and_radius: [f32; 4],
+    pub(super) texture_size_and_tile_mode: [f32; 4],
+    pub(super) source_region: [f32; 4],
+    pub(super) dest_region: [f32; 4],
+    pub(super) pairs: [[f32; 4]; BLUR_TAP_PAIRS],
+    pub(super) kernel: [f32; 4],
+    pub(super) tail: [f32; 4],
+}
+
+impl BlurUniformSpec {
+    // The uniforms of one blur pass that samples `sampled`, reads its `source`
+    // region and writes the `dest` region of the target. The radius counts
+    // texels of the source.
+    pub(super) fn uniforms(
+        &self,
+        renderer: &EffectRenderer,
+        centre: KernelCentre,
+        tail: Option<TailRead>,
+    ) -> BlurUniforms {
+        let (direction, kernel_radius) = match self.axis {
+            Axis::Horizontal => ([1.0, 0.0], self.radius.0),
+            Axis::Vertical => ([0.0, 1.0], self.radius.1),
+        };
+        let key = (kernel_radius.to_bits(), centre);
+        let mut kernels = renderer.blur_kernels.borrow_mut();
+        let kernel =
+            kernels.find_or_insert_with(key, |_| BlurKernel::of_radius(kernel_radius, centre));
+        let [share, lighten] = tail.map_or([0.0; 2], |tail| tail.mix);
+        BlurUniforms {
+            direction_and_radius: [direction[0], direction[1], self.radius.0, self.radius.1],
+            texture_size_and_tile_mode: [
+                self.sampled.0 as f32,
+                self.sampled.1 as f32,
+                tile_mode_uniform_value(self.tile_mode),
+                0.0,
+            ],
+            source_region: self.source,
+            dest_region: self.dest,
+            pairs: kernel
+                .pairs
+                .map(|pair| [pair.inner, pair.outer, pair.offset, pair.weight]),
+            kernel: [
+                kernel.pair_count as f32,
+                kernel.total_weight,
+                share,
+                lighten,
+            ],
+            tail: tail.map_or([0.0; 4], |tail| tail.region),
+        }
+    }
+}
+
 impl BlurDraw {
     pub(super) fn uniforms(&self, renderer: &EffectRenderer) -> BlurUniforms {
-        let spec = self.uniforms;
-        renderer.blur_uniforms(
-            spec.axis,
-            spec.sampled,
-            spec.source,
-            spec.dest,
-            spec.radius,
-            spec.tile_mode,
-        )
+        let (centre, tail) = match self.filter {
+            BlurFilter::Kernel(tail) => (KernelCentre::Texel, tail),
+            BlurFilter::TailPicture => (KernelCentre::Corner, None),
+            BlurFilter::Downsample(_) | BlurFilter::Mean => (KernelCentre::Texel, None),
+        };
+        self.uniforms.uniforms(renderer, centre, tail)
     }
 
     pub(super) fn pipeline(&self) -> BlurPipeline {
         let tile_mode = tile_mode_uniform_value(self.uniforms.tile_mode) as usize;
         match self.filter {
             BlurFilter::Downsample(block) => BlurPipeline::Downsample { block, tile_mode },
-            BlurFilter::Kernel => BlurPipeline::Kernel { tile_mode },
+            BlurFilter::Kernel(None) => BlurPipeline::Kernel { tile_mode },
+            BlurFilter::Kernel(Some(_)) => BlurPipeline::KernelWithTail,
+            BlurFilter::TailPicture => BlurPipeline::TailPicture,
             BlurFilter::Mean => BlurPipeline::Mean,
         }
     }

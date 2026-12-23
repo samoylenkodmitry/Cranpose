@@ -163,7 +163,7 @@ fn sharp_and_half_levels_keep_fine_detail_below_half_the_radius() {
     };
     let [gaussian, sharp_and_half] = blurred([
         (0.1, levels(GradientBlurLevels::Gaussian)),
-        (0.1, levels(GradientBlurLevels::SharpAndHalf)),
+        (0.1, levels(GradientBlurLevels::SharpAndHalf { tail: None })),
     ]);
     assert!(
         rows(&gaussian, UPPER_HALF) == rows(&sharp_and_half, UPPER_HALF),
@@ -185,7 +185,7 @@ fn sharp_and_wide_levels_let_every_detail_through_by_one_share() {
     // The ramp ends halfway, so the lower half holds the end radius.
     let profile = GradientBlurProfile {
         ramp_end: 0.5,
-        levels: GradientBlurLevels::SharpAndWide,
+        levels: GradientBlurLevels::SharpAndWide { tail: None },
         ..GradientBlurProfile::GAUSSIAN
     };
     let lower_half = 98..163;
@@ -257,7 +257,7 @@ fn gradient_blur_dim_matches_separate_black_overlay() {
     let profile = GradientBlurProfile {
         ramp_start: 0.25,
         ramp_end: 1.0,
-        levels: GradientBlurLevels::SharpAndHalf,
+        levels: GradientBlurLevels::SharpAndHalf { tail: None },
     };
     let bounds = Rect {
         x: 0.0,
