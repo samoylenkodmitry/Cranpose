@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# ledger_ab.sh follows the run that it started, among others that start at the
+# same time, and prints that run's table.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work_dir="$(mktemp -d)"
+trap 'rm -r -- "$work_dir"' EXIT
+mkdir "$work_dir/bin"
+# A GitHub that knows the commits in $FAKE/pushed and whose run ends as
+# $FAKE/verdict says.
+cat > "$work_dir/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE/calls"
+case "$1 $2" in
+"api --silent") grep -qx "${3##*/}" "$FAKE/pushed" ;;
+"workflow run") echo "https://github.com/owner/repo/actions/runs/4711" ;;
+"run watch") exit "$(cat "$FAKE/verdict")" ;;
+"run view") echo "the build broke" ;;
+"run download") echo "table of $3" > "$7/table.txt" ;;
+esac
+GH
+chmod +x "$work_dir/bin/gh"
+export FAKE="$work_dir" PATH="$work_dir/bin:$PATH"
+head="$(git -C "$HERE" rev-parse HEAD)"
+
+failures=0
+# expect DESCRIPTION STATUS PATTERN ARG...
+expect() {
+    local description=$1 status=$2 pattern=$3 output actual=0
+    shift 3
+    : > "$work_dir/calls"
+    output=$("$HERE/ledger_ab.sh" "$@" 2>&1) || actual=$?
+    if [ "$actual" -eq "$status" ] && grep -q -- "$pattern" <<< "$output"; then
+        echo "ok: $description"
+    else
+        echo "FAIL: $description (exit $actual): $output" >&2
+        failures=$((failures + 1))
+    fi
+}
+
+echo "$head" > "$work_dir/pushed"
+echo 0 > "$work_dir/verdict"
+expect "the table of the started run is printed" 0 "^table of 4711$" HEAD "$head" feed ticker
+if ! grep -qx "workflow run ledger-ab.yml --ref main -f base=$head -f head=$head -f rows=feed ticker" "$work_dir/calls"; then
+    echo "FAIL: the run gets the commits and the rows: $(cat "$work_dir/calls")" >&2
+    failures=$((failures + 1))
+fi
+echo 1 > "$work_dir/verdict"
+expect "a run that fails shows its log" 1 "the build broke" HEAD HEAD
+: > "$work_dir/pushed"
+expect "a commit that GitHub does not have starts no run" 1 "push it first" HEAD HEAD
+if grep -q "workflow run" "$work_dir/calls"; then
+    echo "FAIL: a run started for a commit that is not on GitHub" >&2
+    failures=$((failures + 1))
+fi
+expect "a wrong name is refused" 1 "no commit nowhere here" HEAD nowhere
+
+exit "$((failures > 0))"

@@ -45,9 +45,9 @@ const LIFT_SCALE: f32 = 1.15;
 const MENU_GAP: f32 = 16.0;
 const PREVIEW_RADIUS: f32 = 32.0;
 // The light backdrop reads 30 levels darker at the preview's edge and still
-// 7 levels darker 27 points out.
-const SHADOW_RADIUS: f32 = 36.0;
-const SHADOW_ALPHA: f32 = 0.29;
+// 7 levels darker 27 points out: a Gaussian of a sigma of 22.4 points.
+const SHADOW_RADIUS: f32 = 41.0;
+const SHADOW_ALPHA: f32 = 0.3;
 const LIFT_STIFFNESS: f32 = 300.0;
 // The preview settles back within the menu's own close, which takes 205 ms.
 const CLOSE_MS: u64 = 260;
