@@ -10,7 +10,7 @@ use cranpose_foundation::{
 };
 
 use crate::{
-    modifier::{collect_modifier_slices, collect_semantics_from_chain},
+    modifier::collect_modifier_slices,
     text::{SpanStyle, TextStyle, TextUnit},
     text_field_modifier_node::{TextFieldElement, TextFieldModifierNode},
 };
@@ -79,7 +79,10 @@ fn text_field_semantics_expose_editable_selection_state() {
     with_test_runtime(|| {
         let state = TextFieldState::with_selection("Hello World", TextRange::new(1, 5));
         let chain = focused_text_field_chain(state, TextStyle::default());
-        let semantics = collect_semantics_from_chain(&chain).expect("text field semantics");
+        let semantics = chain
+            .semantics_sources()
+            .configuration()
+            .expect("text field semantics");
 
         assert_eq!(
             semantics.content_description.as_deref(),
@@ -98,12 +101,16 @@ fn text_field_semantics_publish_line_limits_independently_of_content() {
             let single = focused_single_line_chain(TextFieldState::new(text), TextStyle::default());
             let multi = focused_text_field_chain(TextFieldState::new(text), TextStyle::default());
             assert!(
-                !collect_semantics_from_chain(&single)
+                !single
+                    .semantics_sources()
+                    .configuration()
                     .expect("single-line semantics")
                     .multiline
             );
             assert!(
-                collect_semantics_from_chain(&multi)
+                multi
+                    .semantics_sources()
+                    .configuration()
                     .expect("multiline semantics")
                     .multiline
             );
@@ -644,7 +651,10 @@ fn a_reader_can_hand_a_text_field_its_text() {
     with_test_runtime(|| {
         let state = TextFieldState::new("Hello");
         let chain = focused_text_field_chain(state, TextStyle::default());
-        let semantics = collect_semantics_from_chain(&chain).expect("text field semantics");
+        let semantics = chain
+            .semantics_sources()
+            .configuration()
+            .expect("text field semantics");
 
         let set_text = semantics
             .set_text

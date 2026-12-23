@@ -115,18 +115,15 @@ fn measure_once(
     node_id: NodeId,
     constraints: Constraints,
 ) -> MeasureResult {
-    let applier_host = ApplierHandle::new(std::mem::take(applier));
-    let result = measure_subcompose_with(
-        &applier_host,
-        handle,
-        node_id,
-        constraints,
-        Box::new(|child_id, _constraints| SubcomposePlaceable::value(0.0, 0.0, child_id)),
-    );
-    *applier = applier_host
-        .try_into_inner()
-        .unwrap_or_else(|(_, error)| panic!("applier disposal failed: {error}"));
-    result
+    crate::hosted_applier::hosted(applier, |applier_host| {
+        measure_subcompose_with(
+            applier_host,
+            handle,
+            node_id,
+            constraints,
+            Box::new(|child_id, _constraints| SubcomposePlaceable::value(0.0, 0.0, child_id)),
+        )
+    })
 }
 
 #[test]
@@ -489,17 +486,18 @@ fn subcompose_scope_layout_uses_retained_placement_scratch() {
 }
 
 #[test]
-fn semantics_configuration_reads_the_live_modifier_chain() {
+fn semantics_sources_read_the_live_modifier_chain() {
     let _app_context = crate::render_state::app_context_test_scope();
     let policy: Rc<MeasurePolicy> = Rc::new(|scope, _| scope.layout(0.0, 0.0, Vec::new()));
     let node = SubcomposeLayoutNode::new(Modifier::empty(), Rc::clone(&policy));
-    assert_eq!(node.semantics_configuration(), None);
+    assert_eq!(node.semantics_sources().configuration(), None);
 
     let described =
         SubcomposeLayoutNode::new(Modifier::empty().content_description("Feed"), policy);
     assert_eq!(
         described
-            .semantics_configuration()
+            .semantics_sources()
+            .configuration()
             .and_then(|config| config.content_description)
             .as_deref(),
         Some("Feed")

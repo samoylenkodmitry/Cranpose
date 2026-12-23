@@ -7,27 +7,23 @@ use cranpose_ui::{
 
 use super::{assert_matches_rebuild, first_difference};
 
-fn labelled_leaf(applier: &mut MemoryApplier, label: &str) -> NodeId {
-    let node = applier.create(Box::new(LayoutNode::new(
+fn labelled_leaf(applier: &ApplierHandle<MemoryApplier>, label: &str) -> NodeId {
+    let node = applier.borrow().create(Box::new(LayoutNode::new(
         Modifier::empty().content_description(label),
         Rc::new(LeafMeasurePolicy::new(Size::new(10.0, 10.0))),
     )));
-    let handle = ApplierHandle::new(std::mem::take(applier));
-    let measured = cranpose_ui::measure_layout(&handle, node, Size::new(100.0, 100.0));
-    *applier = handle
-        .try_into_inner()
-        .unwrap_or_else(|(_, err)| panic!("standalone applier disposal failed: {err}"));
+    let measured = cranpose_ui::measure_layout(applier, node, Size::new(100.0, 100.0));
     measured.map_or_else(|err| panic!("the leaf lays out: {err}"), |_| node)
 }
 
 #[test]
 fn a_tree_that_says_what_a_rebuild_does_passes() {
     AppContext::new().enter(|| {
-        let mut applier = MemoryApplier::new();
-        let leaf = labelled_leaf(&mut applier, "Saved");
-        let tree = cranpose_ui::build_semantics_tree_from_applier(&mut applier, leaf)
+        let applier = ApplierHandle::new(MemoryApplier::new());
+        let leaf = labelled_leaf(&applier, "Saved");
+        let tree = cranpose_ui::build_semantics_tree_from_applier(&applier, leaf)
             .unwrap_or_else(|err| panic!("the leaf builds: {err}"));
-        assert_matches_rebuild(&mut applier, leaf, tree.as_ref());
+        assert_matches_rebuild(&applier, leaf, tree.as_ref());
     });
 }
 
@@ -35,12 +31,12 @@ fn a_tree_that_says_what_a_rebuild_does_passes() {
 #[should_panic(expected = "differs from a rebuilt one at node #")]
 fn a_tree_that_says_something_else_names_the_node() {
     AppContext::new().enter(|| {
-        let mut applier = MemoryApplier::new();
-        let first = labelled_leaf(&mut applier, "First");
-        let second = labelled_leaf(&mut applier, "Second");
-        let tree = cranpose_ui::build_semantics_tree_from_applier(&mut applier, first)
+        let applier = ApplierHandle::new(MemoryApplier::new());
+        let first = labelled_leaf(&applier, "First");
+        let second = labelled_leaf(&applier, "Second");
+        let tree = cranpose_ui::build_semantics_tree_from_applier(&applier, first)
             .unwrap_or_else(|err| panic!("the leaf builds: {err}"));
-        assert_matches_rebuild(&mut applier, second, tree.as_ref());
+        assert_matches_rebuild(&applier, second, tree.as_ref());
     });
 }
 

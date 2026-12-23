@@ -218,7 +218,8 @@ fn semantics_configuration_reflects_modifier_state() {
     }));
 
     let config = node
-        .semantics_configuration()
+        .semantics_sources()
+        .configuration()
         .expect("expected semantics configuration");
     assert_eq!(config.content_description.as_deref(), Some("greeting"));
     assert!(config.is_clickable);
