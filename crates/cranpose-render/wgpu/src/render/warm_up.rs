@@ -473,22 +473,34 @@ impl RendererPipelines {
         if !records.has_first_screen() || !first_screen.uses_driver_cache() {
             self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
         }
-        for blend in [InstantBlend::Src, InstantBlend::DstOut] {
-            if first_screen_drew(&|entry| blend.matches_first_screen(entry)) {
-                self.queue_instant_stand_in(PassDepth::Off, blend);
-            }
-            if recorded_cold
-                && first_screen_shape_pipeline_keys(records)
-                    .any(|key| InstantBlend::of(key.blend_mode) == blend)
-            {
-                self.queue_mesh_stand_in(PassDepth::Off, blend);
-            }
+        if recorded_cold {
+            self.queue_first_screen_blends(records);
         }
         for quads in [GlyphQuads::Aligned, GlyphQuads::Plain] {
             let resource = self.glyph_atlas_pipeline_resource(PassDepth::Off, quads);
             let unrecorded_aligned = unrecorded && quads == GlyphQuads::Aligned;
             if unrecorded_aligned || first_screen_drew(&|entry| entry == resource.label()) {
                 self.queue_glyph_stand_in(quads);
+            }
+        }
+    }
+
+    // Queues what images and shapes of the rarer blend modes take, for each
+    // of those modes that the recorded first screen drew.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn queue_first_screen_blends(&self, records: &crate::pipeline_records::PipelineRecords) {
+        for blend in [InstantBlend::Src, InstantBlend::DstOut] {
+            if records
+                .fixed
+                .iter()
+                .any(|fixed| fixed.first_screen && blend.matches_first_screen(&fixed.entry))
+            {
+                self.queue_instant_stand_in(PassDepth::Off, blend);
+            }
+            if first_screen_shape_pipeline_keys(records)
+                .any(|key| InstantBlend::of(key.blend_mode) == blend)
+            {
+                self.queue_mesh_stand_in(PassDepth::Off, blend);
             }
         }
     }
