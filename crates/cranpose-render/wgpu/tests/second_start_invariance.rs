@@ -849,6 +849,7 @@ fn a_left_out_blur_is_drawn_whole_by_the_frame_after_it_lands() {
 }
 
 fn assert_drawn_whole_once_landed(label: &str, scene: &LayerNode, renderer_landed: bool) {
+    let label = format!("{label}, stand-ins landed first: {renderer_landed}");
     let landed = Duration::from_secs(30);
     let start = (!renderer_landed).then(CompileHoldGuard::install);
     let device = device_without_driver_cache("left-out-blur");
