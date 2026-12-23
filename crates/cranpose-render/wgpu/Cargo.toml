@@ -179,6 +179,10 @@ khronos-egl = { version = "6", features = ["dynamic"] }
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Queries `MTLDevice::currentAllocatedSize` in safe Rust for the empty-launch test.
 objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLDevice"] }
+# A debug build of objc2 checks the types of each message sent and allocates for
+# it. No release build has the check, so the allocation tests count without it.
+# `wry` turns it off for the whole workspace, this line for this crate alone.
+objc2 = { version = "0.6", features = ["disable-encoding-assertions"] }
 
 [build-dependencies]
 cranpose-gl-templates = { workspace = true, optional = true }
