@@ -34,7 +34,28 @@ impl DisplayMode {
                 CGDisplayMode::pixel_width(Some(&mode)) as u32,
                 CGDisplayMode::pixel_height(Some(&mode)) as u32,
             ),
-            refresh_rate_millihertz: NonZeroU32::new((hertz * 1000.0).round() as u32),
+            refresh_rate_millihertz: NonZeroU32::new((hertz * 1000.0).round() as u32)
+                .or_else(|| highest_rate_millihertz(display)),
         })
     }
+}
+
+// The highest rate of `display`, for one whose mode names no rate.
+#[cfg(target_os = "macos")]
+fn highest_rate_millihertz(display: u32) -> Option<NonZeroU32> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+    use objc2_foundation::{NSNumber, ns_string};
+
+    let number = |screen: &NSScreen| {
+        let value = screen
+            .deviceDescription()
+            .objectForKey(ns_string!("NSScreenNumber"))?;
+        Some(value.downcast::<NSNumber>().ok()?.as_u32())
+    };
+    let screen = NSScreen::screens(MainThreadMarker::new()?)
+        .into_iter()
+        .find(|screen| number(screen) == Some(display))?;
+    let hertz = u32::try_from(screen.maximumFramesPerSecond()).ok()?;
+    NonZeroU32::new(hertz.saturating_mul(1000))
 }
