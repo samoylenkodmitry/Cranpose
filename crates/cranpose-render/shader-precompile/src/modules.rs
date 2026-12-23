@@ -201,7 +201,8 @@ impl ShaderModuleBundle {
     /// Registers Cranpose's built-in fixed core modules and their finite
     /// override-specialized stages (`IMAGE`, `GLYPH_ATLAS`, `RRECT_SHADOW`,
     /// `LIQUID_GLASS_INTERIOR`, `OFFSET`, `OUTPUT_CONVERSION`, `MESH_FALLBACK`,
-    /// `INSTANT`, `MESH_SURFACE`, `BLIT`, `PROJECTIVE_BLIT`, and `BLUR` kernel/downsample/mean variants).
+    /// `INSTANT`, `MESH_SURFACE`, `BLIT`, `PROJECTIVE_BLIT`, and `BLUR`
+    /// kernel/downsample/mean variants).
     pub fn add_framework_fixed_core_shaders(&mut self) -> &mut Self {
         for (name, source) in [
             ("IMAGE", framework_shaders::IMAGE_WGSL),
