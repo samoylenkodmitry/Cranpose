@@ -200,8 +200,8 @@ impl ShaderModuleBundle {
 
     /// Registers Cranpose's built-in fixed core modules and their finite
     /// override-specialized stages (`IMAGE`, `GLYPH_ATLAS`, `RRECT_SHADOW`,
-    /// `LIQUID_GLASS_INTERIOR`, `OFFSET`, `OUTPUT_CONVERSION`, `MESH_SURFACE`,
-    /// `BLIT`, `PROJECTIVE_BLIT`, and `BLUR` kernel/downsample/mean variants).
+    /// `LIQUID_GLASS_INTERIOR`, `OFFSET`, `OUTPUT_CONVERSION`, `MESH_FALLBACK`,
+    /// `INSTANT`, `MESH_SURFACE`, `BLIT`, `PROJECTIVE_BLIT`, and `BLUR` kernel/downsample/mean variants).
     pub fn add_framework_fixed_core_shaders(&mut self) -> &mut Self {
         for (name, source) in [
             ("IMAGE", framework_shaders::IMAGE_WGSL),
@@ -216,9 +216,17 @@ impl ShaderModuleBundle {
                 "OUTPUT_CONVERSION",
                 framework_shaders::OUTPUT_CONVERSION_WGSL,
             ),
+            ("MESH_FALLBACK", framework_shaders::MESH_FALLBACK_WGSL),
         ] {
             self.add(name, source);
         }
+
+        self.add_specialized_entries(
+            "INSTANT",
+            framework_shaders::instant_wgsl(),
+            &[],
+            &["image_vs_main", "instant_fs_main"],
+        );
 
         // `MESH_SURFACE` binds group 2 binding 4 (`shadow_mask`) only in
         // `ShadowLayoutKind::WithHalfMask` (`mesh_surface_shadowed_soft_masked_fs`);

@@ -11,6 +11,12 @@ pub static SHAPE_WGSL: &str = static_framework_wgsl!("shape.wgsl");
 pub static ARC_TRIG_FILL_WGSL: &str = static_framework_wgsl!("arc_trig_fill.wgsl");
 /// The image shader, with the rounded-rect distance its rounded clip takes.
 pub static IMAGE_WGSL: &str = static_framework_wgsl!("sdf_rounded_rect_fn.wgsl", "image.wgsl");
+static INSTANT_FS_WGSL: &str = static_framework_wgsl!("instant_fs.wgsl");
+/// Textured triangles, which stand in for the texts, images and layers whose
+/// pipeline has not compiled yet: the image shader and one more fragment stage.
+pub fn instant_wgsl() -> String {
+    [IMAGE_WGSL, INSTANT_FS_WGSL].concat()
+}
 /// Draws text glyphs from the glyph atlas texture.
 pub static GLYPH_ATLAS_WGSL: &str = static_framework_wgsl!("glyph_atlas.wgsl");
 /// Elevation shadows drawn straight into a pass: Skia's round rect shadow
