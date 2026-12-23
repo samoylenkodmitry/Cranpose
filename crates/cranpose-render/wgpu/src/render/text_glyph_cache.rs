@@ -7,7 +7,7 @@ use std::{
 use cranpose_core::{collections::bounded_lru::BoundedLruCache, hash::default as default_hash};
 use cranpose_render_common::text_atlas::{AtlasGlyph, RunInk};
 use cranpose_text::Typeface;
-use cranpose_ui_graphics::{ImageBitmap, Rect};
+use cranpose_ui_graphics::Rect;
 
 use super::{
     DrawSpace, GlyphAtlasEntry, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances,
