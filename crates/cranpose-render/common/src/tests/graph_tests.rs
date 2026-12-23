@@ -293,7 +293,7 @@ fn text_primitive_preserves_clips_overflows_large_node_ids_and_custom_font_sizes
                 cranpose_ui::text::AnnotatedString::from("sample").render_string(),
             ),
             layout: cranpose_text::TextLayout::default(),
-            text_style: std::sync::Arc::new(TextStyle::default()),
+            text_style: SharedTextStyle::default(),
             font_size,
             overflow,
             clip,
@@ -320,7 +320,7 @@ fn text_primitive_preserves_clips_overflows_large_node_ids_and_custom_font_sizes
         height: 19.75,
     });
     let default_font_size =
-        TextStyle::default().resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
+        SharedTextStyle::default().resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
 
     let mut node = make(
         NodeId(42),

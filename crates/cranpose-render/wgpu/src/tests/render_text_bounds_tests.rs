@@ -1,5 +1,5 @@
 use cranpose_core::NodeId;
-use cranpose_ui::text::TextMotion;
+use cranpose_ui::text::{SharedTextStyle, TextMotion};
 use cranpose_ui_graphics::{Color, Point};
 
 use super::*;
@@ -45,7 +45,6 @@ fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() 
         color: Color::WHITE,
         layer_paint: cranpose_render_common::layer_paint::LayerPaint::NONE,
         text_style: Default::default(),
-        style_hash: 0,
         font_size: 14.0,
         scale: 1.0,
         clip: None,
@@ -62,9 +61,9 @@ fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() 
         height: 8.0,
     };
     for motion in [TextMotion::Static, TextMotion::Animated] {
-        Arc::make_mut(&mut draw.text_style)
-            .paragraph_style
-            .text_motion = Some(motion);
+        let mut style = cranpose_ui::TextStyle::default();
+        style.paragraph_style.text_motion = Some(motion);
+        draw.text_style = SharedTextStyle::new(style);
         draw.set_clip(None);
         assert_eq!(text_draw_bounds(&draw, 2.0), Some(snapped));
         draw.set_clip(Some(clipped));

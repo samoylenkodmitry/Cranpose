@@ -12,7 +12,10 @@ use cranpose_render_common::{
     text_paint::TextPaint,
     text_raster::TextRasterRequest,
 };
-use cranpose_ui::{TextStyle, text::RenderString};
+use cranpose_ui::{
+    TextStyle,
+    text::{RenderString, SharedTextStyle},
+};
 use cranpose_ui_graphics::{Color, GraphicsLayer, Point, Rect, RenderHash};
 
 use super::SnapAnchor;
@@ -128,8 +131,7 @@ pub(crate) struct TextDrawInit {
     pub layout: cranpose_text::TextLayout,
     pub color: Color,
     pub layer_paint: LayerPaint,
-    pub text_style: Arc<TextStyle>,
-    pub style_hash: u64,
+    pub text_style: SharedTextStyle,
     pub font_size: f32,
     pub scale: f32,
     pub clip: Option<Rect>,
@@ -140,7 +142,7 @@ pub(crate) struct TextDraw {
     pub node_id: NodeId,
     string: Arc<RenderString>,
     text_hash: u64,
-    pub text_style: Arc<TextStyle>,
+    pub text_style: SharedTextStyle,
     // `text_style`'s `TextStyle::render_hash`, hashed once per text.
     pub style_hash: u64,
     extra: Option<Box<TextDrawExtra>>,
@@ -235,7 +237,7 @@ impl TextDraw {
             node_id: node.node_id(),
             string,
             text_hash,
-            text_style: Arc::clone(&node.text_style),
+            text_style: node.text_style.clone(),
             style_hash: paint.style_hash,
             extra,
             layout: node.layout.clone(),
@@ -298,8 +300,8 @@ impl TextDraw {
             node_id: init.node_id,
             string: init.text.string,
             text_hash: init.text.hash,
+            style_hash: init.text_style.render_hash(),
             text_style: init.text_style,
-            style_hash: init.style_hash,
             extra,
             layout: init.layout,
             rect: init.rect,

@@ -14,7 +14,7 @@ use cranpose_render_common::{
     text_paint::resolve_text_color_without_gradient_fallback,
     text_raster::GlyphInk,
 };
-use cranpose_ui::text::TextStyle;
+use cranpose_ui::text::{SharedTextStyle, TextStyle};
 use cranpose_ui_graphics::{
     BlendMode, Color, ColorFilter, GraphicsLayer, Point, Rect, RenderEffect, TransformOrigin,
 };
@@ -226,7 +226,7 @@ fn push_text_style_draws(
     // geometry; a style with neither is shared as it is.
     let transformed_text_style =
         if text_style.span_style.shadow.is_none() && text_style.span_style.brush.is_none() {
-            Arc::clone(text_style)
+            text_style.clone()
         } else {
             let mut style = TextStyle::clone(text_style);
             style.span_style.shadow = None;
@@ -235,7 +235,7 @@ fn push_text_style_draws(
                 .brush
                 .clone()
                 .map(|brush| apply_layer_geometry_to_brush(brush, node_layer));
-            Arc::new(style)
+            SharedTextStyle::new(style)
         };
 
     if let Some(shadow) = text_style.span_style.shadow {
@@ -253,7 +253,7 @@ fn push_text_style_draws(
             layout: layout.clone(),
             color: Color::TRANSPARENT,
             layer_paint: None,
-            text_style: Arc::new(shadow_text_style),
+            text_style: SharedTextStyle::new(shadow_text_style),
             scale: layer_uniform_scale(node_layer),
             ink: GlyphInk::Hidden,
             clip: text_clip,

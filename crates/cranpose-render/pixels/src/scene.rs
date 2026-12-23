@@ -9,7 +9,7 @@ use cranpose_render_common::{
     primitive_emit::ShapeDrawParams,
     scene_store::{ItemRef as RecordItem, LayerRef, RecordChanges, RecordKind},
 };
-use cranpose_ui::TextStyle;
+use cranpose_ui::text::SharedTextStyle;
 use cranpose_ui_graphics::{
     ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, ImageBitmap, ImageSampling,
     LineGeometry, Point, Rect, RoundedCornerShape, Stroke, Trapezoid,
@@ -166,7 +166,7 @@ pub(crate) struct TextDraw {
     // The paint of the layer over every resolved color of the glyphs and
     // their shadows; `None` when the layer leaves every color unchanged.
     pub layer_paint: Option<Box<LayerPaint>>,
-    pub text_style: Arc<TextStyle>,
+    pub text_style: SharedTextStyle,
     pub scale: f32,
     pub clip: Option<Rect>,
 }

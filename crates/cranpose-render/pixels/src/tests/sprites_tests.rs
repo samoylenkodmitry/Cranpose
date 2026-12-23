@@ -90,7 +90,7 @@ fn a_text_sprite_key_changes_with_each_setting_of_its_draw() {
             ..text_draw()
         }),
         text_key(TextDraw {
-            text_style: Arc::new(bold),
+            text_style: bold.into(),
             ..text_draw()
         }),
         text_key(TextDraw {

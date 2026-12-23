@@ -43,7 +43,7 @@ fn sized(font_size: f32) -> TextStyle {
 // The text, left and right edge of each line of a layout.
 type Lines = Vec<(String, f32, f32)>;
 
-fn lines(layout: &crate::text::PreparedTextLayout) -> Lines {
+fn lines(layout: &PreparedTextLayout) -> Lines {
     let text = &layout.text.text();
     (0..layout.layout.line_count())
         .map(|line| {
@@ -107,52 +107,70 @@ fn new_fonts_lay_the_text_out_again() {
     assert_ne!(second, first, "the text measures with the new fonts");
 }
 
+// The glyphs of each line of the layout `node` measured at `widths`, and
+// where they draw.
+fn glyphs(node: &TextModifierNode, widths: (f32, f32)) -> Vec<Vec<(u32, u32)>> {
+    node.measure_layout(TextBounds::between(widths));
+    let prepared = node
+        .measured_layout()
+        .expect("a measured node has a layout");
+    (0..prepared.layout.line_count())
+        .map(|line| {
+            prepared
+                .layout
+                .glyph_runs(line)
+                .flat_map(|run| {
+                    run.positions()
+                        .map(|glyph| (glyph.id.0, glyph.x.to_bits()))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+// Sets fonts that have the Cyrillic glyphs that Cranpose Test Mono lacks.
+fn set_cyrillic_fonts() {
+    let noto = include_bytes!("../../../cranpose-render/common/assets/NotoSansMerged.ttf");
+    crate::text::set_text_fonts(cranpose_text::FontFamilyResolver::new(
+        cranpose_text::Typeface::from_bytes(noto.as_slice()).ok(),
+    ));
+}
+
+// The glyphs of a text of the new fonts at the last of `widths`, measured at
+// each one in turn.
+fn glyphs_after_new_fonts(
+    widths: &'static [f32],
+    first_width: Option<f32>,
+) -> Vec<Vec<(u32, u32)>> {
+    in_app(move || {
+        let node = text_node("Шрифт fonts", sized(10.0), TextLayoutOptions::default());
+        if let Some(width) = first_width {
+            glyphs(&node, (0.0, width));
+        }
+        set_cyrillic_fonts();
+        widths
+            .iter()
+            .map(|&width| glyphs(&node, (0.0, width)))
+            .last()
+            .unwrap_or_default()
+    })
+}
+
 #[test]
 fn a_text_laid_out_after_new_fonts_takes_their_glyphs() {
-    // The glyphs of each line of the layout the node measured at `widths`,
-    // and where they draw.
-    fn glyphs(node: &TextModifierNode, widths: (f32, f32)) -> Vec<Vec<(u32, u32)>> {
-        node.measure_layout(TextBounds::between(widths));
-        let prepared = node
-            .measured_layout()
-            .expect("a measured node has a layout");
-        (0..prepared.layout.line_count())
-            .map(|line| {
-                prepared
-                    .layout
-                    .glyph_runs(line)
-                    .flat_map(|run| {
-                        run.positions()
-                            .map(|glyph| (glyph.id.0, glyph.x.to_bits()))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-    fn noto() {
-        let noto = include_bytes!("../../../cranpose-render/common/assets/NotoSansMerged.ttf");
-        crate::text::set_text_fonts(cranpose_text::FontFamilyResolver::new(
-            cranpose_text::Typeface::from_bytes(noto.as_slice()).ok(),
-        ));
-    }
-    // Cyrillic, which Cranpose Test Mono has no glyphs for.
-    const TEXT: &str = "Шрифт fonts";
-    let relaid = in_app(|| {
-        let node = text_node(TEXT, sized(10.0), TextLayoutOptions::default());
-        glyphs(&node, (0.0, 160.0));
-        noto();
-        glyphs(&node, (0.0, 40.0))
-    });
-    // In an app of its own, which shares no layouts with the first.
-    let fresh = in_app(|| {
-        noto();
-        glyphs(
-            &text_node(TEXT, sized(10.0), TextLayoutOptions::default()),
-            (0.0, 40.0),
-        )
-    });
-    assert_eq!(relaid, fresh);
+    assert_eq!(
+        glyphs_after_new_fonts(&[40.0], Some(160.0)),
+        glyphs_after_new_fonts(&[40.0], None)
+    );
+}
+
+#[test]
+fn a_width_measured_before_new_fonts_and_again_after_another_takes_their_glyphs() {
+    assert_eq!(
+        glyphs_after_new_fonts(&[40.0, 160.0], Some(160.0)),
+        glyphs_after_new_fonts(&[160.0], None)
+    );
 }
 
 #[test]
@@ -398,7 +416,7 @@ fn measured_layout_survives_intrinsics_source_update_and_large_max_lines() {
         let before_w = before.max_width();
 
         // Query intrinsics at unbounded width; the measured width must stay 80.0.
-        drop(node.prepared(TextBounds::between((0.0, f32::INFINITY))));
+        let _size = node.measure_text_content((0.0, f32::INFINITY));
         let after_intrinsics = node
             .measured_layout()
             .expect("measured layout stays available after intrinsics");
@@ -407,7 +425,7 @@ fn measured_layout_survives_intrinsics_source_update_and_large_max_lines() {
         // Update text source and confirm measured bounds survive cache clear.
         node.show(
             AnnotatedString::from("updated longer paragraph text that still wraps"),
-            &Arc::new(sized(16.0)),
+            &sized(16.0).into(),
             options,
             Density::new(2.0, 1.0),
         );
@@ -474,7 +492,7 @@ fn rare_text_options_preserve_scale_down_and_transitions_across_updates() {
         };
         node.show(
             AnnotatedString::from("plain short"),
-            &Arc::new(sized(16.0)),
+            &sized(16.0).into(),
             common_opts,
             Density::default(),
         );
@@ -483,7 +501,7 @@ fn rare_text_options_preserve_scale_down_and_transitions_across_updates() {
 
         node.show(
             AnnotatedString::from("back to rare"),
-            &Arc::new(sized(16.0)),
+            &sized(16.0).into(),
             rare_opts,
             Density::new(1.5, 1.0),
         );
