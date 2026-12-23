@@ -120,6 +120,7 @@ impl<'a> ParagraphSpans<'a> {
             line_height: length(paragraph.line_height),
             first_line_indent: length(indent.first_line).unwrap_or(0.0),
             rest_line_indent: length(indent.rest_line).unwrap_or(0.0),
+            min_height: 0.0,
             grid: units.density.density(),
             advances: AdvanceRounding::None,
         };

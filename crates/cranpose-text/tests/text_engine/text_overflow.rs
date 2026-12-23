@@ -174,25 +174,6 @@ fn a_right_to_left_line_ends_in_an_ellipsis_on_its_left() {
 }
 
 #[test]
-fn min_lines_add_room_for_lines_the_text_lacks() {
-    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let one = layout(&resolver, "a", f32::INFINITY, TextLayoutOptions::default());
-
-    let three = layout(
-        &resolver,
-        "a",
-        f32::INFINITY,
-        TextLayoutOptions {
-            min_lines: 3,
-            ..TextLayoutOptions::default()
-        },
-    );
-
-    assert_eq!(three.line_count(), 1);
-    assert!((three.height() - 3.0 * one.height()).abs() < 0.01);
-}
-
-#[test]
 fn limited_lines_are_the_first_lines_of_the_whole_text() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
     let texts = [

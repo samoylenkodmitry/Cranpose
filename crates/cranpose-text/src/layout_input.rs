@@ -34,6 +34,9 @@ pub struct ParagraphLengths {
     pub first_line_indent: f32,
     /// The indent of the other lines.
     pub rest_line_indent: f32,
+    /// The least height of the paragraph, rounded to whole device pixels: that
+    /// of its minimum lines. 0 for none.
+    pub min_height: f32,
     /// Device pixels per pixel of the layout, finite and positive: line boxes
     /// round to whole device pixels, as Android's do.
     pub grid: f32,
@@ -119,6 +122,7 @@ impl Default for ParagraphLengths {
             line_height: None,
             first_line_indent: 0.0,
             rest_line_indent: 0.0,
+            min_height: 0.0,
             grid: 1.0,
             advances: AdvanceRounding::None,
         }
