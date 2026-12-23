@@ -15,6 +15,7 @@ inputs:
     description: What the runs of a check share; a cache is found by this list too
     default: |
       target
+      ~/checks-content-times
       ~/.cargo/registry/index
       ~/.cargo/registry/cache
       ~/.dylint_drivers
@@ -55,8 +56,8 @@ runs:
         key: ${{ steps.cache.outputs.target }}${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: ${{ steps.cache.outputs.target }}
 
-    # Units of an old dependency stay in the target, so it needs a limit: a cold
-    # target takes 6 GB.
+    # Units of an old dependency stay in the target, so it needs a limit: the
+    # largest cold one takes 3 GB.
     - name: Provision a machine of GitHub's
       if: runner.environment == 'github-hosted' && inputs.save != 'true'
       shell: bash
@@ -64,8 +65,8 @@ runs:
         CHECK: ${{ inputs.check }}
         MACHINE_KEPT: ${{ steps.machine.outputs.cache-hit }}
       run: |
-        scripts/ci/trim_ci_target.sh target 3650 10000
-        scripts/ci/content_times.py target/content-times
+        scripts/ci/trim_ci_target.sh target 3650 6000
+        scripts/ci/content_times.py ~/checks-content-times
         scripts/ci/provision_hosted.sh "$CHECK"
         echo "CHECKS_MACHINE_KEPT=$MACHINE_KEPT" >> "$GITHUB_ENV"
 

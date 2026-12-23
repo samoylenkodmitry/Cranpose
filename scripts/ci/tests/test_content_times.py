@@ -48,7 +48,7 @@ class ContentTimesTest(unittest.TestCase):
         for path in [self.root / name for name in self.run_in("git", "ls-files").stdout.split()]:
             os.utime(path)
             os.utime(path.parent)
-        self.run_in(sys.executable, str(PROGRAM), "target/content-times")
+        self.run_in(sys.executable, str(PROGRAM), ".git/content-times")
 
     def built(self, *options):
         """The crates that one build compiles."""
