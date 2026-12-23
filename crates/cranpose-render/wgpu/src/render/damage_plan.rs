@@ -427,7 +427,7 @@ impl GpuRenderer {
         if let (OutputMode::Display, Some(view), Some(texture)) =
             (output.mode, output.view, output.texture)
             && surface_is_direct_root(
-                texture,
+                view,
                 self.pipelines.composition_format,
                 viewport,
                 packet.reads_page(),
