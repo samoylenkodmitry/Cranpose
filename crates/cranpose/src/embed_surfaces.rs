@@ -239,7 +239,7 @@ impl SurfaceSlot {
         let (width, height) = self.target.size();
         let outcome = surface
             .renderer()
-            .render_kept_texture(self.target.texture(), self.target.view())
+            .render_kept_texture(self.target.view())
             .map_err(|error| EmbedError::Render(format!("{error:?}")))?;
         match outcome {
             PresentOutcome::Presented => {}

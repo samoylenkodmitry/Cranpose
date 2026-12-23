@@ -196,15 +196,11 @@ impl GuestView {
         self.draw_with(|renderer| renderer.render(texture, view, width, height))
     }
 
-    // Draws as `draw` does into a texture that this view alone draws into, so
-    // a frame draws only what changed since the one before.
+    // Draws as `draw` does into the texture of `view`, which this view alone
+    // draws into, so a frame draws only what changed since the one before.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn draw_kept(
-        &mut self,
-        texture: &wgpu::Texture,
-        view: &wgpu::TextureView,
-    ) -> Result<bool, GuestViewError> {
-        self.draw_with(|renderer| renderer.render_kept_texture(texture, view))
+    pub(crate) fn draw_kept(&mut self, view: &wgpu::TextureView) -> Result<bool, GuestViewError> {
+        self.draw_with(|renderer| renderer.render_kept_texture(view))
     }
 
     fn draw_with(

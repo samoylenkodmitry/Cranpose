@@ -1388,7 +1388,7 @@ fn draw(
         }
         Draw::Kept => {
             support::draw_settled(renderer, |renderer| {
-                renderer.render_kept_texture(&image.texture, &image.view)
+                renderer.render_kept_texture(&image.view)
             })
             .expect("the frame renders");
         }

@@ -59,10 +59,6 @@ impl FrameTarget {
         (self.width, self.height)
     }
 
-    pub(crate) fn texture(&self) -> &wgpu::Texture {
-        &self.texture
-    }
-
     pub(crate) fn view(&self) -> &wgpu::TextureView {
         &self.view
     }

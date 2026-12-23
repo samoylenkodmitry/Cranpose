@@ -11,7 +11,7 @@ use crate::{
     reason = "the frames of a kept texture in their file"
 )]
 impl WgpuRenderer {
-    /// Renders the scene into the whole of `texture` through `view`, as
+    /// Renders the scene into the whole texture of `view`, as
     /// [`render`](Self::render) does, for a caller that draws its frames into
     /// one texture and lets nothing else write there. A frame draws only what
     /// changed since the one the texture holds. A texture that did not take
@@ -24,9 +24,9 @@ impl WgpuRenderer {
     /// conversion pass.
     pub fn render_kept_texture(
         &mut self,
-        texture: &wgpu::Texture,
         view: &wgpu::TextureView,
     ) -> Result<PresentOutcome, WgpuRendererError> {
+        let texture = view.texture();
         let kept = self.kept_texture.as_ref() == Some(texture);
         if !kept {
             self.note_surface_reconfigured();
