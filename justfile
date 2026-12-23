@@ -686,6 +686,7 @@ ci-contract-gates:
     scripts/ci/heavy_passed_test.sh
     scripts/ci/start_heavy_if_due_test.sh
     scripts/ci/rerun_unacquired_test.sh
+    scripts/ci/hosted_packages_test.sh
     scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
@@ -1010,6 +1011,7 @@ test-features-platform:
     # The pixel host alone builds the scene store without window damage.
     cargo test --profile ci -p cranpose-render-pixels
     cargo test --profile ci -p cranpose-render-common --features color-glyphs --test integration color_glyphs
+    cargo test --profile ci -p cranpose-render-wgpu --features color-glyphs --test integration text_images_in_a_list
     cargo clippy -p cranpose-render-common --all-targets --features color-glyphs -- -D warnings
     cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
@@ -1101,6 +1103,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf_report_test.py
     python3 scripts/native_bindings_test.py
     scripts/perf/steady_ledger_test.sh
+    scripts/perf/ledger_ab_test.sh
     scripts/perf/minimal_submit_gate_test.sh
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py

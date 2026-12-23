@@ -18,6 +18,7 @@ use crate::{
     fixed_pipeline::FixedPipeline,
     lazy_resource::{LazyGpuResource, Pending},
     render::ShapePipelineKey,
+    run_store::segment_holds_arcs,
     scenes::SceneView,
 };
 
@@ -178,7 +179,18 @@ pub(crate) enum PendingKind {
     Glyph,
     Image,
     RRectShadow,
+    // The conversion of the whole frame into its image.
+    Output,
     Other,
+}
+
+// What shows in place of a draw until the pipeline it waits for lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Meanwhile {
+    // nothing, or the placeholder of an effect
+    LeftOut,
+    // its own picture, through a pipeline that was ready
+    StoodIn,
 }
 
 #[derive(Clone)]
@@ -187,12 +199,15 @@ pub(crate) enum PendingPipeline {
         slot: Arc<OnceLock<wgpu::RenderPipeline>>,
         kind: PendingKind,
         queued_epoch: u64,
+        meanwhile: Meanwhile,
     },
     Optional {
         slot: Arc<OnceLock<Option<wgpu::RenderPipeline>>>,
         kind: PendingKind,
         queued_epoch: u64,
     },
+    // The compute pipeline that writes the trigonometry of arcs.
+    Trig(Pending<wgpu::ComputePipeline>),
     // Left out by `FillBudget`; satisfied once `StandIns::deferrals` reaches
     // this generation, even when a sibling pipeline lands on a later frame with
     // no new deferral.
@@ -209,6 +224,7 @@ impl PendingPipeline {
             slot: pending.value,
             kind,
             queued_epoch: pending.queued_epoch,
+            meanwhile: Meanwhile::LeftOut,
         }
     }
 
@@ -237,6 +253,7 @@ impl PendingPipeline {
             slot: pending.value,
             kind: PendingKind::Shape(key),
             queued_epoch: pending.queued_epoch,
+            meanwhile: Meanwhile::LeftOut,
         }
     }
 
@@ -248,6 +265,14 @@ impl PendingPipeline {
         Self::AnyLanding
     }
 
+    // This wait, for a draw that another pipeline drew meanwhile.
+    pub(crate) fn stood_in(mut self) -> Self {
+        if let Self::Pipeline { meanwhile, .. } = &mut self {
+            *meanwhile = Meanwhile::StoodIn;
+        }
+        self
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (
@@ -255,13 +280,20 @@ impl PendingPipeline {
                     slot: a,
                     kind: kind_a,
                     queued_epoch: epoch_a,
+                    meanwhile: meanwhile_a,
                 },
                 Self::Pipeline {
                     slot: b,
                     kind: kind_b,
                     queued_epoch: epoch_b,
+                    meanwhile: meanwhile_b,
                 },
-            ) => kind_a == kind_b && epoch_a == epoch_b && Arc::ptr_eq(a, b),
+            ) => {
+                kind_a == kind_b
+                    && epoch_a == epoch_b
+                    && meanwhile_a == meanwhile_b
+                    && Arc::ptr_eq(a, b)
+            }
             (
                 Self::Optional {
                     slot: a,
@@ -274,6 +306,9 @@ impl PendingPipeline {
                     queued_epoch: epoch_b,
                 },
             ) => kind_a == kind_b && epoch_a == epoch_b && Arc::ptr_eq(a, b),
+            (Self::Trig(a), Self::Trig(b)) => {
+                a.queued_epoch == b.queued_epoch && Arc::ptr_eq(&a.value, &b.value)
+            }
             (Self::DeferredFill(a), Self::DeferredFill(b)) => a == b,
             (Self::AnyLanding, Self::AnyLanding) => true,
             _ => false,
@@ -290,6 +325,7 @@ impl PendingPipeline {
                 Self::Optional {
                     slot, queued_epoch, ..
                 } => (slot.get().is_none(), *queued_epoch),
+                Self::Trig(fill) => (fill.value.get().is_none(), fill.queued_epoch),
                 Self::DeferredFill(_) | Self::AnyLanding => return false,
             };
             empty && epoch > 0 && epoch != live_epoch
@@ -301,18 +337,38 @@ impl PendingPipeline {
         }
     }
 
+    // The `Arc::as_ptr` address of the pipeline when draws stay without it
+    // until the scene's other pipelines land too: what was left out appears
+    // at once, and what stood in changes to its own pipeline as that lands.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn slot_addr(&self) -> Option<usize> {
+    pub(crate) fn held_slot(&self) -> Option<usize> {
         match self {
-            Self::Pipeline { slot, .. } => Some(Arc::as_ptr(slot) as usize),
+            Self::Pipeline {
+                slot,
+                meanwhile: Meanwhile::LeftOut,
+                ..
+            } => Some(Arc::as_ptr(slot) as usize),
             Self::Optional { slot, .. } => Some(Arc::as_ptr(slot) as usize),
-            Self::DeferredFill(_) | Self::AnyLanding => None,
+            Self::Pipeline { .. } | Self::Trig(_) | Self::DeferredFill(_) | Self::AnyLanding => {
+                None
+            }
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn is_any_landing(&self) -> bool {
         matches!(self, Self::AnyLanding)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn hides_frame(&self) -> bool {
+        matches!(
+            self,
+            Self::Pipeline {
+                kind: PendingKind::Output,
+                ..
+            }
+        )
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -327,6 +383,7 @@ impl PendingPipeline {
             Self::Optional { slot, .. } => slot
                 .get()
                 .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::is_ready)),
+            Self::Trig(fill) => fill.landed(),
             Self::DeferredFill(_) | Self::AnyLanding => true,
         }
     }
@@ -337,6 +394,7 @@ impl PendingPipeline {
             Self::Optional { slot, .. } => slot
                 .get()
                 .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::is_ready)),
+            Self::Trig(fill) => fill.landed(),
             Self::DeferredFill(target) => deferred.satisfied(*target),
             Self::AnyLanding => true,
         }
@@ -345,6 +403,7 @@ impl PendingPipeline {
     pub(crate) fn affects_scene(&self, scene: SceneView<'_>) -> bool {
         let kind = match self {
             Self::Pipeline { kind, .. } | Self::Optional { kind, .. } => *kind,
+            Self::Trig(_) => return scene_holds_arcs(scene),
             Self::DeferredFill(_) | Self::AnyLanding => return true,
         };
         match kind {
@@ -356,9 +415,16 @@ impl PendingPipeline {
             // Large glyphs that miss the glyph atlas draw through image quads.
             PendingKind::Image => !scene.images().is_empty() || !scene.texts().is_empty(),
             PendingKind::RRectShadow => !scene.rrect_shadows().is_empty(),
-            PendingKind::Other => true,
+            PendingKind::Output | PendingKind::Other => true,
         }
     }
+}
+
+fn scene_holds_arcs(scene: SceneView<'_>) -> bool {
+    scene
+        .runs()
+        .iter()
+        .any(|run| run.segment_records().any(segment_holds_arcs))
 }
 
 #[derive(Clone, Default)]

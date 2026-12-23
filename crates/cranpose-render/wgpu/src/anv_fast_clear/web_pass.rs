@@ -15,7 +15,7 @@ use crate::{
     GpuTarget,
     draw_pass::{PassSegments, TrackedPass},
     frame_graph::{BufferUpload, FrameCommandRecorder, UploadAllocatorSpec},
-    render::PassDepth,
+    render::{PassDepth, create_render_pipeline_logged},
 };
 
 #[repr(C)]
@@ -81,34 +81,39 @@ impl WebPreClearResources {
         let shader = crate::shaders::PRE_CLEAR.device_module(device, "ANV Pre-Clear Shader");
         let buffers = [Some(PreClearInstance::layout())];
         let build = |depth: PassDepth| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("ANV Pre-Clear Pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &buffers,
-                    compilation_options: Default::default(),
+            create_render_pipeline_logged(
+                device,
+                None,
+                "ANV pre-clear",
+                wgpu::RenderPipelineDescriptor {
+                    label: Some("ANV Pre-Clear Pipeline"),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        buffers: &buffers,
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_main"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: depth.overlay_state(),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil: depth.overlay_state(),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         Self {
             pipelines: [build(PassDepth::Off), build(PassDepth::On)],

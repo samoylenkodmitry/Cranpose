@@ -2,7 +2,7 @@
 use smallvec::SmallVec;
 
 use super::{PlannedRunDraw, RunTier, ShapePipelineKey};
-use crate::run_store::RunDrawCall;
+use crate::run_store::{ArcTrig, RunDrawCall};
 
 struct Stretch {
     key: ShapePipelineKey,
@@ -56,6 +56,7 @@ impl Iterator for InteriorRunDraws<'_> {
                             band_class: draw.band_class,
                             indices: 0..cranpose_ui_graphics::strip_indices(1),
                             records: draw.records.clone(),
+                            arc_trig: ArcTrig::Written,
                         });
                     }
                 }
