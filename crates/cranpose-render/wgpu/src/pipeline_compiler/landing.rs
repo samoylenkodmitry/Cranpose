@@ -56,9 +56,11 @@ pub(crate) struct Landing {
 }
 
 impl Landing {
-    // The pipelines the background threads have built.
+    // The pipelines the background threads have built. The load is `SeqCst` for
+    // `await_barrier`: a processor may do it ahead of the store to
+    // `barrier_active` otherwise, and miss the build that did not see that store.
     pub(crate) fn built(&self) -> u64 {
-        self.built.load(Ordering::Acquire)
+        self.built.load(Ordering::SeqCst)
     }
 
     // The landing count visible to frame damage and cache invalidation: frozen
@@ -77,6 +79,12 @@ impl Landing {
     // Whether a queued pipeline has not been built yet.
     pub(crate) fn in_flight(&self) -> bool {
         self.queued.load(Ordering::Acquire) != self.built()
+    }
+
+    // Whether a frame drawn now may still stand in for a queued pipeline. The
+    // thread that builds the last one counts it before it lets the scene go.
+    pub(crate) fn unsettled(&self) -> bool {
+        self.in_flight() || self.barrier_active()
     }
 
     pub(crate) fn barrier_active(&self) -> bool {
@@ -283,6 +291,8 @@ impl Landing {
 
     fn complete_inner(&self, count: u64, release: BarrierRelease) -> bool {
         let built = self.built.fetch_add(count, Ordering::SeqCst) + count;
+        #[cfg(feature = "test-support")]
+        super::CompileHoldPoint::Landing.wait();
         if self.barrier_active.load(Ordering::SeqCst) {
             let mut guard = self
                 .barrier

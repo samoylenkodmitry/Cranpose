@@ -44,6 +44,7 @@ mod bounds_adjuster;
 mod diagnostics;
 mod item_measurer;
 mod item_provider;
+mod lazy_list_layout_info;
 mod lazy_list_measure;
 mod lazy_list_measured_item;
 mod lazy_list_scope;
@@ -54,6 +55,7 @@ mod scroll_position_resolver;
 mod viewport;
 
 pub use item_provider::*;
+pub use lazy_list_layout_info::{LazyListItemInfo, LazyListLayoutInfo};
 pub use lazy_list_measure::*;
 pub use lazy_list_measured_item::*;
 pub use lazy_list_scope::*;

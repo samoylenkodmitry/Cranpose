@@ -35,6 +35,7 @@ use crate::{
 mod global;
 mod mutable;
 mod nested;
+mod read_pass;
 mod readonly;
 mod runtime;
 mod snapshot_state;
@@ -47,6 +48,7 @@ mod integration_tests;
 pub use global::{GlobalSnapshot, advance_global_snapshot};
 pub use mutable::MutableSnapshot;
 pub use nested::{NestedMutableSnapshot, NestedReadonlySnapshot};
+pub(crate) use read_pass::ReadPasses;
 pub use readonly::ReadonlySnapshot;
 pub(crate) use runtime::{SnapshotRuntime, allocate_snapshot, close_snapshot, with_runtime};
 #[cfg(test)]
@@ -502,8 +504,8 @@ pub(crate) fn take_transparent_observer_mutable_snapshot_reusing(
             )
         }
         _ => {
-            let current = current_snapshot()
-                .unwrap_or_else(|| AnySnapshot::Global(GlobalSnapshot::get_or_create()));
+            let current =
+                parent.unwrap_or_else(|| AnySnapshot::Global(GlobalSnapshot::get_or_create()));
             let id = current.snapshot_id();
             let invalid = current.invalid();
             TransparentObserverMutableSnapshot::new_reusing(

@@ -163,28 +163,12 @@ trait Walker<'a> {
 
     // The mesh surfaces of `layer`, at `frame` in space `cell`. Returns the number of the first of
     // its meshes among those the walker keeps.
-    fn surface(
-        &mut self,
-        layer: LayerRef<'a>,
-        surfaces: &MeshSurfaces,
-        frame: &Mat4,
-        cell: usize,
-    ) -> usize;
-
-    // The map from a surface layer's content to its space, computed only when a 3D child lies
-    // inside the surface.
-    fn content_to_scene(
-        &self,
-        index: usize,
-        surfaces: &MeshSurfaces,
-        frame: &Mat4,
-        size: Size,
-    ) -> Option<Mat4>;
+    fn surface(&mut self, layer: LayerOnMeshes<'a, '_>, cell: usize) -> usize;
 }
 
 // Walks the children of `layer`, which lies at `frame` in space `cell`.
 fn walk<'a>(
-    walker: &mut impl Walker<'a>,
+    walker: &mut dyn Walker<'a>,
     layer: LayerRef<'a>,
     frame: &Mat4,
     (cell, host): (usize, Option<Host>),
@@ -204,12 +188,18 @@ fn walk<'a>(
                 }
             }
             Some(LayerSpace::Surface(surfaces)) => {
-                let index = walker.surface(child, surfaces, &child_frame, cell);
+                let content = child.local_bounds();
+                let surface = LayerOnMeshes {
+                    layer: child,
+                    surfaces,
+                    frame: &child_frame,
+                    to_parent: &to_parent,
+                    content,
+                };
+                let index = walker.surface(surface, cell);
                 if child.children().any(LayerRef::has_space) {
-                    let content = child.local_bounds();
-                    if let Some(to_scene) =
-                        walker.content_to_scene(index, surfaces, &child_frame, content.size())
-                    {
+                    let owner = surfaces.owner().placed_by(&child_frame);
+                    if let Some(to_scene) = owner.content_to_scene(content.size()) {
                         // The children lie in the layer, whose content starts at the corner of its
                         // bounds.
                         let to_content = ProjectiveTransform::translation(-content.x, -content.y);
@@ -266,35 +256,18 @@ impl<'a> Walker<'a> for SpaceTree<'a> {
         Some(index)
     }
 
-    fn surface(
-        &mut self,
-        layer: LayerRef<'a>,
-        surfaces: &MeshSurfaces,
-        frame: &Mat4,
-        cell: usize,
-    ) -> usize {
-        let content = layer.local_bounds();
+    fn surface(&mut self, layer: LayerOnMeshes<'a, '_>, cell: usize) -> usize {
         let index = self.surfaces.len();
-        for (mesh, surface) in surfaces.iter().enumerate() {
+        for (mesh, surface) in layer.surfaces.iter().enumerate() {
             self.surfaces.push(Placed {
-                layer,
-                surface: surface.placed_by(frame),
+                layer: layer.layer,
+                surface: surface.placed_by(layer.frame),
                 mesh,
                 cell,
-                content,
+                content: layer.content,
             });
         }
         index
-    }
-
-    fn content_to_scene(
-        &self,
-        index: usize,
-        _surfaces: &MeshSurfaces,
-        _frame: &Mat4,
-        size: Size,
-    ) -> Option<Mat4> {
-        self.surfaces[index].surface.content_to_scene(size)
     }
 }
 
@@ -363,12 +336,29 @@ pub struct MeshVisit<'v> {
     pub to_frame: Mat4,
 }
 
-// Reports each surface of the walk's own space, and leaves the scenes inside it alone.
-struct Meshes<'f> {
-    visit: &'f mut dyn FnMut(&MeshVisit<'_>),
+/// A layer on meshes that a walk of a scene found.
+#[derive(Clone, Copy)]
+pub struct LayerOnMeshes<'a, 'v> {
+    /// The layer.
+    pub layer: LayerRef<'a>,
+    /// Its meshes.
+    pub surfaces: &'a MeshSurfaces,
+    /// The frame in which they lie, in the scene's space.
+    pub frame: &'v Mat4,
+    /// Maps the layer's coordinates to its parent's.
+    pub to_parent: &'v ProjectiveTransform,
+    /// The layer's own bounds, which the meshes show.
+    pub content: Rect,
 }
 
-impl<'a> Walker<'a> for Meshes<'_> {
+type VisitSurfaces<'a, 'f> = &'f mut dyn FnMut(LayerOnMeshes<'a, '_>);
+
+// Reports each surface layer of the walk's own space, and leaves the scenes inside it alone.
+struct SurfaceLayers<'a, 'f> {
+    visit: VisitSurfaces<'a, 'f>,
+}
+
+impl<'a> Walker<'a> for SurfaceLayers<'a, '_> {
     fn open(
         &mut self,
         _layer: LayerRef<'a>,
@@ -378,32 +368,9 @@ impl<'a> Walker<'a> for Meshes<'_> {
         None
     }
 
-    fn surface(
-        &mut self,
-        layer: LayerRef<'a>,
-        surfaces: &MeshSurfaces,
-        frame: &Mat4,
-        _cell: usize,
-    ) -> usize {
-        for (mesh, surface) in surfaces.iter().enumerate() {
-            (self.visit)(&MeshVisit {
-                node: layer.node_id(),
-                mesh,
-                surface,
-                to_frame: surface.transform.then(frame),
-            });
-        }
+    fn surface(&mut self, layer: LayerOnMeshes<'a, '_>, _cell: usize) -> usize {
+        (self.visit)(layer);
         0
-    }
-
-    fn content_to_scene(
-        &self,
-        _index: usize,
-        surfaces: &MeshSurfaces,
-        frame: &Mat4,
-        size: Size,
-    ) -> Option<Mat4> {
-        surfaces.owner().placed_by(frame).content_to_scene(size)
     }
 }
 
@@ -411,7 +378,61 @@ impl<'a> Walker<'a> for Meshes<'_> {
 /// allocation: the pick of a pointer that points along a ray reads them each frame. A scene
 /// under `layer` opens a space of its own, which the visit leaves out.
 pub fn visit_meshes(layer: LayerRef<'_>, visit: &mut dyn FnMut(&MeshVisit<'_>)) {
-    walk(&mut Meshes { visit }, layer, &Mat4::IDENTITY, (0, None));
+    visit_surface_layers(layer, &mut |layer| {
+        for (mesh, surface) in layer.surfaces.iter().enumerate() {
+            visit(&MeshVisit {
+                node: layer.layer.node_id(),
+                mesh,
+                surface,
+                to_frame: surface.transform.then(layer.frame),
+            });
+        }
+    });
+}
+
+/// Visits the surface layers under `layer` as [`visit_meshes`] visits their meshes.
+pub fn visit_surface_layers<'a>(layer: LayerRef<'a>, visit: VisitSurfaces<'a, '_>) {
+    walk(
+        &mut SurfaceLayers { visit },
+        layer,
+        &Mat4::IDENTITY,
+        (0, None),
+    );
+}
+
+/// The bounds of `layer`, out of line for a renderer's rare walks: the read holds a lookup that is
+/// long where it is inlined.
+#[inline(never)]
+pub fn layer_bounds(layer: LayerRef<'_>) -> Rect {
+    layer.local_bounds()
+}
+
+/// The scene in whose space the window's eye stands, when `layer` shows the
+/// window's scene: that one, or the one behind the last of the doorways that
+/// the eye walked through and that still lead on.
+pub fn eye_scene(layer: LayerRef<'_>) -> LayerRef<'_> {
+    let doorways = scene_of(layer)
+        .and_then(|scene| scene.eye.as_ref())
+        .map_or_default(|eye| &*eye.doorways);
+    let mut stands_in = layer;
+    for &node in doorways {
+        let Some(next) = scene_behind(stands_in, NodeId(node)) else {
+            break;
+        };
+        stands_in = next;
+    }
+    stands_in
+}
+
+// The scene of `node` that lies in the space of `layer`.
+fn scene_behind(layer: LayerRef<'_>, node: NodeId) -> Option<LayerRef<'_>> {
+    layer
+        .children()
+        .filter(|child| child.has_space())
+        .find_map(|child| match scene_of(child) {
+            Some(_) => (child.node_id() == Some(node)).then_some(child),
+            None => scene_behind(child, node),
+        })
 }
 
 /// The layer of the node `node` at or under `layer`.

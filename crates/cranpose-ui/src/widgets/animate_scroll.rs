@@ -101,7 +101,7 @@ pub(crate) fn animate_scroll_state_to(state: ScrollState, value: f32) {
 /// it: measured when the list shows it, estimated from the average item size
 /// when not. The animation lands on the item exactly either way.
 fn distance_to_item(state: &LazyListState, index: usize) -> f32 {
-    let shown = state.with_layout_info(|info| {
+    let shown = state.with_layout_info_non_reactive(|info| {
         info.visible_items_info
             .iter()
             .find(|item| item.index == index)

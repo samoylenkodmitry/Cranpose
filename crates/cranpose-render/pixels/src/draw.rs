@@ -18,6 +18,7 @@ use crate::{
 
 pub(crate) mod blur;
 mod image;
+mod mesh;
 mod reach;
 mod row_runs;
 mod shadow;

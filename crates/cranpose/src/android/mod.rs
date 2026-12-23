@@ -51,6 +51,8 @@ pub(crate) mod finish;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod font_scale;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+mod frame_driver;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod frame_rate;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod frame_telemetry;

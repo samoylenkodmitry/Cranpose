@@ -31,10 +31,10 @@ pub(crate) use display_scale::{
     current_host_density, text_layout_stamp, with_text_service_and_host_density,
 };
 use draw_observation::new_draw_observer;
-pub(crate) use draw_observation::{
-    DrawObservationScope, clear_draw_observations_for_node, observe_draw_reads,
+pub(crate) use draw_observation::{DrawObservationScope, observe_draw_reads};
+pub use draw_observation::{
+    clear_draw_observations, request_current_draw_redraw, retire_draw_observations,
 };
-pub use draw_observation::{request_current_draw_redraw, retire_draw_observations};
 pub use geometry_scene_nodes::{GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode};
 use noted_scene_nodes::NotedSceneNodes;
 pub use pointer_claim::{PointerClaim, PointerClaimKind};

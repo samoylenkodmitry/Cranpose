@@ -10,7 +10,7 @@ use cranpose_core::{
     MutableState, RuntimeCell, internal::FrameCallbackRegistration, remember,
     rememberMutableStateOf,
 };
-use cranpose_foundation::{RunningScroll, ScrollId};
+use cranpose_foundation::{LayoutReaders, RunningScroll, ScrollId};
 use cranpose_ui_graphics::Point;
 
 use super::{IndicatorState, ItemHeights, WearScalingItemInfo, WearScalingLayoutInfo};
@@ -41,6 +41,8 @@ pub(super) struct WearScalingListInner {
     // The fling of a swipe that moves the list now and how to stop it.
     fling: RefCell<RunningScroll>,
     pub(super) summary: MutableState<WearScalingListSummary>,
+    // Who read the layout, the items, the heights or the indicator.
+    pub(super) readers: Rc<LayoutReaders>,
 }
 
 /// The observable part of a scaling list's layout.
@@ -65,6 +67,14 @@ impl PartialEq for WearScalingListState {
 impl WearScalingListState {
     pub(super) fn inner(&self) -> Rc<WearScalingListInner> {
         self.inner.get()
+    }
+
+    // The inner state, for a read of what a measure left: a composable or a
+    // draw that calls this runs again when a measure changes it.
+    fn observed(&self) -> Rc<WearScalingListInner> {
+        let inner = self.inner();
+        inner.readers.observe();
+        inner
     }
 
     pub(super) fn id(&self) -> u64 {
@@ -181,11 +191,17 @@ impl WearScalingListState {
 
     /// What the last measure pass worked out.
     ///
-    /// Read outside composition — during draw, input, or a diagnostic — because
+    /// A draw or a composable that reads it runs again when it changes, and
     /// every field of it moves on every scroll frame. A screen reacting to the
     /// list reads [`Self::summary`] and its named parts instead, which change
     /// only when they mean something different.
     pub fn layout_info(&self) -> WearScalingLayoutInfo {
+        *self.observed().layout.borrow()
+    }
+
+    /// Reads what [`Self::layout_info`] does without a subscription, for a
+    /// gesture or an animation that asks on each frame.
+    pub fn layout_info_non_reactive(&self) -> WearScalingLayoutInfo {
         *self.inner().layout.borrow()
     }
 
@@ -243,9 +259,13 @@ impl WearScalingListState {
     /// than that, the distance is estimated from the heights the list has seen,
     /// which is what makes an animated scroll to a far row start moving in the
     /// right direction and at a sensible speed; each frame re-asks, so the
-    /// estimate is corrected as the real rows arrive.
+    /// estimate is corrected as the real rows arrive. Observed as
+    /// [`Self::layout_info`].
     pub fn distance_to_item(&self, index: usize, offset: f32) -> f32 {
-        let inner = self.inner();
+        self.distance_in(&self.observed(), index, offset)
+    }
+
+    fn distance_in(&self, inner: &WearScalingListInner, index: usize, offset: f32) -> f32 {
         let info = *inner.layout.borrow();
         let centre_line = info.viewport * 0.5;
         let offset = if offset.is_finite() { offset } else { 0.0 };
@@ -265,9 +285,10 @@ impl WearScalingListState {
         spacing_free - anchor.offset - offset
     }
 
-    /// Whether `index` is a row this list has.
+    /// Whether `index` is a row this list has. Observed as
+    /// [`Self::layout_info`].
     pub fn contains_item(&self, index: usize) -> bool {
-        index < self.inner().heights.borrow().len()
+        index < self.observed().heights.borrow().len()
     }
 
     /// Brings `index` to the centre line over several frames.
@@ -294,7 +315,7 @@ impl WearScalingListState {
         let registration = runtime.frame_clock().with_frame_nanos(move |_| {
             let inner = state.inner();
             inner.scroll_animation.borrow_mut().take();
-            let remaining = state.distance_to_item(index, offset);
+            let remaining = state.distance_in(&inner, index, offset);
             if remaining.abs() <= SCROLL_ANIMATION_EPSILON {
                 state.scroll_to_item(index, offset);
                 return;
@@ -315,13 +336,15 @@ impl WearScalingListState {
     }
 
     /// Rows placed by the last measure pass, with their transformed bounds.
+    /// Observed as [`Self::layout_info`].
     pub fn visible_items(&self) -> Vec<WearScalingItemInfo> {
-        self.inner().items.borrow().clone()
+        self.observed().items.borrow().clone()
     }
 
-    /// Returns the topmost placed row containing `point`.
+    /// Returns the topmost placed row containing `point`. Observed as
+    /// [`Self::layout_info`].
     pub fn item_at(&self, point: Point) -> Option<WearScalingItemInfo> {
-        self.inner()
+        self.observed()
             .items
             .borrow()
             .iter()
@@ -338,11 +361,12 @@ impl WearScalingListState {
     /// allocation per frame inside a draw. The [`ThumbLength`] comes with it
     /// because it is the adapter's own field rather than the caller's — the
     /// thumb is measured once per list and kept — and one list has exactly one.
+    /// Observed as [`Self::layout_info`].
     pub fn with_indicator_list<R>(
         &self,
         read: impl FnOnce(&mut ThumbLength, ScalingList<'_>) -> R,
     ) -> R {
-        let inner = self.inner();
+        let inner = self.observed();
         let mut indicator = inner.indicator.borrow_mut();
         let IndicatorState {
             visible,
@@ -431,6 +455,7 @@ pub fn rememberWearScalingListState(initial: CentreAnchor) -> WearScalingListSta
                     WearScalingListSummary::default(),
                     runtime.clone(),
                 ),
+                readers: Rc::new(LayoutReaders::new()),
             },
             runtime,
         )
