@@ -87,9 +87,7 @@ fn MovingTranslucentWindowScene(captured: Step) {
 
 #[test]
 fn moving_translucent_window_with_drop_shadow_matches_full_redraw() {
-    for scale in [1.0f32, 2.0f32] {
-        let width = (240.0 * scale) as u32;
-        let height = (180.0 * scale) as u32;
+    for (scale, width, height) in [(1.0f32, 240u32, 180u32), (2.0f32, 480u32, 360u32)] {
         let captured: Step = Rc::new(RefCell::new(None));
         let capture_ref = Rc::clone(&captured);
         let mut shell = AppShell::new_with_size_and_density(
