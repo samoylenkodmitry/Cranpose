@@ -5,6 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use cranpose_audio::{
@@ -190,6 +191,15 @@ impl MusicPlayer {
             other => other,
         };
         *self.inner.device.borrow_mut() = resting;
+    }
+
+    // How long before its sound the synth renders, on top of the buffer of
+    // the device.
+    pub fn render_lead(&self) -> Duration {
+        match self.inner.device.borrow().as_ref() {
+            Some(Device::Open(sink)) => sink.render_lead(),
+            _ => Duration::ZERO,
+        }
     }
 
     // Why the player makes no sound, when the platform gave it no device.
