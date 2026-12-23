@@ -1,5 +1,5 @@
 use cranpose_text::{
-    FontFamilyResolver, ParagraphStyle, TextLayout, TextLayoutOptions, TextOverflow,
+    FontFamilyResolver, LineBreak, ParagraphStyle, TextLayout, TextLayoutOptions, TextOverflow,
 };
 
 use crate::fonts::{ARABIC_VF, ROBOTO, lay_out, typeface};
@@ -190,4 +190,48 @@ fn min_lines_add_room_for_lines_the_text_lacks() {
 
     assert_eq!(three.line_count(), 1);
     assert!((three.height() - 3.0 * one.height()).abs() < 0.01);
+}
+
+#[test]
+fn limited_lines_are_the_first_lines_of_the_whole_text() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let texts = [
+        format!("{TEXT}\n\n{TEXT}\n"),
+        format!("{TEXT} {TEXT}"),
+        "Incomprehensibilities\r\na b c d e f".to_owned(),
+        "\n\n\n".to_owned(),
+    ];
+    for text in &texts {
+        for line_break in [LineBreak::Simple, LineBreak::Paragraph, LineBreak::Heading] {
+            let paragraph = ParagraphStyle {
+                line_break,
+                ..ParagraphStyle::default()
+            };
+            for width in [8.0, 60.0, 121.0, 333.0] {
+                let whole = lay_out(
+                    &resolver,
+                    text,
+                    &paragraph,
+                    width,
+                    TextLayoutOptions::default(),
+                );
+                for max_lines in 1..=whole.line_count() + 1 {
+                    let limits = options(TextOverflow::Clip, true, max_lines);
+                    let limited = lay_out(&resolver, text, &paragraph, width, limits);
+                    let of = (text, line_break, width, max_lines);
+
+                    assert_eq!(limited.line_count(), whole.line_count().min(max_lines));
+                    assert_eq!(
+                        limited.did_overflow_height(),
+                        whole.line_count() > max_lines,
+                        "{of:?}"
+                    );
+                    for line in 0..limited.line_count() {
+                        assert_eq!(limited.line_end(line), whole.line_end(line), "{of:?}");
+                        assert_eq!(limited.line_right(line), whole.line_right(line), "{of:?}");
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1809,6 +1809,7 @@ dependencies = [
  "icu_segmenter",
  "read-fonts",
  "smallvec",
+ "stats_alloc",
  "thiserror 2.0.21",
  "tinystr",
  "unicode-bidi",

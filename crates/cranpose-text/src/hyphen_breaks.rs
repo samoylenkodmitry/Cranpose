@@ -61,6 +61,7 @@ impl HyphenBreaks {
             shaper,
             glyphs,
             penalty_per_size: 0.5 * first * justified,
+            hyphen_width: None,
         };
         self.breaks.clear();
         let mut word_start = 0;
@@ -95,7 +96,6 @@ impl HyphenBreaks {
         self.points.clear();
         self.hyphenator
             .break_points(input.spans[first.span].language, letters, &mut self.points);
-        let mut hyphen_width: Option<(usize, f32)> = None;
         for &point in &self.points {
             let at = start + point;
             if hyphenated
@@ -107,20 +107,12 @@ impl HyphenBreaks {
                 continue;
             }
             let index = item_at(items, at.saturating_sub(1));
-            let item = &items[index];
-            let width = match hyphen_width {
-                Some((known, width)) if known == index => width,
-                _ => {
-                    let width = hyphenated.width(item);
-                    hyphen_width = Some((index, width));
-                    width
-                }
-            };
+            let width = hyphenated.hyphen_width(index);
             self.breaks.push(BreakOpportunity {
                 offset: at,
                 kind: BreakKind::Hyphen {
                     width,
-                    penalty: hyphenated.penalty_per_size * input.spans[item.span].size,
+                    penalty: hyphenated.penalty_per_size * input.spans[items[index].span].size,
                 },
             });
         }
@@ -137,17 +129,27 @@ struct HyphenatedText<'a> {
     shaper: &'a mut Shaper,
     glyphs: &'a mut GlyphScratch,
     penalty_per_size: f32,
+    // The item whose hyphen was measured last, with its width: most words
+    // of a text share an item.
+    hyphen_width: Option<(usize, f32)>,
 }
 
 impl HyphenatedText<'_> {
-    // The width of a hyphen in the typeface and settings of `item`.
-    fn width(&mut self, item: &ShapedItem) -> f32 {
+    // The width of a hyphen in the typeface and settings of item `index`.
+    fn hyphen_width(&mut self, index: usize) -> f32 {
+        if let Some((known, width)) = self.hyphen_width
+            && known == index
+        {
+            return width;
+        }
+        let item = &self.items[index];
         let face = &self.faces[item.face];
         let shaped = self.glyphs.len();
         let text = hyphen(face);
         let item = item.inserted(text, face);
         let width = shape_inserted(self.shaper, self.input, &item, text, self.glyphs);
         self.glyphs.truncate(shaped);
+        self.hyphen_width = Some((index, width));
         width
     }
 }

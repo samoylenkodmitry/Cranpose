@@ -243,7 +243,8 @@ impl TextLayouter {
         }
         layout.set_did_overflow_height(self.lines.len() > options.max_lines);
         if layout.did_overflow_height() && ellipsis_at(options).is_some() {
-            take_rest_of_paragraph(&mut self.lines, text, options.max_lines - 1);
+            let last = options.max_lines - 1;
+            take_rest_of_paragraph(&mut self.lines, text, &self.measures.breaks, last);
         }
         self.lines.truncate(options.max_lines);
         self.build_lines(input, options, resolver, width, layout);
@@ -280,6 +281,7 @@ impl TextLayouter {
             text,
             widths: &self.measures.widths,
             wrap,
+            max_lines: options.max_lines,
         };
         match line_break {
             LineBreak::Paragraph => {
