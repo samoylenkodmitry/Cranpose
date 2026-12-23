@@ -500,7 +500,7 @@ where
         route_nodes_by_surface(
             &mut self.app,
             &mut self.surfaces,
-            self.pending_dirty_nodes.iter().copied(),
+            &self.pending_dirty_nodes,
             SurfaceDirtyLane::Draw,
             &mut self.routing_scratch,
         );
@@ -510,7 +510,7 @@ where
         route_nodes_by_surface(
             &mut self.app,
             &mut self.surfaces,
-            self.pending_lane_nodes.iter().copied(),
+            &self.pending_lane_nodes,
             SurfaceDirtyLane::LayerProperties,
             &mut self.routing_scratch,
         );
@@ -518,7 +518,7 @@ where
         route_nodes_by_surface(
             &mut self.app,
             &mut self.surfaces,
-            self.pending_dirty_nodes.iter().copied(),
+            &self.pending_dirty_nodes,
             SurfaceDirtyLane::Structural,
             &mut self.routing_scratch,
         );

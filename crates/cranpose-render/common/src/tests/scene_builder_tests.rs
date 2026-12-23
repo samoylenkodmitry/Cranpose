@@ -170,10 +170,10 @@ impl Built {
     fn update_from_applier(
         &mut self,
         applier: &mut MemoryApplier,
-        _root: NodeId,
+        root: NodeId,
         updates: SceneUpdates<'_>,
     ) -> GraphUpdateReport {
-        update_from_applier(applier, &mut self.store, updates)
+        update_from_applier(applier, &mut self.store, root, updates)
     }
 
     fn rebuild_from_applier(&mut self, applier: &mut MemoryApplier, root: NodeId) {

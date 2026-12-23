@@ -5,7 +5,7 @@ use std::any::Any;
 use cranpose_core::{MemoryApplier, NodeId, collections::map::HashMap};
 use cranpose_ui::SubcomposeLayoutNode;
 
-use super::{GraphChanges, GraphRebuildReason, dirty_records::DirtyPlace, update_named_nodes};
+use super::{GraphChanges, GraphRebuildReason, dirty_order::DirtyOrder, update_named_nodes};
 use crate::{NodeUpdate, scene_store::SceneStore};
 
 // Lowers each of `nodes`, which the store holds no record of, as of a node
@@ -15,15 +15,17 @@ use crate::{NodeUpdate, scene_store::SceneStore};
 pub(super) fn update_nodes_without_record(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
+    root: NodeId,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
-    (order, ancestors): (&mut Vec<DirtyPlace>, &mut Vec<NodeId>),
+    (order, ancestors): (&mut DirtyOrder, &mut Vec<NodeId>),
 ) -> Result<GraphChanges, GraphRebuildReason> {
-    name_drawn_ancestors(applier, store, nodes, ancestors);
+    name_drawn_ancestors(applier, store, root, nodes, ancestors);
     if nodes.is_empty() {
         return Ok(GraphChanges::default());
     }
+    order.refill(nodes.keys().copied());
     let changes = update_named_nodes(applier, store, nodes, order)?;
-    nodes.retain(|&node, _| is_drawn(applier, node));
+    nodes.retain(|&node, _| store.has_node(node) || is_drawn(applier, root, node));
     if nodes.is_empty() {
         Ok(changes)
     } else {
@@ -33,11 +35,13 @@ pub(super) fn update_nodes_without_record(
 
 // Names in place of each node in `nodes` that the store holds no record of
 // the nearest node above it that the store draws, with new content, and
-// drops those a subcompose node above keeps inactive, which draw nothing.
-// `ancestors` is room for the nodes named.
+// drops those that draw nothing: a subcompose node above keeps them inactive,
+// or they left the tree of `root` after they were named. `ancestors` is room
+// for the nodes named.
 fn name_drawn_ancestors(
     applier: &mut MemoryApplier,
     store: &SceneStore,
+    root: NodeId,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
     ancestors: &mut Vec<NodeId>,
 ) {
@@ -46,13 +50,18 @@ fn name_drawn_ancestors(
         if store.has_node(node) {
             return true;
         }
-        match climb(applier, node, |above| store.has_node(above)) {
+        match climb(applier, node, |above| {
+            above == root || store.has_node(above)
+        }) {
             ClimbEnd::Stop(ancestor) => {
-                ancestors.push(ancestor);
-                false
+                let drawn = store.has_node(ancestor);
+                if drawn {
+                    ancestors.push(ancestor);
+                }
+                !drawn
             }
             ClimbEnd::Inactive => false,
-            ClimbEnd::Top => true,
+            ClimbEnd::Top => node == root,
         }
     });
     for &ancestor in ancestors.iter() {
@@ -60,8 +69,12 @@ fn name_drawn_ancestors(
     }
 }
 
-fn is_drawn(applier: &MemoryApplier, node: NodeId) -> bool {
-    !matches!(climb(applier, node, |_| false), ClimbEnd::Inactive)
+fn is_drawn(applier: &MemoryApplier, root: NodeId, node: NodeId) -> bool {
+    node == root
+        || matches!(
+            climb(applier, node, |above| above == root),
+            ClimbEnd::Stop(_)
+        )
 }
 
 // Where a climb from a node through the nodes above it ended.
