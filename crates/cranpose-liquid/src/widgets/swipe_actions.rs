@@ -1,17 +1,22 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::remember;
+use cranpose_core::{SideEffect, derivedStateOf, rememberMutableStateOf, with_current_composer};
 use cranpose_foundation::SemanticsCustomAction;
 use cranpose_macros::composable;
+use cranpose_services::{HapticFeedback, default_haptics};
 use cranpose_ui::{
-    AnchoredDraggableState, DraggableAnchors, Modifier, Point, SharedText,
+    LayoutDirection, Modifier, Point, Rect, SharedText, Size, local_layout_direction,
     text::{AnnotatedString, TextStyle, measure_text},
-    widgets::{Box, BoxSpec, Row, RowSpec},
+    widgets::{Box, BoxSpec},
 };
-use cranpose_ui_graphics::{Brush, Color, CornerRadii};
-use cranpose_ui_layout::{Alignment, Axis, LinearArrangement, VerticalAlignment};
+use cranpose_ui_graphics::{Brush, Color, CompositingStrategy, CornerRadii, GraphicsLayer};
+use cranpose_ui_layout::Axis;
 
-use super::{content_scope::ScopeContent, label_button::LabelButton};
+use super::{
+    content_scope::ScopeContent,
+    label_button::LabelButton,
+    swipe_drag::{Edge, PillMotion, Place, Reveal, SwipeDrag},
+};
 use crate::theme::liquid_typography;
 
 // The iOS 27 swipe actions, measured on the simulator at 3x in a 44 point
@@ -20,32 +25,7 @@ use crate::theme::liquid_typography;
 // other, from the row's edge and from the content. Every pill on a side takes
 // the width of the side's widest label and 12 points on each side of it.
 const PILL_INSET: f32 = 4.5;
-const GAP: f32 = 10.0;
 const LABEL_PADDING: f32 = 12.0;
-
-// The edge whose actions a row shows; a closed row shows none.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Edge {
-    Leading,
-    Trailing,
-}
-
-impl Edge {
-    // The direction the content travels to show this edge's actions.
-    fn sign(self) -> f32 {
-        match self {
-            Self::Leading => 1.0,
-            Self::Trailing => -1.0,
-        }
-    }
-
-    fn alignment(self) -> Alignment {
-        match self {
-            Self::Leading => Alignment::CENTER_START,
-            Self::Trailing => Alignment::CENTER_END,
-        }
-    }
-}
 
 struct SwipeAction {
     edge: Edge,
@@ -57,6 +37,7 @@ struct SwipeAction {
 /// The scope a [`LiquidSwipeActions`] row's actions are declared in.
 pub struct LiquidSwipeActionsScope {
     actions: ScopeContent<SwipeAction>,
+    full_swipe: Rc<Cell<bool>>,
 }
 
 impl LiquidSwipeActionsScope {
@@ -82,6 +63,12 @@ impl LiquidSwipeActionsScope {
         self.push(Edge::Leading, label.into(), tint, Rc::new(on_click));
     }
 
+    /// Whether a swipe across the whole row runs the first action of its edge,
+    /// as it does unless this says otherwise: SwiftUI's `allowsFullSwipe`.
+    pub fn allows_full_swipe(&self, allows: bool) {
+        self.full_swipe.set(allows);
+    }
+
     fn push(&self, edge: Edge, label: SharedText, tint: Color, on_click: Rc<dyn Fn()>) {
         self.actions.push(SwipeAction {
             edge,
@@ -94,8 +81,8 @@ impl LiquidSwipeActionsScope {
 
 /// A row whose content slides aside under a horizontal swipe to show action
 /// buttons along its edges. The row rests open on its actions; a tap on one
-/// runs it and closes the row. Readers find every action among the row's
-/// custom actions.
+/// runs it and closes the row. A swipe across most of the row runs the first
+/// action. Readers find every action among the row's custom actions.
 ///
 /// SwiftUI's `swipeActions` and UIKit's `UISwipeActionsConfiguration`.
 #[composable]
@@ -105,7 +92,15 @@ pub fn LiquidSwipeActions(
     content: impl Fn() + 'static,
 ) {
     // Only this shell is generic, so every call site shares the body below.
-    let actions = ScopeContent::collect(|actions| LiquidSwipeActionsScope { actions }, actions);
+    let full_swipe = Rc::new(Cell::new(true));
+    let allowed = Rc::clone(&full_swipe);
+    let actions = ScopeContent::collect(
+        |actions| LiquidSwipeActionsScope {
+            actions,
+            full_swipe: allowed,
+        },
+        actions,
+    );
     let (leading, trailing): (Vec<_>, Vec<_>) = actions
         .into_iter()
         .partition(|action| action.edge == Edge::Leading);
@@ -113,49 +108,54 @@ pub fn LiquidSwipeActions(
     SwipeRow(
         modifier,
         [trailing.into(), leading.into()],
+        full_swipe.get(),
         Rc::new(content),
     );
 }
 
-// The pills of one edge: how far the content travels to show them, and the
-// width of each.
-#[derive(Clone, Copy, PartialEq)]
-struct Reveal {
-    edge: Edge,
-    travel: f32,
-    pill: f32,
-}
-
-fn reveal(actions: &[SwipeAction], style: &TextStyle) -> Option<Reveal> {
+fn reveal(actions: &[SwipeAction], full_swipe: bool, style: &TextStyle) -> Option<Reveal> {
     let edge = actions.first()?.edge;
     let widest = actions
         .iter()
         .map(|action| measure_text(&AnnotatedString::from(action.label.as_str()), style).width)
         .fold(0.0_f32, f32::max);
-    let pill = widest + 2.0 * LABEL_PADDING;
-    let count = u16::try_from(actions.len()).map_or(f32::MAX, f32::from);
     Some(Reveal {
         edge,
-        travel: count * (pill + GAP) + GAP,
-        pill,
+        count: u16::try_from(actions.len()).map_or(f32::MAX, f32::from),
+        pill: widest + 2.0 * LABEL_PADDING,
+        full_swipe,
     })
 }
 
 #[composable(no_skip)]
-fn SwipeRow(modifier: Modifier, sides: [Rc<[SwipeAction]>; 2], content: Rc<dyn Fn()>) {
+fn SwipeRow(
+    modifier: Modifier,
+    sides: [Rc<[SwipeAction]>; 2],
+    full_swipe: bool,
+    content: Rc<dyn Fn()>,
+) {
     let mut style = liquid_typography().footnote;
     style.span_style.color = Some(Color::WHITE);
-    let reveals = sides.each_ref().map(|side| reveal(side, &style));
-    let anchors = DraggableAnchors::new(
-        std::iter::once((None, 0.0)).chain(
-            reveals
-                .iter()
-                .flatten()
-                .map(|reveal| (Some(reveal.edge), reveal.edge.sign() * reveal.travel)),
-        ),
+    let reveals = sides
+        .each_ref()
+        .map(|side| reveal(side, full_swipe, &style));
+    let row = rememberMutableStateOf(|| Size::ZERO);
+    let drag = with_current_composer(|composer| {
+        let runtime = composer.runtime_handle();
+        composer
+            .remember(move || Rc::new(SwipeDrag::new(runtime, row)))
+            .with(Rc::clone)
+    });
+    let first = sides.clone();
+    drag.update(
+        reveals,
+        Rc::new(move |edge| {
+            let mut firsts = first.iter().filter_map(|side| side.first());
+            if let Some(action) = firsts.find(|action| action.edge == edge) {
+                (action.on_click)();
+            }
+        }),
     );
-    let state = remember(|| AnchoredDraggableState::new(None, anchors.clone())).with(Clone::clone);
-    state.update_anchors(anchors);
     let readers: Rc<[SemanticsCustomAction]> = sides
         .iter()
         .flat_map(|side| side.iter())
@@ -164,28 +164,35 @@ fn SwipeRow(modifier: Modifier, sides: [Rc<[SwipeAction]>; 2], content: Rc<dyn F
             SemanticsCustomAction::new(action.label.as_str().to_owned(), move || on_click())
         })
         .collect();
+    let released = Rc::clone(&drag);
     Box(
         modifier
             .clip_to_bounds()
-            .anchored_draggable(Axis::Horizontal, state.clone())
+            .report_size_state(row)
+            .anchored_draggable_with_fling_behavior(
+                Axis::Horizontal,
+                drag.state.clone(),
+                move |velocity| released.release(velocity),
+            )
             .stable_semantics(move |config| {
                 config.custom_actions.extend(readers.iter().cloned());
             }),
         BoxSpec::default(),
         move || {
-            let moved = state.clone();
+            let moved = Rc::clone(&drag);
             let content = Rc::clone(&content);
             Box(
                 Modifier::empty()
                     .fill_max_size()
-                    .offset_with(move || Point::new(moved.offset().unwrap_or(0.0), 0.0)),
+                    .offset_with(move || Point::new(moved.offset(), 0.0)),
                 BoxSpec::default(),
                 move || content(),
             );
-            CloseOverlay(state.clone());
+            CloseOverlay(Rc::clone(&drag));
+            ArmFirst(Rc::clone(&drag));
             for (side, reveal) in sides.iter().zip(reveals) {
                 if let Some(reveal) = reveal {
-                    Pills(Rc::clone(side), reveal, style.clone(), state.clone());
+                    Pills(Rc::clone(side), reveal, style.clone(), Rc::clone(&drag));
                 }
             }
         },
@@ -194,12 +201,12 @@ fn SwipeRow(modifier: Modifier, sides: [Rc<[SwipeAction]>; 2], content: Rc<dyn F
 
 // While the row is open, a tap on its content closes it.
 #[composable(no_skip)]
-fn CloseOverlay(state: AnchoredDraggableState<Option<Edge>>) {
-    if state.settled_value().is_some() {
+fn CloseOverlay(drag: Rc<SwipeDrag>) {
+    if drag.state.settled_value() != Place::Closed {
         Box(
             Modifier::empty()
                 .fill_max_size()
-                .clickable(move |_| state.animate_to(None))
+                .clickable(move |_| drag.state.animate_to(Place::Closed))
                 .hide_from_accessibility(),
             BoxSpec::default(),
             || {},
@@ -207,69 +214,96 @@ fn CloseOverlay(state: AnchoredDraggableState<Option<Edge>>) {
     }
 }
 
-// The pills of one edge, which ride in from that edge with the content.
+// Arms the first action while a finger holds the row far enough aside.
 #[composable(no_skip)]
-fn Pills(
-    actions: Rc<[SwipeAction]>,
-    reveal: Reveal,
-    style: TextStyle,
-    state: AnchoredDraggableState<Option<Edge>>,
-) {
-    let rest = -reveal.edge.sign() * reveal.travel;
-    let moved = state.clone();
+fn ArmFirst(drag: Rc<SwipeDrag>) {
+    let held = Rc::clone(&drag);
+    let armed = derivedStateOf(move || held.is_armed()).get();
+    SideEffect(move || {
+        if drag.arm(armed) {
+            default_haptics().perform(HapticFeedback::ImpactLight);
+        }
+    });
+}
+
+// The pills of one edge, there while the content stands aside. The first action
+// of a side sits at its edge.
+#[composable(no_skip)]
+fn Pills(actions: Rc<[SwipeAction]>, reveal: Reveal, style: TextStyle, drag: Rc<SwipeDrag>) {
+    let moved = Rc::clone(&drag);
+    if !derivedStateOf(move || moved.shows(reveal.edge)).get() {
+        return;
+    }
     Box(
-        Modifier::empty()
-            .fill_max_size()
-            .offset_with(move || Point::new(rest + moved.offset().unwrap_or(0.0), 0.0)),
+        Modifier::empty().fill_max_size(),
         BoxSpec::default().content_alignment(reveal.edge.alignment()),
         move || {
-            let (actions, style, state) = (Rc::clone(&actions), style.clone(), state.clone());
-            Row(
-                Modifier::empty()
-                    .fill_max_height()
-                    .padding_each(GAP, PILL_INSET, GAP, PILL_INSET),
-                RowSpec::default()
-                    .horizontal_arrangement(LinearArrangement::spaced_by(GAP))
-                    .vertical_alignment(VerticalAlignment::CenterVertically),
-                move || {
-                    // The first action of a side sits at its edge.
-                    if reveal.edge == Edge::Trailing {
-                        for action in actions.iter().rev() {
-                            Pill(action, reveal.pill, style.clone(), state.clone());
-                        }
-                    } else {
-                        for action in actions.iter() {
-                            Pill(action, reveal.pill, style.clone(), state.clone());
-                        }
-                    }
-                },
-            );
+            for (index, action) in (0_u16..).map(f32::from).zip(actions.iter()) {
+                Pill(action, reveal, index, style.clone(), Rc::clone(&drag));
+            }
         },
     );
 }
 
 #[composable(no_skip)]
-fn Pill(
-    action: &SwipeAction,
-    width: f32,
-    style: TextStyle,
-    state: AnchoredDraggableState<Option<Edge>>,
-) {
+fn Pill(action: &SwipeAction, reveal: Reveal, index: f32, style: TextStyle, drag: Rc<SwipeDrag>) {
+    let motion = with_current_composer(|composer| {
+        let runtime = composer.runtime_handle();
+        composer
+            .remember(move || Rc::new(PillMotion::new(runtime)))
+            .with(Rc::clone)
+    });
+    FollowDrag(Rc::clone(&drag), Rc::clone(&motion), reveal, index);
+    let (size, light) = (motion.size.borrow().state(), motion.light.borrow().state());
+    let right_to_left = local_layout_direction().current() == LayoutDirection::Rtl;
+    let content_on_left = (reveal.edge == Edge::Trailing) != right_to_left;
     let tint = action.tint;
     let on_click = Rc::clone(&action.on_click);
+    let (placed, drawn) = (Rc::clone(&drag), Rc::clone(&drag));
     LabelButton(
         Modifier::empty()
-            .width(width)
+            .offset_with(move || {
+                let place = placed.pill_place(reveal, index);
+                Point::new(reveal.edge.sign() * place.node, 0.0)
+            })
+            .graphics_layer(move || GraphicsLayer {
+                scale: size.value().max(0.0),
+                alpha: light.value().clamp(0.0, 1.0),
+                // The label lies on an even pill, so each takes the opacity.
+                compositing_strategy: CompositingStrategy::ModulateAlpha,
+                ..GraphicsLayer::default()
+            })
+            .padding_each(0.0, PILL_INSET, 0.0, PILL_INSET)
+            .width(reveal.pill)
             .fill_max_height()
             .draw_behind(move |scope| {
-                let radius = scope.size().height * 0.5;
-                scope.draw_round_rect(Brush::solid(tint), CornerRadii::uniform(radius));
+                let place = drawn.pill_place(reveal, index);
+                let size = scope.size();
+                let left = if content_on_left {
+                    place.inner
+                } else {
+                    place.outer
+                };
+                let pill = Rect {
+                    x: -left,
+                    y: 0.0,
+                    width: size.width + place.inner + place.outer,
+                    height: size.height,
+                };
+                let corners = CornerRadii::uniform(size.height * 0.5);
+                scope.draw_round_rect_at(pill, Brush::solid(tint), corners);
             }),
         action.label.as_str(),
         style,
         move || {
             on_click();
-            state.animate_to(None);
+            drag.state.animate_to(Place::Closed);
         },
     );
+}
+
+// Composes alone while the content moves.
+#[composable(no_skip)]
+fn FollowDrag(drag: Rc<SwipeDrag>, motion: Rc<PillMotion>, reveal: Reveal, index: f32) {
+    drag.move_pill(&motion, reveal, index);
 }

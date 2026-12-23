@@ -50,6 +50,7 @@ mod slider_motion;
 mod snackbar;
 mod stepper;
 mod swipe_actions;
+mod swipe_drag;
 mod tab_bar;
 mod tab_cells;
 mod tab_flight_lens;
