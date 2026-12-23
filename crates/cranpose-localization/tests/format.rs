@@ -93,6 +93,19 @@ fn a_week_starts_on_the_locale_s_first_day() {
 }
 
 #[test]
+fn names_the_months_as_they_stand_alone() {
+    let names = formatters("en-US").month_names().expect("formatting");
+    assert_eq!(names.len(), 12);
+    assert_eq!(
+        (names[0].as_str(), names[11].as_str()),
+        ("January", "December")
+    );
+    // Not "января", which a date takes.
+    let russian = formatters("ru").month_names().expect("formatting");
+    assert_eq!(russian[0], "январь");
+}
+
+#[test]
 fn names_a_weekday_and_reads_a_date_in_full() {
     let english = formatters("en-US");
     assert_eq!(

@@ -107,6 +107,11 @@ pub trait HostController: Send + Sync {
     fn preferred_languages(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The day the week starts on in the person's calendar.
+    /// `None` lets [`first_day_of_week`](crate::first_day_of_week) ask the platform itself.
+    fn first_day_of_week(&self) -> Option<crate::DayOfWeek> {
+        None
+    }
     /// How long this host will wait for durable saves before it suspends the
     /// app. Android's `onPause` and iOS's background transition each allow a
     /// short, platform-defined budget; work that overruns it keeps running

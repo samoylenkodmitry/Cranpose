@@ -155,6 +155,20 @@ impl LocaleFormatters {
         Ok(self.calendar.month_year.format(&date).to_string())
     }
 
+    /// The names of the twelve months, each as it stands alone: "January",
+    /// "январь".
+    pub fn month_names(&self) -> Result<Vec<String>, FormatError> {
+        let locale = self
+            .locale_tag
+            .parse::<IcuLocale>()
+            .map_err(|error| data_error(&self.locale_tag, error))?;
+        let names = DateTimeFormatter::try_new((&locale).into(), fieldsets::M::long())
+            .map_err(|error| data_error(&self.locale_tag, error))?;
+        (1..=12)
+            .map(|month| Ok(names.format(&self.date_input(2024, month, 1)?).to_string()))
+            .collect()
+    }
+
     /// Formats a Gregorian date using the locale's date order and conventions.
     pub fn format_date(&self, year: i32, month: u8, day: u8) -> Result<String, FormatError> {
         let date = self.date_input(year, month, day)?;

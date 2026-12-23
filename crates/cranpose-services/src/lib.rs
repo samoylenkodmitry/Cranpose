@@ -80,6 +80,7 @@ pub mod wearable;
 pub mod wearable_framed;
 #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
 mod web;
+pub mod week;
 pub mod writable_folder;
 
 pub use accessibility_options::{
@@ -411,6 +412,7 @@ pub use wearable_framed::{Delivery, FramedWearableLink, WearableTransport};
 #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
 #[doc(hidden)]
 pub use web::media_element;
+pub use week::{DayOfWeek, first_day_of_week};
 pub use writable_folder::{
     FolderEntry, FolderError, FolderReader, FolderWriter, WritableFolderStore,
     WritableFolderStoreRef, open_writable_folder, set_writable_folder_store_factory,
