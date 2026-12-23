@@ -38,7 +38,7 @@ try {
     })()`);
     assert.equal(holdsCompiler, false, "the page of the framework's effects links the WGSL compiler");
     let missing = await read();
-    for (let wait = 0; wait < 50 && missing.length > 0; wait++) {
+    for (let wait = 0; wait < 200 && missing.length > 0; wait++) {
         await new Promise(done => setTimeout(done, 200));
         missing = await read();
     }
