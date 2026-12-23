@@ -451,6 +451,11 @@ pub trait Renderer {
     /// AppShell calls this before each frame drawn while a pointer is held.
     fn note_pointer_held(&mut self) {}
 
+    /// Ends a frame that the app asked for and that changed nothing on the screen. Pipeline builds
+    /// that take their step at a frame's end take it here too: a held pointer asks for frames, so
+    /// the page has no idle period for them (see [`Self::build_while_idle`]).
+    fn end_unchanged_frame(&mut self) {}
+
     /// Runs one step of the pipeline builds that wait for a frame, where frames run them (a WebGL
     /// page links one program at a frame's end), while the app draws none: a page that stands
     /// still still builds what its next touch draws. Returns whether builds still wait.

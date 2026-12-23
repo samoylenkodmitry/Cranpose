@@ -9,7 +9,8 @@
         import init, * as effects from './pkg/cranpose_effects_web.js';
         await init();
         window.effects = effects;
-        await effects.run_app('app');
+        const run = location.search === '?frame-loop' ? effects.run_app_in_frame_loop : effects.run_app;
+        await run('app');
     </script>
 </head>
 <body><canvas id="app"></canvas></body>

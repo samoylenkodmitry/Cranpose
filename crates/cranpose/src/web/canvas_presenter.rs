@@ -107,23 +107,25 @@ impl CanvasPresenter {
         })
     }
 
-    // Whether the frame after `update` of `app` presents: when the canvas
-    // shows less than the app holds, or the update changed what it draws.
-    // No frame presents while the first frame waits for the pipelines
-    // compiled so far, nor while a first frame that showed none of itself
-    // waits for the pipelines left out of it. No frame asks then whether
-    // the canvas shows the scene: the question builds the frame's packet.
-    pub(crate) fn presents(
+    // What the frame after `update` of `app` does with the canvas: it
+    // presents when the canvas shows less than the app holds, or the update
+    // changed what it draws. `None` while the first frame waits for the
+    // pipelines compiled so far, and while a first frame that showed none of
+    // itself waits for the pipelines left out of it. No frame asks then
+    // whether the canvas shows the scene: the question builds the frame's
+    // packet.
+    pub(crate) fn present_step(
         &self,
         app: &RefCell<AppShell<WebRenderer>>,
         update: FrameUpdateResult,
-    ) -> bool {
-        self.landing.may_draw()
-            && surface_present_step(
+    ) -> Option<PresentStep> {
+        self.landing.may_draw().then(|| {
+            surface_present_step(
                 self.dirty.get(),
                 update.visual_changed,
                 &mut app.borrow_mut().primary(),
-            ) == PresentStep::Present
+            )
+        })
     }
 
     // Draws `app` into the canvas's next image and presents it, or

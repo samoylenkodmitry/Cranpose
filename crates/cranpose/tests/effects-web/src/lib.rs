@@ -201,14 +201,37 @@ fn AllEffects() {
     });
 }
 
+// Asks for every frame and changes nothing in it.
+#[composable]
+fn FrameLoop() {
+    LaunchedEffect((), async move |scope| {
+        while scope.is_active() {
+            scope.with_frame_nanos(|_| {}).await;
+        }
+    });
+}
+
 #[wasm_bindgen]
 pub async fn run_app(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, AllEffects).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, || {
+        FrameLoop();
+        AllEffects();
+    })
+    .await
+}
+
+async fn run(canvas_id: &str, content: impl FnMut() + 'static) -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
     wasm_logger::init(wasm_logger::Config::new(log::Level::Warn));
     cranpose_render_wgpu::list_first_screen_stages();
     AppLauncher::new()
         .with_fonts(&[FONT])
-        .run_web(canvas_id, AllEffects)
+        .run_web(canvas_id, content)
         .await
 }
 

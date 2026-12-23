@@ -164,6 +164,10 @@ impl Renderer for WebRenderer {
         delegate_renderer!(self, r => r.note_pointer_held());
     }
 
+    fn end_unchanged_frame(&mut self) {
+        delegate_renderer!(self, r => r.end_unchanged_frame());
+    }
+
     fn build_while_idle(&mut self) -> bool {
         delegate_renderer!(self, r => r.build_while_idle())
     }
