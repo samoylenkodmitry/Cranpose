@@ -30,9 +30,14 @@ started="$(gh workflow run ledger-ab.yml --ref "${LEDGER_AB_REF:-main}" \
 run="$(grep -oE 'actions/runs/[0-9]+' <<< "$started" | grep -oE '[0-9]+$')" ||
     die "gh named no run: $started"
 echo "ledger_ab: run $run, $base to $head" >&2
-if ! gh run watch "$run" --interval 30 --exit-status > /dev/null; then
+# The watch also ends with an error when its connection does, so the run itself
+# tells how it ended.
+until verdict="$(gh run view "$run" --json conclusion --jq .conclusion)" && [ -n "$verdict" ]; do
+    gh run watch "$run" --interval 30 > /dev/null || sleep "${LEDGER_AB_RETRY_SECS:-30}"
+done
+if [ "$verdict" != success ]; then
     gh run view "$run" --log-failed | tail -40 >&2
-    die "run $run failed"
+    die "run $run ended as $verdict"
 fi
 out="$(mktemp -d)"
 trap 'rm -r -- "$out"' EXIT
