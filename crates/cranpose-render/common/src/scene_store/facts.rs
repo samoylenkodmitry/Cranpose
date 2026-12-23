@@ -229,13 +229,15 @@ pub(crate) struct Facts {
 }
 
 impl Facts {
-    // Makes the row at `index` hold no facts: a new record's, or a freed row
-    // a new record takes.
-    pub(super) fn open_row(&mut self, index: usize) {
-        match self.rows.get(index) {
-            Some(row) => row.set(RowFacts::default()),
-            None => self.rows.resize_with(index + 1, Cell::default),
-        }
+    // Adds the row of a new record, with no facts.
+    pub(super) fn push_row(&mut self) {
+        self.rows.push(Cell::default());
+    }
+
+    // Makes the freed row at `index`, which a new record takes, hold no
+    // facts.
+    pub(super) fn reopen_row(&mut self, index: usize) {
+        self.rows[index].set(RowFacts::default());
     }
 
     pub(super) fn clear(&mut self) {

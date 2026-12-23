@@ -187,7 +187,7 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
     let content_offset = store.content_offset(id);
     let has_owned = !store.owned_leaves(id).is_empty();
     let shift_owned = content_offset != Point::default() && has_owned;
-    let own_valid = !shift_owned && store.tree[index].reach_state.own_valid();
+    let own_valid = !shift_owned && store.tree[index].states.own_valid();
     let has_marks = !shift_owned
         && store.tree[index]
             .flags
@@ -235,7 +235,7 @@ pub(super) fn refresh(store: &mut SceneStore, id: RecordId) {
 #[inline]
 pub(super) fn stored_own_reach(store: &SceneStore, id: RecordId) -> Reach {
     let index = id.index();
-    match store.tree[index].reach_state.own_reach() {
+    match store.tree[index].states.own_reach() {
         OwnReachState::Empty => Reach::Empty,
         OwnReachState::SameAsReach => Reach::Finite(store.geo[index].reach),
         OwnReachState::SideRect => store
@@ -284,7 +284,7 @@ fn same_rect_bits(a: Rect, b: Rect) -> bool {
 #[inline]
 fn store_own_reach(store: &mut SceneStore, id: RecordId, own: Reach, clipped_reach: Reach) {
     let index = id.index();
-    let had_side = store.tree[index].reach_state.own_reach() == OwnReachState::SideRect;
+    let had_side = store.tree[index].states.own_reach() == OwnReachState::SideRect;
     let state = match own {
         Reach::Empty => OwnReachState::Empty,
         Reach::Unknown => OwnReachState::Unknown,
@@ -294,7 +294,7 @@ fn store_own_reach(store: &mut SceneStore, id: RecordId, own: Reach, clipped_rea
             } else {
                 store.marks.own_reach_rects.insert(id, rect);
                 store.tree[index]
-                    .reach_state
+                    .states
                     .set_own_reach(OwnReachState::SideRect);
                 return;
             }
@@ -303,7 +303,7 @@ fn store_own_reach(store: &mut SceneStore, id: RecordId, own: Reach, clipped_rea
     if had_side {
         store.marks.own_reach_rects.remove(&id);
     }
-    store.tree[index].reach_state.set_own_reach(state);
+    store.tree[index].states.set_own_reach(state);
 }
 
 // Where `child`, whose reach is worked out, draws in its parent's space; an

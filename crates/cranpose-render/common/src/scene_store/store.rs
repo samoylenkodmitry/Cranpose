@@ -14,11 +14,11 @@ use cranpose_ui_graphics::CommandRecording;
 use super::{
     ChildOrder, ChunkedSlab, Facts, GeoRecord, HashCache, Item, ItemKind, ItemLists, Journal,
     JournalEntry, JournalRead, LayerProps, LayerRef, NodeRecords, OwnedLeaves, Reach, RecordEvent,
-    RecordEvents, RecordFlags, RecordKind, RecordNode, RecordSeed, ShapeChunks, ShapeRun, Slab,
-    Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
+    RecordEvents, RecordFlags, RecordKind, RecordNode, RecordSeed, RowStates, ShapeChunks,
+    ShapeRun, Slab, Span, SpanPool, TreeRecord, WarmRecord, recordings::Recordings,
 };
 #[cfg(feature = "window-damage")]
-use super::{ReachState, ReachStates, own_marks};
+use super::{ReachState, own_marks};
 #[cfg(feature = "layer-tree")]
 use crate::graph::LayerNode;
 use crate::graph::{
@@ -327,7 +327,7 @@ impl SceneStore {
 
     #[cfg(feature = "window-damage")]
     pub(super) fn reach(&self, index: usize) -> Reach {
-        match self.tree[index].reach_state.reach() {
+        match self.tree[index].states.reach() {
             ReachState::Empty => Reach::Empty,
             ReachState::Finite => Reach::Finite(self.geo[index].reach),
             ReachState::Unknown => Reach::Unknown,
@@ -341,7 +341,7 @@ impl SceneStore {
             Reach::Finite(rect) => (ReachState::Finite, rect),
             Reach::Unknown => (ReachState::Unknown, Rect::default()),
         };
-        self.tree[index].reach_state.set_reach(state);
+        self.tree[index].states.set_reach(state);
         self.geo[index].reach = rect;
     }
 
@@ -520,8 +520,7 @@ impl SceneStore {
             parent: seed.parent,
             items: Span::default(),
             kind: seed.kind,
-            #[cfg(feature = "window-damage")]
-            reach_state: ReachStates::EMPTY,
+            states: RowStates::EMPTY,
             flags: initial_flags,
             content_rev: update,
             place_rev: update,
@@ -535,17 +534,18 @@ impl SceneStore {
                 self.tree[index] = tree;
                 self.geo[index] = GeoRecord::default();
                 self.warm[index] = warm;
+                self.facts.reopen_row(index);
                 RecordId::from_index(index).expect("a freed row was a record")
             }
             None => {
                 self.tree.push(tree);
                 self.geo.push(GeoRecord::default());
                 self.warm.push(warm);
+                self.facts.push_row();
                 self.generations.push(self.generation_floor);
                 RecordId::from_index(self.tree.len() - 1).expect("fewer than 2^32 records")
             }
         };
-        self.facts.open_row(id.index());
         self.node_records.claim(id, seed.kind, seed.node);
         match seed.parent {
             Some(parent) => {
@@ -880,45 +880,45 @@ impl SceneStore {
     /// draws, properties or children. Its ancestors take the update as their
     /// subtree's.
     pub fn note_content_change(&mut self, id: RecordId) {
-        let update = self.update;
         let index = id.index();
         self.redraw_pending(index);
         self.stale(index);
         super::facts::forget_own(self, index);
         self.touch(index);
-        let tree = &mut self.tree[index];
-        #[cfg(feature = "window-damage")]
-        if tree.content_rev != update {
-            tree.flags = tree.flags.with(RecordFlags::MUTATED);
-        }
-        tree.content_rev = update;
-        let raise = tree.subtree_rev != update || self.hashes.carries(index, update);
         self.note_content_run(index);
-        if raise {
-            self.raise_subtree_revs(id);
-        }
+        self.raise_content_rev(index);
+        self.note_subtree_change(Some(id));
     }
 
     /// Notes that the update in progress changed the properties of `id`
     /// without changing what it draws: its hashes go, while a raster cache
     /// keyed on its content does not count the update as a content change.
     pub fn note_property_change(&mut self, id: RecordId) {
-        let update = self.update;
         let index = id.index();
-        self.hashes.invalidate_carried(index, update);
-        if self.tree[index].content_rev != update {
+        if self.tree[index].content_rev != self.update {
             self.log(RecordEvent::Changed, id);
         }
         self.touch(index);
+        self.drop_carried_hashes(index);
+        self.raise_content_rev(index);
+        let update = self.update;
+        let tree = &mut self.tree[index];
+        // The ancestors of a record that holds the update hold it too.
+        if tree.subtree_rev != update {
+            tree.subtree_rev = update;
+            let parent = tree.parent;
+            self.note_subtree_change(parent);
+        }
+    }
+
+    #[inline]
+    fn raise_content_rev(&mut self, index: usize) {
         let tree = &mut self.tree[index];
         #[cfg(feature = "window-damage")]
-        if tree.content_rev != update {
+        if tree.content_rev != self.update {
             tree.flags = tree.flags.with(RecordFlags::MUTATED);
         }
-        tree.content_rev = update;
-        tree.subtree_rev = update;
-        let parent = tree.parent;
-        self.note_subtree_change(parent);
+        tree.content_rev = self.update;
     }
 
     // Notes that the update in progress moved the record at `index`, or its
@@ -946,10 +946,8 @@ impl SceneStore {
     #[inline]
     pub(super) fn note_subtree_change(&mut self, from: Option<RecordId>) {
         if let Some(record) = from {
-            let index = record.index();
-            if self.tree[index].subtree_rev != self.update
-                || self.hashes.carries(index, self.update)
-            {
+            let tree = &self.tree[record.index()];
+            if tree.subtree_rev != self.update || tree.states.hashes_carried() {
                 self.raise_subtree_revs(record);
             }
         }
@@ -965,7 +963,7 @@ impl SceneStore {
                 // Every ancestor of a record that holds the update holds it,
                 // and an entry is carried only on a record that did not hold
                 // it then: no record above this one carries an entry.
-                if self.hashes.invalidate_carried(index, update) {
+                if self.drop_carried_hashes(index) {
                     self.note_content_run(index);
                 }
                 break;
