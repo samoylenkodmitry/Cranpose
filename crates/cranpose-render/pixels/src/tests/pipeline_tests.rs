@@ -596,7 +596,7 @@ fn push_text_style_draws_non_solid_brush_contract_does_not_fallback_to_first_sto
 }
 
 #[test]
-fn drop_shadow_primitive_blur_emits_multiple_samples() {
+fn solid_drop_shadow_primitive_blur_emits_analytical_shadow() {
     let mut scene = RasterScene::new();
     let layer_bounds = Rect {
         x: 0.0,
@@ -627,10 +627,20 @@ fn drop_shadow_primitive_blur_emits_multiple_samples() {
         &mut scene,
     );
 
-    assert!(
-        scene.shapes.len() > 1,
-        "blurred drop shadow should emit multiple weighted samples"
+    assert_eq!(
+        scene.shadows.len(),
+        1,
+        "solid blurred drop shadow should emit one analytical shadow pass"
     );
+    assert!(
+        scene.shapes.is_empty(),
+        "solid blurred drop shadow should not expand into stacked shape passes"
+    );
+    let shadow = scene.shadows[0].shadow;
+    assert_eq!(shadow.bounds.x, -4.0);
+    assert_eq!(shadow.bounds.y, -3.0);
+    assert_eq!(shadow.bounds.width, 24.0);
+    assert_eq!(shadow.bounds.height, 20.0);
 }
 
 #[test]
