@@ -290,13 +290,7 @@ fn compile_one_spv(
     } else {
         "raw"
     };
-    let key = fnv1a_bytes(
-        format!(
-            "spv13:{opt_tag}:{:016x}:{:016x}",
-            shader.source_hash, shader.overrides_hash
-        )
-        .as_bytes(),
-    );
+    let key = shader.file_key(&format!("spv13:{opt_tag}"));
     let spv_path = cache_dir.join(format!("s_{key:016x}.spv"));
     if !spv_path.exists() {
         // Match wgpu-hal's Vulkan writer flags (`FORCE_POINT_SIZE` only, no

@@ -82,6 +82,43 @@ fn compiles_all_framework_fixed_modules_and_compute_to_spirv() {
     );
 }
 
+// Two programs of one source with the same constants: each keeps its own entry
+// point in every format.
+#[test]
+fn modules_of_one_source_keep_their_entry_points() {
+    const SOURCE: &str = "
+@fragment fn first_fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+@fragment fn second_fs() -> @location(0) vec4<f32> { return vec4<f32>(0.5); }
+";
+    for target in [PrecompileTarget::VulkanSpirV, PrecompileTarget::WebWgsl] {
+        let out = temp_dir("entries");
+        let mut bundle = ShaderModuleBundle::new("entries").with_target(target);
+        for entry in ["first_fs", "second_fs"] {
+            bundle.add_specialized_entries(entry, SOURCE, &[], &[entry]);
+        }
+        let compiled = bundle
+            .compile_in_memory(&out)
+            .expect("both modules compile");
+        drop(fs::remove_dir_all(&out));
+        for module in &compiled {
+            let program = match (&module.spirv, &module.wgsl) {
+                (Some(bytes), _) => bytes.as_slice(),
+                (None, wgsl) => wgsl
+                    .as_deref()
+                    .expect("a program in either format")
+                    .as_bytes(),
+            };
+            assert!(
+                program
+                    .windows(module.name.len())
+                    .any(|part| part == module.name.as_bytes()),
+                "the program of `{}` holds no such entry point",
+                module.name
+            );
+        }
+    }
+}
+
 #[test]
 fn compiles_all_framework_fixed_modules_to_web_wgsl() {
     let out = temp_dir("web_wgsl");
