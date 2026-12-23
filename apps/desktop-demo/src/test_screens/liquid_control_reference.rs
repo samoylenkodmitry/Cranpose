@@ -682,11 +682,14 @@ fn ReferenceScrollEdge(variant: usize) {
                 RowSpec::default(),
                 || ReferenceStripes(Modifier::empty().fill_max_height()),
             );
-            LiquidScrollEdgeEffect(
-                Modifier::empty().fill_max_width().height(insets.top + bar),
-                LiquidScrollEdge::Top,
-                style,
-            );
+            // iOS draws no effect over a list at its top.
+            if variant != 0 {
+                LiquidScrollEdgeEffect(
+                    Modifier::empty().fill_max_width().height(insets.top + bar),
+                    LiquidScrollEdge::Top,
+                    style,
+                );
+            }
             if variant == 6 || variant == 7 {
                 Box(
                     Modifier::empty()

@@ -160,7 +160,10 @@ pub(crate) fn main() -> anyhow::Result<()> {
             // What an iPhone 17 Pro's status bar and home indicator cover.
             let insets = EdgeInsets::from_components(0.0, 62.0, 0.0, 34.0);
             cranpose_core::CompositionLocalProvider(
-                [local_safe_area_insets().provides(insets)],
+                [
+                    local_safe_area_insets().provides(insets),
+                    cranpose_ui::local_density().provides(cranpose_ui::Density::from_host()),
+                ],
                 move || LiquidControlReference(control, backdrop, dark, initial),
             );
         })?;

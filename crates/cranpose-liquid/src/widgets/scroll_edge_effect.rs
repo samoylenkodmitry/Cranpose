@@ -4,57 +4,97 @@ use cranpose_ui::{
     widgets::{Box, BoxSpec},
 };
 use cranpose_ui_graphics::{
-    Brush, Color, GradientBlurDirection, GradientBlurLevels, GradientBlurProfile, GraphicsLayer,
-    LayerShape, Rect, gradient_blur_dim_effect,
+    Brush, Color, GradientBlurDirection, GradientBlurLevels, GradientBlurProfile, GradientBlurTail,
+    GraphicsLayer, LayerShape, Rect, gradient_blur_dim_effect,
 };
 
 use crate::theme::{LiquidColors, liquid_colors};
 
 // The iOS 27 scroll edge effects, measured on the simulator at 3x over
 // black and white columns and stripes 3 and 12 points wide, scrolled under
-// the status bar. The soft effect blurs by a radius that holds over the
-// outer quarter of the effect and then eases off to nothing at its inner
-// edge; in dark mode it also darkens toward the edge. The hard effect
-// frosts evenly and ends at a hairline. Under a bar the same frost lets some
-// of the sharp content through its inner part, up to a sixth at its edge.
-const SOFT_RADIUS_LIGHT: f32 = 13.15;
-const SOFT_RADIUS_DARK: f32 = 12.0;
-// Native's soft kernel keeps fine detail where it blurs least: below half
-// its radius the content shows through the half level.
-const SOFT_PROFILE: GradientBlurProfile = GradientBlurProfile {
-    ramp_start: 0.25,
-    ramp_end: 1.0,
-    levels: GradientBlurLevels::SharpAndHalf,
+// the status bar. Each blurs twice: by a sigma of about 3 points and, for more
+// than half of the mix, by one of about 28. The soft effect holds its radius
+// over its outer part and then eases off to nothing at its inner edge; in dark
+// mode it also darkens toward the edge. The hard effect frosts evenly and ends
+// at a hairline. Under a bar the same frost lets some of the sharp content
+// through its inner part, up to an eighth at its edge.
+const TAIL_RADIUS: f32 = 56.0;
+const SOFT_LIGHT: Blur = Blur {
+    radius: 6.0,
+    tail_share: 0.57,
+    tail_lighten: 0.53,
+};
+const SOFT_DARK: Blur = Blur {
+    radius: 6.0,
+    tail_share: 0.51,
+    tail_lighten: 0.0,
 };
 // How much of black the dark soft effect lays over the content, from its
 // outer edge to its inner edge.
 const SOFT_DIM_DARK: [(f32, f32); 6] = [
-    (0.0, 0.46),
-    (0.29, 0.43),
-    (0.48, 0.35),
-    (0.68, 0.19),
-    (0.87, 0.03),
-    (1.0, 0.0),
+    (0.0, 0.467),
+    (0.28, 0.442),
+    (0.48, 0.371),
+    (0.67, 0.191),
+    (0.8, 0.067),
+    (0.95, 0.0),
 ];
 const FROST_LIGHT: Frost = Frost {
-    radius: 13.05,
+    blur: Blur {
+        radius: 5.7,
+        tail_share: 0.54,
+        tail_lighten: 0.65,
+    },
     tint: Color::rgba(1.0, 1.0, 1.0, 0.54),
     hairline: Color::rgba(0.0, 0.0, 0.0, 0.10),
 };
 const FROST_DARK: Frost = Frost {
-    radius: 11.8,
-    tint: Color::rgba(14.0 / 255.0, 14.0 / 255.0, 14.0 / 255.0, 0.60),
+    blur: Blur {
+        radius: 7.1,
+        tail_share: 0.55,
+        tail_lighten: 0.0,
+    },
+    tint: Color::rgba(12.0 / 255.0, 12.0 / 255.0, 12.0 / 255.0, 0.605),
     hairline: Color::rgba(1.0, 1.0, 1.0, 0.10),
 };
-const BAR_PROFILE: GradientBlurProfile = GradientBlurProfile {
-    ramp_start: 0.6,
-    ramp_end: 1.0,
-    levels: GradientBlurLevels::SharpAndWide,
-};
-const BAR_INNER_SHARE: f32 = 0.84;
+const BAR_INNER_SHARE: f32 = 0.87;
+
+struct Blur {
+    radius: f32,
+    tail_share: f32,
+    tail_lighten: f32,
+}
+
+impl Blur {
+    fn tail(&self) -> Option<GradientBlurTail> {
+        Some(GradientBlurTail {
+            radius_scale: TAIL_RADIUS / self.radius,
+            share: self.tail_share,
+            lighten: self.tail_lighten,
+        })
+    }
+
+    // Native's soft kernel keeps fine detail where it blurs least: below half
+    // its radius the content shows through the half level.
+    fn soft_profile(&self, ramp_start: f32, ramp_end: f32) -> GradientBlurProfile {
+        GradientBlurProfile {
+            ramp_start,
+            ramp_end,
+            levels: GradientBlurLevels::SharpAndHalf { tail: self.tail() },
+        }
+    }
+
+    fn frost_profile(&self) -> GradientBlurProfile {
+        GradientBlurProfile {
+            ramp_start: 0.6,
+            ramp_end: 1.0,
+            levels: GradientBlurLevels::SharpAndWide { tail: self.tail() },
+        }
+    }
+}
 
 struct Frost {
-    radius: f32,
+    blur: Blur,
     tint: Color,
     hairline: Color,
 }
@@ -97,6 +137,10 @@ pub enum LiquidScrollEdgeEffectStyle {
 /// sliding underneath. `edge` names the edge of the effect that lies on the
 /// container's edge.
 ///
+/// iOS draws nothing over a list that rests at that edge. Compose the effect
+/// while content lies under it, `scroll.value() > 0.0` for the top edge: its
+/// blur reaches 60 dp and would shade the bare edge.
+///
 /// UIKit's `UIScrollView.topEdgeEffect` and `bottomEdgeEffect`, SwiftUI's
 /// `scrollEdgeEffectStyle(_:for:)`.
 #[composable]
@@ -128,19 +172,19 @@ fn soft(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {
     let direction = inward(edge);
     if !dark {
         return modifier.backdrop_gradient_blur(
-            Dp(SOFT_RADIUS_LIGHT),
+            Dp(SOFT_LIGHT.radius),
             Dp(0.0),
             direction,
-            SOFT_PROFILE,
+            SOFT_LIGHT.soft_profile(0.22, 1.1),
         );
     }
-    let radius_px = SOFT_RADIUS_DARK * density().density();
+    let radius_px = SOFT_DARK.radius * density().density();
     modifier.graphics_layer(move || GraphicsLayer {
         backdrop_effect: Some(gradient_blur_dim_effect(
             radius_px,
             0.0,
             direction,
-            SOFT_PROFILE,
+            SOFT_DARK.soft_profile(0.16, 1.125),
             SOFT_DIM_DARK,
         )),
         shape: LayerShape::Rectangle,
@@ -159,7 +203,7 @@ fn frost(colors: &LiquidColors) -> Frost {
 
 fn hard(modifier: Modifier, edge: LiquidScrollEdge, colors: &LiquidColors) -> Modifier {
     let frost = frost(colors);
-    frost.tint_to_hairline(modifier.backdrop_blur(Dp(frost.radius)), edge, 1.0)
+    frost.over(modifier, edge, 1.0, 1.0)
 }
 
 // The frost of a bar at `strength`, which grows from 0 to 1 while the content
@@ -170,18 +214,29 @@ pub(super) fn bar_frost(
     colors: &LiquidColors,
     strength: f32,
 ) -> Modifier {
-    let frost = frost(colors);
-    let radius = frost.radius * strength;
-    let blurred = modifier.backdrop_gradient_blur(
-        Dp(radius),
-        Dp(radius * BAR_INNER_SHARE),
-        inward(edge),
-        BAR_PROFILE,
-    );
-    frost.tint_to_hairline(blurred, edge, strength)
+    frost(colors).over(modifier, edge, strength, BAR_INNER_SHARE)
 }
 
 impl Frost {
+    // The frost at `strength`, whose radius falls to `inner_share` of itself at
+    // the inner edge.
+    fn over(
+        &self,
+        modifier: Modifier,
+        edge: LiquidScrollEdge,
+        strength: f32,
+        inner_share: f32,
+    ) -> Modifier {
+        let radius = self.blur.radius * strength;
+        let blurred = modifier.backdrop_gradient_blur(
+            Dp(radius),
+            Dp(radius * inner_share),
+            inward(edge),
+            self.blur.frost_profile(),
+        );
+        self.tint_to_hairline(blurred, edge, strength)
+    }
+
     fn tint_to_hairline(
         &self,
         modifier: Modifier,

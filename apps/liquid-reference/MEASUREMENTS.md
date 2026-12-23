@@ -617,21 +617,21 @@ The rest lies on the edges of the labels and at the corners: native's are contin
 
 ## Liquid scroll edge effect, 2026-12-23
 
-`LiquidScrollEdgeEffect` draws three styles over the content under it. The soft style blurs through `GradientBlurLevels::SharpAndHalf`, a gradient blur whose renderer blurs only the wide and the half level and whose rows under half the radius blend the sharp content with the half level. Its `GradientBlurProfile` holds the start radius over the outer quarter and eases to nothing at the inner edge. In dark a gradient of black follows native's dim. The hard style is a backdrop blur under the measured tint and the one pixel line. The bar style is the hard frost through `GradientBlurLevels::SharpAndWide`, which blurs the wide level alone. From 60% of the bar's height on it lets a growing share of the sharp content through, up to 16% at the line. `LiquidNavBar` draws the bar style once its content scrolls.
+`LiquidScrollEdgeEffect` draws three styles over the content under it. Each blurs twice, as native does: by a narrow blur and by a tail whose sigma is 28 points. `GradientBlurTail` holds the radius, the share and the lightening of the tail. The renderer draws a small picture of the tail from the average of the narrow blur and mixes it into each blurred level, in the same passes. The composite over the page reads the levels alone. The soft style blurs through `GradientBlurLevels::SharpAndHalf`, whose rows under half the radius blend the sharp content with the half level. Its `GradientBlurProfile` holds the start radius over the outer part and eases to nothing at the inner edge. In dark a gradient of black follows native's dim. The hard style frosts evenly through `GradientBlurLevels::SharpAndWide` under the measured tint and the one pixel line. The bar style is the same frost. From 60% of the bar's height on it lets a growing share of the sharp content through, up to 13% at the line. `LiquidNavBar` draws the bar style once its content scrolls.
 
 Mean RGB difference against native on iOS 27.2, x 0 to 402 by y 0 to 170 points without the status bar's clock and icons, for the bottom bar y 700 to 874 without the home indicator. The twin rendered at 3x with a density of 3:
 
 | Variant | Light | Dark |
 | --- | --- | --- |
-| At rest | 0.015 | 0.000 |
-| Automatic, under the status bar | 1.303 | 1.074 |
-| Hard, under the status bar | 0.733 | 0.513 |
-| Navigation bar, 116 points, in both styles | 2.992 | 2.366 |
-| Custom bar, 106 points | 2.225 | 1.597 |
-| Custom bar, 162 points | 3.941 | 3.030 |
-| Custom bar at the bottom, 78 points | 1.770 | not captured |
+| At rest | 0.000 | 0.000 |
+| Automatic, under the status bar | 0.999 | 0.907 |
+| Hard, under the status bar | 0.408 | 0.297 |
+| Navigation bar, 116 points, in both styles | 2.004 | 1.831 |
+| Custom bar, 106 points | 1.278 | 1.012 |
+| Custom bar, 162 points | 2.222 | 1.776 |
+| Custom bar at the bottom, 78 points | 1.065 | not captured |
 
-The twin draws no title in the navigation bar case. Its hard style reads a sigma of 6.36 points in light and 5.68 in dark against native's 6.35 and 5.80. Close to the lower edge of the 116 point bar the 12 point stripes read a sigma of 5.38 against native's 5.19, at that of the 162 point bar 5.41 against 5.44.
+The twin draws no title in the navigation bar case, and no effect at rest. An effect over a list at its top would shade the bare edge by up to 13 levels.
 
 The share of sharp content that fits native best differs between the bars, by least squares over each row:
 
@@ -644,7 +644,15 @@ The share of sharp content that fits native best differs between the bars, by le
 
 The shares in dark lie 0 to 0.03 above these. The bar style takes their middle. Without that share, the bars differ by 0 to 0.25 more over the rows below the status bar.
 
-The remaining difference is the shape of the blur, in every style. Native's frost over the stripes is no single Gaussian: beside a narrow blur of a sigma of 3.5 to 5 points it holds a wide one of about 30, and it reads lighter in light and darker in dark than their sum. The pane of the Liquid glass has these parts too. A least squares fit of that model to native's rows leaves 1.5 levels in light and 0.35 in dark for the hard frost, where one Gaussian leaves 5.3 and 3.2. Issue #2393 holds that fit. The simulator drew these pictures, and a phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
+Native's frost over the stripes is a sum of two Gaussians. The narrow one has a sigma of about 3 points and the wide one of about 28. In light each channel moves part of the way to the wide blur where that is lighter. The constants of `scroll_edge_effect.rs` are least squares fits of that model to native's rows, drawn as the renderer draws them.
+
+One blur of the best radius, without a tail, differs by 1.303 in light and 1.074 in dark for the automatic style, 0.733 and 0.513 for the hard one and 2.992 and 2.366 for the navigation bar.
+
+The tail's own picture draws the bell of a Gaussian by six samples. It stands up to 6.7 levels beside a true Gaussian at a black and white edge, before the share of the tail.
+
+What is left of the automatic style stands in its lowest 14 points. Native's stripes there are sharper by a narrower blur, which would be one more level.
+
+The simulator drew these pictures. A phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
 
 ## Sheet, refresh and date picker, native, 2026-11-18
 
@@ -669,7 +677,7 @@ The remaining difference is the shape of the blur, in every style. Native's fros
 
 `LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand on native's rows, one pixel (0.33 points) further left. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.15 (light) and 0.17 (dark) over y 180 to 600, all of it on the edges of the labels.
 
-`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there, and ours keeps its corners.
+`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there. Ours keeps its card on purpose, so a section looks the same at every width.
 
 ## Scroll edge effect on iOS 27.2, 2026-12-23
 
