@@ -8,8 +8,8 @@
 # A growth inside the slack leaves the budget as it is. Only a commit that
 # earns a cut changes it, to the lower value.
 slack 0.1
-bytes 6559315
-gzip 2366419
+bytes 6488487
+gzip 2340817
 #
 # The check fails when the page's wasm or script holds the text after `absent`.
 # Each text belongs to a part that a page links only when its application asks
