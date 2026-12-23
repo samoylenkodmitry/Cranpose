@@ -452,7 +452,9 @@ fn a_page_rests_once_a_panic_ended_the_build_it_waits_for() {
         .try_device()
         .expect("GPU required")
         .on_uncaptured_error(Arc::new(|error| panic!("{error}")));
+    let builds = CompileHoldGuard::install();
     first_frame_on(&mut renderer, &graph);
+    drop(builds);
     wait_until("the build never ended", || !renderer.awaits_pipelines());
     support::capture_graph(&mut renderer, &graph, SIZE, SIZE);
     let stats = renderer.last_frame_stats().expect("frame statistics");
