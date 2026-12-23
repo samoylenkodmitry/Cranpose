@@ -34,6 +34,9 @@ pub struct Shaper {
     faces: Vec<ShapingFace>,
     // The faces made so far: the time an item shapes at.
     made: u64,
+    // The most bytes the plans of the faces keep: `KEPT_PLAN_BYTES`, or what
+    // the faces in use take together where that is more.
+    most_plan_bytes: usize,
     buffer: Buffer,
     features: Vec<Feature>,
     pub(crate) words: WordCache,
@@ -64,6 +67,8 @@ struct ShapingFace {
     last: Option<(PlanAsk, usize)>,
     // When an item last shaped with the face.
     used: u64,
+    // Whether the face lost its plans to those of other faces.
+    lost_plans: bool,
 }
 
 // What chooses the plan of an item with no language or features of its own.
@@ -112,9 +117,8 @@ struct Setting<'a> {
 
 const KEPT_FACES: usize = 16;
 const KEPT_PLANS: usize = 8;
-// The most bytes the plans of the faces keep: 28 plans of Roboto at 9 KB
-// each, where sixteen such fonts of eight plans would take 1.4 MB. A face in
-// use keeps the plans it takes, whatever their size.
+// The bytes the plans of faces no longer in use keep: 28 plans of Roboto at
+// 9 KB each, where sixteen such fonts of eight plans would take 1.4 MB.
 const KEPT_PLAN_BYTES: usize = 256 * 1024;
 // What HarfRust keeps for a plan behind its `ShapePlan`, which it does not
 // tell: the lookups and features of a font of many scripts.
@@ -126,6 +130,7 @@ impl Default for Shaper {
         Self {
             faces: Vec::new(),
             made: 0,
+            most_plan_bytes: KEPT_PLAN_BYTES,
             buffer: Buffer::new(),
             features: Vec::new(),
             words: WordCache::default(),
@@ -265,6 +270,7 @@ impl Shaper {
             ink_reach: _,
             synthesized: _,
             made: _,
+            most_plan_bytes: _,
         } = self;
         let (direction, script, language) =
             settings.unwrap_or_else(|| shaping_settings(features, item, span));
@@ -349,12 +355,18 @@ impl Shaper {
     }
 
     // Forgets the plans of the faces used longest ago, all but `used`, while
-    // the plans of all faces take more bytes than the shaper keeps.
+    // the plans of all faces take more bytes than the shaper keeps. A face
+    // that shapes again after it lost its plans is in use together with the
+    // others. The shaper keeps them all from then on, or a page whose plans
+    // take more would make them anew in every frame.
     #[cold]
     #[inline(never)]
     fn keep_to_plan_bytes(&mut self, used: usize) {
         let mut bytes: usize = self.faces.iter().map(ShapingFace::plan_bytes).sum();
-        while bytes > KEPT_PLAN_BYTES {
+        if self.faces[used].lost_plans {
+            self.most_plan_bytes = self.most_plan_bytes.max(bytes);
+        }
+        while bytes > self.most_plan_bytes {
             let Some(oldest) = self.longest_unused(Some(used)) else {
                 return;
             };
@@ -375,6 +387,7 @@ impl Shaper {
     /// longer has would hold its file.
     pub fn forget_faces(&mut self) {
         self.faces.clear();
+        self.most_plan_bytes = KEPT_PLAN_BYTES;
     }
 
     // The index of the shaping face for `typeface` at `weight` and `style`,
@@ -422,6 +435,7 @@ impl Shaper {
             plain: Vec::new(),
             last: None,
             used: self.made,
+            lost_plans: false,
         });
         self.faces.len() - 1
     }
@@ -489,6 +503,7 @@ impl ShapingFace {
         self.plans = Vec::new();
         self.plain = Vec::new();
         self.last = None;
+        self.lost_plans = true;
     }
 
     // The index of `plain` among the face's plain glyphs: of the ones equal
