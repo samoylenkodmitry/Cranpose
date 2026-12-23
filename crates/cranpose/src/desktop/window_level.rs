@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use winit::window::{Window, WindowLevel as WinitWindowLevel};
 
-use super::x11_window_client::NativeWindowPlatformProbe;
+use super::{
+    native_window_show::WINIT_SHOWS_NEW_WINDOWS, x11_window_client::NativeWindowPlatformProbe,
+};
 use crate::WindowLevel;
 
 pub(super) fn winit_level(level: WindowLevel) -> WinitWindowLevel {
@@ -25,14 +27,14 @@ pub(super) fn apply(
     set_overlay(probe, window, level);
 }
 
-// Gives a window just created at `level` what its winit attributes leave
-// out.
+// Gives a window that winit showed as it created it at `level` what its
+// attributes leave out.
 pub(super) fn apply_on_creation(
     probe: &NativeWindowPlatformProbe,
     window: &Arc<dyn Window>,
     level: WindowLevel,
 ) {
-    if level == WindowLevel::Overlay {
+    if WINIT_SHOWS_NEW_WINDOWS && level == WindowLevel::Overlay {
         set_overlay(probe, window, level);
     }
 }
@@ -55,17 +57,9 @@ fn set_overlay(_probe: &NativeWindowPlatformProbe, window: &Arc<dyn Window>, lev
     feature = "desktop-x11"
 ))]
 fn set_overlay(probe: &NativeWindowPlatformProbe, window: &Arc<dyn Window>, level: WindowLevel) {
-    // Wayland windows have no X11 id and no say over their stacking.
-    let Some(id) = super::x11_window_client::native_window_x11_id(window) else {
-        return;
-    };
-    if probe
-        .probe_x11_window_client(|client| client.set_overlay_state(id, level))
-        .flatten()
-        .is_none()
-    {
-        log::warn!("cranpose: the X server did not take the overlay state of a window");
-    }
+    probe.ask_for_window(window, "overlay state", |client, id| {
+        client.request_overlay_states(id, level)
+    });
 }
 
 #[cfg(not(any(

@@ -40,6 +40,7 @@ mod shown;
 mod space_children;
 use backdrop_space::{push_backdrop_child, resting_glass_effects};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
+use layer_motion::HeldRaster;
 pub(crate) use layer_motion::LayerMotion;
 use owned_leaf::{collect_inline, collect_owned_leaf};
 use push_content::{assign_shadow_anchor, push_content};
@@ -549,17 +550,17 @@ fn isolated_child(
     let content_hash = content_key(layer, translated, context.settings.update);
     let cache_policy = surface_cache_policy(layer, &mesh);
     let nominal_scale = layer_uniform_scale(graphics);
-    let retained_scale = if cache_policy.keeps_pixels() {
-        motion.retained_scale(layer.node_id(), nominal_scale, content_hash)
-    } else {
-        nominal_scale
-    };
+    let held = motion.held_raster(
+        layer,
+        (nominal_scale, cache_policy),
+        (content_hash, context.settings.update),
+    );
     let mut raster_scale = context
         .settings
         .raster_scale
-        .within(nominal_scale, retained_scale);
+        .within(nominal_scale, held.surface);
     if graphics.backdrop_effect.is_some() && uniform_scale_translation(to_parent).is_none() {
-        raster_scale = raster_scale.within(nominal_scale, retained_scale);
+        raster_scale = raster_scale.within(nominal_scale, held.surface);
     }
     let content_settings = WalkSettings {
         raster_scale,
@@ -586,14 +587,16 @@ fn isolated_child(
         GraphicsLayer::composite_alpha_8bit(graphics.alpha)
     };
     let cacheable = cache_policy.keeps_pixels() && !parent.contains_backdrop(content);
-    let surface_scale = if cacheable {
-        retained_scale
+    let held = if cacheable {
+        held
     } else {
-        nominal_scale
+        HeldRaster::exact(nominal_scale)
     };
-    motion.record_scale(layer, surface_scale, content_hash);
-    let in_place = mesh.is_empty()
-        && can_draw_in_place(visit, transform, surface_scale, || parent.view(content));
+    let own_scale = held.own_scale(nominal_scale);
+    let in_place =
+        mesh.is_empty() && can_draw_in_place(visit, transform, own_scale, || parent.view(content));
+    let surface_scale = if in_place { own_scale } else { held.surface };
+    motion.record(layer, (nominal_scale, held.drawn(in_place)), content_hash);
     let effects = resting_glass_effects(graphics, alpha, local_layer.alpha, || {
         draws_nothing(parent.view(content))
     });
