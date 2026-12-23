@@ -63,9 +63,7 @@ struct FillBuilder {
 impl FillBuilder {
     fn build(&self) -> wgpu::ComputePipeline {
         build_pipeline_logged("arc trig fill", || {
-            let stage = self
-                .shader
-                .compute_stage_with_bindings("cs_arc_trig", &[(0, &[1, 2])]);
+            let stage = self.shader.compute_stage("cs_arc_trig");
             self.device
                 .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some("Arc Trig Fill Pipeline"),
@@ -116,7 +114,7 @@ impl ArcTrigFill {
                 device: device.clone(),
                 backend,
                 cache,
-                shader,
+                shader: shader.with_vulkan_bindings(&[(0, &[1, 2])]),
                 layout,
             },
             pipeline,
