@@ -608,7 +608,7 @@ impl TextLayouter {
         let asked = input.lengths.line_height.unwrap_or(f32::NAN);
         let (top, grid) = (edges.top, input.lengths.grid);
         let inputs = LineBoxInputs::of(input.paragraph, extent, asked, grid);
-        let line_box = self.line_box.of(inputs);
+        let line_box = self.line_box.of(inputs, &edges);
         let trim_top = if edges.first { line_box.trim_top } else { 0.0 };
         let trim_bottom = if edges.last {
             line_box.trim_bottom

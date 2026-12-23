@@ -31,8 +31,12 @@ use std::cell::Cell;
 
 use cranpose_ui_graphics::whole;
 
-use crate::style::{
-    LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim, ParagraphStyle, TextStyle,
+use crate::{
+    line_text::LineEdges,
+    style::{
+        LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim, ParagraphStyle,
+        TextStyle,
+    },
 };
 
 /// A resolved line box: how far apart a paragraph's baselines are, where the
@@ -204,6 +208,13 @@ impl LineBoxInputs {
         }
     }
 
+    // Whether each line is worked out for its own fonts. A text that asks a
+    // line height takes the first line's for every line, unless its mode asks
+    // each line's own.
+    fn for_each_line(&self) -> bool {
+        self.asked.is_nan() || self.style.mode == LineHeightMode::PerLine
+    }
+
     // Out of line: the layouter takes most line boxes from `LastLineBox`.
     #[inline(never)]
     fn pixels(self) -> LinePixels {
@@ -235,9 +246,12 @@ impl LineBoxInputs {
 pub(crate) struct LastLineBox(Cell<Option<(LineBoxInputs, LinePixels)>>);
 
 impl LastLineBox {
-    pub(crate) fn of(&self, inputs: LineBoxInputs) -> LinePixels {
+    // The box of the line of `inputs` at `edges`. A line after the first
+    // takes the box of the line before it, unless each line of the text is
+    // worked out for itself.
+    pub(crate) fn of(&self, inputs: LineBoxInputs, edges: &LineEdges) -> LinePixels {
         if let Some((kept, pixels)) = self.0.get()
-            && kept.same(&inputs)
+            && (kept.same(&inputs) || !(edges.first || inputs.for_each_line()))
         {
             return pixels;
         }
@@ -287,7 +301,7 @@ fn aosp_line_pixels(
 
     let height = match style.mode {
         LineHeightMode::Fixed | LineHeightMode::Tight => asked,
-        LineHeightMode::Minimum => asked.max(natural),
+        LineHeightMode::Minimum | LineHeightMode::PerLine => asked.max(natural),
     }
     .max(1.0);
 
