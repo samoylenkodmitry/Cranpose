@@ -263,20 +263,20 @@ impl Press {
     // claims a press in this frame: a node inside this one that took the
     // same press cancels it here next.
     fn claim(&self) -> bool {
-        let claimed = match (
+        let claim = match (
             self.context.borrow().upgrade(),
             self.node.get(),
             self.holder.get(),
         ) {
-            (Some(context), Some(node), Some(holder)) => {
-                if !context.claim_pointer(node, holder) {
-                    return false;
-                }
-                true
-            }
-            _ => false,
+            (Some(context), Some(node), Some(holder)) => Some(context.claim_pointer(node, holder)),
+            _ => None,
         };
-        self.phase.set(Phase::Dragging { claimed });
+        if claim == Some(false) {
+            return false;
+        }
+        self.phase.set(Phase::Dragging {
+            claimed: claim.is_some(),
+        });
         true
     }
 

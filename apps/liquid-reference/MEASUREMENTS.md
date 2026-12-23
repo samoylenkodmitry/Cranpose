@@ -539,7 +539,7 @@ These numbers come from recordings of the iPhone 17 Pro simulator on iOS 27.2, w
 - The menu opens 735 to 757 ms after the touch goes down, in four recordings. The tile then reaches 184 points and the screen its full dim within 200 ms.
 - The finger that opened the menu moves over its rows. A gray capsule marks the row below the finger and moves from row to row.
 - A lift outside the menu, on a disabled row or without a slide leaves the menu open.
-- The synthesized touch of XCTest does not run an action at its lift, though the row below it is marked. A finger on an iPhone runs it.
+- No capture shows the lift that runs an action. The synthesized touch of XCTest marks the row below it and leaves the menu open at its lift.
 
 ## Liquid context menu, 2026-11-18
 
