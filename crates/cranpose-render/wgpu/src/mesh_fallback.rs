@@ -40,7 +40,7 @@ pub(crate) struct MeshVertex {
 
 mod pipeline;
 
-pub(crate) use pipeline::{MESH_FALLBACK_PIPELINES, mesh_pipeline_job, mesh_slot};
+pub(crate) use pipeline::{MESH_FALLBACK_PIPELINES, MeshBlend, mesh_pipeline_job};
 
 /// A record's layer alpha and colour filter, applied as the shape stage's
 /// `paint` applies them.
@@ -116,6 +116,14 @@ pub(crate) struct MeshBuilder {
     /// The rings of the record being laid out.
     points: Vec<Point>,
     rings: Vec<RingSpan>,
+    // Whether a record laid out since the draw began shows what lies below.
+    translucent: bool,
+}
+
+/// The triangles of one draw's records.
+pub(crate) struct LaidDraw {
+    pub(crate) indices: Range<u32>,
+    pub(crate) opaque: bool,
 }
 
 /// A ring among a record's points, all at one coverage.
@@ -280,8 +288,9 @@ impl MeshBuilder {
         records: Range<u32>,
         placement: impl Fn(&ShapeRecordBody) -> Option<MeshPlacement>,
         target: MeshTarget,
-    ) -> Range<u32> {
+    ) -> LaidDraw {
         let start = self.indices.len() as u32;
+        self.translucent = false;
         for index in records {
             let (Some(body), Some(curve)) = (
                 tables.bodies.get(index as usize),
@@ -308,7 +317,10 @@ impl MeshBuilder {
         if self.indices.len() % 2 == 1 {
             self.indices.push(RESTART);
         }
-        start..self.indices.len() as u32
+        LaidDraw {
+            indices: start..self.indices.len() as u32,
+            opaque: !self.translucent,
+        }
     }
 }
 
@@ -836,8 +848,9 @@ impl Record<'_, '_> {
         self.builder.clipped = polygon;
     }
 
-    fn vertex(&self, corner: Corner) -> MeshVertex {
+    fn vertex(&mut self, corner: Corner) -> MeshVertex {
         let mut color = paint(self.shade.at(corner.at), self.placement.paint);
+        self.builder.translucent |= color[3] < 1.0;
         color[3] *= corner.coverage.clamp(0.0, 1.0);
         let premultiplied = [
             color[0] * color[3],

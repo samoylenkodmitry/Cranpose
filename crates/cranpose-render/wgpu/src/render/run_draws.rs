@@ -7,8 +7,7 @@ use super::{
 };
 use crate::{
     draw_pass::{RunCalls, TrackedPass},
-    instant_triangles::InstantBlend,
-    mesh_fallback::{MeshRecords, PassMeshes, RunMeshes},
+    mesh_fallback::{MeshBlend, MeshRecords, PassMeshes, RunMeshes},
     run_store::{ArcTrig, ArenaBinding, PlacementData, RunDrawCall},
     scene::RunDraw,
 };
@@ -192,7 +191,7 @@ impl GpuRenderer {
                 let waiting = self.pipelines.pending_run_draw(key, trig);
                 let mesh = meshes.and_then(|(meshes, depth)| {
                     let range = meshes.ranges.get(position)?.clone()?;
-                    let blend = InstantBlend::of(key.blend_mode);
+                    let blend = MeshBlend::of(key.blend_mode);
                     Some((range, meshes, self.pipelines.mesh_pipeline(depth, blend)?))
                 });
                 let Some((range, meshes, mesh_pipeline)) = mesh else {

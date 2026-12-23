@@ -65,41 +65,63 @@ fn center(frame: &CapturedFrame) -> [u8; 4] {
     frame.pixels[at..at + 4].try_into().expect("a pixel")
 }
 
-#[test]
-fn a_shape_replaces_and_erases_as_triangles_too() {
-    for blend_mode in [BlendMode::Src, BlendMode::DstOut] {
-        let mut renderer =
-            support::headless_renderer_compiling_in_background().expect("GPU required");
-        // A first shape of the blend mode brings the pipeline of its triangles.
-        let solid = page(blend_mode, Brush::solid(HALF_RED));
-        support::capture_graph_settled(&mut renderer, &solid, SIZE, SIZE);
-        support::wait_for_background_compiler_idle();
+/// A page whose shape stands in as triangles, and draws as they do.
+fn assert_stands_in(blend_mode: BlendMode, color: Color) {
+    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    // A first shape of the blend mode brings the pipeline of its triangles.
+    let solid = page(blend_mode, Brush::solid(color));
+    support::capture_graph_settled(&mut renderer, &solid, SIZE, SIZE);
+    support::wait_for_background_compiler_idle();
 
-        // A gradient of one colour has a pipeline of its own.
-        let gradient = page(blend_mode, Brush::linear_gradient(vec![HALF_RED, HALF_RED]));
-        let (first, stats, last) = first_and_last(&mut renderer, &gradient);
-        assert!(
-            stats.shape_pipeline_fallback_draws > 0 && stats.placeholder_draws == 0,
-            "the shape stands in as triangles: {stats:?}"
-        );
-        let apart = support::pixels_differing_beyond(SIZE, &first.pixels, &last.pixels, 2);
-        assert!(
-            apart.is_empty(),
-            "{blend_mode:?} triangles differ from the shape: {}",
-            support::describe_differing(&apart)
-        );
-    }
+    // A gradient of one colour has a pipeline of its own.
+    let gradient = page(blend_mode, Brush::linear_gradient(vec![color, color]));
+    let (first, stats, last) = first_and_last(&mut renderer, &gradient);
+    assert!(
+        stats.shape_pipeline_fallback_draws > 0 && stats.placeholder_draws == 0,
+        "the shape stands in as triangles: {stats:?}"
+    );
+    let apart = support::pixels_differing_beyond(SIZE, &first.pixels, &last.pixels, 2);
+    assert!(
+        apart.is_empty(),
+        "{blend_mode:?} triangles differ from the shape: {}",
+        support::describe_differing(&apart)
+    );
 }
 
-/// The first shape of a blend mode has no triangles of that mode yet. The
-/// frame leaves it out. It must not paint a colour that the shape erases.
-#[test]
-fn the_first_shape_that_erases_paints_nothing() {
+/// A page whose shape is left out until its pipeline lands. What lies below
+/// it shows in its own colour.
+fn assert_left_out(blend_mode: BlendMode) -> CapturedFrame {
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
     support::prime_mesh_fallback(&mut renderer, SIZE);
-    let graph = page(BlendMode::DstOut, Brush::solid(HALF_RED));
+    let graph = page(blend_mode, Brush::solid(HALF_RED));
     let (first, stats, last) = first_and_last(&mut renderer, &graph);
     assert_eq!(stats.placeholder_draws, 1, "{stats:?}");
     assert_eq!(center(&first), [0, 0, 255, 255], "the page shows");
-    assert!(center(&last)[3].abs_diff(127) <= 1, "the shape erases half");
+    last
+}
+
+#[test]
+fn a_shape_erases_as_triangles_too() {
+    assert_stands_in(BlendMode::DstOut, HALF_RED);
+}
+
+#[test]
+fn an_opaque_shape_replaces_as_triangles_too() {
+    assert_stands_in(BlendMode::Src, Color(1.0, 0.0, 0.0, 1.0));
+}
+
+// The first shape that erases has no triangles that do.
+#[test]
+fn the_first_shape_that_erases_paints_nothing_before_it_erases() {
+    let erased = assert_left_out(BlendMode::DstOut);
+    assert!(
+        center(&erased)[3].abs_diff(127) <= 1,
+        "the shape erases half"
+    );
+}
+
+#[test]
+fn a_translucent_shape_that_replaces_never_mixes_with_the_page() {
+    let replaced = assert_left_out(BlendMode::Src);
+    assert_eq!(center(&replaced)[2], 0, "no blue stays");
 }

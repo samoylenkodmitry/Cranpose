@@ -2,22 +2,47 @@
 
 use std::sync::Arc;
 
-use super::MeshVertex;
-use crate::{fixed_pipeline::FixedPipelineJob, instant_triangles::InstantBlend, render::PassDepth};
+use cranpose_ui_graphics::BlendMode;
 
-pub(crate) const MESH_FALLBACK_PIPELINES: [&str; 6] = [
+use super::MeshVertex;
+use crate::{fixed_pipeline::FixedPipelineJob, render::PassDepth};
+
+pub(crate) const MESH_FALLBACK_PIPELINES: [&str; 4] = [
     "mesh/fallback",
     "mesh/fallback/depth",
-    "mesh/fallback/src",
-    "mesh/fallback/src/depth",
     "mesh/fallback/dst-out",
     "mesh/fallback/dst-out/depth",
 ];
 
-/// The place in [`MESH_FALLBACK_PIPELINES`] of the pipeline for shapes that
-/// blend with `blend`, in a pass with a depth buffer or not.
-pub(crate) fn mesh_slot(depth: PassDepth, blend: InstantBlend) -> usize {
-    blend.index() * 2 + depth.index()
+// What fallback triangles do to the picture below them. Opaque ones that
+// paint over it replace it too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MeshBlend {
+    Paint,
+    Erase,
+}
+
+impl MeshBlend {
+    pub(crate) const ALL: [Self; 2] = [Self::Paint, Self::Erase];
+
+    pub(crate) fn of(mode: BlendMode) -> Self {
+        match mode {
+            BlendMode::DstOut => Self::Erase,
+            _ => Self::Paint,
+        }
+    }
+
+    // The place in [`MESH_FALLBACK_PIPELINES`] of this blend's pipeline.
+    pub(crate) fn slot(self, depth: PassDepth) -> usize {
+        self as usize * 2 + depth.index()
+    }
+
+    fn blend_state(self) -> wgpu::BlendState {
+        match self {
+            Self::Paint => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            Self::Erase => crate::render::blend_state_for_mode(BlendMode::DstOut),
+        }
+    }
 }
 
 const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
@@ -29,7 +54,7 @@ pub(crate) fn mesh_pipeline_job(
     device: &Arc<wgpu::Device>,
     cache: Option<wgpu::PipelineCache>,
     format: wgpu::TextureFormat,
-    (depth, blend): (PassDepth, InstantBlend),
+    (depth, blend): (PassDepth, MeshBlend),
 ) -> FixedPipelineJob {
     let device = Arc::clone(device);
     Box::new(move || {
@@ -42,7 +67,7 @@ pub(crate) fn mesh_pipeline_job(
         crate::render::create_render_pipeline_logged(
             &device,
             cache.as_ref(),
-            MESH_FALLBACK_PIPELINES[mesh_slot(depth, blend)],
+            MESH_FALLBACK_PIPELINES[blend.slot(depth)],
             wgpu::RenderPipelineDescriptor {
                 label: Some("Mesh Fallback Pipeline"),
                 layout: Some(&layout),
