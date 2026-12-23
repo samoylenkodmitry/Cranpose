@@ -78,8 +78,10 @@ pub mod map {
 
     #[cfg(feature = "fixed-hash-seed")]
     pub use super::FixedState as RandomState;
+    /// A hash map hashed by [`RandomState`].
     #[cfg(feature = "fixed-hash-seed")]
     pub type HashMap<K, V> = std::collections::HashMap<K, V, RandomState>;
+    /// A hash set hashed by [`RandomState`].
     #[cfg(feature = "fixed-hash-seed")]
     pub type HashSet<K> = std::collections::HashSet<K, RandomState>;
 }
