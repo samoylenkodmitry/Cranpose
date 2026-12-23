@@ -904,8 +904,12 @@ impl SceneStore {
         let update = self.update;
         self.drop_carried_hashes(index);
         let tree = &mut self.tree[index];
+        // A record whose content holds the update is noted in full.
+        if tree.content_rev == update {
+            return;
+        }
         #[cfg(feature = "window-damage")]
-        if tree.content_rev != update {
+        {
             tree.flags = tree.flags.with(RecordFlags::MUTATED);
         }
         tree.content_rev = update;
