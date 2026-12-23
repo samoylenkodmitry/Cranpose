@@ -179,7 +179,8 @@ fn try_combine_local_read(lines: &[String], index: usize) -> Option<(String, Vec
     {
         return None;
     }
-    if next.starts_with(&format!("{local} = ")) {
+    // The read may stand behind the end of a block that holds the store.
+    if next.starts_with(&format!("{local} = ")) || ident_offsets(second, local).is_empty() {
         return None;
     }
     let combined = if is_whole_operand(second, local) {

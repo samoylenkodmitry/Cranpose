@@ -95,9 +95,9 @@ impl EffectRenderer {
         visit(PassDepth::Off, &self.offset_pipeline, &|| {
             self.offset_pipeline_job(device)
         });
-        visit(PassDepth::Off, self.glass_interior.pipeline(), &|| {
-            self.glass_interior.pipeline_job(device)
-        });
+        for (pipeline, job) in self.glass_interior.jobs(device) {
+            visit(PassDepth::Off, pipeline, &job);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -108,7 +108,11 @@ impl EffectRenderer {
             .map(|blur| self.blurs.resource(blur).slot_addr())
             .collect();
         slots.push(self.offset_pipeline.slot_addr());
-        slots.push(self.glass_interior.pipeline().slot_addr());
+        slots.extend(
+            self.glass_interior
+                .pipelines()
+                .map(FixedPipeline::slot_addr),
+        );
         slots
     }
 

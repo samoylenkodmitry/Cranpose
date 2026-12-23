@@ -194,7 +194,16 @@ class HostLockProcesses(unittest.TestCase):
             capture_output=True, text=True, check=True).stdout.strip()
         name = real_name.replace(".slice", f"{os.getpid()}.slice")
         holders = name.replace(".slice", "first.slice")
-        self.env.update(PATH=os.environ["PATH"], CRANPOSE_WORKER_SLICE=name)
+        # The watch of a holder is slow after it set the limits, as on a busy host.
+        slow = self.root / "slow"
+        slow.mkdir()
+        (slow / "systemctl").write_text(
+            "#!/usr/bin/env bash\n"
+            f'{shutil.which("systemctl")} "$@"; status=$?\n'
+            f'[[ "$*" != *set-property*{holders}* ]] || ! grep -qe --watch "/proc/$PPID/cmdline" || sleep 0.5\n'
+            "exit $status\n")
+        (slow / "systemctl").chmod(0o755)
+        self.env.update(PATH=f'{slow}:{os.environ["PATH"]}', CRANPOSE_WORKER_SLICE=name)
         self.env.pop("XDG_RUNTIME_DIR")
         # A runner that is a system service has no XDG_RUNTIME_DIR.
         user_bus = dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}")
@@ -240,9 +249,11 @@ class HostLockProcesses(unittest.TestCase):
         # A worker that got the lock for which others wait: it and the others
         # together have what the others had alone, until it ends.
         def assert_holder_gets_the_larger_part(share):
-            self.wait_until(lambda: limit() != "max" and int(limit()) < share)
-            self.assertGreater(int(limit(holders)), int(limit()))
-            self.assertEqual(int(limit(holders)) + int(limit()), share)
+            def holds():
+                parts = limit(holders), limit()
+                return "max" not in parts and int(parts[0]) > int(parts[1]) and sum(map(int, parts)) == share
+
+            self.wait_until(holds)
 
         for end in ("its command ends", "it is killed"):
             with self.subTest(end=end):

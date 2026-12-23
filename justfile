@@ -686,6 +686,7 @@ ci-contract-gates:
     scripts/ci/heavy_passed_test.sh
     scripts/ci/start_heavy_if_due_test.sh
     scripts/ci/rerun_unacquired_test.sh
+    scripts/ci/hosted_packages_test.sh
     scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
@@ -1010,6 +1011,7 @@ test-features-platform:
     # The pixel host alone builds the scene store without window damage.
     cargo test --profile ci -p cranpose-render-pixels
     cargo test --profile ci -p cranpose-render-common --features color-glyphs --test integration color_glyphs
+    cargo test --profile ci -p cranpose-render-wgpu --features color-glyphs --test integration text_images_in_a_list
     cargo clippy -p cranpose-render-common --all-targets --features color-glyphs -- -D warnings
     cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
@@ -1101,6 +1103,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf_report_test.py
     python3 scripts/native_bindings_test.py
     scripts/perf/steady_ledger_test.sh
+    scripts/perf/ledger_ab_test.sh
     scripts/perf/minimal_submit_gate_test.sh
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
@@ -1378,7 +1381,8 @@ web-one-text-page: _disk-guard
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
 # Build a page of the framework's effects without a shader of its own and check
-# in headless Chrome that WebGL draws each from the GLSL that the build wrote.
+# in headless Chrome that WebGL draws each from the GLSL that the build wrote,
+# without a wait where a program holds the browser's GPU process as it compiles.
 web-effects-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1387,6 +1391,7 @@ web-effects-check output: _disk-guard
     cp crates/cranpose/tests/effects-web/index.html "$stage/index.html"
     just _web-page crates/cranpose/tests/effects-web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check web-effects --site "$stage" --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check web-held-links --site "$stage" --output {{quote(output / "held-links")}}
 
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when

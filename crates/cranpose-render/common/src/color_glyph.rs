@@ -36,8 +36,8 @@ pub(crate) struct ColorGlyph {
     pub(crate) mask: GlyphMask,
     // The color of each pixel, not multiplied by its alpha.
     pub(crate) colors: Box<[[u8; 3]]>,
-    // The color of the text, where the font draws a part in it.
-    text_color: Option<[u8; 3]>,
+    // Whether the font draws a part in the color of the text.
+    pub(crate) takes_text_color: bool,
 }
 
 impl ColorGlyph {
@@ -69,21 +69,16 @@ impl ColorGlyph {
                 layers: vec![Pixmap::new(area.width(), area.height())?],
             };
             painted.paint(&mut painter).ok()?;
-            let text_color = painter.takes_text_color.then_some(text_color);
-            return Some(Self::new(area, &painter.layers.pop()?, text_color));
+            let pixmap = painter.layers.pop()?;
+            return Some(Self::new(area, &pixmap, painter.takes_text_color));
         }
         let bitmap = font.bitmap_strikes().select_bitmap(glyph, Some(size))?;
         let area = pixel_area(&bitmap.extents(), to_pixels, size)?;
         let pixmap = scaled_picture(&bitmap, area, to_pixels)?;
-        Some(Self::new(area, &pixmap, None))
+        Some(Self::new(area, &pixmap, false))
     }
 
-    // Whether the glyph shows a color of the text other than `text_color`.
-    pub(crate) fn shows_other(&self, text_color: [u8; 3]) -> bool {
-        self.text_color.is_some_and(|shown| shown != text_color)
-    }
-
-    fn new(area: IntRect, pixmap: &Pixmap, text_color: Option<[u8; 3]>) -> Self {
+    fn new(area: IntRect, pixmap: &Pixmap, takes_text_color: bool) -> Self {
         let pixels = pixmap.pixels();
         let alpha: Arc<[u8]> = pixels.iter().map(|pixel| pixel.alpha()).collect();
         let (width, height) = (area.width() as usize, area.height() as usize);
@@ -103,7 +98,7 @@ impl ColorGlyph {
                     [color.red(), color.green(), color.blue()]
                 })
                 .collect(),
-            text_color,
+            takes_text_color,
         }
     }
 }
