@@ -14,6 +14,7 @@ pub use crate::durable_save::{
     DurableSaveEffect, DurableSaveError, DurableSaveOutcome, DurableSaveRegistration,
     register_durable_save, register_preference_save, run_durable_saves,
 };
+use crate::host_source::HostValue;
 
 /// Platform directory roots for application-owned files.
 #[derive(Clone, Debug, Eq, PartialEq)]
