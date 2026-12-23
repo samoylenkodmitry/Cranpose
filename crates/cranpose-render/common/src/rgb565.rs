@@ -1,7 +1,7 @@
 //! Pixels of 16 bits, 5 of red, 6 of green and 5 of blue, as most small
 //! displays take them, stored in either byte order.
 
-use crate::byte_blend::{blend_byte_pixel, mix_byte};
+use crate::byte_blend::{blend_byte_pixel, mix_two};
 
 /// A 16-bit pixel stored with its low byte first.
 #[repr(transparent)]
@@ -90,14 +90,11 @@ fn blend_bytes_565<P: Rgb565>(pixel: &mut P, src: [u8; 4]) {
         0 => {}
         255 => *pixel = P::from_rgb(src),
         alpha => {
+            let red_blue = |[red, _, blue, _]: [u8; 4]| u32::from_le_bytes([red, 0, blue, 0]);
             let under = pixel.to_rgba();
-            let alpha = u32::from(alpha);
-            *pixel = P::from_rgb([
-                mix_byte(src[0], under[0], alpha),
-                mix_byte(src[1], under[1], alpha),
-                mix_byte(src[2], under[2], alpha),
-                255,
-            ]);
+            let [red, _, blue, _] = mix_two(red_blue(src), red_blue(under), alpha).to_le_bytes();
+            let [green, ..] = mix_two(u32::from(src[1]), u32::from(under[1]), alpha).to_le_bytes();
+            *pixel = P::from_rgb([red, green, blue, 255]);
         }
     }
 }

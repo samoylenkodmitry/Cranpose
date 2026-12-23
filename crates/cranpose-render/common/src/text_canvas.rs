@@ -499,10 +499,11 @@ fn draw_mask_glyph_solid<P>(
             .unwrap_or_default();
         let area_row = row_pixels(pixels, stride, row, (left, columns.len()));
         for (dst, &mask_coverage) in area_row.iter_mut().zip(coverage) {
-            let corrected = correction.apply(mask_coverage);
-            if corrected == 0 {
+            // More than half the pixels of a mask lie outside the glyph.
+            if mask_coverage == 0 {
                 continue;
             }
+            let corrected = correction.apply(mask_coverage);
             // At full alpha the byte is the corrected coverage itself: a
             // byte over 255 multiplied back by 255 rounds to that byte.
             let alpha = || (unit_coverage(corrected) * alpha_scale).clamp(0.0, 1.0);
