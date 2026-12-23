@@ -1138,6 +1138,22 @@ struct MenuRows {
     gesture_hover: Option<usize>,
 }
 
+// Native adds 57% of the dark menu's face to the ink of a destructive label.
+// This is its ink over the face that a black page gives.
+fn destructive_label(colors: &crate::theme::LiquidColors) -> Color {
+    let ink = colors.destructive;
+    if !colors.is_dark {
+        return ink;
+    }
+    let lift = 0.57 * 0.126;
+    Color(
+        (ink.r() + lift).min(1.0),
+        (ink.g() + lift).min(1.0),
+        (ink.b() + lift).min(1.0),
+        ink.a(),
+    )
+}
+
 fn menu_item_row(
     index: usize,
     item: &LiquidMenuItem,
@@ -1149,9 +1165,9 @@ fn menu_item_row(
     let color = if !item.enabled {
         colors.tertiary_label
     } else if item.destructive {
-        colors.destructive
+        destructive_label(&colors)
     } else {
-        colors.label
+        colors.label.with_alpha(0.96)
     };
     let is_hovered = rows.gesture_hover.or_else(|| hovered.get()) == Some(index);
     let highlight = if colors.is_dark {
