@@ -57,7 +57,7 @@ check_commit_ci() {
     fi
     local repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required to verify CI on $commit}"
     local token="${GITHUB_TOKEN:?GITHUB_TOKEN is required to verify CI on $commit}"
-    local url="${api_url}/repos/${repo}/actions/runs?head_sha=${commit}&event=push&per_page=100"
+    local url="${api_url}/repos/${repo}/actions/runs?head_sha=${commit}&per_page=100"
     local response=""
     local attempt=1
     local max_attempts="${GIT_RETRY_ATTEMPTS:-4}"
@@ -90,7 +90,8 @@ required = ("Rust", "heavy (self-hosted)")
 latest_by_name = {}
 for run in runs:
     name = run.get("name")
-    if name not in required:
+    # A pull request's run tests a merge with main, not this commit.
+    if name not in required or run.get("event") == "pull_request":
         continue
     prev = latest_by_name.get(name)
     if prev is None or (run.get("created_at") or "") > (prev.get("created_at") or ""):
@@ -100,7 +101,7 @@ problems = []
 for name in required:
     run = latest_by_name.get(name)
     if run is None:
-        problems.append(f"{name}: no push run recorded on {commit}")
+        problems.append(f"{name}: no run recorded on {commit}")
         continue
     status = run.get("status")
     conclusion = run.get("conclusion")
@@ -113,7 +114,7 @@ if problems:
         print(f"  - {line}", file=sys.stderr)
     sys.exit(1)
 
-print(f"Verified green push CI on {commit}: {', '.join(required)}.")
+print(f"Verified green CI on {commit}: {', '.join(required)}.")
 PY
 }
 

@@ -382,8 +382,6 @@ fn binary_size_budget_targets_minimal_isolated_app() {
         .and_then(std::path::Path::parent)
         .expect("desktop demo should live under workspace/apps")
         .to_path_buf();
-    // The budgets moved to the board a merge triggers: short, and about the
-    // tree that just landed.
     let workflow =
         fs::read_to_string(workspace_root.join(".github/workflows/heavy-selfhosted.yml"))
             .expect("failed to read the heavy workflow");
@@ -392,7 +390,7 @@ fn binary_size_budget_targets_minimal_isolated_app() {
 
     assert!(
         workflow.contains("run: just budgets"),
-        "the merge board must invoke the budgets recipe rather than spelling the gate inline"
+        "the heavy lane must invoke the budgets recipe rather than spelling the gate inline"
     );
     assert!(
         justfile.contains("--package isolated-demo")
