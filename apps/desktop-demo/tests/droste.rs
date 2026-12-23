@@ -6,7 +6,7 @@ use std::time::Duration;
 use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::{RenderStatsSnapshot, WgpuRenderer};
 use cranpose_services::{AccessibilityOptions, ProvideAccessibilityOptions};
-use cranpose_ui::{Key, KeyEvent, SemanticsNode};
+use cranpose_ui::{Key, KeyEvent, SemanticsNode, SemanticsRole};
 use desktop_app::app::{self, DemoTab, TEST_ACTIVE_TAB_STATE};
 
 use crate::liquid_page_support::headless_renderer;
@@ -28,6 +28,13 @@ const GLAZES: u32 = 5;
 // The copies whose changes are large enough to count.
 const COUNTED: usize = 4;
 
+// How much motion the person who opens the demo asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Motion {
+    Full,
+    Reduced,
+}
+
 struct Droste {
     shell: AppShell<WgpuRenderer>,
 }
@@ -35,12 +42,15 @@ struct Droste {
 impl Droste {
     // The tab at rest, with every painting on the wall.
     fn open() -> Option<Self> {
-        let mut tab = Self::open_on(DemoTab::Droste)?;
+        Some(Self::open_on(DemoTab::Droste, Motion::Reduced)?.at_rest())
+    }
+
+    fn at_rest(mut self) -> Self {
         for _ in 0..3000 {
-            tab.step();
-            if tab.picture().1.image_cache_size > GLAZES {
-                tab.settle();
-                return Some(tab);
+            self.step();
+            if self.picture().1.image_cache_size > GLAZES {
+                self.settle();
+                return self;
             }
             #[expect(
                 clippy::disallowed_methods,
@@ -51,7 +61,7 @@ impl Droste {
         panic!("the paintings never came in");
     }
 
-    fn open_on(first: DemoTab) -> Option<Self> {
+    fn open_on(first: DemoTab, motion: Motion) -> Option<Self> {
         let renderer = headless_renderer("Droste Test Device")?;
         let root_key = cranpose_core::location_key(file!(), line!(), column!());
         let shell = AppShell::new_with_size_and_density(
@@ -60,7 +70,7 @@ impl Droste {
             move || {
                 ProvideAccessibilityOptions(
                     AccessibilityOptions {
-                        reduce_motion: true,
+                        reduce_motion: motion == Motion::Reduced,
                         ..Default::default()
                     },
                     move || app::combined_app_with_initial_tab(Some(first)),
@@ -190,6 +200,30 @@ impl Droste {
             .semantics_tree()
             .expect("the wall tells its parts");
         find(tree.root()).expect("the wall has a knob")
+    }
+
+    // The words on the legend, as a screen reader hears them.
+    fn words(&mut self) -> String {
+        fn find(node: &SemanticsNode) -> Option<String> {
+            match &node.role {
+                SemanticsRole::Text { value }
+                    if node
+                        .details
+                        .as_ref()
+                        .is_some_and(|details| details.editable_text) =>
+                {
+                    Some(value.as_str().to_owned())
+                }
+                _ => node.children.iter().find_map(find),
+            }
+        }
+        self.shell.set_semantics_enabled(true);
+        self.step();
+        let tree = self
+            .shell
+            .semantics_tree()
+            .expect("the wall tells its parts");
+        find(tree.root()).expect("the wall has a legend")
     }
 
     // What the wall's parts tell a screen reader, in their order.
@@ -374,7 +408,7 @@ fn a_closed_wall_leaves_no_texture_behind() {
     };
     // One window at a time: the tab a test turns is that of the newest one.
     let after_the_wall = held_after(Droste::open());
-    let after_another_page = held_after(Droste::open_on(DemoTab::Layout));
+    let after_another_page = held_after(Droste::open_on(DemoTab::Layout, Motion::Reduced));
     if after_the_wall.is_none() {
         eprintln!("skipping the Droste memory test: no headless GPU");
     }
@@ -383,7 +417,7 @@ fn a_closed_wall_leaves_no_texture_behind() {
 
 #[test]
 fn each_visit_lays_the_tiles_in_another_order() {
-    let Some(mut tab) = Droste::open_on(DemoTab::Droste) else {
+    let Some(mut tab) = Droste::open_on(DemoTab::Droste, Motion::Reduced) else {
         eprintln!("skipping the Droste visit test: no headless GPU");
         return;
     };
@@ -393,6 +427,27 @@ fn each_visit_lays_the_tiles_in_another_order() {
     let second = tab.told();
     assert_eq!(first.len(), second.len(), "a visit lost a part of the wall");
     assert_ne!(first, second, "two visits showed the same wall");
+}
+
+// The opening leaves the first words of the legend selected: a letter takes
+// their place without a tap. The arrows still move the wall.
+#[test]
+fn the_opening_offers_the_first_words_to_a_letter() {
+    let Some(tab) = Droste::open_on(DemoTab::Droste, Motion::Full) else {
+        eprintln!("skipping the Droste opening test: no headless GPU");
+        return;
+    };
+    let mut tab = tab.at_rest();
+    assert_eq!(tab.words(), "Type over me. Every copy changes.");
+    let hung = tab.settle();
+    tab.key(Key::DirectionDown, "");
+    let fallen = tab.settle();
+    assert!(
+        different(&hung, &fallen) > hung.len() / 40,
+        "the arrow left the wall where it hung"
+    );
+    tab.key(Key::H, "H");
+    assert_eq!(tab.words(), "H Every copy changes.");
 }
 
 // The light comes back after five copies, and only the numbers on the brass
