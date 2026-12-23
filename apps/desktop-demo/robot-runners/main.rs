@@ -247,6 +247,7 @@ runners! {
     robot_shader_rect,
     robot_shader_rect_external_animation,
     robot_shadow_fields,
+    robot_shortcut_over_own_window,
     robot_subcompose_invalidation,
     robot_subcompose_lazy,
     robot_subcompose_loop_disposal,
