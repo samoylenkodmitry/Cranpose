@@ -268,18 +268,23 @@ fn empty_cache(device: &wgpu::Device) -> wgpu::PipelineCache {
 
 const FILE_LAYOUT: u32 = 4;
 
-/// Names what fills a file: its layout, the framework's WGSL sources, and
-/// this crate's version, which changes with each release of the shader
-/// rewrites, pipeline layouts and translator between those sources and the
-/// driver, and with every pipeline key's layout.
-///
-/// The driver keeps every pipeline of the blob it loads in the cache it saves,
-/// so a blob kept across shader changes only grows, and the driver holds all
-/// of it resident. A file under another key loads cold and is replaced.
+// Names what fills a file: its layout, the framework's WGSL sources, the
+// code that rewrites and translates them for the driver, and this crate's
+// version, which changes with each release of the pipeline layouts and of
+// every pipeline key's layout. An app may take the crates between two
+// releases, so the version alone does not name that code.
+//
+// The driver keeps every pipeline of the blob it loads in the cache it saves,
+// so a blob kept across shader changes only grows, and the driver holds all
+// of it resident. A file under another key loads cold and is replaced.
 fn build_key(info: &wgpu::AdapterInfo) -> [u8; BUILD_KEY_LEN] {
     let mut hasher = FxHasher::default();
     hasher.write_u32(FILE_LAYOUT);
     hasher.write_u64(cranpose_ui_graphics::framework_shaders::SOURCES_KEY);
+    hasher.write_u64(naga::SOURCE_KEY);
+    hasher.write_u64(cranpose_shader_passes::SOURCE_KEY);
+    #[cfg(vulkan_spirv_cache)]
+    hasher.write_u64(crate::spirv_codegen::SOURCE_KEY);
     hasher.write(env!("CARGO_PKG_VERSION").as_bytes());
     hasher.write_u8(info.backend as u8);
     hasher.write_u32(info.vendor);

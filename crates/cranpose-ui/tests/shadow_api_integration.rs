@@ -1,6 +1,6 @@
 use cranpose_ui::{
-    AppContext, BlendMode, Brush, Dp, DpOffset, DrawCommand, LayerShape, Modifier, Point,
-    RoundedCornerShape, Shadow, Size, collect_slices_from_modifier, command_draw_scope,
+    BlendMode, Brush, DrawCommand, LayerShape, Modifier, Point, RoundedCornerShape, Size,
+    collect_slices_from_modifier, command_draw_scope,
 };
 use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _, ShadowPrimitive};
 
@@ -169,49 +169,6 @@ fn background_before_drop_shadow_renders_shadow_on_top() {
         vec!["paint", "shadow"],
         "background().drop_shadow() should draw shadow above background due modifier order"
     );
-}
-
-#[test]
-fn static_shadow_uses_density_when_converted_to_px() {
-    let app_context = AppContext::new_with_density(2.0, None);
-    app_context.enter(|| {
-        let modifier = Modifier::empty().inner_shadow_value(
-            LayerShape::Rectangle,
-            Shadow {
-                offset: DpOffset::new(Dp(2.5), Dp(0.0)),
-                ..Default::default()
-            },
-        );
-        let slices = collect_slices_from_modifier(&modifier);
-        let overlay_primitives = slices
-            .draw_commands()
-            .iter()
-            .find_map(|command| match command {
-                DrawCommand::Overlay(_) => Some(record(
-                    command,
-                    Size {
-                        width: 40.0,
-                        height: 20.0,
-                    },
-                )),
-                _ => None,
-            })
-            .expect("overlay command expected");
-
-        let cutout_x = overlay_primitives
-            .iter()
-            .find_map(|primitive| match primitive {
-                DrawPrimitive::Shadow(ShadowPrimitive::Inner { cutout, .. }) => {
-                    match cutout.as_ref() {
-                        DrawPrimitive::Rect { rect, .. }
-                        | DrawPrimitive::RoundRect { rect, .. } => Some(rect.x),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            });
-        assert_eq!(cutout_x, Some(5.0));
-    });
 }
 
 #[test]

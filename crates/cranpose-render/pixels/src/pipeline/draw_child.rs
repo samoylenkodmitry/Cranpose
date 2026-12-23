@@ -269,6 +269,7 @@ pub(super) fn push_shadow_primitive(
     clip: Option<Rect>,
     scene: &mut RasterScene,
 ) {
+    let scale = layer_uniform_scale(layer);
     match shadow_prim {
         cranpose_ui_graphics::ShadowPrimitive::Drop {
             shape,
@@ -276,6 +277,7 @@ pub(super) fn push_shadow_primitive(
             blur_radius,
             blend_mode,
         } => {
+            let blur_radius = blur_radius * scale;
             let Some(shape_pair) =
                 shape_pair_for_primitive(shape, layer_bounds, layer, *blend_mode)
             else {
@@ -293,17 +295,10 @@ pub(super) fn push_shadow_primitive(
                 None => None,
             };
             let Some(cutout_pair) = cutout_pair else {
-                push_drop_shadow(
-                    scene,
-                    &shape_pair.0,
-                    shape_pair.1,
-                    clip,
-                    *blur_radius,
-                    layer,
-                );
+                push_drop_shadow(scene, &shape_pair.0, shape_pair.1, clip, blur_radius);
                 return;
             };
-            push_cut_shape_samples(scene, (shape_pair, cutout_pair), clip, *blur_radius);
+            push_cut_shape_samples(scene, (shape_pair, cutout_pair), clip, blur_radius);
         }
         cranpose_ui_graphics::ShadowPrimitive::Inner {
             fill,
@@ -335,7 +330,7 @@ pub(super) fn push_shadow_primitive(
                 scene,
                 (fill_pair, cutout_pair),
                 effective_clip,
-                *blur_radius,
+                blur_radius * scale,
             );
         }
     }
@@ -347,7 +342,6 @@ fn push_drop_shadow(
     blend_mode: BlendMode,
     clip: Option<Rect>,
     blur_radius: f32,
-    layer: &GraphicsLayer,
 ) {
     if blend_mode == BlendMode::SrcOver
         && let Brush::Solid(color) = shape.brush
@@ -356,8 +350,7 @@ fn push_drop_shadow(
         if color.a() <= 0.0 {
             return;
         }
-        let blur = blur_radius * layer_uniform_scale(layer);
-        if blur <= f32::EPSILON {
+        if blur_radius <= f32::EPSILON {
             scene.push_shape(shape.rect, shape.brush.clone(), rounded, clip, blend_mode);
             return;
         }
@@ -370,7 +363,7 @@ fn push_drop_shadow(
                 resolved.bottom_left,
             ]
         });
-        if let Some(shadow) = ShadowRRect::drop_shadow(shape.rect, radii, blur) {
+        if let Some(shadow) = ShadowRRect::drop_shadow(shape.rect, radii, blur_radius) {
             scene.push_shadow(shadow, color, clip);
             return;
         }

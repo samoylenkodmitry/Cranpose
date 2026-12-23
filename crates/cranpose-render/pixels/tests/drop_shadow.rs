@@ -9,7 +9,9 @@ use cranpose_core::{MutableState, location_key, rememberMutableStateOf};
 use cranpose_macros::composable;
 use cranpose_render_pixels::{Picture, PixelRect, PixelsRenderer, Rgb565Order};
 use cranpose_ui::{Box, BoxSpec, Modifier};
-use cranpose_ui_graphics::{Color, LayerShape, Point, RoundedCornerShape};
+use cranpose_ui_graphics::{
+    Brush, Color, Dp, DpOffset, LayerShape, Point, RoundedCornerShape, Shadow, ShadowScope,
+};
 
 #[path = "support/kept_frames.rs"]
 mod kept_frames;
@@ -246,8 +248,6 @@ fn drop_shadow_blurs_smoothly_and_zero_blur_stays_sharp() {
 
 #[composable]
 fn DropShadowOverGradient() {
-    use cranpose_ui_graphics::Brush;
-
     let backdrop = Brush::linear_gradient(vec![
         Color::from_rgb_u8(245, 30, 80),
         Color::from_rgb_u8(20, 190, 170),
@@ -343,4 +343,139 @@ fn drop_shadow_uniform_bands_match_per_pixel_blending_in_rgba_and_rgb565() {
         whole_565, per_pixel_565,
         "RGB565 uniform shadow band mismatch"
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ShadowKind {
+    Solid,
+    Gradient,
+    CutOut,
+    Inner,
+}
+
+// One shadow of `kind` around or in a box of 60 by 40 dp at (50, 40).
+#[composable]
+fn OneShadow(kind: ShadowKind) {
+    let shape = LayerShape::Rounded(RoundedCornerShape::uniform(8.0));
+    let paint = move |scope: &mut ShadowScope| {
+        scope.radius = 14.0;
+        scope.alpha = 0.8;
+        scope.cutout = matches!(kind, ShadowKind::CutOut);
+        scope.brush = matches!(kind, ShadowKind::Gradient)
+            .then(|| Brush::linear_gradient(vec![Color::BLACK, Color::BLACK]));
+    };
+    let shadowed = Modifier::empty()
+        .offset(50.0, 40.0)
+        .width(60.0)
+        .height(40.0);
+    let shadowed = if matches!(kind, ShadowKind::Inner) {
+        shadowed.inner_shadow(shape, paint)
+    } else {
+        shadowed.drop_shadow(shape, paint)
+    };
+    Box(
+        Modifier::empty().fill_max_size().background(Color::WHITE),
+        BoxSpec::default(),
+        move || {
+            Box(shadowed.clone(), BoxSpec::default(), || {});
+        },
+    );
+}
+
+const PAGE: (u32, u32) = (160, 120);
+
+// `content` on a page of `PAGE` dp, `density` pixels a dp.
+fn page_pixels(density: u8, content: impl FnMut() + 'static) -> Vec<u8> {
+    let (width, height) = (PAGE.0 * u32::from(density), PAGE.1 * u32::from(density));
+    let scale = f32::from(density);
+    let mut shell = AppShell::new_with_size_and_density(
+        PixelsRenderer::new(),
+        location_key(file!(), line!(), column!()),
+        content,
+        (width, height),
+        (PAGE.0 as f32, PAGE.1 as f32),
+        scale,
+    );
+    shell.update();
+    let mut frame = vec![0u8; (width * height * 4) as usize];
+    shell.primary().with_renderer(|renderer| {
+        renderer.draw_scaled(&mut frame, width, height, scale);
+    });
+    frame
+}
+
+#[test]
+fn every_kind_of_shadow_blurs_as_far_in_dp_at_two_pixels_a_dp() {
+    for kind in [
+        ShadowKind::Solid,
+        ShadowKind::Gradient,
+        ShadowKind::CutOut,
+        ShadowKind::Inner,
+    ] {
+        let single = page_pixels(1, move || OneShadow(kind));
+        let double = page_pixels(2, move || OneShadow(kind));
+        let mut worst = (0, 0, 0);
+        for y in 0..PAGE.1 {
+            for x in 0..PAGE.0 {
+                let once = u32::from(pixel_at(&single, PAGE.0, x, y)[0]);
+                let twice = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .map(|(dx, dy)| pixel_at(&double, PAGE.0 * 2, x * 2 + dx, y * 2 + dy)[0]);
+                let mean = twice.map(u32::from).iter().sum::<u32>() / 4;
+                worst = worst.max((once.abs_diff(mean), x, y));
+            }
+        }
+        assert!(worst.0 <= 16, "{kind:?}: {worst:?}");
+    }
+}
+
+#[test]
+fn a_shadow_in_dp_is_the_shadow_of_the_same_numbers_in_its_scope() {
+    #[composable]
+    fn Page(shadowed: Modifier) {
+        Box(
+            Modifier::empty().fill_max_size().background(Color::WHITE),
+            BoxSpec::default(),
+            move || {
+                Box(shadowed.clone(), BoxSpec::default(), || {});
+            },
+        );
+    }
+    let shape = LayerShape::Rounded(RoundedCornerShape::uniform(8.0));
+    let place = || {
+        Modifier::empty()
+            .offset(50.0, 40.0)
+            .width(60.0)
+            .height(40.0)
+    };
+    let shadow = || Shadow {
+        radius: Dp(8.0),
+        spread: Dp(2.0),
+        offset: DpOffset::new(Dp(3.0), Dp(5.0)),
+        ..Shadow::default()
+    };
+    let scope = |scope: &mut ShadowScope| {
+        scope.radius = 8.0;
+        scope.spread = 2.0;
+        scope.offset = Point::new(3.0, 5.0);
+    };
+    for density in [1, 2] {
+        for (kind, in_dp, in_scope) in [
+            (
+                "drop",
+                place().drop_shadow_value(shape, shadow()),
+                place().drop_shadow(shape, scope),
+            ),
+            (
+                "inner",
+                place().inner_shadow_value(shape, shadow()),
+                place().inner_shadow(shape, scope),
+            ),
+        ] {
+            assert!(
+                page_pixels(density, move || Page(in_dp.clone()))
+                    == page_pixels(density, move || Page(in_scope.clone())),
+                "{kind} shadow at density {density}"
+            );
+        }
+    }
 }
