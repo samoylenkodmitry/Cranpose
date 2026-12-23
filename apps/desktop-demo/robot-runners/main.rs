@@ -112,6 +112,7 @@ runners! {
     robot_hacker_news_back_drag_scroll,
     robot_hacker_news_scroll,
     robot_hacker_news_scroll_exact_external_contract,
+    robot_headless_scroll_sequence,
     robot_idle_fps_after_tab_walk,
     robot_idle_transition_work,
     robot_image_chessboard,
