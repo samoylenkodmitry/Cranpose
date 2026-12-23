@@ -1153,7 +1153,7 @@ fn menu_item_row(
     } else {
         colors.label
     };
-    let is_hovered = rows.gesture_hover.or(hovered.get()) == Some(index);
+    let is_hovered = rows.gesture_hover.or_else(|| hovered.get()) == Some(index);
     let highlight = if colors.is_dark {
         Color::from_rgba_u8(120, 120, 128, 44)
     } else {
