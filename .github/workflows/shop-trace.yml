@@ -1,0 +1,30 @@
+# Builds the Shop of benchmarks/shopbench for an iPhone, once stripped and once
+# with its symbols, for one launch trace. The branch never merges.
+name: Shop trace build
+on:
+  push:
+    branches: [dsamoylenko/cranpose/main/shop-trace]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          rustup target add aarch64-apple-ios
+          xcodebuild -version
+          CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+            benchmarks/shopbench/ios/build-app.sh
+          app=benchmarks/shopbench/target/aarch64-apple-ios/release/Everbloom.app
+          ls -l "$app"
+          tar -czf Everbloom.tar.gz -C "$(dirname "$app")" Everbloom.app
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: everbloom
+          path: Everbloom.tar.gz
+          retention-days: 3
