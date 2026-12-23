@@ -13,9 +13,9 @@ pub(crate) struct Outline<'a> {
     // The end of the branch's own frame first, when the branch gets there.
     exits: Vec<Exit>,
     // The locals that the call passes in and those that it takes back.
-    given: Vec<u32>,
-    back: Vec<u32>,
-    used: Vec<u32>,
+    given: Vec<usize>,
+    back: Vec<usize>,
+    used: Vec<usize>,
     slots: Slots,
 }
 
@@ -25,7 +25,7 @@ pub(crate) struct Outline<'a> {
 struct Slots {
     types: Vec<Type>,
     // By exit, the slot of each of its values.
-    of: Vec<Vec<u32>>,
+    of: Vec<Vec<usize>>,
 }
 
 impl Slots {
@@ -39,13 +39,13 @@ impl Slots {
                 self.types.len() - 1
             });
             taken[at] = true;
-            at as u32
+            at
         };
         self.of.push(values.iter().map(&mut slot).collect());
     }
 
-    fn count(&self) -> u32 {
-        self.types.len() as u32
+    fn count(&self) -> usize {
+        self.types.len()
     }
 }
 
@@ -104,8 +104,8 @@ impl<'a> Outline<'a> {
 
     // The type of the function. With several exits its first result is the
     // number of the one that it took and the slots follow.
-    pub(crate) fn ty(&self, types: &mut FunctionTypes) -> u32 {
-        let local = |&local: &u32| self.function.locals[local as usize];
+    pub(crate) fn ty(&self, types: &mut FunctionTypes) -> usize {
+        let local = |&local: &usize| self.function.locals[local];
         let mut params = self.branch.operands.clone();
         params.extend(self.given.iter().map(local));
         let mut results = Vec::new();
@@ -130,20 +130,20 @@ impl<'a> Outline<'a> {
     }
 
     pub(crate) fn body(&self, source: &[u8], types: &mut FunctionTypes) -> Vec<u8> {
-        let operands = self.branch.operands.len() as u32;
+        let operands = self.branch.operands.len();
         let mut places = vec![None; self.function.locals.len()];
         let mut next = operands;
         let mut own = Vec::new();
         for &local in &self.given {
-            places[local as usize] = Some(next);
+            places[local] = Some(next);
             next += 1;
         }
         let mut rest = self.used.clone();
-        rest.retain(|&local| places[local as usize].is_none());
-        rest.sort_by_key(|&local| self.function.locals[local as usize]);
+        rest.retain(|&local| places[local].is_none());
+        rest.sort_by_key(|&local| self.function.locals[local]);
         for local in rest {
-            places[local as usize] = Some(next);
-            own.push(self.function.locals[local as usize]);
+            places[local] = Some(next);
+            own.push(self.function.locals[local]);
             next += 1;
         }
         let first_slot = next;
@@ -165,7 +165,7 @@ impl<'a> Outline<'a> {
             // Clears what code after the last jump, which never runs, holds.
             out.push(bytes::UNREACHABLE);
         }
-        for (at, slots) in (0_u32..).zip(&self.slots.of) {
+        for (at, slots) in self.slots.of.iter().enumerate() {
             out.push(bytes::END);
             if many {
                 slots
@@ -173,7 +173,7 @@ impl<'a> Outline<'a> {
                     .rev()
                     .for_each(|slot| with(&mut out, bytes::LOCAL_SET, first_slot + slot));
                 bytes::constant(&mut out, at);
-                let left = self.exits.len() as u32 - 1 - at;
+                let left = self.exits.len() - 1 - at;
                 if left > 0 {
                     with(&mut out, bytes::BR, left);
                 }
@@ -193,7 +193,7 @@ impl<'a> Outline<'a> {
 
     // The branch's operators, with the locals in their new places and each
     // jump out of the branch turned to the block of its exit.
-    fn write_ops(&self, source: &[u8], places: &[Option<u32>], out: &mut Vec<u8>) {
+    fn write_ops(&self, source: &[u8], places: &[Option<usize>], out: &mut Vec<u8>) {
         let mut inner: Vec<usize> = Vec::new();
         let label = |inner: &[usize], to: usize| {
             let own = inner.iter().rev().position(|&frame| frame == to);
@@ -205,7 +205,7 @@ impl<'a> Outline<'a> {
                         .iter()
                         .take_while(|&&other| other != exit)
                         .count()
-            }) as u32
+            })
         };
         for op in &self.function.ops[self.branch.from..self.branch.to] {
             match &op.code {
@@ -216,7 +216,7 @@ impl<'a> Outline<'a> {
                 Code::BrIf(to) => with(out, bytes::BR_IF, label(&inner, *to)),
                 Code::Return => with(out, bytes::BR, label(&inner, 0)),
                 Code::BrTable(to) => {
-                    with(out, bytes::BR_TABLE, to.len() as u32 - 1);
+                    with(out, bytes::BR_TABLE, to.len() - 1);
                     to.iter()
                         .for_each(|&to| bytes::number(out, label(&inner, to)));
                 }
@@ -235,7 +235,12 @@ impl<'a> Outline<'a> {
     // The call of function `index` in the branch's place: the locals in, the
     // function, the locals back, then the way on to the exit that it took.
     // The function around it gets the locals of `extra` from `first_extra` on.
-    pub(crate) fn call(&self, index: u32, first_extra: u32, types: &mut FunctionTypes) -> Vec<u8> {
+    pub(crate) fn call(
+        &self,
+        index: usize,
+        first_extra: usize,
+        types: &mut FunctionTypes,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         self.given
             .iter()
@@ -258,7 +263,7 @@ impl<'a> Outline<'a> {
         out
     }
 
-    fn label(&self, at: usize) -> u32 {
+    fn label(&self, at: usize) -> usize {
         self.function
             .depth(self.branch.frame, self.exits[at].frame())
     }
@@ -276,12 +281,12 @@ impl<'a> Outline<'a> {
 
     // Jumps by the number of the exit on the stack, no exit having values.
     fn write_table(&self, types: &mut FunctionTypes, out: &mut Vec<u8>) {
-        let around = u32::from(self.goes_on());
+        let around = usize::from(self.goes_on());
         if self.goes_on() {
             out.push(bytes::BLOCK);
             bytes::signed(out, types.index(vec![Type::I32], Vec::new()));
         }
-        with(out, bytes::BR_TABLE, self.exits.len() as u32 - 1);
+        with(out, bytes::BR_TABLE, self.exits.len() - 1);
         bytes::number(out, self.label(0));
         (1..self.exits.len()).for_each(|at| bytes::number(out, self.label(at) + around));
         if self.goes_on() {
@@ -291,7 +296,7 @@ impl<'a> Outline<'a> {
 
     // Puts the slots and the number of the exit away, then leaves by that
     // exit with its values.
-    fn write_values(&self, first_extra: u32, out: &mut Vec<u8>) {
+    fn write_values(&self, first_extra: usize, out: &mut Vec<u8>) {
         let taken = first_extra + self.slots.count();
         for slot in (0..self.slots.count()).rev() {
             with(out, bytes::LOCAL_SET, first_extra + slot);
@@ -304,7 +309,7 @@ impl<'a> Outline<'a> {
         };
         for at in (1..self.exits.len()).rev() {
             with(out, bytes::LOCAL_GET, taken);
-            bytes::constant(out, at as u32);
+            bytes::constant(out, at);
             out.push(bytes::I32_EQ);
             if self.slots.of[at].is_empty() {
                 with(out, bytes::BR_IF, self.label(at));
@@ -320,8 +325,8 @@ impl<'a> Outline<'a> {
     }
 }
 
-fn write_local(out: &mut Vec<u8>, op: u8, places: &[Option<u32>], local: u32) {
-    if let Some(place) = places[local as usize] {
+fn write_local(out: &mut Vec<u8>, op: u8, places: &[Option<usize>], local: usize) {
+    if let Some(place) = places[local] {
         with(out, op, place);
     }
 }

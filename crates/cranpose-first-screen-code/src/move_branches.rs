@@ -10,7 +10,7 @@ use crate::{
     live::Live,
     mark::hash,
     outline::Outline,
-    sections::{CODE, FUNCTIONS, Sections, TYPES, place},
+    sections::{CODE, FUNCTIONS, Sections, TYPES, offset, place},
     types::{FunctionTypes, Type},
 };
 
@@ -56,22 +56,22 @@ pub fn move_branches(wasm: &[u8], marks: &[u8]) -> Result<Moved, Error> {
                     module.types.read(&group?);
                 }
             }
-            Payload::CodeSectionStart { count, .. } => functions = *count,
+            Payload::CodeSectionStart { count, .. } => functions = *count as usize,
             _ => {}
         }
         if let ValidPayload::Func(func, body) = validator.payload(&payload)? {
             if code.is_empty() {
-                module.first_added = func.index + functions;
+                module.first_added = func.index as usize + functions;
             }
             let whole = place(&body.range());
             match Function::read(func, &body, &module.types, &mut marks)? {
                 Some(function) => {
                     let body = module.without_branches(&function, whole, &mut moved);
-                    bytes::number(&mut code, body.len() as u32);
+                    bytes::number(&mut code, body.len());
                     code.extend(body);
                 }
                 None => {
-                    bytes::number(&mut code, whole.len() as u32);
+                    bytes::number(&mut code, whole.len());
                     code.extend_from_slice(&wasm[whole]);
                 }
             }
@@ -80,9 +80,9 @@ pub fn move_branches(wasm: &[u8], marks: &[u8]) -> Result<Moved, Error> {
     let Module { types, added, .. } = module;
     if moved.branches > 0 {
         sections.append(TYPES, types.more, &types.added)?;
-        sections.append(FUNCTIONS, moved.branches as u32, &added.types)?;
+        sections.append(FUNCTIONS, moved.branches, &added.types)?;
         let mut all = Vec::with_capacity(code.len() + added.bodies.len() + 5);
-        bytes::number(&mut all, functions + moved.branches as u32);
+        bytes::number(&mut all, functions + moved.branches);
         all.extend(code);
         all.extend(added.bodies);
         sections.replace(CODE, all);
@@ -97,7 +97,7 @@ pub fn move_branches(wasm: &[u8], marks: &[u8]) -> Result<Moved, Error> {
 struct Module<'a> {
     wasm: &'a [u8],
     // The index of the first function that a branch becomes.
-    first_added: u32,
+    first_added: usize,
     types: FunctionTypes,
     added: Added,
 }
@@ -130,12 +130,8 @@ impl Module<'_> {
                 continue;
             }
             let outline = Outline::of(function, &live, branch);
-            let index = self.first_added + moved.branches as u32;
-            let call = outline.call(
-                index,
-                (function.locals.len() + extra.len()) as u32,
-                &mut self.types,
-            );
+            let index = self.first_added + moved.branches;
+            let call = outline.call(index, function.locals.len() + extra.len(), &mut self.types);
             if call.len() * 4 > place.len() {
                 continue;
             }
@@ -145,17 +141,17 @@ impl Module<'_> {
             extra.extend(outline.extra());
             let body = outline.body(self.wasm, &mut self.types);
             bytes::number(&mut self.added.types, outline.ty(&mut self.types));
-            bytes::number(&mut self.added.bodies, body.len() as u32);
+            bytes::number(&mut self.added.bodies, body.len());
             self.added.bodies.extend(body);
             moved.branches += 1;
             moved.bytes += place.len();
         }
         code.extend_from_slice(&self.wasm[from..whole.end]);
         let mut declared = BinaryReader::new(&self.wasm[whole.start..start], 0);
-        let entries = declared.read_var_u32().unwrap_or(0);
-        let kept = whole.start + declared.original_position() as usize;
+        let entries = declared.read_var_u32().unwrap_or(0) as usize;
+        let kept = whole.start + offset(declared.original_position());
         let mut out = Vec::with_capacity(code.len() + start - kept + 5 + extra.len() * 2);
-        bytes::number(&mut out, entries + extra.len() as u32);
+        bytes::number(&mut out, entries + extra.len());
         out.extend_from_slice(&self.wasm[kept..start]);
         extra.iter().for_each(|&ty| ty.write_local(&mut out));
         out.extend(code);

@@ -33,9 +33,9 @@ impl Type {
 
     // `types` as the locals of a function, equal neighbours in one entry.
     pub(crate) fn write_locals(types: &[Self], out: &mut Vec<u8>) {
-        bytes::number(out, types.chunk_by(PartialEq::eq).count() as u32);
+        bytes::number(out, types.chunk_by(PartialEq::eq).count());
         for run in types.chunk_by(PartialEq::eq) {
-            bytes::number(out, run.len() as u32);
+            bytes::number(out, run.len());
             out.push(run[0].0);
         }
     }
@@ -45,7 +45,7 @@ impl Type {
     }
 
     fn write_list(types: &[Self], out: &mut Vec<u8>) {
-        bytes::number(out, types.len() as u32);
+        bytes::number(out, types.len());
         out.extend(types.iter().map(|ty| ty.0));
     }
 }
@@ -55,16 +55,16 @@ impl Type {
 #[derive(Default)]
 pub(crate) struct FunctionTypes {
     read: Vec<Option<FuncType>>,
-    known: BTreeMap<(Vec<Type>, Vec<Type>), u32>,
+    known: BTreeMap<(Vec<Type>, Vec<Type>), usize>,
     // How many were added, written into `added`.
-    pub(crate) more: u32,
+    pub(crate) more: usize,
     pub(crate) added: Vec<u8>,
 }
 
 impl FunctionTypes {
     pub(crate) fn read(&mut self, group: &RecGroup) {
         for ty in group.types() {
-            let index = self.read.len() as u32;
+            let index = self.read.len();
             let CompositeInnerType::Func(ty) = &ty.composite_type.inner else {
                 self.read.push(None);
                 continue;
@@ -99,8 +99,8 @@ impl FunctionTypes {
         }
     }
 
-    pub(crate) fn index(&mut self, params: Vec<Type>, results: Vec<Type>) -> u32 {
-        let next = self.read.len() as u32 + self.more;
+    pub(crate) fn index(&mut self, params: Vec<Type>, results: Vec<Type>) -> usize {
+        let next = self.read.len() + self.more;
         let ty = (params, results);
         if let Some(&index) = self.known.get(&ty) {
             return index;
