@@ -703,53 +703,6 @@ fn a_present_log_forgets_the_oldest_beyond_its_capacity() {
     assert_eq!(log.shown(1, 1).map(|shown| shown.queued_behind), Some(0));
 }
 
-/// Records `frames` shown frames each `latency` after being queued, one
-/// vsync apart from `start`, and returns the vsync after the last.
-fn latency_run(pacer: &mut FramePacer, start: i64, frames: i64, latency: i64) -> i64 {
-    for frame in 0..frames {
-        let shown = start + frame * VSYNC;
-        pacer.record_present_return_to_display(shown - latency, shown);
-    }
-    start + frames * VSYNC
-}
-
-#[test]
-fn a_paced_loop_leads_its_slots_once_leading_shows_frames_sooner() {
-    let mut pacer = shallow();
-    let lead = VSYNC * 3 / 10;
-    let mut shown = SETTLED;
-    assert_eq!(pacer.lead_wake_ns(shown + VSYNC / 2, shown, VSYNC), None);
-    while pacer
-        .lead_wake_ns(shown + VSYNC / 2, shown, VSYNC)
-        .is_none()
-    {
-        assert!(shown < SETTLED + 1000 * VSYNC, "no trial of a lead began");
-        shown = latency_run(&mut pacer, shown, 1, 2 * VSYNC);
-    }
-    assert_eq!(
-        pacer.lead_wake_ns(shown + VSYNC / 2, shown, VSYNC),
-        Some(shown + VSYNC - lead),
-        "the loop wakes the lead ahead of the next slot"
-    );
-    let led = latency_run(&mut pacer, shown, 400, VSYNC);
-    assert_eq!(
-        pacer.lead_wake_ns(led + VSYNC / 2, led, VSYNC),
-        Some(led + VSYNC - lead),
-        "a lead whose frames reached the screen a vsync sooner is kept"
-    );
-    assert!(
-        pacer.begin_frame(led + VSYNC - lead, led, VSYNC),
-        "a frame starts its slot the lead ahead of the vsync"
-    );
-}
-
-#[test]
-fn an_unpaced_loop_learns_no_lead() {
-    let (mut pacer, now) = unpaced();
-    let end = latency_run(&mut pacer, now + VSYNC, 400, 2 * VSYNC);
-    assert_eq!(pacer.lead_wake_ns(end + VSYNC / 2, end, VSYNC), None);
-}
-
 #[test]
 fn the_current_level_reports_the_level_without_stepping_it() {
     let mut pacer = FramePacer::default();
@@ -774,36 +727,6 @@ fn the_current_level_reports_the_level_without_stepping_it() {
         Some(Level::Shallow)
     );
     assert_eq!(pacer.current_level(), Some(Level::Shallow));
-    assert_eq!(
-        pacer.current_lead_ns(VSYNC),
-        0,
-        "frames start on their slot until a lead proves itself"
-    );
-}
-
-#[test]
-fn rising_a_level_drops_the_lead() {
-    use crate::frame_lead::{SETTLE, WINDOW};
-
-    let mut pacer = shallow();
-    for frame in 0..WINDOW {
-        pacer.record_present_return_to_display(SETTLED + frame, SETTLED + frame + 20_000_000);
-    }
-    for frame in 0..WINDOW + i64::from(SETTLE) {
-        pacer.record_present_return_to_display(SETTLED + frame, SETTLED + frame + 12_000_000);
-    }
-    assert!(
-        pacer.current_lead_ns(VSYNC) > 0,
-        "frames that reached the screen sooner kept the lead"
-    );
-
-    missed_run(&mut pacer, SETTLED + VSYNC, SHALLOW_MISSES);
-    assert_eq!(pacer.current_level(), Some(Level::Buffered));
-    assert_eq!(
-        pacer.current_lead_ns(VSYNC),
-        0,
-        "the missed vsyncs that made the pacer rise drop the lead"
-    );
 }
 
 #[test]
@@ -813,7 +736,29 @@ fn an_unpaced_loop_starts_every_due_frame_at_once() {
     for frame in 0..60 {
         let now = vsync + frame * 4_000_000;
         assert!(pacer.slot_open(now, vsync, VSYNC));
-        assert_eq!(pacer.lead_wake_ns(now, vsync, VSYNC), None);
+        assert_eq!(pacer.idle_wake_ns(now), None);
         assert!(pacer.begin_frame(now, vsync, VSYNC));
     }
+}
+
+#[test]
+fn an_unpaced_loop_waits_for_the_vsync_after_a_frame_that_changed_nothing() {
+    let (mut pacer, now) = unpaced();
+    let vsync = now + VSYNC;
+    let drawn = vsync + 4_000_000;
+    pacer.note_empty_frame(drawn, vsync, VSYNC);
+    assert_eq!(pacer.idle_wake_ns(drawn), Some(vsync + VSYNC));
+    assert!(!pacer.slot_open(drawn, vsync, VSYNC));
+    assert!(!pacer.begin_frame(drawn, vsync, VSYNC));
+
+    let next = vsync + VSYNC;
+    assert_eq!(pacer.idle_wake_ns(next), None);
+    assert!(pacer.begin_frame(next, next, VSYNC));
+
+    pacer.note_empty_frame(next, next, VSYNC);
+    pacer.note_visual_work();
+    assert!(
+        pacer.begin_frame(next, next, VSYNC),
+        "new visual work ends the wait"
+    );
 }
