@@ -279,15 +279,14 @@ fn a_first_start_builds_nothing_beside_its_two_stand_ins() {
     let _lock = support::gpu_test_lock();
     let files = CacheFiles::new();
     let _cache = files.select("worker-gating-stand-ins.bin");
-    let Ok(device) = support::device::HeadlessDevice::request(
-        wgpu::Backends::all(),
-        wgpu::Limits::default(),
-        "worker-gating-stand-ins",
-    ) else {
+    let hold = CompileHoldGuard::install();
+    // Every frame of an sRGB target needs the output conversion, which a
+    // launch builds beside the stand-ins. This target needs none.
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let Ok(renderer) = support::headless_renderer_compiling_in_background_for_beside_locked(format)
+    else {
         return;
     };
-    let hold = CompileHoldGuard::install();
-    let renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
     let deadline = Instant::now() + Duration::from_secs(10);
     while hold.held_builds() < 2 {
         assert!(
