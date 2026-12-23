@@ -5,7 +5,6 @@ use cranpose::{
     widgets::{Box, BoxSpec, Column, ColumnSpec, Row, RowSpec, Text},
     Alignment, Brush, Color, Modifier, Rect, Size,
 };
-
 use lists::{ReferenceListRow, ReferenceRefresh, ReferenceSwipeActions};
 
 #[path = "liquid_reference_lists.rs"]
