@@ -3,6 +3,7 @@
 
 pub mod appearance;
 pub mod dynamics;
+mod glass_contour_highlight;
 pub mod glass_morph;
 mod glass_padding;
 pub mod icons;

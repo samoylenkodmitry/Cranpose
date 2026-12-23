@@ -12,15 +12,21 @@ use std::{
 use cranpose_core::rememberMutableStateOf;
 use cranpose_liquid::prelude::*;
 use cranpose_testing::{
-    RobotTestRule, TestRenderer, create_headless_robot_test, robot_assertions::find_semantics_node,
+    RobotTestRule, TestRenderer, create_headless_robot_test,
+    robot_assertions::{assert_approx_eq, find_semantics_node},
 };
 use cranpose_ui::{
-    Box, BoxSpec, Column, ColumnSpec, Key, KeyEvent, Modifier, Point, ScrollState, Size, Text,
-    TextStyle,
+    Box, BoxSpec, Brush, Column, ColumnSpec, Key, KeyEvent, LayoutBox, Modifier, Point,
+    ScrollState, Size, Text, TextStyle, execute_draw_commands,
 };
+use cranpose_ui_graphics::DrawPrimitive;
 
 const WIDTH: f32 = 300.0;
 const HEIGHT: f32 = 600.0;
+
+fn window(content: impl FnMut() + 'static) -> RobotTestRule<TestRenderer> {
+    create_headless_robot_test(WIDTH as u32, HEIGHT as u32, content)
+}
 
 struct Screen {
     robot: RobotTestRule<TestRenderer>,
@@ -34,7 +40,7 @@ fn screen(with_list: bool) -> Screen {
     let counted = Rc::clone(&dismissed);
     let scroll: Rc<RefCell<Option<ScrollState>>> = Rc::default();
     let installed = Rc::clone(&scroll);
-    let robot = create_headless_robot_test(WIDTH as u32, HEIGHT as u32, move || {
+    let robot = window(move || {
         let counted = Rc::clone(&counted);
         let installed = Rc::clone(&installed);
         LiquidTheme(LiquidThemeSpec::default(), move || {
@@ -296,7 +302,7 @@ fn tall_screen(skip_partially_expanded: bool) -> (Screen, Rc<RefCell<Option<Liqu
     let counted = Rc::clone(&dismissed);
     let captured: Rc<RefCell<Option<LiquidSheetState>>> = Rc::default();
     let installed = Rc::clone(&captured);
-    let robot = create_headless_robot_test(WIDTH as u32, HEIGHT as u32, move || {
+    let robot = window(move || {
         let counted = Rc::clone(&counted);
         let installed = Rc::clone(&installed);
         LiquidTheme(LiquidThemeSpec::default(), move || {
@@ -402,4 +408,153 @@ fn a_reader_opens_and_lowers_a_tall_sheet() {
     assert!(action(&mut screen, false).invoke());
     screen.robot.wait_for_motion();
     assert!(!state(&captured).is_expanded());
+}
+
+// The tag of the box that fills a sheet.
+const FILL: &str = "fill";
+
+// A sheet whose content takes all the height it gets, and taps: the bounds of
+// a control are those on the screen, where the sheet's scale shows.
+fn filled_screen(skip_partially_expanded: bool) -> Screen {
+    let dismissed = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&dismissed);
+    let robot = window(move || {
+        let counted = Rc::clone(&counted);
+        LiquidTheme(LiquidThemeSpec::default(), move || {
+            let counted = Rc::clone(&counted);
+            LiquidModalBottomSheet(
+                rememberLiquidSheetState(skip_partially_expanded),
+                move || counted.set(counted.get() + 1),
+                || {
+                    Box(
+                        Modifier::empty()
+                            .fill_max_size()
+                            .test_tag(FILL)
+                            .clickable(|_| {}),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                },
+            );
+        });
+    });
+    let mut screen = Screen {
+        robot,
+        dismissed,
+        scroll: Rc::default(),
+    };
+    screen.robot.shell_mut().set_semantics_enabled(true);
+    screen.robot.wait_for_motion();
+    screen
+}
+
+// The edges of the content in the window: left, top, right and bottom.
+fn fill_edges(screen: &mut Screen) -> [f32; 4] {
+    let fill = screen
+        .robot
+        .find_by_tag(FILL)
+        .bounds()
+        .expect("the sheet is open");
+    [fill.x, fill.y, fill.x + fill.width, fill.y + fill.height]
+}
+
+fn assert_edges(actual: [f32; 4], expected: [f32; 4]) {
+    for (actual, expected) in actual.into_iter().zip(expected) {
+        // A layout rounds a height to a whole point.
+        assert_approx_eq(actual, expected, 0.5, "an edge of the content");
+    }
+}
+
+#[test]
+fn a_partly_open_sheet_floats_with_its_content_inside() {
+    let mut screen = filled_screen(false);
+    // 8 points on three sides, for which the sheet shrinks by 16 of 300, and
+    // the grabber's strip of 16 points above the content.
+    let scale = (WIDTH - 16.0) / WIDTH;
+    let top = HEIGHT - 8.0 - (HEIGHT * 0.4985 - 16.0) * scale;
+    assert_edges(
+        fill_edges(&mut screen),
+        [8.0, top, WIDTH - 8.0, HEIGHT - 8.0],
+    );
+}
+
+#[test]
+fn a_sheet_that_skips_half_reaches_the_edges_of_the_window() {
+    let mut screen = filled_screen(true);
+    assert_edges(fill_edges(&mut screen), [0.0, 24.0 + 16.0, WIDTH, HEIGHT]);
+}
+
+#[test]
+fn a_sheet_dragged_open_grows_with_the_pointer_until_it_reaches_the_edges() {
+    let mut screen = filled_screen(false);
+    let [_, rest, ..] = fill_edges(&mut screen);
+    let travel = 120.0;
+    screen.robot.mouse_move(WIDTH / 2.0, rest + 40.0);
+    screen.robot.mouse_down();
+    for step in 1..=10 {
+        screen.robot.advance_time(8_000_000);
+        screen
+            .robot
+            .mouse_move(WIDTH / 2.0, rest + 40.0 - travel * step as f32 / 10.0);
+    }
+    let [left, top, right, bottom] = fill_edges(&mut screen);
+    assert_approx_eq(rest - top, travel, 1.0, "the top follows the pointer");
+    assert!(
+        (0.1..7.9).contains(&left),
+        "the sheet grows on its way: left edge {left}"
+    );
+    assert_approx_eq(WIDTH - right, left, 0.1, "the sheet stays in the middle");
+    assert_approx_eq(HEIGHT - bottom, left, 0.1, "the gaps shrink together");
+    screen.robot.mouse_up();
+    screen.robot.drag(WIDTH / 2.0, top + 40.0, WIDTH / 2.0, 5.0);
+    screen.robot.wait_for_motion();
+    assert_edges(fill_edges(&mut screen), [0.0, 40.0, WIDTH, HEIGHT]);
+}
+
+#[test]
+fn a_sheet_rests_where_a_resized_window_wants_it() {
+    let mut screen = filled_screen(false);
+    screen.robot.shell_mut().set_viewport(WIDTH, HEIGHT - 200.0);
+    screen.robot.wait_for_motion();
+    let height = HEIGHT - 200.0;
+    let scale = (WIDTH - 16.0) / WIDTH;
+    let top = height - 8.0 - (height * 0.4985 - 16.0) * scale;
+    assert_edges(
+        fill_edges(&mut screen),
+        [8.0, top, WIDTH - 8.0, height - 8.0],
+    );
+}
+
+// How much of black the scrim lays over the window.
+fn scrim_alpha(screen: &mut Screen) -> f32 {
+    fn visit(node: &LayoutBox, alpha: &mut Option<f32>) {
+        let commands = node.node_data.modifier_slices().draw_commands();
+        for primitive in execute_draw_commands(commands, node.rect.size()) {
+            if let DrawPrimitive::Rect { rect, brush, .. } = primitive
+                && let Brush::Solid(color) = brush
+                && rect.height >= HEIGHT
+                && color.r() + color.g() + color.b() <= 0.0
+            {
+                *alpha = Some(color.a());
+            }
+        }
+        for child in &node.children {
+            visit(child, alpha);
+        }
+    }
+    screen.robot.shell_mut().with_layout_tree(|tree| {
+        let mut alpha = None;
+        visit(tree.expect("a laid out screen").root(), &mut alpha);
+        alpha.expect("a scrim")
+    })
+}
+
+#[test]
+fn the_scrim_is_as_dark_at_half_the_window_as_under_a_full_sheet() {
+    let (mut screen, captured) = tall_screen(false);
+    let half = scrim_alpha(&mut screen);
+    assert_approx_eq(half, 0.2, 0.001, "native's dim");
+    state(&captured).expand();
+    screen.robot.wait_for_motion();
+    assert_approx_eq(scrim_alpha(&mut screen), half, 0.001, "a full sheet");
 }
