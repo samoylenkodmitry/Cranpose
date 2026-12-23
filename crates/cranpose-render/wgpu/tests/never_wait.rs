@@ -459,6 +459,7 @@ fn a_page_rests_once_a_panic_ended_the_build_it_waits_for() {
     let next = backdrop_page(shader("after a panic", Some(RED)));
     first_frame_on(&mut renderer, &next);
     assert_lands(&mut renderer, &next);
+    drop(renderer);
 }
 
 /// A scaled layer that is all its shader draws through a surface of its own,
