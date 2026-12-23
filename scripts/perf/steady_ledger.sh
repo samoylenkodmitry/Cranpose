@@ -110,8 +110,6 @@ readonly LAYOUTS=(
     "node-sources-wide movable_content movable_content::steady_frames --steady-ledger --case=node_sources_wide"
     "interleaved-keys movable_content movable_content::steady_frames --steady-ledger --case=interleaved_keys"
     "single-insert-kept-tail movable_content movable_content::steady_frames --steady-ledger --case=single_insert_kept_tail"
-    "equal-closures movable_content movable_content::steady_frames --steady-ledger --case=equal_closures"
-    "changed-closures movable_content movable_content::steady_frames --steady-ledger --case=changed_closures"
     "subcompose-modifiers subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers"
     "subcompose-lazy-rows subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=lazy_rows_bounded"
     "subcompose-wear-scaling-scroll subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=wear_scaling_list_scroll"
@@ -125,7 +123,7 @@ readonly LAYOUTS=(
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the start of START_ROW and the dashboard.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide interleaved-keys single-insert-kept-tail equal-closures changed-closures "
+readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide interleaved-keys single-insert-kept-tail "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
