@@ -927,14 +927,8 @@ pub fn wrapped_line_ranges(
         TextFrame::up_to(max_width, options),
         host_units(),
     );
-    let layout = &prepared.layout;
-    (0..layout.line_count())
-        .map(|line| {
-            let (start, end) = (layout.line_start(line), layout.line_end(line));
-            let line_text = text.text().get(start..end).unwrap_or_default();
-            let without_break = line_text.trim_end_matches(['\n', '\r', '\u{2028}', '\u{2029}']);
-            start..start + without_break.len()
-        })
+    (0..prepared.layout.line_count())
+        .map(|line| prepared.line_range(line))
         .collect()
 }
 
