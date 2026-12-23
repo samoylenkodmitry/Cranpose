@@ -1,7 +1,8 @@
 // A recomposition makes the draw closures of its modifiers again. A closure
 // literal that captured the same values as before leaves what its node drew.
 // One that captured another value, or a value that cannot be compared, draws
-// again.
+// again. A draw that reads what a layout or a scroll left in a state follows
+// that state, with no recomposition.
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,7 +14,7 @@ use cranpose_core::{MutableState, mutableStateOf, remember};
 use cranpose_macros::composable;
 use cranpose_ui::{
     Box, BoxSpec, Color, Column, ColumnSpec, LayerShape, Modifier, Point, RoundedCornerShape,
-    Shadow, ShadowScope, rememberScrollState,
+    ScrollState, Shadow, ShadowScope, rememberScrollState,
 };
 use cranpose_ui_graphics::{Brush, DrawScope};
 
@@ -49,10 +50,17 @@ struct Handles {
     level: MutableState<f32>,
 }
 
-type HandlesCell = Rc<Cell<Option<Handles>>>;
-
 fn shell_of(content: fn(Handles)) -> (AppShell<CheckingRenderer>, Handles) {
-    let handles: HandlesCell = Rc::default();
+    let (shell, handles, ()) = shell_with(|| (), move |handles, ()| content(handles));
+    (shell, handles)
+}
+
+// A shell whose content takes the state that `remembered` gives it.
+fn shell_with<S: Copy + 'static>(
+    remembered: fn() -> S,
+    content: impl Fn(Handles, S) + 'static,
+) -> (AppShell<CheckingRenderer>, Handles, S) {
+    let handles = Rc::new(Cell::new(None));
     let given = Rc::clone(&handles);
     let (mut shell, _) = checking_shell(false, move || {
         let handles = remember(|| Handles {
@@ -60,12 +68,13 @@ fn shell_of(content: fn(Handles)) -> (AppShell<CheckingRenderer>, Handles) {
             level: mutableStateOf(1.0),
         })
         .with(|handles| *handles);
-        given.set(Some(handles));
-        content(handles);
+        let state = remembered();
+        given.set(Some((handles, state)));
+        content(handles, state);
     });
     shell.update();
-    let handles = handles.get().expect("the content composed");
-    (shell, handles)
+    let (handles, state) = handles.get().expect("the content composed");
+    (shell, handles, state)
 }
 
 // Composes the content again with the same level.
@@ -259,10 +268,16 @@ fn a_zero_of_the_other_sign_draws_again() {
     assert_eq!(drawn(), [0.0; 0], "the zero keeps its sign");
 }
 
+// A state that an app passes on in a struct of its own.
+#[derive(Clone, Copy, PartialEq)]
+struct Held<S> {
+    state: S,
+}
+
+// The content grows at each step and composes again alone.
 #[composable]
-fn ScrollExtent(handles: Handles) {
+fn GrowingContent(handles: Handles, scroll: ScrollState) {
     let height = 40.0 * (1 + handles.step.get()) as f32;
-    let scroll = rememberScrollState!(0.0);
     Column(
         Modifier::empty()
             .size_points(SIDE, 10.0)
@@ -270,18 +285,47 @@ fn ScrollExtent(handles: Handles) {
         ColumnSpec::default(),
         move || Tile(Modifier::empty().size_points(SIDE, height)),
     );
-    let modifier: Modifier = tile();
-    Tile(modifier.draw_behind(move |scope| draw_level(scope, scroll.max_value())));
 }
 
-// The extent of a scroller changes in the layout, and its state tells no one.
+// Composes again at each step, with the same captures.
+#[composable]
+fn ScrollReaders(handles: Handles, scroll: ScrollState) {
+    let _step = handles.step.get();
+    let modifier: Modifier = tile();
+    Tile(modifier.draw_behind(move |scope| draw_level(scope, scroll.max_value())));
+    let held = Held { state: scroll };
+    let modifier: Modifier = tile();
+    Tile(modifier.draw_behind(move |scope| draw_level(scope, held.state.content_extent())));
+    let perhaps = Some(scroll);
+    let modifier: Modifier = tile();
+    Tile(modifier.draw_behind(move |scope| {
+        let travel = perhaps.map(|scroll| scroll.metrics());
+        draw_level(scope, travel.map_or(0.0, |travel| travel.progress()));
+    }));
+}
+
+// The layout finds the extent of a scroller, and the draws that read it draw
+// it in the same frame.
 #[test]
-fn a_closure_over_a_scroll_state_draws_again() {
-    let (mut shell, handles) = shell_of(|handles| ScrollExtent(handles));
-    assert_eq!(drawn(), [30.0]);
+fn a_draw_follows_the_extent_of_a_scroller() {
+    let (mut shell, handles, scroll) = shell_with(
+        || rememberScrollState!(0.0),
+        |handles, scroll| {
+            GrowingContent(handles, scroll);
+            ScrollReaders(handles, scroll);
+        },
+    );
+    assert_eq!(drawn(), [30.0, 40.0, 0.0]);
 
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [70.0]);
+    assert_eq!(drawn(), [70.0, 80.0, 0.0]);
+
+    shell.app_context().enter(|| scroll.scroll_to(35.0));
+    shell.update();
+    assert_eq!(drawn(), [0.5], "only the progress moved");
+
+    shell.update();
+    assert_eq!(drawn(), [0.0; 0], "nothing changed");
 }
 
 #[composable]
