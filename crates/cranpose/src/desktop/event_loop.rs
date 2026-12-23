@@ -166,6 +166,8 @@ mod primary_surface;
 mod robot_driver;
 #[path = "robot_seat.rs"]
 mod robot_seat;
+#[path = "unreported_button.rs"]
+mod unreported_button;
 use focus_change::{on_native_focus, on_primary_focus};
 use held_press::{
     HandedPress, HeldPressStep, PressBelongsHere, PressToHandOver, held_press_after_step,
@@ -180,6 +182,7 @@ use primary_surface::{
 #[cfg(feature = "robot")]
 use robot_driver::RobotTurn;
 use robot_seat::{RobotSeat, RobotWindowPresents};
+use unreported_button::{ButtonChange, UnreportedButton};
 
 struct DesktopGpuContext {
     gpu: crate::GpuContext,
@@ -446,6 +449,10 @@ struct App {
     next_native_window_position_poll_at: Instant,
     native_window_platform_probe: NativeWindowPlatformProbe,
     native_global_primary_down: bool,
+    // The window over which the pointer moved since the last poll of the
+    // platform's pointer.
+    pointer_moved_in: Option<WinitWindowId>,
+    unreported_button: UnreportedButton,
     primary_held_press: Option<PhysicalPosition<f64>>,
     handed_press: Option<HandedPress>,
     primary_wrap_size: Option<(u32, u32)>,
@@ -544,6 +551,8 @@ impl App {
                 + NATIVE_WINDOW_POSITION_POLL_INTERVAL,
             native_window_platform_probe: NativeWindowPlatformProbe::default(),
             native_global_primary_down: false,
+            pointer_moved_in: None,
+            unreported_button: UnreportedButton::default(),
             primary_held_press: None,
             handed_press: None,
             primary_wrap_size: None,
@@ -692,6 +701,24 @@ impl App {
         self.sync_native_windows(event_loop);
     }
 
+    // Reads what the platform's pointer shows beside the events. Returns
+    // whether the event loop has to look at it again before it waits.
+    fn poll_pointer(&mut self, event_loop: &dyn ActiveEventLoop, now: Instant) -> bool {
+        self.unreported_button.begin_turn();
+        if self.poll_native_primary_release() | self.poll_missed_primary_press() {
+            self.refresh_and_sync_native_windows(event_loop);
+        }
+        if self.poll_active_native_window_drags(now) {
+            self.refresh_and_sync_native_windows(event_loop);
+        }
+        let turn_again =
+            self.poll_primary_pointer_gesture() || self.unreported_button.awaits_an_event();
+        if self.poll_external_native_window_moves(now) {
+            self.refresh_and_sync_native_windows(event_loop);
+        }
+        turn_again
+    }
+
     fn poll_primary_pointer_gesture(&mut self) -> bool {
         let active = self
             .app
@@ -714,6 +741,9 @@ impl App {
         let pointer = match action {
             PrimaryPointerGesturePollAction::Inactive => return false,
             PrimaryPointerGesturePollAction::ReleaseAt(position) => {
+                if !self.unreported_button.is_missed(ButtonChange::Release) {
+                    return false;
+                }
                 let event_time = app.realtime_pointer_event_time(None);
                 let cursor_dirty = native_window_local_pointer_physical(
                     &self.native_window_platform_probe,
@@ -810,9 +840,11 @@ impl App {
     fn track_pointer_for_cursors(&mut self, window_id: WinitWindowId, event: &WindowEvent) {
         match event {
             WindowEvent::PointerLeft { .. } => self.pointer_left_window(window_id),
-            WindowEvent::PointerMoved { .. } | WindowEvent::PointerEntered { .. } => {
+            WindowEvent::PointerMoved { .. } => {
+                self.pointer_moved_in = Some(window_id);
                 self.cursors.pointer_moved(window_id);
             }
+            WindowEvent::PointerEntered { .. } => self.cursors.pointer_moved(window_id),
             _ => {}
         }
     }
@@ -2057,53 +2089,92 @@ impl App {
         ))
     }
 
-    fn poll_native_window_global_primary_press(&mut self) -> bool {
+    // Releases the native windows when the button is up and no event told of
+    // it, as when the release went to somebody else.
+    fn poll_native_primary_release(&mut self) -> bool {
+        if !self.native_global_primary_down {
+            return false;
+        }
+        let pointer = native_window_global_pointer_state(&self.native_window_platform_probe);
+        let Some(pointer) = pointer else {
+            self.native_global_primary_down = false;
+            return false;
+        };
+        if pointer.primary_down || !self.unreported_button.is_missed(ButtonChange::Release) {
+            return false;
+        }
+        self.native_global_primary_down = false;
         let Some(mut app) = self.app.take() else {
             return false;
         };
-        let handled = self.poll_native_window_global_primary_press_with(&mut app);
+        let handled = self.release_native_global_primary_press(&mut app);
         self.app = Some(app);
         handled
     }
 
-    fn poll_native_window_global_primary_press_with(
-        &mut self,
-        app: &mut AppShell<WgpuRenderer>,
-    ) -> bool {
-        // With no window to take a press and none held, the pointer query,
-        // a round trip to the X server, finds nothing to do.
-        if !self.native_global_primary_down
-            && !self.native_windows.values().any(takes_global_primary_press)
-        {
+    // Presses the window over which the pointer moves with the button down
+    // when no event told of that press, as when the window that got it is
+    // gone.
+    fn poll_missed_primary_press(&mut self) -> bool {
+        let Some(window_id) = self.pointer_moved_in.take() else {
             return false;
+        };
+        let Some(mut app) = self.app.take() else {
+            return false;
+        };
+        let handled = match self.press_shown_by_the_pointer(&app, window_id) {
+            None => false,
+            Some(_) if !self.unreported_button.is_missed(ButtonChange::Press) => {
+                self.pointer_moved_in = Some(window_id);
+                false
+            }
+            Some(_) if self.primary_window_id() == Some(window_id) => {
+                self.recover_press_into_primary(&mut app)
+            }
+            Some(pointer) => self.recover_primary_press_into(&mut app, window_id, pointer),
+        };
+        self.app = Some(app);
+        handled
+    }
+
+    // The platform's pointer when it holds the button down over `window_id`,
+    // which knows of no press.
+    fn press_shown_by_the_pointer(
+        &self,
+        app: &AppShell<WgpuRenderer>,
+        window_id: WinitWindowId,
+    ) -> Option<NativeWindowPointerState> {
+        let (window, takes_a_press) = if self.primary_window_id() == Some(window_id) {
+            let free = !app.has_active_primary_gesture() && !self.robot.synthetic_primary_down();
+            (self.window.as_ref()?, free)
+        } else {
+            let native = self.native_windows.get(&window_id)?;
+            let free = native.options.visible && native.active_drag.is_none();
+            (&native.window, free && !self.native_global_primary_down)
+        };
+        if !takes_a_press {
+            return None;
         }
         let platform_probe = &self.native_window_platform_probe;
-        let Some(pointer) = native_window_global_pointer_state(platform_probe) else {
-            self.native_global_primary_down = false;
+        native_window_global_pointer_state(platform_probe).filter(|pointer| {
+            pointer.primary_down
+                && native_window_surface_contains_pointer(platform_probe, window, pointer.position)
+        })
+    }
+
+    fn recover_press_into_primary(&mut self, app: &mut AppShell<WgpuRenderer>) -> bool {
+        let Some(window) = &self.window else {
             return false;
         };
-        if !pointer.primary_down {
-            if self.native_global_primary_down {
-                self.native_global_primary_down = false;
-                return self.release_native_global_primary_press(app);
-            }
-            self.native_global_primary_down = false;
-            return false;
-        }
-        if self.native_global_primary_down {
-            return false;
-        }
-
-        let Some(window_id) = self.native_windows.iter().find_map(|(window_id, native)| {
-            (takes_global_primary_press(native)
-                && native_window_surface_contains_pointer(platform_probe, native, pointer.position))
-            .then_some(*window_id)
-        }) else {
-            self.native_global_primary_down = false;
-            return false;
-        };
-
-        self.recover_primary_press_into(app, window_id, pointer)
+        log::trace!(target: "cranpose::input", "desktop pointer poll recovered primary press");
+        let handled = app.pointer_pressed();
+        apply_primary_pointer_button_frame_request(
+            window,
+            &mut self.last_frame_start_time,
+            &mut self.primary_redraw_pending,
+            input_frame_request(handled),
+        );
+        handled
     }
 
     fn hand_held_press_to_new_window(
@@ -2122,12 +2193,19 @@ impl App {
             .values()
             .any(|other| other.active_drag.is_some());
         let held = self.held_press_pointer_state();
+        // The event of a press that nothing here holds may still be on its
+        // way to the new window.
+        if holder.is_none() && held.is_none() {
+            return;
+        }
         let Some(handover) = press_to_hand_over(
             native_window_global_pointer_state(platform_probe),
             held,
             native.options.visible && !dragging_elsewhere,
             belongs,
-            |position| native_window_surface_contains_pointer(platform_probe, native, position),
+            |position| {
+                native_window_surface_contains_pointer(platform_probe, &native.window, position)
+            },
         ) else {
             return;
         };
@@ -2422,6 +2500,11 @@ impl App {
     ) -> bool {
         let platform_probe = &self.native_window_platform_probe;
         let pointer = native_window_global_pointer_state(platform_probe);
+        if pointer.is_some_and(|pointer| !pointer.primary_down)
+            && !self.unreported_button.is_missed(ButtonChange::Release)
+        {
+            return false;
+        }
         let mut updates = Vec::new();
         let mut needs_registry_sync = false;
         for native in self.native_windows.values_mut() {
@@ -2725,8 +2808,9 @@ impl App {
                 let platform_probe = &self.native_window_platform_probe;
                 let event_pointer =
                     native_window_screen_pointer_physical(platform_probe, &native.window, position);
-                let global_pointer = native_window_global_pointer_state(platform_probe);
-                let pointer_position = global_pointer.map(|state| state.position).or(event_pointer);
+                let pointer_position = native_window_global_pointer_state(platform_probe)
+                    .map(|state| state.position)
+                    .or(event_pointer);
                 let handled = native_surface(app, native).is_some_and(|mut surface| {
                     surface.set_pointer_source(pointer_source_from_winit(&source));
                     surface.set_screen_origin(native_window_surface_origin(
@@ -2741,45 +2825,6 @@ impl App {
                 {
                     drag_move_after_insert = Some((key, position));
                     sync_after_event = true;
-                }
-                if native.active_drag.is_none()
-                    && !self.native_global_primary_down
-                    && global_pointer.is_some_and(|pointer| {
-                        pointer.primary_down
-                            && native_window_surface_contains_pointer(
-                                platform_probe,
-                                native,
-                                pointer.position,
-                            )
-                    })
-                {
-                    let (press_handled, drag_requested) =
-                        Self::dispatch_native_primary_pressed(platform_probe, app, native);
-                    if press_handled {
-                        self.native_global_primary_down = true;
-                        trace_native_window!(
-                            "event pointer-move recovered primary-press key={:?} drag_requested={}",
-                            native.key,
-                            drag_requested
-                        );
-                        apply_pointer_button_frame_request(
-                            &native.window,
-                            &mut native.last_frame_start_time,
-                            input_frame_request(press_handled),
-                        );
-                        if drag_requested {
-                            self.begin_native_window_drag_with_anchor(
-                                native,
-                                recovered_native_window_drag_start_pointer(
-                                    event_pointer,
-                                    global_pointer,
-                                ),
-                            );
-                        } else {
-                            app.sync_selection_to_primary();
-                        }
-                        sync_after_event = true;
-                    }
                 }
                 if handled {
                     native.window.request_redraw();
@@ -3543,18 +3588,17 @@ fn native_window_local_pointer_physical(
 
 fn native_window_surface_contains_pointer(
     platform_probe: &NativeWindowPlatformProbe,
-    native: &NativeWindowSurface,
+    window: &Arc<dyn Window>,
     pointer: PhysicalPosition<f64>,
 ) -> bool {
-    let Some(surface) =
-        current_native_window_surface_physical_position(platform_probe, &native.window)
+    let Some(surface) = current_native_window_surface_physical_position(platform_probe, window)
     else {
         return false;
     };
     physical_surface_rect_contains_pointer(
         surface,
         PhysicalPosition::new(0, 0),
-        native.window.surface_size(),
+        window.surface_size(),
         pointer,
     )
 }
@@ -3586,13 +3630,6 @@ fn physical_surface_local_pointer(
     )
 }
 
-fn recovered_native_window_drag_start_pointer(
-    event_pointer: Option<PhysicalPosition<f64>>,
-    global_pointer: Option<NativeWindowPointerState>,
-) -> Option<PhysicalPosition<f64>> {
-    event_pointer.or_else(|| global_pointer.map(|pointer| pointer.position))
-}
-
 fn held_press_to_hand_over(
     pointer: Option<NativeWindowPointerState>,
     window_can_take_it: bool,
@@ -3608,18 +3645,6 @@ fn held_press_to_hand_over(
         PressBelongsHere::AskTheRectangle => window_contains(pointer.position),
     };
     takes_it.then_some(pointer)
-}
-
-fn primary_pointer_move_should_recover_press(
-    active_primary_gesture: bool,
-    synthetic_primary_down: bool,
-    global_pointer: Option<NativeWindowPointerState>,
-    pointer_over_surface: bool,
-) -> bool {
-    !active_primary_gesture
-        && !synthetic_primary_down
-        && pointer_over_surface
-        && global_pointer.is_some_and(|pointer| pointer.primary_down)
 }
 
 fn physical_surface_rect_contains_pointer(
@@ -3662,12 +3687,6 @@ fn press_to_hand_over(
         pointer,
         relayed_by,
     })
-}
-
-// Whether a press of the primary button outside every window may start in
-// `native`: a visible window that no drag moves.
-fn takes_global_primary_press(native: &NativeWindowSurface) -> bool {
-    native.options.visible && native.active_drag.is_none()
 }
 
 #[cfg(all(
@@ -4637,35 +4656,6 @@ impl ApplicationHandler for App {
                 if app.set_cursor_at_event_time(logical.x, logical.y, event_time) {
                     request_redraw_once(window, &mut self.primary_redraw_pending);
                 }
-                let global_pointer =
-                    native_window_global_pointer_state(&self.native_window_platform_probe);
-                let pointer_over_surface = global_pointer.is_some_and(|pointer| {
-                    native_window_local_pointer_physical(
-                        &self.native_window_platform_probe,
-                        window,
-                        pointer.position,
-                    )
-                    .is_some()
-                });
-                let synthetic_primary_down = self.robot.synthetic_primary_down();
-                if primary_pointer_move_should_recover_press(
-                    app.has_active_primary_gesture(),
-                    synthetic_primary_down,
-                    global_pointer,
-                    pointer_over_surface,
-                ) {
-                    log::trace!(
-                        target: "cranpose::input",
-                        "desktop pointer move recovered primary press"
-                    );
-                    let request = input_frame_request(app.pointer_pressed());
-                    apply_primary_pointer_button_frame_request(
-                        window,
-                        &mut self.last_frame_start_time,
-                        &mut self.primary_redraw_pending,
-                        request,
-                    );
-                }
                 if let Some(recorder) = &mut self.recorder {
                     recorder.record_mouse_move(logical.x, logical.y);
                 }
@@ -4858,16 +4848,7 @@ impl ApplicationHandler for App {
         self.serve_platform_before_waiting(event_loop);
         self.serve_app_requests();
         let now = Instant::now();
-        if self.poll_native_window_global_primary_press() {
-            self.refresh_and_sync_native_windows(event_loop);
-        }
-        if self.poll_active_native_window_drags(now) {
-            self.refresh_and_sync_native_windows(event_loop);
-        }
-        let primary_pointer_polled = self.poll_primary_pointer_gesture();
-        if self.poll_external_native_window_moves(now) {
-            self.refresh_and_sync_native_windows(event_loop);
-        }
+        let primary_pointer_polled = self.poll_pointer(event_loop, now);
 
         self.sync_frame_pacing();
         self.sync_pointer_icons(event_loop);

@@ -6,6 +6,7 @@
 
 use std::process::{ExitCode, Termination};
 
+mod drag_pad;
 mod explainer_robot;
 mod external_x11_frame_telemetry;
 mod glass_backdrop_scroll_helpers;
@@ -199,6 +200,7 @@ runners! {
     robot_presented_window_geometry,
     robot_presented_window_hidpi_geometry,
     robot_presented_window_redraw,
+    robot_press_during_slow_frame,
     robot_present_thread_moves,
     robot_pressed_state,
     robot_process_start,
