@@ -109,6 +109,7 @@ mod precompiled_fixed_stages;
 mod precompiled_shader_parity;
 mod present_frames_in_flight;
 mod present_runtime_contract;
+mod pressed_layer_at_rest;
 mod probe_passes;
 mod projected_layer_near_eye;
 mod projected_sample_phase;
