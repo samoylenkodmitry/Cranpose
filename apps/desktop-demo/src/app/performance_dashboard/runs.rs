@@ -77,6 +77,11 @@ pub struct PerfProtocol {
     // app's own first-frame line).
     #[serde(default)]
     pub first_frame_reader: Option<u32>,
+    // How an Android run puts its presents on the clock of the start command
+    // (2 = by the phone's two clocks read at one moment; before it, by its
+    // latency polls).
+    #[serde(default)]
+    pub present_clock: Option<u32>,
     // Graphics driver logged by MangoHud and Linux DRM fdinfo.
     #[serde(default)]
     pub driver: Option<String>,

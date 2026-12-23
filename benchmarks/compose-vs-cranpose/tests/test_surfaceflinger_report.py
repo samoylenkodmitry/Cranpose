@@ -27,7 +27,7 @@ class SurfaceFlingerReportTest(unittest.TestCase):
 1110000000 9223372036854775807 1120000000
 LAT_END
 '''
-        frames, _, period, _ = measure.presents(raw)
+        frames, period, _ = measure.presents(raw)
         report = measure.frame_stats(frames, 1.0, 2.0, period)
         self.assertEqual(report['frames'], 6)
         self.assertEqual(report['fps'], 6)
@@ -88,7 +88,7 @@ LAT_END
 9223372036854775807 1040000000 1030000000
 LAT_END
 '''
-        frames, _, period, _ = measure.presents(raw)
+        frames, period, _ = measure.presents(raw)
         metrics = measure.frame_stats(frames, 1.0, 2.0, period)
         self.assertEqual(metrics['frames'], 2)
         self.assertIsNone(metrics['desired_to_present_p50_ms'])
@@ -101,7 +101,7 @@ LAT_END
 1020000000 1040000000 9223372036854775807
 LAT_END
 '''
-        frames, _, period, _ = measure.presents(raw)
+        frames, period, _ = measure.presents(raw)
         report = measure.frame_stats(frames, 1.0, 2.0, period)
         self.assertEqual(report['desired_to_present_p50_ms'], 20)
         self.assertIsNone(report['desired_to_ready_p50_ms'])

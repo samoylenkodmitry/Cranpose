@@ -668,8 +668,10 @@ the launch command. The report reads:
   (`latency_poll_gaps`); it should be 0. Each poll starts with the display's refresh
   period, which sets `vsync_ms` for the jank and missed-vsync counts.
   Per-layer timestats are not available on this Huawei build. Present times
-  are in SurfaceFlinger's monotonic clock, which is calibrated against
-  `/proc/uptime` from each poll's newest present, to within about one frame.
+  are in SurfaceFlinger's monotonic clock. Two reads of `dumpsys gfxinfo`'s
+  header, before the start command and after the run, tell how far
+  `/proc/uptime` is ahead of it, to a millisecond (`clock_offset_s`,
+  `clock_offset_spread_s`).
   The report keeps the frames of every second from the launch
   (`fps_by_second`) and the time to the first frame, and counts seconds after
   the first frame with no present, so a slow start, a ramp or a stall cannot

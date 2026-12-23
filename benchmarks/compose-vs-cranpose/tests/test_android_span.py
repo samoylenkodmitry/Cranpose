@@ -55,6 +55,9 @@ print('Complete')
 # SurfaceFlinger's clock; a poll lists the last 128 of them.
 DUMPSYS = CALLED + '''
 command = sys.argv[1:]
+if command[:1] == ['gfxinfo']:
+    awake, booted = (int(time.clock_gettime(clock) * 1000) for clock in (time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME))
+    print('Uptime:', awake, 'Realtime:', booted)
 if command[:2] == ['SurfaceFlinger', '--list']:
     print(os.environ['FIXTURE_LAYER'])
 elif command[:2] == ['SurfaceFlinger', '--latency']:
@@ -132,10 +135,10 @@ def measured(run_s, interval):
 @unittest.skipUnless(Path('/proc/uptime').exists(), 'perf_window.sh reads /proc')
 class WholeSpanTest(unittest.TestCase):
     def assert_counts_every_present(self, run, run_s):
-        # The clock offset is known to within a frame, a quarter of a second
-        # here, so the first present tells how many the span holds.
+        # `/proc/uptime` counts hundredths, and the start command starts late
+        # on a loaded host.
         first = run['first_present_s']
-        self.assertGreater(first, 0.25)
+        self.assertGreater(first, 0.29)
         self.assertLess(first, 0.35 + 1 / FPS)
         fit = (run_s - first) * FPS
         self.assertAlmostEqual(run['frames'], fit + 0.5, delta=0.55)

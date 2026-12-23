@@ -11,6 +11,8 @@ use super::{text_style, Palette, PerfProtocol, PerfRun, DATA_TREE_URL, SOURCE_UR
 const VALIDATED_UPDATE_READER: u32 = 2;
 const PRESENTED_FIRST_FRAME_READER: u32 = 2;
 const PICTURED_PAGE_READER: u32 = 3;
+// `PRESENT_CLOCK_VERSION` of the benchmark's `measure.py`.
+const EXACT_PRESENT_CLOCK: u32 = 2;
 
 const GAUNTLET_PROFILE_DOC_PATH: &str = "docs/benchmarks/linux_gauntlet_t16_profile.md";
 const PROFILED_LINUX_GAUNTLET_RUN: &str =
@@ -91,6 +93,18 @@ fn page_first_frame(run: &PerfRun) -> &'static str {
         "First frame of a page: read too early in this run (before protocol.first_frame_reader 3). \
          A blank frame after the app logged its first frame could count, on a phone up to 1.2 s \
          before the app showed. Do not compare it with a newer run."
+    }
+}
+
+fn phone_clock(run: &PerfRun) -> &'static str {
+    if run.protocol.present_clock.unwrap_or(1) >= EXACT_PRESENT_CLOCK {
+        "Clock: the phone tells its two clocks at one moment, so every frame counts from the start \
+         command to a hundredth of a second. The method changed on 2026-12-23: earlier runs put \
+         every frame too early, on the Mi TV Stick by up to 0.13 s. A later first frame than in \
+         an earlier run is no loss of speed."
+    } else {
+        "Clock: this run puts every frame too early (before protocol.present_clock 2), on the Mi \
+         TV Stick by up to 0.13 s. Do not compare its first frames with those of a newer run."
     }
 }
 
@@ -264,6 +278,7 @@ pub(super) fn nightly_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
             "Counters: on-device perf_window.sh polls dumpsys SurfaceFlinger --latency for present \
              times and reads /proc CPU ticks, dumpsys meminfo memory and sysfs clocks."
                 .to_string(),
+            phone_clock(run).to_string(),
             "Repeat: just perf-nightly SERIAL OUTPUT".to_string(),
         ],
         None,
@@ -458,6 +473,7 @@ fn browser_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
         page_first_frame(run).to_string(),
     ];
     if !desktop {
+        lines.push(phone_clock(run).to_string());
         lines.push(
             "Marks: 2 attempts means the browser hid the page in the first launch or stopped its \
              frames for good; that launch stays in the data, out of the medians. A page stalled in \
@@ -487,6 +503,7 @@ fn android_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
              round trips during the run, reads CPU from /proc, PSS and GL/EGL GPU memory from \
              dumpsys meminfo, and clocks from sysfs."
                 .to_string(),
+            phone_clock(run).to_string(),
             "Repeat: just perf-frameworks SERIAL OUTPUT APKS".to_string(),
         ],
         None,

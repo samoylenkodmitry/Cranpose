@@ -1751,6 +1751,38 @@ fn every_card_with_pages_says_whether_they_count_from_a_picture_or_from_a_line_b
 }
 
 #[test]
+fn every_phone_card_tells_whether_its_first_frames_compare_with_a_newer_run() {
+    let run = |file: &str, kind: &str, clock: &str| {
+        format!(
+            r#"{{"file": "runs/{file}.json", "kind": "{kind}", "started_at": "2026-12-23T04:00:00+00:00",
+              "device": "{file}", "protocol": {{"run_s": 10{clock}}},
+              "subjects": [{{"name": "cranpose", "label": "Cranpose"}}],
+              "scenarios": {{"gauntlet": {{"legs": 2, "starts": {{
+                "first": {{"summary": {{"cranpose": {{"fps": 55.0, "first_frame_s": 0.43}}}}}}
+              }}}}}}}}"#
+        )
+    };
+    let cards = |clock: &str| {
+        let runs = [
+            run("EVR-AL00", "ab", clock),
+            run("MiTV-AYFR0", "frameworks", clock),
+            run("SM-T970 · Chrome 155", "browser", clock),
+        ];
+        let labels = labels_of(
+            &format!(r#"{{"runs": [{}]}}"#, runs.join(",")),
+            FrameSource::Files(Rc::default()),
+        );
+        [
+            "The method changed on 2026-12-23",
+            "this run puts every frame too early",
+        ]
+        .map(|text| labels.iter().filter(|label| label.contains(text)).count())
+    };
+    assert_eq!(cards(r#", "present_clock": 2"#), [3, 0]);
+    assert_eq!(cards(""), [0, 3]);
+}
+
+#[test]
 fn a_linux_run_without_update_reader_2_keeps_the_update_reader_provisional_warning() {
     let index = r#"{"runs": [{
       "file": "runs/2026-11-30-frameworks-abc-Intel-Linux.json", "kind": "frameworks",

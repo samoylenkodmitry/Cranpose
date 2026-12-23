@@ -18,6 +18,9 @@
 # PACKAGE:name for its other processes), with the CPU it spent since it
 # started: the app's whole run from its launch.
 #
+# Two CLOCKS lines, read before the start command and after the run, tell how
+# far /proc/uptime is ahead of the clock on which SurfaceFlinger dates presents.
+#
 # Each interval also reads every process's CPU ticks and resident pages (PU,
 # PS and PM lines) with the shell's own `read`, which starts no process, so
 # the samples cost the device next to nothing.
@@ -64,10 +67,16 @@ end_early() {
   exit 0
 }
 
+# One process reads the time awake and the time since the boot at one moment.
+# The whole answer is read, so no dump runs on beside the launch.
+clocks() { echo "CLOCKS $(dumpsys gfxinfo com.android.systemui | grep '^Uptime: ')"; }
+CLOCKS=$(clocks)
+
 read -r LAUNCHED idle < /proc/uptime
 echo "LAUNCH $LAUNCHED"
 started=$(am start -W "$@" 2>&1)
 echo "$started"
+echo "$CLOCKS"
 case "$started" in
   *"Status: ok"* | *"Status: timeout"*) ;;
   *) end_early LAUNCH_FAILED ;;
@@ -198,6 +207,7 @@ for pid in $(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($
   done
 done
 echo WHOLE_END
+clocks
 touch "$STOP"
 wait "$POLLER"
 latency >> "$LATENCY_LOG"

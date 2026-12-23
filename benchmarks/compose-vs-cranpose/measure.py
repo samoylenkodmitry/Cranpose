@@ -127,6 +127,12 @@ APPS = {
 SCENARIOS = ['feed', 'ticker', 'particles', 'layers', 'grid', 'grid_layer', 'deep', 'deep_layer',
              'workspace', 'gauntlet']
 REMOTE_WINDOW = '/data/local/tmp/perf_window.sh'
+# How a run puts SurfaceFlinger's presents on the clock of the start command,
+# in its protocol. 2 = by the phone's two clocks read at one moment. Before it
+# by the least gap between a poll and its newest present. A slow `dumpsys`
+# lists presents later than the poll's start, so every frame came early, by
+# up to 0.13 s on the Mi TV Stick.
+PRESENT_CLOCK_VERSION = 2
 # The reader of the Mali GPU's active cycles that `perf_window.sh` runs
 # beside every leg (`mali_cycles/`), and the folder its build is kept in.
 REMOTE_MALI_CYCLES = '/data/local/tmp/mali_cycles'
@@ -395,18 +401,16 @@ def app_layer(device, app):
 
 
 def presents(output):
-    """Merges every latency poll into unique frames, the clock calibration, the
-    display's refresh period in milliseconds, which each poll starts with, and
-    how many polls began after the previous one's newest frame plus a vsync,
-    so frames between them may be missing."""
+    """Merges every latency poll into unique frames, the display's refresh
+    period in milliseconds, which each poll starts with, and how many polls
+    began after the previous one's newest frame plus a vsync, so frames
+    between them may be missing."""
     frames = {}
-    calibration = []
     vsync_ms = 1000.0 / 60.0
     previous_newest = 0
     poll_gaps = 0
     for block in output.split('LAT_BEGIN ')[1:]:
-        header, _, body = block.partition('\n')
-        uptime = float(header.split()[0])
+        body = block.partition('\n')[2]
         newest = 0
         lines = body.split('LAT_END')[0].splitlines()
         if lines and lines[0].strip().isdigit() and int(lines[0]) > 0:
@@ -425,9 +429,27 @@ def presents(output):
         if previous_newest and oldest > previous_newest + vsync_ms * 1.5e6:
             poll_gaps += 1
         if newest:
-            calibration.append(uptime - newest / 1e9)
             previous_newest = newest
-    return frames, calibration, vsync_ms, poll_gaps
+    return frames, vsync_ms, poll_gaps
+
+
+def slept_s(text):
+    """How many seconds of the time since the boot the phone slept, to a
+    millisecond, in each header `dumpsys gfxinfo` printed in `text`: one
+    process reads the time awake, SurfaceFlinger's clock, and the time since
+    the boot, /proc/uptime's, at one moment."""
+    return [(int(booted) - int(awake)) / 1000
+            for awake, booted in re.findall(r'Uptime: (\d+) Realtime: (\d+)', text)]
+
+
+def clock_offset(output):
+    """How many seconds /proc/uptime is ahead of the clock on which
+    SurfaceFlinger dates presents, and how far apart the window's two reads of
+    it lie. An interrupted read or a sleep in the run makes a read larger."""
+    reads = slept_s('\n'.join(line for line in output.splitlines() if line.startswith('CLOCKS ')))
+    if len(reads) != 2:
+        raise RuntimeError(f'the phone told its clocks {len(reads)} times, not before the start and after the run')
+    return min(reads), max(reads) - min(reads)
 
 
 def percentile(values, fraction):
@@ -580,6 +602,10 @@ def start_times(out, started):
     Mate 20 X, 2026-10-11)."""
     if 'Status: ok' not in out and 'Status: timeout' not in out:
         raise RuntimeError('launch failed: ' + out)
+    # A start the system never saw finish has no state.
+    state = re.search(r'LaunchState: (.+)', out)
+    if 'Status: ok' in out and state and state.group(1).strip() != 'COLD':
+        raise RuntimeError(f'not a cold start: the app ran before it, launch state {state.group(1).strip()}')
     times = {key: int(value) for key, value in re.findall(r'(TotalTime|WaitTime): (\d+)', out)}
     times['uptime_s'] = started
     return times
@@ -986,11 +1012,12 @@ def wall_ahead_of_presents(device):
     one moment, another that time and the part of it the phone was awake."""
     clocks = device.shell('sh', '-c', 'dumpsys alarm | grep -m1 nowRTC; '
                                       'dumpsys gfxinfo com.android.systemui | grep -m1 Realtime')
-    found = re.search(r'nowRTC=(\d+).* nowELAPSED=(\d+)\s+Uptime: (\d+) Realtime: (\d+)', clocks)
-    if not found:
+    found = re.search(r'nowRTC=(\d+).* nowELAPSED=(\d+)', clocks)
+    slept = slept_s(clocks)
+    if not found or not slept:
         raise RuntimeError(f'the phone does not tell its clocks: {clocks[:300]!r}')
-    wall, elapsed, awake, booted = map(int, found.groups())
-    return (wall - elapsed + booted - awake) / 1000
+    wall, elapsed = map(int, found.groups())
+    return (wall - elapsed) / 1000 + slept[0]
 
 
 def measured_span_s(output):
@@ -1059,11 +1086,8 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     # script reads them; the frames count up to the end itself, so every leg
     # spans `run_s` seconds from its start command.
     elapsed = t1 - launched
-    frames, calibration, vsync_ms, poll_gaps = presents(output)
-    # /proc/uptime counts suspended time and SurfaceFlinger's monotonic clock
-    # does not. A poll's newest present can only precede the poll, so the
-    # smallest gap is the clock offset to within about one frame.
-    offset = min(calibration, default=0.0)
+    frames, vsync_ms, poll_gaps = presents(output)
+    offset, offset_spread = clock_offset(output)
     content_after = target.first_frame_at(device) if isinstance(target, PageTarget) else None
     stats = frame_stats(frames, launched - offset, launched + run_s - offset, vsync_ms,
                         content_after=content_after)
@@ -1082,8 +1106,8 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
         pid=pids[0],
         run_s=run_s,
         layer=layer,
-        clock_offset_s=offset if calibration else None,
-        clock_offset_spread_s=max(calibration) - offset if calibration else None,
+        clock_offset_s=round(offset, 3),
+        clock_offset_spread_s=round(offset_spread, 3),
         latency_poll_gaps=poll_gaps,
         # SurfaceFlinger keeps a layer's last 128 presents: when the first poll
         # already held that many, frames of the launch may be missing.
