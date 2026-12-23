@@ -101,7 +101,7 @@ pub fn LiquidNavBar(
                 .fill_max_width()
                 .height(insets.top + BAR_HEIGHT);
             Box(
-                bar_frost(band, LiquidScrollEdge::Top, colors.is_dark, progress),
+                bar_frost(band, LiquidScrollEdge::Top, &colors, progress),
                 BoxSpec::default(),
                 || {},
             );
