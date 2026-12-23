@@ -244,7 +244,8 @@ impl MetalSurfaceFixture {
             );
             assert!(
                 self.renderer
-                    .wait_for_background_pipelines(std::time::Duration::from_secs(30))
+                    .wait_for_background_pipelines(std::time::Duration::from_secs(30)),
+                "the pipelines never landed",
             );
         }
         support::read_texture(&self.device, &self.queue, &ref_tex)

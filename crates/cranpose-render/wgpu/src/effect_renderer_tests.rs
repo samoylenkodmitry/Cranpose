@@ -220,7 +220,7 @@ fn record_prepared_blit(
     renderer.draw_prepared_composite(&mut pass, (device, (64, 32)), &draw, texture);
 }
 
-fn built(pipeline: &wgpu::RenderPipeline) -> crate::fixed_pipeline::FixedPipelineJob {
+fn built(pipeline: &wgpu::RenderPipeline) -> FixedPipelineJob {
     let pipeline = pipeline.clone();
     Box::new(move || pipeline)
 }
