@@ -9,7 +9,7 @@ use cranpose_core::{
 };
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
-    SemanticsConfiguration,
+    SemanticsSources,
     lazy::{LazyItemRoots, SmallNodeVec},
 };
 pub use cranpose_ui_layout::{Constraints, MeasureResult, Placement};
@@ -786,14 +786,10 @@ impl SubcomposeLayoutNode {
         self.parts.clear_placed(self.id.get(), context);
     }
 
-    /// Semantics reported by this node's live modifier chain.
-    pub fn semantics_configuration(&self) -> Option<SemanticsConfiguration> {
-        crate::modifier::collect_semantics_from_chain(self.modifier_chain.chain())
-    }
-
-    /// Whether this node's modifiers make it modal or hidden.
-    pub fn semantics_reach(&self) -> cranpose_foundation::SemanticsReach {
-        crate::modifier::semantics_reach_of_chain(self.modifier_chain.chain())
+    // The modifier nodes that report this node's semantics, to ask once the
+    // borrow of the tree has ended.
+    pub(crate) fn semantics_sources(&self) -> SemanticsSources {
+        self.modifier_chain.chain().semantics_sources()
     }
 
     pub(crate) fn with_modifier_chain<R>(&self, read: impl FnOnce(&ModifierChainHandle) -> R) -> R {

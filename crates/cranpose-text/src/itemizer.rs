@@ -82,7 +82,8 @@ impl Itemizer {
             && content.is_ascii()
         {
             let script = ascii_script(content);
-            resolver.typeface_runs(content, span.font, span.language, |run, typeface| {
+            // The language chooses the forms of Han characters alone.
+            resolver.typeface_runs(content, span.font, None, |run, typeface| {
                 visit(TextItem {
                     range: paragraph.start + run.start..paragraph.start + run.end,
                     level: base,

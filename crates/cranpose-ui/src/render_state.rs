@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_core::{MemoryApplier, NodeId, RuntimeHandle, SnapshotStateObserver};
+use cranpose_core::{ApplierHandle, MemoryApplier, NodeId, RuntimeHandle, SnapshotStateObserver};
 
 pub(crate) type ModifierChainTraceCallback =
     dyn Fn(&[crate::modifier::ModifierChainInspectorNode]) + Send + Sync + 'static;
@@ -31,10 +31,10 @@ pub(crate) use display_scale::{
     current_host_density, text_layout_stamp, with_text_service_and_host_density,
 };
 use draw_observation::new_draw_observer;
-pub(crate) use draw_observation::{
-    DrawObservationScope, clear_draw_observations_for_node, observe_draw_reads,
+pub(crate) use draw_observation::{DrawObservationScope, observe_draw_reads};
+pub use draw_observation::{
+    clear_draw_observations, request_current_draw_redraw, retire_draw_observations,
 };
-pub use draw_observation::{request_current_draw_redraw, retire_draw_observations};
 pub use geometry_scene_nodes::{GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode};
 use noted_scene_nodes::NotedSceneNodes;
 pub use pointer_claim::{PointerClaim, PointerClaimKind};
@@ -349,11 +349,11 @@ impl AppContext {
     /// Whether a modal node may be live in this context.
     ///
     /// While `count` holds, the context keeps its modal nodes: the first call
-    /// reads every node of `applier` once, and later calls read only the nodes
+    /// reads every node of `tree` once, and later calls read only the nodes
     /// whose semantics changed since. Without `count` nothing is kept and the
     /// answer is always `true`, leaving the caller to walk.
-    pub fn modal_node_may_be_live(&self, applier: &mut MemoryApplier, count: bool) -> bool {
-        self.modal_nodes.may_be_live(applier, count)
+    pub fn modal_node_may_be_live(&self, tree: &ApplierHandle<MemoryApplier>, count: bool) -> bool {
+        self.modal_nodes.may_be_live(tree, count)
     }
 
     /// Whether a dismissable popup is open on one of this context's hosts.

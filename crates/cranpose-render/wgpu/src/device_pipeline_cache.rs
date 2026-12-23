@@ -370,6 +370,7 @@ impl DevicePipelineCache {
         let Loaded {
             cache,
             records,
+            seen,
             build_key,
             updated,
             first_screen,
@@ -385,7 +386,7 @@ impl DevicePipelineCache {
             cache.clone(),
             #[cfg(vulkan_spirv_cache)]
             spirv_cache.clone(),
-            Arc::clone(&records),
+            (Arc::clone(&records), seen),
             recorder.clone(),
             build_key,
         );

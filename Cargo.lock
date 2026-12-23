@@ -1799,6 +1799,7 @@ dependencies = [
  "cranpose",
  "cranpose-app-shell",
  "cranpose-core",
+ "cranpose-coroflow",
  "cranpose-foundation",
  "cranpose-macros",
  "cranpose-render-common",

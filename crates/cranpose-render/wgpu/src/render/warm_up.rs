@@ -500,7 +500,7 @@ impl RendererPipelines {
             let resource = self.glyph_atlas_pipeline_resource(PassDepth::Off, quads);
             let unrecorded_aligned = unrecorded && quads == GlyphQuads::Aligned;
             if unrecorded_aligned || first_screen_drew(&|entry| entry == resource.label()) {
-                self.queue_glyph_stand_in(quads);
+                self.warm_glyphs(quads);
             }
         }
     }
@@ -525,11 +525,14 @@ impl RendererPipelines {
         }
     }
 
+    // Behind the stand-ins: a Mali driver compiles one pipeline at a time. The
+    // instant pipeline draws glyphs too, so the glyphs' own one would only hold
+    // up the first frame's other draws.
     #[cfg(not(target_arch = "wasm32"))]
-    fn queue_glyph_stand_in(&self, quads: GlyphQuads) {
+    fn warm_glyphs(&self, quads: GlyphQuads) {
         self.queue_stand_in(
             self.glyph_atlas_pipeline_resource(PassDepth::Off, quads),
-            stand_in_lane(PassDepth::Off),
+            CompileLane::WarmUp,
             &|| self.glyph_atlas_pipeline_job(PassDepth::Off, quads),
         );
     }

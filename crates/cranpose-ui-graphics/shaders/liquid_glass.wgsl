@@ -38,19 +38,15 @@ struct RegionMap {
     offset: vec2<f32>,
     scale: vec2<f32>,
     half_texel: vec2<f32>,
-    projection: vec2<f32>,
-    anchor: vec2<f32>,
 }
 
-fn region_map() -> RegionMap {
-    let region = region_extent();
+fn map_of(region: vec4<f32>) -> RegionMap {
     let dims = max(vec2<f32>(textureDimensions(input_texture)), vec2<f32>(1.0));
-    return RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), vec2<f32>(1.0), vec2<f32>(0.0));
+    return RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)));
 }
 
 fn map_uv(map: RegionMap, local_uv: vec2<f32>) -> vec2<f32> {
-    let projected = map.anchor + (local_uv - map.anchor) * map.projection;
-    let held = clamp(projected, map.half_texel, vec2<f32>(1.0) - map.half_texel);
+    let held = clamp(local_uv, map.half_texel, vec2<f32>(1.0) - map.half_texel);
     return map.offset + held * map.scale;
 }
 
@@ -63,9 +59,7 @@ fn get_vec4(index: u32) -> vec4<f32> {
 // same texture at the blur's scratch size; zero when the renderer packed
 // none. Read through its own map, held to its texel centers.
 fn substrate_map() -> RegionMap {
-    let region = get_vec4(232u);
-    let dims = max(vec2<f32>(textureDimensions(input_texture)), vec2<f32>(1.0));
-    return RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), vec2<f32>(1.0), vec2<f32>(0.0));
+    return map_of(get_vec4(232u));
 }
 
 fn has_substrate() -> bool {
@@ -91,8 +85,6 @@ override GLASS_SCENE_SHAPES_OFF: bool = false;
 override GLASS_WOBBLE_OFF: bool = false;
 override GLASS_ELLIPSE_BLEND_OFF: bool = false;
 override GLASS_STRAIN_OFF: bool = false;
-override GLASS_PROJECTION_OFF: bool = false;
-override GLASS_ZOOM_ANCHOR_OFF: bool = false;
 override GLASS_DIRECTIONAL_REFRACTION_OFF: bool = false;
 override GLASS_TOUCH_OFF: bool = false;
 override GLASS_CONTENT_MASK_OFF: bool = false;
@@ -363,10 +355,7 @@ fn sample_adaptive_neighborhood(
         vec2<f32>(1.0),
     );
     if (has_substrate()) {
-        var substrate = substrate_map();
-        substrate.projection = map.projection;
-        substrate.anchor = map.anchor;
-        return textureSampleLevel(input_texture, input_sampler, map_uv(substrate, center_uv), 0.0);
+        return textureSampleLevel(input_texture, input_sampler, map_uv(substrate_map(), center_uv), 0.0);
     }
     var accumulated = vec4<f32>(0.0);
     for (var x = -1; x <= 1; x = x + 1) {
@@ -946,9 +935,8 @@ fn transmission_tone(color: vec3<f32>, saturation: f32, contrast: f32, lift: f32
 }
 
 fn glass_fs(input: VertexOutput) -> vec4<f32> {
-    var uv = input.uv;
-    var map = region_map();
-    let tex_size = logical_extent();
+    let uv = input.uv;
+    let map = map_of(region_extent());
     let material_activity = select(clamp(get_float(111u), 0.0, 1.0), 1.0, GLASS_PARTIAL_ACTIVITY_OFF);
     let optical_stage = select(get_float(147u), f32(GLASS_OPTICAL_STAGE), GLASS_OPTICAL_STAGE >= 0);
     let intermediate_stage = optical_stage == 1.0 || optical_stage == 2.0;
@@ -995,13 +983,15 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         center = get_vec2(2u) * dp_scale;
         rect_size = get_vec2(4u) * dp_scale;
     }
-    let projection = fixed_or_vec2(get_vec2(168u), vec2<f32>(1.0), GLASS_PROJECTION_OFF);
-    if all(projection > vec2<f32>(0.0)) && any(projection != vec2<f32>(1.0)) {
-        map.anchor = (center + effect_rect.xy) / tex_size;
-        map.projection = projection;
-        uv = map.anchor + (uv - map.anchor) / projection;
-    }
-    let coord = uv * tex_size - effect_rect.xy;
+    // An optical projection scales the whole glass about its center. The glass
+    // is worked out at the fragment's place before the projection, and
+    // `tex_size` pixels of the glass span the region, so a ray of the backdrop
+    // grows with it. The uniform holds the inverse of the scale less one: zero
+    // leaves every value as it is, and no fragment pays for a division.
+    let spread = get_vec2(168u);
+    let extent = logical_extent();
+    let tex_size = extent + extent * spread;
+    let coord = uv * tex_size - (effect_rect.xy + (effect_rect.xy + center) * spread);
     var corner_radius = get_float(6u) * s;
     if corner_radius < 0.0 {
         // Capsule sentinel: the radius follows the smaller half-extent.
@@ -1285,7 +1275,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // the face filled by the ridden content instead of pulling in the well
     // beyond it.
     let optical_zoom = max(fixed_or(get_float(89u), 1.0, GLASS_ZOOM_OFF), 1.0);
-    let zoom_anchor = fixed_or_vec2(get_vec2(128u), vec2<f32>(0.0), GLASS_ZOOM_ANCHOR_OFF) * dp_scale;
+    let zoom_anchor = get_vec2(128u) * dp_scale;
     // Displacement that translates the image without bending the ray (the
     // loupe's focus offset — optically a flat-slab shift). Translation does
     // not disperse; only the ray-bend components built per channel below
@@ -1381,8 +1371,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         var source = textureSampleLevel(input_texture, input_sampler, map_uv(map, source_uv), 0.0);
         if optical_stage == 2.0 && get_float(172u) > 0.0 {
             let region = u[58];
-            let dims = vec2<f32>(textureDimensions(input_texture));
-            let blurred_map = RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), map.projection, map.anchor);
+            let blurred_map = map_of(region);
             let blurred = textureSampleLevel(input_texture, input_sampler, map_uv(blurred_map, source_uv), 0.0);
             source = mix(source, blurred, clamp(get_float(173u), 0.0, 1.0));
         }
@@ -1430,11 +1419,9 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     if pane_blend() > 0.0 {
         let has_frost = fixed_or(get_float(91u), 0.0, GLASS_ADAPTIVE_FROST_OFF) > 0.0;
         let region = u[58u - u32(has_frost) - u32(adaptive_tone())];
-        let dims = vec2<f32>(textureDimensions(input_texture));
-        let blurred_map = RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), map.projection, map.anchor);
         let still = !GLASS_PANE_STILL_OFF & (u[41].w > 0.5);
         let pane_displacement = select(achromatic_displacement + base_displacement, vec2<f32>(0.0), still);
-        let blurred = sample_wcksrd_path(blurred_map, uv, tex_size, pane_displacement, 0.0, false).rgb;
+        let blurred = sample_wcksrd_path(map_of(region), uv, tex_size, pane_displacement, 0.0, false).rgb;
         let amount = get_float(171u);
         let normal = mix(pane_path, blurred, amount);
         let dark = get_float(97u) > 0.5;

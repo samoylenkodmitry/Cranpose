@@ -556,7 +556,7 @@ fn lazy_list_content_offset_reader(
 ) -> impl Fn() -> Point {
     move || {
         let Some((viewport, main_offset)) = state
-            .with_layout_info(|info| {
+            .with_layout_info_non_reactive(|info| {
                 (!info.visible_items_info.is_empty())
                     .then_some((info.viewport_size, info.snap_anchor_offset))
             })

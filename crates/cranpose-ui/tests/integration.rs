@@ -46,6 +46,7 @@ mod round_scaling_list_integration;
 mod round_scroll_indicator_integration;
 mod scene_node_notes;
 mod semantics_hint;
+mod semantics_recorder_tree;
 mod shadow_api_integration;
 mod static_density_integration;
 mod subcompose_disposal;
@@ -54,6 +55,7 @@ mod subcomposed_recompose_order;
 mod subcomposed_text;
 #[cfg(feature = "svg")]
 mod svg_painter_integration;
+mod text_box_sizes;
 mod text_cache_full;
 mod text_cache_headroom;
 mod text_contract;

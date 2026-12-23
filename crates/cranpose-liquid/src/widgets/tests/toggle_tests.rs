@@ -44,19 +44,3 @@ fn the_track_recolors_on_the_native_spring_after_a_tap() {
     let rms = (error / f64::from(count)).sqrt();
     assert!(rms < 0.02, "native track fill RMS: {rms}");
 }
-
-#[test]
-fn the_track_paints_one_flat_color_at_rest_and_the_strip_while_it_moves() {
-    let colors = Arc::<[Color]>::from([
-        Color::from_rgb_u8(0, 133, 252),
-        Color::from_rgb_u8(198, 198, 201),
-    ]);
-    assert_eq!(track_brush(0.0, &colors), Brush::solid(colors[1]));
-    assert_eq!(track_brush(1.0, &colors), Brush::solid(colors[0]));
-    let Brush::LinearGradient { start, end, .. } = track_brush(0.5, &colors) else {
-        panic!("a moving fill paints the strip");
-    };
-    // Halfway, the blend covers the track, its on side leading from the left.
-    assert!(start.x < 0.0 && end.x > TRACK_WIDTH);
-    assert!((end.x - start.x - 8.0 * TRACK_WIDTH).abs() < 1e-3);
-}

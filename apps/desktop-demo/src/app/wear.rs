@@ -129,7 +129,7 @@ impl WearState {
             return false;
         }
         let seconds = ((now_nanos - last) as f32 / 1_000_000_000.0).min(0.25);
-        let info = list.layout_info();
+        let info = list.layout_info_non_reactive();
         let travel = info.travel();
         if travel <= 0.0 {
             return false;

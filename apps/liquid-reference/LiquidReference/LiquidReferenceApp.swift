@@ -149,7 +149,9 @@ private struct ReferenceControl: View {
             Slider(value: $value).frame(width: 300).accessibilityIdentifier("reference-slider")
                 .onChange(of: value, initial: true) { _, current in trace.controlValue = current }
         case "toggle":
-            Toggle("Enabled", isOn: $checked).labelsHidden().accessibilityIdentifier("reference-toggle")
+            // The value "kept" is an owner that keeps the switch off.
+            Toggle("Enabled", isOn: environment["REFERENCE_VALUE"] == "kept" ? .constant(false) : $checked)
+                .labelsHidden().accessibilityIdentifier("reference-toggle")
         case "segmented":
             Picker("Scope", selection: $selection) {
                 Text("All").tag(0)
@@ -649,9 +651,11 @@ private struct ReferenceRefresh: UIViewRepresentable {
 
 // A list row with Flag and a destructive Delete at its trailing edge and Pin
 // at its leading edge. A full swipe only opens the row, so a test's drag
-// shows the actions instead of running one.
+// shows the actions instead of running one. With the value "1" it runs the
+// first action.
 private struct ReferenceSwipeRow: UIViewRepresentable {
     final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
+        private let fullSwipe = ProcessInfo.processInfo.environment["REFERENCE_VALUE"] == "1"
         func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
         func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
@@ -666,7 +670,7 @@ private struct ReferenceSwipeRow: UIViewRepresentable {
             let flag = UIContextualAction(style: .normal, title: "Flag") { _, _, done in done(false) }
             flag.backgroundColor = .systemOrange
             let configuration = UISwipeActionsConfiguration(actions: [delete, flag])
-            configuration.performsFirstActionWithFullSwipe = false
+            configuration.performsFirstActionWithFullSwipe = fullSwipe
             return configuration
         }
         func tableView(
@@ -675,7 +679,7 @@ private struct ReferenceSwipeRow: UIViewRepresentable {
             let pin = UIContextualAction(style: .normal, title: "Pin") { _, _, done in done(false) }
             pin.backgroundColor = .systemBlue
             let configuration = UISwipeActionsConfiguration(actions: [pin])
-            configuration.performsFirstActionWithFullSwipe = false
+            configuration.performsFirstActionWithFullSwipe = fullSwipe
             return configuration
         }
     }

@@ -118,18 +118,27 @@ pub(crate) fn part_glyphs(
         (sub.start == part.start && part.start > item.text.start && cut_unsafe(part.start))
             || (sub.end == part.end && part.end < item.text.end && cut_unsafe(part.end));
     if !cut_inside {
-        let (low, high) = if item.level.is_rtl() {
-            (
-                own.partition_point(|glyph| glyph.text_offset() >= sub.end),
-                own.partition_point(|glyph| glyph.text_offset() >= sub.start),
-            )
-        } else {
-            (
-                own.partition_point(|glyph| glyph.text_offset() < sub.start),
-                own.partition_point(|glyph| glyph.text_offset() < sub.end),
-            )
+        let rtl = item.level.is_rtl();
+        // How many of the item's glyphs are of the text before `offset`: most
+        // lines start or end where an item does, which needs no search.
+        let before = |offset: usize| {
+            if offset <= item.text.start {
+                0
+            } else if offset >= item.text.end {
+                own.len()
+            } else if rtl {
+                own.len() - own.partition_point(|glyph| glyph.text_offset() >= offset)
+            } else {
+                own.partition_point(|glyph| glyph.text_offset() < offset)
+            }
         };
-        return item.glyphs.start + low..item.glyphs.start + high;
+        let (first, last) = (before(sub.start), before(sub.end));
+        let Range { start, end } = item.glyphs;
+        return if rtl {
+            end - last..end - first
+        } else {
+            start + first..start + last
+        };
     }
     let start = glyphs.len();
     let reshaped = TextItem {

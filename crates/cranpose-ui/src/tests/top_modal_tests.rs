@@ -43,9 +43,9 @@ fn walk_and_tree(build: impl FnMut() + 'static) -> (Option<NodeId>, NodeId, bool
     cranpose_core::Applier::get_mut(&mut *applier.borrow(), root)
         .expect("root node")
         .mark_needs_semantics();
-    let walked = top_modal_from_applier(&mut applier.borrow(), root).expect("walk");
+    let walked = top_modal_from_applier(&applier, root).expect("walk");
     let still_dirty = tree_needs_semantics(&mut *applier.borrow(), root).expect("dirty flag");
-    let tree_root = build_semantics_tree_from_applier(&mut applier.borrow(), root)
+    let tree_root = build_semantics_tree_from_applier(&applier, root)
         .expect("semantics tree")
         .expect("semantics present")
         .root()
@@ -109,7 +109,7 @@ fn walk(composition: &mut TestComposition) -> Option<NodeId> {
         },
     )
     .expect("layout");
-    let walked = top_modal_from_applier(&mut applier.borrow(), root).expect("walk");
+    let walked = top_modal_from_applier(&applier, root).expect("walk");
     applier.borrow().clear_runtime_handle();
     walked
 }
@@ -185,7 +185,7 @@ fn without_a_modal_the_walk_finds_nothing() {
 fn chain_reach(modifier: &Modifier) -> cranpose_foundation::SemanticsReach {
     let mut handle = modifier::ModifierChainHandle::new();
     let _ = handle.update(modifier);
-    modifier::semantics_reach_of_chain(handle.chain())
+    handle.chain().semantics_sources().reach()
 }
 
 #[test]

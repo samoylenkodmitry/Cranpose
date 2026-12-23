@@ -231,7 +231,6 @@ fn independent_watchers_sharing_path_preserve_each_others_records() {
         std::fs::remove_file(&path).expect("clear stale temp cache file");
     }
 
-    let generation = super::current_path_generation(&path);
     let build_key = [7u8; crate::pipeline_disk_cache::BUILD_KEY_LEN];
     let make_job = |label: &'static str| {
         let recorder = crate::pipeline_recorder::PipelineRecorder::default();
@@ -247,15 +246,15 @@ fn independent_watchers_sharing_path_preserve_each_others_records() {
             build_key,
             written: 0,
             records_written: None,
-            path_generation: generation,
+            seen: None,
             stopped: Arc::new(AtomicBool::new(false)),
         }
     };
 
     let mut job_a = make_job("watcher_a_pipe");
     let mut job_b = make_job("watcher_b_pipe");
-    job_a.persist();
-    job_b.persist();
+    job_a.persist_at_exit();
+    job_b.persist_at_exit();
     let stored =
         crate::pipeline_disk_cache::read_records(&path, build_key).expect("merged cache file");
     assert!(
