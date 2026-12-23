@@ -1442,6 +1442,7 @@ name = "cranpose-localization"
 version = "0.32.0"
 dependencies = [
  "anyhow",
+ "cranpose-services",
  "fluent-bundle",
  "fluent-langneg",
  "fluent-syntax",

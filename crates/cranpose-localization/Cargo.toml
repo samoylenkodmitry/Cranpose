@@ -45,4 +45,5 @@ toml = { version = "1.2.3", optional = true }
 unic-langid = { version = "0.9.6", features = ["likelysubtags"] }
 
 [dev-dependencies]
+cranpose-services = { path = "../cranpose-services", default-features = false }
 tempfile = "3.27.0"

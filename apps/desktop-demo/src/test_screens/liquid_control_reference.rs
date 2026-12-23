@@ -731,7 +731,9 @@ fn ReferenceDate() {
     LiquidDatePicker(
         state,
         CalendarDate::new(2026, 11, 18).expect("a date"),
-        Modifier::empty().width(320.0),
+        // The seven columns of native's picker reach 7.33 points past the
+        // 320 points that its frame takes in the middle of the window.
+        Modifier::empty().width(982.0 / 3.0).offset(11.0 / 3.0, 1.0),
     );
 }
 

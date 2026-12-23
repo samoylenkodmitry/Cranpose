@@ -16,13 +16,17 @@ use cranpose_ui::{Box, BoxSpec, Modifier, Point, PointerInputScope};
 
 pub(crate) const SLOW_FRAME: Duration = Duration::from_millis(1500);
 
-type PadEvent = (&'static str, PointerEventKind, Point);
+pub(crate) type PadEvent = (&'static str, PointerEventKind, Point);
 
 static EVENTS: Mutex<Vec<PadEvent>> = Mutex::new(Vec::new());
 static SLOW_NEXT_FRAME: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn forget_events() {
     EVENTS.lock().expect("the events").clear();
+}
+
+pub(crate) fn a_pad_has_the_pointer() -> bool {
+    !EVENTS.lock().expect("the events").is_empty()
 }
 
 pub(crate) fn drag_events() -> Vec<PadEvent> {
@@ -49,6 +53,14 @@ pub(crate) fn hold_the_frame_if_asked() {
     if SLOW_NEXT_FRAME.swap(false, Ordering::Relaxed) {
         thread::sleep(SLOW_FRAME);
     }
+}
+
+// The kinds of events of the drag so far, without its moves.
+pub(crate) fn drag_steps() -> Vec<PadEvent> {
+    drag_events()
+        .into_iter()
+        .filter(|(_, kind, _)| *kind != PointerEventKind::Move)
+        .collect()
 }
 
 #[cranpose_macros::composable]

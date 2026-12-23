@@ -40,6 +40,11 @@ impl TextNodeParts {
             measured_layout: slices.measured_text_layout(),
         }
     }
+
+    // Whether the node draws a text: it has one, and width to draw it in.
+    pub(super) fn draws_text(&self) -> bool {
+        self.measured_layout.is_some() && self.text_rect.width > 0.0
+    }
 }
 
 // Brings `container`, a layer no wrapper holds, to its node's layout in
@@ -202,12 +207,12 @@ impl TextPlacement {
     // its text each time the scene takes it.
     #[inline]
     fn of(parts: &TextNodeParts, prepared: &PreparedTextLayout) -> Option<Self> {
-        let text_rect = parts.text_rect;
-        let overflow = prepared.overflow();
-        let content_width = text_rect.width.max(0.0);
-        if content_width <= 0.0 {
+        if !parts.draws_text() {
             return None;
         }
+        let text_rect = parts.text_rect;
+        let overflow = prepared.overflow();
+        let content_width = text_rect.width;
         let text_pan = parts.text_pan.as_ref();
         let pan_offset = text_pan.map_or(0.0, |resolve| resolve(content_width));
         // The layout aligns its lines across its own width; it draws from the
