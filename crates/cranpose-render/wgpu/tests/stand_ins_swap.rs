@@ -13,7 +13,9 @@ use cranpose_render_common::{
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
 };
 use cranpose_render_wgpu::{CompileHoldGuard, RenderStatsSnapshot, background_compiles_in_flight};
-use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawPrimitive, GraphicsLayer, Rect, Stroke};
+use cranpose_ui_graphics::{
+    Brush, Color, CornerRadii, DrawPrimitive, GraphicsLayer, Rect, RenderEffect, Stroke,
+};
 
 use crate::{
     frames_while_compiling, instant_draws, shared_test_support,
@@ -128,14 +130,31 @@ fn capture(renderer: &mut LockedRenderer, graph: &LayerNode) -> (Vec<u8>, Render
 
 // The first frame of `graph`, drawn before a pipeline of it lands. Its text
 // and its shape both stand in.
-fn first_frame(renderer: &mut LockedRenderer, graph: &LayerNode) {
+fn first_frame(renderer: &mut LockedRenderer, graph: &LayerNode) -> (Vec<u8>, RenderStatsSnapshot) {
     let hold = CompileHoldGuard::install();
-    let (_, first) = capture(renderer, graph);
+    let (pixels, first) = capture(renderer, graph);
     drop(hold);
     assert!(
         first.instant_draws > 0 && first.shape_pipeline_fallback_draws > 0,
         "the text and the shape stand in: {first:?}"
     );
+    (pixels, first)
+}
+
+// Asserts no pixel of `mixed`, a frame that draws some of its scene through
+// stand-ins, leaves the range between `first`, all stand-ins, and `last`, none:
+// no gap or seam shows where the two kinds meet.
+fn assert_between(mixed: &[u8], first: &[u8], last: &[u8]) {
+    const ROUNDING: u8 = 2;
+    let outside = mixed
+        .iter()
+        .zip(first.iter().zip(last))
+        .filter(|&(&mixed, (&first, &last))| {
+            mixed < first.min(last).saturating_sub(ROUNDING)
+                || mixed > first.max(last).saturating_add(ROUNDING)
+        })
+        .count();
+    assert_eq!((outside, mixed.len()), (0, first.len()), "bytes outside");
 }
 
 #[test]
@@ -143,10 +162,10 @@ fn text_takes_its_pipeline_while_a_shape_still_stands_in() {
     let scene = outlined_label(Vec::new());
     let (_lock, _cache, mut renderer) = launch();
     let shapes = CompileHoldGuard::install_for_shapes();
-    first_frame(&mut renderer, &scene);
+    let (first, _) = first_frame(&mut renderer, &scene);
     wait_for_the_other_builds(&shapes);
 
-    let (_, mixed) = capture(&mut renderer, &scene);
+    let (pixels, mixed) = capture(&mut renderer, &scene);
     assert_eq!(
         mixed.instant_draws, 0,
         "the text's pipeline landed, so the text draws with it: {mixed:?}"
@@ -161,6 +180,7 @@ fn text_takes_its_pipeline_while_a_shape_still_stands_in() {
     support::wait_for_background_compiler_idle();
     let (last, settled) = capture(&mut renderer, &scene);
     drop(renderer);
+    assert_between(&pixels, &first, &last);
     assert_eq!(
         (settled.instant_draws, settled.shape_pipeline_fallback_draws),
         (0, 0),
@@ -172,19 +192,22 @@ fn text_takes_its_pipeline_while_a_shape_still_stands_in() {
     support::assert_same_bytes("the last frame", WIDTH, &last, &expected.pixels);
 }
 
-#[test]
-fn a_shader_pane_left_out_appears_with_the_scenes_last_pipeline() {
-    let scene = outlined_label(vec![frames_while_compiling::shader_pane()]);
+// A scene whose first frame leaves `effect` out appears whole in one frame.
+fn assert_left_out_until_the_last_landing(effect: RenderNode) {
+    let scene = outlined_label(vec![effect]);
     let (_lock, _cache, mut renderer) = launch();
     let shapes = CompileHoldGuard::install_for_shapes();
-    first_frame(&mut renderer, &scene);
+    let (_, first) = first_frame(&mut renderer, &scene);
+    assert!(
+        first.placeholder_draws > 0,
+        "the effect is left out: {first:?}"
+    );
     wait_for_the_other_builds(&shapes);
 
     let (_, mixed) = capture(&mut renderer, &scene);
     assert_eq!(
-        (mixed.instant_draws, mixed.placeholder_draws),
-        (0, 1),
-        "the text has its pipeline, and the pane waits for the outline's: {mixed:?}"
+        mixed.placeholder_draws, first.placeholder_draws,
+        "the effect waits for the outline's pipeline: {mixed:?}"
     );
 
     drop(shapes);
@@ -197,8 +220,28 @@ fn a_shader_pane_left_out_appears_with_the_scenes_last_pipeline() {
             settled.shape_pipeline_fallback_draws
         ),
         (0, 0),
-        "the pane and the outline change in one frame: {settled:?}"
+        "the effect and the outline change in one frame: {settled:?}"
     );
+}
+
+#[test]
+fn a_shader_pane_left_out_appears_with_the_scenes_last_pipeline() {
+    assert_left_out_until_the_last_landing(frames_while_compiling::shader_pane());
+}
+
+#[test]
+fn a_blurred_layer_left_out_appears_with_the_scenes_last_pipeline() {
+    assert_left_out_until_the_last_landing(instant_draws::layer(
+        rect(96.0, 50.0, 40.0, 30.0),
+        GraphicsLayer {
+            render_effect: Some(RenderEffect::blur(4.0)),
+            ..GraphicsLayer::default()
+        },
+        vec![support::solid_rect(
+            rect(8.0, 8.0, 24.0, 14.0),
+            Color(0.2, 0.7, 0.9, 1.0),
+        )],
+    ));
 }
 
 #[test]
@@ -247,7 +290,7 @@ fn a_kept_layer_is_filled_once_more_for_all_the_pipelines_it_stands_in_for() {
     let scene = outlined_label(vec![kept_card()]);
     let (_lock, _cache, mut renderer) = launch();
     let shapes = CompileHoldGuard::install_for_shapes();
-    first_frame(&mut renderer, &scene);
+    let (first, _) = first_frame(&mut renderer, &scene);
     // The layer cache keeps a layer from its second sight on.
     let hold = CompileHoldGuard::install();
     capture(&mut renderer, &scene);
@@ -256,7 +299,7 @@ fn a_kept_layer_is_filled_once_more_for_all_the_pipelines_it_stands_in_for() {
     assert!(kept.layer_cache_hits > 0, "the card is kept: {kept:?}");
     wait_for_the_other_builds(&shapes);
 
-    let (_, mixed) = capture(&mut renderer, &scene);
+    let (pixels, mixed) = capture(&mut renderer, &scene);
     assert_eq!(
         (mixed.layer_cache_hits, mixed.layer_cache_misses),
         (kept.layer_cache_hits, 0),
@@ -268,6 +311,7 @@ fn a_kept_layer_is_filled_once_more_for_all_the_pipelines_it_stands_in_for() {
     let (_, landed) = capture(&mut renderer, &scene);
     let (last, after) = capture(&mut renderer, &scene);
     drop(renderer);
+    assert_between(&pixels, &first, &last);
     assert!(
         landed.layer_cache_misses > 0,
         "the card is filled with its own pipelines: {landed:?}"
