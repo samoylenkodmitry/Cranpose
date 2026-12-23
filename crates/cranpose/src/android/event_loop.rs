@@ -151,7 +151,6 @@ impl AndroidFrameDriver {
         for frame in self.displayed_rx.try_iter() {
             pacer.record_shown(frame.shown_ns, frame.queued_behind, vsync_period_ns());
             pacer.record_present_margin(frame.queued_behind, frame.present_margin_ns);
-            pacer.record_present_return_to_display(frame.present_returned_ns, frame.shown_ns);
             telemetry.note_shown(
                 frame.shown_ns - frame.present_returned_ns,
                 frame.queued_behind,
@@ -333,11 +332,11 @@ fn wait_for_pending_frame(
                 .saturating_add(vsync_period_ns()),
         ))
     };
-    let lead_timeout = (has_update && !slot_open)
-        .then(|| lead_wake_timeout(pacer))
+    let empty_frame_timeout = (has_update && !slot_open)
+        .then(|| idle_wake_timeout(pacer))
         .flatten();
     let wait = earliest_android_poll_timeout(
-        earliest_android_poll_timeout(lead_timeout, idle_timeout),
+        earliest_android_poll_timeout(empty_frame_timeout, idle_timeout),
         fallback_timeout,
     );
     match shell {
@@ -945,12 +944,12 @@ pub(super) fn vsync_period_ns() -> i64 {
     }
 }
 
-/// How long a paced loop that leads its slots waits before starting the next
-/// frame; `None` when the vsync callback is the wake.
-fn lead_wake_timeout(pacer: &FramePacer) -> Option<Duration> {
+// How long an unpaced loop waits after a frame that changed nothing; `None`
+// when the vsync callback is the wake.
+fn idle_wake_timeout(pacer: &FramePacer) -> Option<Duration> {
     let now_ns = super::frame_telemetry::monotonic_nanos();
     pacer
-        .lead_wake_ns(now_ns, super::vsync::last_vsync_ns(), vsync_period_ns())
+        .idle_wake_ns(now_ns)
         .map(|wake_ns| duration_until_ns(now_ns, wake_ns))
 }
 
@@ -1735,7 +1734,6 @@ pub fn run(
             frame_waits_for_vsync = waits_for_vsync;
             if frame_starts {
                 frame_timings.pacing = frame_pacing(frame_pacer.current_level());
-                frame_timings.lead_ns = frame_pacer.current_lead_ns(vsync_period_ns());
                 frame_started_at = Some(Instant::now());
                 let update_result = android_host_window::with_android_host_window_registry(
                     &host_window_registry,

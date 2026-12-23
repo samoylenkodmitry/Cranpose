@@ -5,6 +5,7 @@ mod computed_locals;
 mod computed_state;
 mod deferred_parent_retention;
 mod derived_state_closure;
+mod derived_state_owner;
 mod derived_state_return;
 mod disposal_batch;
 mod effect_cancellation;

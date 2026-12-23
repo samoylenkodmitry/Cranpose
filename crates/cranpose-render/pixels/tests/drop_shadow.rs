@@ -405,30 +405,6 @@ fn page_pixels(density: u8, content: impl FnMut() + 'static) -> Vec<u8> {
 }
 
 #[test]
-fn every_kind_of_shadow_blurs_as_far_in_dp_at_two_pixels_a_dp() {
-    for kind in [
-        ShadowKind::Solid,
-        ShadowKind::Gradient,
-        ShadowKind::CutOut,
-        ShadowKind::Inner,
-    ] {
-        let single = page_pixels(1, move || OneShadow(kind));
-        let double = page_pixels(2, move || OneShadow(kind));
-        let mut worst = (0, 0, 0);
-        for y in 0..PAGE.1 {
-            for x in 0..PAGE.0 {
-                let once = u32::from(pixel_at(&single, PAGE.0, x, y)[0]);
-                let twice = [(0, 0), (1, 0), (0, 1), (1, 1)]
-                    .map(|(dx, dy)| pixel_at(&double, PAGE.0 * 2, x * 2 + dx, y * 2 + dy)[0]);
-                let mean = twice.map(u32::from).iter().sum::<u32>() / 4;
-                worst = worst.max((once.abs_diff(mean), x, y));
-            }
-        }
-        assert!(worst.0 <= 16, "{kind:?}: {worst:?}");
-    }
-}
-
-#[test]
 fn a_shadow_in_dp_is_the_shadow_of_the_same_numbers_in_its_scope() {
     #[composable]
     fn Page(shadowed: Modifier) {
@@ -476,6 +452,90 @@ fn a_shadow_in_dp_is_the_shadow_of_the_same_numbers_in_its_scope() {
                     == page_pixels(density, move || Page(in_scope.clone())),
                 "{kind} shadow at density {density}"
             );
+        }
+    }
+}
+
+// How much of each pixel of a page of `PAGE` dp the round rect of 60 by 40 dp
+// at (50, 40) covers, `density` pixels a dp, by 4 by 4 points.
+fn box_mask(density: u8) -> Vec<f64> {
+    let scale = f64::from(density);
+    let (width, height) = (PAGE.0 * u32::from(density), PAGE.1 * u32::from(density));
+    let held = |x: f64, y: f64| {
+        let past = |at: f64, start: f64, length: f64| {
+            ((at - start - length / 2.0).abs() - (length / 2.0 - 8.0)).max(0.0)
+        };
+        past(x, 50.0, 60.0).hypot(past(y, 40.0, 40.0)) <= 8.0
+    };
+    let points = [0.125, 0.375, 0.625, 0.875];
+    let mut mask = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let hits = points
+                .iter()
+                .flat_map(|dy| points.iter().map(move |dx| (dx, dy)))
+                .filter(|&(dx, dy)| held((f64::from(x) + dx) / scale, (f64::from(y) + dy) / scale))
+                .count();
+            mask.push(hits as f64 / 16.0);
+        }
+    }
+    mask
+}
+
+// `mask` under a Gaussian blur of `radius` pixels, two standard deviations,
+// along both axes.
+fn gaussian_blur(mask: &[f64], width: usize, radius: usize) -> Vec<f64> {
+    let kernel: Vec<f64> = (0..=2 * radius)
+        .map(|tap| (-2.0 * ((tap as f64 - radius as f64) / radius as f64).powi(2)).exp())
+        .collect();
+    let whole: f64 = kernel.iter().sum();
+    let along = |source: &[f64], step: usize, line: usize| -> Vec<f64> {
+        (0..source.len())
+            .map(|at| {
+                let place = at / step % line;
+                let start = at - place * step;
+                let taps = kernel.iter().enumerate().filter_map(|(tap, weight)| {
+                    let from = (place + tap)
+                        .checked_sub(radius)
+                        .filter(|&from| from < line)?;
+                    Some(source[start + from * step] * weight)
+                });
+                taps.sum::<f64>() / whole
+            })
+            .collect()
+    };
+    let height = mask.len() / width;
+    along(&along(mask, 1, width), width, height)
+}
+
+#[test]
+fn a_shadow_is_the_gaussian_blur_of_its_box_and_cuts_only_itself() {
+    for density in [1, 2] {
+        let mask = box_mask(density);
+        let width = PAGE.0 * u32::from(density);
+        let blurred = gaussian_blur(&mask, width as usize, 14 * usize::from(density));
+        for (kind, coverage) in [
+            (
+                ShadowKind::Solid,
+                (|blurred, _| blurred) as fn(f64, f64) -> f64,
+            ),
+            (ShadowKind::Gradient, |blurred, _| blurred),
+            (ShadowKind::CutOut, |blurred, held| blurred * (1.0 - held)),
+            (ShadowKind::Inner, |blurred, held| held * (1.0 - blurred)),
+        ] {
+            let page = page_pixels(density, move || OneShadow(kind));
+            let mut worst = (0.0_f64, 0, 0);
+            for (at, (&blurred, &held)) in (0u32..).zip(blurred.iter().zip(&mask)) {
+                let (x, y) = (at % width, at / width);
+                let expected = 255.0 * (1.0 - 0.8 * coverage(blurred, held));
+                let drawn = f64::from(pixel_at(&page, width, x, y)[0]);
+                let off = (drawn - expected).abs();
+                if off > worst.0 {
+                    worst = (off, x, y);
+                }
+            }
+            // The corners of a drawn shadow are this far from the blur's.
+            assert!(worst.0 <= 24.0, "{kind:?} at density {density}: {worst:?}");
         }
     }
 }

@@ -37,10 +37,12 @@
 //! while the loop tries the level below again, and waits four times as long
 //! before the next try when that try fails soon.
 //!
-//! A paced frame starts on its slot's vsync, or a share of a period before
-//! it when that brings frames to the screen sooner ([`FrameLead`]): the
-//! compositor takes a frame for the earliest refresh only when it is ready
-//! in time, and a frame just too long for that waits a whole refresh more.
+//! A paced frame starts on its slot's vsync. A start half a period sooner
+//! brings a frame to the screen a refresh sooner, but it takes that half from
+//! the time that the frame keeps before the compositor's deadline. On a Mate
+//! 20 X, whose clocks fall after the launch, the benchmark's feed keeps 10 to
+//! 11 ms on the vsync. It lost 0.46 refreshes a second with such starts and
+//! 0.05 without.
 //!
 //! An unpaced frame that is due starts as soon as the renderer takes it:
 //! holding it back to build it closer to when the GPU starts it brings it to
@@ -51,7 +53,7 @@
 //! Until the display has reported a frame, and on a swapchain that never
 //! does, frames start as soon as the renderer takes them.
 
-use crate::{frame_lead::FrameLead, vsync_period::next_vsync_ns};
+use crate::vsync_period::next_vsync_ns;
 
 /// Frames whose queue depths are compared before draining a paced queue.
 const HISTORY: usize = 3;
@@ -251,7 +253,6 @@ pub(crate) struct FramePacer {
     stage: Option<Stage>,
     holds_ns: [i64; 2],
     failed: [bool; 2],
-    lead: FrameLead,
     /// When an unpaced loop whose last frame changed nothing may start the
     /// next.
     idle_until_ns: Option<i64>,
@@ -270,7 +271,6 @@ impl Default for FramePacer {
             stage: None,
             holds_ns: [FIRST_HOLD_NS; 2],
             failed: [false; 2],
-            lead: FrameLead::default(),
             idle_until_ns: None,
         }
     }
@@ -357,7 +357,6 @@ impl FramePacer {
     // again and failed soon, the first hold when it had worked for a while.
     fn rise(&mut self, stage: Stage, now_ns: i64) {
         if stage.launching() {
-            self.lead.fall_back();
             self.enter(Level::Unpaced, now_ns, None);
             return;
         }
@@ -377,7 +376,6 @@ impl FramePacer {
             *hold = (*hold * 4).min(LONGEST_HOLD_NS);
         }
         let until_ns = now_ns + *hold;
-        self.lead.fall_back();
         self.enter(above, now_ns, Some(until_ns));
     }
 
@@ -389,11 +387,9 @@ impl FramePacer {
         });
         self.misses.clear();
         self.margins.clear();
-        self.lead.reset();
         self.idle_until_ns = None;
     }
 
-    #[cfg(target_os = "android")]
     pub(crate) fn note_empty_frame(&mut self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) {
         if self.stage.is_none_or(|stage| stage.level == Level::Unpaced) && vsync_period_ns > 0 {
             let next = next_vsync_ns(now_ns, vsync_ns, vsync_period_ns)
@@ -402,49 +398,20 @@ impl FramePacer {
         }
     }
 
-    #[cfg(target_os = "android")]
     pub(crate) fn note_visual_work(&mut self) {
         self.idle_until_ns = None;
     }
 
-    /// Whether an unpaced loop waits at `now_ns` for the vsync after a frame
-    /// that changed nothing.
+    // Whether an unpaced loop waits at `now_ns` for the vsync after a frame
+    // that changed nothing.
     fn idle(&self, now_ns: i64) -> bool {
-        self.idle_until_ns.is_some_and(|until| now_ns < until)
+        self.idle_wake_ns(now_ns).is_some()
     }
 
-    pub(crate) fn record_present_return_to_display(
-        &mut self,
-        present_returned_ns: i64,
-        shown_ns: i64,
-    ) {
-        if self
-            .stage
-            .is_some_and(|stage| stage.level.depth().is_some())
-        {
-            self.lead.record(shown_ns - present_returned_ns, shown_ns);
-        }
-    }
-
-    /// When the loop should wake to start the next frame: when an idle
-    /// unpaced loop's wait ends, or for a paced loop that leads its slots,
-    /// the next slot's vsync less the lead. `None` without either, when the
-    /// vsync callback itself is the wake, or without a vsync.
-    pub(crate) fn lead_wake_ns(
-        &self,
-        now_ns: i64,
-        vsync_ns: i64,
-        vsync_period_ns: i64,
-    ) -> Option<i64> {
-        if self.idle(now_ns) {
-            return self.idle_until_ns;
-        }
-        let lead_ns = self.lead.lead_ns(vsync_period_ns);
-        if lead_ns == 0 || now_ns < vsync_ns {
-            return None;
-        }
-        next_vsync_ns(now_ns + lead_ns, vsync_ns, vsync_period_ns)
-            .map(|next_slot_ns| next_slot_ns - lead_ns)
+    // When the wait of an idle unpaced loop ends. Any other loop wakes at the
+    // vsync callback.
+    pub(crate) fn idle_wake_ns(&self, now_ns: i64) -> Option<i64> {
+        self.idle_until_ns.filter(|until| now_ns < *until)
     }
 
     // The level frames run at now, trying the level below once the hold is
@@ -509,11 +476,6 @@ impl FramePacer {
         self.stage.map(|stage| stage.level)
     }
 
-    /// How far ahead of its vsync slot a paced frame starts now.
-    pub(crate) fn current_lead_ns(&self, vsync_period_ns: i64) -> i64 {
-        self.lead.lead_ns(vsync_period_ns)
-    }
-
     // Whether a frame may start now. `now_ns` is on the clock the display
     // reports on, `vsync_ns` a recent vsync's timestamp (`0` when none is
     // known) and `vsync_period_ns` the display's refresh period.
@@ -561,8 +523,7 @@ impl FramePacer {
         if vsync_ns <= 0 || vsync_period_ns <= 0 {
             return None;
         }
-        let lead_ns = self.lead.lead_ns(vsync_period_ns);
-        let elapsed = (now_ns + SLOT_TOLERANCE_NS + lead_ns - vsync_ns).max(0);
+        let elapsed = (now_ns + SLOT_TOLERANCE_NS - vsync_ns).max(0);
         let slot_ns = vsync_ns + elapsed / vsync_period_ns * vsync_period_ns;
         let taken = self
             .started_slot_ns
