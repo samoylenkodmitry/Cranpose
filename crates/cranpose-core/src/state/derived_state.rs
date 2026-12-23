@@ -1,5 +1,5 @@
-//! The state `derivedStateOf` keeps: the value it derives and how it derives
-//! it again.
+//! The state a `derivedStateOf` in a composition's body keeps: the value it
+//! derives and how it derives it again.
 
 use std::{
     cell::{Cell, RefCell},
@@ -45,7 +45,7 @@ impl<T: Clone + PartialEq + 'static> DerivedState<T> {
         let cell = core.state.handle();
         let refresh: Weak<dyn runtime::DerivedRefresh> = Rc::downgrade(&core) as Weak<_>;
         runtime::with_state_arena_by_id(cell.runtime_id, |arena| {
-            arena.register_derived(cell.id, refresh);
+            arena.register_derived(cell.id, runtime::DerivedOwner::Slot(refresh));
         });
         Self { core }
     }
