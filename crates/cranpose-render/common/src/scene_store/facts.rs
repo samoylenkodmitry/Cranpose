@@ -442,7 +442,7 @@ fn work_out_child_facts(layer: LayerRef<'_>) -> ChildFacts {
         | RecordFlags::TRANSLATED_CONTENT
         | RecordFlags::CASTS_SHADOW;
     let own_flat = flags.only(non_flat) == RecordFlags::default()
-        && layer.store.tree[layer.id.index()].transform.is_none()
+        && !layer.store.tree[layer.id.index()].states.has_transform()
         && layer
             .props()
             .is_none_or(|props| !isolation_active(props.isolation));

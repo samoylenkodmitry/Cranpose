@@ -26,6 +26,7 @@ mod record_seed;
 mod recordings;
 mod records;
 mod shape_chunks;
+mod side_record;
 mod slab;
 #[cfg(feature = "layer-tree")]
 mod spec;
@@ -59,13 +60,15 @@ pub use placement::Placement;
 pub use reach::{BLUR_PIXEL_SLACK, Extent, Reach, ShadowCaster};
 pub use record_seed::RecordSeed;
 pub(crate) use records::{
-    GeoRecord, GraphicsLayerId, PropsId, RecordNode, RowStates, TransformId, TreeRecord, WarmRecord,
+    GeoRecord, GraphicsLayerId, PropsId, RecordNode, RowStates, SideId, TransformId, TreeRecord,
+    WarmRecord,
 };
 #[cfg(feature = "window-damage")]
 pub(crate) use records::{OwnReachState, ReachState};
 pub use records::{RecordFlags, RecordKind};
 use shape_chunks::ShapeChunks;
 pub use shape_chunks::{ShapeRef, ShapeRun};
+use side_record::SideRecord;
 pub(crate) use slab::{ChunkedSlab, Slab};
 pub use store::{SceneStore, SceneVersion};
 pub(crate) use translated_write::TranslatedWrite;

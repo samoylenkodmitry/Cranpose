@@ -14,11 +14,8 @@ pub(super) fn store_heap_bytes(store: &SceneStore) -> usize {
         + store.rare_content_offsets.capacity() * (size_of::<u32>() + size_of::<[f32; 2]>())
         + store.generations.capacity() * size_of::<u32>()
         + store.free_rows.capacity() * size_of::<u32>();
-    let props = store.props.heap_bytes()
-        + store.graphics_layers.heap_bytes()
-        + store.record_props.capacity() * (size_of::<u32>() + size_of::<super::PropsId>())
-        + store.record_graphics_layers.capacity()
-            * (size_of::<u32>() + size_of::<super::GraphicsLayerId>());
+    let props =
+        store.props.heap_bytes() + store.graphics_layers.heap_bytes() + store.sides.heap_bytes();
     let draws = store.draws.heap_bytes()
         + store
             .draws
