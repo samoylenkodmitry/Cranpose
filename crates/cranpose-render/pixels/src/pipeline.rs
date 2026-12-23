@@ -304,6 +304,7 @@ mod backdrop_blur;
 mod draw_child;
 mod in_place;
 mod layer_shadow;
+mod shape_shadow;
 mod space;
 
 #[cfg(test)]

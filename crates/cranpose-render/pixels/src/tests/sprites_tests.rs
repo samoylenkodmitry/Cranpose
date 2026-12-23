@@ -2,9 +2,13 @@ use std::sync::Arc;
 
 use cranpose_core::collections::map::HashSet;
 use cranpose_ui::text::{AnnotatedString, TextStyle, font::FontWeight};
+use cranpose_ui_graphics::{CornerRadii, Size};
 
 use super::*;
-use crate::scene::{ShadowDraw, TextDraw};
+use crate::{
+    scene::TextDraw,
+    shadow::{RoundedBox, ShadowDraw},
+};
 
 fn text_draw() -> TextDraw {
     TextDraw {
@@ -25,23 +29,19 @@ fn text_draw() -> TextDraw {
 }
 
 fn shadow_draw() -> ShadowDraw {
-    ShadowDraw {
-        shadow: ShadowRRect {
-            bounds: Rect {
-                x: 0.5,
-                y: 0.25,
-                width: 60.0,
-                height: 30.0,
-            },
-            radii: [6.0; 4],
-            umbra_inset: 3.0,
-            distance_correction: 0.5,
-            hole: None,
+    let shadow = ShadowRRect {
+        bounds: Rect {
+            x: 0.5,
+            y: 0.25,
+            width: 60.0,
+            height: 30.0,
         },
-        snap_anchor: None,
-        color: Color(0.0, 0.0, 0.0, 0.3),
-        clip: None,
-    }
+        radii: [6.0; 4],
+        umbra_inset: 3.0,
+        distance_correction: 0.5,
+        hole: None,
+    };
+    ShadowDraw::elevation(shadow, Color(0.0, 0.0, 0.0, 0.3), None)
 }
 
 fn text_key(draw: TextDraw) -> u64 {
@@ -128,7 +128,15 @@ fn a_text_sprite_key_changes_with_each_setting_of_its_draw() {
 fn a_shadow_sprite_key_changes_with_each_setting_of_its_draw() {
     let with_shadow = |change: fn(&mut ShadowRRect)| {
         let mut draw = shadow_draw();
-        change(&mut draw.shadow);
+        change(&mut draw.shape.blurred);
+        shadow_key(draw)
+    };
+    let with_part = |part: fn(RoundedBox) -> ShadowPart| {
+        let mut draw = shadow_draw();
+        draw.shape.part = part(RoundedBox {
+            rect: Rect::from_size(Size::new(20.0, 10.0)),
+            radii: CornerRadii::uniform(4.0),
+        });
         shadow_key(draw)
     };
     assert_eq!(shadow_key(shadow_draw()), shadow_key(shadow_draw()));
@@ -155,9 +163,19 @@ fn a_shadow_sprite_key_changes_with_each_setting_of_its_draw() {
             ..shadow_draw()
         }),
         shadow_key(ShadowDraw {
-            color: Color(0.0, 0.0, 0.0, 0.4),
+            brush: Brush::Solid(Color(0.0, 0.0, 0.0, 0.4)),
             ..shadow_draw()
         }),
+        shadow_key(ShadowDraw {
+            brush: Brush::vertical_gradient(vec![Color::BLACK, Color::WHITE], 0.0, 30.0),
+            ..shadow_draw()
+        }),
+        shadow_key(ShadowDraw {
+            blend_mode: BlendMode::DstOut,
+            ..shadow_draw()
+        }),
+        with_part(ShadowPart::Outside),
+        with_part(ShadowPart::LeftOf),
         shadow_key(ShadowDraw {
             clip: Some(Rect {
                 x: 0.0,
