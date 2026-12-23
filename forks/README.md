@@ -9,9 +9,12 @@ crates name them by version; the workspace's `[patch.crates-io]` builds them
 from this directory. Publishing skips a version crates.io already has, so a
 change to a fork takes that crate's next patch version. Every fork above it
 that names it directly then requires that version and takes its own next
-patch version, up to the workspace's `wgpu` requirement, so a build that
-updates Cranpose cannot keep the old crate in its lockfile. The repository's
-formatting, spelling and diff gates skip the forks.
+patch version, up to the workspace's `wgpu` requirement. Each requirement on a
+fork is exact (`=31.0.1`), which `just versions` checks: a released Cranpose
+works with the forks that it was built with. An app that updates its lockfile
+cannot pair it with a fork made for a newer Cranpose, or keep an old fork
+beside a new Cranpose. The repository's formatting, spelling and diff gates
+skip the forks.
 
 Every target builds with the wgpu fork: one wgpu, with the same fixes, on
 Android, iOS, watchOS, macOS, Windows, Linux and the web. A crate that names

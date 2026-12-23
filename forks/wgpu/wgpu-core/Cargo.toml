@@ -162,7 +162,7 @@ version = "0.2"
 [dependencies.naga]
 package = "cranpose-naga"
 path = "../naga"
-version = "31.0.1"
+version = "=31.0.1"
 default-features = false
 
 [dependencies.naga-types]
@@ -208,13 +208,13 @@ default-features = false
 [dependencies.wgpu-hal]
 package = "cranpose-wgpu-hal"
 path = "../wgpu-hal"
-version = "31.0.1"
+version = "=31.0.1"
 default-features = true
 
 [dependencies.wgpu-naga-bridge]
 package = "cranpose-wgpu-naga-bridge"
 path = "../wgpu-naga-bridge"
-version = "31.0.1"
+version = "=31.0.1"
 
 [dependencies.wgpu-sync]
 version = "31.0.0"
@@ -230,13 +230,13 @@ version = "0.2.2"
 [target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wgpu-core-deps-wasm]
 package = "cranpose-wgpu-core-deps-wasm"
 path = "../wgpu-core-deps-wasm"
-version = "31.0.1"
+version = "=31.0.1"
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd"))'.dependencies.wgpu-core-deps-linux-android-bsd]
 package = "cranpose-wgpu-core-deps-linux-android-bsd"
 path = "../wgpu-core-deps-linux-android-bsd"
-version = "31.0.1"
+version = "=31.0.1"
 optional = true
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies.proptest]
@@ -245,19 +245,19 @@ version = ">=1, <1.7"
 [target.'cfg(target_os = "emscripten")'.dependencies.wgpu-core-deps-emscripten]
 package = "cranpose-wgpu-core-deps-emscripten"
 path = "../wgpu-core-deps-emscripten"
-version = "31.0.1"
+version = "=31.0.1"
 optional = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies.wgpu-core-deps-apple]
 package = "cranpose-wgpu-core-deps-apple"
 path = "../wgpu-core-deps-apple"
-version = "31.0.1"
+version = "=31.0.1"
 optional = true
 
 [target."cfg(windows)".dependencies.wgpu-core-deps-windows]
 package = "cranpose-wgpu-core-deps-windows"
 path = "../wgpu-core-deps-windows"
-version = "31.0.1"
+version = "=31.0.1"
 optional = true
 
 [lints.rust]
