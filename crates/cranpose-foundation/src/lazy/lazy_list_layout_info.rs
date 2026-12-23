@@ -1,7 +1,7 @@
 // What a measure pass of a lazy list leaves for its readers.
 
 /// Information about the currently visible items in a lazy list.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct LazyListLayoutInfo {
     /// Information about each visible item.
     pub visible_items_info: Vec<LazyListItemInfo>,
@@ -41,7 +41,7 @@ pub struct LazyListLayoutInfo {
 }
 
 /// Information about a single visible item in a lazy list.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LazyListItemInfo {
     /// Index of the item in the data source.
     pub index: usize,

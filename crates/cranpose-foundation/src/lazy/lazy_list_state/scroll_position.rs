@@ -10,8 +10,8 @@ use crate::lazy::nearest_range::NearestRangeState;
 /// Contains the current scroll position represented by the first visible item
 /// index and the first visible item scroll offset.
 ///
-/// This is a `Copy` type that holds reactive state. Reading `index` or `scroll_offset`
-/// during composition creates a snapshot dependency for automatic recomposition.
+/// This is a `Copy` type that holds reactive state. A composable or a draw that reads `index`
+/// or `scroll_offset` runs again when it changes.
 ///
 /// Matches Jetpack Compose's `LazyListScrollPosition` design.
 #[derive(Clone, Copy)]
@@ -66,29 +66,16 @@ impl LazyListScrollPosition {
 
     /// Returns the index of the first visible item (reactive read).
     pub fn index(&self) -> usize {
-        if !self.index.is_alive() {
-            return 0;
-        }
-        let Some(index) = self.inner.try_with(|cell| cell.borrow().current_index) else {
-            return 0;
-        };
-        self.index.subscribe_current_scope_only();
-        index
+        // The cell holds the position that the last measure set, which the
+        // snapshot of a running composition may not have.
+        let _written = self.index.try_value_subscribed();
+        self.current_index()
     }
 
     /// Returns the scroll offset of the first visible item (reactive read).
     pub fn scroll_offset(&self) -> f32 {
-        if !self.scroll_offset.is_alive() {
-            return 0.0;
-        }
-        let Some(offset) = self
-            .inner
-            .try_with(|cell| cell.borrow().current_scroll_offset)
-        else {
-            return 0.0;
-        };
-        self.scroll_offset.subscribe_current_scope_only();
-        offset
+        let _written = self.scroll_offset.try_value_subscribed();
+        self.current_scroll_offset()
     }
 
     pub(crate) fn update_from_measure_result(
