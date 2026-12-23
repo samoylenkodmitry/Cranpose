@@ -22,6 +22,7 @@ mod backdrop_pass_batching;
 mod backdrop_reach;
 mod band_fill;
 mod batch_breaks;
+mod blended_shapes_while_compiling;
 mod blur_family_warm_up;
 mod blur_reference;
 mod cancellation_contract;
