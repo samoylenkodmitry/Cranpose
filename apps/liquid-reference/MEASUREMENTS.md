@@ -632,9 +632,9 @@ The remaining difference is the shape of the blur, in every style. Native's fros
 
 ## Liquid list rows, 2026-12-23
 
-`LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand one pixel (0.33 points) below native's. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.32 (light) and 0.33 (dark) over y 180 to 600, all of it on the edges of the labels.
+`LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand on native's rows, one pixel (0.33 points) further left. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.15 (light) and 0.17 (dark) over y 180 to 600, all of it on the edges of the labels.
 
-The grouped cases differ by 2.5 to 2.9 (light) and 1.0 to 1.1 (dark) over the same region, for the surface of `LiquidListSection`: it is a glass card with a shadow and corners of 20 points, where native's is flat, white or (28, 28, 30), with corners of about 26.
+The grouped cases differ by 2.4 to 2.8 (light) and 0.9 to 1.0 (dark) over the same region, for the surface of `LiquidListSection`: it is a glass card with a shadow and corners of 20 points, where native's is flat, white or (28, 28, 30), with corners of about 26.
 
 ## Scroll edge effect on iOS 27.2, 2026-12-23
 
@@ -645,6 +645,6 @@ The same cases on iOS 27.2 read as on 27.0, but for two:
 
 ## Liquid refresh, 2026-11-18
 
-`LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case differs by 0.75 (light) and 0.77 (dark) with the rows below: the spinner's phase and the edges of the labels remain.
+`LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case differs by 0.46 (light) and 0.51 (dark) with the rows below: the spinner's phase and the edges of the labels remain.
 
 The sheet differs by 7.2 to 57.3 and the date picker by 5.2 to 13.4: Liquid draws an opaque sheet edge to edge with small corners, and a calendar that starts on Sunday with smaller type and a blue picked day.
