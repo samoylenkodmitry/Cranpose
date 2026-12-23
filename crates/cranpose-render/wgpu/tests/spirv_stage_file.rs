@@ -4,7 +4,7 @@
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use cranpose_render_common::graph::LayerNode;
@@ -15,9 +15,7 @@ use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawPrimitive, Rect, Strok
 
 use crate::{
     pipeline_cache_lifecycle::CacheFiles,
-    second_start_invariance::{
-        built_in_shape_and_blur_scene, device_with_driver_cache, wait_for_cache_file,
-    },
+    second_start_invariance::{built_in_shape_and_blur_scene, device_with_driver_cache},
     support,
 };
 
@@ -25,6 +23,7 @@ const SIZE: (u32, u32) = (340, 280);
 const HEADER_LEN: usize = 24;
 const STAGE_HEAD_LEN: usize = 41;
 const MAX_STAGES: usize = 256;
+const HELD_FOLDER_REFUSALS: u64 = 7;
 
 // A rounded card with a gradient, which the other scene of these tests lacks,
 // beside shapes that it has.
@@ -108,6 +107,13 @@ fn launch_until(scene: &LayerNode, before_exit: impl FnOnce()) -> Launch {
 
 fn stage_file(pipelines: &Path) -> PathBuf {
     pipelines.with_extension("spv.bin")
+}
+
+// Holds the folder of a cache file as another process does that writes there.
+fn lock_folder_of(file: &Path) -> File {
+    let folder = File::open(file.parent().expect("a folder")).expect("the folder");
+    folder.lock().expect("lock the folder");
+    folder
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -237,57 +243,46 @@ fn two_processes_keep_the_stages_of_both() {
     let files = CacheFiles::new();
     let theirs = stage_file(&files.select("theirs.bin"));
     launch(&built_in_shape_and_blur_scene());
-    let pipelines = files.select("shared.bin");
-    let shared = stage_file(&pipelines);
+    let shared = stage_file(&files.select("shared.bin"));
 
-    let folder = File::open(shared.parent().expect("a folder")).expect("the folder");
-    folder.lock().expect("lock the folder");
+    let clock = QuietClock::install();
+    let folder = lock_folder_of(&shared);
     launch_until(&page(), || {
-        // The launch writes its pipelines after it tried to write its stages.
-        wait_for_cache_file(&pipelines);
+        let (revision, _) = clock.wait_until_settled_quiet_wait();
+        clock.expire(revision);
+        clock.wait_until_refused(1);
         fs::rename(&theirs, &shared).expect("put the other process's file in place");
-        let others = stages_of(&shared).len();
         drop(folder);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while stages_of(&shared).len() == others {
-            assert!(Instant::now() < deadline, "the launch added no stage");
-            support::pause(Duration::from_millis(20));
-        }
+        clock.expire(revision);
+        clock.wait_until_persisted(revision);
     });
+    drop(clock);
 
     assert_eq!(launch(&page()).folded, 0, "this launch's stages are lost");
     let theirs = launch(&built_in_shape_and_blur_scene());
     assert_eq!(theirs.folded, 0, "the other process's stages are lost");
 }
 
-// The system can freeze a process while it holds the folder. The launch then
-// leaves the file alone until its next change or its end.
+// The system can freeze a process while it holds the folder. That process
+// writes nothing, so the launch keeps its stages after a few tries.
 #[test]
-fn a_launch_gives_up_on_a_folder_that_stays_held() {
+fn a_launch_writes_to_a_folder_that_stays_held() {
     let _lock = support::gpu_test_lock();
     if !keeps_stages() {
         return;
     }
     let clock = QuietClock::install();
     let files = CacheFiles::new();
-    let pipelines = files.select("held.bin");
-    let folder = File::open(pipelines.parent().expect("a folder")).expect("the folder");
-    folder.lock().expect("lock the folder");
+    let _folder = lock_folder_of(&files.select("held.bin"));
     launch_until(&page(), || {
         let (revision, _) = clock.wait_until_settled_quiet_wait();
+        for refused in 1..=HELD_FOLDER_REFUSALS {
+            clock.expire(revision);
+            clock.wait_until_refused(refused);
+        }
+        assert_eq!(clock.persisted_count(), 0, "the launch waited for nobody");
         clock.expire(revision);
         clock.wait_until_persisted(revision);
-        support::pause(Duration::from_millis(500));
-        let tries = clock.persisted_count();
-        support::pause(Duration::from_millis(500));
-        assert_eq!(
-            clock.persisted_count(),
-            tries,
-            "the launch still asks for the folder"
-        );
-        drop(folder);
     });
-    drop(clock);
-
-    assert_eq!(launch(&page()).folded, 0, "the stages are lost at the end");
+    assert_eq!(launch(&page()).folded, 0, "the stages are lost");
 }

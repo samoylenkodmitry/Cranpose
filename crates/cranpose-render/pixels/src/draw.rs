@@ -60,7 +60,10 @@ impl TextRaster {
 }
 
 fn is_blend_mode_supported(mode: BlendMode) -> bool {
-    matches!(mode, BlendMode::SrcOver | BlendMode::DstOut)
+    matches!(
+        mode,
+        BlendMode::SrcOver | BlendMode::Src | BlendMode::DstOut
+    )
 }
 
 fn snapped_anchor_origin(anchor: Point) -> Point {
@@ -718,59 +721,47 @@ fn opaque_bytes(src: [f32; 4]) -> [u8; 4] {
     [unit_byte(src[0]), unit_byte(src[1]), unit_byte(src[2]), 255]
 }
 
+// `src`, straight-alpha unit values, over `dst` where it covers `coverage` of
+// the pixel.
 pub(crate) fn blend_pixel(
     dst: &mut [u8; 4],
     src: [f32; 4],
+    coverage: f32,
     blend_mode: BlendMode,
     diagnostics: &RenderDiagnostics,
 ) {
-    let resolved_blend_mode = if is_blend_mode_supported(blend_mode) {
-        blend_mode
-    } else {
-        if diagnostics.claim_warning_once("pixels.unsupported-blend-mode") {
-            log::warn!(
-                "Pixels renderer currently supports BlendMode::SrcOver and BlendMode::DstOut; falling back to SrcOver for unsupported modes"
-            );
-        }
-        BlendMode::SrcOver
-    };
+    if !is_blend_mode_supported(blend_mode)
+        && diagnostics.claim_warning_once("pixels.unsupported-blend-mode")
+    {
+        log::warn!(
+            "Pixels renderer currently supports BlendMode::SrcOver, BlendMode::Src and BlendMode::DstOut; falling back to SrcOver for unsupported modes"
+        );
+    }
 
-    let src_alpha = src[3].clamp(0.0, 1.0);
-    if src_alpha <= 0.0 {
+    let painted = (src[3] * coverage).clamp(0.0, 1.0);
+    // The share of the source that lands on the pixel, and the share of the
+    // pixel it hides.
+    let (paint, hide) = match blend_mode {
+        BlendMode::DstOut => (0.0, painted),
+        BlendMode::Src => (painted, coverage),
+        _ => (painted, painted),
+    };
+    if hide <= 0.0 {
         return;
     }
     // An opaque source over anything is the source: the same bytes the
     // blend below works out, without reading the destination.
-    if src_alpha >= 1.0 && resolved_blend_mode != BlendMode::DstOut {
+    if paint >= 1.0 {
         *dst = opaque_bytes(src);
         return;
     }
-    let [dst_r, dst_g, dst_b, dst_a] = dst.map(|channel| UNIT[usize::from(channel)]);
-
-    let (out_r, out_g, out_b, out_a) = match resolved_blend_mode {
-        BlendMode::DstOut => {
-            let keep = 1.0 - src_alpha;
-            (dst_r * keep, dst_g * keep, dst_b * keep, dst_a * keep)
-        }
-        BlendMode::SrcOver => (
-            src[0].clamp(0.0, 1.0) * src_alpha + dst_r * (1.0 - src_alpha),
-            src[1].clamp(0.0, 1.0) * src_alpha + dst_g * (1.0 - src_alpha),
-            src[2].clamp(0.0, 1.0) * src_alpha + dst_b * (1.0 - src_alpha),
-            src_alpha + dst_a * (1.0 - src_alpha),
-        ),
-        _ => (
-            src[0].clamp(0.0, 1.0) * src_alpha + dst_r * (1.0 - src_alpha),
-            src[1].clamp(0.0, 1.0) * src_alpha + dst_g * (1.0 - src_alpha),
-            src[2].clamp(0.0, 1.0) * src_alpha + dst_b * (1.0 - src_alpha),
-            src_alpha + dst_a * (1.0 - src_alpha),
-        ),
-    };
-
+    let keep = 1.0 - hide;
+    let [dst_r, dst_g, dst_b, dst_a] = dst.map(|channel| UNIT[usize::from(channel)] * keep);
     *dst = [
-        unit_byte(out_r),
-        unit_byte(out_g),
-        unit_byte(out_b),
-        unit_byte(out_a),
+        unit_byte(src[0].clamp(0.0, 1.0) * paint + dst_r),
+        unit_byte(src[1].clamp(0.0, 1.0) * paint + dst_g),
+        unit_byte(src[2].clamp(0.0, 1.0) * paint + dst_b),
+        unit_byte(paint + dst_a),
     ];
 }
 

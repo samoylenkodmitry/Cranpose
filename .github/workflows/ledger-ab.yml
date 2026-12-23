@@ -139,8 +139,9 @@ jobs:
               echo "base $(cat "$ledger/bin/base.commit")"
               echo "head $(cat "$ledger/bin/head.commit")"
               echo "on $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1), $(valgrind --version), $(ldd --version | head -1)"
-              echo "The -present rows move by themselves, up to 0.05 calls and 125 copied bytes a frame."
+              echo "The -present rows move by themselves, up to 0.05 calls (shadows-present 1.25) and 125 copied bytes a frame."
               HOME="$LEDGER_HOME" scripts/perf/steady_ledger.sh --dir "$ledger" --rows "$ROWS" --ab-built
+              scripts/perf/text_sizes.sh "$ledger/bin"
           } | tee "$ledger/table.txt"
           { echo '```'; cat "$ledger/table.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
