@@ -1064,7 +1064,7 @@ impl GpuRenderer {
         drop(mapped);
         output_buffer.unmap();
 
-        self.convert_surface_pixels_to_rgba(&pixels)
+        Ok(pixels)
     }
 
     // Asks the buffers the submitted frame unmapped back for later frames.
@@ -1449,13 +1449,6 @@ impl GpuRenderer {
             &self.device,
             bytemuck::cast_slice(glyphs),
         )
-    }
-
-    fn convert_surface_pixels_to_rgba(&self, pixels: &[u8]) -> Result<Vec<u8>, String> {
-        if !pixels.len().is_multiple_of(4) {
-            return Err("Screenshot readback has an incomplete pixel".to_string());
-        }
-        Ok(pixels.to_vec())
     }
 }
 
