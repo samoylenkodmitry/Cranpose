@@ -20,15 +20,15 @@ pub(super) const NO_RUN: (i32, i32) = (0, 0);
 /// The pixels whose centres lie within `half` of `centre`, cut to
 /// `min..max`.
 fn run_within(centre: f32, half: f32, min: i32, max: i32) -> (i32, i32) {
-    let start = (whole::ceil(centre - half - 0.5) as i32).max(min);
-    let end = (whole::floor(centre + half - 0.5) as i32 + 1).min(max);
+    let start = whole::to_i32(whole::ceil(centre - half - 0.5)).max(min);
+    let end = (whole::to_i32(whole::floor(centre + half - 0.5)) + 1).min(max);
     (start, end)
 }
 
 /// `run` without the pixels whose centres lie in `from..=to`.
 fn runs_around(run: (i32, i32), from: f32, to: f32) -> RowRuns {
-    let first = whole::ceil(from - 0.5) as i32;
-    let last = whole::floor(to - 0.5) as i32;
+    let first = whole::to_i32(whole::ceil(from - 0.5));
+    let last = whole::to_i32(whole::floor(to - 0.5));
     if first > last {
         return [run, NO_RUN];
     }
@@ -211,8 +211,8 @@ pub(super) fn stroke_row_runs(
         (left, right) => {
             let from = centre_x - left.unwrap_or(0.0);
             let to = centre_x + right.unwrap_or(0.0);
-            let start = (whole::ceil(from - 0.5) as i32).max(min_x);
-            let end = (whole::floor(to - 0.5) as i32 + 1).min(max_x);
+            let start = whole::to_i32(whole::ceil(from - 0.5)).max(min_x);
+            let end = (whole::to_i32(whole::floor(to - 0.5)) + 1).min(max_x);
             (start, end)
         }
     };
@@ -393,8 +393,8 @@ impl RoundedFill {
     pub(super) fn corner_rows(&self, min_y: i32, max_y: i32) -> (i32, i32) {
         let above = self.top_left.centre_y.max(self.top_right.centre_y);
         let below = self.bottom_left.centre_y.min(self.bottom_right.centre_y);
-        let top = (whole::ceil(above) as i32).clamp(min_y, max_y);
-        let bottom = (whole::floor(below) as i32).clamp(top, max_y);
+        let top = whole::to_i32(whole::ceil(above)).clamp(min_y, max_y);
+        let bottom = whole::to_i32(whole::floor(below)).clamp(top, max_y);
         (top, bottom)
     }
 
@@ -437,8 +437,8 @@ impl RoundedFill {
         if y > self.bottom_right.centre_y {
             right = right.min(self.bottom_right.centre_x + self.bottom_right.half_chord(y));
         }
-        let start = (whole::ceil(left - 0.5) as i32).max(min_x);
-        let end = (whole::floor(right - 0.5) as i32 + 1).min(max_x);
+        let start = whole::to_i32(whole::ceil(left - 0.5)).max(min_x);
+        let end = (whole::to_i32(whole::floor(right - 0.5)) + 1).min(max_x);
         if start < end { (start, end) } else { NO_RUN }
     }
 }
