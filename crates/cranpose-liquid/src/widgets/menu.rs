@@ -53,6 +53,9 @@ pub struct LiquidMenuItem {
     /// rows describe their current state: "Sections. Unread messages on
     /// top."). Accordion rows draw a trailing chevron when present.
     pub subtitle: Option<String>,
+    /// Whether the row runs its action. A disabled row is gray, and a press
+    /// on it leaves the menu open.
+    pub enabled: bool,
 }
 
 impl LiquidMenuItem {
@@ -67,6 +70,7 @@ impl LiquidMenuItem {
             header: false,
             keeps_open: false,
             subtitle: None,
+            enabled: true,
         }
     }
 
@@ -107,6 +111,18 @@ impl LiquidMenuItem {
     pub fn keeps_open(mut self) -> Self {
         self.keeps_open = true;
         self
+    }
+
+    /// Returns the row enabled or disabled, as Compose's
+    /// `DropdownMenuItem(enabled = …)`.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    // Whether a pointer can choose the row.
+    pub(super) fn is_choosable(&self) -> bool {
+        self.enabled && !self.header
     }
 
     /// Gray descriptive second line under the label.
@@ -521,6 +537,7 @@ pub fn LiquidMenu(
     let visible = remember(|| mutableStateOf(false)).with(|s| *s);
     if expanded && !visible.get_non_reactive() {
         visible.set(true);
+        gesture.open_menu();
     }
     if !expanded && !visible.get() {
         return;
@@ -534,10 +551,7 @@ pub fn LiquidMenu(
         }
     });
     let on_dismiss: Rc<dyn Fn()> = Rc::new(on_dismiss);
-    let gesture_snapshot = gesture.snapshot();
-    let gesture_hover = (gesture_snapshot.active && gesture_snapshot.claimed)
-        .then(|| gesture.item_at(gesture_snapshot.position, &items))
-        .flatten();
+    let gesture_hover = gesture.hovered_item(&items);
     let dwell_gate = remember(|| {
         let runtime = cranpose_core::with_current_composer(|composer| composer.runtime_handle());
         Rc::new(RefCell::new(cranpose_animation::Animatable::new(
@@ -547,6 +561,8 @@ pub fn LiquidMenu(
     .with(Rc::clone);
     let dwell_row = remember(|| Rc::new(Cell::new(Option::<usize>::None))).with(Rc::clone);
     let dwell_fired = remember(|| Rc::new(Cell::new(Option::<usize>::None))).with(Rc::clone);
+    // The row that the rest of a held pointer already ran.
+    let dwelt = dwell_fired.get();
     {
         let hover_accordion = gesture_hover
             .filter(|index| items.get(*index).is_some_and(|entry| entry.item.keeps_open));
@@ -575,17 +591,15 @@ pub fn LiquidMenu(
             }
         }
     }
-    let handled_release = remember(|| Rc::new(Cell::new(0u64))).with(Rc::clone);
-    if let Some((sequence, point)) = gesture_snapshot.release {
-        if handled_release.get() != sequence {
-            handled_release.set(sequence);
-            if let Some(index) = gesture.item_at(point, &items) {
-                let keeps_open = items.get(index).is_some_and(|entry| entry.item.keeps_open);
-                let on_item = Rc::clone(&on_item);
-                let on_dismiss = Rc::clone(&on_dismiss);
-                SideEffect(move || commit_menu_row(index, keeps_open, &on_item, &on_dismiss));
+    if gesture.is_released() {
+        let (gesture, items) = (gesture.clone(), Rc::clone(&items));
+        let (on_item, on_dismiss) = (Rc::clone(&on_item), Rc::clone(&on_dismiss));
+        SideEffect(move || {
+            let chosen = gesture.take_released_item(&items);
+            if let Some(index) = chosen.filter(|_| expanded && chosen != dwelt) {
+                commit_menu_row(index, items[index].item.keeps_open, &on_item, &on_dismiss);
             }
-        }
+        });
     }
 
     let grow = cranpose_animation::animate_float_as_state_with_initial(
@@ -612,6 +626,7 @@ pub fn LiquidMenu(
     let reveal = reveal_anim.get().clamp(0.0, 1.0);
     if !expanded && appear < 0.02 {
         visible.set(false);
+        SideEffect(move || gesture.close_menu());
         return;
     }
 
@@ -797,9 +812,8 @@ pub fn LiquidMenu(
                     has_checks,
                     colors,
                     hovered,
+                    gesture: gesture.clone(),
                     gesture_hover,
-                    on_item: Rc::clone(&on_item),
-                    on_dismiss: Rc::clone(&on_dismiss),
                 });
                 let source_phase =
                     menu_absorbed_visual_phase(appear, menu_geometry_phase(motion, appear).path);
@@ -1044,19 +1058,70 @@ fn menu_header_row(item: &LiquidMenuItem, rows: &MenuRows) {
     });
 }
 
-/// What a screen reader reads for a menu row: its label, that it can be
-/// pressed, and whether it is the picked one when the menu carries checks.
-/// Without the last part a reader hears no difference between the picked row
-/// and the rest, because the check mark beside it is drawn, not spoken.
-fn menu_row_semantics(label: String, has_checks: bool, checked: bool) -> SemanticsSpec {
-    let spec = SemanticsSpec::new()
-        .content_description(label)
-        .role(SemanticsWidgetRole::MenuItem)
-        .clickable();
+// What a screen reader reads for a menu row: its label, that it can be
+// pressed or is disabled, and whether it is the picked one when the menu
+// carries checks. Without the last part a reader hears no difference between
+// the picked row and the rest, because the check mark beside it is drawn, not
+// spoken.
+fn menu_row_semantics(item: &LiquidMenuItem, has_checks: bool) -> SemanticsSpec {
+    let mut spec = SemanticsSpec::new()
+        .content_description(item.label.clone())
+        .role(SemanticsWidgetRole::MenuItem);
+    if item.enabled {
+        spec = spec.clickable();
+    }
+    spec.enabled = item.enabled;
     match has_checks {
-        true => spec.toggled(checked),
+        true => spec.toggled(item.checked),
         false => spec,
     }
+}
+
+// Feeds the menu's gesture with a pointer that goes down on a row. It slides
+// over the other rows as the pointer that opened the menu does. A pointer
+// that is up hovers over the row, `choice` when it can be chosen.
+async fn follow_row_pointer(
+    scope: PointerInputScope,
+    choice: Option<usize>,
+    gesture: LiquidMenuGesture,
+    hovered: MutableState<Option<usize>>,
+) {
+    scope
+        .await_pointer_event_scope(|events| async move {
+            let mut holder = Option::<PointerId>::None;
+            loop {
+                let event = events.await_pointer_event().await;
+                match event.kind {
+                    PointerEventKind::Down if holder.is_none() => {
+                        holder = Some(event.id);
+                        hovered.set(None);
+                        gesture.press_row(choice, event.global_position);
+                    }
+                    PointerEventKind::Move if holder == Some(event.id) => {
+                        gesture.move_to(event.global_position);
+                    }
+                    PointerEventKind::Up if holder == Some(event.id) => {
+                        holder = None;
+                        gesture.release(event.global_position);
+                    }
+                    PointerEventKind::Cancel if holder == Some(event.id) => {
+                        holder = None;
+                        gesture.cancel();
+                    }
+                    PointerEventKind::Enter | PointerEventKind::Move if holder.is_none() => {
+                        hovered.set(choice);
+                        continue;
+                    }
+                    PointerEventKind::Exit if hovered.get() == choice => {
+                        hovered.set(None);
+                        continue;
+                    }
+                    _ => continue,
+                }
+                event.consume();
+            }
+        })
+        .await;
 }
 
 // What every row of an open menu shares: its look, the row the pointer or
@@ -1066,9 +1131,8 @@ struct MenuRows {
     has_checks: bool,
     colors: crate::theme::LiquidColors,
     hovered: MutableState<Option<usize>>,
+    gesture: LiquidMenuGesture,
     gesture_hover: Option<usize>,
-    on_item: Rc<dyn Fn(usize)>,
-    on_dismiss: Rc<dyn Fn()>,
 }
 
 fn menu_item_row(
@@ -1079,59 +1143,31 @@ fn menu_item_row(
     rect_sink: Rc<Cell<Rect>>,
 ) {
     let (colors, hovered, has_checks) = (rows.colors, rows.hovered, rows.has_checks);
-    let color = if item.destructive {
+    let color = if !item.enabled {
+        colors.tertiary_label
+    } else if item.destructive {
         colors.destructive
     } else {
         colors.label
     };
-    let is_hovered = hovered.get() == Some(index) || rows.gesture_hover == Some(index);
+    let is_hovered = rows.gesture_hover.or(hovered.get()) == Some(index);
     let highlight = if colors.is_dark {
         Color::from_rgba_u8(120, 120, 128, 44)
     } else {
         Color::from_rgba_u8(120, 120, 128, 30)
     };
-    let row_label = item.label.clone();
     let checked = item.checked;
-    let keeps_open = item.keeps_open;
     let row = Modifier::empty()
         .fill_max_width()
         .height_in(42.0, f32::INFINITY)
         .report_window_rect(rect_sink)
-        .semantics_spec(menu_row_semantics(row_label, has_checks, checked))
-        .focusable()
-        .pointer_input(index, {
-            let on_item = Rc::clone(&rows.on_item);
-            let on_dismiss = Rc::clone(&rows.on_dismiss);
+        .semantics_spec(menu_row_semantics(item, has_checks));
+    let row = if item.enabled { row.focusable() } else { row };
+    let row = row
+        .pointer_input((index, item.enabled), {
+            let (gesture, enabled) = (rows.gesture.clone(), item.enabled);
             move |scope: PointerInputScope| {
-                let on_item = Rc::clone(&on_item);
-                let on_dismiss = Rc::clone(&on_dismiss);
-                async move {
-                    scope
-                        .await_pointer_event_scope(|await_scope| async move {
-                            loop {
-                                let event = await_scope.await_pointer_event().await;
-                                match event.kind {
-                                    PointerEventKind::Enter | PointerEventKind::Move => {
-                                        hovered.set(Some(index));
-                                    }
-                                    PointerEventKind::Exit if hovered.get() == Some(index) => {
-                                        hovered.set(None);
-                                    }
-                                    PointerEventKind::Down => {
-                                        hovered.set(Some(index));
-                                        event.consume();
-                                    }
-                                    PointerEventKind::Up => {
-                                        hovered.set(None);
-                                        commit_menu_row(index, keeps_open, &on_item, &on_dismiss);
-                                        event.consume();
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        })
-                        .await;
-                }
+                follow_row_pointer(scope, enabled.then_some(index), gesture.clone(), hovered)
             }
         })
         .draw_behind(move |scope| {

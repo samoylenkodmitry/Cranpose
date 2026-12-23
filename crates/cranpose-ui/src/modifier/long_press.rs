@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     hash::{Hash, Hasher},
     rc::{Rc, Weak},
+    time::Duration,
 };
 
 use cranpose_core::{NodeId, current_runtime_handle, internal::FrameCallbackRegistration};
@@ -15,7 +16,47 @@ use cranpose_ui_graphics::Point;
 use super::{Modifier, inspector_metadata};
 use crate::render_state::{AppContext, current_app_context};
 
+/// A step of the drag that a long press starts, with the pointer's place in
+/// the window. The steps are the callbacks of Compose's
+/// `detectDragGesturesAfterLongPress`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DragAfterLongPress {
+    /// The press rested for the long press time.
+    Start(Point),
+    /// The held pointer moved.
+    Drag(Point),
+    /// The pointer lifted.
+    End(Point),
+    /// The platform took the pointer away.
+    Cancel,
+}
+
+type OnDrag = Rc<dyn Fn(DragAfterLongPress)>;
+
 impl Modifier {
+    /// Calls `on_drag` when a press rests on this node for `long_press`
+    /// without moving, then for every move of the held pointer and for its
+    /// end, wherever the pointer goes. Compose's
+    /// `detectDragGesturesAfterLongPress`.
+    ///
+    /// The press then belongs to this node: the controls inside it see the
+    /// press cancelled and do not click when it ends. Of two such nodes, one
+    /// inside the other, the inner one takes the press. Say what the long
+    /// press does with [`Modifier::on_long_click`], for a screen reader.
+    pub fn drag_after_long_press(
+        self,
+        long_press: Duration,
+        on_drag: impl Fn(DragAfterLongPress) + 'static,
+    ) -> Self {
+        self.then(
+            Self::with_element(LongPressElement {
+                rest_nanos: long_press.as_nanos() as u64,
+                on_drag: Rc::new(on_drag),
+            })
+            .with_inspector_metadata(inspector_metadata("longPress", |_| {})),
+        )
+    }
+
     /// Calls `action` when a press rests on this node for the long press
     /// time without moving, and offers a screen reader the same action
     /// under `label`, as Compose's `combinedClickable(onLongClick)` does.
@@ -27,9 +68,13 @@ impl Modifier {
     pub fn on_long_press(self, label: impl Into<String>, action: impl Fn() + 'static) -> Self {
         let action: Rc<dyn Fn()> = Rc::new(action);
         let reader = Rc::clone(&action);
-        self.then(
-            Self::with_element(LongPressElement { action })
-                .with_inspector_metadata(inspector_metadata("longPress", |_| {})),
+        self.drag_after_long_press(
+            Duration::from_nanos(LONG_PRESS_TIMEOUT_NANOS),
+            move |step| {
+                if let DragAfterLongPress::Start(_) = step {
+                    action();
+                }
+            },
         )
         .on_long_click(label, move || {
             reader();
@@ -40,7 +85,8 @@ impl Modifier {
 
 #[derive(Clone)]
 struct LongPressElement {
-    action: Rc<dyn Fn()>,
+    rest_nanos: u64,
+    on_drag: OnDrag,
 }
 
 impl std::fmt::Debug for LongPressElement {
@@ -51,13 +97,14 @@ impl std::fmt::Debug for LongPressElement {
 
 impl PartialEq for LongPressElement {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.action, &other.action)
+        self.rest_nanos == other.rest_nanos && Rc::ptr_eq(&self.on_drag, &other.on_drag)
     }
 }
 
 impl Hash for LongPressElement {
     fn hash<H: Hasher>(&self, state: &mut H) {
         "longPress".hash(state);
+        self.rest_nanos.hash(state);
     }
 }
 
@@ -65,7 +112,7 @@ impl ModifierNodeElement for LongPressElement {
     type Node = LongPressNode;
 
     fn create(&self) -> Self::Node {
-        let press = Rc::new(Press::new(Rc::clone(&self.action)));
+        let press = Rc::new(Press::new(self.rest_nanos, Rc::clone(&self.on_drag)));
         let dispatch_press = Rc::clone(&press);
         LongPressNode {
             dispatch: Rc::new(move |event| Press::on_event(&dispatch_press, &event)),
@@ -75,7 +122,8 @@ impl ModifierNodeElement for LongPressElement {
     }
 
     fn update(&self, node: &mut Self::Node) {
-        *node.press.action.borrow_mut() = Rc::clone(&self.action);
+        node.press.rest_nanos.set(self.rest_nanos);
+        *node.press.on_drag.borrow_mut() = Rc::clone(&self.on_drag);
     }
 
     fn always_update(&self) -> bool {
@@ -87,16 +135,25 @@ impl ModifierNodeElement for LongPressElement {
     }
 }
 
-/// One held press and the frame timer that turns it into a long press.
+#[derive(Clone, Copy)]
+enum Phase {
+    // No press, or one that moved before it became a long press.
+    Idle,
+    // Down at `origin`. `since` is the first frame time after the press went
+    // down: frames and events keep different clocks.
+    Resting { origin: Point, since: Option<u64> },
+    // A long press. The claim that gives the press to this node cancels every
+    // handler in its path, this one included, and `claimed` says that this
+    // cancel is still to come.
+    Dragging { claimed: bool },
+}
+
+// One held press and the frame timer that turns it into a long press.
 struct Press {
-    action: RefCell<Rc<dyn Fn()>>,
+    rest_nanos: Cell<u64>,
+    on_drag: RefCell<OnDrag>,
     node: Cell<Option<NodeId>>,
-    /// Where the press went down, while it is held and still a press.
-    origin: Cell<Option<Point>>,
-    /// The first frame time after the press went down: frames and events
-    /// keep different clocks.
-    started_nanos: Cell<Option<u64>>,
-    fired: Cell<bool>,
+    phase: Cell<Phase>,
     // The pointer that holds the press: the first one that went down. The others pass by until
     // it lifts.
     holder: Cell<Option<PointerId>>,
@@ -105,13 +162,12 @@ struct Press {
 }
 
 impl Press {
-    fn new(action: Rc<dyn Fn()>) -> Self {
+    fn new(rest_nanos: u64, on_drag: OnDrag) -> Self {
         Self {
-            action: RefCell::new(action),
+            rest_nanos: Cell::new(rest_nanos),
+            on_drag: RefCell::new(on_drag),
             node: Cell::new(None),
-            origin: Cell::new(None),
-            started_nanos: Cell::new(None),
-            fired: Cell::new(false),
+            phase: Cell::new(Phase::Idle),
             holder: Cell::new(None),
             context: RefCell::new(Weak::new()),
             timer: RefCell::new(None),
@@ -122,27 +178,42 @@ impl Press {
         if press.holder.get().is_some_and(|held| held != event.id) {
             return;
         }
-        match event.kind {
-            PointerEventKind::Down if !event.is_consumed() => Self::begin(press, event),
-            PointerEventKind::Move if press.fired.get() => event.consume(),
-            PointerEventKind::Move => {
-                let moved = press.origin.get().is_some_and(|origin| {
-                    let to = event.global_position;
-                    (to.x - origin.x).hypot(to.y - origin.y) > DRAG_THRESHOLD
-                });
+        match (event.kind, press.phase.get()) {
+            (PointerEventKind::Down, _) if !event.is_consumed() => Self::begin(press, event),
+            (PointerEventKind::Move, Phase::Dragging { .. }) => {
+                event.consume();
+                press.tell(DragAfterLongPress::Drag(event.global_position));
+            }
+            (PointerEventKind::Move, Phase::Resting { origin, .. }) => {
+                let to = event.global_position;
+                let moved = (to.x - origin.x).hypot(to.y - origin.y) > DRAG_THRESHOLD;
                 if moved || event.is_consumed() {
                     press.end();
                 }
             }
-            PointerEventKind::Up => {
-                if press.fired.get() {
-                    event.consume();
-                }
+            (PointerEventKind::Up, phase) => {
                 press.end();
+                if let Phase::Dragging { .. } = phase {
+                    event.consume();
+                    press.tell(DragAfterLongPress::End(event.global_position));
+                }
             }
-            PointerEventKind::Cancel => press.end(),
+            (PointerEventKind::Cancel, Phase::Dragging { claimed: true }) => {
+                press.phase.set(Phase::Dragging { claimed: false });
+            }
+            (PointerEventKind::Cancel, phase) => {
+                press.end();
+                if let Phase::Dragging { .. } = phase {
+                    press.tell(DragAfterLongPress::Cancel);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn tell(&self, step: DragAfterLongPress) {
+        let on_drag = Rc::clone(&self.on_drag.borrow());
+        on_drag(step);
     }
 
     fn begin(press: &Rc<Self>, event: &PointerEvent) {
@@ -150,7 +221,10 @@ impl Press {
         let Some(runtime) = current_runtime_handle() else {
             return;
         };
-        press.origin.set(Some(event.global_position));
+        press.phase.set(Phase::Resting {
+            origin: event.global_position,
+            since: None,
+        });
         press.holder.set(Some(event.id));
         *press.context.borrow_mut() = current_app_context()
             .as_ref()
@@ -158,7 +232,7 @@ impl Press {
         Self::watch(press, &runtime);
     }
 
-    /// Checks on each frame whether the press has rested long enough.
+    // Checks on each frame whether the press has rested long enough.
     fn watch(press: &Rc<Self>, runtime: &cranpose_core::RuntimeHandle) {
         let weak = Rc::downgrade(press);
         let next = runtime.clone();
@@ -167,34 +241,48 @@ impl Press {
                 return;
             };
             press.timer.borrow_mut().take();
-            if press.origin.get().is_none() {
+            let Phase::Resting { origin, since } = press.phase.get() else {
                 return;
-            }
-            let started = press.started_nanos.get().unwrap_or(frame_nanos);
-            press.started_nanos.set(Some(started));
-            if frame_nanos.saturating_sub(started) < LONG_PRESS_TIMEOUT_NANOS {
+            };
+            let since = since.unwrap_or(frame_nanos);
+            press.phase.set(Phase::Resting {
+                origin,
+                since: Some(since),
+            });
+            let rested = frame_nanos.saturating_sub(since) >= press.rest_nanos.get();
+            if !rested || !press.claim() {
                 Self::watch(&press, &next);
                 return;
             }
-            press.fired.set(true);
-            if let (Some(context), Some(node), Some(holder)) = (
-                press.context.borrow().upgrade(),
-                press.node.get(),
-                press.holder.get(),
-            ) {
-                context.claim_pointer(node, holder);
-            }
-            let action = Rc::clone(&press.action.borrow());
-            action();
+            press.tell(DragAfterLongPress::Start(origin));
         });
         *press.timer.borrow_mut() = Some(registration);
     }
 
+    // Takes the rested press for this node. Returns false while another node
+    // claims a press in this frame: a node inside this one that took the
+    // same press cancels it here next.
+    fn claim(&self) -> bool {
+        let claimed = match (
+            self.context.borrow().upgrade(),
+            self.node.get(),
+            self.holder.get(),
+        ) {
+            (Some(context), Some(node), Some(holder)) => {
+                if !context.claim_pointer(node, holder) {
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        };
+        self.phase.set(Phase::Dragging { claimed });
+        true
+    }
+
     fn end(&self) {
         self.timer.borrow_mut().take();
-        self.origin.set(None);
-        self.started_nanos.set(None);
-        self.fired.set(false);
+        self.phase.set(Phase::Idle);
         self.holder.set(None);
     }
 }

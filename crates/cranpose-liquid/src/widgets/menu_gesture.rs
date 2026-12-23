@@ -15,32 +15,53 @@ use cranpose_ui_graphics::{Point, Rect};
 use super::menu::LiquidMenuEntry;
 
 const LONG_PRESS_MS: u64 = 500;
-const LONG_PRESS_SLOP: f32 = 12.0;
+const SLOP: f32 = 12.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct MenuGestureSnapshot {
-    pub(super) active: bool,
-    pub(super) claimed: bool,
-    pub(super) start: Point,
-    pub(super) position: Point,
-    pub(super) release: Option<(u64, Point)>,
+// Where the pointer of a menu gesture is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum MenuPointer {
+    #[default]
+    Up,
+    // Down on the trigger, with the menu still closed.
+    Pressed {
+        start: Point,
+        at: Point,
+    },
+    // Down with the menu open.
+    Held(Slide),
+    // Lifted, until the menu takes the release.
+    Released(Slide),
 }
 
-impl Default for MenuGestureSnapshot {
-    fn default() -> Self {
+// A held pointer's way over the rows of an open menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slide {
+    start: Point,
+    at: Point,
+    // Whether the pointer left the place where it started. It chooses the row
+    // below it from then on.
+    away: bool,
+    // The row it went down on, chosen until then. A pointer that opened the
+    // menu went down on none, so it runs nothing when it just lifts.
+    pressed_row: Option<usize>,
+}
+
+impl Slide {
+    fn to(self, at: Point) -> Self {
         Self {
-            active: false,
-            claimed: false,
-            start: Point::new(0.0, 0.0),
-            position: Point::new(0.0, 0.0),
-            release: None,
+            at,
+            away: self.away || past_slop(self.start, at),
+            ..self
         }
     }
 }
 
+fn past_slop(start: Point, at: Point) -> bool {
+    (at.x - start.x).hypot(at.y - start.y) > SLOP
+}
+
 struct LiquidMenuGestureInner {
-    snapshot: MutableState<MenuGestureSnapshot>,
-    next_release: Cell<u64>,
+    pointer: MutableState<MenuPointer>,
     item_rects: RefCell<Vec<Rc<Cell<Rect>>>>,
 }
 
@@ -62,21 +83,22 @@ impl LiquidMenuGesture {
     /// Whether a pointer currently owns this gesture (pressed on the
     /// trigger or sliding through the menu).
     pub fn is_pressed(&self) -> bool {
-        self.inner.snapshot.get().active
+        self.press_point().is_some()
     }
 
     /// The live pointer position while the gesture is active (window
     /// coordinates) — the trigger surface's touch-glow anchor.
     pub fn press_point(&self) -> Option<Point> {
-        let snapshot = self.inner.snapshot.get();
-        snapshot.active.then_some(snapshot.position)
+        match self.inner.pointer.get() {
+            MenuPointer::Pressed { at, .. } | MenuPointer::Held(Slide { at, .. }) => Some(at),
+            MenuPointer::Up | MenuPointer::Released(_) => None,
+        }
     }
 
     pub(super) fn new() -> Self {
         Self {
             inner: Rc::new(LiquidMenuGestureInner {
-                snapshot: mutableStateOf(MenuGestureSnapshot::default()),
-                next_release: Cell::new(0),
+                pointer: mutableStateOf(MenuPointer::default()),
                 item_rects: RefCell::new(Vec::new()),
             }),
         }
@@ -86,56 +108,91 @@ impl LiquidMenuGesture {
         Rc::as_ptr(&self.inner) as usize
     }
 
-    pub(super) fn begin(&self, point: Point) {
-        self.inner.snapshot.set(MenuGestureSnapshot {
-            active: true,
-            start: point,
-            position: point,
-            ..MenuGestureSnapshot::default()
+    fn set(&self, pointer: MenuPointer) {
+        self.inner.pointer.set(pointer);
+    }
+
+    fn press(&self, at: Point) {
+        self.set(MenuPointer::Pressed { start: at, at });
+    }
+
+    // The menu opens while the pointer is down at `at`.
+    pub(super) fn hold(&self, at: Point) {
+        self.press_row(None, at);
+    }
+
+    // The pointer goes down on the open menu, on `row` when it can be chosen.
+    pub(super) fn press_row(&self, row: Option<usize>, at: Point) {
+        self.set(MenuPointer::Held(Slide {
+            start: at,
+            at,
+            away: false,
+            pressed_row: row,
+        }));
+    }
+
+    pub(super) fn move_to(&self, at: Point) {
+        match self.inner.pointer.get() {
+            MenuPointer::Pressed { start, .. } => self.set(MenuPointer::Pressed { start, at }),
+            MenuPointer::Held(slide) => self.set(MenuPointer::Held(slide.to(at))),
+            MenuPointer::Up | MenuPointer::Released(_) => {}
+        }
+    }
+
+    pub(super) fn release(&self, at: Point) {
+        self.set(match self.inner.pointer.get() {
+            MenuPointer::Held(slide) => MenuPointer::Released(slide.to(at)),
+            _ => MenuPointer::Up,
         });
     }
 
-    pub(super) fn move_to(&self, point: Point) {
-        let mut snapshot = self.inner.snapshot.get();
-        if snapshot.active {
-            snapshot.position = point;
-            self.inner.snapshot.set(snapshot);
-        }
-    }
-
-    pub(super) fn claim(&self) {
-        let mut snapshot = self.inner.snapshot.get();
-        if snapshot.active && !snapshot.claimed {
-            snapshot.claimed = true;
-            self.inner.snapshot.set(snapshot);
-        }
-    }
-
-    pub(super) fn release(&self, point: Point) {
-        let mut snapshot = self.inner.snapshot.get();
-        if !snapshot.active {
-            return;
-        }
-        snapshot.position = point;
-        snapshot.active = false;
-        if snapshot.claimed {
-            let sequence = self.inner.next_release.get().wrapping_add(1);
-            self.inner.next_release.set(sequence);
-            snapshot.release = Some((sequence, point));
-        }
-        self.inner.snapshot.set(snapshot);
-    }
-
     pub(super) fn cancel(&self) {
-        let mut snapshot = self.inner.snapshot.get();
-        snapshot.active = false;
-        snapshot.claimed = false;
-        snapshot.release = None;
-        self.inner.snapshot.set(snapshot);
+        self.set(MenuPointer::Up);
     }
 
-    pub(super) fn snapshot(&self) -> MenuGestureSnapshot {
-        self.inner.snapshot.get()
+    // Drops what an earlier menu left: a release that it did not take and the
+    // places of its rows.
+    pub(super) fn open_menu(&self) {
+        if let MenuPointer::Released(_) = self.inner.pointer.get_non_reactive() {
+            self.set(MenuPointer::Up);
+        }
+        self.inner.item_rects.borrow_mut().clear();
+    }
+
+    // Lets go of a pointer still held when the menu is gone.
+    pub(super) fn close_menu(&self) {
+        if let MenuPointer::Held(_) = self.inner.pointer.get_non_reactive() {
+            self.set(MenuPointer::Up);
+        }
+    }
+
+    // The row a held pointer chooses.
+    pub(super) fn hovered_item(&self, items: &[LiquidMenuEntry]) -> Option<usize> {
+        match self.inner.pointer.get() {
+            MenuPointer::Held(slide) => self.choice(slide, items),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_released(&self) -> bool {
+        matches!(self.inner.pointer.get(), MenuPointer::Released(_))
+    }
+
+    // The row chosen by the lift. A release is taken once.
+    pub(super) fn take_released_item(&self, items: &[LiquidMenuEntry]) -> Option<usize> {
+        let MenuPointer::Released(slide) = self.inner.pointer.get() else {
+            return None;
+        };
+        self.set(MenuPointer::Up);
+        self.choice(slide, items)
+    }
+
+    fn choice(&self, slide: Slide, items: &[LiquidMenuEntry]) -> Option<usize> {
+        if slide.away {
+            self.item_at(slide.at, items)
+        } else {
+            slide.pressed_row
+        }
     }
 
     pub(super) fn item_rect(&self, index: usize) -> Rc<Cell<Rect>> {
@@ -151,7 +208,7 @@ impl LiquidMenuGesture {
         Rc::clone(&rects[index])
     }
 
-    pub(super) fn item_at(&self, point: Point, items: &[LiquidMenuEntry]) -> Option<usize> {
+    fn item_at(&self, point: Point, items: &[LiquidMenuEntry]) -> Option<usize> {
         self.inner
             .item_rects
             .borrow()
@@ -159,7 +216,7 @@ impl LiquidMenuGesture {
             .enumerate()
             .take(items.len())
             .find_map(|(index, rect)| {
-                (!items[index].item.header && rect.get().contains(point.x, point.y))
+                (items[index].item.is_choosable() && rect.get().contains(point.x, point.y))
                     .then_some(index)
             })
     }
@@ -197,10 +254,11 @@ pub(super) fn trigger_input(
         Rc::new(RefCell::new(Animatable::new(0.0, runtime)))
     })
     .with(Rc::clone);
-    let snapshot = gesture.snapshot();
     let gate_progress = gate.borrow().state().value();
-    if gate_progress >= 1.0 && snapshot.active && !snapshot.claimed {
-        gesture.claim();
+    if gate_progress >= 1.0
+        && let MenuPointer::Pressed { at, .. } = gesture.inner.pointer.get()
+    {
+        gesture.hold(at);
         let on_open = Rc::clone(&on_open);
         SideEffect(move || on_open());
     }
@@ -237,7 +295,7 @@ impl Trigger {
                         PointerEventKind::Down if holder.is_none() => {
                             holder = Some(event.id);
                             moved = false;
-                            self.gesture.begin(event.global_position);
+                            self.gesture.press(event.global_position);
                             press = self.interaction.map(|source| source.press(event.position));
                             let mut timer = self.gate.borrow_mut();
                             timer.snapTo(0.0);
@@ -248,25 +306,25 @@ impl Trigger {
                         }
                         PointerEventKind::Move if holder == Some(event.id) => {
                             self.gesture.move_to(event.global_position);
-                            let state = self.gesture.snapshot();
-                            let dx = event.global_position.x - state.start.x;
-                            let dy = event.global_position.y - state.start.y;
-                            if !state.claimed && dx.hypot(dy) > LONG_PRESS_SLOP {
+                            if let MenuPointer::Pressed { start, at } =
+                                self.gesture.inner.pointer.get()
+                                && past_slop(start, at)
+                            {
                                 moved = true;
                                 self.gate.borrow_mut().snapTo(0.0);
                             }
                         }
                         PointerEventKind::Up if holder == Some(event.id) => {
                             holder = None;
-                            let claimed = self.gesture.snapshot().claimed;
+                            let tapped = !moved
+                                && matches!(
+                                    self.gesture.inner.pointer.get(),
+                                    MenuPointer::Pressed { .. }
+                                );
                             self.gate.borrow_mut().snapTo(0.0);
-                            if claimed {
-                                self.gesture.release(event.global_position);
-                            } else {
-                                self.gesture.cancel();
-                                if !moved {
-                                    (self.on_open)();
-                                }
+                            self.gesture.release(event.global_position);
+                            if tapped {
+                                (self.on_open)();
                             }
                             if let (Some(source), Some(press)) = (self.interaction, press.take()) {
                                 source.release(press);

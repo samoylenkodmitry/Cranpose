@@ -1,7 +1,9 @@
 use std::{
+    cell::Cell,
     fmt,
     hash::{Hash, Hasher},
     rc::Rc,
+    time::Duration,
 };
 
 use cranpose_animation::{
@@ -17,15 +19,16 @@ use cranpose_foundation::{
 };
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Key, KeyEvent, KeyEventType, Modifier, PointerButton, PointerButtons, PointerEvent,
-    PointerEventKind, Rect, Size,
+    DragAfterLongPress, Key, KeyEvent, KeyEventType, Modifier, PointerButton, PointerButtons,
+    PointerEvent, PointerEventKind, Rect, Size,
     widgets::{Box, BoxSpec, Popup},
 };
 use cranpose_ui_graphics::{Brush, Color, Dp, GraphicsLayer, Point, Shadow};
 
 use super::{
-    LiquidMenu, LiquidMenuPlacement, LiquidMenuScope, LiquidMenuSpec, alert_dialog::modal_dim,
-    menu_placement::MenuArea, rememberLiquidMenuGesture,
+    LiquidMenu, LiquidMenuGesture, LiquidMenuPlacement, LiquidMenuScope, LiquidMenuSpec,
+    alert_dialog::modal_dim, menu_placement::MenuArea,
+    rememberLiquidMenuGesture,
 };
 use crate::material::LiquidShape;
 
@@ -35,6 +38,10 @@ use crate::material::LiquidShape;
 // preview keeps 16 points inside the safe area. The menu sits 16 points
 // below it, or above it when no room is left below. A custom preview keeps
 // its own size and rounds its corners by 32 points.
+//
+// Native presents the menu 750 ms after the touch goes down: in four
+// recordings its main thread stops to do so 735 to 757 ms after it.
+const LONG_PRESS: Duration = Duration::from_millis(750);
 const LIFT_SCALE: f32 = 1.15;
 const MENU_GAP: f32 = 16.0;
 const PREVIEW_RADIUS: f32 = 32.0;
@@ -48,16 +55,19 @@ const CLOSE_MS: u64 = 260;
 
 /// A region whose long press lifts `content` above the dimmed screen at
 /// 1.15 times its size and opens a menu of `actions` beside it. A tap on an
-/// action runs it and closes the menu; a tap anywhere else closes it.
+/// action runs it and closes the menu; a tap anywhere else closes it. The
+/// press that opened the menu can slide onto an action instead, and lifting
+/// there runs it.
 /// `shape` is the outline of the content, which the shadow of the lifted
 /// content follows. Readers open the menu through the action named
 /// `reader_label`. The lifted content is the content itself, moved, so it
 /// keeps its state.
 ///
 /// With a mouse and a keyboard, a secondary click opens the menu at the
-/// pointer, and the menu key or Shift+F10 opens it below the content while
-/// focus is inside it; the content stays in place. The open menu is a modal
-/// dialog: it takes focus, readers see only it, and Escape closes it.
+/// pointer, and a drag of the held button chooses an action too. The menu
+/// key or Shift+F10 opens it below the content while focus is inside it. The
+/// content stays in place both times. The open menu is a modal dialog: it
+/// takes focus, readers see only it, and Escape closes it.
 ///
 /// SwiftUI's `contextMenu(menuItems:)` and UIKit's
 /// `UIContextMenuInteraction`.
@@ -139,18 +149,32 @@ enum Opened {
     At(Point),
 }
 
-// The states of one context menu: whether it is open, and where it shows,
-// which outlasts the menu by its closing motion.
-#[derive(Clone, Copy)]
+// The states of one context menu: whether it is open, where it shows, which
+// outlasts the menu by its closing motion, and the pointer that opened it.
+#[derive(Clone)]
 struct MenuStates {
     open: MutableState<bool>,
     shown: MutableState<Option<Opened>>,
+    gesture: LiquidMenuGesture,
 }
 
 impl MenuStates {
-    fn open(self, opened: Opened) {
+    fn open(&self, opened: Opened) {
         self.shown.set(Some(opened));
         self.open.set(true);
+    }
+
+    // Follows the press that opened the menu over its rows.
+    fn on_drag(&self, step: DragAfterLongPress, source: MutableState<Rect>) {
+        match step {
+            DragAfterLongPress::Start(at) => {
+                self.gesture.hold(at);
+                self.open(Opened::Lifted(source.get_non_reactive()));
+            }
+            DragAfterLongPress::Drag(to) => self.gesture.move_to(to),
+            DragAfterLongPress::End(at) => self.gesture.release(at),
+            DragAfterLongPress::Cancel => self.gesture.cancel(),
+        }
     }
 }
 
@@ -162,7 +186,7 @@ fn starts_with_secondary_press(event: &PointerEvent) -> bool {
         && event.buttons == PointerButtons::NONE.with(PointerButton::Secondary)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SecondaryPressElement {
     states: MenuStates,
 }
@@ -186,11 +210,23 @@ impl Hash for SecondaryPressElement {
 }
 
 fn secondary_press_dispatch(states: MenuStates) -> Rc<dyn Fn(PointerEvent)> {
+    let held = Cell::new(false);
     Rc::new(move |event: PointerEvent| {
-        if starts_with_secondary_press(&event) && !event.is_consumed() {
-            event.consume();
-            states.open(Opened::At(event.global_position));
+        let at = event.global_position;
+        match event.kind {
+            _ if starts_with_secondary_press(&event) && !event.is_consumed() => {
+                held.set(true);
+                states.gesture.hold(at);
+                states.open(Opened::At(at));
+            }
+            PointerEventKind::Move if held.get() => states.gesture.move_to(at),
+            PointerEventKind::ButtonUp(PointerButton::Secondary) if held.take() => {
+                states.gesture.release(at);
+            }
+            PointerEventKind::Cancel if held.take() => states.gesture.cancel(),
+            _ => return,
         }
+        event.consume();
     })
 }
 
@@ -204,13 +240,13 @@ impl ModifierNodeElement for SecondaryPressElement {
 
     fn create(&self) -> Self::Node {
         SecondaryPressNode {
-            dispatch: secondary_press_dispatch(self.states),
+            dispatch: secondary_press_dispatch(self.states.clone()),
             node_state: NodeState::new(),
         }
     }
 
     fn update(&self, node: &mut Self::Node) {
-        node.dispatch = secondary_press_dispatch(self.states);
+        node.dispatch = secondary_press_dispatch(self.states.clone());
     }
 
     fn capabilities(&self) -> NodeCapabilities {
@@ -243,20 +279,21 @@ impl PointerInputNode for SecondaryPressNode {
 // and browsers do, on every platform with a mouse or a keyboard. An inner
 // region's menu takes the click first.
 fn secondary_click_and_menu_key(states: MenuStates, source: MutableState<Rect>) -> Modifier {
-    Modifier::with_element(SecondaryPressElement { states }).on_key_event(
-        move |event: &KeyEvent| {
-            let menu_key = match event.key() {
-                Key::Menu => true,
-                Key::F10 => event.is_shift_pressed(),
-                _ => false,
-            };
-            if event.type_() != KeyEventType::KeyDown || !menu_key {
-                return false;
-            }
-            states.open(Opened::Below(source.get_non_reactive()));
-            true
-        },
-    )
+    let secondary_press = SecondaryPressElement {
+        states: states.clone(),
+    };
+    Modifier::with_element(secondary_press).on_key_event(move |event: &KeyEvent| {
+        let menu_key = match event.key() {
+            Key::Menu => true,
+            Key::F10 => event.is_shift_pressed(),
+            _ => false,
+        };
+        if event.type_() != KeyEventType::KeyDown || !menu_key {
+            return false;
+        }
+        states.open(Opened::Below(source.get_non_reactive()));
+        true
+    })
 }
 
 #[composable(no_skip)]
@@ -267,21 +304,26 @@ fn ContextMenuBody(
     lift: Lift,
     content: MovableContent,
 ) {
+    let gesture = rememberLiquidMenuGesture();
     let states = remember(|| MenuStates {
         open: mutableStateOf(false),
         shown: mutableStateOf(None),
+        gesture: gesture.clone(),
     })
-    .with(|states| *states);
+    .with(Clone::clone);
     // Read only when the menu opens, so a scroll does not compose the region.
     let source = rememberMutableStateOf(|| Rect::EMPTY);
     let preview_size = rememberMutableStateOf(|| Size::ZERO);
     let desktop_triggers =
-        remember(|| secondary_click_and_menu_key(states, source)).with(Clone::clone);
+        remember(|| secondary_click_and_menu_key(states.clone(), source)).with(Clone::clone);
     let shown = states.shown.get();
+    let (pressed, read) = (states.clone(), states.clone());
     let wrapper = modifier
         .report_window_rect_state(source)
-        .on_long_press(reader_label, move || {
-            states.open(Opened::Lifted(source.get_non_reactive()));
+        .drag_after_long_press(LONG_PRESS, move |step| pressed.on_drag(step, source))
+        .on_long_click(reader_label, move || {
+            read.open(Opened::Lifted(source.get_non_reactive()));
+            true
         })
         .then(desktop_triggers);
     // While a lifted menu shows, the place the content leaves keeps its
@@ -306,7 +348,7 @@ fn ContextMenuBody(
         return;
     };
     let open = states.open;
-    let progress = rememberMenuMotion(states);
+    let progress = rememberMenuMotion(&states);
     let (anchor, placement) = match opened {
         Opened::Lifted(held) => {
             let target = lift_target(&lift, held, preview_size.get());
@@ -324,7 +366,6 @@ fn ContextMenuBody(
             LiquidMenuPlacement::AtPoint,
         ),
     };
-    let gesture = rememberLiquidMenuGesture();
     let spec = LiquidMenuSpec::default().placement(placement);
     LiquidMenu(
         open.get(),
@@ -341,8 +382,8 @@ fn ContextMenuBody(
 // menu leaves the screen once its close, and a lifted preview's return,
 // ended.
 #[composable(no_skip)]
-fn rememberMenuMotion(states: MenuStates) -> State<f32> {
-    let open = states.open;
+fn rememberMenuMotion(states: &MenuStates) -> State<f32> {
+    let (open, shown) = (states.open, states.shown);
     let progress = animate_float_as_state_with_initial(
         0.0,
         if open.get() { 1.0 } else { 0.0 },
@@ -356,7 +397,7 @@ fn rememberMenuMotion(states: MenuStates) -> State<f32> {
     let returned = derivedStateOf(move || !open.get() && progress.get() <= 0.0).get();
     SideEffect(move || {
         if returned {
-            states.shown.set(None);
+            shown.set(None);
         }
     });
     progress
