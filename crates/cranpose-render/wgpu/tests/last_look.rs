@@ -10,7 +10,7 @@ use cranpose_render_common::{
 use cranpose_render_wgpu::CapturedFrame;
 use cranpose_ui_graphics::{
     Color, GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect, RuntimeShader,
-    ShaderPlaceholder,
+    ShaderPlaceholder, SubstrateSpec,
 };
 
 use crate::{shared_test_support, support};
@@ -198,4 +198,21 @@ fn a_glass_never_draws_with_the_last_program_of_its_neighbor() {
     assert_eq!(color_in(&frame, PANE), REST);
     assert_eq!(color_in(&frame, OTHER_PANE), TINT);
     assert_lands_on(&mut renderer, &after, OTHER_PANE, RAISED);
+}
+
+/// A program finds each blurred copy of the backdrop by its place in the
+/// substrates of its shader, so a look that brings one takes no older program.
+#[test]
+fn a_glass_takes_no_program_that_reads_other_substrates() {
+    let tag = "brings a substrate";
+    let before = page(&[(1, PANE, glass(tag, AT_REST))]);
+    let mut blurred = glass(tag, PRESSED);
+    let RenderEffect::Shader { shader } = &mut blurred else {
+        panic!("one shader draws the glass");
+    };
+    std::sync::Arc::make_mut(shader).set_substrates(&[SubstrateSpec::Blur { radius_px: 4.0 }]);
+    let after = page(&[(1, PANE, blurred)]);
+    let (mut renderer, frame) = first_frame_after(&before, &after);
+    assert_eq!(color_in(&frame, PANE), TINT);
+    assert_lands_on(&mut renderer, &after, PANE, RAISED);
 }

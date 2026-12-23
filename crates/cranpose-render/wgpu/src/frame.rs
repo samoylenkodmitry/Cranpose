@@ -25,9 +25,9 @@ use crate::{
         ResolvedCompositeKind, SegmentLayout, SourceContent,
     },
     effect_renderer::{
-        BlurRegion, BlurSpec, CompositeSampleMode, EffectReads, EffectScratchTargetProvider,
-        EffectTarget, RoundedCompositeMask, SubstrateAverage, SubstrateRegion, SubstrateRegions,
-        blur_scratch_size, substrate_scratch_size,
+        BlurInput, BlurRegion, BlurSpec, CompositeSampleMode, EffectReads,
+        EffectScratchTargetProvider, EffectTarget, RoundedCompositeMask, SubstrateAverage,
+        SubstrateRegion, SubstrateRegions, blur_scratch_size,
     },
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
@@ -1363,6 +1363,7 @@ fn stage_blur_regions(
             dest: scratch,
             blur: *blur,
             read: member_read_texels(&items[index], placement, scale),
+            input: BlurInput::shared_with(view.substrates(index).iter().map(|s| s.spec)),
         });
     }
     Ok(())
@@ -1387,11 +1388,11 @@ fn mean_source_region(item: &PendingBackdrop<'_>, placement: AtlasPlacement) -> 
 }
 
 fn stage_substrate_regions(
-    members: &[(usize, AtlasPlacement)],
     items: &[PendingBackdrop<'_>],
     view: &AtlasView<'_>,
     scale: f32,
     ablate: bool,
+    blurred: &[Option<TexelRect>],
     sinks: SideRegionSinks<'_>,
     member_regions: &mut Vec<SubstrateRegions>,
 ) -> Result<(), String> {
@@ -1402,10 +1403,11 @@ fn stage_substrate_regions(
         average_slots,
         keep_in_result,
     } = sinks;
-    member_regions.resize(members.len(), [None; MAX_SUBSTRATES]);
-    for (member, (index, placement)) in members.iter().enumerate() {
+    member_regions.resize(view.members.len(), [None; MAX_SUBSTRATES]);
+    for (member, (index, placement)) in view.members.iter().enumerate() {
         let (source_width, source_height) = items[*index].capture_rect.pixel_size();
         let source = (placement.x, placement.y, source_width, source_height);
+        let mut averaged_slot = blurred[member];
         for (order, planned) in view.substrates(*index).iter().enumerate() {
             if ablate {
                 member_regions[member][order] = Some(region_tuple(source));
@@ -1441,13 +1443,22 @@ fn stage_substrate_regions(
                     });
                     average_slots.push(slot);
                 }
-                SubstrateSpec::Blur { radius_px } => {
+                SubstrateSpec::Blur { radius_px } | SubstrateSpec::WideBlur { radius_px } => {
+                    let input = match (planned.spec, averaged_slot) {
+                        (SubstrateSpec::WideBlur { .. }, Some(slot)) => BlurInput::AverageOf(slot),
+                        (_, Some(_)) => BlurInput::Source,
+                        (_, None) => {
+                            BlurInput::shared_with(view.substrates(*index).iter().map(|s| s.spec))
+                        }
+                    };
+                    averaged_slot.get_or_insert(scratch);
                     regions.push(BlurRegion {
                         source,
                         scratch,
-                        dest: scratch,
+                        dest: (scratch.0, scratch.1, width, height),
                         blur: BlurSpec::uniform(radius_px, TileMode::Clamp),
                         read,
+                        input,
                     });
                     region_slots.push(slot);
                 }
@@ -1478,7 +1489,7 @@ fn direct_side_slots(
     if direct {
         for (region, slot) in regions.iter_mut().zip(region_slots) {
             let [x, y] = slot.expect("every blur region has its atlas slot");
-            region.dest = (x, y, region.scratch.2, region.scratch.3);
+            region.dest = (x, y, region.dest.2, region.dest.3);
         }
         for (mean, slot) in averaged.iter_mut().zip(average_slots) {
             let [x, y] = slot.expect("every mean has its atlas slot");
@@ -1504,7 +1515,7 @@ fn record_side_result_copies(
                 source_origin: [region.scratch.0, region.scratch.1],
                 dest: atlas,
                 dest_origin: *dest_origin,
-                size: [region.scratch.2, region.scratch.3],
+                size: [region.dest.2, region.dest.3],
             });
         }
     }
@@ -1527,18 +1538,6 @@ fn record_side_result_copies(
 
 fn region_tuple((x, y, width, height): TexelRect) -> (f32, f32, f32, f32) {
     (x as f32, y as f32, width as f32, height as f32)
-}
-
-/// The texels a substrate of a capture occupies: a block average keeps one
-/// texel per block, a blur its scratch size.
-fn substrate_size(spec: SubstrateSpec, (width, height): (u32, u32)) -> (u32, u32) {
-    match spec {
-        SubstrateSpec::Mean => (1, 1),
-        SubstrateSpec::Average { block } => {
-            (width.div_ceil(block).max(1), height.div_ceil(block).max(1))
-        }
-        SubstrateSpec::Blur { radius_px } => substrate_scratch_size(radius_px, width, height),
-    }
 }
 
 /// A substrate a stage packs for one of its shader members: its size, and

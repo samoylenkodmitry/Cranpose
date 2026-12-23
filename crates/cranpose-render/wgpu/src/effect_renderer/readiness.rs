@@ -5,12 +5,12 @@
 use cranpose_ui_graphics::{BlendMode, RenderEffect, SubstrateSpec, TileMode};
 
 use super::{
-    BLUR_TILE_MODES, CompositeSampleMode, CompositeVariant, EffectRenderer, RoundedCompositeMask,
-    blur_block,
+    BLUR_TILE_MODES, CaptureSubstrates, CompositeSampleMode, CompositeVariant, EffectRenderer,
+    RoundedCompositeMask,
+    blur_draw::blur_block,
     blur_pipelines::BlurPipeline,
     blur_scratch_size,
     composite::{CompositeMask, unmasked_nearest},
-    substrate_scratch_size,
 };
 use crate::{
     pending_pipelines::{PendingKind, PendingPipeline},
@@ -78,8 +78,11 @@ impl EffectRenderer {
                     }
                     None => true,
                 };
-                for &substrate in shader.substrates() {
-                    ready &= self.substrate_ready(device, substrate, source_size, missing);
+                for (spec, sizes) in
+                    CaptureSubstrates::new(shader.substrates(), None, source_size).iter()
+                {
+                    ready &=
+                        self.substrate_ready(device, spec, source_size, sizes.scratch, missing);
                 }
                 ready
             }
@@ -182,6 +185,7 @@ impl EffectRenderer {
         device: &wgpu::Device,
         spec: SubstrateSpec,
         source_size: (u32, u32),
+        scratch: (u32, u32),
         missing: &mut impl FnMut(PendingPipeline),
     ) -> bool {
         let clamp = 0;
@@ -198,10 +202,12 @@ impl EffectRenderer {
                         missing,
                     )
             }
-            SubstrateSpec::Blur { radius_px } => {
-                let (width, height) = source_size;
-                let scratch = substrate_scratch_size(radius_px, width, height);
+            SubstrateSpec::Blur { .. } => {
                 self.blur_pipelines_ready(device, clamp, source_size, scratch, missing)
+            }
+            SubstrateSpec::WideBlur { .. } => {
+                let kernel = BlurPipeline::Kernel { tile_mode: clamp };
+                self.blur_pipeline_ready(device, kernel, missing)
             }
         }
     }

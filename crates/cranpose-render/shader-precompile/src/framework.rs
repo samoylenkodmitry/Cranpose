@@ -3,11 +3,11 @@
 
 use cranpose_ui_graphics::{
     FxHashSet, GLASS_ACTIVITY_UNIFORM, GLASS_ADAPTIVE_FROST_UNIFORM, GLASS_BLUR_RADIUS_UNIFORM,
-    GLASS_DISPERSION_UNIFORM, GLASS_PANE_BLEND_UNIFORM, GLASS_RIM_STYLE_UNIFORM,
-    GLASS_TAIL_UNIFORM, GRADIENT_BLUR_WGSL, GRADIENT_CUT_MASK_WGSL, GRADIENT_FADE_DST_OUT_WGSL,
-    LIQUID_CONTROL_CONTENT_WGSL, LIQUID_FLOATING_LIGHTING_WGSL, LIQUID_GLASS_WGSL,
-    LIQUID_TAB_LIGHTING_WGSL, LIQUID_VIBRANCY_WGSL, ROUNDED_ALPHA_MASK_WGSL, RuntimeShader,
-    framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL, runtime_shader_source_hash,
+    GLASS_DISPERSION_UNIFORM, GLASS_PANE_BLEND_UNIFORM, GLASS_PANE_STILL_UNIFORM,
+    GLASS_RIM_STYLE_UNIFORM, GLASS_TAIL_UNIFORM, GRADIENT_BLUR_WGSL, GRADIENT_CUT_MASK_WGSL,
+    GRADIENT_FADE_DST_OUT_WGSL, LIQUID_CONTROL_CONTENT_WGSL, LIQUID_FLOATING_LIGHTING_WGSL,
+    LIQUID_GLASS_WGSL, LIQUID_TAB_LIGHTING_WGSL, LIQUID_VIBRANCY_WGSL, ROUNDED_ALPHA_MASK_WGSL,
+    RuntimeShader, framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL, runtime_shader_source_hash,
     specialize_liquid_glass,
 };
 
@@ -68,6 +68,9 @@ fn add_liquid_glass_presets(bundle: &mut RuntimeShaderBundle, seen: &mut FxHashS
 
     push_glass_preset(bundle, seen, "liquid_glass_popover", |shader| {
         shader.set_float(GLASS_TAIL_UNIFORM, 12.0);
+    });
+    push_glass_preset(bundle, seen, "liquid_glass_panel", |shader| {
+        shader.set_float(GLASS_PANE_STILL_UNIFORM, 1.0);
     });
 
     add_folded_liquid_glass_presets(bundle, seen);

@@ -7,6 +7,8 @@ use cranpose_ui_graphics::DrawPlacement;
 pub(crate) mod device;
 #[path = "support/heavy_page.rs"]
 pub(crate) mod heavy_page;
+#[path = "support/page_pair.rs"]
+pub(crate) mod page_pair;
 
 use std::{
     ops::{Deref, DerefMut},

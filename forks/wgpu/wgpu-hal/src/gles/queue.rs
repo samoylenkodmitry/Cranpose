@@ -1713,7 +1713,8 @@ impl crate::Queue for super::Queue {
             // at a later frame's first use, each would wait for the frames
             // sent before it: 12-43 ms in an early frame of the gauntlet in
             // Chrome on a Mate 20 X, for the one program its first frame
-            // did not draw with.
+            // did not draw with. A link left to the caller stays unread: it
+            // may have been sent after the ones read here.
             if shared.unread_links.load(Ordering::Relaxed) < unread {
                 let mode = if shared
                     .private_caps
@@ -1724,6 +1725,9 @@ impl crate::Queue for super::Queue {
                     super::device::LinkReadMode::Blocking
                 };
                 for program in shared.program_cache.lock().values() {
+                    if program.is_deferred() {
+                        continue;
+                    }
                     let _ = unsafe {
                         program.try_read_link(
                             gl,

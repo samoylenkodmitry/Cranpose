@@ -23,7 +23,7 @@ use super::{
 use crate::{
     draw_pass::SourceContent,
     effect_renderer::{
-        AtlasBlurOutput, AtlasSideWork, BlurRegion, BlurSpec, CompositeSampleMode,
+        AtlasBlurOutput, AtlasSideWork, BlurInput, BlurRegion, BlurSpec, CompositeSampleMode,
         blur_scratch_size,
     },
     frame_graph::{FrameCommandRecorder, TextureRegionCopy, copy_compatible},
@@ -511,6 +511,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 ),
                 blur: item.blur,
                 read: None,
+                input: BlurInput::Source,
             });
             emit.pure_members.push((i, cache, dest_slot));
         }

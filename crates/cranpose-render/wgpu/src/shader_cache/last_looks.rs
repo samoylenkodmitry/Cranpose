@@ -125,16 +125,19 @@ fn same_program(drawn: &RuntimeShader, shader: &RuntimeShader) -> bool {
 
 // A constant that only the drawn program fixes is a feature that the glass did
 // not have. A constant that only the new program fixes is a uniform to the
-// drawn one, so a feature that goes is gone at once.
+// drawn one, so a feature that goes is gone at once. The drawn program finds
+// each blurred copy of the backdrop by its place, so both read the same kinds.
 fn keeps_look(drawn: &RuntimeShader, shader: &RuntimeShader) -> bool {
     let wanted = shader.overrides();
     let other = |name: &str| {
         let index = wanted.binary_search_by(|(other, _)| (*other).cmp(name));
         index.ok().and_then(|index| wanted.get(index))
     };
+    let kinds = |shader: &RuntimeShader| shader.substrates().iter().map(std::mem::discriminant);
     drawn.source_hash() == shader.source_hash()
         && drawn.specialization_exact()
         && shader.specialization_exact()
+        && kinds(drawn).eq(kinds(shader))
         && drawn.overrides().iter().all(|(name, value)| {
             other(name).is_none_or(|(_, wanted)| wanted.to_bits() == value.to_bits())
         })

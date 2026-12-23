@@ -7,9 +7,12 @@ use cranpose_liquid::{
     Glass, GlassDynamics, GlassMorph, GlassTail, GlassTailEdge, LiquidModifierExt, LiquidShape,
     LiquidTheme, LiquidThemeSpec,
 };
-use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot};
+use cranpose_render_wgpu::CapturedFrame;
 use cranpose_ui_graphics::Brush;
-use support::page::*;
+use support::{
+    page::*,
+    page_pair::{PageRun, capture_page_pair},
+};
 
 use crate::support;
 
@@ -96,45 +99,6 @@ fn PlainCardPage() {
     PopoverPage(false);
 }
 
-type FrameSample = (CapturedFrame, RenderStatsSnapshot);
-
-struct TailCapture {
-    page: fn(),
-    toggle: Option<&'static str>,
-}
-
-fn capture_pair(first: TailCapture, second: TailCapture) -> Option<(FrameSample, FrameSample)> {
-    let (_lock, first_renderer, second_renderer) =
-        match support::headless_renderer_pair_on_shared_device(wgpu::TextureFormat::Rgba8UnormSrgb)
-        {
-            Ok(parts) => parts,
-            Err(err) => {
-                eprintln!("skipping (headless WGPU init failed): {err}");
-                return None;
-            }
-        };
-    let run = |renderer, spec: TailCapture| {
-        if let Some(toggle) = spec.toggle {
-            cranpose_core::debug_toggles::set_debug_toggle(toggle, Some("1"));
-        }
-        let root_key = cranpose_core::location_key(file!(), line!(), column!());
-        let mut shell = cranpose_app_shell::AppShell::new(renderer, root_key, spec.page);
-        shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
-        shell.set_buffer_size(FRAME_WIDTH, FRAME_HEIGHT);
-        shell.update();
-        shell.update();
-        let frame = support::settle(|| {
-            let (frame, stats) = support::warm_shell_frame(&mut shell, FRAME_WIDTH, FRAME_HEIGHT);
-            (stats, (frame, stats))
-        });
-        if let Some(toggle) = spec.toggle {
-            cranpose_core::debug_toggles::set_debug_toggle(toggle, None);
-        }
-        frame
-    };
-    Some((run(first_renderer, first), run(second_renderer, second)))
-}
-
 // The tail's centre line and the card's bottom edge in whole pixels of the
 // capture, which draws one pixel a dp.
 const CENTER_X: usize = 180;
@@ -149,12 +113,13 @@ fn pixel(frame: &CapturedFrame, x: usize, y: usize) -> [u8; 4] {
 
 #[test]
 fn a_glass_tail_covers_its_point_and_leaves_the_backdrop_beside_and_past_it() {
-    let Some(((tailed, _), (plain, _))) = capture_pair(
-        TailCapture {
+    let Some(((tailed, _), (plain, _))) = capture_page_pair(
+        (FRAME_WIDTH, FRAME_HEIGHT),
+        PageRun {
             page: TailedPage,
             toggle: None,
         },
-        TailCapture {
+        PageRun {
             page: PlainCardPage,
             toggle: None,
         },
@@ -190,12 +155,13 @@ fn a_glass_tail_covers_its_point_and_leaves_the_backdrop_beside_and_past_it() {
 
 #[test]
 fn a_tailed_glass_draws_the_same_with_its_own_pipeline_and_the_general_one() {
-    let Some(((own, own_stats), (general, _))) = capture_pair(
-        TailCapture {
+    let Some(((own, own_stats), (general, _))) = capture_page_pair(
+        (FRAME_WIDTH, FRAME_HEIGHT),
+        PageRun {
             page: TailedPage,
             toggle: None,
         },
-        TailCapture {
+        PageRun {
             page: TailedPage,
             toggle: Some(GENERAL),
         },

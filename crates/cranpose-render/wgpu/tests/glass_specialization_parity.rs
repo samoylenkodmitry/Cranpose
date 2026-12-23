@@ -16,7 +16,10 @@ use cranpose_ui_graphics::{
     RuntimeShader, TileMode,
 };
 
-use crate::support;
+use crate::support::{
+    self,
+    page_pair::{assert_specialization_parity, assert_within_one_lsb},
+};
 
 const VIEW_WIDTH: f32 = 360.0;
 const VIEW_HEIGHT: f32 = 240.0;
@@ -389,27 +392,6 @@ fn the_card_material_raises_most_specialization_flags() {
         LIQUID_GLASS_SPECIALIZATIONS.len(),
         shader.overrides()
     );
-}
-
-fn assert_within_one_lsb(label: &str, width: u32, a: &[u8], b: &[u8]) {
-    support::assert_bytes_within(label, width, a, b, 1);
-    let differing = a.iter().zip(b).filter(|(x, y)| x != y).count();
-    assert!(
-        differing <= 16,
-        "{label}: {differing} bytes differed by 1 LSB (limit 16)"
-    );
-}
-
-// Constant-folded shader overrides can cause Vulkan/NIR compilers (Intel ANV)
-// to contract an FMA differently than uniform loads on a handful of half-step
-// boundary pixels; require exact bytes on Metal and at most 1 LSB on <= 16
-// bytes (out of 1.38M) on other backends.
-fn assert_specialization_parity(label: &str, width: u32, a: &[u8], b: &[u8]) {
-    if support::renders_copy_free() {
-        support::assert_same_bytes(label, width, a, b);
-        return;
-    }
-    assert_within_one_lsb(label, width, a, b);
 }
 
 #[test]
