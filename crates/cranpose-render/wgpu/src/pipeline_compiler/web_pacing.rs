@@ -44,12 +44,14 @@ pub(super) struct BackgroundWarmUps {
 // On WebGL without parallel compile, whether the browser's GPU process is
 // still on the frame that ran the last paced build, whether the next submit
 // watches for it, and the moving frames a demanded build has waited since the
-// last build.
+// last build, and the frames in a row that changed nothing of the scene.
 #[derive(Default)]
 pub(crate) struct PacedLanding {
     in_flight: Arc<AtomicBool>,
     watch: std::cell::Cell<bool>,
     moving_frames: std::cell::Cell<u32>,
+    #[cfg(target_arch = "wasm32")]
+    unchanged_frames: std::cell::Cell<u32>,
 }
 
 // The moving frames a demanded paced build waits for a still one at most on
@@ -61,6 +63,12 @@ pub(crate) const MOVING_FRAMES_PER_BUILD: u32 = 60;
 // or background link (serialized WebGPU or parallel-compile WebGL2).
 #[cfg(target_arch = "wasm32")]
 const MOVING_FRAMES_PER_ASYNC_BUILD: u32 = 2;
+
+// The frames in a row without a change after which an app that still asks for
+// frames, as while a finger rests, stands still. An animation that changes the
+// scene every few frames of a fast display leaves fewer between two changes.
+#[cfg(target_arch = "wasm32")]
+const UNCHANGED_FRAMES_AT_REST: u32 = 10;
 
 // Concurrent background GL program links on contexts supporting
 // `KHR_parallel_shader_compile`, keeping each main-thread step to one link.
@@ -153,7 +161,31 @@ pub(super) struct FirstFrame {
     reason = "web pacing separated from thread-pool compiler"
 )]
 impl PipelineCompiler {
-    pub(super) fn end_frame_web(&self, scene_motion: SceneMotion, device: &wgpu::Device) {
+    // Ends a frame that changed nothing and submits nothing: `Moving` turns to
+    // `Still` once enough of them came in a row.
+    pub(crate) fn end_unchanged_frame(
+        &self,
+        mut scene_motion: SceneMotion,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) {
+        let unchanged = &self.paced_landing.unchanged_frames;
+        unchanged.set(unchanged.get().saturating_add(1));
+        if scene_motion == SceneMotion::Moving && unchanged.get() >= UNCHANGED_FRAMES_AT_REST {
+            scene_motion = SceneMotion::Still;
+        }
+        self.end_frame_web(scene_motion, device);
+        self.watch_paced_landing_unsubmitted(device, queue);
+    }
+
+    pub(super) fn end_drawn_frame(&self, scene_motion: SceneMotion, device: &wgpu::Device) {
+        if scene_motion != SceneMotion::Still {
+            self.paced_landing.unchanged_frames.set(0);
+        }
+        self.end_frame_web(scene_motion, device);
+    }
+
+    fn end_frame_web(&self, scene_motion: SceneMotion, device: &wgpu::Device) {
         if self.first_frame.drawing.replace(false) {
             let held = std::mem::take(&mut *self.first_frame.held.borrow_mut());
             for job in held {
