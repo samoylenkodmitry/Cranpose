@@ -124,9 +124,6 @@ pub struct Diagnostics {
     /// `CRANPOSE_ENCODE_DELAY_MS`: waits this many milliseconds before each
     /// frame's encode on the present thread.
     pub encode_delay_ms: Diagnostic,
-    /// `CRANPOSE_FRAME_LEAD_TENTHS`: pins the frame lead, in tenths of a
-    /// frame period.
-    pub frame_lead_tenths: Diagnostic,
     /// `CRANPOSE_FRAME_STAGE_TELEMETRY`: logs the shell's frame stages over
     /// the default threshold.
     pub frame_stage_telemetry: Diagnostic,
@@ -265,7 +262,6 @@ pub static DIAGNOSTICS: Diagnostics = Diagnostics {
     disable_scroll_translate: Diagnostic::new("CRANPOSE_DISABLE_SCROLL_TRANSLATE"),
     disable_structural_dirt: Diagnostic::new("CRANPOSE_DISABLE_STRUCTURAL_DIRT"),
     encode_delay_ms: Diagnostic::new("CRANPOSE_ENCODE_DELAY_MS"),
-    frame_lead_tenths: Diagnostic::new("CRANPOSE_FRAME_LEAD_TENTHS"),
     frame_stage_telemetry: Diagnostic::new("CRANPOSE_FRAME_STAGE_TELEMETRY"),
     frame_stage_telemetry_ms: Diagnostic::new("CRANPOSE_FRAME_STAGE_TELEMETRY_MS"),
     glass_material_folds: Diagnostic::new("CRANPOSE_GLASS_MATERIAL_FOLDS"),

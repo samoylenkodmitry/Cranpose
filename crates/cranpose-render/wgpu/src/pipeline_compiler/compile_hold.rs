@@ -54,15 +54,20 @@ impl CompileHoldPoint {
     // holds it.
     pub(crate) fn wait(self) {
         let gate = self.gate();
-        let mut state = gate.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.guards == 0 || state.places == 0 {
-            return;
-        }
-        state.places -= 1;
-        state.held += 1;
+        let mut stopped = false;
         drop(
             gate.released
-                .wait_while(state, |state| state.guards > 0)
+                .wait_while(
+                    gate.state.lock().unwrap_or_else(PoisonError::into_inner),
+                    |state| {
+                        if !stopped && state.guards > 0 && state.places > 0 {
+                            state.places -= 1;
+                            state.held += 1;
+                            stopped = true;
+                        }
+                        stopped && state.guards > 0
+                    },
+                )
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }

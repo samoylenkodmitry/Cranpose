@@ -328,7 +328,7 @@ fn rows_and_columns_alike_take_one_coverage() {
         let rows: Vec<f32> = (-3..60).map(|row| row as f32 + 0.5).collect();
         for &y in &rows {
             let mut row = vec![0.0_f32; 143];
-            shadow.row_coverage(-3..140, y, &mut row);
+            shadow.row_coverage(-3..140, y, ShadowRamp::Elevation, &mut row);
             for (column, coverage) in (-3..140).zip(&row) {
                 assert_eq!(
                     coverage.to_bits(),
