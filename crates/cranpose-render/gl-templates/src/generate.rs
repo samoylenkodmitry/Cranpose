@@ -17,6 +17,9 @@
 //! the early returns of its function make of it. What a loop, a `switch` or
 //! a pointer stores is left to the run.
 //!
+//! A value goes under the condition of the lines that read it (`unread`), so a
+//! value whose readers are all ruled out reaches no compiler.
+//!
 //! naga's GLSL writer neither writes directives nor reads unresolved
 //! constants, so the generator marks each directive as a call to an empty
 //! function, and each constant as a numbered literal, and puts the directives
@@ -121,7 +124,7 @@ pub fn generate(
         .bodies()
         .map(|body| Evaluation::run(&shader, body, &[]).0)
         .collect();
-    let (directives, reach) = directives(&shader, &partials, root);
+    let (mut directives, reach) = directives(&shader, &partials, root);
     let markers: BTreeMap<Directive, Handle<Function>> = directives
         .iter()
         .enumerate()
@@ -135,8 +138,10 @@ pub fn generate(
     let macros = macros(&module)?;
     mark_constants(&mut module).map_err(|error| format!("{entry_point}: {error}"))?;
     let written = crate::written::write(&module, &info, entry_point, naga_stage)?;
+    let simplified = crate::simplify::run(&written.glsl);
+    let read = crate::unread::run(&crate::fixed::run(&simplified), &mut directives);
     Ok(Generated {
-        glsl: crate::simplify::run(&finish(&written.glsl, &directives, &macros)?),
+        glsl: finish(&read, &directives, &macros)?,
         macros: macros
             .iter()
             .filter(|constant| constant.settable)
