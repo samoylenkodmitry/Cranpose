@@ -35,6 +35,7 @@ members = [
     "crates/cranpose-render/gl-templates",
     "crates/cranpose-render/shader-passes",
     "crates/cranpose-render/shader-precompile",
+    "crates/cranpose-first-screen-code",
     "apps/desktop-demo",
     "apps/desktop-demo-platform",
     "crates/cranpose-audio",

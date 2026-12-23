@@ -230,7 +230,9 @@ wasm_page() {
 # phone (frameworks.py) and 16 in a desktop window (the nightly's desktop.py
 # --browser), while WebGL records tier 8 on both viewports so clip-superset
 # reuse covers every gauntlet tier (1..16) with one shared GLSL set. A
-# recording that fails leaves the first build.
+# recording that fails leaves the first build. A second recording then finds the
+# branches that its first screen does not run and moves them out of the
+# functions that it runs (scripts/web/move_unrun_branches.sh).
 # Its app reads the whole workspace, which moves every night, so no earlier
 # build stands in for it.
 cranpose_page() {
@@ -245,6 +247,8 @@ cranpose_page() {
         cargo run -q --manifest-path "$here/../../Cargo.toml" -p cranpose-shader-precompile \
             --bin cranpose-first-screen-glsl -- \
             "$recorded/first_screen_stages.txt" "$here/browser-dist/cranpose/pkg/first_screen_glsl.txt"
+        NODE="$node" "$here/../../scripts/web/move_unrun_branches.sh" "$here/../.." "$here/browser-dist" cranpose/index.html \
+            "$recorded" "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm" tier=8 tier=16 tier=8
     else
         echo "cranpose-web: recording its first screen failed; the page builds its pipelines in its first frame" >&2
     fi

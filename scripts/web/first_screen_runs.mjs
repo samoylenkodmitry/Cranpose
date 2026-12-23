@@ -1,0 +1,75 @@
+// The runs that record a web app's first screen: the page in headless Chrome
+// at a phone's and a desktop's viewport, on WebGL and on the backend the page
+// picks itself.
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join, normalize } from "node:path";
+import { GPU_FLAGS, launchChrome } from "../a11y/chrome.mjs";
+
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
+
+// The viewports a first screen is recorded at: a phone's, with its user
+// agent, and a desktop window's.
+const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
+    {
+        width: 412, height: 915, deviceScaleFactor: 2.625, mobile: true,
+        userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36",
+        query: phone,
+        glQuery: phone,
+    },
+    { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false, query: desktop, glQuery: desktopGl },
+];
+
+// Serves the built site in SITE and opens SITE/PAGE once for each run, with
+// the page's recording of its first screen switched on. `queries` are those of
+// the phone, the desktop and the desktop on WebGL, as `name=value&...`.
+// `served` turns a file's bytes into the ones the page gets, and `script` runs
+// in the page before its own. Calls `recorded` with the page's CDP session and
+// the run's name once the first screen is recorded. Chrome's own output of the
+// last run goes to PROFILE/chrome.log.
+export async function recordFirstScreens({ site, page, profile, queries = [], served = body => body, script = "" }, recorded) {
+    const server = createServer(async (request, response) => {
+        const path = normalize(decodeURIComponent(new URL(request.url, "http://localhost").pathname));
+        if (path.split("/").includes("..")) {
+            response.writeHead(403);
+            response.end();
+            return;
+        }
+        try {
+            const body = served(await readFile(join(site, path)));
+            response.writeHead(200, { "Content-Type": TYPES[extname(path)] ?? "application/octet-stream" });
+            response.end(body);
+        } catch {
+            response.writeHead(404);
+            response.end();
+        }
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+        const pageUrl = new URL(page, `http://127.0.0.1:${server.address().port}/`);
+        const urls = viewport => {
+            const own = new URL(pageUrl);
+            for (const [name, value] of new URLSearchParams(viewport.query)) own.searchParams.set(name, value);
+            const gl = new URL(pageUrl);
+            for (const [name, value] of new URLSearchParams(viewport.glQuery)) gl.searchParams.set(name, value);
+            gl.searchParams.set("backend", "gl");
+            return [[viewport, gl], [viewport, own]];
+        };
+        for (const [viewport, url] of viewports(queries).flatMap(urls)) {
+            const { cdp, close } = await launchChrome([`--window-size=${viewport.width},${viewport.height}`, ...GPU_FLAGS], profile);
+            try {
+                const { userAgent, query, glQuery, ...metrics } = viewport;
+                await cdp.send("Emulation.setDeviceMetricsOverride", metrics);
+                if (userAgent) await cdp.send("Emulation.setUserAgentOverride", { userAgent });
+                await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `globalThis.__cranposeRecordFirstScreen = true;\n${script}` });
+                await cdp.send("Page.navigate", { url: url.href });
+                await cdp.until("globalThis.__cranposeFirstScreenPipelines !== undefined");
+                await recorded(cdp, `${viewport.width}x${viewport.height} ${url.search || "(own backend)"}`);
+            } finally {
+                await close();
+            }
+        }
+    } finally {
+        server.close();
+    }
+}
