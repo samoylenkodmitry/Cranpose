@@ -6,6 +6,7 @@ mod coordinator_chain;
 mod coordinator_node;
 /// Re-exports of the alignment, arrangement and measurable types that layout policies use.
 pub mod core;
+mod direct_chain;
 pub(crate) mod flex_box;
 mod for_parent;
 mod frame_layout_arena;

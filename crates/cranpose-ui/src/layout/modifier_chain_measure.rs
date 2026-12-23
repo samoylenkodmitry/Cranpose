@@ -10,6 +10,7 @@ use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeMeasure, LayoutNodeVisit,
     LayoutRuntimeState, MeasuredNode, ModifierChainInputs,
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
+    direct_chain::{DirectMeasure, HeldLinks},
     inherited_alignment_lines,
     layout_child_measurable::ChildMeasurableList,
     layout_child_measure_state::{DeferredParentDataDrop, index_placements},
@@ -302,61 +303,24 @@ impl LayoutBuilderState {
             );
         }
 
-        let density = cranpose_ui_layout::MeasureScope::density(&scope);
-        let mut trace = std::cell::RefCell::new(ChainMeasureTrace::default());
-        let (size, accumulated, alignment_lines, invalidations) =
-            if runtime_state.coordinator_chain.is_direct() {
-                measure_through_direct_chain(
-                    runtime_state,
-                    children,
-                    &child_states,
-                    (&scope, density, constraints),
-                    (placements, placement_indices),
-                    trace.get_mut(),
-                )
-            } else {
-                measure_through_general_chain(
-                    runtime_state,
-                    children,
-                    &child_states,
-                    &scope,
-                    constraints,
-                    (placements, placement_indices),
-                    &trace,
-                )
-            };
-        let trace = trace.get_mut();
-
-        let measurement = ModifierChainMeasurement {
-            alignment_lines,
-            size,
-            inner_size: trace.inner_size,
-            content_offset: Point {
-                x: accumulated.x - chain.offset.x,
-                y: accumulated.y - chain.offset.y,
-            },
-            offset: chain.offset,
-            window_root: chain.window_root,
-            hold: if chain.window_root {
-                None
-            } else {
-                runtime_state.coordinator_chain.measured_hold(
-                    density,
-                    runtime_state.measure_policy(),
-                    children,
-                    trace,
-                    size,
-                    prev_geometry,
-                )
-            },
-            ignores_child_sizes: !chain.window_root
-                && runtime_state.coordinator_chain.ignores_child_sizes(
-                    runtime_state.measure_policy(),
-                    children,
-                    trace,
-                ),
-            invalidations,
-            moved_coordinators: false,
+        let buffers = (&mut *placements, &mut *placement_indices);
+        let measurement = if runtime_state.coordinator_chain.is_direct() {
+            measure_through_direct_chain(
+                runtime_state,
+                (children, &child_states),
+                &scope,
+                (chain, constraints),
+                buffers,
+            )
+        } else {
+            measure_through_general_chain(
+                runtime_state,
+                (children, &child_states),
+                &scope,
+                (chain, constraints),
+                prev_geometry,
+                buffers,
+            )
         };
         // A window root measures through its chain: the window root node is
         // a layout modifier.
@@ -462,65 +426,99 @@ fn place_popup_layer(
 
 fn measure_through_general_chain(
     runtime_state: &LayoutRuntimeState,
-    children: Measurables<'_>,
-    child_states: &[Rc<LayoutParts>],
+    (children, child_states): (Measurables<'_>, &[Rc<LayoutParts>]),
     scope: &crate::density::DensityMeasureScope,
-    constraints: Constraints,
+    (chain, constraints): (ModifierChainInputs, Constraints),
+    prev_geometry: (Size, Point),
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
-    trace: &std::cell::RefCell<ChainMeasureTrace>,
-) -> (Size, Point, cranpose_ui_layout::AlignmentLines, u8) {
+) -> ModifierChainMeasurement {
+    let coordinators = &runtime_state.coordinator_chain;
+    let policy = runtime_state.measure_policy();
+    let trace = std::cell::RefCell::new(ChainMeasureTrace::default());
     let frame = CoordinatorFrame::new(
-        runtime_state.measure_policy(),
+        policy,
         scope,
         children,
         child_states,
         placements,
         placement_indices,
     )
-    .with_trace(trace);
-    let placeable = runtime_state.coordinator_chain.measure(&frame, constraints);
+    .with_trace(&trace);
+    let placeable = coordinators.measure(&frame, constraints);
     let (content_x, content_y) = placeable.content_offset();
     let invalidations = frame.take_invalidations();
-
-    (
-        Size {
-            width: placeable.width(),
-            height: placeable.height(),
+    let trace = trace.into_inner();
+    let size = Size {
+        width: placeable.width(),
+        height: placeable.height(),
+    };
+    let density = cranpose_ui_layout::MeasureScope::density(scope);
+    ModifierChainMeasurement {
+        size,
+        inner_size: trace.inner_size,
+        alignment_lines: placeable.alignment_lines(),
+        content_offset: Point {
+            x: content_x - chain.offset.x,
+            y: content_y - chain.offset.y,
         },
-        Point {
-            x: content_x,
-            y: content_y,
+        offset: chain.offset,
+        window_root: chain.window_root,
+        hold: if chain.window_root {
+            None
+        } else {
+            coordinators.measured_hold(density, policy, children, &trace, size, prev_geometry)
         },
-        placeable.alignment_lines(),
+        ignores_child_sizes: !chain.window_root
+            && coordinators.ignores_child_sizes(policy, children, &trace),
         invalidations,
-    )
+        moved_coordinators: false,
+    }
 }
 
 fn measure_through_direct_chain(
     runtime_state: &LayoutRuntimeState,
-    children: Measurables<'_>,
-    child_states: &[Rc<LayoutParts>],
-    (scope, density, constraints): (&crate::density::DensityMeasureScope, f32, Constraints),
+    (children, child_states): (Measurables<'_>, &[Rc<LayoutParts>]),
+    scope: &crate::density::DensityMeasureScope,
+    (chain, constraints): (ModifierChainInputs, Constraints),
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
-    trace: &mut ChainMeasureTrace,
-) -> (Size, Point, cranpose_ui_layout::AlignmentLines, u8) {
-    let inner_constraints =
-        runtime_state
-            .coordinator_chain
-            .enter_direct(constraints, density, trace);
-    let measurement =
-        runtime_state
-            .measure_policy()
-            .measure_into(scope, children, inner_constraints, placements);
-    let inner_lines = inherited_alignment_lines(child_states, placements, placement_indices)
-        .with_overrides(measurement.alignment_lines);
-    let (size, accumulated, alignment_lines) = runtime_state.coordinator_chain.exit_direct(
-        inner_constraints,
-        measurement.size,
-        inner_lines,
-        trace,
+) -> ModifierChainMeasurement {
+    let coordinators = &runtime_state.coordinator_chain;
+    let policy = runtime_state.measure_policy();
+    let held = if chain.window_root {
+        HeldLinks::Outer(0)
+    } else {
+        HeldLinks::AllAndPolicy
+    };
+    let density = cranpose_ui_layout::MeasureScope::density(scope);
+    let entry = coordinators.enter_direct(constraints, density, held);
+    let inner = policy.measure_into(scope, children, entry.inner, placements);
+    let mut measure = DirectMeasure::of_policy(
+        inner.size,
+        inherited_alignment_lines(child_states, placements, placement_indices)
+            .with_overrides(inner.alignment_lines),
+        if entry.asks_policy_hold() {
+            policy.measure_hold(children, entry.inner, inner.size)
+        } else {
+            None
+        },
     );
-    (size, accumulated, alignment_lines, 0)
+    coordinators.exit_direct(&entry, &mut measure);
+    ModifierChainMeasurement {
+        size: measure.size,
+        inner_size: Some(inner.size),
+        alignment_lines: measure.alignment_lines,
+        content_offset: Point {
+            x: measure.content_offset.x - chain.offset.x,
+            y: measure.content_offset.y - chain.offset.y,
+        },
+        offset: chain.offset,
+        window_root: chain.window_root,
+        hold: measure.hold,
+        ignores_child_sizes: !chain.window_root
+            && policy.ignores_child_sizes(children, entry.inner),
+        invalidations: 0,
+        moved_coordinators: false,
+    }
 }
 
 fn measure_without_modifier_chain(
@@ -532,10 +530,8 @@ fn measure_without_modifier_chain(
     chain: ModifierChainInputs,
     (placements, placement_indices): (&mut Vec<Placement>, &mut Vec<usize>),
 ) -> ModifierChainMeasurement {
-    let measurement =
-        runtime_state
-            .measure_policy()
-            .measure_into(scope, children, constraints, placements);
+    let policy = runtime_state.measure_policy();
+    let measurement = policy.measure_into(scope, children, constraints, placements);
     ModifierChainMeasurement {
         size: measurement.size,
         inner_size: None,
@@ -547,14 +543,10 @@ fn measure_without_modifier_chain(
         hold: if chain.window_root {
             None
         } else {
-            runtime_state
-                .measure_policy()
-                .measure_hold(children, constraints, measurement.size)
+            policy.measure_hold(children, constraints, measurement.size)
         },
         ignores_child_sizes: !chain.window_root
-            && runtime_state
-                .measure_policy()
-                .ignores_child_sizes(children, constraints),
+            && policy.ignores_child_sizes(children, constraints),
         invalidations: 0,
         moved_coordinators: false,
     }

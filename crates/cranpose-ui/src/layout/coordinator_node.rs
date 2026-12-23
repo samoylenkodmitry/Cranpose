@@ -26,6 +26,9 @@ use crate::{
 
 pub(super) struct CoordinatorNode {
     pub(super) source: Source,
+    // What the last measure gave this coordinator. The outermost one of a
+    // chain measured to the size of the node, which the node keeps, so its
+    // cell holds the size of what the whole chain wraps.
     pub(super) measured_size: Cell<Size>,
     pub(super) accumulated_offset: Cell<Point>,
 }
@@ -62,25 +65,6 @@ impl DirectLayoutKind {
             Self::Offset => Some(&OFFSET_FNS),
             Self::FractionalOffset => Some(&FRACTIONAL_OFFSET_FNS),
             Self::PassThrough | Self::Unsupported => None,
-        }
-    }
-
-    #[inline]
-    pub(super) fn direct_inner_constraints(
-        self,
-        words: &[u32; PLAIN_WORDS_MAX],
-        constraints: Constraints,
-        density: f32,
-    ) -> Constraints {
-        match self {
-            Self::Padding => {
-                PaddingElement::from_words(words).inner_constraints_prepared(constraints)
-            }
-            Self::Fill => FillElement::from_words(words).inner_constraints(constraints, density),
-            Self::Size => SizeElement::from_words(words).inner_constraints_prepared(constraints),
-            Self::Offset | Self::FractionalOffset | Self::PassThrough | Self::Unsupported => {
-                constraints
-            }
         }
     }
 }
@@ -366,18 +350,6 @@ impl CoordinatorNode {
         }
     }
 
-    #[inline]
-    pub(super) fn direct_inner_constraints(
-        &self,
-        constraints: Constraints,
-        density: f32,
-    ) -> Constraints {
-        let Source::Direct { kind, words, .. } = &self.source else {
-            return constraints;
-        };
-        kind.direct_inner_constraints(words, constraints, density)
-    }
-
     // Takes the words of the coordinator's plain element again from `chain`,
     // whose entries stand where the last walk found them.
     pub(super) fn read_plain(
@@ -615,22 +587,6 @@ impl CoordinatorNodes {
             }
             Self::OnePassThrough(_) => Some(LinkSource::PassThrough),
             Self::Empty | Self::TwoDirect(_) | Self::Many(_) => None,
-        }
-    }
-
-    #[inline]
-    pub(super) fn outer_direct_size_words(&self) -> Option<[u32; PLAIN_WORDS_MAX]> {
-        match self {
-            Self::OneDirect {
-                kind: DirectLayoutKind::Size,
-                words,
-                ..
-            } => Some(*words),
-            Self::TwoDirect(pair) => {
-                let (kind, words) = pair.unpack(0);
-                (kind == DirectLayoutKind::Size).then_some(words)
-            }
-            _ => None,
         }
     }
 
