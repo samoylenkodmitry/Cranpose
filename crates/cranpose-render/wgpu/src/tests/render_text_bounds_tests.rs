@@ -83,12 +83,7 @@ fn text_bounds_preserve_logical_snapping_clipping_and_invalid_scale_rejection() 
         assert_eq!(text_draw_bounds(&draw, 2.0), None);
         draw.set_scale(1.0);
     }
-    let empty = DrawnText::of(
-        cranpose_ui::text::shared_plain_render_string(""),
-        &draw.text_style,
-        Default::default(),
-    );
-    draw.set_text(empty);
+    draw.layout = Default::default();
     assert_eq!(text_draw_bounds(&draw, 2.0), None);
 }
 
