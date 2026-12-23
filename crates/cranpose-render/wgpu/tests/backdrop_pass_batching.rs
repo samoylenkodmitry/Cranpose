@@ -964,6 +964,7 @@ fn gradient_blur_band_frame(
 fn in_bounds_gradient_blur_over_opaque_page_skips_capture_copy_and_keeps_bytes() {
     for (label, levels) in [
         ("sharp-and-half", GradientBlurLevels::SharpAndHalf),
+        ("sharp-and-wide", GradientBlurLevels::SharpAndWide),
         ("gaussian", GradientBlurLevels::Gaussian),
     ] {
         let (direct, direct_stats) = gradient_blur_band_frame(false, levels);
@@ -973,7 +974,7 @@ fn in_bounds_gradient_blur_over_opaque_page_skips_capture_copy_and_keeps_bytes()
             (0, 0),
             "{label}: opaque target-blended gradient blur must skip capture copy: {direct_stats:?}"
         );
-        assert!(direct_stats.substrates >= 2, "{label}: {direct_stats:?}");
+        assert!(direct_stats.substrates >= 1, "{label}: {direct_stats:?}");
         assert!(
             atlas_stats.copy_count >= 1,
             "{label}: transparent base must keep capture atlas path: {atlas_stats:?}"

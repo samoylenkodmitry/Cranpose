@@ -509,7 +509,7 @@ fn ReferenceSurface(control: Control, initial: f32, activations: cranpose::Mutab
                 LiquidSearchFieldSpec::default(),
             );
         }
-        Control::NavBar => ReferenceNavBar(),
+        Control::NavBar => ReferenceNavBar(initial),
         Control::ListRow => ReferenceListRow(initial as usize),
         _ => unreachable!("surface controls are dispatched by ControlContent"),
     }
@@ -522,20 +522,30 @@ fn ReferenceButton(label: &'static str, spec: GlassButtonSpec, on_click: impl Fn
     });
 }
 
+// The bar over a page scrolled by `offset` points: at rest over the plain
+// page of the native case, else over the stripes of the scroll edge case.
 #[composable]
-fn ReferenceNavBar() {
-    let scroll = cranpose::remember(|| cranpose::ScrollState::new(0.0)).with(|state| *state);
+fn ReferenceNavBar(offset: f32) {
+    let scroll = cranpose::remember(|| cranpose::ScrollState::new(offset)).with(|state| *state);
     let insets = local_safe_area_insets().current();
     Box(
         Modifier::empty().fill_max_size(),
         BoxSpec::default(),
         move || {
+            if offset > 0.0 {
+                Row(
+                    Modifier::empty()
+                        .fill_max_size()
+                        .vertical_scroll(scroll, false),
+                    RowSpec::default(),
+                    || ReferenceStripes(Modifier::empty().height(2000.0)),
+                );
+            }
             LiquidNavBar(
                 Modifier::empty()
                     .fill_max_width()
-                    .height(liquid_nav_bar_expanded_height())
-                    .offset(0.0, insets.top),
-                LiquidNavBarSpec::new("Library"),
+                    .height(insets.top + liquid_nav_bar_expanded_height()),
+                LiquidNavBarSpec::new("Library").with_window_insets(insets),
                 scroll,
                 || {},
                 || {},
@@ -623,9 +633,10 @@ fn ReferenceToolbar(variant: usize) {
 // wide each: black, stripes that alternate black and white every 3 points,
 // stripes that alternate every 12, and white to the right edge. Variant 0
 // starts them below the status bar, as the native list at rest; the others
-// run them under it, as the native list scrolled. Variants 2 to 4, 6 and 7
-// frost the edge with the hard style, to the bottom of the bar that stands
-// over it in the native variant; the others soften it.
+// run them under it, as the native list scrolled. Variant 2 frosts the edge
+// with the hard style, 3, 4, 6 and 7 with the bars' own frost to the bottom of
+// the bar that stands over it in the native variant, and the others soften
+// it. Variants 11 to 13 frost the bottom edge too, from the top of a bar.
 #[composable]
 fn ReferenceScrollEdge(variant: usize) {
     let insets = local_safe_area_insets().current();
@@ -642,29 +653,14 @@ fn ReferenceScrollEdge(variant: usize) {
                     0.0,
                 ),
                 RowSpec::default(),
-                || {
-                    for column in 0..4 {
-                        let width = if column == 3 {
-                            Modifier::empty().weight(1.0)
-                        } else {
-                            Modifier::empty().width(100.0)
-                        };
-                        Box(
-                            width
-                                .fill_max_height()
-                                .draw_behind(move |scope| stripes(scope, column)),
-                            BoxSpec::default(),
-                            || {},
-                        );
-                    }
-                },
+                || ReferenceStripes(Modifier::empty().fill_max_height()),
             );
             LiquidScrollEdgeEffect(
                 Modifier::empty().fill_max_width().height(insets.top + bar),
                 LiquidScrollEdge::Top,
                 style,
             );
-            if variant >= 6 {
+            if variant == 6 || variant == 7 {
                 Box(
                     Modifier::empty()
                         .offset(0.0, insets.top)
@@ -672,11 +668,14 @@ fn ReferenceScrollEdge(variant: usize) {
                         .height(bar),
                     BoxSpec::default().content_alignment(Alignment::CENTER),
                     || {
-                        Text("Bar", Modifier::empty(), liquid_typography().body);
+                        Text("Bar", Modifier::empty(), body());
                     },
                 );
             }
-            if variant == 5 || variant == 8 {
+            if (11..=13).contains(&variant) {
+                ReferenceBottomBar();
+            }
+            if matches!(variant, 5 | 8 | 9) {
                 Box(
                     Modifier::empty().fill_max_size(),
                     BoxSpec::default().content_alignment(Alignment::BOTTOM_START),
@@ -689,6 +688,33 @@ fn ReferenceScrollEdge(variant: usize) {
                     },
                 );
             }
+        },
+    );
+}
+
+// A bar 44 points tall over the home indicator, with its frost.
+#[composable]
+fn ReferenceBottomBar() {
+    let bottom = local_safe_area_insets().current().bottom;
+    Box(
+        Modifier::empty().fill_max_size(),
+        BoxSpec::default().content_alignment(Alignment::BOTTOM_START),
+        move || {
+            LiquidScrollEdgeEffect(
+                Modifier::empty().fill_max_width().height(bottom + 44.0),
+                LiquidScrollEdge::Bottom,
+                LiquidScrollEdgeEffectStyle::Bar,
+            );
+            Box(
+                Modifier::empty()
+                    .padding_each(0.0, 0.0, 0.0, bottom)
+                    .fill_max_width()
+                    .height(44.0),
+                BoxSpec::default().content_alignment(Alignment::CENTER),
+                || {
+                    Text("Bar", Modifier::empty(), body());
+                },
+            );
         },
     );
 }
@@ -738,14 +764,34 @@ fn ReferenceDate() {
 }
 
 // The height of the bar over the top edge in scroll edge variant `variant`
-// and the style that stands in for its look.
+// and the style of the effect under it.
 fn scroll_edge_bar(variant: usize) -> (f32, LiquidScrollEdgeEffectStyle) {
     match variant {
         2 => (0.0, LiquidScrollEdgeEffectStyle::Hard),
-        3 | 4 => (54.0, LiquidScrollEdgeEffectStyle::Hard),
-        6 => (44.0, LiquidScrollEdgeEffectStyle::Hard),
-        7 => (100.0, LiquidScrollEdgeEffectStyle::Hard),
+        3 | 4 => (54.0, LiquidScrollEdgeEffectStyle::Bar),
+        6 => (44.0, LiquidScrollEdgeEffectStyle::Bar),
+        7 => (100.0, LiquidScrollEdgeEffectStyle::Bar),
         _ => (0.0, LiquidScrollEdgeEffectStyle::Soft),
+    }
+}
+
+// The four columns of the scroll edge fixture for a row, each as tall as
+// `height` says.
+#[composable]
+fn ReferenceStripes(height: Modifier) {
+    for column in 0..4 {
+        let width = if column == 3 {
+            Modifier::empty().weight(1.0)
+        } else {
+            Modifier::empty().width(100.0)
+        };
+        Box(
+            width
+                .then(height.clone())
+                .draw_behind(move |scope| stripes(scope, column)),
+            BoxSpec::default(),
+            || {},
+        );
     }
 }
 
