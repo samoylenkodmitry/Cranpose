@@ -85,8 +85,8 @@ kept swapchain images (`keep_presented_images` and
 background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
 `cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes` and `PipelineCache::has_unsaved_data`.
-`cranpose-naga` carries the SPIR-V opcode message, the `hit-objects`
-feature, and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
+`cranpose-naga` carries `SOURCE_KEY`, which names its code in the caches of
+translated shaders, the SPIR-V opcode message, the `hit-objects` feature, and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
 
 | fork | upstream |
 | --- | --- |

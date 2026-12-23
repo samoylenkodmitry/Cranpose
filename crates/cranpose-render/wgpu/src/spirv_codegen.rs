@@ -3,6 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use crate::folded_stage_cache::fnv1a_bytes;
+
+// Names the code that turns a specialized stage into SPIR-V with this file's
+// writer options.
+pub(crate) const SOURCE_KEY: u64 = fnv1a_bytes(include_bytes!("spirv_codegen.rs"))
+    ^ fnv1a_bytes(include_bytes!("shared_shader.rs")).rotate_left(1);
+
 pub(crate) const MAX_STAGE_BYTES: usize = 1024 * 1024;
 const SPIRV_MAGIC_LE: [u8; 4] = 0x0723_0203_u32.to_le_bytes();
 

@@ -63,11 +63,13 @@ pub(crate) fn stage_key_tag(stage: naga::ShaderStage) -> u8 {
     }
 }
 
-pub(crate) fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+pub(crate) const fn fnv1a_bytes(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
+    let mut rest = bytes;
+    while let [byte, tail @ ..] = rest {
+        hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        rest = tail;
     }
     hash
 }
