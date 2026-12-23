@@ -16,9 +16,10 @@ every clippy run of every target denies it. A lint that still has hits is
 listed in clippy_budget.toml with today's count: this script turns it on as a
 warning for one workspace run, counts each site once (a site linted in the
 library and again in its test target is one site) and fails when the count is
-over the budget, naming the sites that the last passing run in this target did
-not have. Without such a run it names the sites in files the branch changed. A
-lower count passes with a note. Any other warning fails as `-D warnings` would.
+over the budget, naming the sites that this target's last run within that
+budget did not have. Without such a run it names the sites in files the branch
+changed. A lower count passes with a note. Any other warning fails as
+`-D warnings` would.
 """
 
 import collections
@@ -170,7 +171,7 @@ def main(argv: list[str]) -> int:
         budget = budgets[lint]
         if count > budget:
             if lint in passed:
-                origin, new = "not in the last run that passed", new_sites(sites[lint], passed[lint])
+                origin, new = "not in the last run within the budget", new_sites(sites[lint], passed[lint])
             else:
                 changed = changed_files()
                 origin, new = "in files this branch changed", sorted(s for s in sites[lint] if s[0] in changed)
@@ -179,7 +180,9 @@ def main(argv: list[str]) -> int:
                 f"{lint}: {count} sites, over the {platform} budget of {budget}; fix the new ones"
                 + (f" ({origin}:{listing})" if listing else "")
             )
-        elif count < budget:
+            continue
+        passed[lint] = sorted((file, text) for file, _, _, text in sites[lint])
+        if count < budget:
             lowered[lint] = base_budgets[lint] - (budget - count)
             if mode != "--lower":
                 hint = (
@@ -194,9 +197,10 @@ def main(argv: list[str]) -> int:
 
     for failure in failures:
         print(f"clippy-budget: {failure}", file=sys.stderr)
-    if not failures:
+    if not unbudgeted:
         PASSED_SITES.parent.mkdir(parents=True, exist_ok=True)
-        PASSED_SITES.write_text(json.dumps({lint: sorted((s[0], s[3]) for s in found) for lint, found in sites.items()}))
+        PASSED_SITES.write_text(json.dumps(passed))
+    if not failures:
         total = sum(counts.values())
         print(f"clippy-budget: {len(counts)} budgeted lints, {total} sites, all within budget")
     return 1 if failures else 0
