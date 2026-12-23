@@ -669,7 +669,7 @@ impl Robot {
     /// - Letters: "a" to "z"
     /// - Navigation: "Up", "Down", "Left", "Right", "Home", "End"
     /// - Editing: "Return" (Enter), "BackSpace", "Delete"
-    /// - Other: "Tab", "Escape", "space"
+    /// - Other: "Tab", "Escape", "space", "F1" to "F24"
     ///
     /// # Example
     /// ```text

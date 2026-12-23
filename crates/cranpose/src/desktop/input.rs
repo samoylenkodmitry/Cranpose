@@ -1,4 +1,4 @@
-use cranpose_app_shell::{Key, SurfaceMut};
+use cranpose_app_shell::{Key, KeyEvent, SurfaceMut};
 use winit::keyboard::{Key as LogicalKey, KeyCode, NamedKey, PhysicalKey};
 
 pub(crate) fn dispatch_keyboard_input<R>(
@@ -9,7 +9,7 @@ pub(crate) fn dispatch_keyboard_input<R>(
     R: cranpose_render_common::Renderer,
     R::Error: std::fmt::Debug,
 {
-    use cranpose_app_shell::{KeyEvent, KeyEventType};
+    use cranpose_app_shell::KeyEventType;
     use winit::event::ElementState;
 
     let event_type = match event.state {
@@ -23,7 +23,20 @@ pub(crate) fn dispatch_keyboard_input<R>(
     let key = app_key(event.physical_key, &event.logical_key);
     let key_event = KeyEvent::new(key, text, app_modifiers(current_modifiers), event_type)
         .with_repeat_count(u32::from(event.repeat));
-    surface.on_key_event(&key_event);
+    deliver_key_event(surface, &key_event);
+}
+
+// Sends `event` to `surface`, unless a global shortcut of the app takes it.
+pub(super) fn deliver_key_event<R>(surface: &mut SurfaceMut<'_, R>, event: &KeyEvent)
+where
+    R: cranpose_render_common::Renderer,
+    R::Error: std::fmt::Debug,
+{
+    #[cfg(feature = "global-shortcuts")]
+    if super::menus::run_global_shortcut_of_window_key(event) {
+        return;
+    }
+    surface.on_key_event(event);
 }
 
 const NAMED_KEYS: [(NamedKey, Key); 58] = [

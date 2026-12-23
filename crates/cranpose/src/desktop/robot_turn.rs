@@ -24,9 +24,12 @@ use super::{
 };
 use crate::{
     app_launcher::LaunchError,
-    desktop::event_loop::{
-        App, NativeWindowSurface, device_loss, native_surface, native_surface_needs_frame,
-        request_redraw_once,
+    desktop::{
+        event_loop::{
+            App, NativeWindowSurface, device_loss, native_surface, native_surface_needs_frame,
+            request_redraw_once,
+        },
+        input::deliver_key_event,
     },
     native_window,
     robot::{
@@ -448,7 +451,7 @@ impl RobotTurn<'_> {
                         Modifiers::NONE,
                         KeyEventType::KeyDown,
                     );
-                    self.app.on_key_event(&key_event);
+                    deliver_key_event(&mut self.app.primary(), &key_event);
                 }
                 let update_result = update_app_with_native_window_registry(self.app, self.registry);
                 self.visual_dirty |= update_result.visual_changed || self.app.needs_redraw();
@@ -459,8 +462,10 @@ impl RobotTurn<'_> {
                 modifiers,
                 event_type,
             } => {
-                self.app
-                    .on_key_event(&named_key_event(&key, modifiers, event_type));
+                deliver_key_event(
+                    &mut self.app.primary(),
+                    &named_key_event(&key, modifiers, event_type),
+                );
                 let update_result = update_app_with_native_window_registry(self.app, self.registry);
                 self.visual_dirty |= update_result.visual_changed || self.app.needs_redraw();
                 let _ = self.controller.tx.send(RobotResponse::Ok);

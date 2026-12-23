@@ -61,6 +61,38 @@ const DIGITS: [Key; 10] = [
     Key::Nine,
 ];
 
+const FUNCTION_KEYS: [Key; 24] = [
+    Key::F1,
+    Key::F2,
+    Key::F3,
+    Key::F4,
+    Key::F5,
+    Key::F6,
+    Key::F7,
+    Key::F8,
+    Key::F9,
+    Key::F10,
+    Key::F11,
+    Key::F12,
+    Key::F13,
+    Key::F14,
+    Key::F15,
+    Key::F16,
+    Key::F17,
+    Key::F18,
+    Key::F19,
+    Key::F20,
+    Key::F21,
+    Key::F22,
+    Key::F23,
+    Key::F24,
+];
+
+fn function_key(name: &str) -> Option<Key> {
+    let number: usize = name.strip_prefix('F')?.parse().ok()?;
+    FUNCTION_KEYS.get(number.checked_sub(1)?).copied()
+}
+
 pub(crate) fn named_key_event(
     key: &str,
     modifiers: Modifiers,
@@ -73,6 +105,9 @@ pub(crate) fn named_key_event(
 fn key_and_text(key: &str) -> (Key, String) {
     if let Some((_, code, text)) = NAMED_KEYS.iter().find(|(name, ..)| *name == key) {
         return (*code, (*text).to_owned());
+    }
+    if let Some(key) = function_key(key) {
+        return (key, String::new());
     }
     let mut chars = key.chars();
     match (chars.next(), chars.next()) {
