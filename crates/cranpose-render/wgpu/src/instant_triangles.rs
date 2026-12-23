@@ -33,7 +33,8 @@ use crate::{
 // Blend mode slot and pending pipeline returned for layer composite stand-ins.
 pub(crate) type LayerStandIn = (InstantBlend, crate::pending_pipelines::PendingPipeline);
 
-// Blend mode slot shared by native instant and image pipelines.
+// Blend mode slot shared by the pipelines of images, instant draws and
+// fallback triangles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InstantBlend {
     SrcOver,
@@ -56,7 +57,7 @@ impl InstantBlend {
         self as usize
     }
 
-    fn blend_state(self) -> wgpu::BlendState {
+    pub(crate) fn blend_state(self) -> wgpu::BlendState {
         match self {
             Self::SrcOver => wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
             Self::Src => wgpu::BlendState::REPLACE,

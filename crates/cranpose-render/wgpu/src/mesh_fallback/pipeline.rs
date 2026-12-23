@@ -3,18 +3,33 @@
 use std::sync::Arc;
 
 use super::MeshVertex;
-use crate::{fixed_pipeline::FixedPipelineJob, render::PassDepth};
+use crate::{fixed_pipeline::FixedPipelineJob, instant_triangles::InstantBlend, render::PassDepth};
+
+pub(crate) const MESH_FALLBACK_PIPELINES: [&str; 6] = [
+    "mesh/fallback",
+    "mesh/fallback/depth",
+    "mesh/fallback/src",
+    "mesh/fallback/src/depth",
+    "mesh/fallback/dst-out",
+    "mesh/fallback/dst-out/depth",
+];
+
+/// The place in [`MESH_FALLBACK_PIPELINES`] of the pipeline for shapes that
+/// blend with `blend`, in a pass with a depth buffer or not.
+pub(crate) fn mesh_slot(depth: PassDepth, blend: InstantBlend) -> usize {
+    blend.index() * 2 + depth.index()
+}
 
 const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
 
-/// The creation of the fallback pipeline for targets of `format`, in a
-/// pass with the depth pre-pass's buffer when `depth`.
+/// The creation of the fallback pipeline that writes `format` with `blend`, in
+/// a pass with the depth pre-pass's buffer when `depth`.
 pub(crate) fn mesh_pipeline_job(
     device: &Arc<wgpu::Device>,
     cache: Option<wgpu::PipelineCache>,
     format: wgpu::TextureFormat,
-    depth: PassDepth,
+    (depth, blend): (PassDepth, InstantBlend),
 ) -> FixedPipelineJob {
     let device = Arc::clone(device);
     Box::new(move || {
@@ -24,14 +39,10 @@ pub(crate) fn mesh_pipeline_job(
             bind_group_layouts: &[],
             immediate_size: 0,
         });
-        let tag = match depth {
-            PassDepth::On => "mesh/fallback/depth",
-            PassDepth::Off => "mesh/fallback",
-        };
         crate::render::create_render_pipeline_logged(
             &device,
             cache.as_ref(),
-            tag,
+            MESH_FALLBACK_PIPELINES[mesh_slot(depth, blend)],
             wgpu::RenderPipelineDescriptor {
                 label: Some("Mesh Fallback Pipeline"),
                 layout: Some(&layout),
@@ -51,7 +62,7 @@ pub(crate) fn mesh_pipeline_job(
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        blend: Some(blend.blend_state()),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),

@@ -115,8 +115,11 @@ impl GpuRenderer {
         }
         // The first screen can find every shape pipeline built. A later screen
         // with a shape of its own then draws that shape as triangles.
-        self.pipelines
-            .queue_mesh_on_lane(PassDepth::Off, CompileLane::WarmUp);
+        self.pipelines.queue_mesh_on_lane(
+            PassDepth::Off,
+            InstantBlend::SrcOver,
+            CompileLane::WarmUp,
+        );
     }
 
     /// Queues the shader warm-ups requested since the last call, each at the
@@ -389,22 +392,17 @@ impl RendererPipelines {
     }
 
     #[cold]
-    pub(crate) fn queue_mesh_stand_in(&self, depth: PassDepth) {
-        self.queue_mesh_on_lane(depth, stand_in_lane(depth));
+    pub(crate) fn queue_mesh_stand_in(&self, depth: PassDepth, blend: InstantBlend) {
+        self.queue_mesh_on_lane(depth, blend, stand_in_lane(depth));
     }
 
     #[cold]
-    fn queue_mesh_on_lane(&self, depth: PassDepth, lane: CompileLane) {
+    fn queue_mesh_on_lane(&self, depth: PassDepth, blend: InstantBlend, lane: CompileLane) {
         if !self.supports_stand_in_queue() {
             return;
         }
-        self.queue_stand_in(&self.mesh_pipelines[depth.index()], lane, &|| {
-            crate::mesh_fallback::mesh_pipeline_job(
-                &self.device,
-                self.pipeline_cache.clone(),
-                self.composition_format,
-                depth,
-            )
+        self.queue_stand_in(self.mesh_resource(depth, blend), lane, &|| {
+            self.mesh_pipeline_job(depth, blend)
         });
     }
 
@@ -465,7 +463,7 @@ impl RendererPipelines {
         };
         let first_screen_draws_shapes = records.shapes.iter().any(|shape| shape.first_screen);
         if !records.has_first_screen() || (recorded_cold && first_screen_draws_shapes) {
-            self.queue_mesh_stand_in(PassDepth::Off);
+            self.queue_mesh_stand_in(PassDepth::Off, InstantBlend::SrcOver);
         }
         if !records.has_first_screen() || !first_screen.uses_driver_cache() {
             self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
@@ -473,6 +471,12 @@ impl RendererPipelines {
         for blend in [InstantBlend::Src, InstantBlend::DstOut] {
             if first_screen_drew(&|entry| blend.matches_first_screen(entry)) {
                 self.queue_instant_stand_in(PassDepth::Off, blend);
+            }
+            if recorded_cold
+                && first_screen_shape_pipeline_keys(records)
+                    .any(|key| InstantBlend::of(key.blend_mode) == blend)
+            {
+                self.queue_mesh_stand_in(PassDepth::Off, blend);
             }
         }
         for quads in [GlyphQuads::Aligned, GlyphQuads::Plain] {

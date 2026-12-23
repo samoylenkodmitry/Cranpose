@@ -28,8 +28,6 @@ use crate::{
 
 pub(super) const RRECT_SHADOW_PIPELINES: [&str; 2] = ["shadow/rrect", "shadow/rrect/depth"];
 
-pub(super) const MESH_FALLBACK_PIPELINES: [&str; 2] = ["mesh/fallback", "mesh/fallback/depth"];
-
 // The shaders of images, glyphs and round rect shadows, whose pipelines
 // bind the viewport uniform and, but for shadows, a texture: `layouts`.
 pub(super) fn overlay_shaders(
@@ -101,10 +99,11 @@ pub(crate) struct RendererPipelines {
     pub(crate) glyph_atlas_pipeline: [FixedPipeline; 6],
     /// Round rect shadow pipelines without and with a depth buffer.
     pub(crate) rrect_shadow_pipeline: [FixedPipeline; 2],
-    /// The pipelines shape draws take while their own compile, without and
-    /// with a depth buffer (see [`crate::mesh_fallback`]). The web's frames
-    /// build their shape pipelines, or stand one in.
-    pub(crate) mesh_pipelines: [FixedPipeline; 2],
+    /// The pipelines shape draws take while their own compile, one for each
+    /// blend mode without and with a depth buffer (see
+    /// [`crate::mesh_fallback`]). The web's frames build their shape
+    /// pipelines, or stand one in.
+    pub(crate) mesh_pipelines: [FixedPipeline; 6],
     pub(crate) instant: Option<crate::instant_triangles::InstantPipelines>,
     pub(crate) image_shader: SharedShader,
     pub(crate) glyph_atlas_shader: SharedShader,
@@ -144,7 +143,7 @@ impl RendererPipelines {
                 && !self.device.serializes_background_compiles()
             {
                 self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
-                self.queue_mesh_stand_in(PassDepth::Off);
+                self.queue_mesh_stand_in(PassDepth::Off, InstantBlend::SrcOver);
             }
         }
     }
@@ -277,12 +276,14 @@ impl RendererPipelines {
     }
 
     pub(crate) fn ensure_run_pipelines(&mut self, pipelines: &mut PipelineDemand) {
-        let mut queued_any = false;
+        let mut queued = [false; InstantBlend::ALL.len()];
         for key in pipelines.drain() {
-            queued_any |= self.shape_pipelines.ensure(key);
+            queued[InstantBlend::of(key.blend_mode).index()] |= self.shape_pipelines.ensure(key);
         }
-        if queued_any {
-            self.queue_mesh_stand_in(PassDepth::Off);
+        for blend in InstantBlend::ALL {
+            if queued[blend.index()] {
+                self.queue_mesh_stand_in(PassDepth::Off, blend);
+            }
         }
     }
 
@@ -345,19 +346,16 @@ impl RendererPipelines {
         );
         #[cfg(not(target_arch = "wasm32"))]
         {
-            awaited.extend(self.mesh_pipelines[PassDepth::On.index()].prefetch(
-                CompileLane::Demanded,
-                &self.compiler,
-                self.adapter_backend,
-                || {
-                    crate::mesh_fallback::mesh_pipeline_job(
-                        &self.device,
-                        self.pipeline_cache.clone(),
-                        self.composition_format,
-                        PassDepth::On,
-                    )
-                },
-            ));
+            for blend in InstantBlend::ALL {
+                if self.blends_triangles(blend) {
+                    awaited.extend(self.mesh_resource(depth, blend).prefetch(
+                        lane,
+                        &self.compiler,
+                        self.adapter_backend,
+                        || self.mesh_pipeline_job(depth, blend),
+                    ));
+                }
+            }
             if let Some(instant) = &self.instant {
                 for blend in InstantBlend::ALL {
                     if blend != InstantBlend::SrcOver
@@ -384,8 +382,10 @@ impl RendererPipelines {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.queue_mesh_stand_in(PassDepth::On);
             for blend in InstantBlend::ALL {
+                if self.blends_triangles(blend) {
+                    self.queue_mesh_stand_in(depth, blend);
+                }
                 let active = blend == InstantBlend::SrcOver
                     || self
                         .instant
@@ -707,8 +707,44 @@ impl RendererPipelines {
     /// The fallback pipeline for a pass with a depth buffer or not, once it
     /// is built; none on the web, which leaves every fallback out of its
     /// build.
-    pub(super) fn mesh_pipeline(&self, depth: PassDepth) -> Option<&wgpu::RenderPipeline> {
-        self.mesh_pipelines[depth.index()].built()
+    pub(super) fn mesh_pipeline(
+        &self,
+        depth: PassDepth,
+        blend: InstantBlend,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.mesh_resource(depth, blend).built()
+    }
+
+    // Whether passes stand in triangles at all: every blend mode's pipeline
+    // comes after that of source-over.
+    pub(super) fn draws_triangles(&self, depth: PassDepth) -> bool {
+        self.mesh_pipeline(depth, InstantBlend::SrcOver).is_some()
+    }
+
+    pub(super) fn mesh_resource(&self, depth: PassDepth, blend: InstantBlend) -> &FixedPipeline {
+        &self.mesh_pipelines[crate::mesh_fallback::mesh_slot(depth, blend)]
+    }
+
+    pub(super) fn mesh_pipeline_job(
+        &self,
+        depth: PassDepth,
+        blend: InstantBlend,
+    ) -> crate::fixed_pipeline::FixedPipelineJob {
+        crate::mesh_fallback::mesh_pipeline_job(
+            &self.device,
+            self.pipeline_cache.clone(),
+            self.composition_format,
+            (depth, blend),
+        )
+    }
+
+    // Whether shapes of `blend` have needed fallback triangles, so a pass
+    // with a depth buffer has to have their pipeline too.
+    fn blends_triangles(&self, blend: InstantBlend) -> bool {
+        blend == InstantBlend::SrcOver
+            || self
+                .mesh_resource(PassDepth::Off, blend)
+                .is_queued_or_built()
     }
 
     // Lays out as fallback triangles the run draws of `draws` in `range`

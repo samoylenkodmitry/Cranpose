@@ -40,7 +40,7 @@ pub(crate) struct MeshVertex {
 
 mod pipeline;
 
-pub(crate) use pipeline::mesh_pipeline_job;
+pub(crate) use pipeline::{MESH_FALLBACK_PIPELINES, mesh_pipeline_job, mesh_slot};
 
 /// A record's layer alpha and colour filter, applied as the shape stage's
 /// `paint` applies them.

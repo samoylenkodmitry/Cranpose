@@ -144,7 +144,8 @@ impl GpuRenderer {
         }
         self.pipelines.ensure_run_pipelines(&mut prep.pipelines);
         if self.run_store.awaited_trig().is_some() {
-            self.pipelines.queue_mesh_stand_in(PassDepth::Off);
+            self.pipelines
+                .queue_mesh_stand_in(PassDepth::Off, InstantBlend::SrcOver);
         }
         let mut batches = prep.batches;
         scratch.arena_draws = prep.arena_draws;
