@@ -21,10 +21,10 @@ const BLOCK_WIDTH: f32 = 30.0;
 // list `width` points wide at the top left of the window.
 fn rows(width: f32, height: f32, section: bool) -> (Robot, crate::reader::Log) {
     liquid_screen(move |log| {
-        let log = log.clone();
+        let log = Rc::clone(log);
         let list = move || {
             for title in TITLES {
-                let log = log.clone();
+                let log = Rc::clone(&log);
                 LiquidListRow(
                     Modifier::empty(),
                     LiquidListRowSpec::default().with_separator(true),
