@@ -312,6 +312,8 @@ impl ShaderPipelineCache {
         self.facts(shader).sizes_input
     }
 
+    // `UNKNOWN` for a source whose module compiles away from the frame: the
+    // frame after it is parsed reads its facts.
     fn facts(&mut self, shader: &RuntimeShader) -> ModuleFacts {
         let hash = shader.source_hash();
         if let Some(&known) = self.facts_cache.get(&hash) {
@@ -320,28 +322,36 @@ impl ShaderPipelineCache {
         let known =
             crate::precompiled_shaders::lookup_precompiled_facts(hash, shader.precompiled())
                 .or_else(|| self.shared.facts(hash))
-                .unwrap_or_else(|| {
-                    self.ensure_source(hash, shader.source(), shader.precompiled().cloned());
-                    let Some(source) = self.sources.get_mut(&hash) else {
-                        return ModuleFacts::UNKNOWN;
-                    };
-                    if let Some(known) = source.facts {
-                        return known;
-                    }
-                    let known = source
-                        .module
-                        .get_or_insert_with(|| self.shared.module(hash, MODULE_LABEL))
-                        .for_draw(&self.recorder, self.factory.backend, || {
-                            self.factory.module(&source.text, hash)
-                        })
-                        .as_ref()
-                        .map_or(ModuleFacts::UNKNOWN, |module| module.facts);
-                    source.facts = Some(known);
-                    self.note_module_out(hash);
-                    known
-                });
-        self.facts_cache.insert(hash, known);
-        known
+                .or_else(|| self.module_facts(hash, shader));
+        if let Some(known) = known {
+            self.facts_cache.insert(hash, known);
+        }
+        known.unwrap_or(ModuleFacts::UNKNOWN)
+    }
+
+    fn module_facts(&mut self, hash: u64, shader: &RuntimeShader) -> Option<ModuleFacts> {
+        let builds_inline = self.compiler.queue_state(0) == QueueState::BuildInline;
+        self.ensure_source(hash, shader.source(), shader.precompiled().cloned());
+        let source = self.sources.get_mut(&hash)?;
+        if source.facts.is_some() {
+            return source.facts;
+        }
+        let module = if builds_inline {
+            source
+                .module
+                .get_or_insert_with(|| self.shared.module(hash, MODULE_LABEL))
+                .for_draw(&self.recorder, self.factory.backend, || {
+                    self.factory.module(&source.text, hash)
+                })
+        } else {
+            source.module.as_ref()?.get()?
+        };
+        let known = module
+            .as_ref()
+            .map_or(ModuleFacts::UNKNOWN, |module| module.facts);
+        source.facts = Some(known);
+        self.note_module_out(hash);
+        Some(known)
     }
 
     fn note_module_out(&mut self, source: u64) {
