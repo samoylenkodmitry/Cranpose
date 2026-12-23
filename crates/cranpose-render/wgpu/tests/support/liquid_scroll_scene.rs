@@ -11,6 +11,7 @@ use cranpose_liquid::{
     LiquidCard, LiquidListRow, LiquidListRowSpec, LiquidPullToRefreshBox, LiquidScrollEdge,
     LiquidScrollEdgeEffect, LiquidScrollEdgeEffectStyle, LiquidTabBar, LiquidTabBarSpec,
     LiquidTheme, LiquidThemeSpec, LiquidToggle, SchemeMode, icons as liquid_icons,
+    liquid_typography,
 };
 use cranpose_render_wgpu::{
     CancelReason, GpuMemoryBudget, PresentOutcome, RenderStatsSnapshot, WgpuRenderer,
@@ -181,7 +182,7 @@ fn titled_glass_card(section: usize, control: RowControl) {
             Text(
                 format!("SECTION {section}"),
                 Modifier::empty().padding_each(20.0, 0.0, 20.0, 6.0),
-                TextStyle::default(),
+                liquid_typography().footnote,
             );
             LiquidCard(Modifier::empty().fill_max_width(), move || {
                 Column(
