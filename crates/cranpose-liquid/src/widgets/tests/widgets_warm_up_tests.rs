@@ -1,7 +1,10 @@
 use cranpose_ui::{Color, Modifier, Size};
 use cranpose_ui_graphics::{LIQUID_GLASS_WGSL, RuntimeShader, shader_warm_ups_after};
 
-use super::{tab_flight_lens::touched_lens_shaders, tab_lighting, vibrancy};
+use super::{
+    tab_flight_lens::{WARM_UP_STRAIN, touched_lens_shaders},
+    tab_lighting, vibrancy,
+};
 use crate::prelude::*;
 
 #[test]
@@ -43,7 +46,7 @@ fn composing_a_tab_bar_requests_the_shaders_its_touch_draws() {
 }
 
 #[test]
-fn a_strained_lens_draws_the_programs_that_the_bar_asked_for() {
+fn a_lens_draws_the_programs_that_the_bar_asked_for_under_any_strain() {
     let app_context = cranpose_ui::AppContext::new();
     let _scope = app_context.enter_scope();
     let colors = LiquidColors::light(Color::BLUE);
@@ -53,7 +56,11 @@ fn a_strained_lens_draws_the_programs_that_the_bar_asked_for() {
             .map(RuntimeShader::overrides_hash)
             .collect()
     };
-    for strain in [Size::new(0.1, -0.1), Size::new(-0.2, 0.05)] {
-        assert_eq!(programs(strain), programs(Size::ZERO));
+    let asked = programs(WARM_UP_STRAIN);
+    for strain in [Size::ZERO, Size::new(-0.2, 0.05), Size::new(0.0, 0.3)] {
+        assert!(
+            programs(strain).iter().all(|drawn| asked.contains(drawn)),
+            "a lens under {strain:?} draws a program that no tab bar asked for"
+        );
     }
 }

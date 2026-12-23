@@ -189,15 +189,21 @@ pub(super) fn request_touch_warm_ups(colors: &LiquidColors, accessory_center: Op
     cranpose_ui_graphics::request_shader_warm_ups(touched_lens_shaders(
         colors,
         accessory_center,
-        Size::ZERO,
+        WARM_UP_STRAIN,
     ));
 }
 
+// Any strain gives a resting lens the outer warp that an unstrained one leaves
+// out. So a strained lens draws every program of an unstrained one.
+pub(super) const WARM_UP_STRAIN: Size = Size {
+    width: 0.1,
+    height: -0.1,
+};
+
 // The shaders of a touched lens under `strain`. A tap strains the resting
-// lens, which then draws over the cells too. A press grows it to full
-// activity. A drag to the end presses it against the accessory. The lens's
-// size and its strain pick no pipeline, so an unstrained lens over a default
-// tab stands for all.
+// lens. A press grows it to full activity. A drag to the end presses it
+// against the accessory. The lens's size picks no pipeline, so a lens over a
+// default tab stands for all.
 pub(super) fn touched_lens_shaders(
     colors: &LiquidColors,
     accessory_center: Option<(f32, f32)>,
