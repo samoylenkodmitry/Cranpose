@@ -220,6 +220,11 @@ fn record_prepared_blit(
     renderer.draw_prepared_composite(&mut pass, (device, (64, 32)), &draw, texture);
 }
 
+fn built(pipeline: &wgpu::RenderPipeline) -> FixedPipelineJob {
+    let pipeline = pipeline.clone();
+    Box::new(move || pipeline)
+}
+
 #[test]
 fn blit_specialization_preserves_sampling_masks_and_blending() {
     let (_lock, device, queue) = crate::frame_graph::upload_test_device();
@@ -243,14 +248,13 @@ fn blit_specialization_preserves_sampling_masks_and_blending() {
                 for mode in modes {
                     let dynamic = renderer
                         .blit_pipeline(&device, mode, CompositeVariant::new(false, PassDepth::Off))
-                        .expect("an inactive compiler builds the blit where it is drawn")
-                        .clone();
+                        .expect("an inactive compiler builds the blit where it is drawn");
                     let resources = match mode {
                         BlendMode::Src => &renderer.blit_pipeline_src,
                         BlendMode::DstOut => &renderer.blit_pipeline_dst_out,
                         _ => &renderer.blit_pipeline,
                     };
-                    resources[1].for_draw(&PipelineRecorder::default(), backend, || dynamic);
+                    resources[1].for_draw(&PipelineRecorder::default(), backend, || built(dynamic));
                 }
             }
             renderer

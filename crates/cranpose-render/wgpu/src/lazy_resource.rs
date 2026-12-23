@@ -1,11 +1,14 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Weak;
-use std::sync::{Arc, OnceLock};
+use std::{
+    cell::Cell,
+    sync::{Arc, OnceLock},
+};
 
 use web_time::Instant;
 
 use crate::{
-    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, PipelineCompiler},
+    pipeline_compiler::{CompileLane, CompilerSend, CompilerSync, PipelineCompiler, QueueState},
     pipeline_recorder::PipelineRecorder,
 };
 
@@ -90,11 +93,61 @@ impl<T> LazyGpuResource<T> {
     }
 }
 
+// Where one resource's build stands in the compiler's queue, so that a build
+// queued ahead still moves forward once a frame asks for it.
+#[derive(Default)]
+pub(crate) struct QueuedBuild {
+    // Compiler epoch in which the build was last queued (`0` = never queued).
+    epoch: Cell<u64>,
+    // Compiler epoch in which it was last queued on a demand or stand-in lane.
+    demanded: Cell<u64>,
+}
+
+impl QueuedBuild {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.get()
+    }
+
+    // Whether the build has yet to be queued on `lane`, or on one ahead of it.
+    pub(crate) fn wants(&self, compiler: &PipelineCompiler, lane: CompileLane) -> bool {
+        let queued = self.epoch.get();
+        match compiler.warm_queue_state(queued) {
+            QueueState::BuildInline => false,
+            QueueState::Enqueue => true,
+            QueueState::InFlight => demands_priority(lane) && self.demanded.get() != queued,
+        }
+    }
+
+    pub(crate) fn queue<T: CompilerSend + CompilerSync + 'static>(
+        &self,
+        resource: &LazyGpuResource<T>,
+        compiler: &PipelineCompiler,
+        (lane, backend): (CompileLane, wgpu::Backend),
+        create: impl FnOnce() -> T + CompilerSend + 'static,
+    ) {
+        let epoch = resource.queue(compiler, lane, backend, create);
+        self.epoch.set(epoch);
+        if demands_priority(lane) {
+            self.demanded.set(epoch);
+        }
+    }
+}
+
+fn demands_priority(lane: CompileLane) -> bool {
+    matches!(lane, CompileLane::StandIn | CompileLane::Demanded)
+}
+
 // A resource a compiler thread or a later frame builds, which a caller waits
 // for without blocking on it.
 pub(crate) struct Pending<T> {
     pub(crate) value: Arc<OnceLock<T>>,
     pub(crate) queued_epoch: u64,
+}
+
+impl<T> Clone for Pending<T> {
+    fn clone(&self) -> Self {
+        Self::new(Arc::clone(&self.value), self.queued_epoch)
+    }
 }
 
 impl<T> Pending<T> {
