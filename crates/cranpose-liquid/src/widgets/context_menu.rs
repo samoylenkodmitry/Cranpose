@@ -27,8 +27,7 @@ use cranpose_ui_graphics::{Brush, Color, Dp, GraphicsLayer, Point, Shadow};
 
 use super::{
     LiquidMenu, LiquidMenuGesture, LiquidMenuPlacement, LiquidMenuScope, LiquidMenuSpec,
-    alert_dialog::modal_dim, menu_placement::MenuArea,
-    rememberLiquidMenuGesture,
+    alert_dialog::modal_dim, menu_placement::MenuArea, rememberLiquidMenuGesture,
 };
 use crate::material::LiquidShape;
 
