@@ -5,8 +5,6 @@ use std::hash::Hash;
 use std::{fmt, rc::Rc};
 
 #[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
-use cranpose_core::collections::map::HashMap;
-#[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 use cranpose_ui::Size;
 use cranpose_ui::{Modifier, PointerEventKind, PointerInputScope};
 
@@ -626,14 +624,16 @@ struct NativeWindowRegistration {
 #[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 #[derive(Default)]
 pub(crate) struct NativeWindowRegistry {
-    windows: std::cell::RefCell<HashMap<NativeWindowKey, NativeWindowRequest>>,
+    // In the order in which the app declared them, which is the order in which
+    // they open.
+    windows: std::cell::RefCell<Vec<NativeWindowRequest>>,
     next_revision: Cell<u64>,
 }
 
 #[cfg(all(feature = "native-windows", not(target_arch = "wasm32")))]
 impl NativeWindowRegistry {
     fn requests(&self) -> Vec<NativeWindowRequest> {
-        self.windows.borrow().values().cloned().collect()
+        self.windows.borrow().clone()
     }
 
     fn has_requests(&self) -> bool {
@@ -641,7 +641,7 @@ impl NativeWindowRegistry {
     }
 
     pub(crate) fn declares(&self, key: NativeWindowKey) -> bool {
-        self.windows.borrow().contains_key(&key)
+        self.windows.borrow().iter().any(|window| window.key == key)
     }
 
     #[cfg(test)]
@@ -650,30 +650,26 @@ impl NativeWindowRegistry {
     }
 
     fn register(&self, registration: NativeWindowRegistration) {
-        let revision = self.next_revision();
-        let key = registration.key;
-        self.windows.borrow_mut().insert(
-            key,
-            NativeWindowRequest {
-                key,
-                options: registration.options,
-                events: registration.events,
-                state: registration.state,
-                root: registration.root,
-                revision,
-                owner: registration.owner,
-            },
-        );
+        let request = NativeWindowRequest {
+            key: registration.key,
+            options: registration.options,
+            events: registration.events,
+            state: registration.state,
+            root: registration.root,
+            revision: self.next_revision(),
+            owner: registration.owner,
+        };
+        let mut windows = self.windows.borrow_mut();
+        match windows.iter_mut().find(|window| window.key == request.key) {
+            Some(window) => *window = request,
+            None => windows.push(request),
+        }
     }
 
     fn unregister(&self, key: NativeWindowKey, owner: NativeWindowOwner) {
-        let mut windows = self.windows.borrow_mut();
-        if windows
-            .get(&key)
-            .is_some_and(|request| Rc::ptr_eq(&request.owner, &owner))
-        {
-            windows.remove(&key);
-        }
+        self.windows
+            .borrow_mut()
+            .retain(|window| window.key != key || !Rc::ptr_eq(&window.owner, &owner));
     }
 
     fn next_revision(&self) -> u64 {
