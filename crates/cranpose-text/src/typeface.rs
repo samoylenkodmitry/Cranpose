@@ -432,18 +432,27 @@ impl Typeface {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// The font at the typeface's instance, for a renderer that draws its
+    /// color glyphs.
+    #[cfg(feature = "color-glyphs")]
+    pub fn font_model(&self) -> &Font {
+        &self.0.font
+    }
+
     // The font model at the typeface's instance.
     pub(crate) fn font(&self) -> &Font {
         &self.0.font
     }
 
     // Where `glyph` puts ink, in design units: from its `glyf` header for a
-    // simple TrueType font, otherwise as the general loader measures it.
+    // simple TrueType font, otherwise as the general loader measures it, with
+    // the colors a glyph draws.
     pub(crate) fn glyph_extents(&self, glyph: GlyphId) -> Option<GlyphExtents<f32>> {
         let id = FontGlyphId::new(glyph.0);
+        let draws_colors = cfg!(feature = "color-glyphs") && self.0.is_color;
         match self.glyf_tables() {
-            Some(tables) => simple_glyf::extents(&self.0.font, tables, id),
-            None => self.0.font.glyph_metrics().extents(id),
+            Some(tables) if !draws_colors => simple_glyf::extents(&self.0.font, tables, id),
+            _ => self.0.font.glyph_metrics().extents(id),
         }
     }
 

@@ -33,7 +33,7 @@ impl FrameTarget {
             dimension: wgpu::TextureDimension::D2,
             texture_binding_view_dimension: None,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: cranpose_render_wgpu::presentable_root_usages(wgpu::TextureUsages::all()),
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -57,10 +57,6 @@ impl FrameTarget {
     #[cfg(feature = "embed")]
     pub(crate) fn size(&self) -> (u32, u32) {
         (self.width, self.height)
-    }
-
-    pub(crate) fn texture(&self) -> &wgpu::Texture {
-        &self.texture
     }
 
     pub(crate) fn view(&self) -> &wgpu::TextureView {

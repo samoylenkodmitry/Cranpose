@@ -154,6 +154,7 @@ mod shape_variant_parity;
 mod shared_device_shaders;
 #[cfg(target_os = "linux")]
 mod spirv_stage_file;
+mod stand_ins_swap;
 mod startup_worker_gating;
 mod substrate_reference;
 mod surface_atlas;
