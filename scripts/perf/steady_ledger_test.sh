@@ -100,6 +100,26 @@ ab "instructions inside the row's spread are not marked" 'feed .*%$' \
 ab "instructions past the row's spread are marked" 'feed .*% \*$' \
     "gauntlet-t12 instructions 36495227.000000" "feed instructions 3805632.000000"
 
+# The functions behind a change: each one's own instructions a frame, without
+# those of its calls, under one name whatever the build adds to it. A library
+# without symbols is one function.
+# profile SIDE SHAPE_COST COPY_COST SUFFIX: the feed's 60 frames under callgrind.
+profile() {
+    mkdir -p "$work_dir/runs/$1"
+    echo feed > "$work_dir/runs/$1/order"
+    printf '%s\n' "ob=(1) /app" "fn=(1) app::frame" "10 600" \
+        "cfn=(2) text::shape$4" "calls=60 20" "+1 $2" \
+        "cob=(2) /usr/lib/libc.so.6" "cfn=(3) 0x000a1230" "calls=60 0" "* 120" "* 60" "" \
+        "fn=(2)" "20 $2" "" "ob=(2)" "fn=(3)" "0 120" "" "fn=(4) 0x000a2340" "0 $3" "" \
+        "totals: $(($2 + $3 + 780))" > "$work_dir/runs/$1/feed.instr.out"
+}
+profile base 6000 0 .llvm.123
+profile head 6600 60 .llvm.456
+functions=$(python3 "$HERE/steady_ledger.py" functions "$work_dir/runs/base" "$work_dir/runs/head" 60 wall-t20)
+check "a change of instructions names its function" 0 "100.0  *110.0  *[+]10.0  text::shape$" "$functions" 0
+check "a library without symbols is one function" 0 "2.0  *3.0  *[+]1.0  libc.so.6$" "$functions" 0
+check "a change in a call stays out of its caller" 0 "^0$" "$(grep -c 'app::frame' <<< "$functions" || true)" 0
+
 # valgrind's `--trace-malloc=yes` lines: a `realloc` keeps the smaller of the
 # old and the new size, also for a block of an aligned allocation, whose
 # address comes on a line of its own, and for a block whose address comes

@@ -51,7 +51,9 @@
 #                                        build the tree of TAR as SIDE, `base`
 #                                        or `head`: DIR/bin/SIDE-*
 #   steady_ledger.sh --ab-built          measure both sides of DIR/bin here and
-#                                        print the difference a row
+#                                        print the difference a row and the
+#                                        functions behind each change of the
+#                                        instructions
 #
 # The builds of one side take ~/hotpath/fatlto.lock once for all of them, one
 # side at a time a host. A base is measured under a lock of its own, once: a
@@ -570,6 +572,7 @@ ab_built() {
     rows_of base > "$dir/rows-base.txt"
     rows_of head > "$dir/rows-head.txt"
     print_ab "$dir/rows-base.txt" "$dir/rows-head.txt"
+    ledger functions "$dir/runs/base" "$dir/runs/head" "$COUNTED_FRAMES" "$START_ROW"
 }
 
 # The script, its arithmetic, its groups and its budget lie in one directory,
