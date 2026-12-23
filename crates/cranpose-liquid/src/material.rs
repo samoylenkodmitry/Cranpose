@@ -14,15 +14,14 @@ use cranpose_ui_graphics::{
     GLASS_FACE_RESPONSE_UNIFORM, GLASS_FACE_TONE_UNIFORM, GLASS_FOLD_DEPTH_UNIFORM,
     GLASS_INNER_SHADOW_UNIFORM, GLASS_KEY_FILL_UNIFORM, GLASS_LAYER_CLIPPED_UNIFORM,
     GLASS_LAYERED_RETURN_UNIFORM, GLASS_LIGHT_DIRECTION_UNIFORM, GLASS_MENISCUS_ABSORPTION_UNIFORM,
-    GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM,
-    GLASS_OPTICAL_ZOOM_UNIFORM, GLASS_PANE_BLEND_UNIFORM, GLASS_PANE_STILL_UNIFORM,
-    GLASS_PHYSICAL_REFRACTION_DEPTH_ENABLED_UNIFORM, GLASS_PHYSICAL_REFRACTION_DEPTH_UNIFORM,
-    GLASS_REFRACTION_CURVE_UNIFORM, GLASS_REFRACTION_MODE_UNIFORM,
-    GLASS_RESTING_EDGE_SHARPNESS_UNIFORM, GLASS_RESTING_TINT_UNIFORM,
-    GLASS_SPECULAR_HIGHLIGHT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM,
+    GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM, GLASS_OPTICAL_ZOOM_UNIFORM, GLASS_PANE_BLEND_UNIFORM,
+    GLASS_PANE_STILL_UNIFORM, GLASS_PHYSICAL_REFRACTION_DEPTH_ENABLED_UNIFORM,
+    GLASS_PHYSICAL_REFRACTION_DEPTH_UNIFORM, GLASS_REFRACTION_CURVE_UNIFORM,
+    GLASS_REFRACTION_MODE_UNIFORM, GLASS_RESTING_EDGE_SHARPNESS_UNIFORM,
+    GLASS_RESTING_TINT_UNIFORM, GLASS_SPECULAR_HIGHLIGHT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM,
     GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LayerShape, PlaceholderShape, Rect,
     RenderEffect, RoundedCornerShape, RuntimeShader, TileMode, liquid_glass_placeholder,
-    liquid_glass_runtime_effect, specialize_liquid_glass,
+    liquid_glass_runtime_effect, set_glass_optical_projection, specialize_liquid_glass,
 };
 
 pub use crate::glass_contour_highlight::GlassContourHighlight;
@@ -1452,7 +1451,7 @@ impl ResolvedGlass {
             shader.set_float(6, self.shape.shader_radius_px(density));
         }
         let projection = dynamics.projection();
-        shader.set_float2(GLASS_OPTICAL_PROJECTION_UNIFORM, projection.0, projection.1);
+        set_glass_optical_projection(&mut shader, projection);
         let (refraction_mode, refraction_reach, spectrum_reach) =
             self.set_refraction_uniforms(&mut shader, dynamics, activity);
         shader.set_float(

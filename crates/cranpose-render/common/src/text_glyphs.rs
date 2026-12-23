@@ -14,7 +14,11 @@ use cranpose_ui::{
 use cranpose_ui_graphics::whole;
 use smallvec::SmallVec;
 
-use crate::{glyph_mask::GlyphRaster, layer_paint::LayerPaint, text_raster::TextRasterRequest};
+use crate::{
+    glyph_mask::{GlyphMaskKey, GlyphRaster},
+    layer_paint::LayerPaint,
+    text_raster::TextRasterRequest,
+};
 
 /// A text and the styles of its ranges.
 #[derive(Clone, Copy, Debug)]
@@ -172,12 +176,13 @@ impl SpanPaint {
         }
     }
 
-    // How a glyph of `typeface` at `size` device pixels per em paints with
-    // this paint at `scale` device pixels a layout pixel: stroked, and with
-    // the bold and italic Compose synthesizes for a face that lacks them.
-    pub(crate) fn raster(&self, typeface: &Typeface, size: f32, scale: f32) -> GlyphRaster {
+    // The key of the masks that this paint draws glyphs of `typeface` with,
+    // at `size` device pixels per em and `scale` device pixels a layout pixel,
+    // for glyph 0: stroked, and with the bold and italic Compose synthesizes
+    // for a face that lacks them.
+    pub(crate) fn mask_key(&self, typeface: &Typeface, size: f32, scale: f32) -> GlyphMaskKey {
         let synthesis = typeface.synthesis(self.weight, self.style, self.synthesis);
-        GlyphRaster {
+        let raster = GlyphRaster {
             stroke: self.stroke.map(|width| width * scale),
             embolden: if synthesis.bold {
                 size * fake_bold_ratio(size)
@@ -189,7 +194,8 @@ impl SpanPaint {
             } else {
                 0.0
             },
-        }
+        };
+        GlyphMaskKey::of(typeface, GlyphId(0), size, raster)
     }
 }
 
@@ -258,10 +264,7 @@ impl SpanPaints {
 // corner.
 pub(crate) struct PlacedGlyph<'a> {
     pub(crate) typeface: &'a Typeface,
-    pub(crate) glyph: GlyphId,
-    // Device pixels per em.
-    pub(crate) size: f32,
-    pub(crate) raster: GlyphRaster,
+    pub(crate) key: GlyphMaskKey,
     // The glyph's origin in whole device pixels from the text's top left
     // corner.
     pub(crate) x: i32,
@@ -272,18 +275,18 @@ pub(crate) struct PlacedGlyph<'a> {
 #[inline]
 fn resolve_span<'a>(
     paints: &'a SpanPaints,
-    span: &mut Option<(&'a Range<usize>, &'a SpanPaint, GlyphRaster)>,
+    span: &mut Option<(&'a Range<usize>, &'a SpanPaint, GlyphMaskKey)>,
     typeface: &Typeface,
     (size, scale): (f32, f32),
     offset: usize,
-) -> (&'a SpanPaint, GlyphRaster) {
+) -> (&'a SpanPaint, GlyphMaskKey) {
     match *span {
-        Some((range, paint, raster)) if range.contains(&offset) => (paint, raster),
+        Some((range, paint, key)) if range.contains(&offset) => (paint, key),
         _ => {
             let (range, paint) = paints.span_at(offset);
-            let raster = paint.raster(typeface, size, scale);
-            *span = Some((range, paint, raster));
-            (paint, raster)
+            let key = paint.mask_key(typeface, size, scale);
+            *span = Some((range, paint, key));
+            (paint, key)
         }
     }
 }
@@ -306,13 +309,13 @@ pub(crate) fn visit_placed_glyphs<'a>(
             {
                 let fixed_y = (!run.has_offsets())
                     .then(|| whole::to_i32(whole::round(run.baseline() * scale)));
-                let fixed_raster =
-                    single_paint.map(|paint| paint.raster(run.typeface, size, scale));
-                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphRaster)> = None;
+                let fixed =
+                    single_paint.map(|paint| (paint, paint.mask_key(run.typeface, size, scale)));
+                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphMaskKey)> = None;
                 run.for_each_position(|glyph| {
-                    let (paint, raster) = match (single_paint, fixed_raster) {
-                        (Some(paint), Some(raster)) => (paint, raster),
-                        _ => resolve_span(
+                    let (paint, key) = match fixed {
+                        Some(fixed) => fixed,
+                        None => resolve_span(
                             paints,
                             &mut span,
                             run.typeface,
@@ -322,9 +325,7 @@ pub(crate) fn visit_placed_glyphs<'a>(
                     };
                     visit(PlacedGlyph {
                         typeface: run.typeface,
-                        glyph: glyph.id,
-                        size,
-                        raster,
+                        key: key.with_glyph(glyph.id),
                         x: whole::to_i32(whole::round(glyph.x * scale)),
                         y: fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale))),
                         paint,
@@ -333,15 +334,13 @@ pub(crate) fn visit_placed_glyphs<'a>(
             }
             #[cfg(target_arch = "wasm32")]
             {
-                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphRaster)> = None;
+                let mut span: Option<(&Range<usize>, &SpanPaint, GlyphMaskKey)> = None;
                 for glyph in run.positions() {
-                    let (paint, raster) =
+                    let (paint, key) =
                         resolve_span(paints, &mut span, run.typeface, (size, scale), glyph.offset);
                     visit(PlacedGlyph {
                         typeface: run.typeface,
-                        glyph: glyph.id,
-                        size,
-                        raster,
+                        key: key.with_glyph(glyph.id),
                         x: whole::to_i32(whole::round(glyph.x * scale)),
                         y: whole::to_i32(whole::round(glyph.y * scale)),
                         paint,

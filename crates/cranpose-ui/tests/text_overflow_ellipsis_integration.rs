@@ -210,6 +210,37 @@ fn end_ellipsis_keeps_as_much_of_a_smaller_span_as_fits() {
 }
 
 #[test]
+fn an_ellipsis_takes_the_style_of_the_text_it_replaces() {
+    let wide_start = sized_span_text("", DOUBLE_WIDTH_SP, "AA", " bbbb cccc dddd");
+    let wide_end = sized_span_text("aaaa bbbb ", DOUBLE_WIDTH_SP, "CCCC", "");
+
+    let after_wide = prepare(
+        wide_start,
+        wrapped(TextOverflow::Ellipsis, 1),
+        TWELVE_CHARS_WIDE,
+    );
+    let in_wide = prepare(
+        wide_end.clone(),
+        wrapped(TextOverflow::Ellipsis, 1),
+        TWELVE_CHARS_WIDE,
+    );
+    let before_wide = prepare(
+        wide_end,
+        wrapped(TextOverflow::Ellipsis, 1),
+        TWELVE_CHARS_WIDE + CHAR_WIDTH,
+    );
+
+    // Two double characters, seven single ones and a single ellipsis.
+    assert_eq!(drawn_lines(&after_wide), ["AA bbbb c\u{2026}"]);
+    assert_eq!(painted_width(&after_wide), TWELVE_CHARS_WIDE);
+    // No double character fits after the single ones, and the ellipsis in
+    // their place is a double one.
+    assert_eq!(drawn_lines(&in_wide), ["aaaa bbbb\u{2026}"]);
+    assert_eq!(painted_width(&in_wide), 11.0 * CHAR_WIDTH);
+    assert_eq!(drawn_lines(&before_wide), ["aaaa bbbb\u{2026}"]);
+}
+
+#[test]
 fn start_ellipsis_keeps_the_span_styles_after_the_ellipsis() {
     let text = sized_span_text("aaaa bbbb cccc ", DOUBLE_WIDTH_SP, "DD", "");
 
@@ -235,7 +266,7 @@ fn middle_ellipsis_keeps_the_span_styles_on_both_sides() {
         TWELVE_CHARS_WIDE,
     );
 
-    // The ellipsis takes the half width of the text its line starts with.
+    // The ellipsis takes the half width of the text it replaces.
     assert_eq!(drawn_lines(&prepared), ["aaaaaaaaaaaa\u{2026}bbbbbbbbbbb"]);
     assert_eq!(
         drawn_at_size(&prepared, HALF_WIDTH_SP),
