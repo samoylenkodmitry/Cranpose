@@ -225,9 +225,15 @@ impl<R: Renderer> RootSurface<R> {
     // takes room for as many again: the render phase adds those whose draws,
     // layers or children changed.
     pub(crate) fn reserve_updates(&mut self, nodes: usize) {
-        if self.scene_updates.len() + nodes > self.scene_updates.capacity() {
-            self.scene_updates.reserve(2 * nodes);
+        let updates = &mut self.scene_updates;
+        if updates.len() + nodes <= updates.capacity() {
+            return;
         }
+        if updates.is_empty() {
+            // A list grown in place would carry the bytes of older frames along.
+            *updates = Vec::new();
+        }
+        updates.reserve(2 * nodes);
     }
 
     // Whether some node needs an update in the scene.
