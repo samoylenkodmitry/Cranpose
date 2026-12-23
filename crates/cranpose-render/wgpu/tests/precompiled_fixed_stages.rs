@@ -211,3 +211,35 @@ fn precompiled_fixed_core_stages_match_wgsl_and_avoid_wgsl_fallback() {
         support::describe_differing(&differing)
     );
 }
+
+// A first start builds the pipelines of the shapes' triangles, of instant
+// draws, of glyphs and of an sRGB target's output conversion before anything
+// else. The driver takes the SPIR-V of all four from the build. Metal takes
+// them from one library, so no count tells them apart there.
+#[test]
+fn a_first_start_takes_its_first_pipelines_from_the_build() {
+    let _guard = support::gpu_test_lock();
+    let Ok(device) = support::device::HeadlessDevice::request(
+        wgpu::Backends::VULKAN,
+        wgpu::Limits::default(),
+        "precompiled-stand-ins",
+    ) else {
+        return;
+    };
+    if !device
+        .device()
+        .features()
+        .contains(wgpu::Features::PASSTHROUGH_SHADERS)
+    {
+        return;
+    }
+    let before = fixed_precompiled_modules_created();
+    let renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
+    support::wait_for_background_compiler_idle();
+    drop(renderer);
+    let loaded = fixed_precompiled_modules_created() - before;
+    assert!(
+        loaded >= 4,
+        "the four pipelines load a module of the build each: {loaded}"
+    );
+}

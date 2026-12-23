@@ -1190,7 +1190,7 @@ impl EffectRenderer {
         };
         let key = kernel_radius.to_bits();
         let mut kernels = self.blur_kernels.borrow_mut();
-        let kernel = kernels.find_or_insert_with(key, || BlurKernel::of_radius(kernel_radius));
+        let kernel = kernels.find_or_insert_with(key, |_| BlurKernel::of_radius(kernel_radius));
         BlurUniforms {
             direction_and_radius: [direction[0], direction[1], radius.0, radius.1],
             texture_size_and_tile_mode: [
