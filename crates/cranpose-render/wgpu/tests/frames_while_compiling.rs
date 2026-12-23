@@ -164,7 +164,9 @@ fn built_where_needed_settled(before: Option<&LayerNode>, graph: &LayerNode) -> 
 fn landed(before: Option<&LayerNode>, graph: &LayerNode) -> Vec<u8> {
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
     let first = before.unwrap_or(graph);
+    let hold = cranpose_render_wgpu::CompileHoldGuard::install();
     support::capture_graph(&mut renderer, first, WIDTH, HEIGHT);
+    drop(hold);
     let stats = renderer.last_frame_stats().expect("frame statistics");
     assert!(
         !stats.pipelines_settled(),

@@ -32,6 +32,7 @@ mod menu;
 mod menu_gesture;
 mod menu_morph;
 mod menu_placement;
+mod menu_row;
 mod nav_bar;
 mod page_control;
 mod pop_up_button;

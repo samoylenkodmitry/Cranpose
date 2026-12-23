@@ -19,7 +19,7 @@ use cranpose_ui_graphics::{
 use cranpose_ui_graphics::{CornerRadii, Rect};
 
 #[cfg(test)]
-use crate::scene::{ImageDraw, RasterScene};
+use crate::scene::{ImageDraw, ImagePlace, RasterScene};
 
 #[cfg(test)]
 pub(crate) fn apply_draw_commands(
@@ -92,7 +92,7 @@ pub(crate) fn apply_draw_commands(
                     clip,
                     blend_mode: blend_mode.unwrap_or(BlendMode::SrcOver),
                     src_rect,
-                    transform: None,
+                    place: ImagePlace::Flat,
                 });
             }
             DrawPrimitive::Shadow(shadow_primitive) => match shadow_primitive {

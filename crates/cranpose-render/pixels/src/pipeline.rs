@@ -9,6 +9,7 @@ use cranpose_render_common::{
     layer_transform::{apply_layer_affine_to_rect, apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerEntry, LayerRef, SceneStore},
+    space::scene_of,
     text_decoration::{visit_text_backgrounds, visit_text_lines},
     text_paint::resolve_text_color_without_gradient_fallback,
     text_raster::GlyphInk,
@@ -25,7 +26,7 @@ use crate::{
         apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color,
         compose_color_filters,
     },
-    surface::{SurfacePlacement, rasterize_surface, scales_and_moves},
+    surface::scales_and_moves,
 };
 
 fn graphics_layer_supports_rigid_snap(layer: &GraphicsLayer) -> bool {
@@ -304,6 +305,7 @@ mod backdrop_blur;
 mod draw_child;
 mod in_place;
 mod layer_shadow;
+mod layer_surface;
 mod shape_shadow;
 mod space;
 
@@ -315,7 +317,8 @@ pub(crate) use draw_child::push_draw_primitive;
 use draw_child::{render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
 use layer_shadow::push_layer_shadow;
-use space::{push_seen_surfaces, spaced_layer};
+use layer_surface::{LayerPixels, push_layer_surface};
+use space::push_seen_surfaces;
 
 // What the window's shadow light comes from: the root's size in device
 // pixels and the scale. A walk works the light out only for a layer that
@@ -350,6 +353,7 @@ pub(crate) fn fill_raster_scene(
     previous: Option<&RasterScene>,
     text: &TextRaster,
 ) {
+    scene.keep_pictures(previous);
     scene.clear();
     let light = LightSource::of(store, scale);
     scene.start = Some(light);
@@ -359,6 +363,7 @@ pub(crate) fn fill_raster_scene(
         pending: None,
     });
     let Some(root) = store.root_layer() else {
+        scene.pictures.clear();
         return;
     };
     populate_draws_from_graph(
@@ -380,6 +385,7 @@ pub(crate) fn fill_raster_scene(
         &mut reuse,
     );
     flush_copies(&mut reuse, scene);
+    scene.pictures.clear();
 }
 
 #[derive(Clone, Copy)]
@@ -618,75 +624,6 @@ fn populate_draws_from_graph(
     }
 }
 
-#[inline(never)]
-fn push_layer_surface(
-    layer: LayerRef<'_>,
-    scene: &mut RasterScene,
-    context: &RasterTraversalContext<'_>,
-    transform: &ProjectiveTransform,
-) {
-    let Some(placement) = SurfacePlacement::of(layer.local_bounds(), transform) else {
-        return;
-    };
-    // The walk below places the layer by its own transform first.
-    let Some(parent_transform) = layer
-        .transform_to_parent()
-        .inverse()
-        .map(|inverse| inverse.then(placement.to_surface))
-    else {
-        return;
-    };
-    // The surface takes the alpha as it lands, so its items overlap as
-    // they would in the layer's own buffer and a mask keeps its alpha.
-    let content_style = ContentStyle {
-        alpha: 1.0,
-        color_filter: context.parent_content_style.color_filter.clone(),
-    };
-    let mut items = RasterScene::new();
-    let record = items.open_subtree(Subtree::Layer(layer));
-    push_layer_items(
-        layer,
-        &mut items,
-        &RasterTraversalContext {
-            parent_transform: &parent_transform,
-            parent_content_style: &content_style,
-            parent_visual_clip: Some(Rect {
-                x: 0.0,
-                y: 0.0,
-                width: placement.width as f32,
-                height: placement.height as f32,
-            }),
-            inherited_translated_snap_anchor: None,
-            inherited_translated_content_context: false,
-            diagnostics: context.diagnostics,
-            light: context.light,
-            same_as_before: false,
-            text: context.text,
-            surface_root: true,
-            in_space: context.in_space,
-        },
-        record,
-        None,
-        &mut None,
-    );
-    items.close_subtree(record);
-    if let Some(image) = rasterize_surface(
-        &items,
-        placement.width,
-        placement.height,
-        context.diagnostics,
-        context.text,
-    ) {
-        scene.push_surface_image(
-            image,
-            placement.rect,
-            placement.to_device,
-            context.parent_visual_clip,
-            context.parent_content_style.alpha,
-        );
-    }
-}
-
 fn push_layer_items(
     layer: LayerRef<'_>,
     scene: &mut RasterScene,
@@ -742,7 +679,8 @@ fn push_layer_items(
     // A scene draws the surfaces its eye sees in its own space where its
     // first child in 3D comes, far ones first: this renderer keeps no depth
     // between them, and draws a scene behind a doorway flat on its surface.
-    let (mut seen, in_space) = layer_space(layer, &transform, visual_clip, context.in_space);
+    let mut surfaces_wait = opens_scene(layer);
+    let in_space = context.in_space || surfaces_wait;
     // The outermost translated container whose content a rigid snap carries
     // may be a frame: a push that passes over a node its clip cuts away
     // ends that.
@@ -755,14 +693,10 @@ fn push_layer_items(
             continue;
         };
         if let Subtree::Layer(child_layer) = subtree {
-            if let Some(surfaces) = seen.take_if(|_| child_layer.has_space()) {
-                flush_copies(reuse, scene);
-                push_seen_surfaces(
-                    surfaces,
-                    scene,
-                    context,
-                    (&mapping.content_style, visual_clip),
-                );
+            if surfaces_wait && child_layer.has_space() {
+                surfaces_wait = false;
+                let place = (&transform, visual_clip);
+                push_seen_surfaces(layer, scene, context, place, &mapping.content_style, reuse);
             }
             if drawn_by_its_scene(child_layer, in_space) {
                 continue;
@@ -896,17 +830,9 @@ fn push_inline_items(
     }
 }
 
-fn layer_space<'a>(
-    layer: LayerRef<'a>,
-    transform: &ProjectiveTransform,
-    visual_clip: Option<Rect>,
-    in_space: bool,
-) -> (Option<Vec<(LayerRef<'a>, ProjectiveTransform)>>, bool) {
-    if layer.graphics_layer().space.is_none() {
-        return (None, in_space);
-    }
-    let (seen, opens_scene) = spaced_layer(layer, transform, visual_clip);
-    (seen, in_space || opens_scene)
+// Whether the children of `layer` lie in the space of the scene that it shows.
+fn opens_scene(layer: LayerRef<'_>) -> bool {
+    layer.graphics_layer().space.is_some() && scene_of(layer).is_some()
 }
 
 fn drawn_by_its_scene(layer: LayerRef<'_>, in_space: bool) -> bool {
@@ -916,8 +842,7 @@ fn drawn_by_its_scene(layer: LayerRef<'_>, in_space: bool) -> bool {
 // Out of line: only a walk within a scene's space reads it.
 #[inline(never)]
 fn spaced_outside_a_scene(layer: LayerRef<'_>) -> bool {
-    layer.graphics_layer().space.is_some()
-        && cranpose_render_common::space::scene_of(layer).is_none()
+    layer.graphics_layer().space.is_some() && scene_of(layer).is_none()
 }
 
 #[expect(
