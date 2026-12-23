@@ -473,10 +473,13 @@ impl RendererPipelines {
         for quads in [GlyphQuads::Aligned, GlyphQuads::Plain] {
             let resource = self.glyph_atlas_pipeline_resource(PassDepth::Off, quads);
             let unrecorded_aligned = unrecorded && quads == GlyphQuads::Aligned;
+            // A Mali driver compiles one pipeline at a time. The instant
+            // pipeline draws glyphs too, so the glyphs' own one waits for both
+            // stand-ins and does not hold up the first frame's other draws.
             if unrecorded_aligned || first_screen_drew(&|entry| entry == resource.label()) {
                 resource.queue(
                     &self.compiler,
-                    CompileLane::StandIn,
+                    CompileLane::WarmUp,
                     self.adapter_backend,
                     self.glyph_atlas_pipeline_job(PassDepth::Off, quads),
                 );
