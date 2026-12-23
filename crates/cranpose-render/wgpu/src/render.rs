@@ -1491,6 +1491,8 @@ fn window_draws(draws: &mut Vec<RunDrawCall>, start: usize, window: &std::ops::R
     draws.truncate(kept);
 }
 
+mod blend_modes;
+pub(crate) use blend_modes::{blend_state_for_mode, supported_blend_mode};
 pub(crate) mod clip_scissor;
 mod glyph_draws;
 pub(crate) mod pipeline_builds;
@@ -1523,8 +1525,6 @@ use renderer_pipelines::{
 };
 
 use crate::instant_triangles::InstantBlend;
-mod blend_modes;
-pub(crate) use blend_modes::{blend_state_for_mode, supported_blend_mode};
 mod draw_space;
 mod interior_run_draws;
 mod run_draws;
