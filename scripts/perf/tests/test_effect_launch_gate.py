@@ -2284,6 +2284,55 @@ class HostDisturbanceTest(unittest.TestCase):
             self.assertIn("disturbed launch_duration_ms", res.stdout)
             self.assertNotIn("ROSE", res.stdout)
 
+    def test_run_native_measures_a_slow_second_start_again(self) -> None:
+        fast = sample_report()["starts"]["second"]
+        slow = sample_report(launch_ms=900)["starts"]["second"]
+        slow_with_a_pass_more = sample_report(launch_ms=900, peak=7)["starts"]["second"]
+        cases = {
+            "slow once": ([slow, fast], 0, 2),
+            "slow twice": ([slow, slow], 1, 2),
+            "a pass more": ([slow_with_a_pass_more, fast], 1, 1),
+        }
+        for name, (second_starts, exit_code, attempts) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                env = isolated_lock_env(root)
+                budget = run_gate("budget", str(write_json(root / "base.json", sample_report())), env=env)
+                self.assertEqual(budget.returncode, 0, budget.stderr)
+                budget_path = root / "budget.txt"
+                budget_path.write_text(budget.stdout, encoding="utf-8")
+                answers = write_json(root / "answers.json", [sample_start("first"), *second_starts])
+                bench = root / "bench"
+                bench.write_text(
+                    f"#!{sys.executable}\n"
+                    "import json, os, pathlib, sys\n"
+                    f"answers = pathlib.Path({str(answers)!r})\n"
+                    "entry, *rest = json.loads(answers.read_text())\n"
+                    "answers.write_text(json.dumps(rest))\n"
+                    "print(json.dumps({**entry, 'pid': os.getpid()}), flush=True)\n"
+                    "if '--hold-for-stdin' in sys.argv:\n"
+                    "    sys.stdin.read()\n",
+                    encoding="utf-8",
+                )
+                bench.chmod(0o755)
+                res = run_gate(
+                    "run-native",
+                    "--platform=linux-vulkan",
+                    f"--binary={bench}",
+                    f"--budget={budget_path}",
+                    f"--output={root / 'out'}",
+                    "--span-secs=4",
+                    env=env,
+                )
+                self.assertEqual(res.returncode, exit_code, res.stdout + res.stderr)
+                self.assertEqual("ROSE launch_duration_ms" in res.stdout, exit_code == 1, res.stdout)
+                report = json.loads((root / "out" / "report.json").read_text(encoding="utf-8"))
+                second = report["starts"]["second"]
+                self.assertEqual(second["attempts"], attempts)
+                if attempts == 2:
+                    self.assertEqual(second["first_attempt"]["launch_duration_ms"], 900)
+                    self.assertIn("attempt_1_launch_ms=900", res.stdout)
+
     def test_check_report_and_budget_distinguish_disturbed_from_rose(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
