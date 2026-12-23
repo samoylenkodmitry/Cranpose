@@ -9,7 +9,9 @@
 //! were all fit against traces recorded from a real `UIScrollView` in the iOS
 //! Simulator (see that test module and the PR that introduced it for the
 //! recorded traces and residual error against iOS's own
-//! `targetContentOffset` predictions).
+//! `targetContentOffset` predictions). The deceleration ends at
+//! 10 points/sec: at both rates the recorded offsets lie short of the law's
+//! limit by just the distance that is left at that velocity.
 
 /// `UIScrollView.DecelerationRate.normal.rawValue`, read at runtime on iOS
 /// 26.5 (matches Apple's documented constant).
@@ -50,7 +52,10 @@ pub trait FloatDecayAnimationSpec {
     fn get_target_value(&self, initial_value: f32, initial_velocity: f32) -> f32;
 }
 
-const REST_VELOCITY_PTS_PER_SEC: f64 = 0.1;
+// 0.01 points/ms, the velocity at which `UIScrollView` ends a deceleration:
+// with it the twelve offsets recorded in `ios_fling_measurement.rs` fit within
+// 0.2 points, at both rates, and the recorded trace ends where it did.
+const REST_VELOCITY_PTS_PER_SEC: f64 = 10.0;
 
 /// Exponential decay animation spec matching `UIScrollView`'s deceleration.
 ///
@@ -93,6 +98,10 @@ impl FloatDecayAnimationSpec for ExponentialDecaySpec {
         initial_value: f32,
         initial_velocity: f32,
     ) -> f32 {
+        // A late frame comes after the end and shows where the decay stopped.
+        if play_time_nanos >= self.get_duration_nanos(initial_value, initial_velocity) {
+            return self.get_target_value(initial_value, initial_velocity);
+        }
         let t_ms = play_time_nanos as f64 / 1_000_000.0;
         let v0_per_ms = initial_velocity as f64 / 1000.0;
         let ln_rate = self.ln_rate();
@@ -120,8 +129,9 @@ impl FloatDecayAnimationSpec for ExponentialDecaySpec {
     }
 
     fn get_target_value(&self, initial_value: f32, initial_velocity: f32) -> f32 {
-        let v0_per_ms = initial_velocity as f64 / 1000.0;
-        initial_value - (v0_per_ms / self.ln_rate()) as f32
+        let v0 = initial_velocity as f64;
+        let decayed = v0 - v0.clamp(-REST_VELOCITY_PTS_PER_SEC, REST_VELOCITY_PTS_PER_SEC);
+        initial_value - (decayed / 1000.0 / self.ln_rate()) as f32
     }
 }
 

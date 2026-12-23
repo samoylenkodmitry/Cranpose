@@ -27,7 +27,7 @@ fn value_converges_to_target_by_the_reported_duration() {
     let target = spec.get_target_value(initial_value, velocity);
     let pos_end = spec.get_value_from_nanos(duration, initial_value, velocity);
     assert!(
-        (pos_end - target).abs() < 1.0,
+        (pos_end - target).abs() < 0.01,
         "end position {pos_end} should be near target {target}"
     );
 }
@@ -56,7 +56,7 @@ fn target_matches_recorded_ios_target_content_offset_within_measured_tolerance()
     let spec = ExponentialDecaySpec::new(IOS_DECELERATION_RATE_NORMAL);
     let target = spec.get_target_value(400.0, 480.8);
     assert!(
-        (target - 635.33).abs() < 5.2,
-        "target {target} outside the measured 5.2pt tolerance"
+        (target - 635.33).abs() < 0.5,
+        "target {target} outside the measured 0.5pt tolerance"
     );
 }

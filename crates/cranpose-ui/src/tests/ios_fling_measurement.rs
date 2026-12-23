@@ -88,7 +88,7 @@ const TARGET_OFFSET_SAMPLES: &[(f32, f32, f32, f32)] = &[
     (0.99, 10180.67, 5.991_895, 10776.0),
 ];
 
-const TARGET_OFFSET_TOLERANCE_PT: f32 = 5.2;
+const TARGET_OFFSET_TOLERANCE_PT: f32 = 0.5;
 
 #[test]
 fn decay_spec_target_matches_recorded_ios_target_content_offset_both_rates() {
