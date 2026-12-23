@@ -35,7 +35,8 @@ name = "steady_frames"
 required-features = ["renderer-wgpu"]
 
 [features]
-default = ["renderer-wgpu", "desktop", "entry", "chat"]
+default = ["renderer-wgpu", "desktop", "entry", "chat", "fixed-hash-seed"]
+fixed-hash-seed = ["cranpose-core/fixed-hash-seed"]
 # Exports the Android entry symbol. An app that links this crate as a library turns it off and exports its own.
 entry = []
 renderer-wgpu = ["cranpose/renderer-wgpu"]
@@ -87,6 +88,7 @@ wgpu = { package = "cranpose-wgpu", version = "30.0.38", default-features = fals
 cranpose-wgpu = { path = "../../../forks/wgpu/wgpu" }
 cranpose-tiny-skia = { path = "../../../forks/tiny-skia/tiny-skia" }
 
+
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -95,9 +97,192 @@ panic = "abort"
 strip = true
 debug = 0
 
-# Crates that run off the frame path: the shader translator at pipeline
-# creation and the error reporting only a failure reaches.
-[profile.release.package.naga]
+[profile.release.package."*"]
 opt-level = "s"
+
+[profile.release.package.perf-data]
+opt-level = 3
+[profile.release.package.cranpose-core]
+opt-level = 3
+[profile.release.package.cranpose-ui]
+opt-level = 3
+[profile.release.package.cranpose-ui-layout]
+opt-level = 3
+[profile.release.package.cranpose-ui-graphics]
+opt-level = 3
+[profile.release.package.cranpose-animation]
+opt-level = 3
+[profile.release.package.cranpose-render-common]
+opt-level = 3
+[profile.release.package.cranpose-render-wgpu]
+opt-level = 3
+[profile.release.package.cranpose-render-pixels]
+opt-level = 3
+[profile.release.package.cranpose-runtime-std]
+opt-level = 3
+[profile.release.package.hashbrown]
+opt-level = 3
+[profile.release.package.smallvec]
+opt-level = 3
+# The frame thread.
+[profile.release.package.cranpose]
+opt-level = 3
+[profile.release.package.cranpose-app-shell]
+opt-level = 3
+[profile.release.package.cranpose-foundation]
+opt-level = 3
+[profile.release.package.cranpose-text]
+opt-level = 3
+[profile.release.package.cranpose-liquid]
+opt-level = 3
+[profile.release.package.cranpose-platform-desktop-winit]
+opt-level = 3
+[profile.release.package.foldhash]
+opt-level = 3
+[profile.release.package.rustc-hash]
+opt-level = 3
+[profile.release.package.futures-task]
+opt-level = 3
+# The present thread: wgpu, its locks and trackers, and the graphics API bindings.
+[profile.release.package.cranpose-wgpu]
+opt-level = 3
+[profile.release.package.cranpose-wgpu-core]
+opt-level = 3
+[profile.release.package.cranpose-wgpu-hal]
+opt-level = 3
+[profile.release.package.wgpu-types]
+opt-level = 3
+[profile.release.package.wgpu-sync]
+opt-level = 3
+[profile.release.package.arrayvec]
+opt-level = 3
+[profile.release.package.bit-vec]
+opt-level = 3
+[profile.release.package.bit-set]
+opt-level = 3
+[profile.release.package.parking_lot]
+opt-level = 3
+[profile.release.package.parking_lot_core]
+opt-level = 3
+[profile.release.package.lock_api]
+opt-level = 3
+[profile.release.package.concurrent-queue]
+opt-level = 3
+[profile.release.package.event-listener]
+opt-level = 3
+[profile.release.package.gpu-allocator]
+opt-level = 3
+[profile.release.package.range-alloc]
+opt-level = 3
+[profile.release.package.ash]
+opt-level = 3
+[profile.release.package.glow]
+opt-level = 3
+[profile.release.package.objc2]
+opt-level = 3
+[profile.release.package.objc2-foundation]
+opt-level = 3
+[profile.release.package.objc2-metal]
+opt-level = 3
+[profile.release.package.objc2-quartz-core]
+opt-level = 3
+[profile.release.package.block2]
+opt-level = 3
+[profile.release.package.windows]
+opt-level = 3
+[profile.release.package.windows-core]
+opt-level = 3
+# The platform event loop that starts each frame.
+[profile.release.package.winit]
+opt-level = 3
+[profile.release.package.winit-core]
+opt-level = 3
+[profile.release.package.winit-common]
+opt-level = 3
+[profile.release.package.winit-android]
+opt-level = 3
+[profile.release.package.winit-uikit]
+opt-level = 3
+[profile.release.package.winit-win32]
+opt-level = 3
+[profile.release.package.android-activity]
+opt-level = 3
+[profile.release.package.ndk]
+opt-level = 3
+[profile.release.package.calloop]
+opt-level = 3
+
+# Strictly off-frame crates: shader translation, font shaping/parsing, D-Bus,
+# accessibility bridges, windowing protocol glue, SVG/GIF decode, diagnostics.
+[profile.release.package.cranpose-naga]
+opt-level = "z"
 [profile.release.package.codespan-reporting]
+opt-level = "z"
+[profile.release.package.harfrust]
+opt-level = "z"
+[profile.release.package.read-fonts]
+opt-level = "z"
+[profile.release.package.zbus]
+opt-level = "z"
+[profile.release.package.zvariant]
+opt-level = "z"
+[profile.release.package.accesskit_unix]
+opt-level = "z"
+[profile.release.package.accesskit_consumer]
+opt-level = "z"
+[profile.release.package.accesskit_atspi_common]
+opt-level = "z"
+[profile.release.package.atspi]
+opt-level = "z"
+[profile.release.package.atspi-common]
+opt-level = "z"
+[profile.release.package.atspi-proxies]
+opt-level = "z"
+[profile.release.package.wayland-client]
+opt-level = "z"
+[profile.release.package.wayland-backend]
+opt-level = "z"
+[profile.release.package.wayland-protocols]
+opt-level = "z"
+[profile.release.package.wayland-protocols-plasma]
+opt-level = "z"
+[profile.release.package.winit-wayland]
+opt-level = "z"
+[profile.release.package.winit-x11]
+opt-level = "z"
+[profile.release.package.smithay-client-toolkit]
+opt-level = "z"
+[profile.release.package.sctk-adwaita]
+opt-level = "z"
+[profile.release.package.x11rb]
+opt-level = "z"
+[profile.release.package.x11rb-protocol]
+opt-level = "z"
+[profile.release.package.x11-dl]
+opt-level = "z"
+[profile.release.package.ttf-parser]
+opt-level = "z"
+[profile.release.package.owned_ttf_parser]
+opt-level = "z"
+[profile.release.package.ab_glyph]
+opt-level = "z"
+[profile.release.package.arboard]
+opt-level = "z"
+[profile.release.package.cranpose-tiny-skia]
+opt-level = "z"
+[profile.release.package.tiny-skia-path]
+opt-level = "z"
+[profile.release.package.gif]
+opt-level = "z"
+[profile.release.package.serde_json]
+opt-level = "z"
+[profile.release.package.icu_properties]
+opt-level = "z"
+[profile.release.package.icu_segmenter]
+opt-level = "z"
+[profile.release.package.icu_collections]
+opt-level = "z"
+[profile.release.package.yoke]
+opt-level = "z"
+[profile.release.package.naga]
 opt-level = "z"

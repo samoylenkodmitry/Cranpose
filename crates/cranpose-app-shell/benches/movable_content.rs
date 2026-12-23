@@ -4,25 +4,29 @@
     reason = "a benchmark prints its measurements and steady-ledger phase markers"
 )]
 
-use std::{alloc::System, cell::Cell, hint::black_box, rc::Rc, time::Instant};
+use std::{cell::Cell, hint::black_box, rc::Rc, time::Instant};
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{
-    MutableState, location_key, remember, rememberMovableContentOf, rememberMutableStateOf,
-    with_current_composer, with_key,
+    Key, MutableState, NodeId, SlotTable, SlotsHost, location_key, remember,
+    rememberMovableContentOf, rememberMutableStateOf, with_current_composer, with_key,
 };
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
 use cranpose_liquid::{LiquidContextMenu, LiquidShape, LiquidTheme, LiquidThemeSpec, SchemeMode};
 use cranpose_macros::composable;
-use cranpose_ui::{Box, BoxSpec, Color, LazyColumn, LazyColumnSpec, Modifier, Text, TextStyle};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use cranpose_ui::{
+    Box, BoxSpec, Color, LazyColumn, LazyColumnSpec, Modifier, Spacer, Text, TextStyle,
+};
 
 #[path = "support/graph_renderer.rs"]
 mod graph_renderer;
 use graph_renderer::GraphRenderer;
-
-#[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+#[path = "support/ledger_alloc.rs"]
+mod ledger_alloc;
+#[path = "support/recomposed_closures.rs"]
+mod recomposed_closures;
+use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
+use recomposed_closures::{Captures, ClosuresRoot};
 
 const DEFAULT_WARMUP: usize = 32;
 const DEFAULT_FRAMES: usize = 128;
@@ -38,6 +42,33 @@ const UNORDERED_SLOTS: usize = 3;
 const UNORDERED_GROUPS_PER_SLOT: usize = 32;
 const UNORDERED_HALF: usize = 9;
 const UNORDERED_COUNT: usize = UNORDERED_HALF * 2;
+// The remembered values after the group that enters once, which the insert
+// run of that group parks aside and puts back.
+const PARKED_TAIL: usize = 20_000;
+// Enough remembered values for the entering group to park the tail.
+const ENTERING_VALUES: usize = 24;
+// The step at which the group enters: inside the steady ledger's window,
+// steps 61 to 120.
+const ENTERING_STEP: usize = 90;
+// The steps of the unordered scene that park its long tails first.
+const IDLE_AFTER_STEPS: usize = 16;
+// The steps of the nested short runs after those of the unordered scene: the
+// thread keeps their two buffers as small spares through the idle frames.
+// With the unordered steps, fewer than the steady ledger's warm-up.
+const NESTED_STEPS: usize = 4;
+// The remembered values after each nested entering group.
+const SHORT_TAIL: usize = 200;
+// The frames with no change that a counted frame of the idle case ends.
+const IDLE_UPDATES: usize = 256;
+// The rows of the node source cases, each recording its spacers again every
+// frame.
+const SOURCE_ROWS: usize = 64;
+// Old keyed leaves under one parent before each of which a new keyed leaf is
+// prepended in the interleaved-keys case.
+const INTERLEAVED_LEAVES: usize = 1024;
+// Individually visited unchanged leaves following one inserted/removed empty
+// group in the single-insert-kept-tail case.
+const KEPT_TAIL_LEAVES: usize = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BenchCase {
@@ -46,15 +77,31 @@ enum BenchCase {
     LazyContextMenuScroll,
     MovableParentFlip,
     MovableUnorderedDispose,
+    ParkedRunOnce,
+    IdleRecycleFrames,
+    NodeSources,
+    NodeSourcesWide,
+    InterleavedKeys,
+    SingleInsertKeptTail,
+    EqualClosures,
+    ChangedClosures,
 }
 
 impl BenchCase {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 13] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
         Self::MovableParentFlip,
         Self::MovableUnorderedDispose,
+        Self::ParkedRunOnce,
+        Self::IdleRecycleFrames,
+        Self::NodeSources,
+        Self::NodeSourcesWide,
+        Self::InterleavedKeys,
+        Self::SingleInsertKeptTail,
+        Self::EqualClosures,
+        Self::ChangedClosures,
     ];
 
     fn name(self) -> &'static str {
@@ -64,6 +111,14 @@ impl BenchCase {
             Self::LazyContextMenuScroll => "lazy_context_menu_scroll",
             Self::MovableParentFlip => "movable_parent_flip",
             Self::MovableUnorderedDispose => "movable_unordered_dispose",
+            Self::ParkedRunOnce => "parked_run_once",
+            Self::IdleRecycleFrames => "idle_recycle_frames",
+            Self::NodeSources => "node_sources",
+            Self::NodeSourcesWide => "node_sources_wide",
+            Self::InterleavedKeys => "interleaved_keys",
+            Self::SingleInsertKeptTail => "single_insert_kept_tail",
+            Self::EqualClosures => "equal_closures",
+            Self::ChangedClosures => "changed_closures",
         }
     }
 
@@ -74,6 +129,14 @@ impl BenchCase {
             "lazy_context_menu_scroll" => Some(Self::LazyContextMenuScroll),
             "movable_parent_flip" => Some(Self::MovableParentFlip),
             "movable_unordered_dispose" => Some(Self::MovableUnorderedDispose),
+            "parked_run_once" => Some(Self::ParkedRunOnce),
+            "idle_recycle_frames" => Some(Self::IdleRecycleFrames),
+            "node_sources" => Some(Self::NodeSources),
+            "node_sources_wide" => Some(Self::NodeSourcesWide),
+            "interleaved_keys" => Some(Self::InterleavedKeys),
+            "single_insert_kept_tail" => Some(Self::SingleInsertKeptTail),
+            "equal_closures" => Some(Self::EqualClosures),
+            "changed_closures" => Some(Self::ChangedClosures),
             _ => None,
         }
     }
@@ -128,10 +191,18 @@ enum Driver {
     },
     Flip(Rc<Cell<Option<MutableState<bool>>>>),
     Step(Rc<Cell<Option<MutableState<usize>>>>),
+    // The unordered scene's steps for the first IDLE_AFTER_STEPS frames, the
+    // nested short runs' steps for the next NESTED_STEPS, then frames that
+    // each end IDLE_UPDATES frames with no change.
+    IdleAfterSteps {
+        step: Rc<Cell<Option<MutableState<usize>>>>,
+        nested: Rc<Cell<Option<MutableState<usize>>>>,
+        steps_left: Cell<usize>,
+    },
 }
 
 impl Driver {
-    fn step(&self, shell: &mut AppShell<GraphRenderer>) {
+    fn step<const WARMUP: bool>(&self, shell: &mut AppShell<GraphRenderer>) {
         match self {
             Self::Lazy {
                 state: handle,
@@ -142,21 +213,38 @@ impl Driver {
                     .app_context()
                     .enter(|| state.dispatch_scroll_delta(*scroll_delta));
                 assert!(consumed.abs() > 0.0, "lazy scroll frame must advance");
-                shell.update();
+                update_shell::<WARMUP>(shell);
                 while shell.run_idle_prefetch(None, |_| false) {}
             }
             Self::Flip(handle) => {
                 let side = handle.get().expect("flip state captured");
                 shell.app_context().enter(|| side.set(!side.get()));
-                shell.update();
+                update_shell::<WARMUP>(shell);
             }
-            Self::Step(handle) => {
-                let step = handle.get().expect("step state captured");
-                shell.app_context().enter(|| step.set(step.get() + 1));
-                shell.update();
-            }
+            Self::Step(handle) => step_once::<WARMUP>(shell, handle),
+            Self::IdleAfterSteps {
+                step,
+                nested,
+                steps_left,
+            } => match steps_left.get() {
+                0 => {
+                    for _ in 0..IDLE_UPDATES {
+                        update_shell::<WARMUP>(shell);
+                    }
+                }
+                left => {
+                    steps_left.set(left - 1);
+                    step_once::<WARMUP>(shell, if left > NESTED_STEPS { step } else { nested });
+                }
+            },
         }
     }
+}
+
+fn step_once<const WARMUP: bool>(shell: &mut AppShell<GraphRenderer>, handle: &StepHandle) {
+    let step = handle.get().expect("step state captured");
+    shell.app_context().enter(|| step.set(step.get() + 1));
+    update_shell::<WARMUP>(shell);
 }
 
 #[composable]
@@ -241,9 +329,7 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
     let item_count = match case {
         BenchCase::LazyMovableHeavy => HEAVY_ITEM_COUNT,
         BenchCase::LazyMovableScroll | BenchCase::LazyContextMenuScroll => ITEM_COUNT,
-        BenchCase::MovableParentFlip | BenchCase::MovableUnorderedDispose => {
-            unreachable!("non-lazy case uses its own root")
-        }
+        _ => unreachable!("non-lazy case uses its own root"),
     };
     LazyColumn(
         Modifier::empty().fill_max_size(),
@@ -257,7 +343,16 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
                         BenchCase::LazyMovableScroll => MovableRowBody(index),
                         BenchCase::LazyMovableHeavy => HeavyMovableRowBody(index),
                         BenchCase::LazyContextMenuScroll => ContextMenuRowBody(index),
-                        BenchCase::MovableParentFlip | BenchCase::MovableUnorderedDispose => {
+                        BenchCase::MovableParentFlip
+                        | BenchCase::MovableUnorderedDispose
+                        | BenchCase::ParkedRunOnce
+                        | BenchCase::IdleRecycleFrames
+                        | BenchCase::NodeSources
+                        | BenchCase::NodeSourcesWide
+                        | BenchCase::InterleavedKeys
+                        | BenchCase::SingleInsertKeptTail
+                        | BenchCase::EqualClosures
+                        | BenchCase::ChangedClosures => {
                             unreachable!("non-lazy case uses its own root")
                         }
                     });
@@ -312,6 +407,77 @@ fn MovableUnorderedRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
     );
 }
 
+// One remembered value in a group of its own.
+#[composable]
+fn RememberedValue(index: usize) {
+    let _value = remember(|| index);
+}
+
+// `PARKED_TAIL` remembered values, which never change.
+#[composable]
+fn ParkedTail() {
+    for index in 0..PARKED_TAIL {
+        with_key(&index, || RememberedValue(index));
+    }
+}
+
+// `ENTERING_VALUES` remembered values.
+#[composable]
+fn EnteringValues() {
+    for index in 0..ENTERING_VALUES {
+        with_key(&index, || RememberedValue(index));
+    }
+}
+
+// `SHORT_TAIL` remembered values, which never change.
+#[composable]
+fn ShortTail() {
+    for index in 0..SHORT_TAIL {
+        with_key(&index, || RememberedValue(index));
+    }
+}
+
+// A group under a new key each step before `SHORT_TAIL` values, whose body
+// composes a separate slot table, where a group under the same key enters
+// before `SHORT_TAIL` values too: the two runs park their tails at once, in
+// two buffers that the thread then keeps as small spares.
+#[composable]
+fn NestedShortRuns(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    let host = remember(|| Rc::new(SlotsHost::new(SlotTable::new()))).with(Rc::clone);
+    let current = step.get();
+    with_key(&current, || {
+        EnteringValues();
+        with_current_composer(|composer| {
+            composer
+                .subcompose_in(&host, None, |_| {
+                    with_key(&current, || EnteringValues());
+                    ShortTail();
+                })
+                .expect("nested slot table composes");
+        });
+    });
+    ShortTail();
+}
+
+// A group of values that enters before the tail at `ENTERING_STEP` and stays:
+// that step's insert run parks the long tail once, and no step after it parks
+// anything.
+#[composable]
+fn ParkedRunRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    if step.get() >= ENTERING_STEP {
+        with_key(&"entering", || {
+            for index in 0..ENTERING_VALUES {
+                with_key(&index, || RememberedValue(index));
+            }
+        });
+    }
+    ParkedTail();
+}
+
 #[composable]
 fn MovableFlipRoot(handle: Rc<Cell<Option<MutableState<bool>>>>) {
     let side = rememberMutableStateOf(|| true);
@@ -355,6 +521,96 @@ fn MovableFlipRoot(handle: Rc<Cell<Option<MutableState<bool>>>>) {
     );
 }
 
+// Twelve spacers: the composable macro keys each `let` statement by a branch
+// guard of its own, so each spacer is a node source of its own, in the
+// caller's group, under the caller's statement.
+#[composable(no_skip)]
+fn TwelveSources() -> [NodeId; 12] {
+    let s0 = Spacer(Modifier::empty());
+    let s1 = Spacer(Modifier::empty());
+    let s2 = Spacer(Modifier::empty());
+    let s3 = Spacer(Modifier::empty());
+    let s4 = Spacer(Modifier::empty());
+    let s5 = Spacer(Modifier::empty());
+    let s6 = Spacer(Modifier::empty());
+    let s7 = Spacer(Modifier::empty());
+    let s8 = Spacer(Modifier::empty());
+    let s9 = Spacer(Modifier::empty());
+    let s10 = Spacer(Modifier::empty());
+    let s11 = Spacer(Modifier::empty());
+    [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11]
+}
+
+// A row that records its nodes again whenever the step changes: twelve node
+// sources, or four times twelve with `wide`. Among twelve sources, some two
+// fall into one of 32 slots for nearly every set of keys; forty-eight sources
+// always share slots, wherever the lines of this file put their keys.
+#[composable]
+fn SourceRow(step: MutableState<usize>, wide: bool) {
+    black_box(step.get());
+    let near = TwelveSources();
+    black_box(near);
+    if wide {
+        let first = TwelveSources();
+        let second = TwelveSources();
+        let third = TwelveSources();
+        black_box([first, second, third]);
+    }
+}
+
+#[composable]
+fn SourceRowsRoot(handle: Rc<Cell<Option<MutableState<usize>>>>, wide: bool) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    Box(
+        Modifier::empty().fill_max_size(),
+        BoxSpec::default(),
+        move || {
+            for row in 0..SOURCE_ROWS {
+                with_key(&row, || SourceRow(step, wide));
+            }
+        },
+    );
+}
+
+// Cycles 0 (empty) -> 1 (1,024 old keyed leaves) -> 2 (a new keyed leaf
+// prepended before each old leaf under the same parent) -> 0.
+#[composable]
+fn InterleavedKeysRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    let phase = step.get() % 3;
+    if phase == 0 {
+        return;
+    }
+    let prepend = phase == 2;
+    with_key(&"interleaved-parent", || {
+        for index in 0..INTERLEAVED_LEAVES {
+            if prepend {
+                with_key(&("new", index), || {});
+            }
+            with_key(&("old", index), || {});
+        }
+    });
+}
+
+// Alternates inserting and removing one empty keyed group inside a leading
+// slot ahead of 1,024 individually visited unchanged keyed leaves.
+#[composable]
+fn SingleInsertKeptTailRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    let insert = step.get() % 2 == 1;
+    with_key(&"front-slot", || {
+        if insert {
+            with_key(&"single-new", || {});
+        }
+    });
+    for index in 0..KEPT_TAIL_LEAVES {
+        with_key(&index, || {});
+    }
+}
+
 #[inline(never)]
 fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
     let (width, height) = match case {
@@ -362,7 +618,15 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         BenchCase::LazyMovableScroll
         | BenchCase::LazyContextMenuScroll
         | BenchCase::MovableParentFlip
-        | BenchCase::MovableUnorderedDispose => VIEWPORT,
+        | BenchCase::MovableUnorderedDispose
+        | BenchCase::ParkedRunOnce
+        | BenchCase::IdleRecycleFrames
+        | BenchCase::NodeSources
+        | BenchCase::NodeSourcesWide
+        | BenchCase::InterleavedKeys
+        | BenchCase::SingleInsertKeptTail
+        | BenchCase::EqualClosures
+        | BenchCase::ChangedClosures => VIEWPORT,
     };
     let key = location_key(file!(), line!(), column!());
     match case {
@@ -431,65 +695,119 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
             shell.update();
             (shell, Driver::Flip(handle))
         }
-        BenchCase::MovableUnorderedDispose => {
-            cranpose_ui::set_idle_prefetch_passes(false);
-            let handle = Rc::new(Cell::new(None));
-            let captured = Rc::clone(&handle);
-            let mut shell = AppShell::new_with_size(
-                GraphRenderer::default(),
-                key,
-                move || MovableUnorderedRoot(Rc::clone(&captured)),
-                (width, height),
-                (width as f32, height as f32),
-            );
-            shell.update();
-            (shell, Driver::Step(handle))
+        BenchCase::MovableUnorderedDispose
+        | BenchCase::ParkedRunOnce
+        | BenchCase::IdleRecycleFrames
+        | BenchCase::NodeSources
+        | BenchCase::NodeSourcesWide
+        | BenchCase::InterleavedKeys
+        | BenchCase::SingleInsertKeptTail
+        | BenchCase::EqualClosures
+        | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
+    }
+}
+
+// The shell of a case whose frames step a state of its root: the unordered
+// scene, the run parked once, the idle frames after both kinds of runs and
+// the node source rows.
+fn start_stepped_shell(
+    case: BenchCase,
+    key: Key,
+    (width, height): (u32, u32),
+) -> (AppShell<GraphRenderer>, Driver) {
+    cranpose_ui::set_idle_prefetch_passes(false);
+    let handle = Rc::new(Cell::new(None));
+    let captured = Rc::clone(&handle);
+    let nested = Rc::new(Cell::new(None));
+    let nested_captured = Rc::clone(&nested);
+    let mut shell = AppShell::new_with_size(
+        GraphRenderer::default(),
+        key,
+        move || match case {
+            BenchCase::ParkedRunOnce => ParkedRunRoot(Rc::clone(&captured)),
+            BenchCase::IdleRecycleFrames => {
+                MovableUnorderedRoot(Rc::clone(&captured));
+                NestedShortRuns(Rc::clone(&nested_captured));
+            }
+            BenchCase::NodeSources => SourceRowsRoot(Rc::clone(&captured), false),
+            BenchCase::NodeSourcesWide => SourceRowsRoot(Rc::clone(&captured), true),
+            BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(&captured)),
+            BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(&captured)),
+            BenchCase::EqualClosures => ClosuresRoot(Rc::clone(&captured), Captures::Equal),
+            BenchCase::ChangedClosures => ClosuresRoot(Rc::clone(&captured), Captures::Changed),
+            _ => MovableUnorderedRoot(Rc::clone(&captured)),
+        },
+        (width, height),
+        (width as f32, height as f32),
+    );
+    shell.update();
+    let driver = if case == BenchCase::IdleRecycleFrames {
+        Driver::IdleAfterSteps {
+            step: handle,
+            nested,
+            steps_left: Cell::new(IDLE_AFTER_STEPS + NESTED_STEPS),
         }
+    } else {
+        Driver::Step(handle)
+    };
+    (shell, driver)
+}
+
+type StepHandle = Cell<Option<MutableState<usize>>>;
+
+// Past AppShell's 500 ms rest-before-trim window so warm-up quiet updates
+// always finish resting before counted frames start, regardless of wall time.
+const WARMUP_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[inline]
+fn update_shell<const WARMUP: bool>(shell: &mut AppShell<GraphRenderer>) {
+    if WARMUP {
+        shell.update_after_frame_interval(WARMUP_FRAME_INTERVAL);
+    } else {
+        shell.update();
     }
 }
 
 #[inline(never)]
 fn steady_frames(shell: &mut AppShell<GraphRenderer>, driver: &Driver, frames: usize) {
     for _ in 0..frames {
-        driver.step(shell);
-    }
-}
-
-fn begin_phase(output: OutputFormat, phase: &str) {
-    if output == OutputFormat::SteadyLedger {
-        eprintln!("steady_frames: phase {phase}");
+        driver.step::<false>(shell);
     }
 }
 
 fn run_case(case: BenchCase, config: &Config) {
-    begin_phase(config.output, "start");
-    let start_region = Region::new(GLOBAL);
+    let start_region = LedgerRegion::new();
     let (mut shell, driver) = start_shell(case);
-    let started = start_region.change();
+    let PhaseCalls {
+        stats: started,
+        realloc_kept: start_kept,
+    } = start_region.change();
 
-    begin_phase(config.output, "warmup");
     for _ in 0..config.warmup {
-        driver.step(&mut shell);
+        driver.step::<true>(&mut shell);
     }
 
-    begin_phase(config.output, "steady");
-    let steady_region = Region::new(GLOBAL);
+    let steady_region = LedgerRegion::new();
     let started_at = Instant::now();
     steady_frames(&mut shell, &driver, config.frames);
     let elapsed = started_at.elapsed().as_nanos();
-    let steady = steady_region.change();
-    begin_phase(config.output, "end");
+    let PhaseCalls {
+        stats: steady,
+        realloc_kept: steady_kept,
+    } = steady_region.change();
     black_box(&mut shell);
 
     match config.output {
         OutputFormat::SteadyLedger => {
             std::mem::forget(shell);
-            let held = GLOBAL.stats();
-            let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128
-                + held.bytes_reallocated as i128;
+            let held = LEDGER.stats();
+            // A realloc's growth or shrink is in the allocated or
+            // deallocated bytes already.
+            let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
             println!(
                 "steady_frames warmup={} frames={} start_malloc={} start_realloc={} \
-                 start_free={} nodes=0 malloc={} realloc={} free={} live_bytes={live_bytes}",
+                 start_free={} start_realloc_kept={start_kept} nodes=0 malloc={} realloc={} free={} \
+                 realloc_kept={steady_kept} live_bytes={live_bytes}",
                 config.warmup,
                 config.frames,
                 started.allocations,

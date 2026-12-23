@@ -18,6 +18,7 @@ rule:
     - kind: inner_attribute_item
       regex: \b(allow|expect)\s*\([^)]*\bunsafe_code\b
 ignores:
+  - crates/cranpose-app-shell/benches/support/ledger_alloc.rs
   - crates/cranpose-audio/src/backend/aaudio/input_stream.rs
   - crates/cranpose-audio/src/backend/aaudio/library.rs
   - crates/cranpose-audio/src/backend/aaudio/output_stream.rs
@@ -32,6 +33,7 @@ ignores:
   - crates/cranpose-platform/esp-idf/src/panel.rs
   - crates/cranpose-platform/esp-idf/src/small_alloc.rs
   - crates/cranpose-platform/esp-idf/src/touch.rs
+  - crates/cranpose-render/wgpu/src/anv_hal.rs
   - crates/cranpose-render/wgpu/src/host_gl.rs
   - crates/cranpose-render/wgpu/tests/host_gl_context.rs
   - crates/cranpose-render/wgpu/tests/metal_kept_surface.rs
@@ -61,8 +63,10 @@ ignores:
   - crates/cranpose-xr/src/android_main.rs
   - crates/cranpose-xr/src/openxr/clock/performance_counter.rs
   - crates/cranpose-xr/src/openxr/clock/timespec.rs
+  - crates/cranpose-xr/src/openxr/eac_texture.rs
   - crates/cranpose-xr/src/openxr/eye_views.rs
   - crates/cranpose-xr/src/openxr/external_texture.rs
+  - crates/cranpose-xr/src/openxr/graphics/gl_context.rs
   - crates/cranpose-xr/src/openxr/graphics/gles.rs
   - crates/cranpose-xr/src/openxr/graphics/vulkan.rs
   - crates/cranpose-xr/src/openxr/host/android.rs
@@ -138,11 +142,13 @@ ignores:
   - crates/cranpose/src/desktop/media_controls/windows.rs
   - crates/cranpose/src/desktop/tests/macos_open_tests.rs
   - crates/cranpose/src/desktop/tests/now_playing_tests.rs
+  - crates/cranpose/tests/support/macos_metal_surface.rs
   - crates/cranpose/src/ios/accessibility.rs
   - crates/cranpose/src/ios/accessibility_properties.rs
   - crates/cranpose/src/ios/back_gesture.rs
   - crates/cranpose/src/ios/background.rs
   - crates/cranpose/src/ios/clipboard.rs
+  - crates/cranpose/src/ios/display_link.rs
   - crates/cranpose/src/ios/downloads.rs
   - crates/cranpose/src/ios/file_picker.rs
   - crates/cranpose/src/ios/host.rs
@@ -170,6 +176,7 @@ ignores:
   - crates/cranpose/src/web/heap.rs
   - crates/cranpose/src/desktop/windows_cursor.rs
   - crates/cranpose/src/desktop/windows_menu.rs
+  - crates/cranpose/src/desktop/windows_screen_capture.rs
   - crates/cranpose/src/linux/player_demux.rs
   - crates/cranpose/src/linux/player_ffmpeg.rs
   - crates/cranpose/src/linux/video_converter.rs

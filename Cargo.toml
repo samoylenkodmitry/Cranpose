@@ -336,3 +336,76 @@ inherits = "release"
 opt-level = "z"         # Aggressive size optimization for WASM
 lto = "thin"            # Keep optimized web builds within practical local/CI memory limits
 codegen-units = 16      # Let wasm-opt own the final size cleanup pass
+
+[profile.release.package.cranpose-naga]
+opt-level = "z"
+[profile.release.package.codespan-reporting]
+opt-level = "z"
+[profile.release.package.harfrust]
+opt-level = "z"
+[profile.release.package.read-fonts]
+opt-level = "z"
+[profile.release.package.zbus]
+opt-level = "z"
+[profile.release.package.zvariant]
+opt-level = "z"
+[profile.release.package.accesskit_unix]
+opt-level = "z"
+[profile.release.package.accesskit_consumer]
+opt-level = "z"
+[profile.release.package.accesskit_atspi_common]
+opt-level = "z"
+[profile.release.package.atspi]
+opt-level = "z"
+[profile.release.package.atspi-common]
+opt-level = "z"
+[profile.release.package.atspi-proxies]
+opt-level = "z"
+[profile.release.package.wayland-client]
+opt-level = "z"
+[profile.release.package.wayland-backend]
+opt-level = "z"
+[profile.release.package.wayland-protocols]
+opt-level = "z"
+[profile.release.package.wayland-protocols-plasma]
+opt-level = "z"
+[profile.release.package.winit-wayland]
+opt-level = "z"
+[profile.release.package.winit-x11]
+opt-level = "z"
+[profile.release.package.smithay-client-toolkit]
+opt-level = "z"
+[profile.release.package.sctk-adwaita]
+opt-level = "z"
+[profile.release.package.x11rb]
+opt-level = "z"
+[profile.release.package.x11rb-protocol]
+opt-level = "z"
+[profile.release.package.x11-dl]
+opt-level = "z"
+[profile.release.package.ttf-parser]
+opt-level = "z"
+[profile.release.package.owned_ttf_parser]
+opt-level = "z"
+[profile.release.package.ab_glyph]
+opt-level = "z"
+[profile.release.package.arboard]
+opt-level = "z"
+[profile.release.package.cranpose-tiny-skia]
+opt-level = "z"
+[profile.release.package.tiny-skia-path]
+opt-level = "z"
+[profile.release.package.serde_json]
+opt-level = "z"
+[profile.release.package.icu_properties]
+opt-level = "z"
+[profile.release.package.icu_segmenter]
+opt-level = "z"
+[profile.release.package.icu_collections]
+opt-level = "z"
+[profile.release.package.yoke]
+opt-level = "z"
+
+# Faster local release-style profile for iteration.
+[profile.release.package.naga]
+opt-level = "z"

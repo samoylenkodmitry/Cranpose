@@ -32,6 +32,7 @@ thiserror = "2.0.21"
 portable-atomic.workspace = true
 
 [features]
+fixed-hash-seed = []
 default = []
 # Development builds that hot-patch code: call-site and definition keys ignore
 # line and column positions. Never enable in release builds.

@@ -73,7 +73,15 @@ pub mod map {
 pub mod map {
     pub use std::collections::hash_map::Entry;
 
+    #[cfg(not(feature = "fixed-hash-seed"))]
     pub use foldhash::{HashMap, HashSet, fast::RandomState};
+
+    #[cfg(feature = "fixed-hash-seed")]
+    pub use super::FixedState as RandomState;
+    #[cfg(feature = "fixed-hash-seed")]
+    pub type HashMap<K, V> = std::collections::HashMap<K, V, RandomState>;
+    #[cfg(feature = "fixed-hash-seed")]
+    pub type HashSet<K> = std::collections::HashSet<K, RandomState>;
 }
 
 /// Hash map and set types, backed by a fast non-cryptographic hasher:

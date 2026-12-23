@@ -46,12 +46,26 @@ const ROWS: usize = 1_000_000;
 const SCROLL_PER_FRAME: f32 = 3.0;
 
 /// What `am start` asked of the gauntlet.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct GauntletLoad {
     /// Load tier, 1 to 16.
     pub tier: usize,
     /// Stop on this frame and hold still, for picture comparisons; 0 runs on.
     pub freeze: u32,
+    // Shows one small moving box in place of the gauntlet for this many
+    // frames after each run of as many gauntlet frames, so the load falls
+    // and rises again while frames keep coming; 0 shows the gauntlet alone.
+    pub cycle: u32,
+}
+
+impl GauntletLoad {
+    // The gauntlet at `tier`, running on with no load cycle.
+    pub fn new(tier: usize) -> Self {
+        Self {
+            tier,
+            ..Self::default()
+        }
+    }
 }
 
 /// Everything a card needs that does not change while the screen lives.
@@ -114,6 +128,12 @@ pub fn GauntletScreen(load: GauntletLoad) {
         }
     });
 
+    // The desktop harness's load cycle: its light half shows one moving box.
+    #[cfg(not(target_arch = "wasm32"))]
+    if load.cycle > 0 && (frame.get() / load.cycle) % 2 == 1 {
+        LightLoad(frame);
+        return;
+    }
     // Only this box reads the frame while composing; its content is one
     // call whose arguments never change, so nothing below it recomposes for
     // the width.
@@ -123,6 +143,21 @@ pub fn GauntletScreen(load: GauntletLoad) {
             .weight(1.0),
         BoxSpec::default(),
         move || GauntletBody(shared.clone(), list_state),
+    );
+}
+
+// The light half of a load cycle: one box that moves each frame.
+#[cfg(not(target_arch = "wasm32"))]
+#[composable]
+fn LightLoad(frame: MutableState<u32>) {
+    Box(
+        Modifier::empty()
+            .offset((frame.get() % 400) as f32, 0.0)
+            .width(48.0)
+            .height(48.0)
+            .background(UP),
+        BoxSpec::default(),
+        || {},
     );
 }
 

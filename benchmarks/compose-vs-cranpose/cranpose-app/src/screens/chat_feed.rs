@@ -3,11 +3,43 @@
 //! job makes the tokens in batches, in a Web Worker, and the page takes them
 //! from the batch it holds.
 
-#[cfg(target_family = "wasm")]
-pub(super) use worker::ChatFeed;
+use std::cell::Cell;
 
+#[cfg(target_family = "wasm")]
+use worker::ChatFeed;
+
+use super::patchwork::ChatSource;
 #[cfg(not(target_family = "wasm"))]
-pub(super) use crate::data::ChatFeed;
+use crate::data::ChatFeed;
+use crate::data::ChatToken;
+
+/// The tokens of one chat, from its source.
+pub(super) enum ChatTokens {
+    Feed(ChatFeed),
+    // The number of the last token made.
+    Inline(Cell<usize>),
+}
+
+impl ChatTokens {
+    pub(super) fn start(source: ChatSource) -> std::io::Result<Self> {
+        Ok(match source {
+            ChatSource::Thread => Self::Feed(ChatFeed::start()?),
+            ChatSource::Inline => Self::Inline(Cell::new(0)),
+        })
+    }
+
+    // The next token, when one has arrived; the inline source always has one.
+    pub(super) fn take(&self) -> Option<ChatToken> {
+        match self {
+            Self::Feed(feed) => feed.take(),
+            Self::Inline(count) => {
+                let next = count.get() + 1;
+                count.set(next);
+                Some(ChatToken::after(next))
+            }
+        }
+    }
+}
 
 #[cfg(target_family = "wasm")]
 mod worker {
@@ -79,19 +111,12 @@ mod worker {
             let asked = launchBlocking(chat_tokens.with(first), move |answer| match answer {
                 Ok(bytes) => {
                     let mut ready = held.ready.borrow_mut();
-                    for (index, token) in bytes.chunks_exact(8).enumerate() {
-                        let word = |at: usize| {
-                            u32::from_le_bytes([
-                                token[at],
-                                token[at + 1],
-                                token[at + 2],
-                                token[at + 3],
-                            ])
-                        };
+                    let (tokens, _) = bytes.as_chunks::<8>();
+                    for (index, &[b0, b1, b2, b3, s0, s1, s2, s3]) in tokens.iter().enumerate() {
                         ready.push_back(ChatToken {
                             count: first as usize + index,
-                            block: word(0) as usize,
-                            shown: word(4) as usize,
+                            block: u32::from_le_bytes([b0, b1, b2, b3]) as usize,
+                            shown: u32::from_le_bytes([s0, s1, s2, s3]) as usize,
                         });
                     }
                     held.next.set(first + BATCH);

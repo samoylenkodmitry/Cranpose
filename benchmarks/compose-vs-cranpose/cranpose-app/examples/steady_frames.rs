@@ -14,34 +14,54 @@
 //! starts the app with its first frame in `start`, steps `--warmup` frames,
 //! then counts `--frames` frames in `steady_frames`; the gate's script sets
 //! both. It prints one line of counts: the start's `malloc`, `realloc` and
-//! `free` calls and the nodes it left, then those calls of the counted
-//! frames.
+//! `free` calls, the bytes its reallocs kept and the nodes it left, then
+//! those of the counted frames.
+//!
+//! `--semantics-every=N` reads the semantics tree after every Nth frame of
+//! the warm-up and of the counted frames, as an accessibility bridge that
+//! publishes the tree once a second does: from the first read on, layout
+//! notes each node it changes for the next one.
 //!
 //! Under valgrind, the stacks that hold `start` or `steady_frames` place a
-//! copy or a block in its phase. Each phase also begins with a
-//! `steady_frames: phase NAME` line on stderr, which places the allocator
-//! calls that valgrind traces there in their phase.
+//! copy or a block in its phase.
 
-use std::{alloc::System, hint::black_box, sync::Arc};
+use std::{hint::black_box, sync::Arc};
 
 use cranpose::{launch_args_from_command_line, set_platform_launch_args};
 use cranpose_app_shell::AppShell;
 use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, optional_device_features};
-use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[path = "../benches/support/desktop_window.rs"]
 mod desktop_window;
-
+#[path = "../../../../crates/cranpose-app-shell/benches/support/ledger_alloc.rs"]
+mod ledger_alloc;
 use desktop_window::{DesktopWindow, FRAME, arg, arg_or};
+use ledger_alloc::{LEDGER, LedgerRegion};
+
+#[derive(Clone, Copy)]
+struct PresentOptions {
+    images: u32,
+    force_full_repaint: bool,
+    print_stats: bool,
+}
 
 struct PresentSurface {
     images: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    // The work submitted after each image was last drawn. A swapchain hands
+    // an image out again once the GPU is done with it, which bounds how far
+    // the CPU runs ahead; drawing into textures does not, so the surface
+    // waits for that work before it draws into the image again.
+    drawn: Vec<Option<wgpu::SubmissionIndex>>,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     presented: usize,
+    force_full_repaint: bool,
+    print_stats: bool,
 }
 
 impl PresentSurface {
-    fn new(renderer: &mut WgpuRenderer, size: (u32, u32), count: u32) -> Self {
-        let count = count.max(1) as usize;
+    fn new(renderer: &mut WgpuRenderer, size: (u32, u32), options: PresentOptions) -> Self {
+        let count = options.images.max(1) as usize;
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
         let instance = wgpu::Instance::new(descriptor);
@@ -95,32 +115,132 @@ impl PresentSurface {
                 (texture, view)
             })
             .collect();
-        renderer.init_gpu(GpuTarget::on_adapter(&adapter, device, queue, format));
+        renderer.init_gpu(GpuTarget::on_adapter(
+            &adapter,
+            Arc::clone(&device),
+            Arc::clone(&queue),
+            format,
+        ));
         Self {
             images,
+            drawn: vec![None; count],
+            device,
+            queue,
             presented: 0,
+            force_full_repaint: options.force_full_repaint,
+            print_stats: options.print_stats,
         }
     }
 
     fn frame(&mut self, shell: &mut AppShell<WgpuRenderer>) {
+        let t0 = std::time::Instant::now();
         shell.update_after_exact_interval(FRAME);
+        let update_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let count = self.images.len();
         let index = self.presented % count;
-        let kept = self.presented >= count;
+        let kept = !self.force_full_repaint && self.presented >= count;
+        let frame_idx = self.presented;
         self.presented += 1;
+        if let Some(at) = self.drawn[index].take() {
+            self.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(at),
+                    timeout: None,
+                })
+                .expect("the GPU finishes the image's last frame");
+        }
         let (texture, view) = &self.images[index];
+        let t1 = std::time::Instant::now();
         shell
             .renderer()
             .render_swapchain_image_for_tests(texture, view, index as u32, count as u32, kept)
             .expect("swapchain frame renders");
+        self.drawn[index] = Some(self.queue.submit(std::iter::empty()));
+        let render_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        if self.print_stats
+            && let Some(s) = shell.renderer().last_frame_stats()
+        {
+            eprintln!(
+                "frame={frame_idx} kept={kept} update_ms={update_ms:.2} render_ms={render_ms:.2} \
+                 uploads={:.2}MB writes={} draws={} passes={} shape_passes={} shape_verts={} \
+                 text_passes={} glyph_atlas_hit={} glyph_atlas_miss={} runs_collected={} \
+                 text_exact={} text_shifted={} layer_hit={} layer_miss={} \
+                 shadow_hit={} shadow_miss={} breaks={}",
+                s.upload_bytes as f64 / (1024.0 * 1024.0),
+                s.upload_writes,
+                s.draw_calls,
+                s.pass_count,
+                s.shape_passes,
+                s.shape_vertices,
+                s.text_passes,
+                s.text_glyph_atlas_hits,
+                s.text_glyph_atlas_misses,
+                s.text_glyph_runs_collected,
+                s.text_item_exact_hits,
+                s.text_item_shifted_hits,
+                s.layer_cache_hits,
+                s.layer_cache_misses,
+                s.shadow_shape_cache_hits,
+                s.shadow_shape_cache_misses,
+                BreaksText(s.batch_breaks),
+            );
+        }
+    }
+
+    fn settle_pipelines(&mut self, shell: &mut AppShell<WgpuRenderer>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let needed = self.images.len();
+        let mut settled = usize::from(
+            shell
+                .renderer()
+                .last_frame_stats()
+                .is_some_and(|stats| stats.pipelines_settled()),
+        );
+        while settled < needed {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "steady_frames pipelines did not settle before measurement: {:?}",
+                shell.renderer().last_frame_stats()
+            );
+            if settled == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            self.frame(shell);
+            let complete = shell
+                .renderer()
+                .last_frame_stats()
+                .is_some_and(|stats| stats.pipelines_settled());
+            settled = if complete { settled + 1 } else { 0 };
+        }
     }
 }
 
-#[global_allocator]
-static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+// A frame's batch breaks as `--print-stats` prints them: `off` unless the
+// build has the diagnostic switches (`--features cranpose-core/diagnostics`)
+// and `CRANPOSE_GPU_STATS=1` turns them on.
+struct BreaksText(cranpose_render_wgpu::BatchBreaks);
 
-fn begin(phase: &str) {
-    eprintln!("steady_frames: phase {phase}");
+impl std::fmt::Display for BreaksText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !cranpose_core::DIAGNOSTICS.gpu_stats.flag() {
+            return f.write_str("off");
+        }
+        let b = self.0;
+        write!(
+            f,
+            "first:{} kind:{} unch:{} untrk:{} pipe:{} bg:{} scis:{} uni:{} buf:{}",
+            b.first,
+            b.kind,
+            b.unchanged,
+            b.untracked,
+            b.pipeline,
+            b.bind_group,
+            b.scissor,
+            b.uniform,
+            b.buffers,
+        )
+    }
 }
 
 fn frames_arg(name: &str) -> usize {
@@ -132,11 +252,11 @@ fn frames_arg(name: &str) -> usize {
 #[inline(never)]
 fn start(
     window: DesktopWindow,
-    present_images: u32,
+    options: PresentOptions,
 ) -> (AppShell<WgpuRenderer>, Option<PresentSurface>) {
-    if present_images > 0 {
+    if options.images > 0 {
         let mut renderer = DesktopWindow::new_renderer();
-        let mut surface = PresentSurface::new(&mut renderer, window.size, present_images);
+        let mut surface = PresentSurface::new(&mut renderer, window.size, options);
         let mut shell = window.new_shell(renderer);
         surface.frame(&mut shell);
         (shell, Some(surface))
@@ -145,21 +265,34 @@ fn start(
     }
 }
 
+// The most `malloc` calls one frame made: a burst every few frames shows
+// there and hides in the window's mean.
 #[inline(never)]
 fn steady_frames(
     shell: &mut AppShell<WgpuRenderer>,
     window: DesktopWindow,
-    surface: Option<&mut PresentSurface>,
+    mut surface: Option<&mut PresentSurface>,
     frames: usize,
-) {
-    if let Some(surface) = surface {
-        for _ in 0..frames {
+    semantics_every: usize,
+) -> usize {
+    let mut peak = 0;
+    for frame in 0..frames {
+        let region = LedgerRegion::new();
+        if let Some(surface) = surface.as_deref_mut() {
             surface.frame(shell);
-        }
-    } else {
-        for _ in 0..frames {
+        } else {
             window.frame(shell);
         }
+        read_semantics(shell, frame, semantics_every);
+        peak = peak.max(region.change().stats.allocations);
+    }
+    peak
+}
+
+// Reads the semantics tree after frame `frame` when it is an `every`th one.
+fn read_semantics(shell: &mut AppShell<WgpuRenderer>, frame: usize, every: usize) {
+    if every != 0 && frame.is_multiple_of(every) {
+        black_box(shell.semantics_tree());
     }
 }
 
@@ -168,45 +301,66 @@ fn main() {
     let frames = frames_arg("frames");
     let density: f32 = arg_or("density", 2.0);
     let present_images: u32 = arg_or("present-images", 0);
+    let semantics_every: usize = arg_or("semantics-every", 0);
+    let force_full_repaint = std::env::args().any(|a| a == "--force-full-repaint");
+    let print_stats = std::env::args().any(|a| a == "--print-stats");
     set_platform_launch_args(Arc::new(launch_args_from_command_line(
         std::env::args().skip(1),
         false,
     )));
     let window = DesktopWindow::new(density);
-    begin("start");
-    let region = Region::new(GLOBAL);
-    let (mut shell, mut surface) = start(window, present_images);
+    let region = LedgerRegion::new();
+    let options = PresentOptions {
+        images: present_images,
+        force_full_repaint,
+        print_stats,
+    };
+    let (mut shell, mut surface) = start(window, options);
     let started = region.change();
-    begin("warmup");
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
-    for _ in 0..warmup {
+    if semantics_every != 0 {
+        shell.set_semantics_enabled(true);
+    }
+    for frame in 0..warmup {
         if let Some(surface) = surface.as_mut() {
             surface.frame(&mut shell);
         } else {
             window.frame(&mut shell);
         }
+        read_semantics(&mut shell, frame, semantics_every);
     }
-    begin("steady");
-    let region = Region::new(GLOBAL);
-    steady_frames(&mut shell, window, surface.as_mut(), frames);
+    if let Some(surface) = surface.as_mut() {
+        surface.settle_pipelines(&mut shell);
+    }
+    let region = LedgerRegion::new();
+    let peak_malloc = steady_frames(
+        &mut shell,
+        window,
+        surface.as_mut(),
+        frames,
+        semantics_every,
+    );
     let steady = region.change();
-    begin("end");
     black_box(&mut shell);
     // The shell's teardown is no part of the counts.
     std::mem::forget(shell);
     std::mem::forget(surface);
     // The heap bytes the process holds at the end of the counted frames.
-    let held = GLOBAL.stats();
-    let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128
-        + held.bytes_reallocated as i128;
+    // stats_alloc counts a realloc's growth or shrink in the allocated or
+    // deallocated bytes already; its `bytes_reallocated` repeats it.
+    let held = LEDGER.stats();
+    let live_bytes = held.bytes_allocated as i128 - held.bytes_deallocated as i128;
     println!(
         "steady_frames warmup={warmup} frames={frames} start_malloc={} start_realloc={} \
-         start_free={} nodes={nodes} malloc={} realloc={} free={} live_bytes={live_bytes}",
-        started.allocations,
-        started.reallocations,
-        started.deallocations,
-        steady.allocations,
-        steady.reallocations,
-        steady.deallocations
+         start_free={} start_realloc_kept={} nodes={nodes} malloc={} realloc={} free={} \
+         realloc_kept={} peak_malloc={peak_malloc} live_bytes={live_bytes}",
+        started.stats.allocations,
+        started.stats.reallocations,
+        started.stats.deallocations,
+        started.realloc_kept,
+        steady.stats.allocations,
+        steady.stats.reallocations,
+        steady.stats.deallocations,
+        steady.realloc_kept
     );
 }

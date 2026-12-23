@@ -12,12 +12,10 @@ mod web;
 #[global_allocator]
 static HEAP: cranpose::web::Heap = cranpose::web::Heap::new();
 
-use std::cell::Cell;
-
 use cranpose::prelude::*;
 pub use screens::{
     gauntlet::{GauntletLoad, GauntletScreen},
-    patchwork::{PatchworkLoad, PatchworkScreen},
+    patchwork::{ChatSource, PatchworkLoad, PatchworkScreen},
     wall::{WallLoad, WallScreen},
     workspace::{FRAME_OBSERVER, WorkspaceFrame, WorkspaceMode},
 };
@@ -28,6 +26,11 @@ pub enum Scenario {
     Ticker,
     Particles,
     Layers,
+    Blurs,
+    BlurShader,
+    BackdropHit,
+    BackdropMiss,
+    Shadows,
     Grid,
     GridLayer,
     Deep,
@@ -46,6 +49,11 @@ impl Scenario {
             "ticker" => Self::Ticker,
             "particles" => Self::Particles,
             "layers" => Self::Layers,
+            "blurs" => Self::Blurs,
+            "blur_shader" => Self::BlurShader,
+            "backdrop_hit" => Self::BackdropHit,
+            "backdrop_miss" => Self::BackdropMiss,
+            "shadows" => Self::Shadows,
             "grid" => Self::Grid,
             "grid_layer" => Self::GridLayer,
             "deep" => Self::Deep,
@@ -64,6 +72,11 @@ impl Scenario {
             Self::Ticker => "Cranpose · ticker",
             Self::Particles => "Cranpose · particles",
             Self::Layers => "Cranpose · layers",
+            Self::Blurs => "Cranpose · blurs",
+            Self::BlurShader => "Cranpose · blur + shader",
+            Self::BackdropHit => "Cranpose · backdrop hit",
+            Self::BackdropMiss => "Cranpose · backdrop miss",
+            Self::Shadows => "Cranpose · shadows",
             Self::Grid => "Cranpose · grid",
             Self::GridLayer => "Cranpose · grid + layers",
             Self::Deep => "Cranpose · deep",
@@ -115,16 +128,12 @@ pub fn create_app() -> AppLauncher<AppFonts> {
     launcher().with_fonts(roboto_faces())
 }
 
-/// Runs the app in a desktop window, in the Roboto files every desktop app
-/// loads, or without them in the embedded face.
+/// Runs the app in a desktop window in the Roboto files every desktop app loads.
 #[cfg(all(not(target_os = "android"), feature = "desktop"))]
 pub fn run_desktop() -> Result<(), cranpose::LaunchError> {
-    let faces = roboto_faces();
-    if faces.is_empty() {
-        launcher().try_run(PerfCompareApp)
-    } else {
-        launcher().with_fonts(faces).try_run(PerfCompareApp)
-    }
+    launcher()
+        .with_fonts(roboto_faces())
+        .try_run(PerfCompareWindow)
 }
 
 /// The desktop window's title: `PERF_TITLE` when a harness set it, else
@@ -224,6 +233,7 @@ impl Launch {
             gauntlet: screens::gauntlet::GauntletLoad {
                 tier: count("tier", 5),
                 freeze: u32::try_from(count("freeze", 0)).unwrap_or(u32::MAX),
+                cycle: u32::try_from(count("cycle", 0)).unwrap_or(u32::MAX),
             },
             wall: screens::wall::WallLoad {
                 tier: count("tier", 5),
@@ -232,67 +242,91 @@ impl Launch {
             patchwork: screens::patchwork::PatchworkLoad {
                 tier: count("tier", 5),
                 freeze: u32::try_from(count("freeze", 0)).unwrap_or(u32::MAX),
+                chat: ChatSource::from_name(args.string("chat").unwrap_or("")),
             },
             still: args.boolean("still").unwrap_or(false),
         }
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 thread_local! {
-    static FIRST_FRAME_LOGGED: Cell<bool> = const { Cell::new(false) };
+    static FIRST_FRAME_LOGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The app as a window launches it: [`PerfCompareApp`], and the
+/// `PERF first_frame` line a harness waits for, logged right after the
+/// window presented its first frame. The benches draw [`PerfCompareApp`]
+/// alone, as they present nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[composable]
+pub fn PerfCompareWindow() {
+    PerfCompareApp();
+}
+
+/// The bench layouts and their top bar, picked by the launch arguments.
 #[composable]
 pub fn PerfCompareApp() {
     let launch = remember(Launch::from_args).with(|launch| *launch);
-    Column(
-        Modifier::empty()
-            .fill_max_size()
-            .background(Color::from_rgb_u8(0xEE, 0xF0, 0xF5))
-            .draw_behind(|_| {
-                if !FIRST_FRAME_LOGGED.with(|logged| logged.replace(true)) {
-                    log::info!("PERF first_frame");
-                }
-            }),
-        ColumnSpec::default(),
-        move || {
-            // The workspace brings the showcase's own toolbar.
-            if launch.scenario != Scenario::Workspace {
-                screens::TopBar(launch.scenario.title());
-            }
-            match launch.scenario {
-                Scenario::Feed => screens::feed::FeedScreen(launch.feed),
-                Scenario::Ticker => screens::ticker::TickerScreen(launch.quotes),
-                Scenario::Particles => screens::particles::ParticlesScreen(launch.particles),
-                Scenario::Layers => screens::layers::LayersScreen(
-                    launch.opaque,
-                    launch.tile_columns,
-                    launch.tile_rows,
-                ),
-                Scenario::Grid | Scenario::GridLayer => screens::heavy::GridScreen(
-                    launch.scenario == Scenario::GridLayer,
-                    launch.rows,
-                    launch.columns,
-                ),
-                Scenario::Deep | Scenario::DeepLayer => screens::heavy::DeepScreen(
-                    launch.scenario == Scenario::DeepLayer,
-                    launch.depth,
-                    launch.chips,
-                ),
-                Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
-                Scenario::Workspace => {
-                    screens::workspace::WorkspaceFrame(launch.workspace, launch.still)
-                }
-                Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
-                Scenario::Wall => screens::wall::WallScreen(launch.wall),
-                Scenario::Patchwork => screens::patchwork::PatchworkScreen(launch.patchwork),
-            }
-        },
-    );
+    let root = Modifier::empty()
+        .fill_max_size()
+        .background(Color::from_rgb_u8(0xEE, 0xF0, 0xF5));
+    // A page logs it as it draws it: the browser shows the frame once the
+    // page's callback returns, and a page's harness counts from the first
+    // picture at or after the line.
+    #[cfg(target_arch = "wasm32")]
+    let root = root.draw_behind(|_| {
+        if !FIRST_FRAME_LOGGED.with(|logged| logged.replace(true)) {
+            log::info!("PERF first_frame");
+        }
+    });
+    Column(root, ColumnSpec::default(), move || {
+        // The workspace brings the showcase's own toolbar.
+        if launch.scenario != Scenario::Workspace {
+            screens::TopBar(launch.scenario.title());
+        }
+        ScenarioScreen(launch);
+    });
+}
+
+#[composable]
+fn ScenarioScreen(launch: Launch) {
+    match launch.scenario {
+        Scenario::Feed => screens::feed::FeedScreen(launch.feed),
+        Scenario::Ticker => screens::ticker::TickerScreen(launch.quotes),
+        Scenario::Particles => screens::particles::ParticlesScreen(launch.particles),
+        Scenario::Layers => {
+            screens::layers::LayersScreen(launch.opaque, launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::Blurs => {
+            screens::blurs::BlursScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::BlurShader => {
+            screens::blurs::BlurShaderScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::BackdropHit => {
+            screens::blurs::BackdropHitScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::BackdropMiss => {
+            screens::blurs::BackdropMissScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::Shadows => {
+            screens::shadows::ShadowsScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::Grid => screens::heavy::GridScreen(false, launch.rows, launch.columns),
+        Scenario::GridLayer => screens::heavy::GridScreen(true, launch.rows, launch.columns),
+        Scenario::Deep => screens::heavy::DeepScreen(false, launch.depth, launch.chips),
+        Scenario::DeepLayer => screens::heavy::DeepScreen(true, launch.depth, launch.chips),
+        Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
+        Scenario::Workspace => screens::workspace::WorkspaceFrame(launch.workspace, launch.still),
+        Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
+        Scenario::Wall => screens::wall::WallScreen(launch.wall),
+        Scenario::Patchwork => screens::patchwork::PatchworkScreen(launch.patchwork),
+    }
 }
 
 #[cfg(feature = "entry")]
 cranpose::android_main! {
     launcher: create_app(),
-    content: PerfCompareApp,
+    content: PerfCompareWindow,
 }
