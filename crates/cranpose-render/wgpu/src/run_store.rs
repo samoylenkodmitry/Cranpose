@@ -1139,7 +1139,7 @@ impl RunStore {
                     segment,
                 );
                 staging.push_draw(&drawn, placement_index, fill_tracking);
-                pipelines.add(key);
+                pipelines.add(crate::shape_pipelines::DemandedPaint::of(key, segment));
             }
             if stopped || available < segment.count - skip_in_segment {
                 break;

@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use cranpose_core::collections::map::HashMap;
+use cranpose_ui_graphics::RecordSegment;
 use smallvec::SmallVec;
 
 use crate::{
@@ -211,18 +212,10 @@ impl<B: KeyedBuild> ShapePipelines<B> {
         self.slots.warm_on_with(key, CompileLane::WarmUp, compiler);
     }
 
-    /// Queues the build of `key` and of the interior it lays down on the
-    /// demanded lane, handing `awaited` each still to land.
-    pub(crate) fn demand_with_interior(
-        &mut self,
-        key: ShapePipelineKey,
-        awaited: &mut impl FnMut(Pending<B::Output>),
-    ) {
-        for key in std::iter::once(key).chain(key.interior()) {
-            if let Some(pending) = self.slots.warm_on(key, CompileLane::Demanded) {
-                awaited(pending);
-            }
-        }
+    // Queues `key`'s build on the demanded lane, returning it while it is
+    // still to land.
+    pub(crate) fn demand(&mut self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
+        self.slots.warm_on(key, CompileLane::Demanded)
     }
 
     /// Builds the specialized pipelines the frame's draws stood in for, once
@@ -395,24 +388,47 @@ impl<B: KeyedBuild> ShapePipelines<B> {
 /// batches its runs and prepares each once before it records its draws,
 /// instead of looking every run's keys up as it goes.
 #[derive(Default)]
-pub(crate) struct PipelineDemand(SmallVec<[ShapePipelineKey; 8]>);
+pub(crate) struct PipelineDemand(SmallVec<[DemandedPaint; 8]>);
 
-impl PipelineDemand {
-    /// Adds `key` unless it is already there.
-    pub(crate) fn add(&mut self, key: ShapePipelineKey) {
-        if !self.0.contains(&key) {
-            self.0.push(key);
+// The pipelines that a draw needs.
+#[derive(Clone, Copy)]
+pub(crate) struct DemandedPaint {
+    pub(crate) key: ShapePipelineKey,
+    // Whether the draw holds an opaque fill whose interior a pass with a
+    // depth buffer lays down first, with a pipeline of its own.
+    pub(crate) occluders: bool,
+}
+
+impl DemandedPaint {
+    pub(crate) fn of(key: ShapePipelineKey, segment: &RecordSegment) -> Self {
+        Self {
+            key,
+            occluders: segment.occluders,
         }
     }
 
-    /// Each key, in the order it was added.
-    pub(crate) fn keys(&self) -> impl Iterator<Item = ShapePipelineKey> + '_ {
-        self.0.iter().copied()
+    fn keys(self) -> impl Iterator<Item = ShapePipelineKey> {
+        let interior = self.occluders.then(|| self.key.interior()).flatten();
+        std::iter::once(self.key).chain(interior)
+    }
+}
+
+impl PipelineDemand {
+    pub(crate) fn add(&mut self, paint: DemandedPaint) {
+        match self.0.iter_mut().find(|added| added.key == paint.key) {
+            Some(added) => added.occluders |= paint.occluders,
+            None => self.0.push(paint),
+        }
     }
 
-    /// Each key, leaving the demand empty.
+    // Each pipeline, in the order it was added.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = ShapePipelineKey> + '_ {
+        self.0.iter().copied().flat_map(DemandedPaint::keys)
+    }
+
+    // Each pipeline, leaving the demand empty.
     pub(crate) fn drain(&mut self) -> impl Iterator<Item = ShapePipelineKey> + '_ {
-        self.0.drain(..)
+        self.0.drain(..).flat_map(DemandedPaint::keys)
     }
 }
 
@@ -567,7 +583,10 @@ impl<B: KeyedBuild> Slots<B> {
     }
 
     pub(crate) fn want(&mut self, key: ShapePipelineKey) {
-        self.wanted.add(key);
+        self.wanted.add(DemandedPaint {
+            key,
+            occluders: false,
+        });
     }
 
     // Builds here every pipeline draws wanted, handing `built` each key it
@@ -584,7 +603,7 @@ impl<B: KeyedBuild> Slots<B> {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn build_next_wanted(&mut self, mut built: impl FnMut(ShapePipelineKey)) -> bool {
-        while let Some(key) = self.wanted.0.pop() {
+        while let Some(DemandedPaint { key, .. }) = self.wanted.0.pop() {
             let value = &Self::entry(&mut self.entries, &self.builder, key).value;
             if value.get().is_none() {
                 value.get_or_init(|| self.builder.build(key));
