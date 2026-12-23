@@ -315,15 +315,24 @@ pub(super) fn atlas_independent(item: &PendingBackdrop<'_>) -> bool {
 }
 
 pub(super) fn is_target_blended_gradient_blur_candidate(item: &PendingBackdrop<'_>) -> bool {
+    target_blended_gradient_blur_levels(item).is_some()
+}
+
+// The blur levels of a gradient blur that reads the content through nothing
+// else, one or more, so that it blends over the target.
+pub(super) fn target_blended_gradient_blur_levels<'a>(
+    item: &PendingBackdrop<'a>,
+) -> Option<&'a [SubstrateSpec]> {
     let Some(BatchedEffect::Shader(shader)) = item.batched else {
-        return false;
+        return None;
     };
-    let substrates = shader.substrates();
-    cranpose_ui_graphics::is_gradient_blur_shader(shader)
-        && !substrates.is_empty()
-        && substrates
+    let levels = shader.substrates();
+    (cranpose_ui_graphics::is_gradient_blur_shader(shader)
+        && !levels.is_empty()
+        && levels
             .iter()
-            .all(|spec| matches!(spec, SubstrateSpec::Blur { .. }))
+            .all(|spec| matches!(spec, SubstrateSpec::Blur { .. })))
+    .then_some(levels)
 }
 
 fn item_uses_blur_pass(item: &PendingBackdrop<'_>) -> bool {
