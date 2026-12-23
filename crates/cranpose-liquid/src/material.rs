@@ -24,6 +24,7 @@ use cranpose_ui_graphics::{
     liquid_glass_runtime_effect, specialize_liquid_glass,
 };
 
+pub use crate::glass_contour_highlight::GlassContourHighlight;
 use crate::{
     appearance::GlassTintAmount,
     glass_morph::{GlassMorph, glass_morphs_match, morph_output_support, set_morph_uniforms},
@@ -329,42 +330,6 @@ pub(crate) fn neutral_surface_tint(foreground: Color, light_alpha: f32, dark_alp
         Color::BLACK.with_alpha(light_alpha.clamp(0.0, 1.0))
     } else {
         Color::WHITE.with_alpha(dark_alpha.clamp(0.0, 1.0))
-    }
-}
-
-/// Reflection of opposing lights across a narrow band around the surface contour.
-/// The reflected environment is brightest along the light axis and darkest between the lights.
-/// Nonfinite fields or nonpositive height or spread disable this treatment.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassContourHighlight {
-    /// Width of the reflecting band in dp.
-    pub height_dp: f32,
-    /// Signed distance of the band's outer edge; negative values extend outside the surface.
-    pub offset_dp: f32,
-    /// Reflected-light opacity, clamped to zero through one.
-    pub amount: f32,
-    /// Additive brightness of the reflected environment.
-    pub color_bias: f32,
-    /// Direction of the first light in screen-space radians; the second is opposite.
-    pub angle_radians: f32,
-    /// Angular extent of each light in radians.
-    pub spread_radians: f32,
-}
-
-impl GlassContourHighlight {
-    fn uniforms(self) -> Option<[f32; 6]> {
-        let values = [
-            self.height_dp,
-            self.offset_dp,
-            self.amount,
-            self.color_bias,
-            self.angle_radians,
-            self.spread_radians,
-        ];
-        (values.iter().all(|value| value.is_finite())
-            && self.height_dp > 0.0
-            && self.spread_radians > 0.0)
-            .then_some(values)
     }
 }
 
