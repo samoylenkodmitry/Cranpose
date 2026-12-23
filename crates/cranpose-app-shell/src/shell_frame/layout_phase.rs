@@ -9,10 +9,10 @@ use cranpose_ui::{
     LayoutNode, MeasureLayoutOptions, SubcomposeLayoutNode, request_render_invalidation,
 };
 
-use super::{Composed, FrameStages, LaidOut};
+use super::{Composed, FrameStages, LaidOut, dirty_routing::route_geometry_scene_nodes};
 use crate::{
     AppShell,
-    surface::{RootSurface, SceneRecords, route_geometry_scene_nodes},
+    surface::{RootSurface, SceneRecords},
 };
 
 // Names as reshaped the node each scene draws an unplaced node within: drawn

@@ -1,11 +1,14 @@
 use super::*;
 
 mod dev_overlay;
+mod dirty_routing;
 mod draw_observations;
 mod frame_telemetry;
 mod layout_phase;
 mod trim;
 pub(crate) use dev_overlay::{DevOverlay, draw_dev_overlay};
+pub(crate) use dirty_routing::SurfaceRoutingScratch;
+use dirty_routing::{SurfaceDirtyLane, route_nodes_by_surface};
 use frame_telemetry::{
     FrameStages, RenderPhaseDirtyDiagnostics, frame_stage_telemetry_threshold_ms,
     log_frame_stage_telemetry, log_render_phase_dirty_diagnostics,
