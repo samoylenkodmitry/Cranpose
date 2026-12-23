@@ -24,8 +24,8 @@ use cranpose_render_common::{
     memory_budget::retained_texture_budget_bytes,
 };
 use cranpose_ui_graphics::{
-    BlendMode, Brush, Color, FxHashMap, FxHasher, Point, Rect, StrokeCap, StrokeJoin, TileMode,
-    whole,
+    BlendMode, Brush, Color, FxHashMap, FxHasher, Point, Rect, RenderHash, StrokeCap, StrokeJoin,
+    TileMode, whole,
 };
 
 use crate::{
@@ -33,7 +33,8 @@ use crate::{
         ClipBounds, DrawState, RenderItem, ShapeCoverage, Target, TextRaster, clip_rect_to_window,
         draw_item, place_shape, snap_delta_for_anchor,
     },
-    scene::{DrawShape, ImageDraw, RasterScene, ShadowDraw, TextDraw},
+    scene::{DrawShape, ImageDraw, RasterScene, TextDraw},
+    shadow::{ShadowDraw, ShadowPart, ShadowShape},
 };
 
 /// How many numbers make one sprite.
@@ -523,7 +524,10 @@ impl Canonical {
                 let draw = &scene.shadows[index];
                 let snap = draw.snap_anchor.map_or_default(snap_delta_for_anchor);
                 (
-                    Point::new(draw.shadow.bounds.x, draw.shadow.bounds.y),
+                    {
+                        let bounds = draw.shape.bounds();
+                        Point::new(bounds.x, bounds.y)
+                    },
                     draw.clip.map(|clip| clip.translate(snap.x, snap.y)),
                 )
             }
@@ -691,16 +695,23 @@ fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
 // A shadow's draw, every field of it as numbers.
 fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
     let ShadowDraw {
-        shadow:
-            ShadowRRect {
-                bounds,
-                radii,
-                umbra_inset,
-                distance_correction,
-                hole,
+        shape:
+            ShadowShape {
+                blurred:
+                    ShadowRRect {
+                        bounds,
+                        radii,
+                        umbra_inset,
+                        distance_correction,
+                        hole,
+                    },
+                ramp,
+                part,
             },
+        brush,
+        brush_area,
+        blend_mode,
         snap_anchor,
-        color,
         clip,
     } = draw;
     hasher.write_u8(b's');
@@ -714,9 +725,26 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
         }
         None => hasher.write_u8(0),
     }
+    ramp.hash(hasher);
+    std::mem::discriminant(part).hash(hasher);
+    if let ShadowPart::Outside(shape) | ShadowPart::LeftOf(shape) = part {
+        hash_rect(hasher, shape.rect);
+        let radii = &shape.radii;
+        hash_floats(
+            hasher,
+            &[
+                radii.top_left,
+                radii.top_right,
+                radii.bottom_right,
+                radii.bottom_left,
+            ],
+        );
+    }
+    blend_mode.hash(hasher);
     hash_point(hasher, *snap_anchor);
-    hash_color(hasher, *color);
     hash_clip(hasher, *clip);
+    hash_rect(hasher, *brush_area);
+    hasher.write_u64(brush.render_hash());
 }
 
 fn hash_floats(hasher: &mut FxHasher, values: &[f32]) {

@@ -25,7 +25,7 @@ impl RasterScene {
             RenderItem::Shadow(index) => {
                 let draw = &self.shadows[index];
                 let snap = draw.snap_anchor.map_or_default(snap_delta_for_anchor);
-                Some(draw.shadow.bounds.translate(snap.x, snap.y))
+                Some(draw.shape.bounds().translate(snap.x, snap.y))
             }
             RenderItem::Text(_) => None,
             RenderItem::BackdropBlur(index) => Some(self.backdrop_blurs[index].rect),
@@ -86,8 +86,8 @@ impl ItemRef<'_> {
                 clip_rect_to_window(image_rect(draw), draw.clip, window)
             }
             ItemRef::Shadow(draw) => {
-                let (shadow, clip) = placed_shadow(draw);
-                clip_rect_to_window(shadow.bounds, clip, window)
+                let (shape, clip) = placed_shadow(draw);
+                clip_rect_to_window(shape.bounds(), clip, window)
             }
             ItemRef::Text(draw) => text_bounds(draw, window),
             ItemRef::BackdropBlur(draw) => clip_rect_to_window(draw.rect, draw.clip, window),

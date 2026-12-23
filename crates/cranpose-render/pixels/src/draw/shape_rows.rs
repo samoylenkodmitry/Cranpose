@@ -415,7 +415,7 @@ fn blend_row_cuts<P: Pixel, const N: usize>(
 // What the pixels of a shape blend: the one paint of a solid brush, worked
 // out once a shape and lent to each pixel, or the brush sampled at each
 // pixel.
-struct ShapePaint<'a, P: Pixel> {
+pub(super) struct ShapePaint<'a, P: Pixel> {
     solid: Option<P::Paint>,
     brush: BrushSampler<'a>,
     dither_origin: Point,
@@ -423,7 +423,11 @@ struct ShapePaint<'a, P: Pixel> {
 }
 
 impl<'a, P: Pixel> ShapePaint<'a, P> {
-    fn new(brush: BrushSampler<'a>, dither_origin: Point, blend_mode: BlendMode) -> Self {
+    pub(super) fn new(
+        brush: BrushSampler<'a>,
+        dither_origin: Point,
+        blend_mode: BlendMode,
+    ) -> Self {
         let solid = brush
             .is_solid()
             .then(|| P::paint(color_to_rgba(brush.color_at(Point::default())), blend_mode));
@@ -438,7 +442,13 @@ impl<'a, P: Pixel> ShapePaint<'a, P> {
     // Blends the paint at the pixel centred at `center` over `dst`, its
     // alpha scaled by `coverage`.
     #[inline]
-    fn blend(&self, dst: &mut P, center: Point, coverage: f32, diagnostics: &RenderDiagnostics) {
+    pub(super) fn blend(
+        &self,
+        dst: &mut P,
+        center: Point,
+        coverage: f32,
+        diagnostics: &RenderDiagnostics,
+    ) {
         match &self.solid {
             Some(paint) => dst.blend_paint(paint, coverage, diagnostics),
             None => dst.blend_paint(&self.sampled(center), coverage, diagnostics),

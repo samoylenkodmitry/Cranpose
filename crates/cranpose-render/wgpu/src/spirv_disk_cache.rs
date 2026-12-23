@@ -24,11 +24,11 @@ use crate::{
 };
 
 const MAGIC: [u8; 4] = *b"CSPV";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const NAME_LEN: usize = 8 + BUILD_KEY_LEN;
 const CHECKSUM_LEN: usize = 8;
 const HEADER_LEN: usize = NAME_LEN + CHECKSUM_LEN;
-const STAGE_HEAD_LEN: usize = 33;
+const STAGE_HEAD_LEN: usize = 41;
 // Every screen of the demo app together leaves 0.6 MB. The stages also stay
 // in memory, so the limits bound both.
 const MAX_STAGES: usize = 256;
@@ -77,8 +77,8 @@ impl StoredStage {
         out.extend_from_slice(&self.source_hash.to_le_bytes());
         out.extend_from_slice(&self.key.overrides_hash.to_le_bytes());
         out.extend_from_slice(&self.key.bindings.to_le_bytes());
-        out.extend_from_slice(&(self.entry.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(self.spirv.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(self.entry.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(self.spirv.len() as u64).to_le_bytes());
         out.push(self.key.stage);
         out.extend_from_slice(self.entry.as_bytes());
         out.extend_from_slice(&self.spirv);
@@ -89,8 +89,8 @@ impl StoredStage {
         let source_hash = u64::from_le_bytes(read_array(rest)?);
         let overrides_hash = u64::from_le_bytes(read_array(rest)?);
         let bindings = u64::from_le_bytes(read_array(rest)?);
-        let entry_len = u32::from_le_bytes(read_array(rest)?) as usize;
-        let spirv_len = u32::from_le_bytes(read_array(rest)?) as usize;
+        let entry_len = usize::try_from(u64::from_le_bytes(read_array(rest)?)).ok()?;
+        let spirv_len = usize::try_from(u64::from_le_bytes(read_array(rest)?)).ok()?;
         let [stage] = read_array(rest)?;
         let entry = std::str::from_utf8(rest.split_off(..entry_len)?).ok()?;
         let spirv = rest.split_off(..spirv_len)?;
@@ -219,10 +219,10 @@ fn header(build_key: [u8; BUILD_KEY_LEN]) -> [u8; NAME_LEN] {
 // past the size limit is left unread.
 fn read_file(path: &Path, build_key: [u8; BUILD_KEY_LEN]) -> Option<Stages> {
     let mut file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
     let mut name = [0; NAME_LEN];
     let mut checksum = [0; CHECKSUM_LEN];
-    if len > MAX_FILE_BYTES as u64
+    if len > MAX_FILE_BYTES
         || file.read_exact(&mut name).is_err()
         || name != header(build_key)
         || file.read_exact(&mut checksum).is_err()
@@ -230,7 +230,7 @@ fn read_file(path: &Path, build_key: [u8; BUILD_KEY_LEN]) -> Option<Stages> {
         log::info!("[spirv-cache] ignored {len} B that this build cannot use");
         return None;
     }
-    let mut payload = Vec::with_capacity((len as usize).saturating_sub(HEADER_LEN));
+    let mut payload = Vec::with_capacity(len.saturating_sub(HEADER_LEN));
     file.take((MAX_FILE_BYTES - HEADER_LEN) as u64)
         .read_to_end(&mut payload)
         .ok()?;
