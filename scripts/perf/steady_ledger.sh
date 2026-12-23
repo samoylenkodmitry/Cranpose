@@ -22,7 +22,9 @@
 #                                        lines: each value's highest and spread
 #   steady_ledger.sh --ab BASE HEAD      build HEAD, print the difference a
 #                                        row from BASE, with the callgrind
-#                                        instructions of eight windows; the
+#                                        instructions of eight windows and
+#                                        the functions behind each change of
+#                                        them; the
 #                                        host keeps each BASE built and
 #                                        measured in ~/hotpath/base/SHA for
 #                                        every later A/B
@@ -51,7 +53,7 @@
 #                                        build the tree of TAR as SIDE, `base`
 #                                        or `head`: DIR/bin/SIDE-*
 #   steady_ledger.sh --ab-built          measure both sides of DIR/bin here and
-#                                        print the difference a row
+#                                        print the same difference
 #
 # The builds of one side take ~/hotpath/fatlto.lock once for all of them, one
 # side at a time a host. A base is measured under a lock of its own, once: a
@@ -547,14 +549,17 @@ ab_tars() {
     build_alone head
     jobs_of head head instructions | run_jobs
     rows_of head > "$dir/rows-head.txt"
-    print_ab "$base/rows.$FORMAT.txt" "$dir/rows-head.txt"
+    print_ab "$base/rows.$FORMAT.txt" "$dir/rows-head.txt" "$base/runs/base"
 }
 
-# The table of an A/B from the rows of the base and of the head.
+# The table of an A/B from the rows of the base and of the head, and the
+# functions behind each change of the instructions from the base's run in the
+# third argument and the head's.
 print_ab() {
     echo "steady ledger A/B: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); $START_ROW-start a layout node"
     ledger diff "$tools/steady_ledger_budget.txt" "$tools/steady_ledger_groups.txt" "$1" "$2"
     [ -z "$rows" ] || echo "left out by --rows: $(all_rows | while read -r row; do wanted "$row" || echo "$row"; done | xargs)"
+    ledger functions "$3" "$dir/runs/head" "$COUNTED_FRAMES" "$START_ROW"
 }
 
 # Builds the tree of TAR as SIDE, in BUILD_TREE itself, on a machine that builds
@@ -569,7 +574,7 @@ ab_built() {
     { jobs_of base base instructions && jobs_of head head instructions; } | run_jobs >&2
     rows_of base > "$dir/rows-base.txt"
     rows_of head > "$dir/rows-head.txt"
-    print_ab "$dir/rows-base.txt" "$dir/rows-head.txt"
+    print_ab "$dir/rows-base.txt" "$dir/rows-head.txt" "$dir/runs/base"
 }
 
 # The script, its arithmetic, its groups and its budget lie in one directory,
