@@ -159,7 +159,7 @@ fn a_stage_of_another_binding_layout_is_folded_again() {
     write_stages(&file, &stages);
     let relaid = launch(&page());
     assert_eq!(relaid.hits, 0, "a stage of another layout was taken");
-    assert!(relaid.folded > 0);
+    assert!(relaid.folded > 0, "no stage was folded for its layout");
     support::assert_same_bytes("the relaunch", SIZE.0, &relaid.pixels, &first.pixels);
 }
 
@@ -189,7 +189,7 @@ fn stages_that_no_launch_uses_make_room_for_new_ones() {
         launch(&page()).folded > 0,
         "the file holds none of the page"
     );
-    assert_eq!(stages_of(&file).len(), MAX_STAGES);
+    assert_eq!(stages_of(&file).len(), MAX_STAGES, "the file is not full");
     assert_eq!(launch(&page()).folded, 0, "the new stages found no room");
 }
 

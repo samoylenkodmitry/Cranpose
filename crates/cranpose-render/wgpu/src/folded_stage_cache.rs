@@ -146,7 +146,7 @@ impl FoldedStageCache {
     fn take_finished(&self) -> FoldedStages {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let mut finished = std::mem::take(&mut *entries);
-        for (key, bucket) in &mut finished {
+        finished.retain(|key, bucket| {
             bucket.retain(|(name, slot)| {
                 let building = slot.is_building();
                 if building {
@@ -155,7 +155,8 @@ impl FoldedStageCache {
                 }
                 !building
             });
-        }
+            !bucket.is_empty()
+        });
         drop(entries);
         finished
     }

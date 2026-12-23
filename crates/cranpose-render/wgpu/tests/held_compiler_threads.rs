@@ -60,7 +60,10 @@ fn card(blend_mode: BlendMode) -> LayerNode {
 fn stages_folded(meanwhile: impl FnOnce(&mut support::LockedRenderer)) -> u64 {
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
-    assert!(renderer.wait_for_background_pipelines(LANDING));
+    assert!(
+        renderer.wait_for_background_pipelines(LANDING),
+        "the pipelines never landed"
+    );
     let before = shader_stages_folded();
     let hold = CompileHoldGuard::install_at(CompileHoldPoint::Fold, 1);
     support::capture_graph(&mut renderer, &card(BlendMode::SrcOver), WIDTH, HEIGHT);
@@ -70,7 +73,10 @@ fn stages_folded(meanwhile: impl FnOnce(&mut support::LockedRenderer)) -> u64 {
     support::capture_graph(&mut renderer, &second, WIDTH, HEIGHT);
     drop(hold);
     support::capture_graph_settled(&mut renderer, &second, WIDTH, HEIGHT);
-    assert!(renderer.wait_for_background_pipelines(LANDING));
+    assert!(
+        renderer.wait_for_background_pipelines(LANDING),
+        "the pipelines never landed"
+    );
     shader_stages_folded() - before
 }
 
@@ -98,7 +104,10 @@ fn a_first_frame_keeps_its_picture_while_one_compiler_thread_is_held() {
     let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
     // Other shaders bring every pipeline of the scene but those of its own.
     support::capture_graph_settled(&mut renderer, &six_shader_scene(20), SCENE.0, SCENE.1);
-    assert!(renderer.wait_for_background_pipelines(LANDING));
+    assert!(
+        renderer.wait_for_background_pipelines(LANDING),
+        "the pipelines never landed"
+    );
     let hold = CompileHoldGuard::install_at(CompileHoldPoint::Build, 1);
     let (in_frame, off_frame) = (pipelines_created(), pipelines_created_off_frame());
     let first = support::capture_graph(&mut renderer, &scene, SCENE.0, SCENE.1);
