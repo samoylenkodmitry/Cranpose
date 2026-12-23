@@ -862,7 +862,6 @@ pub fn LiquidMenu(
                                 Box(rows_wrap, BoxSpec::default(), {
                                     let items = Rc::clone(&items);
                                     let rows = Rc::clone(&rows);
-                                    let gesture = gesture.clone();
                                     move || {
                                         Column(
                                             Modifier::empty().fill_max_width().padding_each(

@@ -52,6 +52,7 @@ mod frames_while_compiling;
 mod glass_button_shadow_reach;
 mod glass_layer_cache;
 mod glass_output_support;
+mod glass_panel;
 mod glass_reference_shader;
 mod glass_rim_continuity;
 mod glass_shadow_outside_clip;
