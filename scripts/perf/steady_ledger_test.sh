@@ -215,8 +215,9 @@ check "valgrind jobs run inside a caller's shared hold" 3 "RUN_JOBS mode=--share
 
 # Two lanes measure one base at the same time: one of them runs its jobs, the
 # other takes the rows. A run that dies leaves nothing that the next one reads.
-# The base holds the framebuffer bench alone, so its one row is the dashboard's
-# four jobs, and valgrind only writes down that it ran.
+# The base holds the framebuffer bench alone, from before it had a screen beside
+# the dashboard, so its one row is the dashboard's four jobs, and valgrind only
+# writes down that it ran.
 once_tools="$work_dir/once-tools"
 once_shared="$work_dir/once-shared"
 once_base="$once_shared/base/cafe"
@@ -233,7 +234,7 @@ else:
     print("diff", *sys.argv[4:])
 LEDGER
 cp "$jobs_shared/base/cafe/bin/built" "$once_base/bin/built"
-printf '#!/bin/sh\n' > "$once_base/bin/base-framebuffer_frame"
+printf '#!/bin/sh\n# dashboard\n' > "$once_base/bin/base-framebuffer_frame"
 printf '#!/bin/sh\necho job >> "%s"\nsleep 1\ntest ! -e "%s"\n' "$once_log" "$once_log.broken" \
     > "$work_dir/fake-bin/valgrind"
 printf '#!/bin/sh\nshift\nexec "$@"\n' > "$once_shared/base/tree/src/scripts/ci/with_host_lock.sh"
@@ -295,7 +296,7 @@ echo "\$(cat lane) \$2" >> "$ab_log"
 [ "\$2" != steady_frames ] || sleep 1
 if grep -qsx "\$2" "$ab_log.broken"; then echo "\$2 is broken" >&2; exit 101; fi
 mkdir -p "\$CARGO_TARGET_DIR"
-printf '#!/bin/sh\n' > "\$CARGO_TARGET_DIR/\$2"
+printf '#!/bin/sh\n# dashboard\n' > "\$CARGO_TARGET_DIR/\$2"
 chmod +x "\$CARGO_TARGET_DIR/\$2"
 echo "{\"name\":\"\$2\",\"executable\":\"\$CARGO_TARGET_DIR/\$2\"}"
 CARGO
@@ -325,7 +326,7 @@ output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazy dashboard" --ab-tars 
 check "--rows builds the binaries of its rows alone" 0 "^c framebuffer_frame c movable_content$" \
     "$(xargs < "$ab_log")" "$actual"
 check "--rows names the rows that it leaves out" 0 \
-    "^left out by --rows: wall-t20 .* charts movable-heavy .* scene-lower-fresh$" "$output" "$actual"
+    "^left out by --rows: wall-t20 .* charts movable-heavy .* scene-lower-fresh falling_rings$" "$output" "$actual"
 actual=0
 output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazi" --ab-tars - "$work_dir/c.tar" cafe) || actual=$?
 check "--rows refuses a row that does not exist" 2 "no row movable-lazi" "$output" "$actual"
