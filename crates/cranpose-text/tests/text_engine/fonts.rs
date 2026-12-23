@@ -21,6 +21,9 @@ pub(crate) const NOTO_SANS_LATIN: &str = "apps/esp32-demo/assets/NotoSans-Latin.
 pub(crate) const NOTO_SANS_MERGED: &str = "apps/desktop-demo/assets/NotoSansMerged.ttf";
 pub(crate) const ARABIC_VF: &str = "crates/cranpose-fonts/assets/NotoSansArabic-VF.ttf";
 pub(crate) const DEVANAGARI_VF: &str = "crates/cranpose-fonts/assets/NotoSansDevanagari-VF.ttf";
+pub(crate) const ARABIC: &str =
+    "crates/cranpose-render/common/tests/fixtures/localization/Arabic.ttf";
+pub(crate) const CAPRASIMO: &str = "apps/desktop-demo/assets/explainer/Caprasimo-Regular.ttf";
 pub(crate) const DEVANAGARI: &str =
     "crates/cranpose-render/common/tests/fixtures/localization/Devanagari.ttf";
 // Built by `scripts/fonts/make_test_contexts.py`: a contextual rule of each

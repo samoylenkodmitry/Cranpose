@@ -1,6 +1,9 @@
 use cranpose_text::{FontFamily, FontStyle, FontSynthesis, FontWeight, Typeface, TypefaceError};
 
-use crate::fonts::{DEVANAGARI_VF, ROBOTO, ROBOTO_BOLD, TWEMOJI, bytes, typeface};
+use crate::fonts::{
+    ARABIC, CAPRASIMO, DEJAVU, DEVANAGARI, DEVANAGARI_VF, MONASPACE_VF, NOTO_SANS_LATIN,
+    NOTO_SANS_MERGED, ROBOTO, ROBOTO_BOLD, TEST_SUBSTITUTIONS, TWEMOJI, bytes, typeface,
+};
 
 fn registered(weight: FontWeight, variations: &[([u8; 4], f32)]) -> Typeface {
     Typeface::from_registered(
@@ -104,6 +107,81 @@ fn coverage_and_color_come_from_the_font() {
     assert!(roboto.covers('A') && !roboto.covers('क') && !roboto.covers('😀'));
     assert!(emoji.covers('😀') && !emoji.covers('A'));
     assert!(emoji.is_color() && !roboto.is_color());
+}
+
+// Fails unless `face`, the font `name`, covers just the characters its charmap
+// gives a glyph.
+fn covers_its_charmap(name: &str, face: &Typeface) {
+    // No font maps a character past the third plane but to its private use.
+    for ch in '\0'..='\u{3FFFF}' {
+        assert_eq!(face.covers(ch), face.glyph(ch).is_some(), "{name} {ch:?}");
+    }
+}
+
+#[test]
+fn a_font_covers_the_characters_it_has_glyphs_for() {
+    for path in [
+        // Fonts of the whole range, whose `cmap` lists groups of characters.
+        ROBOTO,
+        DEJAVU,
+        MONASPACE_VF,
+        TWEMOJI,
+        NOTO_SANS_MERGED,
+        // Fonts of the basic plane, whose `cmap` lists segments of it.
+        ARABIC,
+        CAPRASIMO,
+        DEVANAGARI,
+        NOTO_SANS_LATIN,
+        TEST_SUBSTITUTIONS,
+    ] {
+        covers_its_charmap(path, &typeface(path));
+    }
+}
+
+// The offset in the font `bytes` of the `cmap` subtable of `platform`.
+fn cmap_subtable(bytes: &[u8], platform: (u16, u16)) -> usize {
+    let short = |at: usize| usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]));
+    let long = |at: usize| (short(at) << 16) | short(at + 2);
+    let cmap = (0..short(4))
+        .map(|table| 12 + 16 * table)
+        .find(|&record| &bytes[record..record + 4] == b"cmap")
+        .map(|record| long(record + 8))
+        .expect("the font has a cmap");
+    (0..short(cmap + 2))
+        .map(|record| cmap + 4 + 8 * record)
+        .find(|&record| {
+            (short(record), short(record + 2)) == (platform.0.into(), platform.1.into())
+        })
+        .map(|record| cmap + long(record + 4))
+        .expect("the cmap has the subtable")
+}
+
+#[test]
+fn a_font_does_not_cover_the_characters_it_maps_to_the_missing_glyph() {
+    // The groups of Roboto start 16 bytes into the subtable: a start, an end
+    // and the first character's glyph, in four bytes each.
+    let mut groups = bytes(ROBOTO);
+    let group = cmap_subtable(&groups, (3, 10)) + 16 + 12;
+    let first = u32::from_be_bytes([0, groups[group + 1], groups[group + 2], groups[group + 3]]);
+    groups[group + 8..group + 12].fill(0);
+
+    // The distances of the segments of the Latin Noto Sans follow the
+    // characters each ends at, two bytes of padding and those each starts at.
+    let mut segments = bytes(NOTO_SANS_LATIN);
+    let table = cmap_subtable(&segments, (3, 1));
+    let count = usize::from(u16::from_be_bytes([
+        segments[table + 6],
+        segments[table + 7],
+    ]));
+    let moved = u16::from(b'M').wrapping_neg().to_be_bytes();
+    segments[table + 16 + 2 * count..table + 18 + 2 * count].copy_from_slice(&moved);
+
+    let groups = Typeface::from_bytes(groups).expect("the patched Roboto reads");
+    let segments = Typeface::from_bytes(segments).expect("the patched Noto Sans reads");
+    assert!(!groups.covers(char::from_u32(first).expect("a character")));
+    assert!(segments.covers('L') && !segments.covers('M') && segments.covers('N'));
+    covers_its_charmap("groups", &groups);
+    covers_its_charmap("segments", &segments);
 }
 
 #[test]
