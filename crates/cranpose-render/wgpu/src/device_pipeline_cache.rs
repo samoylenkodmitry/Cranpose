@@ -374,12 +374,12 @@ impl DevicePipelineCache {
             updated,
             first_screen,
         } = pipeline_disk_cache::load(device);
+        #[cfg(vulkan_spirv_cache)]
+        let spirv_cache = crate::spirv_disk_cache::SpirvStageCache::load(device, build_key);
         let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(cache) = Self::find_live(&mut live, device) {
             return cache;
         }
-        #[cfg(vulkan_spirv_cache)]
-        let spirv_cache = crate::spirv_disk_cache::SpirvStageCache::load(device, build_key);
         let recorder = PipelineRecorder::default();
         let watcher = pipeline_disk_cache::spawn_persist_watcher(
             cache.clone(),

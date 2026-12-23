@@ -713,8 +713,7 @@ the launch command. The report reads:
 - **Cranpose runtime telemetry:** `present_return_to_display_ms` measures from
   the monotonic timestamp recorded after the present call returns to the actual
   presentation time returned by `VK_GOOGLE_display_timing`. It excludes time
-  inside that call and is separate from the SurfaceFlinger deltas above. The
-  frame lead controller uses this same present-return-to-display signal.
+  inside that call and is separate from the SurfaceFlinger deltas above.
 - **Temperature:** the thermal HAL's live readings for the GPU, both CPU
   clusters, the phone shell and the battery, plus cooling-device levels,
   every 2 s. Temperature is a result in its own right, not a precondition.
