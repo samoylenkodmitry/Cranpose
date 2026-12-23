@@ -16,9 +16,10 @@ use cranpose_testing::{
     robot_assertions::{assert_approx_eq, find_semantics_node},
 };
 use cranpose_ui::{
-    Box, BoxSpec, Brush, Column, ColumnSpec, DrawPrimitive, Key, KeyEvent, LayoutBox, Modifier,
-    Point, ScrollState, Size, Text, TextStyle, execute_draw_commands,
+    Box, BoxSpec, Brush, Column, ColumnSpec, Key, KeyEvent, LayoutBox, Modifier, Point,
+    ScrollState, Size, Text, TextStyle, execute_draw_commands,
 };
+use cranpose_ui_graphics::DrawPrimitive;
 
 const WIDTH: f32 = 300.0;
 const HEIGHT: f32 = 600.0;
