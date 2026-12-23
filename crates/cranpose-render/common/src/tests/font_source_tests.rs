@@ -574,3 +574,22 @@ fn reads_of_an_unchanged_font_file_share_its_bytes() {
         BOLD
     );
 }
+
+#[test]
+fn a_font_file_rewritten_at_the_same_length_is_read_again() {
+    let directory = ScratchDir::new("same-length");
+    let path = directory.write("Face.ttf", REGULAR);
+    assert_eq!(read_font_file(&path).expect("the face reads"), REGULAR);
+    let mut changed = REGULAR.to_vec();
+    changed[REGULAR.len() - 1] ^= 1;
+    let read_at = std::fs::metadata(&path)
+        .and_then(|metadata| metadata.modified())
+        .expect("the file system says when a file changed");
+    directory.write("Face.ttf", &changed);
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(read_at + std::time::Duration::from_secs(1)))
+        .expect("the change is a second later");
+    assert_eq!(read_font_file(&path).expect("the new face reads"), changed);
+}

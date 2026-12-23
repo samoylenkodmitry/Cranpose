@@ -648,9 +648,33 @@ The same cases on iOS 27.2 read as on 27.0, but for two:
 - A drag no longer turns the top effect into the frost. The dragged captures equal the programmatic one pixel for pixel over the effect 0, 1, 3 and 7 seconds after the release, bare, with a toolbar and with a tab bar.
 - Two bars draw an effect at the bottom edge: a custom bar with a `UIScrollEdgeElementContainerInteraction`, in either style, and SwiftUI's `safeAreaBar`. It is the frost of the top bars, from a hairline at the bar's top edge to the bottom of the screen. A toolbar draws none, with or without `setContentScrollView`, and neither does a tab bar controller.
 
-## Liquid refresh, 2026-11-18
+## Motion of the standard controls, native, 2026-12-23
 
-`LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case differs by 0.46 (light) and 0.51 (dark) with the rows below: the spinner's phase and the edges of the labels remain.
+`GestureMotionTests` recorded the iOS 27.2 simulator at 60 frames a second, with the touches of the same run beside each movie. The scripts of the fits lie in `liquid-ios27` of the evidence folder.
+
+- Spinner: both sizes turn in 800 ms by 16 steps of half a spoke.
+- Disclosure group: the row and its chevron drop to 20% as the finger lands. The angle of the chevron, the place of the row's label and the height of the group follow one critically damped spring of 0.5 seconds. The content is uncovered from its top and does not fade. When the group closes the content is gone at once.
+- Popover: the card grows from the tip of its tail and is as opaque as it is large. A spring with a response of 0.35 seconds fits both ways, with a damping of 0.8 on the way in and 0.9 on the way out. The rest is 0.0067 of the size at most.
+- Pull to refresh, the list: it follows the finger for 60 points. From there it stretches as a scroll view does, by `h * (1 - 1 / (0.55 * x / h + 1))` for `x` points of the finger and a view `h` points high. A released list loses 14.3% of its distance each frame, 9.26 a second. After the refresh it goes back in 0.3 seconds with an even start and end.
+- Pull to refresh, the wheel: its middle stays 30 points under the top of the list's view. A pull lights the spokes clockwise. With `a` for the first spoke, spoke `k` has `a * (1 - k * (1 - a))`. `a` is a smoothstep of the travel from 9 to 174 points. The fit leaves 1.8 levels of 144.
+- At a travel of 174 points the refresh starts, while the finger is still down. The full wheel then makes half a turn on a critically damped spring with a rate of 2.76 a second. On the same curve it fades into the turning wheel, whose head moves by a spoke every 125 ms. Each spoke behind the head is fainter by a seventh. The head has all of its light in a list that refreshes from the start and 56% after a pull, for the 1.6 seconds of the recording.
+- A refresh that the app starts shows the full wheel in opaque black in both appearances, so a dark page hides it. It fades in over a quarter of a second. The turn and the fade into the turning wheel have a rate of 2.2 a second. The head has all of the light.
+- At the end of the refresh the wheel shrinks and makes another half turn with the travel of the list. Its spokes keep their light.
+
+- Toggle, the track: the blend between the two colors is even. The off color lets the backdrop through, and a gradient of straight colors between it and the on color reads up to 8% too dark on the way.
+- Toggle, a refused change: `NativeToggleKeptMotionTests` taps a switch whose binding keeps its value. The lens lifts in its place and falls. The track keeps its color.
+
+## Liquid motion of the standard controls, 2026-12-23
+
+The controls run these laws. The track of the toggle draws the off color under the strip of the on color, whose blend runs to its own color without opacity. With the two releases aligned, the strip beside the lens reads 124/174/218 where native reads 126/175/217, 88/163/230 where native reads 96/164/226 and 36/147/245 where native reads 39/147/242. These things differ:
+
+- Native's lens stays wide and pale as it falls. It blurs the track that it covers. Ours shrinks with a sharp edge.
+- The first frame of an animation shows its start, so each motion begins one frame later than a native one.
+- A finger that lands on a list on its way back does not stop it. The list follows from where it is as soon as the drag starts.
+
+## Liquid refresh, 2026-12-23
+
+Our list that refreshes differs from native's picture by 0.47 in light and 0.51 in dark, the mean of y 50 to 874 points. The rows make 0.42 and 0.46 of that. The two wheels have their heads on different spokes. With ours turned by six spokes, a square of 50 points round the wheel differs by 0.94 in light and 0.87 in dark. Native's wheel still stands about a degree before the end of its half turn there.
 
 ## Liquid sheet, 2026-12-23
 
