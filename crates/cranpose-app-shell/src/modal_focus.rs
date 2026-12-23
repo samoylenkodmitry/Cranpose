@@ -13,7 +13,7 @@ where
         // frame; otherwise it runs only for an open popup.
         let context = &self.app.app_context;
         let modal_may_be_live = context.modal_node_may_be_live(
-            &mut self.app.composition.applier_mut(),
+            &self.app.composition.applier_handle(),
             self.app.semantics_enabled,
         );
         if !self.app.semantics_enabled

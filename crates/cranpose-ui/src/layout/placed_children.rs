@@ -7,6 +7,7 @@ use cranpose_core::{MemoryApplier, NodeError, NodeId};
 
 use super::{
     MeasuredNode,
+    borrowed_tree::BorrowedTree,
     live_layout_node::{LiveLayoutNode, live_layout_node},
 };
 use crate::{
@@ -88,20 +89,25 @@ impl PlacedChildren {
     // for a child that holds none, as a node of another kind measures.
     pub(super) fn visit(
         &self,
-        applier: &mut MemoryApplier,
-        mut visit: impl FnMut(&mut MemoryApplier, NodeId, Point, &MeasuredNode) -> Result<(), NodeError>,
+        tree: &mut BorrowedTree<'_>,
+        mut visit: impl FnMut(
+            &mut BorrowedTree<'_>,
+            NodeId,
+            Point,
+            &MeasuredNode,
+        ) -> Result<(), NodeError>,
     ) -> Result<(), NodeError> {
         let mut index = 0;
-        while let Some((child, offset)) = self.get(applier, index) {
+        while let Some((child, offset)) = self.get(tree, index) {
             index += 1;
             let Some(offset) = offset else {
                 continue;
             };
             let held =
-                live_layout_node(applier, child).and_then(|node| node.parts().held_measurement());
+                live_layout_node(tree, child).and_then(|node| node.parts().held_measurement());
             match held {
-                Some(held) => visit(applier, child, offset, &held)?,
-                None => visit(applier, child, offset, &MeasuredNode::default())?,
+                Some(held) => visit(tree, child, offset, &held)?,
+                None => visit(tree, child, offset, &MeasuredNode::default())?,
             }
         }
         Ok(())
