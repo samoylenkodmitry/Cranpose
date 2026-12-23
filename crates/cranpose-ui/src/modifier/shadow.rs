@@ -1,8 +1,6 @@
 use std::rc::Rc;
 
-use cranpose_ui_graphics::{
-    Density, DrawPrimitive, DrawScope as _, DrawScopeDefault, ShadowPrimitive,
-};
+use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _, DrawScopeDefault, ShadowPrimitive};
 
 use super::{
     Brush, Color, DrawCommand, LayerShape, Modifier, Point, Rect, Shadow, ShadowScope, Size,
@@ -14,9 +12,6 @@ impl Modifier {
     /// Draws a drop shadow behind the current content.
     ///
     /// This mirrors Compose 1.9's `dropShadow(shape) { ... }`.
-    ///
-    /// Backend note: the `pixels` renderer currently draws the shadow geometry
-    /// without Gaussian blur; `wgpu` applies the requested blur radius.
     pub fn drop_shadow(
         self,
         shape: LayerShape,
@@ -40,9 +35,7 @@ impl Modifier {
     /// Static shadow configuration variant mirroring Compose's `dropShadow(shape, shadow)`.
     pub fn drop_shadow_value(self, shape: LayerShape, shadow: Shadow) -> Self {
         let draw = Rc::new(move |scope: &mut DrawScopeDefault| {
-            let shadow =
-                shadow.to_scope(Density::from_scale(crate::render_state::current_density()));
-            let primitive = build_drop_shadow_primitive(scope.size(), shape, &shadow);
+            let primitive = build_drop_shadow_primitive(scope.size(), shape, &shadow.to_scope());
             scope.push_recorded(primitive);
         });
         let modifier = Self::with_element(DrawCommandElement::new(DrawCommand::Behind(draw)))
@@ -56,9 +49,6 @@ impl Modifier {
     /// Draws an inner shadow on top of current content.
     ///
     /// This mirrors Compose 1.9's `innerShadow(shape) { ... }`.
-    ///
-    /// Backend note: the `pixels` renderer currently draws the shadow geometry
-    /// without Gaussian blur; `wgpu` applies the requested blur radius.
     pub fn inner_shadow(
         self,
         shape: LayerShape,
@@ -82,9 +72,7 @@ impl Modifier {
     /// Static shadow configuration variant mirroring Compose's `innerShadow(shape, shadow)`.
     pub fn inner_shadow_value(self, shape: LayerShape, shadow: Shadow) -> Self {
         let draw = Rc::new(move |scope: &mut DrawScopeDefault| {
-            let shadow =
-                shadow.to_scope(Density::from_scale(crate::render_state::current_density()));
-            let primitive = build_inner_shadow_primitive(scope.size(), shape, &shadow);
+            let primitive = build_inner_shadow_primitive(scope.size(), shape, &shadow.to_scope());
             scope.push_recorded(primitive);
         });
         let modifier = Self::with_element(DrawCommandElement::new(DrawCommand::Overlay(draw)))
