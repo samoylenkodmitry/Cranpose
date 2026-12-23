@@ -2,9 +2,13 @@ use cranpose::{
     composable,
     liquid::prelude::*,
     local_safe_area_insets, rememberMutableStateOf,
-    widgets::{Box, BoxSpec, Row, RowSpec, Text},
+    widgets::{Box, BoxSpec, Column, ColumnSpec, Row, RowSpec, Text},
     Alignment, Brush, Color, Modifier, Rect, Size,
 };
+use lists::{ReferenceListRow, ReferenceRefresh, ReferenceSwipeActions};
+
+#[path = "liquid_reference_lists.rs"]
+mod lists;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Control {
@@ -506,14 +510,7 @@ fn ReferenceSurface(control: Control, initial: f32, activations: cranpose::Mutab
             );
         }
         Control::NavBar => ReferenceNavBar(),
-        Control::ListRow => LiquidListRow(
-            Modifier::empty().width(300.0),
-            LiquidListRowSpec::default().with_separator(true),
-            || {},
-            || {
-                Text("Content", Modifier::empty(), body());
-            },
-        ),
+        Control::ListRow => ReferenceListRow(initial as usize),
         _ => unreachable!("surface controls are dispatched by ControlContent"),
     }
 }
@@ -723,42 +720,6 @@ fn ReferenceSheet(large: bool) {
     );
 }
 
-// The native fixture's list of 20 rows, refreshing from the start, below
-// the status bar as UIKit insets a table.
-#[composable]
-fn ReferenceRefresh() {
-    let scroll = cranpose::rememberScrollState!(0.0);
-    let top = local_safe_area_insets().current().top;
-    LiquidPullToRefreshBox(
-        Modifier::empty()
-            .fill_max_size()
-            .padding_each(0.0, top, 0.0, 0.0),
-        true,
-        "Refresh",
-        || {},
-        move || {
-            cranpose::widgets::Column(
-                Modifier::empty()
-                    .fill_max_size()
-                    .vertical_scroll(scroll, false),
-                cranpose::widgets::ColumnSpec::default(),
-                || {
-                    for row in 1..=20 {
-                        LiquidListRow(
-                            Modifier::empty().fill_max_width(),
-                            LiquidListRowSpec::default().with_separator(true),
-                            || {},
-                            move || {
-                                Text(format!("Row {row}"), Modifier::empty(), body());
-                            },
-                        );
-                    }
-                },
-            );
-        },
-    );
-}
-
 // The native fixture's graphical date picker on 15 January 2026, a month
 // away from the simulator's today.
 #[composable]
@@ -816,31 +777,6 @@ fn stripes(scope: &mut dyn cranpose::DrawScope, column: usize) {
         );
         x += period;
     }
-}
-
-// A list row with Flag and a destructive Delete at its trailing edge and Pin
-// at its leading edge, as the native fixture shows them.
-#[composable]
-fn ReferenceSwipeActions() {
-    let colors = liquid_colors();
-    LiquidSwipeActions(
-        Modifier::empty().width(300.0).height(44.0),
-        move |scope| {
-            scope.trailing("Delete", colors.destructive, || {});
-            scope.trailing("Flag", colors.warning, || {});
-            scope.leading("Pin", colors.accent, || {});
-        },
-        || {
-            LiquidListRow(
-                Modifier::empty().width(300.0),
-                LiquidListRowSpec::default().with_separator(true),
-                || {},
-                || {
-                    Text("Content", Modifier::empty(), body());
-                },
-            );
-        },
-    );
 }
 
 // A 160 by 100 tile with Copy, Share and a destructive Delete in its context
@@ -917,10 +853,9 @@ fn ReferenceTile(label: &'static str, size: Size, fill: Color, radius: f32) {
 fn ReferenceStatusBar() {
     let icons = rememberMutableStateOf(|| cranpose::SystemBarIcons::Light);
     cranpose::SystemBarAppearance(icons.get());
-    cranpose::widgets::Column(
+    Column(
         Modifier::empty(),
-        cranpose::widgets::ColumnSpec::default()
-            .vertical_arrangement(cranpose::LinearArrangement::SpacedBy(16.0)),
+        ColumnSpec::default().vertical_arrangement(cranpose::LinearArrangement::SpacedBy(16.0)),
         move || {
             ReferenceButton(
                 "Light icons",
