@@ -1,7 +1,11 @@
 //! The state that the drag of a scroller moves. A nested scroll container
-//! around the scroller takes its part of each move first.
+//! around the scroller takes its part of each move first. The gesture reaches
+//! its target through `dyn`, so an app holds the gesture's code once for all
+//! kinds of scrollers.
 
-use cranpose_foundation::{ScrollId, lazy::LazyListState};
+use std::rc::Rc;
+
+use cranpose_foundation::{ScrollId, ScrollStop, lazy::LazyListState};
 use cranpose_ui_layout::Axis;
 
 use crate::{
@@ -11,7 +15,7 @@ use crate::{
     scroll::{ScrollSettlePolicy, ScrollState},
 };
 
-pub(super) trait ScrollTarget: Clone {
+pub(super) trait ScrollTarget {
     fn apply_delta(&self, delta: f32) -> f32;
 
     fn apply_wheel_delta(&self, delta: f32) -> f32 {
@@ -68,7 +72,7 @@ pub(super) trait ScrollTarget: Clone {
     // Makes the motion that `stop` stops the target's running scroll. A jump
     // or a press stops it as it stops an animation. `None` for a target that
     // keeps no running scroll.
-    fn start_scroll(&self, _stop: impl FnOnce() + 'static) -> Option<ScrollId> {
+    fn start_scroll(&self, _stop: ScrollStop) -> Option<ScrollId> {
         None
     }
 
@@ -78,14 +82,13 @@ pub(super) trait ScrollTarget: Clone {
 
 /// A scroller inside [`crate::NestedScroll`] containers: every move goes
 /// through them, before and after the scroller takes its part.
-#[derive(Clone)]
-pub(super) struct NestedTarget<S> {
-    pub(super) target: S,
+pub(super) struct NestedTarget {
+    pub(super) target: Rc<dyn ScrollTarget>,
     pub(super) parent: crate::nested_scroll::NestedScrollParent,
     pub(super) axis: Axis,
 }
 
-impl<S: ScrollTarget> ScrollTarget for NestedTarget<S> {
+impl ScrollTarget for NestedTarget {
     fn apply_delta(&self, delta: f32) -> f32 {
         self.parent
             .dispatch(self.axis, delta, NestedScrollSource::Drag, |left| {
@@ -149,7 +152,7 @@ impl<S: ScrollTarget> ScrollTarget for NestedTarget<S> {
         self.parent.pre_fling(self.axis, velocity)
     }
 
-    fn start_scroll(&self, stop: impl FnOnce() + 'static) -> Option<ScrollId> {
+    fn start_scroll(&self, stop: ScrollStop) -> Option<ScrollId> {
         self.target.start_scroll(stop)
     }
 
@@ -164,7 +167,7 @@ macro_rules! delegate_scroll_animation {
             self.stop_scroll_animation()
         }
 
-        fn start_scroll(&self, stop: impl FnOnce() + 'static) -> Option<ScrollId> {
+        fn start_scroll(&self, stop: ScrollStop) -> Option<ScrollId> {
             self.start_scroll_animation(stop)
         }
 

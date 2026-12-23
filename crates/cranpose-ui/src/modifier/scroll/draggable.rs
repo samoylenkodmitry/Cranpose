@@ -76,7 +76,7 @@ fn composed_right_to_left() -> bool {
 // The drag of `state` along `axis`, keyed by its `identity`. A
 // `reverse_input` drag hands `state` the opposite of the pointer's deltas;
 // the key holds it, so a changed direction restarts the gesture.
-fn draggable_impl<S: ScrollTarget + 'static>(
+fn draggable_impl<S: ScrollTarget + Clone + 'static>(
     axis: Axis,
     identity: usize,
     state: S,

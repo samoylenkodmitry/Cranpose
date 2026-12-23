@@ -18,6 +18,12 @@ impl ScrollStop {
     }
 }
 
+impl<F: FnOnce() + 'static> From<F> for ScrollStop {
+    fn from(stop: F) -> Self {
+        Self(Box::new(stop))
+    }
+}
+
 /// The running scroll of a scrollable state and how to stop it.
 #[derive(Default)]
 pub struct RunningScroll {
@@ -28,10 +34,10 @@ pub struct RunningScroll {
 impl RunningScroll {
     /// Makes the scroll that `stop` stops the running one. Returns its id
     /// with the stop of the scroll that ran before. The caller runs that stop.
-    pub fn start(&mut self, stop: impl FnOnce() + 'static) -> (ScrollId, Option<ScrollStop>) {
+    pub fn start(&mut self, stop: impl Into<ScrollStop>) -> (ScrollId, Option<ScrollStop>) {
         let id = ScrollId(self.next);
         self.next += 1;
-        let previous = self.running.replace((id, ScrollStop(Box::new(stop))));
+        let previous = self.running.replace((id, stop.into()));
         (id, previous.map(|(_, stop)| stop))
     }
 

@@ -20,7 +20,7 @@ use drag_gesture::{DragGesture, nested_drag_gesture_input};
 pub(crate) use motion_context_node::MotionContextAnimatedNode;
 use motion_context_node::{MotionContextAnimatedElement, ScrollGestures};
 use scroll_gesture_state::ScrollGestureState;
-use scroll_target::{NestedTarget, ScrollTarget};
+use scroll_target::ScrollTarget;
 
 use super::{Modifier, Point, PointerEvent, PointerEventKind, inspector_metadata};
 use crate::{
@@ -77,9 +77,9 @@ impl WheelSettleWatcher {
     }
 }
 
-struct ScrollGestureDetector<S: ScrollTarget> {
+struct ScrollGestureDetector {
     gesture_state: Rc<RefCell<ScrollGestureState>>,
-    scroll_target: S,
+    scroll_target: Rc<dyn ScrollTarget>,
     axis: Axis,
     reverse_scrolling: bool,
     overscroll: crate::scroll::OverscrollEffect,
@@ -87,10 +87,10 @@ struct ScrollGestureDetector<S: ScrollTarget> {
     node_id: Rc<Cell<Option<NodeId>>>,
 }
 
-impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
+impl ScrollGestureDetector {
     fn new(
         gesture_state: Rc<RefCell<ScrollGestureState>>,
-        scroll_target: S,
+        scroll_target: Rc<dyn ScrollTarget>,
         axis: Axis,
         reverse_scrolling: bool,
         overscroll: crate::scroll::OverscrollEffect,
@@ -322,8 +322,8 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
         let is_running = Rc::new(Cell::new(true));
         let registration = Rc::new(RefCell::new(None));
 
-        struct WheelSettleLoop<S: ScrollTarget> {
-            detector: ScrollGestureDetector<S>,
+        struct WheelSettleLoop {
+            detector: ScrollGestureDetector,
             gesture_state: Rc<RefCell<ScrollGestureState>>,
             frame_clock: cranpose_core::internal::FrameClock,
             is_running: Rc<Cell<bool>>,
@@ -333,7 +333,7 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
             last_frame: Rc<Cell<Option<u64>>>,
         }
 
-        impl<S: ScrollTarget + 'static> WheelSettleLoop<S> {
+        impl WheelSettleLoop {
             fn next(&self) -> Self {
                 Self {
                     detector: self.detector.clone_for_watcher(),
@@ -427,7 +427,7 @@ impl<S: ScrollTarget + 'static> ScrollGestureDetector<S> {
     fn clone_for_watcher(&self) -> Self {
         Self {
             gesture_state: Rc::clone(&self.gesture_state),
-            scroll_target: self.scroll_target.clone(),
+            scroll_target: Rc::clone(&self.scroll_target),
             axis: self.axis,
             reverse_scrolling: self.reverse_scrolling,
             overscroll: self.overscroll.clone(),

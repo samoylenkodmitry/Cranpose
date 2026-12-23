@@ -346,7 +346,7 @@ impl ScrollState {
 
     // Makes the motion that `stop` stops the running scroll. The motion that
     // ran before stops.
-    pub(crate) fn start_scroll_animation(&self, stop: impl FnOnce() + 'static) -> Option<ScrollId> {
+    pub(crate) fn start_scroll_animation(&self, stop: impl Into<ScrollStop>) -> Option<ScrollId> {
         let inner = self.inner.try_get()?;
         let (id, previous) = inner.running_scroll.borrow_mut().start(stop);
         if let Some(previous) = previous {

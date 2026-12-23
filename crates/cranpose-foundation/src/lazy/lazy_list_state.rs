@@ -413,7 +413,7 @@ impl LazyListState {
     /// stops it. [`Self::scroll_to_item`] and [`Self::stop_scroll_animation`]
     /// stop it too. Returns its id, or `None` once the slot that held this
     /// state was released.
-    pub fn start_scroll_animation(&self, stop: impl FnOnce() + 'static) -> Option<ScrollId> {
+    pub fn start_scroll_animation(&self, stop: impl Into<ScrollStop>) -> Option<ScrollId> {
         let (id, previous) = self
             .inner
             .try_with(|cell| cell.borrow_mut().running_scroll.start(stop))?;
