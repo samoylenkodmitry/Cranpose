@@ -18,12 +18,18 @@
 //! the stages that screen compiles ([`first_screen_glsl`]): each specialized
 //! by its pipeline's constants, folded and flattened.
 
+mod analysis;
+mod condition;
 mod definitions;
+mod directives;
 mod exact;
 mod first_screen;
 mod generate;
+mod partial;
 mod rust_source;
 mod simplify;
+mod template_code;
+mod transform;
 mod written;
 
 pub use first_screen::first_screen_glsl;
