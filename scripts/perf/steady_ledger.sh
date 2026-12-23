@@ -307,6 +307,7 @@ fatlto() {
     if [ -z "${STEADY_LEDGER_FATLTO:-}" ] && command -v flock > /dev/null; then
         mkdir -p "$SHARED"
         run=(env STEADY_LEDGER_FATLTO=held flock -o "$SHARED/fatlto.lock" "${run[@]}")
+        local -x CRANPOSE_WORKER_FIRST=1
     fi
     if [ -n "$lock" ] && [ -x "$lock" ]; then
         "$lock" --shared "${run[@]}"
@@ -408,7 +409,7 @@ ensure_lock() {
     fi
     if [ -f "$tar" ] && tar -tf "$tar" scripts/ci/with_host_lock.sh > /dev/null 2>&1; then
         mkdir -p "$dir/lock"
-        tar -x -C "$dir/lock" -f "$tar" scripts/ci/with_host_lock.sh scripts/dev_build_common.sh
+        tar -x -C "$dir/lock" -f "$tar" scripts/ci scripts/dev_build_common.sh
         lock="$dir/lock/scripts/ci/with_host_lock.sh"
     fi
 }

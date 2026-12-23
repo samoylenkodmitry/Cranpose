@@ -221,6 +221,16 @@ class HostLockProcesses(unittest.TestCase):
         self.assertEqual(limit(), "max")
         beside_the_runners = int((user_services / "app.slice" / "cpu.weight").read_text())
         self.assertLess(int((user_services / name / "cpu.weight").read_text()), beside_the_runners / 5)
+
+        def weight(seen):
+            group = seen.split("::", 1)[1].strip().lstrip("/")
+            return int((Path("/sys/fs/cgroup") / group / "cpu.weight").read_text())
+
+        first, stop_first, seen_first = works(dict(worker_env, CRANPOSE_WORKER_FIRST="1"))
+        self.assertIn(name, seen_first)
+        self.assertGreater(weight(seen_first), 5 * weight(seen))
+        stop_first.touch()
+        self.assert_success(first)
         jobs = [works(ci_env), works(ci_env)]
         for job, stop_job, seen in jobs:
             self.assertNotIn(name, seen)
