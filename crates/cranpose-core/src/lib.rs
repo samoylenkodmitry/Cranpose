@@ -42,6 +42,7 @@ pub use composer_context::{
 mod composition;
 mod composition_locals;
 pub(crate) use composition_locals::{LocalKey, LocalStackSnapshot};
+mod calculation_reads;
 mod computed_state;
 pub mod concurrency;
 mod debug_trace;
@@ -105,6 +106,7 @@ pub use node_id_cell::NodeIdCell;
 mod packed_node_id;
 pub use packed_node_id::PackedNodeId;
 mod node_marks;
+mod observed_derivation;
 mod phase;
 pub use phase::Phase;
 mod anchor_id;

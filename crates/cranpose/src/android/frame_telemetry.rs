@@ -106,7 +106,6 @@ const DIAGNOSTIC_PROPERTIES: &[(&str, &str)] = &[
         "debug.cranpose.no_interiors_first",
         "CRANPOSE_NO_INTERIORS_FIRST",
     ),
-    ("debug.cranpose.frame_lead", "CRANPOSE_FRAME_LEAD_TENTHS"),
 ];
 
 pub(crate) fn seed_env_from_system_properties() {
@@ -319,8 +318,6 @@ pub(crate) struct FrameTimings {
     pub(crate) after_present_ns: i64,
     /// The pacing level the frame started at.
     pub(crate) pacing: FramePacing,
-    /// How far ahead of its vsync slot the frame was allowed to start.
-    pub(crate) lead_ns: i64,
 }
 
 impl FrameTimings {
@@ -346,7 +343,6 @@ struct Sample {
     present_us: i32,
     vsync_offset_us: i32,
     pacing: FramePacing,
-    lead_us: i32,
 }
 
 const QUEUED_BEHIND_BUCKETS: usize = 5;
@@ -427,7 +423,6 @@ impl AndroidFrameTelemetry {
             present_us: us(timings.after_present_ns - timings.after_render_ns),
             vsync_offset_us: vsync_offset_ns(timings.iteration_start_ns).map_or(-1, us),
             pacing: timings.pacing,
-            lead_us: us(timings.lead_ns),
         });
         if self.samples.len() >= self.window_frames {
             self.flush();
@@ -469,29 +464,12 @@ impl AndroidFrameTelemetry {
                 .filter(|sample| sample.pacing == pacing)
                 .count()
         };
-        let mut leads: Vec<(i32, usize)> = Vec::new();
-        for sample in &self.samples {
-            // Whole milliseconds: the observed vsync period, and the lead
-            // taken from it, move by a few tenths of one.
-            let lead_ms = (sample.lead_us + 500) / 1000;
-            match leads.iter_mut().find(|(lead, _)| *lead == lead_ms) {
-                Some((_, frames)) => *frames += 1,
-                None => leads.push((lead_ms, 1)),
-            }
-        }
-        leads.sort_unstable();
-        let leads = leads
-            .iter()
-            .map(|(lead, frames)| format!("{lead}ms:{frames}"))
-            .collect::<Vec<_>>()
-            .join(" ");
         log::warn!(
-            "[android-frame]   pacing shallow={} buffered={} unpaced={} unreported={} leads {}",
+            "[android-frame]   pacing shallow={} buffered={} unpaced={} unreported={}",
             count(FramePacing::Shallow),
             count(FramePacing::Buffered),
             count(FramePacing::Unpaced),
             count(FramePacing::Unreported),
-            leads,
         );
         if !self.present_return_to_display_us.is_empty() {
             self.present_return_to_display_us.sort_unstable();

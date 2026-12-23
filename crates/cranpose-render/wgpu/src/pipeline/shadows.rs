@@ -4,19 +4,26 @@
 use std::sync::Arc;
 
 use cranpose_render_common::{
+    geometry::blur_reach_for_minimum_scale,
     layer_shadow::{ShadowLight, layer_shadow_geometry},
     layer_transform::{apply_layer_to_rect, layer_uniform_scale},
 };
 use cranpose_ui_graphics::{
-    BlendMode, DrawPrimitive, GraphicsLayer, LayerShape, Point, Recorded, Rect, RoundedCornerShape,
-    ShadowPrimitive, ShapeRecorder,
+    BlendMode, Brush, CornerRadii, DrawPrimitive, GraphicsLayer, LayerShape, Point, Recorded, Rect,
+    RoundedCornerShape, ShadowPrimitive, ShapeRecorder, Trapezoid,
 };
 
 use super::{loose_shape, style::scale_corner_radii};
 use crate::{
-    scene::{Placement, RRectShadowDraw, RunDraw, ShadowDraw, ShadowOwner, SnapAnchor},
+    scene::{
+        LayerRoundedClip, Placement, RRectShadowDraw, RunDraw, ShadowDraw, ShadowOwner, SnapAnchor,
+    },
     scenes::SceneBank,
 };
+
+// A scene drawn at fewer device pixels a logical pixel lets the fill of an
+// inner shadow fade at its edge.
+const SMALLEST_SCALE: f32 = 0.125;
 
 pub(crate) fn layer_casts_shadow(layer: &GraphicsLayer) -> bool {
     layer.shadow_elevation > 0.0
@@ -70,6 +77,59 @@ pub(super) fn record_shadow_caster(
         recorder.push_shape_primitive(shape, blend_mode)
     };
     matches!(recorded, Recorded::Shape(_))
+}
+
+// The box, the brush and the resolved corners of a filled rect.
+fn filled_box(primitive: &DrawPrimitive) -> Option<(Rect, &Brush, CornerRadii)> {
+    match primitive {
+        DrawPrimitive::Rect {
+            rect,
+            brush,
+            stroke: None,
+        } => Some((*rect, brush, CornerRadii::uniform(0.0))),
+        DrawPrimitive::RoundRect {
+            rect,
+            brush,
+            radii,
+            stroke: None,
+        } => {
+            let radii = RoundedCornerShape::with_radii(*radii).resolve(rect.width, rect.height);
+            Some((*rect, brush, radii))
+        }
+        _ => None,
+    }
+}
+
+// A fill of `rect` and of `reach` around it, its brush laid out in `rect`
+// alone. The blur of an inner shadow then finds the fill whole wherever the
+// shadow shows, and only the cut-out's edge ramps.
+fn fill_around(rect: Rect, brush: &Brush, reach: f32) -> DrawPrimitive {
+    let around = Rect {
+        x: rect.x - reach,
+        y: rect.y - reach,
+        width: rect.width + 2.0 * reach,
+        height: rect.height + 2.0 * reach,
+    };
+    let brush = brush.clone();
+    if matches!(brush, Brush::Solid(_)) {
+        return DrawPrimitive::Rect {
+            rect: around,
+            brush,
+            stroke: None,
+        };
+    }
+    DrawPrimitive::Trapezoid {
+        rect,
+        brush,
+        trapezoid: Trapezoid {
+            left: around.x,
+            right: around.x + around.width,
+            top: [around.y; 2],
+            bottom: [around.y + around.height; 2],
+            open_left: false,
+            open_right: false,
+        },
+    }
 }
 
 // Records the shadow `shadow_prim` casts; its surface is kept under `owner`.
@@ -138,8 +198,17 @@ pub(super) fn push_shadow_primitive(
                 return;
             };
             let mut shapes = scene.take_shadow_recorder();
-            if !record_shadow_caster(&mut shapes, fill, layer, *blend_mode)
-                || !record_shadow_caster(&mut shapes, cutout, layer, BlendMode::DstOut)
+            let boxed = filled_box(fill);
+            let wide = boxed.map(|(rect, brush, _)| {
+                let reach = blur_reach_for_minimum_scale(*blur_radius, SMALLEST_SCALE);
+                fill_around(rect, brush, reach)
+            });
+            if !record_shadow_caster(
+                &mut shapes,
+                wide.as_ref().unwrap_or(fill),
+                layer,
+                *blend_mode,
+            ) || !record_shadow_caster(&mut shapes, cutout, layer, BlendMode::DstOut)
             {
                 return;
             }
@@ -150,7 +219,15 @@ pub(super) fn push_shadow_primitive(
                 texts: vec![],
                 blur_radius: *blur_radius,
                 clip: Some(shadow_clip),
-                rounded_clip: None,
+                rounded_clip: boxed.map(|(rect, _, radii)| LayerRoundedClip {
+                    rect: rect.translate(layer_bounds.x, layer_bounds.y),
+                    radii: [
+                        radii.top_left,
+                        radii.top_right,
+                        radii.bottom_left,
+                        radii.bottom_right,
+                    ],
+                }),
                 z_index: 0,
             });
         }

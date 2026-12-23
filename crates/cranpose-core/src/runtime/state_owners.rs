@@ -50,6 +50,13 @@ fn leave_state_owner(frame: StateOwnerFrame) -> Vec<Rc<StateHandleLease>> {
     thread_state::runtimes(|state| state.state_owners.borrow_mut().pop().unwrap_or_default())
 }
 
+/// Whether a [`collecting_states`] builds a value now, so a state made here
+/// goes to its owner.
+#[inline(never)]
+pub(crate) fn building_owned_value() -> bool {
+    thread_state::runtimes(|state| !state.state_owners.borrow().is_empty())
+}
+
 pub(super) fn hand_to_current_owner(lease: &Rc<StateHandleLease>) -> bool {
     thread_state::runtimes(|state| match state.state_owners.borrow_mut().last_mut() {
         Some(owner) => {
