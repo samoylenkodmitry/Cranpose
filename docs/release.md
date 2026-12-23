@@ -1,6 +1,9 @@
 # Release Cranpose
 
-Create a `vX.Y.Z` tag at the green `main` head in the GitHub web UI. The
+Create a `vX.Y.Z` tag at a green commit of `main` in the GitHub web UI: one
+whose `Rust` run, `heavy (self-hosted)` run and nightly passed. The heavy lane
+runs on `main` every three hours; dispatch it for a head it has not seen. Run
+`just source-budgets-lower` first, so that the counts that fell stay down. The
 [publish workflow](../.github/workflows/publish.yml) owns version changes,
 crate publication and the isolated consumer update.
 
@@ -83,7 +86,7 @@ attempts.
 2. `sync_versions` validates the tag shape, verifies that the tagged commit is
    an ancestor of `main` (so merges landing on `main` before the job starts do
    not break the release) and verifies that both `Rust` and
-   `heavy (self-hosted)` push CI succeeded on the tagged commit. It then checks
+   `heavy (self-hosted)` CI succeeded on the tagged commit. It then checks
    out the exact tagged commit, runs `cargo xtask bump-release-version` and the
    semver gate on that tree, commits `release: vX.Y.Z [skip ci]` on top of the
    tagged commit, and moves the tag to that commit. On `main`, if `main` did

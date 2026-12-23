@@ -72,3 +72,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cancel_young_main_runs.sh --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+      - name: Start the heavy lane when it is due
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/start_heavy_if_due.sh --repo "$GITHUB_REPOSITORY"

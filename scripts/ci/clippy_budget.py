@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Workspace clippy with a budget for each lint that still has hits.
 
-    clippy_budget.py            # fail on any warning outside the budget, or a count off budget
+    clippy_budget.py            # fail on any warning outside the budget, or a count over it
     clippy_budget.py --lower    # also write the counts that fell below their budget
     clippy_budget.py --count    # print every budgeted lint's count and change nothing
 
@@ -15,10 +15,9 @@ A lint with no hits left belongs in `[workspace.lints]` of Cargo.toml, where
 every clippy run of every target denies it. A lint that still has hits is
 listed in clippy_budget.toml with today's count: this script turns it on as a
 warning for one workspace run, counts each site once (a site linted in the
-library and again in its test target is one site) and fails when the count
-differs from the budget. A higher count names the sites in files the branch
-changed; a lower one asks for the budget to come down in the same commit, so
-the saving stays. Any other warning fails as `-D warnings` would.
+library and again in its test target is one site) and fails when the count is
+over the budget, naming the sites in files the branch changed. A lower count
+passes with a note. Any other warning fails as `-D warnings` would.
 """
 
 import json
@@ -168,10 +167,7 @@ def main(argv: list[str]) -> int:
                     if platform == "linux"
                     else "`just clippy-budget-lower`"
                 )
-                failures.append(
-                    f"{lint}: {count} sites, under the {platform} budget of {budget}; run "
-                    f"{hint} so the saving stays"
-                )
+                print(f"clippy-budget: {lint}: {count} sites, under the {platform} budget of {budget}; {hint} writes it")
     if mode == "--lower" and not unbudgeted and lowered != base_budgets:
         write_budgets(lowered)
         print(f"clippy-budget: lowered budgets in {BUDGET_FILE.relative_to(ROOT)}")

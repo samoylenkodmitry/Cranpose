@@ -261,6 +261,7 @@ fn overlapping_runs(
     for script in [
         "scripts/ci/cancel_young_main_runs.sh",
         "scripts/ci/cancel_pr_runs.sh --repo \"$GITHUB_REPOSITORY\" --closed",
+        "scripts/ci/start_heavy_if_due.sh",
     ] {
         let runs_it = superseded
             .jobs()
