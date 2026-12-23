@@ -221,13 +221,12 @@ impl PipelineCompiler {
             } else {
                 WorkerRole::DemandedOnly
             }),
-            SceneMotion::Moving => {
+            SceneMotion::Moving | SceneMotion::Held => {
                 let demanded = !self.paced.borrow().demanded.is_empty();
                 self.paced_landing
                     .waited_out_async(demanded)
                     .then_some(WorkerRole::DemandedOnly)
             }
-            SceneMotion::Held => None,
         };
         role.and_then(|role| self.paced.borrow_mut().next(role, true))
     }
