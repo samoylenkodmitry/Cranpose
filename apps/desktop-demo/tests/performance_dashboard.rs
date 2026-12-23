@@ -1755,23 +1755,26 @@ fn every_phone_card_tells_whether_its_first_frames_compare_with_a_newer_run() {
     let run = |file: &str, kind: &str, clock: &str| {
         format!(
             r#"{{"file": "runs/{file}.json", "kind": "{kind}", "started_at": "2026-12-23T04:00:00+00:00",
-              "device": "{file}", "protocol": {{"run_s": 10{clock}}},
-              "subjects": [{{"name": "cranpose", "label": "Cranpose"}}],
-              "scenarios": {{"gauntlet": {{"legs": 2, "starts": {{
-                "first": {{"summary": {{"cranpose": {{"fps": 55.0, "first_frame_s": 0.43}}}}}}
+              "device": "{file}", "protocol": {{"run_s": 10, "starts": ["first", "second"]{clock}}},
+              "subjects": [{{"name": "cranpose-release", "label": "v0.32.0"}}, {{"name": "cranpose", "label": "Cranpose"}}],
+              "scenarios": {{"gauntlet": {{"legs": 4, "starts": {{
+                "first": {{"summary": {{"cranpose-release": {{"fps": 55.0}}, "cranpose": {{"fps": 55.0}}}}}},
+                "second": {{"summary": {{"cranpose-release": {{"fps": 56.0}}, "cranpose": {{"fps": 56.0}}}}}}
               }}}}}}}}"#
         )
     };
     let cards = |clock: &str| {
         let runs = [
-            run("EVR-AL00", "ab", clock),
+            run("EVR-AL00", "nightly", clock),
             run("MiTV-AYFR0", "frameworks", clock),
             run("SM-T970 · Chrome 155", "browser", clock),
         ];
-        let labels = labels_of(
-            &format!(r#"{{"runs": [{}]}}"#, runs.join(",")),
-            FrameSource::Files(Rc::default()),
-        );
+        let index = PerfIndex::parse(&format!(r#"{{"runs": [{}]}}"#, runs.join(",")));
+        let index = Rc::new(index.expect("the fixture parses"));
+        let mut robot = create_headless_robot_test(1100, 6000, move || {
+            PerformanceDashboard(Rc::clone(&index), None, FrameSource::Files(Rc::default()));
+        });
+        let labels = robot.get_all_text();
         [
             "The method changed on 2026-12-23",
             "this run puts every frame too early",
