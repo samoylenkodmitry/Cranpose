@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use crate::{
     collections::map::{HashMap, HashSet},
     hash::default as default_hash,
-    snapshot_v2::{ReadObserver, TransparentObserverMutableSnapshot, register_apply_observer},
+    snapshot_v2::{ReadObserver, ReadPasses, register_apply_observer},
     state::{ObjectId, StateObject},
 };
 
@@ -136,7 +136,7 @@ struct SnapshotStateObserverInner {
     pause_count: Rc<Cell<usize>>,
     active_read_targets: Rc<RefCell<ReadObservationStack>>,
     read_dispatcher: ReadObserver,
-    read_snapshot: RefCell<Option<Rc<TransparentObserverMutableSnapshot>>>,
+    passes: ReadPasses,
     apply_handle: RefCell<Option<crate::snapshot_v2::ObserverHandle>>,
     // The scopes whose states changed, which the flush task notifies, and
     // that task, with whether it is queued.
@@ -203,7 +203,7 @@ impl SnapshotStateObserverInner {
             pause_count,
             active_read_targets,
             read_dispatcher,
-            read_snapshot: RefCell::new(None),
+            passes: ReadPasses::default(),
             apply_handle: RefCell::new(None),
             pending: RefCell::new(Vec::new()),
             ordered_scope_ids: RefCell::new(Vec::new()),
@@ -263,12 +263,13 @@ impl SnapshotStateObserverInner {
             stack: &self.active_read_targets,
         };
 
-        let result = self.run_with_read_observer(block);
+        let result = self.passes.run(&self.read_dispatcher, block);
 
         if observed.borrow().is_empty() {
             if existing_entry.is_some() {
                 self.clear(&scope);
             }
+            self.passes.tell_writes();
             return result;
         }
 
@@ -279,6 +280,7 @@ impl SnapshotStateObserverInner {
         entry.borrow_mut().update(&scope, callback);
         self.replace_observed_ids(&entry, &mut observed.borrow_mut());
 
+        self.passes.tell_writes();
         result
     }
 
@@ -454,28 +456,6 @@ impl SnapshotStateObserverInner {
             observed_state_count,
             observed_state_capacity,
         }
-    }
-
-    fn run_with_read_observer<R>(&self, block: impl FnOnce() -> R) -> R {
-        use crate::snapshot_v2::{
-            current_snapshot_reads_into, take_transparent_observer_mutable_snapshot_reusing,
-        };
-
-        if current_snapshot_reads_into(&self.read_dispatcher) {
-            return block();
-        }
-
-        let mut snapshot = take_transparent_observer_mutable_snapshot_reusing(
-            Some(Rc::clone(&self.read_dispatcher)),
-            None,
-            self.read_snapshot.take(),
-        );
-        let result = snapshot.enter(block);
-        snapshot.dispose();
-        if Rc::get_mut(&mut snapshot).is_some() && !snapshot.has_pending_changes() {
-            self.read_snapshot.replace(Some(snapshot));
-        }
-        result
     }
 
     fn handle_apply(&self, modified: &[Rc<dyn StateObject>]) {
