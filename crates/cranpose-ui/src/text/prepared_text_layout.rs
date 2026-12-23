@@ -1,5 +1,6 @@
 use std::{
     cell::{Cell, OnceCell},
+    ops::Range,
     rc::Rc,
     sync::Arc,
 };
@@ -214,6 +215,14 @@ impl PreparedTextLayout {
             line_height: layout.line_advance(),
             line_count: layout.line_count().max(usize::from(self.min_lines)),
         }
+    }
+
+    // The byte range of `line` without its line break.
+    pub(crate) fn line_range(&self, line: usize) -> Range<usize> {
+        let (start, end) = (self.layout.line_start(line), self.layout.line_end(line));
+        let text = self.text.text().get(start..end).unwrap_or_default();
+        let without_break = text.trim_end_matches(['\n', '\r', '\u{2028}', '\u{2029}']);
+        start..start + without_break.len()
     }
 
     /// The first and last baselines.

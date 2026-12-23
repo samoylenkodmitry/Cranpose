@@ -4,6 +4,7 @@ use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
 
 use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
+use crate::frame_pacer::FrameStartMode;
 
 // Allows a full screen of cached or warmed offscreen shader layers to batch
 // into a single atlas pass on Android GPUs without frame-by-frame popping,
@@ -84,12 +85,6 @@ pub(super) fn share_gpu_context(
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum FrameStartMode {
-    Initial,
-    Regular,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum AndroidPresentResult {
     Presented,
     Skipped,
@@ -115,12 +110,15 @@ fn dispatch_vsync_if_ready(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
     registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
-    driver: &super::event_loop::AndroidFrameDriver,
+    (driver, pacer): (
+        &super::frame_driver::AndroidFrameDriver,
+        &crate::frame_pacer::FramePacer,
+    ),
     mode: FrameStartMode,
 ) {
     if resources.has_surface() && mode == FrameStartMode::Regular {
         crate::android_host_window::with_android_host_window_registry(registry, || {
-            driver.dispatch_vsync(shell);
+            driver.dispatch_vsync(shell, pacer);
         });
     }
 }
@@ -138,12 +136,15 @@ pub(super) fn update_shell_frame(
 pub(super) fn finish_initial_present(
     result: AndroidPresentResult,
     mode: &mut FrameStartMode,
-    driver: &super::event_loop::AndroidFrameDriver,
+    (driver, pacer): (
+        &super::frame_driver::AndroidFrameDriver,
+        &crate::frame_pacer::FramePacer,
+    ),
     shell: &AppShell<WgpuRenderer>,
 ) {
     if result == AndroidPresentResult::Presented && *mode == FrameStartMode::Initial {
         *mode = FrameStartMode::Regular;
-        driver.schedule_frame(shell);
+        driver.schedule_frame(shell, pacer, *mode);
     }
 }
 
@@ -151,11 +152,11 @@ pub(super) fn begin_android_frame(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
     registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
-    driver: &super::event_loop::AndroidFrameDriver,
+    driver: &super::frame_driver::AndroidFrameDriver,
     pacer: &mut crate::frame_pacer::FramePacer,
     mode: FrameStartMode,
 ) -> (bool, bool) {
-    dispatch_vsync_if_ready(resources, shell, registry, driver, mode);
+    dispatch_vsync_if_ready(resources, shell, registry, (driver, pacer), mode);
     start_pending_frame(resources, shell, pacer, mode)
 }
 
@@ -177,7 +178,7 @@ fn start_pending_frame(
         && pacer.begin_frame(
             super::frame_telemetry::monotonic_nanos(),
             super::vsync::last_vsync_ns(),
-            super::event_loop::vsync_period_ns(),
+            super::frame_driver::vsync_period_ns(),
         );
     (frame_starts, frame_due && !frame_starts)
 }
@@ -202,7 +203,7 @@ pub(super) fn publish_to_present_thread(
             frame_pacer.note_empty_frame(
                 super::frame_telemetry::monotonic_nanos(),
                 super::vsync::last_vsync_ns(),
-                super::event_loop::vsync_period_ns(),
+                super::frame_driver::vsync_period_ns(),
             );
             frame_telemetry.note_idle_iteration();
             AndroidPresentResult::Skipped

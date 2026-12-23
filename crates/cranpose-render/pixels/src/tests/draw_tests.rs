@@ -10,7 +10,7 @@ use cranpose_ui_graphics::{Color, Size};
 
 use super::*;
 use crate::{
-    scene::{ImageDraw, TextDraw},
+    scene::{ImageDraw, ImagePlace, TextDraw},
     style::point_in_resolved_rounded_rect,
     text_draws::text_draw,
 };
@@ -53,7 +53,7 @@ fn alpha_masks_render_exactly_as_rgba_images() {
                             width: -12.0,
                             height: 13.0,
                         }),
-                        transform: None,
+                        place: ImagePlace::Flat,
                     };
                     let mut frame = [41, 71, 101, 255].repeat(32 * 32);
                     let mut target = Target {

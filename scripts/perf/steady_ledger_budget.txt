@@ -11,7 +11,8 @@
 # at tier 20 (composition, layout, scene and the first frame packet), the
 # same values divided by the nodes that the applier holds after it, and its
 # allocator calls a node by group (scripts/perf/steady_ledger_groups.txt).
-# `dashboard` is the ESP32 dashboard of the framebuffer bench.
+# `dashboard` is the ESP32 dashboard of the framebuffer bench, `falling_rings`
+# its wall of tiles on six ring meshes that turn and grow every frame.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
 # of three runs of one build (`steady_ledger.sh --repeats 3`), the spread the
@@ -225,7 +226,12 @@
 # runs on samarch-1 after advancing movable_content warm-up past
 # REST_BEFORE_TRIM (all 12 gave 18,953,506 Ir = 315,891.77 Ir/frame,
 # spread 0.00).
+# The borders-present rows come from three runs on samarch-1 at e5c444773,
+# where a stroke draws as the frame of quads around its hole.
 # row             metric                    budget     spread   (3 runs)
+# The falling_rings rows come from one hosted A/B (run 51416993471) at the
+# commit that adds them on 618b597f9; the spreads are those of dashboard,
+# without its realloc and malloc ones.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -333,6 +339,12 @@ shadows-present  live                         5.78      53.52
 shadows-present  copied                     815388        381
 shadows-present  realloc_bytes               61920          0
 shadows-present  peak_malloc               1616.00       3.00
+borders-present  malloc                      81.02       0.02
+borders-present  realloc                      5.03       0.03
+borders-present  live                        -0.07       0.77
+borders-present  copied                      66987         18
+borders-present  realloc_bytes                1650          2
+borders-present  peak_malloc                 83.00       1.00
 blurs-64-present malloc                     149.03       0.00
 blurs-64-present realloc                     47.50       0.00
 blurs-64-present live                         0.22       0.00
@@ -407,6 +419,13 @@ dashboard        copied                      16465          0
 dashboard        realloc_bytes                 337          0
 dashboard        instructions           1132306.49       9.65
 dashboard-rgba   instructions           1525558.54       9.65
+falling_rings    malloc                       1.00       0.00
+falling_rings    realloc                      0.00       0.00
+falling_rings    live                         0.00       0.00
+falling_rings    copied                       3568          0
+falling_rings    realloc_bytes                   0          0
+falling_rings    instructions          29517360.20       9.65
+falling_rings-rgba instructions        27870240.95       9.65
 movable-lazy     malloc                      54.72       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.82       0.00

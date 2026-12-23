@@ -119,15 +119,19 @@ where
 
     /// Returns the value under `key`, marking the entry most recently used,
     /// after storing the value `value` makes under it when the cache has none,
-    /// which pushes the least recently used entry out of a full cache. A hit
-    /// takes one hash lookup.
-    pub fn find_or_insert_with(&mut self, key: K, value: impl FnOnce() -> V) -> &V {
+    /// which pushes the least recently used entry out of a full cache. `value`
+    /// gets the cache as it is before the new entry, to make more room in it.
+    /// A hit takes one hash lookup.
+    pub fn find_or_insert_with(&mut self, key: K, value: impl FnOnce(&mut Self) -> V) -> &V {
         let slot = match self.slots.find(&key) {
             Some(slot) => {
                 self.slots.promote(slot, &mut self.order);
                 slot
             }
-            None => self.insert_new_discarding_evicted(key, value()),
+            None => {
+                let value = value(self);
+                self.insert_new_discarding_evicted(key, value)
+            }
         };
         &self.slots.slot(slot).value
     }

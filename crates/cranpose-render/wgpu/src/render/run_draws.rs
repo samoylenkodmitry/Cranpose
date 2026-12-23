@@ -7,7 +7,8 @@ use super::{
 };
 use crate::{
     draw_pass::{RunCalls, TrackedPass},
-    mesh_fallback::{MeshRecords, PassMeshes, RunMeshes},
+    mesh_fallback::{MeshBlend, MeshRecords, PassMeshes, RunMeshes},
+    pending_pipelines::PendingPipeline,
     run_store::{ArcTrig, ArenaBinding, PlacementData, RunDrawCall},
     scene::RunDraw,
 };
@@ -52,7 +53,7 @@ impl GpuRenderer {
         depth: PassDepth,
         meshes: &mut PassMeshes,
     ) {
-        if self.pipelines.mesh_pipeline(depth).is_none()
+        if !self.pipelines.draws_triangles(depth)
             || !self.pipelines.awaits_shape_pipeline(draws, range.clone())
         {
             return;
@@ -86,7 +87,7 @@ impl GpuRenderer {
         depth: PassDepth,
         meshes: &mut PassMeshes,
     ) {
-        if self.pipelines.mesh_pipeline(depth).is_none()
+        if !self.pipelines.draws_triangles(depth)
             || !self.pipelines.awaits_shape_pipeline(draws, range.clone())
         {
             return;
@@ -150,6 +151,23 @@ impl GpuRenderer {
         }
     }
 
+    // Readies `key` for a draw in a pass of `depth`. Gives what the draw waits
+    // for when neither its pipeline nor the triangles that stand in are built.
+    pub(super) fn ready_run_draw(
+        &mut self,
+        key: ShapePipelineKey,
+        depth: PassDepth,
+    ) -> Option<PendingPipeline> {
+        let blend = MeshBlend::of(key.blend_mode);
+        if self.pipelines.shape_pipelines.ensure(key) {
+            self.pipelines.queue_mesh_stand_in(depth, blend);
+        }
+        let drawn = self.pipelines.shape_pipelines.get(key).is_some()
+            || (self.pipelines.draws_triangles(depth)
+                && self.pipelines.mesh_pipeline(depth, blend).is_some());
+        (!drawn).then(|| self.pipelines.pending_run_draw(key, None))
+    }
+
     // Records `planned` against one batch's tables, uniform and scissor. A
     // draw whose pipeline still compiles draws its fallback triangles from
     // `meshes`, with the depth buffer or not, else it is left out.
@@ -191,7 +209,8 @@ impl GpuRenderer {
                 let waiting = self.pipelines.pending_run_draw(key, trig);
                 let mesh = meshes.and_then(|(meshes, depth)| {
                     let range = meshes.ranges.get(position)?.clone()?;
-                    Some((range, meshes, self.pipelines.mesh_pipeline(depth)?))
+                    let blend = MeshBlend::of(key.blend_mode);
+                    Some((range, meshes, self.pipelines.mesh_pipeline(depth, blend)?))
                 });
                 let Some((range, meshes, mesh_pipeline)) = mesh else {
                     self.pipelines.note_placeholder(&self.frame_stats, waiting);

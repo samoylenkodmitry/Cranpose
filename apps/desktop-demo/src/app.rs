@@ -30,6 +30,7 @@ mod demo_text;
 mod demo_theme;
 mod demo_trace;
 mod documentation;
+mod droste;
 mod explainer;
 pub mod flame_window;
 mod floating_input;
@@ -80,7 +81,6 @@ mod xkcd;
 pub mod xr;
 
 pub use chrome_tabs::chrome_tabs_app;
-use controls_ui::ControlsUiTab;
 #[cfg(any(test, target_arch = "wasm32"))]
 pub use demo_tab::startup_pages;
 pub use demo_tab::{
@@ -575,7 +575,7 @@ pub fn ControlsUiRobotApp() {
             .fill_max_size()
             .pane_title("Controls grid"),
         BoxSpec::default(),
-        ControlsUiTab,
+        controls_ui::ControlsUiTab,
     );
 }
 

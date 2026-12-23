@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId};
+use cranpose_core::{Applier, MemoryApplier, Node, NodeError, NodeId};
 use cranpose_foundation::{
     DelegatableNode, ModifierNode, ModifierNodeElement, NodeCapabilities, NodeState,
     SemanticsConfiguration, SemanticsNode as SemanticsModifier, SemanticsReach,
@@ -12,11 +12,12 @@ use cranpose_foundation::{
 use cranpose_ui_layout::{Constraints, MeasurePolicy, MeasureResult, MeasureScope, Placement};
 
 use super::{
-    LayoutNode, MeasureLayoutOptions, SemanticsNode, SemanticsTree,
+    LayoutMeasurements, LayoutNode, LayoutTree, MeasureLayoutOptions, SemanticsNode, SemanticsTree,
     build_semantics_tree_from_applier, core::Measurables, measure_layout_with_options,
     update_semantics_tree_from_applier,
 };
 use crate::{
+    hosted_applier::hosted,
     layout::policies::LeafMeasurePolicy,
     modifier::{Modifier, Size},
 };
@@ -255,36 +256,47 @@ impl Scroller {
     fn relayout(&mut self) -> Result<(), NodeError> {
         self.applier
             .with_node::<LayoutNode, _>(self.root, |root| root.mark_needs_measure())?;
-        let handle = ApplierHandle::new(std::mem::take(&mut self.applier));
-        let measured = measure_layout_with_options(
-            &handle,
-            self.root,
-            Size::new(100.0, 100.0),
-            MeasureLayoutOptions {
-                collect_semantics: false,
-                build_layout_tree: false,
-            },
-        );
-        self.applier = handle.try_into_inner().unwrap_or_else(|(_, err)| {
-            panic!("standalone semantics applier disposal failed: {err}")
-        });
-        measured?;
+        self.measure(MeasureLayoutOptions {
+            collect_semantics: false,
+            build_layout_tree: false,
+        })?;
         Ok(())
+    }
+
+    fn measure(&mut self, options: MeasureLayoutOptions) -> Result<LayoutMeasurements, NodeError> {
+        hosted(&mut self.applier, |applier| {
+            measure_layout_with_options(applier, self.root, Size::new(100.0, 100.0), options)
+        })
     }
 
     /// Updates the kept tree, checks it against a tree built afresh, and
     /// answers how many stable labels the update merged.
     fn update(&mut self) -> Result<usize, NodeError> {
         let before = self.merges.get();
-        update_semantics_tree_from_applier(&mut self.applier, self.root, &mut self.tree)?;
+        hosted(&mut self.applier, |applier| {
+            update_semantics_tree_from_applier(applier, self.root, &mut self.tree)
+        })?;
         let merged = self.merges.get() - before;
-        let fresh = build_semantics_tree_from_applier(&mut self.applier, self.root)?;
+        let fresh = self.fresh_tree()?;
         assert_eq!(
             self.tree.as_ref().map(|tree| outline(tree.root())),
             fresh.as_ref().map(|tree| outline(tree.root())),
             "an updated tree says what a fresh one does"
         );
         Ok(merged)
+    }
+
+    fn fresh_tree(&mut self) -> Result<Option<SemanticsTree>, NodeError> {
+        hosted(&mut self.applier, |applier| {
+            build_semantics_tree_from_applier(applier, self.root)
+        })
+    }
+
+    fn layout_tree(&mut self) -> Result<LayoutTree, NodeError> {
+        let tree = hosted(&mut self.applier, |applier| {
+            super::build_layout_tree_from_applier(applier, self.root)
+        })?;
+        Ok(tree.expect("layout tree"))
     }
 
     fn rows(&self) -> Vec<(NodeId, Option<String>, f32)> {
@@ -331,7 +343,7 @@ fn new_semantics_children_allocate_for_the_known_sibling_count() -> Result<(), N
         scroller.set_children(&rows)?;
         scroller.relayout()?;
         scroller.update()?;
-        let fresh = build_semantics_tree_from_applier(&mut scroller.applier, scroller.root)?;
+        let fresh = scroller.fresh_tree()?;
         for tree in [scroller.tree.as_ref(), fresh.as_ref()] {
             let children = &tree.expect("placed root").root().children;
             assert_eq!(children.len(), count);
@@ -911,23 +923,12 @@ fn incremental_update_recomputes_static_rotated_subtree_when_ancestor_scrolls()
     scroller.relayout()?;
     scroller.update()?;
 
-    let handle = ApplierHandle::new(std::mem::take(&mut scroller.applier));
-    let measured = measure_layout_with_options(
-        &handle,
-        scroller.root,
-        Size::new(100.0, 100.0),
-        MeasureLayoutOptions {
-            collect_semantics: true,
-            build_layout_tree: false,
-        },
-    );
-    scroller.applier = handle
-        .try_into_inner()
-        .unwrap_or_else(|(_, err)| panic!("standalone semantics applier disposal failed: {err}"));
-    let measured = measured?;
+    let measured = scroller.measure(MeasureLayoutOptions {
+        collect_semantics: true,
+        build_layout_tree: false,
+    })?;
     let live_tree = measured.semantics_tree().expect("live semantics tree");
-    let fresh = build_semantics_tree_from_applier(&mut scroller.applier, scroller.root)?
-        .expect("fresh semantics tree");
+    let fresh = scroller.fresh_tree()?.expect("fresh semantics tree");
     assert_eq!(outline(live_tree.root()), outline(fresh.root()));
     Ok(())
 }
@@ -967,25 +968,16 @@ fn in_place_update_and_refresh_clear_stale_semantics_fields() -> Result<(), Node
     scroller.set_children(&[rich, plain])?;
     scroller.relayout()?;
 
-    let mut layout_data =
-        super::build_layout_tree_from_applier(&mut scroller.applier, scroller.root)?
-            .expect("layout tree")
-            .root()
-            .children[0]
-            .node_data
-            .clone();
+    let mut layout_data = scroller.layout_tree()?.root().children[0].node_data.clone();
 
     for next_phase in [0_u8, 1, 2, 3, 0] {
         phase.set(next_phase);
         scroller.with_row(rich, |row| row.mark_needs_semantics());
         scroller.with_row(plain, |row| row.mark_needs_semantics());
         scroller.update()?;
+        let fresh = scroller.fresh_tree()?.expect("fresh tree");
+        let layout_tree = scroller.layout_tree()?;
         let updated = scroller.tree.as_ref().expect("updated tree");
-        let fresh = build_semantics_tree_from_applier(&mut scroller.applier, scroller.root)?
-            .expect("fresh tree");
-        let layout_tree =
-            super::build_layout_tree_from_applier(&mut scroller.applier, scroller.root)?
-                .expect("layout tree");
         let from_layout = super::build_semantics_tree_from_layout_tree(&layout_tree);
         assert_eq!(updated.root().node_id, fresh.root().node_id);
         assert_eq!(
@@ -1014,7 +1006,9 @@ fn in_place_update_and_refresh_clear_stale_semantics_fields() -> Result<(), Node
             &super::SemanticsDetails::NONE
         );
 
-        layout_data.refresh(&mut scroller.applier, rich);
+        hosted(&mut scroller.applier, |applier| {
+            layout_data.refresh(applier, rich);
+        });
         let expected_desc = fresh.full.children[0].description.as_deref();
         assert_eq!(
             layout_data
@@ -1032,14 +1026,18 @@ fn in_place_update_and_refresh_clear_stale_semantics_fields() -> Result<(), Node
     let before_missing = layout_data
         .semantics()
         .and_then(|config| config.content_description.clone());
-    layout_data.refresh(&mut scroller.applier, NodeId(usize::MAX));
+    hosted(&mut scroller.applier, |applier| {
+        layout_data.refresh(applier, NodeId(usize::MAX));
+    });
     assert_eq!(
         layout_data
             .semantics()
             .and_then(|config| config.content_description.clone()),
         before_missing
     );
-    layout_data.refresh(&mut scroller.applier, plain);
+    hosted(&mut scroller.applier, |applier| {
+        layout_data.refresh(applier, plain);
+    });
     assert!(layout_data.semantics().is_none());
     Ok(())
 }

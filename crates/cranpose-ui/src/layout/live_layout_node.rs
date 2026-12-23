@@ -2,7 +2,7 @@
 //! through one type.
 
 use cranpose_core::{MemoryApplier, Node, NodeId};
-use cranpose_foundation::SemanticsConfiguration;
+use cranpose_foundation::{SemanticsReach, SemanticsSources};
 
 use crate::{
     modifier::Point,
@@ -24,7 +24,7 @@ impl LiveLayoutNode<'_> {
         }
     }
 
-    fn id(&self) -> Option<NodeId> {
+    pub(super) fn id(&self) -> Option<NodeId> {
         match self {
             Self::Layout(node) => node.node_id(),
             Self::Subcompose(node) => node.id(),
@@ -65,10 +65,26 @@ impl LiveLayoutNode<'_> {
         }
     }
 
-    pub(super) fn semantics(&self) -> Option<SemanticsConfiguration> {
+    pub(super) fn semantics_sources(&self) -> SemanticsSources {
         match self {
-            Self::Layout(node) => node.semantics_configuration(),
-            Self::Subcompose(node) => node.semantics_configuration(),
+            Self::Layout(node) => node.semantics_sources(),
+            Self::Subcompose(node) => node.semantics_sources(),
+        }
+    }
+
+    // What the node's semantics said of its subtree when they were last
+    // asked. A subcompose node does not keep it.
+    pub(super) fn known_reach(&self) -> Option<SemanticsReach> {
+        match self {
+            Self::Layout(node) => node.known_semantics_reach(),
+            Self::Subcompose(_) => None,
+        }
+    }
+
+    // Keeps what `semantics_sources` said, for a node that remembers it.
+    pub(super) fn keep_reach(&self, reach: SemanticsReach) {
+        if let Self::Layout(node) = self {
+            node.keep_semantics_reach(reach);
         }
     }
 

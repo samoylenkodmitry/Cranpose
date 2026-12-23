@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     rc::Rc,
     sync::{
         Arc,
@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cranpose_app_shell::{AppShell, PlatformFrameDriver, PointerSource};
+use cranpose_app_shell::{AppShell, PointerSource};
 use cranpose_platform_android::AndroidPlatform;
 use cranpose_render_wgpu::{DeviceLostHandler, PresentOutcome, WgpuRenderer};
 use cranpose_ui::{Point, Size};
@@ -16,7 +16,10 @@ use ndk::native_window::NativeWindow;
 
 use super::{
     configuration::{read_android_configuration, refresh_android_configuration},
-    display_timing::{DisplayTimingObserver, DisplayedFrame},
+    frame_driver::{
+        AndroidFrameDriver, duration_until_frame_deadline, duration_until_ns, pacer_wake_timeout,
+        vsync_period_ns,
+    },
     host_window_requests::{
         PendingHostWindowSizeRequest, confirm_android_host_window_request,
         dispatch_android_surface_size_request, dispatch_registered_android_surface_size_request,
@@ -27,7 +30,7 @@ use super::{
     overlay_window,
     pipeline_cache::keep_pipeline_cache,
     shell_creation::{
-        AndroidPresentResult, FrameStartMode, begin_android_frame, finish_initial_present,
+        AndroidPresentResult, begin_android_frame, finish_initial_present,
         note_initial_shell_created, publish_to_present_thread, share_gpu_context,
         update_shell_frame,
     },
@@ -37,7 +40,7 @@ use super::{
 use crate::{
     android_host_window,
     app_launcher::{AndroidGpuBackend, AppSettings},
-    frame_pacer::FramePacer,
+    frame_pacer::{FramePacer, FrameStartMode},
     wgpu_surface::{
         PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
         present_initial_placeholder_frame, render_surface_frame, surface_present_step,
@@ -103,176 +106,11 @@ pub(super) fn set_android_ime_bottom_px(bottom_px: i32) {
     android_platform_env().set_ime_insets(insets);
 }
 
-pub(super) struct AndroidFrameDriver {
-    need_frame: Arc<AtomicBool>,
-    app_waker: android_activity::AndroidAppWaker,
-    loop_thread: std::thread::ThreadId,
-    next_deadline: Cell<Option<Instant>>,
-    clock_anchor: (i64, Instant),
-    last_frame_timestamp: Cell<Option<i64>>,
-    vsync_available: Cell<bool>,
-    displayed_tx: std::sync::mpsc::Sender<DisplayedFrame>,
-    displayed_rx: std::sync::mpsc::Receiver<DisplayedFrame>,
-}
-
-impl AndroidFrameDriver {
-    fn new(app_waker: android_activity::AndroidAppWaker) -> Self {
-        let (displayed_tx, displayed_rx) = std::sync::mpsc::channel();
-        Self {
-            need_frame: Arc::new(AtomicBool::new(false)),
-            app_waker,
-            loop_thread: std::thread::current().id(),
-            next_deadline: Cell::new(None),
-            clock_anchor: (super::frame_telemetry::monotonic_nanos(), Instant::now()),
-            last_frame_timestamp: Cell::new(None),
-            vsync_available: Cell::new(true),
-            displayed_tx,
-            displayed_rx,
-        }
-    }
-
-    /// Watches the presents `device` makes and reports when frames reached
-    /// the screen, if the device can say.
-    fn display_timing_observer(
-        &self,
-        device: &Arc<wgpu::Device>,
-    ) -> Option<Box<dyn cranpose_render_wgpu::PresentObserver>> {
-        let observer = DisplayTimingObserver::new(Arc::clone(device), self.displayed_tx.clone())?;
-        Some(Box::new(observer))
-    }
-
-    /// Hands every frame the display has reported since the last call to
-    /// `pacer`.
-    fn pace_displayed_frames(
-        &self,
-        pacer: &mut FramePacer,
-        telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
-    ) {
-        for frame in self.displayed_rx.try_iter() {
-            pacer.record_shown(frame.shown_ns, frame.queued_behind, vsync_period_ns());
-            pacer.record_present_margin(frame.queued_behind, frame.present_margin_ns);
-            telemetry.note_shown(
-                frame.shown_ns - frame.present_returned_ns,
-                frame.queued_behind,
-                frame.present_margin_ns,
-            );
-        }
-    }
-
-    fn raise_frame_request(
-        need_frame: &AtomicBool,
-        app_waker: &android_activity::AndroidAppWaker,
-        loop_thread: std::thread::ThreadId,
-    ) {
-        need_frame.store(true, Ordering::Relaxed);
-        if std::thread::current().id() != loop_thread {
-            app_waker.wake();
-        }
-    }
-
-    fn frame_waker(&self) -> impl Fn() + Send + Sync + 'static {
-        let need_frame = Arc::clone(&self.need_frame);
-        let app_waker = self.app_waker.clone();
-        let loop_thread = self.loop_thread;
-        move || Self::raise_frame_request(&need_frame, &app_waker, loop_thread)
-    }
-
-    fn vsync_waker(&self) -> impl Fn() + Send + Sync + 'static {
-        let need_frame = Arc::clone(&self.need_frame);
-        let app_waker = self.app_waker.clone();
-        move || {
-            need_frame.store(true, Ordering::Relaxed);
-            app_waker.wake();
-        }
-    }
-
-    fn frame_requested(&self) -> bool {
-        self.need_frame.load(Ordering::Relaxed)
-    }
-
-    fn take_frame_request(&self) -> bool {
-        self.need_frame.swap(false, Ordering::Relaxed)
-    }
-
-    fn deadline_timeout(&self) -> Option<Duration> {
-        self.next_deadline.get().map(duration_until_frame_deadline)
-    }
-
-    fn request_vsync(&self) -> bool {
-        let available = super::vsync::request_wake_at_next_vsync();
-        self.vsync_available.set(available);
-        available
-    }
-
-    pub(super) fn schedule_frame(&self, shell: &AppShell<WgpuRenderer>) {
-        let schedule = shell.schedule_platform_frame(self);
-        if schedule.needs_frame {
-            self.request_vsync();
-        } else if shell.needs_update_without_frame() {
-            self.clear_wake();
-            self.request_frame();
-        }
-    }
-
-    fn fallback_frame_timestamp(&self, now_ns: i64) -> i64 {
-        let period = vsync_period_ns();
-        let elapsed = now_ns.saturating_sub(self.clock_anchor.0).max(0);
-        self.clock_anchor
-            .0
-            .saturating_add(elapsed / period * period)
-    }
-
-    pub(super) fn dispatch_vsync(&self, shell: &mut AppShell<WgpuRenderer>) {
-        shell.run_pending_tasks();
-        let timestamp = if self.vsync_available.get() {
-            super::vsync::last_vsync_ns()
-        } else {
-            self.fallback_frame_timestamp(super::frame_telemetry::monotonic_nanos())
-        };
-        if timestamp <= 0
-            || self
-                .last_frame_timestamp
-                .get()
-                .is_some_and(|last| timestamp <= last)
-        {
-            return;
-        }
-        let Some(delta) = timestamp.checked_sub(self.clock_anchor.0) else {
-            return;
-        };
-        let duration = Duration::from_nanos(delta.unsigned_abs());
-        let instant = if delta >= 0 {
-            self.clock_anchor.1.checked_add(duration)
-        } else {
-            self.clock_anchor.1.checked_sub(duration)
-        };
-        if let Some(instant) = instant {
-            self.last_frame_timestamp.set(Some(timestamp));
-            shell.dispatch_frame_at(instant);
-            self.schedule_frame(shell);
-        }
-    }
-}
-
-impl PlatformFrameDriver for AndroidFrameDriver {
-    fn request_frame(&self) {
-        Self::raise_frame_request(&self.need_frame, &self.app_waker, self.loop_thread);
-    }
-
-    fn request_wake_at(&self, deadline: Instant) {
-        self.next_deadline.set(Some(deadline));
-    }
-
-    fn clear_wake(&self) {
-        self.next_deadline.set(None);
-    }
-}
-
 const OFFSCREEN_UPDATE_PERIOD: Duration = Duration::from_millis(16);
 const IDLE_PREFETCH_MARGIN: Duration = Duration::from_millis(1);
 
 /// How long the loop waits before starting a pending frame: not at all when
-/// the frame can start now, else until the paced lead wake, `idle_timeout`
+/// the frame can start now, else until the pacer's own wake, `idle_timeout`
 /// or the vsync callback it asks for, less the lazy items it prefetches
 /// meanwhile.
 /// Updates the app while it runs in the background with no surface: when
@@ -302,7 +140,7 @@ fn update_offscreen(
 fn wait_for_pending_frame(
     pacer: &FramePacer,
     driver: &AndroidFrameDriver,
-    mut shell: Option<&mut AppShell<WgpuRenderer>>,
+    (mut shell, mode): (Option<&mut AppShell<WgpuRenderer>>, FrameStartMode),
     idle_timeout: Option<Duration>,
 ) -> Option<Duration> {
     let slot_open = pacer.slot_open(
@@ -321,23 +159,13 @@ fn wait_for_pending_frame(
     if starts_now {
         return Some(Duration::ZERO);
     }
-    let fallback_timeout = if driver.request_vsync() {
-        None
-    } else {
-        let now = super::frame_telemetry::monotonic_nanos();
-        Some(duration_until_ns(
-            now,
-            driver
-                .fallback_frame_timestamp(now)
-                .saturating_add(vsync_period_ns()),
-        ))
-    };
-    let empty_frame_timeout = (has_update && !slot_open)
-        .then(|| idle_wake_timeout(pacer))
+    let vsync_timeout = driver.request_vsync(pacer, mode);
+    let pacer_timeout = (has_update && !slot_open)
+        .then(|| pacer_wake_timeout(pacer))
         .flatten();
     let wait = earliest_android_poll_timeout(
-        earliest_android_poll_timeout(empty_frame_timeout, idle_timeout),
-        fallback_timeout,
+        earliest_android_poll_timeout(pacer_timeout, idle_timeout),
+        vsync_timeout,
     );
     match shell {
         Some(shell) => prefetch_while_waiting(shell, wait, slot_open),
@@ -374,13 +202,7 @@ fn prefetch_while_waiting(
     wait.map(|wait| (now + wait).saturating_duration_since(Instant::now()))
 }
 
-fn duration_until_frame_deadline(deadline: Instant) -> Duration {
-    deadline
-        .checked_duration_since(Instant::now())
-        .unwrap_or(Duration::ZERO)
-}
-
-fn earliest_android_poll_timeout(
+pub(super) fn earliest_android_poll_timeout(
     first: Option<Duration>,
     second: Option<Duration>,
 ) -> Option<Duration> {
@@ -924,37 +746,16 @@ where
     }
 }
 
-/// The display's refresh period: what the display reports, else what the
-/// vsync callbacks have measured, else 60 Hz.
 /// The telemetry's name for the level `pacer` runs frames at.
 fn frame_pacing(level: Option<crate::frame_pacer::Level>) -> super::frame_telemetry::FramePacing {
     use super::frame_telemetry::FramePacing;
     match level {
         None => FramePacing::Unreported,
         Some(crate::frame_pacer::Level::Shallow) => FramePacing::Shallow,
+        Some(crate::frame_pacer::Level::Early) => FramePacing::Early,
         Some(crate::frame_pacer::Level::Buffered) => FramePacing::Buffered,
         Some(crate::frame_pacer::Level::Unpaced) => FramePacing::Unpaced,
     }
-}
-
-pub(super) fn vsync_period_ns() -> i64 {
-    match super::frame_telemetry::vsync_period_ns() {
-        reported if reported > 0 => reported,
-        _ => super::vsync::observed_vsync_period_ns().unwrap_or(16_666_667),
-    }
-}
-
-// How long an unpaced loop waits after a frame that changed nothing; `None`
-// when the vsync callback is the wake.
-fn idle_wake_timeout(pacer: &FramePacer) -> Option<Duration> {
-    let now_ns = super::frame_telemetry::monotonic_nanos();
-    pacer
-        .idle_wake_ns(now_ns)
-        .map(|wake_ns| duration_until_ns(now_ns, wake_ns))
-}
-
-fn duration_until_ns(now_ns: i64, at_ns: i64) -> Duration {
-    Duration::from_nanos(u64::try_from(at_ns.saturating_sub(now_ns)).unwrap_or(0))
 }
 
 fn android_frame_latency(requested: Option<&str>) -> u32 {
@@ -1198,13 +999,11 @@ pub fn run(
         let no_surface = gpu_resources
             .as_ref()
             .is_none_or(|resources| !resources.has_surface());
-        match app_shell.as_ref() {
-            Some(shell) if !no_surface => {
-                android_frame_driver.schedule_frame(shell);
-            }
-            _ => android_frame_driver.clear_wake(),
-        }
-        let frame_deadline_timeout = android_frame_driver.deadline_timeout();
+        let frame_deadline_timeout = android_frame_driver.schedule_next_frame(
+            app_shell.as_ref().filter(|_| !no_surface),
+            &frame_pacer,
+            frame_start_mode,
+        );
         let offscreen = no_surface && cranpose_services::background_active();
         if !offscreen {
             next_offscreen_update = None;
@@ -1250,7 +1049,7 @@ pub fn run(
             wait_for_pending_frame(
                 &frame_pacer,
                 &android_frame_driver,
-                app_shell.as_mut(),
+                (app_shell.as_mut(), frame_start_mode),
                 idle_timeout,
             )
         } else {
@@ -1782,7 +1581,7 @@ pub fn run(
                     finish_initial_present(
                         present_result,
                         &mut frame_start_mode,
-                        &android_frame_driver,
+                        (&android_frame_driver, &frame_pacer),
                         shell,
                     );
                 } else {

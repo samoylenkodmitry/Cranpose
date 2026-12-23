@@ -14,15 +14,9 @@ use smallvec::SmallVec;
 use crate::{
     NodeId,
     collections::map::HashMap,
-    snapshot_v2::{
-        ObserverHandle, ReadObserver, TransparentObserverMutableSnapshot,
-        current_snapshot_reads_into, register_apply_observer,
-        take_transparent_observer_mutable_snapshot_reusing,
-    },
+    snapshot_v2::{ObserverHandle, ReadObserver, ReadPasses, register_apply_observer},
     state::{ObjectId, StateObject},
 };
-
-type ReadSnapshot = Rc<TransparentObserverMutableSnapshot>;
 
 // Takes the nodes whose reads a change of state reaches.
 type OnChanged = Box<dyn Fn(&[NodeId])>;
@@ -44,8 +38,9 @@ pub struct NodeReads {
     // node up.
     holders: Cell<usize>,
     read_observer: ReadObserver,
-    // The snapshot of the last pass, for the next one to enter again.
-    read_snapshot: RefCell<Option<ReadSnapshot>>,
+    passes: ReadPasses,
+    // Whether the running notice is about states that a pass wrote itself.
+    own_writes: Cell<bool>,
     // Registered when a pass first keeps a read.
     apply: RefCell<Option<ObserverHandle>>,
     on_changed: OnChanged,
@@ -60,6 +55,22 @@ pub struct ReaderGuard<'a> {
 impl Drop for ReaderGuard<'_> {
     fn drop(&mut self) {
         self.reads.reader.set(self.previous);
+    }
+}
+
+// While it lives, the notices are about states that a pass wrote itself.
+struct OwnWrites<'a>(&'a NodeReads);
+
+impl<'a> OwnWrites<'a> {
+    fn of(reads: &'a NodeReads) -> Self {
+        reads.own_writes.set(true);
+        Self(reads)
+    }
+}
+
+impl Drop for OwnWrites<'_> {
+    fn drop(&mut self) {
+        self.0.own_writes.set(false);
     }
 }
 
@@ -82,29 +93,22 @@ impl NodeReads {
                         reads.note(state.object_id());
                     }
                 }),
-                read_snapshot: RefCell::new(None),
+                passes: ReadPasses::default(),
+                own_writes: Cell::new(false),
                 apply: RefCell::new(None),
                 on_changed: Box::new(on_changed),
             }
         })
     }
 
-    /// Runs `pass`, keeping each read for the node whose work made it.
+    /// Runs `pass`, keeping each read for the node whose work made it. A
+    /// state that the pass writes reaches the other observers and hands no
+    /// node to the owner: a pass never asks for the next one.
     pub fn observe<R>(&self, pass: impl FnOnce() -> R) -> R {
-        if current_snapshot_reads_into(&self.read_observer) {
-            return pass();
-        }
-        let mut snapshot = take_transparent_observer_mutable_snapshot_reusing(
-            Some(Rc::clone(&self.read_observer)),
-            None,
-            self.read_snapshot.take(),
-        );
-        let result = snapshot.enter(pass);
-        snapshot.dispose();
-        if Rc::get_mut(&mut snapshot).is_some() && !snapshot.has_pending_changes() {
-            self.read_snapshot.replace(Some(snapshot));
-        }
+        let result = self.passes.run(&self.read_observer, pass);
         self.keep_seen();
+        let _own = OwnWrites::of(self);
+        self.passes.tell_writes();
         result
     }
 
@@ -222,6 +226,9 @@ impl NodeReads {
     }
 
     fn changed(&self, modified: &[Rc<dyn StateObject>]) {
+        if self.own_writes.get() {
+            return;
+        }
         let mut reached: SmallVec<[NodeId; 4]> = SmallVec::new();
         {
             let by_state = self.by_state.borrow();

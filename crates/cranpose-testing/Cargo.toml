@@ -43,6 +43,7 @@ cranpose = { workspace = true, default-features = false }
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 # Path-only dev-deps: stripped from the published manifest (publish order ignores dev edges).
+cranpose-coroflow = { path = "../cranpose-coroflow" }
 cranpose-macros = { path = "../cranpose-macros" }
 cranpose-ui-layout = { path = "../cranpose-ui-layout" }
 cranpose-foundation = { workspace = true }

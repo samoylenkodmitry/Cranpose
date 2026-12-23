@@ -1,7 +1,8 @@
 // A recomposition makes the draw closures of its modifiers again. A closure
 // literal that captured the same values as before leaves what its node drew.
 // One that captured another value, or a value that cannot be compared, draws
-// again.
+// again. A draw that reads what a layout or a scroll left in a state follows
+// that state, with no recomposition.
 
 use std::{
     cell::{Cell, RefCell},
@@ -10,10 +11,20 @@ use std::{
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::{MutableState, mutableStateOf, remember};
+use cranpose_foundation::{
+    lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState},
+    text::TextFieldState,
+};
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Box, BoxSpec, Color, Column, ColumnSpec, LayerShape, Modifier, Point, RoundedCornerShape,
-    Shadow, ShadowScope, rememberScrollState,
+    Box, BoxSpec, Color, Column, ColumnSpec, HorizontalPager, LayerShape, LazyColumn,
+    LazyColumnSpec, Modifier, PagerSpec, PagerState, Point, RoundedCornerShape, ScrollState,
+    Shadow, ShadowScope, rememberPagerState, rememberScrollState,
+    round_scaling_list::CentreAnchor,
+    widgets::wear::{
+        WearScalingLazyColumn, WearScalingLazyColumnSpec, WearScalingListState,
+        rememberWearScalingListState,
+    },
 };
 use cranpose_ui_graphics::{Brush, DrawScope};
 
@@ -49,10 +60,17 @@ struct Handles {
     level: MutableState<f32>,
 }
 
-type HandlesCell = Rc<Cell<Option<Handles>>>;
-
 fn shell_of(content: fn(Handles)) -> (AppShell<CheckingRenderer>, Handles) {
-    let handles: HandlesCell = Rc::default();
+    let (shell, handles, ()) = shell_with(|| (), move |handles, ()| content(handles));
+    (shell, handles)
+}
+
+// A shell whose content takes the state that `remembered` gives it.
+fn shell_with<S: Copy + 'static>(
+    remembered: fn() -> S,
+    content: impl Fn(Handles, S) + 'static,
+) -> (AppShell<CheckingRenderer>, Handles, S) {
+    let handles = Rc::new(Cell::new(None));
     let given = Rc::clone(&handles);
     let (mut shell, _) = checking_shell(false, move || {
         let handles = remember(|| Handles {
@@ -60,12 +78,13 @@ fn shell_of(content: fn(Handles)) -> (AppShell<CheckingRenderer>, Handles) {
             level: mutableStateOf(1.0),
         })
         .with(|handles| *handles);
-        given.set(Some(handles));
-        content(handles);
+        let state = remembered();
+        given.set(Some((handles, state)));
+        content(handles, state);
     });
     shell.update();
-    let handles = handles.get().expect("the content composed");
-    (shell, handles)
+    let (handles, state) = handles.get().expect("the content composed");
+    (shell, handles, state)
 }
 
 // Composes the content again with the same level.
@@ -259,10 +278,33 @@ fn a_zero_of_the_other_sign_draws_again() {
     assert_eq!(drawn(), [0.0; 0], "the zero keeps its sign");
 }
 
+// A state that an app passes on in a struct of its own.
+#[derive(Clone, Copy, PartialEq)]
+struct Held<S> {
+    state: S,
+}
+
+// Draws what `level` finds in `state`. It composes again at each step, with
+// the same captures.
+#[composable(no_skip)]
+fn Reader<S>(handles: Handles, state: S, level: fn(Held<S>) -> f32)
+where
+    S: Copy + PartialEq + 'static,
+{
+    let _step = handles.step.get();
+    let held = Held { state };
+    let modifier: Modifier = tile();
+    Tile(modifier.draw_behind(move |scope| draw_level(scope, level(held))));
+}
+
+// The rows of a content that grows at each step.
+fn rows_of(handles: Handles) -> usize {
+    4 * (1 + handles.step.get())
+}
+
 #[composable]
-fn ScrollExtent(handles: Handles) {
-    let height = 40.0 * (1 + handles.step.get()) as f32;
-    let scroll = rememberScrollState!(0.0);
+fn GrowingScroller(handles: Handles, scroll: ScrollState) {
+    let height = 10.0 * rows_of(handles) as f32;
     Column(
         Modifier::empty()
             .size_points(SIDE, 10.0)
@@ -270,18 +312,244 @@ fn ScrollExtent(handles: Handles) {
         ColumnSpec::default(),
         move || Tile(Modifier::empty().size_points(SIDE, height)),
     );
-    let modifier: Modifier = tile();
-    Tile(modifier.draw_behind(move |scope| draw_level(scope, scroll.max_value())));
 }
 
-// The extent of a scroller changes in the layout, and its state tells no one.
+// The layout finds the extent of a scroller, and the draws that read it draw
+// it in the same frame.
 #[test]
-fn a_closure_over_a_scroll_state_draws_again() {
-    let (mut shell, handles) = shell_of(|handles| ScrollExtent(handles));
-    assert_eq!(drawn(), [30.0]);
+fn a_draw_follows_the_extent_of_a_scroller() {
+    let (mut shell, handles, scroll) = shell_with(
+        || rememberScrollState!(0.0),
+        |handles, scroll| {
+            GrowingScroller(handles, scroll);
+            Reader(handles, scroll, |held| held.state.max_value());
+            Reader(handles, Some(scroll), |held| {
+                held.state.map_or(0.0, |scroll| scroll.content_extent())
+            });
+            Reader(handles, scroll, |held| held.state.metrics().progress());
+        },
+    );
+    assert_eq!(drawn(), [30.0, 40.0, 0.0]);
 
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [70.0]);
+    assert_eq!(drawn(), [70.0, 80.0, 0.0]);
+
+    shell.app_context().enter(|| scroll.scroll_to(35.0));
+    shell.update();
+    assert_eq!(drawn(), [0.5], "only the progress moved");
+
+    shell.update();
+    assert_eq!(drawn(), [0.0; 0], "nothing changed");
+}
+
+// The level measures the list again at the same layout.
+#[composable]
+fn GrowingList(handles: Handles, list: LazyListState) {
+    let rows = rows_of(handles);
+    LazyColumn(
+        Modifier::empty().size_points(SIDE + handles.level.get(), 20.0),
+        list,
+        LazyColumnSpec::default(),
+        move |scope| {
+            scope.items(LazyItems::new(rows), |_| {
+                Tile(Modifier::empty().size_points(SIDE, 10.0));
+            });
+        },
+    );
+}
+
+#[test]
+fn a_draw_follows_the_layout_of_a_lazy_list() {
+    let (mut shell, handles, list) = shell_with(rememberLazyListState, |handles, list| {
+        GrowingList(handles, list);
+        Reader(handles, list, |held| held.state.total_items_count() as f32);
+        Reader(handles, list, |held| {
+            held.state.first_visible_item_index() as f32
+        });
+        Reader(handles, list, |held| {
+            f32::from(held.state.can_scroll_forward())
+        });
+        Reader(handles, list, |held| {
+            let shown = held.state.with_layout_info(|info| {
+                let last = info.visible_items_info.last();
+                last.map_or(0, |item| item.index)
+            });
+            shown.map_or(0.0, |index| index as f32)
+        });
+    });
+    assert_eq!(drawn(), [4.0, 0.0, 1.0, 1.0]);
+
+    recompose(&mut shell, handles);
+    assert_eq!(drawn(), [8.0, 1.0], "the count changed");
+
+    shell.app_context().enter(|| list.scroll_to_item(6, 0.0));
+    shell.update();
+    assert_eq!(drawn(), [6.0, 0.0, 7.0]);
+
+    set_level(&mut shell, handles, 3.0);
+    assert_eq!(drawn(), [0.0; 0], "the measure left the same layout");
+    shell.update();
+    assert_eq!(drawn(), [0.0; 0]);
+    assert!(!shell.needs_redraw(), "a list at rest asks for no frame");
+}
+
+// Reads the layout of the list that it composes, and measures the list again
+// each time it runs.
+#[composable]
+fn ListWithItsViewport(handles: Handles, list: LazyListState) {
+    let viewport = list.with_layout_info(|info| info.viewport_size);
+    DRAWN.with_borrow_mut(|composed| composed.push(viewport.unwrap_or_default()));
+    let height = 20.0 * handles.level.get();
+    LazyColumn(
+        Modifier::empty().size_points(SIDE, height),
+        list,
+        LazyColumnSpec::default(),
+        |scope| {
+            scope.items(LazyItems::new(4), |_| {
+                Tile(Modifier::empty().size_points(SIDE, 10.0));
+            });
+        },
+    );
+}
+
+// The measure of the list writes the state that this reads.
+#[composable]
+fn ForwardMark(list: LazyListState) {
+    let forward = f32::from(list.can_scroll_forward());
+    DRAWN.with_borrow_mut(|composed| composed.push(-forward));
+}
+
+#[test]
+fn a_composable_hears_a_layout_once() {
+    let (mut shell, handles, _) = shell_with(rememberLazyListState, |handles, list| {
+        ListWithItsViewport(handles, list);
+        ForwardMark(list);
+    });
+    shell.update();
+    assert_eq!(drawn(), [0.0, 0.0, 20.0, -1.0], "the layout wrote both");
+
+    set_level(&mut shell, handles, 2.0);
+    shell.update();
+    assert_eq!(drawn(), [20.0, 40.0, 0.0], "all rows are visible");
+
+    shell.update();
+    assert_eq!(drawn(), [0.0; 0], "the same layout wakes no one");
+    assert!(!shell.needs_redraw());
+}
+
+#[composable]
+fn PagerOfGrowingPages(handles: Handles, pager: PagerState) {
+    let width = 20.0 * (1 + handles.step.get()) as f32;
+    HorizontalPager(
+        Modifier::empty().size_points(width, SIDE),
+        pager,
+        PagerSpec::default(),
+        5,
+        |_| Tile(tile()),
+    );
+}
+
+#[test]
+fn a_draw_follows_the_pages_of_a_pager() {
+    let (mut shell, handles, pager) = shell_with(
+        || rememberPagerState(0),
+        |handles, pager| {
+            PagerOfGrowingPages(handles, pager);
+            Reader(handles, pager, |held| held.state.current_page() as f32);
+            Reader(handles, pager, |held| {
+                held.state.current_page_offset_fraction()
+            });
+            Reader(handles, pager, |held| held.state.settled_page() as f32);
+        },
+    );
+    assert_eq!(drawn(), [0.0, 0.0, 0.0]);
+
+    let list = pager.lazy_list_state();
+    shell.app_context().enter(|| list.scroll_to_item(1, 5.0));
+    shell.update();
+    assert_eq!(drawn(), [1.0, 0.25, 1.0]);
+
+    recompose(&mut shell, handles);
+    assert_eq!(drawn(), [1.0, 0.125, 1.0], "a page is twice as wide");
+}
+
+#[test]
+fn a_draw_follows_the_history_of_a_text_field() {
+    let (mut shell, _, field) = shell_with(
+        || remember(|| TextFieldState::new("ab")).with(|field| *field),
+        |handles, field| {
+            Reader(handles, field, |held| held.state.text_revision() as f32);
+            Reader(handles, field, |held| f32::from(held.state.can_undo()));
+            Reader(handles, field, |held| f32::from(held.state.can_redo()));
+        },
+    );
+    assert_eq!(drawn(), [0.0, 0.0, 0.0]);
+
+    shell
+        .app_context()
+        .enter(|| field.edit(|buffer| buffer.insert("c")));
+    shell.update();
+    assert_eq!(drawn(), [1.0, 1.0, 0.0], "the first edit can be undone");
+
+    shell.app_context().enter(|| field.flush_undo_group());
+    shell.update();
+    assert_eq!(
+        drawn(),
+        [0.0; 0],
+        "the end of a typing group changes nothing"
+    );
+
+    shell.app_context().enter(|| field.undo());
+    shell.update();
+    assert_eq!(drawn(), [2.0, 0.0, 1.0]);
+}
+
+#[composable]
+fn GrowingWearList(handles: Handles, list: WearScalingListState) {
+    let rows = rows_of(handles);
+    WearScalingLazyColumn(
+        Modifier::empty().size_points(100.0, 100.0),
+        list,
+        WearScalingLazyColumnSpec::default(),
+        move |scope| {
+            scope.items(LazyItems::new(rows), |_| {
+                Tile(Modifier::empty().size_points(100.0, 20.0));
+            });
+        },
+    );
+}
+
+#[test]
+fn a_draw_follows_the_layout_of_a_wear_list() {
+    let (mut shell, handles, list) = shell_with(
+        || rememberWearScalingListState(CentreAnchor::default()),
+        |handles, list| {
+            GrowingWearList(handles, list);
+            Reader(handles, list, |held| {
+                held.state.layout_info().item_count as f32
+            });
+            Reader(handles, list, |held| f32::from(held.state.contains_item(5)));
+            Reader(handles, list, |held| {
+                let first = held.state.visible_items().first().map(|item| item.index);
+                f32::from(first == Some(0))
+            });
+        },
+    );
+    assert_eq!(drawn(), [4.0, 0.0, 1.0]);
+
+    recompose(&mut shell, handles);
+    assert_eq!(drawn(), [8.0, 1.0, 1.0]);
+
+    let far = CentreAnchor {
+        index: 6,
+        offset: 0.0,
+    };
+    shell.app_context().enter(|| list.set_anchor(far));
+    shell.update();
+    assert_eq!(drawn(), [8.0, 1.0, 0.0]);
+
+    shell.update();
+    assert_eq!(drawn(), [0.0; 0], "nothing changed");
 }
 
 #[composable]

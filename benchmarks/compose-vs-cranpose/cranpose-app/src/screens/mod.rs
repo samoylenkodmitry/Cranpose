@@ -1,4 +1,5 @@
 pub mod blurs;
+pub mod borders;
 pub mod charts;
 #[cfg(feature = "chat")]
 pub mod chat;

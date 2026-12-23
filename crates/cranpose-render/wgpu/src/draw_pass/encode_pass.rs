@@ -15,10 +15,12 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantBlend,
     lazy_resource::Pending,
+    mesh_fallback::MeshBlend,
     pipeline_compiler::CompileLane,
     render::{GlyphKind, GpuRenderer, ImageSlot, PassDepth, PassFrame, RunStage},
     retained_pass::RetainedChunk,
     run_store::RunDrawCall,
+    scene::RunDraw,
     shape_pipelines::PipelineDemand,
 };
 
@@ -144,7 +146,8 @@ impl GpuRenderer {
         }
         self.pipelines.ensure_run_pipelines(&mut prep.pipelines);
         if self.run_store.awaited_trig().is_some() {
-            self.pipelines.queue_mesh_stand_in(PassDepth::Off);
+            self.pipelines
+                .queue_mesh_stand_in(PassDepth::Off, MeshBlend::Paint);
         }
         let mut batches = prep.batches;
         scratch.arena_draws = prep.arena_draws;
@@ -233,6 +236,16 @@ impl GpuRenderer {
 
     pub(crate) fn pass_uses_depth(&self, segments: PassSegments<'_>) -> bool {
         matches!(self.pass_depth(segments).0, PassDepth::On)
+    }
+
+    // The depth a pass over `run` alone draws with.
+    pub(crate) fn run_pass_depth(&self, run: &RunDraw) -> PassDepth {
+        let occludes = || run.segment_records().any(|records| records.occluders);
+        if self.depth_gate.is_open() && occludes() {
+            PassDepth::On
+        } else {
+            PassDepth::Off
+        }
     }
 
     // The depth a pass over `segments` draws with, and the shape pipelines

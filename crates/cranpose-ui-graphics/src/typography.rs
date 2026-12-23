@@ -131,18 +131,26 @@ pub enum LineHeightTrim {
     None,
 }
 
-/// What a requested line height means when the font does not fit inside it.
+/// What a requested line height means when the font does not fit inside it,
+/// and which lines it is worked out for.
+///
+/// Every mode but [`PerLine`](Self::PerLine) works the line out for the fonts
+/// of the first line, and every line of the text takes that height and
+/// baseline: a later line in a taller font overlaps its neighbors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum LineHeightMode {
     /// The request wins and the glyphs overflow their box.
     #[default]
     Fixed,
-    /// The font's own extent is a floor. This is what Android does.
+    /// The extent of the first line's fonts is a floor.
     Minimum,
     /// The request on every line, as [`Fixed`](Self::Fixed) asks, but a trimmed
     /// paragraph edge gets no room back where the font needs more, so its
     /// glyphs may clip there.
     Tight,
+    /// Each line for itself, with the extent of its own fonts as a floor: for
+    /// text that mixes font sizes or scripts of different heights.
+    PerLine,
 }
 
 /// How a line of text sits inside the height it was given, and what a

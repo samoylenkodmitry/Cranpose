@@ -1,18 +1,17 @@
 use cranpose_core::{
-    Applier, MemoryApplier, NodeError, NodeId,
+    Applier, ApplierHandle, MemoryApplier, NodeError, NodeId,
     collections::map::{HashMap, HashSet},
 };
-use cranpose_foundation::SemanticsReach;
+use cranpose_foundation::{SemanticsReach, SemanticsSources};
 use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
     GeometryRect, LayoutNode, LayoutState, MeasuredNode, PlacedChildren, Point, SemanticsAction,
     SemanticsCallback, SemanticsConfiguration, SemanticsDetails, SemanticsNode, SemanticsPlacement,
     SemanticsRole, SemanticsTree, SemanticsWidgetRole, Size, SubcomposeLayoutNode,
-    layout_node_data::apply_parent_transform, modal_takes_space, role_from_modifier_slices,
-    top_modal_path,
+    borrowed_tree::BorrowedTree, layout_node_data::apply_parent_transform, modal_takes_space,
+    role_from_modifier_slices, top_modal_path,
 };
-use crate::modifier::collect_semantics_into;
 
 pub(super) struct SemanticsNodeHeader {
     pub(super) node_id: NodeId,
@@ -148,11 +147,12 @@ impl SemanticsTracking {
 /// children, and leaves every node's semantics dirty flags to the tree an
 /// update keeps.
 pub fn build_semantics_tree_from_applier(
-    applier: &mut MemoryApplier,
+    applier: &ApplierHandle<MemoryApplier>,
     root: NodeId,
 ) -> Result<Option<SemanticsTree>, NodeError> {
     let mut node = SemanticsNode::default();
-    let mut walk = SemanticsUpdate::new(applier, Walk::Fresh, Vec::new(), Vec::new());
+    let mut tree = BorrowedTree::of(applier);
+    let mut walk = SemanticsUpdate::new(&mut tree, Walk::Fresh, Vec::new(), Vec::new());
     Ok(walk
         .node(
             root,
@@ -165,13 +165,13 @@ pub fn build_semantics_tree_from_applier(
 }
 
 pub(super) fn build_semantics_tree_from_live_nodes(
-    applier: &mut MemoryApplier,
+    tree: &mut BorrowedTree<'_>,
     node_id: NodeId,
     node: &MeasuredNode,
 ) -> Result<SemanticsTree, NodeError> {
     let mut scratch = None;
     Ok(SemanticsTree::new(build_semantics_node_from_live_nodes(
-        applier,
+        tree,
         node_id,
         node,
         None,
@@ -182,79 +182,78 @@ pub(super) fn build_semantics_tree_from_live_nodes(
 
 #[inline(never)]
 fn build_semantics_node_from_live_nodes(
-    applier: &mut MemoryApplier,
+    tree: &mut BorrowedTree<'_>,
     node_id: NodeId,
     node: &MeasuredNode,
     origin: Option<Point>,
     parent_transform: Option<ProjectiveTransform>,
     scratch: &mut Option<SemanticsConfiguration>,
 ) -> Result<SemanticsNode, NodeError> {
-    let (role, has_config, bounds, child_frame, mut placement) = match applier
-        .with_node::<LayoutNode, _>(node_id, |layout| {
+    let (role, sources, bounds, child_frame, mut placement) =
+        match tree.with_node::<LayoutNode, _>(node_id, |layout| {
             layout.update_modifier_slices();
             let slices = layout.modifier_slices();
             let role = role_from_modifier_slices(&slices);
-            let has_config = collect_semantics_into(layout.modifier_chain().chain(), scratch);
             layout.clear_needs_semantics();
             let state = layout.layout_state();
             let (bounds, child_frame) =
                 transformed_semantics_frame(&state, origin, parent_transform, &slices);
             (
                 role,
-                has_config,
+                layout.semantics_sources(),
                 bounds,
                 child_frame,
                 SemanticsPlacement::of(&state),
             )
         }) {
-        Ok(data) => data,
-        Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
-            match applier.with_node::<SubcomposeLayoutNode, _>(node_id, |subcompose| {
-                subcompose.update_modifier_slices();
-                let slices = subcompose.modifier_slices_snapshot();
-                subcompose.clear_needs_semantics();
-                let state = subcompose.layout_state();
-                let (bounds, child_frame) =
-                    transformed_semantics_frame(&state, origin, parent_transform, &slices);
-                (
-                    SemanticsRole::Subcompose,
-                    subcompose.with_modifier_chain(|chain| {
-                        collect_semantics_into(chain.chain(), scratch)
-                    }),
-                    bounds,
-                    child_frame,
-                    SemanticsPlacement::of(&state),
-                )
-            }) {
-                Ok(data) => data,
-                Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
-                    let top_left = origin.unwrap_or_default();
-                    let reported =
-                        apply_parent_transform(top_left, Point::default(), parent_transform);
+            Ok(data) => data,
+            Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
+                match tree.with_node::<SubcomposeLayoutNode, _>(node_id, |subcompose| {
+                    subcompose.update_modifier_slices();
+                    let slices = subcompose.modifier_slices_snapshot();
+                    subcompose.clear_needs_semantics();
+                    let state = subcompose.layout_state();
+                    let (bounds, child_frame) =
+                        transformed_semantics_frame(&state, origin, parent_transform, &slices);
                     (
-                        SemanticsRole::Unknown,
-                        false,
-                        GeometryRect::from_origin_size(reported, node.size),
-                        ChildFrame {
-                            content_origin: top_left,
-                            transform: parent_transform,
-                            transformed: parent_transform != Some(ProjectiveTransform::identity()),
-                        },
-                        SemanticsPlacement::default(),
+                        SemanticsRole::Subcompose,
+                        subcompose.semantics_sources(),
+                        bounds,
+                        child_frame,
+                        SemanticsPlacement::of(&state),
                     )
+                }) {
+                    Ok(data) => data,
+                    Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
+                        let top_left = origin.unwrap_or_default();
+                        let reported =
+                            apply_parent_transform(top_left, Point::default(), parent_transform);
+                        (
+                            SemanticsRole::Unknown,
+                            SemanticsSources::default(),
+                            GeometryRect::from_origin_size(reported, node.size),
+                            ChildFrame {
+                                content_origin: top_left,
+                                transform: parent_transform,
+                                transformed: parent_transform
+                                    != Some(ProjectiveTransform::identity()),
+                            },
+                            SemanticsPlacement::default(),
+                        )
+                    }
+                    Err(err) => return Err(err),
                 }
-                Err(err) => return Err(err),
             }
-        }
-        Err(err) => return Err(err),
-    };
+            Err(err) => return Err(err),
+        };
 
+    let has_config = tree.report_into(&sources, scratch);
     let mut built = SemanticsNode::default();
     write_semantics_node_in_place(
         &mut built,
         SemanticsNodeHeader {
             node_id,
-            generation: applier.node_generation(node_id),
+            generation: tree.node_generation(node_id),
             role,
             keep_children: false,
             bounds,
@@ -262,11 +261,11 @@ fn build_semantics_node_from_live_nodes(
         if has_config { scratch.as_mut() } else { None },
     );
 
-    let placed = PlacedChildren::of(applier, node_id);
-    built.children.reserve(placed.len(applier));
-    placed.visit(applier, |applier, child_id, _, child| {
+    let placed = PlacedChildren::of(tree, node_id);
+    built.children.reserve(placed.len(tree));
+    placed.visit(tree, |tree, child_id, _, child| {
         built.children.push(build_semantics_node_from_live_nodes(
-            applier,
+            tree,
             child_id,
             child,
             Some(child_frame.content_origin),
@@ -296,7 +295,7 @@ fn build_semantics_node_from_live_nodes(
 /// bounds from where layout put it inside its parent, without being read
 /// again. `tree` is `None` afterwards when `root` is not placed.
 pub fn update_semantics_tree_from_applier(
-    applier: &mut MemoryApplier,
+    applier: &ApplierHandle<MemoryApplier>,
     root: NodeId,
     tree: &mut Option<SemanticsTree>,
 ) -> Result<(), NodeError> {
@@ -316,15 +315,16 @@ pub fn update_semantics_tree_from_applier(
     });
     let incremental =
         known && sync.is_some_and(|sync| sync.continuous && tracking.synced == Some(sync.epoch));
+    let mut borrowed = BorrowedTree::of(applier);
     let walk = if incremental {
-        tracking.mark_changed_paths(applier);
+        tracking.mark_changed_paths(&mut borrowed);
         Walk::Changed
     } else {
         Walk::Every
     };
     let live = std::mem::take(&mut tracking.live);
     let child_stack = std::mem::take(&mut tracking.child_stack);
-    let mut update = SemanticsUpdate::new(applier, walk, live, child_stack);
+    let mut update = SemanticsUpdate::new(&mut borrowed, walk, live, child_stack);
     if !update.node(
         root,
         None,
@@ -425,6 +425,7 @@ fn write_report(
     node.placement = SemanticsPlacement::of(state);
 }
 
+#[derive(Default)]
 struct ChildFrame {
     content_origin: Point,
     transform: Option<ProjectiveTransform>,
@@ -469,8 +470,8 @@ const SUBCOMPOSE_REACH: SemanticsReach = SemanticsReach {
     merges_live_state: true,
 };
 
-struct SemanticsUpdate<'a> {
-    applier: &'a mut MemoryApplier,
+struct SemanticsUpdate<'a, 'tree> {
+    tree: &'a mut BorrowedTree<'tree>,
     walk: Walk,
     child_stack: Vec<NodeId>,
     live: Vec<NodeId>,
@@ -486,18 +487,25 @@ struct VisitContext {
     same: bool,
 }
 
+// What a visit reads of a node while it borrows the tree. The node's
+// semantics come from closures of the app, which run after the borrow. The
+// read writes it in place: it is large, and each move of it copies it.
+#[derive(Default)]
 struct VisitedNode {
-    merged: Option<(SemanticsRole, bool)>,
-    reach: SemanticsReach,
+    // `None` for a node that keeps what it reported last.
+    role: Option<SemanticsRole>,
+    // `None` while `sources` have to say.
+    reach: Option<SemanticsReach>,
+    sources: SemanticsSources,
     state: LayoutState,
     bounds: GeometryRect,
     child_frame: ChildFrame,
-    track_live: bool,
+    has_live_layer: bool,
 }
 
-impl<'a> SemanticsUpdate<'a> {
+impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
     fn new(
-        applier: &'a mut MemoryApplier,
+        tree: &'a mut BorrowedTree<'tree>,
         walk: Walk,
         mut live: Vec<NodeId>,
         mut child_stack: Vec<NodeId>,
@@ -505,7 +513,7 @@ impl<'a> SemanticsUpdate<'a> {
         live.clear();
         child_stack.clear();
         Self {
-            applier,
+            tree,
             walk,
             child_stack,
             live,
@@ -522,7 +530,7 @@ impl<'a> SemanticsUpdate<'a> {
         node: &mut SemanticsNode,
         known: bool,
     ) -> Result<bool, NodeError> {
-        let generation = self.applier.node_generation(node_id);
+        let generation = self.tree.node_generation(node_id);
         let same = known && node.node_generation == generation;
         let first_child = self.child_stack.len();
         let ctx = VisitContext {
@@ -551,143 +559,121 @@ impl<'a> SemanticsUpdate<'a> {
         ctx: &VisitContext,
         node: &mut SemanticsNode,
     ) -> Result<Option<ChildFrame>, NodeError> {
-        match self.visit_layout(ctx, node) {
-            Ok(visit) => return Ok(visit),
-            Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {}
+        let mut visited = VisitedNode::default();
+        let read = match self.read_layout(ctx, &mut visited) {
+            Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
+                self.read_subcompose(ctx, &mut visited)
+            }
+            read => read,
+        };
+        match read {
+            Ok(true) => {}
+            Ok(false) | Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
+                return Ok(None);
+            }
             Err(err) => return Err(err),
         }
-        match self.visit_subcompose(ctx, node) {
-            Ok(visit) => Ok(visit),
-            Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => Ok(None),
-            Err(err) => Err(err),
+        let sources = &visited.sources;
+        let reach = match visited.reach {
+            Some(known) => known,
+            None => self.tree.ask_reach(ctx.node_id, sources),
+        };
+        let merged = visited
+            .role
+            .map(|role| (role, self.tree.report_into(sources, &mut self.scratch)));
+        write_report(
+            node,
+            SemanticsReport {
+                node_id: ctx.node_id,
+                generation: ctx.generation,
+                same: ctx.same,
+                merged,
+                reach,
+                state: &visited.state,
+                bounds: visited.bounds,
+            },
+            &mut self.scratch,
+        );
+        if reach.merges_live_state || visited.has_live_layer {
+            self.live.push(ctx.node_id);
         }
+        Ok(Some(visited.child_frame))
     }
 
-    fn visit_typed<T: cranpose_core::Node + 'static>(
+    // Reads a layout node into `visited`. Answers whether the node is placed.
+    fn read_layout(
         &mut self,
         ctx: &VisitContext,
-        node: &mut SemanticsNode,
-        read: impl FnOnce(&mut T, &mut Option<SemanticsConfiguration>) -> Option<VisitedNode>,
-        push_children: impl FnOnce(&T, &mut Vec<NodeId>),
-    ) -> Result<Option<ChildFrame>, NodeError> {
+        visited: &mut VisitedNode,
+    ) -> Result<bool, NodeError> {
+        let fresh = self.walk == Walk::Fresh;
         let child_stack = &mut self.child_stack;
-        let live = &mut self.live;
-        let scratch = &mut self.scratch;
-        self.applier.with_node::<T, _>(ctx.node_id, |target| {
-            let visited = read(target, scratch)?;
-            write_report(
-                node,
-                SemanticsReport {
-                    node_id: ctx.node_id,
-                    generation: ctx.generation,
-                    same: ctx.same,
-                    merged: visited.merged,
-                    reach: visited.reach,
-                    state: &visited.state,
-                    bounds: visited.bounds,
-                },
-                scratch,
-            );
-            if visited.track_live {
-                live.push(ctx.node_id);
+        self.tree.with_node::<LayoutNode, _>(ctx.node_id, |layout| {
+            let state = layout.layout_state();
+            if !state.is_placed() {
+                return false;
             }
-            push_children(target, child_stack);
-            Some(visited.child_frame)
+            let reach = if fresh {
+                Some(SemanticsReach::default())
+            } else {
+                layout.known_semantics_reach()
+            };
+            layout.update_modifier_slices();
+            let slices = layout.modifier_slices();
+            (visited.bounds, visited.child_frame) =
+                transformed_semantics_frame(&state, ctx.origin, ctx.parent_transform, &slices);
+            let keeps_report = !fresh
+                && ctx.same
+                && !layout.semantics_changed()
+                && reach.is_some_and(|reach| !reach.merges_live_state);
+            if !keeps_report {
+                visited.role = Some(role_from_modifier_slices(&slices));
+                visited.sources = layout.semantics_sources();
+            }
+            visited.has_live_layer = slices.has_live_graphics_layer();
+            if !fresh {
+                layout.clear_needs_semantics();
+            }
+            layout.children.extend_into(child_stack);
+            visited.reach = reach;
+            visited.state = state;
+            true
         })
     }
 
-    fn visit_layout(
+    // As `read_layout`, for a subcompose node.
+    fn read_subcompose(
         &mut self,
         ctx: &VisitContext,
-        node: &mut SemanticsNode,
-    ) -> Result<Option<ChildFrame>, NodeError> {
+        visited: &mut VisitedNode,
+    ) -> Result<bool, NodeError> {
         let fresh = self.walk == Walk::Fresh;
-        self.visit_typed::<LayoutNode>(
-            ctx,
-            node,
-            |layout, scratch| {
-                let state = layout.layout_state();
-                if !state.is_placed() {
-                    return None;
-                }
-                let reach = if fresh {
-                    SemanticsReach::default()
-                } else {
-                    layout.semantics_reach()
-                };
-                layout.update_modifier_slices();
-                let slices = layout.modifier_slices();
-                let (bounds, child_frame) =
-                    transformed_semantics_frame(&state, ctx.origin, ctx.parent_transform, &slices);
-                let keep =
-                    !fresh && ctx.same && !layout.semantics_changed() && !reach.merges_live_state;
-                let merged = (!keep).then(|| {
-                    (
-                        role_from_modifier_slices(&slices),
-                        collect_semantics_into(layout.modifier_chain().chain(), scratch),
-                    )
-                });
-                if !fresh {
-                    layout.clear_needs_semantics();
-                }
-                Some(VisitedNode {
-                    merged,
-                    reach,
-                    state,
-                    bounds,
-                    child_frame,
-                    track_live: reach.merges_live_state || slices.has_live_graphics_layer(),
-                })
-            },
-            |layout, child_stack| layout.children.extend_into(child_stack),
-        )
-    }
-
-    fn visit_subcompose(
-        &mut self,
-        ctx: &VisitContext,
-        node: &mut SemanticsNode,
-    ) -> Result<Option<ChildFrame>, NodeError> {
-        let fresh = self.walk == Walk::Fresh;
-        self.visit_typed::<SubcomposeLayoutNode>(
-            ctx,
-            node,
-            |subcompose, scratch| {
+        let child_stack = &mut self.child_stack;
+        self.tree
+            .with_node::<SubcomposeLayoutNode, _>(ctx.node_id, |subcompose| {
                 let state = subcompose.layout_state();
                 if !state.is_placed() {
-                    return None;
+                    return false;
                 }
                 subcompose.update_modifier_slices();
                 let slices = subcompose.modifier_slices_snapshot();
-                let (bounds, child_frame) =
+                (visited.bounds, visited.child_frame) =
                     transformed_semantics_frame(&state, ctx.origin, ctx.parent_transform, &slices);
-                let merged = Some((
-                    SemanticsRole::Subcompose,
-                    subcompose.with_modifier_chain(|chain| {
-                        collect_semantics_into(chain.chain(), scratch)
-                    }),
-                ));
                 if !fresh {
                     subcompose.clear_needs_semantics();
                 }
-                Some(VisitedNode {
-                    merged,
-                    reach: SUBCOMPOSE_REACH,
-                    state,
-                    bounds,
-                    child_frame,
-                    track_live: !fresh,
-                })
-            },
-            |subcompose, child_stack| {
                 subcompose.with_active_children(|children| child_stack.extend_from_slice(children));
-            },
-        )
+                visited.role = Some(SemanticsRole::Subcompose);
+                visited.reach = Some(SUBCOMPOSE_REACH);
+                visited.sources = subcompose.semantics_sources();
+                visited.state = state;
+                true
+            })
     }
 
     fn peek(&mut self, child_id: NodeId) -> Result<Peek, NodeError> {
         let changed_only = self.walk == Walk::Changed;
-        match self.applier.with_node::<LayoutNode, _>(child_id, |layout| {
+        match self.tree.with_node::<LayoutNode, _>(child_id, |layout| {
             if layout.is_window_root() {
                 Peek::Skip
             } else if changed_only && !layout.needs_semantics() {

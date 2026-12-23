@@ -43,8 +43,10 @@ pub(crate) fn place_runs(
         });
         x += piece.width;
     }
-    for run in &mut out[first..] {
-        run.x -= visible_left.unwrap_or(0.0);
+    if let Some(left) = visible_left.filter(|&left| left != 0.0) {
+        for run in &mut out[first..] {
+            run.x -= left;
+        }
     }
     (first..out.len(), width)
 }

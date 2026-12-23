@@ -7,6 +7,9 @@ pub enum CompileHoldPoint {
     Build,
     /// Inside the fold of a shader stage, which other builds may wait for.
     Fold,
+    /// After a build counts as done, before the scene that waits for it may
+    /// draw with it.
+    Landing,
     /// Before the build of a shape pipeline.
     Shape,
 }
@@ -39,6 +42,7 @@ impl Gate {
 
 static BUILDS: Gate = Gate::new();
 static FOLDS: Gate = Gate::new();
+static LANDINGS: Gate = Gate::new();
 static SHAPES: Gate = Gate::new();
 
 impl CompileHoldPoint {
@@ -46,6 +50,7 @@ impl CompileHoldPoint {
         match self {
             Self::Build => &BUILDS,
             Self::Fold => &FOLDS,
+            Self::Landing => &LANDINGS,
             Self::Shape => &SHAPES,
         }
     }

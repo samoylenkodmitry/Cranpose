@@ -8,6 +8,7 @@ class NativeSliderMotionTests: ReferenceUITests {
     var scheme: String { "light" }
     var captureMaterial: Bool { false }
     var opticalProbe: String? { nil }
+    var settledToggle: [String] { ["1", "on"] }
     var positions: [CGFloat] { [201, 280, 122, 280] }
     var offsets: [NSNumber] { [0, 0.6, 0.9, 1.5, 1.8, 2.6] }
 
@@ -50,7 +51,7 @@ class NativeSliderMotionTests: ReferenceUITests {
         capture("control-motion-released", app: app)
         if component == "toggle" {
             let enabled = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Enabled")).firstMatch
-            XCTAssertTrue(eventually(enabled, NSPredicate(format: "value IN %@", ["1", "on"])))
+            XCTAssertTrue(eventually(enabled, NSPredicate(format: "value IN %@", settledToggle)))
         } else if component == "segmented" {
             XCTAssertTrue(eventually(app.buttons["Saved"], NSPredicate(format: "isSelected == true")))
         }
@@ -189,6 +190,11 @@ class NativeSliderMotionTests: ReferenceUITests {
 @MainActor class NativeToggleTapMotionTests: NativeToggleMotionTests {
     override var positions: [CGFloat] { [190, 191, 190, 190] }
     override var offsets: [NSNumber] { [0, 0.02, 0.04, 0.06, 0.08, 0.1] }
+}
+
+@MainActor final class NativeToggleKeptMotionTests: NativeToggleTapMotionTests {
+    override var initialValue: String { "kept" }
+    override var settledToggle: [String] { ["0", "off"] }
 }
 
 @MainActor final class CranposeToggleTapMotionTests: NativeToggleTapMotionTests {

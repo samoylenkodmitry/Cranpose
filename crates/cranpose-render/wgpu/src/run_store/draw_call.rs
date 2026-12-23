@@ -1,6 +1,6 @@
 use cranpose_ui_graphics::{RecordSegment, band_class_segments, strip_indices};
 
-use super::{ArcTrigFill, RunBufferMode, active_fill, occlusion_cut, segment_holds_arcs};
+use super::{ArcTrigFill, RunBufferMode, active_fill, record_frame, segment_holds_arcs};
 use crate::{render::ShapePipelineKey, shape_pipelines::DemandedPaint};
 
 pub(super) const JOINED_PLAIN_RECORDS: u32 = 16;
@@ -100,7 +100,7 @@ impl RunDrawCall {
     #[cold]
     #[inline(never)]
     fn absorb_joined(&mut self, segment: &DrawnSegment) -> bool {
-        if !occlusion_cut::joins(self.band_class, segment.band_class)
+        if !record_frame::joins(self.band_class, segment.band_class)
             || self.records.end != segment.records.start
             || self.arc_trig != segment.arc_trig
         {

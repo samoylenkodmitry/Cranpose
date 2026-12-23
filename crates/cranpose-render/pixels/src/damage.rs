@@ -232,10 +232,10 @@ fn same_image(old: &ImageDraw, new: &ImageDraw) -> bool {
         clip,
         blend_mode,
         src_rect,
-        transform,
+        place,
     } = old;
     *rect == new.rect
-        && *transform == new.transform
+        && *place == new.place
         && *snap_anchor == new.snap_anchor
         && *image == new.image
         && *alpha == new.alpha

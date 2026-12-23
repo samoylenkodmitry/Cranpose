@@ -242,7 +242,7 @@ fn paint_glyphs<'a>(
             }
             return;
         }
-        let Some(mask) = cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster) else {
+        let Some(mask) = cache.mask_of(glyph.key, glyph.typeface) else {
             return;
         };
         let placed = PlacedMask::at(mask, x, y);
