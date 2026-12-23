@@ -187,7 +187,7 @@ impl GpuRenderer {
                 pipeline.build_ahead(
                     &self.pipelines.recorder,
                     self.pipelines.adapter_backend,
-                    job(),
+                    job,
                 );
             }
         });
@@ -265,8 +265,8 @@ impl super::RendererPipelines {
     }
 
     // Arms the landing barrier once the frame has collected every compiling
-    // pipeline it stood in for, so all of them swap in together at one frame
-    // boundary instead of triggering partial intermediate frames.
+    // pipeline it stood in for, so one frame follows all of them instead of
+    // one for each, and what the frame left out appears together.
     pub(super) fn arm_awaited_landing(
         &self,
         effects: &crate::effect_renderer::EffectRenderer,
@@ -277,6 +277,13 @@ impl super::RendererPipelines {
             let mut deps = Vec::new();
             self.stand_ins.extend_frame_pending(&mut deps);
             effects.extend_all_skipped_pending(&mut deps);
+            if deps.iter().any(PendingPipeline::hides_frame) {
+                // The window shows its background until the output conversion
+                // lands, so nothing on it can change piece by piece: the
+                // frame does not wait for the rest of its batch.
+                landing.await_since(self.built_at_frame_start);
+                return;
+            }
             let had_deferred = deps.iter().any(PendingPipeline::is_deferred_fill);
             deps.retain(|dep| !dep.is_deferred_fill() && !dep.is_any_landing());
             if !deps.is_empty() {

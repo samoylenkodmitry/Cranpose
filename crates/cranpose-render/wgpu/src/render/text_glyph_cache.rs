@@ -29,8 +29,6 @@ use crate::{
     scene::TextDraw,
 };
 
-pub(super) const MAX_TEXT_IMAGE_CACHE_ITEMS: usize = 1024;
-
 pub(super) const MAX_TEXT_GLYPH_MASK_CACHE_ITEMS: usize = 8192;
 
 // The coverage bytes they hold: every pixel of a 4K screen. All 8192 masks of
@@ -75,13 +73,6 @@ pub(super) const RETAINED_TEXT_GLYPH_RUN_MIN_QUADS: usize = 64;
 
 fn text_atlas_fallback_diag_enabled() -> bool {
     cranpose_core::DIAGNOSTICS.text_atlas_fallback_diag.is_set()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct TextImageCacheKey(pub(super) u64);
-
-pub(super) struct CachedTextImage {
-    pub(super) image: ImageBitmap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -786,15 +777,24 @@ pub(super) fn collected_fits_u16(glyphs: &[AtlasGlyph]) -> bool {
         .all(|glyph| u16::try_from(glyph.width).is_ok() && u16::try_from(glyph.height).is_ok())
 }
 
+// The part of `text_draw`'s raster rect to rasterize: its glyphs' reach. Of a
+// static text larger than `viewport` it is the part that `clip` shows, its
+// glyphs outside skipped. A smaller one takes one image for as long as it
+// scrolls over the edge of the clip.
 pub(super) fn text_image_raster_rect(
     text_draw: &TextDraw,
     raster_rect: Rect,
     clip: Option<Rect>,
+    viewport: ViewportUniformParams,
     root_scale: f32,
 ) -> Rect {
     let raster_rect = text_draw.glyph_reach(raster_rect, text_draw.scale() * root_scale);
+    let (width, height) = (viewport.width as f32, viewport.height as f32);
+    let longest = width.max(height);
+    let fits = raster_rect.width.max(raster_rect.height) <= longest
+        && raster_rect.width * raster_rect.height <= width * height;
     match clip {
-        Some(clip) if text_draw.static_motion() => {
+        Some(clip) if text_draw.static_motion() && !fits => {
             let device_clip = Rect {
                 x: (clip.x * root_scale).floor(),
                 y: (clip.y * root_scale).floor(),

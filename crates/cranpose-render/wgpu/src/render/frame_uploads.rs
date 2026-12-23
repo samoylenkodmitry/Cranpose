@@ -3,9 +3,9 @@ use std::rc::Rc;
 #[cfg(target_arch = "wasm32")]
 use super::frame_submit::SubmitScopeGuard;
 use super::{
-    FrameOutput, FrameSubmit, GpuRenderer, ImageTextures, OutputMode, OutputStep,
-    RendererPipelines, damage_plan::FrameDamagePlan, text_resources::TextResources, timed_stage_ms,
-    timed_stage_start,
+    FrameOutput, FrameSubmit, GpuRenderer, ImageTextures, OutputMode, RendererPipelines,
+    damage_plan::FrameDamagePlan, frame_root::OutputStep, text_resources::TextResources,
+    timed_stage_ms, timed_stage_start,
 };
 use crate::{
     frame::{FrameExecutor, Repaint, StandInMark},
@@ -14,6 +14,8 @@ use crate::{
     glyph_run_arena::GlyphRunArena,
     gpu_stats::FrameStats,
     offscreen::OffscreenTarget,
+    output_conversion::encode_conversion,
+    pending_pipelines::{PendingKind, PendingPipeline},
     retained_pass::FrameScope,
     scenes::SceneView,
 };
@@ -576,19 +578,28 @@ impl GpuRenderer {
                 bind_group,
                 mode,
             } => {
-                match mode {
-                    OutputMode::Display => &self.output_converter,
-                    OutputMode::Screenshot => &self.screenshot_converter,
-                }
-                .encode(
-                    &self.device,
-                    recorder,
-                    output_view,
-                    bind_group,
-                    self.pipelines.adapter_backend,
-                    &self.pipelines.recorder,
-                );
+                let pipeline = match mode {
+                    OutputMode::Display => {
+                        self.output_converter.for_frame(&self.pipelines.recorder)
+                    }
+                    OutputMode::Screenshot => self
+                        .screenshot_converter
+                        .for_capture(&self.pipelines.recorder),
+                };
+                encode_conversion(recorder, output_view, bind_group, pipeline);
                 recorder.record_pass();
+            }
+            OutputStep::Background { view, color } => {
+                drop(recorder.begin_color_pass(
+                    "Output Background Pass",
+                    view,
+                    wgpu::LoadOp::Clear(color),
+                ));
+                recorder.record_pass();
+                self.pipelines.note_placeholder(
+                    &self.frame_stats,
+                    PendingPipeline::fixed(self.output_converter.pipeline(), PendingKind::Output),
+                );
             }
             OutputStep::Copy { from, to } => {
                 recorder.copy_texture_region(TextureRegionCopy {

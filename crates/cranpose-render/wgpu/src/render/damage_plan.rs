@@ -3,7 +3,10 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use super::{FrameOutput, FrameRoot, GpuRenderer, OutputMode, surface_is_direct_root};
+use super::{
+    GpuRenderer, OutputMode,
+    frame_root::{FrameRoot, IntoImage},
+};
 use crate::{
     frame::{
         ClearedImages, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, Held,
@@ -12,7 +15,6 @@ use crate::{
     },
     frame_packet::{CancelReason, FramePacket, HeldWindow, RenderReturns},
     gpu_stats::{FrameDamage, FrameStats},
-    offscreen::OffscreenTarget,
     target_state::{DrawnKind, TargetDrawn},
 };
 
@@ -101,14 +103,19 @@ impl PresentDamage {
                 let damage =
                     self.swapchain
                         .presented_damage(frame, &self.frame_damages, &mut self.pool);
-                if !(self.swapchain.holds_none(image) && self.swapchain.may_hand_out_unknown()) {
+                // A texture drawn into frame after frame is the only image:
+                // no other one ever needs a copy of the frame.
+                let alone = image.images == 1;
+                if alone
+                    || !(self.swapchain.holds_none(image) && self.swapchain.may_hand_out_unknown())
+                {
                     let over = self.swapchain.changed_since(
                         image,
                         frame,
                         &self.frame_damages,
                         &mut self.pool,
                     );
-                    if !catches_up(&over, frame) {
+                    if alone || !catches_up(&over, frame) {
                         return Some(
                             FrameDamagePlan::new(damage, Keeper::Image(image), held)
                                 .over(over, &mut self.pool),
@@ -408,72 +415,6 @@ pub(crate) enum ShowsResult {
     reason = "the window frame plan in damage_plan"
 )]
 impl GpuRenderer {
-    // Where the frame of `packet` renders, into `image` of the surface of
-    // `surface_epoch`: straight into an image that can take it, unless the
-    // image's pixels may not be known to the renderer and the composition
-    // target keeps the frame for it; else into the composition target.
-    pub(super) fn frame_root(
-        &mut self,
-        output: FrameOutput<'_>,
-        viewport: (u32, u32),
-        packet: &FramePacket,
-        surface_epoch: u64,
-    ) -> FrameRoot {
-        if let ImageContent::Numbered(_) = output.image {
-            self.damage
-                .swapchain
-                .begin(surface_epoch, &mut self.damage.pool);
-        }
-        if let (OutputMode::Display, Some(view), Some(texture)) =
-            (output.mode, output.view, output.texture)
-            && surface_is_direct_root(
-                view,
-                self.pipelines.composition_format,
-                viewport,
-                packet.reads_page(),
-            )
-        {
-            let image = Rc::new(OffscreenTarget::from_surface(texture.clone(), view.clone()));
-            if self.damage.cleared.copied {
-                if self.copy_serves(output.image) {
-                    return FrameRoot::Composition {
-                        composition: self.take_composition_target(viewport.0, viewport.1),
-                        cleared: Some(image),
-                    };
-                }
-                // Every image of the swapchain holds a frame it follows:
-                // frames draw straight into their images again.
-                if matches!(output.image, ImageContent::Numbered(_)) {
-                    self.release_kept_copy();
-                }
-            }
-            return FrameRoot::Surface { image, keep: None };
-        }
-        FrameRoot::Composition {
-            composition: self.take_composition_target(viewport.0.max(1), viewport.1.max(1)),
-            cleared: None,
-        }
-    }
-
-    // Whether a frame into an image of `content` takes the frame from the
-    // composition target's copy while the target keeps one: an image that
-    // comes cleared, or any image of a swapchain that may still hand out
-    // one holding no frame, so the copy stays the frame presented last.
-    fn copy_serves(&self, content: ImageContent) -> bool {
-        match content {
-            ImageContent::Cleared => true,
-            ImageContent::Numbered(_) => {
-                self.damage.swapchain.may_hand_out_unknown()
-                    || self
-                        .damage
-                        .cleared
-                        .catch_up_from
-                        .is_some_and(|frame| self.damage.swapchain.holds_frame_before(frame))
-            }
-            ImageContent::Untracked => false,
-        }
-    }
-
     // What `packet` changes against the frame `frame_root` kept: a frame
     // displayed through the composition target, or into a swapchain `image`
     // that holds an earlier frame, draws only that, while a screenshot is
@@ -520,7 +461,7 @@ impl GpuRenderer {
             }
             FrameRoot::Composition {
                 composition,
-                cleared: Some(cleared),
+                into_image: IntoImage::CopiedIntoCleared(cleared),
             } => {
                 let damage = self.damage.cleared.copied_damage(
                     &self.damage.frame_damages,

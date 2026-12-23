@@ -24,7 +24,7 @@ pub(crate) fn build_pipeline_logged<T>(tag: impl Display, build: impl FnOnce() -
         std::thread::current().name().unwrap_or("unnamed thread"),
     );
     crate::thread_state::with(|state| {
-        if state.off_frame_builds.get() {
+        if state.off_frame_builds.get() || state.capture_builds.get() {
             PIPELINES_CREATED_OFF_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         } else {
             PIPELINES_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -98,13 +98,23 @@ pub(crate) fn mark_thread_off_frame() {
     crate::thread_state::with(|state| state.off_frame_builds.set(true));
 }
 
+// Runs `build`, whose pipeline a capture needs beside those of its frame. A
+// capture blocks until its pixels are read, so no frame waits for the build.
+pub(crate) fn build_for_capture<T>(build: impl FnOnce() -> T) -> T {
+    crate::thread_state::with(|state| state.capture_builds.set(true));
+    let built = build();
+    crate::thread_state::with(|state| state.capture_builds.set(false));
+    built
+}
+
 /// The pipelines this process has built on a thread that draws, since it started. A count
 /// that grows during an interaction names a shader compile a frame waited for.
 pub fn pipelines_created() -> u64 {
     PIPELINES_CREATED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Pipelines built away from every frame, on the compiler thread.
+/// Pipelines built away from every frame: on the compiler thread, or ahead of
+/// a captured frame for the capture alone.
 pub fn pipelines_created_off_frame() -> u64 {
     PIPELINES_CREATED_OFF_FRAME.load(std::sync::atomic::Ordering::Relaxed)
 }

@@ -4,6 +4,8 @@ use crate::frame_graph::fence_profile::Profile;
 
 pub(crate) struct WgpuThreadState {
     pub(crate) off_frame_builds: Cell<bool>,
+    // Whether the thread builds for a capture, ahead of the captured frame.
+    pub(crate) capture_builds: Cell<bool>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) background_frame: Cell<bool>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -21,6 +23,7 @@ impl WgpuThreadState {
     const fn new() -> Self {
         Self {
             off_frame_builds: Cell::new(false),
+            capture_builds: Cell::new(false),
             #[cfg(not(target_arch = "wasm32"))]
             background_frame: Cell::new(false),
             #[cfg(not(target_arch = "wasm32"))]
