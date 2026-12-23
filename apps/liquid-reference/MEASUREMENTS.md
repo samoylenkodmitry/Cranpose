@@ -581,23 +581,36 @@ The rest: native's menu glass picks up the lifted tile's blue along its top edge
 - Under a navigation bar or a custom bar (`UIScrollEdgeElementContainerInteraction`) the effect grows to the bar's bottom edge, 116, 106 and 162 points, in either style. It frosts as the hard style does and blurs less over its lower third: the sigma falls to 5.0 to 5.5 points and the 3 point stripes show through at 20%.
 - No variant draws a bottom effect, neither under the home indicator nor under the toolbar. With the toolbar shown, a drag turns the top effect into the frost, with a sigma of 7.0 points in light and 6.5 in dark, and it stays so over the 7 seconds captured.
 
-## Liquid scroll edge effect, 2026-11-18
+## Liquid scroll edge effect, 2026-12-23
 
-`LiquidScrollEdgeEffect` draws both styles over the content under it. The soft style blurs through `GradientBlurLevels::SharpAndHalf`, a gradient blur whose renderer blurs only the wide and the half level and whose rows under half the radius blend the sharp content with the half level, as native's do. Its `GradientBlurProfile` holds the start radius over the outer quarter and eases to nothing at the inner edge. In dark a gradient of black follows native's dim. The hard style is a backdrop blur under the measured tint and the one pixel line.
+`LiquidScrollEdgeEffect` draws three styles over the content under it. The soft style blurs through `GradientBlurLevels::SharpAndHalf`, a gradient blur whose renderer blurs only the wide and the half level and whose rows under half the radius blend the sharp content with the half level. Its `GradientBlurProfile` holds the start radius over the outer quarter and eases to nothing at the inner edge. In dark a gradient of black follows native's dim. The hard style is a backdrop blur under the measured tint and the one pixel line. The bar style is the hard frost through `GradientBlurLevels::SharpAndWide`, which blurs the wide level alone. From 60% of the bar's height on it lets a growing share of the sharp content through, up to 16% at the line. `LiquidNavBar` draws the bar style once its content scrolls.
 
-Mean RGB difference against native, x 0–402 by y 0–170 points, without the status bar's clock and icons (the twin's icons stayed dark in dark mode then):
+Mean RGB difference against native on iOS 27.2, x 0 to 402 by y 0 to 170 points without the status bar's clock and icons, for the bottom bar y 700 to 874 without the home indicator. The twin rendered at 3x with a density of 3:
 
 | Variant | Light | Dark |
 | --- | --- | --- |
-| At rest | 0.011 | 0.007 |
-| Automatic, under the status bar | 1.974 | 1.349 |
-| Hard, under the status bar | 1.153 | 0.663 |
-| With the toolbar | 1.974 | 1.349 |
-| Hard, to a navigation bar's bottom | 3.128 | 2.382 |
-| Hard, to a 44 point bar's bottom | 2.709 | 1.612 |
-| Hard, to a 100 point bar's bottom | 3.937 | 2.715 |
+| At rest | 0.015 | 0.000 |
+| Automatic, under the status bar | 1.303 | 1.074 |
+| Hard, under the status bar | 0.733 | 0.513 |
+| Navigation bar, 116 points, in both styles | 2.992 | 2.366 |
+| Custom bar, 106 points | 2.225 | 1.597 |
+| Custom bar, 162 points | 3.941 | 3.030 |
+| Custom bar at the bottom, 78 points | 1.770 | not captured |
 
-The bar variants stand the hard style in for the bar's own look, whose lower third blurs less, and the twin draws no navigation bar title. The soft style's remaining difference sits in the 3 point stripes, which native's kernel blurs with longer tails across the columns.
+The twin draws no title in the navigation bar case. Its hard style reads a sigma of 6.36 points in light and 5.68 in dark against native's 6.35 and 5.80. Close to the lower edge of the 116 point bar the 12 point stripes read a sigma of 5.38 against native's 5.19, at that of the 162 point bar 5.41 against 5.44.
+
+The share of sharp content that fits native best differs between the bars, by least squares over each row:
+
+| Share of the bar's height | 0.70 | 0.75 | 0.80 | 0.85 | 0.90 | 0.95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 116 points, light | 0.035 | 0.069 | 0.108 | 0.154 | 0.185 | 0.204 |
+| 106 points, light | 0.022 | 0.035 | 0.065 | 0.100 | 0.130 | 0.152 |
+| 162 points, light | 0.005 | 0.013 | 0.023 | 0.054 | 0.089 | 0.111 |
+| 78 points at the bottom, light | 0.074 | 0.092 | 0.107 | 0.119 | 0.129 | 0.136 |
+
+The shares in dark lie 0 to 0.03 above these. The bar style takes their middle. Without that share, the bars differ by 0 to 0.25 more over the rows below the status bar.
+
+The remaining difference is the shape of the blur, in every style. Native's frost over the stripes is no single Gaussian: beside a narrow blur of a sigma of 3.5 to 5 points it holds a wide one of about 30, and it reads lighter in light and darker in dark than their sum. The pane of the Liquid glass has these parts too. A least squares fit of that model to native's rows leaves 1.5 levels in light and 0.35 in dark for the hard frost, where one Gaussian leaves 5.3 and 3.2. Issue #2393 holds that fit. The simulator drew these pictures, and a phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
 
 ## Sheet, refresh and date picker, native, 2026-11-18
 
@@ -620,9 +633,9 @@ The bar variants stand the hard style in for the bar's own look, whose lower thi
 
 ## Liquid list rows, 2026-12-23
 
-`LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand one pixel (0.33 points) below native's. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.32 (light) and 0.33 (dark) over y 180 to 600, all of it on the edges of the labels.
+`LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand on native's rows, one pixel (0.33 points) further left. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.15 (light) and 0.17 (dark) over y 180 to 600, all of it on the edges of the labels.
 
-The grouped cases differ by 2.5 to 2.9 (light) and 1.0 to 1.1 (dark) over the same region, for the surface of `LiquidListSection`: it is a glass card with a shadow and corners of 20 points, where native's is flat, white or (28, 28, 30), with corners of about 26.
+The grouped cases differ by 2.4 to 2.8 (light) and 0.9 to 1.0 (dark) over the same region, for the surface of `LiquidListSection`: it is a glass card with a shadow and corners of 20 points, where native's is flat, white or (28, 28, 30), with corners of about 26.
 
 ## Scroll edge effect on iOS 27.2, 2026-12-23
 
@@ -633,7 +646,7 @@ The same cases on iOS 27.2 read as on 27.0, but for two:
 
 ## Liquid refresh, 2026-11-18
 
-`LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case differs by 0.75 (light) and 0.77 (dark) with the rows below: the spinner's phase and the edges of the labels remain.
+`LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case differs by 0.46 (light) and 0.51 (dark) with the rows below: the spinner's phase and the edges of the labels remain.
 
 ## Liquid sheet, 2026-12-23
 

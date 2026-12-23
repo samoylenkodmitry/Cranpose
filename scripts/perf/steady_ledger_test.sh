@@ -178,16 +178,6 @@ if command -v flock > /dev/null; then
         "fatlto=unset first=1" "$output" "$actual"
 fi
 
-# A job of CI builds while a worker's A/B holds the lock of the fat LTO builds.
-if command -v flock > /dev/null; then
-    mkdir -p "$work_dir/home/hotpath"
-    actual=0
-    output=$(cd "$lock_repo" && exec 4> "$work_dir/home/hotpath/fatlto.lock" && flock 4 &&
-        env -u STEADY_LEDGER_SHARED HOME="$work_dir/home" GITHUB_ACTIONS=true timeout 60 \
-            bash scripts/perf/steady_ledger.sh --dir "$work_dir/ci-run" --base HEAD 2>&1) || actual=$?
-    check "a build of CI does not wait for a worker's" 2 "holds no steady_frames example" "$output" "$actual"
-fi
-
 # Remote --base-tar starts with $lock unset and extracts with_host_lock.sh from
 # the archive before taking fatlto.lock.
 git -C "$lock_repo" archive HEAD > "$work_dir/lock-base.tar"

@@ -21,8 +21,7 @@ set -euo pipefail
 readonly WARMUP_FRAMES=4
 readonly COUNTED_FRAMES=200
 readonly MODES=(uncached cached-layer retained-chunk segment-mix)
-# The directory of steady_ledger.sh, for its lock of the fat LTO builds.
-readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath${GITHUB_ACTIONS:+/ci}}"
+readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 
 tools="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$tools/../.." && pwd)"
