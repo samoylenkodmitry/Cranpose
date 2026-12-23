@@ -132,7 +132,10 @@ fn launch(case: Case, graph: &LayerNode) -> (Vec<u8>, Vec<u8>, usize) {
     drop(hold);
 
     for frames in 1..=8 {
-        assert!(renderer.wait_for_background_pipelines(Duration::from_secs(30)));
+        assert!(
+            renderer.wait_for_background_pipelines(Duration::from_secs(30)),
+            "{case:?}: the pipelines never landed"
+        );
         let landed = support::capture_graph(&mut renderer, graph, SIZE, SIZE).pixels;
         if !renderer.awaits_pipelines() && !renderer.needs_frame_warmup() {
             return (held, landed, frames);

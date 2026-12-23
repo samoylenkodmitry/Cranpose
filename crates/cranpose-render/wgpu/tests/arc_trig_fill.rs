@@ -273,12 +273,15 @@ fn first_arcs_draw_while_their_fill_compiles(count: usize, frames: usize) {
         built,
         "a later frame compiled a pipeline"
     );
+    // The lock of the first renderer covers the one beside it.
     let mut reference = LockedRenderer::beside_locked().expect("reference renderer");
+    let expected = support::settled_capture(&mut reference, &graph);
+    drop((reference, renderer));
     support::assert_same_bytes(
         "the arcs once their fill landed",
         support::SIZE,
         &landed,
-        &support::settled_capture(&mut reference, &graph),
+        &expected,
     );
 }
 

@@ -89,7 +89,10 @@ impl Image {
     fn settle(&self, renderer: &mut WgpuRenderer) -> Vec<u8> {
         for _ in 0..64 {
             self.draw(renderer);
-            assert!(renderer.wait_for_background_pipelines(Duration::from_secs(30)));
+            assert!(
+                renderer.wait_for_background_pipelines(Duration::from_secs(30)),
+                "the pipelines never landed"
+            );
             if !renderer.needs_frame_warmup() && !renderer.awaits_pipelines() {
                 return self.pixels(renderer);
             }

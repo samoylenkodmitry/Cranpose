@@ -142,8 +142,6 @@ impl FixedPipeline {
         }
     }
 
-    // Whether drawing with this pipeline now will use the real pipeline without
-    // queuing a deferred compile or waiting on async browser creation.
     pub(crate) fn slot_addr(&self) -> usize {
         self.resource.slot_addr()
     }
@@ -157,6 +155,8 @@ impl FixedPipeline {
             .flatten()
     }
 
+    // Whether drawing with this pipeline now will use the real pipeline without
+    // queuing a deferred compile or waiting on async browser creation.
     pub(crate) fn is_ready_now(&self, compiler: &PipelineCompiler, backend: wgpu::Backend) -> bool {
         if compiler.holds_pipeline(self.resource.slot_addr()) {
             return false;
