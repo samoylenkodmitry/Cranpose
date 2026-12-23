@@ -344,11 +344,10 @@ clippy-release: _disk-guard
 clippy-svg:
     cargo clippy -p cranpose-ui --features svg --all-targets -- -D warnings
 
-# Lint the embedded hyphenation dictionary. `text-hyphenation-embedded` is
-# off by default and no crate in the workspace ever turns it on, so
-# `just clippy` never builds the dictionary-backed path.
+# Lint hyphenation. `text-hyphenation` is off by default and no crate in the
+# workspace ever turns it on, so `just clippy` never builds it.
 clippy-hyphenation:
-    cargo clippy -p cranpose-ui --features text-hyphenation-embedded --all-targets -- -D warnings
+    cargo clippy -p cranpose-ui --features text-hyphenation --all-targets -- -D warnings
 
 # Lint the robot runners, which `just clippy` cannot reach.
 #
@@ -1001,9 +1000,9 @@ test-features-ui:
     cargo test --profile ci -p cranpose-core --features host-timers --test integration host_timers
     cargo clippy -p cranpose-core --all-targets --features host-timers -- -D warnings
     cargo test --profile ci -p cranpose-ui --features svg
-    cargo test --profile ci -p cranpose-ui --features text-hyphenation-embedded
-    cargo test --profile ci -p cranpose-text --features hyphenation-embedded --test text_engine --test allocations hyphenation
-    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation-embedded,cranpose-ui/text-hyphenation-embedded -- -D warnings
+    cargo test --profile ci -p cranpose-ui --features text-hyphenation
+    cargo test --profile ci -p cranpose-text --features hyphenation --test text_engine --test allocations hyphenation
+    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation,cranpose-ui/text-hyphenation -- -D warnings
     cargo test --profile ci -p cranpose-ui --features southeast-asian-line-breaks --test integration thai_line_breaks
     cargo clippy -p cranpose-ui --all-targets --features southeast-asian-line-breaks -- -D warnings
     cargo test --profile ci -p cranpose-text --features whole-advances --test text_engine advance_rounding

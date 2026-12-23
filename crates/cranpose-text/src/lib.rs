@@ -33,6 +33,10 @@ mod glyph_scratch;
 mod han_forms;
 #[cfg(feature = "hyphenation")]
 mod hyphen_breaks;
+/// The hyphenation patterns of each language, for the languages an app names
+/// to [`Hyphenator::set_dictionaries`].
+#[cfg(feature = "hyphenation")]
+pub mod hyphenation_dictionaries;
 #[cfg(feature = "hyphenation")]
 pub mod hyphenator;
 mod index_range;
@@ -116,7 +120,7 @@ pub use font_hinting::FontHinting;
 pub use glyph_id::GlyphId;
 pub use glyph_outline::{GlyphOutline, OutlineSegment, OutlineTransform};
 #[cfg(feature = "hyphenation")]
-pub use hyphenator::{HyphenationError, Hyphenator};
+pub use hyphenator::{HyphenationDictionary, HyphenationError, Hyphenator};
 pub use itemizer::{Itemizer, TextItem};
 pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
