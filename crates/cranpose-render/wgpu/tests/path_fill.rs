@@ -355,30 +355,27 @@ fn under_rounded_clip(primitives: Vec<DrawPrimitive>, size: f32, radius: f32) ->
     )
 }
 
-// Every path under a rounded clip that cuts its corners and its edges: once
-// on the page, once in an offscreen layer at a fractional place.
-fn clipped_fills(side: f32, brush: &Brush) -> LayerNode {
-    let scale = side / FRAME as f32;
-    let mut children = Vec::new();
-    for (index, (_, path)) in paths().into_iter().enumerate() {
-        let fill = filled(&scaled_path(&path, scale), brush.clone(), side);
-        let radius = side * [0.5, 0.12, 0.004, 0.3, 0.45][index % 5];
-        children.push(if index % 2 == 0 {
-            under_rounded_clip(fill, side, radius)
-        } else {
-            layer_at(
-                Point::new(side * 0.21, side * 0.137),
-                GraphicsLayer {
-                    compositing_strategy: CompositingStrategy::Offscreen,
-                    alpha: 0.7,
-                    ..GraphicsLayer::default()
-                },
-                vec![under_rounded_clip(fill, side, radius)],
-                side,
-            )
-        });
-    }
-    page(children, side)
+// The path under a rounded clip, on the page or, at an odd `index`, in an
+// offscreen layer at a fractional place.
+fn clipped_fill(index: usize, path: &Path, side: f32, brush: &Brush) -> LayerNode {
+    let fill = filled(&scaled_path(path, side / FRAME as f32), brush.clone(), side);
+    let radius = side * [0.5, 0.12, 0.004, 0.3][index % 4];
+    let clipped = under_rounded_clip(fill, side, radius);
+    let child = if index.is_multiple_of(2) {
+        clipped
+    } else {
+        layer_at(
+            Point::new(side * 0.21, side * 0.137),
+            GraphicsLayer {
+                compositing_strategy: CompositingStrategy::Offscreen,
+                alpha: 0.7,
+                ..GraphicsLayer::default()
+            },
+            vec![clipped],
+            side,
+        )
+    };
+    page(vec![child], side)
 }
 
 // The program of a slice under a rounded clip against the one that draws
@@ -391,6 +388,13 @@ fn a_path_under_a_rounded_clip_shades_as_the_general_program_does() {
         max_storage_buffers_per_shader_stage: 0,
         ..wgpu::Limits::default()
     };
+    // A sheet past the clip's edges: its one slice meets every corner.
+    let sheet = polygon([(-4.0, -4.0), (68.0, -4.0), (68.0, 68.0), (-4.0, 68.0)]);
+    let shapes: Vec<Path> = paths()
+        .into_iter()
+        .map(|(_, path)| path)
+        .chain(std::iter::repeat_n(sheet, 4))
+        .collect();
     let solid = Brush::solid(Color(0.9, 0.7, 0.3, 0.6));
     let ramp = |side: f32| {
         Brush::vertical_gradient(
@@ -410,11 +414,10 @@ fn a_path_under_a_rounded_clip_shades_as_the_general_program_does() {
         for scale in [0.5, 1.0, 1.37, 3.0] {
             let side = FRAME as f32 / scale;
             for (name, brush) in [("solid", solid.clone()), ("gradient", ramp(side))] {
-                let graph = clipped_fills(side, &brush);
-                let mut settled = |switch| {
+                let mut settled = |graph: &LayerNode, switch| {
                     cranpose_core::debug_toggles::set_debug_toggle(VARIANTS, switch);
                     let frame = support::capture_settled(&mut renderer, |renderer| {
-                        renderer.scene_mut().describe(&graph);
+                        renderer.scene_mut().describe(graph);
                         renderer
                             .capture_frame_with_scale(FRAME, FRAME, scale)
                             .unwrap_or_else(|err| panic!("capture failed: {err:?}"))
@@ -422,15 +425,21 @@ fn a_path_under_a_rounded_clip_shades_as_the_general_program_does() {
                     cranpose_core::debug_toggles::set_debug_toggle(VARIANTS, None);
                     frame.pixels
                 };
-                let (own, general) = (settled(None), settled(Some("0")));
+                let mut lit = 0;
+                for (index, path) in shapes.iter().enumerate() {
+                    let graph = clipped_fill(index, path, side, &brush);
+                    let (own, general) = (settled(&graph, None), settled(&graph, Some("0")));
+                    lit += usize::from(support::distinct_colors(&own) > 1);
+                    let worst = own.iter().zip(&general).map(|(a, b)| a.abs_diff(*b)).max();
+                    assert!(
+                        worst <= Some(1),
+                        "{name} path {index} at scale {scale} differs from the general program \
+                         by {worst:?}"
+                    );
+                }
                 assert!(
-                    support::distinct_colors(&own) > 16,
-                    "the scene must draw something"
-                );
-                let worst = own.iter().zip(&general).map(|(a, b)| a.abs_diff(*b)).max();
-                assert!(
-                    worst <= Some(1),
-                    "{name} paths at scale {scale} differ from the general program by {worst:?}"
+                    lit * 4 >= shapes.len() * 3,
+                    "{name} at scale {scale}: only {lit} paths show under their clips"
                 );
             }
         }
