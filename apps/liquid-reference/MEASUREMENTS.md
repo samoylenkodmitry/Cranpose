@@ -529,8 +529,6 @@ A plain `UITableView` row 300 by 44 points, its trailing actions Delete (destruc
 - The menu centres on the lifted tile when that keeps it 16 points inside the screen. Otherwise it lines up with the tile's edge on the side without room: at 38 for the tile lifted to 38..222, where a centred menu would start at 5.
 - The menu's glass samples the lifted tile: blue runs into its top edge over the tile.
 
-`testDarkOpenMenu` fails on this simulator: Copy's centre sits at x 200.33 against 201 ± 0.5. Its capture holds.
-
 ## Context menu gesture, native, 2026-12-23
 
 These numbers come from recordings of the iPhone 17 Pro simulator on iOS 27.2, with the touch times of the app beside the video. The recordings, the touch traces and `menu_motion.py` lie in `/Users/s/Cranpose-evidence/liquid-ios27`.
@@ -547,28 +545,34 @@ These numbers come from recordings of the iPhone 17 Pro simulator on iOS 27.2, w
 
 The menu opens after 750 ms, native's time. The press that opened it keeps the menu's rows below it: a slide of more than 12 points chooses a row, and the lift runs it.
 
-The menu takes a glass of its own, fitted to the native menus. In light its face reads 235 over the dimmed solid backdrop (native 235.6) and 210 over the dimmed checkerboard (208.6), in dark 32 over black (32.9) and 96 over the checkerboard (96.3). Its chroma over the checkerboard is 22.7 in light (22.0) and 18.0 in dark (18.0). The pull-down menu shares the glass: its light face over white rises from 247 to 253 (native 254). In dark over the undimmed checkerboard its face reads 126 as native's does; the fit through black and the dimmed checkerboard alone gave 134. Mean RGB difference of the open pull-down menus against native, y 100–700 points, main against this change:
+The menu's glass mixes two blurs of the backdrop, as the sheet's does: one of a sigma of 6 points and, to 60%, one of 36. The wide blur stays in place under the refraction, so the blue of the lifted tile is strongest at the menu's edge. It ran through the refraction before, which put the blue 8 points below the edge. Blue minus red under the middle of the lifted tile, over the solid backdrop:
 
-| Menu | Main | This change |
-| --- | --- | --- |
-| Light, on white | 1.242 | 0.530 |
-| Dark, on black | 0.465 | 0.386 |
-| Light, grouped | 2.208 | 0.848 |
-| Dark, grouped | 0.633 | 0.482 |
-| Light, over the checkerboard | 2.113 | 1.043 |
-| Dark, over the checkerboard | 6.433 | 3.382 |
+| Points below the top edge | 1.3 | 4 | 8 | 16 | 24 | 32 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Native, light | 50 | 49 | 40 | 27 | 20 | 13 |
+| Through the refraction, light | 6 | 14 | 18 | 11 | 2 | 0 |
+| In place, light | 43 | 41 | 34 | 17 | 4 | 0 |
+| Native, dark | 69 | 60 | 48 | 32 | 24 | 16 |
+| Through the refraction, dark | 7 | 13 | 15 | 10 | 3 | 0 |
+| In place, dark | 51 | 43 | 33 | 17 | 4 | 0 |
 
-Mean RGB difference against native, x 0–402 by y 110–840 points:
+The blue reaches less deep than native's. The renderer's widest kernel ends 128 pixels from its middle, 42.7 points on this phone, where a blur of a sigma of 36 points needs 108.
 
-| Variant | Light solid | Light checkerboard | Dark solid | Dark checkerboard |
+Over the dimmed checkerboard the label of a destructive row has native's color in light. In dark native lights the red with the glass behind it: (255, 69, 58) over black reads 83 in green, over the checkerboard 119. Ours keeps 83 over both. The section titles are medium, black to 40% in light and white to 34.5% in dark.
+
+Mean RGB difference against native on iOS 27.2, x 0 to 402 by y 110 to 840 points for the context menu and y 100 to 700 for the pull-down menu. The twin rendered at 3x with a density of 3:
+
+| Menu | Light solid | Light checkerboard | Dark solid | Dark checkerboard |
 | --- | --- | --- | --- | --- |
-| Middle | 0.96 | 1.06 | 0.77 | 1.75 |
-| Near the bottom edge | 0.80 | 0.90 | 0.88 | 1.75 |
-| Against the left edge | 0.93 | 1.04 | 0.76 | 1.70 |
-| Custom preview | 1.11 | 1.24 | 0.77 | 1.82 |
-| 71 points left of the middle | 0.95 | 1.05 | 0.76 | 1.73 |
+| Context menu, in the middle | 0.79 | 0.94 | 0.59 | 0.71 |
+| Context menu, near the bottom edge | 0.65 | 0.77 | 0.47 | 0.65 |
+| Context menu, against the left edge | 0.75 | not captured | not captured | not captured |
+| Context menu, custom preview | 0.92 | not captured | not captured | not captured |
+| Context menu, 71 points left of the middle | 0.78 | 0.93 | 0.58 | 0.70 |
+| Pull-down menu | 0.49 | 0.81 | 0.21 | 1.15 |
+| Pull-down menu, with sections | 0.77 | not captured | 0.37 | not captured |
 
-The rest: native's menu glass picks up the lifted tile's blue along its top edge and gives its face a cool cast of 4 levels; its rim draws a thin dark line; its dark Delete label over the checkerboard reads paler. No motion is captured yet: the lift, the menu's growth and the close.
+The rest lies on the edges of the labels and at the corners: native's are continuous, on the menu and on the lifted tile, and ours are circular. The simulator drew the native pictures. A phone may blur in another way.
 
 ## Scroll edge effect, native, 2026-11-18
 
