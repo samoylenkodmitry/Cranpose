@@ -113,7 +113,6 @@ pub(crate) struct ShaderSpecialization {
     overrides_hash: OnceLock<u64>,
     pub(crate) substrates: ArrayVec<SubstrateSpec, MAX_SUBSTRATES>,
     pub(crate) exact: bool,
-    pub(crate) large_draws: Option<LargeDrawSpecialization>,
 }
 
 impl ShaderSpecialization {
@@ -129,37 +128,6 @@ impl ShaderSpecialization {
             });
             runtime_shader_overrides_hash(self.overrides.iter().copied())
         })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct LargeDrawSpecialization {
-    pub(crate) min_pixels: u64,
-    pub(crate) specialization: Arc<ShaderSpecialization>,
-}
-
-/// The pipeline specialization one draw of a [`RuntimeShader`] compiles,
-/// chosen by [`RuntimeShader::draw_specialization`].
-#[derive(Clone, Copy, Debug)]
-pub struct DrawSpecialization<'a> {
-    specialization: &'a ShaderSpecialization,
-}
-
-impl<'a> DrawSpecialization<'a> {
-    /// The pipeline-overridable constants the draw fixes, ordered by name.
-    pub fn overrides(self) -> &'a [(&'static str, f64)] {
-        &self.specialization.overrides
-    }
-
-    /// Hash of [`Self::overrides`]; zero when no override is fixed.
-    pub fn overrides_hash(self) -> u64 {
-        self.specialization.overrides_hash()
-    }
-
-    /// Whether the specialization lands on the general pipeline's bytes,
-    /// as [`RuntimeShader::set_specialization_exact`] declares.
-    pub fn exact(self) -> bool {
-        self.specialization.exact
     }
 }
 
@@ -227,7 +195,6 @@ static DEFAULT_SHADER_SPECIALIZATION: ShaderSpecialization = ShaderSpecializatio
     overrides_hash: OnceLock::new(),
     substrates: ArrayVec::new_const(),
     exact: false,
-    large_draws: None,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -441,7 +408,6 @@ impl RuntimeShader {
     /// A requested warm-up without an existing general pipeline finishes
     /// before its first draw instead of compiling a new stand-in.
     pub fn set_override(&mut self, name: &'static str, value: f64) {
-        self.clear_large_draws();
         let position = self
             .overrides()
             .binary_search_by(|(existing, _)| existing.cmp(&name));
@@ -459,7 +425,6 @@ impl RuntimeShader {
 
     /// Removes a pipeline override by name, returning whether one was present.
     pub fn clear_override(&mut self, name: &str) -> bool {
-        self.clear_large_draws();
         let Ok(index) = self
             .overrides()
             .binary_search_by(|(existing, _)| (*existing).cmp(name))
@@ -481,48 +446,6 @@ impl RuntimeShader {
     /// Hash of the fixed override set; zero when no override is fixed.
     pub fn overrides_hash(&self) -> u64 {
         self.specialization().overrides_hash()
-    }
-
-    /// The specialization a draw covering `pixels` device pixels compiles:
-    /// the large-draw one when the shader declares it for at least that
-    /// many pixels, else the shader's own.
-    pub fn draw_specialization(&self, pixels: u64) -> DrawSpecialization<'_> {
-        let own = self.specialization();
-        let specialization = match &own.large_draws {
-            Some(large) if pixels >= large.min_pixels => &large.specialization,
-            _ => own,
-        };
-        DrawSpecialization { specialization }
-    }
-
-    /// Specializes the shader with `own` and its draws covering at least
-    /// `min_pixels` with `large`, each applied to the specialization the
-    /// shader holds now.
-    pub(crate) fn specialize_with_large_draws(
-        &mut self,
-        min_pixels: u64,
-        large: impl FnOnce(&mut Self),
-        own: impl FnOnce(&mut Self),
-    ) {
-        let source = self.specialization.clone();
-        large(self);
-        let large = std::mem::replace(&mut self.specialization, source);
-        own(self);
-        self.specialization_mut().large_draws =
-            large.map(|specialization| LargeDrawSpecialization {
-                min_pixels,
-                specialization,
-            });
-    }
-
-    /// Drops a large-draw specialization, so draws of every size compile
-    /// the shader's own. Every specialization setter calls it first, even
-    /// when the shader's own already holds the requested value: an explicit
-    /// request describes draws of every size.
-    pub(crate) fn clear_large_draws(&mut self) {
-        if self.specialization().large_draws.is_some() {
-            self.specialization_mut().large_draws = None;
-        }
     }
 
     /// Declares outward sample padding in logical pixels.
@@ -739,7 +662,6 @@ impl RuntimeShader {
             substrates.len() <= MAX_SUBSTRATES,
             "a runtime shader declares at most {MAX_SUBSTRATES} substrates"
         );
-        self.clear_large_draws();
         if self.substrates().len() == substrates.len()
             && self
                 .substrates()
@@ -776,7 +698,6 @@ impl RuntimeShader {
     /// An explicitly requested warm-up uses an existing general pipeline
     /// while pending, or finishes before drawing if none exists.
     pub fn set_specialization_exact(&mut self, exact: bool) {
-        self.clear_large_draws();
         if self.specialization_exact() == exact {
             return;
         }

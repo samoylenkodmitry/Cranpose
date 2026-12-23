@@ -442,7 +442,7 @@ fn template_specialization_follows_each_materials_dispersion_and_activity() {
                 ..GlassDynamics::default()
             },
         ));
-        cranpose_ui_graphics::specialize_liquid_glass_with_folds(&mut shader, true);
+        cranpose_ui_graphics::specialize_liquid_glass(&mut shader);
         assert_eq!(
             shader.uniforms()[GLASS_DISPERSION_UNIFORM],
             dispersion * activity

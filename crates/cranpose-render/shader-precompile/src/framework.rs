@@ -8,7 +8,7 @@ use cranpose_ui_graphics::{
     LIQUID_CONTROL_CONTENT_WGSL, LIQUID_FLOATING_LIGHTING_WGSL, LIQUID_GLASS_WGSL,
     LIQUID_TAB_LIGHTING_WGSL, LIQUID_VIBRANCY_WGSL, ROUNDED_ALPHA_MASK_WGSL, RuntimeShader,
     framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL, runtime_shader_source_hash,
-    specialize_liquid_glass_with_folds,
+    specialize_liquid_glass,
 };
 
 use crate::{RuntimeShaderBundle, analyze::canonicalize_overrides};
@@ -31,13 +31,12 @@ fn push_glass_preset(
     bundle: &mut RuntimeShaderBundle,
     seen: &mut FxHashSet<(u64, u64)>,
     name: &str,
-    folds: bool,
     configure: impl FnOnce(&mut RuntimeShader),
 ) {
     let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
     shader.set_float(GLASS_ACTIVITY_UNIFORM, 1.0);
     configure(&mut shader);
-    specialize_liquid_glass_with_folds(&mut shader, folds);
+    specialize_liquid_glass(&mut shader);
     push_unique(bundle, seen, name, LIQUID_GLASS_WGSL, shader.overrides());
 }
 
@@ -45,51 +44,29 @@ fn add_folded_liquid_glass_presets(
     bundle: &mut RuntimeShaderBundle,
     seen: &mut FxHashSet<(u64, u64)>,
 ) {
-    // Core folded Liquid Glass presets (Android/mobile-web default and >= 1080p draws):
-    push_glass_preset(bundle, seen, "liquid_glass_default_folded", true, |_| {});
-    push_glass_preset(
-        bundle,
-        seen,
-        "liquid_glass_blurred_folded",
-        true,
-        |shader| {
-            shader.set_float(GLASS_BLUR_RADIUS_UNIFORM, 1.5);
-        },
-    );
-    push_glass_preset(
-        bundle,
-        seen,
-        "liquid_glass_regular_folded",
-        true,
-        |shader| {
-            shader.set_float(GLASS_ADAPTIVE_FROST_UNIFORM, 0.65);
-            shader.set_float(GLASS_PANE_BLEND_UNIFORM, 8.0);
-        },
-    );
-    push_glass_preset(bundle, seen, "liquid_glass_lens_folded", true, |shader| {
+    push_glass_preset(bundle, seen, "liquid_glass_default_folded", |_| {});
+    push_glass_preset(bundle, seen, "liquid_glass_blurred_folded", |shader| {
+        shader.set_float(GLASS_BLUR_RADIUS_UNIFORM, 1.5);
+    });
+    push_glass_preset(bundle, seen, "liquid_glass_regular_folded", |shader| {
+        shader.set_float(GLASS_ADAPTIVE_FROST_UNIFORM, 0.65);
+        shader.set_float(GLASS_PANE_BLEND_UNIFORM, 8.0);
+    });
+    push_glass_preset(bundle, seen, "liquid_glass_lens_folded", |shader| {
         shader.set_float(GLASS_DISPERSION_UNIFORM, 0.3);
         shader.set_float(GLASS_RIM_STYLE_UNIFORM, 1.0);
         shader.set_float(GLASS_PANE_BLEND_UNIFORM, 8.0);
     });
-    push_glass_preset(
-        bundle,
-        seen,
-        "liquid_glass_content_mask_folded",
-        true,
-        |shader| {
-            shader.set_float(112, 1.0);
-        },
-    );
+    push_glass_preset(bundle, seen, "liquid_glass_content_mask_folded", |shader| {
+        shader.set_float(112, 1.0);
+    });
 }
 
 fn add_liquid_glass_presets(bundle: &mut RuntimeShaderBundle, seen: &mut FxHashSet<(u64, u64)>) {
     // Unspecialized general Liquid Glass fallback (`overrides_hash == 0`).
     push_unique(bundle, seen, "liquid_glass_general", LIQUID_GLASS_WGSL, &[]);
 
-    // Shared non-folded Liquid Glass pipeline (default on iOS, macOS, Desktop):
-    // covers virtually all standard glass surfaces without a popover tail.
-    push_glass_preset(bundle, seen, "liquid_glass_shared", false, |_| {});
-    push_glass_preset(bundle, seen, "liquid_glass_popover", false, |shader| {
+    push_glass_preset(bundle, seen, "liquid_glass_popover", |shader| {
         shader.set_float(GLASS_TAIL_UNIFORM, 12.0);
     });
 

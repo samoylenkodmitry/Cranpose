@@ -632,15 +632,19 @@ fn surface_refraction_specialization_preserves_pixels() {
     );
 }
 
-fn configure_glass_folds(effect: &mut RenderEffect, enabled: bool) {
+// Takes every constant from the programs of `effect`, so its uniforms alone say
+// what it draws.
+fn clear_glass_constants(effect: &mut RenderEffect) {
     match effect {
         RenderEffect::Shader { shader } => {
             let shader = std::sync::Arc::make_mut(shader);
-            cranpose_ui_graphics::specialize_liquid_glass_with_folds(shader, enabled);
+            while let Some(&(name, _)) = shader.overrides().first() {
+                shader.clear_override(name);
+            }
         }
         RenderEffect::Chain { first, second } => {
-            configure_glass_folds(std::sync::Arc::make_mut(first), enabled);
-            configure_glass_folds(std::sync::Arc::make_mut(second), enabled);
+            clear_glass_constants(std::sync::Arc::make_mut(first));
+            clear_glass_constants(std::sync::Arc::make_mut(second));
         }
         _ => panic!("expected a glass shader chain"),
     }
@@ -747,7 +751,9 @@ fn exterior_lens(reach: f32, specialized: bool, recolor: bool) -> LayerNode {
         shader.set_float4(124, 0.0, 0.5, 1.0, 1.0);
     }
     let mut effect = liquid_glass_runtime_effect(shader);
-    configure_glass_folds(&mut effect, specialized);
+    if !specialized {
+        clear_glass_constants(&mut effect);
+    }
     lens.graphics_layer.backdrop_effect = Some(effect);
     let face = support::solid_rect(
         Rect {
@@ -1003,7 +1009,7 @@ fn changing_glass_modes_keeps_specialized_and_general_pixels_equal() {
     ] {
         specialized.set_float(130, mode);
         specialized.set_float(112, f32::from(mask));
-        cranpose_ui_graphics::specialize_liquid_glass_with_folds(&mut specialized, true);
+        cranpose_ui_graphics::specialize_liquid_glass(&mut specialized);
         let mut general = specialized.clone();
         while let Some(&(name, _)) = general.overrides().first() {
             general.clear_override(name);

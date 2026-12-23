@@ -105,7 +105,6 @@ pub(super) async fn start(
     // 30-40 ms sooner, and its first content in a cold Chrome came about
     // 35 ms sooner.
     let fonts = settings.resolve_fonts();
-    fold_glass_on_mobile_devices(window);
     let mut renderer = crate::gpu_memory_budget::apply(WgpuRenderer::with_text_fonts(fonts));
     let (device, queue) = (Arc::new(device), Arc::new(queue));
     let device_loss = WebDeviceLoss::new(
@@ -359,22 +358,6 @@ fn encode_viewport_probe(device: &wgpu::Device) -> (wgpu::Texture, wgpu::ErrorSc
     }
     let _ = encoder.finish();
     (probe, scope)
-}
-
-// Turns the liquid glass material folds on when the page runs on a phone or
-// tablet: a user agent that says so, or iPadOS Safari, which reports a
-// desktop one but takes touch. Their tile-based GPUs are where the folds
-// repay their compiles: a Mali-G76 shades a full-screen unfolded glass in
-// about half a second and a folded one within the frame.
-fn fold_glass_on_mobile_devices(window: &web_sys::Window) {
-    let navigator = window.navigator();
-    let agent = navigator.user_agent().unwrap_or_default();
-    if agent.contains("Mobi")
-        || agent.contains("Android")
-        || (agent.contains("Macintosh") && navigator.max_touch_points() > 1)
-    {
-        cranpose_ui_graphics::set_glass_material_folds(true);
-    }
 }
 
 fn log_canvas_ready(

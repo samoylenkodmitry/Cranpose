@@ -22,10 +22,7 @@ use cranpose_ui_graphics::{
 
 use crate::{
     shared_test_support,
-    support::{
-        self,
-        glass_page::{GlassFolds, panes_page},
-    },
+    support::{self, glass_page::panes_page},
 };
 
 const CACHE_FILE: &str = "CRANPOSE_PIPELINE_CACHE_FILE";
@@ -991,7 +988,6 @@ fn a_seed_from_another_driver_keeps_only_its_records() {
 fn a_relaunch_draws_cached_glass_with_its_own_pipelines() {
     use support::glass_page::{FRAME_HEIGHT, FRAME_WIDTH};
     // Folded, each material below is a pipeline of its own.
-    let _folds = GlassFolds::set(true);
     let frosted = LiquidGlassSpec {
         blur_radius: 4.0,
         ..LiquidGlassSpec::default()

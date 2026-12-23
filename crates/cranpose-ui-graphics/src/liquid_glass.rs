@@ -6,8 +6,6 @@
 //! The wcKSRD optical program samples both sharp and blurred rays from one
 //! captured backdrop so displacement never reveals a second scene layer.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use crate::{
     Color, PlaceholderShape, Rect, RenderEffect, RuntimeShader, ShaderPlaceholder, SubstrateSpec,
     runtime_shader_registry::LIQUID_GLASS,
@@ -226,100 +224,30 @@ pub const LIQUID_GLASS_SPECIALIZATIONS: &[LiquidGlassSpecialization] = &[
 /// The inset shadow's presence, the last of its eight slots.
 const GLASS_INNER_SHADOW_PRESENCE_UNIFORM: usize = GLASS_INNER_SHADOW_UNIFORM + 7;
 
-/// Whether liquid glass compiles a pipeline per material.
-///
-/// [`specialize_liquid_glass`] can fold inactive material features into
-/// `override` constants. Native builds run Naga folding before driver
-/// compilation with a shared device pipeline cache. That cuts steady-state
-/// GPU time on Apple Metal and Vulkan (integrated or discrete GPUs). It also
-/// cuts cold uncached Vulkan compile time.
-///
-/// WebAssembly targets send the raw module without a shared pipeline cache.
-/// Folding defaults off there to avoid compile stalls on multi-material pages.
-/// Mobile web startup enables it through [`set_glass_material_folds`]. Where
-/// folding stays off, draws covering at least a 1080p frame still use the
-/// folded pipeline.
-pub fn glass_material_folds_enabled() -> bool {
-    GLASS_MATERIAL_FOLDS.load(Ordering::Relaxed)
-}
-
-/// Turns per-material folding on or off for this process.
-pub fn set_glass_material_folds(enabled: bool) {
-    GLASS_MATERIAL_FOLDS.store(enabled, Ordering::Relaxed);
-}
-
-static GLASS_MATERIAL_FOLDS: AtomicBool = AtomicBool::new(cfg!(not(target_arch = "wasm32")));
-
-/// Specializes a `liquid_glass.wgsl` shader to its uniforms, folding where
-/// [`glass_material_folds_enabled`] says to.
-///
-/// With folds on, every feature the uniforms leave inactive becomes a raised
-/// `override`. Byte-exact: a
-/// raised flag substitutes the value the uniform already holds, and the
-/// interior guard skips only terms whose weight is zero. With folds off the
-/// shader skips zero-weight interior work, except that a draw covering a
-/// 1080p frame's pixels takes the folded specialization
-/// ([`RuntimeShader::draw_specialization`]). Layered surfaces
-/// also fold inactive material features. Known refraction modes and the content
-/// mask predicate are fixed for folded and layered materials. Projection,
-/// partial activity, rim strength and shadows stay dynamic. Other materials
-/// share one program.
-/// Either way an adaptive frost declares the blurred
-/// substrate its neighbourhood reads whatever the activity: the declaration
-/// also sets the member's capture geometry, so a resting material keeps it
-/// although its shader returns before the read. A content mask (uniform 112)
-/// returns its source under the glass silhouette and so declares that it
-/// leaves a transparent source transparent.
-pub fn specialize_liquid_glass(shader: &mut RuntimeShader) {
-    specialize_liquid_glass_with_folds(shader, glass_material_folds_enabled());
-}
-
-// The tail folds out of the general pipeline too: only a popover draws one,
-// and inlined at each of the shader's distance evaluations it would cost
-// every glass where materials do not fold.
-fn specialization_flags(uniforms: &[f32], folds: bool) -> u64 {
-    let layered = slot(uniforms, GLASS_REFRACTION_MODE_UNIFORM) > 2.5;
+// Every feature that the uniforms leave inactive.
+fn specialization_flags(uniforms: &[f32]) -> u64 {
     LIQUID_GLASS_SPECIALIZATIONS
         .iter()
         .enumerate()
-        .filter(|(_, specialization)| {
-            folds
-                || specialization.flag == "GLASS_TAIL_OFF"
-                || layered
-                    && !matches!(
-                        specialization.flag,
-                        "GLASS_PARTIAL_ACTIVITY_OFF"
-                            | "GLASS_RIM_STYLE_OFF"
-                            | "GLASS_SHADOW_OFF"
-                            | "GLASS_RING_SHADOW_OFF"
-                    )
-        })
         .fold(0, |flags, (index, specialization)| {
             flags | (u64::from((specialization.inactive)(uniforms)) << index)
         })
 }
 
+// Which program and substrates a material draws with.
 #[derive(Clone, Copy, PartialEq)]
-struct GlassSpecializationKey {
+pub(crate) struct GlassSpecializationKey {
     flags: u64,
     substrate_radius: Option<u32>,
-    folds: bool,
     mean_tone: bool,
     pane_radius: Option<u32>,
     stage: u8,
     backdrop_radius: Option<u32>,
     refraction_mode: Option<u8>,
-    content_mask: Option<bool>,
+    content_mask: bool,
     key_fill: Option<bool>,
-    face_tone: Option<bool>,
+    face_tone: bool,
 }
-
-/// A draw covering this many device pixels, a 1080p frame's worth, folds
-/// its material even where folding is off: shading every feature of the
-/// general pipeline over that many pixels costs more than the material's
-/// compile. Unfolded, the Guide's reader panel held a 6016x3210 Chrome
-/// canvas on an Apple M5 at 33 fps while scrolling, folded at 57.
-const LARGE_GLASS_DRAW_PIXELS: u64 = 1920 * 1080;
 
 fn pinned_key_fill(uniforms: &[f32]) -> Option<bool> {
     let height = slot(uniforms, GLASS_KEY_FILL_UNIFORM);
@@ -337,21 +265,8 @@ fn pinned_refraction_mode(uniforms: &[f32]) -> Option<u8> {
 
 pub(crate) const GLASS_SPECIALIZATION_CACHE_CAPACITY: usize = 32;
 
-/// A material's specialization, and with folding off, the folded one its
-/// large draws take.
-#[derive(PartialEq)]
-pub(crate) struct GlassCacheKey {
-    own: GlassSpecializationKey,
-    large_draws: Option<GlassSpecializationKey>,
-}
-
 impl GlassSpecializationKey {
-    /// The specialization a material with `uniforms` takes, folding its
-    /// inactive features when `folds`.
-    fn for_uniforms(uniforms: &[f32], folds: bool) -> Self {
-        let flags = specialization_flags(uniforms, folds);
-        let face_tone = slot(uniforms, GLASS_FACE_TONE_UNIFORM + 4) > 0.5;
-        let specialize_modes = folds || slot(uniforms, GLASS_REFRACTION_MODE_UNIFORM) > 2.5;
+    fn for_uniforms(uniforms: &[f32]) -> Self {
         let content_mask = slot(uniforms, 112) > 0.5;
         let substrate_radius =
             (!content_mask && slot(uniforms, GLASS_ADAPTIVE_FROST_UNIFORM) > 0.0).then(|| {
@@ -367,39 +282,23 @@ impl GlassSpecializationKey {
             (!content_mask && stage == 2 && slot(uniforms, GLASS_BACKDROP_BLUR_UNIFORM) > 0.0)
                 .then(|| slot(uniforms, GLASS_BACKDROP_BLUR_UNIFORM).to_bits());
         Self {
-            flags,
+            flags: specialization_flags(uniforms),
             substrate_radius,
-            folds,
             mean_tone,
             pane_radius,
             stage,
             backdrop_radius,
-            refraction_mode: pinned_refraction_mode(uniforms).filter(|_| specialize_modes),
-            content_mask: specialize_modes.then_some(content_mask),
-            key_fill: pinned_key_fill(uniforms).filter(|_| specialize_modes),
-            face_tone: specialize_modes.then_some(face_tone),
-        }
-    }
-
-    /// This material's specialization with every inactive feature folded.
-    fn folded(self, uniforms: &[f32]) -> Self {
-        Self {
-            flags: specialization_flags(uniforms, true),
-            folds: true,
             refraction_mode: pinned_refraction_mode(uniforms),
-            content_mask: Some(slot(uniforms, 112) > 0.5),
+            content_mask,
             key_fill: pinned_key_fill(uniforms),
-            face_tone: Some(slot(uniforms, GLASS_FACE_TONE_UNIFORM + 4) > 0.5),
-            ..self
+            face_tone: slot(uniforms, GLASS_FACE_TONE_UNIFORM + 4) > 0.5,
         }
     }
 
     fn apply(&self, shader: &mut RuntimeShader) {
-        shader.clear_large_draws();
         let Self {
             flags,
             substrate_radius: radius,
-            folds,
             mean_tone,
             pane_radius,
             stage,
@@ -417,17 +316,13 @@ impl GlassSpecializationKey {
             }
         }
         shader.set_override("GLASS_INTERIOR_GUARD", 1.0);
-        if folds {
-            shader.set_override(GLASS_OPTICAL_STAGE_OVERRIDE, f64::from(stage));
-        } else {
-            shader.clear_override(GLASS_OPTICAL_STAGE_OVERRIDE);
-        }
-        let flag = |opt: Option<bool>| opt.map(|v| f64::from(u8::from(v)));
+        shader.set_override(GLASS_OPTICAL_STAGE_OVERRIDE, f64::from(stage));
+        let flag = |on: bool| f64::from(u8::from(on));
+        shader.set_override("GLASS_CONTENT_MASK_MODE", flag(content_mask));
+        shader.set_override("GLASS_FACE_TONE_MODE", flag(face_tone));
         for (name, value) in [
             ("GLASS_REFRACTION_MODE", refraction_mode.map(f64::from)),
-            ("GLASS_CONTENT_MASK_MODE", flag(content_mask)),
-            ("GLASS_KEY_FILL_MODE", flag(key_fill)),
-            ("GLASS_FACE_TONE_MODE", flag(face_tone)),
+            ("GLASS_KEY_FILL_MODE", key_fill.map(flag)),
         ] {
             if let Some(value) = value {
                 shader.set_override(name, value);
@@ -446,30 +341,32 @@ impl GlassSpecializationKey {
     }
 }
 
-/// [`specialize_liquid_glass`] with folding decided by the caller rather
-/// than the process: a test of the folds asks for them whatever the platform.
-pub fn specialize_liquid_glass_with_folds(shader: &mut RuntimeShader, folds: bool) {
+/// Specializes a `liquid_glass.wgsl` shader to its uniforms: every feature
+/// the uniforms leave inactive becomes a raised `override`, and the optical
+/// stage, the refraction, the content mask, the key fill and the face tone
+/// are fixed to what the uniforms say. A program holds only the code that its
+/// material runs, so a driver compiles it in a fraction of the time of the
+/// general one and a fragment costs less.
+///
+/// The picture stays byte-exact: a raised flag substitutes the value the
+/// uniform already holds, and the interior guard skips only terms whose weight
+/// is zero. The projection stays a uniform, so a press or a stretch takes no
+/// program of its own.
+///
+/// An adaptive frost declares the blurred substrate its neighbourhood reads
+/// whatever the activity: the declaration also sets the member's capture
+/// geometry, so a resting material keeps it although its shader returns before
+/// the read. A content mask (uniform 112) returns its source under the glass
+/// silhouette and so declares that it leaves a transparent source transparent.
+pub fn specialize_liquid_glass(shader: &mut RuntimeShader) {
     const _: () = assert!(LIQUID_GLASS_SPECIALIZATIONS.len() <= u64::BITS as usize);
-    let uniforms = shader.uniforms();
-    let content_mask = slot(uniforms, 112) > 0.5;
-    let own = GlassSpecializationKey::for_uniforms(uniforms, folds);
-    let key = GlassCacheKey {
-        own,
-        large_draws: (!folds).then(|| own.folded(uniforms)),
-    };
-    shader.set_preserves_transparency(content_mask);
+    let key = GlassSpecializationKey::for_uniforms(shader.uniforms());
+    shader.set_preserves_transparency(key.content_mask);
     crate::thread_state::with(|state| {
         state
             .glass_specializations
             .borrow_mut()
-            .apply(shader, key, |shader, key| match &key.large_draws {
-                Some(large) => shader.specialize_with_large_draws(
-                    LARGE_GLASS_DRAW_PIXELS,
-                    |shader| large.apply(shader),
-                    |shader| key.own.apply(shader),
-                ),
-                None => key.own.apply(shader),
-            });
+            .apply(shader, key, |shader, key| key.apply(shader));
     });
 }
 

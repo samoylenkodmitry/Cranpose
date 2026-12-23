@@ -7,7 +7,7 @@ use std::{
 use crate::{
     ContentPool,
     accessibility::AccessibilityOptions,
-    liquid_glass::{GLASS_SPECIALIZATION_CACHE_CAPACITY, GlassCacheKey},
+    liquid_glass::{GLASS_SPECIALIZATION_CACHE_CAPACITY, GlassSpecializationKey},
     path::PathBuffers,
     path_fill::PathSlicer,
     record::ShapeRecorder,
@@ -23,8 +23,9 @@ pub(crate) struct GraphicsThreadState {
     pub(crate) path_slicer: RefCell<PathSlicer>,
     pub(crate) stroke_outline: RefCell<StrokeOutline>,
     pub(crate) path_buffers: RefCell<PathBuffers>,
-    pub(crate) glass_specializations:
-        RefCell<ShaderSpecializationCache<GlassCacheKey, GLASS_SPECIALIZATION_CACHE_CAPACITY>>,
+    pub(crate) glass_specializations: RefCell<
+        ShaderSpecializationCache<GlassSpecializationKey, GLASS_SPECIALIZATION_CACHE_CAPACITY>,
+    >,
     pub(crate) no_shapes: OnceCell<Arc<ShapeRecorder>>,
     #[cfg(test)]
     pub(crate) override_hash_computations: Cell<usize>,

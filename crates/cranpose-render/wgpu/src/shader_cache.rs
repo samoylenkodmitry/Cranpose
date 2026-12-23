@@ -5,8 +5,9 @@ use std::{
     sync::Arc,
 };
 
+use cranpose_core::NodeId;
 use cranpose_ui_graphics::{
-    DrawSpecialization, FxHashMap, FxHashSet, PrecompiledShader, RuntimeShader,
+    FxHashMap, FxHashSet, PrecompiledShader, RenderEffect, RuntimeShader,
     runtime_shader_source_hash,
 };
 pub(crate) use slot::PipelineCacheTarget;
@@ -30,12 +31,14 @@ pub(crate) fn shader_specialization_enabled() -> bool {
 /// asked for, the shader's general pipeline because the draw asked for
 /// nothing more, or a first screen's stand-in, folded only to what its
 /// materials share, while the specialization compiles. Both land on the
-/// specialization's bytes, shading every feature it folded away.
+/// specialization's bytes, shading every feature it folded away. A glass that
+/// takes on another look draws with its last program until the new one lands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ShaderPipelineFit {
     Specialized,
     General,
     Fallback,
+    LastLook,
 }
 
 const MODULE_LABEL: &str = "runtime-shader module";
@@ -145,6 +148,7 @@ pub(crate) struct ShaderPipelineCache {
     after_first_frame: Vec<(PipelineKey, Vec<(&'static str, f64)>)>,
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
+    last_looks: LastLooks,
     /// The pipelines this build's launches drew, which the loaded driver
     /// cache holds: a draw builds one in its frame as a cache hit.
     #[cfg(not(target_arch = "wasm32"))]
@@ -200,6 +204,7 @@ impl ShaderPipelineCache {
             stand_ins: Vec::new(),
             after_first_frame: Vec::new(),
             noted: FxHashSet::default(),
+            last_looks: LastLooks::default(),
             #[cfg(not(target_arch = "wasm32"))]
             cached: FxHashSet::default(),
             #[cfg(target_arch = "wasm32")]
@@ -228,11 +233,11 @@ impl ShaderPipelineCache {
         self.forced = forced;
     }
 
-    fn key(&self, shader: &RuntimeShader, specialization: DrawSpecialization<'_>) -> PipelineKey {
+    fn key(&self, shader: &RuntimeShader) -> PipelineKey {
         PipelineKey {
             source: shader.source_hash(),
             overrides: if shader_specialization_enabled() {
-                specialization.overrides_hash()
+                shader.overrides_hash()
             } else {
                 0
             },
@@ -240,12 +245,7 @@ impl ShaderPipelineCache {
         }
     }
 
-    fn job(
-        &mut self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-        key: PipelineKey,
-    ) -> PipelineJob {
+    fn job(&mut self, shader: &RuntimeShader, key: PipelineKey) -> PipelineJob {
         let entry = self.ensure_source(key.source, shader.source(), shader.precompiled().cloned());
         if entry.precompiled.is_none()
             && let Some(pre) = shader.precompiled()
@@ -259,7 +259,7 @@ impl ShaderPipelineCache {
         let constants = if key.overrides == 0 {
             Vec::new()
         } else {
-            specialization.overrides().to_vec()
+            shader.overrides().to_vec()
         };
         self.source_job(key, constants)
     }
@@ -376,6 +376,7 @@ impl ShaderPipelineCache {
     // Ends a frame: sources whose module is built drop it. A later build parses
     // the source again.
     pub(crate) fn end_frame(&mut self) {
+        self.last_looks.end_frame();
         self.planned_blind.clear();
         let sources = &mut self.sources;
         self.modules_out.retain(|hash| {
@@ -444,13 +445,7 @@ impl ShaderPipelineCache {
         }
     }
 
-    fn request(
-        &mut self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-        key: PipelineKey,
-        lane: CompileLane,
-    ) {
+    fn request(&mut self, shader: &RuntimeShader, key: PipelineKey, lane: CompileLane) {
         if !PipelineSlot::should_queue(&self.compiler, self.pipelines.get(&key), lane) {
             return;
         }
@@ -459,9 +454,9 @@ impl ShaderPipelineCache {
             return;
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let mut job = self.job(shader, specialization, key);
+        let mut job = self.job(shader, key);
         #[cfg(target_arch = "wasm32")]
-        let job = self.job(shader, specialization, key);
+        let job = self.job(shader, key);
         #[cfg(target_arch = "wasm32")]
         if lane == CompileLane::WarmUp {
             self.make_module_ahead(key.source, job.precompiled.clone());
@@ -528,21 +523,19 @@ impl ShaderPipelineCache {
         if !self.compiler.takes_warm_ups() {
             return;
         }
-        let specialization = shader.draw_specialization(0);
-        let key = self.key(shader, specialization);
-        self.request(shader, specialization, key, CompileLane::WarmUp);
+        let key = self.key(shader);
+        self.request(shader, key, CompileLane::WarmUp);
     }
 
     pub(crate) fn get_or_create(
         &mut self,
         shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
     ) -> Option<(&wgpu::RenderPipeline, ShaderPipelineFit)> {
-        let key = self.key(shader, specialization);
-        self.note_drawn(specialization, key);
-        let (build, fit, stand_in) = self.choose(shader, specialization, key);
+        let key = self.key(shader);
+        self.note_drawn(shader, key);
+        let (build, fit, stand_in) = self.choose(shader, key);
         if !self.ready(build) {
-            self.build_now(shader, specialization, build, stand_in);
+            self.build_now(shader, build, stand_in);
         }
         self.slot_mut(build)
             .resource
@@ -555,12 +548,8 @@ impl ShaderPipelineCache {
         self.compiler.queue_state(self.queued_epoch(key)) == QueueState::BuildInline
     }
 
-    pub(crate) fn is_ready_without_queueing(
-        &self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-    ) -> bool {
-        let key = self.key(shader, specialization);
+    pub(crate) fn is_ready_without_queueing(&self, shader: &RuntimeShader) -> bool {
+        let key = self.key(shader);
         if self.holds_key(key) {
             return false;
         }
@@ -574,9 +563,9 @@ impl ShaderPipelineCache {
         if self.ready(key) || self.has_prebuilt_metal_pipeline(shader, key) {
             return true;
         }
-        if specialization.exact()
+        if shader.specialization_exact()
             && key != key.general()
-            && let Some(index) = self.stand_in_for(key, specialization)
+            && let Some(index) = self.stand_in_for(key, shader)
         {
             let stand_in = self.stand_ins[index].key;
             return self.ready(stand_in) && !self.holds_key(stand_in);
@@ -595,21 +584,17 @@ impl ShaderPipelineCache {
     // Whether `shader`'s pipeline (or its shared stand-in) is already queued
     // on the background compiler, so asking to draw it does not start a new
     // compile.
-    pub(crate) fn is_queued(
-        &self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-    ) -> bool {
+    pub(crate) fn is_queued(&self, shader: &RuntimeShader) -> bool {
         if !self.compiler.is_active() {
             return false;
         }
-        let key = self.key(shader, specialization);
+        let key = self.key(shader);
         if self.compiler.is_in_flight(self.queued_epoch(key)) {
             return true;
         }
-        if specialization.exact()
+        if shader.specialization_exact()
             && key != key.general()
-            && let Some(index) = self.stand_in_for(key, specialization)
+            && let Some(index) = self.stand_in_for(key, shader)
         {
             return self
                 .compiler
@@ -629,12 +614,8 @@ impl ShaderPipelineCache {
     /// Whether drawing `shader` now finds a pipeline built: its
     /// own or a first screen's stand-in. When neither is, its own is asked
     /// for, unless a stand-in covers it.
-    pub(crate) fn missing_to_draw(
-        &mut self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-    ) -> Option<PendingPipeline> {
-        let missing = self.missing_pipeline(shader, specialization);
+    pub(crate) fn missing_to_draw(&mut self, shader: &RuntimeShader) -> Option<PendingPipeline> {
+        let missing = self.missing_pipeline(shader);
         if missing.is_some() || !self.planned_blind.contains(&shader.source_hash()) {
             return missing;
         }
@@ -642,18 +623,17 @@ impl ShaderPipelineCache {
         // facts. That plan draws with pipelines that no later frame needs, so
         // the next frame draws the layer.
         self.known_facts(shader)?;
-        let key = self.key(shader, specialization);
-        let (drawn, ..) = self.choose(shader, specialization, key);
+        let key = self.key(shader);
+        let (drawn, ..) = self.choose(shader, key);
         let slot = self.slot_mut(drawn);
         Some(PendingPipeline::optional(&slot.resource, slot.queued_epoch))
     }
 
-    fn missing_pipeline(
-        &mut self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-    ) -> Option<PendingPipeline> {
-        let key = self.key(shader, specialization);
+    fn missing_pipeline(&mut self, shader: &RuntimeShader) -> Option<PendingPipeline> {
+        let key = self.key(shader);
+        if self.last_looks.in_place_of(key).is_some() {
+            return Some(self.pending_for(key));
+        }
         let held = self.holds_key(key);
         if let Some(slot) = self.pipelines.get(&key)
             && let Some(built) = slot.resource.get()
@@ -669,7 +649,7 @@ impl ShaderPipelineCache {
                     .get(&key)
                     .is_some_and(|s| s.resource.get().is_some())
                 {
-                    self.build_now(shader, specialization, key, None);
+                    self.build_now(shader, key, None);
                 }
                 return (!self.ready(key)).then(|| self.pending_for(key));
             }
@@ -678,25 +658,40 @@ impl ShaderPipelineCache {
         if !held && self.has_prebuilt_metal_pipeline(shader, key) {
             return None;
         }
-        if specialization.exact()
+        if shader.specialization_exact()
             && key != key.general()
-            && let Some(index) = self.stand_in_for(key, specialization)
+            && let Some(index) = self.stand_in_for(key, shader)
         {
             let stand_in = self.stand_ins[index].key;
             return (self.holds_key(stand_in) || !self.ready(stand_in))
                 .then(|| self.pending_for(stand_in));
         }
-        self.demand(shader, specialization, key);
+        self.demand(shader, key);
         Some(self.pending_for(key))
     }
 
+    /// Notes that `node` draws `effect` with the effect's own programs.
+    pub(crate) fn note_drawn_by(&mut self, node: NodeId, effect: &RenderEffect) {
+        self.last_looks.note(node, effect);
+    }
+
+    /// Whether `effect` of `node` draws this frame with the programs that the
+    /// node drew last, while its own compile.
+    pub(crate) fn draw_in_last_look(&mut self, node: NodeId, effect: &RenderEffect) -> bool {
+        let mut last_looks = std::mem::take(&mut self.last_looks);
+        let draws = last_looks.draw(
+            node,
+            effect,
+            |shader| self.key(shader),
+            |key| self.ready(key),
+        );
+        self.last_looks = last_looks;
+        draws
+    }
+
     #[cfg(test)]
-    pub(crate) fn ready_to_draw(
-        &mut self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-    ) -> bool {
-        self.missing_to_draw(shader, specialization).is_none()
+    pub(crate) fn ready_to_draw(&mut self, shader: &RuntimeShader) -> bool {
+        self.missing_to_draw(shader).is_none()
     }
 
     fn has_prebuilt_metal_pipeline(&self, shader: &RuntimeShader, key: PipelineKey) -> bool {
@@ -725,18 +720,13 @@ impl ShaderPipelineCache {
 
     /// Asks for `key` on the demand lane, unless a stand-in covers it until
     /// the first frame is drawn.
-    fn demand(
-        &mut self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-        key: PipelineKey,
-    ) {
+    fn demand(&mut self, shader: &RuntimeShader, key: PipelineKey) {
         if !self
             .after_first_frame
             .iter()
             .any(|(later, _)| *later == key)
         {
-            self.request(shader, specialization, key, CompileLane::Demanded);
+            self.request(shader, key, CompileLane::Demanded);
         }
     }
 
@@ -745,9 +735,11 @@ impl ShaderPipelineCache {
     fn choose(
         &mut self,
         shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
         key: PipelineKey,
     ) -> (PipelineKey, ShaderPipelineFit, Option<usize>) {
+        if let Some(drawn) = self.last_looks.in_place_of(key) {
+            return (drawn, ShaderPipelineFit::LastLook, None);
+        }
         let own_fit = if key.is_general() {
             ShaderPipelineFit::General
         } else {
@@ -756,17 +748,17 @@ impl ShaderPipelineCache {
         if self.ready(key)
             || key == key.general()
             || self.is_ready_without_queueing_state(key)
-            || !specialization.exact()
+            || !shader.specialization_exact()
             || self.has_prebuilt_metal_pipeline(shader, key)
         {
             return (key, own_fit, None);
         }
-        self.demand(shader, specialization, key);
+        self.demand(shader, key);
         // A shared stand-in, queued ahead of the recorded pipelines, draws a
         // first screen while its materials' own pipelines compile. A draw
         // that did not ask whether it is ready waits for it, already queued
         // and shared, rather than start a compile of its own.
-        match self.stand_in_for(key, specialization) {
+        match self.stand_in_for(key, shader) {
             Some(index) => (
                 self.stand_ins[index].key,
                 ShaderPipelineFit::Fallback,
@@ -777,35 +769,26 @@ impl ShaderPipelineCache {
     }
 
     /// Builds `build` on this thread, or waits for the job building it.
-    fn build_now(
-        &mut self,
-        shader: &RuntimeShader,
-        specialization: DrawSpecialization<'_>,
-        build: PipelineKey,
-        stand_in: Option<usize>,
-    ) {
+    fn build_now(&mut self, shader: &RuntimeShader, build: PipelineKey, stand_in: Option<usize>) {
         let job = match stand_in {
             Some(index) => {
                 let stand_in = &self.stand_ins[index];
                 self.source_job(stand_in.key, stand_in.constants.clone())
             }
-            None => self.job(shader, specialization, build),
+            None => self.job(shader, build),
         };
         let backend = self.factory.backend;
         self.slot(build)
             .for_draw(&self.recorder, backend, || job.build());
     }
 
-    fn note_drawn(&mut self, specialization: DrawSpecialization<'_>, key: PipelineKey) {
+    fn note_drawn(&mut self, shader: &RuntimeShader, key: PipelineKey) {
         if key.forced != 0 || !self.noted.insert(key) {
             return;
         }
         let first_screen = self.recorder.in_first_screen();
-        let record = crate::pipeline_recorder::shader_record(
-            key.source,
-            key.overrides,
-            specialization.overrides(),
-        );
+        let record =
+            crate::pipeline_recorder::shader_record(key.source, key.overrides, shader.overrides());
         self.recorder.note_shader(record, first_screen);
     }
 
@@ -906,18 +889,14 @@ impl ShaderPipelineCache {
         });
     }
 
-    fn stand_in_for(
-        &self,
-        key: PipelineKey,
-        specialization: DrawSpecialization<'_>,
-    ) -> Option<usize> {
+    fn stand_in_for(&self, key: PipelineKey, shader: &RuntimeShader) -> Option<usize> {
         self.stand_ins.iter().position(|stand_in| {
             stand_in.key.general() == key.general()
                 && stand_in.key != key
                 && stand_in
                     .constants
                     .iter()
-                    .all(|&shared| holds(specialization.overrides(), shared))
+                    .all(|&shared| holds(shader.overrides(), shared))
         })
     }
 }
@@ -927,9 +906,11 @@ struct StandIn {
     constants: Vec<(&'static str, f64)>,
 }
 
+mod last_looks;
 mod slot;
 mod validation;
 mod warm_up;
+use last_looks::LastLooks;
 #[cfg(not(target_arch = "wasm32"))]
 use slot::PipelineIdentity;
 use slot::{PipelineKey, PipelineSlot};

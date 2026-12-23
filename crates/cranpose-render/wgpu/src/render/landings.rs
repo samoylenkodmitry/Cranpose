@@ -215,22 +215,6 @@ impl GpuRenderer {
     }
 }
 
-pub(super) fn configure_glass_material_folds() {
-    if cranpose_core::DIAGNOSTICS.glass_material_folds.equals("1") {
-        cranpose_ui_graphics::set_glass_material_folds(true);
-    } else if cranpose_core::DIAGNOSTICS.glass_material_folds.equals("0") {
-        cranpose_ui_graphics::set_glass_material_folds(false);
-    }
-    log::info!(
-        "[gpu-init] liquid glass material folds {}",
-        if cranpose_ui_graphics::glass_material_folds_enabled() {
-            "on: a pipeline per material's feature set"
-        } else {
-            "off: one pipeline per blend mode"
-        }
-    );
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "landing barrier coordination lives in landings"

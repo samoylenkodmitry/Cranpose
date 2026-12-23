@@ -472,7 +472,6 @@ impl GpuRenderer {
             },
             TEXT_GLYPH_ATLAS_MIN_SIZE,
         );
-        landings::configure_glass_material_folds();
 
         #[cfg(not(target_arch = "wasm32"))]
         let (device_cache, pipeline_cache, records, recorder, first_screen) =

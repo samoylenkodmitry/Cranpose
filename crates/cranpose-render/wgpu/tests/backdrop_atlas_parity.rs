@@ -219,26 +219,12 @@ fn active_glass(activity: f32, rim_style: f32, specialized: bool) -> RenderEffec
     RenderEffect::blur(BLUR_RADIUS).then(RenderEffect::runtime_shader(shader))
 }
 
-/// The number of glass pipelines does not depend on how many materials are
-/// on screen.
-///
-/// Per-material folds give every distinct feature set its own pipeline, and
-/// each is a backend shader compile inside the frame that first draws it.
-/// With folds off -- the desktop web default -- six materials with
-/// six different uniform sets draw from the pipelines the first one built,
-/// like `controls.wgsl` always has. With folds on the same six materials
-/// compile more, which is what the count is watching for.
+/// Materials that differ in values alone draw from the pipelines that the first
+/// ones built. Each program is a backend compile, so only a feature that a
+/// material turns on or off may take another.
 #[test]
-fn materials_with_different_uniforms_share_one_pipeline_without_folds() {
+fn materials_that_differ_in_values_alone_share_one_pipeline() {
     let mut renderer = support::headless_renderer().expect("headless renderer");
-    let materials = [
-        (0.0, 0.0),
-        (0.25, 1.0),
-        (0.5, 0.0),
-        (0.75, 1.0),
-        (1.0, 0.0),
-        (1.0, 1.0),
-    ];
     let page = |materials: &[(f32, f32)]| {
         let mut children = striped_page();
         for (index, &(activity, rim_style)) in materials.iter().enumerate() {
@@ -246,37 +232,36 @@ fn materials_with_different_uniforms_share_one_pipeline_without_folds() {
         }
         support::page_graph(FRAME_WIDTH, FRAME_HEIGHT, children)
     };
-
-    let built_total = || {
-        cranpose_render_wgpu::pipelines_created()
-            + cranpose_render_wgpu::pipelines_created_off_frame()
+    let mut built_by = |materials: &[(f32, f32)]| {
+        let total = || {
+            cranpose_render_wgpu::pipelines_created()
+                + cranpose_render_wgpu::pipelines_created_off_frame()
+        };
+        support::wait_for_background_compiler_idle();
+        let before = total();
+        let graph = page(materials);
+        support::capture_graph_settled(&mut renderer, &graph, FRAME_WIDTH, FRAME_HEIGHT);
+        total() - before
     };
-    let capture_settled = |renderer: &mut support::LockedRenderer, graph| {
-        support::capture_graph_settled(renderer, &graph, FRAME_WIDTH, FRAME_HEIGHT)
-    };
-    support::wait_for_background_compiler_idle();
-    cranpose_ui_graphics::set_glass_material_folds(false);
     // Two glasses build the stage's capture pass, which one glass's copy
     // does without.
-    let _ = capture_settled(&mut renderer, page(&materials[..2]));
-    let built = built_total();
-    let _ = capture_settled(&mut renderer, page(&materials));
-    let plain = built_total() - built;
-
-    cranpose_ui_graphics::set_glass_material_folds(true);
-    let built = built_total();
-    let _ = capture_settled(&mut renderer, page(&materials));
-    let folded = built_total() - built;
-
+    assert!(built_by(&[(0.25, 1.0), (0.5, 0.9)]) > 0);
+    let values = [
+        (0.1, 1.0),
+        (0.25, 0.8),
+        (0.5, 0.6),
+        (0.6, 0.4),
+        (0.75, 0.2),
+        (0.9, 0.1),
+    ];
     assert_eq!(
-        plain, 0,
-        "six materials compiled {plain} pipelines beyond the first two's; a material must \
-         change uniforms, not shaders"
+        built_by(&values),
+        0,
+        "a value must change uniforms, not shaders"
     );
     assert!(
-        folded > 0,
-        "with folds on the same six materials compiled nothing new, so this count is not \
-         seeing the pipelines the folds create"
+        built_by(&[(1.0, 0.0), (1.0, 0.0)]) > 0,
+        "a material without the partial activity and the rim style takes its own pipeline"
     );
 }
 

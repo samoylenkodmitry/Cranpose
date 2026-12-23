@@ -17,7 +17,7 @@ use cranpose_ui_graphics::{
 use crate::{
     pipeline_cache_lifecycle::CacheFiles,
     shared_test_support,
-    support::{self, glass_page::GlassFolds},
+    support::{self},
 };
 
 pub(crate) const WIDTH: u32 = 340;
@@ -280,7 +280,6 @@ pub(crate) fn built_in_shape_and_blur_scene() -> LayerNode {
 #[test]
 fn cached_second_start_never_compiles_on_frame0_and_settles_identically() {
     let _lock = support::gpu_test_lock();
-    let _folds = GlassFolds::set(true);
     let scene = multi_pipeline_scene();
     let files = CacheFiles::new();
     let cache = files.select("second-start-cached.bin");
@@ -636,7 +635,6 @@ fn run_compiled_relaunch_order(
 #[test]
 fn compiled_second_start_never_compiles_on_frame0_and_swaps_in_atomically() {
     let _lock = support::gpu_test_lock();
-    let _folds = GlassFolds::set(true);
     let scene = multi_pipeline_scene();
     let files = CacheFiles::new();
     let cache = files.select("second-start-compiled.bin");
@@ -923,7 +921,6 @@ fn cold_and_updated_starts_still_defer_uncompiled_pipelines() {
 #[test]
 fn first_screen_records_build_glass_interior_ahead() {
     let _lock = support::gpu_test_lock();
-    let _folds = GlassFolds::set(true);
     let clock = cranpose_render_wgpu::pipeline_disk_cache::FirstScreenClock::install();
     let earlier_device = device_without_driver_cache("glass-interior-earlier");
     let mut earlier = support::LockedRenderer::on_device(&earlier_device);

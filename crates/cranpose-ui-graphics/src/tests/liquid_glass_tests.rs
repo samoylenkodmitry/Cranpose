@@ -78,13 +78,13 @@ fn every_specialization_flag_is_a_shader_override_and_guards_all_of_its_slot_rea
     assert_eq!(declared.len(), LIQUID_GLASS_SPECIALIZATIONS.len());
 }
 
-/// The flags a material's uniforms fold, whatever the platform folds.
+/// The flags a material's uniforms fold.
 fn raised_flags(effect: &RenderEffect) -> Vec<&'static str> {
     let RenderEffect::Shader { shader } = effect else {
         panic!("liquid glass must be one runtime shader");
     };
     let mut shader = (**shader).clone();
-    specialize_liquid_glass_with_folds(&mut shader, true);
+    specialize_liquid_glass(&mut shader);
     shader
         .overrides()
         .iter()
@@ -98,11 +98,11 @@ fn raised_flags(effect: &RenderEffect) -> Vec<&'static str> {
 }
 
 #[test]
-fn a_folded_material_pins_its_optical_stage_and_an_unfolded_one_reads_it() {
+fn a_material_pins_its_optical_stage() {
     let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
     for stage in 0..=3u8 {
         shader.set_float(GLASS_OPTICAL_STAGE_UNIFORM, f32::from(stage));
-        specialize_liquid_glass_with_folds(&mut shader, true);
+        specialize_liquid_glass(&mut shader);
         assert!(
             shader
                 .overrides()
@@ -110,41 +110,32 @@ fn a_folded_material_pins_its_optical_stage_and_an_unfolded_one_reads_it() {
             "stage {stage}: {:?}",
             shader.overrides()
         );
-        specialize_liquid_glass_with_folds(&mut shader, false);
-        assert!(
-            !shader
-                .overrides()
-                .iter()
-                .any(|(name, _)| *name == GLASS_OPTICAL_STAGE_OVERRIDE)
-        );
     }
 }
 
 #[test]
 fn glass_substrates_refresh_for_frost_tone_and_pane_combinations() {
-    for folds in [false, true] {
-        let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
-        for radius in [0.0, 8.0, 24.0, 0.0] {
-            for frost in [false, true] {
-                for tone in [false, true] {
-                    shader.set_float(GLASS_PANE_BLEND_UNIFORM, radius);
-                    shader.set_float(GLASS_ADAPTIVE_FROST_UNIFORM, f32::from(frost));
-                    shader.set_float(GLASS_ADAPTIVE_TONE_UNIFORM, f32::from(tone));
-                    specialize_liquid_glass_with_folds(&mut shader, folds);
-                    let mut expected = Vec::new();
-                    if frost {
-                        expected.push(SubstrateSpec::Blur {
-                            radius_px: GLASS_ADAPTIVE_NEIGHBOURHOOD_DP,
-                        });
-                    }
-                    if tone {
-                        expected.push(SubstrateSpec::Mean);
-                    }
-                    if radius > 0.0 {
-                        expected.push(SubstrateSpec::Blur { radius_px: radius });
-                    }
-                    assert_eq!(shader.substrates(), expected);
+    let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    for radius in [0.0, 8.0, 24.0, 0.0] {
+        for frost in [false, true] {
+            for tone in [false, true] {
+                shader.set_float(GLASS_PANE_BLEND_UNIFORM, radius);
+                shader.set_float(GLASS_ADAPTIVE_FROST_UNIFORM, f32::from(frost));
+                shader.set_float(GLASS_ADAPTIVE_TONE_UNIFORM, f32::from(tone));
+                specialize_liquid_glass(&mut shader);
+                let mut expected = Vec::new();
+                if frost {
+                    expected.push(SubstrateSpec::Blur {
+                        radius_px: GLASS_ADAPTIVE_NEIGHBOURHOOD_DP,
+                    });
                 }
+                if tone {
+                    expected.push(SubstrateSpec::Mean);
+                }
+                if radius > 0.0 {
+                    expected.push(SubstrateSpec::Blur { radius_px: radius });
+                }
+                assert_eq!(shader.substrates(), expected);
             }
         }
     }
@@ -156,7 +147,7 @@ fn a_resting_glass_keeps_its_substrate_declaration() {
     shader.set_float(GLASS_ADAPTIVE_FROST_UNIFORM, 0.42);
     shader.set_float(GLASS_EFFECT_DENSITY_UNIFORM, 2.0);
     shader.set_float(GLASS_ACTIVITY_UNIFORM, 0.0);
-    specialize_liquid_glass_with_folds(&mut shader, true);
+    specialize_liquid_glass(&mut shader);
     assert_eq!(
         shader.substrates().len(),
         1,
@@ -233,7 +224,7 @@ fn edge_lens_stages_preserve_intermediate_images_and_final_support() {
 fn cached_glass_specialization_tracks_flags_and_substrate_radius() {
     let mut template = RuntimeShader::new(LIQUID_GLASS_WGSL);
     template.set_override("CALLER", 7.0);
-    specialize_liquid_glass_with_folds(&mut template, true);
+    specialize_liquid_glass(&mut template);
     for (activity, frost, density, rim) in [
         (1.0, 0.5, 1.0, 0.0),
         (1.0, 0.5, 2.0, 0.0),
@@ -247,7 +238,7 @@ fn cached_glass_specialization_tracks_flags_and_substrate_radius() {
             shader.set_float(GLASS_ADAPTIVE_FROST_UNIFORM, frost);
             shader.set_float(GLASS_EFFECT_DENSITY_UNIFORM, density);
             shader.set_float(GLASS_RIM_STYLE_UNIFORM, rim);
-            specialize_liquid_glass_with_folds(&mut shader, true);
+            specialize_liquid_glass(&mut shader);
             for (flag, raised) in [
                 ("GLASS_ADAPTIVE_FROST_OFF", frost <= 0.0),
                 ("GLASS_RIM_STYLE_OFF", rim <= 0.0),
@@ -289,7 +280,7 @@ fn animating_a_material_asks_for_its_partial_and_its_full_activity_sets_only() {
         let value = f32::from(step) / 40.0;
         shader.set_float(GLASS_ACTIVITY_UNIFORM, value);
         shader.set_float(GLASS_TRANSMISSION_REFRACTION_UNIFORM, value);
-        specialize_liquid_glass_with_folds(&mut shader, true);
+        specialize_liquid_glass(&mut shader);
         let set = shader.overrides().to_vec();
         let full = set.contains(&("GLASS_PARTIAL_ACTIVITY_OFF", 1.0));
         assert_eq!(full, step == 40, "activity {value} folded as full: {full}");
@@ -309,12 +300,12 @@ fn animating_a_material_asks_for_its_partial_and_its_full_activity_sets_only() {
 #[test]
 fn a_glass_stretches_and_moves_its_zoom_center_within_one_program() {
     let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
-    specialize_liquid_glass_with_folds(&mut shader, true);
+    specialize_liquid_glass(&mut shader);
     let resting = shader.overrides().to_vec();
     for (projection, zoom_center) in [((1.0, 1.0), 0.0), ((1.12, 0.94), 0.0), ((1.0, 1.0), 6.0)] {
         shader.set_float2(GLASS_OPTICAL_PROJECTION_UNIFORM, projection.0, projection.1);
         shader.set_float2(GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM, zoom_center, 0.0);
-        specialize_liquid_glass_with_folds(&mut shader, true);
+        specialize_liquid_glass(&mut shader);
         assert_eq!(
             shader.overrides(),
             resting,
@@ -347,85 +338,26 @@ fn a_plain_pane_raises_every_flag() {
 fn respecializing_mutated_uniforms_matches_fresh_shader_and_preserves_caller_override() {
     let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
     shader.set_override("CALLER_OVERRIDE", 7.0);
-    specialize_liquid_glass_with_folds(&mut shader, true);
+    specialize_liquid_glass(&mut shader);
     shader.set_float(GLASS_RIM_STYLE_UNIFORM, 1.0);
-    specialize_liquid_glass_with_folds(&mut shader, true);
+    specialize_liquid_glass(&mut shader);
 
     let mut fresh = RuntimeShader::new(LIQUID_GLASS_WGSL);
     fresh.set_override("CALLER_OVERRIDE", 7.0);
     fresh.set_float(GLASS_RIM_STYLE_UNIFORM, 1.0);
-    specialize_liquid_glass_with_folds(&mut fresh, true);
+    specialize_liquid_glass(&mut fresh);
     assert_eq!(shader.overrides(), fresh.overrides());
     assert_eq!(shader.overrides_hash(), fresh.overrides_hash());
     assert!(shader.overrides().contains(&("CALLER_OVERRIDE", 7.0)));
 
     shader.set_float(GLASS_RIM_STYLE_UNIFORM, 0.0);
-    specialize_liquid_glass_with_folds(&mut shader, true);
+    specialize_liquid_glass(&mut shader);
     let mut inactive = RuntimeShader::new(LIQUID_GLASS_WGSL);
     inactive.set_override("CALLER_OVERRIDE", 7.0);
-    specialize_liquid_glass_with_folds(&mut inactive, true);
+    specialize_liquid_glass(&mut inactive);
     assert_eq!(shader.overrides(), inactive.overrides());
     assert_eq!(shader.overrides_hash(), inactive.overrides_hash());
     assert!(shader.overrides().contains(&("CALLER_OVERRIDE", 7.0)));
-}
-
-#[test]
-fn every_setter_on_an_unfolded_glass_shader_retires_its_large_draw_specialization() {
-    type Request = fn(&mut RuntimeShader);
-    // Each setter both with a new value and with the value the shader's own
-    // specialization already holds, which the large draws may not.
-    let requests: [(&str, Request); 8] = [
-        ("set_override new", |shader| {
-            shader.set_override("CALLER", 1.0);
-        }),
-        ("set_override held", |shader| {
-            shader.set_override("GLASS_INTERIOR_GUARD", 1.0);
-        }),
-        ("clear_override held", |shader| {
-            assert!(shader.clear_override("GLASS_INTERIOR_GUARD"));
-        }),
-        ("clear_override absent", |shader| {
-            assert!(!shader.clear_override("CALLER"));
-        }),
-        ("set_substrates new", |shader| {
-            shader.set_substrates(&[SubstrateSpec::Blur { radius_px: 3.5 }]);
-        }),
-        ("set_substrates held", |shader| {
-            let held: Vec<SubstrateSpec> = shader.substrates().to_vec();
-            shader.set_substrates(&held);
-        }),
-        ("set_specialization_exact new", |shader| {
-            let exact = shader.specialization_exact();
-            shader.set_specialization_exact(!exact);
-        }),
-        ("set_specialization_exact held", |shader| {
-            shader.set_specialization_exact(shader.specialization_exact());
-        }),
-    ];
-    for (setter, change) in requests {
-        let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
-        specialize_liquid_glass_with_folds(&mut shader, false);
-        let large = shader.draw_specialization(u64::MAX);
-        assert_ne!(
-            large.overrides_hash(),
-            shader.draw_specialization(0).overrides_hash(),
-            "an unfolded material folds its large draws"
-        );
-
-        change(&mut shader);
-        let large = shader.draw_specialization(u64::MAX);
-        let own = shader.draw_specialization(0);
-        assert_eq!(large.overrides(), shader.overrides(), "{setter}");
-        assert_eq!(large.overrides_hash(), own.overrides_hash(), "{setter}");
-        assert_eq!(large.exact(), shader.specialization_exact(), "{setter}");
-
-        specialize_liquid_glass_with_folds(&mut shader, false);
-        assert_ne!(
-            shader.draw_specialization(u64::MAX).overrides_hash(),
-            shader.draw_specialization(0).overrides_hash(),
-            "respecializing after {setter} folds the large draws again"
-        );
-    }
 }
 
 #[test]
@@ -576,16 +508,7 @@ fn liquid_glass_effect_multi_handles_empty_and_multiple_rects() {
 }
 
 #[test]
-fn glass_material_folds_default_matches_native_targets() {
-    assert_eq!(
-        glass_material_folds_enabled(),
-        cfg!(not(target_arch = "wasm32")),
-        "material folding default should enable native builds",
-    );
-}
-
-#[test]
-fn folded_glass_pins_key_fill_and_face_tone_modes() {
+fn a_material_pins_its_key_fill_and_face_tone_modes() {
     let override_val = |shader: &RuntimeShader, name: &str| {
         shader
             .overrides()
@@ -593,7 +516,7 @@ fn folded_glass_pins_key_fill_and_face_tone_modes() {
             .find_map(|(flag, value)| (*flag == name).then_some(*value))
     };
     let mut inactive = RuntimeShader::new(LIQUID_GLASS_WGSL);
-    specialize_liquid_glass_with_folds(&mut inactive, true);
+    specialize_liquid_glass(&mut inactive);
     assert_eq!(
         override_val(&inactive, "GLASS_KEY_FILL_MODE"),
         Some(0.0),
@@ -608,7 +531,7 @@ fn folded_glass_pins_key_fill_and_face_tone_modes() {
     let mut active = RuntimeShader::new(LIQUID_GLASS_WGSL);
     active.set_float(GLASS_KEY_FILL_UNIFORM, 0.5);
     active.set_float(GLASS_FACE_TONE_UNIFORM + 4, 1.0);
-    specialize_liquid_glass_with_folds(&mut active, true);
+    specialize_liquid_glass(&mut active);
     assert_eq!(
         override_val(&active, "GLASS_KEY_FILL_MODE"),
         Some(1.0),
@@ -618,18 +541,5 @@ fn folded_glass_pins_key_fill_and_face_tone_modes() {
         override_val(&active, "GLASS_FACE_TONE_MODE"),
         Some(1.0),
         "active face tone should pin GLASS_FACE_TONE_MODE to 1",
-    );
-
-    let mut unfolded = active.clone();
-    specialize_liquid_glass_with_folds(&mut unfolded, false);
-    assert_eq!(
-        override_val(&unfolded, "GLASS_KEY_FILL_MODE"),
-        None,
-        "unfolded glass should leave GLASS_KEY_FILL_MODE unpinned",
-    );
-    assert_eq!(
-        override_val(&unfolded, "GLASS_FACE_TONE_MODE"),
-        None,
-        "unfolded glass should leave GLASS_FACE_TONE_MODE unpinned",
     );
 }

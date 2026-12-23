@@ -2397,7 +2397,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let waiting = effect
             .effect
             .as_ref()
-            .filter(|pending| !self.effect_draws_now(pending, layer_pixel_rect, size));
+            .filter(|pending| !self.effect_draws_now(pending, size));
         let result = match &effect.effect {
             Some(render_effect) if waiting.is_none() => self.apply_effect(
                 &texture,

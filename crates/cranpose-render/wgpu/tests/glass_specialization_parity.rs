@@ -215,7 +215,6 @@ fn glass_material(effect: RenderEffect) -> RuntimeShader {
 #[test]
 fn a_glass_folded_only_to_what_its_neighbours_share_keeps_its_bytes() {
     use support::glass_page::{FRAME_HEIGHT, FRAME_WIDTH, GLASS_HEIGHT, GLASS_WIDTH, panes_page};
-    let _folds = support::glass_page::GlassFolds::set(true);
     let frosted = cranpose_ui_graphics::liquid_glass_effect(
         &cranpose_ui_graphics::LiquidGlassRect {
             left: 0.0,
@@ -382,15 +381,10 @@ fn the_card_material_raises_most_specialization_flags() {
     ) else {
         panic!("liquid glass must be one runtime shader");
     };
-    // Ask for folds rather than inherit the process-wide `GLASS_MATERIAL_FOLDS`
-    // state, which sibling tests or desktop web may flip to false. Every test
-    // of the folds inside cranpose-ui-graphics asks the same way.
-    let mut shader = (*shader).clone();
-    cranpose_ui_graphics::specialize_liquid_glass_with_folds(&mut shader, true);
     let raised = shader.overrides().len();
     assert!(
         raised >= LIQUID_GLASS_SPECIALIZATIONS.len() - 3,
-        "a card material with folds on should raise almost every optional feature; only \
+        "a card material should raise almost every optional feature; only \
          {raised} of {} were raised: {:?}",
         LIQUID_GLASS_SPECIALIZATIONS.len(),
         shader.overrides()
@@ -535,53 +529,6 @@ fn expand_content_masks(store: &mut SceneStore, record: RecordId) -> usize {
         expanded += expand_content_masks(store, child);
     }
     expanded
-}
-
-/// The star field under one card-material glass filling the view.
-#[composable]
-fn GlassPanelScene() {
-    night_sky(|| GlassSurface(Modifier::empty().fill_max_size(), card_glass(), || {}));
-}
-
-/// The settled panel scene in a `width` by `height` frame at scale one,
-/// specialized with folding `folds`.
-fn settled_panel(
-    width: u32,
-    height: u32,
-    folds: bool,
-) -> Result<(CapturedFrame, RenderStatsSnapshot), String> {
-    let (_lock, renderer) = support::headless_renderer_parts()?;
-    cranpose_ui_graphics::set_glass_material_folds(folds);
-    let mut shell = scene_shell(
-        renderer,
-        (width as f32, height as f32),
-        1.0,
-        GlassPanelScene,
-    );
-    let settled = settle(&mut shell, (width, height));
-    cranpose_ui_graphics::set_glass_material_folds(true);
-    settled
-}
-
-/// Where folding is off, a glass covering more than a 1080p frame still
-/// takes its folded pipeline, as the folded platforms do (the shader's
-/// large-draw specialization), and lands on their bytes.
-#[test]
-fn a_glass_larger_than_a_1080p_frame_draws_the_folded_bytes_where_folding_is_off() {
-    let (large, _) = match settled_panel(1920, 1200, false) {
-        Ok(settled) => settled,
-        Err(err) => {
-            eprintln!("skipping large glass folds: {err}");
-            return;
-        }
-    };
-    let (folded, _) = settled_panel(1920, 1200, true).expect("headless WGPU init failed mid-suite");
-    support::assert_same_bytes(
-        "the folded pipeline changed the large glass",
-        1920,
-        &folded.pixels,
-        &large.pixels,
-    );
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -194,7 +194,7 @@ fn liquid_glass_screen() -> LayerNode {
     use cranpose_ui_graphics::{
         GLASS_ACTIVITY_UNIFORM, GLASS_EFFECT_DENSITY_UNIFORM, GLASS_REFRACTION_CURVE_UNIFORM,
         GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LIQUID_GLASS_WGSL, RenderEffect,
-        RuntimeShader, specialize_liquid_glass_with_folds,
+        RuntimeShader, specialize_liquid_glass,
     };
 
     let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
@@ -212,7 +212,7 @@ fn liquid_glass_screen() -> LayerNode {
     shader.set_float(GLASS_EFFECT_DENSITY_UNIFORM, 1.0);
     shader.set_float(GLASS_ACTIVITY_UNIFORM, 1.0);
     shader.set_position_independent(true);
-    specialize_liquid_glass_with_folds(&mut shader, true);
+    specialize_liquid_glass(&mut shader);
 
     let full = rect(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
     let layer = crate::shared_test_support::layer_node(

@@ -101,7 +101,6 @@ type FrameSample = (CapturedFrame, RenderStatsSnapshot);
 struct TailCapture {
     page: fn(),
     toggle: Option<&'static str>,
-    folds: Option<bool>,
 }
 
 fn capture_pair(first: TailCapture, second: TailCapture) -> Option<(FrameSample, FrameSample)> {
@@ -115,7 +114,6 @@ fn capture_pair(first: TailCapture, second: TailCapture) -> Option<(FrameSample,
             }
         };
     let run = |renderer, spec: TailCapture| {
-        let _folds = spec.folds.map(support::glass_page::GlassFolds::set);
         if let Some(toggle) = spec.toggle {
             cranpose_core::debug_toggles::set_debug_toggle(toggle, Some("1"));
         }
@@ -155,12 +153,10 @@ fn a_glass_tail_covers_its_point_and_leaves_the_backdrop_beside_and_past_it() {
         TailCapture {
             page: TailedPage,
             toggle: None,
-            folds: None,
         },
         TailCapture {
             page: PlainCardPage,
             toggle: None,
-            folds: None,
         },
     ) else {
         return;
@@ -198,12 +194,10 @@ fn a_tailed_glass_draws_the_same_with_its_own_pipeline_and_the_general_one() {
         TailCapture {
             page: TailedPage,
             toggle: None,
-            folds: None,
         },
         TailCapture {
             page: TailedPage,
             toggle: Some(GENERAL),
-            folds: None,
         },
     ) else {
         return;
@@ -214,29 +208,5 @@ fn a_tailed_glass_draws_the_same_with_its_own_pipeline_and_the_general_one() {
         FRAME_WIDTH,
         &own.pixels,
         &general.pixels,
-    );
-}
-
-#[test]
-fn a_tailed_glass_draws_its_tail_where_materials_do_not_fold() {
-    let Some(((folded, _), (unfolded, _))) = capture_pair(
-        TailCapture {
-            page: TailedPage,
-            toggle: None,
-            folds: None,
-        },
-        TailCapture {
-            page: TailedPage,
-            toggle: None,
-            folds: Some(false),
-        },
-    ) else {
-        return;
-    };
-    support::assert_same_bytes(
-        "a tailed glass with folding off and on",
-        FRAME_WIDTH,
-        &folded.pixels,
-        &unfolded.pixels,
     );
 }

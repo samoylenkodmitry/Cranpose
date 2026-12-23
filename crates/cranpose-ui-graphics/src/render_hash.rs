@@ -266,22 +266,6 @@ fn hash_runtime_shader_program<H: Hasher>(shader: &RuntimeShader, state: &mut H)
         }
     }
     shader.hash_substrates(state);
-    if let Some(large) = shader
-        .specialization
-        .as_deref()
-        .and_then(|spec| spec.large_draws.as_ref())
-    {
-        1u8.hash(state);
-        large.min_pixels.hash(state);
-        large.specialization.overrides.len().hash(state);
-        for (name, value) in &large.specialization.overrides {
-            name.hash(state);
-            value.to_bits().hash(state);
-        }
-        large.specialization.exact.hash(state);
-    } else {
-        0u8.hash(state);
-    }
 }
 
 fn hash_runtime_shader_parameters<H: Hasher>(shader: &RuntimeShader, state: &mut H) {
@@ -357,20 +341,6 @@ fn same_substrates(a: &[crate::SubstrateSpec], b: &[crate::SubstrateSpec]) -> bo
     a.len() == b.len() && a.iter().zip(b).all(|(lhs, rhs)| lhs.same_bits(rhs))
 }
 
-fn same_large_draws(
-    left: Option<&crate::render_effect::LargeDrawSpecialization>,
-    right: Option<&crate::render_effect::LargeDrawSpecialization>,
-) -> bool {
-    match (left, right) {
-        (None, None) => true,
-        (Some(la), Some(lb)) => {
-            la.min_pixels == lb.min_pixels
-                && same_specialization(Some(&la.specialization), Some(&lb.specialization))
-        }
-        _ => false,
-    }
-}
-
 fn same_specialization(
     left: Option<&crate::render_effect::ShaderSpecialization>,
     right: Option<&crate::render_effect::ShaderSpecialization>,
@@ -381,13 +351,9 @@ fn same_specialization(
             same_overrides(&a.overrides, &b.overrides)
                 && a.exact == b.exact
                 && same_substrates(&a.substrates, &b.substrates)
-                && same_large_draws(a.large_draws.as_ref(), b.large_draws.as_ref())
         }
         (Some(spec), None) | (None, Some(spec)) => {
-            spec.overrides.is_empty()
-                && !spec.exact
-                && spec.substrates.is_empty()
-                && spec.large_draws.is_none()
+            spec.overrides.is_empty() && !spec.exact && spec.substrates.is_empty()
         }
     }
 }

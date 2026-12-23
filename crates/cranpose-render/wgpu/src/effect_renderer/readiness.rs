@@ -17,6 +17,14 @@ use crate::{
     render::PassDepth,
 };
 
+// The programs with which an effect draws its shaders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShaderPrograms {
+    Own,
+    // The ones that the effect's node drew last, which are ready.
+    OfLastLook,
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "effect readiness checks in their file"
@@ -53,15 +61,17 @@ impl EffectRenderer {
     pub(crate) fn effect_ready_or_pending(
         &mut self,
         device: &wgpu::Device,
-        effect: &RenderEffect,
-        layer_pixels: u64,
+        (effect, programs): (&RenderEffect, ShaderPrograms),
         source_size: (u32, u32),
         missing: &mut impl FnMut(PendingPipeline),
     ) -> bool {
         match effect {
             RenderEffect::Shader { shader } => {
-                let specialization = shader.draw_specialization(layer_pixels);
-                let mut ready = match self.shader_cache.missing_to_draw(shader, specialization) {
+                let missing_program = match programs {
+                    ShaderPrograms::Own => self.shader_cache.missing_to_draw(shader),
+                    ShaderPrograms::OfLastLook => None,
+                };
+                let mut ready = match missing_program {
                     Some(pending) => {
                         missing(pending);
                         false
@@ -100,14 +110,9 @@ impl EffectRenderer {
             }
             RenderEffect::Chain { first, second } => {
                 let first =
-                    self.effect_ready_or_pending(device, first, layer_pixels, source_size, missing);
-                let second = self.effect_ready_or_pending(
-                    device,
-                    second,
-                    layer_pixels,
-                    source_size,
-                    missing,
-                );
+                    self.effect_ready_or_pending(device, (first, programs), source_size, missing);
+                let second =
+                    self.effect_ready_or_pending(device, (second, programs), source_size, missing);
                 first & second
             }
         }

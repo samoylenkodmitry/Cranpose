@@ -323,6 +323,7 @@ impl CompositeVariant {
     }
 }
 
+pub(crate) use readiness::ShaderPrograms;
 pub(crate) use shader_atlas::{PreparedShaderDraw, ShaderCompositeBatchItem};
 
 #[derive(Clone, Copy)]
@@ -380,14 +381,6 @@ impl QuadPlacement {
 /// The regions of a shader's substrates in its input texture, in slot
 /// order; none where the shader declared fewer or the stage packed none.
 pub(crate) type SubstrateRegions = [Option<(f32, f32, f32, f32)>; MAX_SUBSTRATES];
-
-/// The device pixels of the layer an effect draws, however much of it the
-/// target clips: it picks the draw's specialization, which must not flip
-/// while the layer scrolls across the target's edge.
-pub(crate) fn layer_pixels(layer_pixel_rect: [f32; 4]) -> u64 {
-    let [_, _, width, height] = layer_pixel_rect;
-    (width.max(0.0).round() as u64).saturating_mul(height.max(0.0).round() as u64)
-}
 
 /// Pixels a shader draw shades: its viewport clipped by its scissor.
 fn shaded_pixels(viewport: (f32, f32, f32, f32), scissor: (u32, u32, u32, u32)) -> u64 {
@@ -1189,7 +1182,7 @@ impl EffectRenderer {
         let counter = match fit {
             ShaderPipelineFit::Fallback => &self.debug_shader_fallback_draws,
             ShaderPipelineFit::Specialized => &self.debug_shader_specialized_draws,
-            ShaderPipelineFit::General => return,
+            ShaderPipelineFit::General | ShaderPipelineFit::LastLook => return,
         };
         counter.set(counter.get() + 1);
     }
@@ -1903,8 +1896,7 @@ impl EffectRenderer {
             bytemuck::cast_slice(&padded),
         );
 
-        let specialization = shader.draw_specialization(layer_pixels(target.layer_pixel_rect));
-        let Some((pipeline, fit)) = self.shader_cache.get_or_create(shader, specialization) else {
+        let Some((pipeline, fit)) = self.shader_cache.get_or_create(shader) else {
             return false;
         };
         let pipeline = pipeline.clone();
