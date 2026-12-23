@@ -118,6 +118,8 @@ mod shaders;
 mod shape_pipelines;
 mod shared_shader;
 #[cfg(vulkan_spirv_cache)]
+mod spirv_codegen;
+#[cfg(vulkan_spirv_cache)]
 mod spirv_disk_cache;
 mod target_state;
 #[cfg(test)]
@@ -176,7 +178,7 @@ pub use {
     inline_present_runtime::InlinePresentRuntime,
     kept_pixels_restore::KeptRestoreExitGuard,
     pipeline_compiler::{
-        CompileHoldGuard, WorkerSpawnFailureGuard, background_compile_threads,
+        CompileHoldGuard, CompileHoldPoint, WorkerSpawnFailureGuard, background_compile_threads,
         background_compiles_in_flight,
     },
     present_thread::{FrameHold, HoldPoint},

@@ -16,10 +16,12 @@ every clippy run of every target denies it. A lint that still has hits is
 listed in clippy_budget.toml with today's count: this script turns it on as a
 warning for one workspace run, counts each site once (a site linted in the
 library and again in its test target is one site) and fails when the count is
-over the budget, naming the sites in files the branch changed. A lower count
-passes with a note. Any other warning fails as `-D warnings` would.
+over the budget, naming the sites that the last passing run in this target did
+not have. Without such a run it names the sites in files the branch changed. A
+lower count passes with a note. Any other warning fails as `-D warnings` would.
 """
 
+import collections
 import json
 import pathlib
 import subprocess
@@ -28,6 +30,8 @@ import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BUDGET_FILE = ROOT / "scripts/ci/clippy_budget.toml"
+# Beside the build, because a target that CI keeps loses every other file.
+PASSED_SITES = ROOT / "target/debug/clippy-budget-passed.json"
 
 
 def load_budgets() -> tuple[dict[str, int], dict[str, int]]:
@@ -88,11 +92,23 @@ def run_clippy(lints: list[str]) -> list[dict]:
     return messages
 
 
-def site(message: dict) -> tuple[str, int, int] | None:
+def site(message: dict) -> tuple[str, int, int, str] | None:
     for span in message["spans"]:
         if span["is_primary"]:
-            return span["file_name"], span["line_start"], span["column_start"]
+            text = span["text"][0]["text"].strip() if span.get("text") else ""
+            return span["file_name"], span["line_start"], span["column_start"], text
     return None
+
+
+def new_sites(found: set[tuple], passed: list[list[str]]) -> list[tuple]:
+    # The text of a line names a site: an edit above it moves its number.
+    known = collections.Counter(map(tuple, passed))
+    new = []
+    for place in sorted(found):
+        known[place[0], place[3]] -= 1
+        if known[place[0], place[3]] < 0:
+            new.append(place)
+    return new
 
 
 def changed_files() -> set[str]:
@@ -116,7 +132,7 @@ def main(argv: list[str]) -> int:
         print(f"clippy-budget: unknown lint(s) in [linux_offset]: {', '.join(unknown)}", file=sys.stderr)
         return 1
     budgets = {lint: base + offsets.get(lint, 0) for lint, base in base_budgets.items()}
-    sites: dict[str, set[tuple[str, int, int]]] = {lint: set() for lint in budgets}
+    sites: dict[str, set[tuple[str, int, int, str]]] = {lint: set() for lint in budgets}
     unbudgeted: dict[tuple, str] = {}
     for message in run_clippy(list(budgets)):
         code = (message.get("code") or {}).get("code") or ""
@@ -148,16 +164,20 @@ def main(argv: list[str]) -> int:
     if unbudgeted:
         failures.append(f"{len(unbudgeted)} warning(s) or error(s) outside the budget")
 
-    changed = changed_files()
+    passed = json.loads(PASSED_SITES.read_text()) if PASSED_SITES.exists() else {}
     lowered = dict(base_budgets)
     for lint, count in sorted(counts.items()):
         budget = budgets[lint]
         if count > budget:
-            new = sorted(s for s in sites[lint] if s[0] in changed)
-            listing = "".join(f"\n    {file}:{line}:{column}" for file, line, column in new)
+            if lint in passed:
+                origin, new = "not in the last run that passed", new_sites(sites[lint], passed[lint])
+            else:
+                changed = changed_files()
+                origin, new = "in files this branch changed", sorted(s for s in sites[lint] if s[0] in changed)
+            listing = "".join(f"\n    {file}:{line}:{column}  {text}" for file, line, column, text in new)
             failures.append(
                 f"{lint}: {count} sites, over the {platform} budget of {budget}; fix the new ones"
-                + (f" (in files this branch changed:{listing})" if listing else "")
+                + (f" ({origin}:{listing})" if listing else "")
             )
         elif count < budget:
             lowered[lint] = base_budgets[lint] - (budget - count)
@@ -175,6 +195,8 @@ def main(argv: list[str]) -> int:
     for failure in failures:
         print(f"clippy-budget: {failure}", file=sys.stderr)
     if not failures:
+        PASSED_SITES.parent.mkdir(parents=True, exist_ok=True)
+        PASSED_SITES.write_text(json.dumps({lint: sorted((s[0], s[3]) for s in found) for lint, found in sites.items()}))
         total = sum(counts.values())
         print(f"clippy-budget: {len(counts)} budgeted lints, {total} sites, all within budget")
     return 1 if failures else 0

@@ -82,7 +82,7 @@ impl Itemizer {
             && content.is_ascii()
         {
             let script = ascii_script(content);
-            resolver.typeface_runs(content, span.font, |run, typeface| {
+            resolver.typeface_runs(content, span.font, span.language, |run, typeface| {
                 visit(TextItem {
                     range: paragraph.start + run.start..paragraph.start + run.end,
                     level: base,
@@ -119,7 +119,7 @@ impl Itemizer {
             let start = span.range.start.max(paragraph.start);
             let end = span.range.end.min(paragraph.end);
             if let Some(part) = text.get(start..end).filter(|part| !part.is_empty()) {
-                resolver.typeface_runs(part, span.font, |run, typeface| {
+                resolver.typeface_runs(part, span.font, span.language, |run, typeface| {
                     self.fonts.push((start + run.end, typeface, index));
                 });
             }

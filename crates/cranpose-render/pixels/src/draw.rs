@@ -2,7 +2,6 @@ use cranpose_render_common::{
     brush_sampling::{DitherAxis, DitheredLine, color_to_rgba, sample_brush_rgba},
     glyph_mask::GlyphMaskCache,
     graph_scene::RenderDiagnostics,
-    layer_shadow::ShadowRRect,
     shape_sdf,
     text_fonts::TextFonts,
 };
@@ -21,12 +20,14 @@ pub(crate) mod blur;
 mod image;
 mod reach;
 mod row_runs;
+mod shadow;
 mod shape_rows;
 mod text;
 
 use image::{blit_image_between_pixels, draw_image, image_rect};
 use reach::text_bounds;
 use row_runs::{INK_REACH, LineRows, NO_RUN, RoundedFill, RowRuns, arc_row_runs, stroke_row_runs};
+use shadow::{draw_shadow, placed_shadow};
 use shape_rows::{Coverage, ShapeRows};
 pub(crate) use text::rasterize_text;
 use text::{draw_text, is_static_text, rasterize_text_part, text_raster_rect};
@@ -447,55 +448,6 @@ pub(crate) enum RenderItem {
     BackdropBlur(usize),
 }
 
-/// Draws one pass of an elevation shadow: its color at the shadow's
-/// coverage of each pixel's centre. Out of line, as are images and the
-/// shapes a fill does not paint: the item loop keeps the solid fills and
-/// text that most frames draw, and the rest takes code only where it draws.
-#[inline(never)]
-fn draw_shadow<P: Pixel>(
-    target: &mut Target<'_, P>,
-    draw: &crate::scene::ShadowDraw,
-    diagnostics: &RenderDiagnostics,
-) {
-    let (shadow, clip) = placed_shadow(draw);
-    let Some(bounds) = clip_rect_to_bounds(shadow.bounds, clip, target) else {
-        return;
-    };
-    let paint = P::paint(
-        [
-            draw.color.r(),
-            draw.color.g(),
-            draw.color.b(),
-            draw.color.a(),
-        ],
-        BlendMode::SrcOver,
-    );
-    // Rows alike in what their y gives the coverage take the same coverage
-    // at every x: a band of columns computes it for the first of them only.
-    let mut covered = [0.0_f32; SHADOW_COLUMNS];
-    for start in (bounds.min_x..bounds.max_x).step_by(SHADOW_COLUMNS) {
-        let end = bounds.max_x.min(start + SHADOW_COLUMNS as i32);
-        let mut computed = None;
-        for py in bounds.min_y..bounds.max_y {
-            let center_y = py as f32 + 0.5;
-            let key = shadow.row_key(center_y);
-            if computed != Some(key) {
-                shadow.row_coverage(start..end, center_y, &mut covered);
-                computed = Some(key);
-            }
-            for (dst, &coverage) in target.row(py, start, end).iter_mut().zip(&covered) {
-                if coverage <= 0.0 {
-                    continue;
-                }
-                dst.blend_paint(&paint, coverage, diagnostics);
-            }
-        }
-    }
-}
-
-// The columns of a shadow whose coverage one band of rows shares.
-const SHADOW_COLUMNS: usize = 128;
-
 // Blends one color over each pixel of the run `start..end` of row `py`. Out
 // of line: the rows of most gradients cover their pixels opaquely.
 #[inline(never)]
@@ -740,15 +692,6 @@ impl ShapeCoverage {
             _ => rect,
         }
     }
-}
-
-fn placed_shadow(draw: &crate::scene::ShadowDraw) -> (ShadowRRect, Option<Rect>) {
-    let snap_delta = draw.snap_anchor.map_or_default(snap_delta_for_anchor);
-    (
-        draw.shadow.translated(snap_delta.x, snap_delta.y),
-        draw.clip
-            .map(|clip| clip.translate(snap_delta.x, snap_delta.y)),
-    )
 }
 
 // The columns [`ShapeRows::fill_uniform_columns`] works out at a time: their

@@ -5,7 +5,7 @@ name: Rust
 #
 # The three wasm jobs run on `cranpose-wasm` runners, macm3's: a wasm build is
 # the same on every host, and samarch-1 has the one Linux GPU. Every other job
-# runs on samarch-1. On main all seven run. A pull request that is no draft
+# runs on samarch-1. On main all eight run. A pull request that is no draft
 # runs the three that found faults before a merge:
 #   - `clippy + docs (linux)`: Linux workspace clippy and docs
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
@@ -14,13 +14,14 @@ name: Rust
 #     its size budget and feature floor. That build takes two thirds of the job,
 #     and it failed in none of 170 jobs in 72 hours up to 2026-12-23. The page
 #     failed in 19.
-# The other four run there with the `ci-full` label. In 60 hours up to
-# 2026-12-23 the first three of them failed on none of 248 pull request jobs
-# and `web checks` on 3 of 40:
+# The other five run there with the `ci-full` label. In 60 hours up to
+# 2026-12-23 the first three of them failed on none of 248 pull request jobs,
+# and the checks in Chrome on 3 of 40:
 #   - `lint + gates`: format, versions, typos, quality/budget/contract gates
 #   - `wasm clippy + emscripten`: wasm clippy and Emscripten checks
 #   - `wasm build (gpu)`: release GPU web demo, size budget and feature floor
 #   - `web checks`: package both bundles and check the web demo in headless Chrome
+#   - `web pages`: build small pages of their own and check them in headless Chrome
 #
 # Every Mac, iOS, watchOS, Android release and robot job lives in
 # heavy-selfhosted.yml (main every three hours, opt-in `ci-full` PR label, or
@@ -438,6 +439,68 @@ jobs:
           path: apps/desktop-demo/pkg/cpu
           retention-days: 3
 
+  web-pages:
+    name: web pages
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    # These pages use nothing of the demo's bundles, so they need not wait for
+    # them: `web checks` ends the lane of almost every push.
+    runs-on: [self-hosted, Linux, cranpose-heavy]
+    timeout-minutes: 65
+    env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Detect a docs-only change
+        id: changes
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/docs_only_change.sh
+
+      - name: Provision toolchain
+        id: provision
+        if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
+        run: |
+          scripts/ci/provision_toolchain.sh
+          scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
+          cargo install wasm-pack --version 0.15.0 --locked
+
+      - name: Check combined-bundle CPU fallback in a floating window
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-combined-check "$RUNNER_TEMP/combined-check"
+
+      - name: Check two WebGPU renderers sharing one browser device
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-shared-device-check "$RUNNER_TEMP/shared-device-check"
+
+      - name: Check the services that a page has by itself
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-services-check "$RUNNER_TEMP/services-check"
+
+      - name: Check that WebGL draws the effects without a WGSL compiler
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-effects-check "$RUNNER_TEMP/effects-check"
+
+      - name: Check headless Chrome exits with the script that started it
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-chrome-lifeline
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
   web-checks:
     name: web checks
     needs: [wasm-gpu, wasm-cpu]
@@ -468,14 +531,10 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/docs_only_change.sh
 
-      # The combined-bundle and shared-device checks build their own wasm.
       - name: Provision toolchain
         id: provision
         if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
-        run: |
-          scripts/ci/provision_toolchain.sh
-          scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
-          cargo install wasm-pack --version 0.15.0 --locked
+        run: scripts/ci/provision_toolchain.sh
 
       - name: Fetch the GPU web bundle
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
@@ -562,26 +621,6 @@ jobs:
       - name: Open the web demo without WebAssembly and without scripts
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-boot-check "$RUNNER_TEMP/web-demo" "$RUNNER_TEMP/boot-check"
-
-      - name: Check combined-bundle CPU fallback in a floating window
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just web-combined-check "$RUNNER_TEMP/combined-check"
-
-      - name: Check two WebGPU renderers sharing one browser device
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just web-shared-device-check "$RUNNER_TEMP/shared-device-check"
-
-      - name: Check the services that a page has by itself
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just web-services-check "$RUNNER_TEMP/services-check"
-
-      - name: Check that WebGL draws the effects without a WGSL compiler
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just web-effects-check "$RUNNER_TEMP/effects-check"
-
-      - name: Check headless Chrome exits with the script that started it
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: just web-chrome-lifeline
 
       - name: Remember that this tree passed
         if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}

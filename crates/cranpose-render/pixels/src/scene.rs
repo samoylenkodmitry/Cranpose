@@ -6,7 +6,6 @@ use cranpose_render_common::{
     glyph_reach::{InkSpread, glyph_part},
     graph::ProjectiveTransform,
     layer_paint::LayerPaint,
-    layer_shadow::ShadowRRect,
     primitive_emit::ShapeDrawParams,
     scene_store::{ItemRef as RecordItem, LayerRef, RecordChanges, RecordKind},
 };
@@ -22,6 +21,7 @@ use crate::{
     pipeline::LightSource,
     rewrite::Rewrite,
     scene_item::{ItemRef, SceneItem},
+    shadow::ShadowDraw,
     shift::Shift,
 };
 
@@ -95,7 +95,7 @@ impl Outline {
     }
 }
 
-fn shifted(point: Point, dx: f32, dy: f32) -> Point {
+pub(crate) fn shifted(point: Point, dx: f32, dy: f32) -> Point {
     Point::new(point.x + dx, point.y + dy)
 }
 
@@ -187,14 +187,6 @@ pub(crate) struct ImageDraw {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ShadowDraw {
-    pub shadow: ShadowRRect,
-    pub snap_anchor: Option<Point>,
-    pub color: Color,
-    pub clip: Option<Rect>,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub(crate) struct BackdropBlurDraw {
     pub rect: Rect,
     pub snap_anchor: Option<Point>,
@@ -271,17 +263,6 @@ impl ImageDraw {
             snap_anchor: self.snap_anchor.map(|anchor| shifted(anchor, dx, dy)),
             clip: None,
             ..self.clone()
-        }
-    }
-}
-
-impl ShadowDraw {
-    pub(crate) fn translated(&self, dx: f32, dy: f32) -> Self {
-        Self {
-            shadow: self.shadow.translated(dx, dy),
-            snap_anchor: self.snap_anchor.map(|anchor| shifted(anchor, dx, dy)),
-            clip: None,
-            ..*self
         }
     }
 }
@@ -782,13 +763,8 @@ impl RasterScene {
         });
     }
 
-    pub(crate) fn push_shadow(&mut self, shadow: ShadowRRect, color: Color, clip: Option<Rect>) {
-        self.push_item(ShadowDraw {
-            shadow,
-            snap_anchor: None,
-            color,
-            clip,
-        });
+    pub(crate) fn push_shadow(&mut self, draw: ShadowDraw) {
+        self.push_item(draw);
     }
 
     pub(crate) fn push_backdrop_blur(&mut self, draw: BackdropBlurDraw) {

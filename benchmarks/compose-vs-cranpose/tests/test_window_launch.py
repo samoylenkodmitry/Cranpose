@@ -4,12 +4,14 @@ the start command and the window's first poll of the layer. The host reads
 what the script found, and a launch that failed fails the run."""
 
 import contextlib
+import hashlib
 import io
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -180,6 +182,23 @@ class LeftoverSamplersTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'another run samples the phone: process 12749'):
             self.end_leftovers('12749   700 sh /data/local/tmp/perf_window.sh dev.perfcompare.compose main X 5.00 0.5 0\n'
                                '12750 12749 /data/local/tmp/mali_cycles 100 65\n')
+
+
+class StagedReaderTest(unittest.TestCase):
+    def test_a_device_gets_the_reader_of_its_abi(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch.object(measure, 'MALI_CYCLES_BUILD', Path(folder)):
+            source = hashlib.sha256(b''.join((BENCHMARK / 'mali_cycles' / name).read_bytes()
+                                             for name in ('mali_cycles.cpp', 'CMakeLists.txt'))).hexdigest()
+            for abi in ('arm64-v8a', 'armeabi-v7a'):
+                (Path(folder) / abi).mkdir()
+                (Path(folder) / abi / 'source-sha256').write_text(source)
+            for abi in ('arm64-v8a', 'armeabi-v7a'):
+                pushed = []
+                measure.stage_sampler(SimpleNamespace(
+                    adb=lambda *args: pushed.append(args),
+                    shell=lambda *args: f'{abi}\n' if args == ('getprop', 'ro.product.cpu.abi') else ''))
+                self.assertIn(('push', str(Path(folder) / abi / 'mali_cycles'), measure.REMOTE_MALI_CYCLES), pushed)
 
 
 class FullHistoryTest(unittest.TestCase):

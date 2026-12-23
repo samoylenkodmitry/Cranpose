@@ -30,6 +30,15 @@ const MAX_AMBIENT_REACH_PIXELS: f32 = 150.0;
 const FALLOFF_TEXELS: f32 = 128.0;
 const FALLOFF_FLOOR: f32 = 0.018;
 
+/// How a shadow gets darker from its outer edge to where it is whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShadowRamp {
+    /// As Skia ramps the shadow of an elevated layer.
+    Elevation,
+    /// As a Gaussian blur ramps the edge of a shape.
+    Blur,
+}
+
 /// The light elevation shadows are cast by, in the units and coordinates the
 /// shadow is collected in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,6 +155,28 @@ impl ShadowRRect {
         })
     }
 
+    /// One pass of a blurred drop shadow cast by `caster` with corner radii
+    /// `radii` and blur radius `blur_radius`, in the shadow's own coordinate
+    /// space. Returns `None` when the geometry or blur radius is empty.
+    pub fn drop_shadow(caster: Rect, radii: [f32; 4], blur_radius: f32) -> Option<Self> {
+        if !blur_radius.is_finite()
+            || blur_radius <= 0.0
+            || !caster.x.is_finite()
+            || !caster.y.is_finite()
+            || !caster.width.is_finite()
+            || !caster.height.is_finite()
+            || caster.width <= 0.0
+            || caster.height <= 0.0
+            || !radii.iter().all(|radius| radius.is_finite())
+        {
+            return None;
+        }
+        let max_radius = 0.5 * caster.width.min(caster.height);
+        let outer = outset(caster, blur_radius);
+        let outer_radii = radii.map(|radius| radius.clamp(0.0, max_radius) + blur_radius);
+        Self::new(outer, outer_radii, 2.0 * blur_radius, outer.width)
+    }
+
     /// The same shadow in a space whose units are `scale` of this one's.
     pub fn scaled(self, scale: f32) -> Self {
         Self {
@@ -203,13 +234,14 @@ impl ShadowRRect {
         }
         let (along, from_left) = self.along(x);
         let (across, from_top) = self.across(y);
-        self.falloff((along, from_left), (across, from_top))
+        shadow_falloff(self.ramp_at((along, from_left), (across, from_top)))
     }
 
-    /// [`Self::coverage`] at the centres of the pixels `columns` of the row
-    /// whose centres lie at `y`, into `out`: columns alike in what their x
-    /// gives the coverage, as the umbra's middle is, compute it once.
-    pub fn row_coverage(&self, columns: Range<i32>, y: f32, out: &mut [f32]) {
+    /// How much of the shadow's color, ramped as `ramp` says, the centres of
+    /// the pixels `columns` of the row whose centres lie at `y` take, into
+    /// `out`: columns alike in what their x gives the coverage, as the
+    /// umbra's middle is, compute it once.
+    pub fn row_coverage(&self, columns: Range<i32>, y: f32, ramp: ShadowRamp, out: &mut [f32]) {
         let bounds = self.bounds;
         let right_edge = bounds.x + bounds.width;
         let bottom_edge = bounds.y + bounds.height;
@@ -227,7 +259,11 @@ impl ShadowRRect {
             *slot = match last {
                 Some((seen, coverage)) if seen == key => coverage,
                 _ => {
-                    let coverage = self.falloff((along, from_left), across);
+                    let at = self.ramp_at((along, from_left), across);
+                    let coverage = match ramp {
+                        ShadowRamp::Elevation => shadow_falloff(at),
+                        ShadowRamp::Blur => blurred_edge(at),
+                    };
                     last = Some((key, coverage));
                     coverage
                 }
@@ -261,9 +297,9 @@ impl ShadowRRect {
         (top.max(bottom).max(0.0), top > bottom)
     }
 
-    // The falloff at a point `along` and `across` out from the umbra, in the
-    // corner on the sides they say.
-    fn falloff(&self, (along, from_left): (f32, bool), (across, from_top): (f32, bool)) -> f32 {
+    // The ramp's coordinate at a point `along` and `across` out from the
+    // umbra, in the corner on the sides they say.
+    fn ramp_at(&self, (along, from_left): (f32, bool), (across, from_top): (f32, bool)) -> f32 {
         let corner = match (from_left, from_top) {
             (true, true) => 0,
             (false, true) => 1,
@@ -271,7 +307,7 @@ impl ShadowRRect {
             (true, false) => 3,
         };
         let offset = fan_offset(along, across, self.umbra_inset, self.radii[corner]);
-        shadow_falloff(self.distance_correction * (1.0 - offset))
+        self.distance_correction * (1.0 - offset)
     }
 
     /// What a row of pixels whose centres lie at `y` gives
@@ -380,6 +416,14 @@ pub fn shadow_falloff(x: f32) -> f32 {
     let texel = ((x * FALLOFF_TEXELS - 0.5) / (FALLOFF_TEXELS - 1.0)).clamp(0.0, 1.0);
     let distance = 1.0 - texel;
     ((-4.0 * distance * distance).exp() - FALLOFF_FLOOR).max(0.0)
+}
+
+// The coverage of a blurred straight edge at `x`, the ramp's coordinate. The
+// blur's kernel ends at two standard deviations, where the ramp starts and
+// ends: a smoothstep stays within 0.02 of its sum.
+fn blurred_edge(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// The shadow passes that one layer casts.

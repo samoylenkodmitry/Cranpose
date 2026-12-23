@@ -3,7 +3,6 @@
 
 use std::{cell::RefCell, time::Duration};
 
-use cranpose_audio::backend::RENDER_LEAD_SECONDS;
 use cranpose_core::{
     compositionLocalOf, delay, mutableStateOf, remember, CompositionLocal,
     CompositionLocalProvider, DisposableEffect, DisposableEffectResult, LaunchedEffect,
@@ -236,7 +235,7 @@ impl Performance {
     // Moves the shown clock by a frame that took `frame_seconds`.
     fn follow(&self, frame_seconds: f32) {
         let tempo = f64::from(self.player.tempo());
-        let heard = self.player.position() - f64::from(RENDER_LEAD_SECONDS) * tempo;
+        let heard = self.player.position() - self.player.render_lead().as_secs_f64() * tempo;
         if !self.player.is_playing() {
             self.state.playing.set(false);
             self.state.shown_seconds.set(self.player.position());

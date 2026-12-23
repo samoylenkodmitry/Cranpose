@@ -5,9 +5,8 @@ use cranpose_ui_graphics::Point;
 
 use crate::{
     draw::RenderItem,
-    scene::{
-        BackdropBlurDraw, DrawShape, ImageDraw, ItemCounts, RasterScene, ShadowDraw, TextDraw,
-    },
+    scene::{BackdropBlurDraw, DrawShape, ImageDraw, ItemCounts, RasterScene, TextDraw},
+    shadow::ShadowDraw,
 };
 
 // An item of a scene, borrowed from its list.

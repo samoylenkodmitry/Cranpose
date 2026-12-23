@@ -1,59 +1,113 @@
 use std::sync::{Condvar, Mutex, PoisonError};
 
-// The holds installed, and how many background builds waited on one.
-static HOLDS: (Mutex<(u32, u64)>, Condvar) = (Mutex::new((0, 0)), Condvar::new());
+/// Where a [`CompileHoldGuard`] holds a background build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompileHoldPoint {
+    /// Before the build of a pipeline.
+    Build,
+    /// Inside the fold of a shader stage, which other builds may wait for.
+    Fold,
+}
 
-/// Holds every background pipeline build that starts while it is held until
-/// it is dropped, so integration tests can let a renderer go while its
-/// compiler is inside a build.
+struct Gate {
+    state: Mutex<GateState>,
+    released: Condvar,
+}
+
+struct GateState {
+    guards: u32,
+    // How many more threads the gate stops.
+    places: usize,
+    // How many times a thread stopped since the process started.
+    held: u64,
+}
+
+impl Gate {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(GateState {
+                guards: 0,
+                places: 0,
+                held: 0,
+            }),
+            released: Condvar::new(),
+        }
+    }
+}
+
+static BUILDS: Gate = Gate::new();
+static FOLDS: Gate = Gate::new();
+
+impl CompileHoldPoint {
+    fn gate(self) -> &'static Gate {
+        match self {
+            Self::Build => &BUILDS,
+            Self::Fold => &FOLDS,
+        }
+    }
+
+    // Waits, on a background compiler thread at this point, while a guard
+    // holds it.
+    pub(crate) fn wait(self) {
+        let gate = self.gate();
+        let mut stopped = false;
+        drop(
+            gate.released
+                .wait_while(
+                    gate.state.lock().unwrap_or_else(PoisonError::into_inner),
+                    |state| {
+                        if !stopped && state.guards > 0 && state.places > 0 {
+                            state.places -= 1;
+                            state.held += 1;
+                            stopped = true;
+                        }
+                        stopped && state.guards > 0
+                    },
+                )
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+}
+
+/// Holds background builds until it is dropped, so integration tests can let
+/// a renderer go while its compiler is inside a build.
 pub struct CompileHoldGuard {
+    gate: &'static Gate,
     held_at_install: u64,
 }
 
 impl CompileHoldGuard {
-    /// Installs a process-wide hold until this guard is dropped.
+    /// Holds every background pipeline build that starts until this guard is
+    /// dropped.
     pub fn install() -> Self {
-        let (state, _) = &HOLDS;
-        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.0 += 1;
+        Self::install_at(CompileHoldPoint::Build, usize::MAX)
+    }
+
+    /// Holds the next `threads` compiler threads that reach `point` until
+    /// this guard is dropped, and lets every other one pass.
+    pub fn install_at(point: CompileHoldPoint, threads: usize) -> Self {
+        let gate = point.gate();
+        let mut state = gate.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.guards += 1;
+        state.places = threads;
         Self {
-            held_at_install: state.1,
+            gate,
+            held_at_install: state.held,
         }
     }
 
     /// How many background builds waited on a hold since this guard was
     /// installed.
     pub fn held_builds(&self) -> u64 {
-        let (state, _) = &HOLDS;
-        state.lock().unwrap_or_else(PoisonError::into_inner).1 - self.held_at_install
+        let state = &self.gate.state;
+        state.lock().unwrap_or_else(PoisonError::into_inner).held - self.held_at_install
     }
 }
 
 impl Drop for CompileHoldGuard {
     fn drop(&mut self) {
-        let (state, released) = &HOLDS;
-        state.lock().unwrap_or_else(PoisonError::into_inner).0 -= 1;
-        released.notify_all();
+        let state = &self.gate.state;
+        state.lock().unwrap_or_else(PoisonError::into_inner).guards -= 1;
+        self.gate.released.notify_all();
     }
-}
-
-// Waits, on a background compiler thread about to build, while a hold is
-// installed.
-pub(super) fn wait() {
-    let (state, released) = &HOLDS;
-    let mut counted = false;
-    drop(
-        released
-            .wait_while(
-                state.lock().unwrap_or_else(PoisonError::into_inner),
-                |(holds, held)| {
-                    if *holds > 0 && !counted {
-                        *held += 1;
-                        counted = true;
-                    }
-                    *holds > 0
-                },
-            )
-            .unwrap_or_else(PoisonError::into_inner),
-    );
 }

@@ -8,7 +8,7 @@ use crate::{
         place_shape,
     },
     frame::shift_item,
-    scene::{BackdropBlurDraw, DrawShape, ImageDraw, Outline, RasterScene, ShadowDraw, TextDraw},
+    scene::{BackdropBlurDraw, DrawShape, ImageDraw, Outline, RasterScene, TextDraw},
     scene_item::ItemRef,
     shift::Shift,
 };
@@ -246,19 +246,6 @@ fn same_image(old: &ImageDraw, new: &ImageDraw) -> bool {
         && *src_rect == new.src_rect
 }
 
-fn same_shadow(old: &ShadowDraw, new: &ShadowDraw) -> bool {
-    let ShadowDraw {
-        shadow,
-        snap_anchor,
-        color,
-        clip,
-    } = old;
-    *shadow == new.shadow
-        && *snap_anchor == new.snap_anchor
-        && *color == new.color
-        && *clip == new.clip
-}
-
 fn same_backdrop_blur(old: &BackdropBlurDraw, new: &BackdropBlurDraw) -> bool {
     let BackdropBlurDraw {
         rect,
@@ -281,7 +268,7 @@ fn same_item(old: ItemRef<'_>, new: ItemRef<'_>) -> bool {
         (ItemRef::Shape(old), ItemRef::Shape(new)) => same_shape(old, new),
         (ItemRef::Text(old), ItemRef::Text(new)) => same_text(old, new),
         (ItemRef::Image(old), ItemRef::Image(new)) => same_image(old, new),
-        (ItemRef::Shadow(old), ItemRef::Shadow(new)) => same_shadow(old, new),
+        (ItemRef::Shadow(old), ItemRef::Shadow(new)) => old == new,
         (ItemRef::BackdropBlur(old), ItemRef::BackdropBlur(new)) => same_backdrop_blur(old, new),
         _ => false,
     }

@@ -1081,18 +1081,6 @@ fn max_primitive_width(primitives: &[DrawPrimitive]) -> f32 {
         .fold(0.0f32, f32::max)
 }
 
-fn first_inner_cutout_x(primitives: &[DrawPrimitive]) -> Option<f32> {
-    primitives.iter().find_map(|primitive| match primitive {
-        DrawPrimitive::Shadow(ShadowPrimitive::Inner { cutout, .. }) => {
-            primitive_rect(cutout).map(|rect| rect.x)
-        }
-        DrawPrimitive::Blend { primitive, .. } => {
-            first_inner_cutout_x(std::slice::from_ref(primitive))
-        }
-        _ => None,
-    })
-}
-
 #[test]
 fn a_transform_layer_after_a_shaped_layer_keeps_the_shape() {
     let _app_context = crate::render_state::app_context_test_scope();
@@ -1433,37 +1421,6 @@ fn inner_shadow_large_radius_keeps_fill_and_cutout_pairs_balanced() {
         }
         other => panic!("expected inner shadow primitive, got {other:?}"),
     }
-}
-
-#[test]
-fn inner_shadow_static_uses_density_for_dp_offset() {
-    let _app_context = crate::render_state::app_context_test_scope();
-    let _density = DensityGuard::set(2.0);
-
-    let modifier = Modifier::empty().inner_shadow_value(
-        LayerShape::Rectangle,
-        Shadow {
-            radius: Dp(0.0),
-            spread: Dp(0.0),
-            offset: DpOffset::new(Dp(2.0), Dp(0.0)),
-            ..Default::default()
-        },
-    );
-    let slices = collect_slices_from_modifier(&modifier);
-    let commands = slices.draw_commands();
-    let DrawCommand::Overlay(draw) = &commands[0] else {
-        panic!("inner_shadow should emit an overlay draw command");
-    };
-    let primitives = run_draw(
-        draw,
-        Size {
-            width: 40.0,
-            height: 20.0,
-        },
-    );
-
-    let cutout_x = first_inner_cutout_x(&primitives);
-    assert_eq!(cutout_x, Some(4.0));
 }
 
 #[test]

@@ -17,6 +17,13 @@ struct FoldedStageSlot {
     ready: Condvar,
 }
 
+impl FoldedStageSlot {
+    fn is_building(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        matches!(*state, FoldedSlotState::Building)
+    }
+}
+
 struct FoldedSlotReset<'a> {
     slot: &'a FoldedStageSlot,
     armed: bool,
@@ -39,17 +46,46 @@ impl Drop for FoldedSlotReset<'_> {
     }
 }
 
+// What names a folded stage among those of its shader. The entry point's own
+// name tells two names of one hash apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct StageKey {
+    pub(crate) stage: u8,
+    pub(crate) entry_hash: u64,
+    pub(crate) overrides_hash: u64,
+    // The descriptor slots its bindings are written for, or 0 where they
+    // follow from the shader's source.
+    pub(crate) bindings: u64,
+}
+
+impl StageKey {
+    pub(crate) fn new(
+        stage: naga::ShaderStage,
+        entry: &str,
+        overrides_hash: u64,
+        bindings: u64,
+    ) -> Self {
+        Self {
+            stage: stage_key_tag(stage),
+            entry_hash: fnv1a_bytes(entry.as_bytes()),
+            overrides_hash,
+            bindings,
+        }
+    }
+}
+
 type FoldedStageBucket = SmallVec<[(Box<str>, Arc<FoldedStageSlot>); 1]>;
+type FoldedStages = FxHashMap<StageKey, FoldedStageBucket>;
 
 #[derive(Default)]
 pub(crate) struct FoldedStageCache {
-    entries: Mutex<FxHashMap<(u8, u64, u64), FoldedStageBucket>>,
+    entries: Mutex<FoldedStages>,
 }
 
 static FOLDED_STAGE_CACHES: Mutex<Vec<Weak<FoldedStageCache>>> = Mutex::new(Vec::new());
 static HAS_FOLDED_STAGES: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn stage_key_tag(stage: naga::ShaderStage) -> u8 {
+fn stage_key_tag(stage: naga::ShaderStage) -> u8 {
     match stage {
         naga::ShaderStage::Vertex => 0,
         naga::ShaderStage::Fragment => 1,
@@ -63,11 +99,13 @@ pub(crate) fn stage_key_tag(stage: naga::ShaderStage) -> u8 {
     }
 }
 
-pub(crate) fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+pub(crate) const fn fnv1a_bytes(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
+    let mut rest = bytes;
+    while let [byte, tail @ ..] = rest {
+        hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        rest = tail;
     }
     hash
 }
@@ -96,28 +134,39 @@ pub(crate) fn clear_folded_stage_caches() {
         let Some(cache) = entry.upgrade() else {
             return false;
         };
-        let cleared = {
-            let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::take(&mut *entries)
-        };
-        drop(cleared);
+        drop(cache.take_finished());
         true
     });
 }
 
 impl FoldedStageCache {
+    // Takes out the stages that no thread builds now. One in the build stays,
+    // so that a pipeline which needs it next waits for it instead of building
+    // it again. With none in the build it allocates nothing.
+    fn take_finished(&self) -> FoldedStages {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut finished = std::mem::take(&mut *entries);
+        finished.retain(|key, bucket| {
+            bucket.retain(|(name, slot)| {
+                let building = slot.is_building();
+                if building {
+                    let kept = (std::mem::take(name), Arc::clone(slot));
+                    entries.entry(*key).or_default().push(kept);
+                }
+                !building
+            });
+            !bucket.is_empty()
+        });
+        drop(entries);
+        finished
+    }
+
     pub(crate) fn get_or_build(
         self: &Arc<Self>,
-        stage: naga::ShaderStage,
+        key: StageKey,
         entry: &str,
-        overrides_hash: u64,
         build: impl FnOnce() -> Option<wgpu::ShaderModule>,
     ) -> Option<wgpu::ShaderModule> {
-        let key = (
-            stage_key_tag(stage),
-            fnv1a_bytes(entry.as_bytes()),
-            overrides_hash,
-        );
         let (slot, creator) = {
             let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
             let bucket = entries.entry(key).or_default();
@@ -155,6 +204,10 @@ impl FoldedStageCache {
             slot: &slot,
             armed: true,
         };
+        #[cfg(feature = "test-support")]
+        if crate::thread_state::with(|state| state.off_frame_builds.get()) {
+            crate::pipeline_compiler::CompileHoldPoint::Fold.wait();
+        }
         let built = build();
         let next = match &built {
             Some(module) => FoldedSlotState::Ready(module.clone()),

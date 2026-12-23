@@ -5,6 +5,8 @@ use cranpose_render_common::{
     glyph_mask::{GlyphInk, GlyphMask, GlyphRaster, rasterize_glyph},
     text_fonts::default_typeface,
 };
+use cranpose_text::{GlyphId, GlyphOutline, OutlineSegment, OutlineTransform, Typeface};
+use tiny_skia::{FillRule, Mask, PathBuilder, Stroke, Transform};
 
 struct MaskCase {
     name: &'static str,
@@ -173,5 +175,125 @@ fn stroked_and_fake_bold_glyph_masks_match_pinned_references() {
             .expect("glyph produces mask");
         let expected = decode_fixture(case.fixture);
         compare_masks(case.name, &expected, &actual, 0);
+    }
+}
+
+// How many times as large the drawing is that tells what a pixel holds.
+const LARGER: i32 = 16;
+
+// How much of the pixel `(x, y)` from the origin of `glyph` its outline
+// covers, stroked `width` wide and filled too where `filled` says so: from a
+// drawing `LARGER` times as large, whose stroke fills by the nonzero rule.
+fn true_coverage(
+    typeface: &Typeface,
+    (glyph, size): (GlyphId, f32),
+    (width, filled): (f32, bool),
+    actual: &GlyphMask,
+) -> Vec<f32> {
+    let larger = LARGER as f32;
+    let transform = OutlineTransform {
+        size: size * larger,
+        ..OutlineTransform::default()
+    };
+    let outline = GlyphOutline::of(typeface, glyph, transform).expect("an outline");
+    let moved = |at: cranpose_ui_graphics::Point| {
+        (
+            at.x + (outline.left() - actual.left * LARGER) as f32,
+            at.y + (outline.top() - actual.top * LARGER) as f32,
+        )
+    };
+    let mut path = PathBuilder::new();
+    let mut pen = None;
+    for segment in outline.segments() {
+        let (OutlineSegment::Line(start, end)
+        | OutlineSegment::Quad(start, _, end)
+        | OutlineSegment::Cubic(start, _, _, end)) = segment;
+        if pen != Some(start) {
+            path.close();
+            let (x, y) = moved(start);
+            path.move_to(x, y);
+        }
+        let (x, y) = moved(end);
+        match segment {
+            OutlineSegment::Line(..) => path.line_to(x, y),
+            OutlineSegment::Quad(_, control, _) => {
+                let control = moved(control);
+                path.quad_to(control.0, control.1, x, y);
+            }
+            OutlineSegment::Cubic(_, first, second, _) => {
+                let (first, second) = (moved(first), moved(second));
+                path.cubic_to(first.0, first.1, second.0, second.1, x, y);
+            }
+        }
+        pen = Some(end);
+    }
+    path.close();
+    let path = path.finish().expect("a path");
+    let step = LARGER as usize;
+    let row = actual.width * step;
+    let mut drawn =
+        Mask::new(row as u32, (actual.height * step) as u32).expect("a mask larger than the glyph");
+    if filled {
+        drawn.fill_path(&path, FillRule::Winding, false, Transform::identity());
+    }
+    let stroke = Stroke {
+        width: width * larger,
+        miter_limit: 4.0,
+        ..Stroke::default()
+    };
+    drawn.stroke_path(&path, &stroke, false, Transform::identity());
+    let covered = |at: usize| drawn.data()[at] > 0;
+    (0..actual.width * actual.height)
+        .map(|pixel| {
+            let corner = (pixel / actual.width) * step * row + (pixel % actual.width) * step;
+            let inside = (0..step * step)
+                .filter(|at| covered(corner + at / step * row + at % step))
+                .count();
+            inside as f32 / (step * step) as f32
+        })
+        .collect()
+}
+
+#[test]
+fn a_stroke_over_itself_leaves_no_hole_and_keeps_its_weight() {
+    let typeface = default_typeface().expect("embedded default typeface");
+    let mut rasterizer = Rasterizer::new(0, 0);
+    for size in [8.0f32, 11.0, 16.0, 24.0] {
+        for (stroke, embolden) in [
+            (Some(0.5), 0.0),
+            (Some(1.5), 0.0),
+            (Some(4.0), 0.0),
+            (Some(9.0), 0.0),
+            (None, fake_bold_embolden(size)),
+        ] {
+            let raster = GlyphRaster {
+                stroke,
+                embolden,
+                skew: 0.0,
+            };
+            let (mut weight, mut true_weight) = (0.0, 0.0);
+            for ch in "R&@8%xWS".chars() {
+                let glyph = typeface.glyph(ch).expect("glyph present");
+                let mask = rasterize_glyph(&typeface, glyph, size, raster, &mut rasterizer)
+                    .expect("glyph produces mask");
+                let drawn = (stroke.unwrap_or(embolden), stroke.is_none());
+                let coverage = true_coverage(&typeface, (glyph, size), drawn, &mask);
+                for (at, (&alpha, covered)) in mask.alpha.iter().zip(coverage).enumerate() {
+                    let alpha = f32::from(alpha) / 255.0;
+                    weight += alpha;
+                    true_weight += covered;
+                    let (x, y) = (at % mask.width, at / mask.width);
+                    assert!(
+                        covered - alpha < 0.2,
+                        "{ch} at {size} px, stroke {stroke:?}, ({x}, {y}): {alpha} for {covered}"
+                    );
+                }
+            }
+            let heavier = weight / true_weight;
+            assert!(
+                (heavier - 1.0).abs() < 0.05,
+                "{size} px, stroke {stroke:?}: {heavier} of the true coverage"
+            );
+        }
     }
 }
