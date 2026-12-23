@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 10591
+private_docs = 10562
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 323
@@ -49,7 +49,7 @@ limit = 1000
 "crates/cranpose-core/src/state.rs" = 1614
 "crates/cranpose-foundation/src/lazy/lazy_list_state.rs" = 1129
 "crates/cranpose-foundation/src/modifier.rs" = 1272
-"crates/cranpose-liquid/src/material.rs" = 1922
+"crates/cranpose-liquid/src/material.rs" = 1906
 "crates/cranpose-liquid/src/widgets/menu.rs" = 1265
 "crates/cranpose-macros/src/branch_groups.rs" = 1193
 "crates/cranpose-render/shader-passes/src/flatten.rs" = 1580
