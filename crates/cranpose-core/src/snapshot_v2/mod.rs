@@ -504,8 +504,8 @@ pub(crate) fn take_transparent_observer_mutable_snapshot_reusing(
             )
         }
         _ => {
-            let current = current_snapshot()
-                .unwrap_or_else(|| AnySnapshot::Global(GlobalSnapshot::get_or_create()));
+            let current =
+                parent.unwrap_or_else(|| AnySnapshot::Global(GlobalSnapshot::get_or_create()));
             let id = current.snapshot_id();
             let invalid = current.invalid();
             TransparentObserverMutableSnapshot::new_reusing(
