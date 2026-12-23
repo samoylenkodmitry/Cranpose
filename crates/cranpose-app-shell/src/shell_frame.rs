@@ -78,7 +78,7 @@ struct SurfaceDirt {
 impl SurfaceDirt {
     fn classify<R: Renderer>(
         surface: &mut RootSurface<R>,
-        frame: &FrameDirt,
+        frame: FrameDirt,
         scene_dirty: bool,
         draw_repass_pending: bool,
     ) -> Self {
@@ -129,7 +129,7 @@ impl SurfaceDirt {
     fn log<R: Renderer>(
         self,
         surface: &RootSurface<R>,
-        frame: &FrameDirt,
+        frame: FrameDirt,
         scene_dirty: bool,
         path: &str,
     ) {
@@ -512,7 +512,7 @@ where
 
         let mut result = FrameUpdateResult::default();
         for surface in &mut self.surfaces {
-            let mut frame = render_surface(&mut self.app, surface, &frame);
+            let mut frame = render_surface(&mut self.app, surface, frame);
             if let Some(refresh) = self.refresh_inspector {
                 frame.result.visual_changed |= refresh(&mut self.app, surface, inspector_revision);
             }
@@ -531,7 +531,7 @@ where
 fn render_surface<R>(
     app: &mut ShellApp,
     surface: &mut RootSurface<R>,
-    frame: &FrameDirt,
+    frame: FrameDirt,
 ) -> SurfaceFrame
 where
     R: Renderer,
@@ -573,7 +573,7 @@ where
 fn keep_surface_scene<R>(
     app: &mut ShellApp,
     surface: &mut RootSurface<R>,
-    (frame, scene_dirty): (&FrameDirt, bool),
+    (frame, scene_dirty): (FrameDirt, bool),
     dirt: SurfaceDirt,
 ) -> SurfaceFrame
 where
@@ -614,7 +614,7 @@ where
 fn rebuild_surface_scene<R>(
     app: &mut ShellApp,
     surface: &mut RootSurface<R>,
-    frame: &FrameDirt,
+    frame: FrameDirt,
     scene_dirty: bool,
     dirt: SurfaceDirt,
 ) where
