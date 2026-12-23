@@ -4,6 +4,9 @@
 // content lines up with its edge; both keep inside the safe area; the
 // release that ends the long press keeps the menu open; a tap on an action
 // runs it and closes the menu; a tap elsewhere closes it and runs nothing;
+// the press that opened the menu slides onto an action, and lifting there
+// runs it, while a lift elsewhere or on a disabled action, a lift without a
+// slide and a cancelled press leave the menu open;
 // the content shows exactly once in every frame of the lift and the return,
 // and comes back with its state; a custom preview lifts at its own size;
 // readers open the menu through the long press action. With a mouse and a
@@ -19,12 +22,13 @@ use cranpose_liquid::prelude::*;
 use cranpose_testing::robot_assertions::{assert_approx_eq, find_semantics_node};
 use cranpose_ui::{
     Alignment, EdgeInsets, Key, KeyEvent, LayoutBox, Modifier, Modifiers, Point, PointerButton,
-    Rect, SemanticsNode, Size, local_safe_area_insets,
+    PointerSource, Rect, SemanticsNode, Size, local_safe_area_insets,
     widgets::{Box, BoxSpec, Text},
 };
 
 use crate::reader::{
-    Log, Robot, hold, liquid_screen, long_press_action, node, nodes, tap, tap_node,
+    FRAME_NANOS, Log, Robot, hold, liquid_screen, long_press_action, middle, node, nodes, slide,
+    tap, tap_node,
 };
 
 const TILE: Size = Size {
@@ -35,7 +39,6 @@ const PREVIEW: Size = Size {
     width: 240.0,
     height: 160.0,
 };
-const FRAME_NANOS: u64 = 16_666_667;
 
 // Where the tile stands and what it lifts.
 #[derive(Clone, Copy)]
@@ -46,6 +49,7 @@ struct Layout {
     // Whether the long press lifts a 240 by 160 preview in place of the tile.
     preview: bool,
     size: Size,
+    share_enabled: bool,
 }
 
 impl Default for Layout {
@@ -56,6 +60,7 @@ impl Default for Layout {
             insets: EdgeInsets::default(),
             preview: false,
             size: TILE,
+            share_enabled: true,
         }
     }
 }
@@ -72,9 +77,12 @@ fn tile(layout: Layout) -> (Robot, Log) {
                 move || {
                     let record = Rc::clone(&record);
                     let actions = move |scope: &LiquidMenuScope| {
-                        for (label, entry) in [("Copy", "copy"), ("Share", "share")] {
+                        for (label, entry, enabled) in [
+                            ("Copy", "copy", true),
+                            ("Share", "share", layout.share_enabled),
+                        ] {
                             let record = Rc::clone(&record);
-                            scope.item(LiquidMenuItem::new(label), move || {
+                            scope.item(LiquidMenuItem::new(label).enabled(enabled), move || {
                                 record.borrow_mut().push(entry);
                             });
                         }
@@ -131,7 +139,7 @@ fn counter() {
 
 // Holds the pointer on (`x`, `y`) past the long press time, then lifts it.
 fn long_press(robot: &mut Robot, x: f32, y: f32) {
-    hold(robot, x, y, 600);
+    hold(robot, x, y, 800);
     robot.mouse_up();
     robot.wait_for_motion();
 }
@@ -304,13 +312,188 @@ fn a_tap_outside_closes_the_menu_and_runs_nothing() {
     assert!(log.borrow().is_empty(), "no action ran");
 }
 
+// Presses the middle of the tile with a finger until its menu stands open.
+fn hold_open(robot: &mut Robot) {
+    robot
+        .shell_mut()
+        .primary()
+        .set_pointer_source(PointerSource::Touch);
+    hold(robot, 200.0, 400.0, 800);
+    robot.wait_for_motion();
+    assert!(shown(robot, "Copy") > 0, "the menu opens under the press");
+}
+
+const PRESS: Point = Point { x: 200.0, y: 400.0 };
+const OUTSIDE: Point = Point { x: 20.0, y: 80.0 };
+
+#[test]
+fn a_press_opens_the_menu_after_750_milliseconds() {
+    let (mut robot, _) = tile(Layout::default());
+    hold(&mut robot, 200.0, 400.0, 750);
+    assert_eq!(
+        shown(&mut robot, "Copy"),
+        0,
+        "a shorter press opens nothing"
+    );
+    robot.advance_time(50_000_000);
+    robot.wait_for_motion();
+    assert!(shown(&mut robot, "Copy") > 0, "750 ms open the menu");
+}
+
+#[test]
+fn the_press_that_opened_the_menu_slides_onto_an_action_and_runs_it() {
+    let (mut robot, log) = tile(Layout::default());
+    hold_open(&mut robot);
+    let delete = middle(&mut robot, "Delete");
+    slide(&mut robot, PRESS, delete);
+    let share = middle(&mut robot, "Share");
+    slide(&mut robot, delete, share);
+    assert!(log.borrow().is_empty(), "a slide runs nothing");
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert_eq!(
+        *log.borrow(),
+        ["share"],
+        "the lift runs the action below it"
+    );
+    assert_eq!(shown(&mut robot, "Copy"), 0, "the menu closed");
+
+    // A menu that opens later with no press starts afresh.
+    secondary_click(&mut robot, 125.0, 380.0);
+    assert!(shown(&mut robot, "Copy") > 0, "the menu stays open");
+    assert_eq!(*log.borrow(), ["share"], "the old lift runs nothing again");
+}
+
+#[test]
+fn a_lift_outside_the_menu_leaves_it_open_and_runs_nothing() {
+    let (mut robot, log) = tile(Layout::default());
+    hold_open(&mut robot);
+    let share = middle(&mut robot, "Share");
+    slide(&mut robot, PRESS, share);
+    slide(&mut robot, share, OUTSIDE);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert!(log.borrow().is_empty(), "no action ran");
+    tap_node(&mut robot, "Copy");
+    robot.wait_for_motion();
+    assert_eq!(*log.borrow(), ["copy"], "the open menu takes taps");
+}
+
+#[test]
+fn a_lift_without_a_slide_runs_no_action_under_the_finger() {
+    // The menu fits on neither side of a 700 point tall tile, so it stands
+    // over the press.
+    let (mut robot, log) = tile(Layout {
+        size: Size::new(160.0, 700.0),
+        ..Layout::default()
+    });
+    hold_open(&mut robot);
+    let share = middle(&mut robot, "Share");
+    long_press(&mut robot, 20.0, 80.0);
+    assert_eq!(
+        shown(&mut robot, "Copy"),
+        0,
+        "a tap outside closes the menu"
+    );
+    hold(&mut robot, share.x, share.y, 800);
+    robot.wait_for_motion();
+    let row = node(&mut robot, "Share").target_bounds();
+    assert!(row.contains(share.x, share.y), "Share is under the press");
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert!(log.borrow().is_empty(), "no action ran");
+    assert!(shown(&mut robot, "Copy") > 0, "the menu stays open");
+}
+
+#[test]
+fn a_disabled_action_runs_on_neither_a_slide_nor_a_tap() {
+    let (mut robot, log) = tile(Layout {
+        share_enabled: false,
+        ..Layout::default()
+    });
+    hold_open(&mut robot);
+    let share = middle(&mut robot, "Share");
+    slide(&mut robot, PRESS, share);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    tap(&mut robot, share.x, share.y);
+    robot.wait_for_motion();
+    assert!(log.borrow().is_empty(), "no action ran");
+    assert!(shown(&mut robot, "Copy") > 0, "the menu stays open");
+    let tree = robot.shell_mut().semantics_tree().expect("semantics");
+    let row = find_semantics_node(tree.root(), &|node| {
+        node.description.as_deref() == Some("Share")
+    })
+    .expect("readers see the disabled action");
+    assert!(!row.enabled, "readers hear that it is disabled");
+}
+
+#[test]
+fn a_cancelled_press_leaves_the_menu_open_and_runs_nothing() {
+    let (mut robot, log) = tile(Layout::default());
+    hold_open(&mut robot);
+    let share = middle(&mut robot, "Share");
+    slide(&mut robot, PRESS, share);
+    robot.shell_mut().cancel_gesture();
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert!(log.borrow().is_empty(), "no action ran");
+    tap_node(&mut robot, "Delete");
+    robot.wait_for_motion();
+    assert_eq!(*log.borrow(), ["delete"], "the open menu takes taps");
+}
+
+#[test]
+fn a_press_on_the_open_menu_slides_too() {
+    let (mut robot, log) = tile(Layout::default());
+    long_press(&mut robot, 200.0, 400.0);
+    let (copy, delete) = (middle(&mut robot, "Copy"), middle(&mut robot, "Delete"));
+    robot.mouse_move(copy.x, copy.y);
+    robot.mouse_down();
+    slide(&mut robot, copy, OUTSIDE);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert!(log.borrow().is_empty(), "a lift outside runs nothing");
+    robot.mouse_move(copy.x, copy.y);
+    robot.mouse_down();
+    slide(&mut robot, copy, delete);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert_eq!(
+        *log.borrow(),
+        ["delete"],
+        "the lift runs the action below it"
+    );
+}
+
+#[test]
+fn a_drag_of_the_secondary_button_runs_the_action_where_it_ends() {
+    let (mut robot, log) = tile(Layout::default());
+    let start = Point::new(125.0, 380.0);
+    robot.mouse_move(start.x, start.y);
+    robot
+        .shell_mut()
+        .primary()
+        .mouse_button_pressed(PointerButton::Secondary);
+    robot.wait_for_motion();
+    let share = middle(&mut robot, "Share");
+    slide(&mut robot, start, share);
+    robot
+        .shell_mut()
+        .primary()
+        .mouse_button_released(PointerButton::Secondary);
+    robot.wait_for_motion();
+    assert_eq!(*log.borrow(), ["share"]);
+    assert_eq!(shown(&mut robot, "Copy"), 0, "the menu closed");
+}
+
 #[test]
 fn the_content_shows_once_in_every_frame_of_the_lift_and_the_return() {
     let (mut robot, _) = tile(Layout::default());
     let place = placed_text(&mut robot, "Taps 0")[0];
     robot.mouse_move(200.0, 400.0);
     robot.mouse_down();
-    for frame in 0..40 {
+    for frame in 0..60 {
         robot.advance_time(FRAME_NANOS);
         assert_eq!(
             placed_text(&mut robot, "Taps 0").len(),
