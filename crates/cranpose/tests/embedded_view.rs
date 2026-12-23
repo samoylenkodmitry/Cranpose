@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use cranpose::{
     AppLauncher,
     embedded_view::{EmbeddedView, EmbeddedViewError},
@@ -88,4 +90,61 @@ fn host_driven_frames_resize_suspend_and_reject_invalid_dimensions() {
         Err(EmbeddedViewError::InvalidSize { .. })
     ));
     assert_eq!(view.pixel_size(), (80, 60));
+}
+
+// A view of three labels on one ground over a mark whose colour `on` picks.
+fn marked_view(on: bool) -> (EmbeddedView, Rc<Cell<Option<MutableState<bool>>>>) {
+    let state = Rc::new(Cell::new(None));
+    let shared = Rc::clone(&state);
+    let view = AppLauncher::new()
+        .create_embedded_view(160, 120, 1.0, move || {
+            let blink = rememberMutableStateOf(move || on);
+            shared.set(Some(blink));
+            Column(
+                Modifier::empty()
+                    .fill_max_size()
+                    .background(Color(0.1, 0.1, 0.2, 1.0)),
+                ColumnSpec::default(),
+                move || {
+                    for label in ["one", "two", "three"] {
+                        Text(label, Modifier::empty(), TextStyle::default());
+                    }
+                    let color = if blink.get() {
+                        Color(1.0, 1.0, 1.0, 1.0)
+                    } else {
+                        Color(0.0, 0.5, 0.0, 1.0)
+                    };
+                    Spacer(Modifier::empty().width(4.0).height(16.0).background(color));
+                },
+            );
+        })
+        .expect("GPU embedded component");
+    (view, state)
+}
+
+#[test]
+fn a_blinking_mark_redraws_only_its_part_of_the_view() {
+    const MARK_PIXELS: u64 = 4 * 16;
+    let (mut view, state) = marked_view(false);
+    let mut pixels = Vec::new();
+    draw_settled(&mut view, &mut pixels);
+    let expected = [true, false].map(|on| {
+        let (mut fresh, _) = marked_view(on);
+        let mut pixels = Vec::new();
+        draw_settled(&mut fresh, &mut pixels);
+        pixels
+    });
+    let blink = state.get().expect("the content ran");
+    for step in 0..6 {
+        let on = step % 2 == 0;
+        blink.set(on);
+        assert!(view.draw(&mut pixels).expect("frame"), "step {step}");
+        assert!(pixels == expected[usize::from(!on)], "step {step}");
+        let stats = view.shell().renderer().last_frame_stats().expect("stats");
+        assert_eq!(stats.pass_count, 1, "step {step}: {stats:?}");
+        assert!(
+            stats.repainted_pixels <= 4 * MARK_PIXELS,
+            "step {step}: {stats:?}"
+        );
+    }
 }
