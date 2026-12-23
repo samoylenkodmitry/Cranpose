@@ -5,16 +5,22 @@ use cranpose_render_common::graph_scene::RenderDiagnostics;
 use cranpose_ui_graphics::{BlendMode, Point, Rect, whole};
 
 use super::{ClipBounds, Target, UNIT, clip_rect_to_bounds, snap_delta_for_anchor};
-use crate::{pixel::Pixel, scene::ImageDraw};
+use crate::{
+    pixel::Pixel,
+    scene::{ImageDraw, ImagePlace},
+};
 
 /// The device pixels an image covers: its rect where it lands, or the box
 /// of its turned rect.
 pub(super) fn image_rect(draw: &ImageDraw) -> Rect {
-    if let Some(transform) = draw.transform {
-        return transform.bounds_for_rect(draw.rect);
+    match &draw.place {
+        ImagePlace::Turned(transform) => transform.bounds_for_rect(draw.rect),
+        ImagePlace::OnMesh(place, _) => place.reach(),
+        ImagePlace::Flat => {
+            let snap_delta = draw.snap_anchor.map_or_default(snap_delta_for_anchor);
+            draw.rect.translate(snap_delta.x, snap_delta.y)
+        }
     }
-    let snap_delta = draw.snap_anchor.map_or_default(snap_delta_for_anchor);
-    draw.rect.translate(snap_delta.x, snap_delta.y)
 }
 
 #[inline(never)]
@@ -23,6 +29,10 @@ pub(super) fn draw_image<P: Pixel>(
     draw: &ImageDraw,
     diagnostics: &RenderDiagnostics,
 ) {
+    if let ImagePlace::OnMesh(place, picture) = &draw.place {
+        super::mesh::draw_on_mesh(target, draw, (place, picture), diagnostics);
+        return;
+    }
     let rect = image_rect(draw);
     if draw.alpha <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
         return;
@@ -38,12 +48,12 @@ pub(super) fn draw_image<P: Pixel>(
     }
     // A turned image is read back through its transform: each pixel's
     // centre lands somewhere in its rect, or outside it.
-    let to_image = match draw.transform {
-        Some(transform) => match transform.inverse() {
+    let to_image = match &draw.place {
+        ImagePlace::Turned(transform) => match transform.inverse() {
             Some(inverse) => Some(inverse),
             None => return,
         },
-        None => None,
+        _ => None,
     };
     let image = draw.rect;
     let local = |x: f32, y: f32| match to_image {
@@ -116,7 +126,7 @@ fn exact_rect(rect: Rect) -> Option<[i32; 4]> {
 }
 
 fn is_aligned_rgba_eligible(draw: &ImageDraw) -> bool {
-    draw.transform.is_none()
+    matches!(draw.place, ImagePlace::Flat)
         && draw.color_filter.is_none()
         && draw.alpha >= 1.0
         && draw.blend_mode == BlendMode::SrcOver

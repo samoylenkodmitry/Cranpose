@@ -13,7 +13,7 @@ use super::{Repush, session};
 use crate::{
     frame::Frame,
     pipeline::{RasterTraversalContext, layer_raster_mapping, layer_snap_anchors},
-    scene::{RasterScene, SubtreeItems},
+    scene::{ImagePlace, RasterScene, SubtreeItems},
     scene_item::ItemRef,
     shift::Shift,
 };
@@ -206,7 +206,9 @@ fn follows_snap_and_clip(item: ItemRef<'_>, anchor: Point, clip: Option<Rect>) -
     let (held_anchor, held_clip) = match item {
         ItemRef::Shape(draw) => (draw.snap_anchor, draw.clip),
         ItemRef::Text(draw) => (draw.snap_anchor, draw.clip),
-        ItemRef::Image(draw) if draw.transform.is_none() => (draw.snap_anchor, draw.clip),
+        ItemRef::Image(draw) if matches!(draw.place, ImagePlace::Flat) => {
+            (draw.snap_anchor, draw.clip)
+        }
         ItemRef::Image(_) | ItemRef::Shadow(_) | ItemRef::BackdropBlur(_) => return false,
     };
     held_anchor == Some(anchor) && held_clip == clip

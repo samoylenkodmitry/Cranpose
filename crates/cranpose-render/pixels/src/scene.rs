@@ -13,6 +13,7 @@ use cranpose_ui::TextStyle;
 use cranpose_ui_graphics::{
     ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, ImageBitmap, ImageSampling,
     LineGeometry, Point, Rect, RoundedCornerShape, Stroke, Trapezoid,
+    space::{MeshPicture, MeshPlace, SeenMesh},
 };
 
 use crate::{
@@ -181,9 +182,18 @@ pub(crate) struct ImageDraw {
     pub clip: Option<Rect>,
     pub blend_mode: BlendMode,
     pub src_rect: Option<Rect>,
-    /// Maps `rect`'s space to device pixels for an image drawn turned or
-    /// mirrored; `None` when `rect` is in device pixels.
-    pub transform: Option<ProjectiveTransform>,
+    pub place: ImagePlace,
+}
+
+// Where an image's `rect` lies.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ImagePlace {
+    // In device pixels.
+    Flat,
+    // Turned or mirrored, by this map to device pixels.
+    Turned(ProjectiveTransform),
+    // On a mesh, which the whole image covers.
+    OnMesh(MeshPlace, MeshPicture),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -236,34 +246,48 @@ impl TextDraw {
     }
 }
 
+// Out of line: each copy of an image that lies on no mesh passes it by.
+impl Clone for ImagePlace {
+    #[inline(never)]
+    fn clone(&self) -> Self {
+        match self {
+            Self::Flat => Self::Flat,
+            Self::Turned(transform) => Self::Turned(*transform),
+            Self::OnMesh(place, picture) => Self::OnMesh(place.clone(), picture.clone()),
+        }
+    }
+}
+
 impl ImageDraw {
     // Moves the image by `shift`, where it keeps its clip.
     pub(crate) fn shift_by(&mut self, shift: Shift) {
         let (dx, dy) = shift.offset();
-        match &mut self.transform {
-            Some(transform) => {
+        match &mut self.place {
+            ImagePlace::Turned(transform) => {
                 *transform = transform.then(ProjectiveTransform::translation(dx, dy));
             }
-            None => self.rect = shift.rect(self.rect),
+            ImagePlace::OnMesh(place, _) => place.translate(dx, dy),
+            ImagePlace::Flat => self.rect = shift.rect(self.rect),
         }
         self.snap_anchor = self.snap_anchor.map(|anchor| shift.point(anchor));
     }
 
     pub(crate) fn translated(&self, dx: f32, dy: f32) -> Self {
-        let (rect, transform) = match self.transform {
-            Some(transform) => (
-                self.rect,
-                Some(transform.then(ProjectiveTransform::translation(dx, dy))),
-            ),
-            None => (self.rect.translate(dx, dy), None),
-        };
-        Self {
-            rect,
-            transform,
-            snap_anchor: self.snap_anchor.map(|anchor| shifted(anchor, dx, dy)),
-            clip: None,
-            ..self.clone()
+        let mut moved = self.clone();
+        let clip = moved.clip.take();
+        match &mut moved.place {
+            ImagePlace::Turned(transform) => {
+                *transform = transform.then(ProjectiveTransform::translation(dx, dy));
+            }
+            ImagePlace::OnMesh(place, _) => {
+                place.translate(dx, dy);
+                // A mesh near the eye reaches far past what shows of it.
+                moved.clip = clip.map(|clip| clip.translate(dx, dy));
+            }
+            ImagePlace::Flat => moved.rect = moved.rect.translate(dx, dy),
         }
+        moved.snap_anchor = moved.snap_anchor.map(|anchor| shifted(anchor, dx, dy));
+        moved
     }
 }
 
@@ -423,6 +447,12 @@ pub(crate) struct RasterScene {
     /// shadow light comes from.
     pub start: Option<LightSource>,
     pub(crate) kept: Vec<Range<usize>>,
+    // The surfaces of the scenes that push now, which none holds in between:
+    // the room for them stays.
+    pub(crate) seen: Vec<SeenMesh>,
+    // While the scene is built again in its own storage: the pictures its
+    // meshes showed.
+    pub(crate) pictures: Vec<MeshPicture>,
     // The snap anchor of the layer whose draws push now, which their items
     // take.
     pub(crate) snap_anchor: Option<Point>,
@@ -454,6 +484,8 @@ impl RasterScene {
             culled: 0,
             start: None,
             kept: Vec::new(),
+            seen: Vec::new(),
+            pictures: Vec::new(),
             snap_anchor: None,
             rewrite: None,
             routes: Vec::new(),
@@ -474,6 +506,16 @@ impl RasterScene {
         self.start = None;
         self.kept.clear();
         self.routes_stale = true;
+    }
+
+    // Holds the pictures of the meshes of `previous`, or of this scene, past
+    // a `clear`.
+    pub(crate) fn keep_pictures(&mut self, previous: Option<&Self>) {
+        for draw in previous.map_or(&self.images, |previous| &previous.images) {
+            if let ImagePlace::OnMesh(_, picture) = &draw.place {
+                self.pictures.push(picture.clone());
+            }
+        }
     }
 
     // The place in `subtrees` of the entry of `record`, when the scene
@@ -809,10 +851,9 @@ impl RasterScene {
         clip: Option<Rect>,
         alpha: f32,
     ) {
-        let sampling = if transform.is_some() {
-            ImageSampling::Linear
-        } else {
-            ImageSampling::Nearest
+        let (sampling, place) = match transform {
+            Some(transform) => (ImageSampling::Linear, ImagePlace::Turned(transform)),
+            None => (ImageSampling::Nearest, ImagePlace::Flat),
         };
         self.push_item(ImageDraw {
             rect,
@@ -824,7 +865,7 @@ impl RasterScene {
             clip,
             blend_mode: BlendMode::SrcOver,
             src_rect: None,
-            transform,
+            place,
         });
     }
 

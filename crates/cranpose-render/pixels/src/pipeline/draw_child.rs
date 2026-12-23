@@ -15,7 +15,7 @@ use super::{
     PrimitiveRenderContext, RasterLayerBounds, TextPlacement, push_text_style_draws,
     rigid_snap_anchor, shape_shadow::push_shadow_primitive,
 };
-use crate::scene::{ImageDraw, RasterScene, TextDraw};
+use crate::scene::{ImageDraw, ImagePlace, RasterScene, TextDraw};
 
 #[inline(never)]
 fn transform_bounds(transform: &ProjectiveTransform, rect: Rect) -> Rect {
@@ -213,7 +213,7 @@ pub(crate) fn push_draw_primitive(
                 clip: params.clip,
                 blend_mode: params.blend_mode,
                 src_rect: params.src_rect,
-                transform: None,
+                place: ImagePlace::Flat,
             });
         }
 
