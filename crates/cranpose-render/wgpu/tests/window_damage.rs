@@ -2851,11 +2851,7 @@ fn a_swapchain_that_never_hands_out_an_image_lets_the_copy_go() {
 // over; every frame after draws what it changes.
 #[test]
 fn a_start_draws_a_kept_target_whole_once() {
-    if let Some(Start {
-        drawn_whole,
-        last_copies: _,
-    }) = start(Scene::Shape, Keeper::Composition, &[], 8)
-    {
+    if let Some(Start { drawn_whole, .. }) = start(Scene::Shape, Keeper::Composition, &[], 8) {
         assert_eq!(drawn_whole, START_FRAMES);
     }
 }
