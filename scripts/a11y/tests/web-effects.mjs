@@ -3,7 +3,8 @@
 // shader of its own, so the module must hold no WGSL compiler, and each runtime
 // shader of the framework must build from its GLSL without an error. An app that
 // asks for frames and changes nothing in them must get the pipelines it draws
-// with too, and an app at rest must ask for no frame.
+// with too, as must one with a finger on the screen, and an app at rest must ask
+// for no frame.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,10 +21,12 @@ const DRAWN = [
     "LIQUID_GLASS", "GRADIENT_BLUR", "GRADIENT_CUT_MASK", "ROUNDED_ALPHA_MASK", "GRADIENT_FADE_DST_OUT",
     "GPU_TEXT_BRUSH_EFFECT", "SHAPE", "BLUR",
 ];
-// The shaders of a control in motion. The page builds them ahead while it rests.
-const WARMED_UP = [
-    "LIQUID_VIBRANCY", "LIQUID_TAB_LIGHTING", "LIQUID_CONTROL_CONTENT", "LIQUID_FLOATING_LIGHTING",
-];
+// The shader that a pressed toggle draws besides.
+const DRAWN_PRESSED = "LIQUID_VIBRANCY";
+// The shaders of the other controls in motion. The page builds them and the
+// pressed toggle's ahead while it rests.
+const WARMED_UP = ["LIQUID_TAB_LIGHTING", "LIQUID_CONTROL_CONTENT", "LIQUID_FLOATING_LIGHTING"];
+const ALL = [...DRAWN, DRAWN_PRESSED, ...WARMED_UP];
 // A message of the WGSL parser.
 const COMPILER = "no definition in scope for identifier";
 const PAGE_SETUP = `
@@ -45,8 +48,12 @@ async function framesAtRest(cdp) {
     return asked;
 }
 
-// Opens the page at `address`, waits until it built `shaders`, then runs `atEnd`.
-async function check(address, folder, shaders, atEnd = async () => {}) {
+const pressToggle = cdp =>
+    cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 45, y: 334, button: "left", clickCount: 1 });
+
+// Opens the page at `address`, runs `atStart` once its code is there, waits until
+// it built `shaders`, then runs `atEnd`.
+async function check(address, folder, shaders, { atStart = async () => {}, atEnd = async () => {} } = {}) {
     mkdirSync(folder, { recursive: true });
     const { cdp, close } = await launchChrome(["--window-size=400,800", ...GPU_FLAGS], folder);
     const built = new Set();
@@ -58,6 +65,7 @@ async function check(address, folder, shaders, atEnd = async () => {}) {
         await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_SETUP });
         await cdp.send("Page.navigate", { url: new URL(address, url).href });
         await cdp.until("window.effects !== undefined");
+        await atStart(cdp);
         const holdsCompiler = await cdp.evaluate(`(async () => {
             const wasm = await (await fetch('pkg/cranpose_effects_web_bg.wasm')).arrayBuffer();
             return new TextDecoder('latin1').decode(wasm).includes(${JSON.stringify(COMPILER)});
@@ -72,7 +80,7 @@ async function check(address, folder, shaders, atEnd = async () => {}) {
         writeFileSync(join(folder, "effects.png"), Buffer.from(data, "base64"));
         writeFileSync(join(folder, "report.json"), JSON.stringify({ built: [...built], console: cdp.logs }, null, 2));
         assert.deepEqual(cdp.logs.filter(line => /error|panicked|exception|fell back/i.test(line)), []);
-        assert.deepEqual(missing, [], `${address} did not build these shaders`);
+        assert.deepEqual(missing, [], `${folder}: the page did not build these shaders`);
         await atEnd(cdp);
     } catch (error) {
         console.error(cdp.logs.join("\n").slice(0, 4000));
@@ -82,7 +90,9 @@ async function check(address, folder, shaders, atEnd = async () => {}) {
     }
 }
 
-await check("index.html", output, [...DRAWN, ...WARMED_UP], async cdp =>
-    assert.equal(await framesAtRest(cdp), 0, "the page at rest asks for frames"));
+await check("index.html", output, ALL, {
+    atEnd: async cdp => assert.equal(await framesAtRest(cdp), 0, "the page at rest asks for frames"),
+});
 await check("index.html?frame-loop", join(output, "frame-loop"), DRAWN);
-console.log(`ok   (web-effects) WebGL built ${DRAWN.length + WARMED_UP.length} shaders of the framework without a WGSL compiler`);
+await check("index.html", join(output, "held"), [...DRAWN, DRAWN_PRESSED], { atStart: pressToggle });
+console.log(`ok   (web-effects) WebGL built ${ALL.length} shaders of the framework without a WGSL compiler`);

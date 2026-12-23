@@ -609,7 +609,8 @@ impl PipelineCompiler {
     // a draw asking for a pipeline that is not built draws its placeholder
     // meanwhile. A scene that never stands still still gets its demanded
     // builds, one per `MOVING_FRAMES_PER_BUILD` frames, and a held pointer
-    // none. On WebGPU its warm-ups build in the page's idle periods, once
+    // none. Where the browser compiles in the background, no frame waits for
+    // a build: a held pointer then counts as a moving scene. On WebGPU its warm-ups build in the page's idle periods, once
     // the browser compiles in the background: a Galaxy Tab S7+'s first tap
     // on the demo's tab bar created ten glass pipelines, which compiled in
     // 1.9-2.9 s, and the lens flew without its glass meanwhile. Elsewhere it
