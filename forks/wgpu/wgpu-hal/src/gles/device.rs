@@ -269,6 +269,20 @@ impl super::Device {
         progress
     }
 
+    /// Leaves every link that no one read yet to [`Self::read_program_links`]:
+    /// until then its program is not ready, and no submission reads the link
+    /// except one that draws with the program. For a context that lacks
+    /// parallel shader compilation, whose caller places a fence behind the
+    /// links and reads them once it has passed.
+    pub fn defer_program_links(&self) {
+        if self.shared.unread_links.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        for program in self.shared.program_cache.lock().values() {
+            program.link.lock().reader = super::LinkReader::Caller;
+        }
+    }
+
     /// Whether the GL context supports non-blocking link completion checks
     /// (`KHR_parallel_shader_compile` / `ARB_parallel_shader_compile`).
     pub fn has_parallel_shader_compile(&self) -> bool {
@@ -278,9 +292,14 @@ impl super::Device {
     }
 
     /// Whether `pipeline` can draw without stalling on a background link.
-    /// Always `true` when the context lacks parallel shader compilation.
+    /// When the context lacks parallel shader compilation, `false` only until
+    /// a link left to [`Self::defer_program_links`] is read.
     pub fn render_pipeline_is_ready(&self, pipeline: &super::RenderPipeline) -> bool {
-        if !self.has_parallel_shader_compile() || pipeline.inner.is_linked() {
+        if !self.has_parallel_shader_compile() {
+            return self.shared.unread_links.load(Ordering::Acquire) == 0
+                || !pipeline.inner.is_deferred();
+        }
+        if pipeline.inner.is_linked() {
             return true;
         }
         let gl = &self.shared.context.lock();
@@ -1049,6 +1068,7 @@ impl super::Device {
                     remap_bindings: !private_caps
                         .contains(PrivateCapabilities::SHADER_BINDING_LAYOUT),
                 })),
+                reader: super::LinkReader::Submission,
                 linked: None,
             }),
         });
@@ -1221,6 +1241,12 @@ pub(super) enum LinkStatus {
 impl super::PipelineInner {
     pub(super) fn is_linked(&self) -> bool {
         self.link.lock().pending.is_none()
+    }
+
+    /// Whether the link waits for the caller of `Device::read_program_links`.
+    pub(super) fn is_deferred(&self) -> bool {
+        let link = self.link.lock();
+        link.pending.is_some() && link.reader == super::LinkReader::Caller
     }
 
     /// Attempts to read the program's link once. Under

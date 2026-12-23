@@ -127,6 +127,19 @@ fn a_cache_draws_a_layered_glyph_again_for_text_of_another_color() {
 }
 
 #[test]
+fn texts_of_two_colors_share_a_cache_without_drawing_their_glyphs_again() {
+    let mut cache = GlyphMaskCache::with_capacity_at_least_one(16);
+    // `A` has a part in the color of the text, `B` has none.
+    let mut frame = || {
+        for color in [Color(1.0, 1.0, 0.0, 1.0), Color(0.0, 1.0, 0.0, 1.0)] {
+            drawn_with(&mut cache, (PAINTS, "AB"), &style(color), &LayerPaint::NONE);
+        }
+        cache.stats().misses
+    };
+    assert_eq!([frame(), frame()], [3, 3]);
+}
+
+#[test]
 fn a_gradient_runs_the_way_its_paint_names() {
     let image = drawn(PAINTS, "B", &style(Color::BLACK));
     let left = image.pixel(1, EM / 2);
