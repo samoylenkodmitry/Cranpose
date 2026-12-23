@@ -59,10 +59,10 @@ pub use placement::Placement;
 pub use reach::{BLUR_PIXEL_SLACK, Extent, Reach, ShadowCaster};
 pub use record_seed::RecordSeed;
 pub(crate) use records::{
-    GeoRecord, GraphicsLayerId, PropsId, RecordNode, TransformId, TreeRecord, WarmRecord,
+    GeoRecord, GraphicsLayerId, PropsId, RecordNode, RowStates, TransformId, TreeRecord, WarmRecord,
 };
 #[cfg(feature = "window-damage")]
-pub(crate) use records::{OwnReachState, ReachState, ReachStates};
+pub(crate) use records::{OwnReachState, ReachState};
 pub use records::{RecordFlags, RecordKind};
 use shape_chunks::ShapeChunks;
 pub use shape_chunks::{ShapeRef, ShapeRun};

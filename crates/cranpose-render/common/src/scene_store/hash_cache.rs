@@ -6,8 +6,9 @@
 
 use std::{cell::RefCell, mem::size_of};
 
-use cranpose_core::{SceneUpdate, collections::map::HashMap};
+use cranpose_core::{RecordId, SceneUpdate, collections::map::HashMap};
 
+use super::{SceneStore, content_hash::hash_optional_render_effect};
 use crate::raster_cache::LayerRasterCacheHashes;
 
 const HAS_DIRECT: u8 = 1 << 0;
@@ -38,49 +39,6 @@ impl Entry {
 #[derive(Clone, Default)]
 pub(crate) struct HashCache {
     entries: RefCell<HashMap<u32, Entry>>,
-    carried: CarriedMarks,
-}
-
-// The records whose entry `update` carried forward, a bit each: every record
-// that changes asks for its own.
-#[derive(Clone, Default)]
-struct CarriedMarks {
-    update: Option<SceneUpdate>,
-    words: Vec<u64>,
-}
-
-impl CarriedMarks {
-    #[inline]
-    fn contains(&self, index: usize, update: SceneUpdate) -> bool {
-        self.update == Some(update)
-            && self
-                .words
-                .get(index / 64)
-                .is_some_and(|word| word >> (index % 64) & 1 != 0)
-    }
-
-    fn insert(&mut self, index: usize, update: SceneUpdate) {
-        if self.update != Some(update) {
-            self.clear();
-            self.update = Some(update);
-        }
-        let word = index / 64;
-        if self.words.len() <= word {
-            self.words.resize(word + 1, 0);
-        }
-        self.words[word] |= 1 << (index % 64);
-    }
-
-    fn remove(&mut self, index: usize) {
-        if let Some(word) = self.words.get_mut(index / 64) {
-            *word &= !(1 << (index % 64));
-        }
-    }
-
-    fn clear(&mut self) {
-        self.update = None;
-        self.words.clear();
-    }
 }
 
 impl HashCache {
@@ -89,7 +47,6 @@ impl HashCache {
         let entries = self.entries.get_mut();
         if !entries.is_empty() {
             entries.remove(&row(index));
-            self.carried.remove(index);
         }
     }
 
@@ -153,62 +110,72 @@ impl HashCache {
 
     pub(super) fn clear(&mut self) {
         self.entries.get_mut().clear();
-        self.carried.clear();
     }
 
-    // Whether `update` carried the entry of the record at `index` forward.
-    #[inline]
-    pub(super) fn carries(&self, index: usize, update: SceneUpdate) -> bool {
-        self.carried.contains(index, update)
-    }
-
-    // Drops an entry carried forward in `update` when a later mutation in the
-    // same update changes the record or one of its descendants.
-    #[inline]
-    pub(super) fn invalidate_carried(&mut self, index: usize, update: SceneUpdate) -> bool {
-        let carries = self.carries(index, update);
-        if carries {
-            self.drop_carried(index);
-        }
-        carries
-    }
-
-    #[cold]
-    fn drop_carried(&mut self, index: usize) {
-        self.entries.get_mut().remove(&row(index));
-        self.carried.remove(index);
-    }
-
-    // Carries a record's cached `target_content` and `translated_content`
-    // hashes forward across an update that changed only the record's outer
-    // composite properties (transform, composite opacity, or effect
-    // parameters) without changing what the record itself draws.
-    pub(super) fn advance_composite_only(
-        &mut self,
-        index: usize,
-        prev_rev: SceneUpdate,
-        next_rev: SceneUpdate,
-        effect_hash: impl FnOnce() -> u64,
-    ) {
-        if prev_rev == next_rev {
-            return;
-        }
+    // Drops the hashes of the record at `index` when the update in progress,
+    // `update`, carried them forward. Returns whether it did.
+    fn drop_carried(&mut self, index: usize, update: SceneUpdate) -> bool {
+        let key = row(index);
         let entries = self.entries.get_mut();
-        if let Some(entry) = entries.get_mut(&row(index))
-            && entry.rev == prev_rev
-        {
-            entry.rev = next_rev;
-            if (entry.present & HAS_DIRECT) != 0 {
-                entry.direct.effect = effect_hash();
-            }
-            self.carried.insert(index, next_rev);
+        let carried = entries.get(&key).is_some_and(|entry| entry.rev == update);
+        if carried {
+            entries.remove(&key);
+        }
+        carried
+    }
+
+    fn holds(&self, index: usize, rev: SceneUpdate) -> bool {
+        self.entries
+            .borrow()
+            .get(&row(index))
+            .is_some_and(|entry| entry.rev == rev)
+    }
+
+    // Moves the hashes of the record at `index` to the revision `next`, with
+    // `effect` as the hash of its effect.
+    fn carry(&mut self, index: usize, next: SceneUpdate, effect: u64) {
+        if let Some(entry) = self.entries.get_mut().get_mut(&row(index)) {
+            entry.rev = next;
+            entry.direct.effect = effect;
         }
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
         // A table keeps one control byte beside each slot.
         self.entries.borrow().capacity() * (size_of::<(u32, Entry)>() + 1)
-            + self.carried.words.capacity() * size_of::<u64>()
+    }
+}
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl SceneStore {
+    // Carries the hashes of the record at `index`, worked out at its subtree
+    // revision `held`, across the change that the update in progress noted for
+    // it. The change left what the record itself draws: it moved the record,
+    // or changed its opacity on its parent or the parameters of its effect.
+    pub(super) fn carry_hashes(&mut self, index: usize, held: SceneUpdate) {
+        let update = self.update();
+        if held == update || !self.hashes.holds(index, held) {
+            return;
+        }
+        let id = RecordId::from_index(index).expect("a row is a record");
+        let effect = hash_optional_render_effect(self.layer(id).effect());
+        self.hashes.carry(index, update, effect);
+        self.tree[index].states.mark_hashes_carried();
+    }
+
+    // Drops the hashes that the update in progress carried forward for the
+    // record at `index`, as a later change of the same update beneath or of
+    // the record leaves them stale. Returns whether it held any.
+    #[inline]
+    pub(super) fn drop_carried_hashes(&mut self, index: usize) -> bool {
+        self.tree[index].states.hashes_carried() && self.forget_carried_hashes(index)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn forget_carried_hashes(&mut self, index: usize) -> bool {
+        self.tree[index].states.forget_hashes_carried();
+        self.hashes.drop_carried(index, self.update())
     }
 }
 
