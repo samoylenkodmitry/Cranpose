@@ -238,9 +238,7 @@ fn the_title_opens_wheels_that_turn_the_month() {
     screen.tap("October 2026");
     screen.robot.wait_for_motion();
     let wheel = |screen: &mut Screen, name: &str| {
-        crate::reader::node(&mut screen.robot, name)
-            .state_description
-            .clone()
+        crate::reader::node(&mut screen.robot, name).state_description
     };
     assert_eq!(wheel(&mut screen, "Month").as_deref(), Some("October"));
     assert_eq!(wheel(&mut screen, "Year").as_deref(), Some("2026"));

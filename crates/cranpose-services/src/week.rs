@@ -191,6 +191,10 @@ fn browser_first_day_of_week(tag: &str) -> Option<DayOfWeek> {
 
 // The region of the locale that formats dates.
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the locale is in the environment"
+)]
 fn platform_first_day_of_week() -> Option<DayOfWeek> {
     let locale = ["LC_ALL", "LC_TIME", "LANG"]
         .into_iter()

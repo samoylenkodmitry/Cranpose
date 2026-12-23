@@ -426,16 +426,22 @@ fn MonthWheels(state: LiquidDatePickerState, months: Vec<String>) {
                 &month_name,
                 &months,
                 usize::from(month - 1),
-                move |index| state.show_month(state.displayed_month().0, index as u8 + 1),
+                move |index| {
+                    if let Some(month) = (1..=12).nth(index) {
+                        state.show_month(state.displayed_month().0, month);
+                    }
+                },
             );
             let years: Vec<&str> = years.iter().map(String::as_str).collect();
             LiquidWheelPicker(
                 Modifier::empty().weight(1.0),
                 &year_name,
                 &years,
-                (year - first_year) as usize,
+                (first_year..year).count(),
                 move |index| {
-                    state.show_month(first_year + index as i32, state.displayed_month().1);
+                    if let Some(year) = (first_year..).nth(index) {
+                        state.show_month(year, state.displayed_month().1);
+                    }
                 },
             );
         },
