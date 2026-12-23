@@ -17,6 +17,7 @@ pub(super) enum LiveLayoutNode<'a> {
 }
 
 impl LiveLayoutNode<'_> {
+    #[inline]
     pub(super) fn state(&self) -> LayoutState {
         match self {
             Self::Layout(node) => node.layout_state(),
@@ -24,6 +25,7 @@ impl LiveLayoutNode<'_> {
         }
     }
 
+    #[inline]
     pub(super) fn id(&self) -> Option<NodeId> {
         match self {
             Self::Layout(node) => node.node_id(),
@@ -31,6 +33,7 @@ impl LiveLayoutNode<'_> {
         }
     }
 
+    #[inline]
     pub(super) fn parent(&self) -> Option<NodeId> {
         match self {
             Self::Layout(node) => node.parent(),
@@ -38,6 +41,7 @@ impl LiveLayoutNode<'_> {
         }
     }
 
+    #[inline]
     pub(super) fn is_window_root(&self) -> bool {
         matches!(self, Self::Layout(node) if node.is_window_root())
     }
@@ -90,10 +94,12 @@ impl LiveLayoutNode<'_> {
 
     // A slot host of a subcompose node, which lays out nothing itself: its
     // subcompose node measures and places the slot's content.
+    #[inline]
     pub(super) fn is_virtual(&self) -> bool {
         matches!(self, Self::Layout(node) if Node::is_virtual(*node))
     }
 
+    #[inline]
     pub(super) fn parts(&self) -> &LayoutParts {
         match self {
             Self::Layout(node) => node.layout_parts(),
@@ -102,15 +108,18 @@ impl LiveLayoutNode<'_> {
     }
 
     // The node's measurement cache, which holds its layout flags.
+    #[inline]
     pub(super) fn cache(&self) -> &NodeCache {
         self.parts().cache()
     }
 
+    #[inline]
     pub(super) fn is_placed(&self) -> bool {
         self.parts().layout_state().is_placed()
     }
 
     // Whether the parent's last measure placed the node.
+    #[inline]
     pub(super) fn has_in_parent(&self) -> bool {
         self.parts().record().has_in_parent()
     }
@@ -125,14 +134,17 @@ impl LiveLayoutNode<'_> {
     }
 
     // Notes that the parent's measure placed the node at its retained position.
+    #[inline]
     pub(super) fn keep_in_parent(&self) {
         self.parts().record().mark_in_parent_placed();
     }
 
+    #[inline]
     pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
         self.parts().record().subcompose_slot()
     }
 
+    #[inline]
     pub(super) fn parent_data(&self) -> crate::modifier::SharedParentData {
         match self {
             Self::Layout(node) => node.parent_data(),
@@ -141,6 +153,7 @@ impl LiveLayoutNode<'_> {
     }
 
     // Places the node where `placer` placed it with `at`.
+    #[inline]
     pub(super) fn place(&self, at: ChildPlacement, placer: NodeId, context: &AppContext) {
         self.parts()
             .layout_state()
@@ -170,20 +183,50 @@ pub(super) fn live_layout_node(
     applier: &MemoryApplier,
     node_id: NodeId,
 ) -> Option<LiveLayoutNode<'_>> {
-    live_layout_node_with_generation(applier, node_id).map(|(live, _)| live)
+    if let Some(node) = applier.typed_ref::<LayoutNode>(node_id) {
+        return Some(LiveLayoutNode::Layout(node));
+    }
+    live_subcompose_layout_node(applier, node_id)
 }
 
+#[cold]
 #[inline(never)]
+fn live_subcompose_layout_node(
+    applier: &MemoryApplier,
+    node_id: NodeId,
+) -> Option<LiveLayoutNode<'_>> {
+    applier
+        .typed_ref::<SubcomposeLayoutNode>(node_id)
+        .map(LiveLayoutNode::Subcompose)
+}
+
+// Shared out-of-line lookup for cold callers so their code stays small.
+#[inline(never)]
+pub(super) fn live_layout_node_cold(
+    applier: &MemoryApplier,
+    node_id: NodeId,
+) -> Option<LiveLayoutNode<'_>> {
+    live_layout_node(applier, node_id)
+}
+
+#[inline]
 pub(super) fn live_layout_node_with_generation(
     applier: &MemoryApplier,
     node_id: NodeId,
 ) -> Option<(LiveLayoutNode<'_>, u32)> {
-    let (node, generation) = applier.node_ref_with_generation(node_id).ok()?;
-    let node: &dyn std::any::Any = node;
-    let live = if let Some(node) = node.downcast_ref::<LayoutNode>() {
-        LiveLayoutNode::Layout(node)
-    } else {
-        LiveLayoutNode::Subcompose(node.downcast_ref::<SubcomposeLayoutNode>()?)
-    };
-    Some((live, generation))
+    if let Some((node, generation)) = applier.typed_ref_with_generation::<LayoutNode>(node_id) {
+        return Some((LiveLayoutNode::Layout(node), generation));
+    }
+    live_subcompose_layout_node_with_generation(applier, node_id)
+}
+
+#[cold]
+#[inline(never)]
+fn live_subcompose_layout_node_with_generation(
+    applier: &MemoryApplier,
+    node_id: NodeId,
+) -> Option<(LiveLayoutNode<'_>, u32)> {
+    applier
+        .typed_ref_with_generation::<SubcomposeLayoutNode>(node_id)
+        .map(|(node, generation)| (LiveLayoutNode::Subcompose(node), generation))
 }

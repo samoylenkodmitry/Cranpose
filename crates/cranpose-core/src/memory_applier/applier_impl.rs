@@ -98,6 +98,7 @@ impl Applier for MemoryApplier {
         self.state.slabs.node_mut(slot)
     }
 
+    #[inline]
     fn get_ref(&self, id: NodeId) -> Result<&dyn Node, NodeError> {
         Self::get_ref(self, id)
     }

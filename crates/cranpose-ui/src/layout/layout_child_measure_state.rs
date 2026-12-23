@@ -29,7 +29,7 @@ mod placements;
 use layout_child_frame::PlacedZIndexChange;
 pub(super) use layout_child_frame::{ChildPass, LayoutChildFrame};
 pub(super) use parent_data::DeferredParentDataDrop;
-use parent_data::{ParentDataWrite, write_parent_data_entry};
+use parent_data::{insert_parent_data_entry, remove_parent_data_entry, replace_parent_data_entry};
 pub(super) use placements::{index_placements, inherited_alignment_lines, placement_for_child};
 
 pub(super) struct LayoutChildBinding<'a> {
@@ -364,7 +364,7 @@ impl LayoutChildMeasureState {
     #[inline]
     fn insert_fresh_parent_data(&self, data: SharedParentData) {
         self.set_flag(FLAG_HAS_PARENT_DATA, true);
-        let _ = write_parent_data_entry(self.table_key(), ParentDataWrite::Insert(data));
+        insert_parent_data_entry(self.table_key(), data);
     }
 
     #[inline]
@@ -373,9 +373,10 @@ impl LayoutChildMeasureState {
             let key = self.table_key();
             if !self.flag(FLAG_HAS_PARENT_DATA) {
                 self.set_flag(FLAG_HAS_PARENT_DATA, true);
-                return write_parent_data_entry(key, ParentDataWrite::Insert(data));
+                insert_parent_data_entry(key, data);
+                return None;
             }
-            write_parent_data_entry(key, ParentDataWrite::Replace(data))
+            replace_parent_data_entry(key, data)
         } else {
             self.clear_parent_data()
         }
@@ -385,7 +386,7 @@ impl LayoutChildMeasureState {
     fn clear_parent_data(&self) -> Option<SharedParentData> {
         if self.flag(FLAG_HAS_PARENT_DATA) {
             self.set_flag(FLAG_HAS_PARENT_DATA, false);
-            write_parent_data_entry(self.table_key(), ParentDataWrite::Remove)
+            remove_parent_data_entry(self.table_key())
         } else {
             None
         }

@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use cranpose_core::{MemoryApplier, Node, NodeId};
+use cranpose_core::{MemoryApplier, Node, NodeId, TypedNodes};
 use smallvec::SmallVec;
 
 use super::{ChildPass, DeferredParentDataDrop, LayoutChildBinding, LayoutChildren};
@@ -53,38 +53,37 @@ impl LayoutBuilderState {
             }
         }
         let mut layout_nodes = applier.typed_nodes::<LayoutNode>();
-        for child in &child_ids[bound..] {
+        let mut rest = &child_ids[bound..];
+        while let Some((child, tail)) = rest.split_first() {
             let child_id = child.id();
             if had_children
                 && LayoutChildren::rebind_unchanged(children, &list, bound, child_id, self)
             {
                 bound += 1;
+                rest = tail;
                 continue;
             }
             if let Some(child_node) = layout_nodes.get(child_id) {
-                LayoutChildren::bind(
+                bind_layout_node(
                     (children, parts),
                     &mut list,
                     (bound, child_id),
-                    LayoutChildBinding {
-                        parts: child_node.layout_parts(),
-                        layout_node: true,
-                        parent_data: child_node.parent_data(),
-                        dirty: child_node.needs_layout() || child_node.needs_measure(),
-                        descendant_dirty: Node::descendant_needs_layout(child_node),
-                    },
+                    child_node,
                     self,
                     dropped_data,
                 );
                 bound += 1;
-            } else if self.bind_non_layout_child(
-                applier,
-                (children, parts),
-                &mut list,
-                (bound, child_id),
-                dropped_data,
-            ) {
-                bound += 1;
+                rest = tail;
+            } else {
+                bound = self.bind_remaining_with_subcompose(
+                    applier,
+                    &mut layout_nodes,
+                    (children, parts),
+                    &mut list,
+                    (rest, bound, had_children),
+                    dropped_data,
+                );
+                break;
             }
         }
         if had_children {
@@ -94,31 +93,96 @@ impl LayoutBuilderState {
 
     #[cold]
     #[inline(never)]
-    fn bind_non_layout_child(
+    fn bind_remaining_with_subcompose(
         &self,
         applier: &MemoryApplier,
+        layout_nodes: &mut TypedNodes<'_, LayoutNode>,
         (children, parent_parts): (&Rc<LayoutChildren>, &Rc<LayoutParts>),
         list: &mut SmallVec<[Rc<LayoutParts>; 2]>,
-        child: (usize, NodeId),
+        (remaining, mut bound, had_children): (&[PackedChildId], usize, bool),
         dropped_data: &mut DeferredParentDataDrop,
-    ) -> bool {
-        let Some(child_node) = applier.typed_ref::<SubcomposeLayoutNode>(child.1) else {
-            return false;
-        };
-        LayoutChildren::bind(
-            (children, parent_parts),
-            list,
-            child,
-            LayoutChildBinding {
-                parts: child_node.layout_parts(),
-                layout_node: false,
-                parent_data: child_node.parent_data(),
-                dirty: child_node.needs_layout() || child_node.needs_measure(),
-                descendant_dirty: Node::descendant_needs_layout(child_node),
-            },
-            self,
-            dropped_data,
-        );
-        true
+    ) -> usize {
+        let mut subcompose_nodes = applier.typed_nodes::<SubcomposeLayoutNode>();
+        for child in remaining {
+            let child_id = child.id();
+            if had_children
+                && LayoutChildren::rebind_unchanged(children, list, bound, child_id, self)
+            {
+                bound += 1;
+                continue;
+            }
+            if let Some(child_node) = subcompose_nodes.get(child_id) {
+                bind_subcompose_node(
+                    (children, parent_parts),
+                    list,
+                    (bound, child_id),
+                    child_node,
+                    self,
+                    dropped_data,
+                );
+                bound += 1;
+            } else if let Some(child_node) = layout_nodes.get(child_id) {
+                bind_layout_node(
+                    (children, parent_parts),
+                    list,
+                    (bound, child_id),
+                    child_node,
+                    self,
+                    dropped_data,
+                );
+                bound += 1;
+            }
+        }
+        bound
     }
+}
+
+#[inline]
+fn bind_layout_node(
+    parent: (&Rc<LayoutChildren>, &Rc<LayoutParts>),
+    list: &mut SmallVec<[Rc<LayoutParts>; 2]>,
+    child: (usize, NodeId),
+    node: &LayoutNode,
+    pass: &LayoutBuilderState,
+    dropped_data: &mut DeferredParentDataDrop,
+) {
+    LayoutChildren::bind(
+        parent,
+        list,
+        child,
+        LayoutChildBinding {
+            parts: node.layout_parts(),
+            layout_node: true,
+            parent_data: node.parent_data(),
+            dirty: node.needs_layout() || node.needs_measure(),
+            descendant_dirty: Node::descendant_needs_layout(node),
+        },
+        pass,
+        dropped_data,
+    );
+}
+
+#[inline]
+fn bind_subcompose_node(
+    parent: (&Rc<LayoutChildren>, &Rc<LayoutParts>),
+    list: &mut SmallVec<[Rc<LayoutParts>; 2]>,
+    child: (usize, NodeId),
+    node: &SubcomposeLayoutNode,
+    pass: &LayoutBuilderState,
+    dropped_data: &mut DeferredParentDataDrop,
+) {
+    LayoutChildren::bind(
+        parent,
+        list,
+        child,
+        LayoutChildBinding {
+            parts: node.layout_parts(),
+            layout_node: false,
+            parent_data: node.parent_data(),
+            dirty: node.needs_layout() || node.needs_measure(),
+            descendant_dirty: Node::descendant_needs_layout(node),
+        },
+        pass,
+        dropped_data,
+    );
 }

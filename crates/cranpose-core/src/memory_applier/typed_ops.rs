@@ -274,8 +274,15 @@ impl MemoryApplier {
     /// stored in a typed slab.
     #[inline]
     pub fn typed_ref<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
-        self.typed_ref_with_generation::<N>(id)
-            .map(|(node, _)| node)
+        match self.resolve_node_index(id) {
+            Some(physical_id) => {
+                let slot = *self.state.slots.get(physical_id)?;
+                self.state.slabs.typed_ref::<N>(slot)
+            }
+            None => self
+                .high_id_typed_ref_with_generation::<N>(id)
+                .map(|(node, _)| node),
+        }
     }
 
     /// Borrows the live node `id` directly as `N` together with its stable-id generation,

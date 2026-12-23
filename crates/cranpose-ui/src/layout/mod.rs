@@ -53,7 +53,7 @@ use layout_child_measure_state::{ChildPass, DeferredParentDataDrop, inherited_al
 use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use layout_tree_build::build_layout_tree;
-use live_layout_node::{LiveLayoutNode, live_layout_node};
+use live_layout_node::{LiveLayoutNode, live_layout_node_cold as live_layout_node};
 use placed_children::PlacedChildren;
 pub use semantics_tree::{
     SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsPlacement, SemanticsRole,

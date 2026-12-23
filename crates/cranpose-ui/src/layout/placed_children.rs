@@ -8,7 +8,7 @@ use cranpose_core::{MemoryApplier, NodeError, NodeId};
 use super::{
     MeasuredNode,
     borrowed_tree::BorrowedTree,
-    live_layout_node::{LiveLayoutNode, live_layout_node},
+    live_layout_node::{LiveLayoutNode, live_layout_node_cold as live_layout_node},
 };
 use crate::{
     modifier::Point, subcompose_layout::SubcomposeLayoutNode, widgets::nodes::LayoutParts,

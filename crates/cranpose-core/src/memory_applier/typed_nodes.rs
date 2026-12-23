@@ -21,7 +21,16 @@ impl<'a, N: Node + 'static> TypedNodes<'a, N> {
     /// is of another type.
     #[inline]
     pub fn get(&mut self, id: NodeId) -> Option<&'a N> {
-        self.node_with_generation(id).map(|(node, _)| node)
+        let applier = self.applier;
+        let Some(physical) = applier.resolve_node_index(id) else {
+            return applier.typed_ref::<N>(id);
+        };
+        let slot = *applier.state.slots.get(physical)?;
+        match (slot.slab_id(), self.slab) {
+            (Some(slab_id), Some((kept, slab))) if slab_id == kept => slab.slot_ref(slot.index()),
+            (Some(slab_id), _) => self.read_and_keep_slab(slab_id, slot.index()),
+            (None, _) => applier.state.slabs.typed_ref::<N>(slot),
+        }
     }
 
     /// The live node `id` as an `N` together with its stable-id generation;
