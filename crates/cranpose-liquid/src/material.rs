@@ -24,6 +24,7 @@ use cranpose_ui_graphics::{
     liquid_glass_runtime_effect, specialize_liquid_glass,
 };
 
+pub use crate::glass_contour_highlight::GlassContourHighlight;
 use crate::{
     appearance::GlassTintAmount,
     glass_morph::{GlassMorph, glass_morphs_match, morph_output_support, set_morph_uniforms},
@@ -332,42 +333,6 @@ pub(crate) fn neutral_surface_tint(foreground: Color, light_alpha: f32, dark_alp
     }
 }
 
-/// Reflection of opposing lights across a narrow band around the surface contour.
-/// The reflected environment is brightest along the light axis and darkest between the lights.
-/// Nonfinite fields or nonpositive height or spread disable this treatment.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlassContourHighlight {
-    /// Width of the reflecting band in dp.
-    pub height_dp: f32,
-    /// Signed distance of the band's outer edge; negative values extend outside the surface.
-    pub offset_dp: f32,
-    /// Reflected-light opacity, clamped to zero through one.
-    pub amount: f32,
-    /// Additive brightness of the reflected environment.
-    pub color_bias: f32,
-    /// Direction of the first light in screen-space radians; the second is opposite.
-    pub angle_radians: f32,
-    /// Angular extent of each light in radians.
-    pub spread_radians: f32,
-}
-
-impl GlassContourHighlight {
-    fn uniforms(self) -> Option<[f32; 6]> {
-        let values = [
-            self.height_dp,
-            self.offset_dp,
-            self.amount,
-            self.color_bias,
-            self.angle_radians,
-            self.spread_radians,
-        ];
-        (values.iter().all(|value| value.is_finite())
-            && self.height_dp > 0.0
-            && self.spread_radians > 0.0)
-            .then_some(values)
-    }
-}
-
 /// Backdrop-dependent reflections from opposing lights, with a sharp rim and a softer inward lobe.
 /// Invalid dimensions or nonfinite fields disable the reflection.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -586,6 +551,8 @@ pub struct Glass {
     pub tint_amount: Option<GlassTintAmount>,
     /// Diffuse pane kernel reach in dp; its Gaussian standard deviation is half this value.
     pub pane_blur_radius: f32,
+    /// Blur radius of the pane's transmitted image in dp, zero for a sharp one.
+    pub pane_image_blur_radius: f32,
     /// Backdrop blur radius in dp (defaults per variant).
     pub blur_radius: Option<f32>,
     /// Radius in dp and opacity of the blurred backdrop mixed with an edge lens’s outer warp.
@@ -681,6 +648,7 @@ impl Glass {
             tint_transmission: None,
             tint_amount: None,
             pane_blur_radius: 8.0,
+            pane_image_blur_radius: 0.0,
             blur_radius: None,
             backdrop_blur: None,
             saturation: None,
@@ -984,6 +952,15 @@ impl Glass {
         self
     }
 
+    /// Blurs the pane's transmitted image, which is sharp without this. The
+    /// pane of a large surface, such as a sheet, lets no detail through.
+    pub fn pane_image_blur_radius(mut self, radius: f32) -> Self {
+        if radius.is_finite() && radius >= 0.0 {
+            self.pane_image_blur_radius = radius;
+        }
+        self
+    }
+
     /// Crossfades the edge lens’s outer warp with a fixed-radius blurred backdrop.
     /// Radius uses the renderer's Gaussian convention: twice the standard deviation, in dp.
     /// Nonfinite values disable the blend; finite radius is nonnegative and opacity is clamped to 0–1.
@@ -1073,6 +1050,7 @@ impl Glass {
             tint_transmission: self.tint_transmission,
             tint_amount: self.tint_amount,
             pane_blur_radius: self.pane_blur_radius,
+            pane_image_blur_radius: self.pane_image_blur_radius,
             backdrop_blur: self.backdrop_blur,
             blur_radius_dp: self
                 .blur_radius
@@ -1139,6 +1117,7 @@ pub(crate) struct ResolvedGlass {
     tint_transmission: Option<f32>,
     tint_amount: Option<GlassTintAmount>,
     pane_blur_radius: f32,
+    pane_image_blur_radius: f32,
     backdrop_blur: Option<(f32, f32)>,
     pub blur_radius_dp: f32,
     pub saturation: f32,
@@ -1260,10 +1239,15 @@ impl ResolvedGlass {
     }
 
     fn blur_radii(&self, density: f32, activity: f32, content_mask: bool) -> (f32, f32) {
-        if content_mask || self.tint_amount.is_some() {
+        if content_mask {
             return (0.0, 0.0);
         }
-        let radius = self.blur_radius_dp * density * activity;
+        let radius = if self.tint_amount.is_some() {
+            self.pane_image_blur_radius
+        } else {
+            self.blur_radius_dp
+        } * density
+            * activity;
         if radius > WCKSRD_OPTICAL_BLUR_RADIUS_PX {
             (0.0, radius)
         } else {
