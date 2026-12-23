@@ -6,6 +6,7 @@ use std::{
 
 use cranpose_core::{collections::bounded_lru::BoundedLruCache, hash::default as default_hash};
 use cranpose_render_common::text_atlas::{AtlasGlyph, RunInk};
+use cranpose_text::Typeface;
 use cranpose_ui_graphics::{ImageBitmap, Rect};
 
 use super::{
@@ -32,6 +33,11 @@ pub(super) const MAX_TEXT_IMAGE_CACHE_ITEMS: usize = 1024;
 
 pub(super) const MAX_TEXT_GLYPH_MASK_CACHE_ITEMS: usize = 8192;
 
+// The coverage bytes they hold: every pixel of a 4K screen. All 8192 masks of
+// 16 dp text take 5.7 MB at a density of 3 and 0.7 MB at 1; of a title at
+// 171 pixels they would take 68 MB.
+pub(super) const MAX_TEXT_GLYPH_MASK_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
 /// The fewest text runs the run cache holds. It holds twice the runs the
 /// last frame drew when that is more, so a frame never evicts runs the next
 /// one draws again; idle runs leave it after `TEXT_GLYPH_RUN_IDLE_FRAMES`.
@@ -43,6 +49,8 @@ pub(super) const MIN_TEXT_GLYPH_RUN_CACHE_ITEMS: usize = 1024;
 pub(super) const DIRECT_ADMIT_TEXT_GLYPH_RUNS: usize = 2048;
 
 pub(super) const RECENT_GLYPH_RUN_KEYS_SLOTS: usize = 8192;
+
+pub(super) const OUTGROWN_GLYPH_RUNS_SLOTS: usize = 16;
 
 pub(super) const MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS: usize = 1024;
 
@@ -211,6 +219,14 @@ pub(super) struct TextGlyphRunDraw<'a> {
     pub(super) raster_rect: Rect,
     pub(super) run_key: TextGlyphRunCacheKey,
     pub(super) run: TextGlyphRunLookup,
+}
+
+/// A run whose glyphs the atlas takes: its key, and the typefaces that draw
+/// the masks which have left the mask cache.
+#[derive(Clone, Copy)]
+pub(super) struct RunToPlace<'a> {
+    pub(super) key: TextGlyphRunCacheKey,
+    pub(super) typefaces: &'a [Typeface],
 }
 
 /// Logs why a text fell back from the glyph atlas, when

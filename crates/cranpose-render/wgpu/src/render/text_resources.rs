@@ -27,7 +27,8 @@ use super::{
     glyph_cut_edges, log_text_atlas_fallback, sampling_under,
     text_glyph_cache::{
         CachedEmit, CachedGpuTextGlyphRun, CachedTextGlyphRun, CachedTextImage,
-        DIRECT_ADMIT_TEXT_GLYPH_RUNS, GlyphEmitOut, RECENT_GLYPH_RUN_KEYS_SLOTS, RunGlyphSource,
+        DIRECT_ADMIT_TEXT_GLYPH_RUNS, GlyphEmitOut, MAX_TEXT_GLYPH_MASK_CACHE_BYTES,
+        OUTGROWN_GLYPH_RUNS_SLOTS, RECENT_GLYPH_RUN_KEYS_SLOTS, RunGlyphSource, RunToPlace,
         TextGlyphRunCacheKey, TextImageCacheKey, append_visible_glyphs, emit_cached_text_run,
         emit_clipped_or_turned_from_slot, emit_exact_text_hit, evict_idle_runs, keep_run_slices,
         record_shared_glyph_cmd, text_draw_scissor, text_glyph_run_cache_key,
@@ -51,6 +52,9 @@ pub(crate) struct TextResources {
     pub(super) glyph_atlas: TextGlyphAtlas,
     pub(super) glyph_run_cache: BoundedLruCache<TextGlyphRunCacheKey, CachedTextGlyphRun>,
     recent_glyph_run_keys: RecentHashes<4>,
+    // The runs that filled an empty atlas of the largest size. A full atlas
+    // is not reset for them again.
+    outgrown_glyph_runs: RecentHashes<4>,
     pub(super) glyph_gpu_run_cache:
         BoundedLruCache<TextGlyphRunCacheKey, Rc<CachedGpuTextGlyphRun>>,
     pub(super) glyph_run_arena: GlyphRunArena,
@@ -75,6 +79,7 @@ impl TextResources {
                 MIN_TEXT_GLYPH_RUN_CACHE_ITEMS,
             ),
             recent_glyph_run_keys: RecentHashes::new(RECENT_GLYPH_RUN_KEYS_SLOTS),
+            outgrown_glyph_runs: RecentHashes::new(OUTGROWN_GLYPH_RUNS_SLOTS),
             glyph_gpu_run_cache: BoundedLruCache::with_capacity_at_least_one(
                 MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
             ),
@@ -83,7 +88,8 @@ impl TextResources {
             glyph_runs_drawn: 0,
             glyph_mask_cache: GlyphMaskCache::with_capacity_at_least_one(
                 MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
-            ),
+            )
+            .with_most_bytes(MAX_TEXT_GLYPH_MASK_CACHE_BYTES),
             scratch_glyph_run: Vec::new(),
             scratch_glyph_entries: Vec::new(),
             run_glyph_scratch: RunGlyphScratch::default(),
@@ -349,22 +355,26 @@ impl TextResources {
         self.glyph_atlas.flush_uploads(upload.queue, upload.stats);
     }
 
-    // The atlas entry of `glyph`, its mask uploaded from the mask cache when
-    // the atlas lacks it. An atlas that fills is reset and the run fails.
+    // The atlas entry of `glyph` of `run`, its mask uploaded when the atlas
+    // lacks it. An atlas that fills is reset and the run fails.
     #[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
     pub(super) fn glyph_atlas_entry_for(
         &mut self,
         glyph: &AtlasGlyph,
+        run: RunToPlace<'_>,
         upload: &mut FrameUploads<'_>,
-    ) -> Result<GlyphAtlasEntry, String> {
+    ) -> Option<GlyphAtlasEntry> {
         if let Some(entry) = self.glyph_atlas_entry_for_cached(glyph, upload.stats) {
-            return Ok(entry);
+            return Some(entry);
         }
-        let Some(mask) = self.glyph_mask_cache.cached(&glyph.key) else {
-            return Err("text glyph placement has no retained raster mask".to_string());
-        };
+        let mask = self
+            .glyph_mask_cache
+            .mask_under(&glyph.key, run.typefaces)?;
         if let Some(entry) = self.glyph_atlas.upload_glyph((glyph, mask), upload.stats) {
-            return Ok(entry);
+            return Some(entry);
+        }
+        if self.outgrown_glyph_runs.contains(run.key.0) {
+            return None;
         }
 
         // The draws queued so far bind the full atlas: the glyphs they placed
@@ -381,21 +391,24 @@ impl TextResources {
         );
         let (generation, next_size) = (self.glyph_atlas.generation(), self.glyph_atlas.size());
         log::warn!("[text-glyph-atlas] reset gen={generation} {prev_size}->{next_size}");
-        Err("text glyph atlas filled and was reset".to_string())
+        None
     }
 
+    // Puts the atlas entry of each glyph of `run` into `entries` and returns
+    // true, or false when the atlas cannot take them.
     fn fill_text_glyph_entries(
         &mut self,
-        cached_glyph_run: Option<&RunGlyphs>,
-        collected_run: &[AtlasGlyph],
+        run: RunToPlace<'_>,
+        (cached_glyph_run, collected_run): (Option<&RunGlyphs>, &[AtlasGlyph]),
         mut entries: SliceSink<'_, GlyphAtlasEntry>,
         upload: &mut FrameUploads<'_>,
-    ) -> Result<(), String> {
+    ) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let needed = cached_glyph_run.map_or(collected_run.len(), |run| run.iter().len());
         #[cfg(not(target_arch = "wasm32"))]
         entries.reserve(needed);
-        for attempt in 0..2 {
+        let mut emptied_largest = false;
+        for _ in 0..2 {
             let gen_before = self.glyph_atlas.generation();
             entries.clear();
             #[cfg(not(target_arch = "wasm32"))]
@@ -407,12 +420,12 @@ impl TextResources {
                         hits = hits.saturating_add(1);
                         entry
                     }
-                    None => self.glyph_atlas_entry_for(glyph, upload)?,
+                    None => self.glyph_atlas_entry_for(glyph, run, upload)?,
                 };
                 #[cfg(target_arch = "wasm32")]
-                let entry = self.glyph_atlas_entry_for(glyph, upload)?;
+                let entry = self.glyph_atlas_entry_for(glyph, run, upload)?;
                 entries.push(entry);
-                Ok(())
+                Some(())
             };
             let filled = match cached_glyph_run {
                 Some(run) => run.iter().try_for_each(|glyph| place(&glyph)),
@@ -422,15 +435,19 @@ impl TextResources {
             if hits > 0 {
                 upload.stats.record_text_glyph_atlas_hits(hits);
             }
-            match filled {
-                Ok(()) => return Ok(()),
-                Err(_) if attempt == 0 && self.glyph_atlas.generation() != gen_before => {
-                    self.item_cache.sync_atlas(self.glyph_atlas.generation());
-                }
-                Err(error) => return Err(error),
+            if filled.is_some() {
+                return true;
             }
+            if self.glyph_atlas.generation() == gen_before {
+                return false;
+            }
+            self.item_cache.sync_atlas(self.glyph_atlas.generation());
+            if emptied_largest {
+                self.outgrown_glyph_runs.put(run.key.0);
+            }
+            emptied_largest = self.glyph_atlas.is_largest();
         }
-        Ok(())
+        false
     }
 
     // `whole_uncut` says every quad shows whole and uncut, on the pixel grid.
@@ -723,7 +740,13 @@ impl TextResources {
         let filled = match cached_entries {
             Some(entries) => Some(entries),
             None => match self.resolve_uncached_glyph_entries(
-                (draw.run_key, store_entries),
+                (
+                    RunToPlace {
+                        key: draw.run_key,
+                        typefaces: draw.text_draw.layout.typefaces(),
+                    },
+                    store_entries,
+                ),
                 (cached_glyphs.as_ref(), collected_run),
                 generated_entries,
                 upload,
@@ -757,22 +780,19 @@ impl TextResources {
 
     fn resolve_uncached_glyph_entries(
         &mut self,
-        (run_key, store): (TextGlyphRunCacheKey, bool),
-        (cached, collected): (Option<&RunGlyphs>, &[AtlasGlyph]),
+        (run, store): (RunToPlace<'_>, bool),
+        glyphs: (Option<&RunGlyphs>, &[AtlasGlyph]),
         generated: &mut Vec<GlyphAtlasEntry>,
         upload: &mut FrameUploads<'_>,
     ) -> Result<Option<Rc<[GlyphAtlasEntry]>>, ()> {
-        let len = cached.map_or(collected.len(), |run| run.iter().len());
+        let len = glyphs.0.map_or(glyphs.1.len(), |run| run.iter().len());
         let mut pooled = store.then(|| self.spare_entries.take(len)).flatten();
         let sink = SliceSink::from_pooled(&mut pooled, generated);
-        if self
-            .fill_text_glyph_entries(cached, collected, sink, upload)
-            .is_err()
-        {
+        if !self.fill_text_glyph_entries(run, glyphs, sink, upload) {
             self.spare_entries.give_opt(pooled);
             return Err(());
         }
-        if store && let Some(entry) = self.glyph_run_cache.get_mut(&run_key) {
+        if store && let Some(entry) = self.glyph_run_cache.get_mut(&run.key) {
             let saved = pooled
                 .as_ref()
                 .map_or_else(|| self.spare_entries.filled(generated), Rc::clone);
