@@ -7,7 +7,7 @@ name: Restart jobs that got no hosted machine
 # machine waiting.
 on:
   workflow_run:
-    workflows: [Nightly, Runtime matrix, Rust]
+    workflows: [Nightly, Runtime matrix, Rust, "heavy (self-hosted)"]
     types: [completed]
 
 permissions:

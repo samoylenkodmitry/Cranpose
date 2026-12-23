@@ -119,10 +119,10 @@ const EDITS: [(&str, &str, &str, &str, &str); 35] = [
     ),
     (
         ".github/workflows/heavy-selfhosted.yml",
-        "  architecture-budget:",
-        "runs-on: [self-hosted, Linux, cranpose-linux]",
+        "  robot-linux:",
+        "runs-on: [self-hosted, Linux, cranpose-heavy]",
         "runs-on: [self-hosted, Linux, cranpose-night]",
-        "heavy-selfhosted.yml: architecture-budget asks for a wrong Linux runner",
+        "heavy-selfhosted.yml: robot-linux asks for a wrong Linux runner",
     ),
     (
         ".github/workflows/nightly.yml",

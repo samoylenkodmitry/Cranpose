@@ -456,7 +456,10 @@ jobs:
   architecture-budget:
     name: architecture budgets (linux)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    # It needs no GPU, so one of GitHub's machines takes it (rust.yml names the
+    # variable). Three hours lie between two runs, in which the caches of the
+    # pushes would replace one of this job. It reads the one of clippy instead.
+    runs-on: ${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '["ubuntu-26.04"]') }}
     timeout-minutes: 90
     env:
       CRANPOSE_CI_KEEP_TARGET: "1"
@@ -475,10 +478,12 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
 
-      - name: Provision toolchain
+      - name: Prepare the machine
         id: provision
         if: steps.memo.outputs.passed != 'true'
-        run: scripts/ci/provision_toolchain.sh
+        uses: ./.github/actions/checks-machine
+        with:
+          check: clippy
 
       - name: Check architecture budgets
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
