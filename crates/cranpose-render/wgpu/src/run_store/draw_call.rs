@@ -1,6 +1,6 @@
 use cranpose_ui_graphics::{RecordSegment, band_class_segments, strip_indices};
 
-use super::occlusion_cut;
+use super::{ArcTrigFill, RunBufferMode, active_fill, occlusion_cut, segment_holds_arcs};
 use crate::render::ShapePipelineKey;
 
 pub(super) const JOINED_PLAIN_RECORDS: u32 = 16;
@@ -12,6 +12,22 @@ pub(crate) enum ArcTrig {
     // The fill still compiles, so the draw takes fallback triangles whatever
     // pipeline it has.
     Awaited,
+}
+
+impl ArcTrig {
+    pub(super) fn of(
+        mode: RunBufferMode,
+        fill: Option<&ArcTrigFill>,
+        segment: &RecordSegment,
+    ) -> Self {
+        if segment_holds_arcs(segment)
+            && active_fill(mode, fill).is_some_and(ArcTrigFill::asked_while_compiling)
+        {
+            Self::Awaited
+        } else {
+            Self::Written
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

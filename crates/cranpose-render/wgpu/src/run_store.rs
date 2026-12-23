@@ -136,6 +136,8 @@ fn buffer_usage(mode: RunBufferMode, index: usize) -> wgpu::BufferUsages {
     }
 }
 
+// Every read of the fill goes through the mode, whose enum has no variant for
+// a page: its build then holds no code of the fill.
 fn active_fill(mode: RunBufferMode, fill: Option<&ArcTrigFill>) -> Option<&ArcTrigFill> {
     mode.trig_fill
         .map(|_| fill.expect("a store whose mode fills arc trig rows was handed its fill"))
@@ -143,14 +145,6 @@ fn active_fill(mode: RunBufferMode, fill: Option<&ArcTrigFill>) -> Option<&ArcTr
 
 pub(crate) fn segment_holds_arcs(segment: &RecordSegment) -> bool {
     segment.lane == RecordLane::Shapes && segment.kinds & (1 << FRAGMENT_KIND_ARC) != 0
-}
-
-fn arc_trig(fill: Option<&ArcTrigFill>, segment: &RecordSegment) -> ArcTrig {
-    if segment_holds_arcs(segment) && fill.is_some_and(ArcTrigFill::asked_while_compiling) {
-        ArcTrig::Awaited
-    } else {
-        ArcTrig::Written
-    }
 }
 
 /// A recording's tables resident on the GPU, keyed by its command.
@@ -569,7 +563,7 @@ impl RunStore {
     pub(crate) fn awaited_trig(
         &self,
     ) -> Option<crate::lazy_resource::Pending<wgpu::ComputePipeline>> {
-        self.trig_fill.as_ref()?.awaited()
+        active_fill(self.mode, self.trig_fill.as_ref())?.awaited()
     }
 
     /// The index buffer draws at band class `class` instance over; every
@@ -613,7 +607,7 @@ impl RunStore {
                 records: segment.start..segment.start + segment.count,
                 occluders: segment.occluders,
                 kinds: segment.kinds,
-                arc_trig: arc_trig(self.trig_fill.as_ref(), segment),
+                arc_trig: ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
             };
             if !out[start..]
                 .last_mut()
@@ -640,7 +634,9 @@ impl RunStore {
 
     pub(crate) fn begin_frame(&mut self, fill_stats: bool) {
         self.fill_stats = fill_stats;
-        if let Some(fill) = &mut self.trig_fill {
+        if self.mode.trig_fill.is_some()
+            && let Some(fill) = &mut self.trig_fill
+        {
             fill.begin_frame();
         }
         self.frame += 1;
@@ -902,7 +898,7 @@ impl RunStore {
                     band_class,
                     records_start..staging.record_count(),
                     segment,
-                    arc_trig(self.trig_fill.as_ref(), segment),
+                    ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
                 );
                 staging.push_draw(&drawn, placement_index, fill_tracking);
                 pipelines.add(key);
