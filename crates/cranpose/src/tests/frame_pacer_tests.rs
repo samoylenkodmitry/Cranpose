@@ -672,7 +672,7 @@ fn slot_opens_before(pacer: &FramePacer, vsync: i64) -> i64 {
 /// Shows `count` frames at one queued from `start` with a margin of
 /// `margin_ns`, and starts one on the vsync after the last, which it returns.
 fn one_queued_run(pacer: &mut FramePacer, start: i64, count: i64, margin_ns: i64) -> i64 {
-    let vsync = displayed_run(pacer, (start, count), (1, VSYNC / 4), margin_ns);
+    let vsync = displayed_run(pacer, (start, count), (1, VSYNC / 2), margin_ns);
     assert!(begin_at(pacer, vsync));
     vsync
 }
