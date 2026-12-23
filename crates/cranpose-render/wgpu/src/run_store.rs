@@ -42,6 +42,7 @@ mod empty_tables;
 mod occlusion_cut;
 mod paint;
 mod placement_data;
+mod record_frame;
 pub(crate) mod retained;
 mod run_buffer_mode;
 mod seen;
@@ -809,8 +810,6 @@ impl RunStore {
         }
     }
 
-    /// The index buffer draws at band class `class` instance over; every
-    /// draw's was created when the draw was recorded.
     pub(crate) fn strip_index_buffer(&self, class: u8) -> &wgpu::Buffer {
         self.strip_indices[class as usize]
             .buffer

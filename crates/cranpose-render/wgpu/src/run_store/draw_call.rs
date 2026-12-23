@@ -1,6 +1,6 @@
 use cranpose_ui_graphics::{RecordSegment, band_class_segments, strip_indices};
 
-use super::occlusion_cut;
+use super::record_frame;
 use crate::render::ShapePipelineKey;
 
 pub(super) const JOINED_PLAIN_RECORDS: u32 = 16;
@@ -69,7 +69,7 @@ impl RunDrawCall {
     #[cold]
     #[inline(never)]
     fn absorb_joined(&mut self, segment: &DrawnSegment) -> bool {
-        if !occlusion_cut::joins(self.band_class, segment.band_class)
+        if !record_frame::joins(self.band_class, segment.band_class)
             || self.records.end != segment.records.start
         {
             return false;
