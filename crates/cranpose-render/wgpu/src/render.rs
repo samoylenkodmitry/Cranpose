@@ -16,7 +16,7 @@ use crate::{
     anv_fast_clear::AnvFastClear,
     arc_trig_fill::ArcTrigFill,
     device_error_sentry::DeviceErrorSentry,
-    draw_pass::{RunCalls, TrackedPass},
+    draw_pass::TrackedPass,
     effect_renderer::EffectRenderer,
     fixed_pipeline::FixedPipeline,
     frame::{ImageContent, Repaint, StageSideScratch},
@@ -33,7 +33,7 @@ use crate::{
     output_conversion::OutputConverter,
     pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
     rrect_shadow::{SHADOW_QUAD_CORNERS, ShadowInstance},
-    run_store::{ArenaBinding, PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
+    run_store::{PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
     scene::{ImageDraw, RunDraw, SnapAnchor, TextDraw},
     scissor::{intersect_target_rects, target_rect_between},
     shape_pipelines::{PipelineDemand, ShapePipelines},
@@ -634,71 +634,6 @@ impl GpuRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn first_screen_recorded(&self) -> bool {
         self.first_screen_recorded
-    }
-
-    /// Lays out as fallback triangles a stored run's draws in `range` of
-    /// `draws` whose shape pipelines still compile.
-    pub(crate) fn mesh_store_run(
-        &self,
-        run: &RunDraw,
-        space: DrawSpace,
-        range: std::ops::Range<usize>,
-        draws: &[RunDrawCall],
-        depth: PassDepth,
-        meshes: &mut crate::mesh_fallback::PassMeshes,
-    ) {
-        if self.pipelines.mesh_pipeline(depth).is_none()
-            || !self.pipelines.awaits_shape_pipeline(draws, range.clone())
-        {
-            return;
-        }
-        let tables = run.tables();
-        let records = crate::mesh_fallback::MeshRecords {
-            bodies: tables.shapes.bodies(),
-            curves: tables.shapes.curves(),
-            brushes: tables.brushes(),
-            stops: tables.stops(),
-        };
-        let placement = PlacementData::of(
-            &run.placement,
-            space.scale,
-            space.viewport.transform,
-            [0.0; 2],
-        )
-        .mesh();
-        let target = space.viewport.mesh_target(depth);
-        self.pipelines
-            .mesh_unready(draws, range, records, &|_| Some(placement), target, meshes);
-    }
-
-    /// Lays out as fallback triangles the arena draws in `range` of `draws`,
-    /// just cut or closed, whose shape pipelines still compile.
-    pub(crate) fn mesh_arena_draws(
-        &self,
-        viewport: ViewportUniformParams,
-        range: std::ops::Range<usize>,
-        draws: &[RunDrawCall],
-        depth: PassDepth,
-        meshes: &mut crate::mesh_fallback::PassMeshes,
-    ) {
-        if self.pipelines.mesh_pipeline(depth).is_none()
-            || !self.pipelines.awaits_shape_pipeline(draws, range.clone())
-        {
-            return;
-        }
-        let (records, placements) = self.run_store.arena_mesh_records();
-        self.pipelines.mesh_unready(
-            draws,
-            range,
-            records,
-            &|body| {
-                placements
-                    .get(body.placement as usize)
-                    .map(PlacementData::mesh)
-            },
-            viewport.mesh_target(depth),
-            meshes,
-        );
     }
 
     /// Draws `instances` of the pass's uploaded shadow instances, bound with
@@ -1309,153 +1244,6 @@ impl GpuRenderer {
         }
     }
 
-    pub(crate) fn draw_run_calls(
-        &self,
-        pass: &mut TrackedPass<'_, '_>,
-        tables: &ArenaBinding<'_>,
-        calls: RunCalls<'_>,
-    ) -> Result<(), String> {
-        let RunCalls {
-            uniform_slot,
-            draws,
-            scissor,
-            stage,
-            meshes,
-        } = calls;
-        match stage {
-            RunStage::Paint => {
-                if draws.is_empty() {
-                    return Ok(());
-                }
-                self.frame_stats.bump_shapes();
-                self.record_run_draws(
-                    pass,
-                    tables,
-                    uniform_slot,
-                    scissor,
-                    draws.iter().map(PlannedRunDraw::paint),
-                    meshes,
-                )
-                .map(|_| ())
-            }
-            RunStage::Interiors => {
-                let mut planned = iter_interior_run_draws(draws).peekable();
-                if planned.peek().is_none() {
-                    return Ok(());
-                }
-                let drawn =
-                    self.record_run_draws(pass, tables, uniform_slot, scissor, planned, None)?;
-                self.frame_stats
-                    .shape_interior_draws
-                    .set(self.frame_stats.shape_interior_draws.get() + drawn);
-                Ok(())
-            }
-        }
-    }
-
-    /// Records `planned` against one batch's tables, uniform and scissor. A
-    /// draw whose pipeline still compiles draws its fallback triangles from
-    /// `meshes`, with the depth buffer or not, else it is left out.
-    fn record_run_draws(
-        &self,
-        pass: &mut TrackedPass<'_, '_>,
-        tables: &ArenaBinding<'_>,
-        uniform_slot: usize,
-        scissor: (u32, u32, u32, u32),
-        planned: impl Iterator<Item = PlannedRunDraw>,
-        meshes: Option<(crate::mesh_fallback::RunMeshes<'_>, PassDepth)>,
-    ) -> Result<u32, String> {
-        let (x, y, width, height) = scissor;
-        pass.set_scissor_rect(x, y, width, height);
-        self.viewport_uniforms.bind(pass, uniform_slot)?;
-        pass.set_bind_group(1, tables.bind_group, &tables.offsets[2..]);
-        let bind_records = |pass: &mut TrackedPass<'_, '_>| {
-            for (slot, buffer) in tables.records.into_iter().enumerate() {
-                pass.set_vertex_buffer(
-                    slot as u32,
-                    buffer.slice(u64::from(tables.offsets[slot])..),
-                );
-            }
-        };
-        bind_records(pass);
-        let mut bound_class = None;
-        let mut records_bound = true;
-        let mut draw_count = 0u32;
-        for (position, draw) in planned.enumerate() {
-            draw_count += 1;
-            let key = draw.key;
-            let Some((pipeline, fallback)) = self.pipelines.shape_pipelines.get(key) else {
-                let mesh = meshes.and_then(|(meshes, depth)| {
-                    let range = meshes.ranges.get(position)?.clone()?;
-                    Some((range, meshes, self.pipelines.mesh_pipeline(depth)?))
-                });
-                let Some((range, meshes, mesh_pipeline)) = mesh else {
-                    self.pipelines
-                        .note_shape_placeholder(&self.frame_stats, key);
-                    continue;
-                };
-                self.pipelines.note_shape_fallback(&self.frame_stats, key);
-                pass.set_pipeline(mesh_pipeline);
-                meshes.draw(pass, range);
-                bound_class = None;
-                records_bound = false;
-                continue;
-            };
-            if !records_bound {
-                bind_records(pass);
-                records_bound = true;
-            }
-            if fallback {
-                self.frame_stats
-                    .shape_pipeline_fallback_draws
-                    .set(self.frame_stats.shape_pipeline_fallback_draws.get() + 1);
-            } else if !key.is_general() {
-                self.frame_stats
-                    .shape_specialized_draws
-                    .set(self.frame_stats.shape_specialized_draws.get() + 1);
-            }
-            if bound_class != Some(draw.band_class) {
-                pass.set_index_buffer(
-                    self.run_store.strip_index_buffer(draw.band_class).slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                bound_class = Some(draw.band_class);
-            }
-            pass.set_pipeline(pipeline);
-            pass.draw_indexed(draw.indices, 0, draw.records);
-        }
-        self.frame_stats.add_draw_calls(draw_count);
-        Ok(draw_count)
-    }
-
-    /// Draws a stored-run batch, whose draws are its range of `draws`.
-    pub(crate) fn draw_store_run(
-        &self,
-        pass: &mut TrackedPass<'_, '_>,
-        batch: &StoreRunBatch,
-        draws: &[RunDrawCall],
-        scissor: (u32, u32, u32, u32),
-        stage: RunStage,
-        meshes: Option<(crate::mesh_fallback::RunMeshes<'_>, PassDepth)>,
-    ) -> Result<(), String> {
-        let calls = RunCalls {
-            uniform_slot: batch.uniform_slot,
-            draws: &draws[batch.draws.clone()],
-            scissor,
-            stage,
-            meshes: meshes.map(|(meshes, depth)| (meshes.of(batch.draws.clone()), depth)),
-        };
-        self.draw_run_calls(pass, &batch.tables.binding(), calls)
-    }
-
-    pub(crate) fn draw_arena(
-        &self,
-        pass: &mut TrackedPass<'_, '_>,
-        chunk: usize,
-        calls: RunCalls<'_>,
-    ) -> Result<(), String> {
-        self.draw_run_calls(pass, &self.run_store.arena_binding(chunk), calls)
-    }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shared_images(&self) -> Option<SharedImageTextures> {
         self.images
@@ -1722,28 +1510,6 @@ fn scissor_rect_for_layer(
     scissor_rect_for_rect(clipped_rect, root_scale, viewport)
 }
 
-/// One draw call of a run batch's stage: its pipeline, the strip index
-/// buffer it binds and the indices and records it instances.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PlannedRunDraw {
-    pub(crate) key: ShapePipelineKey,
-    pub(crate) band_class: u8,
-    pub(crate) indices: std::ops::Range<u32>,
-    pub(crate) records: std::ops::Range<u32>,
-}
-
-impl PlannedRunDraw {
-    /// A draw of the paint, as it was recorded.
-    fn paint(draw: &RunDrawCall) -> Self {
-        Self {
-            key: draw.key,
-            band_class: draw.band_class,
-            indices: draw.indices(),
-            records: draw.records.clone(),
-        }
-    }
-}
-
 /// Cuts the run draws from `start` on to `window` of their records, counted
 /// across them in order, and drops the draws left with none.
 fn window_draws(draws: &mut Vec<RunDrawCall>, start: usize, window: &std::ops::Range<u32>) {
@@ -1800,9 +1566,11 @@ use renderer_pipelines::{
 use crate::instant_triangles::InstantBlend;
 mod draw_space;
 mod interior_run_draws;
+mod run_draws;
 #[cfg(test)]
 pub(crate) use interior_run_draws::interior_run_draws;
 use interior_run_draws::iter_interior_run_draws;
+pub(crate) use run_draws::PlannedRunDraw;
 mod image_draws;
 pub(crate) use draw_space::{ArenaPlacement, DrawSpace, clipped_bounds};
 use draw_space::{draw_rect_is_visible_in_viewport, expand_rect, snapped_quad_bounds};
