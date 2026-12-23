@@ -19,16 +19,17 @@
 //! cannot keep up with the display needs frames to overlap; such a loop
 //! runs unpaced, starting frames as soon as the renderer takes them. A loop that
 //! can keep up shows a full observation window without missing a refresh.
-//! A launch is paced with two frames queued while its first window is
-//! observed, and runs unpaced once the window shows that it cannot keep up.
-//! When a loop that keeps up kept at least two frames behind the shown one,
-//! it is paced with two frames queued, and with one once the display shows
-//! that frames at two keep more than a period to spare, or after a while.
-//! When it left the
-//! queue shallow, it is paced with one at once: the display itself misses a
-//! refresh now and then, which leaves one more frame queued behind every
-//! later one, and only a paced loop drains it. One gets frames to the screen soonest, but leaves nothing to show
-//! when a frame runs late, which the display reports as a vsync no new frame
+//! A launch is paced with two frames queued while the display shows its
+//! first window without a missed refresh, and for a while after it; it runs
+//! unpaced once enough refreshes were missed. When an unpaced loop that
+//! keeps up kept at least two frames behind the shown one, it is paced with
+//! two frames queued. When it left the queue shallow, it is paced with one
+//! at once: the display itself misses a refresh now and then, which leaves
+//! one more frame queued behind every later one, and only a paced loop
+//! drains it. A loop at two frames queued goes to one once the display shows
+//! that its frames keep more than a period to spare, or after a while. One
+//! gets frames to the screen soonest, but leaves nothing to show when a
+//! frame runs late, which the display reports as a vsync no new frame
 //! reached. Missed vsyncs move the loop up a level: a few of them from one
 //! frame queued, which Compose's own renderer holds through far more, and
 //! many from two, which only a loop that cannot keep up misses. After a
@@ -210,9 +211,9 @@ impl Level {
 }
 
 // The level frames run at, since when, and until when before the level
-// below is tried again. Without `until_ns` a full window without a missed
-// vsync ends the stage: a launch's first one, at two frames queued, and the
-// unpaced one of a launch that could not keep up.
+// below is tried again. Without `until_ns` only a full window without a
+// missed vsync ends the stage: a launch's first one, at two frames queued,
+// and the unpaced one of a launch that could not keep up.
 #[derive(Clone, Copy)]
 struct Stage {
     level: Level,
@@ -441,9 +442,11 @@ impl FramePacer {
     }
 
     // The level frames run at now, trying the level below once the hold is
-    // over: a launch and an unpaced loop that kept up for a window come down
-    // to a hold at two frames queued from a full queue, and to one from a
-    // shallow one.
+    // over. An unpaced loop that kept up for a window comes down to two
+    // frames queued from a full queue, and to one from a shallow one. A
+    // launch that kept up holds two, however shallow its queue: a paced loop
+    // that needs both frames has one of them still in the making when the
+    // display shows another.
     fn level(&mut self, now_ns: i64, vsync_period_ns: i64) -> Option<Level> {
         let stage = self.stage?;
         let below = match (stage.level, stage.until_ns) {
@@ -451,16 +454,22 @@ impl FramePacer {
             (Level::Buffered, Some(until)) => (now_ns >= until
                 || self.room_for_shallow(vsync_period_ns))
             .then_some(Level::Shallow),
-            (Level::Buffered | Level::Unpaced, until) => {
-                (until.is_none_or(|until| now_ns >= until) && self.kept_up(now_ns, vsync_period_ns))
-                    .then(|| {
-                        if self.queue_deeper_than(1, FULL_HISTORY) {
-                            Level::Buffered
-                        } else {
-                            Level::Shallow
-                        }
-                    })
-            }
+            (Level::Buffered, None) => self.kept_up(now_ns, vsync_period_ns).then(|| {
+                if self.room_for_shallow(vsync_period_ns) {
+                    Level::Shallow
+                } else {
+                    Level::Buffered
+                }
+            }),
+            (Level::Unpaced, until) => (until.is_none_or(|until| now_ns >= until)
+                && self.kept_up(now_ns, vsync_period_ns))
+            .then(|| {
+                if self.queue_deeper_than(1, FULL_HISTORY) {
+                    Level::Buffered
+                } else {
+                    Level::Shallow
+                }
+            }),
         };
         let Some(below) = below else {
             return Some(stage.level);
@@ -488,14 +497,6 @@ impl FramePacer {
                 .all(|queued| *queued > depth)
     }
 
-    /// Whether a frame may start now. `now_ns` is on the clock the display
-    /// reports on, `vsync_ns` a recent vsync's timestamp (`0` when none is
-    /// known) and `vsync_period_ns` the display's refresh period.
-    ///
-    /// Starting a frame takes the current slot; so does giving it up to drain
-    /// the queue. Either way the next frame waits for the next vsync, unless
-    /// the queue is meant to hold two and holds fewer. An unpaced loop starts
-    /// every frame that is due and only notes the slot.
     /// The level frames run at, or `None` before the display has reported
     /// a frame.
     pub(crate) fn current_level(&self) -> Option<Level> {
@@ -507,6 +508,14 @@ impl FramePacer {
         self.lead.lead_ns(vsync_period_ns)
     }
 
+    // Whether a frame may start now. `now_ns` is on the clock the display
+    // reports on, `vsync_ns` a recent vsync's timestamp (`0` when none is
+    // known) and `vsync_period_ns` the display's refresh period.
+    //
+    // Starting a frame takes the current slot; so does giving it up to drain
+    // the queue. Either way the next frame waits for the next vsync, unless
+    // the queue is meant to hold two and holds fewer. An unpaced loop starts
+    // every frame that is due and only notes the slot.
     pub(crate) fn begin_frame(&mut self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> bool {
         let depth = self.level(now_ns, vsync_period_ns).and_then(Level::depth);
         let slot_ns = self.open_slot(now_ns, vsync_ns, vsync_period_ns);
