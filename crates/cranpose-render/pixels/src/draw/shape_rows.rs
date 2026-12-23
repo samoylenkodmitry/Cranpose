@@ -134,10 +134,14 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
         let brush = BrushSampler::new(&draw.brush, rect);
         let columns = DitherAxis::new(dither_origin.x);
         let over = draw.blend_mode == BlendMode::SrcOver;
-        // A pixel whose color covers it opaquely takes the color's pixel, as a
+        // A pixel whose color covers it opaquely takes the color's bytes, as a
         // pixel of an opaque solid fill does.
-        let opaque_pixel =
-            |color: [f32; 4]| (over && color[3] >= 1.0).then(|| P::opaque(opaque_bytes(color)));
+        let with_bytes = |color: [f32; 4]| {
+            (
+                color,
+                (over && color[3] >= 1.0).then(|| opaque_bytes(color)),
+            )
+        };
         for py in rows.reached() {
             let center_y = py as f32 + 0.5;
             let row = rows.row(py);
@@ -146,14 +150,19 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
             if P::GRADIENT == GradientColors::Plain {
                 let color = color_to_rgba(brush.color_at(Point::new(x, center_y)));
                 let mode = draw.blend_mode;
-                match opaque_pixel(color) {
-                    Some(pixel) => P::fill(target.row(py, start, end), pixel),
-                    None => blend_row(target, py, (start, end), color, mode, diagnostics),
+                let color = with_bytes(color);
+                match color {
+                    (_, Some(bytes)) => P::fill(target.row(py, start, end), P::opaque(bytes)),
+                    (color, None) => {
+                        blend_row(target, py, (start, end), color, mode, diagnostics);
+                    }
                 }
                 blend_row_cuts(target, py, &row, [color], |_| 0, mode, diagnostics);
                 continue;
             }
-            let colors = *DitheredLine::row(&brush, x, center_y, dither_origin).colors();
+            let colors = DitheredLine::row(&brush, x, center_y, dither_origin)
+                .colors()
+                .map(with_bytes);
             blend_row_cuts(
                 target,
                 py,
@@ -163,8 +172,8 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                 draw.blend_mode,
                 diagnostics,
             );
-            let cells = colors.map(opaque_pixel);
-            let paints = colors.map(|color| P::paint(color, draw.blend_mode));
+            let cells = colors.map(|(_, bytes)| bytes.map(P::opaque));
+            let paints = colors.map(|(color, _)| P::paint(color, draw.blend_mode));
             let pixels = target.row(py, start, end);
             if let [Some(a), Some(b), Some(c), Some(d)] = cells
                 && let Some(first) = columns.stepping_cell(start, end)
@@ -177,7 +186,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                 let cell = columns.cell(px);
                 match cells[cell] {
                     Some(pixel) => *dst = pixel,
-                    None if colors[cell][3] > 0.0 => {
+                    None if colors[cell].0[3] > 0.0 => {
                         dst.blend_paint(&paints[cell], 1.0, diagnostics);
                     }
                     None => {}
@@ -374,13 +383,14 @@ impl<P: Pixel> EdgePaint<P> {
 }
 
 // Blends the pixels that the corners of a fill cut from a row, each with its
-// share of the color that `cell` gives its column.
+// share of the color that `cell` gives its column. An opaque color comes with
+// its bytes.
 #[inline]
 fn blend_row_cuts<P: Pixel, const N: usize>(
     target: &mut Target<'_, P>,
     py: i32,
     row: &FillRow<'_>,
-    colors: [[f32; 4]; N],
+    colors: [([f32; 4], Option<[u8; 4]>); N],
     cell: impl Fn(i32) -> usize,
     blend_mode: BlendMode,
     diagnostics: &RenderDiagnostics,
@@ -388,7 +398,15 @@ fn blend_row_cuts<P: Pixel, const N: usize>(
     if !row.is_cut() {
         return;
     }
-    let edges = colors.map(|color| EdgePaint::<P>::new(color, blend_mode));
+    if colors.iter().all(|(_, bytes)| bytes.is_some()) {
+        let bytes = colors.map(|(_, bytes)| bytes.unwrap_or_default());
+        row.paint_cuts(target, py, |px, dst, share| {
+            let [red, green, blue, _] = bytes[cell(px)];
+            dst.blend_bytes([red, green, blue, share]);
+        });
+        return;
+    }
+    let edges = colors.map(|(color, _)| EdgePaint::<P>::new(color, blend_mode));
     row.paint_cuts(target, py, |px, dst, share| {
         edges[cell(px)].blend(dst, share, diagnostics);
     });
