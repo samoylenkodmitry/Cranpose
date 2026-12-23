@@ -17,6 +17,7 @@ mod mesh;
 mod obj;
 mod scene;
 mod sdf;
+mod uv_search;
 
 pub use eye::{EyePlace, EyePose, EyeWorld, PITCH_LIMIT, WorldSink};
 pub use math::{Mat4, Vec3};
