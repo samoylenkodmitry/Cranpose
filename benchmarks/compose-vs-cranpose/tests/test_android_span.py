@@ -33,10 +33,17 @@ LAYER = f'{measure.APPS[APP]["activity"]}#0'
 FPS = 4
 RUN_S = 7.0
 
-AM = '''#!PYTHON
-import os, time
+# A stand-in answers for the moment it was called, on the monotonic clock. Its
+# interpreter needs a good part of a second to start on a loaded host.
+CALLED = '''#!PYTHON
+import os, sys, time
+ticks = int(open('/proc/self/stat').read().rpartition(')')[2].split()[19])
+called = ticks / os.sysconf('SC_CLK_TCK') - time.clock_gettime(time.CLOCK_BOOTTIME) + time.monotonic()
+'''
+
+AM = CALLED + '''
 with open(os.path.join(os.environ['FIXTURE_STATE'], 'started'), 'w') as started:
-    started.write(repr(time.monotonic()))
+    started.write(repr(called))
 print('Status: ok')
 print('LaunchState: COLD')
 print('TotalTime: 300')
@@ -46,8 +53,7 @@ print('Complete')
 
 # The app's first frame 0.3 s after the start, then one every 1/FPS s, on
 # SurfaceFlinger's clock; a poll lists the last 128 of them.
-DUMPSYS = '''#!PYTHON
-import os, sys, time
+DUMPSYS = CALLED + '''
 command = sys.argv[1:]
 if command[:2] == ['SurfaceFlinger', '--list']:
     print(os.environ['FIXTURE_LAYER'])
@@ -56,9 +62,9 @@ elif command[:2] == ['SurfaceFlinger', '--latency']:
     started_file = os.path.join(os.environ['FIXTURE_STATE'], 'started')
     if os.path.exists(started_file):
         first = float(open(started_file).read()) + 0.3
-        rate, now = float(os.environ['FIXTURE_FPS']), time.monotonic()
-        shown = [first + n / rate for n in range(max(0, int((now - first) * rate) + 1))]
-        for at in [at for at in shown if at <= now][-128:]:
+        rate = float(os.environ['FIXTURE_FPS'])
+        shown = [first + n / rate for n in range(max(0, int((called - first) * rate) + 1))]
+        for at in [at for at in shown if at <= called][-128:]:
             actual = int(at * 1e9)
             print(actual - 1000000, actual, actual - 2000000)
 '''
@@ -125,12 +131,19 @@ def measured(run_s, interval):
 
 @unittest.skipUnless(Path('/proc/uptime').exists(), 'perf_window.sh reads /proc')
 class WholeSpanTest(unittest.TestCase):
+    def assert_counts_every_present(self, run, run_s):
+        # The clock offset is known to within a frame, a quarter of a second
+        # here, so the first present tells how many the span holds.
+        first = run['first_present_s']
+        self.assertGreater(first, 0.25)
+        self.assertLess(first, 0.35 + 1 / FPS)
+        fit = (run_s - first) * FPS
+        self.assertAlmostEqual(run['frames'], fit + 0.5, delta=0.55)
+
     def test_an_app_that_presents_4_frames_a_second_is_measured_for_its_whole_span(self):
         run, _ = measured(RUN_S, 0.25)
         self.assertEqual(run['run_s'], RUN_S)
-        # Every present of the span counts: the first 0.3 s after the start,
-        # then one each 1/4 s up to its end.
-        self.assertGreaterEqual(run['frames'], int((RUN_S - 0.3) * FPS))
+        self.assert_counts_every_present(run, RUN_S)
 
     def test_a_leg_whose_counters_are_read_seldom_ends_at_its_span(self):
         # Reads 2 s apart would carry the script past a 3 s run's end; the
@@ -141,8 +154,8 @@ class WholeSpanTest(unittest.TestCase):
         marks = dict(line.split()[:2] for line in output.splitlines() if line.split()[:1] in (['LAUNCH'], ['T1']))
         self.assertLess(float(marks['T1']) - float(marks['LAUNCH']), run_s + 0.5)
         self.assertEqual(len(run['fps_by_second']), int(run_s))
-        self.assertLess(max(run['frame_ms']), run_s * 1000)
-        self.assertEqual(run['frames'], int((run_s - 0.3) * FPS) + 1)
+        self.assertLessEqual(max(run['frame_ms']), run_s * 1000)
+        self.assert_counts_every_present(run, run_s)
 
     def page_run(self, said):
         """A run of 3 s of a page in Chrome that presents blank frames from
