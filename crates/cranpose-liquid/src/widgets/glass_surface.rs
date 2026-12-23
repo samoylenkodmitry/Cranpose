@@ -112,7 +112,7 @@ pub(crate) fn sheet_material(foreground: Color, radius: f32) -> Glass {
         height_dp: 1.42 / 3.0,
         offset_dp: -1.42 / 3.0,
         amount: if dark { 0.75 } else { 0.64 },
-        color_bias: if dark { -0.6 } else { -0.47 },
+        color_bias: if dark { -0.88 } else { -0.47 },
         angle_radians: std::f32::consts::FRAC_PI_2,
         spread_radians: std::f32::consts::FRAC_PI_2,
     });
