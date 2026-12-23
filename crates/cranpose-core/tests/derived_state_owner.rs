@@ -11,8 +11,6 @@ use cranpose_core::{
     remember,
 };
 
-/// The value a composable that remembers a derived state showed in each of
-/// its compositions.
 type Shown = Rc<RefCell<Vec<bool>>>;
 
 struct Counter {
@@ -30,8 +28,6 @@ fn recompose(composition: &mut Composition<MemoryApplier>) {
         .expect("recomposition succeeds");
 }
 
-/// Renders a composable whose body is `body`, spelled out the way
-/// `#[composable]` expands it.
 fn render(composition: &mut Composition<MemoryApplier>, body: impl Fn() + 'static) {
     let body: Rc<dyn Fn()> = Rc::new(body);
     composition

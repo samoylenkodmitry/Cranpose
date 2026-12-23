@@ -3,6 +3,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use cranpose_text::GlyphId;
+use cranpose_text::Typeface;
 use cranpose_ui::{Color, text::TextMotion};
 #[cfg(not(target_arch = "wasm32"))]
 use cranpose_ui_graphics::whole;
@@ -107,8 +108,7 @@ fn collect_single_span_atlas_run(
             let fixed_y =
                 (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
             run.for_each_position(|glyph| {
-                let (key, Some(mask)) = placer.lookup(base, run.typeface, glyph.id, size, raster)
-                else {
+                let (key, Some(mask)) = placer.lookup(base, run.typeface, glyph.id) else {
                     return;
                 };
                 let gx = whole::to_i32(whole::round(glyph.x * scale));
@@ -123,8 +123,8 @@ fn collect_single_span_atlas_run(
 /// Appends to `out` each glyph of `request` that puts pixels down, its mask
 /// in `glyph_cache`, placed from the text's top left corner, and returns the
 /// ink of those glyphs. Returns `None`, appending nothing, for a text that
-/// cannot draw from an atlas: one in motion, or with a gradient, a shadow or
-/// a stroke.
+/// cannot draw from an atlas: one in motion, with a gradient, a shadow or a
+/// stroke, or in a color font whose colors the build draws.
 pub fn collect_solid_text_atlas_run(
     request: TextRasterRequest<'_>,
     glyph_cache: &mut GlyphMaskCache,
@@ -137,6 +137,8 @@ pub fn collect_solid_text_atlas_run(
     let mut paints = SpanPaints::default();
     paints.fill(request);
     if request.motion() != TextMotion::Static
+        || (cfg!(feature = "color-glyphs")
+            && request.layout.typefaces().iter().any(Typeface::is_color))
         || !paints.all(|paint| {
             paint.solid_color().is_some() && paint.shadow.is_none() && paint.stroke.is_none()
         })
@@ -170,9 +172,7 @@ pub fn collect_solid_text_atlas_run(
                 return;
             };
             let base = GlyphMaskKey::of(glyph.typeface, GlyphId(0), glyph.size, glyph.raster);
-            if let (key, Some(mask)) =
-                placer.lookup(base, glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
-            {
+            if let (key, Some(mask)) = placer.lookup(base, glyph.typeface, glyph.glyph) {
                 push_atlas_glyph(&mut ink, out, key, (glyph.x, glyph.y), mask, color);
             }
         });

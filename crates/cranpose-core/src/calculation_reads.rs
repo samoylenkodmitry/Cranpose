@@ -9,13 +9,11 @@ use std::{
 use crate::{composer_context, snapshot_state_observer::SnapshotStateObserver};
 
 pub(crate) trait Calculation {
-    /// A state the calculation read changed.
     fn read_changed(&self);
 }
 
-/// Runs `block` for `calculation`, whose earlier reads the ones of `block`
-/// replace. It runs outside the composer: a composing scope subscribes to
-/// the value, not to what makes it.
+// The block runs outside the composer: a composing scope subscribes to the
+// value and not to what makes it.
 pub(crate) fn note_reads<C: Calculation + 'static, R>(
     calculation: &Weak<C>,
     block: impl FnOnce() -> R,
@@ -29,7 +27,6 @@ pub(crate) fn note_reads<C: Calculation + 'static, R>(
     })
 }
 
-/// Forgets what the dropped `calculation` read.
 pub(crate) fn forget_reads<C>(calculation: &C) {
     if let Some(observer) = started_observer() {
         observer.clear(&CalculationKey {
@@ -39,7 +36,6 @@ pub(crate) fn forget_reads<C>(calculation: &C) {
     }
 }
 
-/// What the observer files a calculation's reads under.
 #[derive(Clone)]
 struct CalculationKey {
     id: usize,
@@ -68,7 +64,6 @@ impl Hash for CalculationKey {
     }
 }
 
-/// The target of a key made to clear a released calculation's reads.
 struct Released;
 
 impl Calculation for Released {

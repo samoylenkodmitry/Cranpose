@@ -21,8 +21,8 @@ enum BarrierRelease {
 
 struct SceneSwapBarrier {
     deps: Vec<crate::pending_pipelines::PendingPipeline>,
-    // Sorted unique `Arc::as_ptr` addresses of `deps` held back until every
-    // pipeline in the scene's batch is ready to swap in together.
+    // The sorted unique `PendingPipeline::held_slot` of `deps`, held back
+    // until every pipeline in the scene's batch is ready.
     held_slots: Vec<usize>,
     live_epoch: u64,
 }
@@ -121,9 +121,10 @@ impl Landing {
         }
     }
 
-    // Holds the scene on its stand-ins until every compiling pipeline in `deps`
-    // finishes (or cancels / drains), then releases the whole set atomically
-    // at one frame boundary.
+    // Lets no landing wake the host or age kept pixels until every compiling
+    // pipeline in `deps` finishes (or cancels / drains), then counts them as
+    // one. Draws `deps` left out wait for that too and appear together; draws
+    // that stood in take their own pipeline in the first frame that finds it.
     pub(crate) fn await_barrier(
         &self,
         mut deps: Vec<crate::pending_pipelines::PendingPipeline>,
@@ -150,11 +151,15 @@ impl Landing {
         }
         let mut held_slots: Vec<usize> = deps
             .iter()
-            .filter_map(crate::pending_pipelines::PendingPipeline::slot_addr)
+            .filter_map(crate::pending_pipelines::PendingPipeline::held_slot)
             .collect();
         held_slots.sort_unstable();
         held_slots.dedup();
-        let next_hold = HOLD_SLOTS;
+        let next_hold = if held_slots.is_empty() {
+            HOLD_NONE
+        } else {
+            HOLD_SLOTS
+        };
         let barrier = SceneSwapBarrier {
             deps,
             held_slots,

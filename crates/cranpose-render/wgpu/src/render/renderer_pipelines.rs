@@ -827,7 +827,7 @@ impl RendererPipelines {
     // and waits for the next pipeline to land.
     pub(crate) fn note_instant(&self, stats: &FrameStats, dep: PendingPipeline) {
         stats.instant_draws.set(stats.instant_draws.get() + 1);
-        self.await_landing(dep);
+        self.await_landing(dep.stood_in());
     }
 
     /// Notes a shape drawn as fallback triangles while its pipeline
@@ -836,7 +836,7 @@ impl RendererPipelines {
         stats
             .shape_pipeline_fallback_draws
             .set(stats.shape_pipeline_fallback_draws.get() + 1);
-        self.await_landing(dep);
+        self.await_landing(dep.stood_in());
     }
 
     // What a run draw that stands in for its shape pipeline waits for: that

@@ -1,4 +1,5 @@
 use super::*;
+use crate::arena::HandleSet;
 
 /// Writer responsible for all code generation.
 #[expect(missing_debug_implementations, reason = "would be way too verbose?")]
@@ -34,6 +35,10 @@ pub struct Writer<'a, W> {
     named_expressions: crate::NamedExpressions,
     /// Set of expressions that need to be baked to avoid unnecessary repetition in output
     need_bake_expressions: back::NeedBakeExpressions,
+    /// Temporaries written in the place of their reader's operand, see [`moved_temporaries`].
+    moved_temporaries: HandleSet<crate::Expression>,
+    /// The arguments of each call passed whose result is a moved temporary not written yet.
+    moved_calls: crate::FastHashMap<Handle<crate::Expression>, Vec<Handle<crate::Expression>>>,
     /// Information about nesting of loops and switches.
     ///
     /// Used for forwarding continue statements in switches that have been
@@ -111,6 +116,8 @@ impl<'a, W: Write> Writer<'a, W> {
             block_id: IdGenerator::default(),
             named_expressions: Default::default(),
             need_bake_expressions: Default::default(),
+            moved_temporaries: Default::default(),
+            moved_calls: Default::default(),
             continue_ctx: back::continue_forward::ContinueCtx::default(),
             varying: Default::default(),
             clip_distance_count: 0,
@@ -1244,6 +1251,14 @@ impl<'a, W: Write> Writer<'a, W> {
 
         self.named_expressions.clear();
         self.update_expressions_to_bake(func, info);
+        moved_temporaries::collect(
+            (self.module, self.info),
+            (func, info),
+            &ctx.ty,
+            &self.need_bake_expressions,
+            &mut self.moved_temporaries,
+        );
+        self.moved_calls.clear();
 
         // Write the function header
         //
@@ -1635,6 +1650,8 @@ impl<'a, W: Write> Writer<'a, W> {
                         // GLSL can't save a pointer-valued expression in a variable,
                         // but we shouldn't ever need to: they should never be named expressions,
                         // and none of the expression types flagged by bake_ref_count can be pointer-valued.
+                        None
+                    } else if self.moved_temporaries.contains(handle) {
                         None
                     } else if let Some(name) = ctx.named_expressions.get(&handle) {
                         // Front end provides names for all variables at the start of writing.
@@ -2066,6 +2083,21 @@ impl<'a, W: Write> Writer<'a, W> {
                 ref arguments,
                 result,
             } => {
+                let arguments: Vec<_> = arguments
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, arg)| {
+                        let arg_ty = self.module.functions[function].arguments[i].ty;
+                        match self.module.types[arg_ty].inner {
+                            TypeInner::Sampler { .. } => None,
+                            _ => Some(*arg),
+                        }
+                    })
+                    .collect();
+                if let Some(expr) = result.filter(|&it| self.moved_temporaries.contains(it)) {
+                    self.moved_calls.insert(expr, arguments);
+                    return Ok(());
+                }
                 write!(self.out, "{level}")?;
                 if let Some(expr) = result {
                     let name = Baked(expr).to_string();
@@ -2079,20 +2111,8 @@ impl<'a, W: Write> Writer<'a, W> {
                     write!(self.out, " = ")?;
                     self.named_expressions.insert(expr, name);
                 }
-                write!(self.out, "{}(", self.names[&NameKey::Function(function)])?;
-                let arguments: Vec<_> = arguments
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, arg)| {
-                        let arg_ty = self.module.functions[function].arguments[i].ty;
-                        match self.module.types[arg_ty].inner {
-                            TypeInner::Sampler { .. } => None,
-                            _ => Some(*arg),
-                        }
-                    })
-                    .collect();
-                self.write_slice(&arguments, |this, _, arg| this.write_expr(*arg, ctx))?;
-                writeln!(self.out, ");")?
+                self.write_call(function, &arguments, ctx)?;
+                writeln!(self.out, ";")?
             }
             Statement::Atomic {
                 pointer,
@@ -3870,9 +3890,15 @@ impl<'a, W: Write> Writer<'a, W> {
                 self.write_expr(expr, ctx)?;
                 write!(self.out, ")")?;
             }
+            // A result kept in a temporary has a name.
+            Expression::CallResult(function) => {
+                let Some(arguments) = self.moved_calls.remove(&expr) else {
+                    unreachable!()
+                };
+                self.write_call(function, &arguments, ctx)?
+            }
             // These expressions never show up in `Emit`.
-            Expression::CallResult(_)
-            | Expression::AtomicResult { .. }
+            Expression::AtomicResult { .. }
             | Expression::RayQueryProceedResult
             | Expression::WorkGroupUniformLoadResult { .. }
             | Expression::SubgroupOperationResult { .. }
@@ -4394,6 +4420,19 @@ impl<'a, W: Write> Writer<'a, W> {
             // Close the parentheses surrounding our ternary
             write!(self.out, ")")?;
         }
+
+        Ok(())
+    }
+
+    fn write_call(
+        &mut self,
+        function: Handle<crate::Function>,
+        arguments: &[Handle<crate::Expression>],
+        ctx: &back::FunctionCtx,
+    ) -> BackendResult {
+        write!(self.out, "{}(", self.names[&NameKey::Function(function)])?;
+        self.write_slice(arguments, |this, _, arg| this.write_expr(*arg, ctx))?;
+        write!(self.out, ")")?;
 
         Ok(())
     }

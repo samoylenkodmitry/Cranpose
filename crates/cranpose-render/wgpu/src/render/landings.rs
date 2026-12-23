@@ -265,8 +265,8 @@ impl super::RendererPipelines {
     }
 
     // Arms the landing barrier once the frame has collected every compiling
-    // pipeline it stood in for, so all of them swap in together at one frame
-    // boundary instead of triggering partial intermediate frames.
+    // pipeline it stood in for, so one frame follows all of them instead of
+    // one for each, and what the frame left out appears together.
     pub(super) fn arm_awaited_landing(
         &self,
         effects: &crate::effect_renderer::EffectRenderer,
