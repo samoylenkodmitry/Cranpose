@@ -1,7 +1,8 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use super::{
-    bump_release_version_at, check_root_lock_versions, resolve_publish_order, unique_temp_dir,
+    bump_release_version_at, check_fork_requirements, check_root_lock_versions, load_toml,
+    resolve_publish_order, unique_temp_dir,
 };
 
 fn write_member(root: &Path, dir: &str, name: &str, version_line: &str) {
@@ -204,4 +205,62 @@ fn only_a_path_dev_dependency_may_close_a_cycle() {
         ]
     );
     assert!(error.contains("cranpose-gl-templates"), "{error}");
+}
+
+// The failures of a workspace that requires the fork `cranpose-wgpu` 31.0.2 by
+// `of_workspace`, which requires the fork `cranpose-wgpu-hal` 31.0.1 by `of_fork`.
+fn fork_requirement_failures(of_workspace: &str, of_fork: &str) -> Vec<String> {
+    let root = unique_temp_dir();
+    let write = |place: &str, manifest: String| {
+        let path = root.join(place);
+        fs::create_dir_all(path.parent().expect("a manifest has a directory"))
+            .expect("create the directory");
+        fs::write(path, manifest).expect("write the manifest");
+    };
+    write(
+        "Cargo.toml",
+        format!(
+            "[workspace]\nmembers = [\"crates/a\"]\n\n[workspace.dependencies]\n\
+             wgpu = {{ package = \"cranpose-wgpu\", version = \"{of_workspace}\" }}\n\
+             log = \"0.4\"\n"
+        ),
+    );
+    write(
+        "crates/a/Cargo.toml",
+        "[package]\nname = \"a\"\n\n[dependencies]\nwgpu.workspace = true\n\n\
+         [dev-dependencies]\n\
+         hal = { package = \"cranpose-wgpu-hal\", path = \"../../forks/wgpu/wgpu-hal\" }\n"
+            .to_owned(),
+    );
+    write(
+        "forks/wgpu/wgpu/Cargo.toml",
+        format!(
+            "[package]\nname = \"cranpose-wgpu\"\nversion = \"31.0.2\"\n\n\
+             [target.'cfg(unix)'.dependencies.hal]\npackage = \"cranpose-wgpu-hal\"\n\
+             path = \"../wgpu-hal\"\nversion = \"{of_fork}\"\n"
+        ),
+    );
+    write(
+        "forks/wgpu/wgpu-hal/Cargo.toml",
+        "[package]\nname = \"cranpose-wgpu-hal\"\nversion = \"31.0.1\"\n".to_owned(),
+    );
+    let manifest = load_toml(&root.join("Cargo.toml")).expect("the root manifest parses");
+    let mut failures = Vec::new();
+    check_fork_requirements(&root, &manifest, &mut failures).expect("the manifests parse");
+    failures
+}
+
+#[test]
+fn a_requirement_on_a_fork_is_exact() {
+    assert_eq!(
+        fork_requirement_failures("=31.0.2", "=31.0.1"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        fork_requirement_failures("31.0.2", "=31.0.0"),
+        [
+            "Cargo.toml requires cranpose-wgpu 31.0.2, expected =31.0.2",
+            "forks/wgpu/wgpu/Cargo.toml requires cranpose-wgpu-hal =31.0.0, expected =31.0.1",
+        ]
+    );
 }
