@@ -492,18 +492,22 @@ impl RoundedFill {
         let left = self.left.row(y);
         let right = match self.twin {
             Some(sum) => SideRun {
-                cut: left.cut - sum,
-                whole: left.whole - sum,
+                cut: left.cut.saturating_sub(sum),
+                whole: left.whole.saturating_sub(sum),
             },
             None => self.right.row(y),
         };
         // The pixel `x` in the mirror is `-1 - x`, so a side that starts at
-        // `x` there ends before `-x`.
-        let end = (-right.cut).max(left.cut);
+        // `x` there ends before `-x`. A side past the last pixel number stays
+        // at it.
+        let end = right.cut.saturating_neg().max(left.cut);
         FillRow {
             start: left.cut,
             end,
-            whole: (left.whole.min(end), (-right.whole).max(left.whole).min(end)),
+            whole: (
+                left.whole.min(end),
+                right.whole.saturating_neg().max(left.whole).min(end),
+            ),
         }
     }
 
@@ -559,7 +563,7 @@ impl RoundedFill {
             // The right side has the shares of the left one.
             self.left.paint_cut(left, y, |x, coverage| {
                 paint(x, coverage);
-                let twin = sum - 1 - x;
+                let twin = (sum - 1).saturating_sub(x);
                 if twin >= row.whole.1 {
                     paint(twin, coverage);
                 }

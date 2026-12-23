@@ -543,3 +543,42 @@ fn the_pixels_that_a_corner_cuts_take_a_share_of_the_fill() {
     }
     assert!(shared > 40, "{shared} pixels take a share");
 }
+
+// A rounded fill over the whole width of the picture, from `x` on for `width`.
+#[composable]
+fn Across(x: f32, width: f32) {
+    Box(
+        Modifier::empty()
+            .fill_max_size()
+            .background(BACKGROUND)
+            .draw_behind(move |scope| {
+                scope.draw_round_rect_at(
+                    Rect {
+                        x,
+                        y: 4.0,
+                        width,
+                        height: 20.0,
+                    },
+                    Brush::solid(SOLID),
+                    CornerRadii::uniform(5.0),
+                );
+            }),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+#[test]
+fn a_rounded_fill_that_ends_past_every_pixel_reaches_the_edge_of_the_picture() {
+    let mut near = shell(|| Across(-100.0, 300.0));
+    for (x, width) in [(-100.0, f32::INFINITY), (-1.0e30, 2.0e30)] {
+        let mut far = shell(move || Across(x, width));
+        for format in FORMATS {
+            assert_eq!(
+                pictures(&mut far, format).0,
+                pictures(&mut near, format).0,
+                "{format:?}: a fill from {x} on for {width}"
+            );
+        }
+    }
+}
