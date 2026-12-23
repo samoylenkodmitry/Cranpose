@@ -28,7 +28,7 @@ use winit::{
 use super::x11_window_client::{X11WindowClient, native_window_x11_id};
 use super::{
     frame_wake::{FrameWakes, window_frame_waker},
-    input::{app_modifiers, dispatch_keyboard_input},
+    input::dispatch_keyboard_input,
     native_window_show::{WINIT_SHOWS_NEW_WINDOWS, show_again, show_created},
     x11_window_client::NativeWindowPlatformProbe,
 };
@@ -145,6 +145,8 @@ mod frame_telemetry;
 use frame_telemetry::log_desktop_frame_telemetry;
 #[path = "focus_change.rs"]
 mod focus_change;
+#[path = "held_modifiers.rs"]
+mod held_modifiers;
 #[path = "held_press.rs"]
 mod held_press;
 #[path = "native_frame.rs"]
@@ -462,6 +464,8 @@ struct App {
     primary_wrap_size: Option<(u32, u32)>,
     cursors: super::cursor::DesktopCursors,
     current_modifiers: winit::keyboard::ModifiersState,
+    #[cfg(target_os = "macos")]
+    control_click: bool,
     last_cursor_position: Option<(f32, f32)>,
     primary_shown: Arc<std::sync::atomic::AtomicBool>,
     wakes: Arc<FrameWakes>,
@@ -563,6 +567,8 @@ impl App {
             primary_wrap_size: None,
             cursors: super::cursor::DesktopCursors::new(custom_cursor_size),
             current_modifiers: winit::keyboard::ModifiersState::empty(),
+            #[cfg(target_os = "macos")]
+            control_click: false,
             last_cursor_position: None,
             primary_shown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             wakes: Arc::default(),
@@ -2836,10 +2842,6 @@ impl App {
                     sync_after_event = true;
                 }
             }
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.current_modifiers = modifiers.state();
-                app.set_modifiers(app_modifiers(self.current_modifiers));
-            }
             WindowEvent::MouseWheel { delta, .. } => {
                 if native.last_cursor_position.is_none() {
                     Self::refresh_native_cursor_from_platform_pointer(
@@ -4548,6 +4550,7 @@ impl ApplicationHandler for App {
         window_id: WinitWindowId,
         event: WindowEvent,
     ) {
+        let event = self.heard_with_modifiers(event);
         self.sync_frame_pacing();
         self.track_pointer_for_cursors(window_id, &event);
         self.watch_for_a_release_elsewhere(event_loop, &event);
@@ -4665,10 +4668,6 @@ impl ApplicationHandler for App {
                 if let Some(recorder) = &mut self.recorder {
                     recorder.record_mouse_move(logical.x, logical.y);
                 }
-            }
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.current_modifiers = modifiers.state();
-                app.set_modifiers(app_modifiers(self.current_modifiers));
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if self.last_cursor_position.is_none()
