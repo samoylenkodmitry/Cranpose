@@ -159,6 +159,21 @@ fn a_launch_does_not_fill_a_queue_shorter_than_two() {
 }
 
 #[test]
+fn a_launch_refills_the_frame_a_late_one_took_out_of_its_queue() {
+    let mut pacer = FramePacer::default();
+    let now = shown_run(&mut pacer, 0, 8, 1);
+    let now = missed_run(&mut pacer, now + VSYNC, 1);
+    pacer.record_shown(now + VSYNC, 1, VSYNC);
+    let now = now + VSYNC;
+    assert_eq!(pacer.current_level(), Some(Level::Buffered));
+    assert!(begin_at(&mut pacer, now));
+    assert!(pacer.begin_frame(now + VSYNC / 2, now, VSYNC));
+    let now = shown_run(&mut pacer, now + VSYNC, 8, 2);
+    assert!(begin_at(&mut pacer, now));
+    assert!(!pacer.begin_frame(now + VSYNC / 2, now, VSYNC));
+}
+
+#[test]
 fn a_launch_begins_its_hold_only_after_a_window_without_a_missed_vsync() {
     let mut pacer = FramePacer::default();
     let now = shown_run(&mut pacer, 0, READY_FRAMES - 1, 1);

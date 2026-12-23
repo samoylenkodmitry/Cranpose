@@ -21,9 +21,10 @@
 //! can keep up shows a full observation window without missing a refresh.
 //! A launch is paced with at most two frames queued until the display shows
 //! a full window without a missed refresh, and with two for a while after
-//! it; it runs unpaced once enough refreshes were missed. When an unpaced loop that
-//! keeps up kept at least two frames behind the shown one, it is paced with
-//! two frames queued. When it left the queue shallow, it is paced with one
+//! it. It fills the queue to two only while its window holds a missed
+//! refresh. It runs unpaced once enough refreshes were missed. When an
+//! unpaced loop that keeps up kept at least two frames behind the shown one,
+//! it is paced with two frames queued. When it left the queue shallow, it is paced with one
 //! at once: the display itself misses a refresh now and then, which leaves
 //! one more frame queued behind every later one, and only a paced loop
 //! drains it. A loop at two frames queued goes to one once the display shows
@@ -572,15 +573,19 @@ impl FramePacer {
     // Lets a second frame start in a taken slot when the queue is meant to
     // hold more than one and the display last reported it holding fewer.
     // One extra frame at a time: the display reports it only a few vsyncs
-    // later. A launch starts none: two frames queued bound it, and a loop
-    // that keeps up with fewer shows its frames sooner.
+    // later. A launch starts one only while its window holds a missed vsync:
+    // a late frame took one out of the queue, and the next late frame needs
+    // it there. A launch that missed none shows its frames sooner without.
     fn start_extra(&mut self, depth: u32, now_ns: i64, vsync_period_ns: i64) -> bool {
         let shallower = self.depths.last().is_some_and(|last| *last < depth);
         let settled = self
             .last_extra_ns
             .is_none_or(|extra| now_ns - extra > vsync_period_ns * SHOWN_FRESH_VSYNCS);
+        let refills = self
+            .stage
+            .is_some_and(|stage| !stage.launching() || self.misses.iter().any(|missed| *missed));
         if depth < 2
-            || self.stage.is_none_or(|stage| stage.launching())
+            || !refills
             || !shallower
             || !settled
             || !self.shown_recently(now_ns, vsync_period_ns)
