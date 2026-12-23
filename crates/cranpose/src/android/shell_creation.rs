@@ -4,6 +4,7 @@ use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
 
 use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
+use crate::frame_pacer::FrameStartMode;
 
 // Allows a full screen of cached or warmed offscreen shader layers to batch
 // into a single atlas pass on Android GPUs without frame-by-frame popping,
@@ -84,12 +85,6 @@ pub(super) fn share_gpu_context(
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum FrameStartMode {
-    Initial,
-    Regular,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum AndroidPresentResult {
     Presented,
     Skipped,
@@ -149,7 +144,7 @@ pub(super) fn finish_initial_present(
 ) {
     if result == AndroidPresentResult::Presented && *mode == FrameStartMode::Initial {
         *mode = FrameStartMode::Regular;
-        driver.schedule_frame(shell, pacer);
+        driver.schedule_frame(shell, pacer, *mode);
     }
 }
 

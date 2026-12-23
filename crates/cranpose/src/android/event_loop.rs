@@ -30,7 +30,7 @@ use super::{
     overlay_window,
     pipeline_cache::keep_pipeline_cache,
     shell_creation::{
-        AndroidPresentResult, FrameStartMode, begin_android_frame, finish_initial_present,
+        AndroidPresentResult, begin_android_frame, finish_initial_present,
         note_initial_shell_created, publish_to_present_thread, share_gpu_context,
         update_shell_frame,
     },
@@ -40,7 +40,7 @@ use super::{
 use crate::{
     android_host_window,
     app_launcher::{AndroidGpuBackend, AppSettings},
-    frame_pacer::FramePacer,
+    frame_pacer::{FramePacer, FrameStartMode},
     wgpu_surface::{
         PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
         present_initial_placeholder_frame, render_surface_frame, surface_present_step,
@@ -140,7 +140,7 @@ fn update_offscreen(
 fn wait_for_pending_frame(
     pacer: &FramePacer,
     driver: &AndroidFrameDriver,
-    mut shell: Option<&mut AppShell<WgpuRenderer>>,
+    (mut shell, mode): (Option<&mut AppShell<WgpuRenderer>>, FrameStartMode),
     idle_timeout: Option<Duration>,
 ) -> Option<Duration> {
     let slot_open = pacer.slot_open(
@@ -159,7 +159,7 @@ fn wait_for_pending_frame(
     if starts_now {
         return Some(Duration::ZERO);
     }
-    let vsync_timeout = driver.request_vsync(pacer);
+    let vsync_timeout = driver.request_vsync(pacer, mode);
     let pacer_timeout = (has_update && !slot_open)
         .then(|| pacer_wake_timeout(pacer))
         .flatten();
@@ -1049,7 +1049,7 @@ pub fn run(
             wait_for_pending_frame(
                 &frame_pacer,
                 &android_frame_driver,
-                app_shell.as_mut(),
+                (app_shell.as_mut(), frame_start_mode),
                 idle_timeout,
             )
         } else {

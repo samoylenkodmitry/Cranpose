@@ -10,11 +10,10 @@ use std::{
 use cranpose_app_shell::{AppShell, PlatformFrameDriver};
 use cranpose_render_wgpu::WgpuRenderer;
 
-use super::{
-    display_timing::DisplayTimingObserver, event_loop::earliest_android_poll_timeout,
-    shell_creation::FrameStartMode,
+use super::{display_timing::DisplayTimingObserver, event_loop::earliest_android_poll_timeout};
+use crate::frame_pacer::{
+    DisplayedFrame, EarlyTick, FramePacer, FrameStartMode, SLOT_TOLERANCE_NS, VsyncWake,
 };
-use crate::frame_pacer::{DisplayedFrame, EarlyTick, FramePacer, SLOT_TOLERANCE_NS};
 
 pub(super) struct AndroidFrameDriver {
     need_frame: Arc<AtomicBool>,
@@ -108,12 +107,18 @@ impl AndroidFrameDriver {
 
     // Asks for a wake at the next vsync. Returns how long the loop waits at
     // most, where no callback wakes it.
-    pub(super) fn request_vsync(&self, pacer: &FramePacer) -> Option<Duration> {
+    pub(super) fn request_vsync(
+        &self,
+        pacer: &FramePacer,
+        mode: FrameStartMode,
+    ) -> Option<Duration> {
         let now_ns = super::frame_telemetry::monotonic_nanos();
+        let vsync_ns = super::vsync::last_vsync_ns();
         if self.vsync_available.get()
-            && pacer.foresees_vsync(now_ns, super::vsync::last_vsync_ns(), vsync_period_ns())
+            && let VsyncWake::At(at_ns) =
+                pacer.vsync_wake(now_ns, vsync_ns, vsync_period_ns(), mode)
         {
-            return pacer_wake_timeout(pacer);
+            return Some(duration_until_ns(now_ns, at_ns));
         }
         let available = super::vsync::request_wake_at_next_vsync();
         self.vsync_available.set(available);
@@ -125,20 +130,22 @@ impl AndroidFrameDriver {
         })
     }
 
-    // Whether the app waits for a tick of the frame clock.
+    // Asks for the wake that the app needs next. Returns whether it waits for
+    // a tick of the frame clock, and how long the loop then waits at most.
     pub(super) fn schedule_frame(
         &self,
         shell: &AppShell<WgpuRenderer>,
         pacer: &FramePacer,
-    ) -> bool {
-        let schedule = shell.schedule_platform_frame(self);
-        if schedule.needs_frame {
-            self.request_vsync(pacer);
-        } else if shell.needs_update_without_frame() {
+        mode: FrameStartMode,
+    ) -> (bool, Option<Duration>) {
+        if shell.schedule_platform_frame(self).needs_frame {
+            return (true, self.request_vsync(pacer, mode));
+        }
+        if shell.needs_update_without_frame() {
             self.clear_wake();
             self.request_frame();
         }
-        schedule.needs_frame
+        (false, None)
     }
 
     fn early_tick(&self, pacer: &FramePacer, now_ns: i64) -> Option<EarlyTick> {
@@ -159,14 +166,20 @@ impl AndroidFrameDriver {
         pacer: &FramePacer,
         mode: FrameStartMode,
     ) -> Option<Duration> {
-        let tick_wanted = shell.is_some_and(|shell| self.schedule_frame(shell, pacer));
-        if shell.is_none() {
-            self.clear_wake();
-        }
+        let (tick_wanted, vsync_timeout) = match shell {
+            Some(shell) => self.schedule_frame(shell, pacer, mode),
+            None => {
+                self.clear_wake();
+                (false, None)
+            }
+        };
         let early_tick = (tick_wanted && mode == FrameStartMode::Regular)
             .then(|| self.early_tick_timeout(pacer))
             .flatten();
-        earliest_android_poll_timeout(self.deadline_timeout(), early_tick)
+        earliest_android_poll_timeout(
+            earliest_android_poll_timeout(self.deadline_timeout(), early_tick),
+            vsync_timeout,
+        )
     }
 
     // How long the loop waits for the tick of a frame that starts before its
@@ -217,7 +230,7 @@ impl AndroidFrameDriver {
         if let Some(instant) = instant {
             self.last_frame_timestamp.set(Some(timestamp));
             shell.dispatch_frame_at(instant);
-            self.schedule_frame(shell, pacer);
+            self.schedule_frame(shell, pacer, FrameStartMode::Regular);
         }
     }
 }

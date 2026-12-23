@@ -303,6 +303,23 @@ pub(crate) enum EarlyTick {
     At(i64),
 }
 
+/// How the frames of a shell start: its first one at once, the others on the
+/// display's slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameStartMode {
+    Initial,
+    Regular,
+}
+
+/// What wakes a loop that waits for the next vsync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VsyncWake {
+    /// The callback of the vsync, which the loop asks for.
+    Callback,
+    /// A timer at this time.
+    At(i64),
+}
+
 /// The pacing state: the slot the last frame started in, what the display
 /// said about recent frames, the level frames run at, and which levels have
 /// missed vsyncs before.
@@ -645,12 +662,23 @@ impl FramePacer {
         })
     }
 
-    /// Whether the loop can do without the callback of the next vsync, because
-    /// frames start before it and the last one is recent enough to tell it.
-    pub(crate) fn foresees_vsync(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> bool {
-        vsync_ns > 0
+    /// What wakes the loop for the next vsync: a timer while frames start
+    /// before it and the last callback is recent enough to tell it. The first
+    /// frame of a shell starts on no slot, so its loop keeps the callback.
+    pub(crate) fn vsync_wake(
+        &self,
+        now_ns: i64,
+        vsync_ns: i64,
+        vsync_period_ns: i64,
+        mode: FrameStartMode,
+    ) -> VsyncWake {
+        let foreseen = mode == FrameStartMode::Regular
             && self.head_start_ns(vsync_period_ns) > 0
-            && now_ns - vsync_ns < FORESEEN_VSYNCS * vsync_period_ns
+            && now_ns - vsync_ns < FORESEEN_VSYNCS * vsync_period_ns;
+        foreseen
+            .then(|| self.wake_ns(now_ns, vsync_ns, vsync_period_ns))
+            .flatten()
+            .map_or(VsyncWake::Callback, VsyncWake::At)
     }
 
     /// The current slot's vsync, unless no vsync is known.
