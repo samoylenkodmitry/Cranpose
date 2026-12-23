@@ -11,7 +11,6 @@ use cranpose_ui_graphics::{Color, Size};
 use super::*;
 use crate::{
     scene::{ImageDraw, ImagePlace, TextDraw},
-    style::point_in_resolved_rounded_rect,
     text_draws::text_draw,
 };
 
@@ -717,14 +716,19 @@ fn a_line_covers_each_pixel_as_its_geometry_says() {
 /// Asserts every pixel of a white shape drawn over the clear colour has the
 /// grey its coverage gives it. A pixel the rasterizer skips but the shape
 /// covers stays the clear colour and fails here.
-fn assert_frame_matches_coverage(label: &str, frame: &[u8], coverage: impl Fn(Point) -> f32) {
+fn assert_frame_matches_coverage(
+    label: &str,
+    frame: &[u8],
+    tolerance: f32,
+    coverage: impl Fn(Point) -> f32,
+) {
     for y in 0..CANVAS {
         for x in 0..CANVAS {
             let expected =
                 18.0 + (255.0 - 18.0) * coverage(Point::new(x as f32 + 0.5, y as f32 + 0.5));
             let actual = f32::from(frame[((y * CANVAS + x) * 4) as usize]);
             assert!(
-                (actual - expected).abs() <= 1.0,
+                (actual - expected).abs() <= tolerance,
                 "{label}: pixel ({x}, {y}) is {actual}, its coverage says {expected}"
             );
         }
@@ -760,6 +764,7 @@ fn arcs_cover_each_pixel_as_their_geometry_says() {
                 assert_frame_matches_coverage(
                     &format!("arc {inner}..{outer} from {start} by {sweep} {cap:?}"),
                     &frame,
+                    1.0,
                     |point| shape_sdf::arc_coverage(point, &arc),
                 );
             }
@@ -822,6 +827,7 @@ fn stroked_rounded_rects_cover_each_pixel_as_their_geometry_says() {
                             "stroke {rect:?} {shape_radii:?} half width {half_width} {join:?}"
                         ),
                         &frame,
+                        1.0,
                         |point| {
                             shape_sdf::stroked_rect_coverage(point, rect, radii, half_width, join)
                         },
@@ -830,6 +836,37 @@ fn stroked_rounded_rects_cover_each_pixel_as_their_geometry_says() {
             }
         }
     }
+}
+
+// The greys an edge can differ by from its exact place: a fill puts its edges
+// on steps of 1/256 pixel.
+const SETTLED_EDGE: f32 = 2.0;
+
+// How much of the pixel centred at `point` a rounded fill covers: the arc of
+// a corner cuts it, and the straight sides take it whole or leave it.
+fn rounded_fill_coverage(point: Point, rect: Rect, radii: &CornerRadii) -> f32 {
+    if !rect.contains(point.x, point.y) {
+        return 0.0;
+    }
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let corners = [
+        (radii.top_left, rect.x, 1.0, rect.y, 1.0),
+        (radii.top_right, right, -1.0, rect.y, 1.0),
+        (radii.bottom_right, right, -1.0, bottom, -1.0),
+        (radii.bottom_left, rect.x, 1.0, bottom, -1.0),
+    ];
+    corners
+        .into_iter()
+        .map(|(radius, x, to_right, y, down)| {
+            // How far past the arc's centre the point lies towards the corner.
+            let across = radius - (point.x - x) * to_right;
+            let along = radius - (point.y - y) * down;
+            if across < 0.0 || along < 0.0 {
+                return 1.0;
+            }
+            shape_sdf::coverage_for_distance(across.hypot(along) - radius)
+        })
+        .fold(1.0, f32::min)
 }
 
 #[test]
@@ -880,13 +917,8 @@ fn filled_rounded_rects_cover_each_pixel_as_their_geometry_says() {
             assert_frame_matches_coverage(
                 &format!("fill {rect:?} {shape_radii:?}"),
                 &frame,
-                |point| {
-                    if point_in_resolved_rounded_rect(point.x, point.y, rect, &radii) {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                },
+                SETTLED_EDGE,
+                |point| rounded_fill_coverage(point, rect, &radii),
             );
         }
     }

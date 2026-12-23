@@ -17,6 +17,7 @@ use crate::{
 };
 
 pub(crate) mod blur;
+mod fill_rows;
 mod image;
 mod mesh;
 mod reach;
@@ -25,9 +26,10 @@ mod shadow;
 mod shape_rows;
 mod text;
 
+use fill_rows::{FillRow, FillRows, corners_hold};
 use image::{blit_image_between_pixels, draw_image, image_rect};
 use reach::text_bounds;
-use row_runs::{INK_REACH, LineRows, NO_RUN, RoundedFill, RowRuns, arc_row_runs, stroke_row_runs};
+use row_runs::{INK_REACH, LineRows, NO_RUN, RowRuns, arc_row_runs, stroke_row_runs};
 use shadow::{draw_shadow, placed_shadow};
 use shape_rows::{Coverage, ShapeRows};
 pub(crate) use text::rasterize_text;
@@ -554,7 +556,7 @@ fn draw_shape<P: Pixel>(
         rect,
         clip_bounds,
         dither_origin,
-        opaque: opaque_solid_bytes(&draw.brush, draw.blend_mode).map(P::opaque),
+        opaque: opaque_solid_bytes(&draw.brush, draw.blend_mode),
         diagnostics,
     };
     let whole_rows = |_: f32, min_x: i32, max_x: i32| [(min_x, max_x), NO_RUN];
@@ -605,10 +607,9 @@ fn draw_shape<P: Pixel>(
             rect,
             radii: Some(radii),
         } => {
-            let fill = RoundedFill::new(*rect, radii);
-            paint.fill(|y, min_x, max_x| fill.run(y, min_x, max_x));
+            paint.fill(&FillRows::of_rounded(*rect, radii, clip_bounds));
         }
-        ShapeCoverage::Fill { radii: None, .. } => paint.fill(|_, min_x, max_x| (min_x, max_x)),
+        ShapeCoverage::Fill { radii: None, .. } => paint.fill(&FillRows::of_rect(clip_bounds)),
     }
 }
 

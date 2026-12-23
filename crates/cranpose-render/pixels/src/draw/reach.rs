@@ -4,13 +4,12 @@
 use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
-    ClipBounds, PlacedShape, RenderItem, ShapeCoverage, clip_rect_to_window, image_rect,
-    paints_opaque, place_shape, placed_shadow, snap_delta_for_anchor, text_raster_rect,
+    ClipBounds, PlacedShape, RenderItem, ShapeCoverage, clip_rect_to_window, corners_hold,
+    image_rect, paints_opaque, place_shape, placed_shadow, snap_delta_for_anchor, text_raster_rect,
 };
 use crate::{
     scene::{RasterScene, TextDraw},
     scene_item::ItemRef,
-    style::point_in_resolved_rounded_rect,
 };
 
 impl RasterScene {
@@ -35,8 +34,7 @@ impl RasterScene {
 
     /// Whether `item` paints every pixel of `window` with opaque bytes: an
     /// opaque solid fill whose clipped bounds hold the window and, when
-    /// rounded, whose shape holds the window's corner pixels, and so every
-    /// pixel between them, the shape being convex.
+    /// rounded, whose corners leave the window's pixels whole.
     pub(super) fn covers_window(&self, item: RenderItem, window: ClipBounds) -> bool {
         let RenderItem::Shape(index) = item else {
             return false;
@@ -52,24 +50,8 @@ impl RasterScene {
         else {
             return false;
         };
-        if clip_rect_to_window(rect, draw.clip, window) != Some(window) {
-            return false;
-        }
-        radii.is_none_or(|radii| {
-            let (left, right) = (window.min_x as f32 + 0.5, window.max_x as f32 - 0.5);
-            let (top, bottom) = (window.min_y as f32 + 0.5, window.max_y as f32 - 0.5);
-            // Between the corners on either axis, every pixel the rect covers
-            // lies inside it: no corner needs a test.
-            let between_columns = left >= rect.x + radii.top_left.max(radii.bottom_left)
-                && right <= rect.x + rect.width - radii.top_right.max(radii.bottom_right);
-            let between_rows = top >= rect.y + radii.top_left.max(radii.top_right)
-                && bottom <= rect.y + rect.height - radii.bottom_left.max(radii.bottom_right);
-            between_columns
-                || between_rows
-                || [(left, top), (right, top), (left, bottom), (right, bottom)]
-                    .into_iter()
-                    .all(|(x, y)| point_in_resolved_rounded_rect(x, y, rect, &radii))
-        })
+        clip_rect_to_window(rect, draw.clip, window) == Some(window)
+            && radii.is_none_or(|radii| corners_hold(rect, &radii, window))
     }
 
     /// Puts into `reach` where each item of the order can draw in `window`,
