@@ -19,17 +19,16 @@ if [ "$1" = --watch ]; then
     exec 3>"$HOST_HOLDER_WORK_FILE"
     host_capacity_flock -s 3
     cpu_max="/sys/fs/cgroup/user.slice/user-$UID.slice/user@$UID.service/$WORKER_SLICE/cpu.max"
-    limit=""
+    limit=$(share_cpu_with_ci)
     while kill -0 "$2" 2>/dev/null; do
-        # An older checkout sets the workers' limit as if there were no holder.
-        if [ "$(cat "$cpu_max")" != "$limit" ]; then
-            share_cpu_with_ci
-            limit=$(cat "$cpu_max")
-        fi
         sleep 1
+        # An older checkout sets the workers' limit as if there were no holder. It
+        # can do so just before this reads the file, so `limit` is what was set here.
+        { read -r now _ <"$cpu_max"; } 2>/dev/null || continue
+        [ "$now" = "$limit" ] || limit=$(share_cpu_with_ci)
     done
     exec 3>&-
-    share_cpu_with_ci
+    share_cpu_with_ci >/dev/null
     exit
 fi
 systemd-run --user --quiet --collect --property=Type=exec "--setenv=PATH=$PATH" \

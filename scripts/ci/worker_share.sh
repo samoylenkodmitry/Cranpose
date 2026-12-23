@@ -39,12 +39,16 @@ worker_slice_available() {
     command -v systemd-run >/dev/null 2>&1 && [ -S "$WORKER_RUNTIME_DIR/systemd/private" ]
 }
 
-# Sets the limits of both slices by whether a job of CI and a holder work now. A
-# job that was killed leaves the limits behind; the next caller lifts them.
+# Sets the limits of both slices by whether a job of CI and a holder work now, and
+# prints the one of the workers as their cpu.max names it. One caller at a time:
+# the last one to begin or end its work reads the state last. A job that was
+# killed leaves the limits behind; the next caller lifts them.
 share_cpu_with_ci() {
     worker_slice_available || return 0
     (
         export XDG_RUNTIME_DIR="$WORKER_RUNTIME_DIR"
+        exec 8>"$HOST_CI_WORK_FILE.share" || exit
+        host_capacity_flock -x 8 || exit
         exec 5>"$HOST_CI_WORK_FILE" || exit
         exec 6>"$HOST_HOLDER_WORK_FILE" || exit
         workers="" holder=""
@@ -55,20 +59,21 @@ share_cpu_with_ci() {
         fi
         systemctl --user set-property --runtime \
             "$WORKER_SLICE" "CPUWeight=$WORKER_SLICE_WEIGHT" "CPUQuota=${workers:+$workers%}" &&
-            systemctl --user set-property --runtime "$HOLDER_SLICE" "CPUQuota=${holder:+$holder%}"
+            systemctl --user set-property --runtime "$HOLDER_SLICE" "CPUQuota=${holder:+$holder%}" &&
+            if [ -n "$workers" ]; then echo "$(( workers * 1000 ))"; else echo max; fi
     ) || echo "host lock: could not set the CPU share of $WORKER_SLICE" >&2
 }
 
 ci_work_begins() {
     worker_slice_available || return 0
     exec 4>"$HOST_CI_WORK_FILE" && host_capacity_flock -s 4
-    share_cpu_with_ci
+    share_cpu_with_ci >/dev/null
 }
 
 ci_work_ends() {
     worker_slice_available || return 0
     exec 4>&-
-    share_cpu_with_ci
+    share_cpu_with_ci >/dev/null
 }
 
 # Sets WORKER_PREFIX to the words that start a command with a worker's share.
@@ -79,7 +84,7 @@ worker_begins() {
         WORKER_PREFIX=(taskpolicy -c utility)
     fi
     worker_slice_available || return 0
-    share_cpu_with_ci
+    share_cpu_with_ci >/dev/null
     scope_in "$WORKER_SLICE"
 }
 
