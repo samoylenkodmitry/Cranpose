@@ -364,6 +364,19 @@ def functions(base_run, head_run, frames, start_row):
             was = sum(CALLS[bases[row][0]].get(name, Counter()).values()) / bases[row][1]
             by = "; ".join(f"{calls / count:,.0f} {caller[:110]}" for caller, calls in callers.most_common(4))
             print(f"  #{head[name]:>12,.0f} {was:>9,.1f} {sum(callers.values()) / count:>9,.1f}  {name[:140]}  <- {by}")
+        print(f"callers whose calls of {row} changed")
+        path0, count0 = bases[row]
+        for name in sorted(CALLS[path0].keys() | CALLS[path].keys()):
+            before, after = (CALLS[p].get(name, Counter()) for p in (path0, path))
+            moved = {by: after[by] / count - before[by] / count0 for by in before.keys() | after.keys()}
+            total = sum(moved.values())
+            wanted = name in ("malloc", "realloc", "calloc", "free") or name.endswith("finish_grow") or "exchange_malloc" in name
+            if not wanted:
+                continue
+            print(f"  ={name[:140]} {total:+.3f}")
+            for by, move in sorted(moved.items(), key=lambda entry: -abs(entry[1])):
+                if abs(move) > 0.01:
+                    print(f"    {move:+.3f} {before[by] / count0:.3f} {after[by] / count:.3f} {by[:160]}")
     return 0
 
 
