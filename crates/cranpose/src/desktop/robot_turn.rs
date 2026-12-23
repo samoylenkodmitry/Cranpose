@@ -24,14 +24,18 @@ use super::{
 };
 use crate::{
     app_launcher::LaunchError,
-    desktop::event_loop::{
-        App, NativeWindowSurface, device_loss, native_surface, native_surface_needs_frame,
-        request_redraw_once,
+    desktop::{
+        event_loop::{
+            App, NativeWindowSurface, device_loss, native_surface, native_surface_needs_frame,
+            request_redraw_once,
+        },
+        input::deliver_key_event,
     },
     native_window,
     robot::{
         RobotCommand, RobotIdlePending, RobotResponse, RobotScreenshot, RobotTimelineAction,
-        char_to_key_code, find_button_in_app, find_text_in_app,
+        find_button_in_app, find_text_in_app,
+        key_name::{key_of_char, named_key_event},
         robot_wait_for_idle_animation_loop_only,
     },
 };
@@ -440,14 +444,14 @@ impl RobotTurn<'_> {
                 use cranpose_app_shell::{KeyEvent, KeyEventType, Modifiers};
 
                 for ch in text.chars() {
-                    let key_code = char_to_key_code(ch);
+                    let key_code = key_of_char(ch);
                     let key_event = KeyEvent::new(
                         key_code,
                         ch.to_string(),
                         Modifiers::NONE,
                         KeyEventType::KeyDown,
                     );
-                    self.app.on_key_event(&key_event);
+                    deliver_key_event(&mut self.app.primary(), &key_event);
                 }
                 let update_result = update_app_with_native_window_registry(self.app, self.registry);
                 self.visual_dirty |= update_result.visual_changed || self.app.needs_redraw();
@@ -458,8 +462,10 @@ impl RobotTurn<'_> {
                 modifiers,
                 event_type,
             } => {
-                self.app
-                    .on_key_event(&crate::robot::robot_key_event(&key, modifiers, event_type));
+                deliver_key_event(
+                    &mut self.app.primary(),
+                    &named_key_event(&key, modifiers, event_type),
+                );
                 let update_result = update_app_with_native_window_registry(self.app, self.registry);
                 self.visual_dirty |= update_result.visual_changed || self.app.needs_redraw();
                 let _ = self.controller.tx.send(RobotResponse::Ok);

@@ -2,14 +2,14 @@
 
 use std::rc::Rc;
 
+use cranpose_app_shell::{KeyEvent, KeyEventType};
 use global_hotkey::{GlobalHotKeyManager, hotkey::HotKey};
 
 use super::{
-    KeyShortcut,
+    KeyShortcut, NativeEvent,
     accelerator::{accelerator_modifiers, key_code},
+    queue, with_requests,
 };
-#[cfg(feature = "robot")]
-use super::{NativeEvent, queue, with_requests};
 use crate::menu_host::MenuRegistry;
 
 // The global shortcuts the desktop shell currently holds with the OS.
@@ -74,6 +74,38 @@ pub(super) fn callback(requests: &MenuRegistry, id: u32) -> Option<Rc<dyn Fn()>>
         .map(|request| Rc::clone(&request.on_press))
 }
 
+// The hot key of `shortcut` while the composition asks for it.
+fn asked_hot_key(shortcut: KeyShortcut) -> Option<HotKey> {
+    let key = hot_key(shortcut)?;
+    with_requests(|requests| {
+        requests
+            .shortcuts
+            .iter()
+            .any(|request| hot_key(request.shortcut) == Some(key))
+    })
+    .then_some(key)
+}
+
+// Runs the global shortcut that a key press of one of the app's own windows
+// asks for. Says whether one took the key. A system that holds a shortcut
+// takes its key before any window sees it, so this press is no second one.
+// macOS still gave such a key to an active window without a title bar, and a
+// Wayland compositor holds no shortcut at all.
+pub(in crate::desktop) fn run_global_shortcut_of_window_key(event: &KeyEvent) -> bool {
+    if event.type_() != KeyEventType::KeyDown {
+        return false;
+    }
+    let pressed = KeyShortcut::new(event.key(), event.modifiers());
+    let Some(key) = asked_hot_key(pressed) else {
+        return false;
+    };
+    // The system presses a held shortcut once, however long the key is down.
+    if event.native_key_event().repeat_count == 0 {
+        queue(NativeEvent::Shortcut(key.id()));
+    }
+    true
+}
+
 fn hot_key(shortcut: KeyShortcut) -> Option<HotKey> {
     Some(HotKey::new(
         Some(accelerator_modifiers(shortcut.modifiers)),
@@ -87,19 +119,8 @@ fn hot_key(shortcut: KeyShortcut) -> Option<HotKey> {
 #[cfg(feature = "robot")]
 #[doc(hidden)]
 pub fn robot_press_global_shortcut(shortcut: KeyShortcut) -> Result<(), String> {
-    let key = hot_key(shortcut)
+    let key = asked_hot_key(shortcut)
         .ok_or_else(|| format!("the system holds no global shortcut {shortcut:?} for the app"))?;
-    let held = with_requests(|requests| {
-        requests
-            .shortcuts
-            .iter()
-            .any(|req| hot_key(req.shortcut) == Some(key))
-    });
-    if !held {
-        return Err(format!(
-            "the system holds no global shortcut {shortcut:?} for the app"
-        ));
-    }
     queue(NativeEvent::Shortcut(key.id()));
     Ok(())
 }

@@ -31,6 +31,8 @@ use cranpose_ui::composable;
 #[cfg(all(feature = "global-shortcuts", feature = "robot"))]
 #[doc(hidden)]
 pub use global_shortcut::robot_press_global_shortcut;
+#[cfg(feature = "global-shortcuts")]
+pub(in crate::desktop) use global_shortcut::run_global_shortcut_of_window_key;
 use muda::{CheckMenuItem, IsMenuItem, MenuId, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 pub use window_menu_bar::WindowMenuBar;
