@@ -450,18 +450,19 @@ pub fn presentable_root_usages(supported: wgpu::TextureUsages) -> wgpu::TextureU
         | (supported & (DIRECT_SURFACE_ROOT_USAGES | wgpu::TextureUsages::TEXTURE_BINDING))
 }
 
-/// Whether the presented image can be the frame's root target: its bytes
-/// are the composition format (so the 8-bit output conversion would be an
-/// identity), it is the viewport's size, it can be copied as the page is,
-/// and it can be sampled when the frame `reads_page` through a backdrop.
+// Whether the presented image can be the frame's root target: its view is of
+// the composition format (so the 8-bit output conversion would be an
+// identity, which it is not through an sRGB view), it is the viewport's size,
+// it can be copied as the page is, and it can be sampled when the frame
+// `reads_page` through a backdrop.
 fn surface_is_direct_root(
-    texture: &wgpu::Texture,
+    (texture, view_format): (&wgpu::Texture, wgpu::TextureFormat),
     composition_format: wgpu::TextureFormat,
     viewport: (u32, u32),
     reads_page: bool,
 ) -> bool {
     let usage = texture.usage();
-    texture.format().remove_srgb_suffix() == composition_format
+    view_format == composition_format
         && usage.contains(DIRECT_SURFACE_ROOT_USAGES)
         && (!reads_page || usage.contains(wgpu::TextureUsages::TEXTURE_BINDING))
         && (texture.width(), texture.height()) == viewport
@@ -479,7 +480,8 @@ enum OutputMode {
 pub(crate) struct FrameOutput<'a> {
     mode: OutputMode,
     view: Option<&'a wgpu::TextureView>,
-    texture: Option<&'a wgpu::Texture>,
+    // The presentable image and the format of `view`.
+    texture: Option<(&'a wgpu::Texture, wgpu::TextureFormat)>,
     /// What `texture` holds as the frame draws into it.
     image: ImageContent,
 }
@@ -488,13 +490,13 @@ impl<'a> FrameOutput<'a> {
     // A frame displayed in `texture` through `view`, which holds `image`.
     pub(crate) fn display(
         texture: &'a wgpu::Texture,
-        view: &'a wgpu::TextureView,
+        (view, format): (&'a wgpu::TextureView, wgpu::TextureFormat),
         image: ImageContent,
     ) -> Self {
         Self {
             mode: OutputMode::Display,
             view: Some(view),
-            texture: Some(texture),
+            texture: Some((texture, format)),
             image,
         }
     }
@@ -505,7 +507,6 @@ pub(crate) struct GpuRenderer {
     pub(crate) queue: Arc<wgpu::Queue>,
     pub(crate) device_errors: Arc<DeviceErrorSentry>,
     renderer_epoch: u64,
-    #[cfg(not(target_arch = "wasm32"))]
     display_format: wgpu::TextureFormat,
     composition_target: Option<CompositionTarget>,
     output_converter: OutputConverter,
@@ -678,7 +679,6 @@ impl GpuRenderer {
             queue,
             device_errors: init.device_errors,
             renderer_epoch: init.renderer_epoch,
-            #[cfg(not(target_arch = "wasm32"))]
             display_format,
             composition_target: None,
             output_converter,
@@ -1593,7 +1593,6 @@ impl GpuRenderer {
             .snapshot(&self.pipelines.image_bind_group_layout)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn surface_format(&self) -> wgpu::TextureFormat {
         self.display_format
     }

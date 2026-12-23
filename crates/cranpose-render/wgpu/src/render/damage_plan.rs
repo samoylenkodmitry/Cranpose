@@ -424,10 +424,10 @@ impl GpuRenderer {
                 .swapchain
                 .begin(surface_epoch, &mut self.damage.pool);
         }
-        if let (OutputMode::Display, Some(view), Some(texture)) =
+        if let (OutputMode::Display, Some(view), Some((texture, view_format))) =
             (output.mode, output.view, output.texture)
             && surface_is_direct_root(
-                texture,
+                (texture, view_format),
                 self.pipelines.composition_format,
                 viewport,
                 packet.reads_page(),

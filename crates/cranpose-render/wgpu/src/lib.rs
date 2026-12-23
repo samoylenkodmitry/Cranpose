@@ -656,7 +656,7 @@ impl WgpuRenderer {
             return Ok(PresentOutcome::Cancelled(reason));
         }
         let epochs = (self.renderer_epoch, self.surface_epoch);
-        let output = FrameOutput::display(texture, view, image);
+        let output = FrameOutput::display(texture, (view, gpu_renderer.surface_format()), image);
         let draw = |packet, returns: &mut RenderReturns| {
             apple_pool::drain_after(|| {
                 gpu_renderer.render(submit, (width, height), packet, epochs.1, returns, output)
