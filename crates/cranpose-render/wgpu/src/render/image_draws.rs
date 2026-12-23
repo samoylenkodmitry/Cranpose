@@ -142,7 +142,7 @@ pub(super) fn create_image_pipeline(
     create_render_pipeline_logged(
         device,
         cache,
-        &format!(
+        format_args!(
             "image blend={blend_mode:?} depth={} alpha_mask={alpha_mask} rounded={rounded}",
             depth.is_on()
         ),

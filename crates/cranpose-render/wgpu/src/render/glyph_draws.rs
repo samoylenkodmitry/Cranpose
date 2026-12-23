@@ -928,21 +928,7 @@ pub(crate) fn defer_retained_glyph_runs(
     if !deferrable {
         return 0;
     }
-    moved.clear();
-    let mut kept = 0;
-    for read in 0..cmds.len() {
-        if retained(&cmds[read]) {
-            moved.push(cmds[read].clone());
-        } else {
-            if kept != read {
-                cmds.swap(kept, read);
-            }
-            kept += 1;
-        }
-    }
-    for (slot, cmd) in cmds[kept..].iter_mut().zip(moved.drain(..)) {
-        *slot = cmd;
-    }
+    move_kind_last(cmds, None, moved);
     shared
 }
 
@@ -950,13 +936,23 @@ pub(crate) fn defer_retained_glyph_runs(
 /// after those of the other kind, each kind in its order, so each draws
 /// once instead of once per change between them. `moved` is scratch.
 pub(crate) fn group_glyph_kinds(cmds: &mut [GlyphDrawCmd], moved: &mut Vec<GlyphDrawCmd>) {
-    let Some(kind) = movable_glyph_kind(cmds, GlyphDrawCmd::kind, GlyphDrawCmd::bounds) else {
-        return;
-    };
+    if let Some(kind) = movable_glyph_kind(cmds, GlyphDrawCmd::kind, GlyphDrawCmd::bounds) {
+        move_kind_last(cmds, Some(kind), moved);
+    }
+}
+
+// Moves the draws of `kind` after the others, each part in its order;
+// `moved` is scratch. Out of line: most batches keep their order.
+#[inline(never)]
+fn move_kind_last(
+    cmds: &mut [GlyphDrawCmd],
+    kind: Option<GlyphKind>,
+    moved: &mut Vec<GlyphDrawCmd>,
+) {
     moved.clear();
     let mut kept = 0;
     for read in 0..cmds.len() {
-        if cmds[read].kind() == Some(kind) {
+        if cmds[read].kind() == kind {
             moved.push(cmds[read].clone());
         } else {
             if kept != read {

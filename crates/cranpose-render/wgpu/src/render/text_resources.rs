@@ -21,16 +21,16 @@ use super::{
     GlyphRunQuads, GlyphSamplers, ImageBatch, ImageTextures, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
     MAX_TEXT_GLYPH_MASK_CACHE_ITEMS, MAX_TEXT_IMAGE_CACHE_ITEMS, MIN_TEXT_GLYPH_RUN_CACHE_ITEMS,
     PassDepth, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES,
-    TEXT_GLYPH_RUN_IDLE_FRAMES, TextGlyphRunDraw, TextGlyphRunLookup, TurnedGlyph,
-    ViewportUniformParams, draw_rect_is_visible_in_viewport, for_each_visible_glyph,
+    TEXT_GLYPH_RUN_IDLE_FRAMES, TextGlyphRunDraw, TextGlyphRunLookup, ViewportUniformParams,
+    draw_rect_is_visible_in_viewport,
     glyph_atlas::{GlyphAtlasEntry, TextGlyphAtlas},
-    glyph_cut_edges, glyph_rect_aligned, log_text_atlas_fallback, sampling_under,
+    glyph_cut_edges, log_text_atlas_fallback, sampling_under,
     text_glyph_cache::{
         CachedEmit, CachedGpuTextGlyphRun, CachedTextGlyphRun, CachedTextImage,
         DIRECT_ADMIT_TEXT_GLYPH_RUNS, GlyphEmitOut, RECENT_GLYPH_RUN_KEYS_SLOTS, RunGlyphSource,
-        TextGlyphRunCacheKey, TextImageCacheKey, emit_cached_text_run,
+        TextGlyphRunCacheKey, TextImageCacheKey, append_visible_glyphs, emit_cached_text_run,
         emit_clipped_or_turned_from_slot, emit_exact_text_hit, evict_idle_runs, keep_run_slices,
-        record_shared_glyph_cmd, text_draw_scissor,
+        record_shared_glyph_cmd, text_draw_scissor, text_glyph_run_cache_key,
     },
     text_item_cache::{
         MAX_EXACT_ORIGIN, MAX_INDEXED_NODE_ID, StoreTextItem, TextItemCache, TextItemHit,
@@ -442,51 +442,23 @@ impl TextResources {
         glyph_instances: &mut GlyphInstances,
         hits: Option<&FrameStats>,
     ) -> (GlyphQuads, GlyphExtent) {
-        let (viewport, root_scale) = (space.viewport, space.scale);
         let start = glyph_instances.lens();
-        let mut extent = GlyphExtent::EMPTY;
         let origin = [source_raster_rect.x, source_raster_rect.y];
-        let kind = if whole_uncut {
+        let (kind, extent) = if whole_uncut {
             // The quads sit at whole pixels from the run's origin, which then
             // decides their alignment, and their extent is the run's bounds.
             glyph_instances.plain.extend(quads.instances_at(origin));
+            let mut extent = GlyphExtent::EMPTY;
             extent.add(quads.bounds.at(origin));
-            GlyphQuads::plain_at(
-                [origin[0], origin[1], origin[0], origin[1]],
-                viewport.offset,
-            )
-        } else if viewport.transform.is_identity() {
-            let plain = &mut glyph_instances.plain;
-            let mut aligned = true;
-            for_each_visible_glyph(
-                source_raster_rect,
-                quads,
-                (clip, cut),
-                viewport,
-                root_scale,
-                |glyph| {
-                    aligned &= glyph_rect_aligned(glyph.rect, viewport.offset);
-                    extent.add(glyph.rect);
-                    plain.push(glyph);
-                },
-            );
-            if aligned {
-                GlyphQuads::Aligned
-            } else {
-                GlyphQuads::Plain
-            }
+            let at = [origin[0], origin[1], origin[0], origin[1]];
+            (GlyphQuads::plain_at(at, space.viewport.offset), extent)
         } else {
-            let turn = viewport.transform;
-            let turned = &mut glyph_instances.turned;
-            for_each_visible_glyph(
-                source_raster_rect,
-                quads,
+            append_visible_glyphs(
+                (source_raster_rect, quads),
                 (clip, cut),
-                viewport,
-                root_scale,
-                |glyph| turned.push(TurnedGlyph::new(glyph, turn)),
-            );
-            GlyphQuads::Turned
+                space,
+                glyph_instances,
+            )
         };
         let end = glyph_instances.lens();
         let appended = (end.0 - start.0) + (end.1 - start.1);
@@ -515,6 +487,8 @@ impl TextResources {
         }
     }
 
+    // Out of line: a text is first retained after its first frames.
+    #[inline(never)]
     pub(super) fn emit_retained_text_glyph_run_if_ready(
         &mut self,
         cache_key: TextGlyphRunCacheKey,
@@ -658,7 +632,7 @@ impl TextResources {
     ) -> bool {
         let (_, raster_rect, _, text_scale, _) =
             text_raster_geometry_at(text_draw, logical, root_scale);
-        let run_key = Self::text_glyph_run_cache_key(text_draw, raster_rect, text_scale);
+        let run_key = text_glyph_run_cache_key(text_draw, raster_rect, text_scale);
         let mut collected_run = std::mem::take(&mut self.scratch_glyph_run);
         let mut generated_entries = std::mem::take(&mut self.scratch_glyph_entries);
         let initial_instance_len = glyph_instances.lens();
@@ -988,13 +962,5 @@ impl TextResources {
             space,
             (textures, upload),
         )
-    }
-
-    fn text_glyph_run_cache_key(
-        text_draw: &TextDraw,
-        raster_rect: Rect,
-        text_scale: f32,
-    ) -> TextGlyphRunCacheKey {
-        super::text_glyph_cache::text_glyph_run_cache_key(text_draw, raster_rect, text_scale)
     }
 }

@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use web_time::Instant;
 
 use super::instant_ms;
@@ -5,14 +7,15 @@ use super::instant_ms;
 pub(crate) fn create_render_pipeline_logged<'a>(
     device: &wgpu::Device,
     cache: Option<&'a wgpu::PipelineCache>,
-    tag: &str,
+    tag: impl Display,
     mut descriptor: wgpu::RenderPipelineDescriptor<'a>,
 ) -> wgpu::RenderPipeline {
     descriptor.cache = cache;
     build_pipeline_logged(tag, || device.create_render_pipeline(&descriptor))
 }
 
-pub(crate) fn build_pipeline_logged<T>(tag: &str, build: impl FnOnce() -> T) -> T {
+// `tag` is written only where a debug log shows it.
+pub(crate) fn build_pipeline_logged<T>(tag: impl Display, build: impl FnOnce() -> T) -> T {
     let started = Instant::now();
     let pipeline = build();
     log::debug!(

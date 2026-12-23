@@ -62,6 +62,13 @@ pub(super) struct FillPlan<'a> {
     planned_pixels: u64,
 }
 
+impl FillPlan<'_> {
+    // Whether the level left no shader-only node to draw or record.
+    pub(super) fn is_empty(&self) -> bool {
+        self.fills.is_empty() && self.transient.is_empty() && self.deferred.is_empty()
+    }
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "kept shader atlas batching in its file"
@@ -81,14 +88,16 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     ) -> FillPlan<'a> {
         let mut plan = FillPlan::default();
         for &id in level_ids {
-            self.classify_shader_only_node(
-                id,
-                (root, &nodes[id]),
-                resolved,
-                &mut node_composites[id],
-                &mut node_pixels[id],
-                &mut plan,
-            );
+            if let FgNodeKind::ShaderOnly(place) = &nodes[id].kind {
+                self.classify_shader_only_node(
+                    id,
+                    (root, &nodes[id], place),
+                    resolved,
+                    &mut node_composites[id],
+                    &mut node_pixels[id],
+                    &mut plan,
+                );
+            }
         }
         plan
     }
@@ -96,6 +105,8 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
     // Completes a planned shader-only level using fills already drawn inside
     // spare space of eligible surface atlas passes, encoding any remaining
     // fills through the separate shader path before recording deferred nodes.
+    // Out of line: most levels hold no shader-only node.
+    #[inline(never)]
     pub(super) fn finish_shader_only_level(
         &mut self,
         (root, nodes): (crate::scenes::SceneView<'_>, &[FgNode]),
@@ -195,18 +206,17 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
     }
 
+    // Out of line: few nodes are a shader alone.
+    #[inline(never)]
     fn classify_shader_only_node<'a>(
         &mut self,
         id: usize,
-        (root, node): (crate::scenes::SceneView<'a>, &FgNode),
+        (root, node, place): (crate::scenes::SceneView<'a>, &FgNode, &ShaderPlace),
         resolved: &mut [Option<Resolved>],
         nested_slot: &mut Option<ResolvedComposite>,
         pixels_slot: &mut RetainedPixels,
         plan: &mut FillPlan<'a>,
     ) {
-        let FgNodeKind::ShaderOnly(place) = &node.kind else {
-            return;
-        };
         let (parent, child) = root.child_of(node.layer, node.child_index);
         let Some(effect) = parent.effect(child) else {
             return;

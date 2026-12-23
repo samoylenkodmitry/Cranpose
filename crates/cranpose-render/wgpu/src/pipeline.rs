@@ -585,6 +585,8 @@ fn push_span_gpu_text_material_draws<S: TextStyleDrawSink>(
     true
 }
 
+// Out of line: a text in one colour needs none of it.
+#[inline(never)]
 fn emit_text_style_draws<S: TextStyleDrawSink>(
     sink: &mut S,
     node: &TextPrimitiveNode,

@@ -577,7 +577,8 @@ impl RendererFrontend {
     // repaints when the frame changes what the target predicts, so the walk
     // takes in the repaint without walking again; `false`, a walk of every
     // record, when the frame changes most of the window or that image
-    // repaints whole.
+    // repaints whole. Out of line: a window's first frame culls nothing.
+    #[inline(never)]
     fn widen_by_predicted_repaint(
         &mut self,
         region: &mut DamageRects,

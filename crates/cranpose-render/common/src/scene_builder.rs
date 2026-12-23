@@ -314,22 +314,11 @@ fn update_dirty_nodes(
         Ok(changes) => changes,
         Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
     };
-    // A node the store holds no record of, as one placed again, lowers with
-    // the nearest node above it that the store draws.
     if !nodes.is_empty() {
-        name_drawn_ancestors(applier, store, nodes, ancestors);
-    }
-    if !nodes.is_empty() {
-        changes |= match update_named_nodes(applier, store, nodes, order) {
+        changes |= match update_nodes_without_record(applier, store, nodes, (order, ancestors)) {
             Ok(changes) => changes,
             Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
         };
-        nodes.retain(|&node, _| is_drawn(applier, node));
-    }
-    if !nodes.is_empty() {
-        return GraphUpdateReport::needs_rebuild(GraphRebuildReason::UnmatchedDirtyNodes(
-            nodes.len(),
-        ));
     }
     if !store.window_followers.is_empty() {
         changes |= match update_window_followers(applier, store, nodes, order) {
@@ -338,6 +327,29 @@ fn update_dirty_nodes(
         };
     }
     GraphUpdateReport::patched(changes)
+}
+
+// Lowers each of `nodes`, which the store holds no record of, as of a node
+// placed again, with the nearest node above it that the store draws. Out of
+// line in a page: few updates name such a node.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn update_nodes_without_record(
+    applier: &mut MemoryApplier,
+    store: &mut SceneStore,
+    nodes: &mut HashMap<NodeId, NodeUpdate>,
+    (order, ancestors): (&mut Vec<DirtyPlace>, &mut Vec<NodeId>),
+) -> Result<GraphChanges, GraphRebuildReason> {
+    name_drawn_ancestors(applier, store, nodes, ancestors);
+    if nodes.is_empty() {
+        return Ok(GraphChanges::default());
+    }
+    let changes = update_named_nodes(applier, store, nodes, order)?;
+    nodes.retain(|&node, _| is_drawn(applier, node));
+    if nodes.is_empty() {
+        Ok(changes)
+    } else {
+        Err(GraphRebuildReason::UnmatchedDirtyNodes(nodes.len()))
+    }
 }
 
 // Reads again the layers of the nodes that follow where other nodes are in

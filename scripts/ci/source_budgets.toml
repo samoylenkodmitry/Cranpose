@@ -4,7 +4,7 @@
 
 [counts]
 too_many_arguments = 9
-private_docs = 10775
+private_docs = 10751
 for_test_fns = 38
 cranpose_env_names = 76
 source_text_checks = 323
@@ -55,7 +55,7 @@ limit = 1000
 "crates/cranpose-render/gl-templates/src/generate.rs" = 1323
 "crates/cranpose-render/shader-passes/src/flatten.rs" = 1580
 "crates/cranpose-render/wgpu/src/effect_renderer.rs" = 2254
-"crates/cranpose-render/wgpu/src/frame.rs" = 3916
+"crates/cranpose-render/wgpu/src/frame.rs" = 2926
 "crates/cranpose-render/wgpu/src/frame_graph.rs" = 2094
 "crates/cranpose-render/wgpu/src/mesh_fallback.rs" = 1186
 "crates/cranpose-render/wgpu/src/render.rs" = 2007

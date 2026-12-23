@@ -18,7 +18,11 @@ use super::{
     direct_page::{self, DirectPageSource},
     mean_capture_rect, substrate_size,
 };
-use crate::{draw_pass::ResolvedComposite, offscreen::OffscreenTarget};
+use crate::{
+    capture_hash::{hash_capture_composites, hash_capture_ops},
+    draw_pass::ResolvedComposite,
+    offscreen::OffscreenTarget,
+};
 
 pub(super) type PendingBackdrops<'a> = SmallVec<[PendingBackdrop<'a>; 8]>;
 
@@ -271,14 +275,14 @@ pub(super) fn hash_beneath<H: Hasher>(
     let ops = super::filtered_ops(segment.scene.draw_ops(), segment.z_end, &[]);
     let shift = cranpose_ui_graphics::Point::new(-segment.placement[0], -segment.placement[1]);
     let window = super::capture_window(capture_rect.translated(shift));
-    super::hash_capture_ops(segment.scene, &ops, window, scale, hasher);
+    hash_capture_ops(segment.scene, &ops, window, scale, hasher);
     let drawn_end = segment
         .drawn
         .partition_point(|composite| composite.z_index < segment.z_end);
     let pending_end = segment
         .pending
         .partition_point(|composite| composite.z_index < segment.z_end);
-    super::hash_capture_composites(
+    hash_capture_composites(
         &segment.drawn[..drawn_end],
         &segment.pending[..pending_end],
         window,

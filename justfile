@@ -1323,6 +1323,24 @@ web-boot-check site output:
 web-gauntlet-programs-check site output:
     python3 scripts/a11y/web_robot.py --check gauntlet-programs --site {{quote(site)}} --output {{quote(output)}}
 
+# The code that a first visit to the gauntlet page compiles until its first
+# picture, functions and bytes, against scripts/perf/first_picture_code_budget.txt:
+# a browser compiles a function whole at its first call, on a Mate 20 X at
+# about 0.1 ms a KiB. `site` is a built page, such as the `cranpose` folder of
+# `build_apps.sh browser`; without one the recipe builds this commit's. The
+# performance nightly counts the page it measured.
+web-first-picture-code output site="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    site={{quote(site)}}
+    if [ -z "$site" ]; then
+        stage="$(mktemp -d "${TMPDIR:-/tmp}/first-picture-code.XXXXXX")"
+        trap 'rm -rf "$stage"' EXIT
+        site="$stage/page"
+        scripts/ci/with_host_lock.sh --shared benchmarks/compose-vs-cranpose/build_apps.sh cranpose-page "$site"
+    fi
+    python3 scripts/a11y/web_robot.py --check first-picture-code --site "$site" --output {{quote(output)}}
+
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
 # floated into another window while the original page is hidden.

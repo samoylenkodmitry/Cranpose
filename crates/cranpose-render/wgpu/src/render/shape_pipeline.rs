@@ -860,7 +860,7 @@ pub(crate) fn create_shape_pipeline(
     create_render_pipeline_logged(
         device,
         cache,
-        &format!(
+        format_args!(
             "shape blend={blend_mode:?} tier={tier:?} variant={variant:?} turns={turns:?} depth={depth:?}"
         ),
         wgpu::RenderPipelineDescriptor {

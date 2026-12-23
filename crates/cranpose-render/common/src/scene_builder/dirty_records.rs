@@ -23,7 +23,10 @@ pub(crate) type DirtyPlace = (u32, RecordId, NodeId);
 // Updates the records of the nodes in `dirty` that the store draws, each
 // with its update, and takes those nodes out of `dirty`: the nodes the store
 // holds no record of stay. `order` is room for the nodes. `None` when the
-// data of a node is gone.
+// data of a node is gone. Out of line in a page: the update that adds the
+// first content names the root alone, and a browser compiles this at the
+// first record.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn update_dirty_records(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,

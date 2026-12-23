@@ -210,6 +210,8 @@ fn collect_unchanged_requests(
 const MAX_IN_FLIGHT_READ_BACKS: usize = 4;
 const MAX_IN_FLIGHT_READ_BACK_BYTES: u64 = 1024 * 1024;
 
+// Out of line: a launch reads each output back once.
+#[inline(never)]
 fn submit_read_backs(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

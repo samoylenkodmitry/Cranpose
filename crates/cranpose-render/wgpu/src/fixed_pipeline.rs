@@ -101,6 +101,22 @@ impl FixedPipeline {
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready().then_some(pipeline);
         }
+        self.build_missing(recorder, compiler, lane, backend, job)
+    }
+
+    // Out of line: a pipeline is missing for its first draws only.
+    #[inline(never)]
+    fn build_missing<J>(
+        &self,
+        recorder: &PipelineRecorder,
+        compiler: &PipelineCompiler,
+        lane: CompileLane,
+        backend: wgpu::Backend,
+        job: impl FnOnce() -> J,
+    ) -> Option<&wgpu::RenderPipeline>
+    where
+        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
+    {
         if compiler.queue_state(self.queued_epoch.get()) == QueueState::BuildInline {
             let pipeline = self.resource.for_draw(recorder, backend, || job()());
             return pipeline.await_ready().then_some(pipeline);
@@ -177,9 +193,20 @@ impl FixedPipeline {
         backend: wgpu::Backend,
         create: impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
     ) {
-        if self.resource.get().is_some() {
-            return;
+        if self.resource.get().is_none() {
+            self.queue_missing(compiler, lane, backend, create);
         }
+    }
+
+    // Out of line, as `build_missing` is.
+    #[inline(never)]
+    fn queue_missing(
+        &self,
+        compiler: &PipelineCompiler,
+        lane: CompileLane,
+        backend: wgpu::Backend,
+        create: impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
+    ) {
         let queued = self.queued_epoch.get();
         let should_queue = match compiler.warm_queue_state(queued) {
             QueueState::BuildInline => false,
@@ -210,6 +237,21 @@ impl FixedPipeline {
         if !compiler.builds_ahead() || self.resource.get().is_some() {
             return None;
         }
+        self.prefetch_missing(lane, compiler, backend, job)
+    }
+
+    // Out of line, as `build_missing` is.
+    #[inline(never)]
+    fn prefetch_missing<J>(
+        &self,
+        lane: CompileLane,
+        compiler: &PipelineCompiler,
+        backend: wgpu::Backend,
+        job: impl FnOnce() -> J,
+    ) -> Option<Pending<wgpu::RenderPipeline>>
+    where
+        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
+    {
         let queued = self.queued_epoch.get();
         let state = compiler.warm_queue_state(queued);
         let needs_queue = match state {

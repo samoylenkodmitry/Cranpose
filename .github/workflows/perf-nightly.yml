@@ -244,6 +244,11 @@ jobs:
             ${{ runner.temp }}/desktop/**/*.log
           retention-days: 30
 
+      # Last, so a page that grew past its budget holds back no measurement.
+      - name: Count the code of Cranpose's first picture in Chrome
+        if: ${{ !cancelled() && needs.build.outputs.browser == 'success' }}
+        run: just web-first-picture-code "$RUNNER_TEMP/first-picture-code" "$RUNNER_TEMP/gauntlet-browser/cranpose"
+
   # Each board builds and measures its own firmware on its runner. The two
   # boards' setups and builds take the ESP SDK lock in turn, as they share
   # ~/.espressif; the firmware reports its own frame times, so a board

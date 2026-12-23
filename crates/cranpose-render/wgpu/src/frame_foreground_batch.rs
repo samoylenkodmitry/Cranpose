@@ -676,13 +676,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                     &mut surfaces,
                     blur_batch,
                 )?;
-                self.finish_shader_only_level(
-                    (root, nodes),
-                    &shader_plan,
-                    &mut filled_shaders,
-                    (resolved, &mut node_composites, &mut node_pixels),
-                    blur_batch,
-                )?;
+                if !shader_plan.is_empty() {
+                    self.finish_shader_only_level(
+                        (root, nodes),
+                        &shader_plan,
+                        &mut filled_shaders,
+                        (resolved, &mut node_composites, &mut node_pixels),
+                        blur_batch,
+                    )?;
+                }
                 self.resolve_effect_level(
                     (root, nodes),
                     &mut surfaces,
@@ -838,42 +840,40 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 resolved[node.child_index] = Some(Resolved::Surface(Some(surface)));
             }
         }
-        let batch_result = if effect_work.is_empty() {
+        let result = if effect_work.is_empty() {
             Ok(())
         } else {
-            let mut outcomes = std::mem::take(&mut blur_batch.outcomes);
-            let run = self
-                .resolve_effect_batch(root, &effect_work, blur_batch, &mut outcomes)
-                .and_then(|()| {
-                    if outcomes.iter().any(Option::is_none) {
-                        for (item, outcome) in effect_work.drain(..).zip(outcomes.drain(..)) {
-                            let id = item.node;
-                            let node = &nodes[id];
-                            match outcome {
-                                Some(EffectOutcome::Composite(composite)) => {
-                                    if node.parent.is_some() {
-                                        node_composites[id] = composite;
-                                    } else {
-                                        resolved[node.child_index] =
-                                            Some(Resolved::Composite(composite));
-                                    }
-                                }
-                                None => {
-                                    if node.parent.is_some() {
-                                        node_composites[id] =
-                                            self.resolve_nested_fallback(root, node, item.surface)?;
-                                    } else {
-                                        resolved[node.child_index] =
-                                            Some(Resolved::Surface(Some(item.surface)));
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        for (item, outcome) in effect_work.iter().zip(outcomes.iter_mut()) {
-                            let id = item.node;
-                            let node = &nodes[id];
-                            if let Some(EffectOutcome::Composite(composite)) = outcome.take() {
+            self.apply_level_effects(
+                (root, nodes),
+                &mut effect_work,
+                (resolved, node_composites),
+                blur_batch,
+            )
+        };
+        effect_work.clear();
+        self.renderer.stage_side_scratch.foreground.fg_effect_work = effect_work;
+        result
+    }
+
+    // Out of line: most levels have no effect to apply.
+    #[inline(never)]
+    fn apply_level_effects(
+        &mut self,
+        (root, nodes): (SceneView<'_>, &[FgNode]),
+        effect_work: &mut Vec<EffectWork>,
+        (resolved, node_composites): (&mut [Option<Resolved>], &mut [Option<ResolvedComposite>]),
+        blur_batch: &mut super::surface_sources::BlurBatchScratch,
+    ) -> Result<(), String> {
+        let mut outcomes = std::mem::take(&mut blur_batch.outcomes);
+        let run = self
+            .resolve_effect_batch(root, effect_work, blur_batch, &mut outcomes)
+            .and_then(|()| {
+                if outcomes.iter().any(Option::is_none) {
+                    for (item, outcome) in effect_work.drain(..).zip(outcomes.drain(..)) {
+                        let id = item.node;
+                        let node = &nodes[id];
+                        match outcome {
+                            Some(EffectOutcome::Composite(composite)) => {
                                 if node.parent.is_some() {
                                     node_composites[id] = composite;
                                 } else {
@@ -881,17 +881,35 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                                         Some(Resolved::Composite(composite));
                                 }
                             }
+                            None => {
+                                if node.parent.is_some() {
+                                    node_composites[id] =
+                                        self.resolve_nested_fallback(root, node, item.surface)?;
+                                } else {
+                                    resolved[node.child_index] =
+                                        Some(Resolved::Surface(Some(item.surface)));
+                                }
+                            }
                         }
                     }
-                    Ok(())
-                });
-            outcomes.clear();
-            blur_batch.outcomes = outcomes;
-            run
-        };
-        effect_work.clear();
-        self.renderer.stage_side_scratch.foreground.fg_effect_work = effect_work;
-        batch_result
+                } else {
+                    for (item, outcome) in effect_work.iter().zip(outcomes.iter_mut()) {
+                        let id = item.node;
+                        let node = &nodes[id];
+                        if let Some(EffectOutcome::Composite(composite)) = outcome.take() {
+                            if node.parent.is_some() {
+                                node_composites[id] = composite;
+                            } else {
+                                resolved[node.child_index] = Some(Resolved::Composite(composite));
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            });
+        outcomes.clear();
+        blur_batch.outcomes = outcomes;
+        run
     }
 
     #[inline(never)]

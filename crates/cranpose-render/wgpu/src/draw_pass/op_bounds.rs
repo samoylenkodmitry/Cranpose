@@ -21,22 +21,25 @@ pub(crate) fn op_draw_bounds(scene: SceneView<'_>, op: DrawOp, root_scale: f32) 
             rrect_shadow_bounds(scene.rrect_shadow(index), root_scale)
         }
         DrawOpKind::RetainedChunk(index) => Some(scene.retained_chunk(index).bounds),
-        DrawOpKind::Shadow(index) => {
-            let shadow = scene.shadow_draw(index);
-            if shadow.requires_surface() {
-                return None;
-            }
-            shadow_caster_bounds(shadow, root_scale)
-                .into_iter()
-                .chain(
-                    shadow
-                        .texts
-                        .iter()
-                        .filter_map(|text| text_draw_bounds(text, root_scale)),
-                )
-                .reduce(|a, b| a.union(b))
-        }
+        DrawOpKind::Shadow(index) => shadow_draw_bounds(scene.shadow_draw(index), root_scale),
     }
+}
+
+// Out of line: most shadows are round rects or need a surface.
+#[inline(never)]
+fn shadow_draw_bounds(shadow: &crate::scene::ShadowDraw, root_scale: f32) -> Option<Rect> {
+    if shadow.requires_surface() {
+        return None;
+    }
+    shadow_caster_bounds(shadow, root_scale)
+        .into_iter()
+        .chain(
+            shadow
+                .texts
+                .iter()
+                .filter_map(|text| text_draw_bounds(text, root_scale)),
+        )
+        .reduce(|a, b| a.union(b))
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
