@@ -3,6 +3,7 @@ use std::ops::Range;
 use crate::{
     layout_input::LayoutInput,
     line_breaker::{hard_break, starts_paragraph},
+    line_flags::LineFlags,
 };
 
 // A line's text, the end of its visible text, the end of the text it draws,
@@ -35,13 +36,13 @@ impl LineDepth {
 }
 
 // Where a line stands among a layout's lines: the bottom of the line above,
-// whether it is the first and the last, and whether it shows an ellipsis.
+// whether it is the first and the last, and its flags.
 #[derive(Clone, Copy)]
 pub(crate) struct LineEdges {
     pub(crate) top: LineDepth,
     pub(crate) first: bool,
     pub(crate) last: bool,
-    pub(crate) ellipsized: bool,
+    pub(crate) flags: LineFlags,
 }
 
 // The end of the text from `start` to `end` before the hard break that ends

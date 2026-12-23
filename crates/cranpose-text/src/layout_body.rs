@@ -538,10 +538,7 @@ impl LayoutBody {
         if let Some(single) = self.lines.single_mut() {
             let line = single.line(height, widest);
             let free = width - line.width;
-            let justified = align == TextAlign::Justify
-                && free > 0.0
-                && !line.ellipsized
-                && !line.ends_paragraph;
+            let justified = align == TextAlign::Justify && free > 0.0 && line.flags.stretches();
             if !justified {
                 let next_left = line_left(&line, width, align);
                 let moved = next_left.to_bits() != single.left.to_bits();
@@ -572,10 +569,7 @@ impl LayoutBody {
             let free = width - line.indent - line.width;
             // Justified text stretches the spaces of each line but the last
             // of its paragraph, as Android's inter-word justification does.
-            let justified = align == TextAlign::Justify
-                && free > 0.0
-                && !line.ellipsized
-                && !line.ends_paragraph;
+            let justified = align == TextAlign::Justify && free > 0.0 && line.flags.stretches();
             let stretched = justified && justify_line(line, runs, free, faces, &self.glyphs);
             line.left = if stretched {
                 0.0
