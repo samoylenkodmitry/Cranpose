@@ -164,7 +164,10 @@ impl EmbeddedView {
     /// The native host presents at [Self::pixel_size] and then reconciles native
     /// children using [crate::native_view::NativeViewHost::layout].
     pub fn draw(&mut self, pixels: &mut Vec<u8>) -> Result<bool, EmbeddedViewError> {
-        if !self.view.draw(self.target.texture(), self.target.view())? {
+        if !self
+            .view
+            .draw_kept(self.target.texture(), self.target.view())?
+        {
             return Ok(false);
         }
         self.target.read_into(&self.device, &self.queue, pixels)?;

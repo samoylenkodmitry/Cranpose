@@ -1173,19 +1173,22 @@ enum Keeper {
     /// An image that comes cleared, as a WebGPU canvas hands them out: the
     /// renderer keeps the frame in its own target and copies it in.
     Cleared,
+    // The one texture that a caller draws every frame into.
+    Texture,
 }
 
-const KEEPERS: [Keeper; 3] = [
+const KEEPERS: [Keeper; 4] = [
     Keeper::Composition,
     Keeper::Swapchain(DIRECT),
     Keeper::Cleared,
+    Keeper::Texture,
 ];
 
 impl Keeper {
     /// The frames drawn whole before one draws a part.
     fn start_frames(self) -> u32 {
         match self {
-            Self::Composition => START_FRAMES,
+            Self::Composition | Self::Texture => START_FRAMES,
             Self::Swapchain(_) => SWAPCHAIN_START_FRAMES,
             Self::Cleared => CLEARED_START_FRAMES,
         }
@@ -1202,6 +1205,8 @@ enum Draw {
     Swapchain(u32, bool),
     /// Into an image that comes cleared.
     Cleared,
+    // Into the texture that takes every frame.
+    Kept,
 }
 
 /// The colour an image that comes cleared holds before a frame draws into
@@ -1262,7 +1267,7 @@ impl Harness {
             Image { texture, view }
         };
         let swapchain_usage = match keeper {
-            Keeper::Composition | Keeper::Cleared => DIRECT,
+            Keeper::Composition | Keeper::Cleared | Keeper::Texture => DIRECT,
             Keeper::Swapchain(usage) => usage,
         };
         let swapchain = std::array::from_fn(|_| image(swapchain_usage));
@@ -1331,6 +1336,7 @@ impl Harness {
                 draw(&mut self.shell, &self.swapchain[index], image)
             }
             Keeper::Cleared => draw(&mut self.shell, &self.swapchain[0], Draw::Cleared),
+            Keeper::Texture => draw(&mut self.shell, &self.swapchain[0], Draw::Kept),
         };
         let (direct, direct_stats) = draw(&mut self.shell, &self.direct, Draw::Untracked);
         assert_eq!(
@@ -1377,6 +1383,12 @@ fn draw(
             clear(&device, &queue, image);
             support::draw_settled(renderer, |renderer| {
                 renderer.render_cleared_image_for_tests(&image.texture, &image.view)
+            })
+            .expect("the frame renders");
+        }
+        Draw::Kept => {
+            support::draw_settled(renderer, |renderer| {
+                renderer.render_kept_texture(&image.texture, &image.view)
             })
             .expect("the frame renders");
         }
@@ -1898,7 +1910,9 @@ fn assert_damage_holds_the_changes_at(scene: Scene, scale: f32, keeper: Keeper) 
             _ => whole,
         };
         match keeper {
-            Keeper::Composition => assert_eq!(repainted, damaged, "{label}"),
+            Keeper::Composition | Keeper::Texture => {
+                assert_eq!(repainted, damaged, "{label}");
+            }
             // An image holds a frame a few frames back, so it draws the
             // damages of the frames since too.
             Keeper::Swapchain(_) => assert!(repainted >= damaged, "{label}: {repainted} pixels"),
@@ -2745,6 +2759,41 @@ fn a_start_draws_a_sparse_many_item_page_whole_once_into_a_swapchain() {
         assert_eq!(start.drawn_whole, START_FRAMES);
         assert!(!start.last_copies, "the copy goes");
     }
+}
+
+// The one texture of a caller holds the frame before, so no frame copies the
+// window, a heavy page's first one included.
+#[test]
+fn a_kept_texture_takes_its_frames_without_a_copy() {
+    for scene in [Scene::Shape, Scene::SparseGrid, Scene::MovedPage] {
+        let Some((_lock, renderer)) = renderer() else {
+            return;
+        };
+        let mut harness = Harness::new(renderer, scene, 1.0, Keeper::Texture);
+        for step in 0..STEPS {
+            let frame = harness.frame(step);
+            let label = format!("{scene:?} step {step}: {:?}", frame.stats);
+            support::assert_same_bytes(&label, WIDTH, &frame.kept, &frame.direct);
+            assert!(!copies_a_window(&frame.stats), "{label}");
+        }
+    }
+}
+
+// The frame that draws a heavy page again after a pipeline landed has no other
+// image to catch up, so it takes no copy either.
+#[test]
+fn a_kept_texture_takes_no_copy_after_a_landing() {
+    let Some((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
+        wgpu::TextureFormat::Rgba8Unorm,
+    )
+    .map_err(|err| eprintln!("skipping (headless WGPU init failed): {err}"))
+    .ok() else {
+        return;
+    };
+    let mut harness = Harness::new(renderer, Scene::LayeredEarlyShader, 1.0, Keeper::Texture);
+    frames_until_the_shader_is_drawn(&mut harness, 0, |label, stats| {
+        assert!(!copies_a_window(stats), "{label}");
+    });
 }
 
 // Into images that come cleared, a page with many small non-overlapping items

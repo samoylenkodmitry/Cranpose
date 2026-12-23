@@ -33,7 +33,7 @@ impl FrameTarget {
             dimension: wgpu::TextureDimension::D2,
             texture_binding_view_dimension: None,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: cranpose_render_wgpu::presentable_root_usages(wgpu::TextureUsages::all()),
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
