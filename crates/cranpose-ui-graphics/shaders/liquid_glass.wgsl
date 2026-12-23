@@ -1218,8 +1218,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     var contour_color = vec3<f32>(0.0);
     if contour_alpha > 0.0 {
         let axis = vec2<f32>(cos(get_float(200u)), sin(get_float(200u)));
-        let theta = acos(clamp(abs(dot(outward_normal, axis)), 0.0, 1.0));
-        let light = cos(min(theta / get_float(201u), 1.0) * 1.5707963268);
+        let light = light_lobe(outward_normal, axis, get_float(201u));
         contour_color = vec3<f32>(clamp(0.5 + 0.5 * light + get_float(199u), 0.0, 1.0));
     }
     let contour_outside = vec4<f32>(contour_color * contour_alpha, contour_alpha)
@@ -1876,12 +1875,25 @@ fn material_tint(rgb: vec3<f32>, tint: vec4<f32>, opacity: f32) -> vec3<f32> {
     return tinted;
 }
 
+// The light that a surface facing `normal` returns from two opposed lights on
+// `axis`, each `spread` radians wide: cos(min(angle / spread, 1) * pi / 2). A
+// parabola in the cosine of the angle takes its place, with the same value at
+// both ends and the same slope where the light ends: it is exact for a spread
+// of a quarter turn and stays within 0.004 for the others.
+fn light_lobe(normal: vec2<f32>, axis: vec2<f32>, spread: f32) -> f32 {
+    let end = min(spread, 1.5707963268);
+    let phase = 1.5707963268 * end / spread;
+    let level = max(cos(phase), 0.0);
+    let reach = 1.0 / (1.0 - cos(end));
+    let slope = 1.5707963268 * sin(phase) / (spread * sin(end) * reach);
+    let facing = clamp((abs(dot(normal, axis)) - cos(end)) * reach, 0.0, 1.0);
+    return level + facing * mix(slope, 1.0 - level, facing);
+}
 fn specular_reflection(d: f32, normal: vec2<f32>, height: f32, scale: f32) -> f32 {
     let axis = vec2<f32>(cos(get_float(206u)), sin(get_float(206u)));
-    let theta = acos(clamp(abs(dot(normal, axis)), 0.0, 1.0));
-    let sharp_angle = pow(max(cos(min(theta / get_float(207u), 1.0) * 1.5707963268), 0.0), get_float(208u));
+    let sharp_angle = pow(light_lobe(normal, axis, get_float(207u)), get_float(208u));
     let sharp = clamp(height + d + 0.5, 0.0, 1.0) * sharp_angle;
-    let diffuse_angle = max(cos(min(theta / get_float(211u), 1.0) * 1.5707963268), 0.0);
+    let diffuse_angle = light_lobe(normal, axis, get_float(211u));
     let inward = clamp(1.0 + d / (get_float(210u) * scale), 0.0, 1.0);
     let diffuse = clamp(get_float(209u), 0.0, 1.0) * inward * inward * inward * inward * diffuse_angle;
     return max(sharp, diffuse);

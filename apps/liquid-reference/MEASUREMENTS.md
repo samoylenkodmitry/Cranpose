@@ -522,7 +522,7 @@ A plain `UITableView` row 300 by 44 points, its trailing actions Delete (destruc
 `testContextMenu`, `testContextMenuNearBottom`, `testContextMenuNearLeft`, `testContextMenuPreview` and `testContextMenuLeftOfMiddle` hold a 160 by 100 tile for 1.2 seconds, then capture its context menu at rest. The tile's centre sits at the press point: (201, 451), (201, 781), (91, 451), (201, 451) under a custom 240 by 160 preview, and (130, 451).
 
 - The rest of the screen dims with black, 20% in light and 48% in dark: the checkerboard reads 0.80 and 0.52 of its undimmed value in every channel, with every square edge as sharp as before. Nothing blurs.
-- The tile lifts at 1.15 times its size about its centre, 184 by 115, and keeps its own corners, 16 points scaled to 18.4. A soft shadow follows its rounded outline: the light backdrop reads 30 levels darker at the edge, 22 levels at the corner and 7 levels 27 points out.
+- The tile lifts at 1.15 times its size about its centre, 184 by 115, and keeps its own corners, 16 points scaled to 18.4. A soft shadow follows its rounded outline: the light backdrop reads 30 levels darker at the edge, 22 levels at the corner and 7 levels 27 points out. Along the sides that is a Gaussian of a sigma of 22.4 points. Ours has a radius of 41 dp, which the lift scales with the tile: 30 levels at the edge, 10.5 at 20 points where native has 11, and 6 at 27 points.
 - The lifted tile keeps 16 points inside the safe area. Near the bottom it rises from a centre at 781 to 766.5, its bottom edge at 824, 50 points above the screen's edge. Against the left edge it moves from x 11 to 16.
 - A custom preview keeps its own size, 240 by 160, centred on the tile, with its corners rounded by about 32 points.
 - The menu is the pull-down menu's panel: 250 by 146, rows 42 points apart, 10 points of inset at the top and bottom, labels at 29 points from its left edge, Delete in red. It sits 16 points below the lifted tile, or 16 points above it when no room is left below. Its rows keep their order on both sides.
@@ -564,11 +564,11 @@ Mean RGB difference against native on iOS 27.2, x 0 to 402 by y 110 to 840 point
 
 | Menu | Light solid | Light checkerboard | Dark solid | Dark checkerboard |
 | --- | --- | --- | --- | --- |
-| Context menu, in the middle | 0.78 | 0.94 | 0.58 | 0.71 |
-| Context menu, near the bottom edge | 0.65 | 0.77 | 0.47 | 0.65 |
-| Context menu, against the left edge | 0.75 | not captured | not captured | not captured |
-| Context menu, custom preview | 0.92 | not captured | not captured | not captured |
-| Context menu, 71 points left of the middle | 0.77 | 0.93 | 0.57 | 0.70 |
+| Context menu, in the middle | 0.71 | 0.89 | 0.58 | 0.68 |
+| Context menu, near the bottom edge | 0.60 | 0.74 | 0.47 | 0.63 |
+| Context menu, against the left edge | 0.68 | not captured | not captured | not captured |
+| Context menu, custom preview | 0.70 | not captured | not captured | not captured |
+| Context menu, 71 points left of the middle | 0.69 | 0.88 | 0.57 | 0.67 |
 | Pull-down menu | 0.49 | 0.81 | 0.21 | 1.15 |
 | Pull-down menu, with sections | 0.77 | not captured | 0.37 | not captured |
 

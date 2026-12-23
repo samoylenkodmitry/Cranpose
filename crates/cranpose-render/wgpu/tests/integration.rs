@@ -50,6 +50,7 @@ mod foreground_pass_batching;
 mod frame_driven_layer;
 mod frames_while_compiling;
 mod glass_button_shadow_reach;
+mod glass_contour_light;
 mod glass_layer_cache;
 mod glass_output_support;
 mod glass_panel;
