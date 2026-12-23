@@ -8,6 +8,7 @@ pub(crate) struct ServiceLocals {
     pub(crate) accessibility_state: OnceCell<Box<dyn Any>>,
     pub(crate) audio: OnceCell<Box<dyn Any>>,
     pub(crate) file_picker: OnceCell<Box<dyn Any>>,
+    pub(crate) first_day_of_week: OnceCell<Box<dyn Any>>,
     pub(crate) haptics: OnceCell<Box<dyn Any>>,
     pub(crate) http: OnceCell<Box<dyn Any>>,
     pub(crate) image_picker: OnceCell<Box<dyn Any>>,
