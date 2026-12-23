@@ -12,23 +12,9 @@ impl Drop for StateOwnerFrame {
     }
 }
 
-/// Runs `build` with every state it creates owned by the caller, and returns
-/// those states beside its value.
-///
-/// This is what makes the Jetpack Compose shape safe here:
-///
-/// ```rust,ignore
-/// remember(|| Holder {
-///     count: mutableStateOf(0),
-/// })
-/// ```
-///
-/// Kotlin leaves the state to the garbage collector, which frees it with the
-/// object that holds it. Nothing collects here, so a state with no owner has
-/// to be kept by the runtime for as long as the runtime lives, and a holder
-/// built once per screen would pile up cells nobody can reach. Handing the
-/// states to whoever is building the value puts them back on the object's
-/// lifetime: the slot drops the value, the value drops the states.
+// Kotlin frees a state with the object that holds it. Nothing collects here:
+// a state without an owner would live as long as the runtime, so whoever
+// builds a value owns the states made for it.
 pub(crate) fn collecting_states<T>(build: impl FnOnce() -> T) -> (T, Vec<Rc<StateHandleLease>>) {
     let frame = enter_state_owner();
     let value = build();
@@ -50,8 +36,6 @@ fn leave_state_owner(frame: StateOwnerFrame) -> Vec<Rc<StateHandleLease>> {
     thread_state::runtimes(|state| state.state_owners.borrow_mut().pop().unwrap_or_default())
 }
 
-/// Whether a [`collecting_states`] builds a value now, so a state made here
-/// goes to its owner.
 #[inline(never)]
 pub(crate) fn building_owned_value() -> bool {
     thread_state::runtimes(|state| !state.state_owners.borrow().is_empty())
