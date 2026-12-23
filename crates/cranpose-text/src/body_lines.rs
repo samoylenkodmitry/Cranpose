@@ -5,12 +5,10 @@ use smallvec::SmallVec;
 use crate::{
     bidi_level::BidiLevel,
     index_range::IndexRange,
+    line_flags::LineFlags,
     text_layout::{LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
 };
-
-const SINGLE_ELLIPSIZED: u8 = 1 << 0;
-const SINGLE_ENDS_PARAGRAPH: u8 = 1 << 1;
 
 // Cold per-body fields that are absent or derivable for single-line unwrapped
 // layouts, stored inline inside `SmallManyLines`, `LargeLines`, or
@@ -56,7 +54,7 @@ pub(crate) struct SingleLineRun {
     text_end: u16,
     visible_end: u16,
     level: BidiLevel,
-    flags: u8,
+    flags: LineFlags,
 }
 
 fn is_compact_line(line: &LayoutLine, ctx: SingleLineContext) -> bool {
@@ -91,13 +89,6 @@ impl SingleLineRun {
         if !is_compact_line(&line, ctx) || !is_compact_run(&line, &run, ctx) {
             return None;
         }
-        let mut flags = 0u8;
-        if line.ellipsized {
-            flags |= SINGLE_ELLIPSIZED;
-        }
-        if line.ends_paragraph {
-            flags |= SINGLE_ENDS_PARAGRAPH;
-        }
         Some(Self {
             size: run.size,
             baseline: line.baseline,
@@ -105,7 +96,7 @@ impl SingleLineRun {
             text_end,
             visible_end,
             level: line.level,
-            flags,
+            flags: line.flags,
         })
     }
 
@@ -123,8 +114,7 @@ impl SingleLineRun {
             width: widest,
             stretch: 0.0,
             level: self.level,
-            ellipsized: (self.flags & SINGLE_ELLIPSIZED) != 0,
-            ends_paragraph: (self.flags & SINGLE_ENDS_PARAGRAPH) != 0,
+            flags: self.flags,
         }
     }
 
@@ -746,9 +736,10 @@ impl BuiltLines {
 
     pub(crate) fn mark_paragraph_ends(&mut self, text: &str) {
         for index in 1..self.lines.len() {
-            let starts =
-                crate::line_breaker::starts_paragraph(text, self.lines[index].text.start());
-            self.lines[index - 1].ends_paragraph = starts;
+            let start = self.lines[index].text.start();
+            if !crate::line_breaker::starts_paragraph(text, start) {
+                self.lines[index - 1].flags.note_paragraph_goes_on();
+            }
         }
     }
 

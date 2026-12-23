@@ -663,3 +663,71 @@ fn a_reader_can_hand_a_text_field_its_text() {
         assert_eq!(state.text(), "Milk");
     });
 }
+
+// The rectangles a focused field of `text` draws behind and over its text
+// with `selection`.
+fn drawn_marks(text: &str, selection: TextRange) -> [Vec<cranpose_ui_graphics::Rect>; 2] {
+    let state = TextFieldState::with_selection(text, selection);
+    let chain = focused_text_field_chain(state, TextStyle::default());
+    let size = crate::modifier::Size {
+        width: 400.0,
+        height: 400.0,
+    };
+    let slices = collect_modifier_slices(&chain);
+    let rects = |overlay: bool| {
+        slices
+            .draw_commands()
+            .iter()
+            .filter(|command| matches!(command, crate::DrawCommand::Overlay(_)) == overlay)
+            .flat_map(|command| record(command, size))
+            .filter_map(|primitive| match primitive {
+                cranpose_ui_graphics::DrawPrimitive::Rect { rect, .. } => Some(rect),
+                _ => None,
+            })
+            .collect()
+    };
+    [rects(false), rects(true)]
+}
+
+#[test]
+fn carets_and_highlights_sit_on_lines_of_mixed_heights() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let arabic = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../cranpose-fonts/assets/NotoSansArabic-VF.ttf"
+    );
+    let arabic = std::fs::read(arabic).expect("the Arabic font of the fonts crate");
+    let mono = crate::text::test_fonts().typefaces().to_vec();
+    let arabic = cranpose_text::Typeface::from_bytes(arabic).expect("the Arabic font reads");
+    crate::text::set_text_fonts(cranpose_text::FontFamilyResolver::new(
+        mono.into_iter().chain([arabic]),
+    ));
+    with_test_runtime(|| {
+        let text = "ab\nسلام\ncd";
+        let result = crate::text::layout_text(
+            &crate::text::AnnotatedString::from(text),
+            &TextStyle::default(),
+        );
+        let layout = result.layout();
+        let height = |line| layout.line_bottom(line) - layout.line_top(line);
+        assert!(height(1) > height(0), "the Arabic line is taller");
+
+        let [_, caret] = drawn_marks(text, TextRange::cursor(text.len()));
+        assert_eq!(caret.len(), 1);
+        assert_eq!(caret[0].y, layout.line_top(2));
+        assert_eq!(caret[0].height, height(2));
+
+        // Right to left text ends at its left edge.
+        let arabic_end = text.len() - "\ncd".len();
+        let [_, caret] = drawn_marks(text, TextRange::cursor(arabic_end));
+        let end = (layout.line_left(1), layout.line_top(1));
+        assert_eq!((caret[0].x, caret[0].y), end);
+        assert_eq!(caret[0].height, height(1));
+
+        let [highlights, _] = drawn_marks(text, TextRange::new(0, text.len()));
+        assert_eq!(highlights.len(), 3);
+        for (line, rect) in highlights.iter().enumerate() {
+            assert_eq!((rect.y, rect.height), (layout.line_top(line), height(line)));
+        }
+    });
+}

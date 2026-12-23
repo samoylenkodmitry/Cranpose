@@ -1,3 +1,5 @@
+use cranpose_ui_graphics::GLASS_OPTICAL_PROJECTION_UNIFORM;
+
 use super::*;
 use crate::GlassDeformation;
 
@@ -158,7 +160,7 @@ fn optical_projection_validates_scales_and_projects_output_support() {
         assert_eq!(
             &shader.uniforms()
                 [GLASS_OPTICAL_PROJECTION_UNIFORM..GLASS_OPTICAL_PROJECTION_UNIFORM + 2],
-            &[1.0, 1.0]
+            &[0.0, 0.0]
         );
         assert_eq!(shader.output_support(), base.output_support());
     }
@@ -167,7 +169,7 @@ fn optical_projection_validates_scales_and_projects_output_support() {
     assert_eq!(
         &projected.uniforms()
             [GLASS_OPTICAL_PROJECTION_UNIFORM..GLASS_OPTICAL_PROJECTION_UNIFORM + 2],
-        &[1.2, 0.8]
+        &[1.0 / 1.2 - 1.0, 1.0 / 0.8 - 1.0]
     );
     let a = base.output_support().unwrap();
     let b = projected.output_support().unwrap();

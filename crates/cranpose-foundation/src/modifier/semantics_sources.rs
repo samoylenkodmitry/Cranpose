@@ -14,7 +14,7 @@ use super::{
 /// node tree takes the sources, ends the borrow and asks them then, so that a
 /// closure can read the tree itself.
 #[derive(Default)]
-pub struct SemanticsSources(SmallVec<[Rc<RefCell<dyn ModifierNode>>; 1]>);
+pub struct SemanticsSources(SmallVec<[Rc<RefCell<dyn ModifierNode>>; 2]>);
 
 impl SemanticsSources {
     // Keeps `node` when it, or a node to which it delegates, reports semantics.
