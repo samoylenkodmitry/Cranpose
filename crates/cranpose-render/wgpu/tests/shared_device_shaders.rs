@@ -2,6 +2,7 @@ use std::{fmt::Write as _, time::Duration};
 
 use cranpose_render_common::graph::{LayerNode, ProjectiveTransform, RenderNode};
 use cranpose_render_wgpu::{
+    CompileHoldGuard, background_compiles_in_flight,
     pipeline_disk_cache::{
         QuietClock, precompiled_modules_created, retain_device_cache, runtime_modules_created,
         whole_reads,
@@ -207,6 +208,36 @@ fn dropping_first_host_before_pipeline_finishes_reuses_compiled_module_and_relea
         "retained pending runtime shader modules must be released once pipelines settle"
     );
     drop(receiver);
+}
+
+/// A window that closes leaves the builds in its queue. The threads finish
+/// what they are building, and start nothing more.
+#[test]
+fn a_dropped_renderer_runs_no_build_of_its_queue() {
+    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    let hold = CompileHoldGuard::install();
+    let page = shader_grid((100..112).map(filler_shader));
+    support::capture_graph(&mut renderer, &page, WIDTH, HEIGHT);
+    while hold.held_builds() == 0 {
+        std::thread::yield_now();
+    }
+    let queued = move || background_compiles_in_flight() as u64 > hold.held_builds();
+    assert!(queued(), "builds wait behind those that the threads hold");
+
+    let built_before = pipelines_created_off_frame();
+    let begun = std::thread::scope(|scope| {
+        let release = scope.spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while queued() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            background_compiles_in_flight() as u64
+        });
+        drop(renderer);
+        release.join().expect("the hold ends")
+    });
+    let built = pipelines_created_off_frame() - built_before;
+    assert!(built <= begun, "{built} builds ran, {begun} had begun");
 }
 
 fn ten_windows_scene() -> LayerNode {
