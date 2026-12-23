@@ -47,11 +47,11 @@
 //! Frames that keep next to no time with one frame queued are the other case:
 //! a sooner start gives them more of it for the same refresh. They start
 //! before their vsync ([`Level::Early`]). The gauntlet on the Mi TV Stick
-//! ends its GPU work after the compositor's latch there. It lost 0.7
-//! refreshes a second on the vsync and 0.1 with the sooner start. That start
-//! never drains the queue: a frame that is queued behind the shown one only
-//! because it started early does not count. The frame clock ticks with it, so
-//! such a frame holds the content of its vsync ([`EarlyTick`]).
+//! ends its GPU work after the compositor's latch there. It lost 5 refreshes
+//! in 14 seconds on the vsync and 0.5 with the sooner start. That start never
+//! drains the queue: a frame that is queued behind the shown one only because
+//! it started early does not count. The frame clock ticks with it, so such a
+//! frame holds the content of its vsync ([`EarlyTick`]).
 //!
 //! An unpaced frame that is due starts as soon as the renderer takes it:
 //! holding it back to build it closer to when the GPU starts it brings it to
