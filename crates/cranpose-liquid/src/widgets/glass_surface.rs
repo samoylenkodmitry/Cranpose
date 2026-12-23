@@ -54,16 +54,21 @@ pub(crate) fn control_surface_material(foreground: Color) -> Glass {
 }
 
 // The glass of a menu with corners of `radius`, fitted to the pull-down menu
-// and the context menu of iOS 27, over the bare screen and the dimmed one.
+// and the context menu of iOS 27, over the bare screen and the dimmed one, and
+// to the tint of the lifted tile below the context menu's top edge.
 pub(crate) fn menu_material(foreground: Color, radius: f32) -> Glass {
     let dark = !foreground_is_dark(foreground);
     let tone = GlassFaceTone {
-        black: if dark { 0.126 } else { 0.481 },
-        white: if dark { 1.044 } else { 1.193 },
-        saturation: if dark { 1.035 } else { 0.984 },
-        max_luminance: if dark { 0.470 } else { 0.803 },
+        black: if dark { 0.129 } else { 0.512 },
+        white: if dark { 1.034 } else { 1.156 },
+        saturation: if dark { 1.228 } else { 1.111 },
+        max_luminance: if dark { 0.486 } else { 0.840 },
     };
     panel_material(foreground, radius, tone, if dark { 0.63 } else { 0.47 })
+        .tint_amount(
+            crate::appearance::GlassTintAmount::from_percent(60.0).expect("valid glass fill"),
+        )
+        .pane_blur_radius(72.0)
 }
 
 // The glass of a floating sheet with corners of `radius`, fitted to the medium

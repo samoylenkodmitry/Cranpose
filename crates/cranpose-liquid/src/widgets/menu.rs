@@ -788,7 +788,6 @@ pub fn LiquidMenu(
                 let rect = gesture.item_rect(index).get();
                 (rect.x + rect.width * 0.5, rect.y + rect.height * 0.5)
             }));
-            let gesture = gesture.clone();
             let rows = Rc::new(MenuRows {
                 typography: typography.clone(),
                 has_checks,
@@ -819,7 +818,6 @@ pub fn LiquidMenu(
                         {
                             let items = Rc::clone(&items);
                             let rows = Rc::clone(&rows);
-                            let gesture = gesture.clone();
                             move || {
                                 Box(
                                     Modifier::empty().height(anchor_zone),
