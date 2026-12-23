@@ -531,17 +531,18 @@ impl SceneStore {
                 self.tree[index] = tree;
                 self.geo[index] = GeoRecord::default();
                 self.warm[index] = warm;
+                self.facts.reopen_row(index);
                 RecordId::from_index(index).expect("a freed row was a record")
             }
             None => {
                 self.tree.push(tree);
                 self.geo.push(GeoRecord::default());
                 self.warm.push(warm);
+                self.facts.push_row();
                 self.generations.push(self.generation_floor);
                 RecordId::from_index(self.tree.len() - 1).expect("fewer than 2^32 records")
             }
         };
-        self.facts.open_row(id.index());
         self.node_records.claim(id, seed.kind, seed.node);
         match seed.parent {
             Some(parent) => {
@@ -882,7 +883,8 @@ impl SceneStore {
         super::facts::forget_own(self, index);
         self.touch(index);
         self.note_content_run(index);
-        self.note_own_change(index);
+        self.raise_content_rev(index);
+        self.note_subtree_change(Some(id));
     }
 
     /// Notes that the update in progress changed the properties of `id`
@@ -894,31 +896,26 @@ impl SceneStore {
             self.log(RecordEvent::Changed, id);
         }
         self.touch(index);
-        self.note_own_change(index);
-    }
-
-    // Raises the revisions of the record at `index`, whose own content or
-    // properties the update in progress changed.
-    #[inline]
-    fn note_own_change(&mut self, index: usize) {
-        let update = self.update;
         self.drop_carried_hashes(index);
+        self.raise_content_rev(index);
+        let update = self.update;
         let tree = &mut self.tree[index];
-        // A record whose content holds the update is noted in full.
-        if tree.content_rev == update {
-            return;
-        }
-        #[cfg(feature = "window-damage")]
-        {
-            tree.flags = tree.flags.with(RecordFlags::MUTATED);
-        }
-        tree.content_rev = update;
         // The ancestors of a record that holds the update hold it too.
         if tree.subtree_rev != update {
             tree.subtree_rev = update;
             let parent = tree.parent;
             self.note_subtree_change(parent);
         }
+    }
+
+    #[inline]
+    fn raise_content_rev(&mut self, index: usize) {
+        let tree = &mut self.tree[index];
+        #[cfg(feature = "window-damage")]
+        if tree.content_rev != self.update {
+            tree.flags = tree.flags.with(RecordFlags::MUTATED);
+        }
+        tree.content_rev = self.update;
     }
 
     // Notes that the update in progress moved the record at `index`, or its
