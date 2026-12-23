@@ -5,7 +5,8 @@ use std::{
 };
 
 use cranpose_services::{
-    HostController, PlatformDirectories, SystemBarIcons, set_application_id, set_host_controller,
+    DayOfWeek, HostController, PlatformDirectories, SystemBarIcons, set_application_id,
+    set_host_controller,
 };
 use jni::{
     Env, EnvUnowned, jni_sig, jni_str,
@@ -122,9 +123,46 @@ impl HostController for AndroidHost {
         }
     }
 
+    fn first_day_of_week(&self) -> Option<DayOfWeek> {
+        let number = self.context.with_env(|env, _| {
+            read_first_day_of_week(env).map_err(|error| {
+                clear_pending_android_jni_exception(env);
+                error.to_string()
+            })
+        });
+        match number {
+            Ok(number) => DayOfWeek::from_calendar_number(number),
+            Err(error) => {
+                log::warn!("could not read Android's first day of the week: {error}");
+                None
+            }
+        }
+    }
+
     fn durable_save_deadline(&self) -> std::time::Duration {
         std::time::Duration::from_secs(2)
     }
+}
+
+// The ICU calendar follows the region of the default locale and the day that
+// the person picked in the regional preferences of Android 14 and later.
+fn read_first_day_of_week(env: &mut Env<'_>) -> jni::errors::Result<i32> {
+    let class = env.find_class(jni_str!("android/icu/util/Calendar"))?;
+    let calendar = env
+        .call_static_method(
+            class,
+            jni_str!("getInstance"),
+            jni_sig!("()Landroid/icu/util/Calendar;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &calendar,
+        jni_str!("getFirstDayOfWeek"),
+        jni_sig!("()I"),
+        &[],
+    )?
+    .i()
 }
 
 fn locale_list_tags(env: &mut Env<'_>, locales: &JObject<'_>) -> jni::errors::Result<String> {
