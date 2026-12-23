@@ -36,7 +36,7 @@ use crate::{
     run_store::{PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
     scene::{ImageDraw, RunDraw, SnapAnchor, TextDraw},
     scissor::{intersect_target_rects, target_rect_between},
-    shape_pipelines::{PipelineDemand, ShapePipelines},
+    shape_pipelines::{DemandedPaint, PipelineDemand, ShapePipelines},
     shared_shader::SharedShader,
 };
 
@@ -1125,7 +1125,7 @@ impl GpuRenderer {
                     )
                 };
                 if let Some(keys) = depth_keys.as_deref_mut() {
-                    keys.add(key(PassDepth::On));
+                    keys.add(DemandedPaint::of(key(PassDepth::On), segment));
                 }
                 key(depth)
             },
@@ -1165,7 +1165,7 @@ impl GpuRenderer {
             viewport.clip_viewport(),
         );
         for draw in run_draws {
-            pipelines.add(draw.key);
+            pipelines.add(draw.pipelines());
         }
         StoreRunBatch {
             tables,
@@ -1222,7 +1222,7 @@ impl GpuRenderer {
                     )
                 };
                 if let Some(keys) = depth_keys.as_deref_mut() {
-                    keys.add(key(PassDepth::On));
+                    keys.add(DemandedPaint::of(key(PassDepth::On), segment));
                 }
                 key(depth)
             },
