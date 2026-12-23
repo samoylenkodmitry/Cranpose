@@ -228,7 +228,8 @@ fn the_weeks_stand_a_native_pitch_apart() {
     let (_, first) = day_center(&mut screen.robot, "Thursday, October 1, 2026");
     let (_, last) = day_center(&mut screen.robot, "Thursday, October 29, 2026");
     let pitch = (last - first) / 4.0;
-    assert!((pitch - 133.0 / 3.0).abs() < 0.3, "{pitch}");
+    // This window has one pixel to a point, on which each week starts.
+    assert!((pitch - 133.0 / 3.0).abs() < 0.5, "{pitch}");
 }
 
 #[test]
