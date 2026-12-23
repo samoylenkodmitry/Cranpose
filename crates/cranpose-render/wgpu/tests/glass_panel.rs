@@ -27,7 +27,8 @@ const TILE: Rect = Rect {
     width: 280.0,
     height: 92.0,
 };
-const PANEL: [f32; 4] = [40.0, 100.0, 280.0, 200.0];
+const PANEL_TOP: usize = 100;
+const PANEL: [f32; 4] = [40.0, PANEL_TOP as f32, 280.0, 200.0];
 
 fn panel_glass(pane_blur_radius: f32) -> Glass {
     Glass::regular()
@@ -142,7 +143,7 @@ fn MovingPanel(ellipse_blend: f32, wobble: (f32, f32)) {
 // How much more blue than red the panel's centre column has `depth` dp below
 // its top edge.
 fn tint(frame: &CapturedFrame, depth: usize) -> i32 {
-    let (x, y) = (FRAME.0 as usize / 2, PANEL[1] as usize + depth);
+    let (x, y) = (FRAME.0 as usize / 2, PANEL_TOP + depth);
     let index = (y * FRAME.0 as usize + x) * 4;
     i32::from(frame.pixels[index + 2]) - i32::from(frame.pixels[index])
 }

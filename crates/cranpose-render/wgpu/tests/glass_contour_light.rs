@@ -60,19 +60,27 @@ fn the_light_of_a_rim_falls_with_the_cosine_of_the_angle_to_it() {
         shell.set_buffer_size(SIDE, SIDE);
         shell.update();
         let frame = shell.renderer().capture_frame(SIDE, SIDE).expect("capture");
-        for degrees in (0..=90).step_by(5) {
-            let angle = (degrees as f32).to_radians();
-            let reach = RADIUS - RIM / 2.0;
-            let x = SIDE as f32 / 2.0 + reach * angle.sin();
-            let y = SIDE as f32 / 2.0 - reach * angle.cos();
-            let pixel = frame.pixels[(y as usize * SIDE as usize + x as usize) * 4];
+        let (side, middle) = (SIDE as usize, SIDE as f32 / 2.0);
+        let mut checked = 0;
+        for (index, pixel) in frame.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let right = (index % side) as f32 + 0.5 - middle;
+            let up = middle - (index / side) as f32 - 0.5;
+            let in_rim = (right.hypot(up) - (RADIUS - RIM / 2.0)).abs() < 0.5;
+            if right < 0.0 || up < 0.0 || !in_rim {
+                continue;
+            }
+            let angle = right.atan2(up);
             let light = ((angle / spread).min(1.0) * std::f32::consts::FRAC_PI_2).cos();
             let expected = 255.0 * (0.5 + 0.5 * light);
             assert!(
-                (f32::from(pixel) - expected).abs() <= 3.0,
-                "{degrees} degrees off a light {spread_degrees} degrees wide: \
-                 {pixel} instead of {expected}"
+                (f32::from(pixel[0]) - expected).abs() <= 3.0,
+                "{} degrees off a light {spread_degrees} degrees wide: \
+                 {} instead of {expected}",
+                angle.to_degrees(),
+                pixel[0]
             );
+            checked += 1;
         }
+        assert!(checked > 60, "{checked} pixels of the rim were checked");
     }
 }
