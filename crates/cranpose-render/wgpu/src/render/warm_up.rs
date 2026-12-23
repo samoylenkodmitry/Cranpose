@@ -113,6 +113,10 @@ impl GpuRenderer {
             let effect_slots = self.effect_renderer.effect_pipeline_slots();
             self.pipelines.hold_effects_for_first_screen(effect_slots);
         }
+        // The first screen can find every shape pipeline built. A later screen
+        // with a shape of its own then draws that shape as triangles.
+        self.pipelines
+            .queue_mesh_on_lane(PassDepth::Off, CompileLane::WarmUp);
     }
 
     /// Queues the shader warm-ups requested since the last call, each at the
@@ -369,11 +373,12 @@ impl RendererPipelines {
     }
 
     #[cold]
-    fn queue_stand_in(&self, pipeline: &FixedPipeline, depth: PassDepth, create: FixedPipelineJob) {
-        let lane = match depth {
-            PassDepth::Off => CompileLane::StandIn,
-            PassDepth::On => CompileLane::Demanded,
-        };
+    fn queue_stand_in(
+        &self,
+        pipeline: &FixedPipeline,
+        lane: CompileLane,
+        create: FixedPipelineJob,
+    ) {
         #[cfg(not(target_arch = "wasm32"))]
         pipeline.queue(&self.compiler, lane, self.adapter_backend, create);
         #[cfg(target_arch = "wasm32")]
@@ -382,12 +387,17 @@ impl RendererPipelines {
 
     #[cold]
     pub(super) fn queue_mesh_stand_in(&self, depth: PassDepth) {
+        self.queue_mesh_on_lane(depth, stand_in_lane(depth));
+    }
+
+    #[cold]
+    fn queue_mesh_on_lane(&self, depth: PassDepth, lane: CompileLane) {
         if !self.supports_stand_in_queue() {
             return;
         }
         self.queue_stand_in(
             &self.mesh_pipelines[depth.index()],
-            depth,
+            lane,
             crate::mesh_fallback::mesh_pipeline_job(
                 &self.device,
                 self.pipeline_cache.clone(),
@@ -399,11 +409,7 @@ impl RendererPipelines {
 
     #[cold]
     pub(crate) fn queue_instant_stand_in(&self, depth: PassDepth, blend: InstantBlend) {
-        let lane = match depth {
-            PassDepth::Off => CompileLane::StandIn,
-            PassDepth::On => CompileLane::Demanded,
-        };
-        self.queue_instant_on_lane(depth, blend, lane);
+        self.queue_instant_on_lane(depth, blend, stand_in_lane(depth));
     }
 
     #[cold]
@@ -459,7 +465,8 @@ impl RendererPipelines {
                     .iter()
                     .any(|fixed| fixed.first_screen && drew(&fixed.entry))
         };
-        if unrecorded || (recorded_cold && records.shapes.iter().any(|shape| shape.first_screen)) {
+        let first_screen_draws_shapes = records.shapes.iter().any(|shape| shape.first_screen);
+        if !records.has_first_screen() || (recorded_cold && first_screen_draws_shapes) {
             self.queue_mesh_stand_in(PassDepth::Off);
         }
         if !records.has_first_screen() || !first_screen.uses_driver_cache() {
@@ -482,6 +489,13 @@ impl RendererPipelines {
                 );
             }
         }
+    }
+}
+
+fn stand_in_lane(depth: PassDepth) -> CompileLane {
+    match depth {
+        PassDepth::Off => CompileLane::StandIn,
+        PassDepth::On => CompileLane::Demanded,
     }
 }
 

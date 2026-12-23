@@ -7,6 +7,8 @@ pub enum CompileHoldPoint {
     Build,
     /// Inside the fold of a shader stage, which other builds may wait for.
     Fold,
+    /// Before the build of a shape pipeline.
+    Shape,
 }
 
 struct Gate {
@@ -37,12 +39,14 @@ impl Gate {
 
 static BUILDS: Gate = Gate::new();
 static FOLDS: Gate = Gate::new();
+static SHAPES: Gate = Gate::new();
 
 impl CompileHoldPoint {
     fn gate(self) -> &'static Gate {
         match self {
             Self::Build => &BUILDS,
             Self::Fold => &FOLDS,
+            Self::Shape => &SHAPES,
         }
     }
 
