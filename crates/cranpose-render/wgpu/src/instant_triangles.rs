@@ -111,6 +111,8 @@ mod pipelines {
         sync::{Arc, OnceLock},
     };
 
+    use cranpose_ui_graphics::framework_shaders::{INSTANT_WGSL_HASH, instant_wgsl};
+
     use super::{InstantBlend, InstantStandIn, InstantTexels};
     use crate::{
         fixed_pipeline::{FixedPipeline, FixedPipelineJob},
@@ -119,7 +121,7 @@ mod pipelines {
     };
 
     const INSTANT: ShaderCode =
-        ShaderCode::wgsl(|| Cow::Owned(cranpose_ui_graphics::framework_shaders::instant_wgsl()));
+        ShaderCode::static_wgsl(|| Cow::Owned(instant_wgsl()), INSTANT_WGSL_HASH);
 
     const INSTANT_PIPELINES: [&str; 6] = [
         "instant",

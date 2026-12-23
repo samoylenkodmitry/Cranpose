@@ -212,11 +212,11 @@ fn precompiled_fixed_core_stages_match_wgsl_and_avoid_wgsl_fallback() {
     );
 }
 
-// A first start queues the triangles of shapes and the instant pipeline of
-// texts ahead of its first frame. The device then compiles stages from the
-// build and parses no WGSL for them.
+// A first start queues the pipelines of glyphs, of the shapes' triangles and of
+// instant draws ahead of its first frame. The device compiles stages from the
+// build for all three and parses no WGSL.
 #[test]
-fn a_first_start_takes_both_stand_ins_from_the_build() {
+fn a_first_start_takes_its_first_pipelines_from_the_build() {
     let _guard = support::gpu_test_lock();
     let Ok(device) = support::device::HeadlessDevice::request(
         wgpu::Backends::all(),
@@ -238,8 +238,9 @@ fn a_first_start_takes_both_stand_ins_from_the_build() {
     let renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
     support::wait_for_background_compiler_idle();
     drop(renderer);
+    let loaded = fixed_precompiled_modules_created() - before;
     assert!(
-        fixed_precompiled_modules_created() >= before + 2,
-        "the stand-ins of shapes and of texts load a module of the build each"
+        loaded >= 3,
+        "glyphs, triangles and instant draws load a module of the build each: {loaded}"
     );
 }
