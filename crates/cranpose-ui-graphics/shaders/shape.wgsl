@@ -306,6 +306,20 @@ struct GradientSliceOutput {
     @location(5) ramp: vec3<f32>,
 }
 
+// `GradientSliceOutput` for a slice under a rounded clip, with the clip's
+// corner radius, 0 when the clip leaves the slice whole. A solid slice draws
+// through it too, its colour both stops.
+struct RoundedSliceOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) @interpolate(flat) edges: vec4<f32>,
+    @location(2) @interpolate(flat) bottom: vec4<f32>,
+    @location(3) @interpolate(flat) clip_rect: vec4<f32>,
+    @location(4) @interpolate(flat) color_end: vec4<f32>,
+    @location(5) ramp: vec3<f32>,
+    @location(6) @interpolate(flat) clip_radius: f32,
+}
+
 struct GradientFillOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_pos: vec4<f32>,
@@ -1210,10 +1224,43 @@ fn vs_record_gradient_slice(
     @builtin(instance_index) instance: u32,
     input: ShapeRecordInput,
 ) -> GradientSliceOutput {
-    let record = shape_record(input);
+    return gradient_slice_vertex(shape_record(input), vertex_idx, instance);
+}
+
+@vertex
+fn vs_record_rounded_slice(
+    @builtin(vertex_index) vertex_idx: u32,
+    @builtin(instance_index) instance: u32,
+    input: ShapeRecordInput,
+) -> RoundedSliceOutput {
+    let slice = gradient_slice_vertex(shape_record(input), vertex_idx, instance);
+    return RoundedSliceOutput(
+        slice.clip_position,
+        slice.color,
+        slice.edges,
+        slice.bottom,
+        slice.clip_rect,
+        slice.color_end,
+        slice.ramp,
+        slice_clip_radius(slice.edges, slice.bottom.xy, slice.clip_rect),
+    );
+}
+
+fn slice_clip_radius(edges: vec4<f32>, bottom: vec2<f32>, clip_rect: vec4<f32>) -> f32 {
+    let half_size = clip_rect.zw * 0.5;
+    let center = clip_rect.xy + half_size;
+    let first = vec2<f32>(edges.x, min(edges.z, edges.w)) - center;
+    let last = vec2<f32>(edges.y, max(bottom.x, bottom.y)) - center;
+    let reach = max(abs(first), abs(last)) + vec2<f32>(BAND_MARGIN);
+    let clipped = (placement.flags & PLACEMENT_CLIPPED) != 0u;
+    let cut = clipped & !clip_leaves_whole(reach, half_size, placement.clip_radius);
+    return select(0.0, placement.clip_radius, cut);
+}
+
+fn gradient_slice_vertex(record: ShapeRecord, vertex_idx: u32, instance: u32) -> GradientSliceOutput {
     let flat = flat_slice_vertex(record, vertex_idx, instance);
     let slice = flat.slice;
-    if ((record.flags & RECORD_VERTEX_GRADIENT) != 0u) {
+    if (SHAPE_DITHER & ((record.flags & RECORD_VERTEX_GRADIENT) != 0u)) {
         let ramp = vertex_gradient_ramp(
             record,
             slice_brush_rect(record),
@@ -1933,12 +1980,25 @@ fn shape_coverage_alpha(rect_pos: vec2<f32>, turned: bool) -> f32 {
     // The same coverage the blit's mask takes of a rounded clip.
     let half_size = frag.clip_rect.zw * 0.5;
     let local_pos = rect_pos - (frag.clip_rect.xy + half_size);
-    let dist = sdf_rounded_rect(local_pos, half_size, vec4<f32>(clip_radius));
-    let coverage = alpha * (1.0 - smoothstep(-0.5, 0.5, dist));
+    let coverage = alpha * clip_coverage(local_pos, half_size, clip_radius);
     if (coverage < 0.001) {
         discard;
     }
     return coverage;
+}
+
+// The share of the pixel at `local_pos` from the centre of a rounded clip
+// that the clip leaves.
+fn clip_coverage(local_pos: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
+    return 1.0 - smoothstep(-0.5, 0.5, sdf_rounded_rect(local_pos, half_size, vec4<f32>(radius)));
+}
+
+// Whether `clip_coverage` is 1 for every pixel at most `reach` from the
+// clip's centre: they lie in one of the two bands that its corners leave.
+fn clip_leaves_whole(reach: vec2<f32>, half_size: vec2<f32>, radius: f32) -> bool {
+    let inset = max(radius, 0.5);
+    return all(reach <= half_size - vec2<f32>(inset, 0.5))
+        | all(reach <= half_size - vec2<f32>(0.5, inset));
 }
 
 fn shape_record_coverage(rect_pos: vec2<f32>, turned: bool) -> f32 {
@@ -2139,13 +2199,38 @@ fn fs_slice(input: SliceOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(input.color.rgb, input.color.a * coverage);
 }
 
+fn slice_ramp_color(first: vec4<f32>, last: vec4<f32>, ramp: vec3<f32>) -> vec4<f32> {
+    let color = mix(first, last, clamp(ramp.z, 0.0, 1.0));
+    if (ramp.x > UNDITHERED * 0.5 && color.a > 0.0) {
+        let offset = gradient_dither(ramp.xy) * (1.0 / 255.0);
+        return vec4<f32>(clamp(color.rgb + vec3<f32>(offset), vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
+    }
+    return color;
+}
+
 @fragment
 fn fs_gradient_slice(input: GradientSliceOutput) -> @location(0) vec4<f32> {
     let coverage = slice_coverage(input.clip_position.xy, input.edges, input.bottom, input.clip_rect);
-    var color = mix(input.color, input.color_end, clamp(input.ramp.z, 0.0, 1.0));
-    if (input.ramp.x > UNDITHERED * 0.5 && color.a > 0.0) {
-        let offset = gradient_dither(input.ramp.xy) * (1.0 / 255.0);
-        color = vec4<f32>(clamp(color.rgb + vec3<f32>(offset), vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
+    let color = slice_ramp_color(input.color, input.color_end, input.ramp);
+    return vec4<f32>(color.rgb, color.a * coverage);
+}
+
+@fragment
+fn fs_rounded_slice(input: RoundedSliceOutput) -> @location(0) vec4<f32> {
+    var coverage = slice_coverage(input.clip_position.xy, input.edges, input.bottom, input.clip_rect);
+    if (input.clip_radius > 0.0) {
+        let half_size = input.clip_rect.zw * 0.5;
+        let local_pos = input.clip_position.xy + uniforms.viewport_offset - (input.clip_rect.xy + half_size);
+        if (!clip_leaves_whole(abs(local_pos), half_size, input.clip_radius)) {
+            coverage *= clip_coverage(local_pos, half_size, input.clip_radius);
+            if (coverage < 0.001) {
+                discard;
+            }
+        }
+    }
+    var color = input.color;
+    if (SHAPE_DITHER) {
+        color = slice_ramp_color(input.color, input.color_end, input.ramp);
     }
     return vec4<f32>(color.rgb, color.a * coverage);
 }
