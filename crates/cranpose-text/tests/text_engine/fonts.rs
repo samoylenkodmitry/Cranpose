@@ -21,12 +21,22 @@ pub(crate) const NOTO_SANS_LATIN: &str = "apps/esp32-demo/assets/NotoSans-Latin.
 pub(crate) const NOTO_SANS_MERGED: &str = "apps/desktop-demo/assets/NotoSansMerged.ttf";
 pub(crate) const ARABIC_VF: &str = "crates/cranpose-fonts/assets/NotoSansArabic-VF.ttf";
 pub(crate) const DEVANAGARI_VF: &str = "crates/cranpose-fonts/assets/NotoSansDevanagari-VF.ttf";
+pub(crate) const ARABIC: &str =
+    "crates/cranpose-render/common/tests/fixtures/localization/Arabic.ttf";
+pub(crate) const CAPRASIMO: &str = "apps/desktop-demo/assets/explainer/Caprasimo-Regular.ttf";
 pub(crate) const DEVANAGARI: &str =
     "crates/cranpose-render/common/tests/fixtures/localization/Devanagari.ttf";
 // Built by `scripts/fonts/make_test_contexts.py`: a contextual rule of each
 // kind, each taking wider alternates of the letters it reads.
 pub(crate) const TEST_CONTEXTS: &str = "crates/cranpose-text/tests/fonts/CranposeTestContexts.ttf";
+// Built by `scripts/fonts/make_test_deltas.py`: letters that draw one box and
+// widen it alike, each naming the points it moves in another way.
+pub(crate) const TEST_DELTAS: &str = "crates/cranpose-text/tests/fonts/CranposeTestDeltas.ttf";
 pub(crate) const TEST_KERNS: &str = "crates/cranpose-text/tests/fonts/CranposeTestKerns.ttf";
+// Built by `scripts/fonts/make_test_kern_table.py`: A and V, and T and o,
+// kern in a `kern` table, and the font has no GPOS table.
+pub(crate) const TEST_KERN_TABLE: &str =
+    "crates/cranpose-text/tests/fonts/CranposeTestKernTable.ttf";
 // Built by `scripts/fonts/make_test_space_kerns.py`: in Latin class pairs
 // move the space after T, V, W and Y and before A and L, in Cyrillic a pair
 // moves it before Te, and f and i, and a and a, join.

@@ -3,15 +3,14 @@ use std::{
     sync::{Arc, mpsc},
 };
 
-use cranpose_app_shell::{
-    AppShell, Key, KeyEventType, Modifiers, PointerSource, RuntimeLeakDebugStats,
-};
+use cranpose_app_shell::{AppShell, KeyEventType, Modifiers, PointerSource, RuntimeLeakDebugStats};
 use cranpose_core::collections::map::HashMap;
 use cranpose_render_common::{RenderScene, Renderer};
 #[cfg(feature = "renderer-wgpu")]
 use cranpose_render_wgpu::{DebugCpuAllocationStats, RenderStatsSnapshot};
 use cranpose_ui::{PointerButton, SemanticsAction, SemanticsNode, SemanticsRole};
 
+pub(crate) mod key_name;
 #[cfg(feature = "renderer-wgpu")]
 mod presentation_info;
 #[cfg(feature = "renderer-wgpu")]
@@ -670,7 +669,7 @@ impl Robot {
     /// - Letters: "a" to "z"
     /// - Navigation: "Up", "Down", "Left", "Right", "Home", "End"
     /// - Editing: "Return" (Enter), "BackSpace", "Delete"
-    /// - Other: "Tab", "Escape", "space"
+    /// - Other: "Tab", "Escape", "space", "F1" to "F24"
     ///
     /// # Example
     /// ```text
@@ -1422,89 +1421,6 @@ pub(crate) fn robot_wait_for_idle_animation_loop_only(
         && !waiting_for_present
         && idle_iterations > 0
         && idle_structure_clean_frames > 0
-}
-
-/// The keys [`Robot::send_key`] names that are not a lowercase letter, with
-/// the text each types.
-const NAMED_KEYS: [(&str, Key, &str); 12] = [
-    ("Up", Key::DirectionUp, ""),
-    ("Down", Key::DirectionDown, ""),
-    ("Left", Key::DirectionLeft, ""),
-    ("Right", Key::DirectionRight, ""),
-    ("Home", Key::MoveHome, ""),
-    ("End", Key::MoveEnd, ""),
-    ("Return", Key::Enter, "\n"),
-    ("BackSpace", Key::Backspace, ""),
-    ("Delete", Key::Delete, ""),
-    ("Tab", Key::Tab, "\t"),
-    ("Escape", Key::Escape, ""),
-    ("space", Key::Spacebar, " "),
-];
-
-/// The key event a robot sends for `key`: its press, or its release.
-pub(crate) fn robot_key_event(
-    key: &str,
-    modifiers: Modifiers,
-    event_type: KeyEventType,
-) -> cranpose_app_shell::KeyEvent {
-    let (key_code, text) = robot_key_code_and_text(key);
-    cranpose_app_shell::KeyEvent::new(key_code, text, modifiers, event_type)
-}
-
-fn robot_key_code_and_text(key: &str) -> (Key, String) {
-    if let Some((_, code, text)) = NAMED_KEYS.iter().find(|(name, ..)| *name == key) {
-        return (*code, (*text).to_owned());
-    }
-    let mut chars = key.chars();
-    match (chars.next(), chars.next()) {
-        (Some(letter), None) if letter.is_ascii_lowercase() => {
-            (char_to_key_code(letter), key.to_owned())
-        }
-        _ => (Key::Unknown, String::new()),
-    }
-}
-
-pub(crate) fn char_to_key_code(ch: char) -> Key {
-    match ch.to_ascii_lowercase() {
-        'a' => Key::A,
-        'b' => Key::B,
-        'c' => Key::C,
-        'd' => Key::D,
-        'e' => Key::E,
-        'f' => Key::F,
-        'g' => Key::G,
-        'h' => Key::H,
-        'i' => Key::I,
-        'j' => Key::J,
-        'k' => Key::K,
-        'l' => Key::L,
-        'm' => Key::M,
-        'n' => Key::N,
-        'o' => Key::O,
-        'p' => Key::P,
-        'q' => Key::Q,
-        'r' => Key::R,
-        's' => Key::S,
-        't' => Key::T,
-        'u' => Key::U,
-        'v' => Key::V,
-        'w' => Key::W,
-        'x' => Key::X,
-        'y' => Key::Y,
-        'z' => Key::Z,
-        '0' => Key::Zero,
-        '1' => Key::One,
-        '2' => Key::Two,
-        '3' => Key::Three,
-        '4' => Key::Four,
-        '5' => Key::Five,
-        '6' => Key::Six,
-        '7' => Key::Seven,
-        '8' => Key::Eight,
-        '9' => Key::Nine,
-        ' ' => Key::Spacebar,
-        _ => Key::Unknown,
-    }
 }
 
 pub(crate) fn extract_semantics<R>(app: &mut AppShell<R>) -> Vec<SemanticElement>

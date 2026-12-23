@@ -319,6 +319,7 @@ impl LayoutCells {
     // of `context`. Until its parent places it again the pass counts the
     // node unplaced, and the pass names it to the scene phase if it ends
     // that way.
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn clear_placed(&self, node_id: Option<NodeId>, context: &AppContext) {
         let current = self.state.get();
         if (current & STATE_PLACED_BIT) == 0 {

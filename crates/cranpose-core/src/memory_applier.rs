@@ -662,6 +662,11 @@ impl MemoryApplier {
         self.state.stable_index.slot(id)
     }
 
+    #[inline]
+    pub(crate) fn resolve_node_index_with_generation(&self, id: NodeId) -> Option<(usize, u32)> {
+        self.state.stable_index.slot_and_generation(id)
+    }
+
     fn contains_node_id(&self, id: NodeId) -> bool {
         self.resolve_node_index(id).is_some() || self.high_id_node(id).is_ok()
     }
@@ -714,6 +719,13 @@ impl MemoryApplier {
         self.state.slots.get(physical_id).copied()
     }
 
+    #[inline]
+    fn dense_slot_with_generation(&self, id: NodeId) -> Option<(DenseSlot, u32)> {
+        let (physical_id, generation) = self.resolve_node_index_with_generation(id)?;
+        let slot = *self.state.slots.get(physical_id)?;
+        Some((slot, generation))
+    }
+
     /// Borrows a live node without requiring exclusive access to the tree.
     /// Returns [`NodeError::Missing`] when `id` does not name a live node.
     #[inline]
@@ -726,6 +738,33 @@ impl MemoryApplier {
                 .ok_or(NodeError::Missing { id });
         }
         self.high_id_node(id)
+    }
+
+    /// Returns the stable-id generation of the live node `id`, or `None` when `id` does not name
+    /// a live node.
+    #[inline]
+    pub fn live_node_generation(&self, id: NodeId) -> Option<u32> {
+        if let Some((_, generation)) = self.resolve_node_index_with_generation(id) {
+            return Some(generation);
+        }
+        self.high_id_node_with_generation(id)
+            .ok()
+            .map(|(_, generation)| generation)
+    }
+
+    /// Borrows a live node together with its stable-id generation without requiring exclusive
+    /// access to the tree. Returns [`NodeError::Missing`] when `id` does not name a live node.
+    #[inline]
+    pub fn node_ref_with_generation(&self, id: NodeId) -> Result<(&dyn Node, u32), NodeError> {
+        if let Some((slot, generation)) = self.dense_slot_with_generation(id) {
+            return self
+                .state
+                .slabs
+                .node_ref(slot)
+                .map(|node| (node, generation))
+                .ok_or(NodeError::Missing { id });
+        }
+        self.high_id_node_with_generation(id)
     }
 
     // The parent of the node at `place`, `None` for a root or a node that
@@ -746,6 +785,19 @@ impl MemoryApplier {
             .high_ids
             .get(&id)
             .and_then(|slot| slot.node.as_deref())
+            .ok_or(NodeError::Missing { id })
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn high_id_node_with_generation(
+        &self,
+        id: NodeId,
+    ) -> Result<(&dyn Node, u32), NodeError> {
+        self.state
+            .high_ids
+            .get(&id)
+            .and_then(|slot| slot.node.as_deref().map(|node| (node, slot.generation)))
             .ok_or(NodeError::Missing { id })
     }
 

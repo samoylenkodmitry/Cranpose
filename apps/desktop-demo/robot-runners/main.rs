@@ -6,6 +6,7 @@
 
 use std::process::{ExitCode, Termination};
 
+mod drag_pad;
 mod explainer_robot;
 mod external_x11_frame_telemetry;
 mod glass_backdrop_scroll_helpers;
@@ -33,6 +34,8 @@ mod robot_pixels;
 mod robot_shot;
 mod robot_tab_fixture;
 mod scroll_stability_external_helpers;
+#[cfg_attr(target_os = "windows", path = "windows_pointer.rs")]
+mod system_pointer;
 mod text_fixture_style;
 mod text_input_robot_helpers;
 mod text_showcase_external_helpers;
@@ -78,6 +81,7 @@ runners! {
     robot_documentation_links,
     robot_double_click,
     robot_drag_over_focus_loss,
+    robot_drag_over_new_window,
     robot_drag_selection,
     robot_explainer_paint,
     robot_explainer_lamp,
@@ -159,6 +163,7 @@ runners! {
     robot_liquid_on_white_click_cheatsheet,
     robot_liquid_on_white_click_hold_cheatsheet,
     robot_liquid_on_white_touched_up_cheatsheet,
+    robot_liquid_reference_shots,
     robot_liquid_round_glass_edge_refraction,
     robot_liquid_scroll_exact_external_contract,
     robot_liquid_segmented_cheatsheet,
@@ -199,6 +204,7 @@ runners! {
     robot_presented_window_geometry,
     robot_presented_window_hidpi_geometry,
     robot_presented_window_redraw,
+    robot_press_during_slow_frame,
     robot_present_thread_moves,
     robot_pressed_state,
     robot_process_start,
@@ -219,6 +225,7 @@ runners! {
     robot_renderer_pixel_precision,
     robot_request_exit,
     robot_window_resize,
+    robot_window_opens_on_top,
     robot_window_release,
     robot_backrooms_walk,
     robot_room_walk,
@@ -240,6 +247,7 @@ runners! {
     robot_shader_rect,
     robot_shader_rect_external_animation,
     robot_shadow_fields,
+    robot_shortcut_over_own_window,
     robot_subcompose_invalidation,
     robot_subcompose_lazy,
     robot_subcompose_loop_disposal,

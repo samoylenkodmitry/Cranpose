@@ -391,7 +391,18 @@ robot_private_display_available() {
 # each other's input and screenshot each other's windows.
 robot_example_needs_real_window() {
     case "$1" in
-        robot_controls_after_room|robot_present_thread_moves|robot_glass_backdrop_scroll_stability|robot_hacker_news_scroll_exact_external_contract|robot_leetcodedaily_full_layout_scroll_stability|robot_liquid_*_cheatsheet|robot_liquid_scroll_exact_external_contract|robot_markdown_default_visual_contract|robot_markdown_scroll_exact_external_contract|robot_presented_window_geometry|robot_presented_window_hidpi_geometry|robot_presented_window_redraw|robot_renderer_micro_contract|robot_regression_shader_visual_contract|robot_window_resize|robot_shader_external_x11_drag|robot_shader_rect_external_animation|robot_tab_walk_text_visual_contract|robot_text_scroll_exact_external_contract|robot_text_strikeout_presented|robot_underline_screenshot|robot_wsz_native_window_geometry)
+        robot_controls_after_room|robot_present_thread_moves|robot_glass_backdrop_scroll_stability|robot_hacker_news_scroll_exact_external_contract|robot_leetcodedaily_full_layout_scroll_stability|robot_liquid_*_cheatsheet|robot_liquid_scroll_exact_external_contract|robot_markdown_default_visual_contract|robot_markdown_scroll_exact_external_contract|robot_presented_window_geometry|robot_presented_window_hidpi_geometry|robot_presented_window_redraw|robot_renderer_micro_contract|robot_regression_shader_visual_contract|robot_window_resize|robot_shader_external_x11_drag|robot_shader_rect_external_animation|robot_shortcut_over_own_window|robot_tab_walk_text_visual_contract|robot_text_scroll_exact_external_contract|robot_text_strikeout_presented|robot_underline_screenshot|robot_drag_over_focus_loss|robot_drag_over_new_window|robot_press_during_slow_frame|robot_window_opens_on_top|robot_wsz_native_window_geometry)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# Whether an example checks what a window manager does with its windows. Such
+# an example gets one on a display server of its own.
+robot_example_needs_window_manager() {
+    case "$1" in
+        robot_drag_over_new_window|robot_window_opens_on_top)
             return 0
             ;;
     esac
@@ -433,11 +444,17 @@ robot_capability_skip_reason() {
 
     if ! command -v xdotool >/dev/null 2>&1; then
         case "$example" in
-            robot_counter_button_release_external_visual|robot_drag_over_focus_loss|robot_glass_backdrop_scroll_stability|robot_hacker_news_scroll_exact_external_contract|robot_leetcodedaily_full_layout_scroll_stability|robot_liquid_scroll_exact_external_contract|robot_liquid_*_cheatsheet|robot_markdown_default_visual_contract|robot_markdown_full_demo_code_block_visual_contract|robot_markdown_scroll_exact_external_contract|robot_presented_window_geometry|robot_presented_window_hidpi_geometry|robot_presented_window_redraw|robot_regression_hn_markdown_visual_contract|robot_regression_layout_jitter_contract|robot_regression_shader_visual_contract|robot_renderer_micro_contract|robot_shader_external_x11_drag|robot_shader_full_demo_external_perf|robot_shader_rect_external_animation|robot_tab_walk_text_visual_contract|robot_text_indent_scroll_stability|robot_text_scroll_exact_external_contract|robot_text_strikeout_presented|robot_underline_screenshot|robot_wsz_native_window_geometry)
+            robot_counter_button_release_external_visual|robot_drag_over_focus_loss|robot_glass_backdrop_scroll_stability|robot_hacker_news_scroll_exact_external_contract|robot_leetcodedaily_full_layout_scroll_stability|robot_liquid_scroll_exact_external_contract|robot_liquid_*_cheatsheet|robot_markdown_default_visual_contract|robot_markdown_full_demo_code_block_visual_contract|robot_markdown_scroll_exact_external_contract|robot_presented_window_geometry|robot_press_during_slow_frame|robot_presented_window_hidpi_geometry|robot_presented_window_redraw|robot_regression_hn_markdown_visual_contract|robot_regression_layout_jitter_contract|robot_regression_shader_visual_contract|robot_renderer_micro_contract|robot_shader_external_x11_drag|robot_shader_full_demo_external_perf|robot_shader_rect_external_animation|robot_shortcut_over_own_window|robot_tab_walk_text_visual_contract|robot_text_indent_scroll_stability|robot_text_scroll_exact_external_contract|robot_text_strikeout_presented|robot_underline_screenshot|robot_window_opens_on_top|robot_wsz_native_window_geometry)
                 echo "requires an X11 session and xdotool"
                 return 0
                 ;;
         esac
+    fi
+
+    if robot_example_needs_window_manager "$example" \
+        && ! { robot_private_display_available && command -v xfwm4 >/dev/null 2>&1; }; then
+        echo "requires a private display and xfwm4"
+        return 0
     fi
 
     if ! robot_display_can_present; then
@@ -1034,9 +1051,12 @@ run_test() {
         # beside its neighbours; inside the timeout, so that killing the
         # example takes the server with it.
         local launch=("$ROBOT_BIN" "$example")
+        if robot_example_needs_window_manager "$example"; then
+            launch=(dbus-run-session -- "$SCRIPT_DIR/scripts/ci/with_window_manager.sh" "${launch[@]}")
+        fi
         if robot_private_display_available && robot_example_needs_real_window "$example"; then
             launch=("$SCRIPT_DIR/scripts/ci/with_private_display.sh" \
-                "$ROBOT_PRIVATE_DISPLAY_SCREEN" "$ROBOT_BIN" "$example")
+                "$ROBOT_PRIVATE_DISPLAY_SCREEN" "${launch[@]}")
         fi
 
         if command -v timeout >/dev/null 2>&1; then
@@ -1125,6 +1145,7 @@ export -f run_test
 export -f robot_process_env
 export -f run_with_portable_timeout
 export -f robot_example_needs_real_window
+export -f robot_example_needs_window_manager
 export -f robot_private_display_available
 export SCRIPT_DIR
 export ROBOT_COMMON_SH="$SCRIPT_DIR/scripts/dev_build_common.sh"
