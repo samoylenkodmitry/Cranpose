@@ -3,13 +3,14 @@
 
 use std::rc::Rc;
 
-use cranpose_core::{Applier, MemoryApplier, NodeError, NodeId};
+use cranpose_core::{MemoryApplier, NodeError, NodeId};
 
-use super::{MeasuredNode, live_layout_node::read_live_layout_node};
+use super::{
+    MeasuredNode,
+    live_layout_node::{LiveLayoutNode, live_layout_node},
+};
 use crate::{
-    modifier::Point,
-    subcompose_layout::SubcomposeLayoutNode,
-    widgets::nodes::{LayoutNode, LayoutParts},
+    modifier::Point, subcompose_layout::SubcomposeLayoutNode, widgets::nodes::LayoutParts,
 };
 
 // A layout node lists its children in its records; a subcompose node lists
@@ -21,29 +22,21 @@ pub(super) enum PlacedChildren {
 }
 
 impl PlacedChildren {
-    pub(super) fn of(applier: &mut MemoryApplier, node_id: NodeId) -> Self {
-        let Ok(node) = applier.get_mut(node_id) else {
-            return Self::Leaf;
-        };
-        let any = node.as_any_mut();
-        if let Some(layout) = any.downcast_ref::<LayoutNode>() {
-            return Self::Layout(Rc::clone(layout.layout_parts()));
+    pub(super) fn of(applier: &MemoryApplier, node_id: NodeId) -> Self {
+        match live_layout_node(applier, node_id) {
+            Some(LiveLayoutNode::Layout(layout)) => Self::Layout(Rc::clone(layout.layout_parts())),
+            Some(LiveLayoutNode::Subcompose(_)) => Self::Subcompose(node_id),
+            None => Self::Leaf,
         }
-        if any.downcast_ref::<SubcomposeLayoutNode>().is_some() {
-            return Self::Subcompose(node_id);
-        }
-        Self::Leaf
     }
 
     // How many children the list holds, placed or not.
-    pub(super) fn len(&self, applier: &mut MemoryApplier) -> usize {
+    pub(super) fn len(&self, applier: &MemoryApplier) -> usize {
         match self {
             Self::Layout(parts) => parts.runtime_state().borrow().child_states().len(),
             Self::Subcompose(node_id) => applier
-                .with_node::<SubcomposeLayoutNode, _>(*node_id, |node| {
-                    node.with_active_children(<[NodeId]>::len)
-                })
-                .unwrap_or_default(),
+                .typed_ref::<SubcomposeLayoutNode>(*node_id)
+                .map_or_default(|node| node.with_active_children(<[NodeId]>::len)),
             Self::Leaf => 0,
         }
     }
@@ -54,29 +47,22 @@ impl PlacedChildren {
     // reads as placed at the origin. `None` past the last child.
     pub(super) fn get(
         &self,
-        applier: &mut MemoryApplier,
+        applier: &MemoryApplier,
         index: usize,
-    ) -> Result<Option<(NodeId, Option<Point>)>, NodeError> {
+    ) -> Option<(NodeId, Option<Point>)> {
         match self {
-            Self::Layout(parts) => Ok(Self::listed(parts, index)),
+            Self::Layout(parts) => Self::listed(parts, index),
             Self::Subcompose(node_id) => {
-                let found = applier
-                    .with_node::<SubcomposeLayoutNode, _>(*node_id, |node| {
-                        let child =
-                            node.with_active_children(|children| children.get(index).copied())?;
-                        Some((child, node.layout_parts().layout_state().content_offset()))
-                    })
-                    .ok()
-                    .flatten();
-                let Some((child, parent_content_offset)) = found else {
-                    return Ok(None);
-                };
-                let kept = read_live_layout_node(applier, child, |node| {
-                    node.in_parent(parent_content_offset)
-                })?;
-                Ok(Some((child, Some(kept.flatten().unwrap_or_default()))))
+                let subcompose = applier.typed_ref::<SubcomposeLayoutNode>(*node_id)?;
+                let child =
+                    subcompose.with_active_children(|children| children.get(index).copied())?;
+                let parent_content_offset =
+                    subcompose.layout_parts().layout_state().content_offset();
+                let kept = live_layout_node(applier, child)
+                    .and_then(|node| node.in_parent(parent_content_offset));
+                Some((child, Some(kept.unwrap_or_default())))
             }
-            Self::Leaf => Ok(None),
+            Self::Leaf => None,
         }
     }
 
@@ -106,16 +92,13 @@ impl PlacedChildren {
         mut visit: impl FnMut(&mut MemoryApplier, NodeId, Point, &MeasuredNode) -> Result<(), NodeError>,
     ) -> Result<(), NodeError> {
         let mut index = 0;
-        while let Some((child, offset)) = self.get(applier, index)? {
+        while let Some((child, offset)) = self.get(applier, index) {
             index += 1;
             let Some(offset) = offset else {
                 continue;
             };
             let held =
-                read_live_layout_node(applier, child, |node| node.parts().held_measurement())
-                    .ok()
-                    .flatten()
-                    .flatten();
+                live_layout_node(applier, child).and_then(|node| node.parts().held_measurement());
             match held {
                 Some(held) => visit(applier, child, offset, &held)?,
                 None => visit(applier, child, offset, &MeasuredNode::default())?,

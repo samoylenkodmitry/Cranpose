@@ -29,7 +29,7 @@ mod placements;
 use layout_child_frame::PlacedZIndexChange;
 pub(super) use layout_child_frame::{ChildPass, LayoutChildFrame};
 pub(super) use parent_data::DeferredParentDataDrop;
-use parent_data::{insert_parent_data_entry, remove_parent_data_entry, replace_parent_data_entry};
+use parent_data::{ParentDataWrite, write_parent_data_entry};
 pub(super) use placements::{index_placements, inherited_alignment_lines, placement_for_child};
 
 pub(super) struct LayoutChildBinding<'a> {
@@ -364,7 +364,7 @@ impl LayoutChildMeasureState {
     #[inline]
     fn insert_fresh_parent_data(&self, data: SharedParentData) {
         self.set_flag(FLAG_HAS_PARENT_DATA, true);
-        insert_parent_data_entry(self.table_key(), data);
+        let _ = write_parent_data_entry(self.table_key(), ParentDataWrite::Insert(data));
     }
 
     #[inline]
@@ -373,10 +373,9 @@ impl LayoutChildMeasureState {
             let key = self.table_key();
             if !self.flag(FLAG_HAS_PARENT_DATA) {
                 self.set_flag(FLAG_HAS_PARENT_DATA, true);
-                insert_parent_data_entry(key, data);
-                return None;
+                return write_parent_data_entry(key, ParentDataWrite::Insert(data));
             }
-            replace_parent_data_entry(key, data)
+            write_parent_data_entry(key, ParentDataWrite::Replace(data))
         } else {
             self.clear_parent_data()
         }
@@ -386,7 +385,7 @@ impl LayoutChildMeasureState {
     fn clear_parent_data(&self) -> Option<SharedParentData> {
         if self.flag(FLAG_HAS_PARENT_DATA) {
             self.set_flag(FLAG_HAS_PARENT_DATA, false);
-            remove_parent_data_entry(self.table_key())
+            write_parent_data_entry(self.table_key(), ParentDataWrite::Remove)
         } else {
             None
         }
@@ -416,7 +415,7 @@ impl LayoutChildMeasureState {
         drop(self.release_taking_parent_data());
     }
 
-    #[inline]
+    #[inline(never)]
     fn release_taking_parent_data(&self) -> Option<SharedParentData> {
         self.note_z_index(None, false);
         let removed = self.clear_parent_data();
@@ -432,6 +431,10 @@ impl LayoutChildMeasureState {
     // Takes the record from its parent, as its node leaves the tree, and
     // makes it the record of a node no parent bound yet.
     pub(crate) fn start_over(&self) {
+        if self.revision_and_flags.get() == FLAG_FORCE_REMEASURE {
+            self.node_id.set(None);
+            return;
+        }
         self.release();
         self.node_id.set(None);
         self.revision_and_flags.set(FLAG_FORCE_REMEASURE);
@@ -862,21 +865,15 @@ impl LayoutChildren {
         dropped_data: &mut DeferredParentDataDrop,
     ) {
         if len < list.len() {
-            Self::release_from(this, list, len, dropped_data);
+            Self::release_from(this, list, len, Some(dropped_data));
         }
     }
 
-    #[inline(never)]
+    #[inline]
     fn release_all(this: &Rc<Self>, list: &mut SmallVec<[Rc<LayoutParts>; 2]>) {
-        if list.is_empty() {
-            return;
+        if !list.is_empty() {
+            Self::release_from(this, list, 0, None);
         }
-        for child in list.iter() {
-            if child.record().is_of(this) {
-                child.record().release();
-            }
-        }
-        list.clear();
     }
 
     // Lets go of the children from `len` on: each record this node still
@@ -886,13 +883,17 @@ impl LayoutChildren {
         this: &Rc<Self>,
         list: &mut SmallVec<[Rc<LayoutParts>; 2]>,
         len: usize,
-        dropped_data: &mut DeferredParentDataDrop,
+        mut dropped_data: Option<&mut DeferredParentDataDrop>,
     ) {
         for child in &list[len..] {
             if child.record().is_of(this)
                 && let Some(old) = child.record().release_taking_parent_data()
             {
-                dropped_data.defer(old);
+                if let Some(deferred) = dropped_data.as_deref_mut() {
+                    deferred.defer(old);
+                } else {
+                    drop(old);
+                }
             }
         }
         list.truncate(len);

@@ -37,6 +37,7 @@ env:
   GIT_CONFIG_VALUE_0: "false"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS: "300"
 
 jobs:
   # The release web demo in Chromium and Firefox on Linux. The Chromium

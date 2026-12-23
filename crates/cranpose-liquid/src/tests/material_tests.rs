@@ -56,6 +56,33 @@ fn pane_tint_preserves_the_sharp_source_at_every_percentage() {
     }
 }
 
+#[test]
+fn a_pane_blurs_its_transmitted_image_only_when_asked() {
+    let pane = |radius| {
+        Glass::regular()
+            .adaptive_frost(Color::BLACK, 0.0)
+            .tint_amount(GlassTintAmount::from_percent(50.0).expect("valid percentage"))
+            .pane_blur_radius(56.0)
+            .pane_image_blur_radius(radius)
+            .backdrop_effect(&light_colors(), 3.0, GlassDynamics::default())
+    };
+    assert!(matches!(pane(0.0), RenderEffect::Shader { .. }));
+    let RenderEffect::Chain { first, second } = pane(12.0) else {
+        panic!("the image of the pane is blurred before the glass");
+    };
+    let RenderEffect::Blur { radius_x, .. } = first.as_ref() else {
+        panic!("the image of the pane is blurred before the glass");
+    };
+    assert_eq!(*radius_x, 36.0);
+    let RenderEffect::Shader { shader } = second.as_ref() else {
+        panic!("the glass follows the blur");
+    };
+    assert_eq!(
+        shader.substrates(),
+        &[cranpose_ui_graphics::SubstrateSpec::Blur { radius_px: 168.0 }]
+    );
+}
+
 fn light_colors() -> LiquidColors {
     LiquidColors::light(Color::from_rgb_u8(0, 122, 255))
 }
