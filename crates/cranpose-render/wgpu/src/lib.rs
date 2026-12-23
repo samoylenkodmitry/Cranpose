@@ -15,6 +15,8 @@ mod anv_fast_clear;
 mod anv_hal;
 mod apple_pool;
 mod arc_trig_fill;
+#[cfg(not(target_arch = "wasm32"))]
+mod cache_folder;
 mod capture_hash;
 mod captured_frame;
 mod collect;
