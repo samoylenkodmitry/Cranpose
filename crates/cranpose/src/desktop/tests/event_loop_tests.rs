@@ -327,10 +327,9 @@ use super::{
     physical_surface_local_pointer, physical_surface_origin_from_outer,
     physical_surface_rect_contains_pointer, press_belongs_here, press_to_hand_over,
     primary_declaration_host_needs_direct_update, primary_launch_requires_initial_redraw,
-    primary_pointer_gesture_poll_action, primary_pointer_move_should_recover_press,
-    primary_surface_redraw_drives_app, primary_viewport_for_surface_size,
-    primary_window_should_show, recovered_native_window_drag_start_pointer,
-    should_chain_no_vsync_redraw, surface_reconfigure_requires_redraw,
+    primary_pointer_gesture_poll_action, primary_surface_redraw_drives_app,
+    primary_viewport_for_surface_size, primary_window_should_show, should_chain_no_vsync_redraw,
+    surface_reconfigure_requires_redraw,
 };
 use crate::app_launcher::AppSettings;
 
@@ -794,24 +793,6 @@ fn native_window_polling_drag_target_does_not_accumulate_window_manager_lag() {
 }
 
 #[test]
-fn recovered_native_window_drag_prefers_delivered_event_pointer() {
-    let event_pointer = PhysicalPosition::new(100.0, 50.0);
-    let global_pointer = NativeWindowPointerState {
-        position: PhysicalPosition::new(112.0, 57.0),
-        primary_down: true,
-    };
-
-    assert_eq!(
-        recovered_native_window_drag_start_pointer(Some(event_pointer), Some(global_pointer)),
-        Some(event_pointer)
-    );
-    assert_eq!(
-        recovered_native_window_drag_start_pointer(None, Some(global_pointer)),
-        Some(global_pointer.position)
-    );
-}
-
-#[test]
 fn a_new_window_takes_over_a_held_press_when_the_node_that_took_it_moved_there() {
     let down = NativeWindowPointerState {
         position: PhysicalPosition::new(40.0, 30.0),
@@ -1050,48 +1031,6 @@ fn a_handed_press_relays_only_the_holders_events() {
         "the taker gets no events of its own to relay"
     );
     assert_eq!(handed.taker_for(WinitWindowId::from_raw(3)), None);
-}
-
-#[test]
-fn primary_pointer_move_recovers_missed_x11_press_once() {
-    let global_pointer = Some(NativeWindowPointerState {
-        position: PhysicalPosition::new(112.0, 57.0),
-        primary_down: true,
-    });
-
-    assert!(primary_pointer_move_should_recover_press(
-        false,
-        false,
-        global_pointer,
-        true
-    ));
-    assert!(!primary_pointer_move_should_recover_press(
-        true,
-        false,
-        global_pointer,
-        true
-    ));
-    assert!(!primary_pointer_move_should_recover_press(
-        false,
-        true,
-        global_pointer,
-        true
-    ));
-    assert!(!primary_pointer_move_should_recover_press(
-        false,
-        false,
-        global_pointer,
-        false
-    ));
-    assert!(!primary_pointer_move_should_recover_press(
-        false,
-        false,
-        Some(NativeWindowPointerState {
-            position: PhysicalPosition::new(112.0, 57.0),
-            primary_down: false,
-        }),
-        true
-    ));
 }
 
 #[test]

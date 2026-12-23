@@ -191,7 +191,7 @@ enum Driver {
 }
 
 impl Driver {
-    fn step(&self, shell: &mut AppShell<GraphRenderer>) {
+    fn step<const WARMUP: bool>(&self, shell: &mut AppShell<GraphRenderer>) {
         match self {
             Self::Lazy {
                 state: handle,
@@ -202,15 +202,15 @@ impl Driver {
                     .app_context()
                     .enter(|| state.dispatch_scroll_delta(*scroll_delta));
                 assert!(consumed.abs() > 0.0, "lazy scroll frame must advance");
-                shell.update();
+                update_shell::<WARMUP>(shell);
                 while shell.run_idle_prefetch(None, |_| false) {}
             }
             Self::Flip(handle) => {
                 let side = handle.get().expect("flip state captured");
                 shell.app_context().enter(|| side.set(!side.get()));
-                shell.update();
+                update_shell::<WARMUP>(shell);
             }
-            Self::Step(handle) => step_once(shell, handle),
+            Self::Step(handle) => step_once::<WARMUP>(shell, handle),
             Self::IdleAfterSteps {
                 step,
                 nested,
@@ -218,22 +218,22 @@ impl Driver {
             } => match steps_left.get() {
                 0 => {
                     for _ in 0..IDLE_UPDATES {
-                        shell.update();
+                        update_shell::<WARMUP>(shell);
                     }
                 }
                 left => {
                     steps_left.set(left - 1);
-                    step_once(shell, if left > NESTED_STEPS { step } else { nested });
+                    step_once::<WARMUP>(shell, if left > NESTED_STEPS { step } else { nested });
                 }
             },
         }
     }
 }
 
-fn step_once(shell: &mut AppShell<GraphRenderer>, handle: &Cell<Option<MutableState<usize>>>) {
+fn step_once<const WARMUP: bool>(shell: &mut AppShell<GraphRenderer>, handle: &StepHandle) {
     let step = handle.get().expect("step state captured");
     shell.app_context().enter(|| step.set(step.get() + 1));
-    shell.update();
+    update_shell::<WARMUP>(shell);
 }
 
 #[composable]
@@ -741,10 +741,25 @@ fn start_stepped_shell(
     (shell, driver)
 }
 
+type StepHandle = Cell<Option<MutableState<usize>>>;
+
+// Past AppShell's 500 ms rest-before-trim window so warm-up quiet updates
+// always finish resting before counted frames start, regardless of wall time.
+const WARMUP_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[inline]
+fn update_shell<const WARMUP: bool>(shell: &mut AppShell<GraphRenderer>) {
+    if WARMUP {
+        shell.update_after_frame_interval(WARMUP_FRAME_INTERVAL);
+    } else {
+        shell.update();
+    }
+}
+
 #[inline(never)]
 fn steady_frames(shell: &mut AppShell<GraphRenderer>, driver: &Driver, frames: usize) {
     for _ in 0..frames {
-        driver.step(shell);
+        driver.step::<false>(shell);
     }
 }
 
@@ -757,7 +772,7 @@ fn run_case(case: BenchCase, config: &Config) {
     } = start_region.change();
 
     for _ in 0..config.warmup {
-        driver.step(&mut shell);
+        driver.step::<true>(&mut shell);
     }
 
     let steady_region = LedgerRegion::new();

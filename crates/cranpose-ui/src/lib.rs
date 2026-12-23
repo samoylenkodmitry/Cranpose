@@ -234,8 +234,8 @@ pub use modal::{
 #[doc(hidden)]
 pub use modifier::{__ConstModifier, __kept_modifier, __modifier_inspector_enabled};
 pub use modifier::{
-    BlendMode, Brush, Color, CompositingStrategy, CornerRadii, DpOffset, DragAndDropEvent,
-    DragAndDropOutcome, DragAndDropPayload, DragAndDropPoint, DragAndDropSource,
+    BlendMode, Brush, Color, CompositingStrategy, CornerRadii, DpOffset, DragAfterLongPress,
+    DragAndDropEvent, DragAndDropOutcome, DragAndDropPayload, DragAndDropPoint, DragAndDropSource,
     DragAndDropSourceElement, DragAndDropSourceNode, DragAndDropState, DragAndDropTarget,
     DragAndDropTargetElement, DragAndDropTargetNode, EdgeInsets, FocusDirection, FocusRequestError,
     FocusRequester, GlassMaterial, GraphicsLayer, KeyEventRoute, LayerShape, Modifier,

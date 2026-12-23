@@ -80,17 +80,6 @@ impl PlacedChildren {
         }
     }
 
-    // The child at `index` as `get` reads it, for a layout node, which
-    // lists its children itself, so a walk takes and flushes no applier
-    // borrow for each child; `None` for a node of another kind, which `get`
-    // reads through the applier.
-    pub(super) fn listed_child(&self, index: usize) -> Option<Option<(NodeId, Option<Point>)>> {
-        match self {
-            Self::Layout(parts) => Some(Self::listed(parts, index)),
-            Self::Subcompose(_) | Self::Leaf => None,
-        }
-    }
-
     fn listed(parts: &LayoutParts, index: usize) -> Option<(NodeId, Option<Point>)> {
         let parent_content_offset = parts.layout_state().content_offset();
         parts

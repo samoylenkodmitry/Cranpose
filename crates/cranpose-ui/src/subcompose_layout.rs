@@ -775,9 +775,7 @@ impl SubcomposeLayoutNode {
         &self.parts
     }
 
-    // Updates the position of this node, which `placer` placed. Called
-    // during placement. `LayoutState::place` self-reports actual moves to
-    // the scene phase.
+    // Updates this node's position during placement; self-reports moves to scene.
     pub(crate) fn place(&self, at: ChildPlacement, placer: Option<NodeId>, context: &AppContext) {
         self.parts.place(self.id.get(), at, placer, context);
     }
@@ -836,13 +834,15 @@ impl SubcomposeLayoutNode {
         }
     }
 
-    /// Calls `f` with the children this node placed in its last layout, in
-    /// placement order, without copying them.
-    /// Changes through a node handle during `f` become visible to the next
-    /// read; this read keeps its original children.
+    /// Calls `f` with the children this node placed in its last layout, in placement order,
+    /// without copying them. Changes through a node handle during `f` become visible to the
+    /// next read; this read keeps its original children.
     pub fn with_active_children<R>(&self, f: impl FnOnce(&[NodeId]) -> R) -> R {
-        let children = Rc::clone(&self.inner.borrow().last_placements);
-        f(&children)
+        f(&self.active_children_rc())
+    }
+
+    pub(crate) fn active_children_rc(&self) -> Rc<Vec<NodeId>> {
+        Rc::clone(&self.inner.borrow().last_placements)
     }
 
     /// Mark this node as needing measure. Also marks it as needing layout.

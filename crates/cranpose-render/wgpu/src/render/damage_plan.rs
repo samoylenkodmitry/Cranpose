@@ -8,7 +8,7 @@ use crate::{
     frame::{
         ClearedImages, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, Held,
         ImageContent, OwnSake, OwnedRects, PresentedImage, Repaint, Since, StandInPixels,
-        SwapchainHistory, keeps_copy, start_keeps_copy, whole_when_lighter,
+        SwapchainHistory, keeps_copy, whole_when_lighter,
     },
     frame_packet::{CancelReason, FramePacket, HeldWindow, RenderReturns},
     gpu_stats::{FrameDamage, FrameStats},
@@ -130,11 +130,7 @@ impl PresentDamage {
                 // An image that comes without a frame while more such images
                 // may follow takes the frame whole.
                 let lighter = whole_when_lighter(damage.clone(), frame, &mut self.pool);
-                let keeping = if lighter.own_sake == Some(OwnSake::NoFrame) {
-                    start_keeps_copy(frame)
-                } else {
-                    keeps_copy(&lighter, frame)
-                };
+                let keeping = ClearedImages::unseen_keep_copy(&lighter, frame);
                 self.cleared.catch_up_from =
                     catches_up(&lighter, frame).then_some(frame.packet.frame_id);
                 self.pool.give_damage(lighter.damage);

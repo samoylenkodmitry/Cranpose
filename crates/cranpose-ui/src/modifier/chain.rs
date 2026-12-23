@@ -169,10 +169,6 @@ impl ModifierChainHandle {
         Self::with_chain(ModifierNodeChain::detached(), layout_direction)
     }
 
-    pub(crate) fn for_layout_direction(layout_direction: crate::LayoutDirection) -> Self {
-        Self::with_chain(ModifierNodeChain::new(), layout_direction)
-    }
-
     #[inline]
     pub(crate) fn layout_direction(&self) -> crate::LayoutDirection {
         self.chain.layout_direction()

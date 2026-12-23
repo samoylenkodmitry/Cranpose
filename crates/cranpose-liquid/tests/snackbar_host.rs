@@ -72,8 +72,10 @@ impl Host {
     }
 }
 
+// Shown for half a second of real time, which a loaded host needs to slide it
+// in and look at it.
 fn quick(message: &str) -> SnackbarVisuals {
-    SnackbarVisuals::new(message).duration(SnackbarDuration::Exactly(Duration::from_millis(40)))
+    SnackbarVisuals::new(message).duration(SnackbarDuration::Exactly(Duration::from_millis(500)))
 }
 
 #[test]

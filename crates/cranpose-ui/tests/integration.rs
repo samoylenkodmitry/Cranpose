@@ -23,6 +23,7 @@ mod include_wgsl;
 mod inline_widgets;
 mod inspector_and_insets;
 mod kept_modifiers;
+mod layout_keep_and_subcompose_identity;
 mod lazy_content_padding;
 mod lazy_cross_axis;
 mod lazy_memory_headroom;

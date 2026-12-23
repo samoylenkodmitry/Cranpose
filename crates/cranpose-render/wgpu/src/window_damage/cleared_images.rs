@@ -1,17 +1,17 @@
 use super::{
     COPY_LIMIT, CopyLimit, Damage, DamageRectsPool, DeviceRect, FrameDamages, FrameWindow, Held,
-    START_COPY_LIMIT, Since,
+    OwnSake, START_COPY_LIMIT, Since,
 };
 use crate::{draw_pass::op_draw_bounds, scene::DrawOpKind, scenes::SceneView};
 
 // The frames drawn into presentable images whose pixels the renderer does
 // not know: images that come cleared, and the images a swapchain hands out
-// while one may come holding no frame. From the first frame of a page whose
-// draws cover the window more than twice, and from the first frame that
-// changes a small part of such a page, the composition target keeps the
-// frame, draws only what changes, and is copied whole into each image; the
-// first frame that changes most of the window draws straight into its image
-// again and lets the target go.
+// while one may come holding no frame. From the first frame that changes a
+// small part of a page past `COPY_LIMIT`, and from the first frame of a
+// heavier one, the composition target keeps the frame, draws only what
+// changes, and is copied whole into each image; the first frame that changes
+// most of the window draws straight into its image again and lets the target
+// go.
 #[derive(Default)]
 pub(crate) struct ClearedImages {
     /// The frame drawn straight into an image last.
@@ -50,6 +50,20 @@ impl ClearedImages {
         pool: &mut DamageRectsPool,
     ) -> Since {
         whole_when_lighter(damages.since(kept, frame, pool), frame, pool)
+    }
+
+    // Whether the composition target keeps a copy of `frame`, which changes
+    // `since` against the frame presented before, for the swapchain images
+    // that may still arrive holding no frame. The copy of a first frame pays
+    // only when the next frames change a part of the window, which that frame
+    // cannot tell: below `START_COPY_LIMIT` the second frame decides, drawn
+    // whole once more.
+    pub(crate) fn unseen_keep_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
+        if since.own_sake == Some(OwnSake::NoFrame) {
+            !START_COPY_LIMIT.exceeds(frame)
+        } else {
+            keeps_copy(since, frame)
+        }
     }
 
     /// Hands the frame just copied into the composition target to the
@@ -105,14 +119,6 @@ pub(crate) fn keeps_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
         Damage::Full => since.own_sake.is_some() && !COPY_LIMIT.exceeds(frame),
         Damage::Skipped => false,
     }
-}
-
-// Whether the composition target keeps a copy of `frame`, the first one of a
-// swapchain, for the images that follow. The copy pays only when the next
-// frames change a part of the window, which the first one cannot tell: below
-// `START_COPY_LIMIT` the second frame decides, drawn whole once more.
-pub(crate) fn start_keeps_copy(frame: &FrameWindow<'_>) -> bool {
-    !START_COPY_LIMIT.exceeds(frame)
 }
 
 impl CopyLimit {

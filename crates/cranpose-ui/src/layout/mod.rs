@@ -9,6 +9,7 @@ pub(crate) mod flex_box;
 mod for_parent;
 mod frame_layout_arena;
 pub(crate) mod grid;
+mod keep_measurement;
 mod layout_child_measurable;
 mod layout_child_measure_state;
 mod layout_node_data;
@@ -42,11 +43,12 @@ use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy
 use for_parent::ForParent;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
 use frame_layout_arena::VecPools;
+use keep_measurement::KeptNode;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
-use layout_child_measure_state::{ChildPass, inherited_alignment_lines};
+use layout_child_measure_state::{ChildPass, DeferredParentDataDrop, inherited_alignment_lines};
 use layout_node_data::{role_from_modifier_slices, snapshot_node_data};
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
-use live_layout_node::{LiveLayoutNode, read_live_layout_node};
+use live_layout_node::read_live_layout_node;
 use placed_children::PlacedChildren;
 pub use semantics_tree::{
     SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsPlacement, SemanticsRole,
@@ -899,70 +901,6 @@ enum LayoutNodeVisit<'a> {
     Measure(LayoutNodeMeasure<'a>),
 }
 
-/// A node whose measurement may hold, with the parts of it the keep reads
-/// and writes, so the keep needs no lookup of the node.
-struct KeptNode {
-    measured: MeasuredNode,
-    parts: Rc<LayoutParts>,
-    /// Whether a child that measures to another size leaves the node as it
-    /// is.
-    ignores_child_sizes: bool,
-}
-
-/// A kept measurement after the walk over its changed children: `resized`
-/// when one of them measured to another size that the node ignores.
-struct KeptChildren {
-    measured: MeasuredNode,
-    resized: bool,
-}
-
-/// What measuring one changed child of a kept node again needs.
-#[derive(Clone, Copy)]
-struct ChangedChild {
-    constraints: Constraints,
-    placed: bool,
-}
-
-/// What the walk over a kept measurement finds of one child.
-enum ChildChange {
-    Unchanged,
-    Changed(ChangedChild),
-    /// The node has to run its policy.
-    Refuse,
-}
-
-/// A changed child of a kept node as a layout pass finds it, from a layout
-/// node or a subcompose node.
-struct ChildView {
-    self_dirty: bool,
-    /// The child's parent data, read only when the child changed itself:
-    /// only its own modifiers give it.
-    parent_data: Option<crate::modifier::SharedParentData>,
-    /// The constraints the child's own cache holds.
-    cached_constraints: Option<Constraints>,
-    read_intrinsics: bool,
-    placed: bool,
-}
-
-impl ChildView {
-    /// The child, when it or a node below it changed.
-    fn of(node: &LiveLayoutNode<'_>) -> Option<Self> {
-        let cache = node.cache();
-        let dirt = cache.dirt();
-        let self_dirty = dirt.measure || dirt.layout;
-        if !self_dirty && !dirt.descendant.layout {
-            return None;
-        }
-        Some(Self {
-            self_dirty,
-            parent_data: self_dirty.then(|| node.parent_data()),
-            cached_constraints: cache.measured_constraints(),
-            read_intrinsics: cache.has_intrinsics(),
-            placed: node.is_placed(),
-        })
-    }
-}
-
 struct LayoutNodeMeasure<'a> {
     parts: Rc<LayoutParts>,
     chain: ModifierChainInputs,
@@ -1012,7 +950,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<(&'static str, MeasuredNode), NodeError> {
         enum Visit {
-            Keep(MeasuredNode, subcompose_measure::KeptUnplaced),
+            Keep(subcompose_measure::KeptSubcompose),
             Measure(SubcomposeMeasureStart),
         }
 
@@ -1034,7 +972,11 @@ impl LayoutBuilderState {
                             && let Some(cached) =
                                 node.layout_parts().cached_measurement(constraints)
                         {
-                            Visit::Keep(cached, subcompose_measure::KeptUnplaced::of(node))
+                            Visit::Keep(subcompose_measure::KeptSubcompose {
+                                cached,
+                                unplaced: subcompose_measure::KeptUnplaced::of(node),
+                                start_revision: node.cache().revision(),
+                            })
                         } else {
                             Visit::Measure(node.begin_measure())
                         }
@@ -1046,9 +988,9 @@ impl LayoutBuilderState {
             };
             drop(applier);
             match visit {
-                Visit::Keep(cached, unplaced) => {
+                Visit::Keep(kept_subcompose) => {
                     if let Some(kept) =
-                        self.keep_subcompose_measurement(node_id, constraints, &cached, unplaced)?
+                        self.keep_subcompose_measurement(node_id, constraints, kept_subcompose)?
                     {
                         return Ok(("subcompose kept", kept));
                     }
@@ -1059,53 +1001,6 @@ impl LayoutBuilderState {
         };
         let measured = self.finish_subcompose_measure(node_id, constraints, started)?;
         Ok(("subcompose", measured))
-    }
-
-    /// What the walk over a kept subcompose node finds of a child. A changed
-    /// child refuses the keep when it changed itself, a parent read its
-    /// intrinsic sizes, or its cache holds no constraints.
-    fn subcompose_child_change(&self, child_id: NodeId) -> Result<ChildChange, NodeError> {
-        self.child_change(child_id, |view| {
-            match view.cached_constraints.filter(|_| !view.self_dirty) {
-                Some(constraints) if !view.read_intrinsics => ChildChange::Changed(ChangedChild {
-                    constraints,
-                    placed: view.placed,
-                }),
-                _ => ChildChange::Refuse,
-            }
-        })
-    }
-
-    /// What the walk finds of a child: unchanged when neither it nor a node
-    /// below it changed, otherwise what `decide` makes of it.
-    fn child_change(
-        &self,
-        child_id: NodeId,
-        decide: impl FnOnce(ChildView) -> ChildChange,
-    ) -> Result<ChildChange, NodeError> {
-        let view = {
-            let Ok(mut applier) = self.applier.try_borrow() else {
-                return Ok(ChildChange::Refuse);
-            };
-            read_live_layout_node(&mut applier, child_id, |node| ChildView::of(&node))?
-        };
-        Ok(match view {
-            None => ChildChange::Refuse,
-            Some(None) => ChildChange::Unchanged,
-            Some(Some(view)) => decide(view),
-        })
-    }
-
-    /// Marks a child a subcompose node measured again without its policy, so
-    /// the policy checks it when it next runs: it may keep measurements of
-    /// its own, as a lazy list keeps its items'.
-    fn mark_measured_without_policy(&self, child_id: NodeId) {
-        let Ok(mut applier) = self.applier.try_borrow() else {
-            return;
-        };
-        if let Ok(node) = applier.get_mut(child_id) {
-            node.mark_descendant_needs_layout(true);
-        }
     }
 
     fn measure_node(
@@ -1224,36 +1119,6 @@ impl LayoutBuilderState {
         Ok(measured)
     }
 
-    fn measure_layout_node(
-        self: &Rc<Self>,
-        node_id: NodeId,
-        constraints: Constraints,
-        mut query: CacheQuery,
-    ) -> Result<Option<MeasuredNode>, NodeError> {
-        let (applier, measure) = loop {
-            let Ok(mut applier) = self.applier.try_borrow() else {
-                return Ok(None);
-            };
-            match applier.with_node::<LayoutNode, _>(node_id, |node| {
-                self.visit_layout_node(node, constraints, query)
-            }) {
-                Ok(LayoutNodeVisit::Measure(measure)) => break (applier, measure),
-                Ok(LayoutNodeVisit::Cached(measured)) => return Ok(Some(measured)),
-                Ok(LayoutNodeVisit::Keep(node)) => {
-                    drop(applier);
-                    if let Some(kept) = self.keep_measurement(node_id, constraints, node)? {
-                        return Ok(Some(kept));
-                    }
-                    query = CacheQuery::Reuse;
-                }
-                Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
-                Err(err) => return Err(err),
-            }
-        };
-        self.measure_changed_layout_node(applier, node_id, constraints, measure)
-            .map(Some)
-    }
-
     /// The intrinsic size `kind` names of a layout node, through its modifier
     /// chain and measure policy, as Compose computes it: no measure, no
     /// placement, and the node's measurement cache stays as it was. `None`
@@ -1279,13 +1144,16 @@ impl LayoutBuilderState {
             Err(err) => return Err(err),
         };
         let _child_errors = self.child_error.enter();
+        let mut dropped_parent_data = DeferredParentDataDrop::default();
         self.bind_layout_children(
-            &mut applier,
+            &applier,
             (node_id, &parts),
             &pools.child_ids,
             ChildPass::Intrinsics,
-        )?;
+            &mut dropped_parent_data,
+        );
         drop(applier);
+        dropped_parent_data.finish();
 
         let runtime_state = parts.runtime_state().borrow();
         let child_states = runtime_state.child_states();
@@ -1311,159 +1179,6 @@ impl LayoutBuilderState {
         }
     }
 
-    // Measures again the children of `node_id` that changed, at their last
-    // constraints, and keeps the node's measurement when each measures the
-    // same for its parent; `None` when the node has to measure again. Out of
-    // line: few frames keep a measurement, and the measure stays small.
-    #[inline(never)]
-    fn keep_measurement(
-        self: &Rc<Self>,
-        node_id: NodeId,
-        constraints: Constraints,
-        node: KeptNode,
-    ) -> Result<Option<MeasuredNode>, NodeError> {
-        let KeptNode {
-            measured,
-            parts,
-            ignores_child_sizes,
-        } = node;
-        let mut next_state = 0;
-        let kept = self.remeasure_changed_children(
-            node_id,
-            &PlacedChildren::Layout(Rc::clone(&parts)),
-            &measured,
-            ignores_child_sizes,
-            |child_id| self.layout_child_change(parts.runtime_state(), &mut next_state, child_id),
-            |_| {},
-        )?;
-        let Some(KeptChildren {
-            measured: kept,
-            resized,
-        }) = kept
-        else {
-            return Ok(None);
-        };
-        let cache = parts.cache();
-        if resized {
-            cache.store_resized_measurement(constraints, kept);
-        } else {
-            parts.store_kept_measurement(constraints);
-        }
-        cache.clear_layout_dirt();
-        Ok(Some(kept))
-    }
-
-    /// Walks the `placed` children of a kept measurement, measures again each
-    /// one `change` finds changed at its last constraints, and keeps the
-    /// measurement while each reads the same for it (but for its size when it
-    /// `ignores_child_sizes`); `None` once a child is refused or differs.
-    fn remeasure_changed_children(
-        self: &Rc<Self>,
-        node_id: NodeId,
-        placed: &PlacedChildren,
-        cached: &MeasuredNode,
-        ignores_child_sizes: bool,
-        mut change: impl FnMut(NodeId) -> Result<ChildChange, NodeError>,
-        mut remeasured: impl FnMut(NodeId),
-    ) -> Result<Option<KeptChildren>, NodeError> {
-        let mut resized = false;
-        let mut index = 0;
-        while let Some((child_id, placed_offset)) = match placed.listed_child(index) {
-            Some(listed) => listed,
-            None => self.with_applier_result(|applier| placed.get(applier, index))?,
-        } {
-            index += 1;
-            if placed_offset.is_none() {
-                continue;
-            }
-            let child = match change(child_id)? {
-                ChildChange::Unchanged => continue,
-                ChildChange::Refuse => return Ok(None),
-                ChildChange::Changed(child) => child,
-            };
-            let Some(previous) = self.previous_for_parent(child_id)? else {
-                return Ok(None);
-            };
-            let measured = self.measure_node(child_id, child.constraints, CacheQuery::Ask)?;
-            remeasured(child_id);
-            let now = ForParent::of(&measured);
-            if !previous.same_as(&now) {
-                if !(ignores_child_sizes && previous.same_but_size(&now)) {
-                    return Ok(None);
-                }
-                resized = true;
-            }
-            if child.placed {
-                self.place_where_it_was(node_id, child_id);
-            }
-        }
-        Ok(Some(KeptChildren {
-            measured: *cached,
-            resized,
-        }))
-    }
-
-    fn previous_for_parent(&self, child_id: NodeId) -> Result<Option<ForParent>, NodeError> {
-        self.with_applier_result(|applier| {
-            Ok(
-                match read_live_layout_node(applier, child_id, |node| {
-                    node.parts().held_measurement().map(|m| ForParent::of(&m))
-                })? {
-                    Some(held) => held,
-                    None => Some(ForParent::default()),
-                },
-            )
-        })
-    }
-
-    /// What the walk over a kept layout node finds of a child, from the
-    /// record of the node's last measure, which `next_state` walks in order.
-    /// A changed child refuses the keep when its parent data changed, the
-    /// node read its intrinsic sizes, or the node did not measure it.
-    fn layout_child_change(
-        &self,
-        runtime_state: &RefCell<LayoutRuntimeState>,
-        next_state: &mut usize,
-        child_id: NodeId,
-    ) -> Result<ChildChange, NodeError> {
-        let (constraints, parent_data_record) = match runtime_state
-            .borrow()
-            .next_child_change_state(next_state, child_id)
-        {
-            layout_runtime_state::NextChildChange::Missing
-            | layout_runtime_state::NextChildChange::Refuse => return Ok(ChildChange::Refuse),
-            layout_runtime_state::NextChildChange::Clean => return Ok(ChildChange::Unchanged),
-            layout_runtime_state::NextChildChange::Dirty {
-                constraints,
-                parent_data,
-            } => (constraints, parent_data),
-        };
-        self.child_change(child_id, |view| {
-            let parent_data_changed = view.parent_data.as_ref().is_some_and(|data| {
-                parent_data_record.reads_parent_data_change(runtime_state, data)
-            });
-            if parent_data_changed {
-                ChildChange::Refuse
-            } else {
-                ChildChange::Changed(ChangedChild {
-                    constraints,
-                    placed: view.placed,
-                })
-            }
-        })
-    }
-
-    /// Places a child of the kept node `parent` where it was: the node's
-    /// policy would place it there again.
-    fn place_where_it_was(&self, parent: NodeId, child_id: NodeId) {
-        let Ok(mut applier) = self.applier.try_borrow() else {
-            return;
-        };
-        let _ = read_live_layout_node(&mut applier, child_id, |child| {
-            child.stay_placed(parent, &self.context);
-        });
-    }
-
     fn visit_layout_node(
         &self,
         node: &mut LayoutNode,
@@ -1476,11 +1191,11 @@ impl LayoutBuilderState {
             parts.cache().set_epoch(self.cache_epoch);
         } else {
             if let Some(measured) = query.measurement_to_keep(node, constraints, self.cache_floor) {
-                return LayoutNodeVisit::Keep(KeptNode {
-                    ignores_child_sizes: node.cache().ignores_child_sizes(),
-                    measured,
-                    parts: Rc::clone(parts),
-                });
+                return if keep_measurement::try_keep_layout_leaf(node, parts, constraints) {
+                    LayoutNodeVisit::Cached(measured)
+                } else {
+                    LayoutNodeVisit::Keep(KeptNode::new(parts, measured))
+                };
             }
             parts.activate_cache(self.cache_epoch);
             if query.reuses()
