@@ -8,7 +8,8 @@ use cranpose_render_common::geometry::blur_reach;
 use cranpose_ui_graphics::{BlendMode, Rect, TileMode};
 
 use super::{
-    GpuRenderer, anchored_rect_to_device, expand_rect, intersect_device_rects,
+    GpuRenderer, RunTier, SegmentClip, ShapePipelineKey, ShapeTurns, ViewportSnap,
+    anchored_rect_to_device, expand_rect, intersect_device_rects,
     shadow_cache::{
         device_pixel_bounds, shadow_composite_mask, shadow_draw_bounds, shadow_scene,
         shadow_surface_cache_key, skip_shadow_draws,
@@ -24,6 +25,7 @@ use crate::{
     frame_graph::{FrameCommandRecorder, FrameTextureDescriptor},
     geometry::{DevicePixelBounds, translation_stable_anchored_device_pixel_bounds},
     offscreen::OffscreenTarget,
+    pending_pipelines::PendingPipeline,
     scene::{RunDraw, ShadowDraw, TextDraw},
 };
 
@@ -128,22 +130,29 @@ impl GpuRenderer {
             }
             return Some((target, true, content));
         }
-        // A shadow whose blur compiles is left out until the blur lands.
-        let mut missing =
-            smallvec::SmallVec::<[crate::pending_pipelines::PendingPipeline; 2]>::new();
-        if !self.effect_renderer.blur_draws_now(
+        // A shadow is left out until its blur lands, and until the shape that
+        // cuts its hole can draw: without the hole it would darken what the
+        // hole shows.
+        let mut missing = smallvec::SmallVec::<[PendingPipeline; 2]>::new();
+        let blurs = self.effect_renderer.blur_draws_now(
             &self.device,
             SURFACE_EDGE,
             (source_device.width, source_device.height),
             (pixel_radius, pixel_radius),
             &mut |pending| missing.push(pending),
-        ) {
+        );
+        if !blurs {
             self.await_shadow_blits(
                 shadow,
                 (source_device.width, source_device.height),
                 (pixel_radius, root_scale),
                 &mut |pending| missing.push(pending),
             );
+        }
+        let offset = [source_device.x, source_device.y];
+        let holes =
+            self.shadow_holes_draw_now(shadow, offset, &mut |pending| missing.push(pending));
+        if !(blurs && holes) {
             self.pipelines
                 .note_placeholder_deps(&self.frame_stats, &missing);
             return None;
@@ -190,7 +199,7 @@ impl GpuRenderer {
         shadow: &ShadowDraw,
         size: (u32, u32),
         (pixel_radius, root_scale): (f32, f32),
-        missing: &mut impl FnMut(crate::pending_pipelines::PendingPipeline),
+        missing: &mut impl FnMut(PendingPipeline),
     ) {
         let mask = shadow_composite_mask(shadow, shadow_anchor(shadow), root_scale);
         let scratch =
@@ -205,6 +214,41 @@ impl GpuRenderer {
             self.effect_renderer
                 .await_result_blit(&self.device, mode, mask, missing);
         }
+    }
+
+    // Whether the shapes that cut a hole in `shadow` draw now. Asks for the
+    // pipelines of those that do not and hands them to `missing`.
+    #[inline(never)]
+    fn shadow_holes_draw_now(
+        &mut self,
+        shadow: &ShadowDraw,
+        offset: [f32; 2],
+        missing: &mut impl FnMut(PendingPipeline),
+    ) -> bool {
+        let mut draw_now = true;
+        for run in shadow.shapes.iter().chain(&shadow.post_blur_cutouts) {
+            let clip = SegmentClip::of(&run.placement, run.placement.clip().is_some());
+            for segment in run.segment_records() {
+                if segment.blend != BlendMode::DstOut {
+                    continue;
+                }
+                let depth = self.run_pass_depth(run);
+                let key = ShapePipelineKey::of_run(
+                    segment,
+                    &run.placement,
+                    RunTier::Arena,
+                    self.ablation.shape,
+                    ShapeTurns::None,
+                    (depth, clip),
+                    ViewportSnap::of(offset),
+                );
+                if let Some(pending) = self.ready_run_draw(key, depth) {
+                    missing(pending);
+                    draw_now = false;
+                }
+            }
+        }
+        draw_now
     }
 
     #[inline(never)]
