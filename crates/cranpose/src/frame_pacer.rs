@@ -211,9 +211,9 @@ impl Level {
 }
 
 // The level frames run at, since when, and until when before the level
-// below is tried again. Without `until_ns` only a full window without a
-// missed vsync ends the stage: a launch's first one, at two frames queued,
-// and the unpaced one of a launch that could not keep up.
+// below is tried again. A launch, at two frames queued, and the unpaced
+// stage of one that could not keep up have no such time: a full window
+// without a missed vsync ends them.
 #[derive(Clone, Copy)]
 struct Stage {
     level: Level,
@@ -222,11 +222,16 @@ struct Stage {
 }
 
 impl Stage {
+    // Whether this is a launch whose first window is still observed.
+    fn launching(&self) -> bool {
+        self.level == Level::Buffered && self.until_ns.is_none()
+    }
+
     // Whether every refresh without a new frame counts as missed, however
-    // long the gap: a loop that takes many periods a frame shows so, while
-    // a gap that long after a launch says the loop had nothing to draw.
+    // long the gap, so a loop that takes many periods a frame shows as one
+    // that cannot keep up. A paced loop with a gap that long was idle.
     fn counts_long_gaps(&self) -> bool {
-        self.level == Level::Unpaced || self.until_ns.is_none()
+        self.level == Level::Unpaced || self.launching()
     }
 }
 
@@ -350,7 +355,7 @@ impl FramePacer {
     // did last time: four times that when the level left was being tried
     // again and failed soon, the first hold when it had worked for a while.
     fn rise(&mut self, stage: Stage, now_ns: i64) {
-        if stage.until_ns.is_none() && stage.level == Level::Buffered {
+        if stage.launching() {
             self.lead.fall_back();
             self.enter(Level::Unpaced, now_ns, None);
             return;
