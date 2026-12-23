@@ -143,6 +143,9 @@ impl GpuRenderer {
             self.await_depth_pipelines(&prep.batches, scratch, &depth_keys);
         }
         self.pipelines.ensure_run_pipelines(&mut prep.pipelines);
+        if self.run_store.awaited_trig().is_some() {
+            self.pipelines.queue_mesh_stand_in(PassDepth::Off);
+        }
         let mut batches = prep.batches;
         scratch.arena_draws = prep.arena_draws;
         scratch.meshes = prep.meshes;
