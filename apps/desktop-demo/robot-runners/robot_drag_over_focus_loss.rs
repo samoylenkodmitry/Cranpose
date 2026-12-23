@@ -5,36 +5,22 @@
 // kinds of window are checked: the primary one and one that the composition
 // declares.
 
-use std::{
-    process::Command,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
+use std::{thread, time::Duration};
 
 use cranpose::{Robot, WindowConfig, WindowModifierExt};
 use cranpose_foundation::PointerEventKind;
-use cranpose_core::{mutableStateOf, remember};
-use cranpose_ui::{Box, BoxSpec, Modifier, Point, PointerInputScope};
+use cranpose_ui::Modifier;
 
 use crate::{
+    drag_pad::{DragPad, SLOW_FRAME, drag_events, forget_events, slow_next_frame},
     robot_exit, robot_launch,
     text_showcase_external_helpers::{
-        find_window_id, mouse_down_x11_button, mouse_up_x11_button, move_x11_mouse_in_window,
+        find_window_id, give_x11_focus, mouse_down_x11_button, mouse_up_x11_button, move_x11_mouse_in_window,
     },
 };
 
 const MAIN: &str = "Focus Loss Main";
 const TOOL: &str = "Focus Loss Tool";
-
-// How long the frame of a press takes where a check asks for a slow one.
-const SLOW_FRAME: Duration = Duration::from_millis(1500);
-
-static EVENTS: Mutex<Vec<(&str, PointerEventKind, Point)>> = Mutex::new(Vec::new());
-static SLOW_NEXT_PRESS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Frame {
@@ -48,26 +34,19 @@ enum Focus {
     Leaves,
 }
 
-fn focus(window: &str) {
-    let status = Command::new("xdotool")
-        .args(["windowfocus", "--sync", window])
-        .status()
-        .expect("xdotool windowfocus");
-    assert!(status.success(), "xdotool windowfocus {window} failed");
-    thread::sleep(Duration::from_millis(200));
-}
-
 fn check(robot: &Robot, name: &str, (window, other): (&str, &str), frame: Frame, moved: Focus) {
-    focus(window);
+    give_x11_focus(window);
     move_x11_mouse_in_window(window, 40.0, 40.0);
     thread::sleep(Duration::from_millis(100));
-    EVENTS.lock().expect("the events").clear();
-    SLOW_NEXT_PRESS.store(frame == Frame::Slow, Ordering::Relaxed);
+    forget_events();
+    if frame == Frame::Slow {
+        slow_next_frame();
+    }
     mouse_down_x11_button("1");
     thread::sleep(Duration::from_millis(100));
     move_x11_mouse_in_window(window, 60.0, 60.0);
     if moved == Focus::Leaves {
-        focus(other);
+        give_x11_focus(other);
     }
     move_x11_mouse_in_window(window, 120.0, 90.0);
     mouse_up_x11_button("1");
@@ -76,7 +55,7 @@ fn check(robot: &Robot, name: &str, (window, other): (&str, &str), frame: Frame,
         Frame::Slow => SLOW_FRAME + Duration::from_millis(300),
     });
 
-    let seen = EVENTS.lock().expect("the events").clone();
+    let seen = drag_events();
     let of = |kind| seen.iter().filter(move |event| (event.0, event.1) == (name, kind));
     let (down, cancel) = (
         of(PointerEventKind::Down).count(),
@@ -102,37 +81,6 @@ fn drive(robot: Robot) {
     }
     println!("PASS: a held drag outlives the focus of its window");
     let _ = robot.exit();
-}
-
-#[cranpose_macros::composable]
-fn DragPad(name: &'static str, modifier: Modifier) {
-    let presses = remember(|| mutableStateOf(0u32)).with(|state| *state);
-    if presses.get() > 0 && SLOW_NEXT_PRESS.swap(false, Ordering::Relaxed) {
-        thread::sleep(SLOW_FRAME);
-    }
-    Box(
-        modifier
-            .fill_max_size()
-            .pointer_input((), move |scope: PointerInputScope| async move {
-                scope
-                    .await_pointer_event_scope(|events| async move {
-                        loop {
-                            let event = events.await_pointer_event().await;
-                            EVENTS.lock().expect("the events").push((
-                                name,
-                                event.kind,
-                                event.position,
-                            ));
-                            if event.kind == PointerEventKind::Down {
-                                presses.set(presses.get() + 1);
-                            }
-                        }
-                    })
-                    .await;
-            }),
-        BoxSpec::default(),
-        || {},
-    );
 }
 
 pub(crate) fn main() {
