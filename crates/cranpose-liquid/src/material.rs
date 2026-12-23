@@ -15,10 +15,11 @@ use cranpose_ui_graphics::{
     GLASS_INNER_SHADOW_UNIFORM, GLASS_KEY_FILL_UNIFORM, GLASS_LAYER_CLIPPED_UNIFORM,
     GLASS_LAYERED_RETURN_UNIFORM, GLASS_LIGHT_DIRECTION_UNIFORM, GLASS_MENISCUS_ABSORPTION_UNIFORM,
     GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM,
-    GLASS_OPTICAL_ZOOM_UNIFORM, GLASS_PHYSICAL_REFRACTION_DEPTH_ENABLED_UNIFORM,
-    GLASS_PHYSICAL_REFRACTION_DEPTH_UNIFORM, GLASS_REFRACTION_CURVE_UNIFORM,
-    GLASS_REFRACTION_MODE_UNIFORM, GLASS_RESTING_EDGE_SHARPNESS_UNIFORM,
-    GLASS_RESTING_TINT_UNIFORM, GLASS_SPECULAR_HIGHLIGHT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM,
+    GLASS_OPTICAL_ZOOM_UNIFORM, GLASS_PANE_BLEND_UNIFORM, GLASS_PANE_STILL_UNIFORM,
+    GLASS_PHYSICAL_REFRACTION_DEPTH_ENABLED_UNIFORM, GLASS_PHYSICAL_REFRACTION_DEPTH_UNIFORM,
+    GLASS_REFRACTION_CURVE_UNIFORM, GLASS_REFRACTION_MODE_UNIFORM,
+    GLASS_RESTING_EDGE_SHARPNESS_UNIFORM, GLASS_RESTING_TINT_UNIFORM,
+    GLASS_SPECULAR_HIGHLIGHT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM,
     GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LayerShape, PlaceholderShape, Rect,
     RenderEffect, RoundedCornerShape, RuntimeShader, TileMode, liquid_glass_placeholder,
     liquid_glass_runtime_effect, specialize_liquid_glass,
@@ -953,7 +954,8 @@ impl Glass {
     }
 
     /// Blurs the pane's transmitted image, which is sharp without this. The
-    /// pane of a large surface, such as a sheet, lets no detail through.
+    /// pane of a large surface, such as a sheet, lets no detail through. Its
+    /// wide blur stays in place, so the colors beside the surface reach its edge.
     pub fn pane_image_blur_radius(mut self, radius: f32) -> Self {
         if radius.is_finite() && radius >= 0.0 {
             self.pane_image_blur_radius = radius;
@@ -1602,14 +1604,10 @@ impl ResolvedGlass {
             set_shader_floats(shader, GLASS_FACE_TONE_UNIFORM, &values);
         }
         if let Some(amount) = self.tint_amount {
-            shader.set_float(
-                cranpose_ui_graphics::GLASS_PANE_BLEND_UNIFORM,
-                self.pane_blur_radius * density,
-            );
-            shader.set_float(
-                cranpose_ui_graphics::GLASS_PANE_BLEND_UNIFORM + 1,
-                amount.percent() / 100.0,
-            );
+            let radius = self.pane_blur_radius * density;
+            shader.set_float2(GLASS_PANE_BLEND_UNIFORM, radius, amount.percent() / 100.0);
+            let still = f32::from(self.pane_image_blur_radius > 0.0);
+            shader.set_float(GLASS_PANE_STILL_UNIFORM, still);
         }
         if !content_mask && let Some((radius, opacity)) = self.backdrop_blur {
             shader.set_float2(

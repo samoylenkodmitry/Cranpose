@@ -7,20 +7,23 @@ use cranpose_ui::{
     text::{FontWeight, SpanStyle, TextStyle, TextUnit},
     widgets::{Box, BoxSpec, Column, ColumnSpec, Row, RowSpec, Text},
 };
-use cranpose_ui_graphics::{Brush, Color, CornerRadii, Rect};
+use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawScope, Rect};
 use cranpose_ui_layout::VerticalAlignment;
 
-use super::{menu::LiquidMenuItem, menu_gesture::LiquidMenuGesture};
+use super::{
+    menu::{LiquidMenuEntry, LiquidMenuItem},
+    menu_gesture::LiquidMenuGesture,
+};
 use crate::theme::{LiquidColors, LiquidTypography};
 
-pub(super) const ROW_PADDING_X: f32 = 28.0;
+const ROW_PADDING_X: f32 = 28.0;
 const ROW_PADDING_Y: f32 = 9.0;
 const CHIP_INSET_X: f32 = 10.0;
 const CHECK_COLUMN: f32 = 24.0;
 const ICON_SIZE: f32 = 24.0;
 const ICON_GAP: f32 = 12.0;
 
-pub(super) fn menu_header_row(item: &LiquidMenuItem, rows: &MenuRows) {
+fn menu_header_row(item: &LiquidMenuItem, rows: &MenuRows) {
     let MenuRows {
         ref typography,
         has_checks,
@@ -122,37 +125,110 @@ pub(super) struct MenuRows {
     pub(super) gesture_hover: Option<usize>,
 }
 
-// Native adds 57% of the dark menu's face to the ink of a destructive label.
-// This is its ink over the face that a black page gives.
-fn destructive_label(colors: &LiquidColors) -> Color {
-    let ink = colors.destructive;
-    if !colors.is_dark {
-        return ink;
+fn item_ink(item: &LiquidMenuItem, colors: &LiquidColors) -> Color {
+    if !item.enabled {
+        colors.tertiary_label
+    } else if !item.destructive {
+        colors.label.with_alpha(0.96)
+    } else if colors.is_dark {
+        // Native adds 57% of the dark menu's face to the ink of a destructive
+        // label. This is its ink over the face that a black page gives.
+        let lift = 0.57 * 0.126;
+        let ink = colors.destructive;
+        Color(
+            (ink.r() + lift).min(1.0),
+            (ink.g() + lift).min(1.0),
+            (ink.b() + lift).min(1.0),
+            ink.a(),
+        )
+    } else {
+        colors.destructive
     }
-    let lift = 0.57 * 0.126;
-    Color(
-        (ink.r() + lift).min(1.0),
-        (ink.g() + lift).min(1.0),
-        (ink.b() + lift).min(1.0),
-        ink.a(),
-    )
 }
 
-pub(super) fn menu_item_row(
+fn draw_header_chip(scope: &mut dyn DrawScope, colors: &LiquidColors) {
+    let chip = if colors.is_dark {
+        Color::from_rgb_u8(255, 224, 248).with_alpha(0.52)
+    } else {
+        Color::BLACK.with_alpha(0.08)
+    };
+    let size = scope.size();
+    scope.draw_round_rect_at(
+        Rect {
+            x: CHIP_INSET_X,
+            y: 0.0,
+            width: (size.width - CHIP_INSET_X * 2.0).max(0.0),
+            height: size.height,
+        },
+        Brush::solid(chip),
+        CornerRadii::uniform(16.0),
+    );
+}
+
+pub(super) fn menu_item_rows(
+    items: &[LiquidMenuEntry],
+    order: impl IntoIterator<Item = (usize, bool)>,
+    rows: &MenuRows,
+) {
+    for (index, starts_section) in order {
+        let item = &items[index].item;
+        if starts_section {
+            menu_separator(&rows.colors);
+        }
+        if item.header {
+            menu_header_row(item, rows);
+            continue;
+        }
+        let expanded = item.keeps_open
+            && items
+                .get(index + 1)
+                .is_some_and(|next| !next.item.keeps_open && !next.item.header);
+        let kind = if expanded {
+            MenuItemRow::Expanded
+        } else {
+            MenuItemRow::Plain
+        };
+        menu_item_row(index, item, rows, kind, rows.gesture.item_rect(index));
+    }
+}
+
+fn menu_separator(colors: &LiquidColors) {
+    let color = colors.separator.with_alpha(colors.separator.a() * 0.22);
+    Box(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_symmetric(ROW_PADDING_X, 0.0)
+            .height(11.0)
+            .draw_behind(move |scope| {
+                let line = Rect {
+                    x: 0.0,
+                    y: 5.0,
+                    width: scope.size().width,
+                    height: 1.0 / 3.0,
+                };
+                scope.draw_rect_at(line, Brush::solid(color));
+            }),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+// The row of an accordion lies on a chip while its choices follow it.
+#[derive(Clone, Copy, PartialEq)]
+enum MenuItemRow {
+    Plain,
+    Expanded,
+}
+
+fn menu_item_row(
     index: usize,
     item: &LiquidMenuItem,
     rows: &MenuRows,
-    expanded_header: bool,
+    kind: MenuItemRow,
     rect_sink: Rc<Cell<Rect>>,
 ) {
     let (colors, hovered, has_checks) = (rows.colors, rows.hovered, rows.has_checks);
-    let color = if !item.enabled {
-        colors.tertiary_label
-    } else if item.destructive {
-        destructive_label(&colors)
-    } else {
-        colors.label.with_alpha(0.96)
-    };
+    let color = item_ink(item, &colors);
     let is_hovered = rows.gesture_hover.or_else(|| hovered.get()) == Some(index);
     let highlight = if colors.is_dark {
         Color::from_rgba_u8(120, 120, 128, 44)
@@ -174,23 +250,8 @@ pub(super) fn menu_item_row(
             }
         })
         .draw_behind(move |scope| {
-            if expanded_header {
-                let chip = if colors.is_dark {
-                    Color::from_rgb_u8(255, 224, 248).with_alpha(0.52)
-                } else {
-                    Color::BLACK.with_alpha(0.08)
-                };
-                let size = scope.size();
-                scope.draw_round_rect_at(
-                    Rect {
-                        x: CHIP_INSET_X,
-                        y: 0.0,
-                        width: (size.width - CHIP_INSET_X * 2.0).max(0.0),
-                        height: size.height,
-                    },
-                    Brush::solid(chip),
-                    CornerRadii::uniform(16.0),
-                );
+            if kind == MenuItemRow::Expanded {
+                draw_header_chip(scope, &colors);
             }
             if is_hovered {
                 scope.draw_round_rect(Brush::solid(highlight), CornerRadii::uniform(14.0));

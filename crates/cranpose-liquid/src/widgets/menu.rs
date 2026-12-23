@@ -9,7 +9,7 @@ use cranpose_ui::{
     Modifier, SemanticsWidgetRole, Size, rememberMutableInteractionSource,
     widgets::{Box, BoxSpec, Column, ColumnSpec, PopupDismissableWhen},
 };
-use cranpose_ui_graphics::{Brush, Color, GraphicsLayer, Point, Rect, RenderEffect};
+use cranpose_ui_graphics::{Color, GraphicsLayer, Point, Rect, RenderEffect};
 
 use super::{
     menu_gesture::{LiquidMenuGesture, rememberLiquidMenuGesture, trigger_input},
@@ -20,7 +20,7 @@ use super::{
         menu_vertical_rebound, smoothstep,
     },
     menu_placement::{LiquidMenuPlacement, MenuArea, MenuPlacement},
-    menu_row::{MenuRows, ROW_PADDING_X, menu_header_row, menu_item_row},
+    menu_row::{MenuRows, menu_item_rows},
 };
 use crate::{
     material::{GlassDynamics, LiquidModifierExt},
@@ -875,62 +875,12 @@ pub fn LiquidMenu(
                                             {
                                                 let items = Rc::clone(&items);
                                                 let rows = Rc::clone(&rows);
-                                                let gesture = gesture.clone();
                                                 move || {
-                                                    for (index, starts_section) in
-                                                        menu_display_rows(&items, rows_up)
-                                                    {
-                                                        let item = &items[index].item;
-                                                        if starts_section {
-                                                            let separator =
-                                                                colors.separator.with_alpha(
-                                                                    colors.separator.a() * 0.22,
-                                                                );
-                                                            Box(
-                                                                Modifier::empty()
-                                                                    .fill_max_width()
-                                                                    .padding_symmetric(
-                                                                        ROW_PADDING_X,
-                                                                        0.0,
-                                                                    )
-                                                                    .height(11.0)
-                                                                    .draw_behind(move |scope| {
-                                                                        scope.draw_rect_at(
-                                                                            Rect {
-                                                                                x: 0.0,
-                                                                                y: 5.0,
-                                                                                width: scope
-                                                                                    .size()
-                                                                                    .width,
-                                                                                height: 1.0 / 3.0,
-                                                                            },
-                                                                            Brush::solid(separator),
-                                                                        );
-                                                                    }),
-                                                                BoxSpec::default(),
-                                                                || {},
-                                                            );
-                                                        }
-
-                                                        if item.header {
-                                                            menu_header_row(item, &rows);
-                                                            continue;
-                                                        }
-                                                        let expanded_header = item.keeps_open
-                                                            && items.get(index + 1).is_some_and(
-                                                                |next| {
-                                                                    !next.item.keeps_open
-                                                                        && !next.item.header
-                                                                },
-                                                            );
-                                                        menu_item_row(
-                                                            index,
-                                                            item,
-                                                            &rows,
-                                                            expanded_header,
-                                                            gesture.item_rect(index),
-                                                        );
-                                                    }
+                                                    menu_item_rows(
+                                                        &items,
+                                                        menu_display_rows(&items, rows_up),
+                                                        &rows,
+                                                    )
                                                 }
                                             },
                                         );

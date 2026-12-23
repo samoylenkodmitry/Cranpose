@@ -86,6 +86,7 @@ mod image;
 /// quads.
 pub mod layer_transform;
 pub mod liquid_glass;
+mod liquid_glass_uniforms;
 pub mod liquid_loupe;
 mod liquid_widget_shaders;
 mod memory_headroom;
