@@ -20,7 +20,7 @@ use cranpose_ui_graphics::{
 use super::{MAX_BLUR_RADIUS, blur_backdrop};
 use crate::{
     Picture, PixelRect, PixelsRenderer, Rgb565Order,
-    draw::{ClearBackground, Target, TextRaster, draw_raster_scene},
+    draw::{ClearBackground, DrawState, Target, draw_raster_scene},
     pipeline::build_raster_scene,
     scene::BackdropBlurDraw,
 };
@@ -201,10 +201,10 @@ fn blur_then_shader_chain_renders_backdrop_blur() {
     };
 
     let diagnostics = RenderDiagnostics::new();
-    let text = TextRaster::new(Default::default());
+    let state = DrawState::new(Default::default());
     let store = SceneStore::from_layer(&root);
     let raster = cranpose_ui::AppContext::new()
-        .enter(|| build_raster_scene(&store, &diagnostics, 1.0, &text));
+        .enter(|| build_raster_scene(&store, &diagnostics, 1.0, &state));
     let mut frame = vec![0u8; (width * height * 4) as usize];
     draw_raster_scene(
         &mut frame,
@@ -212,7 +212,7 @@ fn blur_then_shader_chain_renders_backdrop_blur() {
         height,
         &raster,
         &diagnostics,
-        &text,
+        &state,
         ClearBackground::Default,
     );
 

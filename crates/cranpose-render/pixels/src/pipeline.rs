@@ -19,7 +19,7 @@ use cranpose_ui_graphics::{
 };
 
 use crate::{
-    draw::TextRaster,
+    draw::DrawState,
     scene::{ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
     style::{
         apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color,
@@ -87,7 +87,7 @@ struct RasterTraversalContext<'a> {
     diagnostics: &'a RenderDiagnostics,
     light: LightSource,
     same_as_before: bool,
-    text: &'a TextRaster,
+    state: &'a DrawState,
     surface_root: bool,
     in_space: bool,
 }
@@ -293,10 +293,10 @@ pub(crate) fn build_raster_scene(
     store: &SceneStore,
     diagnostics: &RenderDiagnostics,
     scale: f32,
-    text: &TextRaster,
+    state: &DrawState,
 ) -> RasterScene {
     let mut scene = RasterScene::new();
-    fill_raster_scene(&mut scene, store, diagnostics, scale, None, text);
+    fill_raster_scene(&mut scene, store, diagnostics, scale, None, state);
     scene
 }
 
@@ -347,7 +347,7 @@ pub(crate) fn fill_raster_scene(
     diagnostics: &RenderDiagnostics,
     scale: f32,
     previous: Option<&RasterScene>,
-    text: &TextRaster,
+    state: &DrawState,
 ) {
     scene.clear();
     let light = LightSource::of(store, scale);
@@ -372,7 +372,7 @@ pub(crate) fn fill_raster_scene(
             diagnostics,
             light,
             same_as_before: previous.is_some_and(|old| old.start == scene.start),
-            text,
+            state,
             surface_root: false,
             in_space: false,
         },
@@ -660,7 +660,7 @@ fn push_layer_surface(
             diagnostics: context.diagnostics,
             light: context.light,
             same_as_before: false,
-            text: context.text,
+            state: context.state,
             surface_root: true,
             in_space: context.in_space,
         },
@@ -674,7 +674,7 @@ fn push_layer_surface(
         placement.width,
         placement.height,
         context.diagnostics,
-        context.text,
+        context.state,
     ) {
         scene.push_surface_image(
             image,
@@ -797,7 +797,7 @@ fn push_layer_items(
                 diagnostics: context.diagnostics,
                 light: context.light,
                 same_as_before,
-                text: context.text,
+                state: context.state,
                 surface_root: false,
                 in_space,
             },

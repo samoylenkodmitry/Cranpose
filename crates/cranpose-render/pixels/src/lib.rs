@@ -87,7 +87,7 @@ fn valid_scale(scale: f32) -> f32 {
 /// A renderer that draws the scene into a caller-owned RGBA pixel buffer on the CPU.
 pub struct PixelsRenderer {
     scene: Scene,
-    text: draw::TextRaster,
+    draw_state: draw::DrawState,
     background: draw::ClearBackground,
     /// The app context this renderer gave its text measurer.
     app_context: Option<std::rc::Weak<cranpose_ui::AppContext>>,
@@ -123,7 +123,7 @@ impl PixelsRenderer {
         scene.follow(RecordEvents::STAMPS);
         Self {
             scene,
-            text: draw::TextRaster::new(fonts),
+            draw_state: draw::DrawState::new(fonts),
             background: draw::ClearBackground::Default,
             app_context: None,
         }
@@ -152,7 +152,7 @@ impl PixelsRenderer {
             width,
             height,
             &self.scene,
-            &self.text,
+            &self.draw_state,
             1.0,
             self.background,
         );
@@ -166,7 +166,7 @@ impl PixelsRenderer {
             width,
             height,
             &self.scene,
-            &self.text,
+            &self.draw_state,
             valid_scale(scale),
             self.background,
         );
@@ -187,7 +187,7 @@ impl PixelsRenderer {
                 self.scene.diagnostics(),
                 scale,
                 previous,
-                &self.text,
+                &self.draw_state,
             );
         } else {
             raster.clear();
@@ -345,7 +345,7 @@ impl PixelsRenderer {
             changed,
             self.scene.diagnostics(),
             scale,
-            &self.text,
+            &self.draw_state,
             window,
             &mut picture.changed,
         )
@@ -365,7 +365,7 @@ impl PixelsRenderer {
             max_x: i32::try_from(area.x.saturating_add(area.width)).unwrap_or(i32::MAX),
             max_y: i32::try_from(area.y.saturating_add(area.height)).unwrap_or(i32::MAX),
         };
-        draw::prepare_raster_window(raster, window, &self.text);
+        draw::prepare_raster_window(raster, window, &self.draw_state.text);
     }
 
     /// Draws `area` of `picture` into `pixels` as straight-alpha RGBA8 rows of
@@ -495,7 +495,7 @@ impl PixelsRenderer {
             raster,
             &picture.reach,
             self.scene.diagnostics(),
-            &self.text,
+            &self.draw_state,
             clear,
         )
     }
@@ -512,7 +512,13 @@ impl PixelsRenderer {
     ) {
         let mut scene = std::mem::take(&mut frame.scene);
         self.fill_raster_scene(&mut scene, valid_scale(scale), None);
-        frame.compose(&scene, width, height, self.scene.diagnostics(), &self.text);
+        frame.compose(
+            &scene,
+            width,
+            height,
+            self.scene.diagnostics(),
+            &self.draw_state,
+        );
         frame.scene = scene;
     }
 }
@@ -541,16 +547,16 @@ impl Renderer for PixelsRenderer {
     type Error = std::convert::Infallible;
 
     fn attach_app_context_services(&mut self, app_context: &cranpose_ui::AppContext) {
-        app_context.set_text_fonts(self.text.fonts.resolver());
+        app_context.set_text_fonts(self.draw_state.text.fonts.resolver());
         self.app_context = Some(app_context.downgrade());
     }
 
     #[cfg(feature = "installed-fonts")]
     fn apply_installed_fonts(&mut self, app_context: &cranpose_ui::AppContext) {
-        let Some(fonts) = self.text.fonts.with_installed_faces() else {
+        let Some(fonts) = self.draw_state.text.fonts.with_installed_faces() else {
             return;
         };
-        self.text = draw::TextRaster::new(fonts);
+        self.draw_state = draw::DrawState::new(fonts);
         let attached = self
             .app_context
             .as_ref()

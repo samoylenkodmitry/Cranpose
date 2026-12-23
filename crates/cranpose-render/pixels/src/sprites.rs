@@ -30,8 +30,8 @@ use cranpose_ui_graphics::{
 
 use crate::{
     draw::{
-        ClipBounds, RenderItem, ShapeCoverage, Target, TextRaster, clip_rect_to_window, draw_item,
-        place_shape, snap_delta_for_anchor,
+        ClipBounds, DrawState, RenderItem, ShapeCoverage, Target, TextRaster, clip_rect_to_window,
+        draw_item, place_shape, snap_delta_for_anchor,
     },
     scene::{DrawShape, ImageDraw, RasterScene, ShadowDraw, TextDraw},
 };
@@ -174,7 +174,7 @@ impl SpriteFrame {
         width: u32,
         height: u32,
         diagnostics: &RenderDiagnostics,
-        text: &TextRaster,
+        state: &DrawState,
     ) {
         self.sprites.clear();
         self.uploads.clear();
@@ -193,7 +193,7 @@ impl SpriteFrame {
                 self.sprites.extend_from_slice(&sprite);
                 continue;
             }
-            self.texture_sprite(scene, item, screen, diagnostics, text);
+            self.texture_sprite(scene, item, screen, diagnostics, state);
         }
         let generation = self.generation;
         let releases = &mut self.releases;
@@ -238,7 +238,7 @@ impl SpriteFrame {
         item: RenderItem,
         screen: ClipBounds,
         diagnostics: &RenderDiagnostics,
-        text: &TextRaster,
+        state: &DrawState,
     ) {
         let Some((canonical, offset, clip)) = Canonical::of(scene, item) else {
             return;
@@ -251,7 +251,7 @@ impl SpriteFrame {
                 (texture.id, texture.placement)
             }
             None => {
-                let Some((placement, pixels)) = canonical.rasterize(diagnostics, text) else {
+                let Some((placement, pixels)) = canonical.rasterize(diagnostics, state) else {
                     return;
                 };
                 self.next_texture = self.next_texture.wrapping_add(1).max(1);
@@ -584,11 +584,11 @@ impl Canonical {
     fn rasterize(
         self,
         diagnostics: &RenderDiagnostics,
-        text: &TextRaster,
+        state: &DrawState,
     ) -> Option<(Rect, Vec<u8>)> {
         let mut scene = RasterScene::new();
         let item = match self {
-            Self::Text(draw) => return rasterize_text(&draw, text),
+            Self::Text(draw) => return rasterize_text(&draw, &state.text),
             Self::Shape(draw) => {
                 scene.shapes.push(draw);
                 RenderItem::Shape(0)
@@ -624,7 +624,7 @@ impl Canonical {
             height,
             stride: width,
         };
-        draw_item(&mut target, &scene, item, diagnostics, text);
+        draw_item(&mut target, &scene, item, diagnostics, state);
         Some((
             Rect {
                 x: window.min_x as f32,

@@ -25,7 +25,7 @@ pub(super) fn push_seen_surfaces(
                 diagnostics: context.diagnostics,
                 light: context.light,
                 same_as_before: false,
-                text: context.text,
+                state: context.state,
                 surface_root: false,
                 in_space: true,
             },

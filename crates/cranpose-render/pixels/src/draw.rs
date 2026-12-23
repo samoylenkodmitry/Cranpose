@@ -18,17 +18,19 @@ use crate::{
 };
 
 pub(crate) mod blur;
+mod corner_cuts;
+mod fill_rows;
 mod image;
 mod reach;
 mod row_runs;
 mod shape_rows;
 mod text;
 
+use corner_cuts::CornerTables;
+use fill_rows::{FillRow, FillRows, corners_hold};
 use image::{blit_image_between_pixels, draw_image, image_rect};
 use reach::text_bounds;
-use row_runs::{
-    FillRow, INK_REACH, LineRows, NO_RUN, RoundedFill, RowRuns, arc_row_runs, stroke_row_runs,
-};
+use row_runs::{INK_REACH, LineRows, NO_RUN, RowRuns, arc_row_runs, stroke_row_runs};
 use shape_rows::{Coverage, ShapeRows};
 pub(crate) use text::rasterize_text;
 use text::{draw_text, is_static_text, rasterize_text_part, text_raster_rect};
@@ -51,6 +53,21 @@ impl TextRaster {
             glyphs: std::cell::RefCell::new(GlyphMaskCache::with_capacity_at_least_one(
                 GLYPH_MASKS,
             )),
+        }
+    }
+}
+
+// What a renderer keeps between frames to draw the items of a scene.
+pub(crate) struct DrawState {
+    pub(crate) text: TextRaster,
+    corners: CornerTables,
+}
+
+impl DrawState {
+    pub(crate) fn new(fonts: TextFonts) -> Self {
+        Self {
+            text: TextRaster::new(fonts),
+            corners: CornerTables::default(),
         }
     }
 }
@@ -296,13 +313,13 @@ pub(crate) fn unpremultiply_rgba_rect(
 /// Draws `scene` into `frame`, an RGBA8 buffer of `width` by `height` pixels, at one device pixel
 /// per logical pixel. Its texts draw the glyphs of the typefaces they were laid out in.
 pub fn draw_scene(frame: &mut [u8], width: u32, height: u32, scene: &Scene) {
-    let text = TextRaster::new(TextFonts::default());
+    let state = DrawState::new(TextFonts::default());
     draw_scene_scaled(
         frame,
         width,
         height,
         scene,
-        &text,
+        &state,
         1.0,
         ClearBackground::Default,
     );
@@ -314,7 +331,7 @@ fn draw_raster_scene(
     height: u32,
     scene: &RasterScene,
     diagnostics: &RenderDiagnostics,
-    text: &TextRaster,
+    state: &DrawState,
     background: ClearBackground,
 ) {
     let mut target = Target {
@@ -332,7 +349,7 @@ fn draw_raster_scene(
         scene,
         &reach,
         diagnostics,
-        text,
+        state,
         background.rgba(),
     );
     if background == ClearBackground::Transparent && cleared {
@@ -345,20 +362,20 @@ pub(crate) fn draw_scene_scaled(
     width: u32,
     height: u32,
     scene: &Scene,
-    text: &TextRaster,
+    state: &DrawState,
     scale: f32,
     background: ClearBackground,
 ) {
     if scene.root_layer().is_some() {
         let raster_scene =
-            pipeline::build_raster_scene(scene.store(), scene.diagnostics(), scale, text);
+            pipeline::build_raster_scene(scene.store(), scene.diagnostics(), scale, state);
         draw_raster_scene(
             frame,
             width,
             height,
             &raster_scene,
             scene.diagnostics(),
-            text,
+            state,
             background,
         );
     } else {
@@ -374,7 +391,7 @@ pub(crate) fn draw_raster_window<P: Pixel>(
     scene: &RasterScene,
     reach: &[Option<ClipBounds>],
     diagnostics: &RenderDiagnostics,
-    text: &TextRaster,
+    state: &DrawState,
     clear: P,
 ) -> bool {
     let window = target.window();
@@ -390,7 +407,7 @@ pub(crate) fn draw_raster_window<P: Pixel>(
     let first = first.unwrap_or(0);
     for (&item, bounds) in scene.order[first..].iter().zip(&reach[first..]) {
         if bounds.is_some_and(|bounds| bounds.overlaps(window)) {
-            draw_item(target, scene, item, diagnostics, text);
+            draw_item(target, scene, item, diagnostics, state);
         }
     }
     cleared
@@ -424,16 +441,18 @@ pub(crate) fn draw_item<P: Pixel>(
     scene: &RasterScene,
     item: RenderItem,
     diagnostics: &RenderDiagnostics,
-    text: &TextRaster,
+    state: &DrawState,
 ) {
     match item {
-        RenderItem::Shape(index) => draw_shape(target, &scene.shapes[index], diagnostics),
+        RenderItem::Shape(index) => {
+            draw_shape(target, &scene.shapes[index], diagnostics, &state.corners);
+        }
         RenderItem::Image(index) => draw_image(target, &scene.images[index], diagnostics),
         RenderItem::Shadow(index) => draw_shadow(target, &scene.shadows[index], diagnostics),
         RenderItem::Text(index) => {
             let draw = &scene.texts[index];
             if text_bounds(draw, target.window()).is_some() {
-                draw_text(target, draw, diagnostics, text);
+                draw_text(target, draw, diagnostics, &state.text);
             }
         }
         RenderItem::BackdropBlur(index) => P::blur_backdrop(target, &scene.backdrop_blurs[index]),
@@ -635,6 +654,7 @@ fn draw_shape<P: Pixel>(
     target: &mut Target<'_, P>,
     draw: &crate::scene::DrawShape,
     diagnostics: &RenderDiagnostics,
+    corners: &CornerTables,
 ) {
     let Some(PlacedShape {
         rect,
@@ -654,7 +674,7 @@ fn draw_shape<P: Pixel>(
         rect,
         clip_bounds,
         dither_origin,
-        opaque: opaque_solid_bytes(&draw.brush, draw.blend_mode).map(P::opaque),
+        opaque: opaque_solid_bytes(&draw.brush, draw.blend_mode),
         diagnostics,
     };
     let whole_rows = |_: f32, min_x: i32, max_x: i32| [(min_x, max_x), NO_RUN];
@@ -701,9 +721,13 @@ fn draw_shape<P: Pixel>(
                 });
             }
         }
-        ShapeCoverage::Fill { rect, radii } => {
-            paint.fill(radii.as_ref().map(|radii| (*rect, radii)));
+        ShapeCoverage::Fill {
+            rect,
+            radii: Some(radii),
+        } => {
+            paint.fill(&FillRows::of_rounded(*rect, radii, clip_bounds, corners));
         }
+        ShapeCoverage::Fill { radii: None, .. } => paint.fill(&FillRows::of_rect(clip_bounds)),
     }
 }
 

@@ -582,3 +582,96 @@ fn a_rounded_fill_that_ends_past_every_pixel_reaches_the_edge_of_the_picture() {
         }
     }
 }
+
+// A disc: the x and the y of its centre, and its radius.
+type Round = (f32, f32, f32);
+
+#[composable]
+fn Discs(discs: Vec<Round>) {
+    Box(
+        Modifier::empty()
+            .fill_max_size()
+            .background(BACKGROUND)
+            .draw_behind(move |scope| {
+                for &(x, y, radius) in &discs {
+                    scope.draw_round_rect_at(
+                        Rect {
+                            x: x - radius,
+                            y: y - radius,
+                            width: 2.0 * radius,
+                            height: 2.0 * radius,
+                        },
+                        Brush::solid(SOLID),
+                        CornerRadii::uniform(radius),
+                    );
+                }
+            }),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+// Asserts that `discs`, which lie apart, cover each pixel of the picture as
+// far as the pixel lies in them.
+fn assert_discs(discs: Vec<Round>) {
+    let mut shell = shell({
+        let discs = discs.clone();
+        move || Discs(discs.clone())
+    });
+    let (whole, by_pixel) = pictures(&mut shell, Format::Rgba);
+    assert_eq!(whole, by_pixel, "{discs:?}");
+    let (outside, inside) = (f64::from(BACKGROUND_BYTES[0]), f64::from(SOLID_BYTES[0]));
+    let mut cut = 0;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let (across, down) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let covers = |&(centre_x, centre_y, radius): &Round| {
+                let (across, down) = (across - f64::from(centre_x), down - f64::from(centre_y));
+                let radius = f64::from(radius);
+                // The straight edges take a pixel whole or leave it.
+                if across.abs() > radius || down.abs() > radius {
+                    return 0.0;
+                }
+                let within = (radius + 0.5 - across.hypot(down)).clamp(0.0, 1.0);
+                within * within * (3.0 - 2.0 * within)
+            };
+            let share = discs.iter().map(covers).fold(0.0, f64::max);
+            let red = f64::from(at(&whole, x, y).to_ne_bytes()[0]);
+            let expected = outside + (inside - outside) * share;
+            assert!(
+                (red - expected).abs() <= 2.0,
+                "pixel ({x}, {y}) is {red}, {discs:?} say {expected}"
+            );
+            cut += usize::from(share > 0.0 && share < 1.0);
+        }
+    }
+    assert!(cut > 40, "{cut} pixels take a share");
+}
+
+#[test]
+fn a_corner_of_any_radius_cuts_the_pixels_on_its_arc() {
+    let middle = (WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
+    for radius in [30.0_f32, 900.0, 1100.0, 5000.0] {
+        // The middle of the arc of each corner lies in the middle of the
+        // picture.
+        let past = (radius * std::f32::consts::FRAC_1_SQRT_2).floor();
+        for (right, down) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            assert_discs(vec![(
+                middle.0 + right * past,
+                middle.1 + down * past,
+                radius,
+            )]);
+        }
+    }
+}
+
+#[test]
+fn more_corners_than_a_renderer_keeps_draw_where_they_lie() {
+    // Each disc lies at another part of a pixel.
+    let discs = (0..6 * 4).map(|place| {
+        let (column, row) = ((place % 6) as f32, (place / 6) as f32);
+        let part = place as f32 / 24.0;
+        (5.0 + column * 10.0 + part, 6.0 + row * 11.0 - part, 4.0)
+    });
+    assert_discs(discs.collect());
+}

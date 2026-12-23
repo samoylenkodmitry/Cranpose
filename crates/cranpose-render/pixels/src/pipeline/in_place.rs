@@ -17,7 +17,7 @@ use cranpose_render_common::{
 use super::{ContentStyle, LightSource, RasterTraversalContext, populate_draws_from_graph};
 use crate::{
     damage::{expand_for_backdrop_blurs, merge_areas},
-    draw::{ClipBounds, TextRaster},
+    draw::{ClipBounds, DrawState},
     rewrite::Rewrite,
     scene::{PassedDown, RasterScene, Subtree},
 };
@@ -33,7 +33,7 @@ struct Repush<'a> {
     diagnostics: &'a RenderDiagnostics,
     light: LightSource,
     scale: f32,
-    text: &'a TextRaster,
+    state: &'a DrawState,
 }
 
 // The scene cannot take the change in place: it is built again.
@@ -100,7 +100,7 @@ impl InPlaceUpdate<'_> {
         changed: Changed<'_>,
         diagnostics: &RenderDiagnostics,
         scale: f32,
-        text: &TextRaster,
+        state: &DrawState,
         window: ClipBounds,
         areas: &mut Vec<ClipBounds>,
     ) -> Option<UpdatedReach> {
@@ -155,7 +155,7 @@ impl InPlaceUpdate<'_> {
             diagnostics,
             light,
             scale,
-            text,
+            state,
         };
         // The subtrees push in the order they draw in, so the areas come in
         // that order.
@@ -444,7 +444,7 @@ impl<'a> Repush<'a> {
             diagnostics: self.diagnostics,
             light: self.light,
             same_as_before: false,
-            text: self.text,
+            state: self.state,
             surface_root: false,
             // A scene draws its surfaces out of the graph's order, so the
             // walk to a changed layer stops at a scene's first child in

@@ -78,14 +78,14 @@ fn alpha_masks_render_exactly_as_rgba_images() {
 
 fn draw_raster_scene_for_test(frame: &mut [u8], width: u32, height: u32, scene: &RasterScene) {
     let diagnostics = RenderDiagnostics::new();
-    let text = TextRaster::new(TextFonts::from_fonts_or_default(&[]));
+    let state = DrawState::new(TextFonts::from_fonts_or_default(&[]));
     draw_raster_scene(
         frame,
         width,
         height,
         scene,
         &diagnostics,
-        &text,
+        &state,
         ClearBackground::Default,
     );
 }
@@ -120,7 +120,12 @@ fn shape_snap_does_not_move_its_fixed_ancestor_clip() {
         height: 8,
         stride: 8,
     };
-    draw_shape(&mut target, &draw, &RenderDiagnostics::new());
+    draw_shape(
+        &mut target,
+        &draw,
+        &RenderDiagnostics::new(),
+        &CornerTables::default(),
+    );
 
     let alpha = |x: usize, y: usize| frame[(y * 8 + x) * 4 + 3];
     assert_eq!(alpha(1, 2), 0, "content snapping moved the clip left");
@@ -854,7 +859,7 @@ fn rounded_fill_coverage(point: Point, rect: Rect, radii: &CornerRadii) -> f32 {
             // How far past the arc's centre the point lies towards the corner.
             let across = radius - (point.x - x) * to_right;
             let along = radius - (point.y - y) * down;
-            if across <= 0.0 || along <= 0.0 {
+            if across < 0.0 || along < 0.0 {
                 return 1.0;
             }
             shape_sdf::coverage_for_distance(across.hypot(along) - radius)

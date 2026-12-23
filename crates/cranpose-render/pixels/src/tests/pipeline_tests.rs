@@ -23,9 +23,9 @@ fn with_test_app_context<R>(block: impl FnOnce() -> R) -> R {
 
 fn build_raster_scene_for_test(graph: &LayerNode) -> RasterScene {
     let diagnostics = RenderDiagnostics::new();
-    let text = TextRaster::new(Default::default());
+    let state = DrawState::new(Default::default());
     let store = SceneStore::from_layer(graph);
-    with_test_app_context(|| build_raster_scene(&store, &diagnostics, 1.0, &text))
+    with_test_app_context(|| build_raster_scene(&store, &diagnostics, 1.0, &state))
 }
 
 fn push_text_style_draws_for_test(

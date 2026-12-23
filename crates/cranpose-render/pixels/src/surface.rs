@@ -6,7 +6,7 @@ use cranpose_render_common::{graph::ProjectiveTransform, graph_scene::RenderDiag
 use cranpose_ui_graphics::{ImageBitmap, Rect, whole};
 
 use crate::{
-    draw::{Target, TextRaster, draw_item},
+    draw::{DrawState, Target, draw_item},
     scene::RasterScene,
 };
 
@@ -109,7 +109,7 @@ pub(crate) fn rasterize_surface(
     width: u32,
     height: u32,
     diagnostics: &RenderDiagnostics,
-    text: &TextRaster,
+    state: &DrawState,
 ) -> Option<ImageBitmap> {
     let mut pixels = vec![0u8; width as usize * height as usize * 4];
     let mut target = Target {
@@ -121,7 +121,7 @@ pub(crate) fn rasterize_surface(
         stride: width,
     };
     for &item in &items.order {
-        draw_item(&mut target, items, item, diagnostics, text);
+        draw_item(&mut target, items, item, diagnostics, state);
     }
     // Drawn over transparent pixels, the colours came out premultiplied.
     crate::draw::unpremultiply_rgba(pixels.as_chunks_mut::<4>().0);
