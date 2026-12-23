@@ -14,6 +14,7 @@ mod shared_text;
 mod short_plain_interner;
 #[cfg(any(test, feature = "test-helpers"))]
 mod test_fonts;
+pub(crate) mod text_frame;
 mod text_key;
 
 pub use annotated_string::{

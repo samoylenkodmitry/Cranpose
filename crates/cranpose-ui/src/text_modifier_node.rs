@@ -294,9 +294,9 @@ impl TextModifierNode {
         &self,
         bounds: TextBounds,
         rare: Option<&RareTextOptions>,
-    ) -> crate::text::measure::TextFrame {
+    ) -> crate::text::text_frame::TextFrame {
         let (min_width, max_width) = bounds.widths;
-        crate::text::measure::TextFrame {
+        crate::text::text_frame::TextFrame {
             min_width,
             max_width,
             max_height: bounds.max_height,

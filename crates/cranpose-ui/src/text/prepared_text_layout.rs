@@ -4,8 +4,8 @@ use cranpose_text::TextLayout;
 use cranpose_ui_graphics::{Size, TextLayoutHandle};
 
 use super::{
-    AnnotatedString, RenderString, SharedTextStyle, TextAlign, TextOverflow,
-    measure::{TextFrame, TextMetrics},
+    AnnotatedString, RenderString, SharedTextStyle, TextAlign, TextOverflow, measure::TextMetrics,
+    text_frame::TextFrame,
 };
 use crate::text_layout_result::TextLayoutResult;
 
