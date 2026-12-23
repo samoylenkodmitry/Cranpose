@@ -89,39 +89,12 @@ pub fn LiquidNavBar(
     let insets = spec.window_insets;
 
     Box(modifier, BoxSpec::default(), move || {
-        let large_alpha = (1.0 - progress * 1.6).clamp(0.0, 1.0);
-        if large_alpha > 0.0 {
-            let style = TextStyle {
-                span_style: SpanStyle {
-                    color: Some(colors.label.with_alpha(large_alpha)),
-                    ..typography.large_title.span_style.clone()
-                },
-                ..typography.large_title.clone()
-            };
-            let slide = -scroll_offset.min(collapse_range);
-            let large_title = title.clone();
-            Box(
-                Modifier::empty()
-                    .offset(insets.left + 16.0, insets.top + BAR_HEIGHT)
-                    .height(LARGE_TITLE_HEIGHT)
-                    .graphics_layer(move || GraphicsLayer {
-                        translation_y: slide,
-                        ..Default::default()
-                    }),
-                BoxSpec::default().content_alignment(Alignment::new(
-                    cranpose_ui_layout::HorizontalAlignment::Start,
-                    VerticalAlignment::CenterVertically,
-                )),
-                move || {
-                    let modifier = if progress < 0.5 {
-                        Modifier::empty()
-                    } else {
-                        Modifier::empty().hide_from_accessibility()
-                    };
-                    Text(large_title.clone(), modifier, style.clone());
-                },
-            );
-        }
+        LargeTitle(
+            title.clone(),
+            progress,
+            -scroll_offset.min(collapse_range),
+            insets,
+        );
 
         if progress > 0.0 {
             let band = Modifier::empty()
@@ -172,6 +145,45 @@ pub fn LiquidNavBar(
             },
         );
     });
+}
+
+// The title under the bar, which slides up by `slide` and fades out over the
+// first part of the collapse.
+#[composable]
+fn LargeTitle(title: String, progress: f32, slide: f32, insets: EdgeInsets) {
+    let alpha = (1.0 - progress * 1.6).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    let typography = liquid_typography().large_title;
+    let style = TextStyle {
+        span_style: SpanStyle {
+            color: Some(liquid_colors().label.with_alpha(alpha)),
+            ..typography.span_style.clone()
+        },
+        ..typography
+    };
+    Box(
+        Modifier::empty()
+            .offset(insets.left + 16.0, insets.top + BAR_HEIGHT)
+            .height(LARGE_TITLE_HEIGHT)
+            .graphics_layer(move || GraphicsLayer {
+                translation_y: slide,
+                ..Default::default()
+            }),
+        BoxSpec::default().content_alignment(Alignment::new(
+            cranpose_ui_layout::HorizontalAlignment::Start,
+            VerticalAlignment::CenterVertically,
+        )),
+        move || {
+            let modifier = if progress < 0.5 {
+                Modifier::empty()
+            } else {
+                Modifier::empty().hide_from_accessibility()
+            };
+            Text(title.clone(), modifier, style.clone());
+        },
+    );
 }
 
 pub(super) fn large_title_settle_policy(collapse_range: f32) -> cranpose_ui::ScrollSettlePolicy {
