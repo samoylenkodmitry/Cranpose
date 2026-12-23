@@ -365,6 +365,11 @@ fn local_liquid_glass_tint_amount() -> CompositionLocal<GlassTintAmount> {
     theme_local(|locals| &locals.glass_tint, GlassTintAmount::default)
 }
 
+// Whether a `LiquidListSection` surrounds this point of the composition.
+pub(crate) fn local_in_list_section() -> CompositionLocal<bool> {
+    theme_local(|locals| &locals.in_list_section, || false)
+}
+
 fn local_liquid_segmented_style() -> CompositionLocal<Option<LiquidSegmentedStyle>> {
     theme_local(|locals| &locals.segmented, || None)
 }

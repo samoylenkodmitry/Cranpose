@@ -2091,9 +2091,10 @@ fn parent_data_uses_resolved_layout_properties() {
         .borrow()
         .with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
+            let mut dropped_parent_data = DeferredParentDataDrop::default();
             parts.bind_child(
                 node_id,
-                &LayoutChildBinding {
+                LayoutChildBinding {
                     parts: &parts,
                     layout_node: true,
                     parent_data: node.parent_data(),
@@ -2102,7 +2103,9 @@ fn parent_data_uses_resolved_layout_properties() {
                 },
                 (&children, None),
                 &builder.state,
+                &mut dropped_parent_data,
             );
+            dropped_parent_data.finish();
             parts
         })
         .expect("node available");

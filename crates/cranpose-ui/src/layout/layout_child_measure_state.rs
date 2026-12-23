@@ -6,7 +6,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use cranpose_core::{MemoryApplier, Node, NodeError, NodeId, NodeIdCell};
+use cranpose_core::{NodeId, NodeIdCell};
 use cranpose_ui_layout::{Constraints, FlexParentData, ParentData, Placement};
 use smallvec::SmallVec;
 
@@ -17,100 +17,19 @@ use super::{
 use crate::{
     modifier::{Point, SharedParentData},
     render_state::AppContext,
-    subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
-    widgets::nodes::{
-        IntrinsicKind, LayoutCells, LayoutNode, LayoutParts, PackedChildId,
-        node_pool_limit::KEPT_CHILD_ROOM,
-    },
+    subcompose_layout::SubcomposeSlot,
+    widgets::nodes::{IntrinsicKind, LayoutCells, LayoutParts, node_pool_limit::KEPT_CHILD_ROOM},
 };
 
-#[expect(
-    clippy::multiple_inherent_impl,
-    reason = "the bind of a parent's child records in their file"
-)]
-impl LayoutBuilderState {
-    pub(super) fn bind_layout_children(
-        &self,
-        applier: &mut MemoryApplier,
-        (node_id, parts): (NodeId, &Rc<LayoutParts>),
-        child_ids: &[PackedChildId],
-        pass: ChildPass,
-    ) -> Result<(), NodeError> {
-        let mut runtime_state = parts.runtime_state().borrow_mut();
-        let Some(children) = runtime_state.bind_children(node_id, pass, child_ids.len()) else {
-            return Ok(());
-        };
-        let mut list = children.list.borrow_mut();
-        let mut bound = 0;
-        for child in child_ids {
-            if self.bind_layout_child(applier, (children, parts), &mut list, bound, child.id())? {
-                bound += 1;
-            }
-        }
-        LayoutChildren::truncate_list(children, &mut list, bound);
-        Ok(())
-    }
-
-    fn bind_layout_child(
-        &self,
-        applier: &mut MemoryApplier,
-        (children, parent_parts): (&Rc<LayoutChildren>, &Rc<LayoutParts>),
-        list: &mut SmallVec<[Rc<LayoutParts>; 2]>,
-        position: usize,
-        child_id: NodeId,
-    ) -> Result<bool, NodeError> {
-        if LayoutChildren::rebind_unchanged(children, list, position, child_id, self) {
-            return Ok(true);
-        }
-        let bound = applier.with_node::<LayoutNode, _>(child_id, |child| {
-            LayoutChildren::bind(
-                (children, parent_parts),
-                list,
-                (position, child_id),
-                LayoutChildBinding {
-                    parts: child.layout_parts(),
-                    layout_node: true,
-                    parent_data: child.parent_data(),
-                    dirty: child.needs_layout() || child.needs_measure(),
-                    descendant_dirty: Node::descendant_needs_layout(child),
-                },
-                self,
-            );
-        });
-        match bound {
-            Ok(()) => Ok(true),
-            Err(NodeError::TypeMismatch { .. }) => {
-                match applier.with_node::<SubcomposeLayoutNode, _>(child_id, |child| {
-                    LayoutChildren::bind(
-                        (children, parent_parts),
-                        list,
-                        (position, child_id),
-                        LayoutChildBinding {
-                            parts: child.layout_parts(),
-                            layout_node: false,
-                            parent_data: child.parent_data(),
-                            dirty: child.needs_layout() || child.needs_measure(),
-                            descendant_dirty: Node::descendant_needs_layout(child),
-                        },
-                        self,
-                    );
-                }) {
-                    Ok(()) => Ok(true),
-                    Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => Ok(false),
-                    Err(err) => Err(err),
-                }
-            }
-            Err(NodeError::Missing { .. }) => Ok(false),
-            Err(err) => Err(err),
-        }
-    }
-}
-
+mod bind;
 mod layout_child_frame;
+mod parent_data;
 mod placements;
 
 use layout_child_frame::PlacedZIndexChange;
 pub(super) use layout_child_frame::{ChildPass, LayoutChildFrame};
+pub(super) use parent_data::DeferredParentDataDrop;
+use parent_data::{insert_parent_data_entry, remove_parent_data_entry, replace_parent_data_entry};
 pub(super) use placements::{index_placements, inherited_alignment_lines, placement_for_child};
 
 pub(super) struct LayoutChildBinding<'a> {
@@ -167,14 +86,16 @@ impl Drop for LayoutChildMeasureState {
         let has_slot = self.flag(FLAG_HAS_SUBCOMPOSE_SLOT);
         if has_pd || has_slot {
             let key = self.table_key();
+            let mut removed_pd = None;
             let _: Option<()> = crate::thread_state::try_with(|state| {
                 if has_pd && let Ok(mut map) = state.child_parent_data.try_borrow_mut() {
-                    map.remove(&key);
+                    removed_pd = map.remove(&key);
                 }
                 if has_slot && let Ok(mut map) = state.child_subcompose_slots.try_borrow_mut() {
                     map.remove(&key);
                 }
             });
+            drop(removed_pd);
         }
     }
 }
@@ -440,23 +361,34 @@ impl LayoutChildMeasureState {
         }
     }
 
-    fn set_parent_data(&self, data: &SharedParentData) {
+    #[inline]
+    fn insert_fresh_parent_data(&self, data: SharedParentData) {
+        self.set_flag(FLAG_HAS_PARENT_DATA, true);
+        insert_parent_data_entry(self.table_key(), data);
+    }
+
+    #[inline]
+    fn set_parent_data(&self, data: SharedParentData) -> Option<SharedParentData> {
         if data.is_some() {
             let key = self.table_key();
-            crate::thread_state::with(|s| {
-                s.child_parent_data.borrow_mut().insert(key, data.clone())
-            });
-            self.set_flag(FLAG_HAS_PARENT_DATA, true);
+            if !self.flag(FLAG_HAS_PARENT_DATA) {
+                self.set_flag(FLAG_HAS_PARENT_DATA, true);
+                insert_parent_data_entry(key, data);
+                return None;
+            }
+            replace_parent_data_entry(key, data)
         } else {
-            self.clear_parent_data();
+            self.clear_parent_data()
         }
     }
 
-    fn clear_parent_data(&self) {
+    #[inline]
+    fn clear_parent_data(&self) -> Option<SharedParentData> {
         if self.flag(FLAG_HAS_PARENT_DATA) {
-            let key = self.table_key();
-            crate::thread_state::with(|s| s.child_parent_data.borrow_mut().remove(&key));
             self.set_flag(FLAG_HAS_PARENT_DATA, false);
+            remove_parent_data_entry(self.table_key())
+        } else {
+            None
         }
     }
 
@@ -479,15 +411,22 @@ impl LayoutChildMeasureState {
     // Takes the record from the parent that holds it: the child leaves
     // that parent's count of children placed with a z index, and the record
     // starts over.
+    #[inline]
     fn release(&self) {
+        drop(self.release_taking_parent_data());
+    }
+
+    #[inline]
+    fn release_taking_parent_data(&self) -> Option<SharedParentData> {
         self.note_z_index(None, false);
-        self.clear_parent_data();
+        let removed = self.clear_parent_data();
         self.clear_subcompose_slot();
         self.frame.take();
         self.revision_and_flags.set(
             (self.revision_and_flags.get() & (REVISION_MASK | FLAG_LAYOUT_NODE))
                 | FLAG_FORCE_REMEASURE,
         );
+        removed
     }
 
     // Takes the record from its parent, as its node leaves the tree, and
@@ -549,9 +488,10 @@ impl LayoutParts {
     pub(super) fn bind_child(
         &self,
         child_id: NodeId,
-        binding: &LayoutChildBinding<'_>,
+        binding: LayoutChildBinding<'_>,
         (children, parent_parts): (&Rc<LayoutChildren>, Option<&Rc<Self>>),
         pass: &LayoutBuilderState,
+        dropped_data: &mut DeferredParentDataDrop,
     ) {
         let record = self.record();
         let measures = children.frame.measures();
@@ -575,13 +515,15 @@ impl LayoutParts {
                 record.note_z_index(parent_parts, true);
             }
             if binding.parent_data.is_some() {
-                record.set_parent_data(&binding.parent_data);
+                record.insert_fresh_parent_data(binding.parent_data);
             }
             return;
         }
         if !record.flag(FLAG_BOUND_FRAME) || !record.is_of(children) {
-            if record.flag(FLAG_BOUND_FRAME) {
-                record.release();
+            if record.flag(FLAG_BOUND_FRAME)
+                && let Some(old) = record.release_taking_parent_data()
+            {
+                dropped_data.defer(old);
             }
             record.frame.set(Some(Rc::downgrade(children)));
             record.set_flag(FLAG_BOUND_FRAME, true);
@@ -593,7 +535,9 @@ impl LayoutParts {
         record.set_revision(cache.revision());
         record.note_z_index(parent_parts, self.layout_state().z_index() != 0.0);
         record.set_flag(FLAG_LAYOUT_NODE, binding.layout_node);
-        record.set_parent_data(&binding.parent_data);
+        if let Some(old) = record.set_parent_data(binding.parent_data) {
+            dropped_data.defer(old);
+        }
     }
 
     // Binds the record again to the layout node it holds, for the parent
@@ -761,11 +705,12 @@ impl LayoutRuntimeState {
         parent: NodeId,
         pass: ChildPass,
         count: usize,
+        dropped_data: &mut DeferredParentDataDrop,
     ) -> Option<&Rc<LayoutChildren>> {
         if count == 0 {
             if let Some(children) = self.children.take() {
                 let mut list = children.list.borrow_mut();
-                LayoutChildren::truncate_list(&children, &mut list, 0);
+                LayoutChildren::truncate_list(&children, &mut list, 0, dropped_data);
             }
             return None;
         }
@@ -781,7 +726,7 @@ impl LayoutRuntimeState {
     pub(super) fn release_children(&mut self) {
         if let Some(children) = &self.children {
             let mut list = children.list.borrow_mut();
-            LayoutChildren::truncate_list(children, &mut list, 0);
+            LayoutChildren::release_all(children, &mut list);
             if list.capacity() > KEPT_CHILD_ROOM {
                 *list = SmallVec::new();
             }
@@ -891,33 +836,63 @@ impl LayoutChildren {
         (position, child_id): (usize, NodeId),
         binding: LayoutChildBinding<'_>,
         pass: &LayoutBuilderState,
+        dropped_data: &mut DeferredParentDataDrop,
     ) {
         if position == list.len() {
             list.push(Rc::clone(binding.parts));
         } else if !Rc::ptr_eq(&list[position], binding.parts) {
             Self::bind_at(list, position, binding.parts);
         }
-        binding
-            .parts
-            .bind_child(child_id, &binding, (this, Some(parent_parts)), pass);
+        binding.parts.bind_child(
+            child_id,
+            binding,
+            (this, Some(parent_parts)),
+            pass,
+            dropped_data,
+        );
     }
 
     // Lets go of the children from `len` on. Inlined: a bind nearly always
     // keeps every child.
     #[inline]
-    fn truncate_list(this: &Rc<Self>, list: &mut SmallVec<[Rc<LayoutParts>; 2]>, len: usize) {
+    fn truncate_list(
+        this: &Rc<Self>,
+        list: &mut SmallVec<[Rc<LayoutParts>; 2]>,
+        len: usize,
+        dropped_data: &mut DeferredParentDataDrop,
+    ) {
         if len < list.len() {
-            Self::release_from(this, list, len);
+            Self::release_from(this, list, len, dropped_data);
         }
+    }
+
+    #[inline(never)]
+    fn release_all(this: &Rc<Self>, list: &mut SmallVec<[Rc<LayoutParts>; 2]>) {
+        if list.is_empty() {
+            return;
+        }
+        for child in list.iter() {
+            if child.record().is_of(this) {
+                child.record().release();
+            }
+        }
+        list.clear();
     }
 
     // Lets go of the children from `len` on: each record this node still
     // holds starts over.
     #[inline(never)]
-    fn release_from(this: &Rc<Self>, list: &mut SmallVec<[Rc<LayoutParts>; 2]>, len: usize) {
+    fn release_from(
+        this: &Rc<Self>,
+        list: &mut SmallVec<[Rc<LayoutParts>; 2]>,
+        len: usize,
+        dropped_data: &mut DeferredParentDataDrop,
+    ) {
         for child in &list[len..] {
-            if child.record().is_of(this) {
-                child.record().release();
+            if child.record().is_of(this)
+                && let Some(old) = child.record().release_taking_parent_data()
+            {
+                dropped_data.defer(old);
             }
         }
         list.truncate(len);

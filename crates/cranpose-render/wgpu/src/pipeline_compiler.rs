@@ -609,12 +609,13 @@ impl PipelineCompiler {
     // a draw asking for a pipeline that is not built draws its placeholder
     // meanwhile. A scene that never stands still still gets its demanded
     // builds, one per `MOVING_FRAMES_PER_BUILD` frames, and a held pointer
-    // none. Where the browser compiles in the background, no frame waits for
-    // a build: a held pointer then counts as a moving scene. On WebGPU its warm-ups build in the page's idle periods, once
-    // the browser compiles in the background: a Galaxy Tab S7+'s first tap
-    // on the demo's tab bar created ten glass pipelines, which compiled in
-    // 1.9-2.9 s, and the lens flew without its glass meanwhile. Elsewhere it
-    // is this compiler.
+    // none until it rests, which AppShell decides. Where the browser
+    // compiles in the background, no frame waits for a build: a held pointer
+    // then counts as a moving scene. On WebGPU its warm-ups build in the
+    // page's idle periods, once the browser compiles in the background: a
+    // Galaxy Tab S7+'s first tap on the demo's tab bar created ten glass
+    // pipelines, which compiled in 1.9-2.9 s, and the lens flew without its
+    // glass meanwhile. Elsewhere it is this compiler.
     #[cfg_attr(
         not(target_arch = "wasm32"),
         expect(unused_variables, reason = "native builds compile on threads")
@@ -699,7 +700,7 @@ impl PipelineCompiler {
             workers.pool.flush_later(CallContext::current());
         }
         #[cfg(target_arch = "wasm32")]
-        self.end_frame_web(scene_motion, device);
+        self.end_drawn_frame(scene_motion, device);
     }
 
     // After a frame's submit: when a frame ran a paced build, the next one

@@ -95,6 +95,9 @@ def compare(native, cranpose, output, native_extra=(), cranpose_extra=(), prefix
                 # Everything below the status bar: the sheet and its dim, or
                 # the spinner and the rows.
                 region = (0, 50, 402, 874)
+            elif name.startswith("control-list-row-") and name.endswith("-4"):
+                # Eleven rows 54 points tall, one of each width.
+                region = (0, 150, 402, 752)
             elif name.startswith("control-date-"):
                 region = (0, 280, 402, 620)
             elif name.startswith("control-confirmation-"):

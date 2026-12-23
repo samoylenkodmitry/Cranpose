@@ -298,24 +298,43 @@ class NativeControlTests: ReferenceUITests {
     }
 
     // Each variant of the scroll edge fixture once it has settled, on the
-    // solid backdrop only: the stripes cover the screen.
-    func testScrollEdge() {
+    // solid backdrop only: the stripes cover the screen. The bottom tests take
+    // the bars and owners that may show an effect at the bottom edge.
+    func testScrollEdge() { captureScrollEdge(scheme: "light", variants: Array(0...7)) }
+    func testDarkScrollEdge() { captureScrollEdge(scheme: "dark", variants: Array(0...7)) }
+    func testScrollEdgeBottom() { captureScrollEdge(scheme: "light", variants: Array(9...13)) }
+    func testDarkScrollEdgeBottom() { captureScrollEdge(scheme: "dark", variants: Array(9...13)) }
+
+    private func captureScrollEdge(scheme: String, variants: [Int]) {
+        for variant in variants {
+            let app = launchControl("scroll-edge", scheme: scheme, value: "\(variant)")
+            Thread.sleep(forTimeInterval: 1.0)
+            capture("control-scroll-edge-\(scheme)-solid-\(variant)", app: app)
+            app.terminate()
+        }
+    }
+
+    func testListRowMargins() {
+        capture("control-list-row-light-solid-4", app: launchControl("list-row", value: "4"))
+    }
+
+    func testListRows() {
         for scheme in ["light", "dark"] {
-            for variant in 0...7 {
-                let app = launchControl("scroll-edge", scheme: scheme, value: "\(variant)")
-                Thread.sleep(forTimeInterval: 1.0)
-                capture("control-scroll-edge-\(scheme)-solid-\(variant)", app: app)
+            for variant in 0...3 {
+                let app = launchControl("list-row", scheme: scheme, value: "\(variant)")
+                capture("control-list-row-\(scheme)-solid-\(variant)", app: app)
                 app.terminate()
             }
         }
     }
 
-    // The variants at rest, with no bar (0) and with the toolbar (8),
+    // The variants at rest, with no bar (0) and with the toolbar (8), and the
+    // toolbar's and the tab bar's owners of the scroll view (9 and 10),
     // scrolled 200 points by a slow drag that leaves no fling, where the
     // other variants set the offset in code. The captures follow the
     // release at 0, 1, 3 and 7 seconds.
     func testScrollEdgeDragged() {
-        for variant in ["0", "8"] {
+        for variant in ["0", "8", "9", "10"] {
             let app = launchControl("scroll-edge", value: variant)
             let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
             origin.withOffset(CGVector(dx: 201, dy: 600)).press(

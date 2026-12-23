@@ -13,7 +13,7 @@
 "clippy::let_underscore_must_use" = 244
 "clippy::let_underscore_untyped" = 647
 "clippy::missing_assert_message" = 178
-"clippy::needless_pass_by_value" = 152
+"clippy::needless_pass_by_value" = 151
 "clippy::ref_option" = 16
 "clippy::significant_drop_tightening" = 192
 "clippy::string_slice" = 218

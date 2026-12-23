@@ -1,0 +1,130 @@
+import XCTest
+
+// Controls in motion, recorded by XCTest's screen video. `TouchProbe` draws a
+// clock over each frame and stores every touch with its time.
+@MainActor
+class NativeGestureMotionTests: ReferenceUITests {
+    struct Step {
+        let x: CGFloat
+        let y: CGFloat
+        let at: Double
+    }
+
+    private func launch(_ component: String, value: String = "0", scheme: String = "light", backdrop: String = "solid", recording: Bool = true) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: bundleIdentifier)
+        app.launchEnvironment = ["REFERENCE_COMPONENT": component, "REFERENCE_VALUE": value,
+                                 "REFERENCE_SCHEME": scheme, "REFERENCE_BACKDROP": backdrop,
+                                 "REFERENCE_RECORDING": recording ? "1" : "0", "REFERENCE_SETTLING_SECONDS": "1"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Reference control"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    // One finger that goes down on the first step, passes the others and
+    // lifts `hold` seconds after the last.
+    private func touch(_ steps: [Step], hold: Double, settle: Double = 1.5) throws {
+        var points = steps.map { NSValue(cgPoint: CGPoint(x: $0.x, y: $0.y)) }
+        var offsets = steps.map { NSNumber(value: $0.at) }
+        let last = steps[steps.count - 1]
+        while points.count < 3 {
+            points.append(NSValue(cgPoint: CGPoint(x: last.x, y: last.y)))
+            offsets.append(NSNumber(value: offsets[offsets.count - 1].doubleValue + hold / 4))
+        }
+        points.append(points[points.count - 1])
+        offsets.append(NSNumber(value: last.at + hold))
+        try ReferenceGesture.synthesize(points: points, offsets: offsets, name: "Reference gesture")
+        Thread.sleep(forTimeInterval: settle)
+    }
+
+    private func press(_ x: CGFloat, _ y: CGFloat, for hold: Double, settle: Double = 1.5) throws {
+        try touch([Step(x: x, y: y, at: 0)], hold: hold, settle: settle)
+    }
+
+    func testContextMenu() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("context-menu", scheme: scheme, backdrop: "checkerboard")
+            try press(201, 451, for: 1.5)
+            capture("context-menu-open-\(scheme)", app: app)
+            try press(40, 780, for: 0.05)
+            app.terminate()
+        }
+    }
+
+    // The finger that opened the menu moves on: onto Share, onto a disabled
+    // Share, off the menu, or a little over the lifted tile.
+    func testContextMenuSlideToAction() throws { try slideFromTile(name: "action", x: 201, y: 598) }
+    func testContextMenuSlideToDisabled() throws { try slideFromTile(name: "disabled", value: "5", x: 201, y: 598) }
+    func testContextMenuSlideOutside() throws { try slideFromTile(name: "outside", x: 40, y: 780) }
+    func testContextMenuNudge() throws { try slideFromTile(name: "nudge", x: 206, y: 455) }
+
+    private func slideFromTile(name: String, value: String = "0", x: CGFloat, y: CGFloat) throws {
+        let app = launch("context-menu", value: value, recording: false)
+        let path = (0...12).map { step in
+            let part = CGFloat(step) / 12
+            return Step(x: 201 + (x - 201) * part, y: 451 + (y - 451) * part, at: 1.2 + Double(step) * 0.05)
+        }
+        try touch([Step(x: 201, y: 451, at: 0)] + path, hold: 0.6)
+        capture("context-menu-slide-\(name)", app: app)
+        print("SLIDE \(name): \(app.staticTexts.allElementsBoundByIndex.map(\.label)) \(app.buttons.allElementsBoundByIndex.map(\.label))")
+    }
+
+    func testToolbarPress() throws {
+        for (value, from, to) in [("2", 54.0, 95.0), ("0", 62.0, 62.0)] {
+            let app = launch("toolbar", value: value, backdrop: "checkerboard")
+            let y = app.frame.height - 28 - 24
+            try touch([Step(x: from, y: y, at: 0), Step(x: from, y: y, at: 0.8), Step(x: to, y: y, at: 1.1)], hold: 0.6)
+            capture("toolbar-released-\(value)", app: app)
+            app.terminate()
+        }
+    }
+
+    func testSwipeRow() throws {
+        let app = launch("swipe-actions")
+        // Slow: partly open, open, past the actions, back to partly open.
+        try touch([Step(x: 330, y: 451, at: 0), Step(x: 270, y: 451, at: 0.4), Step(x: 270, y: 451, at: 0.8),
+                   Step(x: 174, y: 451, at: 1.2), Step(x: 174, y: 451, at: 1.6), Step(x: 60, y: 451, at: 2.0),
+                   Step(x: 60, y: 451, at: 2.4), Step(x: 280, y: 451, at: 3.0)], hold: 0.5)
+        capture("swipe-partial", app: app)
+        // A flick opens the row and another one closes it.
+        try touch([Step(x: 330, y: 451, at: 0), Step(x: 300, y: 451, at: 0.03), Step(x: 270, y: 451, at: 0.06)], hold: 0.01)
+        capture("swipe-flick", app: app)
+        try touch([Step(x: 160, y: 451, at: 0), Step(x: 190, y: 451, at: 0.03), Step(x: 220, y: 451, at: 0.06)], hold: 0.01)
+        app.terminate()
+    }
+
+    func testPullToRefresh() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("refresh", value: "1", scheme: scheme)
+            try touch([Step(x: 201, y: 300, at: 0), Step(x: 201, y: 380, at: 0.6), Step(x: 201, y: 380, at: 0.9),
+                       Step(x: 201, y: 620, at: 2.1)], hold: 0.8, settle: 3.5)
+            app.terminate()
+        }
+    }
+
+    func testActivity() throws {
+        for value in ["0", "1"] {
+            let app = launch("activity", value: value)
+            Thread.sleep(forTimeInterval: 3)
+            app.terminate()
+        }
+    }
+
+    func testDisclosure() throws {
+        let app = launch("disclosure")
+        try press(201, 451, for: 0.06)
+        let header = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Details'")).firstMatch.frame
+        try press(header.midX, header.midY, for: 0.06)
+        app.terminate()
+    }
+
+    func testPopover() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("popover", scheme: scheme, backdrop: "checkerboard")
+            try press(201, 451, for: 0.06)
+            capture("popover-open-\(scheme)", app: app)
+            try press(40, 780, for: 0.06)
+            app.terminate()
+        }
+    }
+}

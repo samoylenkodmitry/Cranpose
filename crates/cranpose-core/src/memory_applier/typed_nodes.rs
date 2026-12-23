@@ -33,6 +33,23 @@ impl<'a, N: Node + 'static> TypedNodes<'a, N> {
         }
     }
 
+    /// The live node `id` as an `N` together with its stable-id generation;
+    /// `None` when no such node lives or it is of another type.
+    #[inline]
+    pub fn node_with_generation(&mut self, id: NodeId) -> Option<(&'a N, u32)> {
+        let applier = self.applier;
+        let Some((physical, generation)) = applier.resolve_node_index_with_generation(id) else {
+            return applier.typed_ref_with_generation::<N>(id);
+        };
+        let slot = *applier.state.slots.get(physical)?;
+        let node = match (slot.slab_id(), self.slab) {
+            (Some(slab_id), Some((kept, slab))) if slab_id == kept => slab.slot_ref(slot.index()),
+            (Some(slab_id), _) => self.read_and_keep_slab(slab_id, slot.index()),
+            (None, _) => applier.state.slabs.typed_ref::<N>(slot),
+        }?;
+        Some((node, generation))
+    }
+
     // Reads slot `index` of slab `slab_id`, keeping the slab when it holds
     // `N`s. Out of line: the children of a node mostly share one slab.
     #[inline(never)]

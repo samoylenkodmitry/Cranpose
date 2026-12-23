@@ -1,7 +1,7 @@
 use ab_glyph::{Font as _, FontRef, PxScale, point};
 use cranpose_text::{
-    FontFamily, FontStyle, FontWeight, GlyphId, GlyphOutline, OutlineSegment, OutlineTransform,
-    Typeface,
+    FontFamily, FontFamilyResolver, FontStyle, FontWeight, GlyphId, GlyphOutline, OutlineSegment,
+    OutlineTransform, ParagraphLengths, ParagraphStyle, TextLayoutOptions, Typeface,
 };
 use cranpose_ui_graphics::Point;
 use read_fonts::{
@@ -13,7 +13,8 @@ use read_fonts::{
 };
 
 use crate::fonts::{
-    ARABIC_VF, DEJAVU, DEVANAGARI_VF, MONASPACE_VF, NOTO_SANS_LATIN, ROBOTO, bytes, typeface,
+    ARABIC_VF, DEJAVU, DEVANAGARI_VF, MONASPACE_VF, NOTO_SANS_LATIN, ROBOTO, TEST_DELTAS, bytes,
+    lay_out_between, typeface,
 };
 
 // A whole pixel count or position as a float.
@@ -246,5 +247,44 @@ fn every_glyph_of_a_variable_instance_draws_the_outline_read_fonts_draws() {
             .variations([Variation::new(Tag::new(b"wght"), 700.0)])
             .build();
         assert_outlines_match(path, &face, &font);
+    }
+}
+
+#[test]
+fn a_glyph_varies_alike_however_its_tuples_name_the_points_they_move() {
+    let family = FontFamily::named("Instance");
+    for (weight, width, advance) in [(400.0, 300, 500), (650.0, 400, 600), (900.0, 500, 700)] {
+        let face = Typeface::from_registered(
+            &family,
+            FontWeight::new(400),
+            FontStyle::Normal,
+            bytes(TEST_DELTAS),
+            &[(*b"wght", weight)],
+        )
+        .expect("the font has a weight axis");
+
+        let resolver = FontFamilyResolver::new([face.clone()]);
+
+        for letter in ['a', 'b', 'c', 'd'] {
+            let laid = lay_out_between(
+                &resolver,
+                (letter.encode_utf8(&mut [0; 4]), 1000.0),
+                (&ParagraphStyle::default(), ParagraphLengths::default()),
+                (0.0, f32::INFINITY),
+                TextLayoutOptions::default(),
+            );
+            let outline = GlyphOutline::of(
+                &face,
+                face.glyph(letter).expect("the font maps the letter"),
+                OutlineTransform {
+                    size: 1000.0,
+                    ..OutlineTransform::default()
+                },
+            )
+            .expect("the letter has an outline");
+            let drawn = (outline.left(), outline.width(), outline.height());
+            assert_eq!(drawn, (100, width, 700), "{letter} at {weight}");
+            assert_eq!(whole(laid.line_right(0)), advance, "{letter} at {weight}");
+        }
     }
 }
