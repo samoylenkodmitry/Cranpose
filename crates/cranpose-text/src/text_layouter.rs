@@ -6,6 +6,7 @@ use crate::{
     advance_scale::{AdvanceScale, letter_spacing},
     bidi_level::{BidiLevel, reorder_visually},
     body_lines::BuiltLines,
+    break_finder::find_breaks,
     ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
     glyph_ink::{InkReach, line_band},
@@ -16,16 +17,17 @@ use crate::{
     layout_body::LayoutBody,
     layout_input::{LayoutInput, ParagraphLengths},
     layout_options::TextLayoutOptions,
+    line_balancer::LineBalancer,
     line_box::{LastLineBox, LineBoxInputs},
     line_breaker::{
-        BreakKind, BrokenLine, LineBalancer, LineBreaker, LineEnd, WrapWidths, Wrapping,
-        break_lines, hard_break, has_hard_break, visible_end,
+        BreakKind, BrokenLine, LineEnd, SHOWS_HYPHENS, WrapWidths, Wrapping, break_lines,
+        hard_break, has_hard_break, visible_end,
     },
     line_flags::LineFlags,
     line_hold::{fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
-    paragraph::{LineBreak, ResolvedTextDirection},
+    paragraph::{Hyphens, ResolvedTextDirection, TextAlign},
     paragraph_intrinsics::ParagraphIntrinsics,
     paragraph_measures::ParagraphMeasures,
     script::Script,
@@ -39,7 +41,7 @@ use crate::{
     typeface::Typeface,
 };
 #[cfg(feature = "hyphenation")]
-use crate::{hyphen_breaks::HyphenBreaks, hyphenator::Hyphenator, paragraph::Hyphens};
+use crate::{hyphen_breaks::HyphenBreaks, hyphenator::Hyphenator};
 
 /// Lays paragraphs out. Keeps its itemizer, shaper, line breaker and scratch
 /// storage from one layout to the next.
@@ -47,7 +49,6 @@ use crate::{hyphen_breaks::HyphenBreaks, hyphenator::Hyphenator, paragraph::Hyph
 pub struct TextLayouter {
     itemizer: Itemizer,
     shaper: Shaper,
-    breaker: LineBreaker,
     balancer: LineBalancer,
     items: Vec<ShapedItem>,
     // The cluster widths and break opportunities of the text laid out last,
@@ -68,10 +69,6 @@ pub struct TextLayouter {
     #[cfg(feature = "hyphenation")]
     hyphens: HyphenBreaks,
 }
-
-// How much the free width of a paragraph's last line counts in even breaking
-// for `LineBreak.Paragraph`, which lets the last line stay short.
-const PARAGRAPH_LAST_LINE: f32 = 0.16;
 
 impl TextLayouter {
     /// Lays `input` out with the typefaces of `resolver`.
@@ -266,13 +263,13 @@ impl TextLayouter {
         _layout: &mut LayoutBody,
     ) {
         let text = input.text;
-        let line_break = input.paragraph.line_break;
-        self.breaker
-            .opportunities(text, line_break, &mut self.measures.breaks);
-        let breaks = self.measures.breaks.as_slice();
+        find_breaks(input, &mut self.measures.breaks);
         // Lines that take any width break inside no word.
         #[cfg(feature = "hyphenation")]
-        let breaks = if input.paragraph.hyphens == Hyphens::Auto && wrap.width.is_finite() {
+        let hyphenates = input.paragraph.hyphens == Hyphens::Auto && wrap.width.is_finite();
+        let breaks = (self.measures.breaks.as_slice(), [].as_slice());
+        #[cfg(feature = "hyphenation")]
+        let breaks = if hyphenates {
             self.hyphens.hyphenate(
                 input,
                 wrap,
@@ -283,26 +280,25 @@ impl TextLayouter {
         } else {
             breaks
         };
+        let (breaks, repeated_hyphens) = breaks;
         let wrapping = Wrapping {
             text,
             widths: &self.measures.widths,
             wrap,
             max_lines: options.max_lines,
+            repeated_hyphens,
         };
-        match line_break {
-            LineBreak::Paragraph => {
-                self.balancer
-                    .balance(&wrapping, breaks, PARAGRAPH_LAST_LINE, &mut self.lines);
-            }
-            LineBreak::Heading => {
-                self.balancer
-                    .balance(&wrapping, breaks, 1.0, &mut self.lines);
-            }
-            LineBreak::Simple | LineBreak::Unspecified => {
-                break_lines(&wrapping, breaks, &mut self.lines);
-            }
+        if input.paragraph.line_break.evens_lines() && wrap.width.is_finite() {
+            self.balancer
+                .balance(input, &wrapping, breaks, &mut self.lines);
+        } else {
+            break_lines(&wrapping, breaks, &mut self.lines);
         }
         self.pending_hold = wrapped_hold(&self.lines, input, options, &wrapping, breaks);
+        #[cfg(feature = "hyphenation")]
+        if hyphenates {
+            self.hyphens.repeat_hyphens(&mut self.lines);
+        }
     }
 
     /// The intrinsic widths of `input`, laid out with the typefaces of
@@ -319,8 +315,7 @@ impl TextLayouter {
         self.faces = faces;
         self.glyphs.end_text();
         let text = input.text;
-        self.breaker
-            .opportunities(text, input.paragraph.line_break, &mut self.measures.breaks);
+        find_breaks(input, &mut self.measures.breaks);
         let max_intrinsic_width = self.widest_paragraph(input);
         // An empty text, or one that ends with a line break, ends with an
         // empty line.
@@ -561,6 +556,11 @@ impl TextLayouter {
             self.shaper.note_ink_reach(reach);
         }
         self.built.mark_paragraph_ends(input.text);
+        if input.paragraph.text_align == TextAlign::Justify
+            && input.paragraph.line_break.evens_lines()
+        {
+            layout.widest = self.built.widest_shrunk(width);
+        }
         self.finish_lines(input, top.layout, layout);
     }
 
@@ -685,9 +685,11 @@ impl TextLayouter {
         {
             return LineFlags::ELLIPSIZED;
         }
-        self.collect_pieces(input, line.range.start..line.drawn, line.visible, layout);
-        if self.lines[index].end == LineEnd::Hyphen {
-            self.push_hyphen(input, line.range.end, layout);
+        if SHOWS_HYPHENS && input.paragraph.hyphens == Hyphens::Auto {
+            self.collect_hyphenated_line(input, (index, line), layout);
+        } else {
+            let text = line.range.start..line.drawn;
+            self.collect_pieces(input, text.clone(), (&text, line.visible), layout);
         }
         LineFlags::default()
     }
@@ -715,6 +717,44 @@ impl TextLayouter {
             }
         }
         shown.then_some(at)
+    }
+
+    // Collects the pieces of line `index` of a text that hyphenates: all its
+    // text and the hyphens it shows around it.
+    fn collect_hyphenated_line(
+        &mut self,
+        input: &LayoutInput<'_>,
+        (index, line): (usize, &LineText),
+        layout: &mut LayoutBody,
+    ) {
+        let text = line.range.start..line.drawn;
+        let end = self.lines[index].end;
+        let before = index
+            .checked_sub(1)
+            .map_or(LineEnd::Plain, |before| self.lines[before].end);
+        if before == LineEnd::HyphenAtNextLine {
+            let start = line.range.start;
+            self.push_hyphen(input, (start, start), layout);
+        }
+        // The letters around a hyphen join as they do in one line.
+        let hyphenates = |end| end == LineEnd::Hyphen;
+        let context = Range {
+            start: if hyphenates(before) { 0 } else { text.start },
+            end: if hyphenates(end) {
+                input.text.len()
+            } else {
+                text.end
+            },
+        };
+        let text = match end {
+            LineEnd::HyphenForMiddleDot => text.start..text.end - '\u{b7}'.len_utf8(),
+            LineEnd::Plain | LineEnd::Hyphen | LineEnd::HyphenAtNextLine => text,
+        };
+        self.collect_pieces(input, text, (&context, line.visible), layout);
+        if matches!(end, LineEnd::Hyphen | LineEnd::HyphenForMiddleDot) {
+            let end = line.range.end;
+            self.push_hyphen(input, (end - 1, end), layout);
+        }
     }
 
     // Collects the pieces of a line that does not fit with an ellipsis where
@@ -758,10 +798,12 @@ impl TextLayouter {
         let visible = line.visible;
         set_cluster(&mut self.glyphs.glyphs_mut()[ellipsis.glyphs.clone()], head);
         ellipsis.text = head..head;
-        self.collect_pieces(input, line.range.start..head, visible, layout);
+        let start = line.range.start..head;
+        self.collect_pieces(input, start.clone(), (&start, visible), layout);
         self.pieces.push(ellipsis);
         if tail < line.drawn {
-            self.collect_pieces(input, tail..line.drawn, visible, layout);
+            let end = tail..line.drawn;
+            self.collect_pieces(input, end.clone(), (&end, visible), layout);
         }
         true
     }
@@ -804,16 +846,21 @@ impl TextLayouter {
         })
     }
 
-    // Adds the hyphen of a line hyphenated at `at`, in the typeface and
-    // settings of the text before it, as Android draws it.
-    fn push_hyphen(&mut self, input: &LayoutInput<'_>, at: usize, layout: &mut LayoutBody) {
-        let Some(item) = self.items.get(item_at(&self.items, at.saturating_sub(1))) else {
+    // Adds a hyphen at `at` in the typeface and settings of the text at
+    // `beside`, as Android draws it.
+    fn push_hyphen(
+        &mut self,
+        input: &LayoutInput<'_>,
+        (beside, at): (usize, usize),
+        layout: &mut LayoutBody,
+    ) {
+        let Some(item) = self.items.get(item_at(&self.items, beside)) else {
             return;
         };
         let span = &input.spans[item.span];
         let face = &layout.faces()[item.face];
         let advances = AdvanceScale::of(input, item.span, face);
-        let hyphen = hyphen(face);
+        let hyphen = hyphen(face, item.script);
         let start = self.glyphs.len();
         let width = shape_inserted(
             &mut self.shaper,
@@ -836,13 +883,13 @@ impl TextLayouter {
     }
 
     // Adds the parts of the items inside `part` of a line, in text order,
-    // the trailing whitespace from `visible` on at the paragraph's level
-    // (rule L1 of UAX #9).
+    // shaped with `context` around it, the trailing whitespace from `visible`
+    // on at the paragraph's level (rule L1 of UAX #9).
     fn collect_pieces(
         &mut self,
         input: &LayoutInput<'_>,
         part: Range<usize>,
-        visible: usize,
+        (context, visible): (&Range<usize>, usize),
         layout: &mut LayoutBody,
     ) {
         let Self {
@@ -872,7 +919,7 @@ impl TextLayouter {
                     input,
                     item,
                     sub.clone(),
-                    part.clone(),
+                    (part.clone(), context),
                     layout.faces(),
                     all,
                 );

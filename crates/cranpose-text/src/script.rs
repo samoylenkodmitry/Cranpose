@@ -21,6 +21,23 @@ impl Script {
         self.0
     }
 
+    // The hyphen of a script that has its own: the Armenian one and that of
+    // the Canadian syllabics.
+    pub(crate) fn own_hyphen(self) -> Option<&'static str> {
+        match &self.0 {
+            b"Armn" => Some("\u{58a}"),
+            b"Cans" => Some("\u{1400}"),
+            _ => None,
+        }
+    }
+
+    // Whether a word of this script goes on in the next line with nothing to
+    // show it, as those of southern India do.
+    #[cfg(feature = "hyphenation")]
+    pub(crate) fn hyphenates_without_hyphens(self) -> bool {
+        matches!(&self.0, b"Knda" | b"Mlym" | b"Taml" | b"Telu")
+    }
+
     // Whether letter spacing spreads this script's letters apart. Android
     // leaves out the scripts whose letters join, cursively or along a
     // headline.
@@ -61,6 +78,15 @@ pub(crate) fn ascii_script(text: &str) -> Script {
     } else {
         Script::COMMON
     }
+}
+
+// Whether `ch` belongs to a script, as letters do and most punctuation does
+// not.
+pub(crate) fn has_script(ch: char) -> bool {
+    !matches!(
+        ScriptWithExtensions::new().get_script_val(ch),
+        UnicodeScript::Common | UnicodeScript::Inherited | UnicodeScript::Unknown
+    )
 }
 
 // Pushes the script runs of `text` onto `runs`, each as the end of its byte

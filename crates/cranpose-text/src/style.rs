@@ -13,7 +13,8 @@ pub use cranpose_ui_graphics::{
 use super::{
     decoration::{Shadow, TextDecoration},
     font::{FontFamily, FontStyle, FontSynthesis, FontWeight},
-    paragraph::{Hyphens, LineBreak, TextAlign, TextDirection, TextIndent},
+    line_break::LineBreak,
+    paragraph::{Hyphens, TextAlign, TextDirection, TextIndent},
     unit::TextUnit,
 };
 
@@ -334,7 +335,7 @@ impl Default for ParagraphStyle {
             text_indent: None,
             platform_style: None,
             line_height_style: None,
-            line_break: LineBreak::Unspecified,
+            line_break: LineBreak::UNSPECIFIED,
             hyphens: Hyphens::Unspecified,
             text_motion: None,
         }
@@ -564,7 +565,7 @@ fn merge_text_direction(current: TextDirection, incoming: TextDirection) -> Text
 }
 
 fn merge_line_break(current: LineBreak, incoming: LineBreak) -> LineBreak {
-    if matches!(incoming, LineBreak::Unspecified) {
+    if !incoming.is_specified() {
         current
     } else {
         incoming

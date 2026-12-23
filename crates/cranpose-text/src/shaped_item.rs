@@ -82,9 +82,14 @@ pub(crate) fn item_at(items: &[ShapedItem], offset: usize) -> usize {
     items.partition_point(|item| item.text.end <= offset)
 }
 
-// The hyphen Android draws after a hyphenated line in `face`: U+2010, or
-// the hyphen-minus in a face without it.
-pub(crate) fn hyphen(face: &Typeface) -> &'static str {
+// The hyphen Android draws after a hyphenated line of `script` in `face`: the
+// script's own or U+2010, or the hyphen-minus in a face without them.
+pub(crate) fn hyphen(face: &Typeface, script: Script) -> &'static str {
+    if let Some(own) = script.own_hyphen()
+        && own.chars().all(|ch| face.covers(ch))
+    {
+        return own;
+    }
     if face.covers('\u{2010}') {
         "\u{2010}"
     } else {
@@ -117,15 +122,15 @@ pub(crate) fn set_cluster(glyphs: &mut [ShapedGlyph], offset: usize) {
 }
 
 // The glyphs of `sub` of `item` inside `part` of a line, among `glyphs` in
-// `faces`: a slice of the item's glyphs, or `sub` shaped again without the
-// text outside `part`, added to `glyphs`, when the item's shapes change
-// across an edge of `part` inside it.
+// `faces`: a slice of the item's glyphs, or `sub` shaped again with the text
+// of `context` alone around it, added to `glyphs`, when the item's shapes
+// change across an edge of `part` inside it.
 pub(crate) fn part_glyphs(
     shaper: &mut Shaper,
     input: &LayoutInput<'_>,
     item: &ShapedItem,
     sub: Range<usize>,
-    part: Range<usize>,
+    (part, context): (Range<usize>, &Range<usize>),
     faces: &[Typeface],
     glyphs: &mut ShapedGlyphs,
 ) -> Range<usize> {
@@ -170,7 +175,13 @@ pub(crate) fn part_glyphs(
         typeface: &faces[item.face],
         span: item.span,
     };
-    shape_item(shaper, input, &reshaped, (input.text, part), glyphs);
+    shape_item(
+        shaper,
+        input,
+        &reshaped,
+        (input.text, context.clone()),
+        glyphs,
+    );
     start..glyphs.len()
 }
 

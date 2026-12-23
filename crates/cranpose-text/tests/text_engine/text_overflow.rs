@@ -211,7 +211,7 @@ fn limited_lines_are_the_first_lines_of_the_whole_text() {
         "\n\n\n".to_owned(),
     ];
     for text in &texts {
-        for line_break in [LineBreak::Simple, LineBreak::Paragraph, LineBreak::Heading] {
+        for line_break in [LineBreak::SIMPLE, LineBreak::PARAGRAPH, LineBreak::HEADING] {
             let paragraph = ParagraphStyle {
                 line_break,
                 ..ParagraphStyle::default()

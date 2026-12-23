@@ -124,7 +124,7 @@ fn paragraphs() -> [Part; 5] {
         (
             "a heading breaks evenly",
             style(|style| {
-                style.line_break = LineBreak::Heading;
+                style.line_break = LineBreak::HEADING;
                 style.text_align = TextAlign::Justify;
             }),
         ),
