@@ -336,6 +336,7 @@ struct GlassSpecializationKey {
     folds: bool,
     mean_tone: bool,
     pane_radius: Option<u32>,
+    pane_still: bool,
     stage: u8,
     backdrop_radius: Option<u32>,
     refraction_mode: Option<u8>,
@@ -402,6 +403,7 @@ impl GlassSpecializationKey {
             folds,
             mean_tone,
             pane_radius,
+            pane_still: slot(uniforms, GLASS_PANE_STILL_UNIFORM) > 0.5,
             stage,
             backdrop_radius,
             refraction_mode: pinned_refraction_mode(uniforms).filter(|_| specialize_modes),
@@ -432,6 +434,7 @@ impl GlassSpecializationKey {
             folds,
             mean_tone,
             pane_radius,
+            pane_still,
             stage,
             backdrop_radius,
             refraction_mode,
@@ -466,10 +469,18 @@ impl GlassSpecializationKey {
             }
         }
         shader.set_specialization_exact(true);
+        // The wide blur of a still pane stands beside the blur of its image.
+        let pane = pane_radius.map(f32::from_bits).map(|radius_px| {
+            if pane_still {
+                SubstrateSpec::WideBlur { radius_px }
+            } else {
+                SubstrateSpec::Blur { radius_px }
+            }
+        });
         shader.set_substrates(&glass_substrates(
             radius,
             mean_tone,
-            pane_radius,
+            pane,
             stage,
             backdrop_radius,
         ));
@@ -506,7 +517,7 @@ pub fn specialize_liquid_glass_with_folds(shader: &mut RuntimeShader, folds: boo
 fn glass_substrates(
     radius: Option<u32>,
     mean_tone: bool,
-    pane_radius: Option<u32>,
+    pane: Option<SubstrateSpec>,
     stage: u8,
     backdrop_radius: Option<u32>,
 ) -> arrayvec::ArrayVec<SubstrateSpec, 3> {
@@ -521,7 +532,7 @@ fn glass_substrates(
         if mean_tone {
             substrates.push(SubstrateSpec::Mean);
         }
-        substrates.extend(pane_radius.map(blur));
+        substrates.extend(pane);
     }
     substrates
 }

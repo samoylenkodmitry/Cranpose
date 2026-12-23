@@ -1244,12 +1244,14 @@ impl ResolvedGlass {
         if content_mask {
             return (0.0, 0.0);
         }
-        let radius = if self.tint_amount.is_some() {
-            self.pane_image_blur_radius
-        } else {
-            self.blur_radius_dp
-        } * density
-            * activity;
+        // A pane keeps its blurs while the surface forms: a radius that grew
+        // with it would blur the capture at full size in the first frames.
+        let radius = density
+            * if self.tint_amount.is_some() {
+                self.pane_image_blur_radius
+            } else {
+                self.blur_radius_dp * activity
+            };
         if radius > WCKSRD_OPTICAL_BLUR_RADIUS_PX {
             (0.0, radius)
         } else {

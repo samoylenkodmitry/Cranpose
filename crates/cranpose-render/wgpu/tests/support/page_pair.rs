@@ -46,3 +46,24 @@ pub(crate) fn capture_page_pair(
     };
     Some((run(first_renderer, first), run(second_renderer, second)))
 }
+
+pub(crate) fn assert_within_one_lsb(label: &str, width: u32, a: &[u8], b: &[u8]) {
+    super::assert_bytes_within(label, width, a, b, 1);
+    let differing = a.iter().zip(b).filter(|(x, y)| x != y).count();
+    assert!(
+        differing <= 16,
+        "{label}: {differing} bytes differed by 1 LSB (limit 16)"
+    );
+}
+
+// Constant-folded shader overrides can cause Vulkan/NIR compilers (Intel ANV)
+// to contract an FMA differently than uniform loads on a handful of half-step
+// boundary pixels; require exact bytes on Metal and at most 1 LSB on <= 16
+// bytes (out of 1.38M) on other backends.
+pub(crate) fn assert_specialization_parity(label: &str, width: u32, a: &[u8], b: &[u8]) {
+    if super::renders_copy_free() {
+        super::assert_same_bytes(label, width, a, b);
+        return;
+    }
+    assert_within_one_lsb(label, width, a, b);
+}

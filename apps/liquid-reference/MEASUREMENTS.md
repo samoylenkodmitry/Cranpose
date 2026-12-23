@@ -564,11 +564,11 @@ Mean RGB difference against native on iOS 27.2, x 0 to 402 by y 110 to 840 point
 
 | Menu | Light solid | Light checkerboard | Dark solid | Dark checkerboard |
 | --- | --- | --- | --- | --- |
-| Context menu, in the middle | 0.79 | 0.94 | 0.59 | 0.71 |
+| Context menu, in the middle | 0.78 | 0.94 | 0.58 | 0.71 |
 | Context menu, near the bottom edge | 0.65 | 0.77 | 0.47 | 0.65 |
 | Context menu, against the left edge | 0.75 | not captured | not captured | not captured |
 | Context menu, custom preview | 0.92 | not captured | not captured | not captured |
-| Context menu, 71 points left of the middle | 0.78 | 0.93 | 0.58 | 0.70 |
+| Context menu, 71 points left of the middle | 0.77 | 0.93 | 0.57 | 0.70 |
 | Pull-down menu | 0.49 | 0.81 | 0.21 | 1.15 |
 | Pull-down menu, with sections | 0.77 | not captured | 0.37 | not captured |
 
