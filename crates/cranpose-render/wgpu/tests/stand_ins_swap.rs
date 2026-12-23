@@ -60,6 +60,16 @@ fn outlined_label(more: Vec<RenderNode>) -> LayerNode {
 
 // A turned card the renderer keeps, with an outline and a label of its own.
 fn kept_card() -> RenderNode {
+    turned_card(
+        NodeId(3),
+        vec![
+            outline(rect(0.0, 0.0, 64.0, 44.0)),
+            support::text_node(2, "Card", rect(6.0, 10.0, 52.0, 20.0), 14.0),
+        ],
+    )
+}
+
+fn turned_card(id: NodeId, children: Vec<RenderNode>) -> RenderNode {
     let mut card = shared_test_support::layer_node(
         rect(80.0, 30.0, 64.0, 44.0),
         ProjectiveTransform::identity(),
@@ -68,12 +78,9 @@ fn kept_card() -> RenderNode {
             rotation_z: 12.0,
             ..GraphicsLayer::default()
         },
-        vec![
-            outline(rect(0.0, 0.0, 64.0, 44.0)),
-            support::text_node(2, "Card", rect(6.0, 10.0, 52.0, 20.0), 14.0),
-        ],
+        children,
     );
-    card.node_id = Some(NodeId(3));
+    card.node_id = Some(id);
     card.cache_policy = CachePolicy::Auto;
     RenderNode::Layer(Box::new(card))
 }
@@ -305,6 +312,18 @@ fn a_still_screen_draws_once_for_all_the_pipelines_it_stands_in_for() {
 fn a_kept_layer_is_filled_once_more_for_all_the_pipelines_it_stands_in_for() {
     let scene = outlined_label(vec![kept_card()]);
     let (_lock, _cache, mut renderer) = launch();
+    // The pipeline that draws a kept card lands ahead: a pool with one warm-up
+    // thread would build it only after the shape held there.
+    let plain = vec![support::solid_rect(
+        rect(0.0, 0.0, 64.0, 44.0),
+        Color(0.3, 0.6, 0.4, 1.0),
+    )];
+    let plain_card = support::page_graph(WIDTH, HEIGHT, vec![turned_card(NodeId(4), plain)]);
+    support::capture_graph_settled(&mut renderer, &plain_card, WIDTH, HEIGHT);
+    for _ in 0..3 {
+        capture(&mut renderer, &plain_card);
+    }
+    support::wait_for_background_compiler_idle();
     let shapes = hold_shapes();
     let (first, _) = first_frame(&mut renderer, &scene);
     // The layer cache keeps a layer from its second sight on.

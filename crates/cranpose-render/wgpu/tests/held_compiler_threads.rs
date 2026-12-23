@@ -21,7 +21,7 @@ const HEIGHT: u32 = 64;
 const SCENE: (u32, u32) = (SCENE_WIDTH, SCENE_HEIGHT);
 const LANDING: Duration = Duration::from_secs(30);
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + LANDING;
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
