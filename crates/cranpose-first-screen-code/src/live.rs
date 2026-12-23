@@ -11,16 +11,16 @@ impl Locals {
         Self(vec![0; count.div_ceil(64)])
     }
 
-    pub(crate) fn has(&self, local: u32) -> bool {
-        self.0[local as usize / 64] >> (local % 64) & 1 == 1
+    pub(crate) fn has(&self, local: usize) -> bool {
+        self.0[local / 64] >> (local % 64) & 1 == 1
     }
 
-    pub(crate) fn add(&mut self, local: u32) {
-        self.0[local as usize / 64] |= 1 << (local % 64);
+    pub(crate) fn add(&mut self, local: usize) {
+        self.0[local / 64] |= 1 << (local % 64);
     }
 
-    fn drop(&mut self, local: u32) {
-        self.0[local as usize / 64] &= !(1 << (local % 64));
+    fn drop(&mut self, local: usize) {
+        self.0[local / 64] &= !(1 << (local % 64));
     }
 
     // Adds the locals of `other`; whether that added any.
@@ -39,8 +39,8 @@ impl Locals {
         }
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = u32> + '_ {
-        (0..self.0.len() as u32 * 64).filter(|&local| self.has(local))
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.0.len() * 64).filter(|&local| self.has(local))
     }
 }
 

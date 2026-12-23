@@ -2,7 +2,7 @@ use wasmparser::{FunctionBody, Parser, Payload, TypeRef};
 
 use crate::{
     Error, blocks, bytes,
-    sections::{CODE, DATA, DATA_COUNT, EXPORTS, MEMORIES, Sections, place},
+    sections::{CODE, DATA, DATA_COUNT, EXPORTS, MEMORIES, Sections, offset, place},
 };
 
 /// The name under which a marked module exports the memory of its marks.
@@ -28,20 +28,20 @@ pub fn mark_blocks(wasm: &[u8]) -> Result<Vec<u8>, Error> {
     let mut code = Vec::with_capacity(wasm.len() * 2);
     let mut marker = Marker {
         memory: 0,
-        next: HASH_BYTES as u32,
+        next: HASH_BYTES,
     };
     for payload in Parser::new(0).parse_all(wasm) {
         match payload? {
             Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {
-                    marker.memory += u32::from(matches!(import?.ty, TypeRef::Memory(_)));
+                    marker.memory += usize::from(matches!(import?.ty, TypeRef::Memory(_)));
                 }
             }
-            Payload::MemorySection(memories) => marker.memory += memories.count(),
-            Payload::CodeSectionStart { count, .. } => bytes::number(&mut code, count),
+            Payload::MemorySection(memories) => marker.memory += memories.count() as usize,
+            Payload::CodeSectionStart { count, .. } => bytes::number(&mut code, count as usize),
             Payload::CodeSectionEntry(body) => {
                 let marked = marker.marked(wasm, &body)?;
-                bytes::number(&mut code, marked.len() as u32);
+                bytes::number(&mut code, marked.len());
                 code.extend(marked);
             }
             _ => {}
@@ -53,14 +53,14 @@ pub fn mark_blocks(wasm: &[u8]) -> Result<Vec<u8>, Error> {
     bytes::number(&mut entry, next.div_ceil(1 << 16));
     sections.append(MEMORIES, 1, &entry)?;
     entry.clear();
-    bytes::number(&mut entry, MARKS_EXPORT.len() as u32);
+    bytes::number(&mut entry, MARKS_EXPORT.len());
     entry.extend_from_slice(MARKS_EXPORT.as_bytes());
     bytes::with(&mut entry, 2, memory);
     sections.append(EXPORTS, 1, &entry)?;
     entry.clear();
     bytes::with(&mut entry, 2, memory);
     bytes::constant(&mut entry, 0);
-    bytes::with(&mut entry, bytes::END, HASH_BYTES as u32);
+    bytes::with(&mut entry, bytes::END, HASH_BYTES);
     entry.extend(hash(wasm));
     sections.append(DATA, 1, &entry)?;
     if sections.has(DATA_COUNT) {
@@ -70,21 +70,21 @@ pub fn mark_blocks(wasm: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 struct Marker {
-    memory: u32,
-    next: u32,
+    memory: usize,
+    next: usize,
 }
 
 impl Marker {
     fn marked(&mut self, wasm: &[u8], body: &FunctionBody<'_>) -> Result<Vec<u8>, Error> {
         let whole = place(&body.range());
         let mut operators = body.get_operators_reader()?;
-        let mut from = operators.original_position() as usize;
+        let mut from = offset(operators.original_position());
         let mut out = wasm[whole.start..from].to_vec();
         self.mark(&mut out);
         while !operators.eof() {
             let op = operators.read()?;
             if blocks::starts_after(&op) && !operators.eof() {
-                let to = operators.original_position() as usize;
+                let to = offset(operators.original_position());
                 out.extend_from_slice(&wasm[from..to]);
                 self.mark(&mut out);
                 from = to;

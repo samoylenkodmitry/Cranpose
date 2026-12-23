@@ -33,7 +33,7 @@ impl Writer {
         self.random = self.random.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = (self.random ^ (self.random >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((mixed ^ (mixed >> 31)) % count as u64) as usize
+        usize::try_from((mixed ^ (mixed >> 31)) % count as u64).expect("less than `count`")
     }
 
     fn local(&mut self, ty: usize) -> &'static str {

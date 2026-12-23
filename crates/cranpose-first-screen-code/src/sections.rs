@@ -21,7 +21,15 @@ const ORDER: [u8; 13] = [
 const HEADER: usize = 8;
 
 pub(crate) fn place(range: &Range<u64>) -> Range<usize> {
-    range.start as usize..range.end as usize
+    offset(range.start)..offset(range.end)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a module lies in memory, so each of its offsets fits"
+)]
+pub(crate) fn offset(position: u64) -> usize {
+    position as usize
 }
 
 pub(crate) struct Sections<'a> {
@@ -53,7 +61,7 @@ impl<'a> Sections<'a> {
     }
 
     // Adds `count` entries, written in `entries`, to the end of section `id`.
-    pub(crate) fn append(&mut self, id: u8, count: u32, entries: &[u8]) -> Result<(), Error> {
+    pub(crate) fn append(&mut self, id: u8, count: usize, entries: &[u8]) -> Result<(), Error> {
         let at = self
             .all
             .iter()
@@ -62,8 +70,8 @@ impl<'a> Sections<'a> {
         let body = &self.all[at].1;
         let mut reader = BinaryReader::new(body, 0);
         let mut grown = Vec::with_capacity(body.len() + entries.len() + 5);
-        bytes::number(&mut grown, reader.read_var_u32()? + count);
-        grown.extend_from_slice(&body[reader.original_position() as usize..]);
+        bytes::number(&mut grown, reader.read_var_u32()? as usize + count);
+        grown.extend_from_slice(&body[offset(reader.original_position())..]);
         grown.extend_from_slice(entries);
         self.all[at].1 = Cow::Owned(grown);
         Ok(())
@@ -86,7 +94,7 @@ impl<'a> Sections<'a> {
     pub(crate) fn written(&self) -> Vec<u8> {
         let mut out = self.header.to_vec();
         for (id, body) in &self.all {
-            bytes::with(&mut out, *id, body.len() as u32);
+            bytes::with(&mut out, *id, body.len());
             out.extend_from_slice(body);
         }
         out
