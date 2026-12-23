@@ -3,8 +3,8 @@
 
 use super::{
     BlendMode, BrushSampler, COLUMN_BAND, ClipBounds, CornerRadii, DitherAxis, DitheredLine,
-    GradientColors, NO_RUN, Pixel, Point, Rect, RenderDiagnostics, RoundedFill, RowRuns, Target,
-    UNIT, blend_row, color_to_rgba, opaque_bytes, sample_brush_rgba, shape_sdf,
+    FillRow, GradientColors, NO_RUN, Pixel, Point, Rect, RenderDiagnostics, RoundedFill, RowRuns,
+    Target, UNIT, blend_row, color_to_rgba, opaque_bytes, sample_brush_rgba, shape_sdf, unit_byte,
 };
 
 // A placed shape's rows to paint. Each kind of coverage paints them through
@@ -24,53 +24,44 @@ pub(super) struct ShapeRows<'a, 'p, P> {
 }
 
 impl<'p, P: Pixel> ShapeRows<'_, 'p, P> {
-    // Paints a fill, which covers every pixel of its run of each row whole:
-    // a fill is convex, so a row holds one run.
-    pub(super) fn fill(self, runs: impl Fn(f32, i32, i32) -> (i32, i32)) {
-        match self.opaque {
-            Some(pixel) => {
-                let bounds = self.clip_bounds;
-                for py in bounds.min_y..bounds.max_y {
-                    let (start, end) = runs(py as f32 + 0.5, bounds.min_x, bounds.max_x);
-                    P::fill(self.target.row(py, start, end), pixel);
-                }
-            }
-            None => {
-                let brush = BrushSampler::new(&self.draw.brush, self.rect);
-                if brush.is_solid() {
-                    let color = color_to_rgba(brush.color_at(Point::new(0.0, 0.0)));
-                    self.blend_solid_rows(color, runs);
-                } else if brush.has_uniform_rows() {
-                    self.fill_uniform_rows(runs);
-                } else if brush.has_uniform_columns()
-                    && brush.is_opaque()
-                    && self.draw.blend_mode == BlendMode::SrcOver
-                {
-                    self.fill_uniform_columns(runs);
-                } else {
-                    self.paint(
-                        |y, min_x, max_x| [runs(y, min_x, max_x), NO_RUN],
-                        |_| Coverage::of(1.0),
-                    );
-                }
-            }
+    // Paints a fill of the rect, or of the rounded rect with `radii`: the
+    // pixels that lie in it whole, and the share of each pixel that the edge
+    // of a corner cuts.
+    pub(super) fn fill(mut self, radii: Option<(Rect, &CornerRadii)>) {
+        let rounded = radii.map(|(rect, radii)| RoundedFill::smooth(rect, radii));
+        let rounded = rounded.as_ref();
+        let brush = BrushSampler::new(&self.draw.brush, self.rect);
+        if self.opaque.is_some() || brush.is_solid() {
+            let color = color_to_rgba(brush.color_at(Point::new(0.0, 0.0)));
+            return self.fill_solid(color, rounded);
         }
-    }
-
-    // Paints a rounded fill: the pixels that lie in it whole as any fill, and
-    // the ones that a corner's edge cuts by their coverage.
-    pub(super) fn fill_rounded(mut self, radii: &CornerRadii, rect: Rect) {
-        let (whole, cut) = RoundedFill::whole_and_cut(rect, radii);
+        if brush.has_uniform_rows() {
+            return self.fill_uniform_rows(rounded);
+        }
+        let run = |y: f32, min_x: i32, max_x: i32| match rounded {
+            Some(fill) => fill.run(y, min_x, max_x),
+            None => (min_x, max_x),
+        };
+        let uniform_columns = brush.has_uniform_columns()
+            && brush.is_opaque()
+            && self.draw.blend_mode == BlendMode::SrcOver;
+        if !uniform_columns {
+            return self.paint(
+                |y, min_x, max_x| match rounded {
+                    Some(fill) => fill.covered(y, min_x, max_x),
+                    None => [(min_x, max_x), NO_RUN],
+                },
+                |point| Coverage::of(rounded.map_or(1.0, |fill| fill.coverage(point))),
+            );
+        }
         let ClipBounds { min_y, max_y, .. } = self.clip_bounds;
-        self.within_rows(min_y, max_y)
-            .fill(|y, min_x, max_x| whole.run(y, min_x, max_x));
-        // No corner cuts the rows between.
-        let (top, bottom) = cut.corner_rows(min_y, max_y);
-        for (min_y, max_y) in [(min_y, top), (bottom, max_y)] {
-            if min_y < max_y {
+        self.within_rows(min_y, max_y).fill_uniform_columns(run);
+        if let Some(fill) = rounded {
+            let (top, bottom) = fill.corner_rows(min_y, max_y);
+            for (min_y, max_y) in [(min_y, top), (bottom, max_y)] {
                 self.within_rows(min_y, max_y).paint(
-                    |y, min_x, max_x| cut.around(whole.run(y, min_x, max_x), y, min_x, max_x),
-                    |point| Coverage::of(cut.coverage(point.x, point.y)),
+                    |y, min_x, max_x| fill.cut_runs(y, min_x, max_x),
+                    |point| Coverage::of(fill.coverage(point)),
                 );
             }
         }
@@ -93,85 +84,129 @@ impl<'p, P: Pixel> ShapeRows<'_, 'p, P> {
         }
     }
 
-    // Paints a fill of a solid color that blends: every pixel takes the
-    // one paint, so a table keeps what it left over each byte it met before.
-    // The pixels are those [`Self::fill_uniform_rows`] paints.
+    // Paints a fill of one color. A color that blends keeps what it left over
+    // each byte it met before in a table.
     #[inline(never)]
-    fn blend_solid_rows(self, color: [f32; 4], runs: impl Fn(f32, i32, i32) -> (i32, i32)) {
+    fn fill_solid(self, color: [f32; 4], rounded: Option<&RoundedFill>) {
         if color[3] <= 0.0 {
             return;
         }
-        let paint = P::paint(color, self.draw.blend_mode);
+        let Self {
+            target,
+            draw,
+            clip_bounds,
+            opaque,
+            diagnostics,
+            ..
+        } = self;
+        let ClipBounds {
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+        } = clip_bounds;
+        let paint = P::paint(color, draw.blend_mode);
         let mut table = None;
-        let bounds = self.clip_bounds;
-        for py in bounds.min_y..bounds.max_y {
-            let (start, end) = runs(py as f32 + 0.5, bounds.min_x, bounds.max_x);
-            let pixels = self.target.row(py, start, end);
-            P::blend_run(pixels, paint, &mut table, self.diagnostics);
+        let mut inside = |pixels: &mut [P]| match opaque {
+            Some(pixel) => P::fill(pixels, pixel),
+            None => P::blend_run(pixels, paint, &mut table, diagnostics),
+        };
+        // No corner cuts the rows between, so they share one run.
+        let (top, bottom, (start, end)) = match rounded {
+            Some(fill) => {
+                let (top, bottom) = fill.corner_rows(min_y, max_y);
+                (top, bottom, fill.run(top as f32 + 0.5, min_x, max_x))
+            }
+            None => (min_y, max_y, (min_x, max_x)),
+        };
+        for py in top..bottom {
+            inside(target.row(py, start, end));
+        }
+        let edge = EdgePaint::<P>::new(color, draw.blend_mode);
+        for py in (min_y..top).chain(bottom..max_y) {
+            let row = PlacedRow::new(rounded, py, clip_bounds);
+            inside(target.row(py, row.start, row.end));
+            if let Some(cut) = row.cut {
+                cut.paint(target, py, clip_bounds, |_, pixel, coverage| {
+                    edge.blend(pixel, coverage, diagnostics);
+                });
+            }
         }
     }
 
     // Paints a fill whose brush gives every pixel of a row one color, such
     // as a gradient that runs straight down: the pixels [`Self::paint`]
-    // paints, with each row's colors worked out once for the four columns
-    // of the dither pattern instead of once a pixel.
+    // paints, with each row's colors worked out once. The pixels that a corner
+    // of `rounded` cuts take their share of the same colors.
+    fn fill_uniform_rows(self, rounded: Option<&RoundedFill>) {
+        match P::GRADIENT {
+            GradientColors::Plain => self.fill_plain_rows(rounded),
+            GradientColors::Dithered => self.fill_dithered_rows(rounded),
+        }
+    }
+
+    // The rows of a format that takes a gradient's colors as they are.
     #[inline(never)]
-    fn fill_uniform_rows(self, runs: impl Fn(f32, i32, i32) -> (i32, i32)) {
-        let Self {
-            target,
-            draw,
-            rect,
-            clip_bounds,
-            dither_origin,
-            diagnostics,
-            ..
-        } = self;
-        let brush = BrushSampler::new(&draw.brush, rect);
-        let columns = DitherAxis::new(dither_origin.x);
-        let over = draw.blend_mode == BlendMode::SrcOver;
-        for py in clip_bounds.min_y..clip_bounds.max_y {
-            let center_y = py as f32 + 0.5;
-            let (start, end) = runs(center_y, clip_bounds.min_x, clip_bounds.max_x);
-            if start >= end {
-                continue;
+    fn fill_plain_rows(self, rounded: Option<&RoundedFill>) {
+        let (target, diagnostics) = (self.target, self.diagnostics);
+        let brush = BrushSampler::new(&self.draw.brush, self.rect);
+        let blend_mode = self.draw.blend_mode;
+        for py in self.clip_bounds.min_y..self.clip_bounds.max_y {
+            let row = PlacedRow::new(rounded, py, self.clip_bounds);
+            let color = color_to_rgba(brush.color_at(Point::new(row.x(), row.y)));
+            // A row whose color covers it opaquely takes the color's
+            // pixel, as a row of an opaque solid fill does.
+            if blend_mode == BlendMode::SrcOver && color[3] >= 1.0 {
+                let pixels = target.row(py, row.start, row.end);
+                P::fill(pixels, P::opaque(opaque_bytes(color)));
+            } else {
+                let run = (row.start, row.end);
+                blend_row(target, py, run, color, blend_mode, diagnostics);
             }
-            let x = start as f32 + 0.5;
-            if P::GRADIENT == GradientColors::Plain {
-                let color = color_to_rgba(brush.color_at(Point::new(x, center_y)));
-                // A row whose color covers it opaquely takes the color's
-                // pixel, as a row of an opaque solid fill does.
-                if over && color[3] >= 1.0 {
-                    P::fill(target.row(py, start, end), P::opaque(opaque_bytes(color)));
-                } else {
-                    blend_row(
-                        target,
-                        py,
-                        (start, end),
-                        color,
-                        draw.blend_mode,
-                        diagnostics,
-                    );
-                }
-                continue;
+            if let Some(cut) = row.cut {
+                let edge = EdgePaint::<P>::new(color, blend_mode);
+                cut.paint(target, py, self.clip_bounds, |_, pixel, coverage| {
+                    edge.blend(pixel, coverage, diagnostics);
+                });
             }
-            let colors = *DitheredLine::row(&brush, x, center_y, dither_origin).colors();
+        }
+    }
+
+    // The rows of a format that dithers a gradient: each row's colors are
+    // worked out once for the four columns of the dither pattern instead of
+    // once a pixel.
+    #[inline(never)]
+    fn fill_dithered_rows(self, rounded: Option<&RoundedFill>) {
+        let (target, diagnostics) = (self.target, self.diagnostics);
+        let brush = BrushSampler::new(&self.draw.brush, self.rect);
+        let columns = DitherAxis::new(self.dither_origin.x);
+        let blend_mode = self.draw.blend_mode;
+        for py in self.clip_bounds.min_y..self.clip_bounds.max_y {
+            let row = PlacedRow::new(rounded, py, self.clip_bounds);
+            let colors = *DitheredLine::row(&brush, row.x(), row.y, self.dither_origin).colors();
+            if let Some(cut) = row.cut {
+                let edges = colors.map(|color| EdgePaint::<P>::new(color, blend_mode));
+                cut.paint(target, py, self.clip_bounds, |x, pixel, coverage| {
+                    edges[columns.cell(x)].blend(pixel, coverage, diagnostics);
+                });
+            }
             let cells = colors.map(|color| {
-                (draw.blend_mode == BlendMode::SrcOver && color[3] >= 1.0)
+                (blend_mode == BlendMode::SrcOver && color[3] >= 1.0)
                     .then(|| P::opaque(opaque_bytes(color)))
             });
             let opaque = match cells {
                 [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
                 _ => None,
             };
-            let paints = colors.map(|color| P::paint(color, draw.blend_mode));
-            let pixels = target.row(py, start, end);
+            let paints = colors.map(|color| P::paint(color, blend_mode));
+            let pixels = target.row(py, row.start, row.end);
             if let Some(pattern) = opaque
-                && let Some(first) = columns.stepping_cell(start, end)
+                && let Some(first) = columns.stepping_cell(row.start, row.end)
             {
                 P::fill_pattern(pixels, [0, 1, 2, 3].map(|step| pattern[(first + step) & 3]));
                 continue;
             }
-            for (px, dst) in (start..).zip(pixels) {
+            for (px, dst) in (row.start..).zip(pixels) {
                 let cell = columns.cell(px);
                 match cells[cell] {
                     Some(pixel) => *dst = pixel,
@@ -333,6 +368,101 @@ impl<'p, P: Pixel> ShapeRows<'_, 'p, P> {
                     paint.blend(dst, Point::new(center_x, center_y), coverage, diagnostics);
                 }
             }
+        }
+    }
+}
+
+// A row of a fill within the bounds of its drawing.
+struct PlacedRow<'a> {
+    y: f32,
+    // The run of pixels that the fill covers whole.
+    start: i32,
+    end: i32,
+    cut: Option<CutRow<'a>>,
+}
+
+// A row of a rounded fill with pixels that a corner cuts.
+struct CutRow<'a> {
+    fill: &'a RoundedFill,
+    row: FillRow,
+    y: f32,
+}
+
+impl<'a> PlacedRow<'a> {
+    #[inline]
+    fn new(rounded: Option<&'a RoundedFill>, py: i32, bounds: ClipBounds) -> Self {
+        let y = py as f32 + 0.5;
+        let (min_x, max_x) = (bounds.min_x, bounds.max_x);
+        let Some(fill) = rounded else {
+            return Self {
+                y,
+                start: min_x,
+                end: max_x,
+                cut: None,
+            };
+        };
+        let row = fill.row(y);
+        Self {
+            y,
+            start: row.whole.0.max(min_x),
+            end: row.whole.1.min(max_x),
+            cut: ((row.start, row.end) != row.whole).then_some(CutRow { fill, row, y }),
+        }
+    }
+
+    // The x of the first pixel's centre.
+    fn x(&self) -> f32 {
+        self.start as f32 + 0.5
+    }
+}
+
+impl CutRow<'_> {
+    // Calls `paint` with the place of each pixel that a corner cuts, with the
+    // pixel and with the share of it that the fill covers.
+    #[inline]
+    fn paint<P: Pixel>(
+        &self,
+        target: &mut Target<'_, P>,
+        py: i32,
+        bounds: ClipBounds,
+        mut paint: impl FnMut(i32, &mut P, f32),
+    ) {
+        let first = self.row.start.max(bounds.min_x);
+        let pixels = target.row(py, first, self.row.end.min(bounds.max_x));
+        self.fill.paint_cut(self.row, self.y, |x, coverage| {
+            let place = usize::try_from(x - first).ok();
+            if let Some(pixel) = place.and_then(|place| pixels.get_mut(place)) {
+                paint(x, pixel, coverage);
+            }
+        });
+    }
+}
+
+// What the pixels at the edge of a fill blend. Over an opaque color they blend
+// the bytes that the pixels inside take, as a glyph's pixels do, so two colors
+// of the same bytes draw the same edge.
+enum EdgePaint<P: Pixel> {
+    Bytes([u8; 4]),
+    Paint(P::Paint),
+}
+
+impl<P: Pixel> EdgePaint<P> {
+    fn new(color: [f32; 4], blend_mode: BlendMode) -> Self {
+        if blend_mode == BlendMode::SrcOver {
+            let [red, green, blue, _] = opaque_bytes(color);
+            return Self::Bytes([red, green, blue, unit_byte(color[3])]);
+        }
+        Self::Paint(P::paint(color, blend_mode))
+    }
+
+    #[inline]
+    fn blend(&self, pixel: &mut P, coverage: f32, diagnostics: &RenderDiagnostics) {
+        match self {
+            Self::Bytes([red, green, blue, alpha]) => {
+                let alpha = unit_byte(UNIT[usize::from(*alpha)] * coverage);
+                pixel.blend_bytes([*red, *green, *blue, alpha]);
+            }
+            Self::Paint(paint) => pixel.blend_paint(paint, coverage, diagnostics),
         }
     }
 }

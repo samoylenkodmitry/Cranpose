@@ -26,7 +26,9 @@ mod text;
 
 use image::{blit_image_between_pixels, draw_image, image_rect};
 use reach::text_bounds;
-use row_runs::{INK_REACH, LineRows, NO_RUN, RoundedFill, RowRuns, arc_row_runs, stroke_row_runs};
+use row_runs::{
+    FillRow, INK_REACH, LineRows, NO_RUN, RoundedFill, RowRuns, arc_row_runs, stroke_row_runs,
+};
 use shape_rows::{Coverage, ShapeRows};
 pub(crate) use text::rasterize_text;
 use text::{draw_text, is_static_text, rasterize_text_part, text_raster_rect};
@@ -641,11 +643,9 @@ fn draw_shape<P: Pixel>(
                 });
             }
         }
-        ShapeCoverage::Fill {
-            rect,
-            radii: Some(radii),
-        } => paint.fill_rounded(radii, *rect),
-        ShapeCoverage::Fill { radii: None, .. } => paint.fill(|_, min_x, max_x| (min_x, max_x)),
+        ShapeCoverage::Fill { rect, radii } => {
+            paint.fill(radii.as_ref().map(|radii| (*rect, radii)));
+        }
     }
 }
 

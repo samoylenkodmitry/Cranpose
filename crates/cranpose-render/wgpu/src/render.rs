@@ -450,18 +450,18 @@ pub fn presentable_root_usages(supported: wgpu::TextureUsages) -> wgpu::TextureU
         | (supported & (DIRECT_SURFACE_ROOT_USAGES | wgpu::TextureUsages::TEXTURE_BINDING))
 }
 
-/// Whether the presented image can be the frame's root target: its bytes
-/// are the composition format (so the 8-bit output conversion would be an
-/// identity), it is the viewport's size, it can be copied as the page is,
-/// and it can be sampled when the frame `reads_page` through a backdrop.
+// Whether the image behind `view` can be the frame's root target: the output
+// conversion is an identity through a view of the composition format alone,
+// the image is the viewport's size, it can be copied as the page is, and it
+// can be sampled when the frame `reads_page` through a backdrop.
 fn surface_is_direct_root(
-    texture: &wgpu::Texture,
+    view: &wgpu::TextureView,
     composition_format: wgpu::TextureFormat,
     viewport: (u32, u32),
     reads_page: bool,
 ) -> bool {
-    let usage = texture.usage();
-    texture.format().remove_srgb_suffix() == composition_format
+    let (texture, usage) = (view.texture(), view.texture().usage());
+    view.format() == composition_format
         && usage.contains(DIRECT_SURFACE_ROOT_USAGES)
         && (!reads_page || usage.contains(wgpu::TextureUsages::TEXTURE_BINDING))
         && (texture.width(), texture.height()) == viewport

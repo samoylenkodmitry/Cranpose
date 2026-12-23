@@ -65,10 +65,10 @@ impl RasterScene {
             let between_rows = top >= rect.y + radii.top_left.max(radii.top_right)
                 && bottom <= rect.y + rect.height - radii.bottom_left.max(radii.bottom_right);
             between_columns || between_rows || {
-                let (whole, _) = RoundedFill::whole_and_cut(rect, &radii);
+                let fill = RoundedFill::smooth(rect, &radii);
                 [top, bottom]
                     .into_iter()
-                    .all(|y| whole.holds(window.min_x, y) && whole.holds(window.max_x - 1, y))
+                    .all(|y| fill.holds(window.min_x, y) && fill.holds(window.max_x - 1, y))
             }
         })
     }
