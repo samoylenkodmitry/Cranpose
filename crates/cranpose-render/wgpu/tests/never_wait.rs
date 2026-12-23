@@ -7,13 +7,13 @@ use cranpose_render_common::{
     Renderer,
     graph::{LayerNode, ProjectiveTransform, RenderNode},
 };
-use cranpose_render_wgpu::CapturedFrame;
+use cranpose_render_wgpu::{CapturedFrame, CompileHoldGuard, CompileHoldPoint};
 use cranpose_ui_graphics::{
     Color, GraphicsLayer, PlaceholderShape, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect,
     RuntimeShader, ShaderPlaceholder,
 };
 
-use crate::{shared_test_support, support};
+use crate::{held_compiler_threads::wait_until, shared_test_support, support};
 
 const SIZE: u32 = 32;
 const PANE: Rect = Rect {
@@ -140,9 +140,9 @@ fn white_page() -> LayerNode {
     )
 }
 
-/// The first frame of `graph` on a renderer whose pipelines compile in the
-/// background, asserted to have drawn one placeholder, and that renderer.
-fn first_frame(graph: &LayerNode) -> (support::LockedRenderer, CapturedFrame) {
+/// A renderer whose pipelines compile in the background, with every pipeline
+/// of the pages here built but those of their effects.
+fn primed_renderer() -> support::LockedRenderer {
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
     // Settle the page fill (non-covering rect so clear-color folding does not
     // skip `SOLID_RECT`) and both layer composite sampling modes first, so only
@@ -186,7 +186,19 @@ fn first_frame(graph: &LayerNode) -> (support::LockedRenderer, CapturedFrame) {
     support::capture_graph_settled(&mut renderer, &primer_whole, SIZE, SIZE);
     support::capture_graph_settled(&mut renderer, &primer_linear, SIZE, SIZE);
     support::wait_for_background_compiler_idle();
-    let frame = support::capture_graph(&mut renderer, graph, SIZE, SIZE);
+    renderer
+}
+
+/// The first frame of `graph` on a renderer of its own, asserted to have
+/// drawn one placeholder, and that renderer.
+fn first_frame(graph: &LayerNode) -> (support::LockedRenderer, CapturedFrame) {
+    let mut renderer = primed_renderer();
+    let frame = first_frame_on(&mut renderer, graph);
+    (renderer, frame)
+}
+
+fn first_frame_on(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> CapturedFrame {
+    let frame = support::capture_graph(renderer, graph, SIZE, SIZE);
     let stats = renderer.last_frame_stats().expect("frame statistics");
     assert_eq!(
         stats.placeholder_draws, 1,
@@ -196,7 +208,7 @@ fn first_frame(graph: &LayerNode) -> (support::LockedRenderer, CapturedFrame) {
         renderer.needs_frame_warmup(),
         "a frame drawn without an effect asks for the frame that replaces it"
     );
-    (renderer, frame)
+    frame
 }
 
 /// Captures `graph` until the effect draws, then asserts that frame is the
@@ -383,18 +395,35 @@ fn a_shadow_is_left_out_until_its_blur_lands() {
 fn a_frame_with_placeholders_awaits_their_pipelines_until_they_land() {
     let graph = backdrop_page(shader("awaited backdrop", Some(RED)));
     let (mut renderer, _) = first_frame(&graph);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while renderer.awaits_pipelines() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the pipelines never landed"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    support::capture_graph(&mut renderer, &graph, SIZE, SIZE);
+    assert_final_once_nothing_is_awaited(&mut renderer, &graph);
+}
+
+fn assert_final_once_nothing_is_awaited(renderer: &mut support::LockedRenderer, graph: &LayerNode) {
+    wait_until("the pipelines never landed", || {
+        !renderer.awaits_pipelines()
+    });
+    support::capture_graph(renderer, graph, SIZE, SIZE);
     let stats = renderer.last_frame_stats().expect("frame statistics");
     assert_eq!(stats.placeholder_draws, 0);
     assert!(!renderer.awaits_pipelines());
+}
+
+/// The thread that built the last pipeline can stop before it lets the scene
+/// draw with it. The renderer awaits it until then.
+#[test]
+fn a_built_pipeline_is_awaited_until_frames_may_draw_with_it() {
+    let graph = backdrop_page(shader("landing backdrop", Some(RED)));
+    let mut renderer = primed_renderer();
+    let builds = CompileHoldGuard::install();
+    first_frame_on(&mut renderer, &graph);
+    let landings = CompileHoldGuard::install_at(CompileHoldPoint::Landing, usize::MAX);
+    drop(builds);
+    wait_until("no pipeline was built", || landings.held_builds() > 0);
+    let awaited = renderer.awaits_pipelines();
+    drop(landings);
+    assert!(awaited, "a frame drawn now stands in for the pipeline");
+    assert_final_once_nothing_is_awaited(&mut renderer, &graph);
+    drop(renderer);
 }
 
 /// A scaled layer that is all its shader draws through a surface of its own,
