@@ -30,7 +30,7 @@ pub(crate) fn liquid_screen(content: impl Fn(&Log) + 'static) -> (Robot, Log) {
     let mut robot = create_headless_robot_test(400, 800, move || {
         let (record, content) = (Rc::clone(&record), Rc::clone(&content));
         LiquidTheme(LiquidThemeSpec::system(SchemeMode::Light), move || {
-            content(&record)
+            content(&record);
         });
     });
     robot.shell_mut().set_semantics_enabled(true);
