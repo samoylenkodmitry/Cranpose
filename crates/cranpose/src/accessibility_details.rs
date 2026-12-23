@@ -102,6 +102,23 @@ impl AccessibilityDetails {
         multiline: false,
         test_tag: None,
     };
+
+    // How many rows a list holds, for a platform that has to name the last
+    // one. A list that runs down the screen holds its rows in one column, and
+    // one that runs across holds them in one row.
+    #[cfg(any(
+        test,
+        all(feature = "desktop-shell", feature = "renderer-wgpu"),
+        all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+        cranpose_web_runtime
+    ))]
+    pub(crate) fn row_count(&self) -> usize {
+        if !self.scroll_to_index {
+            return 0;
+        }
+        self.collection
+            .map_or(0, |collection| collection.rows.max(collection.columns))
+    }
 }
 
 impl Default for AccessibilityDetails {

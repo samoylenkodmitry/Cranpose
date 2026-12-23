@@ -1894,7 +1894,11 @@ fn a_list_publishes_its_rows_and_takes_a_row_number() {
     let elements = project(&placed(&root, &bounds));
     assert_eq!(elements.len(), 1);
     assert!(elements[0].details().scroll_to_index);
-    assert_eq!(row_count(&elements[0]), 500, "the last row is 499");
+    assert_eq!(
+        elements[0].details().row_count(),
+        500,
+        "the last row is 499"
+    );
 
     assert!(scroll_to_index(&root, NodeId(7), 300));
     assert_eq!(*taken.borrow(), vec![300]);
@@ -1907,7 +1911,7 @@ fn a_plain_scroll_view_takes_no_row_number() {
 
     assert!(!list.details().scroll_to_index);
     assert_eq!(
-        row_count(&list),
+        list.details().row_count(),
         0,
         "a container that answers no row number names no last row"
     );

@@ -21,6 +21,7 @@ mod node_state;
 mod scroll_axis_range;
 mod semantics_configuration;
 mod semantics_node;
+mod semantics_scroll_to_index;
 mod semantics_sources;
 
 pub use any_element::*;
@@ -32,6 +33,7 @@ pub use node_state::NodeState;
 pub use scroll_axis_range::ScrollAxisRange;
 pub use semantics_configuration::{SemanticsConfiguration, SemanticsSpec};
 pub use semantics_node::{SemanticsNode, SemanticsReach};
+pub use semantics_scroll_to_index::SemanticsScrollToIndex;
 pub use semantics_sources::SemanticsSources;
 
 /// Identifies which part of the rendering pipeline should be invalidated
@@ -702,46 +704,6 @@ impl PartialEq for SemanticsScrollBy {
 }
 
 impl Eq for SemanticsScrollBy {}
-
-/// What a list does when a screen reader asks for the row at an index, e.g. a
-/// TalkBack scroll-to-position action.
-///
-/// This is Compose's `SemanticsActions.ScrollToIndex`. The index counts rows
-/// from zero, and the answer says whether the list moved.
-#[derive(Clone)]
-pub struct SemanticsScrollToIndex {
-    handler: Rc<dyn Fn(usize) -> bool>,
-}
-
-impl SemanticsScrollToIndex {
-    /// Wraps `handler`, which receives a row index counted from zero and returns whether the list
-    /// moved.
-    pub fn new(handler: impl Fn(usize) -> bool + 'static) -> Self {
-        Self {
-            handler: Rc::new(handler),
-        }
-    }
-
-    /// Runs the handler for the row at `index`, counted from zero. Returns whether the list moved.
-    pub fn invoke(&self, index: usize) -> bool {
-        (self.handler)(index)
-    }
-}
-
-impl fmt::Debug for SemanticsScrollToIndex {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SemanticsScrollToIndex")
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for SemanticsScrollToIndex {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for SemanticsScrollToIndex {}
 
 /// What a control does when a screen reader moves its value, e.g. a VoiceOver
 /// swipe up or a TalkBack set-progress action.

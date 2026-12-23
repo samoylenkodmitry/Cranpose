@@ -1018,25 +1018,6 @@ pub(crate) fn scroll_to_index(root: &SemanticsNode, node_id: NodeId, index: usiz
     }
 }
 
-/// How many rows a list holds, for a platform that has to name the last one.
-/// A list that runs down the screen holds its rows in one column, and one that
-/// runs across holds them in one row.
-#[cfg(any(
-    test,
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
-    cranpose_web_runtime
-))]
-pub(crate) fn row_count(element: &AccessibilityElement) -> usize {
-    if !element.details().scroll_to_index {
-        return 0;
-    }
-    element
-        .details()
-        .collection
-        .map_or(0, |collection| collection.rows.max(collection.columns))
-}
-
 /// How far one reader page moves a container: most of what it shows, so the
 /// last row of one page is still on the next.
 pub(crate) fn page_delta(element: &AccessibilityElement, forward: bool) -> (f32, f32) {
