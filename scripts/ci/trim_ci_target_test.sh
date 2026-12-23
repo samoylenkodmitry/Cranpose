@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # What trim_ci_target.sh drops from a lasting CI target: the profile
-# directories no build wrote for the days given, and nothing else.
+# directories no build wrote for the days given, the largest of the others while
+# they take more than the limit together, and nothing else.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,16 +44,24 @@ mkdir -p "$root/plain/debug/deps"
 touch -t "$old" "$root/plain/debug/deps" "$root/plain/debug"
 
 echo "trim_ci_target.sh"
-"$TRIM" "$target" 3 2> "$root/trim.log"
+"$TRIM" "$target" 3 100 2> "$root/trim.log"
 gone "a profile directory no build wrote for three days goes" "$target/debug"
 gone "an old triple's profile directory goes" "$target/aarch64-linux-android/debug"
 kept "a profile directory built today stays" "$target/release/deps/libcrate.rlib"
 kept "a profile directory with one unit built today stays" \
     "$target/aarch64-linux-android/release/deps/libcrate.rlib"
 kept "the target's cache tag stays" "$target/CACHEDIR.TAG"
-"$TRIM" "$root/plain" 3 2>> "$root/trim.log"
+make_profile "$target/debug"
+dd if=/dev/zero of="$target/debug/deps/older-units.rlib" bs=1048576 count=3 2> /dev/null
+"$TRIM" "$target" 3 4 2>> "$root/trim.log"
+kept "a target under the limit keeps all it built today" "$target/debug/deps/libcrate.rlib"
+"$TRIM" "$target" 3 2 2>> "$root/trim.log"
+gone "over the limit the largest profile directory goes" "$target/debug"
+kept "a smaller one stays once the rest is under the limit" "$target/release/deps/libcrate.rlib"
+kept "the cache tag stays over the limit too" "$target/CACHEDIR.TAG"
+"$TRIM" "$root/plain" 3 0 2>> "$root/trim.log"
 kept "a directory without cargo's cache tag stays" "$root/plain/debug/deps"
-if "$TRIM" "$root/missing" 3 2>> "$root/trim.log"; then
+if "$TRIM" "$root/missing" 3 0 2>> "$root/trim.log"; then
     ok "a target not made yet is no error"
 else
     no "a target not made yet is no error"
