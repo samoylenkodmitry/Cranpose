@@ -20,8 +20,9 @@ use crate::subcompose_layout::RetainedMeasureScope;
 
 // Measures a list as `measure_lazy_list_internal` does, from the items its
 // last pass kept: `None` where an item needs a composition or a measure, and
-// where that pass composes or moves the position first: for a grid, a sticky
-// header, a focused item, a prefetch pass or a first item that moved.
+// where that pass composes or moves the position first: for a list's first
+// pass, a grid, a sticky header, a focused item, a prefetch pass or a first
+// item that moved.
 pub(super) fn measure_lazy_list_retained(
     scope: &mut RetainedMeasureScope<'_>,
     constraints: Constraints,
@@ -29,13 +30,26 @@ pub(super) fn measure_lazy_list_retained(
     content: &LazyListIntervalContent,
     context: &LazyListMeasureContext<'_>,
 ) -> Option<MeasureResult> {
-    if context.config.grid.is_some()
+    if scope.unkept_slots().is_empty()
+        || context.config.grid.is_some()
         || crate::lazy_prefetch::in_lazy_prefetch_pass()
         || !content.header_indices().is_empty()
         || scope.focused_slot().is_some()
     {
         return None;
     }
+    measure_kept_items(scope, constraints, axis, content, context)
+}
+
+// Out of line in a page: a list that shows its items once keeps none.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn measure_kept_items(
+    scope: &mut RetainedMeasureScope<'_>,
+    constraints: Constraints,
+    axis: Axis,
+    content: &LazyListIntervalContent,
+    context: &LazyListMeasureContext<'_>,
+) -> Option<MeasureResult> {
     let frame = LazyFrame::new(constraints, axis, context.config);
     let state = context.state;
     let items_count = content.item_count();

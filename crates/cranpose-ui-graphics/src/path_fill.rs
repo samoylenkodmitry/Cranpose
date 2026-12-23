@@ -238,7 +238,19 @@ impl PathSlicer {
                 ChainSlicing::NotMonotone => {}
             }
         }
-        self.collect_edges(filled)?;
+        self.slice_by_sweep(filled, fill_rule)
+    }
+
+    // Slices any contours by a sweep over their edges from left to right. Out
+    // of line in a page: most paths are one contour that an upright line
+    // crosses twice.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn slice_by_sweep<'a>(
+        &mut self,
+        contours: impl IntoIterator<Item = &'a [Point]>,
+        fill_rule: PathFillRule,
+    ) -> Option<&[Trapezoid]> {
+        self.collect_edges(contours)?;
         self.slices.clear();
         self.active.clear();
         self.events.clear();
@@ -333,8 +345,8 @@ impl PathSlicer {
     /// Slices a contour that each upright line crosses at most twice, as a
     /// chart's area or a convex shape: its two chains from the leftmost
     /// vertex to the rightmost, walked together, give the slices from left
-    /// to right with no sorting. They are the slices the sweep in
-    /// [`Self::slice`] makes of the contour.
+    /// to right with no sorting. They are the slices that
+    /// [`Self::slice_by_sweep`] makes of the contour.
     fn slice_monotone(&mut self, points: &[Point]) -> ChainSlicing {
         let (leftmost, rightmost) = match horizontal_extremes(points) {
             Extremes::Found(leftmost, rightmost) => (leftmost, rightmost),

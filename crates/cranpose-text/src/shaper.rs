@@ -355,15 +355,7 @@ impl Shaper {
         let font = if positions.is_empty() {
             typeface.font().clone()
         } else {
-            typeface
-                .font()
-                .instance_builder()
-                .variations(
-                    positions
-                        .iter()
-                        .map(|(tag, value)| Variation::new(Tag::new(tag), *value)),
-                )
-                .build()
+            varied_font(typeface, &positions)
         };
         self.faces.push(ShapingFace {
             content_hash,
@@ -375,6 +367,21 @@ impl Shaper {
         });
         self.faces.len() - 1
     }
+}
+
+// The instance of `typeface` at `positions` on its axes. Out of line: most
+// faces are read at their default position.
+#[inline(never)]
+fn varied_font(typeface: &Typeface, positions: &[([u8; 4], f32)]) -> Font {
+    typeface
+        .font()
+        .instance_builder()
+        .variations(
+            positions
+                .iter()
+                .map(|(tag, value)| Variation::new(Tag::new(tag), *value)),
+        )
+        .build()
 }
 
 // The direction, script and language an item shapes in.

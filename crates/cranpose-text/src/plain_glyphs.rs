@@ -114,12 +114,23 @@ impl Glyphs<'_> {
             Self::One(glyph) => each(*glyph),
             Self::Covered(coverage) => coverage.iter().try_for_each(each),
             Self::Class(_, 0) => None,
-            Self::Class(classes, class) => classes
-                .iter()
-                .filter(|&(_, of)| of == *class)
-                .try_for_each(|(glyph, _)| each(glyph)),
+            Self::Class(classes, class) => each_of_class(classes, *class, each),
         }
     }
+}
+
+// Runs `each` on the glyphs `classes` puts in `class`. Out of line: only a
+// rule of classes reads them.
+#[inline(never)]
+fn each_of_class(
+    classes: &ClassDef<'_>,
+    class: u32,
+    mut each: impl FnMut(GlyphId) -> Option<()>,
+) -> Option<()> {
+    classes
+        .iter()
+        .filter(|&(_, of)| of == class)
+        .try_for_each(|(glyph, _)| each(glyph))
 }
 
 // What a rule reads beside its first glyph: after it, else before it.
@@ -675,6 +686,9 @@ impl Starts<'_> {
         }
     }
 
+    // Out of line, as the other formats' rules are: a font writes its rules
+    // in one or two of the six formats.
+    #[inline(never)]
     fn glyph_rules(&mut self, format: &SequenceContextFormat1<'_>) -> Option<()> {
         let sets = format.seq_rule_sets();
         for (first, set) in format.coverage().ok()?.iter().zip(sets.iter()) {
@@ -689,6 +703,7 @@ impl Starts<'_> {
         Some(())
     }
 
+    #[inline(never)]
     fn class_rules(&mut self, format: &SequenceContextFormat2<'_>) -> Option<()> {
         let classes = format.class_def().ok()?;
         let sets = format.class_seq_rule_sets();
@@ -722,6 +737,7 @@ impl Starts<'_> {
         Some(())
     }
 
+    #[inline(never)]
     fn chained_glyph_rules(&mut self, format: &ChainedSequenceContextFormat1<'_>) -> Option<()> {
         let sets = format.chained_seq_rule_sets();
         for (first, set) in format.coverage().ok()?.iter().zip(sets.iter()) {
@@ -742,6 +758,7 @@ impl Starts<'_> {
         Some(())
     }
 
+    #[inline(never)]
     fn chained_class_rules(&mut self, format: &ChainedSequenceContextFormat2<'_>) -> Option<()> {
         let input = format.input_class_def().ok()?;
         let lookahead = format.lookahead_class_def().ok()?;

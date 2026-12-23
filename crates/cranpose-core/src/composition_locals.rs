@@ -29,6 +29,25 @@ pub(crate) fn provided_entry(stack: &LocalStackSnapshot, key: &LocalKey) -> Opti
     None
 }
 
+// The value of `entry`, provided for `key` as a plain value `V` or a computed
+// one `C`. Out of line: every reader of a local has a copy of its own.
+#[inline(never)]
+pub(crate) fn entry_value<V: 'static, C: 'static, T>(
+    entry: Rc<dyn Any>,
+    key: &LocalKey,
+    value: impl FnOnce(&V) -> T,
+    computed: impl FnOnce(&C) -> T,
+) -> Option<T> {
+    match entry.downcast::<V>() {
+        Ok(entry) => Some(value(&entry)),
+        Err(entry) => entry
+            .downcast::<C>()
+            .inspect_err(|_| key.report_type_mismatch())
+            .ok()
+            .map(|entry| computed(&entry)),
+    }
+}
+
 fn next_local_frame_id() -> u64 {
     thread_state::cells(|cells| {
         let id = cells.next_local_frame_id.get();

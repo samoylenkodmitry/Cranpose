@@ -280,64 +280,80 @@ fn sync_children(
                 deferred_cleanup,
             )?;
         } else {
-            let mut target_positions: HashMap<NodeId, usize> = HashMap::default();
-            target_positions.reserve(expected_children.len());
-            for (index, &child) in expected_children.iter().enumerate() {
-                target_positions.insert(child, index);
-            }
-
-            for index in (0..current.len()).rev() {
-                let child = current[index];
-                if !target_positions.contains_key(&child) {
-                    current.remove(index);
-                    apply_remove_child(applier, parent_id, child, deferred_cleanup)?;
-                }
-            }
-
-            let mut current_positions = build_child_positions(&current);
-            for (target_index, &child) in expected_children.iter().enumerate() {
-                if let Some(current_index) = current_positions.get(&child).copied() {
-                    if current_index != target_index {
-                        let from_index = current_index;
-                        let to_index = move_child_in_diff_state(
-                            &mut current,
-                            &mut current_positions,
-                            from_index,
-                            target_index,
-                        );
-                        Command::MoveChild {
-                            parent_id,
-                            from_index,
-                            to_index,
-                            bubble: DirtyBubble::LAYOUT_AND_MEASURE,
-                        }
-                        .apply(applier)?;
-                    }
-                } else {
-                    let insert_index = target_index.min(current.len());
-                    let appended_index = current.len();
-                    insert_child_into_diff_state(
-                        &mut current,
-                        &mut current_positions,
-                        insert_index,
-                        child,
-                    );
-                    Command::InsertChild {
-                        parent_id,
-                        child_id: child,
-                        appended_index,
-                        insert_index,
-                        bubble: DirtyBubble::LAYOUT_AND_MEASURE,
-                    }
-                    .apply(applier)?;
-                }
-            }
+            sync_children_by_position(
+                applier,
+                parent_id,
+                &mut current,
+                expected_children,
+                deferred_cleanup,
+            )?;
         }
     }
 
     reconcile_children(applier, parent_id, expected_children, !children_changed)
 }
 
+// Out of line in a page: a parent rarely changes one of many children.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn sync_children_by_position(
+    applier: &mut dyn Applier,
+    parent_id: NodeId,
+    current: &mut ChildList,
+    expected_children: &[NodeId],
+    deferred_cleanup: &mut DisposalBatch,
+) -> Result<(), NodeError> {
+    let mut target_positions: HashMap<NodeId, usize> = HashMap::default();
+    target_positions.reserve(expected_children.len());
+    for (index, &child) in expected_children.iter().enumerate() {
+        target_positions.insert(child, index);
+    }
+
+    for index in (0..current.len()).rev() {
+        let child = current[index];
+        if !target_positions.contains_key(&child) {
+            current.remove(index);
+            apply_remove_child(applier, parent_id, child, deferred_cleanup)?;
+        }
+    }
+
+    let mut current_positions = build_child_positions(current);
+    for (target_index, &child) in expected_children.iter().enumerate() {
+        if let Some(from_index) = current_positions.get(&child).copied() {
+            if from_index != target_index {
+                let to_index = move_child_in_diff_state(
+                    current,
+                    &mut current_positions,
+                    from_index,
+                    target_index,
+                );
+                Command::MoveChild {
+                    parent_id,
+                    from_index,
+                    to_index,
+                    bubble: DirtyBubble::LAYOUT_AND_MEASURE,
+                }
+                .apply(applier)?;
+            }
+        } else {
+            let insert_index = target_index.min(current.len());
+            let appended_index = current.len();
+            insert_child_into_diff_state(current, &mut current_positions, insert_index, child);
+            Command::InsertChild {
+                parent_id,
+                child_id: child,
+                appended_index,
+                insert_index,
+                bubble: DirtyBubble::LAYOUT_AND_MEASURE,
+            }
+            .apply(applier)?;
+        }
+    }
+    Ok(())
+}
+
+// Out of line in a page: a parent gets its children once, before any of them
+// changes.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn sync_children_small(
     applier: &mut dyn Applier,
     parent_id: NodeId,

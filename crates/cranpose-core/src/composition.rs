@@ -467,42 +467,51 @@ impl<A: Applier + 'static> Composition<A> {
                     None => break,
                 },
             };
-            let Some(mut scopes) = self.rerun_derivations(&runtime_handle, scopes) else {
-                continue;
-            };
-            did_recompose = true;
-            let mut groups = self.scope_groups.take().unwrap_or_default();
-            groups.group(&mut scopes, |scope| self.host_for_scope(scope, &self.slots));
-            for (host, range) in groups.iter() {
-                let side_effects = self.recompose_host_scopes(
-                    host,
-                    &scopes[range.clone()],
-                    &batch,
-                    &runtime_handle,
-                )?;
-                runtime_handle.drain_ui();
-                for effect in side_effects {
-                    effect();
-                }
-                runtime_handle.drain_ui();
-                self.maybe_dump_slot_table("recompose_pass");
-                if self.root_render_requested {
-                    requeue_scopes(&runtime_handle, &batch, &scopes[range.end..]);
-                    break;
-                }
-            }
-            groups.clear();
-            self.scope_groups = Some(groups);
-            runtime_handle.recycle_scopes(scopes);
-            if let Batch::Waiting(content) = batch {
-                self.composer_state.pausing.finish_resumed(content);
-            }
+            did_recompose |= self.recompose_batch(scopes, batch, &runtime_handle)?;
             if self.root_render_requested {
                 break;
             }
         }
         self.finalize_runtime_state();
         Ok(did_recompose)
+    }
+
+    // Recomposes `scopes`, one slot host after another, until a pass asks for
+    // a root render; false when all of them were derivations. Out of line: a
+    // composition's first pass leaves no scope invalid.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn recompose_batch(
+        &mut self,
+        scopes: Vec<RecomposeScope>,
+        batch: Batch,
+        runtime_handle: &RuntimeHandle,
+    ) -> Result<bool, NodeError> {
+        let Some(mut scopes) = self.rerun_derivations(runtime_handle, scopes) else {
+            return Ok(false);
+        };
+        let mut groups = self.scope_groups.take().unwrap_or_default();
+        groups.group(&mut scopes, |scope| self.host_for_scope(scope, &self.slots));
+        for (host, range) in groups.iter() {
+            let side_effects =
+                self.recompose_host_scopes(host, &scopes[range.clone()], &batch, runtime_handle)?;
+            runtime_handle.drain_ui();
+            for effect in side_effects {
+                effect();
+            }
+            runtime_handle.drain_ui();
+            self.maybe_dump_slot_table("recompose_pass");
+            if self.root_render_requested {
+                requeue_scopes(runtime_handle, &batch, &scopes[range.end..]);
+                break;
+            }
+        }
+        groups.clear();
+        self.scope_groups = Some(groups);
+        runtime_handle.recycle_scopes(scopes);
+        if let Batch::Waiting(content) = batch {
+            self.composer_state.pausing.finish_resumed(content);
+        }
+        Ok(true)
     }
 
     // Recomposes `scopes` of one slot host in one pass and gives back the

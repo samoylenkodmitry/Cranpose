@@ -268,12 +268,17 @@ pub(crate) fn insert_class(set: &mut IntSet<GlyphId>, classes: &ClassDef<'_>, cl
                 }
             }
         }
-        _ => {
-            for (glyph, of) in classes.iter() {
-                if of == class {
-                    set.insert(glyph);
-                }
-            }
+        _ => insert_listed_class(set, classes, class),
+    }
+}
+
+// `insert_class` of classes listed a glyph at a time. Out of line: most fonts
+// list ranges.
+#[inline(never)]
+fn insert_listed_class(set: &mut IntSet<GlyphId>, classes: &ClassDef<'_>, class: u32) {
+    for (glyph, of) in classes.iter() {
+        if of == class {
+            set.insert(glyph);
         }
     }
 }

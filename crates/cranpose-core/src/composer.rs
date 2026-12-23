@@ -13,7 +13,7 @@ use crate::{
     MutableState, Node, NodeError, NodeId, ProvidedValue, RecomposeOptions, RecomposeScope,
     RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId, SlotTable, SlotsHost, SnapshotStateList,
     SnapshotStateMap, StaticCompositionLocal, SubcomposeState, composer_context,
-    composition_locals::provided_entry,
+    composition_locals::{entry_value, provided_entry},
     runtime,
     slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
 };
@@ -946,14 +946,7 @@ impl Composer {
         computed: impl FnOnce(&C) -> T,
     ) -> Option<T> {
         let entry = provided_entry(&self.core.local_stack.borrow(), key)?;
-        match entry.downcast::<V>() {
-            Ok(entry) => Some(value(&entry)),
-            Err(entry) => entry
-                .downcast::<C>()
-                .inspect_err(|_| key.report_type_mismatch())
-                .ok()
-                .map(|entry| computed(&entry)),
-        }
+        entry_value(entry, key, value, computed)
     }
 
     // The scope whose body runs again from its own invalidation and calls
