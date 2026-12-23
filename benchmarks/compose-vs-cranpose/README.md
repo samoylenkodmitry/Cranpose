@@ -653,6 +653,12 @@ This catches delayed animation delivery without requiring an overloaded app to
 sustain the display rate. A paused workspace only repaints its footer and does
 not need to present at the display rate. The same command supports `--app compose`.
 
+The latency poller of `benchmarks/compose-vs-cranpose/perf_window.sh`
+and the Mali reader end with the script, also when `adb`
+drops the script midway. Before each leg the harness ends a sampler that an
+older dropped run left on the phone and prints that it did. A leg beside the
+samplers of a run that still goes on fails with that reason.
+
 `benchmarks/compose-vs-cranpose/perf_window.sh` runs on the device for one
 run, started right after the launch command, so adb round trips stay outside
 the measured interval. The run's zero is the device clock read just before
@@ -668,8 +674,10 @@ the launch command. The report reads:
   (`latency_poll_gaps`); it should be 0. Each poll starts with the display's refresh
   period, which sets `vsync_ms` for the jank and missed-vsync counts.
   Per-layer timestats are not available on this Huawei build. Present times
-  are in SurfaceFlinger's monotonic clock, which is calibrated against
-  `/proc/uptime` from each poll's newest present, to within about one frame.
+  are in SurfaceFlinger's monotonic clock. Two reads of `dumpsys gfxinfo`'s
+  header, before the start command and after the run, tell how far
+  `/proc/uptime` is ahead of it, to a millisecond (`clock_offset_s`,
+  `clock_offset_spread_s`).
   The report keeps the frames of every second from the launch
   (`fps_by_second`) and the time to the first frame, and counts seconds after
   the first frame with no present, so a slow start, a ramp or a stall cannot
