@@ -7,9 +7,9 @@ use std::{
 
 use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 use cranpose_text::{
-    CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest, FontStyle, FontWeight,
-    LayoutInput, ParagraphIntrinsics, RenderString, Retired, TextLayout, TextLayouter,
-    paragraph_line_box,
+    AdvanceRounding, CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
+    FontStyle, FontWeight, LayoutInput, ParagraphIntrinsics, ParagraphLengths, RenderString,
+    Retired, TextLayout, TextLayouter, paragraph_line_box,
 };
 use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Size};
 
@@ -20,7 +20,7 @@ use super::{
     layout_input::{ParagraphSpans, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
-    style::TextStyle,
+    style::{TextMotion, TextStyle},
     text_frame::TextFrame,
     text_key::TextKey,
 };
@@ -156,6 +156,8 @@ pub(crate) struct TextService {
     /// the service outside a layout pass then begins one.
     pass_owed: Cell<bool>,
     fonts: RefCell<FontFamilyResolver>,
+    // What rounds in a paragraph of `TextMotion::Static`.
+    static_advances: Cell<AdvanceRounding>,
     layouter: RefCell<TextLayouter>,
     layouts: RefCell<LayoutCache>,
     intrinsics: RefCell<PassAgedCache<TextKey, ParagraphIntrinsics>>,
@@ -174,6 +176,7 @@ impl TextService {
         Self {
             pass_owed: Cell::new(false),
             fonts: RefCell::new(default_fonts()),
+            static_advances: Cell::default(),
             layouter: RefCell::new(TextLayouter::default()),
             layouts: RefCell::new(LayoutCache::new()),
             intrinsics: RefCell::new(PassAgedCache::with_capacity_at_least_one(
@@ -189,6 +192,20 @@ impl TextService {
     pub(crate) fn set_fonts(&self, fonts: FontFamilyResolver) {
         self.layouter.borrow_mut().forget_faces();
         *self.fonts.borrow_mut() = fonts;
+        self.forget_layouts();
+    }
+
+    // Rounds the advances of text that does not move as `advances` says
+    // from now on; whether that changed.
+    pub(crate) fn set_static_advances(&self, advances: AdvanceRounding) -> bool {
+        let changed = self.static_advances.replace(advances) != advances;
+        if changed {
+            self.forget_layouts();
+        }
+        changed
+    }
+
+    fn forget_layouts(&self) {
         self.layouts.borrow_mut().clear();
         self.intrinsics.borrow_mut().clear();
     }
@@ -456,6 +473,14 @@ impl TextService {
         )
     }
 
+    // What rounds along the lines of a text in `style`.
+    fn advances_of(&self, style: &TextStyle) -> AdvanceRounding {
+        match style.paragraph_style.text_motion {
+            Some(TextMotion::Animated) => AdvanceRounding::None,
+            Some(TextMotion::Static) | None => self.static_advances.get(),
+        }
+    }
+
     // Runs `lay_out` on the layouter with the input of `text` in `style` in
     // `frame`, with sizes in `units`.
     fn with_input<R>(
@@ -473,7 +498,10 @@ impl TextService {
             text: text.text(),
             spans: &spans,
             paragraph: &style.paragraph_style,
-            lengths: paragraph.lengths,
+            lengths: ParagraphLengths {
+                advances: self.advances_of(style),
+                ..paragraph.lengths
+            },
             min_width: frame.min_width,
             max_width: frame.max_width,
             options: frame.options,

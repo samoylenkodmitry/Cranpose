@@ -38,6 +38,7 @@ use super::{
     text_input,
 };
 use crate::{
+    accessibility_publish_policy::AccessibilityPublishPolicy,
     android_host_window,
     app_launcher::{AndroidGpuBackend, AppSettings},
     frame_pacer::{FramePacer, FrameStartMode},
@@ -483,6 +484,7 @@ fn init_gpu_threaded_for_android(
 // that the content reads, the app's settings, the frame driver, the registry
 // of host windows and whether frames present on their own thread.
 pub(super) struct ShellInputs<'a, F> {
+    pub(super) app: &'a android_activity::AndroidApp,
     pub(super) content: &'a Rc<RefCell<F>>,
     pub(super) gpu: &'a crate::gpu_context::GpuContextSlot,
     pub(super) settings: &'a AppSettings,
@@ -895,8 +897,7 @@ pub fn run(
     let mut overlay_events = Vec::new();
     let mut accessibility_wire = super::accessibility_wire::AccessibilityWire::default();
     let mut accessibility_watch = crate::accessibility::TreeWatch::default();
-    let mut accessibility_policy =
-        crate::accessibility_publish_policy::AccessibilityPublishPolicy::new();
+    let mut accessibility_policy = AccessibilityPublishPolicy::new();
 
     log::info!("Starting Compose Android Application");
 
@@ -908,6 +909,7 @@ pub fn run(
     super::accessibility::set_waker(app.create_waker());
     let host_window_registry = Rc::new(android_host_window::AndroidHostWindowRegistry::default());
     let shell_inputs = ShellInputs {
+        app: &app,
         content: &content,
         gpu: &crate::gpu_context::GpuContextSlot::replaceable(None),
         settings: &settings,

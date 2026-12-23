@@ -1006,6 +1006,9 @@ test-features-ui:
     cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation-embedded,cranpose-ui/text-hyphenation-embedded -- -D warnings
     cargo test --profile ci -p cranpose-ui --features southeast-asian-line-breaks --test integration thai_line_breaks
     cargo clippy -p cranpose-ui --all-targets --features southeast-asian-line-breaks -- -D warnings
+    cargo test --profile ci -p cranpose-text --features whole-advances --test text_engine advance_rounding
+    cargo test --profile ci -p cranpose-ui --features whole-advances --test integration static_text_advances
+    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/whole-advances,cranpose-ui/whole-advances -- -D warnings
 
 test-features-platform:
     # The pixel host alone builds the scene store without window damage.

@@ -140,6 +140,23 @@ impl AppContext {
         context.state.font_scale_identity.set(curve.is_identity());
         context
     }
+
+    /// Rounds the advances of this app's text of `TextMotion::Static` as
+    /// `advances` says from now on, as the platform's own text does. The
+    /// default rounds none.
+    pub fn set_static_text_advances(&self, advances: cranpose_text::AdvanceRounding) {
+        if self.text.set_static_advances(advances) {
+            self.text_changed();
+        }
+    }
+
+    // Every text lays out again.
+    pub(super) fn text_changed(&self) {
+        restamp_text(self);
+        self.invalidate_layout_caches();
+        self.state.layout_invalidated.set(true);
+        self.state.render_invalidated.set(true);
+    }
 }
 
 pub(super) fn normalize_density(density: f32) -> f32 {

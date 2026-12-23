@@ -2,6 +2,7 @@ use std::{num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
+use cranpose_ui::text::AdvanceRounding;
 
 use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
 use crate::frame_pacer::FrameStartMode;
@@ -47,7 +48,8 @@ pub(super) fn create<F: FnMut() + 'static>(
                 },
                 (width, height),
                 (width as f32 / density, height as f32 / density),
-                DisplayScale::with_curve(density, initial_font_scale),
+                DisplayScale::with_curve(density, initial_font_scale)
+                    .with_static_text_advances(static_text_advances(inputs.app)),
             )
         },
     );
@@ -61,6 +63,23 @@ pub(super) fn create<F: FnMut() + 'static>(
         android_platform_env().configuration().ui_mode_type == cranpose_ui::UiModeType::Television;
     shell.set_dpad_navigation(tv);
     shell
+}
+
+// What Android rounds in the text of a `TextView` and of Compose's
+// `TextMotion.Static`: Minikin takes whole-pixel advances from the font, and
+// up to Android 10 rounds the letter spacing too.
+fn static_text_advances(app: &android_activity::AndroidApp) -> AdvanceRounding {
+    const ANDROID_10: i32 = 29;
+    // `AndroidApp::sdk_version` links a system call that Android 8 brought,
+    // so an app for older devices does not link.
+    let api = app.config().sdk_version();
+    let rounding = if api <= ANDROID_10 {
+        AdvanceRounding::GlyphsAndSpacing
+    } else {
+        AdvanceRounding::Glyphs
+    };
+    log::info!("[android-text] API {api}: static text rounds {rounding:?}");
+    rounding
 }
 
 // Gives the composition the device in use, so a replaced device reaches it, and has a shell that

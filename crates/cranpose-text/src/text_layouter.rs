@@ -3,6 +3,7 @@ use std::ops::Range;
 use cranpose_ui_graphics::{MemoryHeadroom, whole};
 
 use crate::{
+    advance_scale::{AdvanceScale, letter_spacing},
     bidi_level::{BidiLevel, reorder_visually},
     body_lines::BuiltLines,
     ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
@@ -29,8 +30,8 @@ use crate::{
     paragraph_measures::ParagraphMeasures,
     script::Script,
     shaped_item::{
-        Piece, ShapedItem, face_index, hyphen, item_at, part_glyphs, scale, set_cluster,
-        shape_inserted, spaced_width,
+        Piece, ShapedItem, face_index, hyphen, item_at, part_glyphs, set_cluster, shape_inserted,
+        shape_item, spaced_width,
     },
     shaper::Shaper,
     text_layout::{LayoutLine, TextLayout},
@@ -79,14 +80,16 @@ impl TextLayouter {
 
     /// Lays `input` out as [`TextLayouter::layout`] does, with the glyphs
     /// `shaped` placed for the same text in the same typefaces in place of
-    /// shaping it again.
+    /// shaping it again. Advances that round to the pixels of a size shape
+    /// anew.
     pub fn relayout(
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
         shaped: &TextLayout,
     ) -> TextLayout {
-        self.layout_taking(input, resolver, Some(shaped))
+        let shaped = (!input.lengths.advances.rounds_glyphs()).then_some(shaped);
+        self.layout_taking(input, resolver, shaped)
     }
 
     fn layout_taking(
@@ -183,12 +186,13 @@ impl TextLayouter {
             || self.widest_paragraph(input),
             |width| width.max(0.0) + lengths.first_line_indent,
         );
-        layout.content_width = whole::ceil(widest * lengths.grid) / lengths.grid;
+        layout.content_width = lengths.whole_width(widest);
         layout.set_follows_max(options.soft_wrap || options.overflow.is_ellipsis());
         let width = layout.wrap_width(input.min_width, input.max_width);
+        let fitting = lengths.fit_slack().map_or(width, |slack| width + slack);
         let wrap = WrapWidths {
             width: if options.soft_wrap {
-                width
+                fitting
             } else {
                 f32::INFINITY
             },
@@ -202,7 +206,7 @@ impl TextLayouter {
             .filter(|&line| line <= wrap.width);
         // A lone item that fits with no ellipsis is the line, and needs no
         // cluster widths.
-        if let Some(line) = fits.filter(|&line| line <= width)
+        if let Some(line) = fits.filter(|&line| line <= fitting)
             && let Some(piece) = lone.take()
         {
             let mut hold = fitting_hold(&options, line);
@@ -210,13 +214,13 @@ impl TextLayouter {
                 hold.narrow(line, f32::INFINITY);
             }
             self.pending_hold = Some(hold);
-            self.lay_out_one_line(input, &options, resolver, piece, width, layout);
+            self.lay_out_one_line(input, &options, resolver, piece, fitting, layout);
             return width;
         }
         if lone.is_some() {
             self.measure_widths(input, layout.faces());
         }
-        self.fill_lines(input, (&options, wrap, width), resolver, fits, layout);
+        self.fill_lines(input, (&options, wrap, fitting), resolver, fits, layout);
         width
     }
 
@@ -381,8 +385,12 @@ impl TextLayouter {
         let line_ctx = layout.line_context();
         self.built.store_into(&mut layout.lines, line_ctx);
         layout.set_shaped(self.pending_shaped);
-        layout.set_line_width(whole::ceil(layout.widest * grid) / grid);
-        layout.set_hold(self.pending_hold);
+        layout.set_line_width(input.lengths.whole_width(layout.widest));
+        let slack = input.lengths.fit_slack();
+        layout.set_hold(
+            self.pending_hold
+                .map(|hold| slack.map_or(hold, |slack| hold.less(slack))),
+        );
         // New lines start at their indents, unstretched.
         let align = input.paragraph.text_align;
         if !layout.keeps_lines_at_indent(align) {
@@ -476,7 +484,7 @@ impl TextLayouter {
                         shaper.note_synthesis(&item, &input.spans[item.span]);
                     }
                     None => {
-                        shaper.shape(text, &item, &input.spans[item.span], 0..text.len(), glyphs);
+                        shape_item(shaper, input, &item, (text, 0..text.len()), glyphs);
                     }
                 }
                 items.push(ShapedItem {
@@ -489,8 +497,9 @@ impl TextLayouter {
                     script: item.script,
                     spacing: if item.script.takes_letter_spacing() {
                         let span = &input.spans[item.span];
-                        span.letter_spacing
-                            .unwrap_or_else(|| item.typeface.tracking(span.size))
+                        let asked = span.letter_spacing;
+                        let spacing = asked.unwrap_or_else(|| item.typeface.tracking(span.size));
+                        letter_spacing(input, span.size, spacing)
                     } else {
                         0.0
                     },
@@ -546,14 +555,13 @@ impl TextLayouter {
     fn lone_piece(&self, input: &LayoutInput<'_>, layout: &LayoutBody) -> Piece {
         let item = &self.items[0];
         let span = &input.spans[item.span];
-        let scale = scale(span, &layout.faces()[item.face]);
+        let advances = AdvanceScale::of(input, item.span, &layout.faces()[item.face]);
         Piece {
-            width: spaced_width(&self.glyphs[item.glyphs.clone()], scale, item.spacing),
+            width: spaced_width(&self.glyphs[item.glyphs.clone()], advances, item.spacing),
             text: item.text.clone(),
             glyphs: item.glyphs.clone(),
             face: item.face,
-            size: span.size,
-            scale,
+            advances,
             spacing: item.spacing,
             baseline_shift: span.baseline_shift,
             level: item.level,
@@ -604,7 +612,8 @@ impl TextLayouter {
         edges: LineEdges,
         layout: &mut LayoutBody,
     ) -> (LineDepth, InkReach) {
-        let (runs, width) = place_runs(&self.pieces, line.visible, &mut self.built.runs);
+        let runs = &mut self.built.runs;
+        let (runs, width) = place_runs(&self.pieces, &input.lengths, line.visible, runs);
         let extent = line_extent(&self.pieces, input, resolver, layout, line.range.start);
         let asked = input.lengths.line_height.unwrap_or(f32::NAN);
         let (top, grid) = (edges.top, input.lengths.grid);
@@ -769,6 +778,7 @@ impl TextLayouter {
             typeface,
             span,
         };
+        let advances = AdvanceScale::of(input, span, typeface);
         let start = self.glyphs.len();
         let width = shape_inserted(&mut self.shaper, input, &item, ELLIPSIS, &mut self.glyphs);
         Some(Piece {
@@ -776,8 +786,7 @@ impl TextLayouter {
             text: 0..0,
             glyphs: start..self.glyphs.len(),
             face: layout.face_index(typeface),
-            size: style.size,
-            scale: scale(style, typeface),
+            advances,
             spacing: 0.0,
             baseline_shift: style.baseline_shift,
             level,
@@ -792,6 +801,7 @@ impl TextLayouter {
         };
         let span = &input.spans[item.span];
         let face = &layout.faces()[item.face];
+        let advances = AdvanceScale::of(input, item.span, face);
         let hyphen = hyphen(face);
         let start = self.glyphs.len();
         let width = shape_inserted(
@@ -807,8 +817,7 @@ impl TextLayouter {
             text: at..at,
             glyphs: start..self.glyphs.len(),
             face: item.face,
-            size: span.size,
-            scale: scale(span, face),
+            advances,
             spacing: 0.0,
             baseline_shift: span.baseline_shift,
             level: item.level,
@@ -856,14 +865,13 @@ impl TextLayouter {
                     layout.faces(),
                     all,
                 );
-                let scale = scale(&input.spans[item.span], &layout.faces()[item.face]);
+                let advances = AdvanceScale::of(input, item.span, &layout.faces()[item.face]);
                 pieces.push(Piece {
-                    width: spaced_width(&all[glyphs.clone()], scale, item.spacing),
+                    width: spaced_width(&all[glyphs.clone()], advances, item.spacing),
                     text: sub,
                     glyphs,
                     face: item.face,
-                    size: input.spans[item.span].size,
-                    scale,
+                    advances,
                     spacing: item.spacing,
                     baseline_shift: input.spans[item.span].baseline_shift,
                     level,

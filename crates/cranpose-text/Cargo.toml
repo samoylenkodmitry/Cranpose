@@ -46,6 +46,8 @@ web-time = { workspace = true }
 [features]
 # What a renderer that draws glyphs in the colors of their font reads.
 color-glyphs = []
+# Text whose glyphs advance by whole pixels, as Android's static text does.
+whole-advances = []
 # Line breaks in Thai, Lao, Khmer and Burmese text between the words a
 # dictionary finds.
 southeast-asian-line-breaks = []
