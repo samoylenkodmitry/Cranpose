@@ -27,6 +27,7 @@ mod glyph_ink;
 /// Glyph outlines drawn as coverage.
 pub mod glyph_outline;
 mod glyph_scratch;
+mod han_forms;
 #[cfg(feature = "hyphenation")]
 mod hyphen_breaks;
 #[cfg(feature = "hyphenation")]

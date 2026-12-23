@@ -4,7 +4,8 @@ use cranpose_ui_graphics::shared_sort;
 
 use crate::{
     font::{FontFamily, FontStyle, FontWeight},
-    font_fallback::{FallbackChain, draws_plainly},
+    font_fallback::{ChainFace, FallbackChain, draws_plainly},
+    han_forms::{HanForms, may_write_han, takes_han_forms},
     typeface::{FontFamilyKey, Typeface},
 };
 
@@ -32,7 +33,11 @@ pub struct FontRequest<'a> {
 /// of a text goes to the first of these typefaces that maps it, the marks and
 /// joiners of a cluster go with their base, and punctuation and spaces stay
 /// in the typeface of the word before them when that typeface has them; emoji
-/// go to color typefaces first, other text to plain ones.
+/// go to color typefaces first, other text to plain ones. Han characters in a
+/// language that writes them go to a typeface that draws the language's forms
+/// before other families than the requested one: a font shows whose forms it
+/// draws by the design languages of its `meta` table, a family name that ends
+/// in a region, as in Noto Sans JP, or its one Han code page.
 pub struct FontFamilyResolver {
     // Grouped by family, the families in the order their first typeface came.
     typefaces: Box<[Typeface]>,
@@ -125,15 +130,17 @@ impl FontFamilyResolver {
         self.primary(request).map(|index| &self.typefaces[index])
     }
 
-    /// Splits `text` into runs that one typeface draws, in order, and passes
-    /// each run's byte range and typeface to `visit`.
+    /// Splits `text`, in the language of the BCP 47 tag `language` when one
+    /// is known, into runs that one typeface draws, in order, and passes each
+    /// run's byte range and typeface to `visit`.
     pub fn runs<'a>(
         &'a self,
         text: &str,
         request: FontRequest<'_>,
+        language: Option<&str>,
         mut visit: impl FnMut(Range<usize>, &'a Typeface),
     ) {
-        self.typeface_runs(text, request, |range, typeface| {
+        self.typeface_runs(text, request, language, |range, typeface| {
             visit(range, &self.typefaces[typeface]);
         });
     }
@@ -143,6 +150,7 @@ impl FontFamilyResolver {
         &self,
         text: &str,
         request: FontRequest<'_>,
+        language: Option<&str>,
         mut visit: impl FnMut(Range<usize>, usize),
     ) {
         let Some(primary) = self.primary(request) else {
@@ -153,12 +161,18 @@ impl FontFamilyResolver {
         }
         let primary_face = &self.typefaces[primary];
         if self.typefaces.len() == 1
-            || (!primary_face.is_color() && draws_plainly(primary_face.coverage(), text))
+            || (!primary_face.is_color()
+                && draws_plainly(primary_face.coverage(), text)
+                && language.is_none_or(|language| {
+                    !may_write_han(language)
+                        || text.is_ascii()
+                        || !draws_other_forms(primary_face, text, request, language)
+                }))
         {
             visit(0..text.len(), primary);
             return;
         }
-        self.fallback_runs(text, request, &mut visit);
+        self.fallback_runs(text, request, language, &mut visit);
     }
 
     // `typeface_runs` of a text the primary typeface does not draw alone.
@@ -168,9 +182,10 @@ impl FontFamilyResolver {
         &self,
         text: &str,
         request: FontRequest<'_>,
+        language: Option<&str>,
         visit: &mut dyn FnMut(Range<usize>, usize),
     ) {
-        self.fallback_chain(request).split(text, visit);
+        self.fallback_chain(request, language).split(text, visit);
     }
 
     fn primary(&self, request: FontRequest<'_>) -> Option<usize> {
@@ -196,8 +211,23 @@ impl FontFamilyResolver {
 
     // The closest typefaces of each family in fallback order, the requested
     // families first.
-    fn fallback_chain(&self, request: FontRequest<'_>) -> FallbackChain<'_> {
+    fn fallback_chain(
+        &self,
+        request: FontRequest<'_>,
+        language: Option<&str>,
+    ) -> FallbackChain<'_> {
+        const REQUESTED: u8 = 3;
         let wanted = Wanted::of(request.family);
+        let han = language.map_or(HanForms::NONE, HanForms::of_language);
+        let han_rank = move |requested: bool, typeface: &Typeface| {
+            if han.is_none() {
+                0
+            } else if requested && !matches!(wanted, Wanted::Any) {
+                REQUESTED
+            } else {
+                typeface.han_forms().suits(han)
+            }
+        };
         FallbackChain::new(
             [true, false]
                 .into_iter()
@@ -205,9 +235,18 @@ impl FontFamilyResolver {
                     self.families
                         .iter()
                         .filter(move |family| wanted.matches(self, family) == requested)
+                        .map(move |family| (requested, family))
                 })
-                .flat_map(move |family| self.closest(family, request))
-                .map(|typeface| (typeface, &self.typefaces[typeface])),
+                .flat_map(move |(requested, family)| {
+                    self.closest(family, request).map(move |index| {
+                        let typeface = &self.typefaces[index];
+                        ChainFace {
+                            index,
+                            typeface,
+                            han_rank: han_rank(requested, typeface),
+                        }
+                    })
+                }),
         )
     }
 
@@ -227,6 +266,23 @@ impl FontFamilyResolver {
             .clone()
             .filter(move |&index| best.is_some_and(|best| score(index).cmp(best).is_eq()))
     }
+}
+
+// Whether `text` holds Han characters that `primary`, which text of no
+// certain family draws with, may draw in the forms of another language than
+// its own. Out of line, as most text is in a language that writes none.
+#[inline(never)]
+fn draws_other_forms(
+    primary: &Typeface,
+    text: &str,
+    request: FontRequest<'_>,
+    language: &str,
+) -> bool {
+    let han = HanForms::of_language(language);
+    !han.is_none()
+        && matches!(request.family, FontFamily::Default)
+        && text.chars().any(takes_han_forms)
+        && primary.han_forms().suits(han) < 2
 }
 
 fn same_family(a: &Typeface, b: &Typeface) -> bool {

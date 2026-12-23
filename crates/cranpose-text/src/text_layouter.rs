@@ -763,7 +763,7 @@ impl TextLayouter {
     ) -> Option<Piece> {
         let style = &input.spans[span];
         let mut typeface = None;
-        resolver.typeface_runs(ELLIPSIS, style.font, |_, face| {
+        resolver.typeface_runs(ELLIPSIS, style.font, style.language, |_, face| {
             typeface.get_or_insert(face);
         });
         let typeface = &resolver.typefaces()[typeface?];
