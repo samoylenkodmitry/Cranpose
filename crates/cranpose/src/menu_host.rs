@@ -244,7 +244,8 @@ pub fn MenuBar(menus: Vec<Menu>) {
 ///
 /// macOS, Windows, X11, and external OS shells (such as CranOS) deliver the
 /// keys. A Wayland compositor gives keys only to the focused application, so
-/// in a Wayland session the keys arrive while an X11 window has the focus.
+/// in a Wayland session the keys arrive while an X11 window or a window of
+/// the app has the focus.
 #[cfg(feature = "host-global-shortcuts")]
 #[composable(no_skip)]
 pub fn GlobalShortcut(shortcut: KeyShortcut, on_press: impl Fn() + 'static) {
