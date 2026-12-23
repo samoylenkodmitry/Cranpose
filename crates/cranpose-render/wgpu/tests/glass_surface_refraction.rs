@@ -4,6 +4,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     Color, GraphicsLayer, Rect, RenderEffect, RuntimeShader, liquid_glass_runtime_effect,
+    set_glass_optical_projection,
 };
 
 use crate::{shared_test_support, support};
@@ -681,7 +682,7 @@ fn resting_edge_lens_matches_its_explicit_optical_stages() {
         shader.set_float(130, 2.0);
         shader.set_float(131, reach);
         shader.set_float(111, activity);
-        shader.set_float2(168, projection.0, projection.1);
+        set_glass_optical_projection(&mut shader, projection);
         shader.set_float2(172, 4.0, 1.0);
         shader.set_input_padding(padding);
         let stage = |index: u8| {

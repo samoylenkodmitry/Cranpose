@@ -1551,11 +1551,9 @@ mod renderer_pipelines;
 pub(crate) mod scene_families;
 pub(crate) mod transparent_sources;
 mod warm_up;
-use renderer_pipelines::{
-    FixedDraw, MESH_FALLBACK_PIPELINES, RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns,
-};
+use renderer_pipelines::{FixedDraw, RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns};
 
-use crate::instant_triangles::InstantBlend;
+use crate::{instant_triangles::InstantBlend, mesh_fallback::MESH_FALLBACK_PIPELINES};
 mod draw_space;
 mod interior_run_draws;
 mod run_draws;

@@ -308,7 +308,7 @@ fn a_glass_stretches_and_moves_its_zoom_center_within_one_program() {
     specialize_liquid_glass(&mut shader);
     let resting = shader.overrides().to_vec();
     for (projection, zoom_center) in [((1.0, 1.0), 0.0), ((1.12, 0.94), 0.0), ((1.0, 1.0), 6.0)] {
-        shader.set_float2(GLASS_OPTICAL_PROJECTION_UNIFORM, projection.0, projection.1);
+        set_glass_optical_projection(&mut shader, projection);
         shader.set_float2(GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM, zoom_center, 0.0);
         specialize_liquid_glass(&mut shader);
         assert_eq!(

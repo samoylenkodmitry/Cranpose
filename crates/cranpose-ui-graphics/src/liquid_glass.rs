@@ -443,7 +443,7 @@ pub fn liquid_glass_runtime_effect(shader: RuntimeShader) -> RenderEffect {
         ];
         let identity_outer = slot(uniforms, GLASS_ACTIVITY_UNIFORM) > 0.0
             && slot(uniforms, GLASS_EDGE_REFRACTION_REACH_UNIFORM) <= 0.0
-            && projection == [1.0, 1.0];
+            && projection == [0.0, 0.0];
         let input_padding = shader.input_padding();
         let stage = |mut pass: RuntimeShader, index: u8| {
             pass.set_float(GLASS_OPTICAL_STAGE_UNIFORM, f32::from(index));

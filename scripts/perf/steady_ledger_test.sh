@@ -100,6 +100,26 @@ ab "instructions inside the row's spread are not marked" 'feed .*%$' \
 ab "instructions past the row's spread are marked" 'feed .*% \*$' \
     "gauntlet-t12 instructions 36495227.000000" "feed instructions 3805632.000000"
 
+# The functions behind a change: each one's own instructions a frame, without
+# those of its calls, under one name whatever the build adds to it. A library
+# without symbols is one function.
+# profile SIDE SHAPE_COST COPY_COST SUFFIX: the feed's 60 frames under callgrind.
+profile() {
+    mkdir -p "$work_dir/runs/$1"
+    echo feed > "$work_dir/runs/$1/order"
+    printf '%s\n' "ob=(1) /app" "fn=(1) app::frame" "10 600" \
+        "cfn=(2) text::shape$4" "calls=60 20" "+1 $2" \
+        "cob=(2) /usr/lib/libc.so.6" "cfn=(3) 0x000a1230" "calls=60 0" "* 120" "* 60" "" \
+        "fn=(2)" "20 $2" "" "ob=(2)" "fn=(3)" "0 120" "" "fn=(4) 0x000a2340" "0 $3" "" \
+        "totals: $(($2 + $3 + 780))" > "$work_dir/runs/$1/feed.instr.out"
+}
+profile base 6000 0 .llvm.123
+profile head 6600 60 .llvm.456
+functions=$(python3 "$HERE/steady_ledger.py" functions "$work_dir/runs/base" "$work_dir/runs/head" 60 wall-t20)
+check "a change of instructions names its function" 0 "100.0  *110.0  *[+]10.0  text::shape$" "$functions" 0
+check "a library without symbols is one function" 0 "2.0  *3.0  *[+]1.0  libc.so.6$" "$functions" 0
+check "a change in a call stays out of its caller" 0 "^0$" "$(grep -c 'app::frame' <<< "$functions" || true)" 0
+
 # valgrind's `--trace-malloc=yes` lines: a `realloc` keeps the smaller of the
 # old and the new size, also for a block of an aligned allocation, whose
 # address comes on a line of its own, and for a block whose address comes
@@ -215,8 +235,9 @@ check "valgrind jobs run inside a caller's shared hold" 3 "RUN_JOBS mode=--share
 
 # Two lanes measure one base at the same time: one of them runs its jobs, the
 # other takes the rows. A run that dies leaves nothing that the next one reads.
-# The base holds the framebuffer bench alone, so its one row is the dashboard's
-# four jobs, and valgrind only writes down that it ran.
+# The base holds the framebuffer bench alone, from before it had a screen beside
+# the dashboard, so its one row is the dashboard's four jobs, and valgrind only
+# writes down that it ran.
 once_tools="$work_dir/once-tools"
 once_shared="$work_dir/once-shared"
 once_base="$once_shared/base/cafe"
@@ -233,7 +254,7 @@ else:
     print("diff", *sys.argv[4:])
 LEDGER
 cp "$jobs_shared/base/cafe/bin/built" "$once_base/bin/built"
-printf '#!/bin/sh\n' > "$once_base/bin/base-framebuffer_frame"
+printf '#!/bin/sh\n# dashboard\n' > "$once_base/bin/base-framebuffer_frame"
 printf '#!/bin/sh\necho job >> "%s"\nsleep 1\ntest ! -e "%s"\n' "$once_log" "$once_log.broken" \
     > "$work_dir/fake-bin/valgrind"
 printf '#!/bin/sh\nshift\nexec "$@"\n' > "$once_shared/base/tree/src/scripts/ci/with_host_lock.sh"
@@ -281,16 +302,21 @@ touch "$ab_tree/crates/cranpose-core/Cargo.toml" \
     "$ab_tree/crates/cranpose-app-shell/benches/subcompose_chain.rs" \
     "$ab_tree/benchmarks/compose-vs-cranpose/cranpose-app/examples/steady_frames.rs"
 cp "$once_shared/base/tree/src/scripts/ci/with_host_lock.sh" "$ab_tree/scripts/ci/"
-tar -c -C "$ab_tree" -f "$work_dir/ab.tar" .
+# tree_of LANE: the archive of LANE's tree.
+tree_of() {
+    echo "$1" > "$ab_tree/lane"
+    tar -c -C "$ab_tree" -f "$work_dir/$1.tar" .
+}
 ab_log="$work_dir/ab.log"
 cat > "$work_dir/fake-bin/cargo" <<CARGO
 #!/usr/bin/env bash
 [ "\$1" != --version ] || exit 0
 while [ "\$1" != --example ] && [ "\$1" != --bench ]; do shift; done
-echo "\$2" >> "$ab_log"
+echo "\$(cat lane) \$2" >> "$ab_log"
+[ "\$2" != steady_frames ] || sleep 1
 if grep -qsx "\$2" "$ab_log.broken"; then echo "\$2 is broken" >&2; exit 101; fi
 mkdir -p "\$CARGO_TARGET_DIR"
-printf '#!/bin/sh\n' > "\$CARGO_TARGET_DIR/\$2"
+printf '#!/bin/sh\n# dashboard\n' > "\$CARGO_TARGET_DIR/\$2"
 chmod +x "\$CARGO_TARGET_DIR/\$2"
 echo "{\"name\":\"\$2\",\"executable\":\"\$CARGO_TARGET_DIR/\$2\"}"
 CARGO
@@ -300,30 +326,47 @@ ab() {
     (cd "$ab_tree" && PATH="$work_dir/fake-bin:$PATH" STEADY_LEDGER_SHARED="$once_shared" \
         bash "$once_tools/steady_ledger.sh" "$@" 2>&1)
 }
+# Two lanes run an A/B from the measured base at the same time.
+tree_of a
+tree_of b
+ab --dir "$work_dir/ab-a" --ab-tars - "$work_dir/a.tar" cafe > "$work_dir/ab-a.out" &
+lane_a=$!
+ab --dir "$work_dir/ab-b" --ab-tars - "$work_dir/b.tar" cafe > "$work_dir/ab-b.out" &
+lane_b=$!
 actual=0
-output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazy dashboard" --ab-tars - "$work_dir/ab.tar" cafe) || actual=$?
-check "--rows builds the binaries of its rows alone" 0 "^framebuffer_frame movable_content$" \
+wait "$lane_a" || actual=$?
+wait "$lane_b" || actual=$?
+check "a lane builds all its binaries before the next lane builds one" 0 "^4 [ab] 4 [ab]$" \
+    "$(cut -d' ' -f1 "$ab_log" | uniq -c | xargs)" "$actual"
+
+rm -- "$ab_log"
+tree_of c
+actual=0
+output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazy dashboard" --ab-tars - "$work_dir/c.tar" cafe) || actual=$?
+check "--rows builds the binaries of its rows alone" 0 "^c framebuffer_frame c movable_content$" \
     "$(xargs < "$ab_log")" "$actual"
 check "--rows names the rows that it leaves out" 0 \
-    "^left out by --rows: wall-t20 .* charts movable-heavy .* scene-lower-fresh$" "$output" "$actual"
+    "^left out by --rows: wall-t20 .* charts movable-heavy .* scene-lower-fresh falling_rings$" "$output" "$actual"
 actual=0
-output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazi" --ab-tars - "$work_dir/ab.tar" cafe) || actual=$?
+output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazi" --ab-tars - "$work_dir/c.tar" cafe) || actual=$?
 check "--rows refuses a row that does not exist" 2 "no row movable-lazi" "$output" "$actual"
 
 # The two sides of an A/B, each built on a machine of its own, then measured on
 # one.
 actual=0
-output=$(ab --dir "$work_dir/ab-built" --build-one base "$work_dir/ab.tar" &&
-    ab --dir "$work_dir/ab-built" --build-one head "$work_dir/ab.tar") || actual=$?
+output=$(ab --dir "$work_dir/ab-built" --build-one base "$work_dir/c.tar" &&
+    ab --dir "$work_dir/ab-built" --build-one head "$work_dir/c.tar") || actual=$?
 check "a side built alone has all binaries of its tree" 0 \
     "^base-framebuffer_frame base-movable_content base-steady_frames base-subcompose_chain head-framebuffer_frame .* head-subcompose_chain$" \
     "$(cd "$work_dir/ab-built/bin" && echo *)" "$actual"
-for broken in steady_frames subcompose_chain; do
+for broken in steady_frames framebuffer_frame; do
     echo "$broken" > "$ab_log.broken"
     actual=0
-    output=$(ab --dir "$work_dir/ab-broken" --build-one base "$work_dir/ab.tar") || actual=$?
+    output=$(ab --dir "$work_dir/ab-broken" --build-one base "$work_dir/c.tar") || actual=$?
     check "a side whose $broken does not build fails" 101 "$broken is broken" "$output" "$actual"
 done
+check "a build that fails lets the build beside it end first" 0 "^base-steady_frames$" \
+    "$(cd "$work_dir/ab-broken/bin" && echo *)" 0
 git -C "$ab_tree" init -q
 rm -f -- "$once_log"
 actual=0
