@@ -57,6 +57,34 @@ fn the_last_line_the_limit_keeps_ends_in_an_ellipsis_that_fits() {
 }
 
 #[test]
+fn an_ellipsis_past_a_space_keeps_it() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let space = typeface(ROBOTO).glyph(' ').expect("the font has a space").0;
+    let cut = layout(
+        &resolver,
+        "The quick \u{2026}",
+        f32::INFINITY,
+        TextLayoutOptions::default(),
+    );
+    let width = cut.line_right(0) + 0.5;
+
+    let laid = layout(
+        &resolver,
+        TEXT,
+        width,
+        options(TextOverflow::Ellipsis, true, 1),
+    );
+
+    assert!(laid.is_line_ellipsized(0));
+    assert!(
+        glyphs(&laid, 0).ends_with(&[space, ellipsis(ROBOTO)]),
+        "{:?}",
+        glyphs(&laid, 0)
+    );
+    assert!(laid.line_right(0) <= width, "{}", laid.line_right(0));
+}
+
+#[test]
 fn the_last_line_the_limit_keeps_takes_the_rest_of_its_paragraph() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
     let text = format!("{TEXT}\n{TEXT}");

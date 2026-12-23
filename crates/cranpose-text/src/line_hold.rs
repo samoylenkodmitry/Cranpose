@@ -6,7 +6,7 @@ use crate::{
     ellipsis_at::ellipsis_at,
     layout_input::LayoutInput,
     layout_options::TextLayoutOptions,
-    line_breaker::{BreakOpportunity, BrokenLine, Wrapping, visible_end},
+    line_breaker::{BreakOpportunity, BrokenLine, Wrapping},
     line_text::LineText,
     paragraph::LineBreak,
     text_layout::WidthRange,
@@ -65,35 +65,23 @@ pub(crate) fn wrapped_hold(
 // The widths at which an end ellipsis follows the same text of `line`, cut
 // at `cut`: from the width at which the text it shows fits with `edge`, the
 // ellipsis and the line's indent, up to the width at which one more cluster
-// that shows fits, since the spaces the cut passes show nothing. A line that
-// shows no text before its ellipsis shows none at any narrower width.
+// fits. A line that shows no text before its ellipsis shows none at any
+// narrower width.
 pub(crate) fn end_ellipsis_hold(
     widths: &ClusterWidths,
-    text: &str,
     line: &LineText,
     cut: usize,
     edge: f32,
 ) -> WidthRange {
     let start = line.range.start;
     let fitting = |offset| widths.width(start, offset) + edge;
-    let shown = visible_end(text, start, cut);
-    let mut passed = cut;
-    let max = loop {
-        match widths
-            .next_boundary(passed)
-            .filter(|_| passed < line.visible)
-        {
-            Some(next) if visible_end(text, start, next) == shown => passed = next,
-            Some(next) => break fitting(next),
-            None => break f32::INFINITY,
-        }
-    };
+    let next = widths.next_boundary(cut).filter(|_| cut < line.visible);
     WidthRange {
-        min: if shown > start {
-            fitting(shown)
+        min: if cut > start {
+            fitting(cut)
         } else {
             f32::NEG_INFINITY
         },
-        max,
+        max: next.map_or(f32::INFINITY, fitting),
     }
 }

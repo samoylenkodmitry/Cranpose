@@ -724,17 +724,16 @@ impl TextLayouter {
             let Some(ellipsis) = self.ellipsis_piece(input, resolver, span, level, layout) else {
                 return false;
             };
-            let line = (input.text, line);
             let hold = &mut self.pending_hold;
             let cut = at.cut(line, ellipsis.width, &self.measures.widths, hold);
-            let replaced = span_at(cut.replaced);
+            let replaced = span_at(cut.head);
             if span != first || replaced == first {
                 break (ellipsis, cut);
             }
             self.glyphs.truncate(glyphs);
             span = replaced;
         };
-        let EllipsisCut { head, tail, .. } = cut;
+        let EllipsisCut { head, tail } = cut;
         let visible = line.visible;
         set_cluster(&mut self.glyphs.glyphs_mut()[ellipsis.glyphs.clone()], head);
         ellipsis.text = head..head;
