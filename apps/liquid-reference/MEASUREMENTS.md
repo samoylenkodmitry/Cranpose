@@ -545,7 +545,7 @@ These numbers come from recordings of the iPhone 17 Pro simulator on iOS 27.2, w
 
 The menu opens after 750 ms, native's time. The press that opened it keeps the menu's rows below it: a slide of more than 12 points chooses a row, and the lift runs it.
 
-The menu's glass mixes two blurs of the backdrop, as the sheet's does: one of a sigma of 6 points and, to 60%, one of 36. The wide blur stays in place under the refraction, so the blue of the lifted tile is strongest at the menu's edge. It ran through the refraction before, which put the blue 8 points below the edge. Blue minus red under the middle of the lifted tile, over the solid backdrop:
+The menu's glass mixes two blurs of the backdrop, as the sheet's does: one of a sigma of 6 points and, to 60%, one of 36. The wide blur stays in place under the refraction, so the blue of the lifted tile is strongest at the menu's edge. A blur that follows the refraction puts the blue 8 points below the edge. Blue minus red under the middle of the lifted tile, over the solid backdrop:
 
 | Points below the top edge | 1.3 | 4 | 8 | 16 | 24 | 32 |
 | --- | --- | --- | --- | --- | --- | --- |
