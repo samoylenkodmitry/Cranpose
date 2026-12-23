@@ -5,7 +5,7 @@ use super::{
     math::{Mat4, Vec3},
     mesh::{Mesh, MeshHit},
 };
-use crate::{Color, Point, Rect, Size, transform::ProjectiveTransform};
+use crate::{Color, Point, Rect, Size, app_wgsl::enable_app_wgsl, transform::ProjectiveTransform};
 
 /// How much nearer than its focal length a camera sees: points closer to the
 /// eye than `focal_length * NEAR_PLANE` are cut away. It is the w at which
@@ -444,6 +444,7 @@ pub enum Material {
 /// draws nothing gives its mesh content of opaque white, so the shader
 /// colours the whole mesh, and no pass draws the empty content.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Shaded {
     /// The app's WGSL. Keep one `Arc` per shader: the renderer builds a
     /// pipeline for each.
@@ -455,6 +456,12 @@ pub struct Shaded {
 impl Shaded {
     /// How many values a surface's shader reads.
     pub const PARAMS: usize = 32;
+
+    /// The material of `shader`, which reads `params`.
+    pub fn new(shader: Arc<str>, params: [f32; Self::PARAMS]) -> Self {
+        enable_app_wgsl();
+        Self { shader, params }
+    }
 }
 
 impl PartialEq for Shaded {
@@ -483,6 +490,7 @@ impl PartialEq for Shaded {
 /// [`MESH_VOLUME_PRELUDE_WGSL`](crate::framework_shaders::MESH_VOLUME_PRELUDE_WGSL),
 /// which declares them, before it. The mesh's normals must point out of it.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Volume {
     /// The app's WGSL. Keep one `Arc` per shader: the renderer builds a
     /// pipeline for each.
@@ -494,6 +502,12 @@ pub struct Volume {
 impl Volume {
     /// How many values a volume's shader reads.
     pub const PARAMS: usize = 32;
+
+    /// The material of `shader`, which reads `params`.
+    pub fn new(shader: Arc<str>, params: [f32; Self::PARAMS]) -> Self {
+        enable_app_wgsl();
+        Self { shader, params }
+    }
 }
 
 impl PartialEq for Volume {
@@ -669,8 +683,6 @@ impl MeshSurfaces {
     /// The content on `owner`, which places the layer, and on each of
     /// `more`.
     pub fn new(owner: MeshSurface, more: Vec<MeshSurface>) -> Self {
-        // An app's `Volume` or `Shaded` reaches a renderer in this type alone.
-        crate::app_wgsl::enable_app_wgsl();
         Self { owner, more }
     }
 

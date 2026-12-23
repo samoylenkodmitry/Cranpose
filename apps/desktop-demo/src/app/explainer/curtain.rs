@@ -295,10 +295,10 @@ fn brass() -> Material {
     static MATERIAL: OnceLock<Material> = OnceLock::new();
     MATERIAL
         .get_or_init(|| {
-            Material::Shaded(Shaded {
-                shader: Arc::from(cranpose_ui::include_wgsl!("studio.wgsl", "brass.wgsl")),
-                params: [0.0; Shaded::PARAMS],
-            })
+            Material::Shaded(Shaded::new(
+                Arc::from(cranpose_ui::include_wgsl!("studio.wgsl", "brass.wgsl")),
+                [0.0; Shaded::PARAMS],
+            ))
         })
         .clone()
 }
@@ -321,8 +321,5 @@ fn silk(soak: f32, content: Size) -> Material {
             "silk.wgsl"
         ))
     });
-    Material::Shaded(Shaded {
-        shader: Arc::clone(shader),
-        params,
-    })
+    Material::Shaded(Shaded::new(Arc::clone(shader), params))
 }

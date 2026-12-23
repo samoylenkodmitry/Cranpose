@@ -43,8 +43,8 @@ pub(crate) fn satin(finish: Finish, glow: f32) -> Material {
     };
     let mut params = [0.0; Shaded::PARAMS];
     params[..4].copy_from_slice(&[sharpness, strength, rim, glow]);
-    Material::Shaded(Shaded {
-        shader: Arc::clone(SATIN.get_or_init(|| Arc::from(SATIN_WGSL))),
+    Material::Shaded(Shaded::new(
+        Arc::clone(SATIN.get_or_init(|| Arc::from(SATIN_WGSL))),
         params,
-    })
+    ))
 }

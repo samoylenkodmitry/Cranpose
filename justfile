@@ -615,7 +615,7 @@ features:
       --exclude desktop-app --exclude desktop-app-platform --exclude xtask \
       --exclude coroflow-demo --exclude coroflow-demo-web --exclude coroflow-demo-android \
       --exclude cranpose-render-wgpu-shared-device-web --exclude cranpose-services-web \
-      --exclude cranpose-one-text-web \
+      --exclude cranpose-one-text-web --exclude cranpose-effects-web \
       --exclude effect-layers-bench \
       --exclude cranpose-native-demo --exclude perf-compare-cranpose --exclude perf-data \
       --exclude-features android,ios,watchos,web,web-shell,cranpose-platform-android,cranpose-platform-web,native-windows,uri-android,uri-web,file-picker-web,preferences-web,system-theme-web,web-http,wearable,heart-rate,device-auth,device-motion,storekit,playbilling,aaudio,avaudio
@@ -1361,6 +1361,17 @@ web-one-text-page: _disk-guard
     just _web-page crates/cranpose/tests/one-text-web "$stage/pkg"
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
+# Build a page of the framework's effects without a shader of its own and check
+# in headless Chrome that WebGL draws each from the GLSL that the build wrote.
+web-effects-check output: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/web-effects.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    cp crates/cranpose/tests/effects-web/index.html "$stage/index.html"
+    just _web-page crates/cranpose/tests/effects-web "$stage/pkg"
+    python3 scripts/a11y/web_robot.py --check web-effects --site "$stage" --output {{quote(output)}}
+
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
 # floated into another window while the original page is hidden.
@@ -1418,6 +1429,7 @@ web-backends: web
     just web-combined-check "$run/combined"
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"
+    just web-effects-check "$run/effects"
     just web-chrome-lifeline
 
 test-web-ime-webdriver endpoint browser url output *args:

@@ -47,10 +47,8 @@ fn paint(room: Room) -> Material {
     static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     let mut params = [0.0; Shaded::PARAMS];
     params[..3].copy_from_slice(&room.lamp_colour());
-    Material::Shaded(Shaded {
-        shader: Arc::clone(
-            SHADER.get_or_init(|| Arc::from(cranpose_ui::include_wgsl!("skirting.wgsl"))),
-        ),
+    Material::Shaded(Shaded::new(
+        Arc::clone(SHADER.get_or_init(|| Arc::from(cranpose_ui::include_wgsl!("skirting.wgsl")))),
         params,
-    })
+    ))
 }

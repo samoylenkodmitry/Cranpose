@@ -1356,6 +1356,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-effects-web"
+version = "0.32.0"
+dependencies = [
+ "console_error_panic_hook",
+ "cranpose",
+ "cranpose-render-wgpu",
+ "cranpose-ui",
+ "cranpose-ui-graphics",
+ "getrandom 0.4.4",
+ "log",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-logger",
+]
+
+[[package]]
 name = "cranpose-fonts"
 version = "0.32.0"
 dependencies = [
@@ -1859,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1887,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -1922,42 +1938,42 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core-deps-apple"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-emscripten"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-linux-android-bsd"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-wasm"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-windows"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "android_system_properties",
  "arrayvec",

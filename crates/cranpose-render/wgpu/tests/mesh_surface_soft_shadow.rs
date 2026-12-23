@@ -244,10 +244,10 @@ fn ExtraSoftShadowSurfaces(scene: TiltedScene, plane: Arc<Mesh>) {
                     .mesh_surface(move || MeshSurface {
                         mesh: Arc::clone(&plane),
                         transform: plane_transform(380.0, 280.0, Vec3::new(40.0, 20.0, 10.0)),
-                        material: Material::Shaded(Shaded {
-                            shader: Arc::clone(&shader),
-                            params: [0.0; Shaded::PARAMS],
-                        }),
+                        material: Material::Shaded(Shaded::new(
+                            Arc::clone(&shader),
+                            [0.0; Shaded::PARAMS],
+                        )),
                         casts_shadow: false,
                         solid: true,
                     })
