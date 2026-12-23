@@ -134,7 +134,7 @@ REMOTE_WINDOW = '/data/local/tmp/perf_window.sh'
 # up to 0.13 s on the Mi TV Stick.
 PRESENT_CLOCK_VERSION = 2
 # The reader of the Mali GPU's active cycles that `perf_window.sh` runs
-# beside every leg (`mali_cycles/`), and the folder its build is kept in.
+# beside every leg (`mali_cycles/`), and the folder of its builds, one an ABI.
 REMOTE_MALI_CYCLES = '/data/local/tmp/mali_cycles'
 MALI_CYCLES_BUILD = Path(os.environ.get('PERF_MALI_CYCLES') or Path.home() / '.cache/cranpose/mali_cycles')
 # Loads that keep Jetpack Compose itself below 60 fps on the Huawei Mate 20 X:
@@ -700,28 +700,31 @@ PAGE_BYTES = 4096
 MB = 1024 * 1024
 
 
-def current_mali_cycles():
-    """The Mali cycle reader, built again when its source changed since the
-    kept build; None, with the reason printed, where it does not build."""
+def current_mali_cycles(abi):
+    """The Mali cycle reader for devices of `abi`, built again when its source
+    changed since the kept build; None, with the reason printed, where it does
+    not build."""
     source = HERE / 'mali_cycles'
     digest = hashlib.sha256((source / 'mali_cycles.cpp').read_bytes()
                             + (source / 'CMakeLists.txt').read_bytes()).hexdigest()
-    built = MALI_CYCLES_BUILD / 'source-sha256'
+    folder = MALI_CYCLES_BUILD / abi
+    built = folder / 'source-sha256'
     if not built.exists() or built.read_text().strip() != digest:
-        result = subprocess.run(['sh', str(source / 'build.sh'), str(MALI_CYCLES_BUILD)],
+        result = subprocess.run(['sh', str(source / 'build.sh'), abi, str(folder)],
                                 capture_output=True, text=True)
         if result.returncode:
             print(f'mali_cycles did not build, so the legs read no GPU cycles: {result.stderr.strip()[-300:]}',
                   flush=True)
             return None
-    return MALI_CYCLES_BUILD / 'mali_cycles'
+    return folder / 'mali_cycles'
 
 
 def stage_sampler(device):
     """Puts `perf_window.sh` on the phone, with the Mali cycle reader beside
-    it where the reader builds; otherwise no older reader stays."""
+    it where the reader builds; otherwise no older reader stays. A Mi TV Stick
+    runs 32-bit programs alone."""
     device.adb('push', str(HERE / 'perf_window.sh'), REMOTE_WINDOW)
-    reader = current_mali_cycles()
+    reader = current_mali_cycles(device.shell('getprop', 'ro.product.cpu.abi').strip())
     if reader:
         device.adb('push', str(reader), REMOTE_MALI_CYCLES)
     else:
