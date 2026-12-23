@@ -183,11 +183,7 @@ impl BytePaint {
             BlendMode::Src => (alpha, 1.0),
             BlendMode::DstOut => (0.0, alpha),
             _ => {
-                if diagnostics.claim_warning_once("pixels.unsupported-blend-mode") {
-                    log::warn!(
-                        "Pixels renderer currently supports BlendMode::SrcOver, BlendMode::Src and BlendMode::DstOut; falling back to SrcOver for unsupported modes"
-                    );
-                }
+                warn_of_unknown_mode(diagnostics);
                 (alpha, alpha)
             }
         };
@@ -228,6 +224,17 @@ impl BytePaint {
             unit_byte(blue * lands + under[2]),
             unit_byte(lands + under[3]),
         ];
+    }
+}
+
+// Out of line: a paint is worked out in many loops, and this text in none.
+#[cold]
+#[inline(never)]
+fn warn_of_unknown_mode(diagnostics: &RenderDiagnostics) {
+    if diagnostics.claim_warning_once("pixels.unsupported-blend-mode") {
+        log::warn!(
+            "Pixels renderer currently supports BlendMode::SrcOver, BlendMode::Src and BlendMode::DstOut; falling back to SrcOver for unsupported modes"
+        );
     }
 }
 

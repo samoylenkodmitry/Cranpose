@@ -127,7 +127,6 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                 [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
                 _ => None,
             };
-            let paints = colors.map(|color| P::paint(color, draw.blend_mode, diagnostics));
             let pixels = target.row(py, start, end);
             if let Some(pattern) = opaque
                 && let Some(first) = columns.stepping_cell(start, end)
@@ -135,6 +134,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                 P::fill_pattern(pixels, [0, 1, 2, 3].map(|step| pattern[(first + step) & 3]));
                 continue;
             }
+            let paints = colors.map(|color| P::paint(color, draw.blend_mode, diagnostics));
             for (px, dst) in (start..).zip(pixels) {
                 let cell = columns.cell(px);
                 match cells[cell] {
