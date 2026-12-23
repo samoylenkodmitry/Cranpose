@@ -210,7 +210,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb 0.13.2",
 ]
 
@@ -923,6 +923,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-gl-templates"
+version = "0.32.0"
+dependencies = [
+ "cranpose-naga",
+ "cranpose-shader-passes",
+]
+
+[[package]]
 name = "cranpose-liquid"
 version = "0.32.0"
 dependencies = [
@@ -1038,6 +1046,7 @@ dependencies = [
  "rustix",
  "smallvec",
  "thiserror 2.0.21",
+ "web-sys",
  "web-time",
 ]
 
@@ -1097,9 +1106,12 @@ dependencies = [
 name = "cranpose-shader-precompile"
 version = "0.32.0"
 dependencies = [
+ "cranpose-gl-templates",
  "cranpose-naga",
  "cranpose-shader-passes",
  "cranpose-ui-graphics",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1115,6 +1127,7 @@ dependencies = [
  "read-fonts",
  "smallvec",
  "thiserror 2.0.21",
+ "tinystr",
  "unicode-bidi",
 ]
 
@@ -1172,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "arrayvec",
  "bitflags",
@@ -1200,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "arrayvec",
  "bit-set",
@@ -1234,42 +1247,42 @@ dependencies = [
 
 [[package]]
 name = "cranpose-wgpu-core-deps-apple"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-emscripten"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-linux-android-bsd"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-wasm"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-core-deps-windows"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "cranpose-wgpu-hal",
 ]
 
 [[package]]
 name = "cranpose-wgpu-hal"
-version = "31.0.1"
+version = "31.0.2"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -1513,7 +1526,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3422,7 +3435,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3716,7 +3729,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3773,7 +3786,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4177,7 +4190,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4818,7 +4831,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

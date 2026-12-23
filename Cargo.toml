@@ -91,7 +91,7 @@ portable-atomic = { version = "1.15", features = ["fallback"] }
 cranpose-localization = { path = "crates/cranpose-localization", version = "0.32.0" }
 # Cranpose's patched wgpu (forks/README.md), which every target takes. Its
 # library is still `wgpu`.
-wgpu = { package = "cranpose-wgpu", version = "=31.0.1", default-features = false }
+wgpu = { package = "cranpose-wgpu", version = "=31.0.2", default-features = false }
 # The naga of that fork. Its library is still `naga`; its default
 # `hit-objects` feature stays off with the fork's `ray-tracing`.
 naga = { package = "cranpose-naga", version = "=31.0.1", default-features = false }
