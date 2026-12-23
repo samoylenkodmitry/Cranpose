@@ -11,7 +11,8 @@ use std::{
 
 use cranpose_foundation::text::previous_grapheme_boundary;
 use cranpose_ui::{
-    ContentType, ImeAction, ImeEditorState, KeyboardCapitalization, KeyboardOptions, KeyboardType,
+    ContentType, ImeAction, ImeEditorState, KeyEvent, KeyboardCapitalization, KeyboardOptions,
+    KeyboardType,
     text_input_session::{PlatformTextInputHandler, set_platform_text_input_handler},
 };
 use objc2::{
@@ -33,6 +34,8 @@ use objc2_ui_kit::{
     UITextLayoutDirection, UITextPosition, UITextRange, UITextSelectionRect,
     UITextSpellCheckingType, UITextStorageDirection, UIView,
 };
+
+use super::hardware_keys::HardwareKeysView;
 
 #[derive(Default)]
 struct Mirror {
@@ -216,6 +219,7 @@ pub(crate) enum ImeOp {
     SetSelection(usize, usize),
     /// The return key, where it runs the field's keyboard action.
     Action,
+    Key(KeyEvent),
 }
 
 fn ops() -> &'static Mutex<Vec<ImeOp>> {
@@ -240,7 +244,7 @@ pub(crate) fn set_wake(wake: WakeFn) {
     }
 }
 
-fn queue_op(op: ImeOp) {
+pub(super) fn queue_op(op: ImeOp) {
     if let Ok(mut q) = ops().lock() {
         q.push(op);
     }
@@ -811,16 +815,13 @@ impl KeyInputView {
 
 struct IosKeyboard {
     view: Retained<KeyInputView>,
+    keys: Retained<HardwareKeysView>,
 }
 
 impl PlatformTextInputHandler for IosKeyboard {
     fn show_keyboard(&self) {
-        if let Some(mtm) = MainThreadMarker::new()
-            && self.view.superview().is_none()
-            && let Some(root) = super::file_picker::root_view_controller(mtm)
-            && let Some(root_view) = root.view()
-        {
-            root_view.addSubview(&self.view);
+        if self.keys.superview().is_none() {
+            self.keys.attach();
         }
         self.view.becomeFirstResponder();
         set_keyboard_hiding(false);
@@ -832,6 +833,7 @@ impl PlatformTextInputHandler for IosKeyboard {
         if let Some(window) = self.view.window() {
             let _: bool = unsafe { msg_send![&*window, endEditing: true] };
         }
+        self.keys.becomeFirstResponder();
     }
 }
 
@@ -842,14 +844,12 @@ pub(crate) fn register() {
     install_keyboard_frame_observer(mtm);
     let view = KeyInputView::new(mtm);
     view.setUserInteractionEnabled(false);
-    if let Some(root) = super::file_picker::root_view_controller(mtm)
-        && let Some(root_view) = root.view()
-    {
-        root_view.addSubview(&view);
-    }
+    let keys = HardwareKeysView::holding(&view, mtm);
+    keys.attach();
+    keys.becomeFirstResponder();
     crate::thread_state::with(|state| *state.ios.key_input_view.borrow_mut() = Some(view.clone()));
     set_platform_text_input_handler(
-        Rc::new(IosKeyboard { view }) as Rc<dyn PlatformTextInputHandler>
+        Rc::new(IosKeyboard { view, keys }) as Rc<dyn PlatformTextInputHandler>
     );
 }
 

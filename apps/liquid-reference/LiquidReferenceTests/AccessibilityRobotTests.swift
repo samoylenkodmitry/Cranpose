@@ -155,6 +155,26 @@ final class AccessibilityRobotTests: XCTestCase {
         XCTAssertTrue(named("Edited: initial robot", in: app).waitForExistence(timeout: 5))
     }
 
+    /// Tab, Return and Escape of a keyboard work without a text field, and Tab leaves one.
+    func testKeysOfAnAttachedKeyboard() {
+        let app = launch()
+        defer { capture(app, "attached-keyboard") }
+        app.typeKey(.tab, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(app.buttons["Close preferences"].waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(app.buttons["Increase"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Close preferences"].exists)
+        let notes = named("Notes", in: app)
+        notes.tap()
+        app.typeKey("q", modifierFlags: [])
+        XCTAssertTrue(named("Edited: initialq", in: app).waitForExistence(timeout: 5))
+        app.typeKey(.tab, modifierFlags: [])
+        app.typeKey("w", modifierFlags: [])
+        XCTAssertFalse(named("Edited: initialqw", in: app).waitForExistence(timeout: 2))
+        XCTAssertTrue(named("Edited: initialq", in: app).exists)
+    }
+
     func testTransientGpuErrorResumesDrawing() {
         let app = launch(screen: "gpu_recovery_robot", title: "GPU recovery robot")
         defer { capture(app, "transient-gpu-error") }

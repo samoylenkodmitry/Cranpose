@@ -806,6 +806,15 @@ mod winit_touch;
 mod winit_wheel;
 
 #[cfg(all(
+    feature = "renderer-wgpu",
+    any(
+        all(feature = "robot", feature = "desktop-shell"),
+        all(feature = "ios", target_os = "ios")
+    )
+))]
+mod numbered_keys;
+
+#[cfg(all(
     feature = "robot",
     feature = "desktop-shell",
     feature = "renderer-wgpu"
