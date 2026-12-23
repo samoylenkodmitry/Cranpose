@@ -9,7 +9,7 @@ use cranpose::{
     SystemBarIcons::{self, Dark, FollowSystem, Light},
     liquid::{LiquidColors, LiquidPalette, LiquidTheme, LiquidThemeSpec, SchemeMode},
 };
-use cranpose_core::useState;
+use cranpose_core::rememberMutableStateOf;
 use cranpose_services::system_bar_icons;
 use cranpose_ui::run_test_composition;
 use cranpose_ui_graphics::Color;
@@ -68,7 +68,7 @@ fn the_bars_follow_the_outermost_theme_as_its_scheme_changes_and_it_leaves() {
     let state = Rc::new(Cell::new(None));
     let shared = Rc::clone(&state);
     let mut composition = run_test_composition(move || {
-        let scheme = useState(|| Some(SchemeMode::Dark));
+        let scheme = rememberMutableStateOf(|| Some(SchemeMode::Dark));
         shared.set(Some(scheme));
         if let Some(scheme) = scheme.get() {
             LiquidTheme(LiquidThemeSpec::system(scheme), || {
@@ -125,7 +125,7 @@ fn the_icons_an_app_asks_for_win_over_its_theme() {
     let state = Rc::new(Cell::new(None));
     let shared = Rc::clone(&state);
     let mut composition = run_test_composition(move || {
-        let app = useState(|| Some(Dark));
+        let app = rememberMutableStateOf(|| Some(Dark));
         shared.set(Some(app));
         LiquidTheme(dark(), move || {
             if let Some(icons) = app.get() {
