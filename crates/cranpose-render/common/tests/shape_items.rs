@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cranpose_render_common::scene_store::{Item, SceneStore};
+use cranpose_render_common::scene_store::{Item, RecordedShapes, SceneStore};
 use cranpose_ui_graphics::{
     ArcRecordArgs, BlendMode, Brush, BrushRecord, Color, DrawPrimitive, GradientStopRecord, Point,
     RecordLane, RecordSegment, Rect, ShapeRecordBody, ShapeRecordCurve, ShapeRecorder, Stroke,
@@ -78,11 +78,18 @@ enum Drawn {
     Brush(BrushRecord, Vec<GradientStopRecord>, Option<Vec<f32>>),
 }
 
+fn shapes_of(store: &SceneStore, item: Item) -> RecordedShapes<'_> {
+    let shapes = store.shapes(item).recorded();
+    shapes.expect("every item of the tests draws a shape")
+}
+
 fn drawn(store: &SceneStore, item: Item) -> Vec<Drawn> {
     let shape = store.shapes(item);
-    let tables = shape.recorder().tables();
+    let RecordedShapes {
+        recorder, segments, ..
+    } = shapes_of(store, item);
+    let tables = recorder.tables();
     let mut drawn: Vec<Drawn> = shape.primitives().map(Drawn::Primitive).collect();
-    let segments = shape.segments();
     for segment in &tables.segments[segments.start as usize..segments.end as usize] {
         drawn.push(Drawn::Segment(RecordSegment {
             start: 0,
@@ -133,7 +140,7 @@ fn staying_items(store: &mut SceneStore) -> Staying {
             going.push(item);
         }
     }
-    let lease = Arc::clone(store.shapes(staying[0].0).recorder());
+    let lease = Arc::clone(shapes_of(&store, staying[0].0).recorder);
     let leased = (lease.fingerprint(), lease.tables().shapes.len());
     for item in going {
         store.remove_item(item);
@@ -157,7 +164,7 @@ fn staying_shapes_draw_as_recorded_after_they_move_out_of_a_held_chunk() {
     }
     for (item, recorded) in &staying {
         assert!(
-            !Arc::ptr_eq(store.shapes(*item).recorder(), &lease),
+            !Arc::ptr_eq(shapes_of(&store, *item).recorder, &lease),
             "a staying item leaves the chunk the others of its frame left"
         );
         assert_eq!(
@@ -185,7 +192,7 @@ fn staying_shapes_draw_as_recorded_while_packets_hold_their_chunks() {
         let items: Vec<_> = (first..first + CHUNK_SHAPES)
             .map(|index| store.add_shapes(u64::from(index), |recorder| solid(index, recorder)))
             .collect();
-        let packet = Arc::clone(store.shapes(items[0]).recorder());
+        let packet = Arc::clone(shapes_of(&store, items[0]).recorder);
         packets.push((packet.fingerprint(), packet));
         for &item in &items[1..] {
             store.remove_item(item);

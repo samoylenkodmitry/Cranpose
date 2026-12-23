@@ -124,8 +124,8 @@ fn run_placement(content: &ContentContext<'_>) -> RunPlacement {
 
 // Places a shape item: its shapes draw as one run of the chunk they sit in.
 fn push_shapes(out: &mut SceneBank, shape: ShapeRef<'_>, content: &ContentContext<'_>) {
-    if shape.shape_count() > 0 {
-        out.push_run(RunDraw::of_shapes(shape, run_placement(content)));
+    if let Some(run) = RunDraw::of_shapes(shape, || run_placement(content)) {
+        out.push_run(run);
     }
 }
 

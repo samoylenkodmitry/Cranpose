@@ -64,6 +64,8 @@ pub(crate) struct SceneBank {
     recorders: RecorderPool,
     // Recorders of loose shape runs the bank flushed before, cleared for the next.
     loose_recorders: RecorderPool,
+    // Whether any run in the list is a loose one, whose recorder goes back.
+    holds_loose_runs: bool,
     // When the room a burst of draws left in the lists goes back.
     retention: RoomRetention,
     // The bank of the next depth, once a layer that deep was written.
@@ -277,6 +279,7 @@ impl SceneBank {
         let Some(run) = RunDraw::whole(recorder, self.loose.placement.clone()) else {
             return;
         };
+        self.holds_loose_runs = true;
         self.push_run_unflushed(run);
     }
 
@@ -421,10 +424,16 @@ impl SceneBank {
 
     // Keeps the recorders of loose runs past `from` that nothing else holds,
     // cleared, for later frames while the pool holds fewer than `limit`.
+    // Every other run draws from a recorder of the scene.
     fn recycle_loose_runs(&mut self, from: usize, limit: usize) {
+        if !self.holds_loose_runs {
+            self.runs.truncate(from);
+            return;
+        }
         for run in self.runs.drain(from..) {
             self.loose_recorders.give_back(run.recorder, limit);
         }
+        self.holds_loose_runs = from > 0;
     }
 
     // Keeps the recorders of the shadows past `from` that nothing else

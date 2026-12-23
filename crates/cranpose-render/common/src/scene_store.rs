@@ -26,6 +26,7 @@ mod record_seed;
 mod recordings;
 mod records;
 mod shape_chunks;
+mod shape_ref;
 mod side_record;
 mod slab;
 #[cfg(feature = "layer-tree")]
@@ -67,7 +68,8 @@ pub(crate) use records::{
 pub(crate) use records::{OwnReachState, ReachState};
 pub use records::{RecordFlags, RecordKind};
 use shape_chunks::ShapeChunks;
-pub use shape_chunks::{ShapeRef, ShapeRun};
+pub use shape_chunks::ShapeRun;
+pub use shape_ref::{RecordedShapes, ShapeRef};
 use side_record::SideRecord;
 pub(crate) use slab::{ChunkedSlab, Slab};
 pub use store::{SceneStore, SceneVersion};

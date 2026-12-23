@@ -919,7 +919,7 @@ fn publish_content_geometry(
         });
     }
     for child in layer.children() {
-        if child.has_origin_sinks() && child.graphics_layer().space.is_none() {
+        if child.has_origin_sinks() && !child.in_space() {
             publish_content_geometry(applier, child, child.transform_to_parent().then(to_window));
         }
     }
