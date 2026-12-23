@@ -1,14 +1,16 @@
-use std::sync::atomic::AtomicBool;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::Ordering;
+use std::{cell::Cell, sync::atomic::AtomicBool};
 
 use cranpose_ui_graphics::{ShapeRecordBody, ShapeRecordCurve};
 use smallvec::SmallVec;
 
 use crate::{
-    lazy_resource::LazyGpuResource,
-    pipeline_compiler::{CompileLane, PipelineCompiler},
+    lazy_resource::{LazyGpuResource, Pending, QueuedBuild},
+    pipeline_compiler::{CompileLane, PipelineCompiler, QueueState},
     render::build_pipeline_logged,
+    run_store::RunBufferMode,
+    shader_cache::PipelineCacheTarget,
     shared_shader::SharedShader,
 };
 
@@ -41,6 +43,12 @@ pub(crate) fn fits(limits: &wgpu::Limits) -> bool {
 pub(crate) struct ArcTrigFill {
     builder: FillBuilder,
     pipeline: LazyGpuResource<wgpu::ComputePipeline>,
+    queued: QueuedBuild,
+    compiler: PipelineCompiler,
+    // Whether the frame's arcs go without the fill, which still compiles.
+    compiling: bool,
+    // Whether such an arc asked for it.
+    awaited: Cell<bool>,
     bind_group_layout: wgpu::BindGroupLayout,
     window_rows: u64,
     #[cfg_attr(
@@ -85,10 +93,10 @@ impl ArcTrigFill {
     pub(crate) fn new(
         device: &wgpu::Device,
         backend: wgpu::Backend,
-        cache: Option<wgpu::PipelineCache>,
+        (cache, mode): (&PipelineCacheTarget, RunBufferMode),
         shader: SharedShader,
         recorder: crate::pipeline_recorder::PipelineRecorder,
-        pipeline: LazyGpuResource<wgpu::ComputePipeline>,
+        compiler: PipelineCompiler,
     ) -> Self {
         let table = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -113,11 +121,15 @@ impl ArcTrigFill {
             builder: FillBuilder {
                 device: device.clone(),
                 backend,
-                cache,
+                cache: cache.cache.clone(),
                 shader: shader.with_vulkan_bindings(&[(0, &[1, 2])]),
                 layout,
             },
-            pipeline,
+            pipeline: cache.arc_trig_fill_pipeline(mode),
+            queued: QueuedBuild::default(),
+            compiler,
+            compiling: false,
+            awaited: Cell::new(false),
             bind_group_layout,
             window_rows: window_rows(&device.limits()),
             used: AtomicBool::new(false),
@@ -125,15 +137,58 @@ impl ArcTrigFill {
         }
     }
 
-    pub(crate) fn warm(&self, compiler: &PipelineCompiler) {
-        if self.pipeline.get().is_some() {
+    pub(crate) fn warm(&self) {
+        self.queue(CompileLane::WarmUp);
+    }
+
+    fn queue(&self, lane: CompileLane) {
+        if self.pipeline.get().is_some() || !self.queued.wants(&self.compiler, lane) {
             return;
         }
         let builder = self.builder.clone();
-        let pipeline = self.pipeline.clone();
-        compiler.enqueue(CompileLane::WarmUp, move || {
-            pipeline.get_or_init(builder.backend, || builder.build());
-        });
+        self.queued.queue(
+            &self.pipeline,
+            &self.compiler,
+            (lane, self.builder.backend),
+            move || builder.build(),
+        );
+    }
+
+    // Decides for the whole frame whether its arcs draw with the fill, so
+    // that a pipeline that lands in the middle of it changes no part of it.
+    pub(crate) fn begin_frame(&mut self) {
+        self.awaited.set(false);
+        self.compiling = self.pipeline.get().is_none()
+            && self.compiler.queue_state(self.queued.epoch()) != QueueState::BuildInline;
+    }
+
+    pub(crate) fn compiling(&self) -> bool {
+        self.compiling
+    }
+
+    // Whether an arc of this frame has to go without the fill, whose build
+    // it then puts ahead of the warm-ups.
+    pub(crate) fn asked_while_compiling(&self) -> bool {
+        if self.compiling && !self.awaited.replace(true) {
+            self.note_used();
+            self.queue(CompileLane::Demanded);
+        }
+        self.compiling
+    }
+
+    // The build that arcs of this frame wait for, once one does.
+    pub(crate) fn awaited(&self) -> Option<Pending<wgpu::ComputePipeline>> {
+        self.awaited
+            .get()
+            .then(|| self.pipeline.pending_at(self.queued.epoch()))
+    }
+
+    fn note_used(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.used.swap(true, Ordering::Relaxed) {
+            self.recorder
+                .note_shape(FIRST_SCREEN_KEY, self.recorder.in_first_screen());
+        }
     }
 
     fn pipeline(&self) -> &wgpu::ComputePipeline {
@@ -143,9 +198,9 @@ impl ArcTrigFill {
             })
     }
 
-    /// Bindings over `rows` records whose bodies and curves start at the
-    /// given offsets, which may share a buffer: both bind as writable
-    /// storage, so one buffer takes a single usage in the dispatch.
+    // Bindings over `rows` records whose bodies and curves start at the
+    // given offsets, which may share a buffer: both bind as writable
+    // storage, so one buffer takes a single usage in the dispatch.
     pub(crate) fn bind(
         &self,
         (bodies, bodies_offset): (&wgpu::Buffer, u64),
@@ -190,11 +245,7 @@ impl ArcTrigFill {
         bindings: &TrigBindings,
         rows: u32,
     ) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if !self.used.swap(true, Ordering::Relaxed) {
-            self.recorder
-                .note_shape(FIRST_SCREEN_KEY, self.recorder.in_first_screen());
-        }
+        self.note_used();
         pass.set_pipeline(self.pipeline());
         let mut remaining = u64::from(rows);
         for window in &bindings.windows {

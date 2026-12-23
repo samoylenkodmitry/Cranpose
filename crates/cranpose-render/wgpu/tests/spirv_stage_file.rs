@@ -8,7 +8,9 @@ use std::{
 };
 
 use cranpose_render_common::graph::LayerNode;
-use cranpose_render_wgpu::{shader_stages_folded, spirv_cache_hits};
+use cranpose_render_wgpu::{
+    pipeline_disk_cache::QuietClock, shader_stages_folded, spirv_cache_hits,
+};
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawPrimitive, Rect, Stroke};
 
 use crate::{
@@ -256,4 +258,36 @@ fn two_processes_keep_the_stages_of_both() {
     assert_eq!(launch(&page()).folded, 0, "this launch's stages are lost");
     let theirs = launch(&built_in_shape_and_blur_scene());
     assert_eq!(theirs.folded, 0, "the other process's stages are lost");
+}
+
+// The system can freeze a process while it holds the folder. The launch then
+// leaves the file alone until its next change or its end.
+#[test]
+fn a_launch_gives_up_on_a_folder_that_stays_held() {
+    let _lock = support::gpu_test_lock();
+    if !keeps_stages() {
+        return;
+    }
+    let clock = QuietClock::install();
+    let files = CacheFiles::new();
+    let pipelines = files.select("held.bin");
+    let folder = File::open(pipelines.parent().expect("a folder")).expect("the folder");
+    folder.lock().expect("lock the folder");
+    launch_until(&page(), || {
+        let (revision, _) = clock.wait_until_settled_quiet_wait();
+        clock.expire(revision);
+        clock.wait_until_persisted(revision);
+        support::pause(Duration::from_millis(500));
+        let tries = clock.persisted_count();
+        support::pause(Duration::from_millis(500));
+        assert_eq!(
+            clock.persisted_count(),
+            tries,
+            "the launch still asks for the folder"
+        );
+        drop(folder);
+    });
+    drop(clock);
+
+    assert_eq!(launch(&page()).folded, 0, "the stages are lost at the end");
 }
