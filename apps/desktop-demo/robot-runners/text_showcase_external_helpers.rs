@@ -64,7 +64,16 @@ pub(crate) fn focus_x11_window(window_id: &str) {
     std::thread::sleep(Duration::from_millis(80));
 }
 
-#[expect(dead_code, reason = "only some robot runners move the X11 mouse")]
+// Gives the window the focus without the help of a window manager.
+pub(crate) fn give_x11_focus(window_id: &str) {
+    let status = Command::new("xdotool")
+        .args(["windowfocus", "--sync", window_id])
+        .status()
+        .expect("xdotool windowfocus");
+    assert!(status.success(), "xdotool windowfocus {window_id} failed");
+    std::thread::sleep(Duration::from_millis(200));
+}
+
 pub(crate) fn move_x11_mouse(x: f32, y: f32) {
     let x = x.round().to_string();
     let y = y.round().to_string();
@@ -73,6 +82,14 @@ pub(crate) fn move_x11_mouse(x: f32, y: f32) {
         .status()
         .expect("xdotool mousemove");
     assert!(status.success(), "xdotool mousemove failed");
+}
+
+pub(crate) fn focused_x11_window_name() -> String {
+    let output = Command::new("xdotool")
+        .args(["getwindowfocus", "getwindowname"])
+        .output()
+        .expect("xdotool getwindowfocus");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 pub(crate) fn move_x11_mouse_in_window(window_id: &str, x: f32, y: f32) {

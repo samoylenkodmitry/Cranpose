@@ -448,7 +448,8 @@ pub trait Renderer {
     /// user may move it at any moment, so the frame is not one to spend on work that holds the
     /// frames after it back, such as a WebGL program link.
     ///
-    /// AppShell calls this before each frame drawn while a pointer is held.
+    /// AppShell calls this before each frame drawn while a pointer is held. A pointer that did
+    /// nothing for as long as a long press takes rests, and counts as none until it moves.
     fn note_pointer_held(&mut self) {}
 
     /// Ends a frame that the app asked for and that changed nothing on the screen. Pipeline builds

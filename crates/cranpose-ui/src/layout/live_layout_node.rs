@@ -158,3 +158,24 @@ pub(super) fn read_live_layout_node<R>(
     };
     Ok(Some(read(live)))
 }
+
+pub(super) fn read_live_layout_node_with_generation<R>(
+    applier: &MemoryApplier,
+    node_id: NodeId,
+    read: impl FnOnce(LiveLayoutNode<'_>, u32) -> R,
+) -> Result<Option<R>, NodeError> {
+    let (node, generation) = match applier.node_ref_with_generation(node_id) {
+        Ok(found) => found,
+        Err(NodeError::Missing { .. }) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let node: &dyn std::any::Any = node;
+    let live = if let Some(node) = node.downcast_ref::<LayoutNode>() {
+        LiveLayoutNode::Layout(node)
+    } else if let Some(node) = node.downcast_ref::<SubcomposeLayoutNode>() {
+        LiveLayoutNode::Subcompose(node)
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(read(live, generation)))
+}

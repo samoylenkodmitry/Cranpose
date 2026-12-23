@@ -51,6 +51,8 @@ mod media_uri;
 pub mod memory_pressure;
 pub mod microphone_permission;
 pub mod microphone_standby;
+#[cfg(all(not(target_arch = "wasm32"), feature = "http-native"))]
+mod native_http_client;
 pub mod navigation;
 pub mod network_request;
 pub mod network_status;
@@ -376,7 +378,9 @@ pub use share_sheet::{
 };
 #[cfg(feature = "storage-space")]
 pub use storage::{StorageSpace, StorageSpaceRef, available_storage, set_platform_storage_space};
-pub use system_bars::{SystemBarAppearance, SystemBarIcons, system_bar_icons};
+pub use system_bars::{
+    SystemBarAppearance, SystemBarIcons, ThemeSystemBarAppearance, system_bar_icons,
+};
 pub use theme::{
     ProvideSystemTheme, SystemTheme, clear_platform_system_theme, default_system_theme,
     isSystemInDarkTheme, known_system_theme, local_system_theme, set_platform_system_theme,

@@ -266,12 +266,12 @@ impl<R: Renderer> RootSurface<R> {
     // Starts a frame of the surface: counts it, and tells the renderer when
     // the app held still since the last one, before the frame builds its
     // scene.
-    pub(crate) fn begin_frame(&mut self) {
+    pub(crate) fn begin_frame(&mut self, frame_time: u64) {
         self.frames += 1;
         if self.frame_scheduler.take_held_still() {
             self.renderer.note_held_still();
         }
-        if self.has_active_pointer_gesture() {
+        if self.has_active_pointer_gesture() && !self.hit_path_tracker.rests(frame_time) {
             self.renderer.note_pointer_held();
         }
     }

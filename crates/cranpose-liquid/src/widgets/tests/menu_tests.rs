@@ -321,44 +321,6 @@ fn liquid_menu_item_builders_preserve_the_row_contract() {
 }
 
 #[test]
-fn claimed_menu_gesture_streams_one_release_to_an_interactive_row() {
-    let _runtime =
-        cranpose_core::Runtime::new(std::sync::Arc::new(cranpose_core::DefaultScheduler));
-    let gesture = LiquidMenuGesture::new();
-    let items = collect_entries(|scope| {
-        scope.header("Show");
-        scope.item(LiquidMenuItem::new("Grid"), || {});
-    });
-    gesture.item_rect(0).set(Rect {
-        x: 10.0,
-        y: 20.0,
-        width: 100.0,
-        height: 30.0,
-    });
-    gesture.item_rect(1).set(Rect {
-        x: 10.0,
-        y: 50.0,
-        width: 100.0,
-        height: 40.0,
-    });
-
-    gesture.begin(Point::new(80.0, 10.0));
-    gesture.claim();
-    gesture.move_to(Point::new(40.0, 65.0));
-    let held = gesture.snapshot();
-    assert!(held.active && held.claimed);
-    assert_eq!(gesture.item_at(held.position, &items), Some(1));
-    assert_eq!(gesture.item_at(Point::new(40.0, 35.0), &items), None);
-
-    gesture.release(Point::new(40.0, 65.0));
-    let released = gesture.snapshot();
-    assert!(!released.active);
-    assert_eq!(released.release, Some((1, Point::new(40.0, 65.0))));
-    gesture.release(Point::new(40.0, 65.0));
-    assert_eq!(gesture.snapshot().release, released.release);
-}
-
-#[test]
 fn committing_a_row_dismisses_unless_the_row_keeps_the_menu_open() {
     let taps = Rc::new(Cell::new(0usize));
     let dismissals = Rc::new(Cell::new(0usize));

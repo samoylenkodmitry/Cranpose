@@ -9,6 +9,8 @@ mod file_preferences_regressions;
 mod hook_caller_identity;
 mod host_messages_delivery;
 mod http_client_integration;
+#[cfg(all(target_os = "linux", feature = "http-native"))]
+mod http_exit_during_request;
 #[cfg(all(feature = "image-loading", feature = "http-native"))]
 mod image_loading_integration;
 mod incoming_share_delivery;

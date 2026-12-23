@@ -7,8 +7,8 @@ use cranpose_core::{MutableState, SideEffect, mutableStateOf, remember, remember
 use cranpose_foundation::PointerId;
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Modifier, PointerEventKind, PointerInputScope, PressInteractionPress, SemanticsSpec,
-    SemanticsWidgetRole, Size, rememberMutableInteractionSource,
+    Modifier, PointerEventKind, PointerInputScope, SemanticsSpec, SemanticsWidgetRole, Size,
+    rememberMutableInteractionSource,
     text::{FontWeight, SpanStyle, TextStyle, TextUnit},
     widgets::{Box, BoxSpec, Column, ColumnSpec, PopupDismissableWhen, Row, RowSpec, Text},
 };
@@ -16,6 +16,7 @@ use cranpose_ui_graphics::{Brush, Color, CornerRadii, GraphicsLayer, Point, Rect
 use cranpose_ui_layout::VerticalAlignment;
 
 use super::{
+    menu_gesture::{LiquidMenuGesture, rememberLiquidMenuGesture, trigger_input},
     menu_morph::{
         MenuMotion, MenuShape, menu_absorbed_shape_presence, menu_absorbed_visual_phase,
         menu_content_alpha, menu_content_blur, menu_content_progress, menu_content_scale,
@@ -52,6 +53,9 @@ pub struct LiquidMenuItem {
     /// rows describe their current state: "Sections. Unread messages on
     /// top."). Accordion rows draw a trailing chevron when present.
     pub subtitle: Option<String>,
+    /// Whether the row runs its action. A disabled row is gray, and a press
+    /// on it leaves the menu open.
+    pub enabled: bool,
 }
 
 impl LiquidMenuItem {
@@ -66,6 +70,7 @@ impl LiquidMenuItem {
             header: false,
             keeps_open: false,
             subtitle: None,
+            enabled: true,
         }
     }
 
@@ -106,6 +111,18 @@ impl LiquidMenuItem {
     pub fn keeps_open(mut self) -> Self {
         self.keeps_open = true;
         self
+    }
+
+    /// Returns the row enabled or disabled, as Compose's
+    /// `DropdownMenuItem(enabled = …)`.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    // Whether a pointer can choose the row.
+    pub(super) fn is_choosable(&self) -> bool {
+        self.enabled && !self.header
     }
 
     /// Gray descriptive second line under the label.
@@ -153,8 +170,8 @@ impl LiquidDropdownMenuSpec {
 }
 
 #[derive(Clone)]
-struct LiquidMenuEntry {
-    item: LiquidMenuItem,
+pub(super) struct LiquidMenuEntry {
+    pub(super) item: LiquidMenuItem,
     action: Option<Rc<dyn Fn()>>,
 }
 
@@ -347,167 +364,11 @@ const MENU_CONTENT_INSET_Y: f32 = 10.0;
 const CHECK_COLUMN: f32 = 24.0;
 const ICON_SIZE: f32 = 24.0;
 const ICON_GAP: f32 = 12.0;
-const MENU_LONG_PRESS_MS: u64 = 500;
-const MENU_LONG_PRESS_SLOP: f32 = 12.0;
 const MENU_TRIGGER_GLASS_CUTOFF: f32 = 0.05;
 const MENU_TRIGGER_ABSORPTION_MS: u64 = 36;
 const MENU_TRIGGER_RESTORE_DELAY_MS: u64 = 205;
 const MENU_SOURCE_FOREGROUND_HIDE_MS: u64 = 200;
 const MENU_SOURCE_FOREGROUND_RESTORE_DELAY_MS: u64 = 205;
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct MenuGestureSnapshot {
-    active: bool,
-    claimed: bool,
-    start: Point,
-    position: Point,
-    release: Option<(u64, Point)>,
-}
-
-impl Default for MenuGestureSnapshot {
-    fn default() -> Self {
-        Self {
-            active: false,
-            claimed: false,
-            start: Point::new(0.0, 0.0),
-            position: Point::new(0.0, 0.0),
-            release: None,
-        }
-    }
-}
-
-struct LiquidMenuGestureInner {
-    snapshot: MutableState<MenuGestureSnapshot>,
-    next_release: Cell<u64>,
-    item_rects: RefCell<Vec<Rc<Cell<Rect>>>>,
-}
-
-/// Shared ownership channel between a menu trigger and its popup. The trigger
-/// keeps receiving the original pointer after the popup appears; the popup
-/// reads that live position and consumes its eventual release.
-#[derive(Clone)]
-pub struct LiquidMenuGesture {
-    inner: Rc<LiquidMenuGestureInner>,
-}
-
-impl PartialEq for LiquidMenuGesture {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.inner, &other.inner)
-    }
-}
-
-impl LiquidMenuGesture {
-    /// Whether a pointer currently owns this gesture (pressed on the
-    /// trigger or sliding through the menu).
-    pub fn is_pressed(&self) -> bool {
-        self.inner.snapshot.get().active
-    }
-
-    /// The live pointer position while the gesture is active (window
-    /// coordinates) — the trigger surface's touch-glow anchor.
-    pub fn press_point(&self) -> Option<Point> {
-        let snapshot = self.inner.snapshot.get();
-        snapshot.active.then_some(snapshot.position)
-    }
-
-    fn new() -> Self {
-        Self {
-            inner: Rc::new(LiquidMenuGestureInner {
-                snapshot: mutableStateOf(MenuGestureSnapshot::default()),
-                next_release: Cell::new(0),
-                item_rects: RefCell::new(Vec::new()),
-            }),
-        }
-    }
-
-    fn id(&self) -> usize {
-        Rc::as_ptr(&self.inner) as usize
-    }
-
-    fn begin(&self, point: Point) {
-        self.inner.snapshot.set(MenuGestureSnapshot {
-            active: true,
-            start: point,
-            position: point,
-            ..MenuGestureSnapshot::default()
-        });
-    }
-
-    fn move_to(&self, point: Point) {
-        let mut snapshot = self.inner.snapshot.get();
-        if snapshot.active {
-            snapshot.position = point;
-            self.inner.snapshot.set(snapshot);
-        }
-    }
-
-    fn claim(&self) {
-        let mut snapshot = self.inner.snapshot.get();
-        if snapshot.active && !snapshot.claimed {
-            snapshot.claimed = true;
-            self.inner.snapshot.set(snapshot);
-        }
-    }
-
-    fn release(&self, point: Point) {
-        let mut snapshot = self.inner.snapshot.get();
-        if !snapshot.active {
-            return;
-        }
-        snapshot.position = point;
-        snapshot.active = false;
-        if snapshot.claimed {
-            let sequence = self.inner.next_release.get().wrapping_add(1);
-            self.inner.next_release.set(sequence);
-            snapshot.release = Some((sequence, point));
-        }
-        self.inner.snapshot.set(snapshot);
-    }
-
-    fn cancel(&self) {
-        let mut snapshot = self.inner.snapshot.get();
-        snapshot.active = false;
-        snapshot.claimed = false;
-        snapshot.release = None;
-        self.inner.snapshot.set(snapshot);
-    }
-
-    fn snapshot(&self) -> MenuGestureSnapshot {
-        self.inner.snapshot.get()
-    }
-
-    fn item_rect(&self, index: usize) -> Rc<Cell<Rect>> {
-        let mut rects = self.inner.item_rects.borrow_mut();
-        while rects.len() <= index {
-            rects.push(Rc::new(Cell::new(Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 0.0,
-                height: 0.0,
-            })));
-        }
-        Rc::clone(&rects[index])
-    }
-
-    fn item_at(&self, point: Point, items: &[LiquidMenuEntry]) -> Option<usize> {
-        self.inner
-            .item_rects
-            .borrow()
-            .iter()
-            .enumerate()
-            .take(items.len())
-            .find_map(|(index, rect)| {
-                (!items[index].item.header && rect.get().contains(point.x, point.y))
-                    .then_some(index)
-            })
-    }
-}
-
-/// Remembers one continuous menu gesture channel.
-#[composable]
-#[track_caller]
-pub fn rememberLiquidMenuGesture() -> LiquidMenuGesture {
-    remember(LiquidMenuGesture::new).with(Clone::clone)
-}
 
 /// A neighboring glass icon source that keeps its material mounted while an
 /// open menu owns and deforms its foreground.
@@ -544,108 +405,6 @@ pub fn LiquidMenuAbsorbedIconButton(
     );
 }
 
-/// Attaches the shared menu-trigger gesture to ANY surface (the circular
-/// nav button, a filter pill, ...): a tap opens the menu; a long press
-/// claims the gesture and opens it while the finger is still down, and the
-/// SAME stream then slides through the opened menu's rows — keeps-open
-/// accordion rows included — committing on release.
-pub fn liquid_menu_trigger_input(
-    modifier: Modifier,
-    gesture: LiquidMenuGesture,
-    on_open: impl Fn() + 'static,
-) -> Modifier {
-    let gate = remember(|| {
-        let runtime = cranpose_core::with_current_composer(cranpose_core::Composer::runtime_handle);
-        Rc::new(RefCell::new(cranpose_animation::Animatable::new(
-            0.0, runtime,
-        )))
-    })
-    .with(Rc::clone);
-    let on_open: Rc<dyn Fn()> = Rc::new(on_open);
-
-    let snapshot = gesture.snapshot();
-    let gate_progress = gate.borrow().state().value();
-    if gate_progress >= 1.0 && snapshot.active && !snapshot.claimed {
-        gesture.claim();
-        let on_open = Rc::clone(&on_open);
-        SideEffect(move || on_open());
-    }
-
-    modifier.pointer_input(gesture.id(), {
-        let gate = Rc::clone(&gate);
-        let on_open = Rc::clone(&on_open);
-        move |scope: PointerInputScope| {
-            let gesture = gesture.clone();
-            let gate = Rc::clone(&gate);
-            let on_open = Rc::clone(&on_open);
-            async move {
-                scope
-                    .await_pointer_event_scope(|await_scope| async move {
-                        let mut active_pointer = Option::<PointerId>::None;
-                        let mut moved = false;
-                        loop {
-                            let event = await_scope.await_pointer_event().await;
-                            match event.kind {
-                                PointerEventKind::Down if active_pointer.is_none() => {
-                                    active_pointer = Some(event.id);
-                                    moved = false;
-                                    gesture.begin(event.global_position);
-                                    let mut timer = gate.borrow_mut();
-                                    timer.snapTo(0.0);
-                                    timer.animateTo(
-                                        1.0,
-                                        cranpose_animation::AnimationType::Tween(
-                                            cranpose_animation::AnimationSpec::linear(
-                                                MENU_LONG_PRESS_MS,
-                                            ),
-                                        ),
-                                    );
-                                    event.consume();
-                                }
-                                PointerEventKind::Move if active_pointer == Some(event.id) => {
-                                    gesture.move_to(event.global_position);
-                                    let state = gesture.snapshot();
-                                    let dx = event.global_position.x - state.start.x;
-                                    let dy = event.global_position.y - state.start.y;
-                                    if !state.claimed
-                                        && dx * dx + dy * dy
-                                            > MENU_LONG_PRESS_SLOP * MENU_LONG_PRESS_SLOP
-                                    {
-                                        moved = true;
-                                        gate.borrow_mut().snapTo(0.0);
-                                    }
-                                    event.consume();
-                                }
-                                PointerEventKind::Up if active_pointer == Some(event.id) => {
-                                    active_pointer = None;
-                                    let claimed = gesture.snapshot().claimed;
-                                    gate.borrow_mut().snapTo(0.0);
-                                    if claimed {
-                                        gesture.release(event.global_position);
-                                    } else {
-                                        gesture.cancel();
-                                        if !moved {
-                                            on_open();
-                                        }
-                                    }
-                                    event.consume();
-                                }
-                                PointerEventKind::Cancel if active_pointer == Some(event.id) => {
-                                    active_pointer = None;
-                                    gate.borrow_mut().snapTo(0.0);
-                                    gesture.cancel();
-                                    event.consume();
-                                }
-                                _ => {}
-                            }
-                        }
-                    })
-                    .await;
-            }
-        }
-    })
-}
-
 /// A glass icon trigger that owns one continuous menu gesture. A short click
 /// opens normally; a hold opens while still pressed, then the same pointer can
 /// slide over popup rows and release to fire one.
@@ -663,108 +422,12 @@ pub fn LiquidMenuIconButton(
     let (pressed_modifier, _, content_alpha) =
         crate::motion::liquid_press_scale(Modifier::empty(), interaction, 1.12);
     let trigger_visual = menu_trigger_visibility(covered);
-    let gate = remember(|| {
-        let runtime = cranpose_core::with_current_composer(|composer| composer.runtime_handle());
-        Rc::new(RefCell::new(cranpose_animation::Animatable::new(
-            0.0, runtime,
-        )))
-    })
-    .with(Rc::clone);
-    let on_open: Rc<dyn Fn()> = Rc::new(on_open);
-
-    let snapshot = gesture.snapshot();
-    let gate_progress = gate.borrow().state().value();
-    if gate_progress >= 1.0 && snapshot.active && !snapshot.claimed {
-        gesture.claim();
-        let on_open = Rc::clone(&on_open);
-        SideEffect(move || on_open());
-    }
-
-    let input = Modifier::empty()
-        .size(Size::new(diameter, diameter))
-        .pointer_input(gesture.id(), {
-            let gate = Rc::clone(&gate);
-            let on_open = Rc::clone(&on_open);
-            move |scope: PointerInputScope| {
-                let gesture = gesture.clone();
-                let gate = Rc::clone(&gate);
-                let on_open = Rc::clone(&on_open);
-                async move {
-                    scope
-                        .await_pointer_event_scope(|await_scope| async move {
-                            let mut active_pointer = Option::<PointerId>::None;
-                            let mut moved = false;
-                            let mut press: Option<PressInteractionPress> = None;
-                            loop {
-                                let event = await_scope.await_pointer_event().await;
-                                match event.kind {
-                                    PointerEventKind::Down if active_pointer.is_none() => {
-                                        active_pointer = Some(event.id);
-                                        moved = false;
-                                        gesture.begin(event.global_position);
-                                        press = Some(interaction.press(event.position));
-                                        let mut timer = gate.borrow_mut();
-                                        timer.snapTo(0.0);
-                                        timer.animateTo(
-                                            1.0,
-                                            cranpose_animation::AnimationType::Tween(
-                                                cranpose_animation::AnimationSpec::linear(
-                                                    MENU_LONG_PRESS_MS,
-                                                ),
-                                            ),
-                                        );
-                                        event.consume();
-                                    }
-                                    PointerEventKind::Move if active_pointer == Some(event.id) => {
-                                        gesture.move_to(event.global_position);
-                                        let state = gesture.snapshot();
-                                        let dx = event.global_position.x - state.start.x;
-                                        let dy = event.global_position.y - state.start.y;
-                                        if !state.claimed
-                                            && dx * dx + dy * dy
-                                                > MENU_LONG_PRESS_SLOP * MENU_LONG_PRESS_SLOP
-                                        {
-                                            moved = true;
-                                            gate.borrow_mut().snapTo(0.0);
-                                        }
-                                        event.consume();
-                                    }
-                                    PointerEventKind::Up if active_pointer == Some(event.id) => {
-                                        active_pointer = None;
-                                        let claimed = gesture.snapshot().claimed;
-                                        gate.borrow_mut().snapTo(0.0);
-                                        if claimed {
-                                            gesture.release(event.global_position);
-                                        } else {
-                                            gesture.cancel();
-                                            if !moved {
-                                                on_open();
-                                            }
-                                        }
-                                        if let Some(active_press) = press.take() {
-                                            interaction.release(active_press);
-                                        }
-                                        event.consume();
-                                    }
-                                    PointerEventKind::Cancel
-                                        if active_pointer == Some(event.id) =>
-                                    {
-                                        active_pointer = None;
-                                        gate.borrow_mut().snapTo(0.0);
-                                        gesture.cancel();
-                                        if let Some(active_press) = press.take() {
-                                            interaction.cancel(active_press);
-                                        }
-                                        event.consume();
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        })
-                        .await;
-                }
-            }
-        });
+    let input = trigger_input(
+        Modifier::empty().size(Size::new(diameter, diameter)),
+        gesture,
+        Some(interaction),
+        Rc::new(on_open),
+    );
 
     Box(
         pressed_modifier.size(Size::new(diameter, diameter)),
@@ -874,6 +537,7 @@ pub fn LiquidMenu(
     let visible = remember(|| mutableStateOf(false)).with(|s| *s);
     if expanded && !visible.get_non_reactive() {
         visible.set(true);
+        gesture.open_menu();
     }
     if !expanded && !visible.get() {
         return;
@@ -887,10 +551,7 @@ pub fn LiquidMenu(
         }
     });
     let on_dismiss: Rc<dyn Fn()> = Rc::new(on_dismiss);
-    let gesture_snapshot = gesture.snapshot();
-    let gesture_hover = (gesture_snapshot.active && gesture_snapshot.claimed)
-        .then(|| gesture.item_at(gesture_snapshot.position, &items))
-        .flatten();
+    let gesture_hover = gesture.hovered_item(&items);
     let dwell_gate = remember(|| {
         let runtime = cranpose_core::with_current_composer(|composer| composer.runtime_handle());
         Rc::new(RefCell::new(cranpose_animation::Animatable::new(
@@ -900,6 +561,8 @@ pub fn LiquidMenu(
     .with(Rc::clone);
     let dwell_row = remember(|| Rc::new(Cell::new(Option::<usize>::None))).with(Rc::clone);
     let dwell_fired = remember(|| Rc::new(Cell::new(Option::<usize>::None))).with(Rc::clone);
+    // The row that the rest of a held pointer already ran.
+    let dwelt = dwell_fired.get();
     {
         let hover_accordion = gesture_hover
             .filter(|index| items.get(*index).is_some_and(|entry| entry.item.keeps_open));
@@ -928,17 +591,15 @@ pub fn LiquidMenu(
             }
         }
     }
-    let handled_release = remember(|| Rc::new(Cell::new(0u64))).with(Rc::clone);
-    if let Some((sequence, point)) = gesture_snapshot.release {
-        if handled_release.get() != sequence {
-            handled_release.set(sequence);
-            if let Some(index) = gesture.item_at(point, &items) {
-                let keeps_open = items.get(index).is_some_and(|entry| entry.item.keeps_open);
-                let on_item = Rc::clone(&on_item);
-                let on_dismiss = Rc::clone(&on_dismiss);
-                SideEffect(move || commit_menu_row(index, keeps_open, &on_item, &on_dismiss));
+    if gesture.is_released() {
+        let (gesture, items) = (gesture.clone(), Rc::clone(&items));
+        let (on_item, on_dismiss) = (Rc::clone(&on_item), Rc::clone(&on_dismiss));
+        SideEffect(move || {
+            let chosen = gesture.take_released_item(&items);
+            if let Some(index) = chosen.filter(|_| expanded && chosen != dwelt) {
+                commit_menu_row(index, items[index].item.keeps_open, &on_item, &on_dismiss);
             }
-        }
+        });
     }
 
     let grow = cranpose_animation::animate_float_as_state_with_initial(
@@ -965,6 +626,7 @@ pub fn LiquidMenu(
     let reveal = reveal_anim.get().clamp(0.0, 1.0);
     if !expanded && appear < 0.02 {
         visible.set(false);
+        SideEffect(move || gesture.close_menu());
         return;
     }
 
@@ -1012,193 +674,182 @@ pub fn LiquidMenu(
         anchor,
         Point::new(node_origin.x - anchor.x, node_origin.y - anchor.y),
         move || scrim_dismiss(),
-        {
-            let on_item = Rc::clone(&on_item);
-            let on_dismiss = Rc::clone(&on_dismiss);
-            move || {
-                let anchor_shape = MenuShape::capsule(
-                    source.x + source.width * 0.5 - node_origin.x,
-                    source.y + source.height * 0.5 - node_origin.y,
-                    source.width,
-                    source.height,
-                );
-                let absorbed_shapes: Vec<MenuShape> = absorbed
-                    .iter()
-                    .filter_map(|absorbed| MenuShape::from_window_rect(absorbed.rect, node_origin))
-                    .collect();
-                let morph_size = node_size;
-                let glass = super::glass_surface::menu_material(colors.label, MENU_RADIUS);
-                let resize_from = Rc::clone(&resize_from_h);
-                let glow_point: Rc<Cell<Option<(f32, f32)>>> =
-                    remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
-                let glow_for_glass = Rc::clone(&glow_point);
-                let glass_node_origin = node_origin;
-                let birth_milk = Some(if colors.is_dark {
-                    Color::from_rgba_u8(208, 204, 214, 240)
-                } else {
-                    Color::from_rgba_u8(246, 247, 250, 210)
-                });
-                let card = Modifier::empty()
-                    .role(SemanticsWidgetRole::Menu)
-                    .pane_title("Menu")
-                    .report_size_state(node_size)
-                    .glass_effect_with(glass, move || {
-                        let glow_touch = glow_for_glass.get().map(|(x, y)| {
-                            (x - glass_node_origin.x, y - glass_node_origin.y, 1.0f32)
-                        });
-                        let size = morph_size.get();
-                        let measured_h =
-                            (size.height - anchor_zone - MENU_SHADOW_PAD * 2.0).max(24.0);
-                        let resize_t = resize_state.get();
-                        let from_h =
-                            (resize_from.get() - anchor_zone - MENU_SHADOW_PAD * 2.0).max(24.0);
-                        let menu_h = if resize_from.get() > 1.0 {
-                            from_h + (measured_h - from_h) * resize_t.max(0.0)
-                        } else {
-                            measured_h
-                        };
-                        let settle_radius = (menu_h * 0.32).clamp(26.0, MENU_RADIUS);
-                        let target = MenuShape {
-                            center_x: menu_width * 0.5 + MENU_SHADOW_PAD,
-                            center_y: anchor_zone + MENU_SHADOW_PAD + menu_h * 0.5,
-                            width: menu_width,
-                            height: menu_h,
-                            radius: settle_radius,
-                        };
-                        let geometry = menu_morph_geometry(
-                            motion,
-                            appear,
-                            anchor_shape,
-                            &absorbed_shapes,
-                            target,
-                        );
-                        let t = geometry.path;
-                        let primary = geometry.primary.as_glass_shape();
-                        let start = if expanded {
-                            geometry.source
-                        } else {
-                            anchor_shape
-                        };
-                        let target = geometry.target;
-                        let surface = menu_surface_phase(motion, appear, t);
-                        let dir_x = target.center_x - start.center_x;
-                        let dir_y = target.center_y - start.center_y;
-                        let mut bulge_dir = dir_y.atan2(dir_x);
-                        if !expanded {
-                            bulge_dir += std::f32::consts::PI;
-                        }
-                        let mut shapes = Vec::new();
-                        if surface.anchor_presence > 0.01 {
-                            shapes.push((
-                                anchor_shape.center_x,
-                                anchor_shape.center_y,
-                                anchor_shape.width * surface.anchor_presence,
-                                anchor_shape.height * surface.anchor_presence,
+        move || {
+            let anchor_shape = MenuShape::capsule(
+                source.x + source.width * 0.5 - node_origin.x,
+                source.y + source.height * 0.5 - node_origin.y,
+                source.width,
+                source.height,
+            );
+            let absorbed_shapes: Vec<MenuShape> = absorbed
+                .iter()
+                .filter_map(|absorbed| MenuShape::from_window_rect(absorbed.rect, node_origin))
+                .collect();
+            let morph_size = node_size;
+            let glass = super::glass_surface::menu_material(colors.label, MENU_RADIUS);
+            let resize_from = Rc::clone(&resize_from_h);
+            let glow_point: Rc<Cell<Option<(f32, f32)>>> =
+                remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
+            let glow_for_glass = Rc::clone(&glow_point);
+            let glass_node_origin = node_origin;
+            let birth_milk = Some(if colors.is_dark {
+                Color::from_rgba_u8(208, 204, 214, 240)
+            } else {
+                Color::from_rgba_u8(246, 247, 250, 210)
+            });
+            let card = Modifier::empty()
+                .role(SemanticsWidgetRole::Menu)
+                .pane_title("Menu")
+                .report_size_state(node_size)
+                .glass_effect_with(glass, move || {
+                    let glow_touch = glow_for_glass
+                        .get()
+                        .map(|(x, y)| (x - glass_node_origin.x, y - glass_node_origin.y, 1.0f32));
+                    let size = morph_size.get();
+                    let measured_h = (size.height - anchor_zone - MENU_SHADOW_PAD * 2.0).max(24.0);
+                    let resize_t = resize_state.get();
+                    let from_h =
+                        (resize_from.get() - anchor_zone - MENU_SHADOW_PAD * 2.0).max(24.0);
+                    let menu_h = if resize_from.get() > 1.0 {
+                        from_h + (measured_h - from_h) * resize_t.max(0.0)
+                    } else {
+                        measured_h
+                    };
+                    let settle_radius = (menu_h * 0.32).clamp(26.0, MENU_RADIUS);
+                    let target = MenuShape {
+                        center_x: menu_width * 0.5 + MENU_SHADOW_PAD,
+                        center_y: anchor_zone + MENU_SHADOW_PAD + menu_h * 0.5,
+                        width: menu_width,
+                        height: menu_h,
+                        radius: settle_radius,
+                    };
+                    let geometry =
+                        menu_morph_geometry(motion, appear, anchor_shape, &absorbed_shapes, target);
+                    let t = geometry.path;
+                    let primary = geometry.primary.as_glass_shape();
+                    let start = if expanded {
+                        geometry.source
+                    } else {
+                        anchor_shape
+                    };
+                    let target = geometry.target;
+                    let surface = menu_surface_phase(motion, appear, t);
+                    let dir_x = target.center_x - start.center_x;
+                    let dir_y = target.center_y - start.center_y;
+                    let mut bulge_dir = dir_y.atan2(dir_x);
+                    if !expanded {
+                        bulge_dir += std::f32::consts::PI;
+                    }
+                    let mut shapes = Vec::new();
+                    if surface.anchor_presence > 0.01 {
+                        shapes.push((
+                            anchor_shape.center_x,
+                            anchor_shape.center_y,
+                            anchor_shape.width * surface.anchor_presence,
+                            anchor_shape.height * surface.anchor_presence,
+                            -1.0,
+                        ));
+                    }
+                    let absorbed_presence = menu_absorbed_shape_presence(t);
+                    if expanded && absorbed_presence > 0.01 {
+                        shapes.extend(absorbed_shapes.iter().map(|shape| {
+                            (
+                                shape.center_x,
+                                shape.center_y,
+                                shape.width * absorbed_presence,
+                                shape.height * absorbed_presence,
                                 -1.0,
-                            ));
-                        }
-                        let absorbed_presence = menu_absorbed_shape_presence(t);
-                        if expanded && absorbed_presence > 0.01 {
-                            shapes.extend(absorbed_shapes.iter().map(|shape| {
-                                (
-                                    shape.center_x,
-                                    shape.center_y,
-                                    shape.width * absorbed_presence,
-                                    shape.height * absorbed_presence,
-                                    -1.0,
-                                )
-                            }));
-                        }
-                        let glue = surface.glue;
-                        let activity = if expanded {
-                            smoothstep(0.0, 0.42, t)
-                        } else {
-                            smoothstep(0.0, 0.12, t)
-                        };
-                        GlassDynamics {
-                            activity: Some(activity),
-                            resting_tint: birth_milk,
-                            touch: glow_touch,
-                            morph: Some(crate::GlassMorph {
-                                node_size: (size.width.max(1.0), size.height.max(1.0)),
-                                primary,
-                                shapes,
-                                glue,
-                                wobble_amplitude: surface.wobble,
-                                wobble_phase: t * 8.0,
-                                bulge_amplitude: surface.bulge,
-                                bulge_direction: bulge_dir,
-                                ellipse_blend: menu_ellipse_blend(t),
-                                ..crate::GlassMorph::default()
-                            }),
-                            ..Default::default()
-                        }
-                    })
-                    .width(menu_width + MENU_SHADOW_PAD * 2.0);
+                            )
+                        }));
+                    }
+                    let glue = surface.glue;
+                    let activity = if expanded {
+                        smoothstep(0.0, 0.42, t)
+                    } else {
+                        smoothstep(0.0, 0.12, t)
+                    };
+                    GlassDynamics {
+                        activity: Some(activity),
+                        resting_tint: birth_milk,
+                        touch: glow_touch,
+                        morph: Some(crate::GlassMorph {
+                            node_size: (size.width.max(1.0), size.height.max(1.0)),
+                            primary,
+                            shapes,
+                            glue,
+                            wobble_amplitude: surface.wobble,
+                            wobble_phase: t * 8.0,
+                            bulge_amplitude: surface.bulge,
+                            bulge_direction: bulge_dir,
+                            ellipse_blend: menu_ellipse_blend(t),
+                            ..crate::GlassMorph::default()
+                        }),
+                        ..Default::default()
+                    }
+                })
+                .width(menu_width + MENU_SHADOW_PAD * 2.0);
 
-                let has_checks = items.iter().any(|entry| entry.item.checked);
-                let hovered = remember(|| mutableStateOf(Option::<usize>::None)).with(|s| *s);
-                let hovered_row = hovered.get();
-                let glow_row = gesture_hover.or(hovered_row);
-                glow_point.set(glow_row.map(|index| {
-                    let rect = gesture.item_rect(index).get();
-                    (rect.x + rect.width * 0.5, rect.y + rect.height * 0.5)
-                }));
-                let gesture = gesture.clone();
-                let rows = Rc::new(MenuRows {
-                    typography: typography.clone(),
-                    has_checks,
-                    colors,
-                    hovered,
-                    gesture_hover,
-                    on_item: Rc::clone(&on_item),
-                    on_dismiss: Rc::clone(&on_dismiss),
-                });
-                let source_phase =
-                    menu_absorbed_visual_phase(appear, menu_geometry_phase(motion, appear).path);
-                for source in absorbed.iter().cloned() {
-                    AbsorbedSourceVisual(
-                        source,
-                        node_origin,
-                        source_phase.backdrop_alpha,
-                        0.0,
-                        source_phase.scale_x,
-                        source_phase.scale_y,
-                    );
-                }
-                Box(card, BoxSpec::default(), {
-                    let items = Rc::clone(&items);
-                    let rows = Rc::clone(&rows);
-                    move || {
-                        Column(
-                            Modifier::empty().fill_max_width().padding(MENU_SHADOW_PAD),
-                            ColumnSpec::default(),
-                            {
-                                let items = Rc::clone(&items);
-                                let rows = Rc::clone(&rows);
-                                let gesture = gesture.clone();
-                                move || {
-                                    Box(
-                                        Modifier::empty().height(anchor_zone),
-                                        BoxSpec::default(),
-                                        || {},
-                                    );
-                                    let content = menu_content_progress(motion, appear, reveal);
-                                    let resize_t = resize_state.get().clamp(0.0, 1.0);
-                                    let content =
-                                        content * (0.45 + 0.55 * smoothstep(0.35, 1.0, resize_t));
-                                    let content_scale = menu_content_scale(content);
-                                    let content_blur = menu_content_blur(content);
-                                    let content_translation_y = if expanded {
-                                        menu_vertical_rebound(
-                                            menu_geometry_phase(motion, appear).path,
-                                        ) * (1.0 - 2.0 * pivot_y)
-                                    } else {
-                                        0.0
-                                    };
-                                    let rows_wrap = Modifier::empty()
-                                        .fill_max_width()
-                                        .graphics_layer(move || GraphicsLayer {
+            let has_checks = items.iter().any(|entry| entry.item.checked);
+            let hovered = remember(|| mutableStateOf(Option::<usize>::None)).with(|s| *s);
+            let hovered_row = hovered.get();
+            let glow_row = gesture_hover.or(hovered_row);
+            glow_point.set(glow_row.map(|index| {
+                let rect = gesture.item_rect(index).get();
+                (rect.x + rect.width * 0.5, rect.y + rect.height * 0.5)
+            }));
+            let gesture = gesture.clone();
+            let rows = Rc::new(MenuRows {
+                typography: typography.clone(),
+                has_checks,
+                colors,
+                hovered,
+                gesture: gesture.clone(),
+                gesture_hover,
+            });
+            let source_phase =
+                menu_absorbed_visual_phase(appear, menu_geometry_phase(motion, appear).path);
+            for source in absorbed.iter().cloned() {
+                AbsorbedSourceVisual(
+                    source,
+                    node_origin,
+                    source_phase.backdrop_alpha,
+                    0.0,
+                    source_phase.scale_x,
+                    source_phase.scale_y,
+                );
+            }
+            Box(card, BoxSpec::default(), {
+                let items = Rc::clone(&items);
+                let rows = Rc::clone(&rows);
+                move || {
+                    Column(
+                        Modifier::empty().fill_max_width().padding(MENU_SHADOW_PAD),
+                        ColumnSpec::default(),
+                        {
+                            let items = Rc::clone(&items);
+                            let rows = Rc::clone(&rows);
+                            let gesture = gesture.clone();
+                            move || {
+                                Box(
+                                    Modifier::empty().height(anchor_zone),
+                                    BoxSpec::default(),
+                                    || {},
+                                );
+                                let content = menu_content_progress(motion, appear, reveal);
+                                let resize_t = resize_state.get().clamp(0.0, 1.0);
+                                let content =
+                                    content * (0.45 + 0.55 * smoothstep(0.35, 1.0, resize_t));
+                                let content_scale = menu_content_scale(content);
+                                let content_blur = menu_content_blur(content);
+                                let content_translation_y = if expanded {
+                                    menu_vertical_rebound(menu_geometry_phase(motion, appear).path)
+                                        * (1.0 - 2.0 * pivot_y)
+                                } else {
+                                    0.0
+                                };
+                                let rows_wrap =
+                                    Modifier::empty().fill_max_width().graphics_layer(move || {
+                                        GraphicsLayer {
                                             alpha: menu_content_alpha(content),
                                             scale_x: content_scale,
                                             scale_y: content_scale,
@@ -1215,86 +866,99 @@ pub fn LiquidMenu(
                                             render_effect: (content_blur > 0.35)
                                                 .then(|| RenderEffect::blur(content_blur)),
                                             ..Default::default()
-                                        });
-                                    Box(rows_wrap, BoxSpec::default(), {
-                                        let items = Rc::clone(&items);
-                                        let rows = Rc::clone(&rows);
-                                        let gesture = gesture.clone();
-                                        move || {
-                                            Column(
-                                                Modifier::empty().fill_max_width().padding_each(
-                                                    0.0,
-                                                    content_top_inset,
-                                                    0.0,
-                                                    MENU_CONTENT_INSET_Y,
-                                                ),
-                                                ColumnSpec::default(),
-                                                {
-                                                    let items = Rc::clone(&items);
-                                                    let rows = Rc::clone(&rows);
-                                                    let gesture = gesture.clone();
-                                                    move || {
-                                                        for (index, starts_section) in
-                                                            menu_display_rows(&items, rows_up)
-                                                        {
-                                                            let item = &items[index].item;
-                                                            if starts_section {
-                                                                let separator =
-                                                                    colors.separator.with_alpha(
-                                                                        colors.separator.a() * 0.22,
-                                                                    );
-                                                                Box(
-                                                        Modifier::empty()
-                                                            .fill_max_width()
-                                                            .padding_symmetric(ROW_PADDING_X, 0.0)
-                                                            .height(11.0)
-                                                            .draw_behind(move |scope| {
-                                                                scope.draw_rect_at(Rect { x: 0.0, y: 5.0, width: scope.size().width, height: 1.0 / 3.0 }, Brush::solid(separator));
-                                                            }),
-                                                        BoxSpec::default(),
-                                                        || {},
-                                                    );
-                                                            }
-
-                                                            if item.header {
-                                                                menu_header_row(item, &rows);
-                                                                continue;
-                                                            }
-                                                            let expanded_header = item.keeps_open
-                                                                && items
-                                                                    .get(index + 1)
-                                                                    .is_some_and(|next| {
-                                                                        !next.item.keeps_open
-                                                                            && !next.item.header
-                                                                    });
-                                                            menu_item_row(
-                                                                index,
-                                                                item,
-                                                                &rows,
-                                                                expanded_header,
-                                                                gesture.item_rect(index),
-                                                            );
-                                                        }
-                                                    }
-                                                },
-                                            );
                                         }
                                     });
-                                }
-                            },
-                        );
-                    }
-                });
-                for source in absorbed.iter().cloned() {
-                    AbsorbedSourceVisual(
-                        source,
-                        node_origin,
-                        source_phase.foreground_alpha,
-                        source_phase.foreground_blur,
-                        source_phase.scale_x,
-                        source_phase.scale_y,
+                                Box(rows_wrap, BoxSpec::default(), {
+                                    let items = Rc::clone(&items);
+                                    let rows = Rc::clone(&rows);
+                                    let gesture = gesture.clone();
+                                    move || {
+                                        Column(
+                                            Modifier::empty().fill_max_width().padding_each(
+                                                0.0,
+                                                content_top_inset,
+                                                0.0,
+                                                MENU_CONTENT_INSET_Y,
+                                            ),
+                                            ColumnSpec::default(),
+                                            {
+                                                let items = Rc::clone(&items);
+                                                let rows = Rc::clone(&rows);
+                                                let gesture = gesture.clone();
+                                                move || {
+                                                    for (index, starts_section) in
+                                                        menu_display_rows(&items, rows_up)
+                                                    {
+                                                        let item = &items[index].item;
+                                                        if starts_section {
+                                                            let separator =
+                                                                colors.separator.with_alpha(
+                                                                    colors.separator.a() * 0.22,
+                                                                );
+                                                            Box(
+                                                                Modifier::empty()
+                                                                    .fill_max_width()
+                                                                    .padding_symmetric(
+                                                                        ROW_PADDING_X,
+                                                                        0.0,
+                                                                    )
+                                                                    .height(11.0)
+                                                                    .draw_behind(move |scope| {
+                                                                        scope.draw_rect_at(
+                                                                            Rect {
+                                                                                x: 0.0,
+                                                                                y: 5.0,
+                                                                                width: scope
+                                                                                    .size()
+                                                                                    .width,
+                                                                                height: 1.0 / 3.0,
+                                                                            },
+                                                                            Brush::solid(separator),
+                                                                        );
+                                                                    }),
+                                                                BoxSpec::default(),
+                                                                || {},
+                                                            );
+                                                        }
+
+                                                        if item.header {
+                                                            menu_header_row(item, &rows);
+                                                            continue;
+                                                        }
+                                                        let expanded_header = item.keeps_open
+                                                            && items.get(index + 1).is_some_and(
+                                                                |next| {
+                                                                    !next.item.keeps_open
+                                                                        && !next.item.header
+                                                                },
+                                                            );
+                                                        menu_item_row(
+                                                            index,
+                                                            item,
+                                                            &rows,
+                                                            expanded_header,
+                                                            gesture.item_rect(index),
+                                                        );
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    }
+                                });
+                            }
+                        },
                     );
                 }
+            });
+            for source in absorbed.iter().cloned() {
+                AbsorbedSourceVisual(
+                    source,
+                    node_origin,
+                    source_phase.foreground_alpha,
+                    source_phase.foreground_blur,
+                    source_phase.scale_x,
+                    source_phase.scale_y,
+                );
             }
         },
     );
@@ -1397,19 +1061,70 @@ fn menu_header_row(item: &LiquidMenuItem, rows: &MenuRows) {
     });
 }
 
-/// What a screen reader reads for a menu row: its label, that it can be
-/// pressed, and whether it is the picked one when the menu carries checks.
-/// Without the last part a reader hears no difference between the picked row
-/// and the rest, because the check mark beside it is drawn, not spoken.
-fn menu_row_semantics(label: String, has_checks: bool, checked: bool) -> SemanticsSpec {
-    let spec = SemanticsSpec::new()
-        .content_description(label)
-        .role(SemanticsWidgetRole::MenuItem)
-        .clickable();
+// What a screen reader reads for a menu row: its label, that it can be
+// pressed or is disabled, and whether it is the picked one when the menu
+// carries checks. Without the last part a reader hears no difference between
+// the picked row and the rest, because the check mark beside it is drawn, not
+// spoken.
+fn menu_row_semantics(item: &LiquidMenuItem, has_checks: bool) -> SemanticsSpec {
+    let mut spec = SemanticsSpec::new()
+        .content_description(item.label.clone())
+        .role(SemanticsWidgetRole::MenuItem);
+    if item.enabled {
+        spec = spec.clickable();
+    }
+    spec.enabled = item.enabled;
     match has_checks {
-        true => spec.toggled(checked),
+        true => spec.toggled(item.checked),
         false => spec,
     }
+}
+
+// Feeds the menu's gesture with a pointer that goes down on a row. It slides
+// over the other rows as the pointer that opened the menu does. A pointer
+// that is up hovers over the row, `choice` when it can be chosen.
+async fn follow_row_pointer(
+    scope: PointerInputScope,
+    choice: Option<usize>,
+    gesture: LiquidMenuGesture,
+    hovered: MutableState<Option<usize>>,
+) {
+    scope
+        .await_pointer_event_scope(|events| async move {
+            let mut holder = Option::<PointerId>::None;
+            loop {
+                let event = events.await_pointer_event().await;
+                match event.kind {
+                    PointerEventKind::Down if holder.is_none() => {
+                        holder = Some(event.id);
+                        hovered.set(None);
+                        gesture.press_row(choice, event.global_position);
+                    }
+                    PointerEventKind::Move if holder == Some(event.id) => {
+                        gesture.move_to(event.global_position);
+                    }
+                    PointerEventKind::Up if holder == Some(event.id) => {
+                        holder = None;
+                        gesture.release(event.global_position);
+                    }
+                    PointerEventKind::Cancel if holder == Some(event.id) => {
+                        holder = None;
+                        gesture.cancel();
+                    }
+                    PointerEventKind::Enter | PointerEventKind::Move if holder.is_none() => {
+                        hovered.set(choice);
+                        continue;
+                    }
+                    PointerEventKind::Exit if hovered.get() == choice => {
+                        hovered.set(None);
+                        continue;
+                    }
+                    _ => continue,
+                }
+                event.consume();
+            }
+        })
+        .await;
 }
 
 // What every row of an open menu shares: its look, the row the pointer or
@@ -1419,9 +1134,8 @@ struct MenuRows {
     has_checks: bool,
     colors: crate::theme::LiquidColors,
     hovered: MutableState<Option<usize>>,
+    gesture: LiquidMenuGesture,
     gesture_hover: Option<usize>,
-    on_item: Rc<dyn Fn(usize)>,
-    on_dismiss: Rc<dyn Fn()>,
 }
 
 fn menu_item_row(
@@ -1432,59 +1146,31 @@ fn menu_item_row(
     rect_sink: Rc<Cell<Rect>>,
 ) {
     let (colors, hovered, has_checks) = (rows.colors, rows.hovered, rows.has_checks);
-    let color = if item.destructive {
+    let color = if !item.enabled {
+        colors.tertiary_label
+    } else if item.destructive {
         colors.destructive
     } else {
         colors.label
     };
-    let is_hovered = hovered.get() == Some(index) || rows.gesture_hover == Some(index);
+    let is_hovered = rows.gesture_hover.or_else(|| hovered.get()) == Some(index);
     let highlight = if colors.is_dark {
         Color::from_rgba_u8(120, 120, 128, 44)
     } else {
         Color::from_rgba_u8(120, 120, 128, 30)
     };
-    let row_label = item.label.clone();
     let checked = item.checked;
-    let keeps_open = item.keeps_open;
     let row = Modifier::empty()
         .fill_max_width()
         .height_in(42.0, f32::INFINITY)
         .report_window_rect(rect_sink)
-        .semantics_spec(menu_row_semantics(row_label, has_checks, checked))
-        .focusable()
-        .pointer_input(index, {
-            let on_item = Rc::clone(&rows.on_item);
-            let on_dismiss = Rc::clone(&rows.on_dismiss);
+        .semantics_spec(menu_row_semantics(item, has_checks));
+    let row = if item.enabled { row.focusable() } else { row };
+    let row = row
+        .pointer_input((index, item.enabled), {
+            let (gesture, enabled) = (rows.gesture.clone(), item.enabled);
             move |scope: PointerInputScope| {
-                let on_item = Rc::clone(&on_item);
-                let on_dismiss = Rc::clone(&on_dismiss);
-                async move {
-                    scope
-                        .await_pointer_event_scope(|await_scope| async move {
-                            loop {
-                                let event = await_scope.await_pointer_event().await;
-                                match event.kind {
-                                    PointerEventKind::Enter | PointerEventKind::Move => {
-                                        hovered.set(Some(index));
-                                    }
-                                    PointerEventKind::Exit if hovered.get() == Some(index) => {
-                                        hovered.set(None);
-                                    }
-                                    PointerEventKind::Down => {
-                                        hovered.set(Some(index));
-                                        event.consume();
-                                    }
-                                    PointerEventKind::Up => {
-                                        hovered.set(None);
-                                        commit_menu_row(index, keeps_open, &on_item, &on_dismiss);
-                                        event.consume();
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        })
-                        .await;
-                }
+                follow_row_pointer(scope, enabled.then_some(index), gesture.clone(), hovered)
             }
         })
         .draw_behind(move |scope| {

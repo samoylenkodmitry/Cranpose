@@ -30,13 +30,18 @@ pub struct PointerClaim {
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl AppContext {
     // Gives the rest of the press that `pointer` holds to `node` alone,
-    // cancelling every target including other handlers on `node`.
-    pub(crate) fn claim_pointer(&self, node: NodeId, pointer: PointerId) {
+    // cancelling every target including other handlers on `node`. Returns
+    // false, and claims nothing, while an earlier claim is still to be applied.
+    pub(crate) fn claim_pointer(&self, node: NodeId, pointer: PointerId) -> bool {
+        if self.pointer_claim.get().is_some() {
+            return false;
+        }
         self.pointer_claim.set(Some(PointerClaim {
             node,
             pointer,
             kind: PointerClaimKind::CancelAll,
         }));
+        true
     }
 
     // Gives the rest of the press that `pointer` holds to `node` alone,

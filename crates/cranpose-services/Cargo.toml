@@ -39,7 +39,12 @@ url = "2.5"
 [features]
 localization = []
 default = []
-http-native = ["dep:reqwest", "dep:webpki-root-certs"]
+http-native = [
+    "dep:aws-lc-rs",
+    "dep:reqwest",
+    "dep:tower-layer",
+    "dep:webpki-root-certs",
+]
 # `rememberAsyncImage`: images from URLs, files and bytes, decoded off the UI
 # thread and cached in memory and on disk (`image_loading`).
 image-loading = ["dep:image", "dep:futures-util"]
@@ -168,9 +173,11 @@ tempfile = "3.27.0"
 
 # iOS and macOS use native-tls (Security.framework) and the system trust store.
 # This also avoids bundling a separate cryptographic implementation in store apps.
-# Other native platforms use rustls.
+# Other native platforms use rustls with aws-lc.
 [target.'cfg(all(not(target_arch = "wasm32"), not(any(target_os = "ios", target_os = "macos"))))'.dependencies]
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"], optional = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"], optional = true }
+tower-layer = { version = "0.3.3", optional = true }
 
 [target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "native-tls"], optional = true }

@@ -563,7 +563,7 @@ where
     R: Renderer,
     R::Error: Debug,
 {
-    surface.begin_frame();
+    surface.begin_frame(app.last_frame_time_nanos);
     let draw_repass_pending = !surface.scoped_draw_nodes.is_empty();
     if draw_repass_pending && surface.layout_tree.is_some() {
         refresh_layout_tree_draws(app, surface);

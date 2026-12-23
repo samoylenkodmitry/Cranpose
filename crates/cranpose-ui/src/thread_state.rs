@@ -28,6 +28,7 @@ type IconPaths = Vec<(&'static str, Option<Rc<VectorPath>>)>;
 
 pub(crate) struct ThreadCells {
     pub(crate) current_draw_node: Cell<Option<NodeId>>,
+    pub(crate) retrying_invalidated_layout: Cell<Option<NodeId>>,
     pub(crate) next_app_context_id: Cell<NonZeroU16>,
     pub(crate) keyboard_focus_visible: Cell<bool>,
     pub(crate) clean_slot_skips: Cell<u64>,
@@ -65,6 +66,7 @@ impl ThreadCells {
     const fn new() -> Self {
         Self {
             current_draw_node: Cell::new(None),
+            retrying_invalidated_layout: Cell::new(None),
             next_app_context_id: Cell::new(NonZeroU16::MIN),
             keyboard_focus_visible: Cell::new(false),
             clean_slot_skips: Cell::new(0),
@@ -129,6 +131,7 @@ pub(crate) struct UiThreadState {
     pub(crate) rare_layout_cells: RefCell<FixedHashMap<usize, (crate::modifier::Point, f32)>>,
     pub(crate) rare_chain_inner_sizes: RefCell<FixedHashMap<usize, crate::modifier::Size>>,
     pub(crate) child_parent_data: RefCell<FixedHashMap<usize, crate::modifier::SharedParentData>>,
+    pub(crate) dropped_parent_data: RefCell<Vec<crate::modifier::SharedParentData>>,
     pub(crate) child_subcompose_slots:
         RefCell<FixedHashMap<usize, crate::subcompose_layout::SubcomposeSlot>>,
     pub(crate) rare_text_measured_widths: RefCell<FixedHashMap<usize, (f32, f32)>>,
@@ -167,6 +170,7 @@ impl UiThreadState {
             rare_layout_cells: RefCell::new(fixed_hash_map()),
             rare_chain_inner_sizes: RefCell::new(fixed_hash_map()),
             child_parent_data: RefCell::new(fixed_hash_map()),
+            dropped_parent_data: RefCell::new(Vec::new()),
             child_subcompose_slots: RefCell::new(fixed_hash_map()),
             rare_text_measured_widths: RefCell::new(fixed_hash_map()),
             kept_modifiers: RefCell::new(Vec::new()),
