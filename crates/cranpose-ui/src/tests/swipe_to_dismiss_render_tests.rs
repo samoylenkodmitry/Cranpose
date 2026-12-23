@@ -79,11 +79,10 @@ fn compose_lazy_row_with_background() -> TestComposition {
 }
 
 fn layout_tree(composition: &mut TestComposition, root: NodeId) -> LayoutTree {
-    let tree = composition
+    composition
         .with_runtime_applier(|applier| build_layout_tree_from_applier(applier, root))
         .expect("layout tree build")
-        .expect("layout tree present");
-    tree
+        .expect("layout tree present")
 }
 
 fn pointer_handler(tree: &LayoutTree) -> Rc<dyn Fn(PointerEvent)> {
