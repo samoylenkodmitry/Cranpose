@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use cranpose_liquid::prelude::{LiquidTheme, LiquidThemeSpec};
+use cranpose_liquid::prelude::{LiquidTheme, LiquidThemeSpec, SchemeMode};
 use cranpose_testing::{
     PlacedSemanticsNode, RobotTestRule, TestRenderer, create_headless_robot_test,
     placed_semantics_from_shell, robot_assertions::find_semantics_node,
@@ -21,15 +21,17 @@ pub(crate) const FRAME_NANOS: u64 = 16_666_667;
 // What a screen's taps ran, in order.
 pub(crate) type Log = Rc<RefCell<Vec<&'static str>>>;
 
-// A 400 by 800 window that shows `content` in the default Liquid theme,
-// with the reader tree on. `content` gets the log its taps write to.
+// A 400 by 800 window that shows `content` in the light Liquid theme, with
+// the reader tree on. `content` gets the log its taps write to.
 pub(crate) fn liquid_screen(content: impl Fn(&Log) + 'static) -> (Robot, Log) {
     let log: Log = Rc::default();
     let record = Rc::clone(&log);
     let content = Rc::new(content);
     let mut robot = create_headless_robot_test(400, 800, move || {
         let (record, content) = (Rc::clone(&record), Rc::clone(&content));
-        LiquidTheme(LiquidThemeSpec::default(), move || content(&record));
+        LiquidTheme(LiquidThemeSpec::system(SchemeMode::Light), move || {
+            content(&record)
+        });
     });
     robot.shell_mut().set_semantics_enabled(true);
     robot.wait_for_idle();
