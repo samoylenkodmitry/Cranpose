@@ -99,7 +99,7 @@ fn blocks(robot: &mut Robot) -> Vec<Rect> {
             .into_iter()
             .collect()
     });
-    assert_eq!(found.len(), TITLES.len());
+    assert_eq!(found.len(), TITLES.len(), "each row draws one block");
     found
 }
 
