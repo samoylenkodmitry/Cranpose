@@ -161,14 +161,14 @@ impl BlurPipelines {
                         &self.compiler,
                         CompileLane::WarmUp,
                         self.adapter_backend,
-                        self.job(device, sibling),
+                        &|| self.job(device, sibling),
                     );
                 }
             }
         }
         self.resource(pipeline)
             .for_draw(&self.recorder, self.adapter_backend, || {
-                self.job(device, pipeline)()
+                self.job(device, pipeline)
             })
     }
 

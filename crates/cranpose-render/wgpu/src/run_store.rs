@@ -4,15 +4,15 @@ use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::{
     ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane, RecordSegment,
-    RecordTables, ShapeRecordBody, ShapeRecordCurve, band_class_segments,
+    ShapeRecordBody, ShapeRecordCurve, band_class_segments,
 };
 
 use crate::{
     arc_trig_fill::{ArcTrigFill, TrigBindings},
     frame_graph::{
         FrameCommandRecorder, FrameCommandStats, MAX_POOLED_GENERATIONS, MapRequests,
-        MappedBuffers, MappedPool, TEST_READBACK, UploadMode, UploadPlacement, align_u64_to,
-        place_upload, write_mapped,
+        MappedBuffers, MappedPool, UploadMode, UploadPlacement, align_u64_to, place_upload,
+        write_mapped,
     },
     geometry::SegmentTransform,
     idle_pool::IDLE_FRAMES,
@@ -47,6 +47,7 @@ mod run_buffer_mode;
 mod seen;
 mod strip_index_buffer;
 mod table_update;
+mod table_version;
 pub(crate) use empty_tables::EmptyRunTables;
 #[cfg(test)]
 #[path = "../tests/unit/uniform_placement_chunks.rs"]
@@ -56,13 +57,16 @@ use arena_tables::ArenaTables;
 use draw_call::DrawnSegment;
 #[cfg(test)]
 use draw_call::JOINED_PLAIN_RECORDS;
-pub(crate) use draw_call::RunDrawCall;
+pub(crate) use draw_call::{ArcTrig, RunDrawCall};
 use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
 pub(crate) use run_buffer_mode::RunBufferMode;
 use seen::{Candidates, Seen, TablesChange};
 use strip_index_buffer::StripIndexBuffer;
 use table_update::TableUpdate;
+use table_version::{
+    CapacityGrowth, StoreContext, TableVersion, Writes, stored_needs, write_version,
+};
 
 const TABLE_COUNT: usize = 3;
 const BUFFER_COUNT: usize = 5;
@@ -100,146 +104,6 @@ const STORED_TABLES: usize = 4;
 /// The most versions a stored run keeps besides the one its draws bind.
 const MAX_SPARE_VERSIONS: usize = 3;
 
-/// What making and writing a stored run's tables takes from the store.
-struct StoreContext<'a> {
-    device: &'a wgpu::Device,
-    layout: &'a wgpu::BindGroupLayout,
-    upload: UploadMode,
-    empty: &'a EmptyRunTables,
-    alignment: u64,
-}
-
-/// One copy of a stored run's tables, each at an aligned offset of one
-/// buffer, and the bind group over its brushes and stops.
-struct TableVersion {
-    buffer: wgpu::Buffer,
-    offsets: [u64; STORED_TABLES],
-    capacities: [usize; STORED_TABLES],
-    bind_group: wgpu::BindGroup,
-    trig_fill: Option<TrigBindings>,
-    /// The run's update whose bytes it holds.
-    held: u64,
-}
-
-impl MappedBuffers for TableVersion {
-    fn mapped_buffers(&self) -> &[wgpu::Buffer] {
-        std::slice::from_ref(&self.buffer)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum CapacityGrowth {
-    Exact,
-    Headroom,
-}
-
-impl TableVersion {
-    // Tables for `needed` elements, mapped from the start in the mapped
-    // mode; an empty brush or stop table binds the empty stand-in.
-    fn new(
-        context: &StoreContext<'_>,
-        needed: [usize; STORED_TABLES],
-        growth: CapacityGrowth,
-    ) -> Self {
-        let capacities = std::array::from_fn(|index| stored_capacity(needed[index], growth));
-        let mut offsets = [0; STORED_TABLES];
-        let mut end = 0;
-        for index in 0..STORED_TABLES {
-            offsets[index] = align_u64_to(end, context.alignment);
-            end = offsets[index] + (ELEMENT_SIZES[index] * capacities[index]) as u64;
-        }
-        let buffer = context.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Stored Run Tables"),
-            size: align_u64_to(end.max(1), wgpu::COPY_BUFFER_ALIGNMENT),
-            usage: context
-                .upload
-                .writable(wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE | TEST_READBACK),
-            mapped_at_creation: context.upload == UploadMode::Mapped,
-        });
-        let region = |index: usize| {
-            if capacities[index] == 0 {
-                context.empty.buffer(index).as_entire_binding()
-            } else {
-                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &buffer,
-                    offset: offsets[index],
-                    size: wgpu::BufferSize::new((ELEMENT_SIZES[index] * capacities[index]) as u64),
-                })
-            }
-        };
-        let bind_group = context
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Run Tables Bind Group"),
-                layout: context.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: region(BRUSH_BUFFER),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: region(STOP_BUFFER),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: context.empty.buffer(PLACEMENT_BUFFER).as_entire_binding(),
-                    },
-                ],
-            });
-        Self {
-            buffer,
-            offsets,
-            capacities,
-            bind_group,
-            trig_fill: None,
-            held: 0,
-        }
-    }
-
-    fn holds(&self, needed: [usize; STORED_TABLES]) -> bool {
-        self.capacities
-            .iter()
-            .zip(needed)
-            .all(|(capacity, needed)| *capacity >= needed)
-    }
-
-    fn bytes(&self) -> usize {
-        self.buffer.size() as usize
-    }
-
-    fn bound(&self) -> StoredTables {
-        StoredTables {
-            buffer: self.buffer.clone(),
-            records: [self.offsets[BODY_BUFFER], self.offsets[CURVE_BUFFER]].map(|offset| {
-                u32::try_from(offset).expect("a stored run's tables fit u32 offsets")
-            }),
-            bind_group: self.bind_group.clone(),
-        }
-    }
-
-    /// Fills the trig rows of the version's arc records, once its curves
-    /// were written.
-    fn fill_trig(
-        &mut self,
-        recorder: &mut impl FrameCommandRecorder,
-        fill: &ArcTrigFill,
-        rows: usize,
-    ) {
-        let (buffer, offsets, capacity) =
-            (&self.buffer, self.offsets, self.capacities[BODY_BUFFER]);
-        let bindings = self.trig_fill.get_or_insert_with(|| {
-            fill.bind(
-                (buffer, offsets[BODY_BUFFER]),
-                (buffer, offsets[CURVE_BUFFER]),
-                capacity as u64,
-            )
-        });
-        let mut pass = recorder.begin_compute_pass("Stored Run Arc Trig Fill");
-        fill.dispatch(&mut pass, bindings, rows as u32);
-    }
-}
-
 /// The tables one stored-run batch binds: the version that was current
 /// when the batch was prepared, so a later rewrite in the same frame goes
 /// to another version and leaves this one as the batch's draws read it.
@@ -259,111 +123,6 @@ impl StoredTables {
     }
 }
 
-/// Which bytes of each table a version takes.
-#[derive(Clone, Copy)]
-enum Writes<'a> {
-    /// All of them: the version holds nothing yet.
-    Whole,
-    /// Those that differ from the previous tables, which it holds.
-    Changed,
-    /// The chunks a later update than the one it holds changed.
-    Since(&'a [Vec<u64>; STORED_TABLES], u64),
-}
-
-/// Writes `update` into `version` as `writes` says: through ordered copies
-/// in the copied mode, into the mapped buffer in the mapped mode, which
-/// is then unmapped for the frame's draws. Fills the trig rows of arc
-/// records whose curves were written.
-fn write_version(
-    context: &StoreContext<'_>,
-    recorder: &mut impl FrameCommandRecorder,
-    version: &mut TableVersion,
-    update: &TableUpdate<'_>,
-    writes: Writes<'_>,
-    fill: Option<&ArcTrigFill>,
-) -> FrameCommandStats {
-    let mut stats = FrameCommandStats::default();
-    let mut curves_written = false;
-    for table in 0..STORED_TABLES {
-        let bytes = update.bytes(table);
-        let buffer = &version.buffer;
-        let base = version.offsets[table];
-        let mut write = |range: std::ops::Range<usize>| {
-            curves_written |= table == CURVE_BUFFER;
-            let offset = base + range.start as u64;
-            stats += match context.upload {
-                UploadMode::Copied => {
-                    recorder.stage_buffer_copy(context.device, buffer, offset, &bytes[range])
-                }
-                UploadMode::Mapped => write_mapped(buffer, offset, &bytes[range]),
-            };
-        };
-        match writes {
-            Writes::Whole if !bytes.is_empty() => write(0..bytes.len()),
-            Writes::Whole => {}
-            Writes::Changed => update.changes(table, write),
-            Writes::Since(stamps, held) => stale_ranges(&stamps[table], held, bytes.len(), write),
-        }
-    }
-    if context.upload == UploadMode::Mapped {
-        version.buffer.unmap();
-    }
-    if let Some(fill) = fill
-        && curves_written
-        && tables_hold_arcs(update.tables)
-    {
-        version.fill_trig(recorder, fill, update.tables.shapes.len());
-    }
-    stats
-}
-
-/// Calls `stale` with the byte ranges of a table of `len` bytes whose
-/// chunks changed in an update after `held`, joined when adjacent.
-fn stale_ranges(
-    stamps: &[u64],
-    held: u64,
-    len: usize,
-    mut stale: impl FnMut(std::ops::Range<usize>),
-) {
-    let mut chunk = 0;
-    while chunk < stamps.len() {
-        if stamps[chunk] <= held {
-            chunk += 1;
-            continue;
-        }
-        let from = chunk;
-        while chunk < stamps.len() && stamps[chunk] > held {
-            chunk += 1;
-        }
-        let range = from * UPLOAD_CHUNK_BYTES..(chunk * UPLOAD_CHUNK_BYTES).min(len);
-        if !range.is_empty() {
-            stale(range);
-        }
-    }
-}
-
-/// The elements each of a stored run's tables holds for `tables`: none
-/// for an empty brush or stop table.
-fn stored_needs(tables: &RecordTables) -> [usize; STORED_TABLES] {
-    [
-        tables.shapes.len().max(1),
-        tables.shapes.len().max(1),
-        tables.brushes().len(),
-        tables.stops().len(),
-    ]
-}
-
-// The elements a stored run's table takes for `needed`, in whole groups of 16.
-// Initial allocations and mapped versions fit exact demand so static runs hold
-// no unused quarter-capacity padding; copied runs that actually grow take 25%
-// headroom so small increments keep their buffer.
-fn stored_capacity(needed: usize, growth: CapacityGrowth) -> usize {
-    match growth {
-        CapacityGrowth::Exact => needed.next_multiple_of(16),
-        CapacityGrowth::Headroom => (needed + needed / 4).next_multiple_of(16),
-    }
-}
-
 /// The usage of an arena table, short of how the CPU writes it.
 fn buffer_usage(mode: RunBufferMode, index: usize) -> wgpu::BufferUsages {
     if index == BODY_BUFFER || index == CURVE_BUFFER {
@@ -377,16 +136,14 @@ fn buffer_usage(mode: RunBufferMode, index: usize) -> wgpu::BufferUsages {
     }
 }
 
-fn tables_hold_arcs(tables: &RecordTables) -> bool {
-    tables.segments.iter().any(segment_holds_arcs)
-}
-
+// Every read of the fill goes through the mode, whose enum has no variant for
+// a page: its build then holds no code of the fill.
 fn active_fill(mode: RunBufferMode, fill: Option<&ArcTrigFill>) -> Option<&ArcTrigFill> {
     mode.trig_fill
         .map(|_| fill.expect("a store whose mode fills arc trig rows was handed its fill"))
 }
 
-fn segment_holds_arcs(segment: &RecordSegment) -> bool {
+pub(crate) fn segment_holds_arcs(segment: &RecordSegment) -> bool {
     segment.lane == RecordLane::Shapes && segment.kinds & (1 << FRAGMENT_KIND_ARC) != 0
 }
 
@@ -423,7 +180,6 @@ impl StoredRun {
         run: &RunDraw,
         paint: PaintKey,
         frame: u64,
-        trig_fill: Option<&ArcTrigFill>,
         scratch_stops: &mut Vec<GradientStopRecord>,
     ) -> (Self, FrameCommandStats) {
         let tables = run.tables();
@@ -435,14 +191,7 @@ impl StoredRun {
             stops_changed: true,
         };
         let mut version = TableVersion::new(context, stored_needs(tables), CapacityGrowth::Exact);
-        let stats = write_version(
-            context,
-            recorder,
-            &mut version,
-            &update,
-            Writes::Whole,
-            trig_fill,
-        );
+        let stats = write_version(context, recorder, &mut version, &update, Writes::Whole);
         version.held = 1;
         let stamps = std::array::from_fn(|table| match context.upload {
             UploadMode::Copied => Vec::new(),
@@ -500,7 +249,6 @@ impl StoredRun {
         context: &StoreContext<'_>,
         recorder: &mut impl FrameCommandRecorder,
         update: &TableUpdate<'_>,
-        fill: Option<&ArcTrigFill>,
         requests: &mut MapRequests,
     ) -> FrameCommandStats {
         let needed = stored_needs(update.tables);
@@ -511,7 +259,7 @@ impl StoredRun {
                 self.tables = TableVersion::new(context, needed, CapacityGrowth::Headroom);
                 Writes::Whole
             };
-            return write_version(context, recorder, &mut self.tables, update, writes, fill);
+            return write_version(context, recorder, &mut self.tables, update, writes);
         }
         if !self.stamp_changes(update) {
             return FrameCommandStats::default();
@@ -530,7 +278,7 @@ impl StoredRun {
             0 => Writes::Whole,
             held => Writes::Since(&self.stamps, held),
         };
-        let stats = write_version(context, recorder, &mut version, update, writes, fill);
+        let stats = write_version(context, recorder, &mut version, update, writes);
         version.held = self.update;
         let replaced = std::mem::replace(&mut self.tables, version);
         self.spares.recycle(replaced, requests);
@@ -804,9 +552,18 @@ impl RunStore {
         device: &wgpu::Device,
         recorder: &mut impl FrameCommandRecorder,
     ) {
-        if let Some(fill) = active_fill(self.mode, self.trig_fill.as_ref()) {
+        if let Some(fill) = active_fill(self.mode, self.trig_fill.as_ref())
+            && !fill.compiling()
+        {
             self.arena.fill_trig(device, recorder, fill);
         }
+    }
+
+    // The trig fill's build, once an arc of this frame waits for it.
+    pub(crate) fn awaited_trig(
+        &self,
+    ) -> Option<crate::lazy_resource::Pending<wgpu::ComputePipeline>> {
+        active_fill(self.mode, self.trig_fill.as_ref())?.awaited()
     }
 
     /// The index buffer draws at band class `class` instance over; every
@@ -850,6 +607,7 @@ impl RunStore {
                 records: segment.start..segment.start + segment.count,
                 occluders: segment.occluders,
                 kinds: segment.kinds,
+                arc_trig: ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
             };
             if !out[start..]
                 .last_mut()
@@ -876,6 +634,11 @@ impl RunStore {
 
     pub(crate) fn begin_frame(&mut self, fill_stats: bool) {
         self.fill_stats = fill_stats;
+        if self.mode.trig_fill.is_some()
+            && let Some(fill) = &mut self.trig_fill
+        {
+            fill.begin_frame();
+        }
         self.frame += 1;
         self.candidates.prune(self.frame);
         self.arena.chunks.clear();
@@ -952,13 +715,13 @@ impl RunStore {
         let paint = PaintKey::of(&run.placement);
         let frame = self.frame;
         let fill_stats = self.fill_stats;
-        let trig_fill = active_fill(self.mode, self.trig_fill.as_ref());
         let context = StoreContext {
             device,
             layout: &self.layout,
             upload: self.upload,
             empty: &self.empty_tables,
             alignment: self.alignment,
+            trig_fill: active_fill(self.mode, self.trig_fill.as_ref()),
         };
         let tables = run.tables();
         let scratch_stops = &mut self.scratch_stops;
@@ -978,7 +741,7 @@ impl RunStore {
                         painted_stops: scratch_stops,
                         stops_changed,
                     };
-                    stats = entry.write(&context, recorder, &update, trig_fill, &mut self.requests);
+                    stats = entry.write(&context, recorder, &update, &mut self.requests);
                     change = update.change(stats.upload_bytes);
                     if fill_stats && previous.segments != tables.segments {
                         entry.fill = None;
@@ -994,18 +757,16 @@ impl RunStore {
             }
             Entry::Vacant(slot) => {
                 self.candidates.remove(command);
-                let (stored, stats) = StoredRun::new(
-                    &context,
-                    recorder,
-                    run,
-                    paint,
-                    frame,
-                    trig_fill,
-                    scratch_stops,
-                );
+                let (stored, stats) =
+                    StoredRun::new(&context, recorder, run, paint, frame, scratch_stops);
                 (slot.insert(stored), stats)
             }
         };
+        if let Some(fill) = context.trig_fill {
+            entry
+                .tables
+                .settle_trig(recorder, fill, tables.shapes.len());
+        }
         entry.last_used_frame = frame;
         let fill = fill_stats.then(|| entry.fill_for(run, root_scale, window, draws));
         (stats, fill, entry.tables.bound())
@@ -1137,6 +898,7 @@ impl RunStore {
                     band_class,
                     records_start..staging.record_count(),
                     segment,
+                    ArcTrig::of(self.mode, self.trig_fill.as_ref(), segment),
                 );
                 staging.push_draw(&drawn, placement_index, fill_tracking);
                 pipelines.add(crate::shape_pipelines::DemandedPaint::of(key, segment));

@@ -16,10 +16,10 @@ use crate::{
     anv_fast_clear::AnvFastClear,
     arc_trig_fill::ArcTrigFill,
     device_error_sentry::DeviceErrorSentry,
-    draw_pass::{RunCalls, TrackedPass},
+    draw_pass::TrackedPass,
     effect_renderer::EffectRenderer,
     fixed_pipeline::FixedPipeline,
-    frame::{Held, ImageContent, Repaint, StageSideScratch},
+    frame::{ImageContent, Repaint, StageSideScratch},
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
         UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
@@ -33,7 +33,7 @@ use crate::{
     output_conversion::OutputConverter,
     pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
     rrect_shadow::{SHADOW_QUAD_CORNERS, ShadowInstance},
-    run_store::{ArenaBinding, PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
+    run_store::{PlacementData, RunBufferMode, RunDrawCall, RunStore, StoredTables},
     scene::{ImageDraw, RunDraw, SnapAnchor, TextDraw},
     scissor::{intersect_target_rects, target_rect_between},
     shape_pipelines::{DemandedPaint, PipelineDemand, ShapePipelines},
@@ -331,142 +331,6 @@ pub(crate) struct StoreRunBatch {
     pub(crate) clip: Option<TargetRect>,
 }
 
-struct CompositionTarget {
-    target: Rc<OffscreenTarget>,
-    output_bind_group: wgpu::BindGroup,
-    /// The frame the target's pixels show.
-    kept: Option<Held>,
-}
-
-/// Where a frame renders: straight into the presentable image, or into the
-/// reusable composition target that then goes into the image.
-enum FrameRoot {
-    /// Straight into the presentable image `image`; copied into the
-    /// composition target `keep` too when that target is to keep the frame
-    /// for images that come cleared.
-    Surface {
-        image: Rc<OffscreenTarget>,
-        keep: Option<CompositionTarget>,
-    },
-    /// Into the composition target, which is copied whole into an image
-    /// that comes `cleared`, and otherwise drawn into the image by the
-    /// output conversion.
-    Composition {
-        composition: CompositionTarget,
-        cleared: Option<Rc<OffscreenTarget>>,
-    },
-}
-
-/// What goes into the presentable image or out of it once the frame is
-/// drawn.
-#[derive(Clone, Copy)]
-enum OutputStep<'a> {
-    /// Nothing: the frame rendered into the presentable image.
-    None,
-    /// The output conversion of `mode` into the view, from the bind group.
-    Convert {
-        view: &'a wgpu::TextureView,
-        bind_group: &'a wgpu::BindGroup,
-        mode: OutputMode,
-    },
-    /// A whole copy, between the composition target and an image that
-    /// comes cleared.
-    Copy {
-        from: &'a OffscreenTarget,
-        to: &'a OffscreenTarget,
-    },
-}
-
-impl FrameRoot {
-    fn target(&self) -> &Rc<OffscreenTarget> {
-        match self {
-            Self::Surface { image, .. } => image,
-            Self::Composition { composition, .. } => &composition.target,
-        }
-    }
-
-    /// What the frame ends with between its root and the presentable image.
-    fn output<'a>(
-        &'a self,
-        output_view: Option<&'a wgpu::TextureView>,
-        screenshot_bind_group: Option<&'a wgpu::BindGroup>,
-    ) -> OutputStep<'a> {
-        match self {
-            Self::Surface { keep: None, .. } => OutputStep::None,
-            Self::Surface {
-                image,
-                keep: Some(keep),
-            } => OutputStep::Copy {
-                from: image,
-                to: &keep.target,
-            },
-            Self::Composition {
-                composition,
-                cleared: Some(image),
-            } => OutputStep::Copy {
-                from: &composition.target,
-                to: image,
-            },
-            Self::Composition {
-                composition,
-                cleared: None,
-            } => output_view.map_or(OutputStep::None, |view| match screenshot_bind_group {
-                Some(bind_group) => OutputStep::Convert {
-                    view,
-                    bind_group,
-                    mode: OutputMode::Screenshot,
-                },
-                None => OutputStep::Convert {
-                    view,
-                    bind_group: &composition.output_bind_group,
-                    mode: OutputMode::Display,
-                },
-            }),
-        }
-    }
-
-    /// The composition target the frame drew into or copied into, which
-    /// the renderer keeps for the next frame.
-    fn into_composition(self) -> Option<CompositionTarget> {
-        match self {
-            Self::Surface { keep, .. } => keep,
-            Self::Composition { composition, .. } => Some(composition),
-        }
-    }
-}
-
-/// What a presentable image must allow to be the frame's root target:
-/// rendering, and the copies a capture and the opaque-prefix cache take of
-/// the page and put back.
-const DIRECT_SURFACE_ROOT_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
-    .union(wgpu::TextureUsages::COPY_SRC)
-    .union(wgpu::TextureUsages::COPY_DST);
-
-/// The usages to ask of a presentable image: rendering, and whichever of
-/// the copies and sampling the surface offers. Sampling lets a frame whose
-/// backdrops read the page draw straight into the image too.
-pub fn presentable_root_usages(supported: wgpu::TextureUsages) -> wgpu::TextureUsages {
-    wgpu::TextureUsages::RENDER_ATTACHMENT
-        | (supported & (DIRECT_SURFACE_ROOT_USAGES | wgpu::TextureUsages::TEXTURE_BINDING))
-}
-
-// Whether the image behind `view` can be the frame's root target: the output
-// conversion is an identity through a view of the composition format alone,
-// the image is the viewport's size, it can be copied as the page is, and it
-// can be sampled when the frame `reads_page` through a backdrop.
-fn surface_is_direct_root(
-    view: &wgpu::TextureView,
-    composition_format: wgpu::TextureFormat,
-    viewport: (u32, u32),
-    reads_page: bool,
-) -> bool {
-    let (texture, usage) = (view.texture(), view.texture().usage());
-    view.format() == composition_format
-        && usage.contains(DIRECT_SURFACE_ROOT_USAGES)
-        && (!reads_page || usage.contains(wgpu::TextureUsages::TEXTURE_BINDING))
-        && (texture.width(), texture.height()) == viewport
-}
-
 #[derive(Clone, Copy)]
 enum OutputMode {
     Display,
@@ -640,9 +504,9 @@ impl GpuRenderer {
             adapter_backend,
             recorder.clone(),
         );
-        let output_converter = cache.output_converter(&device, adapter_backend, display_format);
-        let screenshot_converter =
-            cache.output_converter(&device, adapter_backend, wgpu::TextureFormat::Rgba8Unorm);
+        let [output_converter, screenshot_converter] =
+            [display_format, wgpu::TextureFormat::Rgba8Unorm]
+                .map(|format| OutputConverter::new(&device, adapter_backend, &cache, format));
         let effects_elapsed = effects_started.elapsed();
         let shape_shader = shape_pipeline::shape_shader(
             &device,
@@ -654,12 +518,12 @@ impl GpuRenderer {
             let fill = ArcTrigFill::new(
                 &device,
                 adapter_backend,
-                pipeline_cache.clone(),
+                (&cache, run_store.mode()),
                 shape_shader.clone(),
                 recorder.clone(),
-                cache.arc_trig_fill_pipeline(run_store.mode()),
+                pipeline_compiler.clone(),
             );
-            warm_up::warm_trig_if_recorded(&fill, &first_screen, &pipeline_compiler);
+            warm_up::warm_trig_if_recorded(&fill, &first_screen);
             run_store.attach_trig_fill(fill);
         }
         let shape_pipelines = ShapePipelines::new(
@@ -772,71 +636,6 @@ impl GpuRenderer {
         self.first_screen_recorded
     }
 
-    /// Lays out as fallback triangles a stored run's draws in `range` of
-    /// `draws` whose shape pipelines still compile.
-    pub(crate) fn mesh_store_run(
-        &self,
-        run: &RunDraw,
-        space: DrawSpace,
-        range: std::ops::Range<usize>,
-        draws: &[RunDrawCall],
-        depth: PassDepth,
-        meshes: &mut crate::mesh_fallback::PassMeshes,
-    ) {
-        if self.pipelines.mesh_pipeline(depth).is_none()
-            || !self.pipelines.awaits_shape_pipeline(draws, range.clone())
-        {
-            return;
-        }
-        let tables = run.tables();
-        let records = crate::mesh_fallback::MeshRecords {
-            bodies: tables.shapes.bodies(),
-            curves: tables.shapes.curves(),
-            brushes: tables.brushes(),
-            stops: tables.stops(),
-        };
-        let placement = PlacementData::of(
-            &run.placement,
-            space.scale,
-            space.viewport.transform,
-            [0.0; 2],
-        )
-        .mesh();
-        let target = space.viewport.mesh_target(depth);
-        self.pipelines
-            .mesh_unready(draws, range, records, &|_| Some(placement), target, meshes);
-    }
-
-    /// Lays out as fallback triangles the arena draws in `range` of `draws`,
-    /// just cut or closed, whose shape pipelines still compile.
-    pub(crate) fn mesh_arena_draws(
-        &self,
-        viewport: ViewportUniformParams,
-        range: std::ops::Range<usize>,
-        draws: &[RunDrawCall],
-        depth: PassDepth,
-        meshes: &mut crate::mesh_fallback::PassMeshes,
-    ) {
-        if self.pipelines.mesh_pipeline(depth).is_none()
-            || !self.pipelines.awaits_shape_pipeline(draws, range.clone())
-        {
-            return;
-        }
-        let (records, placements) = self.run_store.arena_mesh_records();
-        self.pipelines.mesh_unready(
-            draws,
-            range,
-            records,
-            &|body| {
-                placements
-                    .get(body.placement as usize)
-                    .map(PlacementData::mesh)
-            },
-            viewport.mesh_target(depth),
-            meshes,
-        );
-    }
-
     /// Draws `instances` of the pass's uploaded shadow instances, bound with
     /// `uniform_slot` under `scissor`.
     pub(crate) fn draw_shadow_instances(
@@ -902,7 +701,7 @@ impl GpuRenderer {
             width,
             height,
         ));
-        let output_bind_group = self.output_converter.bind_group(&self.device, &target.view);
+        let output_bind_group = self.output_converter.bind_group(&target.view);
         CompositionTarget {
             target,
             output_bind_group,
@@ -981,12 +780,14 @@ impl GpuRenderer {
         let scope = crate::retained_pass::FrameScope::of(repaint);
         let root = frame_root.target();
         let screenshot_bind_group = output_view.and_then(|_| {
-            matches!(output_mode, OutputMode::Screenshot).then(|| {
-                self.screenshot_converter
-                    .bind_group(&self.device, &root.view)
-            })
+            matches!(output_mode, OutputMode::Screenshot)
+                .then(|| self.screenshot_converter.bind_group(&root.view))
         });
-        let output = frame_root.output(output_view, screenshot_bind_group.as_ref());
+        let output = frame_root.output(
+            output_view,
+            screenshot_bind_group.as_ref(),
+            packet.clear_color(),
+        );
         let graph_target = frame_uploads::GraphTarget {
             root,
             output,
@@ -1150,6 +951,9 @@ impl GpuRenderer {
             Some("Screenshot Output Texture"),
         );
         let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // Ahead of the frame: a capture waits for its pixels anyway.
+        self.screenshot_converter
+            .for_capture(&self.pipelines.recorder);
         let output = FrameOutput {
             mode: OutputMode::Screenshot,
             view: Some(&output_view),
@@ -1260,7 +1064,7 @@ impl GpuRenderer {
         drop(mapped);
         output_buffer.unmap();
 
-        self.convert_surface_pixels_to_rgba(&pixels)
+        Ok(pixels)
     }
 
     // Asks the buffers the submitted frame unmapped back for later frames.
@@ -1440,153 +1244,6 @@ impl GpuRenderer {
         }
     }
 
-    pub(crate) fn draw_run_calls(
-        &self,
-        pass: &mut TrackedPass<'_, '_>,
-        tables: &ArenaBinding<'_>,
-        calls: RunCalls<'_>,
-    ) -> Result<(), String> {
-        let RunCalls {
-            uniform_slot,
-            draws,
-            scissor,
-            stage,
-            meshes,
-        } = calls;
-        match stage {
-            RunStage::Paint => {
-                if draws.is_empty() {
-                    return Ok(());
-                }
-                self.frame_stats.bump_shapes();
-                self.record_run_draws(
-                    pass,
-                    tables,
-                    uniform_slot,
-                    scissor,
-                    draws.iter().map(PlannedRunDraw::paint),
-                    meshes,
-                )
-                .map(|_| ())
-            }
-            RunStage::Interiors => {
-                let mut planned = iter_interior_run_draws(draws).peekable();
-                if planned.peek().is_none() {
-                    return Ok(());
-                }
-                let drawn =
-                    self.record_run_draws(pass, tables, uniform_slot, scissor, planned, None)?;
-                self.frame_stats
-                    .shape_interior_draws
-                    .set(self.frame_stats.shape_interior_draws.get() + drawn);
-                Ok(())
-            }
-        }
-    }
-
-    /// Records `planned` against one batch's tables, uniform and scissor. A
-    /// draw whose pipeline still compiles draws its fallback triangles from
-    /// `meshes`, with the depth buffer or not, else it is left out.
-    fn record_run_draws(
-        &self,
-        pass: &mut TrackedPass<'_, '_>,
-        tables: &ArenaBinding<'_>,
-        uniform_slot: usize,
-        scissor: (u32, u32, u32, u32),
-        planned: impl Iterator<Item = PlannedRunDraw>,
-        meshes: Option<(crate::mesh_fallback::RunMeshes<'_>, PassDepth)>,
-    ) -> Result<u32, String> {
-        let (x, y, width, height) = scissor;
-        pass.set_scissor_rect(x, y, width, height);
-        self.viewport_uniforms.bind(pass, uniform_slot)?;
-        pass.set_bind_group(1, tables.bind_group, &tables.offsets[2..]);
-        let bind_records = |pass: &mut TrackedPass<'_, '_>| {
-            for (slot, buffer) in tables.records.into_iter().enumerate() {
-                pass.set_vertex_buffer(
-                    slot as u32,
-                    buffer.slice(u64::from(tables.offsets[slot])..),
-                );
-            }
-        };
-        bind_records(pass);
-        let mut bound_class = None;
-        let mut records_bound = true;
-        let mut draw_count = 0u32;
-        for (position, draw) in planned.enumerate() {
-            draw_count += 1;
-            let key = draw.key;
-            let Some((pipeline, fallback)) = self.pipelines.shape_pipelines.get(key) else {
-                let mesh = meshes.and_then(|(meshes, depth)| {
-                    let range = meshes.ranges.get(position)?.clone()?;
-                    Some((range, meshes, self.pipelines.mesh_pipeline(depth)?))
-                });
-                let Some((range, meshes, mesh_pipeline)) = mesh else {
-                    self.pipelines
-                        .note_shape_placeholder(&self.frame_stats, key);
-                    continue;
-                };
-                self.pipelines.note_shape_fallback(&self.frame_stats, key);
-                pass.set_pipeline(mesh_pipeline);
-                meshes.draw(pass, range);
-                bound_class = None;
-                records_bound = false;
-                continue;
-            };
-            if !records_bound {
-                bind_records(pass);
-                records_bound = true;
-            }
-            if fallback {
-                self.frame_stats
-                    .shape_pipeline_fallback_draws
-                    .set(self.frame_stats.shape_pipeline_fallback_draws.get() + 1);
-            } else if !key.is_general() {
-                self.frame_stats
-                    .shape_specialized_draws
-                    .set(self.frame_stats.shape_specialized_draws.get() + 1);
-            }
-            if bound_class != Some(draw.band_class) {
-                pass.set_index_buffer(
-                    self.run_store.strip_index_buffer(draw.band_class).slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                bound_class = Some(draw.band_class);
-            }
-            pass.set_pipeline(pipeline);
-            pass.draw_indexed(draw.indices, 0, draw.records);
-        }
-        self.frame_stats.add_draw_calls(draw_count);
-        Ok(draw_count)
-    }
-
-    /// Draws a stored-run batch, whose draws are its range of `draws`.
-    pub(crate) fn draw_store_run(
-        &self,
-        pass: &mut TrackedPass<'_, '_>,
-        batch: &StoreRunBatch,
-        draws: &[RunDrawCall],
-        scissor: (u32, u32, u32, u32),
-        stage: RunStage,
-        meshes: Option<(crate::mesh_fallback::RunMeshes<'_>, PassDepth)>,
-    ) -> Result<(), String> {
-        let calls = RunCalls {
-            uniform_slot: batch.uniform_slot,
-            draws: &draws[batch.draws.clone()],
-            scissor,
-            stage,
-            meshes: meshes.map(|(meshes, depth)| (meshes.of(batch.draws.clone()), depth)),
-        };
-        self.draw_run_calls(pass, &batch.tables.binding(), calls)
-    }
-
-    pub(crate) fn draw_arena(
-        &self,
-        pass: &mut TrackedPass<'_, '_>,
-        chunk: usize,
-        calls: RunCalls<'_>,
-    ) -> Result<(), String> {
-        self.draw_run_calls(pass, &self.run_store.arena_binding(chunk), calls)
-    }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shared_images(&self) -> Option<SharedImageTextures> {
         self.images
@@ -1793,13 +1450,6 @@ impl GpuRenderer {
             bytemuck::cast_slice(glyphs),
         )
     }
-
-    fn convert_surface_pixels_to_rgba(&self, pixels: &[u8]) -> Result<Vec<u8>, String> {
-        if !pixels.len().is_multiple_of(4) {
-            return Err("Screenshot readback has an incomplete pixel".to_string());
-        }
-        Ok(pixels.to_vec())
-    }
 }
 
 fn align_to(value: u32, alignment: u32) -> u32 {
@@ -1853,28 +1503,6 @@ fn scissor_rect_for_layer(
     scissor_rect_for_rect(clipped_rect, root_scale, viewport)
 }
 
-/// One draw call of a run batch's stage: its pipeline, the strip index
-/// buffer it binds and the indices and records it instances.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PlannedRunDraw {
-    pub(crate) key: ShapePipelineKey,
-    pub(crate) band_class: u8,
-    pub(crate) indices: std::ops::Range<u32>,
-    pub(crate) records: std::ops::Range<u32>,
-}
-
-impl PlannedRunDraw {
-    /// A draw of the paint, as it was recorded.
-    fn paint(draw: &RunDrawCall) -> Self {
-        Self {
-            key: draw.key,
-            band_class: draw.band_class,
-            indices: draw.indices(),
-            records: draw.records.clone(),
-        }
-    }
-}
-
 /// Cuts the run draws from `start` on to `window` of their records, counted
 /// across them in order, and drops the draws left with none.
 fn window_draws(draws: &mut Vec<RunDrawCall>, start: usize, window: &std::ops::Range<u32>) {
@@ -1907,7 +1535,9 @@ pub(crate) use glyph_draws::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;
-pub(crate) use pipeline_builds::{build_pipeline_logged, create_render_pipeline_logged};
+pub(crate) use pipeline_builds::{
+    build_for_capture, build_pipeline_logged, create_render_pipeline_logged,
+};
 pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
 pub(crate) use stage_telemetry::{
     instant_ms, should_log_wgpu_render_stage, timed_stage_ms, timed_stage_start,
@@ -1929,9 +1559,11 @@ use renderer_pipelines::{
 use crate::instant_triangles::InstantBlend;
 mod draw_space;
 mod interior_run_draws;
+mod run_draws;
 #[cfg(test)]
 pub(crate) use interior_run_draws::interior_run_draws;
 use interior_run_draws::iter_interior_run_draws;
+pub(crate) use run_draws::PlannedRunDraw;
 mod image_draws;
 pub(crate) use draw_space::{ArenaPlacement, DrawSpace, clipped_bounds};
 use draw_space::{draw_rect_is_visible_in_viewport, expand_rect, snapped_quad_bounds};
@@ -1956,12 +1588,15 @@ use sampled_targets::SampledTargets;
 use viewport_uniform::Uniforms;
 mod damage_plan;
 pub(crate) mod frame_history;
+mod frame_root;
 mod frame_submit;
 mod frame_uploads;
 pub(crate) use damage_plan::{PresentDamage, ShowsResult};
 use damage_plan::{admits, count_damage};
 use frame_history::FrameHistory;
 pub use frame_history::{after_first_present, frames_presented};
+use frame_root::CompositionTarget;
+pub use frame_root::presentable_root_usages;
 pub(crate) use frame_submit::FrameSubmit;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use frame_uploads::FrameGraphSubmit;

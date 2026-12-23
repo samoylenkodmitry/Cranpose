@@ -187,7 +187,7 @@ impl GpuRenderer {
                 pipeline.build_ahead(
                     &self.pipelines.recorder,
                     self.pipelines.adapter_backend,
-                    job(),
+                    job,
                 );
             }
         });
@@ -277,6 +277,13 @@ impl super::RendererPipelines {
             let mut deps = Vec::new();
             self.stand_ins.extend_frame_pending(&mut deps);
             effects.extend_all_skipped_pending(&mut deps);
+            if deps.iter().any(PendingPipeline::hides_frame) {
+                // The window shows its background until the output conversion
+                // lands, so nothing on it can change piece by piece: the
+                // frame does not wait for the rest of its batch.
+                landing.await_since(self.built_at_frame_start);
+                return;
+            }
             let had_deferred = deps.iter().any(PendingPipeline::is_deferred_fill);
             deps.retain(|dep| !dep.is_deferred_fill() && !dep.is_any_landing());
             if !deps.is_empty() {
