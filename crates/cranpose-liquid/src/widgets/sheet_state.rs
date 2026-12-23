@@ -8,7 +8,7 @@ use std::{
 
 use cranpose_animation::{Animatable, AnimationSpec, AnimationType, Easing};
 use cranpose_core::{
-    MutableState, RuntimeHandle, internal::FrameCallbackRegistration, with_current_composer,
+    OwnedMutableState, RuntimeHandle, internal::FrameCallbackRegistration, with_current_composer,
 };
 use cranpose_macros::composable;
 use cranpose_ui::{
@@ -139,14 +139,15 @@ pub(super) struct Sheet {
     // How far the sheet is in the window: `0.0` below it, `1.0` at its full
     // height.
     shown: RefCell<Animatable<f32>>,
-    // The window of the last composition.
-    window: Cell<SheetWindow>,
+    // The window of the last composition. The layout reads it, so another
+    // window measures the sheet again.
+    window: OwnedMutableState<SheetWindow>,
     // The height the fully open sheet covers, once a layout measured its
     // content in this window.
-    full: Cell<Option<f32>>,
+    full: OwnedMutableState<Option<f32>>,
     pub(super) skip_partial: bool,
     // Whether the sheet rests, or goes, at its full height.
-    pub(super) expanded: MutableState<bool>,
+    pub(super) expanded: OwnedMutableState<bool>,
     // The current drag moved the sheet.
     dragged: Cell<bool>,
     // How far a sheet on its way out was open. It slides out at that size.
@@ -160,10 +161,13 @@ impl Sheet {
     fn new(runtime: RuntimeHandle, skip_partial: bool) -> Self {
         Self {
             shown: RefCell::new(Animatable::new(0.0, runtime.clone())),
-            expanded: MutableState::with_runtime(false, runtime.clone()),
+            expanded: OwnedMutableState::with_runtime_structural_eq(false, runtime.clone()),
+            window: OwnedMutableState::with_runtime_structural_eq(
+                SheetWindow::default(),
+                runtime.clone(),
+            ),
+            full: OwnedMutableState::with_runtime_structural_eq(None, runtime.clone()),
             runtime,
-            window: Cell::default(),
-            full: Cell::new(None),
             skip_partial,
             dragged: Cell::new(false),
             hiding: Cell::new(None),
@@ -174,6 +178,11 @@ impl Sheet {
 
     pub(super) fn shown(&self) -> f32 {
         self.shown.borrow().state().value()
+    }
+
+    // How dark the scrim is: whole at the lowest rest already.
+    pub(super) fn dimming(&self) -> f32 {
+        (self.shown() / self.lowest()).min(1.0)
     }
 
     // Where the partly open sheet rests, when the sheet is taller than that.
@@ -212,8 +221,13 @@ impl Sheet {
     // Takes the window of a composition, for which the next layout measures
     // the sheet's full height again.
     pub(super) fn enter(self: &Rc<Self>, window: SheetWindow) {
-        let entered = self.window.replace(window) != window && self.full.take().is_some();
-        if entered && self.hiding.get().is_none() {
+        if self.window.get_non_reactive() == window {
+            return;
+        }
+        self.window.set(window);
+        let measured = self.full.get_non_reactive().is_some();
+        self.full.set(None);
+        if measured && self.hiding.get().is_none() {
             self.open();
         }
     }
@@ -241,7 +255,7 @@ impl Sheet {
             LayoutModifierMeasureResult::new(Size::new(width, height), 0.0, 0.0)
         };
         let largest = window.largest();
-        let (full, raised) = match self.full.get() {
+        let (full, raised) = match self.full.get_non_reactive() {
             Some(full) if raised < 1.0 => (full, raised),
             _ => {
                 let natural = measure(0.0, largest);
@@ -293,7 +307,7 @@ impl Sheet {
     // layout gives its height. A sheet that was fully open stays so.
     pub(super) fn open(self: &Rc<Self>) {
         self.hiding.set(None);
-        if self.full.get().is_some() {
+        if self.full.get_non_reactive().is_some() {
             let expanded = self.expanded.get_non_reactive();
             self.settle_to(if expanded { 1.0 } else { self.lowest() });
             return;

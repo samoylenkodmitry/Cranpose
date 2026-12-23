@@ -16,8 +16,8 @@ use cranpose_testing::{
     robot_assertions::{assert_approx_eq, find_semantics_node},
 };
 use cranpose_ui::{
-    Box, BoxSpec, Column, ColumnSpec, Key, KeyEvent, Modifier, Point, ScrollState, Size, Text,
-    TextStyle,
+    Box, BoxSpec, Brush, Column, ColumnSpec, DrawPrimitive, Key, KeyEvent, LayoutBox, Modifier,
+    Point, ScrollState, Size, Text, TextStyle, execute_draw_commands,
 };
 
 const WIDTH: f32 = 300.0;
@@ -513,4 +513,38 @@ fn a_sheet_rests_where_a_resized_window_wants_it() {
         fill_edges(&mut screen),
         [8.0, top, WIDTH - 8.0, height - 8.0],
     );
+}
+
+// How much of black the scrim lays over the window.
+fn scrim_alpha(screen: &mut Screen) -> f32 {
+    fn visit(node: &LayoutBox, alpha: &mut Option<f32>) {
+        let commands = node.node_data.modifier_slices().draw_commands();
+        for primitive in execute_draw_commands(commands, node.rect.size()) {
+            if let DrawPrimitive::Rect { rect, brush, .. } = primitive
+                && let Brush::Solid(color) = brush
+                && rect.height >= HEIGHT
+                && color.r() + color.g() + color.b() <= 0.0
+            {
+                *alpha = Some(color.a());
+            }
+        }
+        for child in &node.children {
+            visit(child, alpha);
+        }
+    }
+    screen.robot.shell_mut().with_layout_tree(|tree| {
+        let mut alpha = None;
+        visit(tree.expect("a laid out screen").root(), &mut alpha);
+        alpha.expect("a scrim")
+    })
+}
+
+#[test]
+fn the_scrim_is_as_dark_at_half_the_window_as_under_a_full_sheet() {
+    let (mut screen, captured) = tall_screen(false);
+    let half = scrim_alpha(&mut screen);
+    assert_approx_eq(half, 0.2, 0.001, "native's dim");
+    state(&captured).expand();
+    screen.robot.wait_for_motion();
+    assert_approx_eq(scrim_alpha(&mut screen), half, 0.001, "a full sheet");
 }

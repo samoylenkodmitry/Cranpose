@@ -113,7 +113,7 @@ pub fn LiquidModalBottomSheet(
             .with_window_insets(false)
             .with_alignment(Alignment::BOTTOM_CENTER),
         scrim,
-        move || scrim_sheet.shown(),
+        move || scrim_sheet.dimming(),
         move |_reason| dismissing.hide(),
         move || {
             let sheet = Rc::clone(&sheet);
