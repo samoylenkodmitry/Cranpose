@@ -733,7 +733,7 @@ fn ReferenceDate() {
         CalendarDate::new(2026, 11, 18).expect("a date"),
         // The seven columns of native's picker reach 7.33 points past the
         // 320 points that its frame takes in the middle of the window.
-        Modifier::empty().width(982.0 / 3.0).offset(11.0 / 3.0, 0.0),
+        Modifier::empty().width(982.0 / 3.0).offset(11.0 / 3.0, 1.0),
     );
 }
 

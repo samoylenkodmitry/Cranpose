@@ -160,7 +160,7 @@ pub fn rememberLiquidDatePickerState(
 // as the narrowest iPhone allows. The picked day fills a circle 44 points wide.
 const HEADER_HEIGHT: f32 = 44.0;
 const TITLE_INSET: f32 = 20.0;
-const TITLE_GAP: f32 = 23.0 / 3.0;
+const TITLE_GAP: f32 = 20.0 / 3.0;
 const TITLE_CHEVRON: Chevron = Chevron {
     width: 6.9,
     height: 11.94,
