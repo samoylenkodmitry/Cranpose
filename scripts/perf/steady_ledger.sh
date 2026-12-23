@@ -53,9 +53,9 @@
 #   steady_ledger.sh --ab-built          measure both sides of DIR/bin here and
 #                                        print the difference a row
 #
-# Every fat LTO build takes ~/hotpath/fatlto.lock, one at a time a host. A base
-# is measured under a lock of its own, once: a second A/B from it waits for the
-# rows of the first.
+# The builds of one side take ~/hotpath/fatlto.lock once for all of them, one
+# side at a time a host. A base is measured under a lock of its own, once: a
+# second A/B from it waits for the rows of the first.
 #
 # The `steady_frames` example of the bench app counts the calls with
 # stats_alloc. valgrind's DHAT in copy mode counts the bytes that memcpy
@@ -164,6 +164,10 @@ readonly BUILD=3
 readonly SOURCE_ROOT=/src
 # The one path where every side builds, under the fat LTO lock.
 readonly BUILD_TREE="$SHARED/build/src"
+# Where every side's artifacts lie, the bench app's and the workspace's: a side
+# compiles the crates that differ from the last side's, and no dependency.
+readonly TARGET_APP="$SHARED/base/tree/target-app"
+readonly TARGET_WS="$SHARED/base/tree/target-ws"
 
 self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 
@@ -375,35 +379,31 @@ fatlto() {
     alone "$SHARED/fatlto.lock" env STEADY_LEDGER_FATLTO=held "${run[@]}"
 }
 
+# Builds the binary NAME with a cargo command in BUILD_TREE, the artifacts in
+# TARGET, and keeps it as bin/SIDE-NAME.
 build_bin() {
     local side=$1 name=$2 target=$3
     shift 3
     needed "$name" || return 0
     local json="$dir/build-$side-$name.json" exe
-    (
-        [ -z "$target" ] || export CARGO_TARGET_DIR="$target"
-        mkdir -p "$BUILD_TREE"
-        fatlto bash -c 'rsync -rlpc --delete --exclude /target/ "$1/" "$2/" && cd "$2" && shift 2 && exec "$@"' \
-            _ "$src" "$BUILD_TREE" "$@" --message-format=json-render-diagnostics
-    ) > "$json"
+    (cd "$BUILD_TREE" && CARGO_TARGET_DIR="$target" "$@" --message-format=json-render-diagnostics) > "$json"
     exe=$(grep "\"name\":\"$name\"" "$json" |
         grep -o '"executable":"[^"]*"' | tail -1 | cut -d'"' -f4)
     [ -n "$exe" ] || die "the build of $name named no executable"
     cp "$exe" "$dir/bin/$side-$name"
 }
 
-# Builds the binaries of the tree at src as bin/SIDE-*.
+# Builds the binaries of the tree at src as bin/SIDE-*, with line tables, so
+# that DHAT names the start's sites. The bench app builds beside the workspace's
+# benches, as each fat LTO link is one thread for most of its time.
+# The caller holds the fat LTO lock (fatlto) from the first build to the last:
+# the tree of another side in between would compile this side's crates again.
 build() {
-    local side=$1 app_target=${2:-} ws_target=${3:-}
-    prepare_build
-    build_app "$side" "$app_target"
-    build_benches "$side" "$ws_target"
-}
-
-# What all builds share: line tables, so that DHAT names the start's sites, and
-# one path of the tree.
-prepare_build() {
-    mkdir -p "$dir/bin"
+    local side=$1 app benches status=0
+    mkdir -p "$dir/bin" "$BUILD_TREE"
+    # A bench that this tree does not have would else run from an earlier build.
+    rm -f -- "$dir/bin/$side-"*
+    [ "$src" = "$BUILD_TREE" ] || rsync -rlpc --delete --exclude /target/ "$src/" "$BUILD_TREE/"
     export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
     # Every side builds in BUILD_TREE: cargo hashes the absolute path of the
     # bench app's path dependencies into their crate ids, and so into every
@@ -411,33 +411,42 @@ prepare_build() {
     # same code then build alike.
     export RUSTFLAGS="--remap-path-prefix=$BUILD_TREE=$SOURCE_ROOT"
     export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_BENCH_STRIP=none
-}
-
-# Builds the bench app's steady_frames example with the app's release profile.
-build_app() {
-    local side=$1 target=$2
-    build_bin "$side" steady_frames "$target" \
+    # Two first calls of a fresh rustup would both install the toolchain.
+    (cd "$BUILD_TREE" && cargo --version) >&2
+    build_bin "$side" steady_frames "$TARGET_APP" \
         cargo build --release --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml \
-        --example steady_frames
+        --example steady_frames &
+    app=$!
+    build_benches "$side" &
+    benches=$!
+    # Both have ended before the lock goes to the next side, also when one fails.
+    wait "$app" || status=$?
+    wait "$benches" || status=$?
+    [ "$status" -eq 0 ] || exit "$status"
 }
 
-# Builds the benches of the workspace.
+# Builds the benches of the workspace as bin/SIDE-*.
 build_benches() {
-    local side=$1 target=$2 bench
+    local side=$1 bench
     # A tree whose cranpose-core has a fixed hash seed builds the benches
     # with it, as the bench app's manifest does, so that their counts repeat.
     local seed=()
     if grep -q '^fixed-hash-seed' "$src/crates/cranpose-core/Cargo.toml"; then
         seed=(--features cranpose-core/fixed-hash-seed)
     fi
-    build_bin "$side" framebuffer_frame "$target" \
+    build_bin "$side" framebuffer_frame "$TARGET_WS" \
         cargo bench -p cranpose --no-default-features --features framebuffer,embedded-default-font \
         "${seed[@]}" --bench framebuffer_frame --no-run
     for bench in movable_content subcompose_chain scene_lower; do
         [ -f "$src/crates/cranpose-app-shell/benches/$bench.rs" ] || continue
-        build_bin "$side" "$bench" "$target" \
+        build_bin "$side" "$bench" "$TARGET_WS" \
             cargo bench -p cranpose-app-shell "${seed[@]}" --bench "$bench" --no-run
     done
+}
+
+# Builds the tree at src as SIDE's binaries in dir, under the fat LTO lock.
+build_alone() {
+    fatlto "$self" --dir "$dir" --rows "$rows" --build-side "$1" "$src"
 }
 
 # Puts the tree of TAR at AREA/src, keeping the times of files whose content
@@ -526,7 +535,7 @@ ab_tars() {
     base=$dir
     dir=$lane
     unpack "$head_tar" "$dir"
-    build head "$dir/target-app" "$dir/target-ws"
+    build_alone head
     jobs_of head head instructions | run_jobs
     rows_of head > "$dir/rows-head.txt"
     print_ab "$base/rows.$FORMAT.txt" "$dir/rows-head.txt"
@@ -539,20 +548,11 @@ print_ab() {
     [ -z "$rows" ] || echo "left out by --rows: $(all_rows | while read -r row; do wanted "$row" || echo "$row"; done | xargs)"
 }
 
-# Builds the tree of TAR as SIDE on a machine that builds nothing else: in
-# BUILD_TREE itself, the bench app beside the workspace's benches, as each fat
-# LTO link is one thread for most of its time.
+# Builds the tree of TAR as SIDE, in BUILD_TREE itself, on a machine that builds
+# nothing else.
 build_one() {
-    local side=$1 tar=$2 app
-    export STEADY_LEDGER_FATLTO=held
-    unpack "$tar" "$SHARED/build"
-    prepare_build
-    # Two first calls of a fresh rustup would both install the toolchain.
-    (cd "$BUILD_TREE" && cargo --version)
-    build_app "$side" "$SHARED/build/target-app" &
-    app=$!
-    build_benches "$side" "$SHARED/build/target-ws"
-    wait "$app"
+    unpack "$2" "$SHARED/build"
+    build "$1"
 }
 
 # Measures the two sides of bin on this machine and prints their difference.
@@ -590,6 +590,7 @@ while [ $# -gt 0 ]; do
     --ab-tars) mode="ab-tars"; args=("$2" "$3" "$4"); shift 4 ;;
     --base-tar) mode="base-tar"; args=("$2" "$3"); shift 3 ;;
     --build-base) mode="build-base"; args=("$2"); shift 2 ;;
+    --build-side) mode="build-side"; args=("$2" "$3"); shift 3 ;;
     --measure-base) mode="measure-base"; shift ;;
     --build-one) mode="build-one"; args=("$2" "$3"); shift 3 ;;
     --ab-built) mode="ab-built"; shift ;;
@@ -600,7 +601,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -n "$rows" ]; then
-    case $mode in ab | ab-tars | build-one | ab-built) ;; *) die "--rows leaves rows out of an A/B" ;; esac
+    case $mode in ab | ab-tars | build-side | build-one | ab-built) ;; *) die "--rows leaves rows out of an A/B" ;; esac
     for row in $rows; do
         [[ " $(all_rows | xargs) " == *" $row "* ]] || die "no row $row; the rows: $(all_rows | xargs)"
     done
@@ -614,8 +615,14 @@ build-base)
     # waited for it.
     [ "$(cat "$dir/bin/built" 2> /dev/null)" = "$BUILD" ] && exit 0
     unpack "${args[0]}" "$SHARED/base/tree"
-    build base "$SHARED/base/tree/target-app" "$SHARED/base/tree/target-ws"
+    build base
     echo "$BUILD" > "$dir/bin/built"
+    exit
+    ;;
+build-side)
+    # Under the fat LTO lock.
+    use_tree "${args[1]}"
+    build "${args[0]}"
     exit
     ;;
 measure-base)
@@ -755,7 +762,7 @@ else
         echo "steady ledger base ${args[1]}: $dir/rows.$FORMAT.txt"
         ;;
     repeats)
-        build main
+        build_alone main
         files=()
         for index in $(seq 1 "$repeats"); do
             jobs_of "main.$index" main | run_jobs
@@ -766,7 +773,7 @@ else
         ledger spread "${files[@]}"
         ;;
     heap-spread)
-        build main
+        build_alone main
         cc -shared -fPIC -O2 -o "$SHARED/heap_shift.so" "$tools/heap_shift.c"
         files=()
         for shift in $HEAP_SHIFTS; do
@@ -782,7 +789,7 @@ else
         ledger spread "${files[@]}"
         ;;
     check)
-        build main
+        build_alone main
         jobs_of main.1 main | run_jobs
         rows_of main.1 > "$dir/rows.txt"
         echo "steady ledger: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); $START_ROW-start a layout node"
