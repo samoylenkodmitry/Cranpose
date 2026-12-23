@@ -3,38 +3,64 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use parking_lot::{Mutex, RwLock, RwLockReadGuard};
+use parking_lot::{Mutex, RwLock};
 use web_time::{Duration, Instant};
 
 pub(crate) struct ServiceRegistry<T: ?Sized> {
-    value: RwLock<Option<Arc<T>>>,
+    value: RwLock<Backend<Arc<T>>>,
     warned: AtomicBool,
+}
+
+// What serves a service: nothing yet, nothing because it was removed, or the
+// backend that a platform installed or a page had.
+pub(crate) enum Backend<P> {
+    Unasked,
+    Absent,
+    Installed(P),
+}
+
+impl<P: Clone> Backend<P> {
+    pub(crate) fn get(&self) -> Option<P> {
+        match self {
+            Self::Installed(backend) => Some(backend.clone()),
+            Self::Unasked | Self::Absent => None,
+        }
+    }
 }
 
 impl<T: ?Sized> ServiceRegistry<T> {
     pub(crate) const fn new() -> Self {
         Self {
-            value: RwLock::new(None),
+            value: RwLock::new(Backend::Unasked),
             warned: AtomicBool::new(false),
         }
     }
 
-    fn read(&self) -> RwLockReadGuard<'_, Option<Arc<T>>> {
-        self.value.read()
+    // Installs what a page has for this service, unless a platform installed
+    // or removed a backend before, and says whether it did.
+    #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+    pub(crate) fn adopt(&self, page: impl FnOnce() -> Option<Arc<T>>) -> bool {
+        if !matches!(*self.value.read(), Backend::Unasked) {
+            return false;
+        }
+        let page = page();
+        let adopted = page.is_some();
+        *self.value.write() = page.map_or(Backend::Absent, Backend::Installed);
+        adopted
     }
 
     pub(crate) fn set(&self, value: Arc<T>) {
-        *self.value.write() = Some(value);
+        *self.value.write() = Backend::Installed(value);
         self.warned.store(false, Ordering::Release);
     }
 
     pub(crate) fn clear(&self) {
-        *self.value.write() = None;
+        *self.value.write() = Backend::Absent;
         self.warned.store(false, Ordering::Release);
     }
 
     pub(crate) fn get(&self) -> Option<Arc<T>> {
-        self.read().clone()
+        self.value.read().get()
     }
 
     pub(crate) fn get_or_warn(&self, name: &str) -> Option<Arc<T>> {

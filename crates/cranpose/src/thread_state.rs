@@ -163,11 +163,6 @@ pub(crate) struct WebThreadState {
     pub(crate) frame_canvas: RefCell<Option<web_sys::HtmlCanvasElement>>,
     pub(crate) frame_asked_of: RefCell<Option<web_sys::Window>>,
     pub(crate) host_surface_wake: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
-    pub(crate) media_browser: RefCell<Option<crate::web::media::Browser>>,
-    pub(crate) active_notifications: RefCell<
-        cranpose_core::collections::map::HashMap<String, crate::web::services::ActiveNotification>,
-    >,
-    pub(crate) device_motion: RefCell<Option<crate::web::device_motion::Listener>>,
     #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "unknown"))]
     pub(crate) video_players:
         RefCell<cranpose_core::collections::map::HashMap<u64, crate::web::player::Session>>,
@@ -183,9 +178,6 @@ impl WebThreadState {
             frame_canvas: RefCell::new(None),
             frame_asked_of: RefCell::new(None),
             host_surface_wake: RefCell::new(None),
-            media_browser: RefCell::new(None),
-            active_notifications: RefCell::new(cranpose_core::collections::map::HashMap::default()),
-            device_motion: RefCell::new(None),
             #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "unknown"))]
             video_players: RefCell::new(cranpose_core::collections::map::HashMap::default()),
             #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "unknown"))]

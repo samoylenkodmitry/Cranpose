@@ -1,0 +1,29 @@
+[package]
+name = "cranpose-services-web"
+description = "A page that uses the services which a browser has by itself."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# `getrandom` enables the browser entropy source, which no source line names.
+[package.metadata.cargo-shear]
+ignored = ["getrandom"]
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+cranpose-services = { path = "../..", features = ["web-services"] }
+getrandom = { version = "0.4.4", features = ["wasm_js"] }
+wasm-bindgen = "0.2"

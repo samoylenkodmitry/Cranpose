@@ -98,6 +98,8 @@ static DEFAULT_NOTIFIER: OnceLock<NotifierRef> = OnceLock::new();
 struct PlatformNotifier;
 
 fn registered_notifier() -> NotifierRef {
+    #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+    PLATFORM_NOTIFIER.adopt(|| Some(Arc::new(crate::web::notifier::WebNotifier)));
     PLATFORM_NOTIFIER
         .get_or_warn("notifier")
         .unwrap_or_else(|| {

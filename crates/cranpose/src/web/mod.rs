@@ -24,8 +24,6 @@ pub(crate) mod cursor;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
 pub(crate) mod device_loss;
 #[cfg(target_arch = "wasm32")]
-pub(crate) mod device_motion;
-#[cfg(target_arch = "wasm32")]
 mod dom_listeners;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod drop;
@@ -50,8 +48,6 @@ pub(crate) mod idle_work;
 mod keys;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod lifecycle;
-#[cfg(target_arch = "wasm32")]
-pub(crate) mod media;
 #[cfg(target_arch = "wasm32")]
 mod no_gpu;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]

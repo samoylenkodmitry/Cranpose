@@ -9,7 +9,7 @@ use crate::{
     accessibility_state::AccessibilityState, app_info::AppInfoRef,
     browser_history::BrowserHistoryRef, composition_locals::ServiceLocals,
     content::ContentResolverRef, device_info::DeviceInfoRef, file_picker::FilePickerRef,
-    share_sheet::ShareSheetRef, theme::SystemTheme, uri_handler::UriHandlerRef,
+    registry::Backend, share_sheet::ShareSheetRef, theme::SystemTheme, uri_handler::UriHandlerRef,
 };
 
 #[derive(Default)]
@@ -48,7 +48,7 @@ pub(crate) struct ServiceThreadState {
     pub(crate) device_info: RefCell<Option<DeviceInfoRef>>,
     pub(crate) content_resolver: RefCell<Option<ContentResolverRef>>,
     pub(crate) file_picker: RefCell<Option<FilePickerRef>>,
-    pub(crate) share_sheet: RefCell<Option<ShareSheetRef>>,
+    pub(crate) share_sheet: RefCell<Backend<ShareSheetRef>>,
     pub(crate) browser_history: RefCell<Option<BrowserHistoryRef>>,
     pub(crate) uri_handler: RefCell<Option<UriHandlerRef>>,
     pub(crate) accessibility_state: Cell<AccessibilityState>,
@@ -63,6 +63,8 @@ pub(crate) struct ServiceThreadState {
     // The browser's shared image loader, made on first use.
     #[cfg(all(target_arch = "wasm32", feature = "image-loading"))]
     pub(crate) image_loader: RefCell<Option<crate::image_loading::ImageLoader>>,
+    #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+    pub(crate) page: crate::web::PageState,
     #[cfg(target_arch = "wasm32")]
     pub(crate) lifecycle_observers: Listeners<dyn Fn(crate::host::LifecycleEvent)>,
     #[cfg(target_arch = "wasm32")]
@@ -81,7 +83,7 @@ impl ServiceThreadState {
             device_info: RefCell::new(None),
             content_resolver: RefCell::new(None),
             file_picker: RefCell::new(None),
-            share_sheet: RefCell::new(None),
+            share_sheet: RefCell::new(Backend::Unasked),
             browser_history: RefCell::new(None),
             uri_handler: RefCell::new(None),
             accessibility_state: Cell::new(AccessibilityState {
@@ -97,6 +99,8 @@ impl ServiceThreadState {
             registered_request_keys: LazySlot::default(),
             #[cfg(all(target_arch = "wasm32", feature = "image-loading"))]
             image_loader: RefCell::new(None),
+            #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+            page: crate::web::PageState::default(),
             #[cfg(target_arch = "wasm32")]
             lifecycle_observers: Listeners::new(),
             #[cfg(target_arch = "wasm32")]

@@ -38,6 +38,7 @@ members = [
     "crates/cranpose-audio",
     "crates/cranpose-media",
     "crates/cranpose-services",
+    "crates/cranpose-services/tests/services-web",
     "crates/cranpose-storekit",
     "crates/cranpose-xr",
     "xtask",

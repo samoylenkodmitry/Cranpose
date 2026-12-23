@@ -303,6 +303,8 @@ static DEFAULT_HAPTICS: OnceLock<HapticsRef> = OnceLock::new();
 struct PlatformHaptics;
 
 fn registered_haptics() -> HapticsRef {
+    #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
+    PLATFORM_HAPTICS.adopt(|| Some(Arc::new(crate::web::haptics::WebHaptics)));
     PLATFORM_HAPTICS
         .get_or_warn("haptics")
         .unwrap_or_else(|| Arc::clone(NOOP_HAPTICS.get_or_init(|| Arc::new(NoopHaptics))))

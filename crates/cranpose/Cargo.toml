@@ -165,6 +165,7 @@ web-shell = [
     "cranpose-services/file-picker-web",
     "cranpose-services/system-theme-web",
     "cranpose-services/preferences-web",
+    "cranpose-services/web-services",
 ]
 web = [
     "web-shell",
@@ -412,11 +413,8 @@ web-sys = { version = "0.3", optional = true, features = [
     "FileList",
     # Battery Status API (`web_power`)
     "BatteryManager",
-    # The page's rotation (`web_device_motion`)
-    "DeviceOrientationEvent",
     "Event",
     "Screen",
-    "ScreenOrientation",
     # IME composition support (hidden textarea + composition events)
     "CompositionEvent",
     "HtmlInputElement",
@@ -425,18 +423,9 @@ web-sys = { version = "0.3", optional = true, features = [
     # System theme (prefers-color-scheme live updates)
     "MediaQueryList",
     "MediaQueryListEvent",
-    # Web Share API
-    "ShareData",
+    # Dropped files, and the video player (`web::player`)
     "File",
-    "FilePropertyBag",
-    # Notifications API
-    "Notification",
-    "NotificationOptions",
-    "NotificationPermission",
-    # Media playback (`web_media`): the element, the lock-screen artwork blob,
-    # and the Web Audio graph a visualiser reads.
     "HtmlMediaElement",
-    "HtmlAudioElement",
     "HtmlVideoElement",
     "Headers",
     "MediaError",
@@ -453,19 +442,6 @@ web-sys = { version = "0.3", optional = true, features = [
     "Blob",
     "BlobPropertyBag",
     "Url",
-    "BaseAudioContext",
-    "AudioContext",
-    "AudioNode",
-    "AudioDestinationNode",
-    "AnalyserNode",
-    "MediaElementAudioSourceNode",
-    "AudioParam",
-    "GainNode",
-    "ChannelSplitterNode",
-    "ChannelMergerNode",
-    "ChannelCountMode",
-    "BiquadFilterNode",
-    "BiquadFilterType",
 ] }
 js-sys = { version = "0.3", optional = true }
 log = "0.4"

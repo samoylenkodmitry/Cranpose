@@ -6,6 +6,8 @@ use std::sync::{
 use cranpose_core::ProcessIds;
 use parking_lot::Mutex;
 
+use super::sensor::adopt_page_sensor;
+
 /// Whether the application may read the sensor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DeviceMotionPermission {
@@ -83,6 +85,7 @@ static OBSERVERS: Mutex<Vec<(u64, Observer)>> = Mutex::new(Vec::new());
 
 /// What the sensor is doing now.
 pub fn device_motion_status() -> DeviceMotionStatus {
+    adopt_page_sensor();
     DeviceMotionStatus::from_code(STATUS.load(Ordering::Acquire))
 }
 
@@ -155,6 +158,7 @@ impl Drop for DeviceMotionStatusObserver {
 pub fn observe_device_motion_status(
     observer: impl Fn(DeviceMotionStatus) + Send + Sync + 'static,
 ) -> DeviceMotionStatusObserver {
+    adopt_page_sensor();
     let id = NEXT_OBSERVER.next();
     let observer: Observer = Arc::new(observer);
     OBSERVERS.lock().push((id, Arc::clone(&observer)));

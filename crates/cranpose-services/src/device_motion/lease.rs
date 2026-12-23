@@ -2,7 +2,7 @@ use parking_lot::Mutex;
 
 use super::{
     sample::MotionConfig,
-    sensor::{latest, platform},
+    sensor::{adopt_page_sensor, latest, platform},
     status::{DeviceMotionPermission, DeviceMotionStatus, announce, store_status},
 };
 
@@ -52,6 +52,7 @@ impl Drop for DeviceMotionLease {
 ///
 /// [`request_device_motion_permission`]: super::request_device_motion_permission
 pub fn start_device_motion(config: MotionConfig) -> DeviceMotionLease {
+    adopt_page_sensor();
     let (id, changed) = locked(|session| {
         let id = session.next_id;
         session.next_id += 1;

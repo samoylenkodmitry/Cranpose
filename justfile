@@ -614,7 +614,7 @@ features:
     cargo hack check --each-feature --no-dev-deps --workspace --keep-going \
       --exclude desktop-app --exclude desktop-app-platform --exclude xtask \
       --exclude coroflow-demo --exclude coroflow-demo-web --exclude coroflow-demo-android \
-      --exclude cranpose-render-wgpu-shared-device-web \
+      --exclude cranpose-render-wgpu-shared-device-web --exclude cranpose-services-web \
       --exclude effect-layers-bench \
       --exclude cranpose-native-demo --exclude perf-compare-cranpose --exclude perf-data \
       --exclude-features android,ios,watchos,web,web-shell,cranpose-platform-android,cranpose-platform-web,native-windows,uri-android,uri-web,file-picker-web,preferences-web,system-theme-web,web-http,wearable,heart-rate,device-auth,device-motion,storekit,playbilling,aaudio,avaudio
@@ -1341,6 +1341,15 @@ web-first-picture-code output site="":
     fi
     python3 scripts/a11y/web_robot.py --check first-picture-code --site "$site" --output {{quote(output)}}
 
+# Build a crate's page into `pkg` with the web demo's profile.
+_web-page crate pkg:
+    CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
+    CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
+    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
+        wasm-pack --log-level error build --release --target web \
+            --out-dir {{quote(pkg)}} {{quote(crate)}}
+
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
 # floated into another window while the original page is hidden.
@@ -1350,12 +1359,7 @@ web-combined-check output: _disk-guard
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-combined.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
     cp apps/coroflow-demo/web/index.html "$stage/index.html"
-    CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
-    CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
-    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
-        wasm-pack --log-level error build --release --target web \
-            --out-dir "$stage/pkg" apps/coroflow-demo/web
+    just _web-page apps/coroflow-demo/web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check combined-floating --site "$stage" --output {{quote(output)}}
 
 # Build the standalone two-renderer WebGPU probe and verify independent per-renderer
@@ -1366,13 +1370,19 @@ web-shared-device-check output: _disk-guard
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-shared-device.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
     cp crates/cranpose-render/wgpu/tests/shared-device-web/index.html "$stage/index.html"
-    CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
-    CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
-    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
-        wasm-pack --log-level error build --release --target web \
-            --out-dir "$stage/pkg" crates/cranpose-render/wgpu/tests/shared-device-web
+    just _web-page crates/cranpose-render/wgpu/tests/shared-device-web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check shared-device --site "$stage" --output {{quote(output)}}
+
+# Build a page that uses what a browser has for the services and check in
+# headless Chrome that each works without a setup call and stays cleared.
+web-services-check output: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/web-services.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    cp crates/cranpose-services/tests/services-web/index.html "$stage/index.html"
+    just _web-page crates/cranpose-services/tests/services-web "$stage/pkg"
+    python3 scripts/a11y/web_robot.py --check web-services --site "$stage" --output {{quote(output)}}
 
 # Kill a script that started headless Chrome with SIGKILL, as a CI cancel does.
 # Check that its Chrome exits as well.
@@ -1393,6 +1403,7 @@ web-backends: web
     just web-boot-check "$run/site" "$run/boot"
     just web-combined-check "$run/combined"
     just web-shared-device-check "$run/shared-device"
+    just web-services-check "$run/services"
     just web-chrome-lifeline
 
 test-web-ime-webdriver endpoint browser url output *args:
