@@ -16,6 +16,9 @@ const NIGHT_BOARDS: [&str; 3] = ["nightly.yml", "perf-nightly.yml", "perf-linux.
 // request waits for this job".
 const NOT_ON_PULL_REQUESTS: &str = "github.event_name != 'pull_request'";
 const OPT_IN_PULL_REQUEST: &str = "github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))";
+// GitHub's Linux machine, or the runner that the owner's repository variable
+// names while GitHub has a bad day.
+const CHECKS_RUNNER: &str = "${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '[\"ubuntu-26.04\"]') }}";
 const RELEASE_ASSETS: [&str; 3] = [
     "${{ matrix.artifact_name }}.tar.gz",
     "cranpose-demo-windows-x86_64.zip",
@@ -678,9 +681,11 @@ fn merge_board(
 fn check_pr_lane_leaves_macs(pull_request: &Workflow, problems: &mut Vec<String>) {
     for (name, job) in pull_request.jobs() {
         let runs_on = &job["runs-on"];
-        if runs_on.as_str() != Some("cranpose-wasm") && !mentions(runs_on, "Linux") {
+        let leaves_macs = matches!(runs_on.as_str(), Some("cranpose-wasm" | CHECKS_RUNNER));
+        if !leaves_macs && !mentions(runs_on, "Linux") {
             problems.push(format!(
-                "rust.yml: {name} must ask for Linux or for `cranpose-wasm` alone: the main lane fills the Mac runners"
+                "rust.yml: {name} must ask for Linux, for `cranpose-wasm` alone or for the checks' \
+                 runner: the main lane fills the Mac runners"
             ));
         }
     }

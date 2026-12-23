@@ -686,6 +686,8 @@ ci-contract-gates:
     scripts/ci/heavy_passed_test.sh
     scripts/ci/start_heavy_if_due_test.sh
     scripts/ci/rerun_unacquired_test.sh
+    scripts/ci/hosted_packages_test.sh
+    scripts/ci/provision_hosted_test.sh
     scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
@@ -1076,6 +1078,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/ci/tests/test_rustup_lock.py
     python3 scripts/ci/tests/test_wasm_feature_floor.py
     python3 scripts/ci/tests/test_side_by_side.py
+    python3 scripts/ci/tests/test_content_times.py
     python3 scripts/ci/tests/test_in_parallel.py
     python3 scripts/ci/tests/test_with_github_curl_auth.py
     python3 benchmarks/layout-parity/tests/test_compare.py

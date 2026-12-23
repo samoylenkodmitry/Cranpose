@@ -1,13 +1,21 @@
 name: Rust
 
-# Fleet-only CI: every job runs on the repo's self-hosted runners.
 # Every pull_request job rejects fork heads before allocating a runner.
 #
+# `lint + gates`, `clippy + docs (linux)` and `dylint (linux)` need no GPU and no
+# device, so GitHub's machines take them. `.github/actions/checks-machine`
+# prepares one. Its caches come from the pushes to main; a pull request only
+# reads them. The repository variable CRANPOSE_CHECKS_RUNNER sends the three to
+# other runners without a commit; samarch-1 takes them again with
+#   gh variable set CRANPOSE_CHECKS_RUNNER --body '["self-hosted","Linux","cranpose-linux"]'
+# and `gh variable delete CRANPOSE_CHECKS_RUNNER` sends them back to GitHub.
+#
 # The three wasm jobs run on `cranpose-wasm` runners, macm3's: a wasm build is
-# the same on every host, and samarch-1 has the one Linux GPU. Every other job
-# runs on samarch-1. On main all seven run. A pull request that is no draft
-# runs the three that found faults before a merge:
+# the same on every host, and samarch-1 has the one Linux GPU. The other two jobs
+# run on samarch-1. On main all eight run. A pull request that is no draft runs
+# the four that found faults before a merge:
 #   - `clippy + docs (linux)`: Linux workspace clippy and docs
+#   - `dylint (linux)`: the type-aware lints of lints/
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
 #   - `wasm build (cpu)`: what a page of one text downloads. On main and with the
 #     `ci-full` label it also builds the release CPU fallback web demo and checks
@@ -27,7 +35,8 @@ name: Rust
 # workflow_dispatch) and in nightly.yml.
 #
 # Every job but the two wasm builds uses `tree_memo.sh` so a merge to main that
-# keeps the pull request's exact tree skips work its host already passed.
+# keeps the pull request's exact tree skips work its host already passed. A new
+# machine of GitHub's remembers nothing and does the work.
 #
 # Shell steps take the host capacity lock in shared mode and enforce a
 # 20-minute work budget (`CRANPOSE_HOST_WORK_BUDGET_SECS: "1200"`) after the
@@ -71,7 +80,7 @@ jobs:
   lint:
     name: lint + gates
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: ${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '["ubuntu-26.04"]') }}
     timeout-minutes: 65
     env:
       CRANPOSE_CI_KEEP_TARGET: "1"
@@ -81,6 +90,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The gates compare with main's past. A clone of ours has it, and a new
+          # machine reads it without the content of old files.
+          fetch-depth: ${{ runner.environment == 'github-hosted' && '0' || '1' }}
+          filter: ${{ runner.environment == 'github-hosted' && 'blob:none' || '' }}
           persist-credentials: false
 
       - name: Skip work this exact tree already passed
@@ -89,10 +102,12 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
 
-      - name: Provision toolchain
+      - name: Prepare the machine
         id: provision
         if: steps.memo.outputs.passed != 'true'
-        run: scripts/ci/provision_toolchain.sh
+        uses: ./.github/actions/checks-machine
+        with:
+          check: lint
 
       - name: Check formatting
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
@@ -175,6 +190,13 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just platform-contracts
 
+      - name: Keep the target for the next run
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'push' }}
+        uses: ./.github/actions/checks-machine
+        with:
+          check: lint
+          save: "true"
+
       - name: Remember that this tree passed
         if: ${{ success() && steps.memo.outputs.passed != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
@@ -183,7 +205,7 @@ jobs:
   clippy-linux:
     name: clippy + docs (linux)
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
-    runs-on: [self-hosted, Linux, cranpose-linux]
+    runs-on: ${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '["ubuntu-26.04"]') }}
     timeout-minutes: 65
     env:
       CRANPOSE_CI_KEEP_TARGET: "1"
@@ -207,14 +229,67 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: scripts/ci/docs_only_change.sh
 
-      - name: Provision toolchain
+      - name: Prepare the machine
         id: provision
         if: steps.memo.outputs.passed != 'true'
-        run: scripts/ci/provision_toolchain.sh
+        uses: ./.github/actions/checks-machine
+        with:
+          check: clippy
 
       - name: Run workspace clippy (Linux)
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just clippy-linux
+
+      - name: Build documentation
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        # A broken intra-doc link fails here even on a docs-only pull request.
+        run: just doc
+
+      - name: Keep the target for the next run
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'push' }}
+        uses: ./.github/actions/checks-machine
+        with:
+          check: clippy
+          save: "true"
+
+      - name: Remember that this tree passed
+        if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh record "${{ github.workflow }}/${{ github.job }}"
+
+  dylint:
+    name: dylint (linux)
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    runs-on: ${{ fromJSON(vars.CRANPOSE_CHECKS_RUNNER || '["ubuntu-26.04"]') }}
+    timeout-minutes: 65
+    env:
+      CRANPOSE_CI_KEEP_TARGET: "1"
+    defaults:
+      run:
+        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Skip work this exact tree already passed
+        id: memo
+        if: github.run_attempt == 1
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/tree_memo.sh check "${{ github.workflow }}/${{ github.job }}"
+
+      - name: Detect a docs-only change
+        id: changes
+        shell: bash --noprofile --norc -eo pipefail {0}
+        run: scripts/ci/docs_only_change.sh
+
+      - name: Prepare the machine
+        id: provision
+        if: steps.memo.outputs.passed != 'true'
+        uses: ./.github/actions/checks-machine
+        with:
+          check: dylint
 
       # The type-aware lints of lints/ (cargo-dylint on the pinned nightly), each
       # lint's sites against scripts/ci/dylint_budget.toml.
@@ -222,10 +297,12 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just dylint
 
-      - name: Build documentation
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
-        # A broken intra-doc link fails here even on a docs-only pull request.
-        run: just doc
+      - name: Keep the target for the next run
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && github.event_name == 'push' }}
+        uses: ./.github/actions/checks-machine
+        with:
+          check: dylint
+          save: "true"
 
       - name: Remember that this tree passed
         if: ${{ success() && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}

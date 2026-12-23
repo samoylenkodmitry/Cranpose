@@ -16,6 +16,10 @@ GitHub restarts all unfinished jobs of a run at once or a single one. So a run
 whose every unfinished job lacked a machine restarts as a whole, and beside a
 real failure one job restarts at each end of the run.
 
+A run of a push or of a pull request restarts only while it is the newest one
+of its workflow and branch. On main an older run would also take the place of
+the newest merge, which waits there.
+
 --attempt is the attempt that just ended. No restart follows attempt number
 --max-attempts (6): each takes up to 15 minutes, so a day without machines
 ends as a red run after about 90 minutes.
@@ -58,6 +62,18 @@ echo "rerun_unacquired: ${#unacquired[@]} jobs got no machine, $others ended red
 if [ "${#unacquired[@]}" -eq 0 ]; then
   exit 0
 fi
+run="$("$gh_api" "repos/$repo/actions/runs/$run_id" --jq '"\(.event) \(.workflow_id) \(.head_branch | @uri)"')"
+read -r event workflow branch <<< "$run"
+case "$event" in
+  push | pull_request)
+    newest="$("$gh_api" "repos/$repo/actions/workflows/$workflow/runs?event=$event&branch=$branch&per_page=1" \
+      --jq '.workflow_runs[0].id')"
+    if [ "$newest" != "$run_id" ]; then
+      echo "rerun_unacquired: run $newest replaced this one" >&2
+      exit 0
+    fi
+    ;;
+esac
 if [ "$attempt" -ge "$max_attempts" ]; then
   echo "rerun_unacquired: attempt $attempt was the last one" >&2
   exit 1

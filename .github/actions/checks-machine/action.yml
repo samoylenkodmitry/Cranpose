@@ -1,0 +1,84 @@
+name: Prepare a machine for the checks
+description: >-
+  Puts the toolchains and the tools of a check on the machine that took the job.
+  One of GitHub's machines starts empty, so it also gets the target that main's
+  last run kept. With `save` it keeps that target for the next run.
+
+inputs:
+  check:
+    description: "The check, which names its tools and its cache: lint, clippy or dylint"
+    required: true
+  save:
+    description: Keep the target and the tools instead of preparing the machine
+    default: "false"
+  paths:
+    description: What the runs of a check share; a cache is found by this list too
+    default: |
+      target
+      ~/.cargo/registry/index
+      ~/.cargo/registry/cache
+      ~/.dylint_drivers
+
+runs:
+  using: composite
+  steps:
+    - name: Provision a machine of ours
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      run: scripts/ci/with_host_lock.sh --shared scripts/ci/provision_toolchain.sh
+
+    - name: Name the caches
+      id: cache
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      env:
+        CHECK: ${{ inputs.check }}
+        SCRIPTS: ${{ hashFiles('scripts/ci/provision_hosted.sh', 'scripts/ci/hosted_packages.sh') }}
+        TOOLCHAINS: ${{ hashFiles('rust-toolchain.toml', 'rust-toolchain-nightly.toml') }}
+      run: |
+        echo "machine=checks-machine-$CHECK-$ImageVersion-$SCRIPTS" >> "$GITHUB_OUTPUT"
+        echo "target=checks-target-$CHECK-$TOOLCHAINS-" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the packages and the tools
+      id: machine
+      if: runner.environment == 'github-hosted' && inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/checks-machine
+        key: ${{ steps.cache.outputs.machine }}
+
+    - name: Restore the target
+      if: runner.environment == 'github-hosted' && inputs.save != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.paths }}
+        key: ${{ steps.cache.outputs.target }}${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ steps.cache.outputs.target }}
+
+    # Units of an old dependency stay in the target, so it needs a limit: a cold
+    # target takes 6 GB.
+    - name: Provision a machine of GitHub's
+      if: runner.environment == 'github-hosted' && inputs.save != 'true'
+      shell: bash
+      env:
+        CHECK: ${{ inputs.check }}
+        MACHINE_KEPT: ${{ steps.machine.outputs.cache-hit }}
+      run: |
+        scripts/ci/trim_ci_target.sh target 3650 10000
+        scripts/ci/content_times.py target/content-times
+        scripts/ci/provision_hosted.sh "$CHECK"
+        echo "CHECKS_MACHINE_KEPT=$MACHINE_KEPT" >> "$GITHUB_ENV"
+
+    - name: Keep the packages and the tools
+      if: runner.environment == 'github-hosted' && inputs.save == 'true' && env.CHECKS_MACHINE_KEPT != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/checks-machine
+        key: ${{ steps.cache.outputs.machine }}
+
+    - name: Keep the target
+      if: runner.environment == 'github-hosted' && inputs.save == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.paths }}
+        key: ${{ steps.cache.outputs.target }}${{ github.run_id }}-${{ github.run_attempt }}

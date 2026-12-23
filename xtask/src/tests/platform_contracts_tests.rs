@@ -85,8 +85,8 @@ const EDITS: [(&str, &str, &str, &str, &str); 35] = [
     (
         ".github/workflows/rust.yml",
         "  lint:",
-        "runs-on: [self-hosted, Linux, cranpose-linux]",
-        "runs-on: [self-hosted, macOS, ARM64, cranpose-mac]",
+        "'[\"ubuntu-26.04\"]'",
+        "'[\"macos-15\"]'",
         "rust.yml: lint must ask for Linux",
     ),
     (
