@@ -133,9 +133,10 @@ readonly PHASED_ROWS=" patchwork-t17 gauntlet-t16 gauntlet-t12 gauntlet-t12-a11y
 # build run at a time, and the measured bases. STEADY_LEDGER_SHARED moves
 # them, on the host of --host too, under the same path below the home
 # directory: a second directory gives a host a second build slot, with bases
-# of its own. FORMAT names the rows that this script writes; a new one
-# measures a kept base again.
-readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
+# of its own. A job of CI has such a directory: the nightly's ledger waited 44
+# of its 125 minutes for the workers' builds. FORMAT names the rows that this
+# script writes; a new one measures a kept base again.
+readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath${GITHUB_ACTIONS:+/ci}}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
@@ -292,7 +293,8 @@ rows_of() {
 }
 
 # Runs a command that makes a fat LTO build, one at a time on the host, under
-# SHARED/fatlto.lock. Takes the host shared lock before fatlto.lock so this
+# SHARED/fatlto.lock. CI's slot adds one build beside the workers': the build of
+# the bench app peaked at 3.9 GB with its swap, on a host with 62 GB. Takes the host shared lock before fatlto.lock so this
 # script never inverts the lock order of CI jobs that already hold the host
 # shared lock when they invoke steady_ledger.sh (which otherwise deadlocks
 # beside a queued --exclusive turnstile waiter). flock closes the lock in the
