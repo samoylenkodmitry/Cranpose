@@ -17,13 +17,11 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{Brush, Color, CornerRadii};
 
 use super::{
-    alert_dialog::{card_material, modal_dim},
+    alert_dialog::modal_dim,
+    glass_surface::menu_material,
     sheet_state::{LiquidSheetState, MAX_WIDTH, Sheet, SheetConnection, SheetWindow},
 };
-use crate::{
-    material::{LiquidModifierExt, LiquidShape},
-    theme::liquid_colors,
-};
+use crate::{material::LiquidModifierExt, theme::liquid_colors};
 
 // The corners at the sheet's full size, 37 points on a floating one.
 const CORNER_RADIUS: f32 = 38.5;
@@ -174,8 +172,7 @@ fn sheet_surface(sheet: &Rc<Sheet>) -> Modifier {
     let glass = if attached.get() {
         Modifier::empty()
     } else {
-        Modifier::empty()
-            .glass_effect(card_material(&colors).shape(LiquidShape::RoundedRect(CORNER_RADIUS)))
+        Modifier::empty().glass_effect(menu_material(colors.label, CORNER_RADIUS))
     };
     let (face, sheet) = (colors.surface, Rc::clone(sheet));
     glass.draw_behind(move |scope| {
