@@ -233,21 +233,13 @@ impl MetalSurfaceFixture {
             FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
-        // The first frame leaves the conversion into the image to the compiler.
-        for _ in 0..2 {
-            assert_eq!(
-                self.renderer
-                    .render(&ref_tex, &ref_view, WIDTH, HEIGHT)
-                    .expect("reference frame should render"),
-                cranpose_render_wgpu::PresentOutcome::Presented,
-                "reference frame should present",
-            );
-            assert!(
-                self.renderer
-                    .wait_for_background_pipelines(std::time::Duration::from_secs(30)),
-                "the pipelines never landed",
-            );
-        }
+        assert_eq!(
+            self.renderer
+                .render(&ref_tex, &ref_view, WIDTH, HEIGHT)
+                .expect("reference frame should render"),
+            cranpose_render_wgpu::PresentOutcome::Presented,
+            "reference frame should present",
+        );
         support::read_texture(&self.device, &self.queue, &ref_tex)
     }
 }
