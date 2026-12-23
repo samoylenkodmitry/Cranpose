@@ -3,7 +3,10 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use super::{GpuRenderer, OutputMode, frame_root::FrameRoot};
+use super::{
+    GpuRenderer, OutputMode,
+    frame_root::{FrameRoot, IntoImage},
+};
 use crate::{
     frame::{
         ClearedImages, Damage, DamageRects, DamageRectsPool, FrameDamages, FrameWindow, Held,
@@ -454,7 +457,7 @@ impl GpuRenderer {
             }
             FrameRoot::Composition {
                 composition,
-                cleared: Some(cleared),
+                into_image: IntoImage::CopiedIntoCleared(cleared),
             } => {
                 let damage = self.damage.cleared.copied_damage(
                     &self.damage.frame_damages,

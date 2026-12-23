@@ -27,13 +27,26 @@ pub(super) enum FrameRoot {
         image: Rc<OffscreenTarget>,
         keep: Option<CompositionTarget>,
     },
-    // Into the composition target, which is copied whole into an image
-    // that comes `cleared`, and otherwise drawn into the image by the
-    // output conversion.
+    // Into the composition target, which then goes into the image.
     Composition {
         composition: CompositionTarget,
-        cleared: Option<Rc<OffscreenTarget>>,
+        into_image: IntoImage,
     },
+}
+
+// How the composition target goes into the presentable image.
+pub(super) enum IntoImage {
+    // The output conversion draws it.
+    Converted,
+    // A whole copy into an image that comes cleared, whose frame the target
+    // keeps.
+    CopiedIntoCleared(Rc<OffscreenTarget>),
+    // A whole copy, which gives the conversion's bytes, while the conversion
+    // compiles.
+    Copied(Rc<OffscreenTarget>),
+    // Not at all: the conversion compiles and the image takes no copy, so it
+    // shows the window's background as it did before the first frame.
+    Background,
 }
 
 // What goes into the presentable image or out of it once the frame is
@@ -42,6 +55,12 @@ pub(super) enum FrameRoot {
 pub(super) enum OutputStep<'a> {
     // Nothing: the frame rendered into the presentable image.
     None,
+    // The window's background in the view, for a frame that waits for the
+    // output conversion to land.
+    Background {
+        view: &'a wgpu::TextureView,
+        color: wgpu::Color,
+    },
     // The output conversion of `mode` into the view, from the bind group.
     Convert {
         view: &'a wgpu::TextureView,
@@ -69,6 +88,7 @@ impl FrameRoot {
         &'a self,
         output_view: Option<&'a wgpu::TextureView>,
         screenshot_bind_group: Option<&'a wgpu::BindGroup>,
+        background: wgpu::Color,
     ) -> OutputStep<'a> {
         match self {
             Self::Surface { keep: None, .. } => OutputStep::None,
@@ -81,14 +101,21 @@ impl FrameRoot {
             },
             Self::Composition {
                 composition,
-                cleared: Some(image),
+                into_image: IntoImage::CopiedIntoCleared(image) | IntoImage::Copied(image),
             } => OutputStep::Copy {
                 from: &composition.target,
                 to: image,
             },
             Self::Composition {
+                into_image: IntoImage::Background,
+                ..
+            } => output_view.map_or(OutputStep::None, |view| OutputStep::Background {
+                view,
+                color: background,
+            }),
+            Self::Composition {
                 composition,
-                cleared: None,
+                into_image: IntoImage::Converted,
             } => output_view.map_or(OutputStep::None, |view| match screenshot_bind_group {
                 Some(bind_group) => OutputStep::Convert {
                     view,
@@ -140,9 +167,20 @@ fn surface_is_direct_root(
     reads_page: bool,
 ) -> bool {
     let usage = texture.usage();
-    texture.format().remove_srgb_suffix() == composition_format
+    copy_is_conversion(texture, composition_format, viewport)
         && usage.contains(DIRECT_SURFACE_ROOT_USAGES)
         && (!reads_page || usage.contains(wgpu::TextureUsages::TEXTURE_BINDING))
+}
+
+// Whether a copy of the composition target into the presentable image gives
+// the bytes of the 8-bit output conversion.
+fn copy_is_conversion(
+    texture: &wgpu::Texture,
+    composition_format: wgpu::TextureFormat,
+    viewport: (u32, u32),
+) -> bool {
+    texture.format().remove_srgb_suffix() == composition_format
+        && texture.usage().contains(wgpu::TextureUsages::COPY_DST)
         && (texture.width(), texture.height()) == viewport
 }
 
@@ -181,7 +219,7 @@ impl GpuRenderer {
                 if self.copy_serves(output.image) {
                     return FrameRoot::Composition {
                         composition: self.take_composition_target(viewport.0, viewport.1),
-                        cleared: Some(image),
+                        into_image: IntoImage::CopiedIntoCleared(image),
                     };
                 }
                 // Every image of the swapchain holds a frame it follows:
@@ -193,8 +231,44 @@ impl GpuRenderer {
             return FrameRoot::Surface { image, keep: None };
         }
         FrameRoot::Composition {
+            into_image: self.pick_into_image(output, viewport),
             composition: self.take_composition_target(viewport.0.max(1), viewport.1.max(1)),
-            cleared: None,
+        }
+    }
+
+    // How the composition target goes into the image of `output`, whose frame
+    // never waits for the output conversion to compile.
+    fn pick_into_image(&self, output: FrameOutput<'_>, viewport: (u32, u32)) -> IntoImage {
+        let (OutputMode::Display, Some(view), Some(texture)) =
+            (output.mode, output.view, output.texture)
+        else {
+            return IntoImage::Converted;
+        };
+        if self
+            .output_converter
+            .ready(&self.pipelines.recorder, &self.pipelines.compiler)
+        {
+            return IntoImage::Converted;
+        }
+        if copy_is_conversion(texture, self.pipelines.composition_format, viewport) {
+            return IntoImage::Copied(Rc::new(OffscreenTarget::from_surface(
+                texture.clone(),
+                view.clone(),
+            )));
+        }
+        IntoImage::Background
+    }
+
+    // Builds the output conversion ahead of the first frame for a surface
+    // whose every frame goes through it: a GL window's buffer takes no copy,
+    // and another format than the composition's is never a frame's root.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn queue_output_conversion(&self) {
+        if self.pipelines.adapter_backend == wgpu::Backend::Gl
+            || self.output_converter.format().remove_srgb_suffix()
+                != self.pipelines.composition_format
+        {
+            self.output_converter.queue(&self.pipelines.compiler);
         }
     }
 

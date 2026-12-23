@@ -178,6 +178,8 @@ pub(crate) enum PendingKind {
     Glyph,
     Image,
     RRectShadow,
+    // The conversion of the whole frame into its image.
+    Output,
     Other,
 }
 
@@ -316,6 +318,17 @@ impl PendingPipeline {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn hides_frame(&self) -> bool {
+        matches!(
+            self,
+            Self::Pipeline {
+                kind: PendingKind::Output,
+                ..
+            }
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn is_deferred_fill(&self) -> bool {
         matches!(self, Self::DeferredFill(_))
     }
@@ -356,7 +369,7 @@ impl PendingPipeline {
             // Large glyphs that miss the glyph atlas draw through image quads.
             PendingKind::Image => !scene.images().is_empty() || !scene.texts().is_empty(),
             PendingKind::RRectShadow => !scene.rrect_shadows().is_empty(),
-            PendingKind::Other => true,
+            PendingKind::Output | PendingKind::Other => true,
         }
     }
 }

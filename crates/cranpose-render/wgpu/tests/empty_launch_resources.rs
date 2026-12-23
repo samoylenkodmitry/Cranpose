@@ -986,6 +986,12 @@ fn an_idle_compiler_lets_go_after_frames_with_no_compile_and_never_after_time_al
         wgpu::TextureFormat::Bgra8UnormSrgb,
         wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
+    assert_eq!(
+        renderer.render_into(&texture, &view),
+        Ok(cranpose_render_wgpu::PresentOutcome::Presented),
+        "the first frame into this texture asks for its output conversion"
+    );
+    assert!(renderer.wait_for_background_pipelines(std::time::Duration::from_secs(30)));
     for _ in 0..RELEASE_AFTER_IDLE_FRAMES {
         assert_eq!(
             renderer.render_into(&texture, &view),

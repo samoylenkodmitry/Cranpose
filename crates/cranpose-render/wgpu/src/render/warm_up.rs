@@ -200,6 +200,9 @@ impl GpuRenderer {
                 &|| Box::new(self.pipelines.rrect_shadow_pipeline_job(depth)),
             );
         }
+        visit(PassDepth::Off, self.output_converter.pipeline(), &|| {
+            Box::new(self.output_converter.job())
+        });
         self.for_each_scene_pipeline(visit);
         self.effect_renderer.for_each_fixed(&self.device, visit);
     }
@@ -589,6 +592,7 @@ impl GpuRenderer {
         self.pipelines
             .recorder
             .note_previous_records(!records.is_empty());
+        self.queue_output_conversion();
         self.warm_first_screen(records, first_screen_pipelines);
         self.warm_requested_shaders();
         drop(setup_guard);

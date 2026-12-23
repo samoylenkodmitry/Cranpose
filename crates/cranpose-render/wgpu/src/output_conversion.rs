@@ -1,21 +1,32 @@
+use std::sync::Arc;
+
 use crate::{
-    frame_graph::FrameCommandRecorder, lazy_resource::LazyGpuResource,
-    pipeline_recorder::PipelineRecorder, shared_shader::SharedShader,
+    fixed_pipeline::FixedPipeline,
+    frame_graph::FrameCommandRecorder,
+    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
+    pipeline_recorder::PipelineRecorder,
+    shader_cache::PipelineCacheTarget,
+    shared_shader::SharedShader,
 };
 
+const LABEL: &str = "output/conversion";
+
 pub(crate) struct OutputConverter {
+    device: Arc<wgpu::Device>,
+    backend: wgpu::Backend,
+    cache: Option<wgpu::PipelineCache>,
     bind_group_layout: wgpu::BindGroupLayout,
-    pipeline: LazyGpuResource<wgpu::RenderPipeline>,
+    pipeline: FixedPipeline,
     shader: SharedShader,
     format: wgpu::TextureFormat,
 }
 
 impl OutputConverter {
     pub(crate) fn new(
-        device: &wgpu::Device,
+        device: &Arc<wgpu::Device>,
         backend: wgpu::Backend,
+        cache: &PipelineCacheTarget,
         format: wgpu::TextureFormat,
-        pipeline: LazyGpuResource<wgpu::RenderPipeline>,
     ) -> Self {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Output Conversion Bind Group Layout"),
@@ -38,55 +49,89 @@ impl OutputConverter {
             &[Some(&bind_group_layout)],
         );
         Self {
+            device: Arc::clone(device),
+            backend,
+            cache: cache.cache.clone(),
             bind_group_layout,
-            pipeline,
+            pipeline: cache.fixed_pipeline(format, LABEL),
             shader,
             format,
         }
     }
 
-    fn pipeline(
-        &self,
-        device: &wgpu::Device,
-        backend: wgpu::Backend,
-        recorder: &PipelineRecorder,
-    ) -> &wgpu::RenderPipeline {
-        self.pipeline.for_draw(recorder, backend, || {
-            let stages = self.shader.stages(("vs_main", "fs_main"), &[]);
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Output Conversion Pipeline"),
-                layout: Some(self.shader.layout()),
-                vertex: wgpu::VertexState {
-                    module: &stages.vertex,
-                    entry_point: Some(stages.vertex_entry.as_ref()),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &stages.fragment,
-                    entry_point: Some(stages.fragment_entry.as_ref()),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: self.format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+    pub(crate) fn pipeline(&self) -> &FixedPipeline {
+        &self.pipeline
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    // Whether the conversion can draw in this frame. Its build goes ahead of
+    // every other one until then, because the frame shows nothing without it.
+    pub(crate) fn ready(&self, recorder: &PipelineRecorder, compiler: &PipelineCompiler) -> bool {
+        self.pipeline
+            .when_ready_on_lane(
+                recorder,
+                compiler,
+                CompileLane::StandIn,
+                self.backend,
+                || self.job(),
+            )
+            .is_some()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn queue(&self, compiler: &PipelineCompiler) {
+        self.pipeline
+            .queue(compiler, CompileLane::StandIn, self.backend, self.job());
+    }
+
+    pub(crate) fn for_frame(&self, recorder: &PipelineRecorder) -> &wgpu::RenderPipeline {
+        self.pipeline
+            .for_draw(recorder, self.backend, || self.job()())
+    }
+
+    // The pipeline for a capture, which no launch builds ahead for.
+    pub(crate) fn for_capture(&self, recorder: &PipelineRecorder) -> &wgpu::RenderPipeline {
+        self.pipeline.build_ahead(recorder, self.backend, || {
+            crate::render::build_for_capture(self.job())
         })
     }
 
-    pub(crate) fn bind_group(
-        &self,
-        device: &wgpu::Device,
-        source: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+    pub(crate) fn job(&self) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+        let device = Arc::clone(&self.device);
+        let cache = self.cache.clone();
+        let shader = self.shader.clone();
+        let format = self.format;
+        move || {
+            let stages = shader.stages(("vs_main", "fs_main"), &[]);
+            crate::render::create_render_pipeline_logged(
+                &device,
+                cache.as_ref(),
+                LABEL,
+                wgpu::RenderPipelineDescriptor {
+                    label: Some("Output Conversion Pipeline"),
+                    layout: Some(shader.layout()),
+                    vertex: stages.vertex_state(&[]),
+                    fragment: Some(stages.fragment_state(&[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })])),
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                },
+            )
+        }
+    }
+
+    pub(crate) fn bind_group(&self, source: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Output Conversion Bind Group"),
             layout: &self.bind_group_layout,
             entries: &[wgpu::BindGroupEntry {
@@ -95,23 +140,20 @@ impl OutputConverter {
             }],
         })
     }
+}
 
-    pub(crate) fn encode<C: FrameCommandRecorder>(
-        &self,
-        device: &wgpu::Device,
-        recorder: &mut C,
-        destination: &wgpu::TextureView,
-        bind_group: &wgpu::BindGroup,
-        backend: wgpu::Backend,
-        pipeline_recorder: &PipelineRecorder,
-    ) {
-        let mut pass = recorder.begin_color_pass(
-            "Output Conversion Pass",
-            destination,
-            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        );
-        pass.set_pipeline(self.pipeline(device, backend, pipeline_recorder));
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.draw(0..3, 0..1);
-    }
+pub(crate) fn encode_conversion<C: FrameCommandRecorder>(
+    recorder: &mut C,
+    destination: &wgpu::TextureView,
+    bind_group: &wgpu::BindGroup,
+    pipeline: &wgpu::RenderPipeline,
+) {
+    let mut pass = recorder.begin_color_pass(
+        "Output Conversion Pass",
+        destination,
+        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+    );
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, bind_group, &[]);
+    pass.draw(0..3, 0..1);
 }

@@ -209,19 +209,6 @@ impl PipelineCacheTarget {
         }
     }
 
-    pub(crate) fn output_converter(
-        &self,
-        device: &wgpu::Device,
-        backend: wgpu::Backend,
-        format: wgpu::TextureFormat,
-    ) -> crate::output_conversion::OutputConverter {
-        #[cfg(not(target_arch = "wasm32"))]
-        let pipeline = self.device_pipelines.output_converter(format);
-        #[cfg(target_arch = "wasm32")]
-        let pipeline = LazyGpuResource::new("output-conversion");
-        crate::output_conversion::OutputConverter::new(device, backend, format, pipeline)
-    }
-
     pub(crate) fn shape_factory(
         &self,
         device: &Arc<wgpu::Device>,

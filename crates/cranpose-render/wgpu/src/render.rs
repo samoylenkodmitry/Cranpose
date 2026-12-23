@@ -504,9 +504,9 @@ impl GpuRenderer {
             adapter_backend,
             recorder.clone(),
         );
-        let output_converter = cache.output_converter(&device, adapter_backend, display_format);
-        let screenshot_converter =
-            cache.output_converter(&device, adapter_backend, wgpu::TextureFormat::Rgba8Unorm);
+        let [output_converter, screenshot_converter] =
+            [display_format, wgpu::TextureFormat::Rgba8Unorm]
+                .map(|format| OutputConverter::new(&device, adapter_backend, &cache, format));
         let effects_elapsed = effects_started.elapsed();
         let shape_shader = shape_pipeline::shape_shader(
             &device,
@@ -766,7 +766,7 @@ impl GpuRenderer {
             width,
             height,
         ));
-        let output_bind_group = self.output_converter.bind_group(&self.device, &target.view);
+        let output_bind_group = self.output_converter.bind_group(&target.view);
         CompositionTarget {
             target,
             output_bind_group,
@@ -845,12 +845,14 @@ impl GpuRenderer {
         let scope = crate::retained_pass::FrameScope::of(repaint);
         let root = frame_root.target();
         let screenshot_bind_group = output_view.and_then(|_| {
-            matches!(output_mode, OutputMode::Screenshot).then(|| {
-                self.screenshot_converter
-                    .bind_group(&self.device, &root.view)
-            })
+            matches!(output_mode, OutputMode::Screenshot)
+                .then(|| self.screenshot_converter.bind_group(&root.view))
         });
-        let output = frame_root.output(output_view, screenshot_bind_group.as_ref());
+        let output = frame_root.output(
+            output_view,
+            screenshot_bind_group.as_ref(),
+            packet.clear_color(),
+        );
         let graph_target = frame_uploads::GraphTarget {
             root,
             output,
@@ -1014,6 +1016,9 @@ impl GpuRenderer {
             Some("Screenshot Output Texture"),
         );
         let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // Ahead of the frame: a capture waits for its pixels anyway.
+        self.screenshot_converter
+            .for_capture(&self.pipelines.recorder);
         let output = FrameOutput {
             mode: OutputMode::Screenshot,
             view: Some(&output_view),
@@ -1771,7 +1776,9 @@ pub(crate) use glyph_draws::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pipeline_builds::mark_thread_off_frame;
-pub(crate) use pipeline_builds::{build_pipeline_logged, create_render_pipeline_logged};
+pub(crate) use pipeline_builds::{
+    build_for_capture, build_pipeline_logged, create_render_pipeline_logged,
+};
 pub use pipeline_builds::{pipelines_created, pipelines_created_off_frame};
 pub(crate) use stage_telemetry::{
     instant_ms, should_log_wgpu_render_stage, timed_stage_ms, timed_stage_start,

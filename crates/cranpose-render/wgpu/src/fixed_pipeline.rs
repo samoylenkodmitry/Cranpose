@@ -328,9 +328,9 @@ impl FixedPipeline {
         &self,
         recorder: &PipelineRecorder,
         backend: wgpu::Backend,
-        create: FixedPipelineJob,
-    ) {
-        self.resource.for_draw(recorder, backend, create);
+        create: impl FnOnce() -> wgpu::RenderPipeline,
+    ) -> &wgpu::RenderPipeline {
+        self.resource.for_draw(recorder, backend, create)
     }
 }
 
