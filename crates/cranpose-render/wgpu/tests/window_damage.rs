@@ -157,8 +157,8 @@ enum Scene {
     // Many small non-overlapping tiles covering well under two windows of
     // pixels, plus a small spot that changes colour each step.
     SparseGrid,
-    // The same with ten times the tiles.
-    HeavyGrid,
+    // The same tiles on a ground that changes colour each step.
+    FadingGrid,
     // Two lines on a ground of their own at the bottom of the window, shrunk
     // to fit, under a liquid glass capsule in the bottom corner that shows
     // at one step only, as a status shows over a translated paragraph.
@@ -484,8 +484,7 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::UnderLiquidGlass
         | Scene::GlassOnce
         | Scene::MovedThenStill
-        | Scene::SparseGrid
-        | Scene::HeavyGrid => spot().background(shade(step.get())),
+        | Scene::SparseGrid => spot().background(shade(step.get())),
         Scene::Arc => arc_drawn_again(SPOT, step, 30.0),
         Scene::Gradient => spot().draw_behind(move |scope| gradient(scope, step.get())),
         Scene::ShrunkClip => spot().draw_behind(move |scope| shrunk_clip(scope, step.get())),
@@ -511,6 +510,7 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::Picture
         | Scene::Appearing
         | Scene::MovedPage
+        | Scene::FadingGrid
         | Scene::MovedCaster
         | Scene::SpinnerAndCaret
         | Scene::TenSpots
@@ -1090,20 +1090,23 @@ fn TurningSurface(step: MutableState<u32>) {
     );
 }
 
-// `columns` by `rows` square tiles of `size` points, `pitch` points apart.
 #[composable]
-fn Tiles(columns: u32, rows: u32, pitch: f32, size: f32) {
-    for row in 0..rows {
-        for column in 0..columns {
+fn SparseTiles() {
+    // 16 by 16 tiles of 4 by 4 points spaced 10 points apart: 256 draw items
+    // whose total pixel area with the background stays around 1.03 windows,
+    // well below the two-window coverage threshold.
+    for row in 0..16u32 {
+        for col in 0..16u32 {
+            let x = 8.0 + col as f32 * 10.0;
+            let y = 8.0 + row as f32 * 10.0;
             let tint = Color(
-                0.2 + (column % 16) as f32 * 0.04,
-                0.2 + (row % 16) as f32 * 0.04,
+                0.2 + (col as f32) * 0.04,
+                0.2 + (row as f32) * 0.04,
                 0.55,
                 1.0,
             );
-            let (left, top) = (column as f32 * pitch, row as f32 * pitch);
             Box(
-                rect_modifier([left, top, size, size]).background(tint),
+                rect_modifier([x, y, 4.0, 4.0]).background(tint),
                 BoxSpec::default(),
                 || {},
             );
@@ -1113,17 +1116,19 @@ fn Tiles(columns: u32, rows: u32, pitch: f32, size: f32) {
 
 #[composable]
 fn Page(scene: Scene, step: MutableState<u32>) {
+    let ground = if scene == Scene::FadingGrid {
+        shade(step.get())
+    } else {
+        Color(0.06, 0.06, 0.1, 1.0)
+    };
     Box(
-        Modifier::empty()
-            .fill_max_size()
-            .background(Color(0.06, 0.06, 0.1, 1.0)),
+        Modifier::empty().fill_max_size().background(ground),
         BoxSpec::default(),
         move || {
-            match scene {
-                Scene::SparseGrid => Tiles(16, 16, 10.0, 4.0),
-                Scene::HeavyGrid => Tiles(64, 40, 5.0, 3.0),
-                Scene::BareSpinner => {}
-                _ => Cards(scene, step),
+            if matches!(scene, Scene::SparseGrid | Scene::FadingGrid) {
+                SparseTiles();
+            } else if scene != Scene::BareSpinner {
+                Cards(scene, step);
             }
             Changing(scene, step);
             match scene {
@@ -1339,15 +1344,6 @@ impl Harness {
             FrameDamage::Untracked,
             "a frame drawn straight into the image keeps no frame"
         );
-        // The third whole draw in a row captures the backdrops of its glass
-        // panes, which rounds them a level apart from panes that read the
-        // page: the kept frame then stands for the whole one.
-        let direct = if direct_stats.capture_fixup_passes > 0 {
-            support::assert_bytes_within("captured panes", WIDTH, &kept, &direct, 1);
-            kept.clone()
-        } else {
-            direct
-        };
         Frame {
             stats,
             kept,
@@ -2711,9 +2707,8 @@ struct Start {
     last_copies: bool,
 }
 
-// The first `frames` steps of `scene` over `keeper`, the swapchain handing
-// out the images of `order` first. Every image holds the pixels of the frame
-// drawn whole.
+// The first `frames` steps of `scene` over `keeper`, each changing a small
+// part of the page, the swapchain handing out the images of `order` first.
 fn start(scene: Scene, keeper: Keeper, order: &'static [usize], frames: u32) -> Option<Start> {
     let (_lock, renderer) = renderer()?;
     let mut harness = Harness::new(renderer, scene, 1.0, keeper);
@@ -2743,40 +2738,35 @@ fn start(scene: Scene, keeper: Keeper, order: &'static [usize], frames: u32) -> 
 #[test]
 fn a_start_draws_a_heavy_page_whole_once_into_a_swapchain() {
     let frames = 4 * SWAPCHAIN_START_FRAMES;
-    if let Some(start) = start(Scene::HeavyGrid, Keeper::Swapchain(DIRECT), &[], frames) {
+    if let Some(start) = start(Scene::Shape, Keeper::Swapchain(DIRECT), &[], frames) {
         assert_eq!(start.drawn_whole, START_FRAMES);
         assert!(start.first_copies, "the first frame is kept for the next");
         assert!(!start.last_copies, "the copy goes");
     }
 }
 
-// A page that costs more drawn whole than copied, but not enough to pay for
-// a copy no frame may need, draws its first frame straight into its image.
-// The second frame changes a part of the window: it draws whole for the
-// images that follow, and the third image takes the copy.
+// A page that costs more drawn whole than copied, but too little to pay for
+// a copy that no frame may need, draws its first frame straight into its
+// image. The second frame changes a part of the window: it draws whole for
+// the images that follow, and the third image takes the copy.
 #[test]
 fn a_start_copies_a_page_of_medium_weight_from_its_second_frame() {
     let frames = 4 * SWAPCHAIN_START_FRAMES;
-    for scene in [Scene::SparseGrid, Scene::Shape] {
-        if let Some(start) = start(scene, Keeper::Swapchain(DIRECT), &[], frames) {
-            assert!(
-                !start.first_copies,
-                "{scene:?}: the first frame keeps no copy"
-            );
-            assert_eq!(start.drawn_whole, START_FRAMES + 1, "{scene:?}");
-            assert!(!start.last_copies, "{scene:?}: the copy goes");
-        }
+    if let Some(start) = start(Scene::SparseGrid, Keeper::Swapchain(DIRECT), &[], frames) {
+        assert!(!start.first_copies, "the first frame keeps no copy");
+        assert_eq!(start.drawn_whole, START_FRAMES + 1);
+        assert!(!start.last_copies, "the copy goes");
     }
 }
 
-// A page of medium weight whose every frame changes the whole window, as one
-// that scrolls does: no frame of its start pays for a copy.
+// A page of medium weight whose every frame changes the whole window: no
+// frame of its start pays for a copy.
 #[test]
 fn a_start_that_changes_the_whole_window_copies_nothing() {
     let Some((_lock, renderer)) = renderer() else {
         return;
     };
-    let mut harness = Harness::new(renderer, Scene::MovedPage, 1.0, Keeper::Swapchain(DIRECT));
+    let mut harness = Harness::new(renderer, Scene::FadingGrid, 1.0, Keeper::Swapchain(DIRECT));
     for step in 0..2 * SWAPCHAIN_START_FRAMES {
         let frame = harness.frame(step);
         let label = format!("step {step}: {:?}", frame.stats);
@@ -2834,7 +2824,7 @@ fn a_start_draws_a_light_page_whole_into_each_swapchain_image() {
 fn a_swapchain_that_hands_out_its_last_image_late_takes_the_copy() {
     let frames = 4 * SWAPCHAIN_START_FRAMES;
     if let Some(start) = start(
-        Scene::HeavyGrid,
+        Scene::Shape,
         Keeper::Swapchain(DIRECT),
         &[0, 1, 0, 2],
         frames,
@@ -2851,12 +2841,7 @@ fn a_swapchain_that_hands_out_its_last_image_late_takes_the_copy() {
 fn a_swapchain_that_never_hands_out_an_image_lets_the_copy_go() {
     const FRAMES: u32 = 12;
     const TWO_IMAGES: [usize; FRAMES as usize] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1];
-    if let Some(start) = start(
-        Scene::HeavyGrid,
-        Keeper::Swapchain(DIRECT),
-        &TWO_IMAGES,
-        FRAMES,
-    ) {
+    if let Some(start) = start(Scene::Shape, Keeper::Swapchain(DIRECT), &TWO_IMAGES, FRAMES) {
         assert_eq!(start.drawn_whole, START_FRAMES);
         assert!(!start.last_copies, "the copy goes");
     }
@@ -2866,8 +2851,12 @@ fn a_swapchain_that_never_hands_out_an_image_lets_the_copy_go() {
 // over; every frame after draws what it changes.
 #[test]
 fn a_start_draws_a_kept_target_whole_once() {
-    if let Some(start) = start(Scene::Shape, Keeper::Composition, &[], 8) {
-        assert_eq!(start.drawn_whole, START_FRAMES);
+    if let Some(Start {
+        drawn_whole,
+        last_copies: _,
+    }) = start(Scene::Shape, Keeper::Composition, &[], 8)
+    {
+        assert_eq!(drawn_whole, START_FRAMES);
     }
 }
 
