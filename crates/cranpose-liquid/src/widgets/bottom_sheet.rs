@@ -195,7 +195,10 @@ fn sheet_surface(sheet: &Rc<Sheet>) -> Modifier {
 // The strip above the content, with the grabber when `shown`.
 #[composable]
 fn Grabber(shown: bool) {
-    let color = liquid_colors().tertiary_label;
+    let colors = liquid_colors();
+    let color = colors
+        .label
+        .with_alpha(if colors.is_dark { 0.31 } else { 0.27 });
     Box(
         Modifier::empty()
             .padding_vertical(HANDLE_PADDING)
