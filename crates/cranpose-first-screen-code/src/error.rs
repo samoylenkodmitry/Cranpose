@@ -3,9 +3,11 @@ use wasmparser::BinaryReaderError;
 /// Why a module stays as it is.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// The offsets in a module's debug sections would no longer fit its code.
-    #[error("the module holds debug sections")]
-    DebugSections,
+    /// The module holds a section, named here, with offsets into its code,
+    /// such as the lines for a debugger or the hints for its branches. They
+    /// would no longer fit the code.
+    #[error("its section {0} holds offsets into the code")]
+    CodeOffsets(String),
     /// The marks were not recorded on this module.
     #[error("the marks belong to another module")]
     OtherModule,

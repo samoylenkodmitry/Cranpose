@@ -72,7 +72,7 @@ fn move_unrun(module: &str, marks: &str) -> Done {
             );
             Ok(())
         }
-        Err(error @ (Error::DebugSections | Error::OtherModule)) => {
+        Err(error @ (Error::CodeOffsets(_) | Error::OtherModule)) => {
             println!("{module} stays as it is: {error}");
             Ok(())
         }
