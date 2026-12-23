@@ -16,7 +16,7 @@
 "clippy::needless_pass_by_value" = 152
 "clippy::ref_option" = 16
 "clippy::significant_drop_tightening" = 192
-"clippy::string_slice" = 219
+"clippy::string_slice" = 218
 "clippy::too_many_lines" = 81
 "clippy::trivially_copy_pass_by_ref" = 28
 "clippy::unused_result_ok" = 31
