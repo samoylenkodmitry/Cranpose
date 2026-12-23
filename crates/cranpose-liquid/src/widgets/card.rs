@@ -6,7 +6,7 @@ use cranpose_macros::composable;
 use cranpose_ui::{
     Indication, LayoutModifierMeasureResult, Modifier, Size, rememberMutableInteractionSource,
     text::{SpanStyle, TextStyle},
-    widgets::{Box, BoxSpec, Column, ColumnSpec, Text},
+    widgets::{Box, BoxSpec, Column, ColumnSpec, Text, local_popup_viewport},
 };
 use cranpose_ui_graphics::{Brush, CornerRadii, Rect};
 
@@ -28,27 +28,20 @@ const SEPARATOR_THICKNESS: f32 = 1.0;
 // the narrow ones and one 340 points wide the wide ones.
 const WIDE_ROW: f32 = 330.0;
 
-// The margins of a row, in points.
-struct RowMargins {
-    // Between each side of the row and its content, and between the leading
-    // side and the separator.
-    content: f32,
-    // Between the separator and the trailing side.
-    separator_end: f32,
+// The space between each side of a row and its content, and between the leading
+// side and the separator.
+fn content_margin(width: f32) -> f32 {
+    if width >= WIDE_ROW { 20.0 } else { 16.0 }
 }
 
-impl RowMargins {
-    fn of(width: f32, in_section: bool) -> Self {
-        let wide = width >= WIDE_ROW;
-        Self {
-            content: if wide { 20.0 } else { 16.0 },
-            separator_end: match (wide, in_section) {
-                (true, true) => 20.0,
-                (true, false) => 16.0,
-                (false, _) => 8.0,
-            },
-        }
+// The space between the separator and the trailing side. The separator of a
+// plain list keeps 8 points from that side and 16 from the window's, here
+// for a list in the middle of a window `window_width` wide.
+fn separator_end_margin(width: f32, in_section: bool, window_width: f32) -> f32 {
+    if in_section && width >= WIDE_ROW {
+        return 20.0;
     }
+    (16.0 - (window_width - width).max(0.0) * 0.5).max(8.0)
 }
 
 /// Theme-aware surface container using the current Liquid color roles.
@@ -166,6 +159,7 @@ pub fn LiquidListRow(
     let separator = spec.separator;
     let separator_color = colors.separator;
     let in_section = local_in_list_section().current();
+    let window = local_popup_viewport().current();
     let base = Modifier::empty()
         .fill_max_width()
         .press_interaction_source(interaction)
@@ -176,12 +170,13 @@ pub fn LiquidListRow(
             let size = scope.size();
             scope.draw_rect(Brush::solid(wash.get()));
             if separator {
-                let margins = RowMargins::of(size.width, in_section);
+                let start = content_margin(size.width);
+                let end = separator_end_margin(size.width, in_section, window.get().width);
                 scope.draw_rect_at(
                     Rect {
-                        x: margins.content,
+                        x: start,
                         y: size.height - SEPARATOR_THICKNESS,
-                        width: (size.width - margins.content - margins.separator_end).max(0.0),
+                        width: (size.width - start - end).max(0.0),
                         height: SEPARATOR_THICKNESS,
                     },
                     Brush::solid(separator_color),
@@ -196,7 +191,7 @@ pub fn LiquidListRow(
 // Lays the content of a row out between its margins, centred in its height.
 fn row_layout() -> Modifier {
     Modifier::empty().layout(|_, content, constraints| {
-        let margin = RowMargins::of(constraints.max_width, false).content;
+        let margin = content_margin(constraints.max_width);
         let placeable = content.measure(constraints.deflate(margin * 2.0, ROW_PADDING * 2.0));
         let (width, height) = constraints.constrain(
             placeable.width() + margin * 2.0,
