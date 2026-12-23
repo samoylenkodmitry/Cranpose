@@ -330,7 +330,11 @@ const OUTSIDE: Point = Point { x: 20.0, y: 80.0 };
 fn a_press_opens_the_menu_after_750_milliseconds() {
     let (mut robot, _) = tile(Layout::default());
     hold(&mut robot, 200.0, 400.0, 750);
-    assert_eq!(shown(&mut robot, "Copy"), 0, "700 ms are a press");
+    assert_eq!(
+        shown(&mut robot, "Copy"),
+        0,
+        "a shorter press opens nothing"
+    );
     robot.advance_time(50_000_000);
     robot.wait_for_motion();
     assert!(shown(&mut robot, "Copy") > 0, "750 ms open the menu");
@@ -384,20 +388,17 @@ fn a_lift_without_a_slide_runs_no_action_under_the_finger() {
         ..Layout::default()
     });
     hold_open(&mut robot);
-    let delete = middle(&mut robot, "Delete");
+    let share = middle(&mut robot, "Share");
     long_press(&mut robot, 20.0, 80.0);
     assert_eq!(
         shown(&mut robot, "Copy"),
         0,
         "a tap outside closes the menu"
     );
-    hold(&mut robot, delete.x, delete.y, 800);
+    hold(&mut robot, share.x, share.y, 800);
     robot.wait_for_motion();
-    let row = node(&mut robot, "Delete").target_bounds();
-    assert!(
-        row.contains(delete.x, delete.y),
-        "Delete is under the press"
-    );
+    let row = node(&mut robot, "Share").target_bounds();
+    assert!(row.contains(share.x, share.y), "Share is under the press");
     robot.mouse_up();
     robot.wait_for_motion();
     assert!(log.borrow().is_empty(), "no action ran");
