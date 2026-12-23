@@ -460,6 +460,22 @@ impl PipelineCompiler {
         self.landings.set(self.landings.get().wrapping_add(1));
     }
 
+    // Whether a frame has to leave some built pipeline out. Nearly every frame
+    // has none, so a draw asks this before it looks its own pipeline up.
+    #[inline]
+    pub(crate) fn holds_pipelines(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.workers
+                .as_ref()
+                .is_some_and(|workers| workers.pool.landing.holds_slots())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     pub(crate) fn holds_pipeline(&self, slot_addr: usize) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {

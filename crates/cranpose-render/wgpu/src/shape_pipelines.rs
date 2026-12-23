@@ -284,7 +284,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             }
             return true;
         }
-        if need.ready && (!self.checks_readiness || self.slots.refresh_ready(key, B::landed)) {
+        if need.ready
+            && (!self.checks_readiness || need.landed || self.slots.refresh_ready(key, B::landed))
+        {
             return false;
         }
         if self.draws_when_ready && self.slots.warm_on(key, CompileLane::WarmUp).is_some() {
@@ -450,6 +452,8 @@ impl PipelineDemand {
 pub(crate) struct Need {
     /// Its value is built.
     pub(crate) ready: bool,
+    /// A frame may draw with its value.
+    landed: bool,
     /// No draw needed the key before.
     pub(crate) first: bool,
 }
@@ -465,6 +469,7 @@ impl<T> Entry<T> {
     fn need(&mut self) -> Need {
         Need {
             ready: self.value.get().is_some(),
+            landed: self.ready,
             first: !std::mem::replace(&mut self.needed, true),
         }
     }
@@ -511,10 +516,11 @@ impl<B: KeyedBuild> Slots<B> {
     }
 
     fn holds_key(&self, key: ShapePipelineKey) -> bool {
-        self.entries.get(&key).is_some_and(|entry| {
-            self.compiler
-                .holds_pipeline(Arc::as_ptr(&entry.value) as usize)
-        })
+        self.compiler.holds_pipelines()
+            && self.entries.get(&key).is_some_and(|entry| {
+                self.compiler
+                    .holds_pipeline(Arc::as_ptr(&entry.value) as usize)
+            })
     }
 
     /// Records that a draw needs `key`.

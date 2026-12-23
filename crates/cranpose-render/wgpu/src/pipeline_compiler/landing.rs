@@ -125,6 +125,11 @@ impl Landing {
         self.hold_mode.load(Ordering::Acquire) == HOLD_EFFECTS
     }
 
+    #[inline]
+    pub(crate) fn holds_slots(&self) -> bool {
+        self.hold_mode.load(Ordering::Acquire) != HOLD_NONE
+    }
+
     pub(crate) fn holds_slot(&self, slot_addr: usize) -> bool {
         match self.hold_mode.load(Ordering::Acquire) {
             HOLD_NONE => false,
