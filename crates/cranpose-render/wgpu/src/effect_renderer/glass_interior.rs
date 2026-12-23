@@ -2,7 +2,9 @@
 // minimal face-tone fragment program and up to four edge strips shaded by the
 // full runtime shader.
 
-use cranpose_ui_graphics::{LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader, is_liquid_glass_shader};
+use cranpose_ui_graphics::{
+    GLASS_PANE_BLEND_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader, is_liquid_glass_shader,
+};
 
 use super::{BlurPipelines, ShaderEntry, fullscreen_pipeline_job};
 use crate::{
@@ -45,7 +47,6 @@ const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_ADAPTIVE_FROST_OFF",
     "GLASS_INK_OFF",
     "GLASS_SEPARATE_CONTENT_OFF",
-    "GLASS_PANE_OFF",
     "GLASS_INSET_SHADOW_OFF",
     "GLASS_PARTIAL_ACTIVITY_OFF",
     "GLASS_CAPSULE_SMOOTHING_OFF",
@@ -94,9 +95,35 @@ const REQUIRED_INACTIVE_MASK: u64 = {
     mask
 };
 
+// Whether the glass mixes a second blur of the content into its image.
+#[derive(Clone, Copy)]
+enum GlassInterior {
+    Plain,
+    Pane,
+}
+
+impl GlassInterior {
+    const ALL: [Self; 2] = [Self::Plain, Self::Pane];
+
+    fn of(padded: &[f32; RuntimeShader::MAX_UNIFORMS]) -> Self {
+        if padded[GLASS_PANE_BLEND_UNIFORM] > 0.0 {
+            Self::Pane
+        } else {
+            Self::Plain
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "effect/liquid-glass-interior",
+            Self::Pane => "effect/liquid-glass-interior-pane",
+        }
+    }
+}
+
 pub(super) struct GlassInteriorPipeline {
     shader: SharedShader,
-    pipeline: FixedPipeline,
+    pipelines: [FixedPipeline; GlassInterior::ALL.len()],
     compiler: PipelineCompiler,
     pipeline_cache: Option<wgpu::PipelineCache>,
     recorder: PipelineRecorder,
@@ -120,8 +147,9 @@ impl GlassInteriorPipeline {
         );
         Self {
             shader,
-            pipeline: pipeline_cache
-                .fixed_pipeline(blurs.surface_format, "effect/liquid-glass-interior"),
+            pipelines: GlassInterior::ALL.map(|interior| {
+                pipeline_cache.fixed_pipeline(blurs.surface_format, interior.label())
+            }),
             compiler: blurs.compiler.clone(),
             pipeline_cache: blurs.pipeline_cache.clone(),
             recorder: blurs.recorder.clone(),
@@ -146,20 +174,34 @@ impl GlassInteriorPipeline {
         if u64::from(visible.2).checked_mul(u64::from(visible.3))? < MIN_INTERIOR_PIXELS {
             return None;
         }
-        let pipeline = self.pipeline.when_ready(
+        let interior = GlassInterior::of(padded);
+        let pipeline = self.pipelines[interior as usize].when_ready(
             &self.recorder,
             &self.compiler,
             self.adapter_backend,
-            || self.pipeline_job(device),
+            || self.job(device, interior),
         )?;
         Some((pipeline.clone(), inner))
     }
 
-    pub(super) fn pipeline(&self) -> &FixedPipeline {
-        &self.pipeline
+    pub(super) fn pipelines(&self) -> impl Iterator<Item = &FixedPipeline> {
+        self.pipelines.iter()
     }
 
-    pub(super) fn pipeline_job(&self, device: &wgpu::Device) -> FixedPipelineJob {
+    // Each pipeline with the job that builds it.
+    pub(super) fn jobs<'a>(
+        &'a self,
+        device: &'a wgpu::Device,
+    ) -> impl Iterator<Item = (&'a FixedPipeline, impl Fn() -> FixedPipelineJob + 'a)> {
+        GlassInterior::ALL
+            .map(|interior| {
+                let pipeline = &self.pipelines[interior as usize];
+                (pipeline, move || self.job(device, interior))
+            })
+            .into_iter()
+    }
+
+    fn job(&self, device: &wgpu::Device, interior: GlassInterior) -> FixedPipelineJob {
         fullscreen_pipeline_job(
             device,
             self.pipeline_cache.as_ref(),
@@ -167,7 +209,10 @@ impl GlassInteriorPipeline {
             ShaderEntry {
                 shader: &self.shader,
                 entries: (FULLSCREEN_VS, "glass_interior_fs"),
-                constants: &[],
+                constants: &[(
+                    "INTERIOR_PANE",
+                    f64::from(matches!(interior, GlassInterior::Pane)),
+                )],
             },
             self.surface_format,
             (wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, None),

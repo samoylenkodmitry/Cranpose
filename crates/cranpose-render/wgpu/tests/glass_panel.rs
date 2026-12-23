@@ -6,8 +6,8 @@
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
 use cranpose_liquid::{
-    Glass, GlassTintAmount, LiquidModifierExt, LiquidShape, LiquidTheme, LiquidThemeSpec,
-    SchemeMode,
+    Glass, GlassFaceTone, GlassTintAmount, LiquidModifierExt, LiquidShape, LiquidTheme,
+    LiquidThemeSpec, SchemeMode,
 };
 use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot};
 use cranpose_ui_graphics::{Brush, Rect};
@@ -38,6 +38,13 @@ fn panel_glass(pane_blur_radius: f32) -> Glass {
         .surface_refraction(31.0)
         .refraction_depth_dp(15.5)
         .transmission_refraction(1.0)
+        .face_tone(GlassFaceTone {
+            black: 0.51,
+            white: 1.16,
+            saturation: 1.11,
+            max_luminance: 0.84,
+        })
+        .adaptive_frost(Color::BLACK, 0.0)
         .highlight(0.0)
         .shadow(false)
         .no_clip()
