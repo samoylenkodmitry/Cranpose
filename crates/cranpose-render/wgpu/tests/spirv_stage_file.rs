@@ -89,6 +89,11 @@ fn launch_until(scene: &LayerNode, before_exit: impl FnOnce()) -> Launch {
     let (folded, hits) = (shader_stages_folded(), spirv_cache_hits());
     let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
     let frame = support::capture_graph_settled(&mut renderer, scene, SIZE.0, SIZE.1);
+    // The builds that the launch before recorded go on behind a settled frame.
+    assert!(
+        renderer.wait_for_background_pipelines(Duration::from_secs(30)),
+        "the pipelines never landed"
+    );
     before_exit();
     drop(renderer);
     drop(device);
