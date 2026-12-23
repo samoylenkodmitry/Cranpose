@@ -196,8 +196,11 @@ class HostLockProcesses(unittest.TestCase):
         holders = name.replace(".slice", "first.slice")
         self.env.update(PATH=os.environ["PATH"], CRANPOSE_WORKER_SLICE=name)
         self.env.pop("XDG_RUNTIME_DIR")
+        # A runner that is a system service has no XDG_RUNTIME_DIR.
+        user_bus = dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}")
         for action in ("revert", "stop"):
-            self.addCleanup(subprocess.run, ["systemctl", "--user", action, name, holders], capture_output=True, check=False)
+            self.addCleanup(
+                subprocess.run, ["systemctl", "--user", action, name, holders], env=user_bus, capture_output=True, check=False)
         worker_env = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
         ci_env = dict(self.env, GITHUB_ACTIONS="true")
 
@@ -251,7 +254,7 @@ class HostLockProcesses(unittest.TestCase):
                 assert_holder_gets_the_larger_part(share)
                 # A checkout from before the holder's slice gives the others all.
                 subprocess.run(["systemctl", "--user", "set-property", "--runtime", name, f"CPUQuota={share // 1000}%"],
-                               check=True)
+                               env=user_bus, check=True)
                 assert_holder_gets_the_larger_part(share)
                 stop_job.touch()
                 self.assert_success(job)

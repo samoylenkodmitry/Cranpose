@@ -971,7 +971,7 @@ impl EffectRenderer {
     fn offset_pipeline(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
         self.offset_pipeline
             .for_draw(&self.recorder, self.adapter_backend, || {
-                self.offset_pipeline_job(device)()
+                self.offset_pipeline_job(device)
             })
     }
 

@@ -19,20 +19,21 @@ use cranpose_ui_graphics::{FxHasher, ImageBitmap, ImageSampling, Point, Rect};
 use super::{
     DrawSpace, FrameUploads, GlyphDrawCmd, GlyphExtent, GlyphInstances, GlyphQuads, GlyphRunBounds,
     GlyphRunQuads, GlyphSamplers, ImageBatch, ImageTextures, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
-    MAX_TEXT_GLYPH_MASK_CACHE_ITEMS, MAX_TEXT_IMAGE_CACHE_ITEMS, MIN_TEXT_GLYPH_RUN_CACHE_ITEMS,
     PassDepth, RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES,
     TEXT_GLYPH_RUN_IDLE_FRAMES, TextGlyphRunDraw, TextGlyphRunLookup, ViewportUniformParams,
     draw_rect_is_visible_in_viewport,
     glyph_atlas::{GlyphAtlasEntry, TextGlyphAtlas},
     glyph_cut_edges, log_text_atlas_fallback, sampling_under,
     text_glyph_cache::{
-        CachedEmit, CachedGpuTextGlyphRun, CachedTextGlyphRun, CachedTextImage,
-        DIRECT_ADMIT_TEXT_GLYPH_RUNS, GlyphEmitOut, MAX_TEXT_GLYPH_MASK_CACHE_BYTES,
-        OUTGROWN_GLYPH_RUNS_SLOTS, RECENT_GLYPH_RUN_KEYS_SLOTS, RunGlyphSource, RunToPlace,
-        TextGlyphRunCacheKey, TextImageCacheKey, append_visible_glyphs, emit_cached_text_run,
-        emit_clipped_or_turned_from_slot, emit_exact_text_hit, evict_idle_runs, keep_run_slices,
-        record_shared_glyph_cmd, text_draw_scissor, text_glyph_run_cache_key,
+        CachedEmit, CachedGpuTextGlyphRun, CachedTextGlyphRun, DIRECT_ADMIT_TEXT_GLYPH_RUNS,
+        GlyphEmitOut, MAX_TEXT_GLYPH_MASK_CACHE_BYTES, MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
+        MIN_TEXT_GLYPH_RUN_CACHE_ITEMS, OUTGROWN_GLYPH_RUNS_SLOTS, RECENT_GLYPH_RUN_KEYS_SLOTS,
+        RunGlyphSource, RunToPlace, TextGlyphRunCacheKey, append_visible_glyphs,
+        emit_cached_text_run, emit_clipped_or_turned_from_slot, emit_exact_text_hit,
+        evict_idle_runs, keep_run_slices, record_shared_glyph_cmd, text_draw_scissor,
+        text_glyph_run_cache_key, text_image_raster_rect,
     },
+    text_image_cache::{TextImageCache, TextImageCacheKey},
     text_item_cache::{
         MAX_EXACT_ORIGIN, MAX_INDEXED_NODE_ID, StoreTextItem, TextItemCache, TextItemHit,
     },
@@ -48,7 +49,7 @@ use crate::{
 };
 
 pub(crate) struct TextResources {
-    pub(super) image_cache: BoundedLruCache<TextImageCacheKey, CachedTextImage>,
+    pub(super) image_cache: TextImageCache,
     pub(super) glyph_atlas: TextGlyphAtlas,
     pub(super) glyph_run_cache: BoundedLruCache<TextGlyphRunCacheKey, CachedTextGlyphRun>,
     recent_glyph_run_keys: RecentHashes<4>,
@@ -73,7 +74,7 @@ pub(crate) struct TextResources {
 impl TextResources {
     pub(super) fn new(glyph_atlas: TextGlyphAtlas, copy_free: UploadMode) -> Self {
         Self {
-            image_cache: BoundedLruCache::with_capacity_at_least_one(MAX_TEXT_IMAGE_CACHE_ITEMS),
+            image_cache: TextImageCache::new(),
             glyph_atlas,
             glyph_run_cache: BoundedLruCache::with_capacity_at_least_one(
                 MIN_TEXT_GLYPH_RUN_CACHE_ITEMS,
@@ -124,6 +125,7 @@ impl TextResources {
         let frame = self.glyph_run_frame;
         self.glyph_atlas.begin_frame();
         self.glyph_mask_cache.begin_frame();
+        self.image_cache.begin_frame();
         self.item_cache.begin_frame(self.glyph_atlas.generation());
         let demand = std::mem::take(&mut self.glyph_runs_drawn).saturating_mul(2);
         self.glyph_run_cache.set_cap(
@@ -206,18 +208,6 @@ impl TextResources {
             .filter(|cached| cached.atlas_generation == atlas_generation)
             .inspect(|cached| cached.last_frame.set(frame))
             .cloned()
-    }
-
-    // The part of `text_draw`'s raster rect to rasterize: its glyphs' reach,
-    // of which a static text cut by `clip` rasterizes only the part the clip
-    // shows, its glyphs outside skipped.
-    fn text_image_raster_rect(
-        text_draw: &TextDraw,
-        raster_rect: Rect,
-        clip: Option<Rect>,
-        root_scale: f32,
-    ) -> Rect {
-        super::text_glyph_cache::text_image_raster_rect(text_draw, raster_rect, clip, root_scale)
     }
 
     fn text_glyph_run(
@@ -914,7 +904,7 @@ impl TextResources {
 
         let source_draw = text_draw;
         let source_raster_rect =
-            Self::text_image_raster_rect(text_draw, raster_rect, clip, root_scale);
+            text_image_raster_rect(text_draw, raster_rect, clip, viewport, root_scale);
         let source_origin = Point::new(raster_rect.x, raster_rect.y);
 
         let mut state = default_hash::new();
@@ -935,11 +925,11 @@ impl TextResources {
             .to_bits()
             .hash(&mut state);
         cache_key = TextImageCacheKey(state.finish());
-        let image = if let Some(cached) = self.image_cache.get(&cache_key) {
+        let image = if let Some(image) = self.image_cache.get(cache_key) {
             upload
                 .stats
-                .record_text_image_cache_hit(cached.image.width(), cached.image.height());
-            cached.image.clone()
+                .record_text_image_cache_hit(image.width(), image.height());
+            image.clone()
         } else {
             let Some(image) = self.rasterize_text_draw_to_image(
                 source_draw,
@@ -952,12 +942,7 @@ impl TextResources {
             upload
                 .stats
                 .record_text_image_cache_miss(image.width(), image.height());
-            self.image_cache.put(
-                cache_key,
-                CachedTextImage {
-                    image: image.clone(),
-                },
-            );
+            self.image_cache.put(cache_key, image.clone());
             image
         };
 
