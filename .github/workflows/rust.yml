@@ -67,7 +67,7 @@ env:
 jobs:
   lint:
     name: lint + gates
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
     env:
@@ -271,7 +271,7 @@ jobs:
 
   wasm-checks:
     name: wasm clippy + emscripten
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: cranpose-wasm
     timeout-minutes: 65
     env:
@@ -321,7 +321,7 @@ jobs:
 
   wasm-gpu:
     name: wasm build (gpu)
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: cranpose-wasm
     timeout-minutes: 65
     env:
@@ -437,7 +437,7 @@ jobs:
   web-checks:
     name: web checks
     needs: [wasm-gpu, wasm-cpu]
-    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'ci-full'))
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     # A job of its own, so the builds and the browser checks each fit the
     # 20-minute work budget on a loaded samarch-1.
     runs-on: [self-hosted, Linux, cranpose-heavy]

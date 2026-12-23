@@ -3,7 +3,8 @@
 Create a `vX.Y.Z` tag at a green commit of `main` in the GitHub web UI: one
 whose `Rust` run, `heavy (self-hosted)` run and nightly passed. The heavy lane
 runs on `main` every three hours; dispatch it for a head it has not seen. Run
-`just source-budgets-lower` first, so that the counts that fell stay down. The
+`just source-budgets-lower`, `just clippy-budget-lower` and `just dylint-lower`
+first, so that the counts that fell stay down. The
 [publish workflow](../.github/workflows/publish.yml) owns version changes,
 crate publication and the isolated consumer update.
 
