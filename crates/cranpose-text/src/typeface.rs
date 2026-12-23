@@ -16,6 +16,7 @@ use crate::{
     font::{FontFamily, FontStyle, FontSynthesis, FontWeight},
     glyph_id::GlyphId,
     glyph_ink::GlyphInks,
+    han_forms::HanForms,
     simple_glyf::{self, GlyfTables},
 };
 
@@ -135,6 +136,7 @@ struct Found {
     // Which glyphs put ink past their advance or the font's lines, read as
     // layouts meet them.
     inks: OnceLock<GlyphInks>,
+    han_forms: OnceLock<HanForms>,
 }
 
 impl Typeface {
@@ -303,6 +305,15 @@ impl Typeface {
             .found
             .coverage
             .get_or_init(|| Coverage::of(&self.0.font))
+    }
+
+    // The regional forms the font draws Han characters in, read on first use.
+    pub(crate) fn han_forms(&self) -> HanForms {
+        *self
+            .0
+            .found
+            .han_forms
+            .get_or_init(|| HanForms::of_font(&self.0.font, &self.0.families))
     }
 
     /// The axis positions the typeface is instanced at, sorted by tag.

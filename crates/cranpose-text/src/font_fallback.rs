@@ -12,12 +12,24 @@ use icu_properties::{
 };
 use smallvec::SmallVec;
 
-use crate::{coverage::Coverage, typeface::Typeface};
+use crate::{coverage::Coverage, han_forms::takes_han_forms, typeface::Typeface};
 
 // The typefaces a request draws with, in fallback order, with what the split
 // reads of each.
 pub(crate) struct FallbackChain<'a> {
     links: SmallVec<[Link<'a>; 8]>,
+    // Whether the links differ in how well their Han characters suit the
+    // text's language.
+    ranks_han: bool,
+}
+
+// A typeface of a chain, and how early Han characters go to it: the highest
+// rank first.
+pub(crate) struct ChainFace<'a> {
+    // The typeface's index in its resolver.
+    pub(crate) index: usize,
+    pub(crate) typeface: &'a Typeface,
+    pub(crate) han_rank: u8,
 }
 
 struct Link<'a> {
@@ -25,18 +37,22 @@ struct Link<'a> {
     typeface: usize,
     coverage: &'a Coverage,
     is_color: bool,
+    han_rank: u8,
 }
 
 impl<'a> FallbackChain<'a> {
-    pub(crate) fn new(typefaces: impl Iterator<Item = (usize, &'a Typeface)>) -> Self {
+    pub(crate) fn new(faces: impl Iterator<Item = ChainFace<'a>>) -> Self {
+        let links: SmallVec<[Link<'a>; 8]> = faces
+            .map(|face| Link {
+                typeface: face.index,
+                coverage: face.typeface.coverage(),
+                is_color: face.typeface.is_color(),
+                han_rank: face.han_rank,
+            })
+            .collect();
         Self {
-            links: typefaces
-                .map(|(typeface, face)| Link {
-                    typeface,
-                    coverage: face.coverage(),
-                    is_color: face.is_color(),
-                })
-                .collect(),
+            ranks_han: links.iter().any(|link| link.han_rank != links[0].han_rank),
+            links,
         }
     }
 
@@ -71,6 +87,9 @@ impl<'a> FallbackChain<'a> {
     // The first link that maps every character of `needed`, a color one for
     // emoji and a plain one for text before any other.
     fn pick(&self, needed: &[char], wants_color: bool) -> Option<usize> {
+        if self.ranks_han && !wants_color && needed.first().is_some_and(|&ch| takes_han_forms(ch)) {
+            return self.pick_by_rank(needed);
+        }
         let mut covering = None;
         for (position, link) in self.links.iter().enumerate() {
             if needed.iter().all(|&ch| link.coverage.contains(ch)) {
@@ -81,6 +100,21 @@ impl<'a> FallbackChain<'a> {
             }
         }
         covering
+    }
+
+    // `pick` of a Han character: the first link of the highest rank.
+    #[inline(never)]
+    fn pick_by_rank(&self, needed: &[char]) -> Option<usize> {
+        (0..self.links.len())
+            .rev()
+            .filter(|&position| {
+                let covers = |&ch| self.links[position].coverage.contains(ch);
+                needed.iter().all(covers)
+            })
+            .max_by_key(|&position| {
+                let link = &self.links[position];
+                (!link.is_color, link.han_rank)
+            })
     }
 }
 
