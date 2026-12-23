@@ -1,14 +1,21 @@
 //! `Modifier::on_long_press` through the headless robot: a press that rests
 //! long enough fires it and keeps the button inside from clicking, a tap
 //! clicks the button only, a press that moves first does neither, and a
-//! screen reader asks for it by name.
+//! screen reader asks for it by name. `Modifier::drag_after_long_press`
+//! follows the held press to its end.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use cranpose_testing::{
     RobotTestRule, TestRenderer, create_headless_robot_test, robot_assertions::find_semantics_node,
 };
-use cranpose_ui::{Box, BoxSpec, Modifier, PointerButton, PointerId, Size};
+use cranpose_ui::{
+    Box, BoxSpec, DragAfterLongPress, Modifier, Point, PointerButton, PointerId, Size,
+};
 
 const LABEL: &str = "Show details";
 
@@ -160,4 +167,99 @@ fn a_rested_press_of_a_pointer_that_is_not_the_primary_one_long_presses_too() {
     screen.robot.wait_for_idle();
     assert_eq!(screen.long_presses.get(), 1);
     assert_eq!(screen.clicks.get(), 0);
+}
+
+#[test]
+fn a_long_press_inside_another_one_takes_the_press_alone() {
+    let outer = Rc::new(Cell::new(0));
+    let inner = Rc::new(Cell::new(0));
+    let (outer_count, inner_count) = (Rc::clone(&outer), Rc::clone(&inner));
+    let mut robot = create_headless_robot_test(300, 200, move || {
+        let outer = Rc::clone(&outer_count);
+        let inner = Rc::clone(&inner_count);
+        Box(
+            Modifier::empty().on_long_press("Outer", move || outer.set(outer.get() + 1)),
+            BoxSpec::default(),
+            move || {
+                let inner = Rc::clone(&inner);
+                Box(
+                    Modifier::empty()
+                        .size(Size::new(100.0, 50.0))
+                        .on_long_press("Inner", move || inner.set(inner.get() + 1)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            },
+        );
+    });
+    robot.wait_for_idle();
+    robot.mouse_move(50.0, 25.0);
+    robot.mouse_down();
+    for _ in 0..20 {
+        robot.advance_time(50_000_000);
+    }
+    robot.mouse_up();
+    robot.wait_for_idle();
+    assert_eq!((inner.get(), outer.get()), (1, 0));
+}
+
+/// A 100 by 50 box that records the drag after its long press of 200 ms.
+fn dragged() -> (
+    RobotTestRule<TestRenderer>,
+    Rc<RefCell<Vec<DragAfterLongPress>>>,
+) {
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let record = Rc::clone(&steps);
+    let mut robot = create_headless_robot_test(300, 200, move || {
+        let record = Rc::clone(&record);
+        Box(
+            Modifier::empty()
+                .size(Size::new(100.0, 50.0))
+                .drag_after_long_press(Duration::from_millis(200), move |step| {
+                    record.borrow_mut().push(step);
+                }),
+            BoxSpec::default(),
+            || {},
+        );
+    });
+    robot.wait_for_idle();
+    robot.mouse_move(50.0, 25.0);
+    robot.mouse_down();
+    for _ in 0..5 {
+        robot.advance_time(50_000_000);
+    }
+    (robot, steps)
+}
+
+#[test]
+fn a_long_press_drags_until_it_lifts_outside_the_control() {
+    let (mut robot, steps) = dragged();
+    robot.mouse_move(250.0, 150.0);
+    robot.mouse_up();
+    robot.mouse_move(20.0, 20.0);
+    robot.wait_for_idle();
+    let (start, end) = (Point::new(50.0, 25.0), Point::new(250.0, 150.0));
+    assert_eq!(
+        *steps.borrow(),
+        [
+            DragAfterLongPress::Start(start),
+            DragAfterLongPress::Drag(end),
+            DragAfterLongPress::End(end),
+        ]
+    );
+}
+
+#[test]
+fn a_cancelled_press_ends_the_drag_after_a_long_press() {
+    let (mut robot, steps) = dragged();
+    robot.shell_mut().cancel_gesture();
+    robot.mouse_up();
+    robot.wait_for_idle();
+    assert_eq!(
+        *steps.borrow(),
+        [
+            DragAfterLongPress::Start(Point::new(50.0, 25.0)),
+            DragAfterLongPress::Cancel,
+        ]
+    );
 }

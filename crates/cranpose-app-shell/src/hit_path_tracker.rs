@@ -1,14 +1,19 @@
 use cranpose_core::{NodeId, collections::map::HashMap};
-use cranpose_foundation::PointerId;
+use cranpose_foundation::{
+    PointerButtons, PointerEvent, PointerId, gesture_constants::LONG_PRESS_TIMEOUT_NANOS,
+};
 
 pub(crate) struct HitPathTracker {
     paths: HashMap<PointerId, Vec<Vec<NodeId>>>,
+    // When a pointer with a button down last sent an event, on the frame clock.
+    acted_at: u64,
 }
 
 impl HitPathTracker {
     pub(crate) fn new() -> Self {
         Self {
             paths: HashMap::default(),
+            acted_at: 0,
         }
     }
 
@@ -38,6 +43,20 @@ impl HitPathTracker {
 
     pub(crate) fn clear(&mut self) {
         self.paths.clear();
+    }
+
+    pub(crate) fn note_event(&mut self, event: &PointerEvent) {
+        if event.buttons != PointerButtons::NONE
+            && let Some(at) = event.animation_time_nanos
+        {
+            self.acted_at = at;
+        }
+    }
+
+    // Whether the pointers that hold a gesture sent nothing for as long as a
+    // long press takes, at the frame of `frame_time`.
+    pub(crate) fn rests(&self, frame_time: u64) -> bool {
+        frame_time.saturating_sub(self.acted_at) >= LONG_PRESS_TIMEOUT_NANOS
     }
 
     #[cfg(test)]

@@ -115,6 +115,10 @@ getrandom = { version = "0.4.4", features = ["wasm_js"] }
 [target.'cfg(target_os = "ios")'.dependencies]
 wgpu = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+dispatch2 = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
+
 [dev-dependencies]
 cranpose-app-shell = { path = "../../crates/cranpose-app-shell", features = ["test-support"] }
 # The tests flip the diagnostic and ablation switches.

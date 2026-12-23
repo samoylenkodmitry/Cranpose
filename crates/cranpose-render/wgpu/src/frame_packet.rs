@@ -162,7 +162,7 @@ pub(crate) enum SceneMotion {
     Still,
     // The scene changed, with no pointer held.
     Moving,
-    // A pointer is held on the app's controls.
+    // A pointer is held on the app's controls and does not rest.
     Held,
 }
 

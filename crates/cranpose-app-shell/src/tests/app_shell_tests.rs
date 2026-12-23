@@ -1066,7 +1066,7 @@ fn returning_to_a_previous_viewport_restores_layout_and_hit_geometry() {
 }
 
 #[test]
-fn a_frame_drawn_while_a_pointer_is_held_tells_the_renderer() {
+fn a_held_pointer_is_told_to_the_renderer_until_it_rests() {
     let _guard = test_guard();
     let renderer = HitGraphRenderer::default();
     let held = Rc::clone(&renderer.pointer_held_frames);
@@ -1088,18 +1088,23 @@ fn a_frame_drawn_while_a_pointer_is_held_tells_the_renderer() {
     shell.set_viewport(240.0, 120.0);
     shell.update();
     assert_eq!(held.get(), 0, "no pointer is held yet");
-    assert!(shell.set_cursor(120.0, 60.0));
-    assert!(shell.pointer_pressed());
-    shell.update();
-    let while_held = held.get();
-    assert!(
-        while_held > 0,
-        "a frame drawn with the pointer down on a control tells the renderer"
-    );
+    let told_in = |shell: &mut AppShell<HitGraphRenderer>, frames: u32| {
+        let before = held.get();
+        for _ in 0..frames {
+            shell.update_after_exact_interval(Duration::from_millis(16));
+        }
+        held.get() - before
+    };
+    let now = shell.exact_pointer_event_time(None);
+    assert!(shell.set_cursor_at_event_time(120.0, 60.0, now));
+    assert!(shell.pointer_pressed_at_event_time(now));
+    assert_eq!(told_in(&mut shell, 20), 20, "the pointer may still move");
+    assert_eq!(told_in(&mut shell, 20), 4, "it rests after 400 ms");
+    let now = shell.exact_pointer_event_time(None);
+    assert!(shell.set_cursor_at_event_time(121.0, 60.0, now));
+    assert_eq!(told_in(&mut shell, 10), 10, "it moved again");
     assert!(shell.pointer_released());
-    shell.update();
-    shell.update();
-    assert_eq!(held.get(), while_held, "frames after the release do not");
+    assert_eq!(told_in(&mut shell, 5), 0, "no pointer is held any more");
 }
 
 #[test]

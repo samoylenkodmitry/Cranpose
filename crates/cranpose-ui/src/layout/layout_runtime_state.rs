@@ -137,11 +137,11 @@ impl ParentDataRecord {
     }
 }
 
-pub(super) enum NextChildChange {
-    Missing,
-    Clean,
+pub(super) enum NextLayoutChild {
+    End,
     Refuse,
     Dirty {
+        child_id: cranpose_core::NodeId,
         constraints: Constraints,
         parent_data: ParentDataRecord,
     },
@@ -207,36 +207,27 @@ impl LayoutRuntimeState {
     }
 
     #[inline]
-    pub(super) fn next_child_change_state(
-        &self,
-        next_state: &mut usize,
-        child_id: cranpose_core::NodeId,
-    ) -> NextChildChange {
+    pub(super) fn next_dirty_layout_child(&self, index: &mut usize) -> NextLayoutChild {
         let child_states = self.child_states();
-        let Some((offset, state)) = child_states
-            .get(*next_state..)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-            .find(|(_, state)| state.record().child_id() == child_id)
-        else {
-            return NextChildChange::Missing;
-        };
-        *next_state += offset + 1;
-        if !state.cache().dirt().any() {
-            return NextChildChange::Clean;
+        while let Some(state) = child_states.get(*index) {
+            *index += 1;
+            let record = state.record();
+            if !record.has_in_parent() || !state.cache().dirt().any() {
+                continue;
+            }
+            if record.read_intrinsics() {
+                return NextLayoutChild::Refuse;
+            }
+            let Some(constraints) = state.recorded_measured_constraints() else {
+                return NextLayoutChild::Refuse;
+            };
+            return NextLayoutChild::Dirty {
+                child_id: record.child_id(),
+                constraints,
+                parent_data: record.parent_data_record(),
+            };
         }
-        let record = state.record();
-        if record.read_intrinsics() {
-            return NextChildChange::Refuse;
-        }
-        let Some(constraints) = state.recorded_measured_constraints() else {
-            return NextChildChange::Refuse;
-        };
-        NextChildChange::Dirty {
-            constraints,
-            parent_data: record.parent_data_record(),
-        }
+        NextLayoutChild::End
     }
 
     pub(super) fn bind_node(&mut self, node: &LayoutNode) -> ModifierChainInputs {
