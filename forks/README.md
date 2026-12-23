@@ -344,6 +344,17 @@ the last one, and the first frame that draws with them reads none. In
 Chrome on the Mate a tab bar's first tap read 22 such links in its frame,
 113 ms of a 262 ms frame.
 
+`Device::defer_program_links` leaves every unread link to that call. On a
+context without `KHR_parallel_shader_compile` the pipelines of those programs
+are not ready (`RenderPipeline::is_ready`) until then, and no submission
+reads their links except one that draws with them. The renderer defers the
+links of its paced builds, so its frames keep the stand-ins and none waits
+for a link. In Chrome on the Mate a program's link takes 105-338 ms with its
+compile. Once a fence behind the link has passed, the read takes 3-6 ms and
+the first draw 2-4 ms. Mesa on Linux compiles a program at its first draw. A
+read behind that draw waits for the compile, so the renderer places a second
+fence behind the first frame that it sends after a build.
+
 `AdapterShared::completed_links` counts links finished by `Queue::submit` or
 `Device::render_pipeline_is_ready`. `read_program_links` drains this counter
 into `ProgramLinks::read`. Interim layers waiting on a parallel link still see
