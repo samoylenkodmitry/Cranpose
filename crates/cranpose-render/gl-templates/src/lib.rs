@@ -19,9 +19,11 @@
 //! by its pipeline's constants, folded and flattened.
 
 mod analysis;
+mod arithmetic;
 mod condition;
 mod definitions;
 mod directives;
+mod evaluation;
 mod exact;
 mod first_screen;
 mod generate;

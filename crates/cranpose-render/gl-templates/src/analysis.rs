@@ -1,15 +1,11 @@
-// What the preprocessor can tell of the shader's expressions.
+// The shader's constants as the preprocessor reads them and as code.
 
 use naga::{
-    Arena, BinaryOperator, Expression, Function, Handle, Literal, MathFunction, Module, Scalar,
-    ScalarKind, Statement, TypeInner, UnaryOperator,
+    Arena, BinaryOperator, Expression, Handle, Literal, Module, Scalar, ScalarKind, TypeInner,
+    UnaryOperator,
 };
 
-use crate::{
-    condition::{symbol, unary},
-    definitions::Definitions,
-    partial::Partial,
-};
+use crate::arithmetic::{symbol, unary};
 
 /// The module before the transform: what the conditions read.
 pub(crate) struct Analysis<'m> {
@@ -126,20 +122,18 @@ impl Analysis<'_> {
         }
     }
 
-    // `op` as GLSL writes it for operands of the kind of `operand`: the
-    // bitwise operators take no bools.
+    // `op` as GLSL writes it for operands of the kind of `left`: the bitwise
+    // operators take no bools.
     fn binary_operator(
         &self,
         op: BinaryOperator,
         arena: &Arena<Expression>,
-        operand: Handle<Expression>,
+        left: Handle<Expression>,
     ) -> BinaryOperator {
         match op {
-            BinaryOperator::And if self.is_bool(arena, operand) => BinaryOperator::LogicalAnd,
-            BinaryOperator::InclusiveOr if self.is_bool(arena, operand) => {
-                BinaryOperator::LogicalOr
-            }
-            BinaryOperator::ExclusiveOr if self.is_bool(arena, operand) => BinaryOperator::NotEqual,
+            BinaryOperator::And if self.is_bool(arena, left) => BinaryOperator::LogicalAnd,
+            BinaryOperator::InclusiveOr if self.is_bool(arena, left) => BinaryOperator::LogicalOr,
+            BinaryOperator::ExclusiveOr if self.is_bool(arena, left) => BinaryOperator::NotEqual,
             _ => op,
         }
     }
@@ -189,124 +183,6 @@ impl Analysis<'_> {
             _ => false,
         }
     }
-
-    /// The function a call result comes from, when that function's first
-    /// statement returns a value: what the call evaluates to.
-    fn returned(&self, callee: Handle<Function>) -> Option<(&Function, Handle<Expression>)> {
-        let function = &self.module.functions[callee];
-        let first = function
-            .body
-            .iter()
-            .find(|statement| !matches!(statement, Statement::Emit(_)))?;
-        match *first {
-            Statement::Return { value: Some(value) } => Some((function, value)),
-            _ => None,
-        }
-    }
-
-    /// What the preprocessor can tell of `expression`, given what it can
-    /// tell of the expressions before it in `function` (`partials`).
-    fn partial(
-        &self,
-        function: &Function,
-        expression: Handle<Expression>,
-        partials: &[Partial],
-        definitions: &mut Definitions,
-    ) -> Partial {
-        let arena = &function.expressions;
-        let operand = |handle: Handle<Expression>| &partials[handle.index()];
-        let partial = match arena[expression] {
-            Expression::Literal(_) | Expression::Constant(_) | Expression::Override(_) => self
-                .text(arena, expression)
-                .filter(|_| self.integral(arena, expression))
-                .map_or_else(Partial::unknown, Partial::known),
-            Expression::Unary { op, expr } => {
-                operand(expr).map(|value| unary(self.unary_operator(op, arena, expr), value))
-            }
-            Expression::Binary { op, left, right } => {
-                let typed = if self.is_bool(arena, left) {
-                    left
-                } else {
-                    right
-                };
-                operand(left).binary(self.binary_operator(op, arena, typed), operand(right))
-            }
-            Expression::Select {
-                condition,
-                accept,
-                reject,
-            } => operand(condition).select(operand(accept), operand(reject)),
-            Expression::As { expr, .. } | Expression::Bitcast { expr, .. }
-                if matches!(
-                    self.cast_kind(arena, expression),
-                    Some(ScalarKind::Sint | ScalarKind::Uint)
-                ) =>
-            {
-                operand(expr).clone()
-            }
-            Expression::As {
-                expr,
-                target:
-                    Scalar {
-                        kind: ScalarKind::Bool,
-                        ..
-                    },
-            } => operand(expr).map(|value| format!("({value} != 0)")),
-            Expression::Math {
-                fun: MathFunction::Max,
-                arg,
-                arg1: Some(other),
-                ..
-            } => operand(arg).pick(BinaryOperator::Greater, operand(other)),
-            Expression::Math {
-                fun: MathFunction::Min,
-                arg,
-                arg1: Some(other),
-                ..
-            } => operand(arg).pick(BinaryOperator::Less, operand(other)),
-            Expression::CallResult(callee) => match self.returned(callee) {
-                Some((callee, value)) => self.partials(callee, definitions)[value.index()].clone(),
-                None => Partial::unknown(),
-            },
-            _ => Partial::unknown(),
-        };
-        Partial {
-            known: definitions.name(partial.known),
-            value: definitions.name(partial.value),
-        }
-    }
-
-    /// Whether the literal, constant or pipeline constant `expression` is a
-    /// bool or an integer, which the preprocessor reads.
-    fn integral(&self, arena: &Arena<Expression>, expression: Handle<Expression>) -> bool {
-        let ty = match arena[expression] {
-            Expression::Literal(literal) => return literal_text(literal).is_some(),
-            Expression::Constant(constant) => self.module.constants[constant].ty,
-            Expression::Override(constant) => self.module.overrides[constant].ty,
-            _ => return false,
-        };
-        matches!(
-            self.module.types[ty].inner,
-            TypeInner::Scalar(Scalar {
-                kind: ScalarKind::Bool | ScalarKind::Sint | ScalarKind::Uint,
-                ..
-            })
-        )
-    }
-
-    /// What the preprocessor can tell of each expression of `function`.
-    pub(crate) fn partials(
-        &self,
-        function: &Function,
-        definitions: &mut Definitions,
-    ) -> Vec<Partial> {
-        let mut partials = Vec::with_capacity(function.expressions.len());
-        for (handle, _) in function.expressions.iter() {
-            let partial = self.partial(function, handle, &partials, definitions);
-            partials.push(partial);
-        }
-        partials
-    }
 }
 
 fn is_bool_type(module: &Module, ty: Handle<naga::Type>) -> bool {
@@ -319,7 +195,7 @@ fn is_bool_type(module: &Module, ty: Handle<naga::Type>) -> bool {
     )
 }
 
-fn literal_text(literal: Literal) -> Option<String> {
+pub(crate) fn literal_text(literal: Literal) -> Option<String> {
     Some(match literal {
         Literal::Bool(value) => u8::from(value).to_string(),
         Literal::U32(value) => value.to_string(),

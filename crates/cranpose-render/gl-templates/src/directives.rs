@@ -5,12 +5,27 @@ use std::collections::BTreeMap;
 
 use naga::{Arena, Block, Function, Handle, Statement};
 
+use crate::condition::Condition;
+
 /// What a directive's marker function is named, around its index.
 pub(crate) const MARKER: (&str, &str) = ("cranposepp", "x");
 
-/// What a directive's text starts with when it puts the function it opens
-/// under the condition after it.
-pub(crate) const FUNCTION_GUARD: &str = "#function ";
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Directive {
+    If(Condition),
+    EndIf,
+    // Puts the function it opens under the condition.
+    Function(Condition),
+}
+
+impl Directive {
+    pub(crate) fn condition(&self) -> Option<&Condition> {
+        match self {
+            Self::If(condition) | Self::Function(condition) => Some(condition),
+            Self::EndIf => None,
+        }
+    }
+}
 
 pub(crate) fn is_marker(name: &str) -> bool {
     name.starts_with(MARKER.0) && name.ends_with(MARKER.1)
@@ -30,23 +45,26 @@ pub(crate) fn marker(index: usize) -> Function {
     }
 }
 
-/// Where the transform puts its directives: into a list of their texts, or
-/// as calls of their markers.
+/// Where the transform puts its directives: into a list, or as calls of their
+/// markers.
 pub(crate) enum Directives<'a> {
-    Collect(Vec<String>),
-    Apply(&'a BTreeMap<String, Handle<Function>>),
+    // Each directive once, with how often the bodies take it.
+    Collect(Vec<(Directive, usize)>),
+    Apply(&'a BTreeMap<Directive, Handle<Function>>),
 }
 
 impl Directives<'_> {
-    pub(crate) fn directive(&mut self, text: String) -> Statement {
+    // The statement that stands for `directive`.
+    pub(crate) fn take(&mut self, directive: Directive) -> Statement {
         match self {
-            Self::Collect(texts) => {
-                if !texts.contains(&text) {
-                    texts.push(text);
+            Self::Collect(directives) => {
+                match directives.iter_mut().find(|(known, _)| *known == directive) {
+                    Some((_, uses)) => *uses += 1,
+                    None => directives.push((directive, 1)),
                 }
                 Statement::Kill
             }
-            Self::Apply(markers) => match markers.get(&text) {
+            Self::Apply(markers) => match markers.get(&directive) {
                 Some(function) => Statement::Call {
                     function: *function,
                     arguments: Vec::new(),

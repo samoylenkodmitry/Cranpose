@@ -6,8 +6,9 @@ use naga::{Arena, Expression, Handle, Literal, Module, Scalar, ScalarKind, TypeI
 
 use crate::{
     analysis::Analysis,
+    condition::Condition,
     definitions::Definitions,
-    directives::{FUNCTION_GUARD, MARKER},
+    directives::{Directive, MARKER},
     generate::MacroKind,
 };
 
@@ -122,15 +123,16 @@ pub(crate) fn mark_constants(module: &mut Module) -> Result<(), String> {
 /// made macros, and each macro's default after the `#version` line.
 pub(crate) fn finish(
     written: &str,
-    texts: &[String],
+    directives: &[(Directive, usize)],
     macros: &[OverrideMacro],
-    definitions: &Definitions,
 ) -> Result<String, String> {
     let (version, body) = written
         .split_once('\n')
         .ok_or_else(|| "no #version line".to_string())?;
+    let definitions = Definitions::of(directives);
     let mut code = Code {
         macros,
+        definitions: &definitions,
         text: String::with_capacity(written.len()),
         used: Vec::new(),
         block_start: 0,
@@ -138,7 +140,7 @@ pub(crate) fn finish(
     };
     let mut lines = body.lines();
     while let Some(line) = lines.next() {
-        code.line(line, &mut lines, texts)?;
+        code.line(line, &mut lines, directives)?;
     }
     let mut out = String::with_capacity(code.text.len() + 2048);
     out.push_str(version);
@@ -152,7 +154,7 @@ pub(crate) fn finish(
             );
         }
     }
-    for (name, text) in definitions.reached(&code.used) {
+    for (text, name) in definitions.reached(&code.used) {
         let _ = writeln!(out, "#define {name} {text}");
     }
     out.push_str(&code.text);
@@ -162,8 +164,9 @@ pub(crate) fn finish(
 /// The template's code as `finish` writes it, line by line.
 struct Code<'m> {
     macros: &'m [OverrideMacro],
+    definitions: &'m Definitions,
     text: String,
-    /// The directives written, which name the definitions the header holds.
+    /// The definitions that the directives written name.
     used: Vec<String>,
     /// Where the latest top-level block, a function's signature among them,
     /// starts.
@@ -178,7 +181,7 @@ impl Code<'_> {
         &mut self,
         line: &str,
         rest: &mut std::str::Lines<'_>,
-        texts: &[String],
+        directives: &[(Directive, usize)],
     ) -> Result<(), String> {
         let trimmed = line.trim();
         // A marker's own definition: its signature to its closing brace.
@@ -195,10 +198,10 @@ impl Code<'_> {
             .and_then(|tail| tail.strip_suffix(&format!("{}();", MARKER.1)))
             .and_then(|digits| digits.parse::<usize>().ok())
         {
-            let text = texts
+            let (directive, _) = directives
                 .get(index)
                 .ok_or_else(|| format!("a marker {index} without a directive"))?;
-            self.directive(text, rest);
+            self.directive(directive, rest);
             return Ok(());
         }
         if !line.starts_with(char::is_whitespace) && line.ends_with('{') {
@@ -218,24 +221,35 @@ impl Code<'_> {
         Ok(())
     }
 
-    /// Writes the directive `text` where its marker stood.
-    fn directive(&mut self, text: &str, rest: &mut std::str::Lines<'_>) {
-        self.used.push(text.to_string());
-        match text.strip_prefix(FUNCTION_GUARD) {
+    /// Writes `directive` where its marker stood.
+    fn directive(&mut self, directive: &Directive, rest: &mut std::str::Lines<'_>) {
+        match directive {
             // A function the entry point never calls goes whole.
-            Some("0") => {
+            Directive::Function(when) if when.is_never() => {
                 self.text.truncate(self.block_start);
                 skip_function(rest);
             }
-            Some(when) => {
-                self.text
-                    .insert_str(self.block_start, &format!("#if {when}\n"));
+            Directive::Function(when) => {
+                let opening = self.opening(when);
+                self.text.insert_str(self.block_start, &opening);
                 self.guarded_function = true;
             }
-            None => {
-                self.text.push_str(text);
-                self.text.push('\n');
+            Directive::If(when) => {
+                let opening = self.opening(when);
+                self.text.push_str(&opening);
             }
+            Directive::EndIf => self.text.push_str("#endif\n"),
+        }
+    }
+
+    fn opening(&mut self, when: &Condition) -> String {
+        let text = when.text();
+        match self.definitions.name(&text) {
+            Some(name) => {
+                self.used.push(name.to_string());
+                format!("#if {name}\n")
+            }
+            None => format!("#if {text}\n"),
         }
     }
 }

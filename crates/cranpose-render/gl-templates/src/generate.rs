@@ -22,9 +22,9 @@ use std::collections::BTreeMap;
 use naga::{Function, Handle, Module, Span, valid};
 
 use crate::{
-    analysis::Analysis,
-    definitions::Definitions,
-    directives::marker,
+    directives::{Directive, marker},
+    evaluation::{Evaluation, Validated},
+    partial::Partial,
     template_code::{finish, macros, mark_constants},
     transform::{directives, rewrite},
     written::{BlockBinding, TextureBinding},
@@ -107,24 +107,31 @@ pub fn generate(
 ) -> Result<Generated, String> {
     let (mut module, root) = stage_module(source, entry_point, naga_stage)?;
     let original = module.clone();
-    let analysis = Analysis { module: &original };
-    let mut definitions = Definitions::default();
-    let (texts, reach) = directives(&analysis, root, &mut definitions);
-    let markers: BTreeMap<String, Handle<Function>> = texts
+    let original_info = validate(&original)?;
+    let shader = Validated {
+        module: &original,
+        info: &original_info,
+    };
+    let partials: Vec<Vec<Partial>> = shader
+        .bodies()
+        .map(|body| Evaluation::run(&shader, body, &[]).0)
+        .collect();
+    let (directives, reach) = directives(&shader, &partials, root);
+    let markers: BTreeMap<Directive, Handle<Function>> = directives
         .iter()
         .enumerate()
-        .map(|(index, text)| {
+        .map(|(index, (directive, _))| {
             let handle = module.functions.append(marker(index), Span::UNDEFINED);
-            (text.clone(), handle)
+            (directive.clone(), handle)
         })
         .collect();
     let info = validate(&module)?;
-    rewrite(&mut module, &analysis, &reach, &markers, &mut definitions);
+    rewrite(&mut module, &shader, &partials, &reach, &markers);
     let macros = macros(&module)?;
     mark_constants(&mut module).map_err(|error| format!("{entry_point}: {error}"))?;
     let written = crate::written::write(&module, &info, entry_point, naga_stage)?;
     Ok(Generated {
-        glsl: crate::simplify::run(&finish(&written.glsl, &texts, &macros, &definitions)?),
+        glsl: crate::simplify::run(&finish(&written.glsl, &directives, &macros)?),
         macros: macros
             .iter()
             .filter(|constant| constant.settable)

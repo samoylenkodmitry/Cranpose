@@ -1,42 +1,8 @@
-use cranpose_gl_templates::{MacroKind, Template, first_screen_glsl, module_templates};
+use cranpose_gl_templates::{first_screen_glsl, module_templates};
 use cranpose_ui_graphics::framework_shaders::{RUNTIME_MODULES, SOURCES_KEY};
+use support::expand;
 
-fn leak(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
-}
-
-fn expand_template(template: &Template, constants: &[(&str, f64)]) -> Result<String, String> {
-    let macros: Vec<wgpu_hal::GlslMacro> = template
-        .generated
-        .macros
-        .iter()
-        .map(|(name, kind)| wgpu_hal::GlslMacro {
-            constant: leak(name.clone()),
-            name: leak(format!("CP_{name}")),
-            kind: match kind {
-                MacroKind::Bool => wgpu_hal::GlslMacroKind::Bool,
-                MacroKind::Sint => wgpu_hal::GlslMacroKind::Sint,
-                MacroKind::Uint => wgpu_hal::GlslMacroKind::Uint,
-                MacroKind::Float => wgpu_hal::GlslMacroKind::Float,
-            },
-        })
-        .collect();
-    let hal = wgpu_hal::GlslTemplate {
-        entry_point: leak(template.entry_point.clone()),
-        stage: template.stage,
-        glsl: Box::leak(vec![leak(template.generated.glsl.clone())].into_boxed_slice()),
-        macros: Box::leak(macros.into_boxed_slice()),
-        blocks: &[],
-        textures: &[],
-        varyings: &[],
-        clip_distance_count: 0,
-    };
-    let map: naga::back::PipelineConstants = constants
-        .iter()
-        .map(|&(name, value)| (name.to_owned(), value))
-        .collect();
-    hal.expand(&map)
-}
+mod support;
 
 #[test]
 fn runtime_modules_generate_webgl_templates_and_exact_first_screen_glsl() {
@@ -50,11 +16,11 @@ fn runtime_modules_generate_webgl_templates_and_exact_first_screen_glsl() {
                 "{name} {}",
                 template.entry_point
             );
-            let default_glsl = expand_template(template, &[])
-                .unwrap_or_else(|err| panic!("{name} default expand: {err}"));
+            let default_glsl =
+                expand(template, &[]).unwrap_or_else(|err| panic!("{name} default expand: {err}"));
             assert!(default_glsl.starts_with("#version 300 es\n"));
             if name == "LIQUID_GLASS" && template.entry_point == "effect_fs" {
-                let specialized = expand_template(
+                let specialized = expand(
                     template,
                     &[
                         ("GLASS_INTERIOR_GUARD", 1.0),
@@ -66,6 +32,12 @@ fn runtime_modules_generate_webgl_templates_and_exact_first_screen_glsl() {
                 )
                 .expect("LIQUID_GLASS specialized expand");
                 assert!(specialized.starts_with("#version 300 es\n"));
+                // A stage of the lens returns its optics before the glass
+                // that another pipeline draws over them.
+                let stage = expand(template, &[("GLASS_OPTICAL_STAGE", 1.0)])
+                    .expect("a lens stage expands");
+                assert!(default_glsl.contains("float specular_reflection("));
+                assert!(!stage.contains("float specular_reflection("));
             }
         }
     }
