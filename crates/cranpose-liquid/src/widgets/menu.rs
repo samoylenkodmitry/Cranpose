@@ -16,6 +16,7 @@ use cranpose_ui_graphics::{Brush, Color, CornerRadii, GraphicsLayer, Point, Rect
 use cranpose_ui_layout::VerticalAlignment;
 
 use super::{
+    menu_gesture::{LiquidMenuGesture, rememberLiquidMenuGesture, trigger_input},
     menu_morph::{
         MenuMotion, MenuShape, menu_absorbed_shape_presence, menu_absorbed_visual_phase,
         menu_content_alpha, menu_content_blur, menu_content_progress, menu_content_scale,
@@ -153,8 +154,8 @@ impl LiquidDropdownMenuSpec {
 }
 
 #[derive(Clone)]
-struct LiquidMenuEntry {
-    item: LiquidMenuItem,
+pub(super) struct LiquidMenuEntry {
+    pub(super) item: LiquidMenuItem,
     action: Option<Rc<dyn Fn()>>,
 }
 
@@ -347,167 +348,11 @@ const MENU_CONTENT_INSET_Y: f32 = 10.0;
 const CHECK_COLUMN: f32 = 24.0;
 const ICON_SIZE: f32 = 24.0;
 const ICON_GAP: f32 = 12.0;
-const MENU_LONG_PRESS_MS: u64 = 500;
-const MENU_LONG_PRESS_SLOP: f32 = 12.0;
 const MENU_TRIGGER_GLASS_CUTOFF: f32 = 0.05;
 const MENU_TRIGGER_ABSORPTION_MS: u64 = 36;
 const MENU_TRIGGER_RESTORE_DELAY_MS: u64 = 205;
 const MENU_SOURCE_FOREGROUND_HIDE_MS: u64 = 200;
 const MENU_SOURCE_FOREGROUND_RESTORE_DELAY_MS: u64 = 205;
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct MenuGestureSnapshot {
-    active: bool,
-    claimed: bool,
-    start: Point,
-    position: Point,
-    release: Option<(u64, Point)>,
-}
-
-impl Default for MenuGestureSnapshot {
-    fn default() -> Self {
-        Self {
-            active: false,
-            claimed: false,
-            start: Point::new(0.0, 0.0),
-            position: Point::new(0.0, 0.0),
-            release: None,
-        }
-    }
-}
-
-struct LiquidMenuGestureInner {
-    snapshot: MutableState<MenuGestureSnapshot>,
-    next_release: Cell<u64>,
-    item_rects: RefCell<Vec<Rc<Cell<Rect>>>>,
-}
-
-/// Shared ownership channel between a menu trigger and its popup. The trigger
-/// keeps receiving the original pointer after the popup appears; the popup
-/// reads that live position and consumes its eventual release.
-#[derive(Clone)]
-pub struct LiquidMenuGesture {
-    inner: Rc<LiquidMenuGestureInner>,
-}
-
-impl PartialEq for LiquidMenuGesture {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.inner, &other.inner)
-    }
-}
-
-impl LiquidMenuGesture {
-    /// Whether a pointer currently owns this gesture (pressed on the
-    /// trigger or sliding through the menu).
-    pub fn is_pressed(&self) -> bool {
-        self.inner.snapshot.get().active
-    }
-
-    /// The live pointer position while the gesture is active (window
-    /// coordinates) — the trigger surface's touch-glow anchor.
-    pub fn press_point(&self) -> Option<Point> {
-        let snapshot = self.inner.snapshot.get();
-        snapshot.active.then_some(snapshot.position)
-    }
-
-    fn new() -> Self {
-        Self {
-            inner: Rc::new(LiquidMenuGestureInner {
-                snapshot: mutableStateOf(MenuGestureSnapshot::default()),
-                next_release: Cell::new(0),
-                item_rects: RefCell::new(Vec::new()),
-            }),
-        }
-    }
-
-    fn id(&self) -> usize {
-        Rc::as_ptr(&self.inner) as usize
-    }
-
-    fn begin(&self, point: Point) {
-        self.inner.snapshot.set(MenuGestureSnapshot {
-            active: true,
-            start: point,
-            position: point,
-            ..MenuGestureSnapshot::default()
-        });
-    }
-
-    fn move_to(&self, point: Point) {
-        let mut snapshot = self.inner.snapshot.get();
-        if snapshot.active {
-            snapshot.position = point;
-            self.inner.snapshot.set(snapshot);
-        }
-    }
-
-    fn claim(&self) {
-        let mut snapshot = self.inner.snapshot.get();
-        if snapshot.active && !snapshot.claimed {
-            snapshot.claimed = true;
-            self.inner.snapshot.set(snapshot);
-        }
-    }
-
-    fn release(&self, point: Point) {
-        let mut snapshot = self.inner.snapshot.get();
-        if !snapshot.active {
-            return;
-        }
-        snapshot.position = point;
-        snapshot.active = false;
-        if snapshot.claimed {
-            let sequence = self.inner.next_release.get().wrapping_add(1);
-            self.inner.next_release.set(sequence);
-            snapshot.release = Some((sequence, point));
-        }
-        self.inner.snapshot.set(snapshot);
-    }
-
-    fn cancel(&self) {
-        let mut snapshot = self.inner.snapshot.get();
-        snapshot.active = false;
-        snapshot.claimed = false;
-        snapshot.release = None;
-        self.inner.snapshot.set(snapshot);
-    }
-
-    fn snapshot(&self) -> MenuGestureSnapshot {
-        self.inner.snapshot.get()
-    }
-
-    fn item_rect(&self, index: usize) -> Rc<Cell<Rect>> {
-        let mut rects = self.inner.item_rects.borrow_mut();
-        while rects.len() <= index {
-            rects.push(Rc::new(Cell::new(Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 0.0,
-                height: 0.0,
-            })));
-        }
-        Rc::clone(&rects[index])
-    }
-
-    fn item_at(&self, point: Point, items: &[LiquidMenuEntry]) -> Option<usize> {
-        self.inner
-            .item_rects
-            .borrow()
-            .iter()
-            .enumerate()
-            .take(items.len())
-            .find_map(|(index, rect)| {
-                (!items[index].item.header && rect.get().contains(point.x, point.y))
-                    .then_some(index)
-            })
-    }
-}
-
-/// Remembers one continuous menu gesture channel.
-#[composable]
-#[track_caller]
-pub fn rememberLiquidMenuGesture() -> LiquidMenuGesture {
-    remember(LiquidMenuGesture::new).with(Clone::clone)
-}
 
 /// A neighboring glass icon source that keeps its material mounted while an
 /// open menu owns and deforms its foreground.
@@ -544,108 +389,6 @@ pub fn LiquidMenuAbsorbedIconButton(
     );
 }
 
-/// Attaches the shared menu-trigger gesture to ANY surface (the circular
-/// nav button, a filter pill, ...): a tap opens the menu; a long press
-/// claims the gesture and opens it while the finger is still down, and the
-/// SAME stream then slides through the opened menu's rows — keeps-open
-/// accordion rows included — committing on release.
-pub fn liquid_menu_trigger_input(
-    modifier: Modifier,
-    gesture: LiquidMenuGesture,
-    on_open: impl Fn() + 'static,
-) -> Modifier {
-    let gate = remember(|| {
-        let runtime = cranpose_core::with_current_composer(cranpose_core::Composer::runtime_handle);
-        Rc::new(RefCell::new(cranpose_animation::Animatable::new(
-            0.0, runtime,
-        )))
-    })
-    .with(Rc::clone);
-    let on_open: Rc<dyn Fn()> = Rc::new(on_open);
-
-    let snapshot = gesture.snapshot();
-    let gate_progress = gate.borrow().state().value();
-    if gate_progress >= 1.0 && snapshot.active && !snapshot.claimed {
-        gesture.claim();
-        let on_open = Rc::clone(&on_open);
-        SideEffect(move || on_open());
-    }
-
-    modifier.pointer_input(gesture.id(), {
-        let gate = Rc::clone(&gate);
-        let on_open = Rc::clone(&on_open);
-        move |scope: PointerInputScope| {
-            let gesture = gesture.clone();
-            let gate = Rc::clone(&gate);
-            let on_open = Rc::clone(&on_open);
-            async move {
-                scope
-                    .await_pointer_event_scope(|await_scope| async move {
-                        let mut active_pointer = Option::<PointerId>::None;
-                        let mut moved = false;
-                        loop {
-                            let event = await_scope.await_pointer_event().await;
-                            match event.kind {
-                                PointerEventKind::Down if active_pointer.is_none() => {
-                                    active_pointer = Some(event.id);
-                                    moved = false;
-                                    gesture.begin(event.global_position);
-                                    let mut timer = gate.borrow_mut();
-                                    timer.snapTo(0.0);
-                                    timer.animateTo(
-                                        1.0,
-                                        cranpose_animation::AnimationType::Tween(
-                                            cranpose_animation::AnimationSpec::linear(
-                                                MENU_LONG_PRESS_MS,
-                                            ),
-                                        ),
-                                    );
-                                    event.consume();
-                                }
-                                PointerEventKind::Move if active_pointer == Some(event.id) => {
-                                    gesture.move_to(event.global_position);
-                                    let state = gesture.snapshot();
-                                    let dx = event.global_position.x - state.start.x;
-                                    let dy = event.global_position.y - state.start.y;
-                                    if !state.claimed
-                                        && dx * dx + dy * dy
-                                            > MENU_LONG_PRESS_SLOP * MENU_LONG_PRESS_SLOP
-                                    {
-                                        moved = true;
-                                        gate.borrow_mut().snapTo(0.0);
-                                    }
-                                    event.consume();
-                                }
-                                PointerEventKind::Up if active_pointer == Some(event.id) => {
-                                    active_pointer = None;
-                                    let claimed = gesture.snapshot().claimed;
-                                    gate.borrow_mut().snapTo(0.0);
-                                    if claimed {
-                                        gesture.release(event.global_position);
-                                    } else {
-                                        gesture.cancel();
-                                        if !moved {
-                                            on_open();
-                                        }
-                                    }
-                                    event.consume();
-                                }
-                                PointerEventKind::Cancel if active_pointer == Some(event.id) => {
-                                    active_pointer = None;
-                                    gate.borrow_mut().snapTo(0.0);
-                                    gesture.cancel();
-                                    event.consume();
-                                }
-                                _ => {}
-                            }
-                        }
-                    })
-                    .await;
-            }
-        }
-    })
-}
-
 /// A glass icon trigger that owns one continuous menu gesture. A short click
 /// opens normally; a hold opens while still pressed, then the same pointer can
 /// slide over popup rows and release to fire one.
@@ -663,108 +406,12 @@ pub fn LiquidMenuIconButton(
     let (pressed_modifier, _, content_alpha) =
         crate::motion::liquid_press_scale(Modifier::empty(), interaction, 1.12);
     let trigger_visual = menu_trigger_visibility(covered);
-    let gate = remember(|| {
-        let runtime = cranpose_core::with_current_composer(|composer| composer.runtime_handle());
-        Rc::new(RefCell::new(cranpose_animation::Animatable::new(
-            0.0, runtime,
-        )))
-    })
-    .with(Rc::clone);
-    let on_open: Rc<dyn Fn()> = Rc::new(on_open);
-
-    let snapshot = gesture.snapshot();
-    let gate_progress = gate.borrow().state().value();
-    if gate_progress >= 1.0 && snapshot.active && !snapshot.claimed {
-        gesture.claim();
-        let on_open = Rc::clone(&on_open);
-        SideEffect(move || on_open());
-    }
-
-    let input = Modifier::empty()
-        .size(Size::new(diameter, diameter))
-        .pointer_input(gesture.id(), {
-            let gate = Rc::clone(&gate);
-            let on_open = Rc::clone(&on_open);
-            move |scope: PointerInputScope| {
-                let gesture = gesture.clone();
-                let gate = Rc::clone(&gate);
-                let on_open = Rc::clone(&on_open);
-                async move {
-                    scope
-                        .await_pointer_event_scope(|await_scope| async move {
-                            let mut active_pointer = Option::<PointerId>::None;
-                            let mut moved = false;
-                            let mut press: Option<PressInteractionPress> = None;
-                            loop {
-                                let event = await_scope.await_pointer_event().await;
-                                match event.kind {
-                                    PointerEventKind::Down if active_pointer.is_none() => {
-                                        active_pointer = Some(event.id);
-                                        moved = false;
-                                        gesture.begin(event.global_position);
-                                        press = Some(interaction.press(event.position));
-                                        let mut timer = gate.borrow_mut();
-                                        timer.snapTo(0.0);
-                                        timer.animateTo(
-                                            1.0,
-                                            cranpose_animation::AnimationType::Tween(
-                                                cranpose_animation::AnimationSpec::linear(
-                                                    MENU_LONG_PRESS_MS,
-                                                ),
-                                            ),
-                                        );
-                                        event.consume();
-                                    }
-                                    PointerEventKind::Move if active_pointer == Some(event.id) => {
-                                        gesture.move_to(event.global_position);
-                                        let state = gesture.snapshot();
-                                        let dx = event.global_position.x - state.start.x;
-                                        let dy = event.global_position.y - state.start.y;
-                                        if !state.claimed
-                                            && dx * dx + dy * dy
-                                                > MENU_LONG_PRESS_SLOP * MENU_LONG_PRESS_SLOP
-                                        {
-                                            moved = true;
-                                            gate.borrow_mut().snapTo(0.0);
-                                        }
-                                        event.consume();
-                                    }
-                                    PointerEventKind::Up if active_pointer == Some(event.id) => {
-                                        active_pointer = None;
-                                        let claimed = gesture.snapshot().claimed;
-                                        gate.borrow_mut().snapTo(0.0);
-                                        if claimed {
-                                            gesture.release(event.global_position);
-                                        } else {
-                                            gesture.cancel();
-                                            if !moved {
-                                                on_open();
-                                            }
-                                        }
-                                        if let Some(active_press) = press.take() {
-                                            interaction.release(active_press);
-                                        }
-                                        event.consume();
-                                    }
-                                    PointerEventKind::Cancel
-                                        if active_pointer == Some(event.id) =>
-                                    {
-                                        active_pointer = None;
-                                        gate.borrow_mut().snapTo(0.0);
-                                        gesture.cancel();
-                                        if let Some(active_press) = press.take() {
-                                            interaction.cancel(active_press);
-                                        }
-                                        event.consume();
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        })
-                        .await;
-                }
-            }
-        });
+    let input = trigger_input(
+        Modifier::empty().size(Size::new(diameter, diameter)),
+        gesture,
+        Some(interaction),
+        Rc::new(on_open),
+    );
 
     Box(
         pressed_modifier.size(Size::new(diameter, diameter)),
