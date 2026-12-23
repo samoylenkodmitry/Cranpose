@@ -250,6 +250,7 @@ impl TextService {
 
     /// Lays text out with `fonts` from now on.
     pub(crate) fn set_fonts(&self, fonts: FontFamilyResolver) {
+        self.layouter.borrow_mut().forget_faces();
         *self.fonts.borrow_mut() = fonts;
         self.generation
             .set(self.generation.get().wrapping_add(1).max(1));

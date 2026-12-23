@@ -61,6 +61,14 @@ impl GlyphMaskKey {
         }
     }
 
+    fn raster(&self) -> GlyphRaster {
+        GlyphRaster {
+            stroke: (self.stroke_bits != 0).then(|| f32::from_bits(self.stroke_bits)),
+            embolden: f32::from_bits(self.embolden_bits),
+            skew: f32::from_bits(self.skew_bits),
+        }
+    }
+
     /// Whether the glyph is filled with no synthesis, as a glyph atlas holds it.
     pub fn is_plain_fill(self) -> bool {
         self.stroke_bits == 0 && self.embolden_bits == 0 && self.skew_bits == 0
@@ -301,6 +309,8 @@ fn outline_path(outline: &GlyphOutline, pad: f32) -> Option<tiny_skia::Path> {
 pub struct GlyphMaskCacheStats {
     /// Masks held.
     pub entries: usize,
+    /// Bytes of coverage the masks hold.
+    pub bytes: usize,
     /// Lookups that found their mask.
     pub hits: u64,
     /// Lookups that drew their mask.
@@ -318,34 +328,74 @@ pub(crate) struct MaskPlacement {
     pub(crate) ink: GlyphInk,
 }
 
-// The placements a frame looked up, every key one `masks` holds, and the
-// misses `masks` had counted when the table last checked that.
-struct RecentPlacements {
-    slots: RecentSlots<GlyphMaskKey, Option<MaskPlacement>>,
-    misses: u64,
+// The masks kept, bounded by their count and by the bytes of coverage they
+// hold.
+struct KeptMasks {
+    // A mask just drawn takes an entry past the count until another leaves.
+    masks: BoundedLruCache<GlyphMaskKey, Option<GlyphMask>>,
+    most_bytes: usize,
+    bytes: usize,
 }
 
-impl RecentPlacements {
-    // A miss draws a mask into the cache, and in a full cache that pushes
-    // another out, whose key the table then loses.
-    fn forget_pushed_out(
+impl KeptMasks {
+    // The mask under `key`, or the one `draw` draws, kept in place of the
+    // masks used longest ago when the bounds leave it no room.
+    #[inline]
+    fn find_or_draw(
         &mut self,
-        misses: u64,
-        masks: &BoundedLruCache<GlyphMaskKey, Option<GlyphMask>>,
-    ) {
-        if self.misses != misses {
-            if masks.len() >= masks.cap().get() {
-                self.slots.clear();
-            }
-            self.misses = misses;
+        key: GlyphMaskKey,
+        draw: impl FnOnce() -> Option<GlyphMask>,
+    ) -> Option<&GlyphMask> {
+        let mut drawn = false;
+        self.masks.find_or_insert_with(key, || {
+            drawn = true;
+            draw()
+        });
+        if drawn {
+            self.make_room();
+        }
+        // The mask a lookup finds or draws is the newest.
+        self.masks.iter().next()?.1.as_ref()
+    }
+
+    // The mask under `key`, drawn from `typeface` when the cache lacks it.
+    fn mask(
+        &mut self,
+        key: GlyphMaskKey,
+        typeface: &Typeface,
+        miss: (&mut Rasterizer, &mut u64),
+    ) -> Option<&GlyphMask> {
+        self.find_or_draw(key, || drawn_mask(key, typeface, miss))
+    }
+
+    // Counts the newest mask in, and drops the masks used longest ago until
+    // the others keep to the bounds, but never the newest.
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self) {
+        let newest = self.masks.iter().next().map(|(_, mask)| mask.as_ref());
+        self.bytes += newest.map_or(0, coverage_bytes);
+        while self.masks.len() > 1
+            && (self.masks.len() == self.masks.cap().get() || self.bytes > self.most_bytes)
+        {
+            let Some((_, mask)) = self.masks.pop_lru() else {
+                return;
+            };
+            self.bytes -= coverage_bytes(mask.as_ref());
         }
     }
 }
 
+fn coverage_bytes(mask: Option<&GlyphMask>) -> usize {
+    mask.map_or(0, |mask| mask.alpha.len())
+}
+
+type RecentPlacements = RecentSlots<GlyphMaskKey, Option<MaskPlacement>>;
+
 /// The masks glyphs were drawn with lately, so a glyph drawn again is not
 /// rasterized again. A glyph that covers no pixel is kept as such.
 pub struct GlyphMaskCache {
-    masks: BoundedLruCache<GlyphMaskKey, Option<GlyphMask>>,
+    masks: KeptMasks,
     // The placements of the masks this frame looked up, by glyph id: a frame
     // repeats its glyphs, and a lookup in `masks` hashes the key and moves
     // the mask up the recency order, where the frame's first lookup already
@@ -361,7 +411,11 @@ impl GlyphMaskCache {
     /// A cache that holds up to `capacity` masks, and at least one.
     pub fn with_capacity_at_least_one(capacity: usize) -> Self {
         Self {
-            masks: BoundedLruCache::with_capacity_at_least_one(capacity),
+            masks: KeptMasks {
+                masks: BoundedLruCache::with_capacity_at_least_one(capacity.max(1) + 1),
+                most_bytes: usize::MAX,
+                bytes: 0,
+            },
             recent: None,
             rasterizer: Rasterizer::new(0, 0),
             lookups: 0,
@@ -369,10 +423,19 @@ impl GlyphMaskCache {
         }
     }
 
+    /// The cache holding up to `bytes` bytes of coverage as well, or one
+    /// larger mask.
+    #[must_use]
+    pub fn with_most_bytes(mut self, bytes: usize) -> Self {
+        self.masks.most_bytes = bytes;
+        self
+    }
+
     /// Current counters.
     pub fn stats(&self) -> GlyphMaskCacheStats {
         GlyphMaskCacheStats {
-            entries: self.masks.len(),
+            entries: self.masks.masks.len(),
+            bytes: self.masks.bytes,
             hits: self.lookups - self.misses,
             misses: self.misses,
         }
@@ -389,31 +452,21 @@ impl GlyphMaskCache {
         raster: GlyphRaster,
     ) -> Option<&GlyphMask> {
         let key = GlyphMaskKey::of(typeface, glyph, size, raster);
-        let Self {
-            masks,
-            rasterizer,
-            lookups,
-            misses,
-            ..
-        } = self;
-        *lookups = lookups.saturating_add(1);
-        masks
-            .find_or_insert_with(key, || {
-                drawn_mask(typeface, glyph, (size, raster), (rasterizer, misses))
-            })
-            .as_ref()
+        self.lookups = self.lookups.saturating_add(1);
+        let miss = (&mut self.rasterizer, &mut self.misses);
+        self.masks.mask(key, typeface, miss)
     }
 
     /// Starts a frame: its first lookup of each glyph moves the glyph's mask
     /// up the cache's recency order again.
     pub fn begin_frame(&mut self) {
         if let Some(recent) = &mut self.recent {
-            recent.slots.clear();
+            recent.clear();
         }
     }
 
-    // Borrows the placement table once across a run so per-glyph hits skip
-    // lazy initialization and eviction checks.
+    // Borrows the placement table once across a run, so per-glyph hits skip
+    // its lazy initialization.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn placer(&mut self) -> GlyphPlacer<'_> {
         let Self {
@@ -423,13 +476,7 @@ impl GlyphMaskCache {
             lookups,
             misses,
         } = self;
-        let recent = recent.get_or_insert_with(|| {
-            Box::new(RecentPlacements {
-                slots: RecentSlots::new(),
-                misses: *misses,
-            })
-        });
-        recent.forget_pushed_out(*misses, masks);
+        let recent = recent.get_or_insert_with(|| Box::new(RecentSlots::new()));
         GlyphPlacer {
             masks,
             recent,
@@ -456,22 +503,13 @@ impl GlyphMaskCache {
             lookups,
             misses,
         } = self;
-        let recent = recent.get_or_insert_with(|| {
-            Box::new(RecentPlacements {
-                slots: RecentSlots::new(),
-                misses: *misses,
-            })
-        });
-        recent.forget_pushed_out(*misses, masks);
+        let recent = recent.get_or_insert_with(|| Box::new(RecentSlots::new()));
         *lookups = lookups.saturating_add(1);
-        if let Some(placement) = recent.slots.get(key.glyph_id, &key) {
+        if let Some(placement) = recent.get(key.glyph_id, &key) {
             return (key, placement);
         }
         let placement = masks
-            .find_or_insert_with(key, || {
-                drawn_mask(typeface, glyph, (size, raster), (rasterizer, misses))
-            })
-            .as_ref()
+            .mask(key, typeface, (rasterizer, misses))
             .map(|mask| MaskPlacement {
                 left: mask.left,
                 top: mask.top,
@@ -479,20 +517,26 @@ impl GlyphMaskCache {
                 height: mask.height,
                 ink: mask.ink,
             });
-        recent.forget_pushed_out(*misses, masks);
-        recent.slots.put(key.glyph_id, key, placement);
+        recent.put(key.glyph_id, key, placement);
         (key, placement)
     }
 
-    /// The mask under `key` if the cache holds it.
-    pub fn cached(&mut self, key: &GlyphMaskKey) -> Option<&GlyphMask> {
-        self.masks.get(key)?.as_ref()
+    /// The mask under `key`, drawn again when it has left the cache. `None`
+    /// for a glyph that covers no pixel or that comes from none of
+    /// `typefaces`.
+    pub fn mask_under(&mut self, key: &GlyphMaskKey, typefaces: &[Typeface]) -> Option<&GlyphMask> {
+        let typeface = typefaces
+            .iter()
+            .find(|typeface| typeface.content_hash() == key.font_hash)?;
+        self.lookups = self.lookups.saturating_add(1);
+        let miss = (&mut self.rasterizer, &mut self.misses);
+        self.masks.mask(*key, typeface, miss)
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct GlyphPlacer<'a> {
-    masks: &'a mut BoundedLruCache<GlyphMaskKey, Option<GlyphMask>>,
+    masks: &'a mut KeptMasks,
     recent: &'a mut RecentPlacements,
     rasterizer: &'a mut Rasterizer,
     lookups: &'a mut u64,
@@ -507,41 +551,24 @@ impl GlyphPlacer<'_> {
         base: GlyphMaskKey,
         typeface: &Typeface,
         glyph: GlyphId,
-        size: f32,
-        raster: GlyphRaster,
     ) -> (GlyphMaskKey, Option<MaskPlacement>) {
         let key = GlyphMaskKey {
             glyph_id: glyph.0,
             ..base
         };
         *self.lookups = self.lookups.saturating_add(1);
-        if let Some(placement) = self.recent.slots.get(key.glyph_id, &key) {
+        if let Some(placement) = self.recent.get(key.glyph_id, &key) {
             return (key, placement);
         }
-        (key, self.lookup_miss(key, typeface, glyph, size, raster))
+        (key, self.lookup_miss(key, typeface))
     }
 
     #[cold]
     #[inline(never)]
-    fn lookup_miss(
-        &mut self,
-        key: GlyphMaskKey,
-        typeface: &Typeface,
-        glyph: GlyphId,
-        size: f32,
-        raster: GlyphRaster,
-    ) -> Option<MaskPlacement> {
+    fn lookup_miss(&mut self, key: GlyphMaskKey, typeface: &Typeface) -> Option<MaskPlacement> {
         let placement = self
             .masks
-            .find_or_insert_with(key, || {
-                drawn_mask(
-                    typeface,
-                    glyph,
-                    (size, raster),
-                    (self.rasterizer, self.misses),
-                )
-            })
-            .as_ref()
+            .mask(key, typeface, (self.rasterizer, self.misses))
             .map(|mask| MaskPlacement {
                 left: mask.left,
                 top: mask.top,
@@ -549,8 +576,7 @@ impl GlyphPlacer<'_> {
                 height: mask.height,
                 ink: mask.ink,
             });
-        self.recent.forget_pushed_out(*self.misses, self.masks);
-        self.recent.slots.put(key.glyph_id, key, placement);
+        self.recent.put(key.glyph_id, key, placement);
         placement
     }
 }
@@ -560,13 +586,14 @@ impl GlyphPlacer<'_> {
 // in fast memory keeps the lookup without this.
 #[inline(never)]
 fn drawn_mask(
+    key: GlyphMaskKey,
     typeface: &Typeface,
-    glyph: GlyphId,
-    (size, raster): (f32, GlyphRaster),
     (rasterizer, misses): (&mut Rasterizer, &mut u64),
 ) -> Option<GlyphMask> {
     *misses = misses.saturating_add(1);
-    rasterize_glyph(typeface, glyph, size, raster, rasterizer)
+    let size = f32::from_bits(key.size_bits);
+    let glyph = GlyphId(key.glyph_id);
+    rasterize_glyph(typeface, glyph, size, key.raster(), rasterizer)
 }
 
 fn usize_of(value: u32) -> usize {

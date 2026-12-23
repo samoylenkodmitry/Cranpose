@@ -1118,7 +1118,7 @@ impl<T: Clone + 'static> State<T> {
     }
 
     /// The view a derived state hands out of its cell.
-    fn of_derived(self) -> Self {
+    pub(crate) fn of_derived(self) -> Self {
         Self {
             derived: true,
             ..self
