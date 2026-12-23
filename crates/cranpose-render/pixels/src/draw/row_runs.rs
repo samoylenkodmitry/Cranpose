@@ -1,8 +1,7 @@
 //! Which pixels of a row a shape can cover: the runs a fill, a stroke or an
 //! arc band paints, before the coverage of each pixel in them.
 
-use std::cell::Cell;
-
+use cranpose_render_common::shape_sdf;
 use cranpose_ui_graphics::{
     ArcGeometry, CornerRadii, LineFrame, LineGeometry, Point, Rect, StrokeJoin, whole,
 };
@@ -227,42 +226,34 @@ pub(super) fn stroke_row_runs(
     }
 }
 
-/// A rounded rect to fill, with what every row of it shares worked out once.
+// How far from a corner's arc the centre of a pixel that the arc cuts lies.
+const EDGE_REACH: f32 = 0.5;
+
+// `length` on the nearest step of 1/256 pixel.
+fn settled(length: f32) -> f32 {
+    whole::round(length * 256.0) / 256.0
+}
+
+// A rounded rect to fill.
 pub(super) struct RoundedFill {
     rect: Rect,
-    /// A pixel whose centre lies in `flat_left..=flat_right`, between the
-    /// corners' widest reach on either side, is inside on every row of the
-    /// rect: an end there needs no test.
-    flat_left: f32,
-    flat_right: f32,
     top_left: Corner,
     top_right: Corner,
     bottom_right: Corner,
     bottom_left: Corner,
-    // The rows from the lower of the top corners' centres to the higher of
-    // the bottom corners', on which no corner cuts the row: each has the
-    // same run, which the first of them works out.
-    middle: (f32, f32),
-    middle_run: Cell<Option<MiddleRun>>,
 }
 
-// The run of the middle rows within `min_x..max_x`.
-#[derive(Clone, Copy)]
-struct MiddleRun {
-    min_x: i32,
-    max_x: i32,
-    run: (i32, i32),
-}
-
-/// A rounded corner: a point in its square, the one between the circle's
-/// centre and the rect's corner, lies outside when it lies outside the
-/// circle. A corner without a radius has its centre at infinity on the side
-/// away from its square, so no point lies in the square.
+// A rounded corner: a point in its square, the one between the circle's
+// centre and the rect's corner, lies outside when it lies outside the circle,
+// whose radius is the corner's plus the fill's spread. A corner without a
+// radius has its centre at infinity on the side away from its square, so no
+// point lies in the square.
 #[derive(Clone, Copy)]
 struct Corner {
     centre_x: f32,
     centre_y: f32,
-    /// The square of the radius.
+    radius: f32,
+    // The square of the radius with the spread.
     reach: f32,
 }
 
@@ -274,13 +265,14 @@ enum Side {
 }
 
 impl Corner {
-    /// `square` names the side of its centre on which the corner's square lies.
-    fn new(radius: f32, centre_x: f32, centre_y: f32, square: Side) -> Self {
+    // `square` names the side of its centre on which the corner's square lies.
+    fn new(radius: f32, spread: f32, centre_x: f32, centre_y: f32, square: Side) -> Self {
         if radius > 0.0 {
             return Self {
                 centre_x,
                 centre_y,
-                reach: radius.powi(2),
+                radius,
+                reach: (radius + spread).max(0.0).powi(2),
             };
         }
         Self {
@@ -290,124 +282,163 @@ impl Corner {
                 f32::INFINITY
             },
             centre_y,
-            reach: f32::INFINITY,
+            radius: 0.0,
+            reach: 0.0,
         }
     }
 
-    fn excludes(self, x: f32, y: f32) -> bool {
-        (x - self.centre_x).powi(2) + (y - self.centre_y).powi(2) > self.reach
+    // How far to the side of its centre the circle reaches on the row at `y`.
+    fn half_chord(self, y: f32) -> f32 {
+        (self.reach - (y - self.centre_y).powi(2)).max(0.0).sqrt()
+    }
+
+    // How much of the pixel centred at `x`, `y` in its square the circle covers.
+    fn coverage(self, x: f32, y: f32) -> f32 {
+        let distance = ((x - self.centre_x).powi(2) + (y - self.centre_y).powi(2)).sqrt();
+        shape_sdf::coverage_for_distance(distance - self.radius)
     }
 }
 
 impl RoundedFill {
+    // The rounded rect whose runs hold the pixels with their centres in it.
     pub(super) fn new(rect: Rect, radii: &CornerRadii) -> Self {
+        Self::spread(rect, radii, 0.0)
+    }
+
+    // The rounded rect whose runs hold the pixels that lie in it whole, and
+    // the one whose runs also hold the pixels that a corner's edge cuts.
+    pub(super) fn whole_and_cut(rect: Rect, radii: &CornerRadii) -> (Self, Self) {
+        // A kept frame and a full redraw place one shape a float's rounding
+        // apart. The coverage of an edge must not show that difference.
+        let rect = Rect {
+            x: settled(rect.x),
+            y: settled(rect.y),
+            width: settled(rect.width),
+            height: settled(rect.height),
+        };
+        let radii = CornerRadii {
+            top_left: settled(radii.top_left),
+            top_right: settled(radii.top_right),
+            bottom_right: settled(radii.bottom_right),
+            bottom_left: settled(radii.bottom_left),
+        };
+        (
+            Self::spread(rect, &radii, -EDGE_REACH),
+            Self::spread(rect, &radii, EDGE_REACH),
+        )
+    }
+
+    // `spread` moves the arc of each corner outwards.
+    fn spread(rect: Rect, radii: &CornerRadii, spread: f32) -> Self {
         let left = rect.x;
         let right = rect.x + rect.width;
         let top = rect.y;
         let bottom = rect.y + rect.height;
         let top_left = Corner::new(
             radii.top_left,
+            spread,
             left + radii.top_left,
             top + radii.top_left,
             Side::Left,
         );
         let top_right = Corner::new(
             radii.top_right,
+            spread,
             right - radii.top_right,
             top + radii.top_right,
             Side::Right,
         );
         let bottom_right = Corner::new(
             radii.bottom_right,
+            spread,
             right - radii.bottom_right,
             bottom - radii.bottom_right,
             Side::Right,
         );
         let bottom_left = Corner::new(
             radii.bottom_left,
+            spread,
             left + radii.bottom_left,
             bottom - radii.bottom_left,
             Side::Left,
         );
         Self {
             rect,
-            flat_left: rect.x + radii.top_left.max(radii.bottom_left),
-            flat_right: rect.x + rect.width - radii.top_right.max(radii.bottom_right),
             top_left,
             top_right,
             bottom_right,
             bottom_left,
-            middle: (
-                top_left.centre_y.max(top_right.centre_y),
-                bottom_left.centre_y.min(bottom_right.centre_y),
-            ),
-            middle_run: Cell::new(None),
         }
     }
 
-    /// Whether a point of a row within the rect's height passes the left
-    /// half of [`point_in_resolved_rounded_rect`]: the left side and the
-    /// left corners, tested as that function tests them. Moving right, a
-    /// point that passes keeps passing.
-    fn clear_of_left(&self, x: f32, y: f32) -> bool {
-        let (top_left, bottom_left) = (self.top_left, self.bottom_left);
-        x >= self.rect.x
-            && !(x < top_left.centre_x && y < top_left.centre_y && top_left.excludes(x, y))
-            && !(x < bottom_left.centre_x && y > bottom_left.centre_y && bottom_left.excludes(x, y))
+    // How much of the pixel centred at `x`, `y` the rounded rect covers, for a
+    // pixel of its runs.
+    pub(super) fn coverage(&self, x: f32, y: f32) -> f32 {
+        let corner = if x < self.top_left.centre_x && y < self.top_left.centre_y {
+            self.top_left
+        } else if x > self.top_right.centre_x && y < self.top_right.centre_y {
+            self.top_right
+        } else if x > self.bottom_right.centre_x && y > self.bottom_right.centre_y {
+            self.bottom_right
+        } else if x < self.bottom_left.centre_x && y > self.bottom_left.centre_y {
+            self.bottom_left
+        } else {
+            return 1.0;
+        };
+        corner.coverage(x, y)
     }
 
-    /// The right half of the test, as [`Self::clear_of_left`]: moving
-    /// left, a point that passes keeps passing.
-    fn clear_of_right(&self, x: f32, y: f32) -> bool {
-        let (top_right, bottom_right) = (self.top_right, self.bottom_right);
-        x <= self.rect.x + self.rect.width
-            && !(x > top_right.centre_x && y < top_right.centre_y && top_right.excludes(x, y))
-            && !(x > bottom_right.centre_x
-                && y > bottom_right.centre_y
-                && bottom_right.excludes(x, y))
+    // The first row past the top corners and the first row of the bottom ones,
+    // within `min_y..max_y`.
+    pub(super) fn corner_rows(&self, min_y: i32, max_y: i32) -> (i32, i32) {
+        let above = self.top_left.centre_y.max(self.top_right.centre_y);
+        let below = self.bottom_left.centre_y.min(self.bottom_right.centre_y);
+        let top = (whole::ceil(above) as i32).clamp(min_y, max_y);
+        let bottom = (whole::floor(below) as i32).clamp(top, max_y);
+        (top, bottom)
     }
 
-    /// The pixels of the row centred at `y` whose centres lie in the rounded
-    /// rect, within `min_x..max_x`. The shape is convex, so they form one
-    /// run: it starts at the first pixel clear of the left half and ends
-    /// after the last one clear of the right half, and a pixel between
-    /// passes both. When the first pixel clear of the left fails the right
-    /// half, so does every pixel after it, and the run is empty. Out of
-    /// line, so the row loop around a fill stays small enough to keep
-    /// inline.
+    // The pixels of this rect's run of the row that `inner`, a run of the
+    // row within it, leaves.
+    pub(super) fn around(&self, inner: (i32, i32), y: f32, min_x: i32, max_x: i32) -> RowRuns {
+        let outer = self.run(y, min_x, max_x);
+        if inner.0 < inner.1 {
+            [(outer.0, inner.0), (inner.1, outer.1)]
+        } else {
+            [outer, NO_RUN]
+        }
+    }
+
+    // Whether the run of the row centred at `y` holds the pixel at `x`.
+    pub(super) fn holds(&self, x: i32, y: f32) -> bool {
+        self.run(y, x, x + 1) == (x, x + 1)
+    }
+
+    // The pixels of the row centred at `y` whose centres lie in the rounded
+    // rect, within `min_x..max_x`. The shape is convex, so they form one run
+    // between the edges of the row, which an arc moves inwards. Out of line,
+    // so the row loop around a fill stays small enough to keep inline.
     #[inline(never)]
     pub(super) fn run(&self, y: f32, min_x: i32, max_x: i32) -> (i32, i32) {
         let rect = self.rect;
         if !(y >= rect.y && y <= rect.y + rect.height) {
             return NO_RUN;
         }
-        let middle = y >= self.middle.0 && y <= self.middle.1;
-        if middle
-            && let Some(kept) = self.middle_run.get()
-            && (kept.min_x, kept.max_x) == (min_x, max_x)
-        {
-            return kept.run;
+        let (mut left, mut right) = (rect.x, rect.x + rect.width);
+        if y < self.top_left.centre_y {
+            left = left.max(self.top_left.centre_x - self.top_left.half_chord(y));
         }
-        let flat = |x: i32| (self.flat_left..=self.flat_right).contains(&(x as f32 + 0.5));
-        let mut start = min_x;
-        if !(start < max_x && flat(start)) {
-            while start < max_x && !self.clear_of_left(start as f32 + 0.5, y) {
-                start += 1;
-            }
+        if y > self.bottom_left.centre_y {
+            left = left.max(self.bottom_left.centre_x - self.bottom_left.half_chord(y));
         }
-        let mut end = max_x;
-        if !(end > start && flat(end - 1)) {
-            while end > start && !self.clear_of_right((end - 1) as f32 + 0.5, y) {
-                end -= 1;
-            }
+        if y < self.top_right.centre_y {
+            right = right.min(self.top_right.centre_x + self.top_right.half_chord(y));
         }
-        if middle {
-            self.middle_run.set(Some(MiddleRun {
-                min_x,
-                max_x,
-                run: (start, end),
-            }));
+        if y > self.bottom_right.centre_y {
+            right = right.min(self.bottom_right.centre_x + self.bottom_right.half_chord(y));
         }
-        (start, end)
+        let start = (whole::ceil(left - 0.5) as i32).max(min_x);
+        let end = (whole::floor(right - 0.5) as i32 + 1).min(max_x);
+        if start < end { (start, end) } else { NO_RUN }
     }
 }

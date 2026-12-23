@@ -2,9 +2,9 @@
 //! runs, and the coverage of a pixel.
 
 use super::{
-    BlendMode, BrushSampler, COLUMN_BAND, ClipBounds, DitherAxis, DitheredLine, GradientColors,
-    NO_RUN, Pixel, Point, Rect, RenderDiagnostics, RowRuns, Target, blend_row, color_to_rgba,
-    opaque_bytes, sample_brush_rgba, shape_sdf,
+    BlendMode, BrushSampler, COLUMN_BAND, ClipBounds, CornerRadii, DitherAxis, DitheredLine,
+    GradientColors, NO_RUN, Pixel, Point, Rect, RenderDiagnostics, RoundedFill, RowRuns, Target,
+    UNIT, blend_row, color_to_rgba, opaque_bytes, sample_brush_rgba, shape_sdf,
 };
 
 // A placed shape's rows to paint. Each kind of coverage paints them through
@@ -23,7 +23,7 @@ pub(super) struct ShapeRows<'a, 'p, P> {
     pub(super) diagnostics: &'a RenderDiagnostics,
 }
 
-impl<P: Pixel> ShapeRows<'_, '_, P> {
+impl<'p, P: Pixel> ShapeRows<'_, 'p, P> {
     // Paints a fill, which covers every pixel of its run of each row whole:
     // a fill is convex, so a row holds one run.
     pub(super) fn fill(self, runs: impl Fn(f32, i32, i32) -> (i32, i32)) {
@@ -54,6 +54,42 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                     );
                 }
             }
+        }
+    }
+
+    // Paints a rounded fill: the pixels that lie in it whole as any fill, and
+    // the ones that a corner's edge cuts by their coverage.
+    pub(super) fn fill_rounded(mut self, radii: &CornerRadii, rect: Rect) {
+        let (whole, cut) = RoundedFill::whole_and_cut(rect, radii);
+        let ClipBounds { min_y, max_y, .. } = self.clip_bounds;
+        self.within_rows(min_y, max_y)
+            .fill(|y, min_x, max_x| whole.run(y, min_x, max_x));
+        // No corner cuts the rows between.
+        let (top, bottom) = cut.corner_rows(min_y, max_y);
+        for (min_y, max_y) in [(min_y, top), (bottom, max_y)] {
+            if min_y < max_y {
+                self.within_rows(min_y, max_y).paint(
+                    |y, min_x, max_x| cut.around(whole.run(y, min_x, max_x), y, min_x, max_x),
+                    |point| Coverage::of(cut.coverage(point.x, point.y)),
+                );
+            }
+        }
+    }
+
+    // The part of these rows from `min_y` to `max_y`, for one pass over them.
+    fn within_rows(&mut self, min_y: i32, max_y: i32) -> ShapeRows<'_, 'p, P> {
+        ShapeRows {
+            target: &mut *self.target,
+            draw: self.draw,
+            rect: self.rect,
+            clip_bounds: ClipBounds {
+                min_y,
+                max_y,
+                ..self.clip_bounds
+            },
+            dither_origin: self.dither_origin,
+            opaque: self.opaque,
+            diagnostics: self.diagnostics,
         }
     }
 
@@ -313,9 +349,15 @@ struct ShapePaint<'a, P: Pixel> {
 
 impl<'a, P: Pixel> ShapePaint<'a, P> {
     fn new(brush: BrushSampler<'a>, dither_origin: Point, blend_mode: BlendMode) -> Self {
-        let solid = brush
-            .is_solid()
-            .then(|| P::paint(color_to_rgba(brush.color_at(Point::default())), blend_mode));
+        let solid = brush.is_solid().then(|| {
+            let mut color = color_to_rgba(brush.color_at(Point::default()));
+            // The pixels at an edge blend the bytes that the pixels inside
+            // take, so two colors of the same bytes draw the same edge.
+            if color[3] >= 1.0 {
+                color = opaque_bytes(color).map(|byte| UNIT[usize::from(byte)]);
+            }
+            P::paint(color, blend_mode)
+        });
         Self {
             solid,
             brush,

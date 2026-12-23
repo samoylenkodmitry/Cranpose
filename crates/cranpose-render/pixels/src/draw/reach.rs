@@ -5,12 +5,12 @@ use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
     ClipBounds, PlacedShape, RenderItem, ShapeCoverage, clip_rect_to_window, image_rect,
-    paints_opaque, place_shape, placed_shadow, snap_delta_for_anchor, text_raster_rect,
+    paints_opaque, place_shape, placed_shadow, row_runs::RoundedFill, snap_delta_for_anchor,
+    text_raster_rect,
 };
 use crate::{
     scene::{RasterScene, TextDraw},
     scene_item::ItemRef,
-    style::point_in_resolved_rounded_rect,
 };
 
 impl RasterScene {
@@ -35,8 +35,8 @@ impl RasterScene {
 
     /// Whether `item` paints every pixel of `window` with opaque bytes: an
     /// opaque solid fill whose clipped bounds hold the window and, when
-    /// rounded, whose shape holds the window's corner pixels, and so every
-    /// pixel between them, the shape being convex.
+    /// rounded, whose shape holds the window's corner pixels whole, and so
+    /// every pixel between them, the shape being convex.
     pub(super) fn covers_window(&self, item: RenderItem, window: ClipBounds) -> bool {
         let RenderItem::Shape(index) = item else {
             return false;
@@ -64,11 +64,12 @@ impl RasterScene {
                 && right <= rect.x + rect.width - radii.top_right.max(radii.bottom_right);
             let between_rows = top >= rect.y + radii.top_left.max(radii.top_right)
                 && bottom <= rect.y + rect.height - radii.bottom_left.max(radii.bottom_right);
-            between_columns
-                || between_rows
-                || [(left, top), (right, top), (left, bottom), (right, bottom)]
+            between_columns || between_rows || {
+                let (whole, _) = RoundedFill::whole_and_cut(rect, &radii);
+                [top, bottom]
                     .into_iter()
-                    .all(|(x, y)| point_in_resolved_rounded_rect(x, y, rect, &radii))
+                    .all(|y| whole.holds(window.min_x, y) && whole.holds(window.max_x - 1, y))
+            }
         })
     }
 

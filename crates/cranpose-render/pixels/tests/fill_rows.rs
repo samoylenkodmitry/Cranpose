@@ -1,8 +1,9 @@
 // The rows of a fill in every pixel format the renderer draws: a clip that
 // cuts a fill's rows leaves the pixels the fill paints inside it, a fill no
 // pixel wide paints nothing, one a pixel wide paints its one column, a fill
-// that reaches the last pixel of the buffer paints it, and a rounded fill's
-// rows hold the pixels whose centres it covers.
+// that reaches the last pixel of the buffer paints it, a rounded fill's rows
+// are the same in a picture drawn whole and drawn by columns, and the pixels
+// that a corner's arc cuts take a share of the fill.
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
@@ -491,4 +492,54 @@ fn a_rounded_fill_s_rows_hold_the_pixels_whose_centres_it_covers() {
             );
         }
     }
+}
+
+// A disc of `DISC` pixels a side.
+const DISC: u32 = 20;
+
+#[composable]
+fn Disc() {
+    Box(
+        Modifier::empty().fill_max_size().background(BACKGROUND),
+        BoxSpec::default(),
+        || {
+            Box(
+                Modifier::empty()
+                    .size(Size::new(DISC as f32, DISC as f32))
+                    .background(SOLID)
+                    .rounded_corners(DISC as f32 / 2.0),
+                BoxSpec::default(),
+                || {},
+            );
+        },
+    );
+}
+
+#[test]
+fn the_pixels_that_a_corner_cuts_take_a_share_of_the_fill() {
+    let mut disc = shell(Disc);
+    let (whole, by_pixel) = pictures(&mut disc, Format::Rgba);
+    assert_eq!(whole, by_pixel);
+    let radius = DISC as f32 / 2.0;
+    let red = |x: u32, y: u32| f32::from(at(&whole, x, y).to_ne_bytes()[0]);
+    let (outside, inside) = (f32::from(BACKGROUND_BYTES[0]), f32::from(SOLID_BYTES[0]));
+    let mut shared = 0;
+    for y in 0..DISC {
+        for x in 0..DISC {
+            let past = (x as f32 + 0.5 - radius).hypot(y as f32 + 0.5 - radius) - radius;
+            let share = (red(x, y) - outside) / (inside - outside);
+            if past <= -0.5 {
+                assert_eq!(share, 1.0, "pixel ({x}, {y}) lies inside");
+            } else if past >= 0.5 {
+                assert_eq!(share, 0.0, "pixel ({x}, {y}) lies outside");
+            } else {
+                shared += usize::from(share > 0.0 && share < 1.0);
+                assert_eq!(share > 0.5, past < 0.0, "pixel ({x}, {y}) is cut at {past}");
+            }
+            // The four quarters of a disc are alike.
+            assert_eq!(red(x, y), red(DISC - 1 - x, y));
+            assert_eq!(red(x, y), red(x, DISC - 1 - y));
+        }
+    }
+    assert!(shared > 40, "{shared} pixels take a share");
 }

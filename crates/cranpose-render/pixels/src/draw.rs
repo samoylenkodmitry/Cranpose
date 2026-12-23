@@ -644,10 +644,7 @@ fn draw_shape<P: Pixel>(
         ShapeCoverage::Fill {
             rect,
             radii: Some(radii),
-        } => {
-            let fill = RoundedFill::new(*rect, radii);
-            paint.fill(|y, min_x, max_x| fill.run(y, min_x, max_x));
-        }
+        } => paint.fill_rounded(radii, *rect),
         ShapeCoverage::Fill { radii: None, .. } => paint.fill(|_, min_x, max_x| (min_x, max_x)),
     }
 }
