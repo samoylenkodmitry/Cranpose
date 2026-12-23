@@ -71,13 +71,17 @@ struct Frames {
 }
 
 fn render_frames(page: fn(), usage: wgpu::TextureUsages) -> Option<Frames> {
-    let (_lock, mut shell) = support::app_shell_for(
-        page,
-        FRAME_WIDTH,
-        FRAME_HEIGHT,
-        wgpu::TextureFormat::Rgba8Unorm,
-        |_| {},
-    )?;
+    render_frames_in(wgpu::TextureFormat::Rgba8Unorm, page, usage)
+}
+
+// The frames in an image of `format`, through a view of the same format.
+fn render_frames_in(
+    format: wgpu::TextureFormat,
+    page: fn(),
+    usage: wgpu::TextureUsages,
+) -> Option<Frames> {
+    let (_lock, mut shell) =
+        support::app_shell_for(page, FRAME_WIDTH, FRAME_HEIGHT, format, |_| {})?;
     shell
         .renderer()
         .capture_frame(FRAME_WIDTH, FRAME_HEIGHT)
@@ -93,13 +97,7 @@ fn render_frames(page: fn(), usage: wgpu::TextureUsages) -> Option<Frames> {
         .try_queue_for_tests()
         .expect("queue")
         .clone();
-    let (texture, view) = support::render_target(
-        &device,
-        FRAME_WIDTH,
-        FRAME_HEIGHT,
-        wgpu::TextureFormat::Rgba8Unorm,
-        usage,
-    );
+    let (texture, view) = support::render_target(&device, FRAME_WIDTH, FRAME_HEIGHT, format, usage);
     // The first presented frame is drawn whole; the second changes nothing,
     // and a frame composed in the renderer's own target then draws nothing
     // again but its conversion into the image.
@@ -185,4 +183,24 @@ fn a_frame_whose_backdrop_reads_the_page_composes_beside_an_image_it_cannot_samp
         sampled.passes + 1,
         "the unsampled image takes the output conversion pass"
     );
+}
+
+// A view of an sRGB format encodes what a frame writes through it, so the
+// picture of an image with such a view does not depend on the image's usages.
+#[test]
+fn an_srgb_view_shows_the_same_picture_whether_or_not_its_image_takes_copies() {
+    let frames =
+        |usage| render_frames_in(wgpu::TextureFormat::Rgba8UnormSrgb, PlainCardsPage, usage);
+    let converted = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+    let Some(converted) = frames(converted) else {
+        return;
+    };
+    for usage in [UNSAMPLED, SAMPLED] {
+        support::assert_same_bytes(
+            "an sRGB image that takes copies vs one that takes none",
+            FRAME_WIDTH,
+            &frames(usage).expect("a GPU").presented,
+            &converted.presented,
+        );
+    }
 }

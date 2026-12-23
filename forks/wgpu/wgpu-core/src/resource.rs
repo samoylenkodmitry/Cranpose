@@ -2903,6 +2903,12 @@ impl RawResourceAccess for TextureView {
 }
 
 impl TextureView {
+    /// The format that the view reads and writes the texels in (Cranpose
+    /// fork).
+    pub fn format(&self) -> wgt::TextureFormat {
+        self.desc.format
+    }
+
     /// Checks that the given texture usage contains the required texture usage,
     /// returns an error otherwise.
     pub(crate) fn check_usage(

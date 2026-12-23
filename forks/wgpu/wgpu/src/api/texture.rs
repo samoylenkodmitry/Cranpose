@@ -97,10 +97,15 @@ impl Texture {
     /// or as an attachment in a [`RenderPass`].
     pub fn create_view(&self, desc: &TextureViewDescriptor<'_>) -> TextureView {
         let view = self.inner.create_view(desc);
+        let format = desc.format.unwrap_or_else(|| {
+            let own = self.format();
+            own.aspect_specific_format(desc.aspect).unwrap_or(own)
+        });
 
         TextureView {
             inner: view,
             texture: self.clone(),
+            format,
         }
     }
 
