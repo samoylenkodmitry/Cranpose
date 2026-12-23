@@ -878,6 +878,7 @@ impl LayoutNode {
     }
 
     /// Clears the is_placed flag. Called at the start of a layout pass.
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub fn clear_placed(&self, context: &AppContext) {
         self.parts.clear_placed(self.id.get(), context);
     }
@@ -950,28 +951,6 @@ impl LayoutNode {
 
     pub(crate) fn layout_runtime_state(&self) -> &RefCell<LayoutRuntimeState> {
         self.parts.runtime_state()
-    }
-}
-impl Clone for LayoutNode {
-    fn clone(&self) -> Self {
-        let mut node = Self {
-            #[cfg(feature = "inspection")]
-            source_trace: Rc::clone(&self.source_trace),
-            modifier_chain: ModifierChainHandle::for_layout_direction(
-                self.modifier_chain.layout_direction(),
-            ),
-            density_id: self.density_id,
-            children: self.children.clone(),
-            flags: Cell::new(self.flags.get() | FLAG_SLICES_STALE),
-            semantics_reach: Cell::new(self.semantics_reach.get().clear_reach()),
-            parent: NodeIdCell::new(self.parent.get()),
-            id: NodeIdCell::new(None),
-            owner_context_id: Cell::new(None),
-            modifier_slices: crate::modifier::SlicesStorage::default(),
-            parts: Rc::clone(&self.parts),
-        };
-        node.sync_modifier_chain(&self.modifier(), None, None, ModifierApply::Set);
-        node
     }
 }
 

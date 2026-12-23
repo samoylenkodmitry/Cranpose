@@ -163,6 +163,7 @@ impl LayoutParts {
 
     // Clears the placed flag of node `node_id`, whose parts these are, at the
     // start of a layout pass.
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn clear_placed(&self, node_id: Option<NodeId>, context: &AppContext) {
         self.layout_state.clear_placed(node_id, context);
     }
