@@ -3,12 +3,17 @@ buffer layer on the device, so no adb round trip of the host lies between
 the start command and the window's first poll of the layer. The host reads
 what the script found, and a launch that failed fails the run."""
 
+import contextlib
+import hashlib
+import io
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 BENCHMARK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BENCHMARK))
@@ -139,6 +144,61 @@ class WindowStartTest(unittest.TestCase):
             measure.window_start(STARTED + found, measure.AppTarget('cranpose'))
         _, pids, layer = measure.window_start(STARTED + found, measure.PageTarget(None, 'cranpose', 8))
         self.assertEqual((pids, layer), ([1250, 1302], 'com.android.chrome/ChromeChildSurface#1'))
+
+
+class LeftoverSamplersTest(unittest.TestCase):
+    """The samplers a dropped run left on the phone, before a leg."""
+    HEADER = '  PID  PPID CMDLINE\n    1     0 init second_stage\n  700     1 /apex/com.android.adbd/bin/adbd\n'
+
+    def end_leftovers(self, processes):
+        """What the phone was told, and what the run printed, beside `processes`."""
+        told = []
+
+        def shell(*args, **_):
+            told.append(args)
+            if args[0] != 'ps':
+                return ''
+            # Android's `ps` shows a program without its folder in `ARGS`.
+            shown = processes if 'CMDLINE' in args[-1] else processes.replace(' /data/local/tmp/mali', ' mali')
+            return self.HEADER + shown
+
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            measure.end_leftover_samplers(SimpleNamespace(shell=shell))
+        return told[1:], printed.getvalue()
+
+    def test_a_poller_and_a_reader_without_their_script_end(self):
+        told, printed = self.end_leftovers(
+            '12749     1 sh /data/local/tmp/perf_window.sh dev.perfcompare.cranpose main X 5.00 0.5 0\n'
+            '12801 12749 sh /data/local/tmp/perf_window.sh dev.perfcompare.cranpose main X 5.00 0.5 0\n'
+            '12750     1 /data/local/tmp/mali_cycles 100\n')
+        self.assertEqual(told[0], ('kill', '12749', '12801', '12750'))
+        self.assertIn('ended a sampler that a dropped run left behind: process 12750', printed)
+
+    def test_a_phone_without_a_sampler_is_told_nothing(self):
+        self.assertEqual(self.end_leftovers('  900   700 sleep 5\n'), ([], ''))
+
+    def test_a_leg_beside_the_sampler_of_another_run_fails(self):
+        with self.assertRaisesRegex(RuntimeError, 'another run samples the phone: process 12749'):
+            self.end_leftovers('12749   700 sh /data/local/tmp/perf_window.sh dev.perfcompare.compose main X 5.00 0.5 0\n'
+                               '12750 12749 /data/local/tmp/mali_cycles 100 65\n')
+
+
+class StagedReaderTest(unittest.TestCase):
+    def test_a_device_gets_the_reader_of_its_abi(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                unittest.mock.patch.object(measure, 'MALI_CYCLES_BUILD', Path(folder)):
+            source = hashlib.sha256(b''.join((BENCHMARK / 'mali_cycles' / name).read_bytes()
+                                             for name in ('mali_cycles.cpp', 'CMakeLists.txt'))).hexdigest()
+            for abi in ('arm64-v8a', 'armeabi-v7a'):
+                (Path(folder) / abi).mkdir()
+                (Path(folder) / abi / 'source-sha256').write_text(source)
+            for abi in ('arm64-v8a', 'armeabi-v7a'):
+                pushed = []
+                measure.stage_sampler(SimpleNamespace(
+                    adb=lambda *args: pushed.append(args),
+                    shell=lambda *args: f'{abi}\n' if args == ('getprop', 'ro.product.cpu.abi') else ''))
+                self.assertIn(('push', str(Path(folder) / abi / 'mali_cycles'), measure.REMOTE_MALI_CYCLES), pushed)
 
 
 class FullHistoryTest(unittest.TestCase):

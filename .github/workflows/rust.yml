@@ -3,20 +3,27 @@ name: Rust
 # Fleet-only CI: every job runs on the repo's self-hosted runners.
 # Every pull_request job rejects fork heads before allocating a runner.
 #
-# Pull request lane, seven jobs. The three wasm jobs run on `cranpose-wasm`
-# runners, macm3's: a wasm build is the same on every host, and samarch-1 has
-# the one Linux GPU. Every other job runs on samarch-1.
-#   - `lint + gates`: format, versions, typos, quality/budget/contract gates
+# The three wasm jobs run on `cranpose-wasm` runners, macm3's: a wasm build is
+# the same on every host, and samarch-1 has the one Linux GPU. Every other job
+# runs on samarch-1. On main all seven run. A pull request that is no draft
+# runs the three that found faults before a merge:
 #   - `clippy + docs (linux)`: Linux workspace clippy and docs
 #   - `tests (linux)`: workspace nextest, doctests, release cranpose-core
+#   - `wasm build (cpu)`: what a page of one text downloads. On main and with the
+#     `ci-full` label it also builds the release CPU fallback web demo and checks
+#     its size budget and feature floor. That build takes two thirds of the job,
+#     and it failed in none of 170 jobs in 72 hours up to 2026-12-23. The page
+#     failed in 19.
+# The other four run there with the `ci-full` label. In 60 hours up to
+# 2026-12-23 the first three of them failed on none of 248 pull request jobs
+# and `web checks` on 3 of 40:
+#   - `lint + gates`: format, versions, typos, quality/budget/contract gates
 #   - `wasm clippy + emscripten`: wasm clippy and Emscripten checks
 #   - `wasm build (gpu)`: release GPU web demo, size budget and feature floor
-#   - `wasm build (cpu)`: release CPU fallback web demo, size budget and feature floor
-#     and what a page of one text downloads
 #   - `web checks`: package both bundles and check the web demo in headless Chrome
 #
 # Every Mac, iOS, watchOS, Android release and robot job lives in
-# heavy-selfhosted.yml (main after a merge, opt-in `ci-full` PR label, or
+# heavy-selfhosted.yml (main every three hours, opt-in `ci-full` PR label, or
 # workflow_dispatch) and in nightly.yml.
 #
 # Every job but the two wasm builds uses `tree_memo.sh` so a merge to main that
@@ -32,6 +39,7 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -62,7 +70,7 @@ env:
 jobs:
   lint:
     name: lint + gates
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
     env:
@@ -174,7 +182,7 @@ jobs:
 
   clippy-linux:
     name: clippy + docs (linux)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: [self-hosted, Linux, cranpose-linux]
     timeout-minutes: 65
     env:
@@ -226,7 +234,7 @@ jobs:
 
   tests-linux:
     name: tests (linux)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     # Runs headless wgpu and EGL integration tests, which need samarch-1's GPU.
     runs-on: [self-hosted, Linux, cranpose-heavy]
     timeout-minutes: 65
@@ -266,7 +274,7 @@ jobs:
 
   wasm-checks:
     name: wasm clippy + emscripten
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: cranpose-wasm
     timeout-minutes: 65
     env:
@@ -316,7 +324,7 @@ jobs:
 
   wasm-gpu:
     name: wasm build (gpu)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     runs-on: cranpose-wasm
     timeout-minutes: 65
     env:
@@ -374,12 +382,13 @@ jobs:
 
   wasm-cpu:
     name: wasm build (cpu)
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
     runs-on: cranpose-wasm
     timeout-minutes: 65
     env:
       CRANPOSE_CI_KEEP_TARGET: "1"
       CARGO_BUILD_JOBS: "6"
+      WITH_WEB_DEMO: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-full') }}
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -404,16 +413,16 @@ jobs:
           wasm-opt --version || echo "no system binaryen; wasm-pack supplies its own"
 
       - name: Build CPU fallback web demo
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        if: ${{ env.WITH_WEB_DEMO == 'true' && !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         run: just web cpu
 
       - name: Check the CPU web demo's wasm size
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        if: ${{ env.WITH_WEB_DEMO == 'true' && !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just web-size-budget cpu
 
       - name: Check the CPU web demo's wasm features
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        if: ${{ env.WITH_WEB_DEMO == 'true' && !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just wasm-feature-floor apps/desktop-demo/pkg/cpu/desktop_app_bg.wasm
 
@@ -422,7 +431,7 @@ jobs:
         run: just web-one-text-page
 
       - name: Keep the CPU web bundle for `web checks`
-        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
+        if: ${{ env.WITH_WEB_DEMO == 'true' && !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: web-demo-cpu
@@ -432,7 +441,7 @@ jobs:
   web-checks:
     name: web checks
     needs: [wasm-gpu, wasm-cpu]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'ci-full'))
     # A job of its own, so the builds and the browser checks each fit the
     # 20-minute work budget on a loaded samarch-1.
     runs-on: [self-hosted, Linux, cranpose-heavy]

@@ -35,15 +35,30 @@ pub(crate) use swapchain_history::SwapchainHistory;
 // 16 that change 87 to 93% cost 1.1 to 1.7 ms more CPU and 1.5 ms more
 // wait in a part than whole.
 pub(crate) const FULL_SHARE: f32 = 0.5;
-/// The windows of pixels a frame's draws must cover before a presentable
-/// image that comes cleared takes the frame from a kept copy: the copy reads
-/// one window and writes one, so a lighter frame costs less drawn whole.
-const COPY_COVERAGE: f32 = 2.0;
-// The draw items (shape records, texts, images, shadows and composited
-// children) past which drawing a frame whole into unseen or cleared images
-// costs more than keeping a composition copy and copying it, even when the
-// items cover fewer than `COPY_COVERAGE` windows of pixels.
-const COPY_ITEMS: usize = 128;
+// What a frame draws, at either limit of which a composition copy of it is
+// kept for the images that do not hold it.
+#[derive(Clone, Copy)]
+struct CopyLimit {
+    // Shape records, texts, images, shadows and composited children.
+    items: usize,
+    // The windows of pixels the draws cover.
+    windows: f32,
+}
+
+// Past it a frame costs more drawn whole into an unseen or cleared image
+// than copied there: the copy reads one window and writes one.
+const COPY_LIMIT: CopyLimit = CopyLimit {
+    items: 128,
+    windows: 2.0,
+};
+// Past it the first frame of a start is copied for the frames after it, a
+// window of memory more. Below it the second frame starts the copy and draws
+// the page whole once more. On the Mi TV Stick that costs a page of 432 items
+// over 4.4 windows no frame and one of 805 items over 4.5 windows two.
+const START_COPY_LIMIT: CopyLimit = CopyLimit {
+    items: 512,
+    windows: 5.0,
+};
 /// The packets back whose damages the renderer keeps.
 const HISTORY: usize = 8;
 

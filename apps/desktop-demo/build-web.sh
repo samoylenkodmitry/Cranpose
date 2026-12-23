@@ -175,6 +175,8 @@ if [ "$BUILD_VARIANT" != "cpu" ]; then
     # (scripts/web/record_first_screen.mjs, scripts/web/embed_first_screen.mjs).
     # Beside its wasm it puts the exact GLSL of the WebGL stages they were built
     # with, which a page on WebGL fetches as it loads (cranpose-first-screen-glsl).
+    # Then it moves the branches that the first screen does not run out of the
+    # functions that it runs (scripts/web/move_unrun_branches.sh).
     # CRANPOSE_WEB_RECORD_FIRST_SCREEN=0 skips it; a recording that fails leaves
     # the first build.
     if [ "${RELEASE_GPU_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ]; then
@@ -191,6 +193,14 @@ if [ "$BUILD_VARIANT" != "cpu" ]; then
                 index.html \
                 "$RECORDED" \
                 "$SCRIPT_DIR/pkg"
+            # The page as it is now, with its records, runs the code to keep.
+            "$SCRIPT_DIR/package-web.sh" "$RECORD_DIR/embedded" >/dev/null
+            "$REPO_ROOT/scripts/web/move_unrun_branches.sh" \
+                "$REPO_ROOT" \
+                "$RECORD_DIR/embedded" \
+                index.html \
+                "$RECORDED" \
+                "$SCRIPT_DIR/pkg/desktop_app_bg.wasm"
         else
             echo "Warning: recording the first screen failed; the page builds its pipelines in its first frame"
         fi

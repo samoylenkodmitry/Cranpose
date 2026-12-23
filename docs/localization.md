@@ -108,6 +108,15 @@ between words, which ICU's dictionaries find; without it they wrap where the
 line runs out. In every script a line keeps a combining mark with the letter
 it sits on.
 
+Chinese, Japanese and Korean draw one Han character in different forms. Text
+in one of these languages takes Han characters from the first font that draws
+the forms of its language: a font that names the language as a design language
+in its `meta` table, whose family name ends in the region, as in Noto Sans JP,
+or that declares the language's code page and no other Han one. Text that asks
+for a font family draws in that family while it has the characters. The
+language of a text is the one of its `ProvideLocalization`, or the first of
+its style's `LocaleList`.
+
 An app can also download a font instead of embedding it, for example only
 for the users who pick a language that needs it. Enable `installed-fonts`
 and install the file once it is on disk, at startup or while the app runs:

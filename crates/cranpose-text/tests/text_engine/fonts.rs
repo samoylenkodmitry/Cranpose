@@ -32,6 +32,15 @@ pub(crate) const TEST_CONTEXTS: &str = "crates/cranpose-text/tests/fonts/Cranpos
 // Built by `scripts/fonts/make_test_deltas.py`: letters that draw one box and
 // widen it alike, each naming the points it moves in another way.
 pub(crate) const TEST_DELTAS: &str = "crates/cranpose-text/tests/fonts/CranposeTestDeltas.ttf";
+// Built by `scripts/fonts/make_test_han.py`: fonts with the same characters
+// that draw them for Simplified Chinese and for Korean by their name, for
+// Japanese by their design languages and for Traditional Chinese by their code
+// page.
+pub(crate) const TEST_HAN_SC: &str = "crates/cranpose-text/tests/fonts/CranposeTestHanSC.ttf";
+pub(crate) const TEST_HAN_KR: &str = "crates/cranpose-text/tests/fonts/CranposeTestHanKR.ttf";
+pub(crate) const TEST_HAN_DESIGN: &str =
+    "crates/cranpose-text/tests/fonts/CranposeTestHanDesign.ttf";
+pub(crate) const TEST_HAN_PAGE: &str = "crates/cranpose-text/tests/fonts/CranposeTestHanPage.ttf";
 pub(crate) const TEST_KERNS: &str = "crates/cranpose-text/tests/fonts/CranposeTestKerns.ttf";
 // Built by `scripts/fonts/make_test_kern_table.py`: A and V, and T and o,
 // kern in a `kern` table, and the font has no GPOS table.

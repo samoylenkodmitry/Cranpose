@@ -10,6 +10,7 @@ which the script reads."""
 import contextlib
 import importlib.util
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,11 @@ print('Complete')
 # SurfaceFlinger's clock; a poll lists the last 128 of them.
 DUMPSYS = CALLED + '''
 command = sys.argv[1:]
+if command[:1] == ['gfxinfo']:
+    awake, booted = (int(time.clock_gettime(clock) * 1000) for clock in (time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME))
+    print('Uptime:', awake, 'Realtime:', booted)
+if command == ['thermalservice'] and 'FIXTURE_HANGS' in os.environ:
+    time.sleep(60)
 if command[:2] == ['SurfaceFlinger', '--list']:
     print(os.environ['FIXTURE_LAYER'])
 elif command[:2] == ['SurfaceFlinger', '--latency']:
@@ -70,7 +76,26 @@ elif command[:2] == ['SurfaceFlinger', '--latency']:
 '''
 
 PIDOF = '#!/bin/sh\necho "$FIXTURE_PID"\n'
+# A Mali reader that only a signal ends.
+READER = '#!/bin/sh\nwhile :; do echo "M 1.0 1"; sleep 0.1; done\n'
 PS = '#!/bin/sh\necho "PID NAME"\necho "$FIXTURE_PID $FIXTURE_PACKAGE"\n'
+
+
+def stand_in_tools(scratch):
+    """The folder in `scratch` that holds the phone's stand-in commands."""
+    tools = scratch / 'tools'
+    tools.mkdir()
+    for name, text in (('am', AM), ('dumpsys', DUMPSYS), ('pidof', PIDOF), ('ps', PS)):
+        (tools / name).write_text(text.replace('PYTHON', sys.executable))
+        (tools / name).chmod(0o755)
+    return tools
+
+
+def holds_within(seconds, condition):
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return condition()
 
 
 class Phone(measure.Device):
@@ -83,15 +108,19 @@ class Phone(measure.Device):
         self.folder, self.tools, self.pid = folder, tools, pid
         self.package, self.layer = package, layer
 
+    def window(self, *args):
+        """The command that runs the script with `args`, and its environment."""
+        script = self.folder / 'perf_window.sh'
+        script.write_text((BENCHMARK / 'perf_window.sh').read_text().replace('/data/local/tmp', str(self.folder)))
+        env = dict(os.environ, PATH=f'{self.tools}{os.pathsep}{os.environ["PATH"]}', FIXTURE_PID=str(self.pid),
+                   FIXTURE_PACKAGE=self.package, FIXTURE_LAYER=self.layer, FIXTURE_FPS=str(FPS),
+                   FIXTURE_STATE=str(self.folder))
+        return ['sh', str(script), *args], env
+
     def shell(self, *args, timeout=120, check=True):
         if args[:2] == ('sh', measure.REMOTE_WINDOW):
-            script = self.folder / 'perf_window.sh'
-            script.write_text((BENCHMARK / 'perf_window.sh').read_text().replace('/data/local/tmp', str(self.folder)))
-            env = dict(os.environ, PATH=f'{self.tools}{os.pathsep}{os.environ["PATH"]}', FIXTURE_PID=str(self.pid),
-                       FIXTURE_PACKAGE=self.package, FIXTURE_LAYER=self.layer, FIXTURE_FPS=str(FPS),
-                       FIXTURE_STATE=str(self.folder))
-            return subprocess.run(['sh', str(script), *args[2:]], capture_output=True, text=True, env=env,
-                                  timeout=timeout).stdout
+            command, env = self.window(*args[2:])
+            return subprocess.run(command, capture_output=True, text=True, env=env, timeout=timeout).stdout
         if args[:2] == ('sh', '-c') and 'nowRTC' in args[2]:
             wall, awake, booted = (int(time.clock_gettime(clock) * 1000) for clock in
                                    (time.CLOCK_REALTIME, time.CLOCK_MONOTONIC, time.CLOCK_BOOTTIME))
@@ -111,11 +140,7 @@ def measured(run_s, interval):
     counters each `interval` seconds; the run and the script's output."""
     with tempfile.TemporaryDirectory() as folder:
         scratch = Path(folder)
-        tools = scratch / 'tools'
-        tools.mkdir()
-        for name, text in (('am', AM), ('dumpsys', DUMPSYS), ('pidof', PIDOF), ('ps', PS)):
-            (tools / name).write_text(text.replace('PYTHON', sys.executable))
-            (tools / name).chmod(0o755)
+        tools = stand_in_tools(scratch)
         app = subprocess.Popen(['sleep', '60'])
         try:
             args = SimpleNamespace(run=run_s, interval=interval, load='default', extra='', started=time.monotonic(),
@@ -132,10 +157,10 @@ def measured(run_s, interval):
 @unittest.skipUnless(Path('/proc/uptime').exists(), 'perf_window.sh reads /proc')
 class WholeSpanTest(unittest.TestCase):
     def assert_counts_every_present(self, run, run_s):
-        # The clock offset is known to within a frame, a quarter of a second
-        # here, so the first present tells how many the span holds.
+        # `/proc/uptime` counts hundredths, and the start command starts late
+        # on a loaded host.
         first = run['first_present_s']
-        self.assertGreater(first, 0.25)
+        self.assertGreater(first, 0.29)
         self.assertLess(first, 0.35 + 1 / FPS)
         fit = (run_s - first) * FPS
         self.assertAlmostEqual(run['frames'], fit + 0.5, delta=0.55)
@@ -163,16 +188,14 @@ class WholeSpanTest(unittest.TestCase):
         `{origin}` the page's time origin."""
         with tempfile.TemporaryDirectory() as folder:
             scratch = Path(folder)
-            tools = scratch / 'tools'
-            tools.mkdir()
-            for name, text in (('am', AM), ('dumpsys', DUMPSYS), ('pidof', PIDOF), ('ps', PS)):
-                (tools / name).write_text(text.replace('PYTHON', sys.executable))
-                (tools / name).chmod(0o755)
+            tools = stand_in_tools(scratch)
             app = subprocess.Popen(['sleep', '60'])
             wait = threading.Event().wait
 
             def page():
-                started, origin = time.monotonic(), time.time() * 1000
+                started_file = scratch / 'started'
+                started = float(holds_within(10, lambda: started_file.exists() and started_file.read_text()))
+                origin = (time.time() - time.monotonic() + started) * 1000
                 for seconds, line in said:
                     wait(started + seconds - time.monotonic())
                     server.hear(line.format(origin=origin))
@@ -205,6 +228,64 @@ class WholeSpanTest(unittest.TestCase):
     def test_a_page_with_no_picture_has_no_first_frame(self):
         run = self.page_run([(0.15, 'PERF page visibility visible 150'), (0.7, 'PERF first_frame')])
         self.assertIsNone(run['first_frame_s'])
+
+
+def commands_in(folder):
+    """The commands of this host's processes that name `folder`."""
+    commands = []
+    for entry in Path('/proc').glob('[0-9]*/cmdline'):
+        with contextlib.suppress(OSError):
+            commands.append(entry.read_bytes().replace(b'\0', b' ').decode(errors='replace'))
+    return [command for command in commands if str(folder) in command]
+
+
+@unittest.skipUnless(Path('/proc/uptime').exists(), 'perf_window.sh reads /proc')
+class SamplersEndTest(unittest.TestCase):
+    @contextlib.contextmanager
+    def sampled_run(self, run_s, **hangs):
+        """A run of `run_s` seconds whose poller and Mali reader are at work:
+        its script and its folder. With `FIXTURE_HANGS` the script waits for a
+        `dumpsys` that never returns, while its poller goes on."""
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            (scratch / 'mali_cycles').write_text(READER)
+            (scratch / 'mali_cycles').chmod(0o755)
+            command, env = Phone(scratch, stand_in_tools(scratch), os.getpid()).window(
+                PACKAGE, 'main', measure.app_layer_pattern(APP), str(run_s), '0.2', '0', '-n', PACKAGE)
+            script = subprocess.Popen(command, stdout=subprocess.PIPE, env={**env, **hangs})
+            try:
+                self.assertTrue(holds_within(10, lambda: any(
+                    log.stat().st_size for log in scratch.glob('perf_window_latency.*'))), 'the poller never started')
+                self.assertTrue([command for command in commands_in(scratch) if 'mali_cycles' in command])
+                yield script, scratch
+            finally:
+                script.kill()
+                script.stdout.close()
+                script.wait()
+                subprocess.run(['pkill', '-KILL', '-f', str(scratch)], check=False)
+
+    def assert_nothing_is_left(self, end):
+        with self.sampled_run(30) as (script, scratch):
+            end(script)
+            script.wait(timeout=5)
+            self.assertTrue(holds_within(3, lambda: not commands_in(scratch)), commands_in(scratch))
+            self.assertEqual(list(scratch.glob('perf_window_*.[0-9]*')), [])
+
+    def test_a_run_whose_adb_drops_leaves_no_sampler(self):
+        self.assert_nothing_is_left(lambda script: script.stdout.close())
+
+    def test_a_run_that_is_hung_up_or_ended_leaves_no_sampler(self):
+        for ended_by in (signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(ended_by.name):
+                self.assert_nothing_is_left(lambda script: script.send_signal(ended_by))
+
+    def test_a_run_killed_without_a_word_leaves_no_sampler(self):
+        self.assert_nothing_is_left(lambda script: script.kill())
+
+    def test_the_poller_ends_soon_after_the_run_of_a_script_that_hangs(self):
+        with self.sampled_run(1, FIXTURE_HANGS='1') as (_, scratch):
+            self.assertTrue(holds_within(12, lambda: sum(
+                'perf_window.sh' in command for command in commands_in(scratch)) == 1), commands_in(scratch))
 
 
 if __name__ == '__main__':

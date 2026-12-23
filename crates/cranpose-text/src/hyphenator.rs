@@ -184,10 +184,13 @@ impl WordScores {
     fn mark(&mut self, word: &str) {
         self.marked.clear();
         self.marked.push(DOT);
-        self.marked.extend(word.chars().flat_map(lowercase_of));
-        // A capital sigma that ends a word is a final sigma in lowercase.
-        if word.ends_with('Σ') && self.marked.pop().is_some() {
-            self.marked.push('ς');
+        if word.contains('Σ') {
+            // The letters around a capital sigma choose its lowercase, and
+            // only a whole text's lowercase reads them.
+            let word = word.replace('İ', "i");
+            self.marked.push_str(&word.to_lowercase());
+        } else {
+            self.marked.extend(word.chars().flat_map(lowercase_of));
         }
         self.marked.push(DOT);
     }
