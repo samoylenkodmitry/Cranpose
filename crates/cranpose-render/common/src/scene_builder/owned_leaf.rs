@@ -130,12 +130,38 @@ fn text_contained(_store: &SceneStore, _item: Item, _size: Size) -> bool {
 // leaf-local coordinates, reusing items from `own` when updating in place, and
 // returns its `OwnedLeaf` descriptor alongside its leaf-local reach.
 #[inline(never)]
-pub(super) fn write_owned_leaf_items(
+fn write_owned_leaf_items(
     store: &mut SceneStore,
     (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
     node_id: NodeId,
     data: &SnapshotNodeData<'_>,
     recorded_start: usize,
+) -> (OwnedLeaf, Reach) {
+    let slices = &data.modifier_slices;
+    let size = data.layout_state.size();
+    write_owned_leaf_with_text(
+        store,
+        (list, own),
+        node_id,
+        data,
+        recorded_start,
+        |store, own| {
+            slices
+                .has_text()
+                .then(|| text_item(store, own, (node_id, slices), size))
+                .flatten()
+        },
+    )
+}
+
+#[inline]
+fn write_owned_leaf_with_text(
+    store: &mut SceneStore,
+    (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
+    node_id: NodeId,
+    data: &SnapshotNodeData<'_>,
+    recorded_start: usize,
+    make_text_item: impl FnOnce(&mut SceneStore, &mut OwnDraws<'_>) -> Option<Item>,
 ) -> (OwnedLeaf, Reach) {
     let origin = data.layout_state.position();
     let size = data.layout_state.size();
@@ -169,9 +195,7 @@ pub(super) fn write_owned_leaf_items(
         }
     }
     let mut pixel_sensitive = false;
-    if slices.has_text()
-        && let Some(item) = text_item(store, own, (node_id, slices), size)
-    {
+    if let Some(item) = make_text_item(store, own) {
         pixel_sensitive = true;
         #[cfg(feature = "window-damage")]
         {
@@ -512,9 +536,77 @@ fn rewrite_owned_leaf(
     node_id: NodeId,
     data: &SnapshotNodeData<'_>,
 ) -> bool {
-    if drawn_item_count(node_id, data) != leaf.item_len() {
+    let slices = &data.modifier_slices;
+    let backgrounds = slices
+        .draw_commands()
+        .iter()
+        .filter(|command| matches!(command, DrawCommand::Background(_)))
+        .count();
+    if slices.has_text() {
+        return rewrite_owned_text_leaf(store, (parent, slot, leaf), node_id, data, backgrounds);
+    }
+    if backgrounds != leaf.item_len() {
         return false;
     }
+    replace_owned_leaf_items(
+        store,
+        (parent, slot, leaf),
+        node_id,
+        data,
+        false,
+        |_, _, _| None,
+    );
+    true
+}
+
+#[inline(never)]
+fn rewrite_owned_text_leaf(
+    store: &mut SceneStore,
+    (parent, slot, leaf): (RecordId, usize, OwnedLeaf),
+    node_id: NodeId,
+    data: &SnapshotNodeData<'_>,
+    backgrounds: usize,
+) -> bool {
+    let text_parts = TextNodeParts::of(node_id, &data.modifier_slices, data.layout_state.size());
+    let text = text_parts.draws_text().then_some(&text_parts);
+    if backgrounds + usize::from(text.is_some()) != leaf.item_len() {
+        return false;
+    }
+    replace_owned_leaf_items(
+        store,
+        (parent, slot, leaf),
+        node_id,
+        data,
+        text.is_some(),
+        |store, own, old_text| {
+            let parts = text?;
+            if let Some(old_text) = old_text {
+                if refresh_text_node(store.text_mut(parent, old_text), parts) {
+                    return Some(old_text);
+                }
+                store.remove_item(old_text);
+                return None;
+            }
+            text_item(
+                store,
+                own,
+                (node_id, &data.modifier_slices),
+                data.layout_state.size(),
+            )
+        },
+    );
+    true
+}
+
+#[inline]
+fn replace_owned_leaf_items(
+    store: &mut SceneStore,
+    (parent, slot, leaf): (RecordId, usize, OwnedLeaf),
+    node_id: NodeId,
+    data: &SnapshotNodeData<'_>,
+    take_trailing_text: bool,
+    make_text_item: impl FnOnce(&mut SceneStore, &mut OwnDraws<'_>, Option<Item>) -> Option<Item>,
+) {
     let mut old = store.lists.take();
     match &store.items(parent)[leaf.item_range()] {
         [] => {}
@@ -525,31 +617,24 @@ fn rewrite_owned_leaf(
         }
         rest => old.extend_from_slice(rest),
     }
+    let old_text =
+        if take_trailing_text && old.last().is_some_and(|item| item.kind() == ItemKind::Text) {
+            old.pop()
+        } else {
+            None
+        };
     let mut own = OwnDraws::of(parent, &old, &[]);
     let mut new_items = store.lists.take();
-    let (new_leaf, _) = write_owned_leaf_items(
+    let (new_leaf, _) = write_owned_leaf_with_text(
         store,
         (&mut new_items, &mut own),
         node_id,
         data,
         leaf.item_start(),
+        |store, own| make_text_item(store, own, old_text),
     );
     store.replace_owned_leaf_items_in_place(parent, slot, &new_items, new_leaf);
     own.finish(store);
     store.lists.give(new_items);
     store.lists.give(old);
-    true
-}
-
-// How many items `write_owned_leaf_items` writes for `data`.
-fn drawn_item_count(node_id: NodeId, data: &SnapshotNodeData<'_>) -> usize {
-    let slices = &data.modifier_slices;
-    let backgrounds = slices
-        .draw_commands()
-        .iter()
-        .filter(|command| matches!(command, DrawCommand::Background(_)))
-        .count();
-    let draws_text = slices.has_text()
-        && TextNodeParts::of(node_id, slices, data.layout_state.size()).draws_text();
-    backgrounds + usize::from(draws_text)
 }
