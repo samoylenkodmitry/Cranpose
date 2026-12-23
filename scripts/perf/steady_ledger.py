@@ -331,7 +331,7 @@ def self_instructions(path):
 
 
 # The functions that a row names at most. One line sums the others.
-FUNCTIONS_SHOWN = 12
+FUNCTIONS_SHOWN = 400
 
 
 def functions(base_run, head_run, frames, start_row):
