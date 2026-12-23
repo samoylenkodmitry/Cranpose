@@ -35,6 +35,7 @@ fn replaced(primitive: DrawPrimitive) -> [u8; 4] {
         ],
     );
     let frame = support::capture_graph_settled(&mut renderer, &page, SIZE, SIZE);
+    drop(renderer);
     let middle = SIZE as usize / 2;
     let at = (middle * SIZE as usize + middle) * 4;
     frame.pixels[at..at + 4].try_into().expect("a pixel")

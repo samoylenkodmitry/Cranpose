@@ -6,8 +6,7 @@ use cranpose_core::location_key;
 use cranpose_render_pixels::{Picture, PixelRect, PixelsRenderer};
 use cranpose_ui::{Box, BoxSpec, Modifier};
 use cranpose_ui_graphics::{
-    BlendMode, Brush, Color, CornerRadii, DrawScope, ImageBitmap, ImageSampling, Point, Rect,
-    Stroke,
+    BlendMode, Brush, Color, CornerRadii, DrawScope, ImageBitmap, Point, Rect, Stroke,
 };
 
 const SIDE: u32 = 32;
