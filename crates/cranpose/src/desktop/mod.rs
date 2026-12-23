@@ -41,6 +41,7 @@ pub(crate) mod macos_window;
     )
 ))]
 pub(crate) mod menus;
+mod native_window_show;
 mod platform_services;
 pub(crate) mod power;
 mod screens;
