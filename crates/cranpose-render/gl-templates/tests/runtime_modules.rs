@@ -56,15 +56,19 @@ fn runtime_modules_generate_webgl_templates_and_exact_first_screen_glsl() {
 // Naga's locals in `line`, each with whether its type stands before it.
 fn locals(line: &str) -> impl Iterator<Item = (&str, bool)> {
     line.match_indices("local_").filter_map(|(start, head)| {
-        let digits = line[start + head.len()..]
-            .bytes()
-            .take_while(u8::is_ascii_digit)
-            .count();
-        let before = line[..start].trim_end();
-        let declares = before.len() < start
-            && before.ends_with(|c: char| c.is_ascii_alphanumeric())
-            && !before.ends_with("return");
-        (digits > 0).then(|| (&line[start..start + head.len() + digits], declares))
+        let digits = start + head.len();
+        let end = line
+            .get(digits..)?
+            .find(|c: char| !c.is_ascii_digit())
+            .map_or(line.len(), |length| digits + length);
+        let before = line.get(..start)?;
+        let declares = ["bool ", "int ", "uint ", "float "]
+            .iter()
+            .any(|scalar| before.ends_with(scalar))
+            || before
+                .strip_suffix(' ')
+                .is_some_and(|before| before.ends_with(['2', '3', '4']));
+        (end > digits).then_some((line.get(start..end)?, declares))
     })
 }
 
