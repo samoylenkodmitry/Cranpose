@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 
 use super::{
     AnySnapshot, ReadObserver, TransparentObserverMutableSnapshot, current_snapshot,
-    current_snapshot_reads_into, notify_apply_observers,
+    current_snapshot_reads_into, enter_snapshot_scope, notify_apply_observers,
     take_transparent_observer_mutable_snapshot_reusing,
 };
 use crate::state::StateObject;
@@ -48,7 +48,11 @@ impl ReadPasses {
             passes: self,
             snapshot,
         };
-        ended.snapshot.enter(pass)
+        // The observer reads nothing yet, so this snapshot is not the current one.
+        enter_snapshot_scope(
+            AnySnapshot::TransparentMutable(Rc::clone(&ended.snapshot)),
+            pass,
+        )
     }
 
     /// Tells the observers of the states that the last pass wrote. A snapshot

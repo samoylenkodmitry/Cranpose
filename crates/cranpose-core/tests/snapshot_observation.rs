@@ -122,6 +122,9 @@ fn selective_clear_preserves_colliding_scopes_and_releases_removed_callbacks() {
             || state.get(),
         );
     }
+    observer.clear_like(&Scope(9), |scope| scope.0 % 4 == 0);
+    observer.clear_like(&0usize, |_| true);
+    assert_eq!(released.get(), 2, "a scope of another type stays");
     observer.clear_if(|scope| scope.downcast_ref::<Scope>().is_some_and(|s| s.0 % 2 == 0));
     assert_eq!(released.get(), 4);
     observer.clear_if(<dyn std::any::Any>::is::<String>);

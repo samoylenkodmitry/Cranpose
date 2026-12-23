@@ -299,11 +299,11 @@ pub use render_state::{
 #[doc(hidden)]
 pub use render_state::{
     GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode, PointerClaim, PointerClaimKind,
-    append_z_order_changes, clear_transient_scroll_motion_contexts, debug_last_fling_velocity,
-    debug_reset_last_fling_velocity, has_current_app_context, has_pending_draw_repasses,
-    has_pending_layer_property_repasses, has_pending_layout_repasses, has_pending_measure_repasses,
-    peek_focus_invalidation, peek_layout_invalidation, peek_pointer_invalidation,
-    peek_render_invalidation, pending_layout_repass_nodes_snapshot,
+    append_z_order_changes, clear_draw_observations, clear_transient_scroll_motion_contexts,
+    debug_last_fling_velocity, debug_reset_last_fling_velocity, has_current_app_context,
+    has_pending_draw_repasses, has_pending_layer_property_repasses, has_pending_layout_repasses,
+    has_pending_measure_repasses, peek_focus_invalidation, peek_layout_invalidation,
+    peek_pointer_invalidation, peek_render_invalidation, pending_layout_repass_nodes_snapshot,
     pending_measure_repass_nodes_snapshot, request_current_draw_redraw, request_focus_invalidation,
     request_layout_invalidation, request_pointer_invalidation, request_render_invalidation,
     retire_draw_observations, schedule_draw_repass, schedule_layout_repass,

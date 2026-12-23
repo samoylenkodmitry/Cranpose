@@ -32,10 +32,9 @@ fn reshape_unplaced_parents<R: Renderer>(
     }
 }
 
-// The nodes waiting for a layout repass, sorted, then the others waiting for
-// a measure repass, sorted: they stay waiting.
+// Fills the empty `nodes` with those waiting for a layout repass, sorted, then
+// the others waiting for a measure repass, sorted: they stay waiting.
 fn pending_repass_nodes(context: &cranpose_ui::AppContext, nodes: &mut Vec<NodeId>) {
-    nodes.clear();
     if context.has_pending_layout_repasses() {
         context.pending_layout_repass_nodes_into(nodes);
     }
@@ -86,7 +85,10 @@ where
         let context = &self.app.app_context;
         let has_scoped_repasses =
             context.has_pending_layout_repasses() || context.has_pending_measure_repasses();
-        pending_repass_nodes(context, &mut self.pending_lane_nodes);
+        self.pending_lane_nodes.clear();
+        if has_scoped_repasses {
+            pending_repass_nodes(context, &mut self.pending_lane_nodes);
+        }
         let global_layout_invalidation = context.take_layout_invalidation();
         let force_layout_pass = self.app.force_layout_pass;
 

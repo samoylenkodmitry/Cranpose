@@ -60,7 +60,7 @@ impl SnapshotStateObserver {
     pub fn new(on_changed_executor: impl Fn(Rc<dyn Fn() + 'static>) + 'static) -> Self {
         Self {
             inner: Rc::new_cyclic(|weak| {
-                SnapshotStateObserverInner::new(on_changed_executor, Weak::clone(weak))
+                SnapshotStateObserverInner::new(Rc::new(on_changed_executor), Weak::clone(weak))
             }),
         }
     }
@@ -94,6 +94,19 @@ impl SnapshotStateObserver {
         T: Any + Eq + Hash + 'static,
     {
         self.inner.clear(scope);
+    }
+
+    /// Remove the recorded reads of the scopes that hash as `like` does and
+    /// satisfy `predicate`.
+    ///
+    /// A scope type whose `Hash` covers one part of it, its owner for example,
+    /// gives up all scopes of that part in one lookup. [`Self::clear_if`] walks
+    /// every scope.
+    pub fn clear_like<T>(&self, like: &T, predicate: impl Fn(&T) -> bool)
+    where
+        T: Any + Hash + 'static,
+    {
+        self.inner.clear_like(like, predicate);
     }
 
     /// Remove recorded reads for scopes that satisfy `predicate`.
@@ -177,10 +190,9 @@ where
 impl SnapshotStateObserverInner {
     const MIN_RETAINED_SCOPE_CAPACITY: usize = 256;
 
-    fn new(
-        on_changed_executor: impl Fn(Rc<dyn Fn() + 'static>) + 'static,
-        weak_self: Weak<Self>,
-    ) -> Self {
+    // One body for every executor, so one copy of what each read of a state
+    // runs.
+    fn new(executor: Rc<Executor>, weak_self: Weak<Self>) -> Self {
         let pause_count = Rc::new(Cell::new(0));
         let active_read_targets = Rc::new(RefCell::new(ReadObservationStack::default()));
         let dispatcher_pause_count = Rc::clone(&pause_count);
@@ -196,7 +208,7 @@ impl SnapshotStateObserverInner {
         });
 
         Self {
-            executor: Rc::new(on_changed_executor),
+            executor,
             owned_scopes: RefCell::new(HashMap::default()),
             indexed_scopes: RefCell::new(HashMap::default()),
             observed_to_scopes: RefCell::new(HashMap::default()),
@@ -296,8 +308,14 @@ impl SnapshotStateObserverInner {
     where
         T: Any + Eq + Hash + 'static,
     {
-        let removed = self.remove_scope_entry(scope);
-        if let Some(entry) = removed {
+        self.clear_like(scope, |held| held == scope);
+    }
+
+    fn clear_like<T>(&self, like: &T, predicate: impl Fn(&T) -> bool)
+    where
+        T: Any + Hash + 'static,
+    {
+        for entry in self.remove_scopes_like(like, predicate) {
             self.unregister_entry(&entry);
         }
     }
@@ -387,23 +405,27 @@ impl SnapshotStateObserverInner {
         })
     }
 
-    fn remove_scope_entry<T>(&self, scope: &T) -> Option<Rc<RefCell<ScopeEntry>>>
+    fn remove_scopes_like<T>(
+        &self,
+        like: &T,
+        predicate: impl Fn(&T) -> bool,
+    ) -> SmallVec<[Rc<RefCell<ScopeEntry>>; 4]>
     where
-        T: Any + Eq + Hash + 'static,
+        T: Any + Hash + 'static,
     {
-        let key = owned_scope_index_key(scope);
+        let mut removed = SmallVec::new();
         let mut owned_scopes = self.owned_scopes.borrow_mut();
-        let mut removed = None;
-        let mut remove_bucket = false;
-        if let Some(bucket) = owned_scopes.get_mut(&key)
-            && let Some(index) = bucket
-                .iter()
-                .position(|entry| entry.borrow().matches_scope(scope))
-        {
-            removed = Some(bucket.remove(index));
-            remove_bucket = bucket.is_empty();
+        if owned_scopes.is_empty() {
+            return removed;
         }
-        if remove_bucket {
+        let key = owned_scope_index_key(like);
+        let Some(bucket) = owned_scopes.get_mut(&key) else {
+            return removed;
+        };
+        take_matching(bucket, &mut removed, |entry| {
+            entry.scope.downcast_ref::<T>().is_some_and(&predicate)
+        });
+        if bucket.is_empty() {
             owned_scopes.remove(&key);
         }
         shrink_map_if_sparse(&mut owned_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
@@ -417,15 +439,7 @@ impl SnapshotStateObserverInner {
         let mut owned_scopes = self.owned_scopes.borrow_mut();
         let mut removed = Vec::new();
         owned_scopes.retain(|_, bucket| {
-            let mut index = 0;
-            while index < bucket.len() {
-                let remove = should_remove(&bucket[index].borrow());
-                if remove {
-                    removed.push(bucket.swap_remove(index));
-                } else {
-                    index += 1;
-                }
-            }
+            take_matching(bucket, &mut removed, &should_remove);
             !bucket.is_empty()
         });
         shrink_map_if_sparse(&mut owned_scopes, Self::MIN_RETAINED_SCOPE_CAPACITY);
@@ -565,6 +579,23 @@ impl SnapshotStateObserverInner {
     }
 }
 
+// Moves the scopes of `bucket` that `should_remove` picks to `removed`.
+fn take_matching(
+    bucket: &mut OwnedScopeBucket,
+    removed: &mut impl Extend<Rc<RefCell<ScopeEntry>>>,
+    should_remove: impl Fn(&ScopeEntry) -> bool,
+) {
+    let mut index = 0;
+    while index < bucket.len() {
+        let remove = should_remove(&bucket[index].borrow());
+        if remove {
+            removed.extend([bucket.swap_remove(index)]);
+        } else {
+            index += 1;
+        }
+    }
+}
+
 fn shrink_map_if_sparse<K, V>(map: &mut HashMap<K, V>, min_retained_capacity: usize)
 where
     K: Eq + Hash,
@@ -628,31 +659,39 @@ impl ObservedIds {
         Self::Small(SmallVec::new())
     }
 
+    // Every read of a state comes here: a scope reads a few.
+    #[inline]
     fn insert(&mut self, state: &dyn StateObject) {
         let id = state.object_id();
-        match self {
-            Self::Small(small) => {
-                if small.iter().any(|observed| observed.id == id) {
-                    return;
-                }
-                if small.len() < MAX_OBSERVED_STATES {
-                    small.push(ObservedState {
-                        id,
-                        _lease: state.observation_lease(),
-                    });
-                } else {
-                    let mut large =
-                        HashMap::with_capacity_and_hasher(small.len() + 1, Default::default());
-                    for observed in small.drain(..) {
-                        large.insert(observed.id, observed._lease);
-                    }
-                    large.insert(id, state.observation_lease());
-                    *self = Self::Large(Box::new(large));
-                }
+        if let Self::Small(small) = self {
+            if small.iter().any(|observed| observed.id == id) {
+                return;
             }
-            Self::Large(large) => {
-                large.entry(id).or_insert_with(|| state.observation_lease());
+            if small.len() < MAX_OBSERVED_STATES {
+                small.push(ObservedState {
+                    id,
+                    _lease: state.observation_lease(),
+                });
+                return;
             }
+        }
+        self.insert_large(id, state);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn insert_large(&mut self, id: ObjectId, state: &dyn StateObject) {
+        if let Self::Small(small) = self {
+            let mut large = HashMap::with_capacity_and_hasher(small.len() + 1, Default::default());
+            large.extend(
+                small
+                    .drain(..)
+                    .map(|observed| (observed.id, observed._lease)),
+            );
+            *self = Self::Large(Box::new(large));
+        }
+        if let Self::Large(large) = self {
+            large.entry(id).or_insert_with(|| state.observation_lease());
         }
     }
 
