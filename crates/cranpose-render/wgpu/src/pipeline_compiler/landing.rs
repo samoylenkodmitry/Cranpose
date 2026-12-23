@@ -74,9 +74,11 @@ impl Landing {
         }
     }
 
-    // Whether a queued pipeline has not been built yet.
+    // Whether a queued pipeline has not been built yet. The loads are `SeqCst`
+    // for `await_barrier`: a processor may read `built` ahead of its store to
+    // `barrier_active` otherwise, and miss the build that did not see that store.
     pub(crate) fn in_flight(&self) -> bool {
-        self.queued.load(Ordering::Acquire) != self.built()
+        self.queued.load(Ordering::SeqCst) != self.built.load(Ordering::SeqCst)
     }
 
     // Whether a frame drawn now may still stand in for a queued pipeline. The

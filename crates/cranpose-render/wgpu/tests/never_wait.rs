@@ -414,11 +414,13 @@ fn assert_final_once_nothing_is_awaited(renderer: &mut support::LockedRenderer, 
 fn a_built_pipeline_is_awaited_until_frames_may_draw_with_it() {
     let graph = backdrop_page(shader("landing backdrop", Some(RED)));
     let mut renderer = primed_renderer();
-    let hold = CompileHoldGuard::install_at(CompileHoldPoint::Landing, usize::MAX);
+    let builds = CompileHoldGuard::install();
     first_frame_on(&mut renderer, &graph);
-    wait_until("no pipeline was built", || hold.held_builds() > 0);
+    let landings = CompileHoldGuard::install_at(CompileHoldPoint::Landing, usize::MAX);
+    drop(builds);
+    wait_until("no pipeline was built", || landings.held_builds() > 0);
     let awaited = renderer.awaits_pipelines();
-    drop(hold);
+    drop(landings);
     assert!(awaited, "a frame drawn now stands in for the pipeline");
     assert_final_once_nothing_is_awaited(&mut renderer, &graph);
 }
