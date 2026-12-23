@@ -1,14 +1,17 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use cranpose_animation::{Animatable, AnimationType, spring};
-use cranpose_core::{MutableState, mutableStateOf, remember, rememberKeyed, with_current_composer};
+use cranpose_core::{
+    MutableState, mutableStateOf, remember, rememberKeyed, rememberMutableStateOf,
+    with_current_composer,
+};
 use cranpose_macros::composable;
 use cranpose_services::{HapticFeedback, default_haptics};
 use cranpose_ui::{
     Modifier, PointerEvent, PointerEventKind, PointerInputScope, Size,
     widgets::{Box, BoxSpec},
 };
-use cranpose_ui_graphics::{Brush, Color, CornerRadii, GraphicsLayer, Point, TileMode};
+use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawScope, GraphicsLayer, Point, TileMode};
 
 use crate::{
     glass_morph::GlassMorph,
@@ -51,28 +54,54 @@ fn remember_track_fill(checked: bool) -> Rc<RefCell<Animatable<f32>>> {
     })
 }
 
-// The on and off track colors, shared by every frame's strip.
+// What the track draws: the off color under the strip of the on color, whose
+// blend runs to nothing. The off color lets the backdrop through, so a gradient
+// between the two would darken on the way: its colors blend apart from their
+// opacity.
+struct TrackBrushes {
+    off: Brush,
+    on: Brush,
+    blend: Arc<[Color]>,
+}
+
 #[composable]
-fn remember_track_colors() -> Arc<[Color]> {
+fn remember_track_brushes() -> Rc<TrackBrushes> {
     let colors = liquid_colors();
-    // Colors on eight bits pass the renderer's snap without a copy.
     rememberKeyed((colors.toggle_on, colors.toggle_off), |&(on, off)| {
-        Arc::<[Color]>::from([on.srgb_8bit(), off.srgb_8bit()])
+        // Colors on eight bits pass the renderer's snap without a copy.
+        let on = on.srgb_8bit();
+        Rc::new(TrackBrushes {
+            off: Brush::solid(off.srgb_8bit()),
+            on: Brush::solid(on),
+            blend: Arc::from([on, on.with_alpha(0.0)]),
+        })
     })
 }
 
-fn track_brush(fill: f32, colors: &Arc<[Color]>) -> Brush {
-    let blend = FILL_STRIP_TRACKS - 2.0;
-    if fill <= 0.0 || fill >= 1.0 {
-        return Brush::solid(colors[usize::from(fill <= 0.0)]);
+impl TrackBrushes {
+    fn draw(&self, scope: &mut dyn DrawScope, fill: f32) {
+        let corners = CornerRadii::uniform(TRACK_HEIGHT * 0.5);
+        if fill < 1.0 {
+            scope.draw_round_rect(self.off.clone(), corners);
+        }
+        if fill > 0.0 {
+            scope.draw_round_rect(self.on_at(fill), corners);
+        }
     }
-    let strip_left = -(FILL_STRIP_TRACKS - 1.0) * TRACK_WIDTH * (1.0 - fill);
-    Brush::LinearGradient {
-        colors: Arc::clone(colors),
-        stops: None,
-        start: Point::new(strip_left + TRACK_WIDTH, 0.0),
-        end: Point::new(strip_left + TRACK_WIDTH * (1.0 + blend), 0.0),
-        tile_mode: TileMode::Clamp,
+
+    fn on_at(&self, fill: f32) -> Brush {
+        if fill >= 1.0 {
+            return self.on.clone();
+        }
+        let blend = FILL_STRIP_TRACKS - 2.0;
+        let strip_left = -(FILL_STRIP_TRACKS - 1.0) * TRACK_WIDTH * (1.0 - fill);
+        Brush::LinearGradient {
+            colors: Arc::clone(&self.blend),
+            stops: None,
+            start: Point::new(strip_left + TRACK_WIDTH, 0.0),
+            end: Point::new(strip_left + TRACK_WIDTH * (1.0 + blend), 0.0),
+            tile_mode: TileMode::Clamp,
+        }
     }
 }
 
@@ -95,6 +124,9 @@ struct ToggleGesture {
     contact: Rc<super::control_motion::ControlContactMotion>,
     fill: Rc<RefCell<Animatable<f32>>>,
     drag_progress: MutableState<Option<f32>>,
+    // How many releases asked for another value. The toggle composes after each,
+    // so it goes back when the caller keeps `checked`.
+    requests: MutableState<u32>,
     checked: bool,
 }
 
@@ -190,6 +222,7 @@ impl ToggleGesture {
             );
             default_haptics().perform(HapticFeedback::ImpactLight);
             (self.on_change)(next);
+            self.requests.set(self.requests.get_non_reactive() + 1);
         }
     }
 
@@ -206,7 +239,9 @@ impl ToggleGesture {
 #[composable]
 pub fn LiquidToggle(modifier: Modifier, checked: bool, on_change: impl Fn(bool) + 'static) {
     let drag_progress = remember(|| mutableStateOf(Option::<f32>::None)).with(|s| *s);
-    let track_colors = remember_track_colors();
+    let requests = rememberMutableStateOf(|| 0_u32);
+    requests.get();
+    let track_brushes = remember_track_brushes();
     let fill = remember_track_fill(checked);
     crate::motion::retarget(
         &mut fill.borrow_mut(),
@@ -236,15 +271,13 @@ pub fn LiquidToggle(modifier: Modifier, checked: bool, on_change: impl Fn(bool) 
                 contact: Rc::clone(&contact),
                 fill,
                 drag_progress,
+                requests,
                 checked,
             }
             .modifier(),
         )
         .draw_behind(move |scope| {
-            scope.draw_round_rect(
-                track_brush(fill_state.get(), &track_colors),
-                CornerRadii::uniform(TRACK_HEIGHT * 0.5),
-            );
+            track_brushes.draw(scope, fill_state.get());
         });
 
     Box(modifier.then(track), BoxSpec::default(), move || {

@@ -42,6 +42,7 @@ pub(crate) enum Control {
     Group,
     Alert,
     Confirmation,
+    Popover,
     Toolbar,
     SwipeActions,
     ContextMenu,
@@ -84,6 +85,7 @@ const NAMES: &[(&str, Control)] = &[
     ("control-group", Control::Group),
     ("alert", Control::Alert),
     ("confirmation", Control::Confirmation),
+    ("popover", Control::Popover),
     ("toolbar", Control::Toolbar),
     ("swipe-actions", Control::SwipeActions),
     ("context-menu", Control::ContextMenu),
@@ -208,12 +210,13 @@ fn ControlContent(control: Control, initial: f32, activations: cranpose::Mutable
             ReferenceContainer(control);
         }
         Control::Confirmation => ReferenceConfirmation(initial as usize),
+        Control::Popover => ReferencePopover(),
         Control::Toolbar => ReferenceToolbar(initial as usize),
         Control::SwipeActions => ReferenceSwipeActions(),
         Control::ContextMenu => ReferenceContextMenu(initial as usize),
         Control::ScrollEdge => ReferenceScrollEdge(initial as usize),
         Control::Sheet => ReferenceSheet(initial as usize == 1),
-        Control::Refresh => ReferenceRefresh(),
+        Control::Refresh => ReferenceRefresh(initial == 0.0),
         Control::Date => ReferenceDate(),
         Control::StatusBar => ReferenceStatusBar(),
         _ => ReferenceSurface(control, initial, activations),
@@ -310,6 +313,30 @@ fn ReferenceConfirmation(placement: usize) {
                     scope.action("Cancel", LiquidAlertRole::Cancel, || {});
                 },
                 || {},
+            );
+        },
+    );
+}
+
+// A tap on the button shows the popover.
+#[composable]
+fn ReferencePopover() {
+    let shown = rememberMutableStateOf(|| false);
+    LiquidPopover(
+        Modifier::empty(),
+        shown.get(),
+        move || shown.set(false),
+        move || {
+            let spec = GlassButtonSpec::glass().with_size(GlassButtonSize::Large);
+            ReferenceButton("Show", spec, move || shown.set(true));
+        },
+        || {
+            Box(
+                Modifier::empty().width(200.0).height(100.0),
+                BoxSpec::default().content_alignment(Alignment::CENTER),
+                || {
+                    Text("Popover content", Modifier::empty(), body());
+                },
             );
         },
     );
