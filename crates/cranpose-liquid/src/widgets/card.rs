@@ -1,21 +1,48 @@
 use std::{cell::RefCell, rc::Rc};
 
 use cranpose_animation::animateColorAsState;
+use cranpose_core::{CompositionLocalProvider, remember};
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Indication, Modifier, rememberMutableInteractionSource,
+    Indication, LayoutModifierMeasureResult, Modifier, Size, rememberMutableInteractionSource,
     text::{SpanStyle, TextStyle},
-    widgets::{Box, BoxSpec, Column, ColumnSpec, Text},
+    widgets::{Box, BoxSpec, Column, ColumnSpec, Text, local_popup_viewport},
 };
-use cranpose_ui_graphics::{Brush, CornerRadii};
+use cranpose_ui_graphics::{Brush, CornerRadii, Rect};
 
 use crate::{
     material::{LiquidModifierExt, LiquidShape},
     motion::LiquidMotion,
-    theme::{liquid_colors, liquid_typography},
+    theme::{liquid_colors, liquid_typography, local_in_list_section},
 };
 
 const CARD_RADIUS: f32 = 20.0;
+
+// The iOS 27 list row, measured on the simulator at 3x in plain and inset
+// grouped tables 300 to 402 points wide. A row with one line of text takes
+// 52 points, the separator at its bottom included.
+const ROW_HEIGHT: f32 = 52.0;
+const ROW_PADDING: f32 = 12.0;
+const SEPARATOR_THICKNESS: f32 = 1.0;
+// The narrowest row with wide margins: a table 320 points wide still takes
+// the narrow ones and one 340 points wide the wide ones.
+const WIDE_ROW: f32 = 330.0;
+
+// The space between each side of a row and its content, and between the leading
+// side and the separator.
+fn content_margin(width: f32) -> f32 {
+    if width >= WIDE_ROW { 20.0 } else { 16.0 }
+}
+
+// The space between the separator and the trailing side. The separator of a
+// plain list keeps 8 points from that side and 16 from the window's, here
+// for a list in the middle of a window `window_width` wide.
+fn separator_end_margin(width: f32, in_section: bool, window_width: f32) -> f32 {
+    if in_section && width >= WIDE_ROW {
+        return 20.0;
+    }
+    (16.0 - (window_width - width).max(0.0) * 0.5).max(8.0)
+}
 
 /// Theme-aware surface container using the current Liquid color roles.
 #[composable]
@@ -77,13 +104,15 @@ pub fn LiquidListSection(
         let content = Rc::clone(&content);
         LiquidCard(Modifier::empty().fill_max_width(), move || {
             let content = Rc::clone(&content);
-            Column(
-                Modifier::empty().fill_max_width(),
-                ColumnSpec::default(),
-                move || {
-                    (content.borrow_mut())();
-                },
-            );
+            CompositionLocalProvider([local_in_list_section().provides(true)], move || {
+                Column(
+                    Modifier::empty().fill_max_width(),
+                    ColumnSpec::default(),
+                    move || {
+                        (content.borrow_mut())();
+                    },
+                );
+            });
         });
     });
 }
@@ -103,8 +132,10 @@ impl LiquidListRowSpec {
     }
 }
 
-/// One tappable row inside a [`LiquidCard`] / [`LiquidListSection`]: a press
-/// wash and an optional hairline separator; `content` lays out the row.
+/// One tappable row of a list or a [`LiquidListSection`]: a press wash and an
+/// optional hairline separator. The row is at least 52 points tall, centres
+/// `content` between its top and bottom and keeps it 20 points from its sides,
+/// or 16 when it is narrower than 330 points.
 #[composable]
 pub fn LiquidListRow(
     modifier: Modifier,
@@ -127,6 +158,8 @@ pub fn LiquidListRow(
 
     let separator = spec.separator;
     let separator_color = colors.separator;
+    let in_section = local_in_list_section().current();
+    let window = local_popup_viewport().current();
     let base = Modifier::empty()
         .fill_max_width()
         .press_interaction_source(interaction)
@@ -137,20 +170,39 @@ pub fn LiquidListRow(
             let size = scope.size();
             scope.draw_rect(Brush::solid(wash.get()));
             if separator {
+                let start = content_margin(size.width);
+                let end = separator_end_margin(size.width, in_section, window.get().width);
                 scope.draw_rect_at(
-                    cranpose_ui_graphics::Rect {
-                        x: 16.0,
-                        y: size.height - 1.0,
-                        width: (size.width - 32.0).max(0.0),
-                        height: 1.0,
+                    Rect {
+                        x: start,
+                        y: size.height - SEPARATOR_THICKNESS,
+                        width: (size.width - start - end).max(0.0),
+                        height: SEPARATOR_THICKNESS,
                     },
                     Brush::solid(separator_color),
                 );
             }
         })
-        .padding_symmetric(16.0, 12.0);
+        .then(remember(row_layout).with(Clone::clone));
 
     Box(modifier.then(base), BoxSpec::default(), content);
+}
+
+// Lays the content of a row out between its margins, centred in its height.
+fn row_layout() -> Modifier {
+    Modifier::empty().layout(|_, content, constraints| {
+        let margin = content_margin(constraints.max_width);
+        let placeable = content.measure(constraints.deflate(margin * 2.0, ROW_PADDING * 2.0));
+        let (width, height) = constraints.constrain(
+            placeable.width() + margin * 2.0,
+            (placeable.height() + ROW_PADDING * 2.0).max(ROW_HEIGHT),
+        );
+        LayoutModifierMeasureResult::new(
+            Size::new(width, height),
+            margin,
+            (height - placeable.height()) * 0.5,
+        )
+    })
 }
 
 #[cfg(test)]

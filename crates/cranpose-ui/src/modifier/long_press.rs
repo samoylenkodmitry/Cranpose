@@ -50,7 +50,7 @@ impl Modifier {
     ) -> Self {
         self.then(
             Self::with_element(LongPressElement {
-                rest_nanos: long_press.as_nanos() as u64,
+                rest_nanos: u64::try_from(long_press.as_nanos()).unwrap_or(u64::MAX),
                 on_drag: Rc::new(on_drag),
             })
             .with_inspector_metadata(inspector_metadata("longPress", |_| {})),

@@ -8,6 +8,8 @@ use std::{
 
 use cranpose::Robot;
 
+use crate::output_paths::diagnostic_path;
+
 // Reads one command a line and answers each with a line.
 const SCRIPT: &str = r#"
 Add-Type -AssemblyName System.Windows.Forms
@@ -72,7 +74,7 @@ pub(crate) struct SystemPointer {
 
 impl SystemPointer {
     pub(crate) fn over(window: &'static str) -> Self {
-        let path = std::env::temp_dir().join(format!("pointer-{}.ps1", std::process::id()));
+        let path = diagnostic_path(&format!("pointer-{}.ps1", std::process::id()));
         std::fs::write(&path, SCRIPT).expect("the pointer script is written");
         let mut script = Command::new("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
