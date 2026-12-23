@@ -1,11 +1,13 @@
 use std::sync::{
-    Mutex, OnceLock,
+    Mutex, MutexGuard, OnceLock,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
 const LANDING_IDLE: u8 = 0;
 const LANDING_AWAITING: u8 = 1;
 const LANDING_LANDED: u8 = 2;
+// Awaiting, with no build left: a panic ended the one the frame waits for.
+const LANDING_NONE_LEFT: u8 = 3;
 
 const HOLD_NONE: u8 = 0;
 const HOLD_SLOTS: u8 = 1;
@@ -44,7 +46,9 @@ impl SceneSwapBarrier {
 pub(crate) struct Landing {
     pub(super) queued: AtomicU64,
     built: AtomicU64,
-    // Single-atomic state machine (IDLE -> AWAITING -> LANDED -> IDLE) so
+    // Those of `built` that a panic ended. They left no pipeline.
+    lost: AtomicU64,
+    // Single-atomic state machine (IDLE -> AWAITING or NONE_LEFT -> LANDED -> IDLE) so
     // clearing an await cannot race with a concurrent completion setting landed.
     state: AtomicU8,
     hold_mode: AtomicU8,
@@ -85,6 +89,11 @@ impl Landing {
     // thread that builds the last one counts it before it lets the scene go.
     pub(crate) fn unsettled(&self) -> bool {
         self.in_flight() || self.barrier_active()
+    }
+
+    // Whether the last frame waits for nothing but builds that a panic ended.
+    pub(crate) fn waits_in_vain(&self) -> bool {
+        self.state.load(Ordering::Acquire) == LANDING_NONE_LEFT
     }
 
     pub(crate) fn barrier_active(&self) -> bool {
@@ -173,14 +182,9 @@ impl Landing {
             held_slots,
             live_epoch,
         };
-        let already_ready = barrier.is_satisfied() || !self.in_flight();
-        if already_ready {
-            *guard = None;
-            self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
-            self.barrier_releases.fetch_add(1, Ordering::SeqCst);
-            self.barrier_active.store(false, Ordering::SeqCst);
-            drop(guard);
-            self.state.store(LANDING_LANDED, Ordering::SeqCst);
+        if let Some(state) = self.state_after(&barrier) {
+            self.release(guard);
+            self.state.store(state, Ordering::SeqCst);
             return;
         }
         if !was_active {
@@ -192,17 +196,32 @@ impl Landing {
         self.state.store(LANDING_AWAITING, Ordering::SeqCst);
         // Re-check after publishing `barrier_active` and `LANDING_AWAITING`
         // (`SeqCst` pairs with `complete_inner` on the worker thread).
-        let now_ready = guard
-            .as_ref()
-            .is_none_or(|b| b.is_satisfied() || !self.in_flight());
-        if now_ready {
-            *guard = None;
-            self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
-            self.barrier_releases.fetch_add(1, Ordering::SeqCst);
-            self.barrier_active.store(false, Ordering::SeqCst);
-            drop(guard);
-            self.state.store(LANDING_LANDED, Ordering::SeqCst);
+        if let Some(state) = guard.as_ref().and_then(|barrier| self.state_after(barrier)) {
+            self.release(guard);
+            self.state.store(state, Ordering::SeqCst);
         }
+    }
+
+    // The state a frame ends in when no build is left to wait for. Another
+    // frame would draw the same after a build that a panic ended, so it is due
+    // only when some later build lands.
+    fn state_after(&self, barrier: &SceneSwapBarrier) -> Option<u8> {
+        // Read ahead of the slots: a build fills its slot before it counts.
+        let none_left = !self.in_flight();
+        if barrier.is_satisfied() {
+            return Some(LANDING_LANDED);
+        }
+        none_left.then(|| match self.lost.load(Ordering::Acquire) {
+            0 => LANDING_LANDED,
+            _ => LANDING_NONE_LEFT,
+        })
+    }
+
+    fn release(&self, mut barrier: MutexGuard<'_, Option<SceneSwapBarrier>>) {
+        *barrier = None;
+        self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
+        self.barrier_releases.fetch_add(1, Ordering::SeqCst);
+        self.barrier_active.store(false, Ordering::SeqCst);
     }
 
     // Waits for the next pipeline to land: a frame drew a placeholder.
@@ -211,12 +230,11 @@ impl Landing {
     pub(crate) fn await_since(&self, since: u64) {
         self.clear_barrier_only();
         // SeqCst pairs with `complete_inner` across `built` and `state`.
-        let _armed = self.state.compare_exchange(
-            LANDING_IDLE,
-            LANDING_AWAITING,
-            Ordering::SeqCst,
-            Ordering::Acquire,
-        );
+        let _armed = self
+            .state
+            .fetch_update(Ordering::SeqCst, Ordering::Acquire, |state| {
+                matches!(state, LANDING_IDLE | LANDING_NONE_LEFT).then_some(LANDING_AWAITING)
+            });
         if self.visible_built() != since {
             let _landed = self.state.compare_exchange(
                 LANDING_AWAITING,
@@ -279,6 +297,12 @@ impl Landing {
         self.complete(1);
     }
 
+    // A panic ended the build.
+    pub(super) fn after_lost_build(&self) {
+        self.lost.fetch_add(1, Ordering::SeqCst);
+        self.complete(1);
+    }
+
     pub(super) fn abandon_without_wake(&self, count: usize) -> bool {
         count > 0 && self.complete_inner(count as u64, BarrierRelease::Force)
     }
@@ -294,7 +318,7 @@ impl Landing {
         #[cfg(feature = "test-support")]
         super::CompileHoldPoint::Landing.wait();
         if self.barrier_active.load(Ordering::SeqCst) {
-            let mut guard = self
+            let guard = self
                 .barrier
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -306,20 +330,13 @@ impl Landing {
                 {
                     return false;
                 }
-                *guard = None;
-                self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
-                self.barrier_releases.fetch_add(1, Ordering::SeqCst);
-                self.barrier_active.store(false, Ordering::SeqCst);
+                self.release(guard);
             }
-            drop(guard);
         }
         self.state
-            .compare_exchange(
-                LANDING_AWAITING,
-                LANDING_LANDED,
-                Ordering::SeqCst,
-                Ordering::Acquire,
-            )
+            .fetch_update(Ordering::SeqCst, Ordering::Acquire, |state| {
+                matches!(state, LANDING_AWAITING | LANDING_NONE_LEFT).then_some(LANDING_LANDED)
+            })
             .is_ok()
     }
 

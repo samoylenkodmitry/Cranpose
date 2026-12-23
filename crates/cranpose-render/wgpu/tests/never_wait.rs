@@ -3,6 +3,8 @@
 //! effect leaves the layer's content as it is, and the renderer asks for the
 //! frame that replaces them.
 
+use std::sync::Arc;
+
 use cranpose_render_common::{
     Renderer,
     graph::{LayerNode, ProjectiveTransform, RenderNode},
@@ -423,6 +425,39 @@ fn a_built_pipeline_is_awaited_until_frames_may_draw_with_it() {
     drop(landings);
     assert!(awaited, "a frame drawn now stands in for the pipeline");
     assert_final_once_nothing_is_awaited(&mut renderer, &graph);
+}
+
+/// A panic that ends a build leaves its pipeline empty for good. The page
+/// keeps the placeholder and asks for no more frames, and later builds land.
+#[test]
+fn a_page_rests_once_a_panic_ended_the_build_it_waits_for() {
+    let mut unbuildable = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+         @group(3) @binding(7) var<uniform> unbound: vec4<f32>;
+         @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+             return unbound;
+         }}"
+    ));
+    unbuildable.set_placeholder(Some(RED));
+    let graph = backdrop_page(unbuildable);
+    let mut renderer = primed_renderer();
+    renderer
+        .try_device()
+        .expect("GPU required")
+        .on_uncaptured_error(Arc::new(|error| panic!("{error}")));
+    first_frame_on(&mut renderer, &graph);
+    wait_until("the build never ended", || !renderer.awaits_pipelines());
+    support::capture_graph(&mut renderer, &graph, SIZE, SIZE);
+    let stats = renderer.last_frame_stats().expect("frame statistics");
+    assert_eq!(stats.placeholder_draws, 1, "{stats:?}");
+    assert!(!renderer.awaits_pipelines());
+    assert!(
+        !renderer.needs_frame_warmup(),
+        "another frame would draw the placeholder again"
+    );
+    let next = backdrop_page(shader("after a panic", Some(RED)));
+    first_frame_on(&mut renderer, &next);
+    assert_lands(&mut renderer, &next);
 }
 
 /// A scaled layer that is all its shader draws through a surface of its own,
