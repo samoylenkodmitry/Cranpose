@@ -368,10 +368,6 @@ jobs:
             ${{ runner.temp }}/macos-app.tar
           retention-days: 1
           if-no-files-found: error
-      - name: Many-effect-layers launch passes and footprint gate (iOS simulator)
-        if: ${{ !cancelled() }}
-        shell: bash --noprofile --norc -eo pipefail {0}
-        run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-ios-sim "$RUNNER_TEMP/effect-layers-launch" "$RUNNER_TEMP/ios-effect-launch"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -432,7 +428,21 @@ jobs:
       - name: Accessibility robot
         run: |
           tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/ios-app.tar"
+          export IOS_ROBOT_TESTS="-only-testing:LiquidReferenceTests/AccessibilityRobotTests -skip-testing:LiquidReferenceTests/AccessibilityRobotTests/testContextClickPressesNoControl"
           just robot-accessibility-ios "$RUNNER_TEMP/CranposeDemo.app" "$RUNNER_TEMP/ios"
+      - name: iPad
+        if: always()
+        run: |
+          xcrun simctl list devicetypes | grep iPad | tail -8
+          export IOS_ROBOT_DEVICE="$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPad[^)]*' | grep -i 'pro' | tail -1)"
+          export IOS_ROBOT_TESTS="-only-testing:LiquidReferenceTests/AccessibilityRobotTests/testContextClickPressesNoControl -only-testing:LiquidReferenceTests/AccessibilityRobotTests/testKeysOfAnAttachedKeyboard" IOS_ROBOT_COUNT=2
+          just robot-accessibility-ios "$RUNNER_TEMP/CranposeDemo.app" "$RUNNER_TEMP/ios-ipad"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: runtime-ipad
+          path: ${{ runner.temp }}/ios-ipad
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

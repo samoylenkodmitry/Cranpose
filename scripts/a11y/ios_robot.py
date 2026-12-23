@@ -38,7 +38,7 @@ STEP_SECONDS = 300
 # macm3 a simulator process that opens a file on the external volume, where the runners work, can
 # stop at a privacy dialog of that host.
 SCRATCH_ROOT = '/Users/Shared'
-DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro'
+DEVICE_TYPE = os.environ.get('IOS_ROBOT_DEVICE', 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro')
 
 
 class Simulator:
@@ -120,7 +120,7 @@ def run_tests(simulator, output, attempt):
             '-destination', f'platform=iOS Simulator,id={simulator.device}',
             '-derivedDataPath', str(simulator.folder / 'build'),
             '-resultBundlePath', str(results), '-parallel-testing-enabled', 'NO',
-            '-only-testing:LiquidReferenceTests/AccessibilityRobotTests', 'test'],
+            *os.environ.get('IOS_ROBOT_TESTS', '-only-testing:LiquidReferenceTests/AccessibilityRobotTests').split(), 'test'],
             stdout=log, stderr=subprocess.STDOUT, check=False,
             timeout=FIRST_RUN_SECONDS if attempt == 1 else RERUN_SECONDS)
     summary = json.loads(command('xcrun', 'xcresulttool', 'get', 'test-results', 'summary',
@@ -128,7 +128,7 @@ def run_tests(simulator, output, attempt):
     return result, summary
 
 
-EXPECTED_TESTS = 8
+EXPECTED_TESTS = int(os.environ.get('IOS_ROBOT_COUNT', '8'))
 RECOVERY_LINE = '[gpu-device] opened a new device after the last one was lost'
 LIMIT_ABORT_LINE = 'iOS launch error: the GPU device was lost and could not be replaced'
 EXPECTED_LIMIT_TEST_RECOVERIES = 6
