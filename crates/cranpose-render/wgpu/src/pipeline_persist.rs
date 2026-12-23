@@ -27,6 +27,7 @@ const PERSIST_WARMUP_CHECKPOINT: Duration = Duration::from_secs(4);
 // How often the watcher asks for the folder that another process holds before
 // it writes regardless. Android may have frozen that process.
 const HELD_FOLDER_TRIES: u32 = 8;
+
 fn merge_recorded_entries<T: Clone + PartialEq>(
     base: &[Recorded<T>],
     mut on_disk: Vec<Recorded<T>>,
