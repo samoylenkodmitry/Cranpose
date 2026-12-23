@@ -192,6 +192,7 @@ fn edge_lens_stages_preserve_intermediate_images_and_final_support() {
         let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
         shader.set_float(GLASS_REFRACTION_MODE_UNIFORM, 2.0);
         shader.set_float(GLASS_ACTIVITY_UNIFORM, activity);
+        set_glass_optical_projection(&mut shader, (1.2, 1.2));
         shader.set_input_padding(30.0);
         shader.set_output_padding(8.0);
         shader.set_output_support(Some(support));
@@ -309,6 +310,23 @@ fn animating_a_material_asks_for_its_partial_and_its_full_activity_sets_only() {
          {sets:?}",
         sets.len()
     );
+}
+
+#[test]
+fn a_glass_stretches_and_moves_its_zoom_center_within_one_program() {
+    let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    specialize_liquid_glass_with_folds(&mut shader, true);
+    let resting = shader.overrides().to_vec();
+    for (projection, zoom_center) in [((1.0, 1.0), 0.0), ((1.12, 0.94), 0.0), ((1.0, 1.0), 6.0)] {
+        set_glass_optical_projection(&mut shader, projection);
+        shader.set_float2(GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM, zoom_center, 0.0);
+        specialize_liquid_glass_with_folds(&mut shader, true);
+        assert_eq!(
+            shader.overrides(),
+            resting,
+            "projection {projection:?}, zoom center {zoom_center}"
+        );
+    }
 }
 
 #[test]

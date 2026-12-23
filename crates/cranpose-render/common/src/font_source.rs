@@ -21,7 +21,8 @@
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::SystemTime,
 };
 
 use cranpose_text::{FontBytes, FontFamilyKey, Typeface, TypefaceError};
@@ -353,28 +354,59 @@ impl FontRegistry {
 
 struct ReadFontFile {
     path: PathBuf,
+    state: Option<FileState>,
     bytes: &'static [u8],
+}
+
+// What tells a file that changed since it was read, without reading it.
+#[derive(Clone, Copy, PartialEq)]
+struct FileState {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl FileState {
+    // `None` where the file system does not say when the file changed.
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
+    }
 }
 
 static READ_FONT_FILES: Mutex<Vec<ReadFontFile>> = Mutex::new(Vec::new());
 
+fn read_font_files() -> MutexGuard<'static, Vec<ReadFontFile>> {
+    READ_FONT_FILES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(crate) fn read_font_file(path: &Path) -> Result<&'static [u8], FontLoadError> {
+    let state = FileState::of(path);
+    let unchanged =
+        |file: &&ReadFontFile| state.is_some() && file.state == state && file.path == path;
+    if let Some(file) = read_font_files().iter().find(unchanged) {
+        return Ok(file.bytes);
+    }
     let read = std::fs::read(path).map_err(|source| FontLoadError::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    let mut files = READ_FONT_FILES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut files = read_font_files();
     if let Some(file) = files
-        .iter()
+        .iter_mut()
         .find(|file| file.path == path && file.bytes == read.as_slice())
     {
+        file.state = state;
         return Ok(file.bytes);
     }
     let bytes: &'static [u8] = Box::leak(read.into_boxed_slice());
     files.push(ReadFontFile {
         path: path.to_path_buf(),
+        state,
         bytes,
     });
     Ok(bytes)

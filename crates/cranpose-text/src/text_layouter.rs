@@ -5,7 +5,7 @@ use cranpose_ui_graphics::{MemoryHeadroom, whole};
 use crate::{
     bidi_level::{BidiLevel, reorder_visually},
     body_lines::BuiltLines,
-    ellipsis_at::{ELLIPSIS, EllipsisAt, ellipsis_at, take_rest_of_paragraph},
+    ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
     glyph_ink::{InkReach, line_band},
     glyph_scratch::GlyphScratch,
@@ -20,7 +20,8 @@ use crate::{
         BreakKind, BrokenLine, LineBalancer, LineBreaker, LineEnd, WrapWidths, Wrapping,
         break_lines, hard_break, has_hard_break, visible_end,
     },
-    line_hold::{end_ellipsis_hold, fitting_hold, wrapped_hold},
+    line_flags::LineFlags,
+    line_hold::{fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
     paragraph::{LineBreak, ResolvedTextDirection},
@@ -525,13 +526,13 @@ impl TextLayouter {
                 width,
                 range,
             };
-            let ellipsized = self.collect_line(input, options, resolver, (index, &line), layout);
+            let flags = self.collect_line(input, options, resolver, (index, &line), layout);
             reorder_visually(&mut self.pieces, |piece| piece.level);
             let edges = LineEdges {
                 top,
                 first: index == 0,
                 last: index == last,
-                ellipsized,
+                flags,
             };
             let reach;
             (top, reach) = self.push_line(input, resolver, line, edges, layout);
@@ -586,7 +587,7 @@ impl TextLayouter {
             top: LineDepth::default(),
             first: true,
             last: true,
-            ellipsized: false,
+            flags: LineFlags::default(),
         };
         let (bottom, reach) = self.push_line(input, resolver, line, edges, layout);
         self.shaper.note_ink_reach(reach);
@@ -608,7 +609,7 @@ impl TextLayouter {
         let asked = input.lengths.line_height.unwrap_or(f32::NAN);
         let (top, grid) = (edges.top, input.lengths.grid);
         let inputs = LineBoxInputs::of(input.paragraph, extent, asked, grid);
-        let line_box = self.line_box.of(inputs);
+        let line_box = self.line_box.of(inputs, &edges);
         let trim_top = if edges.first { line_box.trim_top } else { 0.0 };
         let trim_bottom = if edges.last {
             line_box.trim_bottom
@@ -635,8 +636,7 @@ impl TextLayouter {
             indent: line.indent,
             width,
             stretch: 0.0,
-            ellipsized: edges.ellipsized,
-            ends_paragraph: true,
+            flags: edges.flags,
         });
         layout.widest = layout.widest.max(width + line.indent);
         let band = || line_band(&self.pieces, layout.faces());
@@ -648,7 +648,7 @@ impl TextLayouter {
     // Collects the pieces of line `index`, with an ellipsis where it does
     // not fit and the options ask for one, or the hyphen of a hyphenated
     // line, and narrows the layout's hold to the widths that keep the
-    // ellipsis where it is. True when the line shows an ellipsis.
+    // ellipsis where it is. Returns the line's flags.
     fn collect_line(
         &mut self,
         input: &LayoutInput<'_>,
@@ -656,33 +656,44 @@ impl TextLayouter {
         resolver: &FontFamilyResolver,
         (index, line): (usize, &LineText),
         layout: &mut LayoutBody,
-    ) -> bool {
+    ) -> LineFlags {
         self.pieces.clear();
-        let last = index + 1 == self.lines.len();
+        if index + 1 == self.lines.len()
+            && let Some(at) = self.overflow_ellipsis(options, line, layout)
+            && self.ellipsize(input, resolver, at, line, layout)
+        {
+            return LineFlags::ELLIPSIZED;
+        }
+        self.collect_pieces(input, line.range.start..line.drawn, line.visible, layout);
+        if self.lines[index].end == LineEnd::Hyphen {
+            self.push_hyphen(input, line.range.end, layout);
+        }
+        LineFlags::default()
+    }
+
+    // Where the last line shows an ellipsis: when the options ask for one and
+    // the line does not fit or text follows it. Narrows the layout's hold to
+    // the widths where that stays so.
+    fn overflow_ellipsis(
+        &mut self,
+        options: &TextLayoutOptions,
+        line: &LineText,
+        layout: &LayoutBody,
+    ) -> Option<EllipsisAt> {
+        let at = ellipsis_at(options)?;
         // The line's text fits from the width that is its width plus its
         // indent up.
         let fitting = self.measures.widths.width(line.range.start, line.visible) + line.indent;
         let overflows = fitting > line.width;
-        let ellipsis = ellipsis_at(options).filter(|_| last);
-        let shown = ellipsis.filter(|_| overflows || (last && layout.did_overflow_height()));
-        if let Some(hold) = self.pending_hold.as_mut().filter(|_| ellipsis.is_some()) {
-            if shown.is_none() {
+        let shown = overflows || layout.did_overflow_height();
+        if let Some(hold) = self.pending_hold.as_mut() {
+            if !shown {
                 hold.narrow(fitting, f32::INFINITY);
             } else if overflows {
                 hold.narrow(f32::NEG_INFINITY, fitting);
             }
         }
-        let ellipsized = match shown {
-            Some(at) => self.ellipsize(input, resolver, at, line, layout),
-            None => false,
-        };
-        if !ellipsized {
-            self.collect_pieces(input, line.range.start..line.drawn, line.visible, layout);
-            if self.lines[index].end == LineEnd::Hyphen {
-                self.push_hyphen(input, line.range.end, layout);
-            }
-        }
-        ellipsized
+        shown.then_some(at)
     }
 
     // Collects the pieces of a line that does not fit with an ellipsis where
@@ -696,61 +707,38 @@ impl TextLayouter {
         line: &LineText,
         layout: &mut LayoutBody,
     ) -> bool {
-        let (range, visible) = (line.range.clone(), line.visible);
-        // The ellipsis takes the style of the text its line starts with.
-        let span = input
-            .spans
-            .iter()
-            .position(|span| span.range.contains(&range.start))
-            .unwrap_or(0);
-        let level = self.paragraph_level(input, range.start);
-        let Some(mut ellipsis) = self.ellipsis_piece(input, resolver, span, level, layout) else {
-            return false;
+        let span_at = |offset| {
+            input
+                .spans
+                .iter()
+                .position(|span| span.range.contains(&offset))
+                .unwrap_or(0)
         };
-        let room = (line.width - line.indent - ellipsis.width).max(0.0);
-        let text = input.text;
-        let (head, tail) = match at {
-            EllipsisAt::End => {
-                let edge = ellipsis.width + line.indent;
-                let cut = self
-                    .measures
-                    .widths
-                    .last_fitting(range.start, visible, edge, line.width);
-                if let Some(hold) = self.pending_hold.as_mut() {
-                    let kept = end_ellipsis_hold(&self.measures.widths, text, line, cut, edge);
-                    hold.narrow(kept.min, kept.max);
-                }
-                (visible_end(text, range.start, cut), range.end)
+        let level = self.paragraph_level(input, line.range.start);
+        let first = span_at(line.range.start);
+        let glyphs = self.glyphs.len();
+        // The ellipsis takes the style of the first character it replaces, as
+        // Android draws it, and that style's width cuts the line again.
+        let mut span = first;
+        let (mut ellipsis, cut) = loop {
+            let Some(ellipsis) = self.ellipsis_piece(input, resolver, span, level, layout) else {
+                return false;
+            };
+            let line = (input.text, line);
+            let hold = &mut self.pending_hold;
+            let cut = at.cut(line, ellipsis.width, &self.measures.widths, hold);
+            let replaced = span_at(cut.replaced);
+            if span != first || replaced == first {
+                break (ellipsis, cut);
             }
-            EllipsisAt::Start => {
-                self.pending_hold = None;
-                (
-                    range.start,
-                    self.measures
-                        .widths
-                        .first_fitting(range.start, visible, room),
-                )
-            }
-            EllipsisAt::Middle => {
-                // The end takes up to half the room and the start the rest,
-                // as Android cuts a middle ellipsis.
-                self.pending_hold = None;
-                let tail = self
-                    .measures
-                    .widths
-                    .first_fitting(range.start, visible, room / 2.0);
-                let used = self.measures.widths.width(tail, visible);
-                (
-                    self.measures
-                        .widths
-                        .last_fitting(range.start, tail, 0.0, room - used),
-                    tail,
-                )
-            }
+            self.glyphs.truncate(glyphs);
+            span = replaced;
         };
+        let EllipsisCut { head, tail, .. } = cut;
+        let visible = line.visible;
         set_cluster(&mut self.glyphs.glyphs_mut()[ellipsis.glyphs.clone()], head);
         ellipsis.text = head..head;
-        self.collect_pieces(input, range.start..head, visible, layout);
+        self.collect_pieces(input, line.range.start..head, visible, layout);
         self.pieces.push(ellipsis);
         if tail < line.drawn {
             self.collect_pieces(input, tail..line.drawn, visible, layout);

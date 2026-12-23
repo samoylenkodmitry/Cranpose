@@ -172,14 +172,13 @@ pub(super) fn tab_flight_dynamics(
 }
 
 // Asks for the pipelines the lens draws with once touched, where a bar
-// first composes at this density. A tap strains the resting lens, a press
-// grows it to full activity, and a drag to the end presses it against the
-// accessory; each draws pipelines the resting lens does not. The lens's
-// size picks none of them, so a lens over a default tab stands for all.
+// first composes at this density.
 pub(super) fn request_touch_warm_ups(colors: &LiquidColors, accessory_center: Option<(f32, f32)>) {
     static REQUESTED: Mutex<Vec<(u32, bool)>> = Mutex::new(Vec::new());
-    let density = cranpose_ui::current_density();
-    let key = (density.to_bits(), accessory_center.is_some());
+    let key = (
+        cranpose_ui::current_density().to_bits(),
+        accessory_center.is_some(),
+    );
     {
         let mut requested = REQUESTED.lock().unwrap_or_else(PoisonError::into_inner);
         if requested.contains(&key) {
@@ -187,16 +186,32 @@ pub(super) fn request_touch_warm_ups(colors: &LiquidColors, accessory_center: Op
         }
         requested.push(key);
     }
-    let strained = Size::new(0.1, -0.1);
-    let free = [(0.0, strained), (1.0, Size::ZERO), (1.0, strained)].map(|(a, s)| (a, s, None));
-    let pressed = accessory_center.into_iter().flat_map(|center| {
-        [
-            (1.0, Size::ZERO, Some(center)),
-            (1.0, strained, Some(center)),
-        ]
-    });
-    let mut warm_ups = Vec::new();
-    for (activity, strain, accessory) in free.into_iter().chain(pressed) {
+    cranpose_ui_graphics::request_shader_warm_ups(touched_lens_shaders(
+        colors,
+        accessory_center,
+        WARM_UP_STRAIN,
+    ));
+}
+
+// Any strain gives a resting lens the outer warp that an unstrained one leaves
+// out. So a strained lens draws every program of an unstrained one.
+pub(super) const WARM_UP_STRAIN: Size = Size {
+    width: 0.1,
+    height: -0.1,
+};
+
+// The shaders of a touched lens under `strain`. A tap strains the resting
+// lens. A press grows it to full activity. A drag to the end presses it
+// against the accessory. The lens's size picks no pipeline, so a lens over a
+// default tab stands for all.
+pub(super) fn touched_lens_shaders(
+    colors: &LiquidColors,
+    accessory_center: Option<(f32, f32)>,
+    strain: Size,
+) -> Vec<RuntimeShader> {
+    let pressed = accessory_center.map(|center| (1.0, Some(center)));
+    let mut shaders = Vec::new();
+    for (activity, accessory) in [(0.0, None), (1.0, None)].into_iter().chain(pressed) {
         let (width, height) = tab_lens_base_size(TAB_WIDTH, activity);
         // A lens pressed against the accessory reaches a point into it.
         let center = accessory.map_or((width, height), |(x, y)| {
@@ -219,22 +234,25 @@ pub(super) fn request_touch_warm_ups(colors: &LiquidColors, accessory_center: Op
             tab_flight_lens_material(colors.label, activity).resolve(colors),
         );
         // The lens's nodes hold no content, so their render effects never draw.
-        for layer in layers(density, tab_flight_dynamics(geometry, node)) {
+        for layer in layers(
+            cranpose_ui::current_density(),
+            tab_flight_dynamics(geometry, node),
+        ) {
             if let Some(effect) = &layer.backdrop_effect {
-                push_effect_warm_ups(effect, &mut warm_ups);
+                push_effect_shaders(effect, &mut shaders);
             }
         }
     }
-    cranpose_ui_graphics::request_shader_warm_ups(warm_ups);
+    shaders
 }
 
 // Each shader of `effect`, as the renderer's readiness walk asks for them.
-fn push_effect_warm_ups(effect: &RenderEffect, warm_ups: &mut Vec<RuntimeShader>) {
+fn push_effect_shaders(effect: &RenderEffect, shaders: &mut Vec<RuntimeShader>) {
     match effect {
-        RenderEffect::Shader { shader } => warm_ups.push(shader.as_ref().clone()),
+        RenderEffect::Shader { shader } => shaders.push(shader.as_ref().clone()),
         RenderEffect::Chain { first, second } => {
-            push_effect_warm_ups(first, warm_ups);
-            push_effect_warm_ups(second, warm_ups);
+            push_effect_shaders(first, shaders);
+            push_effect_shaders(second, shaders);
         }
         RenderEffect::Blur { .. } | RenderEffect::Offset { .. } => {}
     }

@@ -1,6 +1,7 @@
 use std::{
     hash::{BuildHasher, Hash, Hasher},
-    sync::{Arc, OnceLock},
+    ptr,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use foldhash::fast::FixedState;
@@ -143,8 +144,9 @@ impl Typeface {
     /// Reads `bytes` as a typeface no family was declared for: its weight,
     /// style and family names come from the font.
     pub fn from_bytes(bytes: impl Into<FontBytes>) -> Result<Self, TypefaceError> {
-        let font = Font::new(blob(bytes.into()), 0).ok_or(TypefaceError::InvalidFont)?;
-        let content_hash = content_hash(&font, &[]);
+        let bytes = bytes.into();
+        let content_hash = content_hash(bytes_hash(&bytes), &[]);
+        let font = Font::new(blob(bytes), 0).ok_or(TypefaceError::InvalidFont)?;
         let weight = (&font.tables())
             .os2()
             .ok()
@@ -194,7 +196,9 @@ impl Typeface {
         bytes: impl Into<FontBytes>,
         variations: &[([u8; 4], f32)],
     ) -> Result<Self, TypefaceError> {
-        let font = Font::new(blob(bytes.into()), 0).ok_or(TypefaceError::InvalidFont)?;
+        let bytes = bytes.into();
+        let bytes_hash = bytes_hash(&bytes);
+        let font = Font::new(blob(bytes), 0).ok_or(TypefaceError::InvalidFont)?;
         let mut applied = declared_variations(&style_axes(&font), weight, style);
         for &(tag, value) in variations {
             let valid = value.is_finite()
@@ -209,7 +213,7 @@ impl Typeface {
             applied.push((tag, value));
         }
         applied.sort_unstable_by_key(|(tag, _)| *tag);
-        let content_hash = content_hash(&font, &applied);
+        let content_hash = content_hash(bytes_hash, &applied);
         let font = if applied.is_empty() {
             font
         } else {
@@ -584,12 +588,30 @@ fn is_color(font: &Font) -> bool {
 // family key and a content hash stay put for the process's life.
 const HASH_STATE: FixedState = FixedState::with_seed(0);
 
-// A hash of the font's bytes and the axis positions it is instanced at.
-fn content_hash(font: &Font, variations: &[([u8; 4], f32)]) -> u64 {
-    let mut state = HASH_STATE.build_hasher();
-    if let Source::Blob(bytes) = font.source() {
-        bytes.as_ref().hash(&mut state);
+// The hashes of the fonts whose bytes live as long as the process. Each weight
+// of a system font is a typeface of the same megabytes, which hash once.
+static STATIC_FONT_HASHES: Mutex<Vec<(&'static [u8], u64)>> = Mutex::new(Vec::new());
+
+fn bytes_hash(bytes: &FontBytes) -> u64 {
+    let font = match bytes {
+        FontBytes::Owned(bytes) => return HASH_STATE.hash_one(bytes.as_slice()),
+        FontBytes::Static(font) => *font,
+    };
+    let mut hashes = STATIC_FONT_HASHES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, hash)) = hashes.iter().find(|(known, _)| ptr::eq(*known, font)) {
+        return *hash;
     }
+    let hash = HASH_STATE.hash_one(font);
+    hashes.push((font, hash));
+    hash
+}
+
+// Hashes the axis positions a font is instanced at after the hash of its bytes.
+fn content_hash(bytes_hash: u64, variations: &[([u8; 4], f32)]) -> u64 {
+    let mut state = HASH_STATE.build_hasher();
+    bytes_hash.hash(&mut state);
     for (tag, value) in variations {
         tag.hash(&mut state);
         value.to_bits().hash(&mut state);

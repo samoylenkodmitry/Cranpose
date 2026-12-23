@@ -108,6 +108,7 @@ pub mod text_field_focus;
 mod text_field_handle_controller;
 mod text_field_handler;
 mod text_field_input;
+mod text_field_lines;
 mod text_field_modifier_node;
 mod text_field_presentation;
 pub mod text_input_session;
