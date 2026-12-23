@@ -12,7 +12,7 @@ use cranpose_ui::{
     widgets::{Box, BoxSpec},
 };
 
-use crate::reader::{Log, Robot, hold, liquid_screen, middle, nodes, slide, tap, tap_node};
+use crate::reader::{Log, Robot, hold, liquid_screen, middle, node, nodes, slide, tap, tap_node};
 
 const BUTTON: Rect = Rect {
     x: 340.0,
@@ -105,4 +105,40 @@ fn a_hold_without_a_slide_leaves_the_menu_open() {
     robot.wait_for_motion();
     assert!(log.borrow().is_empty(), "no action ran");
     assert!(is_open(&mut robot), "the menu stays open");
+}
+
+// The labels of a menu with a checked row stand past the columns of the check
+// and the icon, 88 points from the panel's side, on rows 42 points tall.
+#[test]
+fn a_menu_leaves_columns_for_its_checks_and_icons() {
+    let (mut robot, _) = liquid_screen(|_| {
+        LiquidMenu(
+            true,
+            BUTTON,
+            LiquidMenuSpec::default(),
+            Vec::new(),
+            rememberLiquidMenuGesture(),
+            || {},
+            |scope| {
+                for label in ["List", "Grid"] {
+                    let row = LiquidMenuItem::new(label).icon(icons::MORE_HORIZ);
+                    scope.item(row.checked(label == "Grid"), || {});
+                }
+            },
+        );
+    });
+    robot.wait_for_motion();
+    let places = ["List", "Grid"].map(|label| {
+        let row = node(&mut robot, label).target_bounds();
+        let text = robot.find_by_text(label).bounds().expect("a label");
+        (text.x - row.x, row.y, row.height)
+    });
+    for (indent, _, height) in places {
+        assert!((indent - 88.0).abs() < 0.5, "{places:?}");
+        assert!((42.0..=43.0).contains(&height), "{places:?}");
+    }
+    assert!(
+        (places[1].1 - places[0].1 - places[0].2).abs() < 0.5,
+        "{places:?}"
+    );
 }

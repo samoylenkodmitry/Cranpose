@@ -43,6 +43,9 @@ portable-atomic.workspace = true
 default = []
 svg = ["dep:tiny-skia"]
 inspection = ["cranpose-core/inspection"]
+# A hot patch changes the code of a closure and leaves its type as it was, so
+# a draw modifier keeps no closure.
+hot-reload = []
 # Enable test helpers like last_fling_velocity() for robot test verification.
 # This adds global state for cross-thread test access, so only enable in test builds.
 test-helpers = []

@@ -3,8 +3,8 @@
 // full runtime shader.
 
 use cranpose_ui_graphics::{
-    GLASS_OPTICAL_PROJECTION_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader,
-    is_liquid_glass_shader,
+    GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_PANE_BLEND_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS,
+    RuntimeShader, is_liquid_glass_shader,
 };
 
 use super::{BlurPipelines, ShaderEntry, fullscreen_pipeline_job};
@@ -31,13 +31,15 @@ const ONE_BITS: u32 = 1.0_f32.to_bits();
 const TWO_BITS: u32 = 2.0_f32.to_bits();
 const THREE_BITS: u32 = 3.0_f32.to_bits();
 const CORNER_PULL: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+// How far an amplitude of one moves the outline inwards at most: the three
+// lobes of a wobble at their peak, and a bulge less its mean.
+const WOBBLE_PULL: f32 = 0.5 * (1.0 + 0.6 + 0.35);
+const BULGE_PULL: f32 = 1.0 - 0.212_206_6;
 
 const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_LOUPE_OFF",
     "GLASS_FOLD_OFF",
     "GLASS_SCENE_SHAPES_OFF",
-    "GLASS_WOBBLE_OFF",
-    "GLASS_ELLIPSE_BLEND_OFF",
     "GLASS_STRAIN_OFF",
     "GLASS_TOUCH_OFF",
     "GLASS_CONTENT_MASK_OFF",
@@ -47,7 +49,6 @@ const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_ADAPTIVE_FROST_OFF",
     "GLASS_INK_OFF",
     "GLASS_SEPARATE_CONTENT_OFF",
-    "GLASS_PANE_OFF",
     "GLASS_INSET_SHADOW_OFF",
     "GLASS_PARTIAL_ACTIVITY_OFF",
     "GLASS_CAPSULE_SMOOTHING_OFF",
@@ -96,9 +97,35 @@ const REQUIRED_INACTIVE_MASK: u64 = {
     mask
 };
 
+// Whether the glass mixes a second blur of the content into its image.
+#[derive(Clone, Copy)]
+enum GlassInterior {
+    Plain,
+    Pane,
+}
+
+impl GlassInterior {
+    const ALL: [Self; 2] = [Self::Plain, Self::Pane];
+
+    fn of(padded: &[f32; RuntimeShader::MAX_UNIFORMS]) -> Self {
+        if padded[GLASS_PANE_BLEND_UNIFORM] > 0.0 {
+            Self::Pane
+        } else {
+            Self::Plain
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "effect/liquid-glass-interior",
+            Self::Pane => "effect/liquid-glass-interior-pane",
+        }
+    }
+}
+
 pub(super) struct GlassInteriorPipeline {
     shader: SharedShader,
-    pipeline: FixedPipeline,
+    pipelines: [FixedPipeline; GlassInterior::ALL.len()],
     compiler: PipelineCompiler,
     pipeline_cache: Option<wgpu::PipelineCache>,
     recorder: PipelineRecorder,
@@ -122,8 +149,9 @@ impl GlassInteriorPipeline {
         );
         Self {
             shader,
-            pipeline: pipeline_cache
-                .fixed_pipeline(blurs.surface_format, "effect/liquid-glass-interior"),
+            pipelines: GlassInterior::ALL.map(|interior| {
+                pipeline_cache.fixed_pipeline(blurs.surface_format, interior.label())
+            }),
             compiler: blurs.compiler.clone(),
             pipeline_cache: blurs.pipeline_cache.clone(),
             recorder: blurs.recorder.clone(),
@@ -148,20 +176,34 @@ impl GlassInteriorPipeline {
         if u64::from(visible.2).checked_mul(u64::from(visible.3))? < MIN_INTERIOR_PIXELS {
             return None;
         }
-        let pipeline = self.pipeline.when_ready(
+        let interior = GlassInterior::of(padded);
+        let pipeline = self.pipelines[interior as usize].when_ready(
             &self.recorder,
             &self.compiler,
             self.adapter_backend,
-            || self.pipeline_job(device),
+            || self.job(device, interior),
         )?;
         Some((pipeline.clone(), inner))
     }
 
-    pub(super) fn pipeline(&self) -> &FixedPipeline {
-        &self.pipeline
+    pub(super) fn pipelines(&self) -> impl Iterator<Item = &FixedPipeline> {
+        self.pipelines.iter()
     }
 
-    pub(super) fn pipeline_job(&self, device: &wgpu::Device) -> FixedPipelineJob {
+    // Each pipeline with the job that builds it.
+    pub(super) fn jobs<'a>(
+        &'a self,
+        device: &'a wgpu::Device,
+    ) -> impl Iterator<Item = (&'a FixedPipeline, impl Fn() -> FixedPipelineJob + 'a)> {
+        GlassInterior::ALL
+            .map(|interior| {
+                let pipeline = &self.pipelines[interior as usize];
+                (pipeline, move || self.job(device, interior))
+            })
+            .into_iter()
+    }
+
+    fn job(&self, device: &wgpu::Device, interior: GlassInterior) -> FixedPipelineJob {
         fullscreen_pipeline_job(
             device,
             self.pipeline_cache.as_ref(),
@@ -169,7 +211,10 @@ impl GlassInteriorPipeline {
             ShaderEntry {
                 shader: &self.shader,
                 entries: (FULLSCREEN_VS, "glass_interior_fs"),
-                constants: &[],
+                constants: &[(
+                    "INTERIOR_PANE",
+                    f64::from(matches!(interior, GlassInterior::Pane)),
+                )],
             },
             self.surface_format,
             (wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, None),
@@ -209,6 +254,32 @@ fn round_rect_inset(radius: f32, reach: f32) -> f32 {
         reach
     };
     corner + 1.0
+}
+
+// The inset at which the corner of the inner rect lies `reach` inside an outline
+// that `ellipse` blends from the rounded rect toward its ellipse. Both distances
+// are convex, so the rest of the rect lies deeper than its corners.
+fn ellipse_blend_inset(geom: &GlassGeometry, ellipse: f32, reach: f32) -> Option<f32> {
+    let min_half = geom.half_w.min(geom.half_h);
+    let radius = geom.corner_radius.clamp(0.0, min_half);
+    let depth = |inset: f32| {
+        let rounded = inset.min(radius - std::f32::consts::SQRT_2 * (radius - inset));
+        let corner = (1.0 - inset / geom.half_w).hypot(1.0 - inset / geom.half_h);
+        rounded + ((1.0 - corner) * min_half - rounded) * ellipse
+    };
+    let (mut near, mut far) = (0.0, min_half);
+    if depth(far) < reach {
+        return None;
+    }
+    for _ in 0..10 {
+        let middle = 0.5 * (near + far);
+        if depth(middle) < reach {
+            near = middle;
+        } else {
+            far = middle;
+        }
+    }
+    Some(far + 1.0)
 }
 
 fn non_negative_int_to_u32(value: f32) -> Option<u32> {
@@ -378,11 +449,16 @@ fn flat_interior_rect(
         geom.optical_scale,
         geom.density,
         key_fill,
-    );
+    ) + (u[32].abs() * WOBBLE_PULL + u[26].abs() * BULGE_PULL) * geom.optical_scale;
     if !reach.is_finite() {
         return None;
     }
-    let inset = round_rect_inset(geom.corner_radius.min(min_half), reach);
+    let ellipse = u[110].clamp(0.0, 1.0);
+    let inset = if ellipse > 0.0 {
+        ellipse_blend_inset(&geom, ellipse, reach)?
+    } else {
+        round_rect_inset(geom.corner_radius.min(min_half), reach)
+    };
     let raw = [
         (eff_x + geom.center_x - (geom.half_w - inset)).max(1.0),
         (eff_y + geom.center_y - (geom.half_h - inset)).max(1.0),

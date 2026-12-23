@@ -3,9 +3,7 @@ use std::cell::{Cell, RefCell};
 use cranpose_core::collections::bounded_lru::BoundedLruCache;
 use cranpose_render_common::geometry::{BLUR_TAP_PAIRS, BlurKernel};
 use cranpose_ui::Axis;
-use cranpose_ui_graphics::{
-    BlendMode, MAX_SUBSTRATES, RenderEffect, RuntimeShader, SubstrateSpec, TileMode,
-};
+use cranpose_ui_graphics::{BlendMode, MAX_SUBSTRATES, RenderEffect, RuntimeShader, TileMode};
 
 use crate::{
     fixed_pipeline::{FixedPipeline, FixedPipelineJob},
@@ -29,6 +27,9 @@ use crate::{
 mod blit_labels;
 mod blur_draw;
 mod blur_pipelines;
+mod blur_region;
+mod capture_substrates;
+mod chained_substrates;
 mod composite;
 mod glass_interior;
 mod offscreen_targets;
@@ -43,12 +44,15 @@ use blur_draw::{
     BlurDraw, BlurFilter, BlurSource, BlurSourceSet, BlurUniformSpec, PreparedBlurDraw, blur_block,
 };
 use blur_pipelines::BlurPipelines;
+use blur_region::kernel_margin;
+pub(crate) use blur_region::{BlurInput, BlurRegion};
+pub(crate) use capture_substrates::CaptureSubstrates;
+use chained_substrates::ChainedSubstrates;
 use glass_interior::GlassInteriorPipeline;
 use reserved_uniforms::ReservedShaderUniforms;
 use scratch_targets::acquire_recorded_effect_scratch_textures_into;
 pub(crate) use scratch_targets::{
     EffectScratchTargetProvider, RecordedEffectScratchTargets, blur_scratch_size,
-    substrate_scratch_size,
 };
 use uniform_values::{composite_sampling_mode_value, tile_mode_uniform_value};
 use upload_specs::{
@@ -408,15 +412,6 @@ fn region_uniform(region: (u32, u32, u32, u32)) -> [f32; 4] {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct BlurRegion {
-    pub(crate) source: (u32, u32, u32, u32),
-    pub(crate) scratch: (u32, u32, u32, u32),
-    pub(crate) dest: (u32, u32, u32, u32),
-    pub(crate) blur: BlurSpec,
-    pub(crate) read: Option<(u32, u32, u32, u32)>,
-}
-
-#[derive(Clone, Copy)]
 pub(crate) struct SubstrateRegion {
     pub(crate) source: (u32, u32, u32, u32),
     pub(crate) scratch: (u32, u32, u32, u32),
@@ -431,96 +426,10 @@ pub(crate) enum SubstrateAverage {
     Mean,
 }
 
-struct ChainedSubstrates {
-    width: u32,
-    height: u32,
-    regions: SubstrateRegions,
-    blurs: smallvec::SmallVec<[BlurRegion; MAX_SUBSTRATES]>,
-    averages: smallvec::SmallVec<[SubstrateRegion; MAX_SUBSTRATES]>,
-}
-
-impl ChainedSubstrates {
-    fn new(shader: &RuntimeShader, width: u32, height: u32) -> Self {
-        let mut layout = Self {
-            width,
-            height,
-            regions: [None; MAX_SUBSTRATES],
-            blurs: smallvec::SmallVec::new(),
-            averages: smallvec::SmallVec::new(),
-        };
-        for (index, spec) in shader.substrates().iter().enumerate() {
-            let (sw, sh) = match *spec {
-                SubstrateSpec::Mean => (1, height),
-                SubstrateSpec::Average { block } => (width.div_ceil(block), height.div_ceil(block)),
-                SubstrateSpec::Blur { radius_px } => {
-                    substrate_scratch_size(radius_px, width, height)
-                }
-            };
-            let region = (0, layout.height, sw, sh);
-            let source = (0, 0, width, height);
-            layout.regions[index] = Some(if matches!(spec, SubstrateSpec::Mean) {
-                (0.0, layout.height as f32, 1.0, 1.0)
-            } else {
-                (0.0, layout.height as f32, sw as f32, sh as f32)
-            });
-            layout.height += sh;
-            match *spec {
-                SubstrateSpec::Blur { radius_px } => layout.blurs.push(BlurRegion {
-                    source,
-                    scratch: region,
-                    dest: region,
-                    blur: BlurSpec::uniform(radius_px, TileMode::Clamp),
-                    read: None,
-                }),
-                SubstrateSpec::Mean | SubstrateSpec::Average { .. } => {
-                    layout.averages.push(SubstrateRegion {
-                        source,
-                        scratch: region,
-                        dest: if matches!(spec, SubstrateSpec::Mean) {
-                            (region.0, region.1, 1, 1)
-                        } else {
-                            region
-                        },
-                        read: None,
-                        average: match *spec {
-                            SubstrateSpec::Average { block } => SubstrateAverage::Block(block),
-                            _ => SubstrateAverage::Mean,
-                        },
-                    });
-                }
-            }
-        }
-        layout
-    }
-
-    fn passes(&self) -> u32 {
-        let blurs = !self.blurs.is_empty();
-        let means = self
-            .averages
-            .iter()
-            .any(|s| matches!(s.average, SubstrateAverage::Mean));
-        2 * u32::from(blurs)
-            + 2 * u32::from(means && !blurs)
-            + u32::from(
-                self.averages
-                    .iter()
-                    .any(|s| matches!(s.average, SubstrateAverage::Block(_)))
-                    || self
-                        .blurs
-                        .iter()
-                        .any(|b| blur_block(b.source, b.scratch) > 1),
-            )
-    }
-}
-
 #[derive(Clone, Copy, Default)]
 pub(crate) struct EffectReads {
     pub(crate) output: Option<(u32, u32, u32, u32)>,
     pub(crate) shader_input: Option<(u32, u32, u32, u32)>,
-}
-
-fn kernel_margin((radius_x, radius_y): (f32, f32)) -> (u32, u32) {
-    (radius_x.ceil() as u32 + 1, radius_y.ceil() as u32 + 1)
 }
 
 #[derive(Clone, Copy)]
@@ -558,40 +467,6 @@ pub(crate) struct AtlasSideWork<'a> {
     pub(crate) blurs: &'a [BlurRegion],
     pub(crate) averages: &'a [SubstrateRegion],
     pub(crate) blur_output: AtlasBlurOutput<'a>,
-}
-
-impl BlurRegion {
-    fn scratch_radius(&self) -> (f32, f32) {
-        (
-            self.blur.radius_x * self.scratch.2 as f32 / self.source.2.max(1) as f32,
-            self.blur.radius_y * self.scratch.3 as f32 / self.source.3.max(1) as f32,
-        )
-    }
-
-    fn pass_scissor(&self, steps: (u32, u32)) -> (u32, u32, u32, u32) {
-        let (radius_x, radius_y) = kernel_margin(self.scratch_radius());
-        read_scissor(
-            self.source,
-            self.scratch,
-            self.read,
-            (radius_x * steps.0, radius_y * steps.1),
-            self.blur.tile_mode,
-        )
-    }
-
-    fn vertical_scissor(&self) -> (u32, u32, u32, u32) {
-        if self.dest.2 == self.scratch.2 && self.dest.3 == self.scratch.3 {
-            let (x, y, width, height) = self.pass_scissor((0, 0));
-            (
-                self.dest.0 + (x - self.scratch.0),
-                self.dest.1 + (y - self.scratch.1),
-                width,
-                height,
-            )
-        } else {
-            self.dest
-        }
-    }
 }
 
 impl SubstrateRegion {
@@ -1582,14 +1457,14 @@ impl EffectRenderer {
             scissor,
         };
         let blur_draws = regions.iter().filter_map(move |region| {
-            let block = blur_block(region.source, region.scratch);
+            let block = region.average_block();
             (block > 1).then(|| {
                 downsample_draw(
                     region.source,
                     region.scratch,
                     block,
                     region.blur.tile_mode,
-                    Some(region.pass_scissor((1, 1))),
+                    Some(region.average_scissor()),
                 )
             })
         });
@@ -1635,11 +1510,10 @@ impl EffectRenderer {
         let atlas_size = (atlas.width, atlas.height);
         let result_size = (result.width, result.height);
         let blur_draws = regions.iter().map(move |region| {
-            let block = blur_block(region.source, region.scratch);
-            let (source, sampled, source_region) = if block > 1 {
-                (BlurSource::Secondary, result_size, region.scratch)
-            } else {
-                (BlurSource::Primary, atlas_size, region.source)
+            let (source, source_region) = region.input();
+            let sampled = match source {
+                BlurSource::Primary => atlas_size,
+                BlurSource::Secondary => result_size,
             };
             BlurDraw {
                 source,
@@ -1648,11 +1522,11 @@ impl EffectRenderer {
                     sampled,
                     source: region_uniform(source_region),
                     dest: region_uniform(region.scratch),
-                    radius: region.scratch_radius(),
+                    radius: region.kernel_radius(),
                     tile_mode: region.blur.tile_mode,
                 },
                 filter: BlurFilter::Kernel,
-                scissor: Some(region.pass_scissor((0, 1))),
+                scissor: Some(region.horizontal_scissor()),
             }
         });
         let mean_draws = substrates
@@ -1688,7 +1562,7 @@ impl EffectRenderer {
                 sampled: (scratch.width, scratch.height),
                 source: region_uniform(region.scratch),
                 dest: region_uniform(region.dest),
-                radius: region.scratch_radius(),
+                radius: region.kernel_radius(),
                 tile_mode: region.blur.tile_mode,
             },
             filter: BlurFilter::Kernel,
@@ -1752,9 +1626,7 @@ impl EffectRenderer {
             passes += 2;
         }
         let has_downsample = folded
-            || regions
-                .iter()
-                .any(|region| blur_block(region.source, region.scratch) > 1)
+            || regions.iter().any(|region| region.average_block() > 1)
             || substrates
                 .iter()
                 .any(|substrate| matches!(substrate.average, SubstrateAverage::Block(_)));

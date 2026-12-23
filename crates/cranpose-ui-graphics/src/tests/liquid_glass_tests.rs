@@ -27,7 +27,12 @@ fn rect() -> LiquidGlassRect {
 }
 
 fn shader_lines_reading(slot: usize) -> Vec<&'static str> {
-    let needles = [format!("get_float({slot}u)"), format!("get_vec2({slot}u)")];
+    let component = ["x", "y", "z", "w"][slot % 4];
+    let needles = [
+        format!("get_float({slot}u)"),
+        format!("get_vec2({slot}u)"),
+        format!("u[{}].{component}", slot / 4),
+    ];
     LIQUID_GLASS_WGSL
         .lines()
         .filter(|line| needles.iter().any(|needle| line.contains(needle)))

@@ -40,6 +40,8 @@ mod arrow_focus;
 mod background_draw;
 pub mod bring_into_view;
 mod bring_into_view_spec;
+#[doc(hidden)]
+pub mod captures;
 pub mod clipboard_session;
 mod configuration;
 mod cursor_animation;
@@ -48,6 +50,7 @@ pub mod density;
 mod dirty_node_queue;
 pub mod draggable;
 mod draw;
+mod draw_block;
 mod environment_locals;
 mod eye;
 pub mod fling_animation;

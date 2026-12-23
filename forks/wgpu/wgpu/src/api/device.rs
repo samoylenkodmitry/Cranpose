@@ -252,6 +252,19 @@ impl Device {
         ProgramLinks::default()
     }
 
+    /// Leaves the link of every program this GL `Device` built, and that no
+    /// submission has drawn with yet, to [`Self::read_program_links`].
+    /// [`RenderPipeline::is_ready`] is `false` for its pipelines until then.
+    /// A caller on a context without `KHR_parallel_shader_compile` places a
+    /// fence behind the links and reads them once the fence has passed, so no
+    /// frame waits for them. Does nothing on other backends.
+    pub fn defer_program_links(&self) {
+        #[cfg(wgpu_core)]
+        if let Some(device) = self.inner.as_core_opt() {
+            device.defer_program_links();
+        }
+    }
+
     /// Whether this device has not been lost or destroyed.
     ///
     /// Reads `wgpu-core`'s validity flag without locking or polling, so callers
