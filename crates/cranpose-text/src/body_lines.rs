@@ -452,6 +452,26 @@ impl BodyLines {
         }
     }
 
+    // The baseline of line `index`, read where it is: a line copied for one
+    // field costs more than the field.
+    #[inline]
+    pub(crate) fn baseline(&self, index: usize) -> f32 {
+        match self {
+            Self::Single { single, .. } => single.baseline,
+            Self::Small { small, .. } => small.lines[index].baseline,
+            _ => self.line(index, 0.0, 0.0).baseline,
+        }
+    }
+
+    // The baselines of the first and the last line.
+    #[inline]
+    pub(crate) fn baselines(&self) -> (f32, f32) {
+        match self {
+            Self::Single { single, .. } => (single.baseline, single.baseline),
+            _ => (self.baseline(0), self.baseline(self.len() - 1)),
+        }
+    }
+
     #[inline]
     pub(crate) fn line_runs(&self, index: usize, ctx: SingleLineContext) -> RunSlice<'_> {
         match self {

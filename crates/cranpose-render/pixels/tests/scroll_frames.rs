@@ -621,7 +621,7 @@ fn fractional_offscreen_draw_and_text_root(
                         },
                         render_text: prepared.render_text(),
                         layout: prepared.layout.clone(),
-                        text_style: std::sync::Arc::new(text_style),
+                        text_style: cranpose_ui::text::SharedTextStyle::new(text_style),
                         font_size: 14.0,
                         overflow: TextOverflow::Clip,
                         clip: None,

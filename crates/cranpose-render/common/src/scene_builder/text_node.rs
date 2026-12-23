@@ -1,9 +1,7 @@
-use std::{rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{
-    ModifierNodeSlices, PreparedTextLayout, Rect, Size, TextOverflow, TextPanResolver,
-};
+use cranpose_ui::{DrawnText, ModifierNodeSlices, Rect, Size, TextOverflow};
 
 use super::{
     SnapshotNodeData, TranslateAncestorContext, TranslatedContainer, Wrapping,
@@ -21,12 +19,11 @@ use crate::{
 
 pub(super) const TEXT_CLIP_PAD: f32 = 1.0;
 
+// What a node draws of its text, read once for all that the scene asks of it.
 pub(super) struct TextNodeParts {
     node_id: NodeId,
-    // Where the text node was placed in its layout node.
-    text_rect: Rect,
-    text_pan: Option<TextPanResolver>,
-    measured_layout: Option<Rc<PreparedTextLayout>>,
+    // `None` when the node has no text, or no width to draw it in.
+    drawn: Option<DrawnText>,
 }
 
 impl TextNodeParts {
@@ -35,15 +32,12 @@ impl TextNodeParts {
     pub(super) fn of(node_id: NodeId, slices: &ModifierNodeSlices, size: Size) -> Self {
         Self {
             node_id,
-            text_rect: slices.text_content_rect(size),
-            text_pan: slices.text_pan_resolver(),
-            measured_layout: slices.measured_text_layout(),
+            drawn: slices.drawn_text(size).filter(|text| text.rect.width > 0.0),
         }
     }
 
-    // Whether the node draws a text: it has one, and width to draw it in.
     pub(super) fn draws_text(&self) -> bool {
-        self.measured_layout.is_some() && self.text_rect.width > 0.0
+        self.drawn.is_some()
     }
 }
 
@@ -145,8 +139,9 @@ pub(super) fn drawn_text(
 }
 
 pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiveNode> {
-    let prepared = parts.measured_layout.as_ref()?;
-    let placement = TextPlacement::of(parts, prepared)?;
+    let drawn = parts.drawn.as_ref()?;
+    let placement = TextPlacement::of(drawn);
+    let prepared = &drawn.layout;
     let visual_style = &prepared.visual_style;
     let font_size = visual_style.resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
     Some(TextPrimitiveNode::new(crate::graph::TextPrimitiveSpec {
@@ -154,39 +149,44 @@ pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiv
         rect: placement.rect,
         render_text: prepared.render_text(),
         layout: prepared.layout.clone(),
-        text_style: Arc::clone(visual_style),
+        text_style: visual_style.clone(),
         font_size,
         overflow: placement.overflow,
         clip: placement.clip,
         paint: TextPaintCache::of_text(
             visual_style,
-            prepared.visual_style_hash(),
             prepared.text.span_styles(),
             (font_size, &prepared.layout),
         ),
     }))
 }
 
-// Writes the text of `parts` into `drawn`, the text its node drew before:
-// a text and style that stay keep their paint, and only the box, the clip
-// and the lines change. False, leaving `drawn` as it was, when the node
-// draws no text now.
+// Writes the text of `parts` into `drawn`, the text its node drew before: a
+// style that stays keeps its paint, for the same text and for another without
+// spans, as a ticker shows each frame. False, leaving `drawn` as it was, when
+// the node draws no text now.
 pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &TextNodeParts) -> bool {
-    let Some(prepared) = parts.measured_layout.as_ref() else {
+    let Some(text) = parts.drawn.as_ref() else {
         return false;
     };
-    let Some(placement) = TextPlacement::of(parts, prepared) else {
-        return false;
-    };
-    if !Arc::ptr_eq(&drawn.render_text, &prepared.text)
-        || !Arc::ptr_eq(&drawn.text_style, &prepared.visual_style)
-    {
+    let prepared = &text.layout;
+    let same_text = Arc::ptr_eq(&drawn.render_text, &prepared.text);
+    let keeps_paint = drawn.text_style.ptr_eq(&prepared.visual_style)
+        && (same_text
+            || (drawn.render_text.span_styles().is_empty()
+                && prepared.text.span_styles().is_empty()))
+        && drawn.paint.suits(&prepared.layout);
+    if !keeps_paint {
         let Some(text) = text_node_from_parts(parts) else {
             return false;
         };
         *drawn = text;
         return true;
     }
+    if !same_text {
+        drawn.render_text = prepared.render_text();
+    }
+    let placement = TextPlacement::of(text);
     drawn.rect = placement.rect;
     drawn.set_clip(placement.clip);
     drawn.set_overflow(placement.overflow);
@@ -202,18 +202,14 @@ struct TextPlacement {
 }
 
 impl TextPlacement {
-    // Where the text of `parts`, laid out as `prepared`, draws; `None` when
-    // its node has no width to draw it in. Inline: every text node places
-    // its text each time the scene takes it.
+    // Where `text` draws. Inline: every text node places its text each time
+    // the scene takes it.
     #[inline]
-    fn of(parts: &TextNodeParts, prepared: &PreparedTextLayout) -> Option<Self> {
-        if !parts.draws_text() {
-            return None;
-        }
-        let text_rect = parts.text_rect;
+    fn of(text: &DrawnText) -> Self {
+        let (text_rect, prepared) = (text.rect, &text.layout);
         let overflow = prepared.overflow();
         let content_width = text_rect.width;
-        let text_pan = parts.text_pan.as_ref();
+        let text_pan = text.pan.as_ref();
         let pan_offset = text_pan.map_or(0.0, |resolve| resolve(content_width));
         // The layout aligns its lines across its own width; it draws from the
         // content's corner.
@@ -238,11 +234,11 @@ impl TextPlacement {
         };
         let clip = (text_pan.is_some() || (overflow != TextOverflow::Visible && overflows()))
             .then(|| pad_clip_rect(text_bounds));
-        Some(Self {
+        Self {
             rect,
             clip,
             overflow,
-        })
+        }
     }
 }
 
