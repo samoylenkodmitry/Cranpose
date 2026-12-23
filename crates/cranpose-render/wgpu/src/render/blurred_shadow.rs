@@ -27,6 +27,11 @@ use crate::{
     scene::{RunDraw, ShadowDraw, TextDraw},
 };
 
+// A shadow's surface reaches past its casters and past the pixels that a frame
+// draws of it by the reach of its blur. So no drawn pixel depends on what lies
+// beyond the surface, and a shadow blurs with the programs of a glass.
+const SURFACE_EDGE: TileMode = TileMode::Clamp;
+
 fn shadow_anchor(shadow: &ShadowDraw) -> Option<crate::scene::SnapAnchor> {
     shadow
         .shapes
@@ -128,7 +133,7 @@ impl GpuRenderer {
             smallvec::SmallVec::<[crate::pending_pipelines::PendingPipeline; 2]>::new();
         if !self.effect_renderer.blur_draws_now(
             &self.device,
-            TileMode::Decal,
+            SURFACE_EDGE,
             (source_device.width, source_device.height),
             (pixel_radius, pixel_radius),
             &mut |pending| missing.push(pending),
@@ -451,7 +456,7 @@ impl GpuRenderer {
                 size,
                 scissor: None,
             },
-            BlurSpec::uniform(pixel_radius, TileMode::Decal),
+            BlurSpec::uniform(pixel_radius, SURFACE_EDGE),
         );
         frame.recorder.record_passes(passes);
         self.effect_renderer.record_blur_pass();
