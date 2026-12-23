@@ -7,7 +7,7 @@ use cranpose_core::NodeId;
 use cranpose_ui_graphics::{Rect, Size};
 use cranpose_ui_layout::{Constraints, ConstraintsHold, Placement};
 
-use super::{ChildPlacement, LayoutCells, NodeCache};
+use super::{LayoutCells, NodeCache};
 use crate::{
     layout::{LayoutChildMeasureState, LayoutRuntimeState, MeasuredNode},
     render_state::AppContext,
@@ -143,18 +143,6 @@ impl LayoutParts {
 
     pub(crate) fn record(&self) -> &LayoutChildMeasureState {
         &self.record
-    }
-
-    // Places node `node_id`, whose parts these are, where `placer` placed it
-    // with `at`.
-    pub(crate) fn place(
-        &self,
-        node_id: Option<NodeId>,
-        at: ChildPlacement,
-        placer: Option<NodeId>,
-        context: &AppContext,
-    ) {
-        self.layout_state.place_child(node_id, at, placer, context);
     }
 
     pub(crate) fn set_size(&self, node_id: Option<NodeId>, size: Size, context: &AppContext) {

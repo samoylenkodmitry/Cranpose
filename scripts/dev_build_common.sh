@@ -687,11 +687,25 @@ readonly HOST_CAPACITY_TURNSTILE_FILE="${CRANPOSE_HOST_LOCK_TURNSTILE_FILE:-/tmp
 # that a measurement of many parts sees it and lets it in between two of them
 # (run_robot_test.sh).
 readonly HOST_CAPACITY_WAITERS_FILE="$HOST_CAPACITY_LOCK_FILE.waiters"
-# A measurement that has waited HOST_CAPACITY_OVERDUE_SECS holds this file until
+# A measurement that has waited host_capacity_overdue_secs holds this file until
 # it has the lock. A step of CI works for 20 minutes at most, so a measurement
 # that no new job passes any more gets the lock within its 45 minutes.
 readonly HOST_CAPACITY_OVERDUE_FILE="$HOST_CAPACITY_LOCK_FILE.overdue"
-readonly HOST_CAPACITY_OVERDUE_SECS="${CRANPOSE_HOST_LOCK_OVERDUE_SECS:-1200}"
+
+# How long a job of a push goes ahead of a waiting measurement. The nightly names
+# a shorter time for the hours from 1 to 5 UTC: pushes kept samarch-1 busy all
+# through its night of 2026-12-23, so each of the robot suite's three waits took
+# the whole 20 minutes. The hour counts when a wait begins, so a nightly that
+# works into the day waits as long there as one that starts by day.
+host_capacity_overdue_secs() {
+    local hour
+    hour=$(date -u +%H)
+    if [ -n "${CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS:-}" ] && [ "$((10#$hour))" -ge 1 ] && [ "$((10#$hour))" -lt 5 ]; then
+        echo "$CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS"
+    else
+        echo "${CRANPOSE_HOST_LOCK_OVERDUE_SECS:-1200}"
+    fi
+}
 
 host_capacity_lock_available() {
     { command -v flock >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; } \
@@ -799,13 +813,14 @@ host_capacity_flock_wait() {
     fi
 
     echo "host lock: busy -- waiting for $label..."
-    local started_at
+    local started_at overdue_secs
     started_at=$(date +%s)
+    overdue_secs=$(host_capacity_overdue_secs)
     status=1
-    if [ "$flock_mode" = "-x" ] && [ "$max_wait_secs" -gt "$HOST_CAPACITY_OVERDUE_SECS" ]; then
+    if [ "$flock_mode" = "-x" ] && [ "$max_wait_secs" -gt "$overdue_secs" ]; then
         status=0
-        host_capacity_flock -w "$HOST_CAPACITY_OVERDUE_SECS" -x "$fd" || status=$?
-        max_wait_secs=$((max_wait_secs - HOST_CAPACITY_OVERDUE_SECS))
+        host_capacity_flock -w "$overdue_secs" -x "$fd" || status=$?
+        max_wait_secs=$((max_wait_secs - overdue_secs))
         if [ "$status" -eq 1 ]; then
             exec 5>"$HOST_CAPACITY_OVERDUE_FILE" && host_capacity_flock -x 5
             echo "host lock: $label is overdue; no other job goes ahead of it now"
