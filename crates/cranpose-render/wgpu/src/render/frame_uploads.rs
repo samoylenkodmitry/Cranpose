@@ -3,9 +3,9 @@ use std::rc::Rc;
 #[cfg(target_arch = "wasm32")]
 use super::frame_submit::SubmitScopeGuard;
 use super::{
-    FrameOutput, FrameSubmit, GpuRenderer, ImageTextures, OutputMode, OutputStep,
-    RendererPipelines, damage_plan::FrameDamagePlan, text_resources::TextResources, timed_stage_ms,
-    timed_stage_start,
+    FrameOutput, FrameSubmit, GpuRenderer, ImageTextures, OutputMode, RendererPipelines,
+    damage_plan::FrameDamagePlan, frame_root::OutputStep, text_resources::TextResources,
+    timed_stage_ms, timed_stage_start,
 };
 use crate::{
     frame::{FrameExecutor, Repaint, StandInMark},

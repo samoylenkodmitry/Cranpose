@@ -19,7 +19,7 @@ use crate::{
     draw_pass::{RunCalls, TrackedPass},
     effect_renderer::EffectRenderer,
     fixed_pipeline::FixedPipeline,
-    frame::{Held, ImageContent, Repaint, StageSideScratch},
+    frame::{ImageContent, Repaint, StageSideScratch},
     frame_graph::{
         BufferUpload, FrameCommandRecorder, FrameTextureDescriptor, UploadAllocatorSpec,
         UploadMode, WgpuFrameGraph, WgpuFrameGraphExecutor,
@@ -329,142 +329,6 @@ pub(crate) struct StoreRunBatch {
     /// The scissor an unturned run's clip puts on its paint: see
     /// [`clip_scissor`].
     pub(crate) clip: Option<TargetRect>,
-}
-
-struct CompositionTarget {
-    target: Rc<OffscreenTarget>,
-    output_bind_group: wgpu::BindGroup,
-    /// The frame the target's pixels show.
-    kept: Option<Held>,
-}
-
-/// Where a frame renders: straight into the presentable image, or into the
-/// reusable composition target that then goes into the image.
-enum FrameRoot {
-    /// Straight into the presentable image `image`; copied into the
-    /// composition target `keep` too when that target is to keep the frame
-    /// for images that come cleared.
-    Surface {
-        image: Rc<OffscreenTarget>,
-        keep: Option<CompositionTarget>,
-    },
-    /// Into the composition target, which is copied whole into an image
-    /// that comes `cleared`, and otherwise drawn into the image by the
-    /// output conversion.
-    Composition {
-        composition: CompositionTarget,
-        cleared: Option<Rc<OffscreenTarget>>,
-    },
-}
-
-/// What goes into the presentable image or out of it once the frame is
-/// drawn.
-#[derive(Clone, Copy)]
-enum OutputStep<'a> {
-    /// Nothing: the frame rendered into the presentable image.
-    None,
-    /// The output conversion of `mode` into the view, from the bind group.
-    Convert {
-        view: &'a wgpu::TextureView,
-        bind_group: &'a wgpu::BindGroup,
-        mode: OutputMode,
-    },
-    /// A whole copy, between the composition target and an image that
-    /// comes cleared.
-    Copy {
-        from: &'a OffscreenTarget,
-        to: &'a OffscreenTarget,
-    },
-}
-
-impl FrameRoot {
-    fn target(&self) -> &Rc<OffscreenTarget> {
-        match self {
-            Self::Surface { image, .. } => image,
-            Self::Composition { composition, .. } => &composition.target,
-        }
-    }
-
-    /// What the frame ends with between its root and the presentable image.
-    fn output<'a>(
-        &'a self,
-        output_view: Option<&'a wgpu::TextureView>,
-        screenshot_bind_group: Option<&'a wgpu::BindGroup>,
-    ) -> OutputStep<'a> {
-        match self {
-            Self::Surface { keep: None, .. } => OutputStep::None,
-            Self::Surface {
-                image,
-                keep: Some(keep),
-            } => OutputStep::Copy {
-                from: image,
-                to: &keep.target,
-            },
-            Self::Composition {
-                composition,
-                cleared: Some(image),
-            } => OutputStep::Copy {
-                from: &composition.target,
-                to: image,
-            },
-            Self::Composition {
-                composition,
-                cleared: None,
-            } => output_view.map_or(OutputStep::None, |view| match screenshot_bind_group {
-                Some(bind_group) => OutputStep::Convert {
-                    view,
-                    bind_group,
-                    mode: OutputMode::Screenshot,
-                },
-                None => OutputStep::Convert {
-                    view,
-                    bind_group: &composition.output_bind_group,
-                    mode: OutputMode::Display,
-                },
-            }),
-        }
-    }
-
-    /// The composition target the frame drew into or copied into, which
-    /// the renderer keeps for the next frame.
-    fn into_composition(self) -> Option<CompositionTarget> {
-        match self {
-            Self::Surface { keep, .. } => keep,
-            Self::Composition { composition, .. } => Some(composition),
-        }
-    }
-}
-
-/// What a presentable image must allow to be the frame's root target:
-/// rendering, and the copies a capture and the opaque-prefix cache take of
-/// the page and put back.
-const DIRECT_SURFACE_ROOT_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
-    .union(wgpu::TextureUsages::COPY_SRC)
-    .union(wgpu::TextureUsages::COPY_DST);
-
-/// The usages to ask of a presentable image: rendering, and whichever of
-/// the copies and sampling the surface offers. Sampling lets a frame whose
-/// backdrops read the page draw straight into the image too.
-pub fn presentable_root_usages(supported: wgpu::TextureUsages) -> wgpu::TextureUsages {
-    wgpu::TextureUsages::RENDER_ATTACHMENT
-        | (supported & (DIRECT_SURFACE_ROOT_USAGES | wgpu::TextureUsages::TEXTURE_BINDING))
-}
-
-/// Whether the presented image can be the frame's root target: its bytes
-/// are the composition format (so the 8-bit output conversion would be an
-/// identity), it is the viewport's size, it can be copied as the page is,
-/// and it can be sampled when the frame `reads_page` through a backdrop.
-fn surface_is_direct_root(
-    texture: &wgpu::Texture,
-    composition_format: wgpu::TextureFormat,
-    viewport: (u32, u32),
-    reads_page: bool,
-) -> bool {
-    let usage = texture.usage();
-    texture.format().remove_srgb_suffix() == composition_format
-        && usage.contains(DIRECT_SURFACE_ROOT_USAGES)
-        && (!reads_page || usage.contains(wgpu::TextureUsages::TEXTURE_BINDING))
-        && (texture.width(), texture.height()) == viewport
 }
 
 #[derive(Clone, Copy)]
@@ -1956,12 +1820,15 @@ use sampled_targets::SampledTargets;
 use viewport_uniform::Uniforms;
 mod damage_plan;
 pub(crate) mod frame_history;
+mod frame_root;
 mod frame_submit;
 mod frame_uploads;
 pub(crate) use damage_plan::{PresentDamage, ShowsResult};
 use damage_plan::{admits, count_damage};
 use frame_history::FrameHistory;
 pub use frame_history::{after_first_present, frames_presented};
+use frame_root::CompositionTarget;
+pub use frame_root::presentable_root_usages;
 pub(crate) use frame_submit::FrameSubmit;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use frame_uploads::FrameGraphSubmit;
