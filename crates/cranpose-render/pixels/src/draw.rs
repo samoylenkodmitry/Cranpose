@@ -13,7 +13,7 @@ use cranpose_ui_graphics::{
 
 use crate::{
     pipeline,
-    pixel::{GradientColors, Pixel},
+    pixel::{BlendTable, GradientColors, Pixel},
     scene::{Outline, RasterScene, Scene},
 };
 
@@ -447,6 +447,32 @@ pub(crate) enum RenderItem {
     BackdropBlur(usize),
 }
 
+#[derive(Clone, Copy)]
+enum BandCoverage {
+    Empty,
+    Uniform(f32),
+    Varying,
+}
+
+fn classify_band(covered: &[f32]) -> BandCoverage {
+    let Some((&first, rest)) = covered.split_first() else {
+        return BandCoverage::Empty;
+    };
+    let first_bits = first.to_bits();
+    if rest
+        .iter()
+        .all(|&coverage| coverage.to_bits() == first_bits)
+    {
+        if first <= 0.0 {
+            BandCoverage::Empty
+        } else {
+            BandCoverage::Uniform(first)
+        }
+    } else {
+        BandCoverage::Varying
+    }
+}
+
 /// Draws one pass of an elevation shadow: its color at the shadow's
 /// coverage of each pixel's centre. Out of line, as are images and the
 /// shapes a fill does not paint: the item loop keeps the solid fills and
@@ -461,33 +487,65 @@ fn draw_shadow<P: Pixel>(
     let Some(bounds) = clip_rect_to_bounds(shadow.bounds, clip, target) else {
         return;
     };
-    let paint = P::paint(
-        [
-            draw.color.r(),
-            draw.color.g(),
-            draw.color.b(),
-            draw.color.a(),
-        ],
-        BlendMode::SrcOver,
-    );
+    if draw.color.a() <= 0.0 {
+        return;
+    }
+    let base_color = [
+        draw.color.r(),
+        draw.color.g(),
+        draw.color.b(),
+        draw.color.a(),
+    ];
+    let paint = P::paint(base_color, BlendMode::SrcOver);
     // Rows alike in what their y gives the coverage take the same coverage
     // at every x: a band of columns computes it for the first of them only.
     let mut covered = [0.0_f32; SHADOW_COLUMNS];
+    let mut uniform_cache: Option<(u32, P::Paint, Option<BlendTable>)> = None;
     for start in (bounds.min_x..bounds.max_x).step_by(SHADOW_COLUMNS) {
         let end = bounds.max_x.min(start + SHADOW_COLUMNS as i32);
+        let len = (end - start) as usize;
         let mut computed = None;
+        let mut band = BandCoverage::Empty;
         for py in bounds.min_y..bounds.max_y {
             let center_y = py as f32 + 0.5;
             let key = shadow.row_key(center_y);
             if computed != Some(key) {
-                shadow.row_coverage(start..end, center_y, &mut covered);
+                shadow.row_coverage(start..end, center_y, &mut covered[..len]);
+                band = classify_band(&covered[..len]);
                 computed = Some(key);
             }
-            for (dst, &coverage) in target.row(py, start, end).iter_mut().zip(&covered) {
-                if coverage <= 0.0 {
-                    continue;
+            match band {
+                BandCoverage::Empty => {}
+                BandCoverage::Uniform(coverage) => {
+                    let bits = coverage.to_bits();
+                    if !matches!(uniform_cache, Some((seen, _, _)) if seen == bits) {
+                        let scaled = [
+                            base_color[0],
+                            base_color[1],
+                            base_color[2],
+                            base_color[3] * coverage,
+                        ];
+                        uniform_cache = Some((bits, P::paint(scaled, BlendMode::SrcOver), None));
+                    }
+                    if let Some((_, uniform_paint, table)) = uniform_cache.as_mut() {
+                        P::blend_run(
+                            target.row(py, start, end),
+                            *uniform_paint,
+                            table,
+                            diagnostics,
+                        );
+                    }
                 }
-                dst.blend_paint(&paint, coverage, diagnostics);
+                BandCoverage::Varying => {
+                    for (dst, &coverage) in
+                        target.row(py, start, end).iter_mut().zip(&covered[..len])
+                    {
+                        if coverage <= 0.0 {
+                            continue;
+                        }
+                        dst.blend_paint(&paint, coverage, diagnostics);
+                    }
+                }
             }
         }
     }

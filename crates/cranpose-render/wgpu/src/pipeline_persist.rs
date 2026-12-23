@@ -615,21 +615,26 @@ impl WatcherJob {
     // Writes the cache file, unless the driver compiled nothing since its
     // data was read and the records are as the file keeps them: another
     // renderer's builds of pipelines the device already holds change neither.
-    fn persist(&mut self) {
+    // Whether that is all: false while another process holds the folder of the
+    // stage file.
+    fn persist(&mut self) -> bool {
         #[cfg(vulkan_spirv_cache)]
-        if let Some(spirv) = &self.spirv_cache {
-            spirv.persist_if_dirty();
-        }
+        let stages_kept = self
+            .spirv_cache
+            .as_ref()
+            .is_none_or(|spirv| spirv.persist_if_dirty().is_ok());
+        #[cfg(not(vulkan_spirv_cache))]
+        let stages_kept = true;
         let records = self.recorder.revision();
         let unsaved = self
             .cache
             .as_ref()
             .is_some_and(wgpu::PipelineCache::has_unsaved_data);
-        if !unsaved && self.records_written == Some(records) {
-            return;
+        if unsaved || self.records_written != Some(records) {
+            write_file(self);
+            self.records_written = Some(records);
         }
-        write_file(self);
-        self.records_written = Some(records);
+        stages_kept
     }
 }
 
@@ -709,8 +714,9 @@ fn run_watcher(mut job: WatcherJob) {
     loop {
         match CHANGES.wait_for_quiet(job.written, windows, &job.stopped) {
             Wake::Quiet(revision) => {
-                job.persist();
-                job.written = revision;
+                if job.persist() {
+                    job.written = revision;
+                }
                 #[cfg(feature = "test-support")]
                 if let Some(clock) = quiet_clock::active() {
                     clock.note_persisted(revision);

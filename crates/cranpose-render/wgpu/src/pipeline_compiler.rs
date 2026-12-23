@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, atomic::Ordering};
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-pub(crate) mod compile_hold;
+mod compile_hold;
 #[cfg(not(target_arch = "wasm32"))]
 mod landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -12,7 +12,7 @@ mod spawn_failure;
 mod worker_pool;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-pub use compile_hold::CompileHoldGuard;
+pub use compile_hold::{CompileHoldGuard, CompileHoldPoint};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use landing::Landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]

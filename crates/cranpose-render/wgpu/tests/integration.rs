@@ -65,6 +65,7 @@ mod glyph_outline_bounds;
 mod gpu_fence_uploads;
 mod gpu_memory_budget;
 mod gradient_blur_reference;
+mod held_compiler_threads;
 mod held_images;
 mod held_shapes;
 #[cfg(all(target_os = "linux", feature = "backend-gles"))]
@@ -149,6 +150,8 @@ mod shape_mesh_fallback;
 mod shape_pipeline_readiness;
 mod shape_variant_parity;
 mod shared_device_shaders;
+#[cfg(target_os = "linux")]
+mod spirv_stage_file;
 mod stand_ins_swap;
 mod startup_worker_gating;
 mod substrate_reference;

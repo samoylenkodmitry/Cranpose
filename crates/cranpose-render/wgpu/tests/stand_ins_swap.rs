@@ -12,7 +12,9 @@ use cranpose_render_common::{
     Renderer as _,
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
 };
-use cranpose_render_wgpu::{CompileHoldGuard, RenderStatsSnapshot, background_compiles_in_flight};
+use cranpose_render_wgpu::{
+    CompileHoldGuard, CompileHoldPoint, RenderStatsSnapshot, background_compiles_in_flight,
+};
 use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawPrimitive, GraphicsLayer, Rect, RenderEffect, Stroke,
 };
@@ -105,6 +107,10 @@ fn launch() -> (
     (lock, cache, renderer)
 }
 
+fn hold_shapes() -> CompileHoldGuard {
+    CompileHoldGuard::install_at(CompileHoldPoint::Shape, usize::MAX)
+}
+
 // Waits until the only builds left are the shapes that `shapes` holds.
 fn wait_for_the_other_builds(shapes: &CompileHoldGuard) {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -161,7 +167,7 @@ fn assert_between(mixed: &[u8], first: &[u8], last: &[u8]) {
 fn text_takes_its_pipeline_while_a_shape_still_stands_in() {
     let scene = outlined_label(Vec::new());
     let (_lock, _cache, mut renderer) = launch();
-    let shapes = CompileHoldGuard::install_for_shapes();
+    let shapes = hold_shapes();
     let (first, _) = first_frame(&mut renderer, &scene);
     wait_for_the_other_builds(&shapes);
 
@@ -196,7 +202,7 @@ fn text_takes_its_pipeline_while_a_shape_still_stands_in() {
 fn assert_left_out_until_the_last_landing(effect: RenderNode) {
     let scene = outlined_label(vec![effect]);
     let (_lock, _cache, mut renderer) = launch();
-    let shapes = CompileHoldGuard::install_for_shapes();
+    let shapes = hold_shapes();
     let (_, first) = first_frame(&mut renderer, &scene);
     assert!(
         first.placeholder_draws > 0,
@@ -257,7 +263,7 @@ fn a_still_screen_draws_once_for_all_the_pipelines_it_stands_in_for() {
         .expect("draw frame");
         stats(renderer)
     };
-    let shapes = CompileHoldGuard::install_for_shapes();
+    let shapes = hold_shapes();
     let hold = CompileHoldGuard::install();
     let first = draw(&mut renderer, false);
     drop(hold);
@@ -289,7 +295,7 @@ fn a_still_screen_draws_once_for_all_the_pipelines_it_stands_in_for() {
 fn a_kept_layer_is_filled_once_more_for_all_the_pipelines_it_stands_in_for() {
     let scene = outlined_label(vec![kept_card()]);
     let (_lock, _cache, mut renderer) = launch();
-    let shapes = CompileHoldGuard::install_for_shapes();
+    let shapes = hold_shapes();
     let (first, _) = first_frame(&mut renderer, &scene);
     // The layer cache keeps a layer from its second sight on.
     let hold = CompileHoldGuard::install();
