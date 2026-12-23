@@ -276,17 +276,15 @@ impl PastInk {
         traced: impl Fn(u8) -> bool,
     ) {
         let face = glyph_run.typeface;
-        for glyph in glyph_run.positions() {
-            if !traced(inks.state(face, glyph.id)) {
-                continue;
-            }
-            if let Some(outline) = face
-                .glyph_extents(glyph.id)
-                .and_then(|extents| placed_outline(&extents, glyph, scale))
+        glyph_run.for_each_position(|glyph| {
+            if traced(inks.state(face, glyph.id))
+                && let Some(outline) = face
+                    .glyph_extents(glyph.id)
+                    .and_then(|extents| placed_outline(&extents, glyph, scale))
             {
                 self.add(outline);
             }
-        }
+        });
     }
 }
 

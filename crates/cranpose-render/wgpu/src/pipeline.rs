@@ -14,7 +14,9 @@ use cranpose_render_common::{
         DrawPrimitiveSink, ImageDrawParams, ShapeDrawParams, TextDrawParams, emit_draw_primitive,
     },
 };
-use cranpose_ui::text::{AnnotatedString, TextDrawStyle, TextStyle, shared_plain_render_string};
+use cranpose_ui::text::{
+    AnnotatedString, SharedTextStyle, TextDrawStyle, TextStyle, shared_plain_render_string,
+};
 #[cfg(test)]
 use cranpose_ui::{TextOverflow, measure_text, prepare_text_layout};
 use cranpose_ui_graphics::{
@@ -577,7 +579,7 @@ fn push_span_gpu_text_material_draws<S: TextStyleDrawSink>(
             sink,
             node,
             (text_rect, text_scale, placement.clip),
-            (&mask_text, Arc::clone(&mask.0), mask.1),
+            (&mask_text, mask.0.clone(), mask.1),
             (effect, effect_rect),
         );
     }
@@ -629,7 +631,7 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
         resolve_text_color_without_gradient_fallback(text_style, Color(1.0, 1.0, 1.0, 1.0));
     let transformed_text_style =
         if text_style.span_style.shadow.is_none() && text_style.span_style.brush.is_none() {
-            Arc::clone(text_style)
+            text_style.clone()
         } else {
             let mut transformed = TextStyle::clone(text_style);
             transformed.span_style.shadow = None;
@@ -638,7 +640,7 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
                 .brush
                 .clone()
                 .map(|brush| style::apply_layer_geometry_to_brush(brush, content_layer));
-            Arc::new(transformed)
+            SharedTextStyle::new(transformed)
         };
 
     if let Some(shadow) = text_style.span_style.shadow {
@@ -651,7 +653,6 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
         shadow_text_style.span_style.alpha = None;
         shadow_text_style.span_style.color = Some(shadow_color);
         let blur_radius = shadow.blur_radius.max(0.0) * text_scale;
-        let shadow_style_hash = shadow_text_style.render_hash();
         let shadow_text = Arc::clone(text_for_gpu_mask(Arc::clone(render_text)).render_string());
         sink.push_shadow_text(
             TextDraw::new(TextDrawInit {
@@ -662,8 +663,7 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
                 layout: layout.clone(),
                 color: shadow_color,
                 layer_paint: LayerPaint::NONE,
-                text_style: Arc::new(shadow_text_style),
-                style_hash: shadow_style_hash,
+                text_style: SharedTextStyle::new(shadow_text_style),
                 font_size,
                 scale: text_scale,
                 clip: text_clip,
@@ -695,7 +695,7 @@ fn emit_text_glyph_draws<S: TextStyleDrawSink>(
     sink: &mut S,
     node: &TextPrimitiveNode,
     placement: &TextPlacement<'_>,
-    (text_rect, style, fallback): (Rect, &Arc<TextStyle>, (Color, &LayerPaint)),
+    (text_rect, style, fallback): (Rect, &SharedTextStyle, (Color, &LayerPaint)),
 ) {
     let text_clip = placement.clip;
     let text_scale = layer_uniform_scale(placement.layer);
@@ -739,8 +739,7 @@ fn emit_text_glyph_draws<S: TextStyleDrawSink>(
         layout: node.layout.clone(),
         color: fallback.0,
         layer_paint: fallback.1.clone(),
-        text_style: Arc::clone(style),
-        style_hash: style.render_hash(),
+        text_style: style.clone(),
         font_size: node.font_size(),
         scale: text_scale,
         clip: text_clip,
@@ -951,7 +950,6 @@ pub(crate) fn push_draw_primitive(
                 color: params.color,
                 layer_paint: LayerPaint::NONE,
                 text_style: params.text_style,
-                style_hash: params.style_hash,
                 font_size: params.font_size,
                 scale: params.scale,
                 clip: params.clip,

@@ -1,18 +1,11 @@
-use std::{
-    cell::{Cell, OnceCell},
-    ops::Range,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::OnceCell, ops::Range, rc::Rc, sync::Arc};
 
-use cranpose_core::PackedU64;
 use cranpose_text::TextLayout;
 use cranpose_ui_graphics::{Size, TextLayoutHandle};
 
 use super::{
-    AnnotatedString, RenderString, TextAlign, TextOverflow,
+    AnnotatedString, RenderString, SharedTextStyle, TextAlign, TextOverflow,
     measure::{TextFrame, TextMetrics},
-    style::TextStyle,
 };
 use crate::text_layout_result::TextLayoutResult;
 
@@ -27,7 +20,6 @@ const OVERFLOW_CUSTOM: u8 = 5;
 struct PreparedTextRare {
     custom_overflow: Option<(TextOverflow, f32)>,
     layout_handle: OnceCell<TextLayoutHandle>,
-    visual_style_hash: Cell<Option<PackedU64>>,
 }
 
 fn pack_overflow(overflow: TextOverflow, max_height: f32) -> (u8, OnceCell<Box<PreparedTextRare>>) {
@@ -47,7 +39,6 @@ fn pack_overflow(overflow: TextOverflow, max_height: f32) -> (u8, OnceCell<Box<P
     let rare = OnceCell::from(Box::new(PreparedTextRare {
         custom_overflow: Some((overflow, max_height)),
         layout_handle: OnceCell::new(),
-        visual_style_hash: Cell::new(None),
     }));
     (OVERFLOW_CUSTOM, rare)
 }
@@ -61,7 +52,7 @@ pub struct PreparedTextLayout {
     pub text: Arc<RenderString>,
     /// The style the text draws in, shared with every render node drawn
     /// from this layout.
-    pub visual_style: Arc<TextStyle>,
+    pub visual_style: SharedTextStyle,
     /// The lines and glyphs.
     pub layout: TextLayout,
     // Rare cold state: custom overflow (`ScaleDown` / finite `max_height`) and
@@ -84,7 +75,7 @@ impl PreparedTextLayout {
     // `frame`.
     pub(super) fn new(
         text: &AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         layout: TextLayout,
         frame: TextFrame,
     ) -> Self {
@@ -106,7 +97,7 @@ impl PreparedTextLayout {
     pub(super) fn retext(
         &mut self,
         text: &AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         frame: TextFrame,
     ) {
         let options = frame.options.normalized();
@@ -128,7 +119,6 @@ impl PreparedTextLayout {
                 self.rare = OnceCell::new();
             } else {
                 rare.layout_handle = OnceCell::new();
-                rare.visual_style_hash.set(None);
             }
         }
         std::mem::replace(
@@ -168,19 +158,34 @@ impl PreparedTextLayout {
         )
     }
 
-    // Whether the layout was fitted in `max_height`, which a text that
-    // scales down depends on.
+    // The size of the text laid out between `widths`, at which the layout
+    // breaks into the same lines.
+    pub(crate) fn size_between(&self, (min_width, max_width): (f32, f32)) -> Size {
+        Size::new(
+            self.layout
+                .width_between(min_width, max_width)
+                .min(max_width),
+            self.layout.height(),
+        )
+    }
+
+    // The height the layout was fitted in, which a text that scales down
+    // depends on: no limit for any other.
+    #[inline]
+    pub(crate) fn fitted_height(&self) -> f32 {
+        if self.overflow_kind != OVERFLOW_CUSTOM {
+            return f32::INFINITY;
+        }
+        self.rare
+            .get()
+            .and_then(|rare| rare.custom_overflow)
+            .map_or(f32::INFINITY, |custom| custom.1)
+    }
+
+    // Whether the layout was fitted in `max_height`.
     #[inline]
     pub(crate) fn fitted_in(&self, max_height: f32) -> bool {
-        let fitted = if self.overflow_kind == OVERFLOW_CUSTOM {
-            self.rare
-                .get()
-                .and_then(|rare| rare.custom_overflow)
-                .map_or(f32::INFINITY, |custom| custom.1)
-        } else {
-            f32::INFINITY
-        };
-        fitted.to_bits() == max_height.to_bits()
+        self.fitted_height().to_bits() == max_height.to_bits()
     }
 
     // Whether the layout breaks into the same lines in `frame`: between its
@@ -227,11 +232,8 @@ impl PreparedTextLayout {
 
     /// The first and last baselines.
     pub fn alignment_lines(&self) -> cranpose_ui_layout::AlignmentLines {
-        let layout = &self.layout;
-        cranpose_ui_layout::AlignmentLines::new(
-            Some(layout.line_baseline(0)),
-            Some(layout.line_baseline(layout.line_count() - 1)),
-        )
+        let (first, last) = self.layout.baselines();
+        cranpose_ui_layout::AlignmentLines::new(Some(first), Some(last))
     }
 
     /// True when the text did not fit: it had more lines than the line limit,
@@ -284,14 +286,11 @@ impl PreparedTextLayout {
                 OnceCell::from(Box::new(PreparedTextRare {
                     custom_overflow: Some(custom),
                     layout_handle: OnceCell::new(),
-                    visual_style_hash: Cell::new(
-                        self.rare.get().and_then(|r| r.visual_style_hash.get()),
-                    ),
                 }))
             });
         let mut aligned = Self {
             text: Arc::clone(&self.text),
-            visual_style: Arc::clone(&self.visual_style),
+            visual_style: self.visual_style.clone(),
             layout: self.layout.clone(),
             rare,
             max_width: self.max_width,
@@ -340,22 +339,6 @@ impl PreparedTextLayout {
     /// allocation.
     pub fn render_text(&self) -> Arc<RenderString> {
         Arc::clone(&self.text)
-    }
-
-    /// [`TextStyle::render_hash`] of `visual_style`, retrieved from the shared
-    /// recent-style table for shared styles or cached in rare state for custom
-    /// styles (such as `ScaleDown`).
-    pub fn visual_style_hash(&self) -> u64 {
-        if let Some(rare) = self.rare.get()
-            && let Some(hash) = rare.visual_style_hash.get()
-        {
-            return hash.get();
-        }
-        let hash = crate::text_modifier_node::style_render_hash(&self.visual_style);
-        if let Some(rare) = self.rare.get() {
-            rare.visual_style_hash.set(Some(PackedU64::new(hash)));
-        }
-        hash
     }
 
     /// The layout's queries, as Compose's `TextLayoutResult` gives them.

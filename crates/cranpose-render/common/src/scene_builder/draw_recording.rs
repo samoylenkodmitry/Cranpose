@@ -1,7 +1,7 @@
 use std::{borrow::Cow, hash::Hasher, ops::Range, rc::Rc};
 
 use cranpose_core::{NodeId, RecordId};
-use cranpose_ui::{BackgroundDraw, Color, DrawCommand, ModifierNodeSlices, Point, Rect, Size};
+use cranpose_ui::{BackgroundDraw, Color, DrawCommand, Point, Rect, Size};
 use cranpose_ui_graphics::{
     CommandRecording, CompositingStrategy, CornerRadii, DrawGroup, DrawPlacement, FxHasher,
     GraphicsLayer, RecordLane,
@@ -716,22 +716,20 @@ fn command_item(
     Some(run)
 }
 
-// The item of the text `slices` of the node `node_id` draw at `size`: the
-// text item in its place takes the text, where a text and style that stay
-// keep their paint; else a new one does. `None` when the node draws no
-// text. Out of line: most nodes draw no text.
+// The item of the text of `parts`: the text item in its place takes the
+// text, where a text and style that stay keep their paint; else a new one
+// does. `None` when the node draws no text. Out of line: most nodes draw no
+// text.
 #[inline(never)]
 pub(super) fn text_item(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
-    (node_id, slices): (NodeId, &ModifierNodeSlices),
-    size: Size,
+    parts: &TextNodeParts,
 ) -> Option<Item> {
-    let parts = TextNodeParts::of(node_id, slices, size);
     let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Text) else {
-        return text_node_from_parts(&parts).map(|text| store.add_text(text));
+        return text_node_from_parts(parts).map(|text| store.add_text(text));
     };
-    if refresh_text_node(store.text_mut(record, item), &parts) {
+    if refresh_text_node(store.text_mut(record, item), parts) {
         return Some(item);
     }
     store.remove_item(item);

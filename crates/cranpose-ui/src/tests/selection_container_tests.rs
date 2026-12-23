@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cranpose_core::{DefaultScheduler, Runtime};
 
 use super::*;
-use crate::text::TextAlign;
+use crate::text::{TextAlign, TextStyle};
 
 /// The test measurer's advance for one character at the default 14 sp.
 const CHAR: f32 = 14.0 * 0.6;
@@ -42,7 +42,7 @@ fn page_styled(texts: &[(&str, Rect)], style: TextStyle) -> Page {
             registrar.update(
                 key,
                 AnnotatedString::from(*text),
-                std::sync::Arc::new(style.clone()),
+                style.clone().into(),
                 TextLayoutOptions::default(),
                 geometry,
             );

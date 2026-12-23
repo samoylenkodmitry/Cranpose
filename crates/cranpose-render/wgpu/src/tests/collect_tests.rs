@@ -998,8 +998,8 @@ fn a_row_that_may_draw_past_its_bounds_is_collected_offscreen() {
     );
 }
 
-fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, Arc<cranpose_ui::TextStyle>) {
-    let style = Arc::new(style);
+fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, cranpose_ui::text::SharedTextStyle) {
+    let style = cranpose_ui::text::SharedTextStyle::new(style);
     let text =
         crate::test_support::with_layout(cranpose_render_common::graph::TextPrimitiveNode::new(
             cranpose_render_common::graph::TextPrimitiveSpec {
@@ -1007,7 +1007,7 @@ fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, Arc<cranpose_ui::Text
                 rect: rect(0.0, 0.0, 80.0, 20.0),
                 render_text: cranpose_ui::text::shared_plain_render_string("shared"),
                 layout: Default::default(),
-                text_style: Arc::clone(&style),
+                text_style: style.clone(),
                 font_size: 14.0,
                 overflow: cranpose_ui::TextLayoutOptions::default().overflow,
                 clip: None,
@@ -1031,5 +1031,5 @@ fn a_plain_texts_draw_carries_its_nodes_style() {
     let collected = collect_layer(&root, &mut LayerMotion::default(), 1.0);
     let scene = collected.root();
     assert_eq!(scene.texts().len(), 1);
-    assert!(Arc::ptr_eq(&scene.texts()[0].text_style, &style));
+    assert!(scene.texts()[0].text_style.ptr_eq(&style));
 }
