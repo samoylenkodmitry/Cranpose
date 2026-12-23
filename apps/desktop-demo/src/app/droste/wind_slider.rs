@@ -1,15 +1,20 @@
 // The slab under the plate with a brass rail and a china knob that winds
-// the wall. A press takes hold of the knob in any copy: the knob follows
-// the pointer along the rail as it lay on the window when it was pressed,
-// so the wall may turn away under the pointer while it winds.
+// the wall. A tap brings the knob to the pointer, and a drag along the rail
+// takes it there and on, in any copy: the knob follows the pointer along the
+// rail as it lay on the window when it was pressed, so the wall may turn away
+// under the pointer while it winds. A drag across the rail is a fall that
+// began here, so it is left to the wall.
 
 use std::rc::Rc;
 
-use cranpose_core::MutableState;
-use cranpose_foundation::{ProgressBarRangeInfo, SemanticsConfiguration, SemanticsSetProgress};
+use cranpose_core::{remember, MutableState, SideEffect};
+use cranpose_foundation::{
+    ProgressBarRangeInfo, SemanticsConfiguration, SemanticsSetProgress, DRAG_THRESHOLD,
+};
 use cranpose_ui::{
     composable, Box, BoxSpec, Brush, Color, CornerRadii, DrawScope, Key, KeyEvent, KeyEventType,
-    Modifier, Point, PointerEventKind, PointerId, PointerInputScope, Rect, Size, Stroke, Text,
+    Modifier, Point, PointerEventKind, PointerId, PointerInputScope, Rect, SemanticsRequester,
+    Size, Stroke, Text,
 };
 
 use super::{
@@ -61,11 +66,14 @@ pub(super) fn WindSlider(
         height: 0.72 * tall,
     };
     let travel = rail.width - rail.height;
+    let told = remember(SemanticsRequester::new).with(Clone::clone);
+    TellWind(wind, told.clone());
     Box(
         Modifier::empty()
             .absolute_offset(rail.x, rail.y)
             .size(Size::new(rail.width, rail.height))
-            .stable_semantics(move |config| {
+            .semantics_requester(&told)
+            .semantics(move |config| {
                 slider_semantics(config, wind.get_non_reactive(), wind);
             })
             .focusable()
@@ -91,6 +99,14 @@ pub(super) fn WindSlider(
         BoxSpec::default(),
         || {},
     );
+}
+
+// Lets a screen reader hear each new place of the knob, which the rail only
+// draws.
+#[composable(no_skip)]
+fn TellWind(wind: MutableState<f32>, told: SemanticsRequester) {
+    let _: f32 = wind.get();
+    SideEffect(move || told.invalidate());
 }
 
 fn slider_semantics(config: &mut SemanticsConfiguration, value: f32, wind: MutableState<f32>) {
@@ -122,25 +138,44 @@ struct Hold {
     travel: f32,
 }
 
-// The knob's place when it was pressed.
+// A press on the rail.
 struct Grip {
     pointer: PointerId,
+    // The wind when it began, and where it lies on the wall and the window.
     wind: f32,
     at: Point,
     pressed: Point,
+    // The wind that the knob was taken at, once the pointer went along the
+    // rail.
+    taken: Option<f32>,
 }
 
 impl Hold {
-    // The wind when the pointer went from its press to `now`.
-    fn wind(&self, grip: &Grip, now: Point) -> f32 {
+    // How far the pointer went from its press to `now`, in rails along the
+    // rail and across it.
+    fn moved(&self, grip: &Grip, now: Point) -> Point {
         let Some(origin) = self.origin.get() else {
-            return grip.wind;
+            return Point::ZERO;
         };
         let shown = Point::new(grip.pressed.x - origin.x, grip.pressed.y - origin.y);
         let along = self.copies.step_right(grip.wind, grip.at, shown);
-        let squared = (along.x * along.x + along.y * along.y).max(1.0e-9);
-        let moved = (now.x - grip.pressed.x) * along.x + (now.y - grip.pressed.y) * along.y;
-        settled(grip.wind + moved / squared / self.travel * MOST_WIND)
+        let rail = (along.x * along.x + along.y * along.y).max(1.0e-9) * self.travel;
+        let (x, y) = (now.x - grip.pressed.x, now.y - grip.pressed.y);
+        Point::new(
+            (x * along.x + y * along.y) / rail,
+            (y * along.x - x * along.y) / rail,
+        )
+    }
+
+    // The wind with the knob at the press. A press on the knob leaves it
+    // where it is.
+    fn taken(&self, grip: &Grip) -> f32 {
+        let place = (grip.at.x - self.rail.x - self.rail.height * 0.5) / self.travel;
+        if (place - grip.wind / MOST_WIND).abs() * self.travel > self.rail.height * 0.5 {
+            settled(place * MOST_WIND)
+        } else {
+            grip.wind
+        }
     }
 }
 
@@ -150,37 +185,47 @@ async fn slide(scope: PointerInputScope, hold: Hold, wind: MutableState<f32>) {
             let mut grip: Option<Grip> = None;
             loop {
                 let event = scope.await_pointer_event().await;
+                if event.kind == PointerEventKind::Down && grip.is_none() {
+                    grip = Some(Grip {
+                        pointer: event.id,
+                        wind: wind.get_non_reactive(),
+                        at: Point::new(
+                            hold.rail.x + event.position.x,
+                            hold.rail.y + event.position.y,
+                        ),
+                        pressed: event.global_position,
+                        taken: None,
+                    });
+                    continue;
+                }
+                let Some(pressed) = grip.as_mut().filter(|grip| grip.pointer == event.id) else {
+                    continue;
+                };
                 match event.kind {
-                    PointerEventKind::Down if grip.is_none() => {
-                        let knob = event.position.x - hold.rail.height * 0.5;
-                        let near = (knob / hold.travel * MOST_WIND - wind.get_non_reactive()).abs();
-                        // A press away from the knob brings it there.
-                        if near * hold.travel / MOST_WIND > hold.rail.height * 0.5 {
-                            wind.set(settled(knob / hold.travel * MOST_WIND));
-                        }
-                        grip = Some(Grip {
-                            pointer: event.id,
-                            wind: wind.get_non_reactive(),
-                            at: Point::new(
-                                hold.rail.x + event.position.x,
-                                hold.rail.y + event.position.y,
-                            ),
-                            pressed: event.global_position,
-                        });
-                        event.consume();
-                    }
                     PointerEventKind::Move => {
-                        if let Some(grip) = grip.as_ref().filter(|grip| grip.pointer == event.id) {
-                            wind.set(hold.wind(grip, event.global_position));
+                        let (now, from) = (event.global_position, pressed.pressed);
+                        let moved = hold.moved(pressed, now);
+                        let far = (now.x - from.x).hypot(now.y - from.y) > DRAG_THRESHOLD;
+                        if pressed.taken.is_none() && far {
+                            if moved.y.abs() > moved.x.abs() {
+                                grip = None;
+                                continue;
+                            }
+                            pressed.taken = Some(hold.taken(pressed));
+                        }
+                        if let Some(taken) = pressed.taken {
+                            wind.set(settled(taken + moved.x * MOST_WIND));
                             event.consume();
                         }
                     }
-                    PointerEventKind::Up | PointerEventKind::Cancel
-                        if grip.as_ref().is_some_and(|grip| grip.pointer == event.id) =>
-                    {
+                    PointerEventKind::Up => {
+                        if pressed.taken.is_none() {
+                            wind.set(hold.taken(pressed));
+                        }
                         grip = None;
                         event.consume();
                     }
+                    PointerEventKind::Cancel => grip = None,
                     _ => {}
                 }
             }

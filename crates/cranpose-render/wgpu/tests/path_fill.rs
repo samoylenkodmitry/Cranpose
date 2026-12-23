@@ -7,8 +7,9 @@ use cranpose_render_common::{
     graph::{DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode},
 };
 use cranpose_ui_graphics::{
-    Brush, Color, DrawPrimitive, DrawScope, DrawScopeDefault, DrawStyle, GraphicsLayer, Path,
-    PathFillRule, Point, Rect, Size, Trapezoid,
+    Brush, Color, CompositingStrategy, DrawPrimitive, DrawScope, DrawScopeDefault, DrawStyle,
+    GraphicsLayer, LayerShape, Path, PathFillRule, Point, Rect, RenderEffect, RoundedCornerShape,
+    Size, Trapezoid,
 };
 
 use crate::{shared_test_support, support};
@@ -287,27 +288,169 @@ fn a_slice_holds_its_gradient_s_last_colour_past_the_last_stop() {
     // The fill runs eight rows past the gradient's end, where its colour
     // holds at the last stop's.
     let band = polygon([(8.0, 16.0), (56.0, 16.0), (56.0, 47.8), (8.0, 47.8)]);
-    let pixels = capture(
-        &mut renderer,
-        &frame_of(filled(&band, gradient, size), size),
-        1.0,
-    );
-    for y in 17..47 {
-        let t = ((y as f32 + 0.5 - 16.0) / 24.0).clamp(0.0, 1.0);
-        for x in [12, 32, 52] {
-            for (channel, (from, to)) in [
-                (first.r(), last.r()),
-                (first.g(), last.g()),
-                (first.b(), last.b()),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let expected = ((from + (to - from) * t) * 255.0).round() as i32;
-                let actual = i32::from(pixels[((y * FRAME + x) * 4) as usize + channel]);
+    let fill = || filled(&band, gradient.clone(), size);
+    for (name, graph) in [
+        ("whole", frame_of(fill(), size)),
+        (
+            "under a rounded clip",
+            page(
+                vec![under_rounded_clip(Point::new(0.0, 0.0), fill(), size, 12.0)],
+                size,
+            ),
+        ),
+    ] {
+        let pixels = capture(&mut renderer, &graph, 1.0);
+        for y in 17..47 {
+            let t = ((y as f32 + 0.5 - 16.0) / 24.0).clamp(0.0, 1.0);
+            for x in [12, 32, 52] {
+                for (channel, (from, to)) in [
+                    (first.r(), last.r()),
+                    (first.g(), last.g()),
+                    (first.b(), last.b()),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let expected = f64::from((from + (to - from) * t) * 255.0).round();
+                    let actual = f64::from(pixels[((y * FRAME + x) * 4) as usize + channel]);
+                    assert!(
+                        (actual - expected).abs() <= f64::from(TOLERANCE),
+                        "{name}: pixel ({x}, {y}) channel {channel} is {actual}; the gradient \
+                         there is {expected}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn page(children: Vec<RenderNode>, size: f32) -> LayerNode {
+    shared_test_support::layer_node(
+        Rect::from_size(Size::new(size, size)),
+        ProjectiveTransform::identity(),
+        GraphicsLayer::default(),
+        children,
+    )
+}
+
+fn layer_at(at: Point, layer: GraphicsLayer, children: Vec<RenderNode>, size: f32) -> RenderNode {
+    RenderNode::Layer(Box::new(shared_test_support::layer_node(
+        Rect::from_size(Size::new(size, size)),
+        ProjectiveTransform::translation(at.x, at.y),
+        layer,
+        children,
+    )))
+}
+
+fn under_rounded_clip(
+    at: Point,
+    primitives: Vec<DrawPrimitive>,
+    size: f32,
+    radius: f32,
+) -> RenderNode {
+    layer_at(
+        at,
+        GraphicsLayer {
+            clip: true,
+            shape: LayerShape::Rounded(RoundedCornerShape::uniform(radius)),
+            ..GraphicsLayer::default()
+        },
+        vec![RenderNode::DrawRun(DrawRunNode::new(
+            PrimitivePhase::BeforeChildren,
+            primitives,
+        ))],
+        size,
+    )
+}
+
+// The path under a clip rounded by `radius`, on the page or in an offscreen
+// glass layer. The path reaches past the top left corner of that layer, so the
+// layer's surface starts before it and its records draw with an offset.
+fn clipped_fill(path: &Path, side: f32, brush: &Brush, radius: f32, offscreen: bool) -> LayerNode {
+    let fill = filled(&scaled_path(path, side / FRAME as f32), brush.clone(), side);
+    let past = Point::new(side * 0.21, side * 0.137);
+    let at = if offscreen {
+        Point::new(-past.x, -past.y)
+    } else {
+        Point::new(0.0, 0.0)
+    };
+    let clipped = under_rounded_clip(at, fill, side, radius);
+    if !offscreen {
+        return page(vec![clipped], side);
+    }
+    let layer = GraphicsLayer {
+        compositing_strategy: CompositingStrategy::Offscreen,
+        backdrop_effect: Some(RenderEffect::blur(2.0)),
+        ..GraphicsLayer::default()
+    };
+    page(vec![layer_at(past, layer, vec![clipped], side)], side)
+}
+
+// The program of a slice under a rounded clip against the one that draws
+// every shape, on a device with storage buffers and on one without them, as
+// WebGL is.
+#[test]
+fn a_path_under_a_rounded_clip_shades_as_the_general_program_does() {
+    const VARIANTS: &str = "CRANPOSE_SHAPE_VARIANTS";
+    let without_storage = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: 0,
+        ..wgpu::Limits::default()
+    };
+    const CLIPS: [(f32, bool); 4] = [(0.5, false), (0.3, true), (0.12, false), (0.004, true)];
+    // A sheet past the clip's edges: its one slice meets every corner.
+    let sheet = polygon([(-4.0, -4.0), (68.0, -4.0), (68.0, 68.0), (-4.0, 68.0)]);
+    let shapes: Vec<Path> = paths()
+        .into_iter()
+        .map(|(_, path)| path)
+        .chain([sheet])
+        .collect();
+    let solid = Brush::solid(Color(0.9, 0.7, 0.3, 0.6));
+    let ramp = |side: f32| {
+        Brush::vertical_gradient(
+            vec![Color(0.8, 0.2, 0.4, 0.9), Color(0.3, 0.6, 0.5, 0.4)],
+            side * 0.2,
+            side * 0.7,
+        )
+    };
+    for limits in [wgpu::Limits::default(), without_storage] {
+        let mut renderer = match support::headless_renderer_with_limits(limits) {
+            Ok(renderer) => renderer,
+            Err(err) => {
+                eprintln!("skipping paths under a rounded clip: headless WGPU init failed: {err}");
+                return;
+            }
+        };
+        for scale in [0.5, 1.0, 1.37, 3.0] {
+            let side = FRAME as f32 / scale;
+            for (name, brush) in [("solid", solid.clone()), ("gradient", ramp(side))] {
+                let mut settled = |graph: &LayerNode, switch| {
+                    cranpose_core::debug_toggles::set_debug_toggle(VARIANTS, switch);
+                    let frame = support::capture_settled(&mut renderer, |renderer| {
+                        renderer.scene_mut().describe(graph);
+                        renderer
+                            .capture_frame_with_scale(FRAME, FRAME, scale)
+                            .unwrap_or_else(|err| panic!("capture failed: {err:?}"))
+                    });
+                    cranpose_core::debug_toggles::set_debug_toggle(VARIANTS, None);
+                    frame.pixels
+                };
+                let mut lit = 0;
+                for (index, path) in shapes.iter().enumerate() {
+                    for (radius, offscreen) in CLIPS {
+                        let graph = clipped_fill(path, side, &brush, side * radius, offscreen);
+                        let (own, general) = (settled(&graph, None), settled(&graph, Some("0")));
+                        lit += usize::from(support::distinct_colors(&own) > 1);
+                        let worst = own.iter().zip(&general).map(|(a, b)| a.abs_diff(*b)).max();
+                        assert!(
+                            worst <= Some(1),
+                            "{name} path {index} at scale {scale}, radius {radius} of the side: \
+                             {worst:?} from the general program"
+                        );
+                    }
+                }
                 assert!(
-                    (actual - expected).abs() <= TOLERANCE,
-                    "pixel ({x}, {y}) channel {channel} is {actual}; the gradient there is {expected}"
+                    lit >= shapes.len() * 3,
+                    "{name} at scale {scale}: only {lit} paths show under their clips"
                 );
             }
         }

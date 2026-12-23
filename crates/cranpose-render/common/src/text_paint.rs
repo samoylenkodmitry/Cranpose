@@ -7,7 +7,7 @@ use std::{cell::OnceCell, hash::Hasher, sync::Arc};
 use cranpose_text::SynthesizedStyle;
 use cranpose_ui::{
     Brush, Color, TextStyle,
-    text::{RangeStyle, SpanStyle, TextDecoration, TextDrawStyle, TextMotion},
+    text::{RangeStyle, SharedTextStyle, SpanStyle, TextDecoration, TextDrawStyle, TextMotion},
 };
 use cranpose_ui_graphics::FxHasher;
 
@@ -46,11 +46,10 @@ pub struct TextPaint {
 }
 
 impl TextPaint {
-    /// The paint of a text in `style`, whose [`TextStyle::render_hash`] is
-    /// `style_hash`, with `spans`, at `font_size`, laid out as `layout`.
+    /// The paint of a text in `style` with `spans`, at `font_size`, laid out
+    /// as `layout`.
     pub fn of(
-        style: &TextStyle,
-        style_hash: u64,
+        style: &SharedTextStyle,
         spans: &[RangeStyle<SpanStyle>],
         (font_size, layout): (f32, &cranpose_text::TextLayout),
     ) -> Self {
@@ -76,7 +75,7 @@ impl TextPaint {
                 .baseline_shift
                 .filter(|shift| shift.is_specified())
                 .map_or(0.0, |shift| -(shift.0 * font_size)),
-            style_hash,
+            style_hash: style.render_hash(),
             static_motion: style
                 .paragraph_style
                 .text_motion
@@ -104,15 +103,15 @@ impl TextPaint {
     }
 }
 
-// The paint of a text without spans in `style`, whose render hash is
-// `style_hash`, at `font_size`, laid out as `layout`: the one the thread
-// worked out for another text of that style, at that size and with the
-// same bold and italic synthesized, which most labels of a screen share.
+// The paint of a text without spans in `style`, at `font_size`, laid out as
+// `layout`: the one the thread worked out for another text of that style, at
+// that size and with the same bold and italic synthesized, which most labels
+// of a screen share.
 fn shared_paint(
-    style: &TextStyle,
-    style_hash: u64,
+    style: &SharedTextStyle,
     (font_size, layout): (f32, &cranpose_text::TextLayout),
 ) -> Arc<TextPaint> {
+    let style_hash = style.render_hash();
     let synthesized = layout.synthesized_style();
     let bold = synthesized.bold_size.map_or(0, f32::to_bits);
     let mut key = FxHasher::default();
@@ -123,7 +122,7 @@ fn shared_paint(
         state.text_paints.borrow_mut().with(
             key.finish(),
             |kept| kept.made_at(style_hash, font_size, synthesized),
-            || Arc::new(TextPaint::of(style, style_hash, &[], (font_size, layout))),
+            || Arc::new(TextPaint::of(style, &[], (font_size, layout))),
             Arc::clone,
         )
     })
@@ -171,20 +170,18 @@ fn decorates(decoration: Option<TextDecoration>) -> bool {
 pub struct TextPaintCache(OnceCell<Arc<TextPaint>>);
 
 impl TextPaintCache {
-    /// A cache holding the paint of a text in `style`, whose
-    /// [`TextStyle::render_hash`] is `style_hash`, with `spans`, at
-    /// `font_size`, laid out as `layout`: shared with the other texts the
-    /// thread made in that style when the text has no spans.
+    /// A cache holding the paint of a text in `style` with `spans`, at its
+    /// font size, laid out as the layout beside it: shared with the other
+    /// texts the thread made in that style when the text has no spans.
     pub fn of_text(
-        style: &TextStyle,
-        style_hash: u64,
+        style: &SharedTextStyle,
         spans: &[RangeStyle<SpanStyle>],
         text: (f32, &cranpose_text::TextLayout),
     ) -> Self {
         let paint = if spans.is_empty() {
-            shared_paint(style, style_hash, text)
+            shared_paint(style, text)
         } else {
-            Arc::new(TextPaint::of(style, style_hash, spans, text))
+            Arc::new(TextPaint::of(style, spans, text))
         };
         Self(OnceCell::from(paint))
     }
@@ -193,6 +190,13 @@ impl TextPaintCache {
     #[inline]
     pub fn cached(&self) -> Option<&TextPaint> {
         self.0.get().map(Arc::as_ref)
+    }
+
+    // Whether the paint is that of the same style without spans, or with the
+    // same ones, laid out as `layout`: one not worked out yet will be.
+    pub(crate) fn suits(&self, layout: &cranpose_text::TextLayout) -> bool {
+        self.cached()
+            .is_none_or(|paint| paint.synthesized == layout.synthesized_style())
     }
 
     /// The cached paint, or the one `compute` returns, which the cache then

@@ -1,7 +1,7 @@
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
 use cranpose_render_common::{text_fonts::TextFonts, text_raster::GlyphInk};
-use cranpose_ui::{PreparedTextLayout, TextStyle};
+use cranpose_ui::{PreparedTextLayout, TextStyle, text::SharedTextStyle};
 use cranpose_ui_graphics::{Color, Rect};
 
 use crate::scene::TextDraw;
@@ -39,7 +39,7 @@ pub(crate) fn text_draw(
         ink: GlyphInk::Painted,
         color,
         layer_paint: None,
-        text_style: Arc::new(style),
+        text_style: SharedTextStyle::new(style),
         scale: 1.0,
         clip: None,
     }

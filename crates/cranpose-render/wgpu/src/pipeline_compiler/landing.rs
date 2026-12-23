@@ -125,6 +125,11 @@ impl Landing {
         self.hold_mode.load(Ordering::Acquire) == HOLD_EFFECTS
     }
 
+    #[inline]
+    pub(crate) fn holds_slots(&self) -> bool {
+        self.hold_mode.load(Ordering::Acquire) != HOLD_NONE
+    }
+
     pub(crate) fn holds_slot(&self, slot_addr: usize) -> bool {
         match self.hold_mode.load(Ordering::Acquire) {
             HOLD_NONE => false,
@@ -183,8 +188,7 @@ impl Landing {
             live_epoch,
         };
         if let Some(state) = self.state_after(&barrier) {
-            self.release(guard);
-            self.state.store(state, Ordering::SeqCst);
+            self.settle(guard, state);
             return;
         }
         if !was_active {
@@ -196,9 +200,9 @@ impl Landing {
         self.state.store(LANDING_AWAITING, Ordering::SeqCst);
         // Re-check after publishing `barrier_active` and `LANDING_AWAITING`
         // (`SeqCst` pairs with `complete_inner` on the worker thread).
-        if let Some(state) = guard.as_ref().and_then(|barrier| self.state_after(barrier)) {
-            self.release(guard);
-            self.state.store(state, Ordering::SeqCst);
+        match guard.as_ref().and_then(|barrier| self.state_after(barrier)) {
+            Some(state) => self.settle(guard, state),
+            None => drop(guard),
         }
     }
 
@@ -215,6 +219,12 @@ impl Landing {
             0 => LANDING_LANDED,
             _ => LANDING_NONE_LEFT,
         })
+    }
+
+    // Releases the barrier, and only then says how the wait ended.
+    fn settle(&self, barrier: MutexGuard<'_, Option<SceneSwapBarrier>>, state: u8) {
+        self.release(barrier);
+        self.state.store(state, Ordering::SeqCst);
     }
 
     fn release(&self, mut barrier: MutexGuard<'_, Option<SceneSwapBarrier>>) {

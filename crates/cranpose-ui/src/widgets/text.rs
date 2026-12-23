@@ -12,7 +12,7 @@ use cranpose_core::{MutableState, NodeId, State};
 use crate::{
     density::Density,
     modifier::Modifier,
-    text::{TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
+    text::{SharedTextStyle, TextLayoutOptions, TextOptions, TextOverflow, TextStyle},
     text_modifier_node::{TextModifierElement, TextModifierNode, shared_text_style},
     widgets::{
         layout::{ModifierApply, NodeModifier},
@@ -292,9 +292,9 @@ impl IntoTextSource for DynamicTextSource {
 // The style and options a text lays out with: the style in the locale in
 // force, where the app localizes, and the options normalized.
 fn text_layout_inputs(
-    style: Arc<TextStyle>,
+    style: SharedTextStyle,
     options: TextLayoutOptions,
-) -> (Arc<TextStyle>, TextLayoutOptions) {
+) -> (SharedTextStyle, TextLayoutOptions) {
     #[cfg(feature = "localization")]
     let style = crate::localization::apply_shared_text_locale(style);
     (style, options.normalized())
@@ -306,7 +306,7 @@ fn text_layout_inputs(
 fn compose_text<S>(
     text: S,
     modifier: Modifier,
-    style: Arc<TextStyle>,
+    style: SharedTextStyle,
     options: TextLayoutOptions,
 ) -> NodeId
 where
@@ -330,7 +330,7 @@ struct TextNodeModifier {
     modifier: Modifier,
     // The text as the widget has it, until a node takes it.
     text: StaticText,
-    style: Arc<TextStyle>,
+    style: SharedTextStyle,
     options: TextLayoutOptions,
     density: Density,
 }
@@ -340,7 +340,7 @@ impl TextNodeModifier {
     fn take_element(&mut self) -> TextModifierElement {
         TextModifierElement::with_shared_style(
             std::mem::take(&mut self.text).into_annotated_initial(),
-            Arc::clone(&self.style),
+            self.style.clone(),
             self.options,
             self.density,
         )
@@ -356,14 +356,19 @@ impl TextNodeModifier {
         let last = node.node_after(&self.modifier)?;
         let mut last = last.borrow_mut();
         let text_node = last.as_any_mut().downcast_mut::<TextModifierNode>()?;
-        if text_node.shows(&self.text, &self.style, self.options, self.density) {
+        let same_look = text_node.looks(&self.style, self.options, self.density);
+        if same_look && text_node.reads(&self.text) {
             return Some(false);
         }
         if cfg!(feature = "inspection") {
             return None;
         }
         let shown = std::mem::take(&mut self.text).into_annotated();
-        text_node.show(shown, &self.style, self.options, self.density);
+        if same_look {
+            text_node.show_text(shown, &self.style);
+        } else {
+            text_node.show(shown, &self.style, self.options, self.density);
+        }
         Some(true)
     }
 }
@@ -395,15 +400,13 @@ impl NodeModifier for TextNodeModifier {
 // The text widget of a fixed text, named `Text` for the source traces
 // inspection shows.
 mod static_text {
-    use std::sync::Arc;
-
     use cranpose_core::NodeId;
 
     use super::{StaticText, TextNodeModifier, text_layout_inputs};
     use crate::{
         composable,
         modifier::Modifier,
-        text::{TextLayoutOptions, TextStyle},
+        text::{SharedTextStyle, TextLayoutOptions},
         widgets::layout::{LayoutEnvironment, compose_empty_layout},
     };
 
@@ -414,7 +417,7 @@ mod static_text {
     pub(super) fn Text(
         text: StaticText,
         modifier: Modifier,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         options: TextLayoutOptions,
     ) -> NodeId {
         let (style, options) = text_layout_inputs(style, options);
@@ -437,15 +440,13 @@ mod static_text {
 // read recomposes alone, or one in a selection container, which remembers
 // its place in the container's selection.
 mod text_group {
-    use std::sync::Arc;
-
     use cranpose_core::NodeId;
 
     use super::{IntoTextSource, StaticText, TextNodeModifier, text_layout_inputs};
     use crate::{
         composable,
         modifier::Modifier,
-        text::{TextLayoutOptions, TextStyle},
+        text::{SharedTextStyle, TextLayoutOptions},
         widgets::layout::{LayoutEnvironment, compose_empty_layout},
     };
 
@@ -456,7 +457,7 @@ mod text_group {
     pub(super) fn Text<S>(
         text: S,
         modifier: Modifier,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         options: TextLayoutOptions,
     ) -> NodeId
     where
@@ -471,14 +472,14 @@ mod text_group {
     fn text_node(
         text: crate::text::AnnotatedString,
         modifier: Modifier,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         options: TextLayoutOptions,
     ) -> NodeId {
         let (style, options) = text_layout_inputs(style, options);
         let environment = LayoutEnvironment::current();
         let modifier = match crate::widgets::selection_container::current_selection_registrar() {
             Some(registrar) => {
-                modifier.then(registrar.attach_text(text.clone(), Arc::clone(&style), options))
+                modifier.then(registrar.attach_text(text.clone(), style.clone(), options))
             }
             None => modifier,
         };

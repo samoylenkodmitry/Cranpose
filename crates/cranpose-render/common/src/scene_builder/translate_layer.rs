@@ -89,7 +89,10 @@ fn prepare_translate_layer(
     if ownership == LeafOwnership::Disallowed && store.layer(container).has_owned_leaves() {
         return None;
     }
-    translated_container(
+    // The container's own draws and text are recorded again around the
+    // children it keeps: an unchanged draw reuses its recording, while
+    // building the container anew lowered every child layer beneath it too.
+    let translated = translated_container(
         store,
         container,
         &layout_state,
@@ -97,10 +100,6 @@ fn prepare_translate_layer(
         inherited,
         wrapping,
     )?;
-    // The container's own draws and text are recorded again around the
-    // children it keeps: an unchanged draw reuses its recording, while
-    // building the container anew lowered every child layer beneath it too.
-    let before_own = OwnDrawsStamp::of(store.layer(container));
     let inputs = TranslateInputs {
         layout_state: &layout_state,
         modifier_slices,
@@ -111,7 +110,7 @@ fn prepare_translate_layer(
         applier,
         store,
         (container, ownership),
-        before_own,
+        translated,
         dirty_nodes,
         scratch,
         inputs,
@@ -324,7 +323,7 @@ fn finish_translated_wrappers(
     let before_wrappers: smallvec::SmallVec<[OwnDrawsStamp; 4]> = chain
         .wrappers
         .iter()
-        .map(|&wrapper| OwnDrawsStamp::of(store.layer(wrapper)))
+        .map(|&wrapper| OwnDrawsStamp::of(store.layer(wrapper), || true))
         .collect();
     for index in 0..chain.wrappers.len() {
         let kept = chain
@@ -340,15 +339,32 @@ fn finish_translated_wrappers(
     };
     write_wrapper_chain(store, &chain.wrappers, chain.inner, &levels, place, draws);
     for (&wrapper, &before_own) in chain.wrappers.iter().zip(before_wrappers.iter()).rev() {
-        if before_own.changed(store.layer(wrapper)) {
-            store.note_content_change(wrapper);
-        }
+        store.note_redraw(wrapper, before_own);
     }
     true
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct TranslatedContainer {
     pub(super) node_id: NodeId,
+    // Whether the container took a new size, which noted a content change.
+    pub(super) resized: bool,
+}
+
+impl TranslatedContainer {
+    // What `container` draws of its own as the step finds it. `draws` tells
+    // whether it draws anything of its own before the step or after it.
+    #[inline]
+    pub(super) fn own_draws(
+        self,
+        container: LayerRef<'_>,
+        draws: impl FnOnce() -> bool,
+    ) -> OwnDrawsStamp {
+        if self.resized {
+            return OwnDrawsStamp::Noted;
+        }
+        OwnDrawsStamp::of(container, draws)
+    }
 }
 
 pub(super) fn translated_container(
@@ -404,15 +420,14 @@ pub(super) fn translated_container(
             .changed();
     }
     changed |= set_bounds(store, container, local_bounds, node_bounds);
-    if changed {
-        store.note_property_change(container);
-    }
     // A resize is more than the move of the content a translate step notes
     // alone.
     if resized {
-        store.note_content_change(container);
+        store.note_resize(container);
+    } else if changed {
+        store.note_property_change(container);
     }
-    Some(TranslatedContainer { node_id })
+    Some(TranslatedContainer { node_id, resized })
 }
 
 #[derive(Clone, Copy)]

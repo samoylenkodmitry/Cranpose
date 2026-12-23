@@ -74,7 +74,7 @@ fn text_node(
         rect: Rect::EMPTY,
         render_text: prepared.render_text(),
         layout: prepared.layout.clone(),
-        text_style: Arc::new(text_style.clone()),
+        text_style: SharedTextStyle::new(text_style.clone()),
         font_size,
         overflow: layout_options.overflow,
         clip: None,
