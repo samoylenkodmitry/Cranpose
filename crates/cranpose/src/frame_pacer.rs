@@ -19,9 +19,9 @@
 //! cannot keep up with the display needs frames to overlap; such a loop
 //! runs unpaced, starting frames as soon as the renderer takes them. A loop that
 //! can keep up shows a full observation window without missing a refresh.
-//! A launch is paced with two frames queued while the display shows its
-//! first window without a missed refresh, and for a while after it; it runs
-//! unpaced once enough refreshes were missed. When an unpaced loop that
+//! A launch is paced with at most two frames queued until the display shows
+//! a full window without a missed refresh, and with two for a while after
+//! it; it runs unpaced once enough refreshes were missed. When an unpaced loop that
 //! keeps up kept at least two frames behind the shown one, it is paced with
 //! two frames queued. When it left the queue shallow, it is paced with one
 //! at once: the display itself misses a refresh now and then, which leaves
