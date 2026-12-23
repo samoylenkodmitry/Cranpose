@@ -1339,6 +1339,15 @@ impl Harness {
             FrameDamage::Untracked,
             "a frame drawn straight into the image keeps no frame"
         );
+        // The third whole draw in a row captures the backdrops of its glass
+        // panes, which rounds them a level apart from panes that read the
+        // page: the kept frame then stands for the whole one.
+        let direct = if direct_stats.capture_fixup_passes > 0 {
+            support::assert_bytes_within("captured panes", WIDTH, &kept, &direct, 1);
+            kept.clone()
+        } else {
+            direct
+        };
         Frame {
             stats,
             kept,
