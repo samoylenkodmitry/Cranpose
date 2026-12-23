@@ -59,13 +59,6 @@ impl TextRaster {
     }
 }
 
-fn is_blend_mode_supported(mode: BlendMode) -> bool {
-    matches!(
-        mode,
-        BlendMode::SrcOver | BlendMode::Src | BlendMode::DstOut
-    )
-}
-
 fn snapped_anchor_origin(anchor: Point) -> Point {
     Point::new(whole::round(anchor.x), whole::round(anchor.y))
 }
@@ -129,7 +122,7 @@ impl<P: Pixel> Target<'_, P> {
 
 /// `UNIT[c]` is `c as f32 / 255.0`, worked out at build time, so a byte
 /// channel becomes a float without a division per pixel.
-static UNIT: [f32; 256] = {
+pub(crate) static UNIT: [f32; 256] = {
     let mut table = [0.0; 256];
     let mut channel = 0;
     while channel < 256 {
@@ -468,9 +461,9 @@ fn blend_row<P: Pixel>(
     diagnostics: &RenderDiagnostics,
 ) {
     if color[3] > 0.0 {
-        let paint = P::paint(color, blend_mode);
+        let paint = P::paint(color, blend_mode, diagnostics);
         for dst in target.row(py, start, end) {
-            dst.blend_paint(&paint, 1.0, diagnostics);
+            dst.blend_paint(&paint, 1.0);
         }
     }
 }
@@ -717,52 +710,8 @@ pub(crate) fn unit_byte(unit: f32) -> u8 {
 }
 
 // The bytes an opaque `src` leaves on any pixel under `SrcOver`.
-fn opaque_bytes(src: [f32; 4]) -> [u8; 4] {
+pub(crate) fn opaque_bytes(src: [f32; 4]) -> [u8; 4] {
     [unit_byte(src[0]), unit_byte(src[1]), unit_byte(src[2]), 255]
-}
-
-// `src`, straight-alpha unit values, over `dst` where it covers `coverage` of
-// the pixel.
-pub(crate) fn blend_pixel(
-    dst: &mut [u8; 4],
-    src: [f32; 4],
-    coverage: f32,
-    blend_mode: BlendMode,
-    diagnostics: &RenderDiagnostics,
-) {
-    if !is_blend_mode_supported(blend_mode)
-        && diagnostics.claim_warning_once("pixels.unsupported-blend-mode")
-    {
-        log::warn!(
-            "Pixels renderer currently supports BlendMode::SrcOver, BlendMode::Src and BlendMode::DstOut; falling back to SrcOver for unsupported modes"
-        );
-    }
-
-    let painted = (src[3] * coverage).clamp(0.0, 1.0);
-    // The share of the source that lands on the pixel, and the share of the
-    // pixel it hides.
-    let (paint, hide) = match blend_mode {
-        BlendMode::DstOut => (0.0, painted),
-        BlendMode::Src => (painted, coverage),
-        _ => (painted, painted),
-    };
-    if hide <= 0.0 {
-        return;
-    }
-    // An opaque source over anything is the source: the same bytes the
-    // blend below works out, without reading the destination.
-    if paint >= 1.0 {
-        *dst = opaque_bytes(src);
-        return;
-    }
-    let keep = 1.0 - hide;
-    let [dst_r, dst_g, dst_b, dst_a] = dst.map(|channel| UNIT[usize::from(channel)] * keep);
-    *dst = [
-        unit_byte(src[0].clamp(0.0, 1.0) * paint + dst_r),
-        unit_byte(src[1].clamp(0.0, 1.0) * paint + dst_g),
-        unit_byte(src[2].clamp(0.0, 1.0) * paint + dst_b),
-        unit_byte(paint + dst_a),
-    ];
 }
 
 #[cfg(test)]

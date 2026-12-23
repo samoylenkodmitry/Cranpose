@@ -6,7 +6,8 @@ use cranpose_core::location_key;
 use cranpose_render_pixels::{Picture, PixelRect, PixelsRenderer};
 use cranpose_ui::{Box, BoxSpec, Modifier};
 use cranpose_ui_graphics::{
-    BlendMode, Brush, Color, CornerRadii, DrawScope, ImageBitmap, Point, Rect, Stroke,
+    BlendMode, Brush, Color, CornerRadii, DrawScope, ImageBitmap, LayerShape, Point, Rect, Size,
+    Stroke,
 };
 
 const SIDE: u32 = 32;
@@ -21,18 +22,27 @@ const MIDDLE: Rect = Rect {
 
 // The pixels of a blue page after `draw`.
 fn over_blue(draw: impl Fn(&mut dyn DrawScope) + Clone + 'static) -> Vec<[u8; 4]> {
+    over_blue_box(move || {
+        let draw = draw.clone();
+        Modifier::empty()
+            .fill_max_size()
+            .draw_behind(move |scope| draw(scope))
+    })
+}
+
+// The pixels of a blue page that holds a box of `modifier`.
+fn over_blue_box(modifier: impl Fn() -> Modifier + Clone + 'static) -> Vec<[u8; 4]> {
     let mut shell = AppShell::new_with_size_and_density(
         PixelsRenderer::new(),
         location_key(file!(), line!(), column!()),
         move || {
-            let draw = draw.clone();
+            let modifier = modifier.clone();
             Box(
                 Modifier::empty()
                     .fill_max_size()
-                    .background(Color(0.0, 0.0, 1.0, 1.0))
-                    .draw_behind(move |scope| draw(scope)),
+                    .background(Color(0.0, 0.0, 1.0, 1.0)),
                 BoxSpec::default(),
-                || {},
+                move || Box(modifier(), BoxSpec::default(), || {}),
             );
         },
         (SIDE, SIDE),
@@ -128,4 +138,30 @@ fn the_edge_of_an_opaque_source_keeps_the_page_beside_it() {
             .any(|&[red, _, blue, _]| red > 0 && blue > 0)
     );
     assert_eq!(replaced, ring(BlendMode::SrcOver));
+}
+
+// The rows of a wide shadow cover their pixels evenly, so each of them blends
+// as one run.
+#[test]
+fn a_wide_opaque_shadow_that_replaces_keeps_the_page_beside_it() {
+    let shadow = |blend_mode| {
+        over_blue_box(move || {
+            Modifier::empty()
+                .offset(-100.0, -8.0)
+                .required_size(Size::new(232.0, 16.0))
+                .drop_shadow(LayerShape::Rectangle, move |shadow| {
+                    shadow.radius = 12.0;
+                    shadow.color = Color(1.0, 0.0, 0.0, 1.0);
+                    shadow.blend_mode = blend_mode;
+                })
+        })
+    };
+    let replaced = shadow(BlendMode::Src);
+    assert!(
+        replaced
+            .iter()
+            .any(|&[red, _, blue, _]| red > 0 && blue > 0),
+        "the shadow falls off over the page"
+    );
+    assert_eq!(replaced, shadow(BlendMode::SrcOver));
 }

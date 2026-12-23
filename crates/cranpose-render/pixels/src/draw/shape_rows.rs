@@ -65,13 +65,13 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
         if color[3] <= 0.0 {
             return;
         }
-        let paint = P::paint(color, self.draw.blend_mode);
+        let paint = P::paint(color, self.draw.blend_mode, self.diagnostics);
         let mut table = None;
         let bounds = self.clip_bounds;
         for py in bounds.min_y..bounds.max_y {
             let (start, end) = runs(py as f32 + 0.5, bounds.min_x, bounds.max_x);
             let pixels = self.target.row(py, start, end);
-            P::blend_run(pixels, paint, &mut table, self.diagnostics);
+            P::blend_run(pixels, paint, &mut table);
         }
     }
 
@@ -127,7 +127,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                 [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
                 _ => None,
             };
-            let paints = colors.map(|color| P::paint(color, draw.blend_mode));
+            let paints = colors.map(|color| P::paint(color, draw.blend_mode, diagnostics));
             let pixels = target.row(py, start, end);
             if let Some(pattern) = opaque
                 && let Some(first) = columns.stepping_cell(start, end)
@@ -140,7 +140,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                 match cells[cell] {
                     Some(pixel) => *dst = pixel,
                     None if colors[cell][3] > 0.0 => {
-                        dst.blend_paint(&paints[cell], 1.0, diagnostics);
+                        dst.blend_paint(&paints[cell], 1.0);
                     }
                     None => {}
                 }
@@ -244,6 +244,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
             BrushSampler::new(&draw.brush, rect),
             dither_origin,
             draw.blend_mode,
+            diagnostics,
         );
         let settles = clip_bounds.within(SETTLED_COORDINATES);
         let mut left = [0.0; MIRROR_SPAN];
@@ -316,10 +317,15 @@ impl<'a, P: Pixel> ShapePaint<'a, P> {
         brush: BrushSampler<'a>,
         dither_origin: Point,
         blend_mode: BlendMode,
+        diagnostics: &RenderDiagnostics,
     ) -> Self {
-        let solid = brush
-            .is_solid()
-            .then(|| P::paint(color_to_rgba(brush.color_at(Point::default())), blend_mode));
+        let solid = brush.is_solid().then(|| {
+            P::paint(
+                color_to_rgba(brush.color_at(Point::default())),
+                blend_mode,
+                diagnostics,
+            )
+        });
         Self {
             solid,
             brush,
@@ -339,20 +345,20 @@ impl<'a, P: Pixel> ShapePaint<'a, P> {
         diagnostics: &RenderDiagnostics,
     ) {
         match &self.solid {
-            Some(paint) => dst.blend_paint(paint, coverage, diagnostics),
-            None => dst.blend_paint(&self.sampled(center), coverage, diagnostics),
+            Some(paint) => dst.blend_paint(paint, coverage),
+            None => dst.blend_paint(&self.sampled(center, diagnostics), coverage),
         }
     }
 
     // The brush's paint at the pixel centred at `center`.
-    fn sampled(&self, center: Point) -> P::Paint {
+    fn sampled(&self, center: Point, diagnostics: &RenderDiagnostics) -> P::Paint {
         let sample = match P::GRADIENT {
             GradientColors::Dithered => {
                 sample_brush_rgba(&self.brush, center.x, center.y, self.dither_origin)
             }
             GradientColors::Plain => color_to_rgba(self.brush.color_at(center)),
         };
-        P::paint(sample, self.blend_mode)
+        P::paint(sample, self.blend_mode, diagnostics)
     }
 }
 

@@ -10,7 +10,7 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::BlendMode;
 
 use crate::{
-    draw::{Target, blend_pixel, unit_byte},
+    draw::{Target, UNIT, opaque_bytes, unit_byte},
     scene::BackdropBlurDraw,
 };
 
@@ -64,21 +64,23 @@ pub(crate) trait Pixel: GlyphPixel {
     fn opaque(bytes: [u8; 4]) -> Self;
 
     // `color`, straight-alpha unit values, to blend under `blend_mode`.
-    fn paint(color: [f32; 4], blend_mode: BlendMode) -> Self::Paint;
+    fn paint(
+        color: [f32; 4],
+        blend_mode: BlendMode,
+        diagnostics: &RenderDiagnostics,
+    ) -> Self::Paint;
 
-    // `paint` over the pixel, its alpha scaled by `coverage`.
-    fn blend_paint(&mut self, paint: &Self::Paint, coverage: f32, diagnostics: &RenderDiagnostics);
+    // `paint` where it covers `coverage` of each pixel.
+    fn covering(paint: Self::Paint, coverage: f32) -> Self::Paint;
+
+    // `paint` over the pixel, of which it covers `coverage`.
+    fn blend_paint(&mut self, paint: &Self::Paint, coverage: f32);
 
     // `paint` over every pixel of `pixels`, which it covers whole. `table`
     // keeps what the paint left over the bytes it met before, for a format
     // that blends in floats; every call with the same table takes the same
     // paint.
-    fn blend_run(
-        pixels: &mut [Self],
-        paint: Self::Paint,
-        table: &mut Option<BlendTable>,
-        diagnostics: &RenderDiagnostics,
-    );
+    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: &mut Option<BlendTable>);
 
     // Paints every pixel of `pixels` with `value`.
     fn fill(pixels: &mut [Self], value: Self);
@@ -100,41 +102,34 @@ pub(crate) trait Pixel: GlyphPixel {
 impl Pixel for [u8; 4] {
     const GRADIENT: GradientColors = GradientColors::Dithered;
 
-    type Paint = ([f32; 4], BlendMode);
+    type Paint = BytePaint;
 
     fn opaque(bytes: [u8; 4]) -> Self {
         bytes
     }
 
-    fn paint(color: [f32; 4], blend_mode: BlendMode) -> Self::Paint {
-        (color, blend_mode)
+    fn paint(
+        color: [f32; 4],
+        blend_mode: BlendMode,
+        diagnostics: &RenderDiagnostics,
+    ) -> Self::Paint {
+        BytePaint::of(color, blend_mode, diagnostics)
     }
 
-    fn blend_paint(
-        &mut self,
-        &(color, blend_mode): &Self::Paint,
-        coverage: f32,
-        diagnostics: &RenderDiagnostics,
-    ) {
-        blend_pixel(self, color, coverage, blend_mode, diagnostics);
+    fn covering(paint: Self::Paint, coverage: f32) -> Self::Paint {
+        paint.covering(coverage)
+    }
+
+    fn blend_paint(&mut self, paint: &Self::Paint, coverage: f32) {
+        paint.blend(self, coverage);
     }
 
     // Out of line: inline, the table grew the loop of a fill's rows past
     // where the compiler inlines the arrays of each row's paints.
     #[inline(never)]
-    fn blend_run(
-        pixels: &mut [Self],
-        (color, blend_mode): Self::Paint,
-        table: &mut Option<BlendTable>,
-        diagnostics: &RenderDiagnostics,
-    ) {
+    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: &mut Option<BlendTable>) {
         let table = table.get_or_insert_with(BlendTable::default);
-        blend_runs_of_one_pixel!(pixels, |pixel| table.blend(
-            pixel,
-            color,
-            blend_mode,
-            diagnostics
-        ));
+        blend_runs_of_one_pixel!(pixels, |pixel| table.blend(pixel, &paint));
     }
 
     // As whole 32-bit words where the pixels are aligned for them, a store a
@@ -166,6 +161,76 @@ impl Pixel for [u8; 4] {
     }
 }
 
+// A color to blend over RGBA8 pixels: its unit values, the alpha it lands with
+// and the alpha by which it hides a pixel. The blend mode sets the two alphas
+// once for each color, so no pixel asks for the mode.
+#[derive(Clone, Copy)]
+pub(crate) struct BytePaint {
+    color: [f32; 3],
+    lands: f32,
+    hides: f32,
+}
+
+impl BytePaint {
+    // `color`, straight-alpha unit values, to blend under `blend_mode`.
+    pub(crate) fn of(
+        [red, green, blue, alpha]: [f32; 4],
+        blend_mode: BlendMode,
+        diagnostics: &RenderDiagnostics,
+    ) -> Self {
+        let (lands, hides) = match blend_mode {
+            BlendMode::SrcOver => (alpha, alpha),
+            BlendMode::Src => (alpha, 1.0),
+            BlendMode::DstOut => (0.0, alpha),
+            _ => {
+                if diagnostics.claim_warning_once("pixels.unsupported-blend-mode") {
+                    log::warn!(
+                        "Pixels renderer currently supports BlendMode::SrcOver, BlendMode::Src and BlendMode::DstOut; falling back to SrcOver for unsupported modes"
+                    );
+                }
+                (alpha, alpha)
+            }
+        };
+        Self {
+            color: [red, green, blue].map(|channel| channel.clamp(0.0, 1.0)),
+            lands,
+            hides,
+        }
+    }
+
+    fn covering(self, coverage: f32) -> Self {
+        Self {
+            lands: self.lands * coverage,
+            hides: self.hides * coverage,
+            ..self
+        }
+    }
+
+    // The color over `pixel`, of which it covers `coverage`.
+    pub(crate) fn blend(&self, pixel: &mut [u8; 4], coverage: f32) {
+        let hides = (self.hides * coverage).clamp(0.0, 1.0);
+        if hides <= 0.0 {
+            return;
+        }
+        let [red, green, blue] = self.color;
+        let lands = (self.lands * coverage).clamp(0.0, 1.0);
+        // An opaque source over anything is the source: the same bytes the
+        // blend below works out, without reading the destination.
+        if lands >= 1.0 {
+            *pixel = opaque_bytes([red, green, blue, 1.0]);
+            return;
+        }
+        let keep = 1.0 - hides;
+        let under = pixel.map(|channel| UNIT[usize::from(channel)] * keep);
+        *pixel = [
+            unit_byte(red * lands + under[0]),
+            unit_byte(green * lands + under[1]),
+            unit_byte(blue * lands + under[2]),
+            unit_byte(lands + under[3]),
+        ];
+    }
+}
+
 // A color to blend over 16-bit pixels, which blend as their bytes would and
 // then keep their high bits.
 #[derive(Clone, Copy)]
@@ -174,10 +239,10 @@ pub(crate) enum Paint565 {
     // which blend in whole numbers as a glyph's do, and its alpha.
     Over { bytes: [u8; 3], alpha: f32 },
     // Any other mode blends the unit values as the bytes' blend does.
-    Unit([f32; 4], BlendMode),
+    Unit(BytePaint),
 }
 
-fn paint_565(color: [f32; 4], blend_mode: BlendMode) -> Paint565 {
+fn paint_565(color: [f32; 4], blend_mode: BlendMode, diagnostics: &RenderDiagnostics) -> Paint565 {
     match blend_mode {
         BlendMode::SrcOver => Paint565::Over {
             bytes: [
@@ -187,24 +252,19 @@ fn paint_565(color: [f32; 4], blend_mode: BlendMode) -> Paint565 {
             ],
             alpha: color[3],
         },
-        _ => Paint565::Unit(color, blend_mode),
+        _ => Paint565::Unit(BytePaint::of(color, blend_mode, diagnostics)),
     }
 }
 
-fn blend_paint_565<P: Rgb565 + GlyphPixel>(
-    pixel: &mut P,
-    paint: &Paint565,
-    coverage: f32,
-    diagnostics: &RenderDiagnostics,
-) {
+fn blend_paint_565<P: Rgb565 + GlyphPixel>(pixel: &mut P, paint: &Paint565, coverage: f32) {
     match *paint {
         Paint565::Over {
             bytes: [red, green, blue],
             alpha,
         } => pixel.blend_bytes([red, green, blue, unit_byte(alpha * coverage)]),
-        Paint565::Unit(color, blend_mode) => {
+        Paint565::Unit(paint) => {
             let mut rgba = pixel.to_rgba();
-            blend_pixel(&mut rgba, color, coverage, blend_mode, diagnostics);
+            paint.blend(&mut rgba, coverage);
             *pixel = P::from_rgb(rgba);
         }
     }
@@ -267,29 +327,38 @@ impl<P: Pixel565> Pixel for P {
         Self::from_rgb(bytes)
     }
 
-    fn paint(color: [f32; 4], blend_mode: BlendMode) -> Self::Paint {
-        paint_565(color, blend_mode)
+    fn paint(
+        color: [f32; 4],
+        blend_mode: BlendMode,
+        diagnostics: &RenderDiagnostics,
+    ) -> Self::Paint {
+        paint_565(color, blend_mode, diagnostics)
     }
 
-    fn blend_paint(&mut self, paint: &Self::Paint, coverage: f32, diagnostics: &RenderDiagnostics) {
-        blend_paint_565(self, paint, coverage, diagnostics);
+    fn covering(paint: Self::Paint, coverage: f32) -> Self::Paint {
+        match paint {
+            Paint565::Over { bytes, alpha } => Paint565::Over {
+                bytes,
+                alpha: alpha * coverage,
+            },
+            Paint565::Unit(paint) => Paint565::Unit(paint.covering(coverage)),
+        }
+    }
+
+    fn blend_paint(&mut self, paint: &Self::Paint, coverage: f32) {
+        blend_paint_565(self, paint, coverage);
     }
 
     // Out of line, as the bytes' run is.
     #[inline(never)]
-    fn blend_run(
-        pixels: &mut [Self],
-        paint: Self::Paint,
-        table: &mut Option<BlendTable>,
-        diagnostics: &RenderDiagnostics,
-    ) {
+    fn blend_run(pixels: &mut [Self], paint: Self::Paint, table: &mut Option<BlendTable>) {
         let Paint565::Over {
             bytes: [red, green, blue],
             alpha,
         } = paint
         else {
             for pixel in pixels {
-                blend_paint_565(pixel, &paint, 1.0, diagnostics);
+                blend_paint_565(pixel, &paint, 1.0);
             }
             return;
         };
@@ -321,7 +390,7 @@ impl<P: Pixel565> Pixel for P {
 }
 
 // What one paint leaves over each byte of each channel, kept from the first
-// pixel that shows the byte: `blend_pixel` works each channel apart, so a
+// pixel that shows the byte: `BytePaint` works each channel apart, so a
 // byte under the paint gives one byte, whatever the other channels hold.
 pub(crate) struct BlendTable {
     bytes: [[u8; 256]; 4],
@@ -340,20 +409,14 @@ impl Default for BlendTable {
 }
 
 impl BlendTable {
-    // `color` over `pixel` under `blend_mode`, as `blend_pixel` puts it.
-    fn blend(
-        &mut self,
-        pixel: &mut [u8; 4],
-        color: [f32; 4],
-        blend_mode: BlendMode,
-        diagnostics: &RenderDiagnostics,
-    ) {
+    // `paint` over the whole of `pixel`, as `BytePaint::blend` puts it.
+    fn blend(&mut self, pixel: &mut [u8; 4], paint: &BytePaint) {
         let under = *pixel;
         if let Some(over) = self.look_up(under) {
             *pixel = over;
             return;
         }
-        blend_pixel(pixel, color, 1.0, blend_mode, diagnostics);
+        paint.blend(pixel, 1.0);
         self.keep::<4>(under, *pixel);
     }
 
