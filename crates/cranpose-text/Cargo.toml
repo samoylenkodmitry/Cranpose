@@ -33,8 +33,14 @@ thiserror = "2.0.21"
 tinystr = { version = "0.8.5", default-features = false }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std"] }
 
+[[test]]
+name = "allocations"
+path = "tests/allocations/main.rs"
+harness = false
+
 [dev-dependencies]
 ab_glyph = "0.2.32"
+stats_alloc = "0.1.10"
 web-time = { workspace = true }
 
 [features]

@@ -66,6 +66,9 @@ env:
   SCCACHE_CACHE_SIZE: 40G
   CARGO_INCREMENTAL: "0"
   MACOSX_DEPLOYMENT_TARGET: "12.0"
+  # From 1 to 5 UTC a measurement lets pushes go ahead of it for 5 minutes, not
+  # for 20 (scripts/dev_build_common.sh).
+  CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS: "300"
 
 jobs:
   # GitHub's schedule is free and unreliable: on the night this was added it

@@ -4252,7 +4252,7 @@ lazy lists take part.
 
 Show a sheet over the screen from its bottom edge, as Compose's
 `ModalBottomSheet` does. Compose it while the app's flag is set and clear the
-flag in `on_dismiss`. A sheet taller than half the window opens to half the window. A drag opens it fully. `rememberLiquidSheetState(true)` skips the half. A drag down, a tap on the scrim, the back gesture and `state.hide()`
+flag in `on_dismiss`. A sheet taller than half the window opens to half the window, as a glass card that floats over the bottom edge. A drag opens it fully. The card then grows to the window's sides and becomes opaque. `rememberLiquidSheetState(true)` skips the half and hides the grabber. A drag down, a tap on the scrim, the back gesture and `state.hide()`
 slide the sheet out first. A list in the sheet scrolls first and hands the
 sheet the drag it leaves at its top.
 

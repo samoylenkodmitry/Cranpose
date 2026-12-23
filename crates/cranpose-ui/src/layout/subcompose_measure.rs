@@ -11,9 +11,7 @@ use super::{
     CacheQuery, LayoutBuilderState, MeasuredNode,
     coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
-    live_layout_node::{
-        LiveLayoutNode, read_live_layout_node, read_live_layout_node_with_generation,
-    },
+    live_layout_node::{LiveLayoutNode, live_layout_node, live_layout_node_with_generation},
     placed_root_measurements::PlacedRootMeasurements,
 };
 use crate::{
@@ -394,32 +392,32 @@ impl LayoutBuilderState {
             start_revision,
         } = kept_subcompose;
         if matches!(unplaced, KeptUnplaced::Present)
-            && self.unplaced_subcompose_child_changed(node_id)?
+            && self.unplaced_subcompose_child_changed(node_id)
         {
             return Ok(None);
         }
         let Some(kept) = self.keep_subcompose_children(node_id, &cached)? else {
             return Ok(None);
         };
-        let valid = self.with_applier_result(|applier| {
-            applier.with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
-                let cache = node.cache();
-                if node.needs_measure()
-                    || Node::needs_layout(node)
-                    || cache.revision() != start_revision
-                    || !cache.has_measurement()
-                {
-                    return false;
-                }
-                node.layout_parts().store_kept_measurement(constraints);
-                node.clear_needs_layout();
-                true
-            })
-        })?;
-        Ok(valid.then_some(kept))
+        let Ok(applier) = self.applier.try_borrow() else {
+            return Ok(None);
+        };
+        let Some(node) = applier.typed_ref::<SubcomposeLayoutNode>(node_id) else {
+            return Ok(None);
+        };
+        let cache = node.cache();
+        if node.needs_measure()
+            || Node::needs_layout(node)
+            || cache.revision() != start_revision
+            || !cache.has_measurement()
+        {
+            return Ok(None);
+        }
+        node.layout_parts().store_kept_measurement(constraints);
+        node.clear_needs_layout();
+        Ok(Some(kept))
     }
 
-    #[inline]
     fn measure_subcompose_child(
         self: &Rc<Self>,
         node_id: NodeId,
@@ -435,22 +433,16 @@ impl LayoutBuilderState {
         let mut recorded = false;
         if let Some(before_gen) = before_generation
             && let Ok(applier) = self.applier.try_borrow()
-            && let Ok(Some(matched)) =
-                read_live_layout_node_with_generation(&applier, node_id, |node, after_gen| {
-                    if after_gen == before_gen {
-                        record_subcompose_child_slot(
-                            measured_children,
-                            node.parts(),
-                            (node_id, after_gen),
-                            &measured,
-                        );
-                        true
-                    } else {
-                        false
-                    }
-                })
+            && let Some((node, after_gen)) = live_layout_node_with_generation(&applier, node_id)
+            && after_gen == before_gen
         {
-            recorded = matched;
+            record_subcompose_child_slot(
+                measured_children,
+                node.parts(),
+                (node_id, after_gen),
+                &measured,
+            );
+            recorded = true;
         }
         if !recorded {
             measured_children.borrow_mut().clear_last_measured();
@@ -505,7 +497,7 @@ impl LayoutBuilderState {
         let (node_id, content_offset, _) = target;
         let mut alignment_lines = AlignmentLines::default();
         let mut carried = PlacedRootMeasurements::new(placed_roots);
-        let Ok(mut applier) = self.applier.try_borrow() else {
+        let Ok(applier) = self.applier.try_borrow() else {
             self.place_retained_carried_fallback(
                 target,
                 placements,
@@ -528,10 +520,10 @@ impl LayoutBuilderState {
             };
             let (policy_position, retained) =
                 subcompose_placement(content_offset, placement, child);
-            let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
+            if let Some(node) = live_layout_node(&applier, placement.node_id) {
                 node.place(retained, node_id, &self.context);
                 node.keep_in_parent();
-            });
+            }
             merge_alignment_lines(&mut alignment_lines, child, policy_position);
         }
         Ok(alignment_lines)
@@ -550,11 +542,11 @@ impl LayoutBuilderState {
         for placement in placements {
             if let Some(child) = carried.next_measurement() {
                 let (policy_position, retained) = subcompose_placement(target.1, placement, child);
-                if let Some(applier) = applier.as_mut() {
-                    let _placed = read_live_layout_node(applier, placement.node_id, |node| {
-                        node.place(retained, target.0, &self.context);
-                        node.keep_in_parent();
-                    });
+                if let Some(applier) = applier.as_deref()
+                    && let Some(node) = live_layout_node(applier, placement.node_id)
+                {
+                    node.place(retained, target.0, &self.context);
+                    node.keep_in_parent();
                 }
                 merge_alignment_lines(alignment_lines, child, policy_position);
             } else {
@@ -582,21 +574,18 @@ impl LayoutBuilderState {
             if let Some(child) = carried.next_measurement() {
                 let (policy_position, retained) =
                     subcompose_placement(content_offset, placement, child);
-                if let Some(applier) = applier.as_deref() {
-                    let _placed = read_live_layout_node_with_generation(
-                        applier,
-                        placement.node_id,
-                        |node, generation| {
-                            node.place(retained, node_id, &self.context);
-                            node.keep_in_parent();
-                            if let Some(slots) = measured.as_deref_mut()
-                                && slots.has_unplaced()
-                                && let Some(slot) = node.subcompose_slot()
-                            {
-                                slots.mark_placed(slot, (placement.node_id, generation));
-                            }
-                        },
-                    );
+                if let Some(applier) = applier.as_deref()
+                    && let Some((node, generation)) =
+                        live_layout_node_with_generation(applier, placement.node_id)
+                {
+                    node.place(retained, node_id, &self.context);
+                    node.keep_in_parent();
+                    if let Some(slots) = measured.as_deref_mut()
+                        && slots.has_unplaced()
+                        && let Some(slot) = node.subcompose_slot()
+                    {
+                        slots.mark_placed(slot, (placement.node_id, generation));
+                    }
                 }
                 merge_alignment_lines(&mut alignment_lines, child, policy_position);
                 continue;
@@ -614,7 +603,6 @@ impl LayoutBuilderState {
         Ok(alignment_lines)
     }
 
-    #[inline]
     fn place_recorded_subcompose_children(
         self: &Rc<Self>,
         target: &(NodeId, Point, Constraints),
@@ -746,11 +734,11 @@ impl LayoutBuilderState {
         let recorded = self.measure_node(placement.node_id, inner_constraints, CacheQuery::Ask)?;
         let (policy_position, retained) =
             subcompose_placement(content_offset, placement, &recorded);
-        if let Ok(mut applier) = self.applier.try_borrow() {
-            let _placed = read_live_layout_node(&mut applier, placement.node_id, |node| {
-                node.place(retained, node_id, &self.context);
-                node.keep_in_parent();
-            });
+        if let Ok(applier) = self.applier.try_borrow()
+            && let Some(node) = live_layout_node(&applier, placement.node_id)
+        {
+            node.place(retained, node_id, &self.context);
+            node.keep_in_parent();
         }
         merge_alignment_lines(alignment_lines, &recorded, policy_position);
         Ok(())
@@ -758,30 +746,26 @@ impl LayoutBuilderState {
 
     #[cold]
     #[inline(never)]
-    fn unplaced_subcompose_child_changed(&self, node_id: NodeId) -> Result<bool, NodeError> {
-        let Ok(mut applier) = self.applier.try_borrow() else {
-            return Ok(true);
+    fn unplaced_subcompose_child_changed(&self, node_id: NodeId) -> bool {
+        let Ok(applier) = self.applier.try_borrow() else {
+            return true;
         };
-        let Ok(unplaced) =
-            applier.with_node::<SubcomposeLayoutNode, _>(node_id, |node| node.unplaced_measured())
-        else {
-            return Ok(true);
+        let Some(subcompose) = applier.typed_ref::<SubcomposeLayoutNode>(node_id) else {
+            return true;
         };
-        let Some(unplaced) = unplaced else {
-            return Ok(false);
+        let Some(unplaced) = subcompose.unplaced_measured() else {
+            return false;
         };
         let unplaced = unplaced.borrow();
         for (child_id, expected_generation) in unplaced.unplaced_children() {
-            let dirty =
-                read_live_layout_node_with_generation(&applier, child_id, |node, generation| {
-                    generation != expected_generation || node.cache().dirt().any()
-                })?
-                .unwrap_or(true);
+            let dirty = live_layout_node_with_generation(&applier, child_id).is_none_or(
+                |(node, generation)| generation != expected_generation || node.cache().dirt().any(),
+            );
             if dirty {
-                return Ok(true);
+                return true;
             }
         }
-        Ok(false)
+        false
     }
 }
 
@@ -795,21 +779,18 @@ fn try_place_recorded_live_child(
     context: &AppContext,
     alignment_lines: &mut AlignmentLines,
 ) -> bool {
-    read_live_layout_node_with_generation(applier, placement.node_id, |node, generation| {
-        let Some(child) =
-            measured.take_placed(node.subcompose_slot(), (placement.node_id, generation))
-        else {
-            return false;
-        };
-        apply_live_placement(&node, target, placement, child, context, alignment_lines);
-        true
-    })
-    .ok()
-    .flatten()
-    .unwrap_or(false)
+    let Some((node, generation)) = live_layout_node_with_generation(applier, placement.node_id)
+    else {
+        return false;
+    };
+    let Some(child) = measured.take_placed(node.subcompose_slot(), (placement.node_id, generation))
+    else {
+        return false;
+    };
+    apply_live_placement(&node, target, placement, child, context, alignment_lines);
+    true
 }
 
-#[inline]
 fn apply_live_placement(
     node: &LiveLayoutNode<'_>,
     (node_id, content_offset): (NodeId, Point),

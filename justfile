@@ -988,7 +988,7 @@ test-features-ui:
     cargo clippy -p cranpose-core --all-targets --features host-timers -- -D warnings
     cargo test --profile ci -p cranpose-ui --features svg
     cargo test --profile ci -p cranpose-ui --features text-hyphenation-embedded
-    cargo test --profile ci -p cranpose-text --features hyphenation-embedded --test text_engine hyphenation
+    cargo test --profile ci -p cranpose-text --features hyphenation-embedded --test text_engine --test allocations hyphenation
     cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation-embedded,cranpose-ui/text-hyphenation-embedded -- -D warnings
     cargo test --profile ci -p cranpose-ui --features southeast-asian-line-breaks --test integration thai_line_breaks
     cargo clippy -p cranpose-ui --all-targets --features southeast-asian-line-breaks -- -D warnings
