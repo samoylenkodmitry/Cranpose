@@ -25,7 +25,7 @@ name: Nightly
 # `samarch-1-cranpose-night`, which has no other jobs, and one runner of macm3
 # (scripts/ci/nightly_labels.sh): a push keeps the others.
 #
-# A Linux job here may wait an hour for the host lock when a push or a
+# A job here may wait an hour for the host lock when a push or a
 # measurement holds it. Its limit is therefore a clock of its own work
 # (`CRANPOSE_HOST_WORK_BUDGET_SECS`), and 180 minutes bound the wait. The robot
 # suite takes the lock itself and has the limits of its examples.
@@ -160,7 +160,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'tests (mac)')
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -189,7 +191,9 @@ jobs:
     if: needs.decide.outputs.run == 'true'
     # macm3 runners carry `recent-repo`; macos-metal launch budgets calibrate M3 Pro.
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}', recent-repo]
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -238,7 +242,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'clippy + docs (mac)')
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -279,7 +285,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'iOS build (self-hosted)')
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -314,7 +322,9 @@ jobs:
     if: needs.decide.outputs.run == 'true'
     # macm3 runners carry `recent-repo` and the watchOS simulator runtime; mac-idle-Cranpose has none.
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}', recent-repo]
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -348,7 +358,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true' && !contains(fromJSON(needs.decide.outputs.heavy_passed), 'Android release build (self-hosted)')
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -391,6 +403,7 @@ jobs:
         run: just android-native-demo
       - name: sccache stats
         if: always()
+        shell: bash
         run: '"$RUSTC_WRAPPER" --show-stats || true'
 
   # What the Android library is made of, crate by crate (#796). A second
@@ -402,7 +415,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -429,6 +444,7 @@ jobs:
 
       - name: sccache stats
         if: always()
+        shell: bash
         run: '"$RUSTC_WRAPPER" --show-stats || true'
 
   # The ESP32-S3 firmware, built with the Xtensa toolchain, linted, and booted
@@ -441,7 +457,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -529,7 +547,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 15
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "900"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -545,6 +565,7 @@ jobs:
         run: just layout-parity target/layout-parity
       - name: Publish parity summary
         if: always()
+        shell: bash
         run: test -f target/layout-parity/summary.md && cat target/layout-parity/summary.md >> "$GITHUB_STEP_SUMMARY" || true
       - name: Upload layout parity report and screenshots
         if: always()
@@ -555,6 +576,7 @@ jobs:
           if-no-files-found: ignore
       - name: sccache stats
         if: always()
+        shell: bash
         run: '"$RUSTC_WRAPPER" --show-stats || true'
 
   # The steady-frame ledger (#2247): allocator calls and copied bytes a
@@ -620,7 +642,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 45
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -663,7 +687,9 @@ jobs:
     needs: decide
     if: needs.decide.outputs.run == 'true'
     runs-on: [self-hosted, macOS, ARM64, '${{ needs.decide.outputs.mac }}']
-    timeout-minutes: 45
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2700"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}

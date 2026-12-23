@@ -218,7 +218,9 @@ jobs:
     name: Android robot APKs for the emulator (self-hosted)
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'android' }}
     runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}"]
-    timeout-minutes: 60
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "3600"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -325,7 +327,9 @@ jobs:
     if: ${{ !inputs.platform || inputs.platform == 'all' || inputs.platform == 'apple' }}
     # macm3 runners carry `recent-repo` and the iOS simulator runtime used for ios-sim-metal calibration.
     runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}", recent-repo]
-    timeout-minutes: 30
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "1800"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
@@ -406,7 +410,9 @@ jobs:
     name: demo accessibility in the iOS simulator
     needs: apple-apps
     runs-on: [self-hosted, macOS, ARM64, "${{ inputs.mac || 'cranpose-night' }}", recent-repo]
-    timeout-minutes: 40
+    timeout-minutes: 180
+    env:
+      CRANPOSE_HOST_WORK_BUDGET_SECS: "2400"
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
