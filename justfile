@@ -1464,7 +1464,7 @@ robot-accessibility-linux binary output:
 # leaves the focus alone, and a drag outlives the focus of its window.
 robot-runtime-linux: _disk-guard
     cargo build --locked --profile ci -p desktop-app --features robot-app --example robot
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_drag_over_focus_loss robot_press_during_slow_frame robot_secure_unicode_input robot_navigation_restoration; do \
+    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_focus_loss robot_press_during_slow_frame robot_secure_unicode_input robot_navigation_restoration; do \
         dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" target/ci/examples/robot "$runner" || exit 1; \
     done
     for runner in robot_window_opens_on_top robot_drag_over_new_window; do \
@@ -1477,7 +1477,7 @@ robot-runtime-linux: _disk-guard
 # focus, secure and Unicode text input, navigation that restores a covered
 # screen, and recovery from a lost GPU device.
 robot-runtime-macos binary:
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_drag_over_new_window robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
+    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_new_window robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
         echo "robot: $runner"; \
         {{quote(binary)}} "$runner" || exit 1; \
     done
