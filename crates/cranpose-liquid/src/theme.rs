@@ -369,6 +369,11 @@ fn local_liquid_segmented_style() -> CompositionLocal<Option<LiquidSegmentedStyl
     theme_local(|locals| &locals.segmented, || None)
 }
 
+// Whether a `LiquidTheme` surrounds this point of the composition.
+fn local_liquid_themed() -> CompositionLocal<bool> {
+    theme_local(|locals| &locals.themed, || false)
+}
+
 /// The look of segmented controls here: the one provided by
 /// [`ProvideLiquidSegmentedStyle`], or the system one.
 #[composable]
@@ -412,11 +417,19 @@ pub fn liquid_typography() -> LiquidTypography {
 /// A system palette in `SchemeMode::Auto` follows the OS appearance live.
 /// Both palette sources apply accessibility settings here. The resulting
 /// palette also sets [`cranpose_ui::local_on_light_surface`] for text selection.
+///
+/// The outermost theme asks for system bar icons that show on its colors, when
+/// its scheme or its custom palette fixes them. A theme of a part of the screen
+/// leaves the bars alone. A [`cranpose_services::SystemBarAppearance`] of the
+/// app wins over the theme.
 #[composable]
 pub fn LiquidTheme(spec: LiquidThemeSpec, content: impl FnOnce()) {
     crate::web_shaders::register_liquid_glass();
     let options = cranpose_services::local_accessibility_options().current();
     let colors = spec.palette.colors(options);
+    if !local_liquid_themed().current() {
+        cranpose_services::ThemeSystemBarAppearance(spec.palette.system_bar_icons(&colors));
+    }
     let typography = if options.bold_text {
         spec.typography.clone().bolder()
     } else {
@@ -428,6 +441,7 @@ pub fn LiquidTheme(spec: LiquidThemeSpec, content: impl FnOnce()) {
             local_liquid_typography().provides(typography),
             local_liquid_glass_tint_amount().provides(spec.glass_tint_amount),
             cranpose_ui::local_on_light_surface().provides(!colors.is_dark),
+            local_liquid_themed().provides(true),
         ],
         move || {
             content();

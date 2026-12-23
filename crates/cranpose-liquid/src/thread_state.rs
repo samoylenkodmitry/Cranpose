@@ -12,6 +12,7 @@ pub(crate) struct LiquidThreadState {
     pub(crate) typography: OnceCell<CompositionLocal<LiquidTypography>>,
     pub(crate) glass_tint: OnceCell<CompositionLocal<GlassTintAmount>>,
     pub(crate) segmented: OnceCell<CompositionLocal<Option<LiquidSegmentedStyle>>>,
+    pub(crate) themed: OnceCell<CompositionLocal<bool>>,
     pub(crate) glass_light_return: Cell<(f32, f32)>,
 }
 
@@ -22,6 +23,7 @@ impl LiquidThreadState {
             typography: OnceCell::new(),
             glass_tint: OnceCell::new(),
             segmented: OnceCell::new(),
+            themed: OnceCell::new(),
             glass_light_return: Cell::new((0.0, 1.0)),
         }
     }

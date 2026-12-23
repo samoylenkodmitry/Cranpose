@@ -43,8 +43,8 @@ fn the_latest_request_wins_and_the_one_before_returns_when_it_goes() {
     let host = Arc::new(RecordingHost::default());
     set_host_controller(Arc::clone(&host) as _);
 
-    let dark = request(SystemBarIcons::Dark);
-    let light = request(SystemBarIcons::Light);
+    let dark = request(Asker::App, SystemBarIcons::Dark);
+    let light = request(Asker::App, SystemBarIcons::Light);
     assert_eq!(system_bar_icons(), SystemBarIcons::Light);
     withdraw(light);
     withdraw(dark);
@@ -66,8 +66,8 @@ fn the_latest_request_wins_and_the_one_before_returns_when_it_goes() {
 #[test]
 fn withdrawing_an_older_request_keeps_the_latest() {
     let _guard = crate::host::tests::test_lock();
-    let dark = request(SystemBarIcons::Dark);
-    let light = request(SystemBarIcons::Light);
+    let dark = request(Asker::App, SystemBarIcons::Dark);
+    let light = request(Asker::App, SystemBarIcons::Light);
 
     withdraw(dark);
     assert_eq!(system_bar_icons(), SystemBarIcons::Light);
@@ -78,7 +78,7 @@ fn withdrawing_an_older_request_keeps_the_latest() {
 #[test]
 fn a_new_host_is_shown_the_icons_already_asked_for() {
     let _guard = crate::host::tests::test_lock();
-    let dark = request(SystemBarIcons::Dark);
+    let dark = request(Asker::App, SystemBarIcons::Dark);
     let host = Arc::new(RecordingHost::default());
 
     set_host_controller(Arc::clone(&host) as _);

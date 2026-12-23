@@ -21,57 +21,103 @@ pub enum SystemBarIcons {
     Light,
 }
 
-// Every active `SystemBarAppearance` with the icons it asks for, oldest first.
-static REQUESTS: Mutex<Vec<(u64, SystemBarIcons)>> = Mutex::new(Vec::new());
+// Who asks for the icons, the weaker first: an app overrules its theme.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Asker {
+    Theme,
+    App,
+}
+
+struct Request {
+    id: u64,
+    asker: Asker,
+    icons: SystemBarIcons,
+}
+
+// Every active request, oldest first.
+static REQUESTS: Mutex<Vec<Request>> = Mutex::new(Vec::new());
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(0);
 
-/// The icons the most recent active [`SystemBarAppearance`] asks for, or
-/// [`SystemBarIcons::FollowSystem`] when none is in composition.
+fn strongest(requests: &[Request]) -> SystemBarIcons {
+    requests
+        .iter()
+        .max_by_key(|request| request.asker)
+        .map_or(SystemBarIcons::FollowSystem, |request| request.icons)
+}
+
+/// The icons the most recent active [`SystemBarAppearance`] asks for. With
+/// none in composition, the icons the most recent [`ThemeSystemBarAppearance`]
+/// asks for, or [`SystemBarIcons::FollowSystem`].
 pub fn system_bar_icons() -> SystemBarIcons {
-    REQUESTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .last()
-        .map_or(SystemBarIcons::FollowSystem, |&(_, icons)| icons)
+    strongest(&REQUESTS.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 pub(crate) fn show_current_system_bar_icons() {
+    show(system_bar_icons());
+}
+
+fn show(icons: SystemBarIcons) {
     if let Some(host) = host_controller() {
-        host.set_system_bar_icons(system_bar_icons());
+        host.set_system_bar_icons(icons);
     }
 }
 
-fn request(icons: SystemBarIcons) -> u64 {
+// Applies `change` and tells the host when other icons result.
+fn change_requests(change: impl FnOnce(&mut Vec<Request>)) {
+    let mut requests = REQUESTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = strongest(&requests);
+    change(&mut requests);
+    let after = strongest(&requests);
+    drop(requests);
+    if after != before {
+        show(after);
+    }
+}
+
+fn request(asker: Asker, icons: SystemBarIcons) -> u64 {
     let id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
-    REQUESTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((id, icons));
-    show_current_system_bar_icons();
+    // A theme that follows the system leaves the bars to the other themes.
+    if (asker, icons) != (Asker::Theme, SystemBarIcons::FollowSystem) {
+        change_requests(|requests| requests.push(Request { id, asker, icons }));
+    }
     id
 }
 
 fn withdraw(id: u64) {
-    REQUESTS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .retain(|&(request, _)| request != id);
-    show_current_system_bar_icons();
+    change_requests(|requests| requests.retain(|request| request.id != id));
+}
+
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+fn RequestIcons(asker: Asker, icons: SystemBarIcons) {
+    DisposableEffect((asker, icons), move |scope| {
+        let id = request(asker, icons);
+        scope.on_dispose(move || withdraw(id))
+    });
 }
 
 /// Shows `icons` in the status and navigation bars while this call stays in
 /// composition, for an app that paints its own background under the bars:
 /// Android's light and dark system bar appearance, and the iOS status bar
 /// style. The most recent active call wins; when it leaves composition the one
-/// before it applies again, and with none left the bars follow the system
-/// theme. Platforms without system bars over the app ignore it.
+/// before it applies again, and with none left the bars show what the theme
+/// asks for with [`ThemeSystemBarAppearance`], or follow the system theme.
+/// Platforms without system bars over the app ignore it.
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
 #[track_caller]
 pub fn SystemBarAppearance(icons: SystemBarIcons) {
-    DisposableEffect(icons, move |scope| {
-        let id = request(icons);
-        scope.on_dispose(move || withdraw(id))
-    });
+    RequestIcons(Asker::App, icons);
+}
+
+/// Shows the `icons` that fit a theme in the status and navigation bars while
+/// this call stays in composition. A design system calls it for the light or
+/// dark colors it provides. Any active [`SystemBarAppearance`] of the app wins
+/// over it, [`SystemBarIcons::FollowSystem`] included. Of several themes the
+/// most recent wins, and [`SystemBarIcons::FollowSystem`] asks for nothing.
+#[expect(non_snake_case, reason = "names follow Compose's casing")]
+#[track_caller]
+pub fn ThemeSystemBarAppearance(icons: SystemBarIcons) {
+    RequestIcons(Asker::Theme, icons);
 }
 
 #[cfg(test)]
