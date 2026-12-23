@@ -23,6 +23,9 @@ const PERSIST_QUIET: Duration = Duration::from_millis(500);
 // Bounded checkpoint interval while background pipeline warm-up is running so
 // compiles longer than `PERSIST_QUIET` do not dump the full cache after each job.
 const PERSIST_WARMUP_CHECKPOINT: Duration = Duration::from_secs(4);
+// How often the watcher asks for the folder that another process holds before
+// it waits for the next change. Android may have frozen that process.
+const HELD_FOLDER_TRIES: u32 = 8;
 // Tracks same-process writes per cache path so independent devices reload and
 // merge recorded pipeline entries only when another watcher wrote the file.
 static PATH_GENERATIONS: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
@@ -711,10 +714,12 @@ fn run_watcher(mut job: WatcherJob) {
         quiet: PERSIST_QUIET,
         checkpoint: PERSIST_WARMUP_CHECKPOINT,
     };
+    let mut refusals: u32 = 0;
     loop {
         match CHANGES.wait_for_quiet(job.written, windows, &job.stopped) {
             Wake::Quiet(revision) => {
-                if job.persist() {
+                refusals = if job.persist() { 0 } else { refusals + 1 };
+                if refusals.is_multiple_of(HELD_FOLDER_TRIES) {
                     job.written = revision;
                 }
                 #[cfg(feature = "test-support")]
@@ -723,7 +728,7 @@ fn run_watcher(mut job: WatcherJob) {
                 }
             }
             Wake::Stopped(revision) => {
-                if revision != job.written {
+                if revision != job.written || refusals > 0 {
                     job.persist();
                 }
                 return;
