@@ -242,7 +242,9 @@ fn a_shader_that_its_frame_builds_takes_no_more_pipelines_than_a_declaring_one()
             let built = || pipelines_created() + pipelines_created_off_frame();
             let before = built();
             let pixels = support::settled_capture(&mut renderer, &page(case, shader));
-            (pixels, built() - before)
+            let taken = built() - before;
+            drop(renderer);
+            (pixels, taken)
         });
         support::assert_same_bytes(&format!("{case:?}"), SIZE, &parsed.0, &declared.0);
         assert_eq!(parsed.1, declared.1, "{case:?}: pipelines built");
