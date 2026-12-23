@@ -230,12 +230,13 @@ fn assert_stood_in(first: (&[u8], RenderStatsSnapshot), landed: &[u8], shadows: 
 
 // The first frame of `graph` on a renderer `before` prepared, once its
 // compiler is idle, with its statistics, and the frame once the graph's
-// pipelines landed.
-fn first_and_landed(
+// pipelines landed. The caller holds the GPU lock.
+fn first_and_landed_beside_locked(
     before: impl FnOnce(&mut support::LockedRenderer),
     graph: &LayerNode,
 ) -> ((Vec<u8>, RenderStatsSnapshot), Vec<u8>) {
-    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    let mut renderer =
+        support::LockedRenderer::beside_locked_compiling_in_background().expect("GPU required");
     before(&mut renderer);
     support::wait_for_background_compiler_idle();
     let first = capture_before_landings(&mut renderer, graph);
@@ -246,6 +247,7 @@ fn first_and_landed(
 
 #[test]
 fn a_first_frame_draws_images_through_the_instant_pipeline() {
+    let _lock = support::gpu_test_lock();
     // Prime the depth-off instant stand-in via an unrelated shadow draw so the
     // image pipelines stay uncompiled while verifying empty setup stayed lazy.
     let shadow_prime = page(vec![card(
@@ -256,7 +258,7 @@ fn a_first_frame_draws_images_through_the_instant_pipeline() {
         },
         "Prime",
     )]);
-    let ((first, stats), landed) = first_and_landed(
+    let ((first, stats), landed) = first_and_landed_beside_locked(
         |renderer| {
             support::capture_graph_settled(renderer, &shadow_prime, WIDTH, HEIGHT);
         },
@@ -267,6 +269,7 @@ fn a_first_frame_draws_images_through_the_instant_pipeline() {
 
 #[test]
 fn a_pass_laying_interiors_first_draws_new_content_through_the_instant_pipeline() {
+    let _lock = support::gpu_test_lock();
     // An opaque page opens the depth pre-pass with the first frame that
     // ends after its pipelines landed; no pipeline the new content draws
     // with in that pass is built then.
@@ -276,7 +279,7 @@ fn a_pass_laying_interiors_first_draws_new_content_through_the_instant_pipeline(
         support::wait_for_background_compiler_idle();
         capture(renderer, &opening);
     };
-    let ((first, stats), landed) = first_and_landed(open, &new_content());
+    let ((first, stats), landed) = first_and_landed_beside_locked(open, &new_content());
     assert!(
         stats.depth_passes > 0,
         "the new content draws in a pass laying interiors first: {stats:?}"
@@ -397,6 +400,7 @@ enum PassMode {
 }
 
 fn assert_blend_stand_in(blend_mode: BlendMode, mode: PassMode) -> Vec<u8> {
+    let _lock = support::gpu_test_lock();
     let wrap = |children| match mode {
         PassMode::Depth => page(children),
         PassMode::Flat => flat_page(children),
@@ -406,7 +410,7 @@ fn assert_blend_stand_in(blend_mode: BlendMode, mode: PassMode) -> Vec<u8> {
         single_blended_image(blend_mode),
     ]);
     let subject = wrap(blended_nodes(blend_mode));
-    let ((first, stats), landed) = first_and_landed(
+    let ((first, stats), landed) = first_and_landed_beside_locked(
         |renderer| {
             // A prime frame that finds its own pipelines built queues no
             // instant stand-in for the subject to draw with.
@@ -445,9 +449,10 @@ pub(crate) fn seed_first_screen_of_a_rect(mut seed: support::LockedRenderer) {
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn shared_plain_glyphs_use_the_instant_pipeline_before_atlas_lands() {
+    let _lock = support::gpu_test_lock();
     let _cache = support::TempCacheToggle::new("shared-plain-glyphs.bin");
     seed_first_screen_of_a_rect(
-        support::headless_renderer_compiling_in_background().expect("GPU required"),
+        support::LockedRenderer::beside_locked_compiling_in_background().expect("GPU required"),
     );
     let shadow_prime = flat_page(vec![composite_patch(
         rect(112.0, 8.0, 36.0, 20.0),
@@ -456,7 +461,7 @@ fn shared_plain_glyphs_use_the_instant_pipeline_before_atlas_lands() {
             ..GraphicsLayer::default()
         },
     )]);
-    let ((first, stats), landed) = first_and_landed(
+    let ((first, stats), landed) = first_and_landed_beside_locked(
         |renderer| {
             support::capture_graph_settled(renderer, &shadow_prime, WIDTH, HEIGHT);
         },
@@ -469,9 +474,10 @@ fn shared_plain_glyphs_use_the_instant_pipeline_before_atlas_lands() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn unaligned_plain_glyphs_use_the_instant_pipeline_when_aligned_is_built() {
+    let _lock = support::gpu_test_lock();
     let _cache = support::TempCacheToggle::new("unaligned-plain-glyphs.bin");
     seed_first_screen_of_a_rect(
-        support::headless_renderer_compiling_in_background().expect("GPU required"),
+        support::LockedRenderer::beside_locked_compiling_in_background().expect("GPU required"),
     );
     let aligned_prime = flat_page(vec![
         support::solid_rect(rect(1.0, 1.0, 2.0, 2.0), Color(0.2, 0.2, 0.3, 1.0)),
@@ -511,7 +517,7 @@ fn unaligned_plain_glyphs_use_the_instant_pipeline_when_aligned_is_built() {
     );
     outer.translated_content_context = true;
     let unaligned = flat_page(vec![RenderNode::Layer(Box::new(outer))]);
-    let ((first, stats), landed) = first_and_landed(
+    let ((first, stats), landed) = first_and_landed_beside_locked(
         |renderer| {
             support::capture_graph_settled(renderer, &aligned_prime, WIDTH, HEIGHT);
         },
