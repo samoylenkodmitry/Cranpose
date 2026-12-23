@@ -570,7 +570,7 @@ impl SharedShader {
         #[cfg(vulkan_spirv_cache)]
         {
             Self {
-                vulkan_bindings: Some(Arc::new(crate::spirv_disk_cache::binding_map_from_groups(
+                vulkan_bindings: Some(Arc::new(crate::spirv_codegen::binding_map_from_groups(
                     groups,
                 ))),
                 ..self
@@ -765,13 +765,13 @@ impl SharedShader {
         binding_groups: Option<&[(u32, &[u32])]>,
     ) -> Option<naga::back::spv::BindingMap> {
         if let Some(groups) = binding_groups {
-            return Some(crate::spirv_disk_cache::binding_map_from_groups(groups));
+            return Some(crate::spirv_codegen::binding_map_from_groups(groups));
         }
         if let Some(explicit) = &self.vulkan_bindings {
             return Some((**explicit).clone());
         }
         let parsed = self.parsed()?;
-        crate::spirv_disk_cache::dense_binding_map_from_module(&parsed.0)
+        crate::spirv_codegen::dense_binding_map_from_module(&parsed.0)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
