@@ -187,7 +187,7 @@ impl GpuRenderer {
                 pipeline.build_ahead(
                     &self.pipelines.recorder,
                     self.pipelines.adapter_backend,
-                    job(),
+                    job,
                 );
             }
         });

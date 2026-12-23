@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use crate::{
-    fixed_pipeline::FixedPipeline,
+    fixed_pipeline::{FixedPipeline, FixedPipelineJob},
     frame_graph::FrameCommandRecorder,
-    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler},
+    pipeline_compiler::{CompileLane, PipelineCompiler},
     pipeline_recorder::PipelineRecorder,
     shader_cache::PipelineCacheTarget,
     shared_shader::SharedShader,
@@ -85,27 +85,28 @@ impl OutputConverter {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn queue(&self, compiler: &PipelineCompiler) {
         self.pipeline
-            .queue(compiler, CompileLane::StandIn, self.backend, self.job());
+            .queue(compiler, CompileLane::StandIn, self.backend, &|| self.job());
     }
 
     pub(crate) fn for_frame(&self, recorder: &PipelineRecorder) -> &wgpu::RenderPipeline {
         self.pipeline
-            .for_draw(recorder, self.backend, || self.job()())
+            .for_draw(recorder, self.backend, || self.job())
     }
 
     // The pipeline for a capture, which no launch builds ahead for.
     pub(crate) fn for_capture(&self, recorder: &PipelineRecorder) -> &wgpu::RenderPipeline {
-        self.pipeline.build_ahead(recorder, self.backend, || {
-            crate::render::build_for_capture(self.job())
+        crate::render::build_for_capture(|| {
+            self.pipeline
+                .build_ahead(recorder, self.backend, &|| self.job())
         })
     }
 
-    pub(crate) fn job(&self) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+    pub(crate) fn job(&self) -> FixedPipelineJob {
         let device = Arc::clone(&self.device);
         let cache = self.cache.clone();
         let shader = self.shader.clone();
         let format = self.format;
-        move || {
+        Box::new(move || {
             let stages = shader.stages(("vs_main", "fs_main"), &[]);
             crate::render::create_render_pipeline_logged(
                 &device,
@@ -127,7 +128,7 @@ impl OutputConverter {
                     cache: None,
                 },
             )
-        }
+        })
     }
 
     pub(crate) fn bind_group(&self, source: &wgpu::TextureView) -> wgpu::BindGroup {

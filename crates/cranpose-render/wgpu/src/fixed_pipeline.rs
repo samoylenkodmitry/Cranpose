@@ -7,7 +7,7 @@ use std::cell::Cell;
 
 use crate::{
     lazy_resource::{LazyGpuResource, Pending, QueuedBuild},
-    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler, QueueState},
+    pipeline_compiler::{CompileLane, PipelineCompiler, QueueState},
     pipeline_recorder::PipelineRecorder,
 };
 
@@ -43,76 +43,71 @@ impl FixedPipeline {
 
     /// The pipeline for a draw, built here if nothing has built it yet. The
     /// first draw is noted with `recorder`.
+    #[inline]
     pub(crate) fn for_draw(
         &self,
         recorder: &PipelineRecorder,
         backend: wgpu::Backend,
-        create: impl FnOnce() -> wgpu::RenderPipeline,
+        job: impl Fn() -> FixedPipelineJob,
     ) -> &wgpu::RenderPipeline {
         self.note_drawn(recorder);
-        self.resource.for_draw(recorder, backend, create)
+        match self.resource.get() {
+            Some(pipeline) => pipeline,
+            None => self.build_ahead(recorder, backend, &job),
+        }
     }
 
     /// The pipeline for a draw, or `None` while it compiles: a missing one
     /// is queued on the demand lane, and the draw is left out until it
     /// lands. It is built here when the loaded driver cache holds it or
     /// nothing else can build it. The first draw is noted with `recorder`.
-    pub(crate) fn when_ready<J>(
+    #[inline]
+    pub(crate) fn when_ready(
         &self,
         recorder: &PipelineRecorder,
         compiler: &PipelineCompiler,
         backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) -> Option<&wgpu::RenderPipeline>
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: impl Fn() -> FixedPipelineJob,
+    ) -> Option<&wgpu::RenderPipeline> {
         self.when_ready_on_lane(recorder, compiler, CompileLane::Demanded, backend, job)
     }
 
     #[inline]
-    pub(crate) fn when_ready_on_lane<J>(
+    pub(crate) fn when_ready_on_lane(
         &self,
         recorder: &PipelineRecorder,
         compiler: &PipelineCompiler,
         lane: CompileLane,
         backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) -> Option<&wgpu::RenderPipeline>
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: impl Fn() -> FixedPipelineJob,
+    ) -> Option<&wgpu::RenderPipeline> {
         self.note_drawn(recorder);
         if compiler.holds_pipeline(self.resource.slot_addr()) {
-            if self.resource.get().is_none() {
-                self.queue(compiler, lane, backend, job());
-            }
+            self.queue(compiler, lane, backend, &job);
             return None;
         }
         if let Some(pipeline) = self.resource.get() {
             return pipeline.await_ready().then_some(pipeline);
         }
-        self.build_missing(recorder, compiler, lane, backend, job)
+        self.build_missing(recorder, compiler, lane, backend, &job)
     }
 
-    // Out of line: a pipeline is missing for its first draws only.
+    // Out of line and one for every kind of pipeline: a pipeline is missing
+    // for its first draws only.
     #[inline(never)]
-    fn build_missing<J>(
+    fn build_missing(
         &self,
         recorder: &PipelineRecorder,
         compiler: &PipelineCompiler,
         lane: CompileLane,
         backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) -> Option<&wgpu::RenderPipeline>
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: FixedPipelineJobFactory<'_>,
+    ) -> Option<&wgpu::RenderPipeline> {
         if compiler.queue_state(self.build.epoch()) == QueueState::BuildInline {
-            let pipeline = self.resource.for_draw(recorder, backend, || job()());
+            let pipeline = self.build_ahead(recorder, backend, job);
             return pipeline.await_ready().then_some(pipeline);
         }
-        self.queue(compiler, lane, backend, job());
+        self.queue(compiler, lane, backend, job);
         None
     }
 
@@ -129,14 +124,12 @@ impl FixedPipeline {
         &self,
         compiler: &PipelineCompiler,
         (lane, backend): (CompileLane, wgpu::Backend),
-        create: FixedPipelineJob,
+        job: FixedPipelineJobFactory<'_>,
     ) {
-        if self.resource.get().is_none() {
-            if compiler.queue_state(self.build.epoch()) == QueueState::BuildInline {
-                let _ = self.resource.get_or_init(backend, create);
-            } else {
-                self.queue(compiler, lane, backend, create);
-            }
+        if compiler.queue_state(self.build.epoch()) == QueueState::BuildInline {
+            let _ = self.resource.get_or_init(backend, || job()());
+        } else {
+            self.queue(compiler, lane, backend, job);
         }
     }
 
@@ -175,111 +168,96 @@ impl FixedPipeline {
             && backend != wgpu::Backend::BrowserWebGpu
     }
 
-    /// Queues the build on `lane` unless it is already built or queued at
-    /// equal or higher priority.
+    /// Queues the build, which `job` makes, on `lane` unless it is already
+    /// built or queued at equal or higher priority.
     pub(crate) fn queue(
         &self,
         compiler: &PipelineCompiler,
         lane: CompileLane,
         backend: wgpu::Backend,
-        create: impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
+        job: FixedPipelineJobFactory<'_>,
     ) {
-        if self.resource.get().is_none() {
-            self.queue_missing(compiler, lane, backend, create);
-        }
-    }
-
-    // Out of line, as `build_missing` is.
-    #[inline(never)]
-    fn queue_missing(
-        &self,
-        compiler: &PipelineCompiler,
-        lane: CompileLane,
-        backend: wgpu::Backend,
-        create: impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    ) {
-        if self.build.wants(compiler, lane) {
+        if self.resource.get().is_none() && self.build.wants(compiler, lane) {
             self.build
-                .queue(&self.resource, compiler, (lane, backend), create);
+                .queue(&self.resource, compiler, (lane, backend), job());
         }
     }
 
     // Builds the pipeline, which `job` makes, on `lane` ahead of its first
     // draw unless it is built or the compiler builds nothing ahead.
-    pub(crate) fn prefetch<J>(
+    #[inline]
+    pub(crate) fn prefetch(
         &self,
         lane: CompileLane,
         compiler: &PipelineCompiler,
         backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) -> Option<Pending<wgpu::RenderPipeline>>
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: impl Fn() -> FixedPipelineJob,
+    ) -> Option<Pending<wgpu::RenderPipeline>> {
         if !compiler.builds_ahead() || self.resource.get().is_some() {
             return None;
         }
-        self.prefetch_missing(lane, compiler, backend, job)
+        self.prefetch_missing(lane, compiler, backend, &job)
     }
 
     // Out of line, as `build_missing` is.
     #[inline(never)]
-    fn prefetch_missing<J>(
+    fn prefetch_missing(
         &self,
         lane: CompileLane,
         compiler: &PipelineCompiler,
         backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) -> Option<Pending<wgpu::RenderPipeline>>
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: FixedPipelineJobFactory<'_>,
+    ) -> Option<Pending<wgpu::RenderPipeline>> {
         if compiler.warm_queue_state(self.build.epoch()) == QueueState::BuildInline {
             return None;
         }
-        if self.build.wants(compiler, lane) {
-            self.build
-                .queue(&self.resource, compiler, (lane, backend), job());
-        }
-        Some(self.resource.pending_at(self.build.epoch()))
+        self.queue(compiler, lane, backend, job);
+        Some(self.pending())
     }
 
     /// Whether the pipeline is built; when it is not, its build, which
     /// `job` makes, is queued on the demand lane.
-    pub(crate) fn ready_or_queue<J>(
+    #[inline]
+    pub(crate) fn ready_or_queue(
         &self,
         compiler: &PipelineCompiler,
         backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) -> bool
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: impl Fn() -> FixedPipelineJob,
+    ) -> bool {
         self.ready_or_queue_on_lane(compiler, CompileLane::Demanded, backend, job)
     }
 
     // Whether the pipeline is built; when it is not, its build queues on `lane`.
-    pub(crate) fn ready_or_queue_on_lane<J>(
+    #[inline]
+    pub(crate) fn ready_or_queue_on_lane(
         &self,
         compiler: &PipelineCompiler,
         lane: CompileLane,
         backend: wgpu::Backend,
-        job: impl FnOnce() -> J,
-    ) -> bool
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: impl Fn() -> FixedPipelineJob,
+    ) -> bool {
         if compiler.holds_pipeline(self.resource.slot_addr()) {
-            if self.resource.get().is_none() {
-                self.queue(compiler, lane, backend, job());
-            }
+            self.queue(compiler, lane, backend, &job);
             return false;
         }
-        if let Some(pipeline) = self.resource.get() {
-            return pipeline.await_ready();
+        match self.resource.get() {
+            Some(pipeline) => pipeline.await_ready(),
+            None => self.missing_or_queue(compiler, lane, backend, &job),
         }
+    }
+
+    // Out of line, as `build_missing` is. Whether the draw that asks may
+    // build the missing pipeline itself.
+    #[inline(never)]
+    fn missing_or_queue(
+        &self,
+        compiler: &PipelineCompiler,
+        lane: CompileLane,
+        backend: wgpu::Backend,
+        job: FixedPipelineJobFactory<'_>,
+    ) -> bool {
         if compiler.queue_state(self.build.epoch()) != QueueState::BuildInline {
-            self.queue(compiler, lane, backend, job());
+            self.queue(compiler, lane, backend, job);
             return false;
         }
         #[cfg(target_arch = "wasm32")]
@@ -303,13 +281,14 @@ impl FixedPipeline {
 
     /// Builds the pipeline here unless it is built, ahead of its first draw,
     /// which is still the one noted as drawn.
+    #[inline(never)]
     pub(crate) fn build_ahead(
         &self,
         recorder: &PipelineRecorder,
         backend: wgpu::Backend,
-        create: impl FnOnce() -> wgpu::RenderPipeline,
+        job: FixedPipelineJobFactory<'_>,
     ) -> &wgpu::RenderPipeline {
-        self.resource.for_draw(recorder, backend, create)
+        self.resource.for_draw(recorder, backend, || job()())
     }
 }
 

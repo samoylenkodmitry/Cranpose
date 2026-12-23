@@ -237,25 +237,30 @@ impl GpuRenderer {
         }
     }
 
-    // How the composition target goes into the image of `output`, whose frame
-    // never waits for the output conversion to compile.
+    // How the composition target goes into the image of `output`. A frame of a
+    // window never waits for the output conversion to compile. A caller reads
+    // the image it hands in as soon as the draw returns and may never draw
+    // again, so its frame is converted at any rate.
     fn pick_into_image(&self, output: FrameOutput<'_>, viewport: (u32, u32)) -> IntoImage {
         let (OutputMode::Display, Some(view), Some((texture, view_format))) =
             (output.mode, output.view, output.texture)
         else {
             return IntoImage::Converted;
         };
-        if self
-            .output_converter
-            .ready(&self.pipelines.recorder, &self.pipelines.compiler)
-        {
-            return IntoImage::Converted;
-        }
-        if copy_is_conversion(
+        let takes_copy = copy_is_conversion(
             (texture, view_format),
             self.pipelines.composition_format,
             viewport,
-        ) {
+        );
+        let owed_now = output.image == ImageContent::Untracked && !takes_copy;
+        if owed_now
+            || self
+                .output_converter
+                .ready(&self.pipelines.recorder, &self.pipelines.compiler)
+        {
+            return IntoImage::Converted;
+        }
+        if takes_copy {
             return IntoImage::Copied(Rc::new(OffscreenTarget::from_surface(
                 texture.clone(),
                 view.clone(),
@@ -264,14 +269,14 @@ impl GpuRenderer {
         IntoImage::Background
     }
 
-    // Builds the output conversion ahead of the first frame for a surface
+    // Builds the output conversion ahead of the first frame for a target
     // whose every frame goes through it: a GL window's buffer takes no copy,
-    // and another format than the composition's is never a frame's root.
+    // and a view of another format than the composition's, an sRGB one too, is
+    // never a frame's root.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn queue_output_conversion(&self) {
         if self.pipelines.adapter_backend == wgpu::Backend::Gl
-            || self.output_converter.format().remove_srgb_suffix()
-                != self.pipelines.composition_format
+            || self.output_converter.format() != self.pipelines.composition_format
         {
             self.output_converter.queue(&self.pipelines.compiler);
         }

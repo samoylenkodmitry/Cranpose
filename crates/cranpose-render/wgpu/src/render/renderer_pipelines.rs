@@ -15,6 +15,7 @@ pub(crate) use crate::pending_pipelines::StandIns;
 use crate::{
     draw_pass::TrackedPass,
     fill_budget::Deferral,
+    fixed_pipeline::FixedPipelineJob,
     gpu_stats::FrameStats,
     instant_triangles::{InstantBlend, InstantBuffers, InstantDraw, InstantStandIn},
     pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
@@ -444,12 +445,12 @@ impl RendererPipelines {
         &self,
         blend_mode: BlendMode,
         variant: ImageVariant,
-    ) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+    ) -> FixedPipelineJob {
         let device = Arc::clone(&self.device);
         let cache = self.pipeline_cache.clone();
         let format = self.composition_format;
         let shader = self.image_shader.clone();
-        move || {
+        Box::new(move || {
             create_image_pipeline(
                 &device,
                 cache.as_ref(),
@@ -458,7 +459,7 @@ impl RendererPipelines {
                 blend_mode,
                 variant,
             )
-        }
+        })
     }
 
     /// Queues the builds of the image pipelines `cmds` draw with that are
@@ -603,16 +604,13 @@ impl RendererPipelines {
 
     /// `pipeline` for a draw, or `None` while it compiles, noting the draw
     /// left out (see [`FixedPipeline::when_ready`]).
-    pub(super) fn ready_or_left_out<'a, J>(
+    pub(super) fn ready_or_left_out<'a>(
         &self,
         stats: &FrameStats,
         pipeline: &'a FixedPipeline,
         kind: PendingKind,
-        job: impl FnOnce() -> J,
-    ) -> Option<&'a wgpu::RenderPipeline>
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: impl Fn() -> FixedPipelineJob,
+    ) -> Option<&'a wgpu::RenderPipeline> {
         let ready = pipeline.when_ready(&self.recorder, &self.compiler, self.adapter_backend, job);
         if ready.is_none() {
             self.note_placeholder(stats, PendingPipeline::fixed(pipeline, kind));
@@ -624,14 +622,14 @@ impl RendererPipelines {
         &self,
         depth: PassDepth,
         quads: GlyphQuads,
-    ) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+    ) -> FixedPipelineJob {
         let device = Arc::clone(&self.device);
         let cache = self.pipeline_cache.clone();
         let format = self.composition_format;
         let shader = self.glyph_atlas_shader.clone();
-        move || {
+        Box::new(move || {
             create_glyph_atlas_pipeline(&device, cache.as_ref(), format, &shader, (depth, quads))
-        }
+        })
     }
 
     // The glyph pipeline for `depth` and `quads`, or `None` while compiling.
@@ -669,15 +667,14 @@ impl RendererPipelines {
         ready
     }
 
-    pub(super) fn rrect_shadow_pipeline_job(
-        &self,
-        depth: PassDepth,
-    ) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+    pub(super) fn rrect_shadow_pipeline_job(&self, depth: PassDepth) -> FixedPipelineJob {
         let device = Arc::clone(&self.device);
         let cache = self.pipeline_cache.clone();
         let format = self.composition_format;
         let shader = self.rrect_shadow_shader.clone();
-        move || create_rrect_shadow_pipeline(&device, cache.as_ref(), format, &shader, depth)
+        Box::new(move || {
+            create_rrect_shadow_pipeline(&device, cache.as_ref(), format, &shader, depth)
+        })
     }
 
     pub(super) fn rrect_shadow_pipeline_ready(

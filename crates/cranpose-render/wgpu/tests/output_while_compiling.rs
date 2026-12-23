@@ -1,7 +1,8 @@
-// A frame never waits for the output conversion to compile. The frame that
-// needs it first is copied into the presentable image where a copy gives the
-// same bytes. Any other image shows the window's background until the
-// conversion lands, and the frame after that draws the whole window.
+// A window's frame never waits for the output conversion to compile. The frame
+// that needs it first is copied into the presentable image where a copy gives
+// the same bytes. Any other window shows its background until the conversion
+// lands, and the frame after that draws the whole window. An image that a
+// caller hands in holds its first frame when the draw returns.
 
 use std::time::Duration;
 
@@ -76,6 +77,14 @@ impl Image {
         support::render_drawn(renderer, &self.texture, &self.view).expect("the frame is presented");
     }
 
+    // Draws the image as a window's that comes cleared for each frame.
+    fn draw_in_window(&self, renderer: &mut WgpuRenderer) {
+        support::draw_settled(renderer, |renderer| {
+            renderer.render_cleared_image_for_tests(&self.texture, &self.view)
+        })
+        .expect("the frame is presented");
+    }
+
     // Draws frames until none waits for a pipeline, then reads the image.
     fn settle(&self, renderer: &mut WgpuRenderer) -> Vec<u8> {
         for _ in 0..64 {
@@ -108,13 +117,15 @@ fn settled_beside_conversion(
     (renderer, settled)
 }
 
-fn differs_from_first_pixel(pixels: &[u8]) -> bool {
-    let (texels, _) = pixels.as_chunks::<4>();
-    texels.iter().any(|texel| *texel != texels[0])
+fn differs_from_first_pixel(pixels: &[u8], format: wgpu::TextureFormat) -> bool {
+    let texel = format.block_copy_size(None).expect("a colour format") as usize;
+    pixels
+        .chunks_exact(texel)
+        .any(|other| *other != pixels[..texel])
 }
 
 #[test]
-fn an_image_without_copies_shows_the_background_until_the_conversion_lands() {
+fn a_window_without_copies_shows_the_background_until_the_conversion_lands() {
     let _lock = support::gpu_test_lock();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let page = page(false);
@@ -123,10 +134,10 @@ fn an_image_without_copies_shows_the_background_until_the_conversion_lands() {
 
     let hold = CompileHoldGuard::install();
     let before = pipelines_created();
-    image.draw(&mut renderer);
+    image.draw_in_window(&mut renderer);
     assert_eq!(pipelines_created(), before, "the frame compiled a pipeline");
     assert!(
-        !differs_from_first_pixel(&image.pixels(&renderer)),
+        !differs_from_first_pixel(&image.pixels(&renderer), format),
         "the image shows the window's background"
     );
     assert!(renderer.awaits_pipelines(), "the frame is not final");
@@ -137,7 +148,7 @@ fn an_image_without_copies_shows_the_background_until_the_conversion_lands() {
         renderer.needs_frame_warmup(),
         "the landing asks for a frame"
     );
-    image.draw(&mut renderer);
+    image.draw_in_window(&mut renderer);
     support::assert_same_bytes(
         "the frame after the conversion lands",
         SIZE,
@@ -149,6 +160,19 @@ fn an_image_without_copies_shows_the_background_until_the_conversion_lands() {
         before,
         "a later frame compiled a pipeline"
     );
+}
+
+#[test]
+fn a_callers_image_without_copies_holds_its_first_frame() {
+    let _lock = support::gpu_test_lock();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let (mut renderer, settled) = settled_beside_conversion(&page(false), format);
+    let image = Image::new(&renderer, format, DRAWN);
+
+    let _hold = CompileHoldGuard::install();
+    image.draw(&mut renderer);
+    support::assert_same_bytes("the first frame", SIZE, &image.pixels(&renderer), &settled);
+    assert!(!renderer.awaits_pipelines(), "the first frame is final");
 }
 
 #[test]
@@ -183,26 +207,33 @@ fn an_image_that_takes_copies_shows_the_frame_while_the_conversion_compiles() {
     );
 }
 
-// A window of a format that no frame composes in converts its every frame,
-// so its renderer builds the conversion before the first one.
+// A target of a format that no frame composes in converts its every frame, so
+// its renderer builds the conversion before the first one.
 #[test]
-fn a_window_that_always_converts_builds_the_conversion_before_its_first_frame() {
+fn a_target_that_always_converts_builds_the_conversion_before_its_first_frame() {
     let _lock = support::gpu_test_lock();
-    let format = wgpu::TextureFormat::Rgba16Float;
-    let mut renderer = support::headless_renderer_compiling_in_background_for_beside_locked(format)
-        .expect("GPU required");
-    assert!(renderer.wait_for_background_pipelines(Duration::from_secs(30)));
-    let image = Image::new(&renderer, format, SAMPLED);
-    renderer.scene_mut().describe(&page(false));
+    for format in [
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    ] {
+        let mut renderer =
+            support::headless_renderer_compiling_in_background_for_beside_locked(format)
+                .expect("GPU required");
+        assert!(renderer.wait_for_background_pipelines(Duration::from_secs(30)));
+        let image = Image::new(&renderer, format, SAMPLED);
+        renderer.scene_mut().describe(&page(false));
 
-    let _hold = CompileHoldGuard::install();
-    let before = pipelines_created();
-    image.draw(&mut renderer);
-    assert_eq!(pipelines_created(), before, "the frame compiled a pipeline");
-    let pixels = image.pixels(&renderer);
-    let (texels, _) = pixels.as_chunks::<8>();
-    assert!(
-        texels.iter().any(|texel| *texel != texels[0]),
-        "the first frame shows the page"
-    );
+        let _hold = CompileHoldGuard::install();
+        let before = pipelines_created();
+        image.draw(&mut renderer);
+        assert_eq!(
+            pipelines_created(),
+            before,
+            "the {format:?} frame compiled a pipeline"
+        );
+        assert!(
+            differs_from_first_pixel(&image.pixels(&renderer), format),
+            "the first {format:?} frame shows the page"
+        );
+    }
 }
