@@ -25,6 +25,83 @@ impl Drop for Released {
     }
 }
 
+// A layout or a draw can write a state that another draw reads.
+#[test]
+fn a_write_inside_an_observed_pass_reaches_the_scopes_that_read_the_state() {
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let level = OwnedMutableState::with_runtime_structural_eq(0, runtime.handle());
+    let other = OwnedMutableState::with_runtime(0, runtime.handle());
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let observer = SnapshotStateObserver::new(|callback| callback());
+    observer.start();
+    let sink = Rc::clone(&heard);
+    let read = level.clone();
+    observer.observe_reads(
+        Scope(0),
+        move |scope| sink.borrow_mut().push((scope.0, read.get_non_reactive())),
+        || level.get(),
+    );
+
+    let layouts = SnapshotStateObserver::new(|callback| callback());
+    for (pass, passes) in [&layouts, &layouts, &observer].into_iter().enumerate() {
+        passes.observe_reads(
+            Scope(1),
+            |_| {},
+            || {
+                other.get();
+                level.set(pass + 1);
+                assert_eq!(heard.borrow().len(), pass, "the pass still runs");
+            },
+        );
+    }
+    assert_eq!(*heard.borrow(), [(0, 1), (0, 2), (0, 3)]);
+
+    layouts.observe_reads(Scope(1), |_| {}, || level.set(3));
+    assert_eq!(heard.borrow().len(), 3, "the pass wrote the same value");
+}
+
+#[test]
+fn the_writes_of_a_pass_that_panics_are_told_together_with_the_next_pass() {
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let [first, second] =
+        std::array::from_fn(|_| OwnedMutableState::with_runtime(0, runtime.handle()));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let observer = SnapshotStateObserver::new(|callback| callback());
+    observer.start();
+    for (scope, state) in [&first, &second].into_iter().enumerate() {
+        let sink = Rc::clone(&heard);
+        let read = state.clone();
+        observer.observe_reads(
+            Scope(scope),
+            move |scope| sink.borrow_mut().push((scope.0, read.get_non_reactive())),
+            || state.get(),
+        );
+    }
+
+    let layouts = SnapshotStateObserver::new(|callback| callback());
+    let pass = || {
+        layouts.observe_reads(
+            Scope(2),
+            |_| {},
+            || {
+                first.set(1);
+                second.set(2);
+                panic!("the pass stops here");
+            },
+        );
+    };
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pass));
+    assert!(ended.is_err());
+    assert_eq!(*heard.borrow(), [], "a panic runs no observer");
+
+    layouts.observe_reads(Scope(2), |_| {}, || ());
+    heard.borrow_mut().sort_unstable();
+    assert_eq!(*heard.borrow(), [(0, 1), (1, 2)]);
+
+    layouts.observe_reads(Scope(2), |_| {}, || ());
+    assert_eq!(heard.borrow().len(), 2, "each write is told once");
+}
+
 #[test]
 fn selective_clear_preserves_colliding_scopes_and_releases_removed_callbacks() {
     let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
@@ -45,6 +122,9 @@ fn selective_clear_preserves_colliding_scopes_and_releases_removed_callbacks() {
             || state.get(),
         );
     }
+    observer.clear_like(&Scope(9), |scope| scope.0 % 4 == 0);
+    observer.clear_like(&0usize, |_| true);
+    assert_eq!(released.get(), 2, "a scope of another type stays");
     observer.clear_if(|scope| scope.downcast_ref::<Scope>().is_some_and(|s| s.0 % 2 == 0));
     assert_eq!(released.get(), 4);
     observer.clear_if(<dyn std::any::Any>::is::<String>);

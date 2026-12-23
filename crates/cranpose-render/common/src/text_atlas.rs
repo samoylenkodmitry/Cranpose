@@ -1,8 +1,6 @@
 //! A laid-out text's glyphs for a renderer that draws solid glyphs from an
 //! atlas of their masks.
 
-#[cfg(not(target_arch = "wasm32"))]
-use cranpose_text::GlyphId;
 use cranpose_text::Typeface;
 use cranpose_ui::{Color, text::TextMotion};
 #[cfg(not(target_arch = "wasm32"))]
@@ -103,12 +101,12 @@ fn collect_single_span_atlas_run(
     for line in 0..request.layout.line_count() {
         for run in request.layout.glyph_runs(line) {
             let size = run.size * scale;
-            let raster = paint.raster(run.typeface, size, scale);
-            let base = GlyphMaskKey::of(run.typeface, GlyphId(0), size, raster);
+            let base = paint.mask_key(run.typeface, size, scale);
             let fixed_y =
                 (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
             run.for_each_position(|glyph| {
-                let (key, Some(mask)) = placer.lookup(base, run.typeface, glyph.id) else {
+                let key = base.with_glyph(glyph.id);
+                let Some(mask) = placer.lookup(key, run.typeface) else {
                     return;
                 };
                 let gx = whole::to_i32(whole::round(glyph.x * scale));
@@ -171,19 +169,17 @@ pub fn collect_solid_text_atlas_run(
             let Some(color) = glyph.paint.solid_color() else {
                 return;
             };
-            let base = GlyphMaskKey::of(glyph.typeface, GlyphId(0), glyph.size, glyph.raster);
-            if let (key, Some(mask)) = placer.lookup(base, glyph.typeface, glyph.glyph) {
-                push_atlas_glyph(&mut ink, out, key, (glyph.x, glyph.y), mask, color);
+            if let Some(mask) = placer.lookup(glyph.key, glyph.typeface) {
+                push_atlas_glyph(&mut ink, out, glyph.key, (glyph.x, glyph.y), mask, color);
             }
         });
     }
     #[cfg(target_arch = "wasm32")]
     visit_placed_glyphs(request.layout, &paints, request.scale, |glyph| {
         if let Some(color) = glyph.paint.solid_color()
-            && let (key, Some(mask)) =
-                glyph_cache.placement(glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
+            && let Some(mask) = glyph_cache.placement(glyph.key, glyph.typeface)
         {
-            push_atlas_glyph(&mut ink, out, key, (glyph.x, glyph.y), mask, color);
+            push_atlas_glyph(&mut ink, out, glyph.key, (glyph.x, glyph.y), mask, color);
         }
     });
     Some(ink)

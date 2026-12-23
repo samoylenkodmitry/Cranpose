@@ -193,14 +193,14 @@ impl ScrollTarget for ScrollState {
     }
 
     fn can_scroll(&self) -> bool {
-        self.max_value() > 0.0
+        self.max_value_non_reactive() > 0.0
     }
 
     fn can_consume(&self, gesture_delta: f32) -> bool {
         let value = self.value_non_reactive();
         let raw = -gesture_delta;
         if raw > 0.0 {
-            value < self.max_value()
+            value < self.max_value_non_reactive()
         } else {
             value > 0.0
         }
@@ -233,17 +233,17 @@ impl ScrollTarget for LazyListState {
     fn invalidate(&self) {}
 
     fn current_offset(&self) -> f32 {
-        self.first_visible_item_scroll_offset()
+        self.first_visible_item_scroll_offset_non_reactive()
     }
 
     fn can_scroll(&self) -> bool {
-        self.total_items_count() == 0
+        self.total_items_count_non_reactive() == 0
             || self.can_scroll_forward_non_reactive()
             || self.can_scroll_backward_non_reactive()
     }
 
     fn can_consume(&self, gesture_delta: f32) -> bool {
-        if self.total_items_count() == 0 {
+        if self.total_items_count_non_reactive() == 0 {
             return true;
         }
         if gesture_delta < 0.0 {
