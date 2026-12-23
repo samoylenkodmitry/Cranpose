@@ -140,7 +140,7 @@ fn staying_items(store: &mut SceneStore) -> Staying {
             going.push(item);
         }
     }
-    let lease = Arc::clone(shapes_of(&store, staying[0].0).recorder);
+    let lease = Arc::clone(shapes_of(store, staying[0].0).recorder);
     let leased = (lease.fingerprint(), lease.tables().shapes.len());
     for item in going {
         store.remove_item(item);
