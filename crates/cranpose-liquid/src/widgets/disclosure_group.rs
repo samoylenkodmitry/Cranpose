@@ -10,9 +10,10 @@ use cranpose_ui::{
         expand_vertically, fade_in, fade_out, shrink_vertically,
     },
 };
-use cranpose_ui_graphics::{Brush, Color, DrawScope, Stroke, StrokeCap, StrokeJoin};
+use cranpose_ui_graphics::{Color, DrawScope};
 use cranpose_ui_layout::VerticalAlignment;
 
+use super::chevron::{Chevron, ChevronTip};
 use crate::theme::{liquid_colors, liquid_typography};
 
 // The iOS 27 disclosure chevron, measured on the simulator at 3x: a right
@@ -21,9 +22,12 @@ use crate::theme::{liquid_colors, liquid_typography};
 // the center of a frame 32/3 points wide at that edge, so the open chevron
 // sits 7/6 points lower and further leading than the closed one. Its stroke
 // width is fitted to the measured ink.
-const CHEVRON_WIDTH: f32 = 7.0;
-const CHEVRON_HEIGHT: f32 = 12.0;
-const CHEVRON_STROKE: f32 = 1.87;
+const CHEVRON: Chevron = Chevron {
+    width: 7.0,
+    height: 12.0,
+    stroke: 1.87,
+    tip: ChevronTip::Right,
+};
 const CHEVRON_TRAILING_INSET: f32 = 2.0 / 3.0;
 const CHEVRON_FRAME_WIDTH: f32 = 32.0 / 3.0;
 // The label row is at least 27 points tall, and the content's first line
@@ -91,7 +95,7 @@ pub fn LiquidDisclosureGroup(
                 );
                 Box(
                     Modifier::empty()
-                        .size(Size::new(CHEVRON_FRAME_WIDTH, CHEVRON_HEIGHT))
+                        .size(Size::new(CHEVRON_FRAME_WIDTH, CHEVRON.height))
                         .graphics_layer(move || GraphicsLayer {
                             rotation_z: 90.0 * turn.value(),
                             ..Default::default()
@@ -127,14 +131,9 @@ pub fn LiquidDisclosureGroup(
 // A right chevron at the trailing edge of the scope, centered vertically.
 fn draw_chevron(scope: &mut dyn DrawScope, color: Color) {
     let size = scope.size();
-    let right = size.width - CHEVRON_TRAILING_INSET - CHEVRON_STROKE * 0.5;
-    let left = right - CHEVRON_WIDTH + CHEVRON_STROKE;
-    let top = (size.height - CHEVRON_HEIGHT) * 0.5 + CHEVRON_STROKE * 0.5;
-    let bottom = (size.height + CHEVRON_HEIGHT) * 0.5 - CHEVRON_STROKE * 0.5;
-    let stroke = Stroke::new(CHEVRON_STROKE)
-        .with_cap(StrokeCap::Round)
-        .with_join(StrokeJoin::Round);
-    let tip = Point::new(right, size.height * 0.5);
-    scope.draw_line(Brush::solid(color), Point::new(left, top), tip, stroke);
-    scope.draw_line(Brush::solid(color), tip, Point::new(left, bottom), stroke);
+    let center = Point::new(
+        size.width - CHEVRON_TRAILING_INSET - CHEVRON.width * 0.5,
+        size.height * 0.5,
+    );
+    CHEVRON.draw(scope, center, color);
 }

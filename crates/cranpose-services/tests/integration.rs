@@ -39,3 +39,4 @@ mod windowless_command;
 mod folder_media_reference;
 mod folder_streaming;
 mod webdav;
+mod week_integration;

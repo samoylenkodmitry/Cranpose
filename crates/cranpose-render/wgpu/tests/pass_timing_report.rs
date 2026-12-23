@@ -170,7 +170,7 @@ fn a_clear_only_direct_surface_frame_is_counted_without_timed_passes() {
         &device,
         FRAME_WIDTH,
         FRAME_HEIGHT,
-        wgpu::TextureFormat::Bgra8UnormSrgb,
+        wgpu::TextureFormat::Bgra8Unorm,
         usage,
     );
 

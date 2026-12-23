@@ -4373,10 +4373,10 @@ LiquidSnackbarHost(snackbars, Modifier::empty().fill_max_width());
 
 #### LiquidDatePicker
 
-Pick a day in a month calendar, as Compose's `DatePicker`. The buttons beside the month turn it. The picked day is filled. `today` has a ring. The app
+Pick a day in a month calendar, as Compose's `DatePicker`. The buttons beside the month turn it. A tap on the month opens wheels of the months and years. The picked day is filled. The number of `today` has the accent color. The app
 passes today from its clock in its time zone, for example through
-`CalendarDate::from_unix_days`. With the `localization-formatting` feature of
-`cranpose-liquid`, the month, the weekdays, the first day of the week and what a
+`CalendarDate::from_unix_days`. The week starts on the first day of the person's calendar, which the platform names. An app with a setting of its own provides `local_first_day_of_week()`. With the `localization-formatting` feature of
+`cranpose-liquid`, the month, the weekdays and what a
 screen reader hears for each day follow the app's language.
 
 ```rust preview=date_picker
