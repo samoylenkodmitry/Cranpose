@@ -32,6 +32,9 @@ fn panel_glass() -> Glass {
         .tint_amount(GlassTintAmount::from_percent(50.0).expect("a valid amount"))
         .pane_blur_radius(56.0)
         .pane_image_blur_radius(12.0)
+        .surface_refraction(31.0)
+        .refraction_depth_dp(15.5)
+        .transmission_refraction(1.0)
         .highlight(0.0)
         .shadow(false)
         .no_clip()
@@ -88,6 +91,7 @@ fn the_color_beside_a_panel_tints_its_edge_the_most() {
         &unfolded.pixels,
     );
     let tints = [3, 8, 16, 32, 56].map(|depth| tint(&folded, depth));
+    println!("tints {tints:?}");
     assert!(
         tints.is_sorted_by(|near, far| near > far),
         "the tint falls from the edge inwards: {tints:?}"

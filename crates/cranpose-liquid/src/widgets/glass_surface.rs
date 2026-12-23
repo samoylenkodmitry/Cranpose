@@ -59,7 +59,7 @@ pub(crate) fn control_surface_material(foreground: Color) -> Glass {
 pub(crate) fn menu_material(foreground: Color, radius: f32) -> Glass {
     let dark = !foreground_is_dark(foreground);
     let tone = GlassFaceTone {
-        black: if dark { 0.129 } else { 0.512 },
+        black: if dark { 0.126 } else { 0.512 },
         white: if dark { 1.034 } else { 1.156 },
         saturation: if dark { 1.228 } else { 1.111 },
         max_luminance: if dark { 0.486 } else { 0.840 },
