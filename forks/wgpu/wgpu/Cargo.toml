@@ -207,7 +207,7 @@ version = "0.4.29"
 [dependencies.naga]
 package = "cranpose-naga"
 path = "../naga"
-version = "31.0.1"
+version = "=31.0.1"
 features = ["termcolor"]
 default-features = false
 optional = true
@@ -274,14 +274,14 @@ default-features = false
 [target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wgpu-core]
 package = "cranpose-wgpu-core"
 path = "../wgpu-core"
-version = "31.0.1"
+version = "=31.0.1"
 optional = true
 default-features = true
 
 [target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies.wgpu-hal]
 package = "cranpose-wgpu-hal"
 path = "../wgpu-hal"
-version = "31.0.1"
+version = "=31.0.1"
 features = ["portable-atomic"]
 optional = true
 default-features = true
@@ -292,7 +292,7 @@ version = "1.14"
 [target.'cfg(not(target_family = "wasm"))'.dependencies.wgpu-core]
 package = "cranpose-wgpu-core"
 path = "../wgpu-core"
-version = "31.0.1"
+version = "=31.0.1"
 features = [
     "renderdoc",
     "wgsl",
@@ -303,7 +303,7 @@ default-features = true
 [target.'cfg(not(target_family = "wasm"))'.dependencies.wgpu-hal]
 package = "cranpose-wgpu-hal"
 path = "../wgpu-hal"
-version = "31.0.1"
+version = "=31.0.1"
 features = ["portable-atomic"]
 default-features = true
 
@@ -313,13 +313,13 @@ version = "1.14"
 [target.'cfg(target_os = "emscripten")'.dependencies.wgpu-core]
 package = "cranpose-wgpu-core"
 path = "../wgpu-core"
-version = "31.0.1"
+version = "=31.0.1"
 default-features = true
 
 [target.'cfg(target_os = "emscripten")'.dependencies.wgpu-hal]
 package = "cranpose-wgpu-hal"
 path = "../wgpu-hal"
-version = "31.0.1"
+version = "=31.0.1"
 features = ["portable-atomic"]
 default-features = true
 
