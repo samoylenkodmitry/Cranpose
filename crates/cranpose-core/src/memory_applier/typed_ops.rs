@@ -283,6 +283,22 @@ impl MemoryApplier {
         }
     }
 
+    /// Borrows the live node `id` directly as `N` together with its stable-id generation,
+    /// skipping trait-object downcasting when `N` is stored in a typed slab.
+    #[inline]
+    pub fn typed_ref_with_generation<N: Node + 'static>(&self, id: NodeId) -> Option<(&N, u32)> {
+        match self.resolve_node_index_with_generation(id) {
+            Some((physical_id, generation)) => {
+                let slot = *self.state.slots.get(physical_id)?;
+                self.state
+                    .slabs
+                    .typed_ref::<N>(slot)
+                    .map(|node| (node, generation))
+            }
+            None => self.high_id_typed_ref_with_generation(id),
+        }
+    }
+
     /// Reads live nodes of type `N` with the type check of their slab kept, for a run of reads
     /// such as the children of one node.
     #[inline]
@@ -310,6 +326,17 @@ impl MemoryApplier {
     fn high_id_typed_ref<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
         let node: &dyn Any = self.high_id_node(id).ok()?;
         node.downcast_ref::<N>()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn high_id_typed_ref_with_generation<N: Node + 'static>(
+        &self,
+        id: NodeId,
+    ) -> Option<(&N, u32)> {
+        let (node, generation) = self.high_id_node_with_generation(id).ok()?;
+        let node: &dyn Any = node;
+        node.downcast_ref::<N>().map(|typed| (typed, generation))
     }
 
     #[cold]

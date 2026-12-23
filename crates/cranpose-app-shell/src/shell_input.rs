@@ -71,6 +71,7 @@ where
         event: PointerEvent,
         stop: Stop,
     ) {
+        self.surface_mut().hit_path_tracker.note_event(&event);
         let mut applier = self.shell.app.composition.applier_mut();
         for target in targets {
             let node_id = target.node_id();
@@ -180,23 +181,18 @@ where
         }
 
         if self.surface().buttons_pressed != PointerButtons::NONE {
-            if self.surface().hit_path_tracker.has_path(PointerId::PRIMARY) {
-                let targets = self.resolve_gesture_targets(PointerId::PRIMARY);
-                if !targets.is_empty() {
-                    let event = self
-                        .cursor_event(PointerEventKind::Move, event_time)
-                        .with_previous_position(Point {
-                            x: from_x,
-                            y: from_y,
-                        });
-                    self.dispatch_targets(&targets, event, Stop::Never);
-                    return true;
-                }
-
+            let targets = self.resolve_gesture_targets(PointerId::PRIMARY);
+            if targets.is_empty() {
                 return false;
             }
-
-            return false;
+            let event = self
+                .cursor_event(PointerEventKind::Move, event_time)
+                .with_previous_position(Point {
+                    x: from_x,
+                    y: from_y,
+                });
+            self.dispatch_targets(&targets, event, Stop::Never);
+            return true;
         }
 
         self.hover_at(x, y, event_time)
