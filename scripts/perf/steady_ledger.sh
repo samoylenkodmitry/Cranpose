@@ -293,14 +293,15 @@ rows_of() {
 }
 
 # Runs a command that makes a fat LTO build, one at a time on the host, under
-# SHARED/fatlto.lock. CI's slot adds one build beside the workers': the build
-# of the bench app peaked at 3.9 GB with its swap, on a host with 62 GB. Takes
-# the host shared lock before fatlto.lock so this script never inverts the
-# lock order of CI jobs that already hold the host shared lock when they
-# invoke steady_ledger.sh (which otherwise deadlocks beside a queued
-# --exclusive turnstile waiter). flock closes the lock in the command, so that
-# no daemon that the build starts keeps it. A host without flock(1) (macOS)
-# builds without fatlto.lock.
+# SHARED/fatlto.lock. CI's slot adds one build beside the workers', on a host
+# with 62 GB. The bench app's build took 3.9 GB at most, its swap included,
+# and desktop-app's took 5.4 GB before its LTO step. Takes the host shared
+# lock before fatlto.lock so this script never inverts the lock order of CI
+# jobs that already hold the host shared lock when they invoke
+# steady_ledger.sh (which otherwise deadlocks beside a queued --exclusive
+# turnstile waiter). flock closes the lock in the command, so that no daemon
+# that the build starts keeps it. A host without flock(1) (macOS) builds
+# without fatlto.lock.
 fatlto() {
     local run=("$@")
     if [ -z "${STEADY_LEDGER_FATLTO:-}" ] && command -v flock > /dev/null; then
