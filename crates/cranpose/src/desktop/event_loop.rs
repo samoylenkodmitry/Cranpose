@@ -29,6 +29,7 @@ use super::x11_window_client::{X11WindowClient, native_window_x11_id};
 use super::{
     frame_wake::{FrameWakes, window_frame_waker},
     input::{app_modifiers, dispatch_keyboard_input},
+    native_window_show::{WINIT_SHOWS_NEW_WINDOWS, show_again, show_created},
     x11_window_client::NativeWindowPlatformProbe,
 };
 use crate::{
@@ -676,7 +677,7 @@ impl App {
         }
     }
 
-    fn refresh_native_window_requests(&mut self) {
+    fn refresh_and_sync_native_windows(&mut self, event_loop: &dyn ActiveEventLoop) {
         let registry = Rc::clone(&self.native_window_registry);
         let frames_enabled = self.frames_enabled();
         if let Some(app) = &mut self.app {
@@ -688,10 +689,6 @@ impl App {
                 });
             }
         }
-    }
-
-    fn refresh_and_sync_native_windows(&mut self, event_loop: &dyn ActiveEventLoop) {
-        self.refresh_native_window_requests();
         self.sync_native_windows(event_loop);
     }
 
@@ -1530,18 +1527,18 @@ impl App {
     ) -> Result<NativeWindowShell, LaunchError> {
         let create_started = Instant::now();
         let options = &request.options;
-        let attributes = native_window_attributes(
-            options,
-            headless,
-            a_new_window_comes_up_key(headless, options.visible, anything_focused, options.focus),
-            window_icon,
-        );
+        let takes_focus =
+            a_new_window_comes_up_key(headless, options.visible, anything_focused, options.focus);
+        let attributes = native_window_attributes(options, headless, takes_focus, window_icon);
 
         let window: Arc<dyn Window> = event_loop
             .create_window(attributes)
             .map_err(LaunchError::WindowCreate)?
             .into();
         super::window_level::apply_on_creation(platform_probe, &window, options.level);
+        if !headless && options.visible {
+            show_created(platform_probe, &window, options.level, takes_focus.into());
+        }
         trace_native_window_timing!(
             "{} create_window {}ms",
             options.title,
@@ -1739,7 +1736,11 @@ impl App {
                 });
         }
         if native.options.visible != options.visible {
-            native.window.set_visible(!headless && options.visible);
+            if !headless && options.visible {
+                show_again(platform_probe, &native.window, options.level);
+            } else {
+                native.window.set_visible(false);
+            }
             note_native_window_presented(native.state, false);
         }
         if (native.options.x != options.x || native.options.y != options.y)
@@ -3338,7 +3339,7 @@ fn native_window_attributes(
         .with_decorations(options.decorations)
         .with_transparent(options.transparent)
         .with_resizable(options.resizable)
-        .with_visible(!headless && options.visible)
+        .with_visible(WINIT_SHOWS_NEW_WINDOWS && !headless && options.visible)
         .with_window_level(super::window_level::winit_level(options.level));
     attributes = with_application_icon(attributes, window_icon);
     attributes = with_native_window_shadow(attributes, options.shadow);
@@ -4858,17 +4859,14 @@ impl ApplicationHandler for App {
         self.serve_app_requests();
         let now = Instant::now();
         if self.poll_native_window_global_primary_press() {
-            self.refresh_native_window_requests();
-            self.sync_native_windows(event_loop);
+            self.refresh_and_sync_native_windows(event_loop);
         }
         if self.poll_active_native_window_drags(now) {
-            self.refresh_native_window_requests();
-            self.sync_native_windows(event_loop);
+            self.refresh_and_sync_native_windows(event_loop);
         }
         let primary_pointer_polled = self.poll_primary_pointer_gesture();
         if self.poll_external_native_window_moves(now) {
-            self.refresh_native_window_requests();
-            self.sync_native_windows(event_loop);
+            self.refresh_and_sync_native_windows(event_loop);
         }
 
         self.sync_frame_pacing();

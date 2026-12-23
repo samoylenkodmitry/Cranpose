@@ -1459,12 +1459,14 @@ robot-accessibility-linux binary output:
 # Runtime robots for the Linux desktop under Xvfb: the menu bar the shell
 # draws in the window and `WindowMenuBar`, windows that let go of their
 # surfaces when they leave the composition, secure and Unicode text input, and
-# navigation that restores a covered screen.
+# navigation that restores a covered screen. The last robot runs under a window
+# manager: a window opens at its level and leaves the focus alone.
 robot-runtime-linux: _disk-guard
     cargo build --locked --profile ci -p desktop-app --features robot-app --example robot
     for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_screens robot_window_menu_bar robot_window_release robot_drag_over_focus_loss robot_secure_unicode_input robot_navigation_restoration; do \
         dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" target/ci/examples/robot "$runner" || exit 1; \
     done
+    dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" scripts/ci/with_window_manager.sh target/ci/examples/robot robot_window_opens_on_top
 
 # Runtime robots for the macOS desktop, from a prebuilt robot binary: the
 # native menu bar and `WindowMenuBar`, windows that let go of their surfaces

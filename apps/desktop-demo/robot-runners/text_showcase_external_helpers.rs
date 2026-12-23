@@ -75,6 +75,14 @@ pub(crate) fn move_x11_mouse(x: f32, y: f32) {
     assert!(status.success(), "xdotool mousemove failed");
 }
 
+pub(crate) fn focused_x11_window_name() -> String {
+    let output = Command::new("xdotool")
+        .args(["getwindowfocus", "getwindowname"])
+        .output()
+        .expect("xdotool getwindowfocus");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
 pub(crate) fn move_x11_mouse_in_window(window_id: &str, x: f32, y: f32) {
     let x = x.round().to_string();
     let y = y.round().to_string();

@@ -219,6 +219,7 @@ runners! {
     robot_renderer_pixel_precision,
     robot_request_exit,
     robot_window_resize,
+    robot_window_opens_on_top,
     robot_window_release,
     robot_backrooms_walk,
     robot_room_walk,
