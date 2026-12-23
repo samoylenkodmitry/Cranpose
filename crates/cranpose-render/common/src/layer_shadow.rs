@@ -146,6 +146,28 @@ impl ShadowRRect {
         })
     }
 
+    /// One pass of a blurred drop shadow cast by `caster` with corner radii
+    /// `radii` and blur radius `blur_radius`, in the shadow's own coordinate
+    /// space. Returns `None` when the geometry or blur radius is empty.
+    pub fn drop_shadow(caster: Rect, radii: [f32; 4], blur_radius: f32) -> Option<Self> {
+        if !blur_radius.is_finite()
+            || blur_radius <= 0.0
+            || !caster.x.is_finite()
+            || !caster.y.is_finite()
+            || !caster.width.is_finite()
+            || !caster.height.is_finite()
+            || caster.width <= 0.0
+            || caster.height <= 0.0
+            || !radii.iter().all(|radius| radius.is_finite())
+        {
+            return None;
+        }
+        let max_radius = 0.5 * caster.width.min(caster.height);
+        let outer = outset(caster, blur_radius);
+        let outer_radii = radii.map(|radius| radius.clamp(0.0, max_radius) + blur_radius);
+        Self::new(outer, outer_radii, 2.0 * blur_radius, outer.width)
+    }
+
     /// The same shadow in a space whose units are `scale` of this one's.
     pub fn scaled(self, scale: f32) -> Self {
         Self {
