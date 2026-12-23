@@ -912,9 +912,12 @@ impl SceneStore {
             tree.flags = tree.flags.with(RecordFlags::MUTATED);
         }
         tree.content_rev = update;
-        tree.subtree_rev = update;
-        let parent = tree.parent;
-        self.note_subtree_change(parent);
+        // The ancestors of a record that holds the update hold it too.
+        if tree.subtree_rev != update {
+            tree.subtree_rev = update;
+            let parent = tree.parent;
+            self.note_subtree_change(parent);
+        }
     }
 
     // Notes that the update in progress moved the record at `index`, or its
