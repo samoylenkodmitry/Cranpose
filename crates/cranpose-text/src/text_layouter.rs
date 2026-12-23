@@ -5,7 +5,7 @@ use cranpose_ui_graphics::{MemoryHeadroom, whole};
 use crate::{
     bidi_level::{BidiLevel, reorder_visually},
     body_lines::BuiltLines,
-    ellipsis_at::{ELLIPSIS, EllipsisAt, ellipsis_at, take_rest_of_paragraph},
+    ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
     glyph_ink::{InkReach, line_band},
     glyph_scratch::GlyphScratch,
@@ -696,66 +696,92 @@ impl TextLayouter {
         line: &LineText,
         layout: &mut LayoutBody,
     ) -> bool {
-        let (range, visible) = (line.range.clone(), line.visible);
-        // The ellipsis takes the style of the text its line starts with.
-        let span = input
-            .spans
-            .iter()
-            .position(|span| span.range.contains(&range.start))
-            .unwrap_or(0);
-        let level = self.paragraph_level(input, range.start);
-        let Some(mut ellipsis) = self.ellipsis_piece(input, resolver, span, level, layout) else {
-            return false;
+        let span_at = |offset| {
+            input
+                .spans
+                .iter()
+                .position(|span| span.range.contains(&offset))
+                .unwrap_or(0)
         };
-        let room = (line.width - line.indent - ellipsis.width).max(0.0);
-        let text = input.text;
-        let (head, tail) = match at {
-            EllipsisAt::End => {
-                let edge = ellipsis.width + line.indent;
-                let cut = self
-                    .measures
-                    .widths
-                    .last_fitting(range.start, visible, edge, line.width);
-                if let Some(hold) = self.pending_hold.as_mut() {
-                    let kept = end_ellipsis_hold(&self.measures.widths, text, line, cut, edge);
-                    hold.narrow(kept.min, kept.max);
-                }
-                (visible_end(text, range.start, cut), range.end)
+        let level = self.paragraph_level(input, line.range.start);
+        let first = span_at(line.range.start);
+        let glyphs = self.glyphs.len();
+        // The ellipsis takes the style of the first character it replaces, as
+        // Android draws it, and that style's width cuts the line again.
+        let mut span = first;
+        let (mut ellipsis, cut) = loop {
+            let Some(ellipsis) = self.ellipsis_piece(input, resolver, span, level, layout) else {
+                return false;
+            };
+            let cut = self.ellipsis_cut(input.text, at, line, ellipsis.width);
+            let replaced = span_at(cut.replaced);
+            if span != first || replaced == first {
+                break (ellipsis, cut);
             }
-            EllipsisAt::Start => {
-                self.pending_hold = None;
-                (
-                    range.start,
-                    self.measures
-                        .widths
-                        .first_fitting(range.start, visible, room),
-                )
-            }
-            EllipsisAt::Middle => {
-                // The end takes up to half the room and the start the rest,
-                // as Android cuts a middle ellipsis.
-                self.pending_hold = None;
-                let tail = self
-                    .measures
-                    .widths
-                    .first_fitting(range.start, visible, room / 2.0);
-                let used = self.measures.widths.width(tail, visible);
-                (
-                    self.measures
-                        .widths
-                        .last_fitting(range.start, tail, 0.0, room - used),
-                    tail,
-                )
-            }
+            self.glyphs.truncate(glyphs);
+            span = replaced;
         };
+        let EllipsisCut { head, tail, .. } = cut;
+        let visible = line.visible;
         set_cluster(&mut self.glyphs.glyphs_mut()[ellipsis.glyphs.clone()], head);
         ellipsis.text = head..head;
-        self.collect_pieces(input, range.start..head, visible, layout);
+        self.collect_pieces(input, line.range.start..head, visible, layout);
         self.pieces.push(ellipsis);
         if tail < line.drawn {
             self.collect_pieces(input, tail..line.drawn, visible, layout);
         }
         true
+    }
+
+    // The cut of a line whose ellipsis is `width` wide and shows where `at`
+    // says. The widths that keep the layout narrow to those that keep the cut
+    // of an end ellipsis.
+    fn ellipsis_cut(
+        &mut self,
+        text: &str,
+        at: EllipsisAt,
+        line: &LineText,
+        width: f32,
+    ) -> EllipsisCut {
+        let (start, visible) = (line.range.start, line.visible);
+        let widths = &self.measures.widths;
+        let room = (line.width - line.indent - width).max(0.0);
+        match at {
+            EllipsisAt::End => {
+                let edge = width + line.indent;
+                let cut = widths.last_fitting(start, visible, edge, line.width);
+                if let Some(hold) = self.pending_hold.as_mut() {
+                    let kept = end_ellipsis_hold(widths, text, line, cut, edge);
+                    hold.narrow(kept.min, kept.max);
+                }
+                EllipsisCut {
+                    head: visible_end(text, start, cut),
+                    replaced: cut,
+                    tail: line.range.end,
+                }
+            }
+            EllipsisAt::Start => {
+                self.pending_hold = None;
+                EllipsisCut {
+                    head: start,
+                    replaced: start,
+                    tail: widths.first_fitting(start, visible, room),
+                }
+            }
+            EllipsisAt::Middle => {
+                // The end takes up to half the room and the start the rest,
+                // as Android cuts a middle ellipsis.
+                self.pending_hold = None;
+                let tail = widths.first_fitting(start, visible, room / 2.0);
+                let used = widths.width(tail, visible);
+                let head = widths.last_fitting(start, tail, 0.0, room - used);
+                EllipsisCut {
+                    head,
+                    replaced: head,
+                    tail,
+                }
+            }
+        }
     }
 
     // The ellipsis in the typeface that `span` resolves it to, at `level`.

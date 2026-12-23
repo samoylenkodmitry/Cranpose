@@ -13,6 +13,15 @@ pub(crate) enum EllipsisAt {
     End,
 }
 
+// What an ellipsis leaves of its line: the text before `head` and the text
+// from `tail`. The text it replaces starts at `replaced`, past the spaces that
+// would show between `head` and the ellipsis.
+pub(crate) struct EllipsisCut {
+    pub(crate) head: usize,
+    pub(crate) replaced: usize,
+    pub(crate) tail: usize,
+}
+
 pub(crate) const ELLIPSIS: &str = "\u{2026}";
 
 // Where the last line, or a line on its own, shows an ellipsis: a start or
