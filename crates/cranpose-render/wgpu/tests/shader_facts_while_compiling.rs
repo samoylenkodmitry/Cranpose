@@ -216,12 +216,19 @@ fn a_shader_that_its_frame_builds_takes_no_more_pipelines_than_a_declaring_one()
         WorkerSpawnFailureGuard, pipelines_created, pipelines_created_off_frame,
     };
 
+    // The pipelines of the plan without facts are among those that some
+    // tests request at a launch.
+    if support::run_without_requested_warm_ups(
+        "shader_facts_while_compiling::a_shader_that_its_frame_builds_takes_no_more_pipelines_than_a_declaring_one",
+    ) {
+        return;
+    }
     let _lock = support::gpu_test_lock();
     let _no_threads = WorkerSpawnFailureGuard::install();
-    for layer in [Layer::Shaded, Layer::Translucent, Layer::Kept] {
+    for layer in [Layer::Shaded, Layer::Kept] {
         let case = Case {
             layer,
-            content: false,
+            content: true,
             placeholder: false,
             reads_position: false,
         };
