@@ -17,7 +17,8 @@ use ndk::native_window::NativeWindow;
 use super::{
     configuration::{read_android_configuration, refresh_android_configuration},
     frame_driver::{
-        AndroidFrameDriver, duration_until_frame_deadline, duration_until_ns, vsync_period_ns,
+        AndroidFrameDriver, duration_until_frame_deadline, duration_until_ns, pacer_wake_timeout,
+        vsync_period_ns,
     },
     host_window_requests::{
         PendingHostWindowSizeRequest, confirm_android_host_window_request,
@@ -158,23 +159,13 @@ fn wait_for_pending_frame(
     if starts_now {
         return Some(Duration::ZERO);
     }
-    let fallback_timeout = if driver.request_vsync() {
-        None
-    } else {
-        let now = super::frame_telemetry::monotonic_nanos();
-        Some(duration_until_ns(
-            now,
-            driver
-                .fallback_frame_timestamp(now)
-                .saturating_add(vsync_period_ns()),
-        ))
-    };
+    let vsync_timeout = driver.request_vsync(pacer);
     let pacer_timeout = (has_update && !slot_open)
         .then(|| pacer_wake_timeout(pacer))
         .flatten();
     let wait = earliest_android_poll_timeout(
         earliest_android_poll_timeout(pacer_timeout, idle_timeout),
-        fallback_timeout,
+        vsync_timeout,
     );
     match shell {
         Some(shell) => prefetch_while_waiting(shell, wait, slot_open),
@@ -765,15 +756,6 @@ fn frame_pacing(level: Option<crate::frame_pacer::Level>) -> super::frame_teleme
         Some(crate::frame_pacer::Level::Buffered) => FramePacing::Buffered,
         Some(crate::frame_pacer::Level::Unpaced) => FramePacing::Unpaced,
     }
-}
-
-// How long a frame waits for a start that is not on the vsync; `None` when the
-// vsync callback is the wake.
-fn pacer_wake_timeout(pacer: &FramePacer) -> Option<Duration> {
-    let now_ns = super::frame_telemetry::monotonic_nanos();
-    pacer
-        .wake_ns(now_ns, super::vsync::last_vsync_ns(), vsync_period_ns())
-        .map(|wake_ns| duration_until_ns(now_ns, wake_ns))
 }
 
 fn android_frame_latency(requested: Option<&str>) -> u32 {
@@ -1599,7 +1581,7 @@ pub fn run(
                     finish_initial_present(
                         present_result,
                         &mut frame_start_mode,
-                        &android_frame_driver,
+                        (&android_frame_driver, &frame_pacer),
                         shell,
                     );
                 } else {

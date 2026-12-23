@@ -719,10 +719,29 @@ fn the_frame_clock_of_early_frames_ticks_as_their_slot_opens() {
         "the callback of a vsync that has ticked does not tick again"
     );
     assert_eq!(
-        pacer.early_tick(vsync + 5 * VSYNC, Some(vsync), vsync, VSYNC),
+        pacer.early_tick(vsync + 7 * VSYNC, Some(vsync), vsync, VSYNC),
         None,
         "after a rest the callback ticks first"
     );
+}
+
+#[test]
+fn early_frames_ask_for_the_callback_of_every_fifth_vsync() {
+    let mut pacer = shallow();
+    assert!(!pacer.foresees_vsync(SETTLED + VSYNC / 2, SETTLED, VSYNC));
+
+    let vsync = one_queued_run(&mut pacer, SETTLED + VSYNC, 60, -10_900_000);
+    let sooner = VSYNC * EARLY_START_TENTHS / 10;
+    let mut ticked = vsync;
+    for refresh in 1..=5 {
+        let slot = vsync + refresh * VSYNC;
+        let due = pacer.early_tick(slot - sooner, Some(ticked), vsync, VSYNC);
+        assert_eq!(due, Some(EarlyTick::Due(slot)));
+        ticked = slot;
+        let asks = !pacer.foresees_vsync(slot - sooner + 100_000, vsync, VSYNC);
+        assert_eq!(asks, refresh == 5, "after the frame {refresh} vsyncs on");
+    }
+    assert!(!pacer.foresees_vsync(vsync, 0, VSYNC), "no vsync is known");
 }
 
 // The feed at tier 12 on the Mate 20 X.

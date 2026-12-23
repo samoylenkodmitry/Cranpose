@@ -124,6 +124,11 @@ const ROOM_WINDOW: usize = 30;
 /// missed vsync; the gauntlet at tier 12 kept 4.5-9.2 ms at two.
 const SHALLOW_ROOM_NS: i64 = 3_000_000;
 
+/// Vsyncs that frames of [`Level::Early`] start before without a callback in
+/// between: the last one tells the time of the next. A callback for each would
+/// only wake the loop a second time in every refresh.
+const FORESEEN_VSYNCS: i64 = 4;
+
 /// How long before its vsync a frame of [`Level::Early`] starts, in tenths of
 /// a period.
 const EARLY_START_TENTHS: i64 = 3;
@@ -629,13 +634,23 @@ impl FramePacer {
         let head_start_ns = self.head_start_ns(vsync_period_ns);
         let slot_ns = self
             .slot_ns(now_ns, vsync_ns, vsync_period_ns)
-            .filter(|slot_ns| head_start_ns > 0 && slot_ns - vsync_ns <= 2 * vsync_period_ns)?;
+            .filter(|slot_ns| {
+                head_start_ns > 0 && slot_ns - vsync_ns <= (FORESEEN_VSYNCS + 2) * vsync_period_ns
+            })?;
         let ticked = last_tick_ns.is_some_and(|last| slot_ns - last <= SLOT_TOLERANCE_NS);
         Some(if ticked {
             EarlyTick::At(slot_ns + vsync_period_ns - head_start_ns)
         } else {
             EarlyTick::Due(slot_ns)
         })
+    }
+
+    /// Whether the loop can do without the callback of the next vsync, because
+    /// frames start before it and the last one is recent enough to tell it.
+    pub(crate) fn foresees_vsync(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> bool {
+        vsync_ns > 0
+            && self.head_start_ns(vsync_period_ns) > 0
+            && now_ns - vsync_ns < FORESEEN_VSYNCS * vsync_period_ns
     }
 
     /// The current slot's vsync, unless no vsync is known.

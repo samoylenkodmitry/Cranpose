@@ -106,17 +106,34 @@ impl AndroidFrameDriver {
         self.next_deadline.get().map(duration_until_frame_deadline)
     }
 
-    pub(super) fn request_vsync(&self) -> bool {
+    // Asks for a wake at the next vsync. Returns how long the loop waits at
+    // most, where no callback wakes it.
+    pub(super) fn request_vsync(&self, pacer: &FramePacer) -> Option<Duration> {
+        let now_ns = super::frame_telemetry::monotonic_nanos();
+        if self.vsync_available.get()
+            && pacer.foresees_vsync(now_ns, super::vsync::last_vsync_ns(), vsync_period_ns())
+        {
+            return pacer_wake_timeout(pacer);
+        }
         let available = super::vsync::request_wake_at_next_vsync();
         self.vsync_available.set(available);
-        available
+        (!available).then(|| {
+            let next_ns = self
+                .fallback_frame_timestamp(now_ns)
+                .saturating_add(vsync_period_ns());
+            duration_until_ns(now_ns, next_ns)
+        })
     }
 
     // Whether the app waits for a tick of the frame clock.
-    pub(super) fn schedule_frame(&self, shell: &AppShell<WgpuRenderer>) -> bool {
+    pub(super) fn schedule_frame(
+        &self,
+        shell: &AppShell<WgpuRenderer>,
+        pacer: &FramePacer,
+    ) -> bool {
         let schedule = shell.schedule_platform_frame(self);
         if schedule.needs_frame {
-            self.request_vsync();
+            self.request_vsync(pacer);
         } else if shell.needs_update_without_frame() {
             self.clear_wake();
             self.request_frame();
@@ -142,7 +159,7 @@ impl AndroidFrameDriver {
         pacer: &FramePacer,
         mode: FrameStartMode,
     ) -> Option<Duration> {
-        let tick_wanted = shell.is_some_and(|shell| self.schedule_frame(shell));
+        let tick_wanted = shell.is_some_and(|shell| self.schedule_frame(shell, pacer));
         if shell.is_none() {
             self.clear_wake();
         }
@@ -162,7 +179,7 @@ impl AndroidFrameDriver {
         })
     }
 
-    pub(super) fn fallback_frame_timestamp(&self, now_ns: i64) -> i64 {
+    fn fallback_frame_timestamp(&self, now_ns: i64) -> i64 {
         let period = vsync_period_ns();
         let elapsed = now_ns.saturating_sub(self.clock_anchor.0).max(0);
         self.clock_anchor
@@ -200,7 +217,7 @@ impl AndroidFrameDriver {
         if let Some(instant) = instant {
             self.last_frame_timestamp.set(Some(timestamp));
             shell.dispatch_frame_at(instant);
-            self.schedule_frame(shell);
+            self.schedule_frame(shell, pacer);
         }
     }
 }
@@ -232,6 +249,15 @@ pub(super) fn duration_until_frame_deadline(deadline: Instant) -> Duration {
     deadline
         .checked_duration_since(Instant::now())
         .unwrap_or(Duration::ZERO)
+}
+
+// How long a frame waits for a start that is not on the vsync; `None` when the
+// vsync callback is the wake.
+pub(super) fn pacer_wake_timeout(pacer: &FramePacer) -> Option<Duration> {
+    let now_ns = super::frame_telemetry::monotonic_nanos();
+    pacer
+        .wake_ns(now_ns, super::vsync::last_vsync_ns(), vsync_period_ns())
+        .map(|wake_ns| duration_until_ns(now_ns, wake_ns))
 }
 
 pub(super) fn duration_until_ns(now_ns: i64, at_ns: i64) -> Duration {

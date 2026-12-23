@@ -141,12 +141,15 @@ pub(super) fn update_shell_frame(
 pub(super) fn finish_initial_present(
     result: AndroidPresentResult,
     mode: &mut FrameStartMode,
-    driver: &super::frame_driver::AndroidFrameDriver,
+    (driver, pacer): (
+        &super::frame_driver::AndroidFrameDriver,
+        &crate::frame_pacer::FramePacer,
+    ),
     shell: &AppShell<WgpuRenderer>,
 ) {
     if result == AndroidPresentResult::Presented && *mode == FrameStartMode::Initial {
         *mode = FrameStartMode::Regular;
-        driver.schedule_frame(shell);
+        driver.schedule_frame(shell, pacer);
     }
 }
 
