@@ -254,6 +254,9 @@ where
         self.run_layout_phase_in_context();
         stages.reached();
         let recomposed = composed.recomposed || self.run_post_layout_recomposition();
+        // What the layout wrote reaches the draws that read it in this frame,
+        // and nothing here lays out again.
+        self.app.composition.runtime().run_waiting_ui_tasks();
         stages.reached();
         LaidOut { recomposed }
     }

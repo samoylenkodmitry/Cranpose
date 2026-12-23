@@ -38,7 +38,7 @@ pub(crate) fn lazy_scroll_semantics(
         let range = cranpose_foundation::ScrollAxisRange::new(value, max_value, reverse_scrolling)
             .with_content_padding(content_padding.0, content_padding.1)
             .with_bring_into_view_spec(spec);
-        let count = state.total_items_count();
+        let count = state.total_items_count_non_reactive();
         config.collection = Some(cranpose_foundation::CollectionInfo {
             rows: if axis.is_vertical() { count } else { 1 },
             columns: if axis.is_vertical() { 1 } else { count },
@@ -85,7 +85,7 @@ fn settle_reader_scroll(state: &LazyListState, policy: &LazySettlePolicy, delta:
     let first = state.first_visible_item_index_non_reactive() as f32;
     let reached =
         (first * size + state.first_visible_item_scroll_offset_non_reactive() + delta).max(0.0);
-    let last = state.total_items_count().saturating_sub(1) as f32;
+    let last = state.total_items_count_non_reactive().saturating_sub(1) as f32;
     // Half a pixel short of an item's start counts as reaching it.
     let items = reached / size;
     let tolerance = 0.5 / size;
@@ -107,7 +107,7 @@ fn settle_reader_scroll(state: &LazyListState, policy: &LazySettlePolicy, delta:
 /// asked for it. A list with no rows, or an index past the last row, takes
 /// nothing and says so.
 fn jump_to_row(state: &LazyListState, index: usize) -> bool {
-    if index >= state.total_items_count() {
+    if index >= state.total_items_count_non_reactive() {
         return false;
     }
     state.scroll_to_item(index, 0.0);

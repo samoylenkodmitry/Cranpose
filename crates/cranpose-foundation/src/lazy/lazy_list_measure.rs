@@ -12,8 +12,9 @@ use super::{
     bounds_adjuster::BoundsAdjuster,
     diagnostics,
     item_measurer::{ItemMeasurePass, ItemMeasurer},
+    lazy_list_layout_info::LazyListLayoutInfo,
     lazy_list_measured_item::{LazyListMeasureResult, LazyListMeasuredItem},
-    lazy_list_state::{LazyListLayoutInfo, LazyListMeasureStateSnapshot, LazyListState},
+    lazy_list_state::{LazyListMeasureStateSnapshot, LazyListState},
     scroll_position_resolver::ScrollPositionResolver,
     viewport::ViewportHandler,
 };

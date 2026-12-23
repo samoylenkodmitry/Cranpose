@@ -7,7 +7,7 @@ use std::{any::Any, fmt, rc::Rc};
 use cranpose_core::NodeId;
 use smallvec::SmallVec;
 
-use super::lazy_list_state::LazyListItemInfo;
+use super::lazy_list_layout_info::LazyListItemInfo;
 
 /// Inline capacity for node_ids and child_offsets.
 /// Most lazy list items have 1-2 root nodes, so 4 avoids heap allocation

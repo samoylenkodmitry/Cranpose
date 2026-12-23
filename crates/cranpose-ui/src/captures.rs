@@ -8,10 +8,7 @@
 
 use std::any::Any;
 
-use cranpose_foundation::{lazy::LazyListState, text::TextFieldState};
 use cranpose_ui_graphics::{Color, CornerRadii, Dp, Point, Rect, RoundedCornerShape, Size, Sp};
-
-use crate::{PagerState, ScrollState, widgets::wear::WearScalingListState};
 
 /// A captured variable.
 pub struct Captured<'a, T>(pub &'a T);
@@ -34,14 +31,15 @@ impl<T: Copy + PartialEq + 'static> Compared for Captured<'_, T> {
 }
 
 /// A copy of a captured value. It equals another one when a closure with
-/// either value draws the same.
+/// either value draws the same. A handle to a state equals itself whatever
+/// the state holds: a draw observes the states that it reads.
 pub struct Kept<T>(T);
 
 impl<T: PartialEq + 'static> PartialEq for Kept<T> {
     fn eq(&self, other: &Self) -> bool {
         match (float_bits(&self.0), float_bits(&other.0)) {
             (Some(bits), Some(others)) => bits == others,
-            _ => !reads_unobserved(&self.0) && self.0 == other.0,
+            _ => self.0 == other.0,
         }
     }
 }
@@ -85,18 +83,6 @@ fn float_bits<T: Any>(value: &T) -> Option<[u64; 4]> {
         radii.bottom_right,
         radii.bottom_left,
     ])
-}
-
-// Whether `value` is a handle to content that a draw reads and no one
-// observes, such as the extent of a scroller. Two equal handles hold the same
-// content, and that content may have changed since the last draw.
-fn reads_unobserved<T: Any>(value: &T) -> bool {
-    let value: &dyn Any = value;
-    value.is::<ScrollState>()
-        || value.is::<LazyListState>()
-        || value.is::<PagerState>()
-        || value.is::<TextFieldState>()
-        || value.is::<WearScalingListState>()
 }
 
 /// Stands for a captured value that cannot be compared. It differs from
