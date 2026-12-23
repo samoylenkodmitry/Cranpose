@@ -129,6 +129,71 @@ class NativeGestureMotionTests: ReferenceUITests {
         app.terminate()
     }
 
+    // A tap shows the dialog, a finger holds its Cancel, and the lift closes it.
+    func testAlertPress() throws { try dialog("alert", value: "1") }
+    func testConfirmationPress() throws { try dialog("confirmation", value: "3") }
+
+    private func dialog(_ component: String, value: String) throws {
+        for scheme in ["light", "dark"] {
+            let app = launch(component, value: value, scheme: scheme, backdrop: "checkerboard")
+            try press(201, 451, for: 0.06)
+            capture("\(component)-open-\(scheme)", app: app)
+            let button = app.buttons[component == "alert" ? "Cancel" : "Delete"].firstMatch.frame
+            print("SLIDE \(component) button \(button)")
+            try press(button.midX, button.midY, for: 0.8)
+            app.terminate()
+        }
+    }
+
+    func testContextMenuFromPreview() throws {
+        let app = launch("context-menu", value: "3")
+        try press(201, 451, for: 1.2)
+        try press(40, 780, for: 0.05)
+        app.terminate()
+    }
+
+    func testPopUpMenu() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("pop-up", value: "3", scheme: scheme, backdrop: "checkerboard")
+            try press(201, 451, for: 0.06)
+            capture("pop-up-open-\(scheme)", app: app)
+            try press(201, 520, for: 0.6)
+            capture("pop-up-chosen-\(scheme)", app: app)
+            app.terminate()
+        }
+    }
+
+    func testTextFieldFocus() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("text-field", value: "1", scheme: scheme)
+            try press(201, 451, for: 0.06, settle: 2)
+            capture("text-field-focused-\(scheme)", app: app)
+            app.terminate()
+        }
+    }
+
+    func testStepperPress() throws {
+        let app = launch("stepper", value: "0.5")
+        try press(224, 451, for: 0.8, settle: 1)
+        try press(224, 451, for: 0.06, settle: 1)
+        app.terminate()
+    }
+
+    func testControlGroupPress() throws {
+        let app = launch("control-group", backdrop: "checkerboard")
+        try press(126, 451, for: 0.8, settle: 1)
+        try press(276, 451, for: 0.06, settle: 1)
+        app.terminate()
+    }
+
+    func testUnavailableSymbol() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("unavailable", value: "1", scheme: scheme, recording: false)
+            capture("unavailable-symbol-\(scheme)", app: app)
+            app.terminate()
+        }
+    }
+
     func testPopover() throws {
         for scheme in ["light", "dark"] {
             let app = launch("popover", scheme: scheme, backdrop: "checkerboard")

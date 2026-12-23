@@ -125,13 +125,15 @@ fn ReferenceContentRow(separator: bool) {
 }
 
 // A list row with Flag and a destructive Delete at its trailing edge and Pin
-// at its leading edge, as the native fixture shows them.
+// at its leading edge, as the native fixture shows them. The fixture lets a swipe
+// across the row run Delete under the value 1 alone.
 #[composable]
-pub(super) fn ReferenceSwipeActions() {
+pub(super) fn ReferenceSwipeActions(full_swipe: bool) {
     let colors = liquid_colors();
     LiquidSwipeActions(
         Modifier::empty().width(300.0).height(44.0),
         move |scope| {
+            scope.allows_full_swipe(full_swipe);
             scope.trailing("Delete", colors.destructive, || {});
             scope.trailing("Flag", colors.warning, || {});
             scope.leading("Pin", colors.accent, || {});
