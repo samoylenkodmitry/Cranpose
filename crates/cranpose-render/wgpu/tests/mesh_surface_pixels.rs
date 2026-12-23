@@ -913,10 +913,10 @@ fn shade(surface: ShadedSurface) -> vec4<f32> {
 fn shaded_of(source: &'static OnceLock<Arc<str>>, text: &str) -> Material {
     let mut params = [0.0; Shaded::PARAMS];
     params[0] = 1.0;
-    Material::Shaded(Shaded {
-        shader: Arc::clone(source.get_or_init(|| Arc::from(text))),
+    Material::Shaded(Shaded::new(
+        Arc::clone(source.get_or_init(|| Arc::from(text))),
         params,
-    })
+    ))
 }
 
 /// A lit red ball in front of a far wall with blue content that `wall`
@@ -993,10 +993,10 @@ fn EyeScene() {
         .transform_point(camera().eye());
     let mut params = [0.0; Shaded::PARAMS];
     params[1..4].copy_from_slice(&eye.to_array());
-    ShadedScene(Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(EYE_WGSL))),
+    ShadedScene(Material::Shaded(Shaded::new(
+        Arc::clone(SHADER.get_or_init(|| Arc::from(EYE_WGSL))),
         params,
-    }));
+    )));
 }
 
 #[test]
@@ -1034,10 +1034,10 @@ fn shade(surface: ShadedSurface) -> vec4<f32> {
 fn glow_of(source: &'static OnceLock<Arc<str>>, text: &str, color: [f32; 3]) -> Material {
     let mut params = [0.0; Shaded::PARAMS];
     params[..3].copy_from_slice(&color);
-    Material::ShadedGlow(Shaded {
-        shader: Arc::clone(source.get_or_init(|| Arc::from(text))),
+    Material::ShadedGlow(Shaded::new(
+        Arc::clone(source.get_or_init(|| Arc::from(text))),
         params,
-    })
+    ))
 }
 
 // The middle of the two glowing walls of `CrossedGlowScene`, and their
@@ -1178,10 +1178,10 @@ const VOLUME_SIDE: f32 = 300.0;
 fn volume_of(source: &'static OnceLock<Arc<str>>, text: &str) -> Material {
     let mut params = [0.0; Volume::PARAMS];
     params[0] = 1.0;
-    Material::Volume(Volume {
-        shader: Arc::clone(source.get_or_init(|| Arc::from(text))),
+    Material::Volume(Volume::new(
+        Arc::clone(source.get_or_init(|| Arc::from(text))),
         params,
-    })
+    ))
 }
 
 /// A ball drawn by a volume in a cube, with a green panel in front of the

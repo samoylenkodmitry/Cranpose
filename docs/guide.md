@@ -1961,7 +1961,7 @@ A surface's `material` sets how its content meets the light:
   curve bends that scene. The light's highlight and the content lie over it.
   Glass shows the surfaces behind it that are not glass. Each frame, it copies
   the pixels around it once. A scene without glass makes no copy.
-- `Material::Volume(Volume { shader, params })` draws what the app's WGSL
+- `Material::Volume(Volume::new(shader, params))` draws what the app's WGSL
   `volume` function finds inside the mesh. The function follows each ray from
   the camera. The surface shows what the function finds at the depth where it
   finds it. A ray-marched control that stands out of a wall is such a volume.
@@ -1996,7 +1996,7 @@ in the mesh's own coordinates:
 
 A shader that does not build logs a warning. Its volumes are left out.
 
-`Material::Shaded(Shaded { shader, params })` colours each point of the
+`Material::Shaded(Shaded::new(shader, params))` colours each point of the
 surface with the app's WGSL `shade` function. The function takes the content at
 that point, the light and the eye. A shader can add a reflection or a normal of
 its own. The surface casts and takes shadows as a lit one does. It draws as
@@ -2029,7 +2029,7 @@ fn shade(surface: ShadedSurface) -> vec4<f32> {
 `shaded_param(i)` reads `params[i]`. The controls in the desktop demo's Room
 tab use a shaded material to mirror the studio lights of the controls tab.
 
-`Material::ShadedGlow(Shaded { shader, params })` colours each point with the
+`Material::ShadedGlow(Shaded::new(shader, params))` colours each point with the
 app's `shade` function as `Material::Shaded` does. It adds that colour to what
 lies behind it as `Material::Glow` does. The alpha that `shade` returns is not
 used. The surface hides nothing and writes no depth, so such surfaces need no

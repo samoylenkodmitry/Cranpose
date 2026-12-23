@@ -88,10 +88,10 @@ fn soft_light() -> Light {
 fn SceneSurfaces(case: Case, stage: Size, plane: Arc<Mesh>, sphere: Arc<Mesh>) {
     let wall_mesh = Arc::clone(&plane);
     let wall_mat = if case.shaded {
-        Material::Shaded(Shaded {
-            shader: Arc::from(STRESS_SHADED_WGSL),
-            params: [0.0; Shaded::PARAMS],
-        })
+        Material::Shaded(Shaded::new(
+            Arc::from(STRESS_SHADED_WGSL),
+            [0.0; Shaded::PARAMS],
+        ))
     } else {
         Material::Lit
     };

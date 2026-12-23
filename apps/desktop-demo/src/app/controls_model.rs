@@ -475,13 +475,13 @@ fn part_material() -> Material {
             for (row, values) in tab_view_turn().iter().zip(params[4..13].chunks_mut(3)) {
                 values.copy_from_slice(row);
             }
-            Material::Shaded(Shaded {
-                shader: Arc::from(format!(
+            Material::Shaded(Shaded::new(
+                Arc::from(format!(
                     "{SHADING_WGSL}{}",
                     cranpose_ui::include_wgsl!("controls_part.wgsl")
                 )),
                 params,
-            })
+            ))
         })
         .clone()
 }

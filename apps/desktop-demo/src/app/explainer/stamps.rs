@@ -262,10 +262,10 @@ fn marigold(size: Size) -> Material {
     static SHADER: OnceLock<Arc<str>> = OnceLock::new();
     let mut params = [0.0; Shaded::PARAMS];
     params[..2].copy_from_slice(&[size.width, size.height]);
-    Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(MARIGOLD_WGSL))),
+    Material::Shaded(Shaded::new(
+        Arc::clone(SHADER.get_or_init(|| Arc::from(MARIGOLD_WGSL))),
         params,
-    })
+    ))
 }
 
 // The sheet's paper round the block of stamps, with the title on its top

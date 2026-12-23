@@ -530,8 +530,8 @@ fn cotton(
         f32::from(u8::from(rtl)),
         1.0,
     ]);
-    Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(COTTON_WGSL))),
+    Material::Shaded(Shaded::new(
+        Arc::clone(SHADER.get_or_init(|| Arc::from(COTTON_WGSL))),
         params,
-    })
+    ))
 }

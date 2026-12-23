@@ -42,8 +42,8 @@ fn plaster(size: Size, u: f32) -> Material {
     params[..3].copy_from_slice(&[size.width, size.height, u]);
     params[4..7].copy_from_slice(&WALL_TOP);
     params[8..11].copy_from_slice(&WALL_BOTTOM);
-    Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(PLASTER_WGSL))),
+    Material::Shaded(Shaded::new(
+        Arc::clone(SHADER.get_or_init(|| Arc::from(PLASTER_WGSL))),
         params,
-    })
+    ))
 }

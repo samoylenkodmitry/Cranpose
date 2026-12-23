@@ -123,10 +123,7 @@ impl Sight {
             Mood::Dark => 2.0,
         };
         params[18] = self.level.journey.power();
-        Material::Shaded(Shaded {
-            shader: shader(),
-            params,
-        })
+        Material::Shaded(Shaded::new(shader(), params))
     }
 }
 
