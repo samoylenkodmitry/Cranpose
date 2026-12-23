@@ -106,6 +106,74 @@ fn position(list: LazyListState) -> (usize, f32) {
     )
 }
 
+// A release of `UIScrollView` recorded in the iOS Simulator
+// (`ios_fling_measurement.rs`): its velocity in points a second, how far the
+// content went on, and the milliseconds from the release to its last move. The
+// recording's clock starts a frame after the release: its first sample, at
+// 0.29 ms, stands the 8 points on that the velocity covers in 16.7 ms.
+const IOS_VELOCITY: f32 = 480.834;
+const IOS_DISTANCE: f32 = 235.33;
+const IOS_MILLIS: f32 = 1_916.913 + 16.667;
+
+// A finger that drags the content up at `IOS_VELOCITY` and lets go. Returns
+// where the content stands then.
+fn release_at_the_recorded_velocity(robot: &mut Robot, scroll: ScrollState) -> f32 {
+    const SAMPLE_NANOS: u64 = 8_000_000;
+    robot.mouse_move(100.0, 380.0);
+    robot.mouse_down();
+    for sample in 1..=40_u8 {
+        robot.advance_time(SAMPLE_NANOS);
+        let moved = IOS_VELOCITY * 0.008 * f32::from(sample);
+        robot.mouse_move(100.0, 380.0 - moved);
+    }
+    robot.mouse_up();
+    scroll.value()
+}
+
+#[test]
+fn a_fling_stops_where_and_when_a_recorded_ios_one_did_and_asks_for_no_more_frames() {
+    let (mut robot, scroll) = scrolling_column(40);
+    let released = release_at_the_recorded_velocity(&mut robot, scroll);
+
+    let mut frames = 0_u16;
+    while scroll.is_scroll_in_progress() {
+        robot.advance_time(FRAME_NANOS);
+        frames += 1;
+        assert!(frames < 1_000, "the fling never stops");
+    }
+    let distance = scroll.value() - released;
+    assert!(
+        (distance - IOS_DISTANCE).abs() < 0.5,
+        "the content went on by {distance} points, on iOS by {IOS_DISTANCE}"
+    );
+    let frame_millis = FRAME_NANOS as f32 / 1e6;
+    let millis = f32::from(frames) * frame_millis;
+    assert!(
+        (millis - IOS_MILLIS).abs() < 2.0 * frame_millis,
+        "the content stopped after {millis} ms, on iOS after {IOS_MILLIS}"
+    );
+    robot.wait_for_idle();
+    let schedule = robot.shell_mut().frame_schedule();
+    assert!(
+        !schedule.needs_frame && !schedule.needs_update,
+        "a column at rest asks for no frame: {schedule:?}"
+    );
+}
+
+#[test]
+fn a_late_frame_shows_a_fling_where_it_would_have_stopped() {
+    let (mut robot, scroll) = scrolling_column(40);
+    let released = release_at_the_recorded_velocity(&mut robot, scroll);
+    robot.advance_time(FRAME_NANOS);
+    robot.advance_time(10_000_000_000);
+    let distance = scroll.value() - released;
+    assert!(
+        (distance - IOS_DISTANCE).abs() < 0.5,
+        "after a late frame the content stands {distance} points on, on iOS {IOS_DISTANCE}"
+    );
+    assert!(!scroll.is_scroll_in_progress(), "the late frame ends it");
+}
+
 #[test]
 fn a_drag_and_its_fling_keep_the_scroll_in_progress_until_the_column_stops() {
     let (mut robot, scroll) = scrolling_column(40);

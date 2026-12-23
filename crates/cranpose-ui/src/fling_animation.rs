@@ -104,7 +104,6 @@ struct FlingAnimationState {
     // The run's frame callback keeps a handle to it: a stop during the
     // callback's scroll ends the run.
     is_running: Rc<Cell<bool>>,
-    total_delta: Cell<f32>,
 }
 
 impl FlingAnimationState {
@@ -130,20 +129,11 @@ impl FlingAnimationState {
         let last = self.last_value.get();
         let delta = new_value - last;
         self.last_value.set(new_value);
-        self.total_delta.set(self.total_delta.get() + delta);
 
-        let duration_nanos = self
-            .decay_spec
-            .get_duration_nanos(self.initial_value, self.initial_velocity);
-
-        let current_velocity = self.decay_spec.get_velocity_from_nanos(
-            play_time_nanos,
-            self.initial_value,
-            self.initial_velocity,
-        );
-
-        let is_finished = play_time_nanos >= duration_nanos
-            || current_velocity.abs() < self.decay_spec.abs_velocity_threshold();
+        let is_finished = play_time_nanos
+            >= self
+                .decay_spec
+                .get_duration_nanos(self.initial_value, self.initial_velocity);
 
         if is_finished {
             self.is_running.set(false);
@@ -199,7 +189,6 @@ impl FlingAnimation {
             decay_spec,
             registration: None,
             is_running: Rc::new(Cell::new(true)),
-            total_delta: Cell::new(0.0),
         };
 
         *self.state.borrow_mut() = Some(anim_state);
