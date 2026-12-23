@@ -11,7 +11,7 @@ use cranpose_ui::{
     Modifier,
     widgets::{Box, BoxSpec, Column, ColumnSpec},
 };
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, RoundedCornerShape};
 
 use crate::reader::{Robot, boxes, is_about, lines, liquid_screen, tap};
 
@@ -108,4 +108,33 @@ fn separators_run_between_the_margins_of_each_list() {
             assert_approx_eq(line.x + line.width, right, EXACT, &case);
         }
     }
+}
+
+#[test]
+fn a_section_is_a_flat_card_that_cuts_its_rows_at_its_corners() {
+    let (mut robot, _) = rows(400.0, 20.0, true);
+    let cards = boxes(&mut robot, |node| {
+        let shape = node.node_data.modifier_slices().clip_shape();
+        shape
+            .map(|shape| (node.rect, shape))
+            .into_iter()
+            .collect::<Vec<_>>()
+    });
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 400.0,
+        height: 156.0,
+    };
+    assert_eq!(cards, [(whole, RoundedCornerShape::uniform(26.0))]);
+    let glass = boxes(&mut robot, |node| {
+        let slices = node.node_data.modifier_slices();
+        let layer = slices.graphics_layer();
+        layer
+            .filter(|layer| layer.backdrop_effect.is_some())
+            .map(|_| node.rect)
+            .into_iter()
+            .collect()
+    });
+    assert_eq!(glass, [], "a section reads nothing behind it");
 }
