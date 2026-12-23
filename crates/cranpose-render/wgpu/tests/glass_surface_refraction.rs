@@ -260,7 +260,7 @@ fn assert_native_spectral_profile(
                 vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0, 0.0);
             let field = EdgeLensRay(scene, vec2<f32>(0.0), size, measured.x, 112.24138, 1.0, 1.0, vec2<f32>(0.0), measured.yz, 0.0);
             let spectrum = edge_spectrum(field.lens_refraction, 4.09435, 1.0);
-            let dispersed = sample_chromatic_edge_lens(region_map(), input.uv, size, field, spectrum);
+            let dispersed = sample_chromatic_edge_lens(map_of(region_extent()), input.uv, size, field, spectrum);
             let source_color = textureSampleLevel(input_texture, input_sampler, input.uv, 0.0).rgb;
             let opacity = spectral_presence(spectrum, field.distance);
             return vec4<f32>(mix(source_color, dispersed, opacity), 1.0);

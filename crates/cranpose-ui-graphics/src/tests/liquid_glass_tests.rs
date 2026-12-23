@@ -183,6 +183,7 @@ fn edge_lens_stages_preserve_intermediate_images_and_final_support() {
         let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
         shader.set_float(GLASS_REFRACTION_MODE_UNIFORM, 2.0);
         shader.set_float(GLASS_ACTIVITY_UNIFORM, activity);
+        set_glass_optical_projection(&mut shader, (1.2, 1.2));
         shader.set_input_padding(30.0);
         shader.set_output_padding(8.0);
         shader.set_output_support(Some(support));
