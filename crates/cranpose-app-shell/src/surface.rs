@@ -324,8 +324,8 @@ impl<R: Renderer> RootSurface<R> {
     pub(crate) fn layout_tree_in_context(&mut self, app: &mut ShellApp) -> Option<&LayoutTree> {
         if self.layout_tree.is_none() {
             let root = self.root_node(app)?;
-            let mut applier = app.composition.applier_mut();
-            match cranpose_ui::build_layout_tree_from_applier(&mut applier, root) {
+            let applier = app.composition.applier_handle();
+            match cranpose_ui::build_layout_tree_from_applier(&applier, root) {
                 Ok(layout_tree) => {
                     self.layout_tree = layout_tree;
                 }
@@ -342,8 +342,8 @@ impl<R: Renderer> RootSurface<R> {
     /// semantics tree would have, found without building the tree.
     pub(crate) fn top_modal(&self, app: &mut ShellApp) -> Option<NodeId> {
         let root = self.root_node(app)?;
-        let mut applier = app.composition.applier_mut();
-        cranpose_ui::top_modal_from_applier(&mut applier, root).unwrap_or_else(|err| {
+        let applier = app.composition.applier_handle();
+        cranpose_ui::top_modal_from_applier(&applier, root).unwrap_or_else(|err| {
             log::debug!("failed to find the top modal under root #{root}: {err}");
             None
         })
@@ -373,16 +373,16 @@ impl<R: Renderer> RootSurface<R> {
             })
         };
         if self.semantics_tree.is_none() || self.semantics_moved || semantics_dirty {
-            let mut applier = app.composition.applier_mut();
+            let applier = app.composition.applier_handle();
             match cranpose_ui::update_semantics_tree_from_applier(
-                &mut applier,
+                &applier,
                 root,
                 &mut self.semantics_tree,
             ) {
                 Ok(()) => {
                     #[cfg(debug_assertions)]
                     crate::semantics_check::assert_matches_rebuild(
-                        &mut applier,
+                        &applier,
                         root,
                         self.semantics_tree.as_ref(),
                     );

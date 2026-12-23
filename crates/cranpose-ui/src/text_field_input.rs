@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use cranpose_foundation::text::{
     InputTransformation, TextFieldBuffer, TextFieldLineLimits, TextFieldState, TextRange,
     floor_grapheme_boundary,
@@ -5,11 +7,9 @@ use cranpose_foundation::text::{
 
 use crate::{
     key_event::{Key, KeyEvent},
-    text::{
-        AnnotatedString, ResolvedTextDirection, TextLayoutOptions, TextStyle,
-        get_offset_for_position, measure_text, resolve_text_direction, wrapped_line_ranges,
-    },
-    text_selection::{LineAffinity, caret_visual_line},
+    text::{AnnotatedString, ResolvedTextDirection, TextStyle, resolve_text_direction},
+    text_field_lines::FieldLines,
+    text_selection::LineAffinity,
     word_boundaries::{find_word_end, find_word_start},
 };
 
@@ -20,6 +20,20 @@ pub(crate) struct KeyInput<'a> {
     pub transformation: Option<&'a InputTransformation>,
     pub style: &'a TextStyle,
     pub wrap_width: Option<f32>,
+}
+
+impl KeyInput<'_> {
+    // The lines the caret moves by: the ones layout breaks `text` into, the
+    // upper one at a wrap, where the drawn caret is.
+    fn lines_of(&self, text: &str) -> FieldLines {
+        FieldLines::of(&AnnotatedString::from(text), self.style, self.wrap_width)
+    }
+
+    // The text of the line the caret is drawn on.
+    fn caret_line(&self, buffer: &TextFieldBuffer) -> Range<usize> {
+        let lines = self.lines_of(buffer.text());
+        lines.line_range(lines.line_at(buffer.selection().end, LineAffinity::Upstream))
+    }
 }
 
 pub(crate) fn handle_key_event_impl(
@@ -105,8 +119,7 @@ pub(crate) fn handle_key_event_impl(
                 });
             } else {
                 state.edit(|buffer| {
-                    let line =
-                        LaidOutLines::of(buffer.text(), input).line_at(buffer.selection().end);
+                    let line = input.caret_line(buffer);
                     buffer.place_cursor_before_char(if to_start { line.start } else { line.end });
                 });
             }
@@ -144,64 +157,6 @@ fn paragraph_is_rtl(text: &str, offset: usize, direction: crate::text::TextDirec
     resolve_text_direction(&text[start..end], Some(direction)) == ResolvedTextDirection::Rtl
 }
 
-/// A field's text as layout breaks it into lines: wrapped where the field
-/// wraps, else at its line breaks.
-struct LaidOutLines<'a> {
-    text: &'a str,
-    style: &'a TextStyle,
-    ranges: Vec<std::ops::Range<usize>>,
-}
-
-impl<'a> LaidOutLines<'a> {
-    fn of(text: &'a str, input: &KeyInput<'a>) -> Self {
-        let ranges = wrapped_line_ranges(
-            &AnnotatedString::from(text),
-            input.style,
-            TextLayoutOptions::default(),
-            input.wrap_width,
-        );
-        Self {
-            text,
-            style: input.style,
-            ranges,
-        }
-    }
-
-    /// The index of the line the caret at `offset` sits on: the upper line
-    /// at a wrap, where the drawn caret is.
-    fn index_at(&self, offset: usize) -> usize {
-        caret_visual_line(&self.ranges, offset, LineAffinity::Upstream).0
-    }
-
-    fn line_at(&self, offset: usize) -> std::ops::Range<usize> {
-        self.ranges
-            .get(self.index_at(offset))
-            .cloned()
-            .unwrap_or(0..self.text.len())
-    }
-
-    /// The caret's x after `offset` on its line.
-    fn x_at(&self, offset: usize) -> f32 {
-        let start = self.line_at(offset).start.min(offset);
-        measure_text(
-            &AnnotatedString::from(&self.text[start..offset]),
-            self.style,
-        )
-        .width
-    }
-
-    /// The character boundary on line `index` nearest `x`.
-    fn offset_at(&self, index: usize, x: f32) -> Option<usize> {
-        let range = self.ranges.get(index)?;
-        let line = &self.text[range.clone()];
-        let within = get_offset_for_position(&AnnotatedString::from(line), self.style, x, 0.0);
-        Some(floor_grapheme_boundary(
-            self.text,
-            range.start + within.min(line.len()),
-        ))
-    }
-}
-
 #[derive(Clone, Copy)]
 enum LineStep {
     Up,
@@ -214,28 +169,29 @@ enum LineStep {
 /// start or end of the text.
 fn move_line(state: &TextFieldState, extend_selection: bool, step: LineStep, input: &KeyInput<'_>) {
     state.edit(|buffer| {
-        let lines = LaidOutLines::of(buffer.text(), input);
+        let lines = input.lines_of(buffer.text());
         let selection = buffer.selection();
         let cursor = selection.end.min(buffer.len());
         let x = state.desired_x().unwrap_or_else(|| {
-            let x = lines.x_at(cursor);
+            let x = lines.caret(cursor, LineAffinity::Upstream).x;
             state.set_desired_x(Some(x));
             x
         });
-        let line = lines.index_at(cursor);
+        let line = lines.line_at(cursor, LineAffinity::Upstream);
         let target_line = match step {
             LineStep::Up => line.checked_sub(1),
-            LineStep::Down => Some(line + 1),
+            LineStep::Down => (line + 1 < lines.line_count()).then_some(line + 1),
         };
-        let target = target_line
-            .and_then(|index| lines.offset_at(index, x))
-            .unwrap_or_else(|| {
+        let target = target_line.map_or_else(
+            || {
                 state.set_desired_x(None);
                 match step {
                     LineStep::Up => 0,
                     LineStep::Down => buffer.len(),
                 }
-            });
+            },
+            |line| floor_grapheme_boundary(buffer.text(), lines.offset_at(line, x)),
+        );
         if extend_selection {
             buffer.select(TextRange::new(selection.start, target));
         } else {

@@ -6,7 +6,7 @@ use std::{
 use cranpose_core::{NodeId, NodeIdCell, RecyclableShell};
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
-    SemanticsConfiguration,
+    SemanticsReach, SemanticsSources,
 };
 use cranpose_ui_layout::MeasurePolicy;
 
@@ -59,7 +59,7 @@ impl PackedSemanticsReach {
     const NONE: Self = Self(0);
 
     #[inline]
-    fn with_reach(self, reach: cranpose_foundation::SemanticsReach) -> Self {
+    fn with_reach(self, reach: SemanticsReach) -> Self {
         let mut bits = (self.0 & !REACH_MASK) | REACH_PRESENT_BIT;
         if reach.is_modal {
             bits |= REACH_MODAL_BIT;
@@ -99,8 +99,8 @@ impl PackedSemanticsReach {
     }
 
     #[inline]
-    fn get(self) -> Option<cranpose_foundation::SemanticsReach> {
-        ((self.0 & REACH_PRESENT_BIT) != 0).then_some(cranpose_foundation::SemanticsReach {
+    fn get(self) -> Option<SemanticsReach> {
+        ((self.0 & REACH_PRESENT_BIT) != 0).then_some(SemanticsReach {
             is_modal: (self.0 & REACH_MODAL_BIT) != 0,
             hidden: (self.0 & REACH_HIDDEN_BIT) != 0,
             merges_live_state: (self.0 & REACH_LIVE_STATE_BIT) != 0,
@@ -882,9 +882,10 @@ impl LayoutNode {
             .note_semantics_change(self.id.get());
     }
 
-    /// Returns the semantics that the modifier chain reports, or `None` if it reports none.
-    pub fn semantics_configuration(&self) -> Option<SemanticsConfiguration> {
-        crate::modifier::collect_semantics_from_chain(self.modifier_chain.chain())
+    // The modifier nodes that report this node's semantics, to ask once the
+    // borrow of the tree has ended.
+    pub(crate) fn semantics_sources(&self) -> SemanticsSources {
+        self.modifier_chain.chain().semantics_sources()
     }
 
     #[inline]
@@ -911,22 +912,22 @@ impl LayoutNode {
         crate::modal_nodes::reach_changed(self.id.get());
     }
 
-    /// Whether this node's modifiers make it modal or hidden.
-    pub fn semantics_reach(&self) -> cranpose_foundation::SemanticsReach {
+    // What the semantics said of the subtree when they were last asked, or
+    // `None` while they changed since.
+    pub(crate) fn known_semantics_reach(&self) -> Option<SemanticsReach> {
         // A chain without semantics reaches nothing, known without touching it.
         if !self
             .modifier_capabilities()
             .contains(NodeCapabilities::SEMANTICS)
         {
-            return cranpose_foundation::SemanticsReach::default();
+            return Some(SemanticsReach::default());
         }
-        if let Some(reach) = self.semantics_reach.get().get() {
-            return reach;
-        }
-        let reach = crate::modifier::semantics_reach_of_chain(self.modifier_chain.chain());
+        self.semantics_reach.get().get()
+    }
+
+    pub(crate) fn keep_semantics_reach(&self, reach: SemanticsReach) {
         self.semantics_reach
             .set(self.semantics_reach.get().with_reach(reach));
-        reach
     }
 
     pub(crate) fn modifier_chain(&self) -> &ModifierChainHandle {

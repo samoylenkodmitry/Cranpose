@@ -1,4 +1,4 @@
-use cranpose_ui::FocusDirection;
+use cranpose_ui::{FocusDirection, layout::node_semantics_from_applier};
 
 use super::*;
 
@@ -1149,17 +1149,8 @@ where
         else {
             return false;
         };
-        let mut applier = self.shell.app.composition.applier_mut();
-        applier
-            .with_node::<LayoutNode, _>(field, |node| node.semantics_configuration())
-            .or_else(|_| {
-                applier.with_node::<SubcomposeLayoutNode, _>(field, |node| {
-                    node.semantics_configuration()
-                })
-            })
-            .ok()
-            .flatten()
-            .is_some_and(|config| config.password)
+        let applier = self.shell.app.composition.applier_handle();
+        node_semantics_from_applier(&applier, field).is_some_and(|config| config.password)
     }
 
     /// Clears text-field focus (used by platform IME actions such as

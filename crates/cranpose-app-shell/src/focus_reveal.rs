@@ -44,7 +44,7 @@ where
                 self.app.flush_semantics_invalidations();
                 if let Some(root) = surface.root_node(&self.app)
                     && can_skip_scroll_reveal_from_applier(
-                        &mut self.app.composition.applier_mut(),
+                        &self.app.composition.applier_handle(),
                         root,
                         focused,
                     )

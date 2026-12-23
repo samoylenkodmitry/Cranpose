@@ -17,6 +17,7 @@ use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
+    text_field_lines::FieldLines,
     text_field_presentation::{PresentationCache, TextFieldLayoutHandle},
 };
 
@@ -71,87 +72,6 @@ pub(crate) fn intersect_rect(
 /// Resolver that recomputes (and stores) the horizontal pan offset for a
 /// text field given the current content viewport width in px.
 pub type TextPanResolver = Rc<dyn Fn(f32) -> f32>;
-
-pub(crate) fn caret_visual_line_for_offset(
-    text: &str,
-    style: &TextStyle,
-    wrap_width: Option<f32>,
-    offset: usize,
-    affinity: crate::text_selection::LineAffinity,
-) -> (usize, usize) {
-    let offset = offset.min(text.len());
-    match wrap_width {
-        Some(width) if width.is_finite() && width > 0.0 => {
-            let annotated = crate::text::AnnotatedString::from(text);
-            let ranges = crate::text::wrapped_line_ranges(
-                &annotated,
-                style,
-                crate::text::TextLayoutOptions::default(),
-                Some(width),
-            );
-            crate::text_selection::caret_visual_line(&ranges, offset, affinity)
-        }
-        _ => {
-            let before = &text[..offset];
-            let line_index = before.matches('\n').count();
-            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-            (line_index, line_start)
-        }
-    }
-}
-
-pub(crate) fn range_visual_line_rects(
-    text: &str,
-    style: &TextStyle,
-    wrap_width: Option<f32>,
-    pan: f32,
-    line_height: f32,
-    range: std::ops::Range<usize>,
-) -> Vec<cranpose_ui_graphics::Rect> {
-    let std::ops::Range { start, end } = range;
-    if start >= end {
-        return Vec::new();
-    }
-    let annotated = crate::text::AnnotatedString::from(text);
-    let line_ranges = crate::text::wrapped_line_ranges(
-        &annotated,
-        style,
-        crate::text::TextLayoutOptions::default(),
-        wrap_width,
-    );
-    let mut rects = Vec::new();
-    for (line_idx, line_range) in line_ranges.iter().enumerate() {
-        let line_start = line_range.start;
-        let line_end = line_range.end;
-        if end <= line_start || start >= line_end {
-            continue;
-        }
-        let seg_start = start.max(line_start);
-        let seg_end = end.min(line_end);
-        let x0 = crate::text::measure_text(
-            &crate::text::AnnotatedString::from(&text[line_start..seg_start]),
-            style,
-        )
-        .width
-            - pan;
-        let x1 = crate::text::measure_text(
-            &crate::text::AnnotatedString::from(&text[line_start..seg_end]),
-            style,
-        )
-        .width
-            - pan;
-        let width = x1 - x0;
-        if width > 0.0 {
-            rects.push(cranpose_ui_graphics::Rect {
-                x: x0,
-                y: line_idx as f32 * line_height,
-                width,
-                height: line_height,
-            });
-        }
-    }
-    rects
-}
 
 /// The text offset under a point of the field's content: the hit on the
 /// shown text, mapped back to the text.
@@ -705,32 +625,27 @@ impl TextFieldModifierNode {
             .then_some(available_width)
     }
 
-    fn measure_text_content(&self, wrap_width: Option<f32>) -> crate::text::TextMetrics {
-        let presentation = self.refs.presentation.get(self.state);
-        let annotated = &presentation.shown;
-        let metrics = match wrap_width {
-            Some(max_width) => crate::text::measure_text_with_options(
-                annotated,
-                &self.style,
-                crate::text::TextLayoutOptions::default(),
-                Some(max_width),
-            ),
-            None => crate::text::measure_text(annotated, &self.style),
-        };
+    // The text laid out, and its size on `density`'s grid: Compose sizes a
+    // field's layout as its paragraph's size, `ceil`ed to whole pixels.
+    fn text_size(
+        &self,
+        wrap_width: Option<f32>,
+        density: f32,
+    ) -> (Size, Rc<crate::text::PreparedTextLayout>) {
+        let prepared = crate::text::prepare_text_layout(
+            &self.refs.presentation.get(self.state).shown,
+            &self.style,
+            crate::text::TextLayoutOptions::default(),
+            wrap_width,
+        );
+        let metrics = prepared.metrics();
         self.measured_line_height.set(metrics.line_height);
-        metrics
-    }
-
-    /// The text's size on `density`'s grid: Compose sizes a field's layout
-    /// as its paragraph's size, `ceil`ed to whole pixels.
-    fn text_size(&self, wrap_width: Option<f32>, density: f32) -> (Size, crate::text::TextMetrics) {
-        let metrics = self.measure_text_content(wrap_width);
         (
             Size {
                 width: ceil_to_px(metrics.width, density),
                 height: ceil_to_px(metrics.height, density),
             },
-            metrics,
+            prepared,
         )
     }
 
@@ -845,7 +760,7 @@ impl LayoutModifierNode for TextFieldModifierNode {
         let density = context.density();
         let wrap_width = self.wrap_width(constraints.max_width);
         self.measured_wrap_width.set(wrap_width);
-        let (text, metrics) = self.text_size(wrap_width, density);
+        let (text, laid) = self.text_size(wrap_width, density);
         let min = self.min_size(density);
         // The minimum joins the constraints' own, as a floor they bound.
         let fit = |length: f32, min: f32, low: f32, high: f32| {
@@ -869,16 +784,8 @@ impl LayoutModifierNode for TextFieldModifierNode {
 
         let _ = (self.cached_pan_resolver)(size.width);
 
-        let first = crate::text::measure::text_line_box(&self.style)
-            .map(crate::text::LineBox::first_baseline)
-            .or_else(|| crate::text::measure::first_baseline(&self.style));
-        let lines = cranpose_ui_layout::AlignmentLines::new(
-            first,
-            first.map(|baseline| {
-                baseline + metrics.line_count.saturating_sub(1) as f32 * metrics.line_height
-            }),
-        );
-        cranpose_ui_layout::LayoutModifierMeasureResult::with_size(size).with_alignment_lines(lines)
+        cranpose_ui_layout::LayoutModifierMeasureResult::with_size(size)
+            .with_alignment_lines(laid.alignment_lines())
     }
 
     // Compose's minimum size is a plain layout modifier, which leaves the
@@ -997,17 +904,12 @@ impl DrawModifierNode for TextFieldModifierNode {
                     let underline_brush = Brush::solid(Color(0.8, 0.8, 0.8, 0.8));
                     let underline_height: f32 = 2.0;
 
-                    for line_rect in range_visual_line_rects(
-                        text,
-                        &style,
-                        measured_wrap_width.get(),
-                        pan,
-                        line_height,
-                        comp_start..comp_end,
-                    ) {
+                    let lines =
+                        FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
+                    for line_rect in lines.range_rects(comp_start..comp_end) {
                         let underline_rect = cranpose_ui_graphics::Rect {
-                            x: line_rect.x,
-                            y: line_rect.y + line_height - underline_height,
+                            x: line_rect.x - pan,
+                            y: line_rect.y + line_rect.height - underline_height,
                             width: line_rect.width,
                             height: underline_height,
                         };
@@ -1024,26 +926,12 @@ impl DrawModifierNode for TextFieldModifierNode {
 
             if selection.collapsed() && crate::cursor_animation::is_cursor_visible() {
                 let pos = presentation.to_shown(selection.start);
-                let (line_index, line_start) = caret_visual_line_for_offset(
-                    text,
-                    &style,
-                    measured_wrap_width.get(),
-                    pos,
-                    crate::text_selection::LineAffinity::Upstream,
-                );
-                let cursor_x = crate::text::get_cursor_x_for_offset(
-                    &crate::text::AnnotatedString::from(&text[line_start..pos]),
-                    &style,
-                    pos - line_start,
-                ) - pan;
-                let (box_off, box_h) = crate::text::glyph_line_box(&style, line_height);
-                let cursor_y = line_index as f32 * line_height + box_off;
-
+                let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
+                let caret = lines.caret(pos, crate::text_selection::LineAffinity::Upstream);
                 let cursor_rect = cranpose_ui_graphics::Rect {
-                    x: cursor_x,
-                    y: cursor_y,
+                    x: caret.x - pan,
                     width: CURSOR_WIDTH,
-                    height: box_h,
+                    ..caret
                 };
 
                 if let Some(clipped) = intersect_rect(cursor_rect, clip_bounds) {
@@ -1068,7 +956,6 @@ impl DrawModifierNode for TextFieldModifierNode {
         let state = self.state;
         let selection_brush = self.selection_brush.clone();
         let style = self.style.clone();
-        let cached_line_height = Rc::clone(&self.measured_line_height);
         let measured_size = Rc::clone(&self.measured_size);
         let measured_wrap_width = Rc::clone(&self.measured_wrap_width);
         let pan_resolver = Rc::clone(&self.cached_pan_resolver);
@@ -1084,9 +971,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                 return;
             }
             let presentation = presentation_cache.get(state);
-            let text = presentation.text();
             let (selection_start, selection_end) = presentation.range_to_shown(selection);
-            let line_height = cached_line_height.get();
             let (viewport_width, viewport_height) = content_viewport(measured_size.get(), size);
             let pan = pan_resolver(viewport_width);
             let clip_bounds = cranpose_ui_graphics::Rect {
@@ -1097,18 +982,10 @@ impl DrawModifierNode for TextFieldModifierNode {
             };
 
             let mut primitives = Vec::new();
-            let (box_off, box_h) = crate::text::glyph_line_box(&style, line_height);
-            for sel_rect in range_visual_line_rects(
-                text,
-                &style,
-                measured_wrap_width.get(),
-                pan,
-                line_height,
-                selection_start..selection_end,
-            ) {
+            let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
+            for sel_rect in lines.range_rects(selection_start..selection_end) {
                 let sel_rect = cranpose_ui_graphics::Rect {
-                    y: sel_rect.y + box_off,
-                    height: box_h,
+                    x: sel_rect.x - pan,
                     ..sel_rect
                 };
                 if let Some(clipped) = intersect_rect(sel_rect, clip_bounds) {

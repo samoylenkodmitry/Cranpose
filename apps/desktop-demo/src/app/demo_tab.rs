@@ -43,6 +43,7 @@ pub enum DemoTab {
     Tv,
     Music,
     Explainer,
+    Droste,
     VideoPlayground,
 }
 
@@ -80,7 +81,7 @@ pub struct DemoTabInfo {
     pub startup_aliases: &'static [&'static str],
 }
 
-pub const DEMO_TAB_INFO: [DemoTabInfo; 41] = [
+pub const DEMO_TAB_INFO: [DemoTabInfo; 42] = [
     DemoTabInfo {
         tab: DemoTab::Guide,
         label: "Cranpose Guide",
@@ -362,6 +363,13 @@ pub const DEMO_TAB_INFO: [DemoTabInfo; 41] = [
         startup_aliases: &["silk", "htmlincanvas"],
     },
     DemoTabInfo {
+        tab: DemoTab::Droste,
+        label: "Droste",
+        slug: "droste",
+        source_path: "apps/desktop-demo/src/app/droste.rs",
+        startup_aliases: &["delft"],
+    },
+    DemoTabInfo {
         tab: DemoTab::VideoPlayground,
         label: "Video",
         slug: "video",
@@ -435,7 +443,7 @@ pub fn startup_tab_from_args(args: impl IntoIterator<Item = String>) -> DemoTab 
         .unwrap_or(DEFAULT_INITIAL_TAB)
 }
 
-pub const DEMO_TABS: [DemoTab; 41] = [
+pub const DEMO_TABS: [DemoTab; 42] = [
     DemoTab::Guide,
     DemoTab::Performance,
     DemoTab::Liquid,
@@ -450,6 +458,7 @@ pub const DEMO_TABS: [DemoTab; 41] = [
     DemoTab::Counter,
     DemoTab::VideoPlayground,
     DemoTab::Explainer,
+    DemoTab::Droste,
     DemoTab::CompositionLocal,
     DemoTab::Async,
     DemoTab::Animations,

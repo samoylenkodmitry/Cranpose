@@ -108,6 +108,7 @@ pub mod text_field_focus;
 mod text_field_handle_controller;
 mod text_field_handler;
 mod text_field_input;
+mod text_field_lines;
 mod text_field_modifier_node;
 mod text_field_presentation;
 pub mod text_input_session;
@@ -533,6 +534,10 @@ pub fn run_test_composition(build: impl FnMut() + 'static) -> TestComposition {
 }
 
 pub use cranpose_core::MutableState as SnapshotState;
+
+#[cfg(test)]
+#[path = "tests/hosted_applier.rs"]
+mod hosted_applier;
 
 #[cfg(test)]
 #[path = "tests/anchor_async_tests.rs"]

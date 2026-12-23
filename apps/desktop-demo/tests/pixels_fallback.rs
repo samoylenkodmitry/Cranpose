@@ -38,6 +38,7 @@ fn demo_tabs_render_cpu_fallback_without_panicking() {
         DemoTab::WebView,
         DemoTab::VideoPlayground,
         DemoTab::Music,
+        DemoTab::Droste,
         DemoTab::Liquid,
         DemoTab::GlassTiles,
         DemoTab::GlassFeed,

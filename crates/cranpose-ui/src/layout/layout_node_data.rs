@@ -4,15 +4,15 @@
 
 use std::{cell::RefCell, fmt, rc::Rc};
 
-use cranpose_core::{MemoryApplier, NodeError, NodeId};
-use cranpose_foundation::SemanticsConfiguration;
+use cranpose_core::{ApplierHandle, MemoryApplier, NodeError, NodeId};
+use cranpose_foundation::{SemanticsConfiguration, SemanticsSources};
 use cranpose_ui_graphics::ProjectiveTransform;
 
-use super::{SemanticsRole, SemanticsText};
+use super::{SemanticsRole, SemanticsText, borrowed_tree::BorrowedTree};
 #[cfg(feature = "inspection")]
 use crate::modifier::Modifier;
 use crate::{
-    modifier::{ModifierNodeSlices, Point, ResolvedModifiers, Size, collect_shared_semantics_into},
+    modifier::{ModifierNodeSlices, Point, ResolvedModifiers, Size},
     subcompose_layout::SubcomposeLayoutNode,
     widgets::nodes::{LayoutNode, LayoutState},
 };
@@ -66,10 +66,12 @@ impl LayoutNodeData {
     /// again from node `node_id` of `applier`, and the modifier where
     /// inspection is built in. Data of a node that is neither a layout node
     /// nor a subcompose node stays as it was.
-    pub fn refresh(&mut self, applier: &mut MemoryApplier, node_id: NodeId) {
-        let Some(info) = runtime_metadata_for(applier, node_id, &mut self.semantics) else {
+    pub fn refresh(&mut self, applier: &ApplierHandle<MemoryApplier>, node_id: NodeId) {
+        let mut tree = BorrowedTree::of(applier);
+        let Some(info) = runtime_metadata_for(&mut tree, node_id) else {
             return;
         };
+        self.semantics = tree.report(&info.semantics).map(Rc::new);
         #[cfg(feature = "inspection")]
         {
             self.modifier = info.modifier;
@@ -144,14 +146,14 @@ pub(super) fn apply_parent_transform(
 }
 
 pub(super) fn snapshot_node_data(
-    applier: &mut MemoryApplier,
+    tree: &mut BorrowedTree<'_>,
     node_id: NodeId,
     top_left: Point,
     size: Size,
     parent_transform: Option<ProjectiveTransform>,
 ) -> Result<(LayoutNodeData, Option<ProjectiveTransform>), NodeError> {
-    let mut semantics = None;
-    let info = runtime_metadata_for(applier, node_id, &mut semantics).unwrap_or_default();
+    let info = runtime_metadata_for(tree, node_id).unwrap_or_default();
+    let semantics = tree.report(&info.semantics).map(Rc::new);
     let kind = layout_kind_from_metadata(node_id, &info);
     let RuntimeNodeMetadata {
         #[cfg(feature = "inspection")]
@@ -167,7 +169,7 @@ pub(super) fn snapshot_node_data(
 
     let data = LayoutNodeData {
         #[cfg(feature = "inspection")]
-        source_trace: applier
+        source_trace: tree
             .with_node::<LayoutNode, _>(node_id, |node| Rc::clone(&node.source_trace))
             .unwrap_or_default(),
         #[cfg(feature = "inspection")]
@@ -181,12 +183,12 @@ pub(super) fn snapshot_node_data(
     Ok((data, window_transform))
 }
 
-#[derive(Clone)]
 struct RuntimeNodeMetadata {
     #[cfg(feature = "inspection")]
     modifier: Modifier,
     resolved_modifiers: ResolvedModifiers,
     modifier_slices: Rc<ModifierNodeSlices>,
+    semantics: SemanticsSources,
     role: SemanticsRole,
     // The node's `Modifier::z_index` plus its placement's.
     z_index: f32,
@@ -200,6 +202,7 @@ impl Default for RuntimeNodeMetadata {
             modifier: Modifier::empty(),
             resolved_modifiers: ResolvedModifiers::default(),
             modifier_slices: Rc::default(),
+            semantics: SemanticsSources::default(),
             role: SemanticsRole::Unknown,
             button_handler: None,
             z_index: 0.0,
@@ -215,26 +218,24 @@ pub(super) fn role_from_modifier_slices(modifier_slices: &ModifierNodeSlices) ->
         })
 }
 
-// What node `node_id` of `applier` shows a layout box; `None` for a node
+// What node `node_id` of `tree` shows a layout box; `None` for a node
 // that is neither a layout node nor a subcompose node.
 fn runtime_metadata_for(
-    applier: &mut MemoryApplier,
+    tree: &mut BorrowedTree<'_>,
     node_id: NodeId,
-    semantics: &mut Option<Rc<SemanticsConfiguration>>,
 ) -> Option<RuntimeNodeMetadata> {
-    if let Ok(meta) = applier.with_node::<LayoutNode, _>(node_id, |layout| {
+    if let Ok(meta) = tree.with_node::<LayoutNode, _>(node_id, |layout| {
         let resolved_modifiers = layout.resolved_modifiers();
         layout.update_modifier_slices();
         let modifier_slices = layout.modifier_slices_snapshot();
         let role = role_from_modifier_slices(&modifier_slices);
         let z_index = modifier_slices.z_index() + layout.with_layout_state(LayoutState::z_index);
-        collect_shared_semantics_into(layout.modifier_chain().chain(), semantics);
-
         RuntimeNodeMetadata {
             #[cfg(feature = "inspection")]
             modifier: layout.modifier(),
             resolved_modifiers,
             modifier_slices,
+            semantics: layout.semantics_sources(),
             role,
             button_handler: None,
             z_index,
@@ -242,25 +243,22 @@ fn runtime_metadata_for(
     }) {
         return Some(meta);
     }
-    applier
-        .with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
-            node.update_modifier_slices();
-            let modifier_slices = node.modifier_slices_snapshot();
-            let placed = node.layout_parts().layout_state().z_index();
-            node.with_modifier_chain(|chain| {
-                collect_shared_semantics_into(chain.chain(), semantics);
-            });
-            RuntimeNodeMetadata {
-                #[cfg(feature = "inspection")]
-                modifier: node.modifier(),
-                resolved_modifiers: node.resolved_modifiers(),
-                z_index: modifier_slices.z_index() + placed,
-                modifier_slices,
-                role: SemanticsRole::Subcompose,
-                button_handler: None,
-            }
-        })
-        .ok()
+    tree.with_node::<SubcomposeLayoutNode, _>(node_id, |node| {
+        node.update_modifier_slices();
+        let modifier_slices = node.modifier_slices_snapshot();
+        let placed = node.layout_parts().layout_state().z_index();
+        RuntimeNodeMetadata {
+            #[cfg(feature = "inspection")]
+            modifier: node.modifier(),
+            resolved_modifiers: node.resolved_modifiers(),
+            z_index: modifier_slices.z_index() + placed,
+            modifier_slices,
+            semantics: node.semantics_sources(),
+            role: SemanticsRole::Subcompose,
+            button_handler: None,
+        }
+    })
+    .ok()
 }
 
 fn layout_kind_from_metadata(_node_id: NodeId, info: &RuntimeNodeMetadata) -> LayoutNodeKind {
