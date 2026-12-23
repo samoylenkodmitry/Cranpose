@@ -203,7 +203,8 @@ fn route_to_owners<R: Renderer>(
 }
 
 /// Routes the nodes whose layout a pass was asked for, `asked`, and those the
-/// pass laid out again or only moved, `pass`. A moved node is left out when
+/// pass laid out again or only moved, `pass`, whose lists a surface may take
+/// and leave empty ones for. A moved node is left out when
 /// the scene update of its surface lays out its placer again: that update
 /// places every child of the placer's layer anew, so the node's own record
 /// would be found and settled there and nowhere else.
@@ -211,7 +212,7 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
     app: &mut ShellApp,
     surfaces: &mut [RootSurface<R>],
     asked: &[NodeId],
-    pass: &GeometrySceneNodes,
+    pass: &mut GeometrySceneNodes,
     scratch: &mut SurfaceRoutingScratch,
 ) {
     scratch.laid_out_starts.clear();
@@ -220,14 +221,14 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
             .iter()
             .map(|surface| surface.scoped_layout_scene_nodes.len()),
     );
-    route_nodes_by_surface(app, surfaces, asked, SurfaceDirtyLane::Layout, scratch);
     route_pass_nodes(
         app,
         surfaces,
-        &pass.reshaped,
+        &mut pass.reshaped,
         SurfaceDirtyLane::Layout,
         scratch,
     );
+    route_nodes_by_surface(app, surfaces, asked, SurfaceDirtyLane::Layout, scratch);
     if pass.moved.is_empty() {
         return;
     }
@@ -260,23 +261,29 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
             }
         }
     }
-    route_pass_nodes(app, surfaces, &routed, SurfaceDirtyLane::Moved, scratch);
+    route_pass_nodes(app, surfaces, &mut routed, SurfaceDirtyLane::Moved, scratch);
     scratch.moved = routed;
 }
 
 // Routes the nodes a layout pass noted. The pass reached them from the root,
-// so a surface that shows the whole tree takes them as they are; the scene
-// update drops one that a composition after it took out.
+// so a surface that shows the whole tree takes the list as it is and leaves
+// its empty one; the scene update drops a node that a composition after the
+// pass took out.
 fn route_pass_nodes<R: Renderer>(
     app: &mut ShellApp,
     surfaces: &mut [RootSurface<R>],
-    nodes: &[NodeId],
+    nodes: &mut Vec<NodeId>,
     lane: SurfaceDirtyLane,
     scratch: &mut SurfaceRoutingScratch,
 ) {
     match sole_surface(app, surfaces).map(|index| &mut surfaces[index]) {
         Some(surface) if surface.scene_records == SceneRecords::Held && !nodes.is_empty() => {
-            lane.of(surface).extend_from_slice(nodes);
+            let waiting = lane.of(surface);
+            if waiting.is_empty() {
+                std::mem::swap(waiting, nodes);
+            } else {
+                waiting.extend_from_slice(nodes);
+            }
         }
         _ => route_nodes_by_surface(app, surfaces, nodes, lane, scratch),
     }

@@ -240,7 +240,7 @@ where
             &mut self.app,
             &mut self.surfaces,
             asked,
-            &self.geometry_scene_nodes,
+            &mut self.geometry_scene_nodes,
             &mut self.routing_scratch,
         );
     }
