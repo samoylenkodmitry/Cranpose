@@ -187,22 +187,25 @@ fn six_shader_scene() -> LayerNode {
     support::page_graph(WIDTH, HEIGHT, children)
 }
 
-fn device_for_mode(with_pipeline_cache: bool, label: &str) -> support::device::HeadlessDevice {
-    let drop_features = if with_pipeline_cache {
-        wgpu::Features::empty()
-    } else {
-        wgpu::Features::PIPELINE_CACHE
-    };
+pub(crate) fn device_with_driver_cache(label: &str) -> support::device::HeadlessDevice {
+    device_dropping(wgpu::Features::empty(), label)
+}
+
+pub(crate) fn device_without_driver_cache(label: &str) -> support::device::HeadlessDevice {
+    device_dropping(wgpu::Features::PIPELINE_CACHE, label)
+}
+
+fn device_dropping(features: wgpu::Features, label: &str) -> support::device::HeadlessDevice {
     support::device::HeadlessDevice::request_without_features(
         wgpu::Backends::all(),
         wgpu::Limits::default(),
         label,
-        drop_features,
+        features,
     )
     .expect("GPU required")
 }
 
-fn wait_for_cache_file(path: &Path) {
+pub(crate) fn wait_for_cache_file(path: &Path) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !fs::read(path).is_ok_and(|bytes| !bytes.is_empty()) {
         assert!(
@@ -233,7 +236,7 @@ fn assert_settled_frame(label: &str, stats: &cranpose_render_wgpu::RenderStatsSn
     assert_eq!(stats.kept_stand_in_pixels, 0, "{label}: {stats:?}");
 }
 
-fn built_in_shape_and_blur_scene() -> LayerNode {
+pub(crate) fn built_in_shape_and_blur_scene() -> LayerNode {
     let mut children = support::striped_page(WIDTH, HEIGHT);
     children.push(support::draw_node(
         DrawPrimitive::RoundRect {
@@ -282,7 +285,7 @@ fn cached_second_start_never_compiles_on_frame0_and_settles_identically() {
     let files = CacheFiles::new();
     let cache = files.select("second-start-cached.bin");
 
-    let first_device = device_for_mode(true, "second-start-cached-first");
+    let first_device = device_with_driver_cache("second-start-cached-first");
     if !first_device
         .device()
         .features()
@@ -298,7 +301,7 @@ fn cached_second_start_never_compiles_on_frame0_and_settles_identically() {
 
     let (stats0_held, frame1_held, stats1_held, created0_held, folded0_held, frame1_builds_held) = {
         let hold = CompileHoldGuard::install();
-        let device = device_for_mode(true, "second-start-cached-held");
+        let device = device_with_driver_cache("second-start-cached-held");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
         let before0 = pipelines_created();
         let folded_before0 = shader_stages_folded();
@@ -322,7 +325,7 @@ fn cached_second_start_never_compiles_on_frame0_and_settles_identically() {
     };
 
     let (frame_warmed, stats_warmed, created0_warmed, frame1_builds_warmed) = {
-        let device = device_for_mode(true, "second-start-cached-warmed");
+        let device = device_with_driver_cache("second-start-cached-warmed");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
         assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
         let before0 = pipelines_created();
@@ -380,7 +383,7 @@ fn vulkan_second_start_loads_folded_stages_from_spirv_cache_without_parsing() {
     let cache = files.select("second-start-spirv.bin");
     let spv_cache = cache.with_file_name("second-start-spirv.spv.bin");
 
-    let first_device = device_for_mode(true, "second-start-spirv-first");
+    let first_device = device_with_driver_cache("second-start-spirv-first");
     let features = first_device.device().features();
     if first_device.device().adapter_info().backend != wgpu::Backend::Vulkan
         || !features.contains(wgpu::Features::PIPELINE_CACHE)
@@ -408,7 +411,7 @@ fn vulkan_second_start_loads_folded_stages_from_spirv_cache_without_parsing() {
     {
         let folded_before = shader_stages_folded();
         let hits_before = spirv_cache_hits();
-        let device = device_for_mode(true, "second-start-spirv-cached");
+        let device = device_with_driver_cache("second-start-spirv-cached");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
         assert!(
             relaunch.wait_for_background_pipelines(Duration::from_secs(30)),
@@ -452,7 +455,7 @@ fn vulkan_second_start_loads_folded_stages_from_spirv_cache_without_parsing() {
     {
         let folded_before = shader_stages_folded();
         let hits_before = spirv_cache_hits();
-        let device = device_for_mode(true, "second-start-spirv-invalidated");
+        let device = device_with_driver_cache("second-start-spirv-invalidated");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
         assert!(
             relaunch.wait_for_background_pipelines(Duration::from_secs(30)),
@@ -501,7 +504,7 @@ fn a_blit_drawn_through_a_stand_in_is_built_ahead_on_the_next_launch() {
         support::page_graph(WIDTH, HEIGHT, children)
     };
 
-    let first_device = device_for_mode(true, "stand-in-blit-first");
+    let first_device = device_with_driver_cache("stand-in-blit-first");
     let features = first_device.device().features();
     if first_device.device().adapter_info().backend != wgpu::Backend::Vulkan
         || !features.contains(wgpu::Features::PIPELINE_CACHE)
@@ -539,7 +542,7 @@ fn a_blit_drawn_through_a_stand_in_is_built_ahead_on_the_next_launch() {
     wait_for_cache_file(&cache);
 
     let (frame0, stats0) = {
-        let device = device_for_mode(true, "stand-in-blit-relaunch");
+        let device = device_with_driver_cache("stand-in-blit-relaunch");
         let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
         assert!(relaunch.wait_for_background_pipelines(Duration::from_secs(30)));
         let hold = CompileHoldGuard::install();
@@ -587,7 +590,7 @@ fn run_compiled_relaunch_order(
     };
     let hold_before =
         matches!(order, CompiledOrder::HeldBeforeFrame0).then(CompileHoldGuard::install);
-    let device = device_for_mode(false, device_label);
+    let device = device_without_driver_cache(device_label);
     let mut relaunch = support::LockedRenderer::on_device_compiling_in_background(&device);
     let hold_during = if hold_before.is_some() {
         hold_before
@@ -638,7 +641,7 @@ fn compiled_second_start_never_compiles_on_frame0_and_swaps_in_atomically() {
     let files = CacheFiles::new();
     let cache = files.select("second-start-compiled.bin");
 
-    let first_device = device_for_mode(false, "second-start-compiled-first");
+    let first_device = device_without_driver_cache("second-start-compiled-first");
     let mut first = support::LockedRenderer::on_device_compiling_in_background(&first_device);
     let expected = support::capture_graph_settled(&mut first, &scene, WIDTH, HEIGHT);
     drop(first);
@@ -716,13 +719,13 @@ fn collect_swapchain_trace(
 fn atomic_swap_in_prevents_partial_intermediate_frames_across_multiple_shaders() {
     let _lock = support::gpu_test_lock();
     let scene = six_shader_scene();
-    let ref_device = device_for_mode(false, "atomic-swap-ref");
+    let ref_device = device_without_driver_cache("atomic-swap-ref");
     let mut ref_renderer = support::LockedRenderer::on_device(&ref_device);
     let expected = support::capture_graph(&mut ref_renderer, &scene, WIDTH, HEIGHT);
     drop(ref_renderer);
     drop(ref_device);
 
-    let device = device_for_mode(false, "atomic-swap-run");
+    let device = device_without_driver_cache("atomic-swap-run");
     let images: Vec<_> = (0..3)
         .map(|_| support::swapchain_target(device.device(), WIDTH, HEIGHT))
         .collect();
@@ -832,7 +835,7 @@ fn a_left_out_blur_is_drawn_whole_by_the_frame_after_it_lands() {
         let mut children = support::striped_page(WIDTH, HEIGHT);
         children.push(left_out);
         let scene = support::page_graph(WIDTH, HEIGHT, children);
-        let device = device_for_mode(false, "left-out-blur");
+        let device = device_without_driver_cache("left-out-blur");
         let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
 
         let hold = CompileHoldGuard::install();
@@ -874,7 +877,7 @@ fn cold_and_updated_starts_still_defer_uncompiled_pipelines() {
 
     {
         let hold = CompileHoldGuard::install();
-        let device = device_for_mode(false, "cold-fresh");
+        let device = device_without_driver_cache("cold-fresh");
         let mut fresh = support::LockedRenderer::on_device_compiling_in_background(&device);
         let _frame = support::capture_graph(&mut fresh, &scene, WIDTH, HEIGHT);
         let stats = fresh.last_frame_stats().expect("fresh frame 0 stats");
@@ -888,7 +891,7 @@ fn cold_and_updated_starts_still_defer_uncompiled_pipelines() {
     }
 
     {
-        let device = device_for_mode(false, "cold-record");
+        let device = device_without_driver_cache("cold-record");
         let mut first = support::LockedRenderer::on_device_compiling_in_background(&device);
         support::capture_graph_settled(&mut first, &scene, WIDTH, HEIGHT);
         drop(first);
@@ -901,7 +904,7 @@ fn cold_and_updated_starts_still_defer_uncompiled_pipelines() {
 
     {
         let hold = CompileHoldGuard::install();
-        let device = device_for_mode(false, "cold-updated");
+        let device = device_without_driver_cache("cold-updated");
         let mut updated = support::LockedRenderer::on_device_compiling_in_background(&device);
         let _frame = support::capture_graph(&mut updated, &scene, WIDTH, HEIGHT);
         let stats = updated.last_frame_stats().expect("updated frame 0 stats");
@@ -922,7 +925,7 @@ fn first_screen_records_build_glass_interior_ahead() {
     let _lock = support::gpu_test_lock();
     let _folds = GlassFolds::set(true);
     let clock = cranpose_render_wgpu::pipeline_disk_cache::FirstScreenClock::install();
-    let earlier_device = device_for_mode(false, "glass-interior-earlier");
+    let earlier_device = device_without_driver_cache("glass-interior-earlier");
     let mut earlier = support::LockedRenderer::on_device(&earlier_device);
     let mut children = support::striped_page(WIDTH, HEIGHT);
     children.push(large_flat_glass_pane());
@@ -940,7 +943,7 @@ fn first_screen_records_build_glass_interior_ahead() {
         "test scene must exercise and record effect/liquid-glass-interior"
     );
 
-    let later_device = device_for_mode(false, "glass-interior-later");
+    let later_device = device_without_driver_cache("glass-interior-later");
     let mut later = support::LockedRenderer::on_device(&later_device);
     later.build_first_screen_pipelines(&records, (WIDTH, HEIGHT));
     support::capture_graph(

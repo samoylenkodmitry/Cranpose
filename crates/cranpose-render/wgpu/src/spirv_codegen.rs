@@ -20,6 +20,35 @@ pub(crate) fn valid_spirv_bytes(bytes: &[u8]) -> bool {
         && bytes[..4] == SPIRV_MAGIC_LE
 }
 
+// The descriptor slots of a pipeline layout's bindings, and what names them.
+pub(crate) struct StageBindings {
+    pub(crate) map: naga::back::spv::BindingMap,
+    pub(crate) key: u64,
+}
+
+impl StageBindings {
+    // `groups` holds each bind group with the WGSL bindings of its layout.
+    pub(crate) fn of(groups: &[(u32, &[u32])]) -> Self {
+        let mut map = naga::back::spv::BindingMap::default();
+        let mut slots = Vec::new();
+        for &(group, bindings) in groups {
+            let mut sorted: Vec<u32> = bindings.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            for (dense, wgsl_binding) in (0u32..).zip(sorted) {
+                insert_binding(&mut map, group, wgsl_binding, dense);
+                for number in [group, wgsl_binding, dense] {
+                    slots.extend_from_slice(&number.to_le_bytes());
+                }
+            }
+        }
+        Self {
+            map,
+            key: fnv1a_bytes(&slots),
+        }
+    }
+}
+
 // Matches `wgpu-hal`'s Vulkan bind-group compaction: each group's sorted
 // WGSL bindings map densely onto Vulkan descriptor indices `0..len`.
 fn insert_binding(
@@ -40,19 +69,6 @@ fn insert_binding(
             external_texture: false,
         },
     );
-}
-
-pub(crate) fn binding_map_from_groups(groups: &[(u32, &[u32])]) -> naga::back::spv::BindingMap {
-    let mut map = naga::back::spv::BindingMap::default();
-    for &(group, bindings) in groups {
-        let mut sorted: Vec<u32> = bindings.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        for (dense, wgsl_binding) in (0u32..).zip(sorted) {
-            insert_binding(&mut map, group, wgsl_binding, dense);
-        }
-    }
-    map
 }
 
 // Derives an identity binding map from an uncompacted WGSL module only when

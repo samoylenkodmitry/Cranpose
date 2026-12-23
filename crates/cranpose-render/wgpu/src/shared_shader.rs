@@ -7,11 +7,13 @@ use std::sync::{
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::folded_stage_cache::{
-    FoldedStageCache, clear_folded_stage_caches, has_folded_stage_caches,
+    FoldedStageCache, StageKey, clear_folded_stage_caches, has_folded_stage_caches,
 };
 use crate::lazy_resource::LazyGpuResource;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::precompiled_stages::DeviceFixedModules;
+#[cfg(vulkan_spirv_cache)]
+use crate::spirv_codegen::StageBindings;
 
 #[cfg(not(target_arch = "wasm32"))]
 static STAGES_FOLDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -392,7 +394,7 @@ pub(crate) struct SharedShader {
     #[cfg(vulkan_spirv_cache)]
     spirv_cache: Option<Arc<crate::spirv_disk_cache::SpirvStageCache>>,
     #[cfg(vulkan_spirv_cache)]
-    vulkan_bindings: Option<Arc<naga::back::spv::BindingMap>>,
+    vulkan_bindings: Option<Arc<StageBindings>>,
     layout: wgpu::PipelineLayout,
 }
 
@@ -570,9 +572,7 @@ impl SharedShader {
         #[cfg(vulkan_spirv_cache)]
         {
             Self {
-                vulkan_bindings: Some(Arc::new(crate::spirv_codegen::binding_map_from_groups(
-                    groups,
-                ))),
+                vulkan_bindings: Some(Arc::new(StageBindings::of(groups))),
                 ..self
             }
         }
@@ -646,20 +646,8 @@ impl SharedShader {
         #[cfg(not(target_arch = "wasm32"))]
         if self.should_fold()
             && let Some((vertex_module, fragment_module)) = self
-                .folded(
-                    naga::ShaderStage::Vertex,
-                    vertex,
-                    vertex_constants,
-                    #[cfg(vulkan_spirv_cache)]
-                    None,
-                )
-                .zip(self.folded(
-                    naga::ShaderStage::Fragment,
-                    fragment,
-                    fragment_constants,
-                    #[cfg(vulkan_spirv_cache)]
-                    None,
-                ))
+                .folded(naga::ShaderStage::Vertex, vertex, vertex_constants)
+                .zip(self.folded(naga::ShaderStage::Fragment, fragment, fragment_constants))
         {
             return Stages {
                 vertex: vertex_module,
@@ -682,32 +670,14 @@ impl SharedShader {
     }
 
     // One compute stage module, precompiled or folded and flattened on native
-    // backends when enabled, using `groups` for Vulkan descriptor compaction
-    // when the compute pipeline's layout differs from `self.layout()`.
-    pub(crate) fn compute_stage_with_bindings<'c>(
-        &self,
-        entry: &'c str,
-        #[cfg_attr(
-            not(vulkan_spirv_cache),
-            expect(
-                unused_variables,
-                reason = "Vulkan SPIR-V cache binding compaction only"
-            )
-        )]
-        groups: &[(u32, &[u32])],
-    ) -> ComputeStage<'c> {
+    // backends when enabled.
+    pub(crate) fn compute_stage<'c>(&self, entry: &'c str) -> ComputeStage<'c> {
         if let Some(stage) = self.precompiled_compute_stage(entry) {
             return stage;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.should_fold()
-            && let Some(module) = self.folded(
-                naga::ShaderStage::Compute,
-                entry,
-                &[],
-                #[cfg(vulkan_spirv_cache)]
-                Some(groups),
-            )
+            && let Some(module) = self.folded(naga::ShaderStage::Compute, entry, &[])
         {
             return ComputeStage {
                 module,
@@ -742,33 +712,28 @@ impl SharedShader {
         stage: naga::ShaderStage,
         entry: &str,
         constants: &[(&str, f64)],
-        #[cfg(vulkan_spirv_cache)] binding_groups: Option<&[(u32, &[u32])]>,
     ) -> Option<wgpu::ShaderModule> {
+        #[cfg(vulkan_spirv_cache)]
+        let bindings = self.vulkan_bindings.as_ref().map_or(0, |slots| slots.key);
+        #[cfg(not(vulkan_spirv_cache))]
+        let bindings = 0;
         let overrides_hash = cranpose_ui_graphics::canonical_shader_overrides_hash(constants);
-        self.folded_stages
-            .get_or_build(stage, entry, overrides_hash, || {
-                self.build_folded_stage(
-                    stage,
-                    entry,
-                    constants,
-                    #[cfg(vulkan_spirv_cache)]
-                    overrides_hash,
-                    #[cfg(vulkan_spirv_cache)]
-                    binding_groups,
-                )
-            })
+        let key = StageKey::new(stage, entry, overrides_hash, bindings);
+        self.folded_stages.get_or_build(key, entry, || {
+            self.build_folded_stage(
+                stage,
+                entry,
+                constants,
+                #[cfg(vulkan_spirv_cache)]
+                key,
+            )
+        })
     }
 
     #[cfg(vulkan_spirv_cache)]
-    fn vulkan_binding_map(
-        &self,
-        binding_groups: Option<&[(u32, &[u32])]>,
-    ) -> Option<naga::back::spv::BindingMap> {
-        if let Some(groups) = binding_groups {
-            return Some(crate::spirv_codegen::binding_map_from_groups(groups));
-        }
+    fn vulkan_binding_map(&self) -> Option<naga::back::spv::BindingMap> {
         if let Some(explicit) = &self.vulkan_bindings {
-            return Some((**explicit).clone());
+            return Some(explicit.map.clone());
         }
         let parsed = self.parsed()?;
         crate::spirv_codegen::dense_binding_map_from_module(&parsed.0)
@@ -780,16 +745,14 @@ impl SharedShader {
         stage: naga::ShaderStage,
         entry: &str,
         constants: &[(&str, f64)],
-        #[cfg(vulkan_spirv_cache)] overrides_hash: u64,
-        #[cfg(vulkan_spirv_cache)] binding_groups: Option<&[(u32, &[u32])]>,
+        #[cfg(vulkan_spirv_cache)] key: StageKey,
     ) -> Option<wgpu::ShaderModule> {
         let flatten = !cranpose_core::DIAGNOSTICS.no_shader_flatten.equals("1");
         #[cfg(vulkan_spirv_cache)]
         if flatten
             && self.backend == wgpu::Backend::Vulkan
             && let Some(spirv_cache) = &self.spirv_cache
-            && let Some(shader) =
-                spirv_cache.lookup_module(self.spirv_source_hash(), stage, entry, overrides_hash)
+            && let Some(shader) = spirv_cache.lookup_module(self.spirv_source_hash(), key, entry)
         {
             return Some(shader);
         }
@@ -802,12 +765,10 @@ impl SharedShader {
                     #[cfg(vulkan_spirv_cache)]
                     if self.backend == wgpu::Backend::Vulkan
                         && let Some(spirv_cache) = &self.spirv_cache
-                        && let Some(binding_map) = self.vulkan_binding_map(binding_groups)
+                        && let Some(binding_map) = self.vulkan_binding_map()
                         && let Some(shader) = spirv_cache.compile_and_store(
-                            self.spirv_source_hash(),
-                            stage,
-                            entry,
-                            overrides_hash,
+                            (self.spirv_source_hash(), key),
+                            (stage, entry),
                             &module,
                             binding_map,
                         )
