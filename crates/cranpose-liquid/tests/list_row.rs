@@ -130,6 +130,8 @@ fn separators_run_between_the_margins_of_each_list() {
     for (width, section, left, right) in [
         (400.0, false, 20.0, 384.0),
         (400.0, true, 20.0, 380.0),
+        (392.0, false, 20.0, 380.0),
+        (380.0, false, 20.0, 372.0),
         (300.0, false, 16.0, 292.0),
     ] {
         let (mut robot, _) = rows(width, 20.0, section);

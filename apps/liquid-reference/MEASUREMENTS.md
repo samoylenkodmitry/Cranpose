@@ -601,13 +601,13 @@ The bar variants stand the hard style in for the bar's own look, whose lower thi
 
 - A row takes 52 points: 51 of its content and a separator of 1 point at its bottom. The separator is (232, 232, 232) in light, (42, 42, 44) in a dark plain table and (56, 56, 59) in a dark grouped one.
 - The text starts 16 points from the edge of a table 300 or 320 points wide, and 20 points from the edge of one 340 to 402 points wide.
-- The separator starts below the text. In a plain table it ends 8 points before the edge of a 300 point table and 16 points before the edge of a 402 point one.
+- The separator starts below the text. In a plain table it ends 8 points before the edge of the table, and 16 points before the edge of the 402 point screen where that is further in: 10 points before the edge of a 390 point table in the middle of the screen, 12.5 of a 395 point one and 16 of a 402 point one.
 - An inset grouped table as wide as the screen stands on (242, 242, 247) in light and black in dark. Its card spans x 16 to 386, with corners of about 26 points, in white or (28, 28, 30). Its separators keep 20 points from both sides of the card. The last row draws none.
 - An inset grouped table 300 points wide has no card: its rows span the whole table, lines of full width stand above the first row and below the last, and the separators run as in a plain table.
 
 ## Liquid list rows, 2026-12-23
 
-`LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand one pixel (0.33 points) below native's. The plain cases differ by 0.32 (light) and 0.33 (dark) over y 180 to 600, all of it on the edges of the labels.
+`LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand one pixel (0.33 points) below native's. The separators of the eleven widths from 320 to 402 points start and end where native's do. The plain cases differ by 0.32 (light) and 0.33 (dark) over y 180 to 600, all of it on the edges of the labels.
 
 The grouped cases differ by 2.5 to 2.9 (light) and 1.0 to 1.1 (dark) over the same region, for the surface of `LiquidListSection`: it is a glass card with a shadow and corners of 20 points, where native's is flat, white or (28, 28, 30), with corners of about 26.
 
