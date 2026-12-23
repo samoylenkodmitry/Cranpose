@@ -21,7 +21,8 @@ set -euo pipefail
 readonly WARMUP_FRAMES=4
 readonly COUNTED_FRAMES=200
 readonly MODES=(uncached cached-layer retained-chunk segment-mix)
-readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
+# The directory of steady_ledger.sh, for its lock of the fat LTO builds.
+readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath${GITHUB_ACTIONS:+/ci}}"
 
 tools="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$tools/../.." && pwd)"
@@ -88,6 +89,7 @@ fatlto() {
     if [ -z "${STEADY_LEDGER_FATLTO:-}" ] && command -v flock > /dev/null; then
         mkdir -p "$SHARED"
         run=(env STEADY_LEDGER_FATLTO=held flock -o "$SHARED/fatlto.lock" "${run[@]}")
+        local -x CRANPOSE_WORKER_FIRST=1
     fi
     local lock="$root/scripts/ci/with_host_lock.sh"
     if [ -x "$lock" ] && [ -z "${CRANPOSE_HOST_LOCK_HELD:-}" ]; then

@@ -1,7 +1,6 @@
 use std::{io::Read, path::Path};
 
-use foldhash::HashMap;
-use hyphenation::{Hyphenator as _, Language, Load, Standard};
+use hyphenation::{Language, Load, Standard};
 
 /// Why a hyphenation dictionary could not be registered.
 #[derive(thiserror::Error, Debug)]
@@ -26,8 +25,14 @@ pub enum HyphenationError {
 #[derive(Default)]
 pub struct Hyphenator {
     // `None` for a language with no dictionary, so it is looked for once.
-    dictionaries: HashMap<Language, Option<Standard>>,
+    dictionaries: Vec<(Language, Option<Standard>)>,
+    // The locale tags met and the index of the dictionary of each, `None` for
+    // a tag of no language: every word of a text asks for its tag.
+    tags: Vec<(String, Option<usize>)>,
+    word: WordScores,
 }
+
+const KEPT_TAGS: usize = 16;
 
 impl Hyphenator {
     /// Registers the dictionary for the BCP 47 tag `locale` read from
@@ -45,7 +50,8 @@ impl Hyphenator {
                 message: error.to_string(),
             }
         })?;
-        self.dictionaries.insert(language, Some(dictionary));
+        let index = self.dictionary(language);
+        self.dictionaries[index].1 = Some(dictionary);
         Ok(())
     }
 
@@ -68,17 +74,161 @@ impl Hyphenator {
     /// American English when there is none. Appends none when no dictionary
     /// of that language is registered or built in.
     pub fn break_points(&mut self, locale: Option<&str>, word: &str, points: &mut Vec<usize>) {
-        let Some(language) = language(locale.unwrap_or_default()) else {
-            return;
+        let locale = locale.unwrap_or_default();
+        let index = match self.tags.iter().find(|(tag, _)| tag == locale) {
+            Some(&(_, index)) => index,
+            None => self.look_up(locale),
         };
-        let dictionary = self
-            .dictionaries
-            .entry(language)
-            .or_insert_with(|| embedded(language));
-        if let Some(dictionary) = dictionary {
-            points.extend(dictionary.hyphenate(word).breaks);
+        if let Some((_, Some(dictionary))) = index.map(|index| &self.dictionaries[index]) {
+            self.word.break_points(dictionary, word, points);
         }
     }
+
+    // Finds the dictionary of the tag `locale` and keeps it with the tag.
+    #[inline(never)]
+    fn look_up(&mut self, locale: &str) -> Option<usize> {
+        let index = language(locale).map(|language| self.dictionary(language));
+        if self.tags.len() == KEPT_TAGS {
+            self.tags.clear();
+        }
+        self.tags.push((locale.to_owned(), index));
+        index
+    }
+
+    // The index of the dictionary of `language`, the one built in when none
+    // was registered.
+    fn dictionary(&mut self, language: Language) -> usize {
+        let known = self
+            .dictionaries
+            .iter()
+            .position(|(known, _)| *known == language);
+        known.unwrap_or_else(|| {
+            self.dictionaries.push((language, embedded(language)));
+            self.dictionaries.len() - 1
+        })
+    }
+}
+
+// A soft hyphen: a word that holds one breaks at its soft hyphens alone.
+const SOFT_HYPHEN: char = '\u{ad}';
+
+// A word as the patterns read it, and how they score each place inside it:
+// Knuth and Liang's algorithm, where an odd score marks a place the word may
+// break. The storage goes from one word to the next.
+#[derive(Default)]
+struct WordScores {
+    // The word in lowercase between the dots that mark its ends in the
+    // patterns.
+    marked: String,
+    // The highest value a pattern gives each byte offset of `marked`.
+    scores: Vec<u8>,
+}
+
+impl WordScores {
+    // Appends the byte offsets inside `word` where `dictionary` breaks it.
+    fn break_points(&mut self, dictionary: &Standard, word: &str, points: &mut Vec<usize>) {
+        // Most words are ASCII, whose bytes are its characters.
+        let ascii = word.is_ascii();
+        if !ascii && word.contains(SOFT_HYPHEN) {
+            points.extend(word.match_indices(SOFT_HYPHEN).map(|(at, _)| at));
+            return;
+        }
+        // No break leaves fewer characters than these before it and after it.
+        let (first, last) = dictionary.minima;
+        let length = if ascii {
+            word.len()
+        } else {
+            word.chars().count()
+        };
+        if length < (first + last).max(1) {
+            return;
+        }
+        // The characters a break may stand before.
+        let breakable = first.max(1)..=length - last.max(1);
+        if ascii {
+            self.mark_ascii(word);
+        } else {
+            self.mark(word);
+        }
+        let exception = dictionary.exceptions.0.get(self.lowercase());
+        if exception.is_none() {
+            self.score(dictionary);
+        }
+        let breaks_at = |lowercase: usize| match exception {
+            Some(offsets) => offsets.contains(&lowercase),
+            None => !self.scores[DOT.len_utf8() + lowercase].is_multiple_of(2),
+        };
+        if ascii {
+            points.extend(breakable.filter(|&at| breaks_at(at)));
+            return;
+        }
+        let mut lowercase = 0;
+        for (index, (at, ch)) in word.char_indices().enumerate() {
+            if breakable.contains(&index) && breaks_at(lowercase) {
+                points.push(at);
+            }
+            lowercase += lowercase_of(ch).map(char::len_utf8).sum::<usize>();
+        }
+    }
+
+    // Sets `marked` to the ASCII `word`.
+    fn mark_ascii(&mut self, word: &str) {
+        self.marked.clear();
+        self.marked.push(DOT);
+        self.marked.push_str(word);
+        self.marked.push(DOT);
+        self.marked.make_ascii_lowercase();
+    }
+
+    // Sets `marked` to `word`.
+    fn mark(&mut self, word: &str) {
+        self.marked.clear();
+        self.marked.push(DOT);
+        if word.contains('Σ') {
+            // The letters around a capital sigma choose its lowercase, and
+            // only a whole text's lowercase reads them.
+            let word = word.replace('İ', "i");
+            self.marked.push_str(&word.to_lowercase());
+        } else {
+            self.marked.extend(word.chars().flat_map(lowercase_of));
+        }
+        self.marked.push(DOT);
+    }
+
+    // The word in lowercase, without the dots.
+    fn lowercase(&self) -> &str {
+        self.marked
+            .strip_prefix(DOT)
+            .and_then(|word| word.strip_suffix(DOT))
+            .unwrap_or_default()
+    }
+
+    // Scores the places of `marked` by the patterns of `dictionary`.
+    fn score(&mut self, dictionary: &Standard) {
+        let Self { marked, scores } = self;
+        scores.clear();
+        scores.resize(marked.len(), 0);
+        // No pattern starts at the dot that ends the word.
+        let starts = marked.strip_suffix(DOT).unwrap_or_default();
+        for (start, _) in starts.char_indices() {
+            for tally in dictionary.prefix_tallies(&marked.as_bytes()[start..]) {
+                for locus in tally {
+                    if let Some(score) = scores.get_mut(start + usize::from(locus.index)) {
+                        *score = locus.value.max(*score);
+                    }
+                }
+            }
+        }
+    }
+}
+
+const DOT: char = '.';
+
+// The lowercase of `ch` in the patterns, which hold no mark over the letter
+// i, as the lowercase of the capital with a dot has.
+fn lowercase_of(ch: char) -> impl Iterator<Item = char> {
+    ch.to_lowercase()
+        .take(if ch == 'İ' { 1 } else { usize::MAX })
 }
 
 #[cfg(feature = "hyphenation-embedded")]
@@ -91,12 +241,12 @@ fn embedded(_language: Language) -> Option<Standard> {
     None
 }
 
-// The patterns' language of a BCP 47 tag: the tag itself when the patterns
-// carry it, else its language subtag, else that language's usual patterns.
-// No tag, or the undetermined `und`, means American English.
-fn language(tag: &str) -> Option<Language> {
-    let tag = tag.trim().replace('_', "-").to_ascii_lowercase();
-    if let Some(language) = Language::try_from_code(&tag) {
+// The patterns' language of the BCP 47 tag `locale`: the tag itself when the
+// patterns carry it, else its language subtag, else that language's usual
+// patterns. No tag, or the undetermined `und`, means American English.
+fn language(locale: &str) -> Option<Language> {
+    let tag = locale.trim().replace('_', "-").to_ascii_lowercase();
+    if let Some(language) = Language::try_from_code(tag.as_str()) {
         return Some(language);
     }
     let primary = tag.split('-').next().unwrap_or_default();

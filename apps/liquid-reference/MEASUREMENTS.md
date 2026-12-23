@@ -645,10 +645,10 @@ The glass mixes two blurs of the dimmed screen, one of a sigma of 6 points and o
 
 | Detent | Backdrop | Light | Dark |
 | --- | --- | --- | --- |
-| Medium | Solid | SL0 | SD0 |
-| Medium | Checkerboard | CL0 | CD0 |
-| Large | Solid | SL1 | SD1 |
-| Large | Checkerboard | CL1 | CD1 |
+| Medium | Solid | 1.38 | 0.73 |
+| Medium | Checkerboard | 1.85 | 1.39 |
+| Large | Solid | 0.49 | 0.47 |
+| Large | Checkerboard | 0.50 | 0.47 |
 
 The corners are circles of 38.5 points in the layout and 37 on the screen, at the top and the bottom. Native's bottom corners follow those of the screen. The label stands about 8 points below native's, because the content starts below the strip of the grabber, as in Compose. The black line has one opacity in all directions and turns lighter at the top and the bottom instead. The simulator drew the native pictures.
 

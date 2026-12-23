@@ -36,11 +36,7 @@ use crate::{
     typeface::Typeface,
 };
 #[cfg(feature = "hyphenation")]
-use crate::{
-    hyphenator::Hyphenator,
-    line_breaker::BreakOpportunity,
-    paragraph::{Hyphens, TextAlign},
-};
+use crate::{hyphen_breaks::HyphenBreaks, hyphenator::Hyphenator, paragraph::Hyphens};
 
 /// Lays paragraphs out. Keeps its itemizer, shaper, line breaker and scratch
 /// storage from one layout to the next.
@@ -67,11 +63,7 @@ pub struct TextLayouter {
     pending_hold: Option<crate::text_layout::WidthRange>,
     pending_shaped: usize,
     #[cfg(feature = "hyphenation")]
-    hyphenator: Hyphenator,
-    #[cfg(feature = "hyphenation")]
-    hyphenated: Vec<BreakOpportunity>,
-    #[cfg(feature = "hyphenation")]
-    points: Vec<usize>,
+    hyphens: HyphenBreaks,
 }
 
 // How much the free width of a paragraph's last line counts in even breaking
@@ -251,7 +243,8 @@ impl TextLayouter {
         }
         layout.set_did_overflow_height(self.lines.len() > options.max_lines);
         if layout.did_overflow_height() && ellipsis_at(options).is_some() {
-            take_rest_of_paragraph(&mut self.lines, text, options.max_lines - 1);
+            let last = options.max_lines - 1;
+            take_rest_of_paragraph(&mut self.lines, text, &self.measures.breaks, last);
         }
         self.lines.truncate(options.max_lines);
         self.build_lines(input, options, resolver, width, layout);
@@ -270,19 +263,25 @@ impl TextLayouter {
         let line_break = input.paragraph.line_break;
         self.breaker
             .opportunities(text, line_break, &mut self.measures.breaks);
+        let breaks = self.measures.breaks.as_slice();
+        // Lines that take any width break inside no word.
         #[cfg(feature = "hyphenation")]
-        let breaks =
-            if input.paragraph.hyphens == Hyphens::Auto && self.hyphenate(input, wrap, _layout) {
-                &self.hyphenated
-            } else {
-                &self.measures.breaks
-            };
-        #[cfg(not(feature = "hyphenation"))]
-        let breaks = &self.measures.breaks;
+        let breaks = if input.paragraph.hyphens == Hyphens::Auto && wrap.width.is_finite() {
+            self.hyphens.hyphenate(
+                input,
+                wrap,
+                &self.measures,
+                (&self.items, _layout.faces()),
+                (&mut self.shaper, &mut self.glyphs),
+            )
+        } else {
+            breaks
+        };
         let wrapping = Wrapping {
             text,
             widths: &self.measures.widths,
             wrap,
+            max_lines: options.max_lines,
         };
         match line_break {
             LineBreak::Paragraph => {
@@ -438,107 +437,7 @@ impl TextLayouter {
     /// The dictionaries `Hyphens.Auto` hyphenates words by.
     #[cfg(feature = "hyphenation")]
     pub fn hyphenator_mut(&mut self) -> &mut Hyphenator {
-        &mut self.hyphenator
-    }
-
-    // Gathers in `hyphenated` the break opportunities with the hyphenation
-    // points of the words a line may break inside: every word for even
-    // breaking, and for greedy breaking the words wider than a line, the
-    // only ones it hyphenates. False when lines take any width, so none
-    // breaks inside a word.
-    #[cfg(feature = "hyphenation")]
-    fn hyphenate(
-        &mut self,
-        input: &LayoutInput<'_>,
-        wrap: WrapWidths,
-        layout: &mut LayoutBody,
-    ) -> bool {
-        if !wrap.width.is_finite() {
-            return false;
-        }
-        let first = wrap.width - wrap.first_indent;
-        let wider_than = match input.paragraph.line_break {
-            LineBreak::Paragraph | LineBreak::Heading => f32::NEG_INFINITY,
-            LineBreak::Simple | LineBreak::Unspecified => first.min(wrap.width - wrap.rest_indent),
-        };
-        // Android's penalty for a hyphen in even breaking: half the font size
-        // times the line width, a quarter of it in justified text.
-        let justified = if input.paragraph.text_align == TextAlign::Justify {
-            0.25
-        } else {
-            1.0
-        };
-        let penalty_per_size = 0.5 * first * justified;
-        self.hyphenated.clear();
-        let mut word_start = 0;
-        for index in 0..self.measures.breaks.len() {
-            let opportunity = self.measures.breaks[index];
-            let word_end = visible_end(input.text, word_start, opportunity.offset);
-            if self.measures.widths.width(word_start, word_end) > wider_than {
-                self.hyphenate_word(input, word_start..word_end, penalty_per_size, layout);
-            }
-            self.hyphenated.push(opportunity);
-            word_start = opportunity.offset;
-        }
-        true
-    }
-
-    // Adds the hyphenation points of the letters of `word`, without the
-    // punctuation around them, that fall between clusters, each with the
-    // width of its hyphen.
-    #[cfg(feature = "hyphenation")]
-    fn hyphenate_word(
-        &mut self,
-        input: &LayoutInput<'_>,
-        word: Range<usize>,
-        penalty_per_size: f32,
-        layout: &mut LayoutBody,
-    ) {
-        let Some(text) = input.text.get(word.clone()) else {
-            return;
-        };
-        let letters = text.trim_start_matches(|ch: char| !ch.is_alphabetic());
-        let start = word.start + (text.len() - letters.len());
-        let letters = letters.trim_end_matches(|ch: char| !ch.is_alphabetic());
-        let Some(first) = self.items.get(item_at(&self.items, start)) else {
-            return;
-        };
-        if letters.is_empty() || first.level.is_rtl() {
-            return;
-        }
-        self.points.clear();
-        self.hyphenator
-            .break_points(input.spans[first.span].language, letters, &mut self.points);
-        let mut hyphen_width: Option<(usize, f32)> = None;
-        for &point in &self.points {
-            let at = start + point;
-            if self.measures.widths.next_boundary(at.saturating_sub(1)) != Some(at) {
-                continue;
-            }
-            let index = item_at(&self.items, at.saturating_sub(1));
-            let item = &self.items[index];
-            let width = match hyphen_width {
-                Some((known, width)) if known == index => width,
-                _ => {
-                    let face = &layout.faces()[item.face];
-                    let shaped = self.glyphs.len();
-                    let text = hyphen(face);
-                    let item = item.inserted(text, face);
-                    let width =
-                        shape_inserted(&mut self.shaper, input, &item, text, &mut self.glyphs);
-                    self.glyphs.truncate(shaped);
-                    hyphen_width = Some((index, width));
-                    width
-                }
-            };
-            self.hyphenated.push(BreakOpportunity {
-                offset: at,
-                kind: BreakKind::Hyphen {
-                    width,
-                    penalty: penalty_per_size * input.spans[item.span].size,
-                },
-            });
-        }
+        self.hyphens.hyphenator_mut()
     }
 
     // Shapes the items of `input` with the typefaces it adds to `faces`, or

@@ -28,6 +28,8 @@ mod glyph_ink;
 pub mod glyph_outline;
 mod glyph_scratch;
 #[cfg(feature = "hyphenation")]
+mod hyphen_breaks;
+#[cfg(feature = "hyphenation")]
 pub mod hyphenator;
 mod index_range;
 /// Splitting text into the items a shaper takes.

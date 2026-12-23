@@ -1,6 +1,7 @@
 use cranpose_text::{
-    FontFamily, FontFamilyResolver, GlyphId, HyphenationError, Hyphens, LayoutInput, LineBreak,
-    ParagraphLengths, ParagraphStyle, TextLayout, TextLayoutOptions, TextLayouter, Typeface,
+    FontFamily, FontFamilyResolver, GlyphId, HyphenationError, Hyphenator, Hyphens, LayoutInput,
+    LineBreak, ParagraphLengths, ParagraphStyle, TextLayout, TextLayoutOptions, TextLayouter,
+    Typeface,
 };
 
 use crate::fonts::{ROBOTO, span, typeface};
@@ -202,4 +203,56 @@ fn a_dictionary_for_a_locale_without_patterns_is_refused() {
     assert!(
         matches!(refused, Err(HyphenationError::UnsupportedLocale(ref tag)) if tag == "xx-unknown")
     );
+}
+
+#[test]
+fn a_word_breaks_at_the_same_letters_in_every_case() {
+    let mut hyphenator = Hyphenator::default();
+    let mut letters_before = |locale, word: &str| -> Vec<usize> {
+        let mut points = Vec::new();
+        hyphenator.break_points(Some(locale), word, &mut points);
+        points
+            .into_iter()
+            .map(|at| word.get(..at).expect("a break between letters"))
+            .map(|before| before.chars().count())
+            .collect()
+    };
+
+    for (locale, small, capital) in [
+        ("en-US", "understanding", "UNDERSTANDING"),
+        // The capital sharp s takes three bytes and the small one two.
+        ("de", "großstadtstraße", "GROẞSTADTSTRAẞE"),
+        // The lowercase of the dotted capital is two characters.
+        ("tr", "istanbulluların", "İSTANBULLULARIN"),
+        ("el", "ελληνικος", "ΕΛΛΗΝΙΚΟΣ"),
+        // The apostrophe after a word leaves its last sigma a final one.
+        ("el", "επιλογής'", "ΕΠΙΛΟΓΉΣ'"),
+        ("el", "ενημερiωση", "ΕΝΗΜΕΡİΩΣΗ"),
+    ] {
+        let points = letters_before(locale, small);
+
+        assert!(!points.is_empty(), "{small}");
+        assert_eq!(letters_before(locale, capital), points, "{capital}");
+    }
+}
+
+#[test]
+fn a_word_with_soft_hyphens_breaks_at_them_alone() {
+    let mut points = Vec::new();
+
+    Hyphenator::default().break_points(None, "un\u{ad}derstanding", &mut points);
+
+    assert_eq!(points, ["un".len()]);
+}
+
+#[test]
+fn a_word_too_short_for_its_language_does_not_break() {
+    let mut points = Vec::new();
+    let mut hyphenator = Hyphenator::default();
+
+    for word in ["", "a", "over"] {
+        hyphenator.break_points(None, word, &mut points);
+    }
+
+    assert_eq!(points, [0; 0]);
 }

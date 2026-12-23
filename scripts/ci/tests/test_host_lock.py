@@ -221,6 +221,16 @@ class HostLockProcesses(unittest.TestCase):
         self.assertEqual(limit(), "max")
         beside_the_runners = int((user_services / "app.slice" / "cpu.weight").read_text())
         self.assertLess(int((user_services / name / "cpu.weight").read_text()), beside_the_runners / 5)
+
+        def weight(seen):
+            group = seen.split("::", 1)[1].strip().lstrip("/")
+            return int((Path("/sys/fs/cgroup") / group / "cpu.weight").read_text())
+
+        first, stop_first, seen_first = works(dict(worker_env, CRANPOSE_WORKER_FIRST="1"))
+        self.assertIn(name, seen_first)
+        self.assertGreater(weight(seen_first), 5 * weight(seen))
+        stop_first.touch()
+        self.assert_success(first)
         jobs = [works(ci_env), works(ci_env)]
         for job, stop_job, seen in jobs:
             self.assertNotIn(name, seen)
@@ -359,6 +369,27 @@ class HostLockProcesses(unittest.TestCase):
         for child in (build, measurement, first):
             self.assert_success(child)
         self.assertEqual(order.read_text(), "measurement first")
+
+    def test_a_measurement_of_the_nightly_is_overdue_sooner_from_one_to_five(self):
+        self.env.update(CRANPOSE_HOST_LOCK_OVERDUE_SECS=str(NEVER_SECS // 2), CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS="1")
+        clock = self.bin / "date"
+        clock.unlink()
+        for hour, soon in (("00", False), ("01", True), ("04", True), ("05", False), ("14", False)):
+            with self.subTest(hour=hour):
+                clock.write_text(
+                    f"#!/bin/sh\ncase \"$*\" in '-u +%H') echo {hour} ;; *) exec {shutil.which('date')} \"$@\" ;; esac\n")
+                clock.chmod(0o755)
+                build, build_release = self.holder("--shared")
+                measurement = self.start("--exclusive", "")
+                self.wait_line(measurement, "is overdue" if soon else "waiting for the exclusive lock")
+                first = self.start("--shared", "", env=self.goes_first())
+                if soon:
+                    self.wait_line(first, "waiting behind another measurement")
+                else:
+                    self.assert_success(first)
+                build_release.touch()
+                for child in (build, measurement, first)[: 3 if soon else 2]:
+                    self.assert_success(child)
 
     def run_robot_suite(self, body, job_mode="--shared", overlaps=False, gives_back=True):
         """Runs two robots with that body, and a job that arrives during the first one.
