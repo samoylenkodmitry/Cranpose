@@ -730,14 +730,7 @@ impl MemoryApplier {
     /// Returns [`NodeError::Missing`] when `id` does not name a live node.
     #[inline]
     pub fn get_ref(&self, id: NodeId) -> Result<&dyn Node, NodeError> {
-        if let Some(slot) = self.dense_slot(id) {
-            return self
-                .state
-                .slabs
-                .node_ref(slot)
-                .ok_or(NodeError::Missing { id });
-        }
-        self.high_id_node(id)
+        self.node_ref_with_generation(id).map(|(node, _)| node)
     }
 
     /// Returns the stable-id generation of the live node `id`, or `None` when `id` does not name
@@ -780,12 +773,9 @@ impl MemoryApplier {
         }
     }
 
+    #[inline]
     pub(crate) fn high_id_node(&self, id: NodeId) -> Result<&dyn Node, NodeError> {
-        self.state
-            .high_ids
-            .get(&id)
-            .and_then(|slot| slot.node.as_deref())
-            .ok_or(NodeError::Missing { id })
+        self.high_id_node_with_generation(id).map(|(node, _)| node)
     }
 
     #[cold]
