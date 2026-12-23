@@ -175,6 +175,20 @@ final class AccessibilityRobotTests: XCTestCase {
         XCTAssertTrue(named("Edited: initialq", in: app).exists)
     }
 
+    /// On an iPad the left button of a mouse presses a control. The right one presses none, and
+    /// neither does a click with Control held.
+    func testContextClickPressesNoControl() {
+        XCTAssertTrue(XCUIDevice.shared.supportsPointerInteraction, "an iPhone has no pointer")
+        let app = launch()
+        defer { capture(app, "context-click") }
+        let increase = app.buttons["Increase"]
+        increase.rightClick()
+        XCUIElement.perform(withKeyModifiers: .control) { increase.click() }
+        XCTAssertFalse(named("Action count: 1", in: app).waitForExistence(timeout: 2))
+        increase.click()
+        XCTAssertTrue(named("Action count: 1", in: app).waitForExistence(timeout: 5))
+    }
+
     func testTransientGpuErrorResumesDrawing() {
         let app = launch(screen: "gpu_recovery_robot", title: "GPU recovery robot")
         defer { capture(app, "transient-gpu-error") }
