@@ -907,7 +907,7 @@ impl GpuRenderer {
     ) -> DebugCpuAllocationStats {
         DebugCpuAllocationStats {
             text_renderer_pool_len: self.text.image_cache.len(),
-            text_renderer_pool_cap: self.text.image_cache.cap().get(),
+            text_renderer_pool_cap: self.text.image_cache.capacity(),
             image_texture_cache_len: self.images.len(),
             image_texture_cache_cap: self.images.capacity(),
             run_arena_staging_bytes: self.run_store.arena_staging_bytes(),
@@ -1572,6 +1572,7 @@ pub(crate) use image_textures::ImageTextures;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use image_textures::SharedImageTextures;
 mod text_glyph_cache;
+mod text_image_cache;
 mod text_item_cache;
 mod text_resources;
 pub(crate) use image_draws::{
@@ -1624,7 +1625,6 @@ pub(crate) use shape_pipeline::{
 };
 use text_glyph_cache::{
     CachedGpuTextGlyphRun, GlyphRunBounds, GlyphRunQuads, MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS,
-    MAX_TEXT_GLYPH_MASK_CACHE_ITEMS, MAX_TEXT_IMAGE_CACHE_ITEMS, MIN_TEXT_GLYPH_RUN_CACHE_ITEMS,
     RETAINED_TEXT_GLYPH_RUN_MIN_QUADS, TEXT_GLYPH_GPU_RUN_IDLE_FRAMES, TEXT_GLYPH_RUN_IDLE_FRAMES,
     TextGlyphRunDraw, TextGlyphRunLookup, cached_text_glyph_instance,
     cached_text_glyph_quad_is_visible_in_viewport, log_text_atlas_fallback,

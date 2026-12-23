@@ -164,6 +164,7 @@ mod swipe_to_dismiss_lazy;
 mod tab_lighting_rest_identity;
 mod text_field_live_edit;
 mod text_glyph_run_reuse;
+mod text_images_in_a_list;
 mod text_item_reuse;
 mod text_layer_color_filter;
 mod text_past_the_atlas;
