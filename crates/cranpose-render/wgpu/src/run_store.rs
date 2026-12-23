@@ -42,6 +42,7 @@ mod empty_tables;
 mod occlusion_cut;
 mod paint;
 mod placement_data;
+mod record_frame;
 pub(crate) mod retained;
 mod run_buffer_mode;
 mod seen;

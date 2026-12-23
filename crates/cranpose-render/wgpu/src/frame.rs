@@ -37,7 +37,7 @@ use crate::{
     opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, page_fill_color},
     pending_pipelines::RetainedPixels,
     render::{GpuRenderer, admission_gate::AdmissionGate},
-    scene::{BackdropLayer, DrawOp, DrawOpKind, EffectLayer, LayerRoundedClip, draw_op_z},
+    scene::{BackdropLayer, DrawOp, EffectLayer, LayerRoundedClip, draw_op_z},
     scenes::SceneView,
     scissor::scissor_in_target,
 };
@@ -2786,63 +2786,6 @@ fn clipped(rect: Rect, clip: Option<Rect>) -> Option<Rect> {
     }
 }
 
-pub(crate) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
-    let mut bounds = None;
-    for op in layer.draw_ops() {
-        let rect = match op.kind() {
-            DrawOpKind::Run(index) => {
-                let run = layer.run(index);
-                clipped(run.bounds, run.placement.clip())
-            }
-            DrawOpKind::Image(index) => {
-                let image = layer.image(index);
-                clipped(quad_bounds(image.quad), image.clip)
-            }
-            DrawOpKind::Text(index) => {
-                let text = layer.text(index);
-                clipped(text.rect, text.clip())
-            }
-            DrawOpKind::RRectShadow(index) => {
-                crate::rrect_shadow::rrect_shadow_bounds(layer.rrect_shadow(index), scale)
-            }
-            DrawOpKind::RetainedChunk(index) => Some(layer.retained_chunk(index).bounds),
-            DrawOpKind::Shadow(index) => {
-                let shadow = layer.shadow_draw(index);
-                let mut shadow_bounds = None;
-                if let Some(run) = &shadow.shapes {
-                    shadow_bounds = union_rect(shadow_bounds, Some(run.bounds));
-                }
-                for text in &shadow.texts {
-                    shadow_bounds = union_rect(shadow_bounds, Some(text.rect));
-                }
-                shadow_bounds.and_then(|rect| {
-                    let m = cranpose_render_common::geometry::blur_reach(shadow.blur_radius, scale);
-                    let grown = Rect {
-                        x: rect.x - m,
-                        y: rect.y - m,
-                        width: rect.width + m * 2.0,
-                        height: rect.height + m * 2.0,
-                    };
-                    clipped(grown, shadow.clip)
-                })
-            }
-        };
-        bounds = union_rect(bounds, rect);
-    }
-    for effect in layer.effect_layers() {
-        bounds = union_rect(bounds, clipped(effect.rect, effect.clip));
-    }
-    for backdrop in layer.backdrop_layers() {
-        bounds = union_rect(bounds, clipped(backdrop.rect, backdrop.clip));
-    }
-    for child in layer.children() {
-        let surface_rect = child_surface_rect((layer, child), scale).unwrap_or(child.local_bounds);
-        let child_bounds = child.transform.bounds_for_rect(surface_rect);
-        bounds = union_rect(bounds, clipped(child_bounds, child.clip));
-    }
-    bounds
-}
-
 #[path = "frame_direct_page.rs"]
 mod direct_page;
 
@@ -2860,7 +2803,7 @@ mod probe;
 
 #[path = "frame_surface_plan.rs"]
 mod surface_plan;
-use surface_plan::{SurfacePlan, child_surface_rect};
+use surface_plan::{SurfacePlan, child_surface_rect, scene_bounds};
 
 #[path = "frame_atlas.rs"]
 mod surface_atlas;

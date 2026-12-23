@@ -31,6 +31,7 @@ pub enum Scenario {
     BackdropHit,
     BackdropMiss,
     Shadows,
+    Borders,
     Grid,
     GridLayer,
     Deep,
@@ -54,6 +55,7 @@ impl Scenario {
             "backdrop_hit" => Self::BackdropHit,
             "backdrop_miss" => Self::BackdropMiss,
             "shadows" => Self::Shadows,
+            "borders" => Self::Borders,
             "grid" => Self::Grid,
             "grid_layer" => Self::GridLayer,
             "deep" => Self::Deep,
@@ -77,6 +79,7 @@ impl Scenario {
             Self::BackdropHit => "Cranpose · backdrop hit",
             Self::BackdropMiss => "Cranpose · backdrop miss",
             Self::Shadows => "Cranpose · shadows",
+            Self::Borders => "Cranpose · borders",
             Self::Grid => "Cranpose · grid",
             Self::GridLayer => "Cranpose · grid + layers",
             Self::Deep => "Cranpose · deep",
@@ -316,6 +319,9 @@ fn ScenarioScreen(launch: Launch) {
         }
         Scenario::Shadows => {
             screens::shadows::ShadowsScreen(launch.tile_columns, launch.tile_rows);
+        }
+        Scenario::Borders => {
+            screens::borders::BordersScreen(launch.tile_columns, launch.tile_rows, launch.depth);
         }
         Scenario::Grid => screens::heavy::GridScreen(false, launch.rows, launch.columns),
         Scenario::GridLayer => screens::heavy::GridScreen(true, launch.rows, launch.columns),
