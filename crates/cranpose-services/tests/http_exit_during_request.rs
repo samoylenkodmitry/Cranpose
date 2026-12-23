@@ -70,8 +70,12 @@ fn request_then_exit(server: &str) -> ! {
     let client = default_http_client();
     let request = HttpRequest::get(server);
     let mut response = pin!(client.send(&request, HttpControl::new()));
-    let _ = response
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()));
+    assert!(
+        response
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending(),
+        "the server never answers"
+    );
     std::process::exit(0);
 }
