@@ -232,7 +232,7 @@ impl Landing {
         // SeqCst pairs with `complete_inner` across `built` and `state`.
         let _armed = self
             .state
-            .fetch_update(Ordering::SeqCst, Ordering::Acquire, |state| {
+            .try_update(Ordering::SeqCst, Ordering::Acquire, |state| {
                 matches!(state, LANDING_IDLE | LANDING_NONE_LEFT).then_some(LANDING_AWAITING)
             });
         if self.visible_built() != since {
@@ -334,7 +334,7 @@ impl Landing {
             }
         }
         self.state
-            .fetch_update(Ordering::SeqCst, Ordering::Acquire, |state| {
+            .try_update(Ordering::SeqCst, Ordering::Acquire, |state| {
                 matches!(state, LANDING_AWAITING | LANDING_NONE_LEFT).then_some(LANDING_LANDED)
             })
             .is_ok()
