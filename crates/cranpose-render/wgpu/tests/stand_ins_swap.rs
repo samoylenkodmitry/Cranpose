@@ -78,8 +78,9 @@ fn kept_card() -> RenderNode {
     RenderNode::Layer(Box::new(card))
 }
 
-// A launch whose pipelines for stand-ins landed, and none for a text or an
-// outline: its first screen showed a shadowed rect.
+// A relaunch after its first screen, a shadowed rect. The pipelines recorded
+// by the launch before landed ahead of the first frame, so no frame missed a
+// shape's pipeline. None is built for a text or an outline.
 fn launch() -> (
     MutexGuard<'static, ()>,
     support::TempCacheToggle,
@@ -90,6 +91,7 @@ fn launch() -> (
     let start = || LockedRenderer::beside_locked_compiling_in_background().expect("GPU required");
     instant_draws::seed_first_screen_of_a_rect(start());
     let mut renderer = start();
+    support::wait_for_background_compiler_idle();
     let shadowed = instant_draws::layer(
         rect(112.0, 8.0, 36.0, 20.0),
         GraphicsLayer {
@@ -161,6 +163,14 @@ fn assert_between(mixed: &[u8], first: &[u8], last: &[u8]) {
         })
         .count();
     assert_eq!((outside, mixed.len()), (0, first.len()), "bytes outside");
+}
+
+#[test]
+fn the_first_new_shape_after_a_relaunch_draws_as_triangles() {
+    let (_lock, _cache, mut renderer) = launch();
+    let (_, first) = first_frame(&mut renderer, &outlined_label(Vec::new()));
+    drop(renderer);
+    assert_eq!(first.placeholder_draws, 0, "no draw is left out: {first:?}");
 }
 
 #[test]
