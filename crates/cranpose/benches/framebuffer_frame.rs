@@ -44,7 +44,8 @@
 //! while the viewport shows a few. `SCREEN=radial` shows, 320 by 480, ten
 //! rounded fills of radial gradients and of gradients blended with
 //! `Multiply` that move every frame: the fills a renderer paints pixel by
-//! pixel.
+//! pixel. `SCREEN=falling_rings` shows, 320 by 480, a wall of 100 tiles that
+//! hold still on six ring meshes that turn and grow every frame.
 //!
 //! `PIXELS=rgb565` draws 16-bit pixels, high byte first, as the ESP32
 //! boards' displays take them, in place of RGBA bytes.
@@ -84,6 +85,8 @@ mod changing_paths;
 mod dashboard;
 #[path = "../tests/support/deep_moves.rs"]
 mod deep_moves;
+#[path = "../tests/support/falling_rings.rs"]
+mod falling_rings;
 #[path = "../tests/support/frame_time.rs"]
 mod frame_time;
 #[path = "../tests/support/long_scroll.rs"]
@@ -191,7 +194,7 @@ impl Bar {
 }
 
 // What the frames show: `SCREEN=dashboard`, `paths`, `moves`, `wall`,
-// `scroll`, `radial`, `shrink` or the bar.
+// `scroll`, `radial`, `falling_rings`, `shrink` or the bar.
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
     Bar,
@@ -201,6 +204,7 @@ enum Shown {
     Wall,
     Scroll,
     Radial,
+    FallingRings,
     Shrink,
 }
 
@@ -213,6 +217,7 @@ impl Shown {
             Ok("wall") => Self::Wall,
             Ok("scroll") => Self::Scroll,
             Ok("radial") => Self::Radial,
+            Ok("falling_rings") => Self::FallingRings,
             Ok("shrink") => Self::Shrink,
             _ => Self::Bar,
         }
@@ -227,6 +232,7 @@ impl Shown {
             | Self::Wall
             | Self::Scroll
             | Self::Radial
+            | Self::FallingRings
             | Self::Shrink => TALL_HEIGHT,
         }
     }
@@ -581,6 +587,7 @@ fn Screen(setup: Setup) {
         Shown::Wall => still_wall::StillWall("Cranpose"),
         Shown::Scroll => long_scroll::LongScroll("Cranpose"),
         Shown::Radial => radial_fills::RadialFills(),
+        Shown::FallingRings => falling_rings::FallingRings(),
         Shown::Shrink => ShrinkingColumn(setup.peak_rows),
     }
 }
