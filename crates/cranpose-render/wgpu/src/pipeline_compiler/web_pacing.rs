@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU32, Ordering},
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -41,17 +41,33 @@ pub(super) struct BackgroundWarmUps {
     pub(super) jobs: std::cell::RefCell<VecDeque<Job>>,
 }
 
-// On WebGL without parallel compile, whether the browser's GPU process is
-// still on the frame that ran the last paced build, whether the next submit
-// watches for it, and the moving frames a demanded build has waited since the
-// last build, and the frames in a row that changed nothing of the scene.
+// On WebGL without parallel compile, the fences behind the last paced build
+// that the browser's GPU process has not passed, what the next submit places
+// one behind, whether the build's pipelines still count as missing, and the
+// moving frames a demanded build has waited since the last build, and the
+// frames in a row that changed nothing of the scene.
 #[derive(Default)]
 pub(crate) struct PacedLanding {
-    in_flight: Arc<AtomicBool>,
-    watch: std::cell::Cell<bool>,
+    fences: Arc<AtomicU32>,
+    next_fence: std::cell::Cell<NextFence>,
+    #[cfg(target_arch = "wasm32")]
+    awaited: std::cell::Cell<bool>,
     moving_frames: std::cell::Cell<u32>,
     #[cfg(target_arch = "wasm32")]
     unchanged_frames: std::cell::Cell<u32>,
+}
+
+// What a paced build still lacks a fence behind.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum NextFence {
+    #[default]
+    Nothing,
+    // The build itself.
+    Build,
+    // The first frame sent behind the build. It may be the first to draw with
+    // the build before, which some drivers compile at that draw: the read of
+    // this build's link would wait for it.
+    FrameBehind,
 }
 
 // The moving frames a demanded paced build waits for a still one at most on
@@ -77,12 +93,13 @@ const MAX_PARALLEL_GL_LINKS: usize = 4;
 
 impl PacedLanding {
     pub(crate) fn may_build(&self) -> bool {
-        !self.in_flight.load(Ordering::Acquire)
+        self.next_fence.get() != NextFence::Build && self.fences.load(Ordering::Acquire) == 0
     }
 
     pub(crate) fn built(&self) {
-        self.in_flight.store(true, Ordering::Release);
-        self.watch.set(true);
+        self.next_fence.set(NextFence::Build);
+        #[cfg(target_arch = "wasm32")]
+        self.awaited.set(true);
         self.moving_frames.set(0);
     }
 
@@ -126,24 +143,37 @@ impl PacedLanding {
     // places the fence, and while a build is in flight a poll does the
     // maintenance that no submit does then.
     pub(crate) fn watch_unsubmitted(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.watch.get() {
+        if self.next_fence.get() == NextFence::Build {
             crate::frame_graph::submit_nothing::submit_nothing(queue);
+            self.watch(queue);
         } else if !self.may_build() && device.poll(wgpu::PollType::Poll).is_err() {
             log::debug!("[pipeline-compiler] the poll for the last paced build failed");
         }
-        self.watch(queue);
     }
 
     // Called after a submit: once the GPU has done the work submitted so far,
     // a later submit's maintenance lets the next build run.
     pub(crate) fn watch(&self, queue: &wgpu::Queue) {
-        if self.watch.replace(false) {
-            let in_flight = Arc::clone(&self.in_flight);
-            queue.on_submitted_work_done(move || {
-                in_flight.store(false, Ordering::Release);
-            });
-        }
+        let behind = match self.next_fence.get() {
+            NextFence::Nothing => return,
+            NextFence::Build => NextFence::FrameBehind,
+            NextFence::FrameBehind => NextFence::Nothing,
+        };
+        self.next_fence.set(behind);
+        self.fences.fetch_add(1, Ordering::AcqRel);
+        let fences = Arc::clone(&self.fences);
+        queue.on_submitted_work_done(move || {
+            fences.fetch_sub(1, Ordering::AcqRel);
+        });
     }
+}
+
+// Runs a paced build. A frame that drew with its pipelines at once would wait
+// for their links, so they count as missing until `land_paced_build` read them.
+#[cfg(target_arch = "wasm32")]
+fn build_deferred(job: Job, device: &wgpu::Device) {
+    job();
+    device.defer_program_links();
 }
 
 /// On the web, the frame drawn while none has shown whole yet, and the builds
@@ -226,6 +256,7 @@ impl PipelineCompiler {
             }
             return;
         }
+        self.land_paced_build(device);
         let role = match scene_motion {
             SceneMotion::Still => Some(WorkerRole::Single),
             SceneMotion::Moving => {
@@ -240,8 +271,28 @@ impl PipelineCompiler {
             .filter(|_| self.paced_landing.may_build())
             .and_then(|role| self.paced.borrow_mut().next(role, true));
         if let Some(job) = paced {
-            job();
+            build_deferred(job, device);
             self.paced_landing.built();
+        }
+    }
+
+    // On WebGL without parallel compile, once the GPU process has linked the
+    // last paced build: reads the link, which waits for the reply alone. The
+    // next frame then draws with the build's pipelines in place of the
+    // stand-ins.
+    pub(crate) fn land_paced_build(&self, device: &wgpu::Device) {
+        if !self.paced_landing.awaited.get() {
+            return;
+        }
+        if !self.paced_landing.may_build() {
+            // A submit tells of the landing too, but the frame that starts
+            // now would see it one frame late.
+            let _ = device.poll(wgpu::PollType::Poll);
+        }
+        if self.paced_landing.may_build() {
+            self.paced_landing.awaited.set(false);
+            self.paced_landing.next_fence.set(NextFence::Nothing);
+            device.read_program_links();
             self.note_landing();
         }
     }
@@ -273,16 +324,12 @@ impl PipelineCompiler {
         if device.has_parallel_shader_compile() {
             return self.build_while_idle_parallel_gl(device);
         }
-        let _ = device.poll(wgpu::PollType::Poll);
+        self.land_paced_build(device);
         if !self.paced_landing.may_build() {
             return true;
         }
-        if device.read_program_links().read > 0 {
-            self.note_landing();
-            return !self.paced.borrow().is_empty();
-        }
         if let Some(job) = self.paced.borrow_mut().next(WorkerRole::Single, true) {
-            job();
+            build_deferred(job, device);
             self.paced_landing.built_between_frames(queue);
             return true;
         }
