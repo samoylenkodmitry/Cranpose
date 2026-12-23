@@ -606,7 +606,7 @@ fn draw_shape<P: Pixel>(
 }
 
 /// The bytes an opaque solid colour leaves on a pixel it covers fully,
-/// whatever was there: what `blend_pixel` works out for it.
+/// whatever was there: what `BytePaint` works out for it.
 fn opaque_solid_bytes(brush: &Brush, blend_mode: BlendMode) -> Option<[u8; 4]> {
     let Brush::Solid(color) = brush else {
         return None;
