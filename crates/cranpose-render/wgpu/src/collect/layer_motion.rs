@@ -75,7 +75,7 @@ impl LayerMotion {
                 ..exact
             };
         };
-        let moves = previous.scale != scale;
+        let moves = previous.scale.to_bits() != scale.to_bits();
         if previous.content_hash == content_hash {
             return HeldRaster {
                 surface: held_raster_scale(previous.held.surface, scale),

@@ -299,16 +299,10 @@ impl Typeface {
 
     // The characters the font maps to glyphs, read from the `cmap` on first use.
     pub(crate) fn coverage(&self) -> &Coverage {
-        self.0.found.coverage.get_or_init(|| {
-            Coverage::from_codepoints(
-                self.0
-                    .font
-                    .charmap()
-                    .unicodes()
-                    .filter(|(_, glyph)| *glyph != FontGlyphId::NOTDEF)
-                    .map(|(codepoint, _)| codepoint),
-            )
-        })
+        self.0
+            .found
+            .coverage
+            .get_or_init(|| Coverage::of(&self.0.font))
     }
 
     /// The axis positions the typeface is instanced at, sorted by tag.

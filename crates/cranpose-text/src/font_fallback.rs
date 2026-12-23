@@ -283,9 +283,9 @@ impl CodePointSet {
     fn of(set: CodePointSetDataBorrowed<'static>) -> Self {
         const PLANE_ONE: u32 = 0x1_0000;
         Self {
-            basic: Coverage::from_codepoints(
+            basic: Coverage::of_ranges(
                 set.iter_ranges()
-                    .flat_map(|range| *range.start()..=(*range.end()).min(PLANE_ONE - 1)),
+                    .map(|range| *range.start()..=(*range.end()).min(PLANE_ONE - 1)),
             ),
             astral: set
                 .iter_ranges()
