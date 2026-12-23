@@ -139,13 +139,15 @@ pub(crate) struct WrapWidths {
     pub(crate) rest_indent: f32,
 }
 
-// A text to break into lines: its text, the widths of its clusters, and the
-// widths its lines wrap at.
+// A text to break into lines: its text, the widths of its clusters, the
+// widths its lines wrap at, and the most lines that show. Breaking stops
+// after the first line past those, which tells that the text overflows them.
 #[derive(Clone, Copy)]
 pub(crate) struct Wrapping<'a> {
     pub(crate) text: &'a str,
     pub(crate) widths: &'a ClusterWidths,
     pub(crate) wrap: WrapWidths,
+    pub(crate) max_lines: usize,
 }
 
 impl Wrapping<'_> {
@@ -179,8 +181,9 @@ impl Wrapping<'_> {
     // Greedy line breaking from `start` through `breaks`: each line takes as
     // many words as fit its wrap width, and a word wider than that breaks at
     // a hyphenation point or between clusters, one at least per line, as
-    // Android's greedy breaker does. Appends the lines it ends and returns
-    // where the unfinished last line starts.
+    // Android's greedy breaker does. Appends the lines it ends, up to the
+    // first past the most that show, and returns where the unfinished last
+    // line starts.
     fn greedy(
         &self,
         mut start: usize,
@@ -198,6 +201,9 @@ impl Wrapping<'_> {
                     BreakKind::Hard => {
                         lines.push(BrokenLine::plain(start..opportunity.offset));
                         start = opportunity.offset;
+                        if self.overflows(lines) {
+                            break;
+                        }
                         (indent, before) = self.line_start(start);
                         fit = None;
                     }
@@ -211,8 +217,11 @@ impl Wrapping<'_> {
                     None => self.cut_word(start, &breaks[..index], opportunity.offset, indent),
                 };
                 start = ended.text.end;
-                (indent, before) = self.line_start(start);
                 lines.push(ended);
+                if self.overflows(lines) {
+                    break;
+                }
+                (indent, before) = self.line_start(start);
             }
         }
         start
@@ -339,9 +348,18 @@ impl Wrapping<'_> {
             .fold(f32::INFINITY, f32::min)
     }
 
+    // Whether `lines` are more than show.
+    fn overflows(&self, lines: &[BrokenLine]) -> bool {
+        lines.len() > self.max_lines
+    }
+
     // Ends `lines` with the line from `start` to the end of the text, and an
-    // empty line after a final hard break, so an empty text has one line.
+    // empty line after a final hard break, so an empty text has one line;
+    // lines that overflow end as they are.
     fn finish(&self, start: usize, breaks: &[BreakOpportunity], lines: &mut Vec<BrokenLine>) {
+        if self.overflows(lines) {
+            return;
+        }
         let ends_with_break = breaks
             .last()
             .is_some_and(|opportunity| opportunity.kind == BreakKind::Hard);
@@ -351,7 +369,7 @@ impl Wrapping<'_> {
     }
 }
 
-// Greedy line breaking of the whole text into `lines`.
+// Greedy line breaking of the text into `lines`.
 pub(crate) fn break_lines(
     wrapping: &Wrapping<'_>,
     breaks: &[BreakOpportunity],
@@ -390,7 +408,7 @@ impl LineBalancer {
         lines.clear();
         let mut start = 0;
         let mut from = 0;
-        while from < breaks.len() {
+        while from < breaks.len() && !wrapping.overflows(lines) {
             let to = breaks[from..]
                 .iter()
                 .position(|opportunity| opportunity.kind == BreakKind::Hard)

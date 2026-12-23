@@ -606,6 +606,7 @@ The bar variants stand the hard style in for the bar's own look, whose lower thi
 - The medium sheet floats: a glass card inset about 8 points from the sides and the bottom, with corners of about 38 points and its grabber at the top. The large sheet is an opaque card from the status bar's bottom edge, 62 points, with the same corners and no grabber. Both dim the screen behind them.
 - While it refreshes, the list rests 60 points down: the first row spans 121 to 173. The spinner is the medium activity indicator's wheel at 1.45 times its size, tips at 4.8 to 5.6 and 14.1 to 14.8 points from its centre and spokes 3.6 points wide, centred at 201 by 91.8, in the middle of the gap. Rows are 52 points tall, their labels and separators 20 points in from both sides; the separator is 1 point of gray 232.
 - The graphical date picker starts its weeks on Monday, names the weekdays in capitals (MON to SUN), heads the month with "January 2026" and a chevron in the accent, and fills the picked day with a black circle in light mode.
+- On iOS 27.2 the calendar has a header 44 points tall with the month in 17 point semibold type. The weekdays stand under it in 13 point semibold capitals, (138, 138, 142) in light and (141, 141, 147) in dark. The days are 20 point digits in the color of labels. The columns are 44 points wide and the weeks stand 44.33 points apart. The picked day fills a circle 44 points wide with the color of labels, and its digits have the opposite color and more weight. The chevrons have the accent color.
 
 ## List rows, native, 2026-12-23
 
@@ -634,4 +635,30 @@ The same cases on iOS 27.2 read as on 27.0, but for two:
 
 `LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case differs by 0.75 (light) and 0.77 (dark) with the rows below: the spinner's phase and the edges of the labels remain.
 
-The sheet differs by 7.2 to 57.3 and the date picker by 5.2 to 13.4: Liquid draws an opaque sheet edge to edge with small corners, and a calendar that starts on Sunday with smaller type and a blue picked day.
+## Liquid sheet, 2026-12-23
+
+Native's medium sheet on iOS 27.2 is a card over x 8 to 394 by y 415 to 866 points of the 402 by 874 point screen. It is the sheet of full width at a scale of 0.9602. The top corners have a radius of about 38.5 points, the bottom ones 52 to 54. The grabber spans x 172.33 to 229.67 by y 420.67 to 424.67. The large sheet covers the screen from y 62 in white or (28, 28, 30). The screen behind both is dimmed by 20% in light and 48% in dark.
+
+The glass mixes two blurs of the dimmed screen, one of a sigma of 6 points and one of 28, half and half. A fit over the checkerboard leaves 0.8 to 0.9 levels, where one blur leaves 2.3 in light and 1.8 in dark. A black line two pixels wide stands outside the edge. Its opacity depends on the direction: 0.64 at the sides and 0.19 at the top and the bottom in light, 0.75 at the sides and none at the top and the bottom in dark. A light of one point lies inside the top and the bottom edge and fades over 8 points.
+
+`LiquidModalBottomSheet` has the place, the scale, the dimming and the glass of the above. The twin rendered at 3x with a density of 3. Mean RGB difference over y 50 to 874 points:
+
+| Detent | Backdrop | Light | Dark |
+| --- | --- | --- | --- |
+| Medium | Solid | 1.38 | 0.73 |
+| Medium | Checkerboard | 1.85 | 1.39 |
+| Large | Solid | 0.49 | 0.47 |
+| Large | Checkerboard | 0.50 | 0.47 |
+
+The corners are circles of 38.5 points in the layout and 37 on the screen, at the top and the bottom. Native's bottom corners follow those of the screen. The label stands about 8 points below native's, because the content starts below the strip of the grabber, as in Compose. The black line has one opacity in all directions and turns lighter at the top and the bottom instead. The simulator drew the native pictures.
+
+## Liquid date picker, 2026-12-23
+
+`LiquidDatePicker` takes the rows, the columns, the type and the colors of the calendar above. The day on which its week starts comes from the platform. The twin rendered at 3x with a density of 3. Mean RGB difference over x 30 to 372 by y 290 to 630 points:
+
+| Backdrop | Light | Dark |
+| --- | --- | --- |
+| Solid | 2.66 | 2.77 |
+| Checkerboard | 1.83 | 1.00 |
+
+All of it lies on the edges of the type, the chevrons and the circle. Cranpose lays rows out on whole points and native's weeks stand 44.33 points apart, so a week stands up to two pixels off. The captures show neither today nor the open wheels.

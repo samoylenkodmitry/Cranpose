@@ -1442,6 +1442,7 @@ name = "cranpose-localization"
 version = "0.32.0"
 dependencies = [
  "anyhow",
+ "cranpose-services",
  "fluent-bundle",
  "fluent-langneg",
  "fluent-syntax",
@@ -1809,6 +1810,7 @@ dependencies = [
  "icu_segmenter",
  "read-fonts",
  "smallvec",
+ "stats_alloc",
  "thiserror 2.0.21",
  "tinystr",
  "unicode-bidi",

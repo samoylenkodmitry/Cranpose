@@ -2,7 +2,7 @@
 
 use cranpose_core::MemoryApplier;
 
-use super::read_live_layout_node;
+use super::live_layout_node::live_layout_node;
 use crate::render_state::AppContext;
 
 // Keeps for the scene phase every node `pass` found placed and left
@@ -10,12 +10,11 @@ use crate::render_state::AppContext;
 // nodes it cleared, so only those are read. Out of line: a pass rarely
 // unplaces nodes.
 #[inline(never)]
-pub(super) fn record_unplaced_nodes(applier: &mut MemoryApplier, pass: u32, context: &AppContext) {
+pub(super) fn record_unplaced_nodes(applier: &MemoryApplier, pass: u32, context: &AppContext) {
     let placement = context.placement_pass();
     let mut cleared = placement.take_cleared();
     cleared.retain(|&node| {
-        let unplaced = read_live_layout_node(applier, node, |node| node.state().unplaced_in(pass));
-        matches!(unplaced, Ok(Some(true)))
+        live_layout_node(applier, node).is_some_and(|node| node.state().unplaced_in(pass))
     });
     placement.keep_unplaced(&cleared);
     placement.keep_cleared(cleared);

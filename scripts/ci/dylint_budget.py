@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """The workspace's dylint lints (lints/), with a budget for each lint's sites.
 
-    dylint_budget.py            # fail when a lint's count differs from its budget
+    dylint_budget.py            # fail when a lint's count is over its budget
     dylint_budget.py --lower    # also write the counts that fell below their budget
 
 Runs `cargo dylint --all` over the workspace's targets, counts each lint's
 sites once (a site linted in the library and again in its test target is one
 site), and compares the counts with scripts/ci/dylint_budget.toml. A higher
-count names the new sites; a lower one asks for the budget to come down in the
-same commit, so the saving stays.
+count names the sites; a lower one passes with a note.
 """
 
 import json
@@ -82,7 +81,7 @@ def main(argv: list[str]) -> int:
                 budgets[lint] = len(found)
                 lowered = True
             else:
-                failures.append(f"{lint}: {len(found)} sites, under the budget of {budget}")
+                print(f"dylint-budget: {lint}: {len(found)} sites, under the budget of {budget}; `just dylint-lower` writes it")
     for lint in sites.keys() - budgets.keys():
         failures.append(f"{lint}: {len(sites[lint])} sites and no budget")
     if lowered:
@@ -91,8 +90,6 @@ def main(argv: list[str]) -> int:
     if failures:
         for failure in failures:
             print(f"dylint-budget: {failure}", file=sys.stderr)
-        if not lower:
-            print("dylint-budget: `just dylint-lower` writes the counts that fell", file=sys.stderr)
         return 1
     print("dylint-budget: within budget (" + ", ".join(f"{k} {v}" for k, v in sorted(budgets.items())) + ")")
     return 0

@@ -78,21 +78,19 @@ run() {
     printf '{"id": %s, "path": ".github/workflows/%s", "status": "%s", "head_sha": "%s", "conclusion": %s, "updated_at": "%s"}' \
         "$1" "$2" "$3" "$4" "${5:-null}" "$(minutes_ago "${6:-0}")"
 }
-# Main's runs, with the last verdict of the heavy board $1 minutes ago.
+# Main's runs, with the last verdict of rust.yml $1 minutes ago.
 board() {
     cat > "$work_dir/runs.json" <<JSON
 {"workflow_runs": [
   $(run 120 rust.yml pending "$OLDER"),
   $(run 110 rust.yml pending "$PUSHED"),
-  $(run 109 heavy-selfhosted.yml pending "$PUSHED"),
-  $(run 107 heavy-selfhosted.yml pending "$OLDER"),
+  $(run 107 rust.yml pending "$OLDER"),
   $(run 106 rust.yml in_progress "$OLDER"),
-  $(run 105 heavy-selfhosted.yml in_progress "$OLDER"),
+  $(run 105 rust.yml in_progress "$OLDER"),
   $(run 104 rust.yml queued "$OLDER"),
   $(run 103 deploy.yml in_progress "$OLDER"),
   $(run 102 rust.yml completed "$OLDER" '"cancelled"' 1),
-  $(run 101 rust.yml completed "$OLDER" '"failure"' 20),
-  $(run 100 heavy-selfhosted.yml completed "$OLDER" '"success"' "$1")
+  $(run 101 rust.yml completed "$OLDER" '"failure"' "$1")
 ]}
 JSON
 }
@@ -112,7 +110,7 @@ cancelled() {
 }
 
 cancelled
-check "a push replaces the older runs of both boards that are young or never started" \
+check "a push replaces the older runs that are young or never started" \
     test "$ids" = "104 106 107 "
 check "and succeeds" test "$status" -eq 0
 check "a run past the limit is left to finish, and the log says so" \
@@ -123,23 +121,24 @@ check "the limit is the caller's" test "$ids" = "104 107 "
 
 board 31
 cancelled
-check "a board without a verdict for half an hour keeps its young run" test "$ids" = "104 106 "
+check "a board without a verdict for half an hour keeps its young runs" test "$ids" = ""
 cancelled --verdict-minutes 32
 check "the limit of that is the caller's too" test "$ids" = "104 106 107 "
 
 started 105 25 failure
 cancelled
-check "a run with a failed job yields at any age: that is its verdict" test "$ids" = "104 105 106 "
+check "a run with a failed job yields at any age: that is its verdict" test "$ids" = "105 "
 started 105 11
+board 29
 
 export YOUNG_RUNS_TEST_CANCEL_STATUS=1
 cancelled
 unset YOUNG_RUNS_TEST_CANCEL_STATUS
-check "a failed cancel is reported and does not stop the others" test "$status/$ids" = "1/104 106 "
+check "a failed cancel is reported and does not stop the others" test "$status/$ids" = "1/104 106 107 "
 
 echo one > "$work_dir/failures"
 cancelled
-check "a call that fails once is made again" test "$status/$ids" = "0/104 106 "
+check "a call that fails once is made again" test "$status/$ids" = "0/104 106 107 "
 printf '%s\n' one two three four > "$work_dir/failures"
 cancelled
 check "a call that keeps failing ends the job" test "$status/$ids" = "1/"

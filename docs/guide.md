@@ -4252,7 +4252,7 @@ lazy lists take part.
 
 Show a sheet over the screen from its bottom edge, as Compose's
 `ModalBottomSheet` does. Compose it while the app's flag is set and clear the
-flag in `on_dismiss`. A sheet taller than half the window opens to half the window. A drag opens it fully. `rememberLiquidSheetState(true)` skips the half. A drag down, a tap on the scrim, the back gesture and `state.hide()`
+flag in `on_dismiss`. A sheet taller than half the window opens to half the window, as a glass card that floats over the bottom edge. A drag opens it fully. The card then grows to the window's sides and becomes opaque. `rememberLiquidSheetState(true)` skips the half and hides the grabber. A drag down, a tap on the scrim, the back gesture and `state.hide()`
 slide the sheet out first. A list in the sheet scrolls first and hands the
 sheet the drag it leaves at its top.
 
@@ -4373,10 +4373,10 @@ LiquidSnackbarHost(snackbars, Modifier::empty().fill_max_width());
 
 #### LiquidDatePicker
 
-Pick a day in a month calendar, as Compose's `DatePicker`. The buttons beside the month turn it. The picked day is filled. `today` has a ring. The app
+Pick a day in a month calendar, as Compose's `DatePicker`. The buttons beside the month turn it. A tap on the month opens wheels of the months and years. The picked day is filled. The number of `today` has the accent color. The app
 passes today from its clock in its time zone, for example through
-`CalendarDate::from_unix_days`. With the `localization-formatting` feature of
-`cranpose-liquid`, the month, the weekdays, the first day of the week and what a
+`CalendarDate::from_unix_days`. The week starts on the first day of the person's calendar, which the platform names. An app with a setting of its own provides `local_first_day_of_week()`. With the `localization-formatting` feature of
+`cranpose-liquid`, the month, the weekdays and what a
 screen reader hears for each day follow the app's language.
 
 ```rust preview=date_picker
