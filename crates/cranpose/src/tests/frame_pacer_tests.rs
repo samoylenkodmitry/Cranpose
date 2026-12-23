@@ -89,32 +89,78 @@ fn frames_start_unpaced_until_the_display_reports_one() {
     assert!(!pacer.begin_frame(2 * VSYNC + VSYNC / 2, 2 * VSYNC, VSYNC));
 }
 
+// Runs a loop that keeps up for `vsyncs` vsyncs after the first `from`. The
+// display shows one frame at each. The loop wakes at the vsync and in the
+// middle of the period. Returns the frames queued after each vsync.
+fn kept_up_run(
+    pacer: &mut FramePacer,
+    period_ns: i64,
+    from: i64,
+    vsyncs: i64,
+    mut queued: u32,
+) -> Vec<u32> {
+    (from..from + vsyncs)
+        .map(|vsync| {
+            let now = vsync * period_ns;
+            pacer.record_shown(now, queued, period_ns);
+            queued -= 1;
+            for wake in [100_000, period_ns / 2] {
+                queued += u32::from(queued < 3 && pacer.begin_frame(now + wake, now, period_ns));
+            }
+            queued
+        })
+        .collect()
+}
+
 // A display that shows a frame a vsync and a loop that starts one as soon as
 // it may: the frames made before the first one is shown fill the swapchain,
 // and the launch drains them to two.
 #[test]
 fn a_launch_drains_the_queue_its_first_frames_filled_to_two() {
-    let mut pacer = FramePacer::default();
-    let mut queued = 3;
-    let mut deepest = Vec::new();
-    for vsync in 1..=64 {
-        let now = vsync * VSYNC;
-        pacer.record_shown(now, queued, VSYNC);
-        queued -= 1;
-        for wake in [100_000, VSYNC / 2] {
-            queued += u32::from(queued < 3 && pacer.begin_frame(now + wake, now, VSYNC));
-        }
-        deepest.push(queued);
-    }
+    let queued = kept_up_run(&mut FramePacer::default(), VSYNC, 1, 64, 3);
     assert_eq!(
-        deepest[..2],
+        queued[..2],
         [3, 3],
         "the display has not shown three frames yet"
     );
-    assert!(
-        deepest[3..].iter().all(|queued| *queued == 2),
-        "{deepest:?}"
-    );
+    assert!(queued[3..].iter().all(|queued| *queued == 2), "{queued:?}");
+}
+
+#[test]
+fn a_display_at_90_or_120_hz_gets_one_frame_a_vsync_at_every_level() {
+    for period_ns in [11_111_111, 8_333_333] {
+        let mut pacer = FramePacer::default();
+        let launch = READY_FRAMES + 1;
+        let queued = kept_up_run(&mut pacer, period_ns, 1, launch, 3);
+        assert_eq!(pacer.current_level(), Some(Level::Buffered));
+        assert!(
+            queued[3..].iter().all(|queued| *queued == 2),
+            "{period_ns}: {queued:?}"
+        );
+
+        let hold = FIRST_HOLD_NS / period_ns + HISTORY as i64;
+        kept_up_run(&mut pacer, period_ns, 1 + launch, hold, 2);
+        assert_eq!(pacer.current_level(), Some(Level::Shallow));
+
+        let settled = 1 + launch + hold;
+        let queued = kept_up_run(&mut pacer, period_ns, settled, 64, 1);
+        assert!(
+            queued.iter().all(|queued| *queued == 1),
+            "{period_ns}: {queued:?}"
+        );
+
+        let mut now = (settled + 63) * period_ns;
+        for _ in 0..SHALLOW_MISSES {
+            assert_eq!(pacer.current_level(), Some(Level::Shallow));
+            now += 2 * period_ns;
+            pacer.record_shown(now, 1, period_ns);
+        }
+        assert_eq!(
+            pacer.current_level(),
+            Some(Level::Buffered),
+            "{period_ns}: missed vsyncs count at the display's own period"
+        );
+    }
 }
 
 #[test]
