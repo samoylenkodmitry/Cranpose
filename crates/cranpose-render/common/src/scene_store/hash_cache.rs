@@ -168,8 +168,14 @@ impl SceneStore {
     // the record leaves them stale. Returns whether it held any.
     #[inline]
     pub(super) fn drop_carried_hashes(&mut self, index: usize) -> bool {
-        self.tree[index].states.take_hashes_carried()
-            && self.hashes.drop_carried(index, self.update())
+        self.tree[index].states.hashes_carried() && self.forget_carried_hashes(index)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn forget_carried_hashes(&mut self, index: usize) -> bool {
+        self.tree[index].states.forget_hashes_carried();
+        self.hashes.drop_carried(index, self.update())
     }
 }
 

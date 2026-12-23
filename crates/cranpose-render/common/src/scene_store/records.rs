@@ -69,12 +69,9 @@ impl RowStates {
         self.0 |= Self::HASHES_CARRIED;
     }
 
-    // Whether the row's hashes were carried, which it then forgets.
     #[inline]
-    pub(crate) fn take_hashes_carried(&mut self) -> bool {
-        let carried = self.hashes_carried();
+    pub(crate) fn forget_hashes_carried(&mut self) {
         self.0 &= !Self::HASHES_CARRIED;
-        carried
     }
 }
 

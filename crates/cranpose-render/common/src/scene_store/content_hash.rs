@@ -50,21 +50,33 @@ pub(crate) enum OwnDrawsStamp {
     #[default]
     Noted,
     // The record draws nothing of its own, before the step and after it.
+    #[cfg(feature = "window-damage")]
     Undrawn,
     // A hash of the record's own draws.
-    Drawn(#[cfg(feature = "window-damage")] u64),
+    #[cfg(feature = "window-damage")]
+    Drawn(u64),
+    // The record may draw something of its own.
+    #[cfg(not(feature = "window-damage"))]
+    Unread,
 }
 
 impl OwnDrawsStamp {
-    pub(crate) fn of(layer: LayerRef<'_>) -> Self {
+    // The stamp of `layer` before a step. `draws` tells whether the record
+    // draws anything of its own before the step or after it.
+    #[inline]
+    pub(crate) fn of(layer: LayerRef<'_>, draws: impl FnOnce() -> bool) -> Self {
         #[cfg(feature = "window-damage")]
         {
-            Self::Drawn(finish_hash(|state| hash_own_draws(layer, state)))
+            if draws() {
+                Self::Drawn(finish_hash(|state| hash_own_draws(layer, state)))
+            } else {
+                Self::Undrawn
+            }
         }
         #[cfg(not(feature = "window-damage"))]
         {
-            let _ = layer;
-            Self::Drawn()
+            let _ = (layer, draws);
+            Self::Unread
         }
     }
 
@@ -78,7 +90,7 @@ impl OwnDrawsStamp {
             #[cfg(feature = "window-damage")]
             Self::Drawn(before) => before != finish_hash(|state| hash_own_draws(layer, state)),
             #[cfg(not(feature = "window-damage"))]
-            Self::Undrawn | Self::Drawn() => {
+            Self::Unread => {
                 let _ = layer;
                 true
             }

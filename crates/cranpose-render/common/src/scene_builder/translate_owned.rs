@@ -274,8 +274,9 @@ pub(super) fn prepare_mixed_branch(
     let slices = inputs.modifier_slices;
     let own_draws = !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
         || slices.has_text();
-    let drawn = own_draws || old_range != (0..store.items(container).len());
-    let before_own = translated.own_draws(drawn.then(|| store.layer(container)));
+    let before_own = translated.own_draws(store.layer(container), || {
+        own_draws || old_range != (0..store.items(container).len())
+    });
     translated_children_mixed(
         applier,
         store,

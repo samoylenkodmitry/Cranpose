@@ -76,7 +76,7 @@ pub(super) fn translate_leaf_text(
     ) else {
         return Some(false);
     };
-    let before_own = translated.own_draws(Some(store.layer(container)));
+    let before_own = translated.own_draws(store.layer(container), || true);
     let parts = TextNodeParts::of(translated.node_id, slices, layout_state.size());
     if !refresh_text_node(drawn_text(store, container)?, &parts) {
         return None;

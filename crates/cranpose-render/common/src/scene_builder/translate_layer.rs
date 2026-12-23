@@ -323,7 +323,7 @@ fn finish_translated_wrappers(
     let before_wrappers: smallvec::SmallVec<[OwnDrawsStamp; 4]> = chain
         .wrappers
         .iter()
-        .map(|&wrapper| OwnDrawsStamp::of(store.layer(wrapper)))
+        .map(|&wrapper| OwnDrawsStamp::of(store.layer(wrapper), || true))
         .collect();
     for index in 0..chain.wrappers.len() {
         let kept = chain
@@ -352,13 +352,18 @@ pub(super) struct TranslatedContainer {
 }
 
 impl TranslatedContainer {
-    // What the container draws of its own as the step finds it, in `drawn`,
-    // its layer: `None` when it draws nothing before the step or after it.
-    pub(super) fn own_draws(self, drawn: Option<LayerRef<'_>>) -> OwnDrawsStamp {
+    // What `container` draws of its own as the step finds it. `draws` tells
+    // whether it draws anything of its own before the step or after it.
+    #[inline]
+    pub(super) fn own_draws(
+        self,
+        container: LayerRef<'_>,
+        draws: impl FnOnce() -> bool,
+    ) -> OwnDrawsStamp {
         if self.resized {
             return OwnDrawsStamp::Noted;
         }
-        drawn.map_or(OwnDrawsStamp::Undrawn, OwnDrawsStamp::of)
+        OwnDrawsStamp::of(container, draws)
     }
 }
 
