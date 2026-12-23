@@ -72,7 +72,11 @@ pub(crate) struct TextResources {
 }
 
 impl TextResources {
-    pub(super) fn new(glyph_atlas: TextGlyphAtlas, copy_free: UploadMode) -> Self {
+    pub(super) fn new(
+        glyph_atlas: TextGlyphAtlas,
+        copy_free: UploadMode,
+        font_hinting: cranpose_text::FontHinting,
+    ) -> Self {
         Self {
             image_cache: TextImageCache::new(),
             glyph_atlas,
@@ -90,7 +94,8 @@ impl TextResources {
             glyph_mask_cache: GlyphMaskCache::with_capacity_at_least_one(
                 MAX_TEXT_GLYPH_MASK_CACHE_ITEMS,
             )
-            .with_most_bytes(MAX_TEXT_GLYPH_MASK_CACHE_BYTES),
+            .with_most_bytes(MAX_TEXT_GLYPH_MASK_CACHE_BYTES)
+            .with_static_hinting(font_hinting),
             scratch_glyph_run: Vec::new(),
             scratch_glyph_entries: Vec::new(),
             run_glyph_scratch: RunGlyphScratch::default(),

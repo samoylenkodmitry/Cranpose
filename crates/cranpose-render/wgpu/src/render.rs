@@ -557,7 +557,7 @@ impl GpuRenderer {
             sampled_targets: SampledTargets::default(),
             scene_pass: cache.scene_pass(composition_format),
             depth_gate,
-            text: TextResources::new(text_glyph_atlas, copy_free),
+            text: TextResources::new(text_glyph_atlas, copy_free, init.font_hinting),
             viewport_uniforms: ViewportUniforms::default(),
             run_store,
             retained_chunks: crate::retained_pass::RetainedPassCache::default(),
