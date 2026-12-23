@@ -22,6 +22,7 @@ pub(super) struct StoreContext<'a> {
     pub(super) upload: UploadMode,
     pub(super) empty: &'a EmptyRunTables,
     pub(super) alignment: u64,
+    pub(super) trig_fill: Option<&'a ArcTrigFill>,
 }
 
 // One copy of a stored run's tables, each at an aligned offset of one
@@ -32,6 +33,8 @@ pub(super) struct TableVersion {
     capacities: [usize; STORED_TABLES],
     bind_group: wgpu::BindGroup,
     trig_fill: Option<TrigBindings>,
+    // Whether curves of arcs were written since the fill last ran over them.
+    owes_trig: bool,
     // The run's update whose bytes it holds.
     pub(super) held: u64,
 }
@@ -108,6 +111,7 @@ impl TableVersion {
             capacities,
             bind_group,
             trig_fill: None,
+            owes_trig: false,
             held: 0,
         }
     }
@@ -133,14 +137,19 @@ impl TableVersion {
         }
     }
 
-    // Fills the trig rows of the version's arc records, once its curves
-    // were written.
-    fn fill_trig(
+    // Fills the trig rows of the version's `rows` records where arcs were
+    // written since it last did. While the fill compiles they stay owed to
+    // the first frame that draws the run with it.
+    pub(super) fn settle_trig(
         &mut self,
         recorder: &mut impl FrameCommandRecorder,
         fill: &ArcTrigFill,
         rows: usize,
     ) {
+        if !self.owes_trig || fill.compiling() {
+            return;
+        }
+        self.owes_trig = false;
         let (buffer, offsets, capacity) =
             (&self.buffer, self.offsets, self.capacities[BODY_BUFFER]);
         let bindings = self.trig_fill.get_or_insert_with(|| {
@@ -168,15 +177,14 @@ pub(super) enum Writes<'a> {
 
 // Writes `update` into `version` as `writes` says: through ordered copies
 // in the copied mode, into the mapped buffer in the mapped mode, which
-// is then unmapped for the frame's draws. Fills the trig rows of arc
-// records whose curves were written.
+// is then unmapped for the frame's draws. The version owes the trig rows of
+// arc records whose curves were written.
 pub(super) fn write_version(
     context: &StoreContext<'_>,
     recorder: &mut impl FrameCommandRecorder,
     version: &mut TableVersion,
     update: &TableUpdate<'_>,
     writes: Writes<'_>,
-    fill: Option<&ArcTrigFill>,
 ) -> FrameCommandStats {
     let mut stats = FrameCommandStats::default();
     let mut curves_written = false;
@@ -204,12 +212,8 @@ pub(super) fn write_version(
     if context.upload == UploadMode::Mapped {
         version.buffer.unmap();
     }
-    if let Some(fill) = fill
-        && curves_written
-        && tables_hold_arcs(update.tables)
-    {
-        version.fill_trig(recorder, fill, update.tables.shapes.len());
-    }
+    version.owes_trig |=
+        context.trig_fill.is_some() && curves_written && tables_hold_arcs(update.tables);
     stats
 }
 

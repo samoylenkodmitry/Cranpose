@@ -15,7 +15,6 @@ use crate::{
     },
     frame_packet::{CancelReason, FramePacket, HeldWindow, RenderReturns},
     gpu_stats::{FrameDamage, FrameStats},
-    offscreen::OffscreenTarget,
     target_state::{DrawnKind, TargetDrawn},
 };
 

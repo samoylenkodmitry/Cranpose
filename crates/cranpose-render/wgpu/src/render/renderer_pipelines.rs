@@ -20,7 +20,7 @@ use crate::{
     pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     rrect_shadow::create_rrect_shadow_pipeline,
-    run_store::RunDrawCall,
+    run_store::{ArcTrig, RunDrawCall},
     shaders,
     shape_pipelines::PipelineDemand,
 };
@@ -122,11 +122,13 @@ impl RendererPipelines {
         draws: &[RunDrawCall],
         range: std::ops::Range<usize>,
     ) -> bool {
-        draws.get(range).is_some_and(|draws| {
-            draws
-                .iter()
-                .any(|draw| self.shape_pipelines.get(draw.key).is_none())
-        })
+        draws
+            .get(range)
+            .is_some_and(|draws| draws.iter().any(|draw| !self.draws_with_own_pipeline(draw)))
+    }
+
+    fn draws_with_own_pipeline(&self, draw: &RunDrawCall) -> bool {
+        draw.arc_trig == ArcTrig::Written && self.shape_pipelines.get(draw.key).is_some()
     }
 
     /// See [`crate::WgpuRenderer::compile_pipelines_in_background`].
@@ -734,7 +736,7 @@ impl RendererPipelines {
             let Some(draw) = draws.get(index) else {
                 continue;
             };
-            if self.shape_pipelines.get(draw.key).is_some() {
+            if self.draws_with_own_pipeline(draw) {
                 continue;
             }
             let indices =
@@ -840,20 +842,27 @@ impl RendererPipelines {
         self.await_landing(dep);
     }
 
-    fn pending_shape(&self, key: super::ShapePipelineKey) -> PendingPipeline {
+    // What a run draw that stands in for its shape pipeline waits for: that
+    // pipeline, the fill `trig` of its arcs, or both.
+    pub(super) fn pending_run_draw(
+        &self,
+        key: super::ShapePipelineKey,
+        trig: Option<Pending<wgpu::ComputePipeline>>,
+    ) -> PendingPipeline {
+        let trig = trig.map(PendingPipeline::Trig);
+        if self.shape_pipelines.get(key).is_some()
+            && let Some(trig) = trig
+        {
+            return trig;
+        }
+        if let Some(trig) = trig {
+            self.await_landing(trig);
+        }
         self.shape_pipelines
             .pending(key)
             .map_or_else(PendingPipeline::any_landing, |pending| {
                 PendingPipeline::shape(key, pending)
             })
-    }
-
-    pub(super) fn note_shape_placeholder(&self, stats: &FrameStats, key: super::ShapePipelineKey) {
-        self.note_placeholder(stats, self.pending_shape(key));
-    }
-
-    pub(super) fn note_shape_fallback(&self, stats: &FrameStats, key: super::ShapePipelineKey) {
-        self.note_mesh_fallback(stats, self.pending_shape(key));
     }
 
     pub(super) fn note_glyph_stand_in(

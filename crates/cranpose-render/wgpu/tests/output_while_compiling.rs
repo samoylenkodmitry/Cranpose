@@ -1,7 +1,7 @@
-//! A frame never waits for the output conversion to compile. The frame that
-//! needs it first is copied into the presentable image where a copy gives the
-//! same bytes. Any other image shows the window's background until the
-//! conversion lands, and the frame after that draws the whole window.
+// A frame never waits for the output conversion to compile. The frame that
+// needs it first is copied into the presentable image where a copy gives the
+// same bytes. Any other image shows the window's background until the
+// conversion lands, and the frame after that draws the whole window.
 
 use std::time::Duration;
 
@@ -15,13 +15,13 @@ use cranpose_ui_graphics::{Color, GraphicsLayer, Rect, RenderEffect};
 use crate::{shared_test_support, support};
 
 const SIZE: u32 = 48;
-/// An image that only a render pass writes: a GL window's.
+// An image that only a render pass writes: a GL window's.
 const DRAWN: wgpu::TextureUsages =
     wgpu::TextureUsages::RENDER_ATTACHMENT.union(wgpu::TextureUsages::COPY_SRC);
-/// An image that also takes copies and no sampling: a D3D12 window's or a
-/// WebGL canvas's.
+// An image that also takes copies and no sampling: a D3D12 window's or a
+// WebGL canvas's.
 const COPIED: wgpu::TextureUsages = DRAWN.union(wgpu::TextureUsages::COPY_DST);
-/// An image that a frame draws straight into.
+// An image that a frame draws straight into.
 const SAMPLED: wgpu::TextureUsages = COPIED.union(wgpu::TextureUsages::TEXTURE_BINDING);
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
@@ -33,8 +33,8 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
     }
 }
 
-/// Two shapes on the page, under a blurred backdrop when `frosted`, whose
-/// frame then reads its own page.
+// Two shapes on the page, under a blurred backdrop when `frosted`, whose
+// frame then reads its own page.
 fn page(frosted: bool) -> LayerNode {
     let mut nodes = vec![
         support::solid_rect(rect(4.0, 4.0, 24.0, 24.0), Color(0.9, 0.3, 0.1, 1.0)),
@@ -76,7 +76,7 @@ impl Image {
         support::render_drawn(renderer, &self.texture, &self.view).expect("the frame is presented");
     }
 
-    /// Draws frames until none waits for a pipeline, then reads the image.
+    // Draws frames until none waits for a pipeline, then reads the image.
     fn settle(&self, renderer: &mut WgpuRenderer) -> Vec<u8> {
         for _ in 0..64 {
             self.draw(renderer);
@@ -94,8 +94,8 @@ impl Image {
     }
 }
 
-/// A renderer that compiles in the background and has every pipeline of
-/// `page` but the output conversion, and the settled picture of that page.
+// A renderer that compiles in the background and has every pipeline of
+// `page` but the output conversion, and the settled picture of that page.
 fn settled_beside_conversion(
     page: &LayerNode,
     format: wgpu::TextureFormat,
@@ -183,8 +183,8 @@ fn an_image_that_takes_copies_shows_the_frame_while_the_conversion_compiles() {
     );
 }
 
-/// A window of a format that no frame composes in converts its every frame,
-/// so its renderer builds the conversion before the first one.
+// A window of a format that no frame composes in converts its every frame,
+// so its renderer builds the conversion before the first one.
 #[test]
 fn a_window_that_always_converts_builds_the_conversion_before_its_first_frame() {
     let _lock = support::gpu_test_lock();

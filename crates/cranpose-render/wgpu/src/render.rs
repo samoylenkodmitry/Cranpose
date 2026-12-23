@@ -518,12 +518,12 @@ impl GpuRenderer {
             let fill = ArcTrigFill::new(
                 &device,
                 adapter_backend,
-                pipeline_cache.clone(),
+                (&cache, run_store.mode()),
                 shape_shader.clone(),
                 recorder.clone(),
-                cache.arc_trig_fill_pipeline(run_store.mode()),
+                pipeline_compiler.clone(),
             );
-            warm_up::warm_trig_if_recorded(&fill, &first_screen, &pipeline_compiler);
+            warm_up::warm_trig_if_recorded(&fill, &first_screen);
             run_store.attach_trig_fill(fill);
         }
         let shape_pipelines = ShapePipelines::new(

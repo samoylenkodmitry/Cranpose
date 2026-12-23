@@ -8,7 +8,7 @@ use super::{
 use crate::{
     draw_pass::{RunCalls, TrackedPass},
     mesh_fallback::{MeshRecords, PassMeshes, RunMeshes},
-    run_store::{ArenaBinding, PlacementData, RunDrawCall},
+    run_store::{ArcTrig, ArenaBinding, PlacementData, RunDrawCall},
     scene::RunDraw,
 };
 
@@ -20,6 +20,7 @@ pub(crate) struct PlannedRunDraw {
     pub(crate) band_class: u8,
     pub(crate) indices: std::ops::Range<u32>,
     pub(crate) records: std::ops::Range<u32>,
+    pub(crate) arc_trig: ArcTrig,
 }
 
 impl PlannedRunDraw {
@@ -30,6 +31,7 @@ impl PlannedRunDraw {
             band_class: draw.band_class,
             indices: draw.indices(),
             records: draw.records.clone(),
+            arc_trig: draw.arc_trig,
         }
     }
 }
@@ -179,17 +181,24 @@ impl GpuRenderer {
         for (position, draw) in planned.enumerate() {
             draw_count += 1;
             let key = draw.key;
-            let Some((pipeline, fallback)) = self.pipelines.shape_pipelines.get(key) else {
+            let own = self.pipelines.shape_pipelines.get(key);
+            let Some((pipeline, fallback)) = own.filter(|_| draw.arc_trig == ArcTrig::Written)
+            else {
+                let trig = match draw.arc_trig {
+                    ArcTrig::Written => None,
+                    ArcTrig::Awaited => self.run_store.awaited_trig(),
+                };
+                let waiting = self.pipelines.pending_run_draw(key, trig);
                 let mesh = meshes.and_then(|(meshes, depth)| {
                     let range = meshes.ranges.get(position)?.clone()?;
                     Some((range, meshes, self.pipelines.mesh_pipeline(depth)?))
                 });
                 let Some((range, meshes, mesh_pipeline)) = mesh else {
-                    self.pipelines
-                        .note_shape_placeholder(&self.frame_stats, key);
+                    self.pipelines.note_placeholder(&self.frame_stats, waiting);
                     continue;
                 };
-                self.pipelines.note_shape_fallback(&self.frame_stats, key);
+                self.pipelines
+                    .note_mesh_fallback(&self.frame_stats, waiting);
                 pass.set_pipeline(mesh_pipeline);
                 meshes.draw(pass, range);
                 bound_class = None;

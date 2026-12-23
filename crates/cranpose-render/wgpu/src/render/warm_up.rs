@@ -384,7 +384,7 @@ impl RendererPipelines {
     }
 
     #[cold]
-    pub(super) fn queue_mesh_stand_in(&self, depth: PassDepth) {
+    pub(crate) fn queue_mesh_stand_in(&self, depth: PassDepth) {
         if !self.supports_stand_in_queue() {
             return;
         }
@@ -491,10 +491,9 @@ impl RendererPipelines {
 pub(super) fn warm_trig_if_recorded(
     fill: &crate::arc_trig_fill::ArcTrigFill,
     first_screen: &[u64],
-    compiler: &crate::pipeline_compiler::PipelineCompiler,
 ) {
     if first_screen.contains(&crate::arc_trig_fill::FIRST_SCREEN_KEY) {
-        fill.warm(compiler);
+        fill.warm();
     }
 }
 

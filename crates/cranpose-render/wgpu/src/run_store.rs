@@ -4,7 +4,7 @@ use cranpose_core::collections::map::{Entry, HashMap};
 use cranpose_render_common::graph::DrawCommandId;
 use cranpose_ui_graphics::{
     ARC_BUCKETS, BrushRecord, FRAGMENT_KIND_ARC, GradientStopRecord, RecordLane, RecordSegment,
-    RecordTables, ShapeRecordBody, ShapeRecordCurve, band_class_segments,
+    ShapeRecordBody, ShapeRecordCurve, band_class_segments,
 };
 
 use crate::{
@@ -57,7 +57,7 @@ use arena_tables::ArenaTables;
 use draw_call::DrawnSegment;
 #[cfg(test)]
 use draw_call::JOINED_PLAIN_RECORDS;
-pub(crate) use draw_call::RunDrawCall;
+pub(crate) use draw_call::{ArcTrig, RunDrawCall};
 use paint::{PaintKey, painted_stops};
 pub(crate) use placement_data::PlacementData;
 pub(crate) use run_buffer_mode::RunBufferMode;
@@ -141,8 +141,16 @@ fn active_fill(mode: RunBufferMode, fill: Option<&ArcTrigFill>) -> Option<&ArcTr
         .map(|_| fill.expect("a store whose mode fills arc trig rows was handed its fill"))
 }
 
-fn segment_holds_arcs(segment: &RecordSegment) -> bool {
+pub(crate) fn segment_holds_arcs(segment: &RecordSegment) -> bool {
     segment.lane == RecordLane::Shapes && segment.kinds & (1 << FRAGMENT_KIND_ARC) != 0
+}
+
+fn arc_trig(fill: Option<&ArcTrigFill>, segment: &RecordSegment) -> ArcTrig {
+    if segment_holds_arcs(segment) && fill.is_some_and(ArcTrigFill::asked_while_compiling) {
+        ArcTrig::Awaited
+    } else {
+        ArcTrig::Written
+    }
 }
 
 /// A recording's tables resident on the GPU, keyed by its command.
@@ -178,7 +186,6 @@ impl StoredRun {
         run: &RunDraw,
         paint: PaintKey,
         frame: u64,
-        trig_fill: Option<&ArcTrigFill>,
         scratch_stops: &mut Vec<GradientStopRecord>,
     ) -> (Self, FrameCommandStats) {
         let tables = run.tables();
@@ -190,14 +197,7 @@ impl StoredRun {
             stops_changed: true,
         };
         let mut version = TableVersion::new(context, stored_needs(tables), CapacityGrowth::Exact);
-        let stats = write_version(
-            context,
-            recorder,
-            &mut version,
-            &update,
-            Writes::Whole,
-            trig_fill,
-        );
+        let stats = write_version(context, recorder, &mut version, &update, Writes::Whole);
         version.held = 1;
         let stamps = std::array::from_fn(|table| match context.upload {
             UploadMode::Copied => Vec::new(),
@@ -255,7 +255,6 @@ impl StoredRun {
         context: &StoreContext<'_>,
         recorder: &mut impl FrameCommandRecorder,
         update: &TableUpdate<'_>,
-        fill: Option<&ArcTrigFill>,
         requests: &mut MapRequests,
     ) -> FrameCommandStats {
         let needed = stored_needs(update.tables);
@@ -266,7 +265,7 @@ impl StoredRun {
                 self.tables = TableVersion::new(context, needed, CapacityGrowth::Headroom);
                 Writes::Whole
             };
-            return write_version(context, recorder, &mut self.tables, update, writes, fill);
+            return write_version(context, recorder, &mut self.tables, update, writes);
         }
         if !self.stamp_changes(update) {
             return FrameCommandStats::default();
@@ -285,7 +284,7 @@ impl StoredRun {
             0 => Writes::Whole,
             held => Writes::Since(&self.stamps, held),
         };
-        let stats = write_version(context, recorder, &mut version, update, writes, fill);
+        let stats = write_version(context, recorder, &mut version, update, writes);
         version.held = self.update;
         let replaced = std::mem::replace(&mut self.tables, version);
         self.spares.recycle(replaced, requests);
@@ -559,9 +558,18 @@ impl RunStore {
         device: &wgpu::Device,
         recorder: &mut impl FrameCommandRecorder,
     ) {
-        if let Some(fill) = active_fill(self.mode, self.trig_fill.as_ref()) {
+        if let Some(fill) = active_fill(self.mode, self.trig_fill.as_ref())
+            && !fill.compiling()
+        {
             self.arena.fill_trig(device, recorder, fill);
         }
+    }
+
+    // The trig fill's build, once an arc of this frame waits for it.
+    pub(crate) fn awaited_trig(
+        &self,
+    ) -> Option<crate::lazy_resource::Pending<wgpu::ComputePipeline>> {
+        self.trig_fill.as_ref()?.awaited()
     }
 
     /// The index buffer draws at band class `class` instance over; every
@@ -605,6 +613,7 @@ impl RunStore {
                 records: segment.start..segment.start + segment.count,
                 occluders: segment.occluders,
                 kinds: segment.kinds,
+                arc_trig: arc_trig(self.trig_fill.as_ref(), segment),
             };
             if !out[start..]
                 .last_mut()
@@ -631,6 +640,9 @@ impl RunStore {
 
     pub(crate) fn begin_frame(&mut self, fill_stats: bool) {
         self.fill_stats = fill_stats;
+        if let Some(fill) = &mut self.trig_fill {
+            fill.begin_frame();
+        }
         self.frame += 1;
         self.candidates.prune(self.frame);
         self.arena.chunks.clear();
@@ -707,13 +719,13 @@ impl RunStore {
         let paint = PaintKey::of(&run.placement);
         let frame = self.frame;
         let fill_stats = self.fill_stats;
-        let trig_fill = active_fill(self.mode, self.trig_fill.as_ref());
         let context = StoreContext {
             device,
             layout: &self.layout,
             upload: self.upload,
             empty: &self.empty_tables,
             alignment: self.alignment,
+            trig_fill: active_fill(self.mode, self.trig_fill.as_ref()),
         };
         let tables = run.tables();
         let scratch_stops = &mut self.scratch_stops;
@@ -733,7 +745,7 @@ impl RunStore {
                         painted_stops: scratch_stops,
                         stops_changed,
                     };
-                    stats = entry.write(&context, recorder, &update, trig_fill, &mut self.requests);
+                    stats = entry.write(&context, recorder, &update, &mut self.requests);
                     change = update.change(stats.upload_bytes);
                     if fill_stats && previous.segments != tables.segments {
                         entry.fill = None;
@@ -749,18 +761,16 @@ impl RunStore {
             }
             Entry::Vacant(slot) => {
                 self.candidates.remove(command);
-                let (stored, stats) = StoredRun::new(
-                    &context,
-                    recorder,
-                    run,
-                    paint,
-                    frame,
-                    trig_fill,
-                    scratch_stops,
-                );
+                let (stored, stats) =
+                    StoredRun::new(&context, recorder, run, paint, frame, scratch_stops);
                 (slot.insert(stored), stats)
             }
         };
+        if let Some(fill) = context.trig_fill {
+            entry
+                .tables
+                .settle_trig(recorder, fill, tables.shapes.len());
+        }
         entry.last_used_frame = frame;
         let fill = fill_stats.then(|| entry.fill_for(run, root_scale, window, draws));
         (stats, fill, entry.tables.bound())
@@ -892,6 +902,7 @@ impl RunStore {
                     band_class,
                     records_start..staging.record_count(),
                     segment,
+                    arc_trig(self.trig_fill.as_ref(), segment),
                 );
                 staging.push_draw(&drawn, placement_index, fill_tracking);
                 pipelines.add(key);

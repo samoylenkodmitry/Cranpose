@@ -5,6 +5,15 @@ use crate::render::ShapePipelineKey;
 
 pub(super) const JOINED_PLAIN_RECORDS: u32 = 16;
 
+// Whether the arcs of a draw have the trigonometry that their fill writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArcTrig {
+    Written,
+    // The fill still compiles, so the draw takes fallback triangles whatever
+    // pipeline it has.
+    Awaited,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct DrawnSegment {
     pub(super) key: ShapePipelineKey,
@@ -12,6 +21,7 @@ pub(super) struct DrawnSegment {
     pub(super) records: std::ops::Range<u32>,
     pub(super) occluders: bool,
     pub(super) kinds: u8,
+    pub(super) arc_trig: ArcTrig,
 }
 
 impl DrawnSegment {
@@ -20,6 +30,7 @@ impl DrawnSegment {
         band_class: u8,
         records: std::ops::Range<u32>,
         segment: &RecordSegment,
+        arc_trig: ArcTrig,
     ) -> Self {
         Self {
             key,
@@ -27,6 +38,7 @@ impl DrawnSegment {
             records,
             occluders: segment.occluders,
             kinds: segment.kinds,
+            arc_trig,
         }
     }
 }
@@ -40,6 +52,7 @@ pub(crate) struct RunDrawCall {
     // Whether one of the draw's records is an opaque fill with an
     // interior worth laying down ahead of the paint.
     pub(crate) occluders: bool,
+    pub(crate) arc_trig: ArcTrig,
 }
 
 impl RunDrawCall {
@@ -50,6 +63,7 @@ impl RunDrawCall {
             records: segment.records.clone(),
             plain: 0,
             occluders: segment.occluders,
+            arc_trig: segment.arc_trig,
         }
     }
 
@@ -58,6 +72,7 @@ impl RunDrawCall {
         if segment.key == self.key
             && self.band_class == segment.band_class
             && self.records.end == segment.records.start
+            && self.arc_trig == segment.arc_trig
         {
             self.records.end = segment.records.end;
             self.occluders |= segment.occluders;
@@ -71,6 +86,7 @@ impl RunDrawCall {
     fn absorb_joined(&mut self, segment: &DrawnSegment) -> bool {
         if !occlusion_cut::joins(self.band_class, segment.band_class)
             || self.records.end != segment.records.start
+            || self.arc_trig != segment.arc_trig
         {
             return false;
         }
