@@ -1282,7 +1282,7 @@ impl GpuRenderer {
                 {
                     FixedDraw::Own(pipeline) => pass.set_pipeline(pipeline),
                     FixedDraw::Instant(stand_in) => {
-                        stand_in.bind(pass, variant.texels(InstantBlend::of(blend_mode)));
+                        stand_in.bind(pass, variant.texels());
                     }
                     FixedDraw::LeftOut => continue,
                 }
@@ -1524,7 +1524,6 @@ use renderer_pipelines::{
     FixedDraw, MESH_FALLBACK_PIPELINES, RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns,
 };
 
-use crate::instant_triangles::InstantBlend;
 mod draw_space;
 mod interior_run_draws;
 mod run_draws;

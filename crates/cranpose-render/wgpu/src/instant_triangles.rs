@@ -98,8 +98,6 @@ pub(crate) enum InstantTexels {
     Premultiplied,
     // No texel: the vertex colour alone, as a shadow's.
     Solid,
-    // An alpha mask written straight without premultiplying RGB (for `Src`).
-    CoverageStraight,
 }
 
 // The instant pipelines and what their draws bind beside their own. On wasm32
@@ -120,7 +118,7 @@ mod pipelines {
 
     const INSTANT_FS_WGSL: &str = r"
     // Mode values: 0 = straight premultiplied; 1 = mask premultiplied;
-    // 2 = sampled unscaled; 3 = solid vertex colour; 4 = mask unscaled.
+    // 2 = sampled unscaled; 3 = solid vertex colour.
     @group(2) @binding(0)
     var<uniform> instant_texels: vec4<u32>;
 
@@ -129,10 +127,10 @@ mod pipelines {
         let mode = instant_texels.x;
         let uv = clamp(input.uv, input.uv_bounds.xy, input.uv_bounds.zw);
         let sampled = textureSampleLevel(image_texture, image_sampler, uv, 0.0);
-        var texel = select(sampled, vec4<f32>(1.0, 1.0, 1.0, sampled.r), (mode == 1u) | (mode == 4u));
+        var texel = select(sampled, vec4<f32>(1.0, 1.0, 1.0, sampled.r), mode == 1u);
         texel = select(texel, vec4<f32>(1.0), mode == 3u);
         let color = texel * input.color;
-        return vec4<f32>(color.rgb * select(color.a, 1.0, (mode == 2u) | (mode == 4u)), color.a);
+        return vec4<f32>(color.rgb * select(color.a, 1.0, mode == 2u), color.a);
     }
     ";
 
@@ -154,12 +152,11 @@ mod pipelines {
         "instant/dst-out/depth",
     ];
 
-    const TEXELS: [InstantTexels; 5] = [
+    const TEXELS: [InstantTexels; 4] = [
         InstantTexels::Straight,
         InstantTexels::Coverage,
         InstantTexels::Premultiplied,
         InstantTexels::Solid,
-        InstantTexels::CoverageStraight,
     ];
 
     fn slot(depth: PassDepth, blend: InstantBlend) -> usize {
@@ -167,7 +164,7 @@ mod pipelines {
     }
 
     pub(crate) struct InstantBindings {
-        texels: [wgpu::BindGroup; 5],
+        texels: [wgpu::BindGroup; 4],
         untextured: wgpu::BindGroup,
     }
 
@@ -387,7 +384,7 @@ pub(crate) use pipelines::InstantPipelines;
 #[derive(Clone, Copy)]
 pub(crate) struct InstantStandIn<'a> {
     pipeline: &'a wgpu::RenderPipeline,
-    texels: &'a [wgpu::BindGroup; 5],
+    texels: &'a [wgpu::BindGroup; 4],
     untextured: &'a wgpu::BindGroup,
 }
 
