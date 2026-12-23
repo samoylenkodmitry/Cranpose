@@ -388,6 +388,33 @@ fn a_shadow_is_left_out_until_its_blur_lands() {
     assert_lands(&mut renderer, &graph);
 }
 
+/// A shadow blurs with the programs of a layer's blur, so a page that drew one
+/// of them draws the other in its first frame.
+#[test]
+fn a_shadow_draws_at_once_after_a_blurred_layer() {
+    let blurred = effect_page(Some(RenderEffect::blur(4.0)));
+    let (mut renderer, _) = first_frame(&blurred);
+    assert_lands(&mut renderer, &blurred);
+    let shadow = support::drop_shadow(
+        Rect {
+            x: 6.0,
+            y: 6.0,
+            width: PANE.width,
+            height: PANE.height,
+        },
+        Color::BLACK,
+        4.0,
+    );
+    let graph = page(GraphicsLayer::default(), vec![shadow]);
+    let drawn = support::capture_graph(&mut renderer, &graph, SIZE, SIZE);
+    support::assert_same_bytes(
+        "the page with its shadow",
+        SIZE,
+        &drawn.pixels,
+        &settled(&graph).pixels,
+    );
+}
+
 /// A frame that drew placeholders is not the final picture while their
 /// pipelines compile; the renderer stops saying so once they land, with no
 /// frame drawn meanwhile, and the next frame draws the effects.

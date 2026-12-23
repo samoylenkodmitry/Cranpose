@@ -55,6 +55,7 @@ mod subcomposed_recompose_order;
 mod subcomposed_text;
 #[cfg(feature = "svg")]
 mod svg_painter_integration;
+mod text_box_sizes;
 mod text_cache_full;
 mod text_cache_headroom;
 mod text_contract;
