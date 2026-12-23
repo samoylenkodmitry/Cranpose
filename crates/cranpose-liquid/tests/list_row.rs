@@ -13,7 +13,7 @@ use cranpose_ui::{
 };
 use cranpose_ui_graphics::Rect;
 
-use crate::reader::{Robot, boxes, lines, liquid_screen, tap};
+use crate::reader::{Robot, boxes, is_about, lines, liquid_screen, tap};
 
 const EXACT: f32 = 0.01;
 const TITLES: [&str; 3] = ["First", "Second", "Third"];
@@ -53,12 +53,12 @@ fn rows(width: f32, height: f32, section: bool) -> (Robot, crate::reader::Log) {
 // The blocks in the rows, from the first row.
 fn blocks(robot: &mut Robot) -> Vec<Rect> {
     let found = boxes(robot, |node| {
-        (node.rect.width == BLOCK_WIDTH)
+        is_about(node.rect.width, BLOCK_WIDTH)
             .then_some(node.rect)
             .into_iter()
             .collect()
     });
-    assert_eq!(found.len(), TITLES.len());
+    assert_eq!(found.len(), TITLES.len(), "each row draws one block");
     found
 }
 

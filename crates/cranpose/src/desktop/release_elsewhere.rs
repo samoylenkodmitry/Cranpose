@@ -161,9 +161,9 @@ impl App {
                 .is_some_and(|deadline| deadline <= now);
         if lost {
             log::debug!(target: "cranpose::input", "the release of a held press went elsewhere");
-            for native in self.native_windows.values_mut() {
-                native.active_drag = None;
-            }
+            self.native_windows
+                .values_mut()
+                .for_each(|native| native.active_drag = None);
             self.cancel_held_press(&mut app, None);
         }
         if lost || !held {

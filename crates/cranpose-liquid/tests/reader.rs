@@ -142,6 +142,10 @@ pub(crate) fn boxes<T>(robot: &mut Robot, mut found: impl FnMut(&LayoutBox) -> V
     })
 }
 
+pub(crate) fn is_about(length: f32, expected: f32) -> bool {
+    (length - expected).abs() < 0.01
+}
+
 // The rectangles `thickness` points tall that the screen draws, in window
 // points.
 pub(crate) fn lines(robot: &mut Robot, thickness: f32) -> Vec<Rect> {
@@ -150,11 +154,13 @@ pub(crate) fn lines(robot: &mut Robot, thickness: f32) -> Vec<Rect> {
         execute_draw_commands(commands, node.rect.size())
             .into_iter()
             .filter_map(|primitive| match primitive {
-                DrawPrimitive::Rect { rect, .. } if rect.height == thickness => Some(Rect {
-                    x: node.rect.x + rect.x,
-                    y: node.rect.y + rect.y,
-                    ..rect
-                }),
+                DrawPrimitive::Rect { rect, .. } if is_about(rect.height, thickness) => {
+                    Some(Rect {
+                        x: node.rect.x + rect.x,
+                        y: node.rect.y + rect.y,
+                        ..rect
+                    })
+                }
                 _ => None,
             })
             .collect()
