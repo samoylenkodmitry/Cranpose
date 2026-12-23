@@ -2,7 +2,10 @@
 // minimal face-tone fragment program and up to four edge strips shaded by the
 // full runtime shader.
 
-use cranpose_ui_graphics::{LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader, is_liquid_glass_shader};
+use cranpose_ui_graphics::{
+    GLASS_OPTICAL_PROJECTION_UNIFORM, LIQUID_GLASS_SPECIALIZATIONS, RuntimeShader,
+    is_liquid_glass_shader,
+};
 
 use super::{BlurPipelines, ShaderEntry, fullscreen_pipeline_job};
 use crate::{
@@ -35,7 +38,6 @@ const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_SCENE_SHAPES_OFF",
     "GLASS_WOBBLE_OFF",
     "GLASS_ELLIPSE_BLEND_OFF",
-    "GLASS_PROJECTION_OFF",
     "GLASS_STRAIN_OFF",
     "GLASS_TOUCH_OFF",
     "GLASS_CONTENT_MASK_OFF",
@@ -275,12 +277,21 @@ fn glass_geometry(
     })
 }
 
+fn is_projected(u: &[f32; RuntimeShader::MAX_UNIFORMS]) -> bool {
+    let projection = [
+        u[GLASS_OPTICAL_PROJECTION_UNIFORM],
+        u[GLASS_OPTICAL_PROJECTION_UNIFORM + 1],
+    ];
+    projection[0] > 0.0 && projection[1] > 0.0 && projection != [1.0, 1.0]
+}
+
 fn supports_flat_interior(shader: &RuntimeShader, u: &[f32; RuntimeShader::MAX_UNIFORMS]) -> bool {
     let mode = u[130];
     is_liquid_glass_shader(shader)
         && u[180] > 0.5
         && is_zero(u[145])
         && !matches!(u[147].to_bits(), ONE_BITS | TWO_BITS)
+        && !is_projected(u)
         && mode.is_finite()
         && (mode > 0.5 || u[96] <= 0.0)
         && LIQUID_GLASS_SPECIALIZATIONS

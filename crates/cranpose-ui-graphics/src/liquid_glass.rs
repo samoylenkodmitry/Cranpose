@@ -78,15 +78,6 @@ pub const LIQUID_GLASS_SPECIALIZATIONS: &[LiquidGlassSpecialization] = &[
         inactive: |u| slot(u, 110) == 0.0,
     },
     LiquidGlassSpecialization {
-        flag: "GLASS_PROJECTION_OFF",
-        slots: &[168, 169],
-        inactive: |u| {
-            slot(u, 168) <= 0.0
-                || slot(u, 169) <= 0.0
-                || (slot(u, 168) == 1.0 && slot(u, 169) == 1.0)
-        },
-    },
-    LiquidGlassSpecialization {
         flag: "GLASS_STRAIN_OFF",
         slots: &[106, 107, 108, 109],
         inactive: |u| {
@@ -96,17 +87,6 @@ pub const LIQUID_GLASS_SPECIALIZATIONS: &[LiquidGlassSpecialization] = &[
                 || slot(u, 109) <= 0.0
                 || (slot(u, 108) == 1.0 && slot(u, 109) == 1.0);
             axis_identity && ratio_identity
-        },
-    },
-    LiquidGlassSpecialization {
-        flag: "GLASS_ZOOM_ANCHOR_OFF",
-        slots: &[
-            GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM,
-            GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM + 1,
-        ],
-        inactive: |u| {
-            slot(u, GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM) == 0.0
-                && slot(u, GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM + 1) == 0.0
         },
     },
     LiquidGlassSpecialization {
@@ -308,8 +288,7 @@ fn specialization_flags(uniforms: &[f32], folds: bool) -> u64 {
                 || layered
                     && !matches!(
                         specialization.flag,
-                        "GLASS_PROJECTION_OFF"
-                            | "GLASS_PARTIAL_ACTIVITY_OFF"
+                        "GLASS_PARTIAL_ACTIVITY_OFF"
                             | "GLASS_RIM_STYLE_OFF"
                             | "GLASS_SHADOW_OFF"
                             | "GLASS_RING_SHADOW_OFF"
