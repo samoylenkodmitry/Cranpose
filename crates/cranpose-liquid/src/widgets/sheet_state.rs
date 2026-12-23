@@ -273,6 +273,9 @@ impl Sheet {
         };
         let attachment = self.attachment(raised);
         let height = (raised * full - FLOAT_GAP * (1.0 - attachment)) / window.scale(attachment);
+        // The layout places the sheet on whole points, so a part of a point in
+        // its height would lift it off its gap at the bottom.
+        let height = height.round();
         measure(height, height)
     }
 
