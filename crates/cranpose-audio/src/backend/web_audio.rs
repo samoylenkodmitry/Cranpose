@@ -8,19 +8,13 @@ use cranpose_services::AudioError;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use web_sys::{AudioContext, AudioContextState, AudioScheduledSourceNode};
 
-use crate::backend::{AudioSink, NOMINAL_CHANNELS, Renderer, page::PAGE};
+use crate::backend::{
+    AudioSink, NOMINAL_CHANNELS, Renderer,
+    page::PAGE,
+    render_lead::{RenderLead, START_MARGIN_SECONDS},
+};
 
 const BLOCK_FRAMES: usize = 1024;
-
-// A page has no real-time callback on the thread that runs the composition,
-// so the stream renders ahead of the sound. A frame that takes longer than
-// this lead leaves a gap in the sound; a longer lead delays every sound more.
-pub(crate) const LEAD_SECONDS: f64 = 0.1;
-
-// The least time between the context's clock and the start of a block the
-// stream schedules, so the block is not already late when the browser gets
-// it. A context can move its clock in steps of 20 ms.
-const START_MARGIN_SECONDS: f64 = 0.03;
 
 // A browser starts a context only after the user has acted on the page.
 const UNLOCK_EVENTS: [&str; 3] = ["pointerdown", "pointerup", "keydown"];
@@ -45,7 +39,10 @@ pub(super) struct Stream {
     renderer: RefCell<Box<dyn Renderer>>,
     interleaved: RefCell<Vec<f32>>,
     channel: RefCell<Vec<f32>>,
-    next_start: Cell<f64>,
+    // Where the last scheduled block ends, once there is one.
+    next_start: Cell<Option<f64>>,
+    lead: Cell<RenderLead>,
+    holes: Cell<u32>,
     wanted: Cell<bool>,
     refill: RefCell<Option<Closure<dyn FnMut()>>>,
     unlock: RefCell<Option<Closure<dyn FnMut()>>>,
@@ -56,12 +53,24 @@ impl Stream {
         if !self.wanted.get() || self.context.state() != AudioContextState::Running {
             return;
         }
-        while self.next_start.get() - self.context.current_time() < LEAD_SECONDS {
+        let now = self.context.current_time();
+        if let Some(next_start) = self.next_start.get() {
+            self.lead
+                .set(self.lead.get().after_wait(next_start - now, now));
+        }
+        while self.scheduled_seconds() < self.lead.get().seconds() {
             if let Err(error) = self.schedule_block() {
                 log::warn!("cranpose audio: the browser refused a block: {error:?}");
                 return;
             }
         }
+    }
+
+    // How much sound the browser still has to play.
+    fn scheduled_seconds(&self) -> f64 {
+        self.next_start
+            .get()
+            .map_or(0.0, |next_start| next_start - self.context.current_time())
     }
 
     fn schedule_block(&self) -> Result<(), JsValue> {
@@ -97,11 +106,20 @@ impl Stream {
         // A block the browser gets after its start plays late, over the block
         // that follows it. A hole of silence is the smaller fault. The clock
         // is read here, after the render: the first render of a page is slow.
-        let earliest = self.context.current_time() + START_MARGIN_SECONDS;
-        let start = self.next_start.get().max(earliest);
+        let now = self.context.current_time();
+        let earliest = now + START_MARGIN_SECONDS;
+        let start = match self.next_start.get() {
+            Some(next_start) if next_start >= earliest => next_start,
+            Some(_) => {
+                self.holes.set(self.holes.get() + 1);
+                self.lead.set(self.lead.get().after_hole(now));
+                earliest
+            }
+            None => earliest,
+        };
         source.start_with_when(start)?;
         self.next_start
-            .set(start + BLOCK_FRAMES as f64 / f64::from(sample_rate));
+            .set(Some(start + BLOCK_FRAMES as f64 / f64::from(sample_rate)));
         Ok(())
     }
 
@@ -158,7 +176,9 @@ pub(crate) fn open(renderer: Box<dyn Renderer>) -> Result<Box<dyn AudioSink>, Au
         renderer: RefCell::new(renderer),
         interleaved: RefCell::new(vec![0.0; BLOCK_FRAMES * NOMINAL_CHANNELS]),
         channel: RefCell::new(vec![0.0; BLOCK_FRAMES]),
-        next_start: Cell::new(0.0),
+        next_start: Cell::new(None),
+        lead: Cell::new(RenderLead::new()),
+        holes: Cell::new(0),
         wanted: Cell::new(true),
         refill: RefCell::new(None),
         unlock: RefCell::new(None),
@@ -239,8 +259,18 @@ impl AudioSink for WebAudioSink {
         self.stream()?.output_latency()
     }
 
+    fn render_lead(&self) -> Duration {
+        self.stream().map_or(Duration::ZERO, |stream| {
+            Duration::from_secs_f64(stream.lead.get().seconds())
+        })
+    }
+
     fn frames_per_burst(&self) -> Option<u32> {
         Some(BLOCK_FRAMES as u32)
+    }
+
+    fn underrun_count(&self) -> Option<u32> {
+        Some(self.stream()?.holes.get())
     }
 }
 

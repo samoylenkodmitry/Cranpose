@@ -3,7 +3,9 @@
 // user does. A browser gives a page no sound before such a press, so the
 // press must open the output: the check fails unless the page then schedules
 // blocks of sound that are not silent, one after another without a hole, and
-// the tab's clock moves with them. Pause must let the output rest again.
+// the tab's clock moves with them. A page that stalls again and again must
+// render further ahead after the first holes, not leave one at each stall.
+// Pause must let the output rest again.
 // Chrome runs with its sound output off: it takes the samples at the pace of
 // a device and plays nothing, on a host with a sound device and on one without.
 import assert from "node:assert/strict";
@@ -25,6 +27,12 @@ const SEAM_SECONDS = 1e-4;
 // A loaded runner may stall the page past the lead of the output and leave a
 // hole. Each hole costs one seam; more than this share of them is a defect.
 const MOST_HOLES = 0.05;
+// Each stall outlasts the shortest lead of the output, 100 ms. Two holes take
+// the lead to its longest, and a loaded runner may stall past that one once.
+const STALLS = 8;
+const STALL_MS = 120;
+const STALL_EVERY_MS = 500;
+const MOST_HOLES_OF_STALLS = 3;
 
 // Counts what the page hands to Web Audio, before the page's own code runs.
 const PROBE = `
@@ -73,6 +81,34 @@ const CLOCK_SECONDS = `(() => {
     return null;
 })()`;
 
+// The holes between the blocks from the one at `first` on, and the blocks the
+// page scheduled for a time already past.
+const seamsFrom = first => `(() => {
+    const { starts } = window.__musicProbe;
+    let holes = 0;
+    const late = [];
+    for (let index = ${first}; index < starts.length; index += 1) {
+        if (starts[index].when < starts[index].now) late.push({ index, ...starts[index] });
+        if (index === 0) continue;
+        const seam = starts[index - 1].when + starts[index - 1].seconds;
+        if (Math.abs(starts[index].when - seam) > ${SEAM_SECONDS}) holes += 1;
+    }
+    return { holes, late, blocks: starts.length - ${first} };
+})()`;
+
+const STALL_THE_PAGE = `new Promise(resolve => {
+    let left = ${STALLS};
+    const timer = setInterval(() => {
+        const until = performance.now() + ${STALL_MS};
+        while (performance.now() < until);
+        left -= 1;
+        if (left === 0) {
+            clearInterval(timer);
+            resolve();
+        }
+    }, ${STALL_EVERY_MS});
+})`;
+
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const { cdp, close } = await launchChrome(
     [`--window-size=${WIDTH},${HEIGHT}`, "--disable-audio-output", ...GPU_FLAGS], output);
@@ -106,16 +142,8 @@ try {
     writeFileSync(join(output, "music-playing.png"), Buffer.from(shot.data, "base64"));
 
     const heard = await cdp.evaluate(`(() => {
-        const { blocks, peak, starts, contexts } = window.__musicProbe;
-        let holes = 0;
-        let late = [];
-        for (let index = 0; index < starts.length; index += 1) {
-            if (starts[index].when < starts[index].now) late.push({ index, ...starts[index] });
-            if (index === 0) continue;
-            const seam = starts[index - 1].when + starts[index - 1].seconds;
-            if (Math.abs(starts[index].when - seam) > ${SEAM_SECONDS}) holes += 1;
-        }
-        return { blocks, peak, holes, late, sampleRate: contexts[0].sampleRate, clock: ${CLOCK_SECONDS} };
+        const { peak, contexts } = window.__musicProbe;
+        return { peak, sampleRate: contexts[0].sampleRate, clock: ${CLOCK_SECONDS}, ...${seamsFrom(0)} };
     })()`);
     console.log("heard:", JSON.stringify(heard));
     const blockSeconds = 1024 / heard.sampleRate;
@@ -128,6 +156,14 @@ try {
         `the blocks follow one another: ${heard.holes} holes in ${heard.blocks} blocks`);
     assert.ok(heard.clock >= 2 && heard.clock <= 4,
         `the tab's clock follows the sound: ${heard.clock} s after ${LISTEN_MS} ms`);
+
+    const calm = await cdp.evaluate("window.__musicProbe.starts.length");
+    await cdp.evaluate(STALL_THE_PAGE);
+    const stalled = await cdp.evaluate(seamsFrom(calm));
+    console.log("heard while the page stalls:", JSON.stringify(stalled));
+    assert.deepEqual(stalled.late, [], "no block of a stalled page is scheduled for a time already past");
+    assert.ok(stalled.holes <= MOST_HOLES_OF_STALLS,
+        `the output renders further ahead of a page that stalls: ${stalled.holes} holes at ${STALLS} stalls`);
 
     await press("Pause");
     await cdp.until("window.__musicProbe.contexts[0].state === 'suspended'");
