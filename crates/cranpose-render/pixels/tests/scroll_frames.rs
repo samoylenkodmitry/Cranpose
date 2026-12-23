@@ -558,9 +558,20 @@ fn scroll_stop_keeps_nested_animated_offscreen_child_unsnapped() {
     reference.update();
     let expected = render_rgba(&mut reference, WIDTH, HEIGHT);
     let top = whole_pixel_u32((56.0 - outer_shift).max(0.0).floor());
+    // The reference moves the content of the box and not the box, so it lacks the
+    // columns that the scrolled box leaves at the right edge.
+    let covered = whole_pixel_u32((WIDTH as f32 - inner_shift).floor()) as usize * 4;
+    let covered_rows = |pixels: &[u8]| -> Vec<u8> {
+        row_band(pixels, WIDTH, top, 76)
+            .as_chunks::<{ WIDTH as usize * 4 }>()
+            .0
+            .iter()
+            .flat_map(|row| row[..covered].iter().copied())
+            .collect()
+    };
     assert_eq!(
-        row_band(&actual, WIDTH, top, 76),
-        row_band(&expected, WIDTH, top, 76),
+        covered_rows(&actual),
+        covered_rows(&expected),
         "stopping an outer scroll must leave an independently animated descendant un-snapped"
     );
 }
