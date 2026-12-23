@@ -3,6 +3,8 @@
 // or 16 in a narrow list, and the separator runs along the bottom between the
 // margins of a plain list or of a section.
 
+use std::rc::Rc;
+
 use cranpose_liquid::prelude::*;
 use cranpose_testing::robot_assertions::assert_approx_eq;
 use cranpose_ui::{
