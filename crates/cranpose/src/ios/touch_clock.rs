@@ -11,8 +11,14 @@ use objc2::{
     runtime::{AnyObject, Sel},
 };
 use objc2_foundation::{NSObjectProtocol, NSSet};
-use objc2_ui_kit::{UIEvent, UIGestureRecognizer, UIGestureRecognizerState, UITouch, UITouchPhase};
-use winit::{event::FingerId, window::Window};
+use objc2_ui_kit::{
+    UIEvent, UIEventButtonMask, UIGestureRecognizer, UIGestureRecognizerState, UIKeyModifierFlags,
+    UITouch, UITouchPhase,
+};
+use winit::{
+    event::{ButtonSource, FingerId, MouseButton},
+    window::Window,
+};
 
 // The latest sample of one touch, keyed by the `UITouch` address winit
 // names its finger by.
@@ -21,6 +27,8 @@ pub(crate) struct Sample {
     touch: usize,
     uptime_ms: i64,
     ended: bool,
+    // The touch is a click that opens a context menu.
+    context_click: bool,
 }
 
 define_class!(
@@ -41,6 +49,9 @@ define_class!(
         fn touches_began(&self, touches: &NSSet<UITouch>, event: &UIEvent) {
             self.ivars().borrow_mut().retain(|sample| !sample.ended);
             self.record(touches);
+            if is_context_click(event) {
+                self.mark_context_click(touches);
+            }
             unsafe { msg_send![super(self), touchesBegan: touches, withEvent: event] }
         }
 
@@ -90,9 +101,15 @@ impl TouchClock {
                 touch: Retained::as_ptr(&touch) as usize,
                 uptime_ms: (touch.timestamp() * 1000.0).round() as i64,
                 ended: phase == UITouchPhase::Ended || phase == UITouchPhase::Cancelled,
+                context_click: false,
             };
             match samples.iter_mut().find(|known| known.touch == sample.touch) {
-                Some(known) => *known = sample,
+                Some(known) => {
+                    *known = Sample {
+                        context_click: known.context_click,
+                        ..sample
+                    };
+                }
                 None => samples.push(sample),
             }
         }
@@ -107,14 +124,49 @@ impl TouchClock {
         }
     }
 
-    pub(crate) fn time_ms(&self, finger: FingerId) -> Option<i64> {
-        let touch = finger.into_raw();
-        self.ivars()
-            .borrow()
-            .iter()
-            .find(|sample| sample.touch == touch)
-            .map(|sample| sample.uptime_ms)
+    fn mark_context_click(&self, touches: &NSSet<UITouch>) {
+        let mut samples = self.ivars().borrow_mut();
+        for touch in touches {
+            let touch = Retained::as_ptr(&touch) as usize;
+            if let Some(sample) = samples.iter_mut().find(|sample| sample.touch == touch) {
+                sample.context_click = true;
+            }
+        }
     }
+
+    fn sample(&self, finger: FingerId) -> Option<Sample> {
+        let touch = finger.into_raw();
+        let samples = self.ivars().borrow();
+        samples.iter().find(|sample| sample.touch == touch).copied()
+    }
+
+    pub(crate) fn time_ms(&self, finger: FingerId) -> Option<i64> {
+        self.sample(finger).map(|sample| sample.uptime_ms)
+    }
+
+    // The button that `button` stands for. winit takes the click of a mouse
+    // or a trackpad for a finger, whichever button it is.
+    pub(crate) fn heard(&self, button: ButtonSource) -> ButtonSource {
+        match button {
+            ButtonSource::Touch { finger_id, .. }
+                if self
+                    .sample(finger_id)
+                    .is_some_and(|sample| sample.context_click) =>
+            {
+                ButtonSource::Mouse(MouseButton::Right)
+            }
+            _ => button,
+        }
+    }
+}
+
+// A click of the secondary button, or one with Control held. A finger holds
+// no button.
+fn is_context_click(event: &UIEvent) -> bool {
+    let buttons = event.buttonMask();
+    buttons.contains(UIEventButtonMask::Secondary)
+        || (buttons.contains(UIEventButtonMask::Primary)
+            && event.modifierFlags().contains(UIKeyModifierFlags::Control))
 }
 
 pub(crate) fn install(window: &dyn Window) -> Option<Retained<TouchClock>> {
