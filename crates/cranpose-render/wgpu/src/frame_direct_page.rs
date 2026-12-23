@@ -77,7 +77,7 @@ fn target_blended_gradient_blur_member(
     };
     let substrates = &layout.substrates[index];
     is_gradient_blur_shader(shader)
-        && substrates.len() >= 2
+        && !substrates.is_empty()
         && substrates.iter().enumerate().all(|(order, planned)| {
             matches!(planned.spec, SubstrateSpec::Blur { .. })
                 && layout.side[index]

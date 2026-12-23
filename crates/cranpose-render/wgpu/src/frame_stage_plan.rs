@@ -320,7 +320,7 @@ pub(super) fn is_target_blended_gradient_blur_candidate(item: &PendingBackdrop<'
     };
     let substrates = shader.substrates();
     cranpose_ui_graphics::is_gradient_blur_shader(shader)
-        && substrates.len() >= 2
+        && !substrates.is_empty()
         && substrates
             .iter()
             .all(|spec| matches!(spec, SubstrateSpec::Blur { .. }))

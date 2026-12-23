@@ -15,7 +15,8 @@ use crate::theme::liquid_colors;
 // the status bar. The soft effect blurs by a radius that holds over the
 // outer quarter of the effect and then eases off to nothing at its inner
 // edge; in dark mode it also darkens toward the edge. The hard effect
-// frosts evenly and ends at a hairline.
+// frosts evenly and ends at a hairline. Under a bar the same frost lets some
+// of the sharp content through its inner part, up to a fifth at its edge.
 const SOFT_RADIUS_LIGHT: f32 = 13.15;
 const SOFT_RADIUS_DARK: f32 = 12.0;
 // Native's soft kernel keeps fine detail where it blurs least: below half
@@ -39,6 +40,12 @@ const HARD_RADIUS_LIGHT: f32 = 13.05;
 const HARD_RADIUS_DARK: f32 = 11.8;
 const HARD_TINT_LIGHT: Color = Color::rgba(1.0, 1.0, 1.0, 0.54);
 const HARD_TINT_DARK: Color = Color::rgba(14.0 / 255.0, 14.0 / 255.0, 14.0 / 255.0, 0.60);
+const BAR_PROFILE: GradientBlurProfile = GradientBlurProfile {
+    ramp_start: 0.6,
+    ramp_end: 1.0,
+    levels: GradientBlurLevels::SharpAndWide,
+};
+const BAR_INNER_SHARE: f32 = 0.82;
 const HAIRLINE_LIGHT: Color = Color::rgba(0.0, 0.0, 0.0, 0.10);
 const HAIRLINE_DARK: Color = Color::rgba(1.0, 1.0, 1.0, 0.10);
 
@@ -65,6 +72,12 @@ pub enum LiquidScrollEdgeEffectStyle {
     /// The content frosts evenly under the whole effect, which ends at a
     /// hairline: `.hard`.
     Hard,
+    /// The hard frost under a bar, whose inner part lets some of the sharp
+    /// content through: the look of UIKit's `.automatic` and `.hard` alike
+    /// under a navigation bar and under any bar with a
+    /// `UIScrollEdgeElementContainerInteraction`, and of SwiftUI's
+    /// `safeAreaBar`.
+    Bar,
 }
 
 /// Blurs the scrolling content that passes under it, as iOS does under the
@@ -88,15 +101,21 @@ pub fn LiquidScrollEdgeEffect(
     let modifier = match style {
         LiquidScrollEdgeEffectStyle::Soft => soft(modifier, edge, dark),
         LiquidScrollEdgeEffectStyle::Hard => hard(modifier, edge, dark),
+        LiquidScrollEdgeEffectStyle::Bar => bar_frost(modifier, edge, dark, 1.0),
     };
     Box(modifier, BoxSpec::default(), || {});
 }
 
-fn soft(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {
-    let direction = match edge {
+// The direction from the outer edge to the inner one.
+fn inward(edge: LiquidScrollEdge) -> GradientBlurDirection {
+    match edge {
         LiquidScrollEdge::Top => GradientBlurDirection::TopToBottom,
         LiquidScrollEdge::Bottom => GradientBlurDirection::BottomToTop,
-    };
+    }
+}
+
+fn soft(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {
+    let direction = inward(edge);
     if !dark {
         return modifier.backdrop_gradient_blur(
             Dp(SOFT_RADIUS_LIGHT),
@@ -120,31 +139,70 @@ fn soft(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {
     })
 }
 
-fn hard(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {
-    let (radius, tint, line) = if dark {
-        (HARD_RADIUS_DARK, HARD_TINT_DARK, HAIRLINE_DARK)
+fn hard_radius(dark: bool) -> f32 {
+    if dark {
+        HARD_RADIUS_DARK
     } else {
-        (HARD_RADIUS_LIGHT, HARD_TINT_LIGHT, HAIRLINE_LIGHT)
+        HARD_RADIUS_LIGHT
+    }
+}
+
+fn hard(modifier: Modifier, edge: LiquidScrollEdge, dark: bool) -> Modifier {
+    tint_to_hairline(
+        modifier.backdrop_blur(Dp(hard_radius(dark))),
+        edge,
+        dark,
+        1.0,
+    )
+}
+
+// The frost of a bar at `strength`, which grows from 0 to 1 while the content
+// scrolls under the bar.
+pub(super) fn bar_frost(
+    modifier: Modifier,
+    edge: LiquidScrollEdge,
+    dark: bool,
+    strength: f32,
+) -> Modifier {
+    let radius = hard_radius(dark) * strength;
+    let blurred = modifier.backdrop_gradient_blur(
+        Dp(radius),
+        Dp(radius * BAR_INNER_SHARE),
+        inward(edge),
+        BAR_PROFILE,
+    );
+    tint_to_hairline(blurred, edge, dark, strength)
+}
+
+fn tint_to_hairline(
+    modifier: Modifier,
+    edge: LiquidScrollEdge,
+    dark: bool,
+    strength: f32,
+) -> Modifier {
+    let (tint, line) = if dark {
+        (HARD_TINT_DARK, HAIRLINE_DARK)
+    } else {
+        (HARD_TINT_LIGHT, HAIRLINE_LIGHT)
     };
+    let faded = move |color: Color| Brush::solid(color.with_alpha(color.a() * strength));
     // One physical pixel.
     let thickness = 1.0 / density().density();
-    modifier
-        .backdrop_blur(Dp(radius))
-        .draw_behind(move |scope| {
-            let size = scope.size();
-            scope.draw_rect(Brush::solid(tint));
-            let y = match edge {
-                LiquidScrollEdge::Top => size.height - thickness,
-                LiquidScrollEdge::Bottom => 0.0,
-            };
-            scope.draw_rect_at(
-                Rect {
-                    x: 0.0,
-                    y,
-                    width: size.width,
-                    height: thickness,
-                },
-                Brush::solid(line),
-            );
-        })
+    modifier.draw_behind(move |scope| {
+        let size = scope.size();
+        scope.draw_rect(faded(tint));
+        let y = match edge {
+            LiquidScrollEdge::Top => size.height - thickness,
+            LiquidScrollEdge::Bottom => 0.0,
+        };
+        scope.draw_rect_at(
+            Rect {
+                x: 0.0,
+                y,
+                width: size.width,
+                height: thickness,
+            },
+            faded(line),
+        );
+    })
 }
