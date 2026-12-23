@@ -31,10 +31,20 @@ pub(crate) fn is_marker(name: &str) -> bool {
     name.starts_with(MARKER.0) && name.ends_with(MARKER.1)
 }
 
+pub(crate) fn marker_name(index: usize) -> String {
+    format!("{}{index}{}", MARKER.0, MARKER.1)
+}
+
+// The directive that the written `line` stands for.
+pub(crate) fn marker_index(line: &str) -> Option<usize> {
+    let call = line.strip_prefix(MARKER.0)?.strip_suffix("();")?;
+    call.strip_suffix(MARKER.1)?.parse().ok()
+}
+
 /// An empty function a directive's place in the text is a call of.
 pub(crate) fn marker(index: usize) -> Function {
     Function {
-        name: Some(format!("{}{index}{}", MARKER.0, MARKER.1)),
+        name: Some(marker_name(index)),
         arguments: Vec::new(),
         result: None,
         local_variables: Arena::new(),
