@@ -19,22 +19,7 @@ use std::sync::{Arc, mpsc::Sender};
 use ash::vk;
 use wgpu::hal::{Surface as _, api::Vulkan};
 
-use crate::frame_pacer::PresentLog;
-
-/// When one frame reached the screen and when its present returned, in
-/// nanoseconds on the monotonic clock, and how many later frames were
-/// queued behind it then.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DisplayedFrame {
-    pub(crate) shown_ns: i64,
-    pub(crate) present_returned_ns: i64,
-    pub(crate) queued_behind: u32,
-    /// How much earlier than needed the compositor could have taken the
-    /// frame for the refresh it was shown at, as the display reports it;
-    /// `None` when the report is out of range, as the Mate's are for
-    /// frames whose GPU work runs long.
-    pub(crate) present_margin_ns: Option<i64>,
-}
+use crate::frame_pacer::{DisplayedFrame, PresentLog};
 
 /// Tags every present with a present time and hands on the records the
 /// swapchain returns for earlier ones.
@@ -127,12 +112,14 @@ impl cranpose_render_wgpu::PresentObserver for DisplayTimingObserver {
         for record in records {
             let shown_ns = record.actual_present_time as i64;
             let shown = self.presents.shown(record.present_id, shown_ns);
-            if let (true, Some(shown)) = (shown_ns > 0, shown) {
+            // Android's loader writes the difference of two times, negative
+            // ones too, into the unsigned margin. A frame without one of the
+            // times gets zeros in every field.
+            if let (true, Some(present)) = (shown_ns > 0, shown) {
                 let _ = self.frames.send(DisplayedFrame {
                     shown_ns,
-                    present_returned_ns: shown.present_returned_ns,
-                    queued_behind: shown.queued_behind,
-                    present_margin_ns: i64::try_from(record.present_margin).ok(),
+                    present,
+                    margin_ns: record.present_margin.cast_signed(),
                 });
             }
         }

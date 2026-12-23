@@ -16,7 +16,7 @@ use ndk::native_window::NativeWindow;
 
 use super::{
     configuration::{read_android_configuration, refresh_android_configuration},
-    display_timing::{DisplayTimingObserver, DisplayedFrame},
+    display_timing::DisplayTimingObserver,
     host_window_requests::{
         PendingHostWindowSizeRequest, confirm_android_host_window_request,
         dispatch_android_surface_size_request, dispatch_registered_android_surface_size_request,
@@ -37,7 +37,7 @@ use super::{
 use crate::{
     android_host_window,
     app_launcher::{AndroidGpuBackend, AppSettings},
-    frame_pacer::FramePacer,
+    frame_pacer::{DisplayedFrame, FramePacer},
     wgpu_surface::{
         PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
         present_initial_placeholder_frame, render_surface_frame, surface_present_step,
@@ -149,13 +149,8 @@ impl AndroidFrameDriver {
         telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     ) {
         for frame in self.displayed_rx.try_iter() {
-            pacer.record_shown(frame.shown_ns, frame.queued_behind, vsync_period_ns());
-            pacer.record_present_margin(frame.queued_behind, frame.present_margin_ns);
-            telemetry.note_shown(
-                frame.shown_ns - frame.present_returned_ns,
-                frame.queued_behind,
-                frame.present_margin_ns,
-            );
+            pacer.record_displayed(&frame, vsync_period_ns());
+            telemetry.note_shown(&frame);
         }
     }
 
@@ -272,7 +267,7 @@ const OFFSCREEN_UPDATE_PERIOD: Duration = Duration::from_millis(16);
 const IDLE_PREFETCH_MARGIN: Duration = Duration::from_millis(1);
 
 /// How long the loop waits before starting a pending frame: not at all when
-/// the frame can start now, else until the paced lead wake, `idle_timeout`
+/// the frame can start now, else until the pacer's own wake, `idle_timeout`
 /// or the vsync callback it asks for, less the lazy items it prefetches
 /// meanwhile.
 /// Updates the app while it runs in the background with no surface: when
@@ -332,11 +327,11 @@ fn wait_for_pending_frame(
                 .saturating_add(vsync_period_ns()),
         ))
     };
-    let empty_frame_timeout = (has_update && !slot_open)
-        .then(|| idle_wake_timeout(pacer))
+    let pacer_timeout = (has_update && !slot_open)
+        .then(|| pacer_wake_timeout(pacer))
         .flatten();
     let wait = earliest_android_poll_timeout(
-        earliest_android_poll_timeout(empty_frame_timeout, idle_timeout),
+        earliest_android_poll_timeout(pacer_timeout, idle_timeout),
         fallback_timeout,
     );
     match shell {
@@ -932,6 +927,7 @@ fn frame_pacing(level: Option<crate::frame_pacer::Level>) -> super::frame_teleme
     match level {
         None => FramePacing::Unreported,
         Some(crate::frame_pacer::Level::Shallow) => FramePacing::Shallow,
+        Some(crate::frame_pacer::Level::Early) => FramePacing::Early,
         Some(crate::frame_pacer::Level::Buffered) => FramePacing::Buffered,
         Some(crate::frame_pacer::Level::Unpaced) => FramePacing::Unpaced,
     }
@@ -944,12 +940,12 @@ pub(super) fn vsync_period_ns() -> i64 {
     }
 }
 
-// How long an unpaced loop waits after a frame that changed nothing; `None`
-// when the vsync callback is the wake.
-fn idle_wake_timeout(pacer: &FramePacer) -> Option<Duration> {
+// How long a frame waits for a start that is not on the vsync; `None` when the
+// vsync callback is the wake.
+fn pacer_wake_timeout(pacer: &FramePacer) -> Option<Duration> {
     let now_ns = super::frame_telemetry::monotonic_nanos();
     pacer
-        .idle_wake_ns(now_ns)
+        .wake_ns(now_ns, super::vsync::last_vsync_ns(), vsync_period_ns())
         .map(|wake_ns| duration_until_ns(now_ns, wake_ns))
 }
 
