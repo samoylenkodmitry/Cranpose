@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Effects of the framework</title>
+    <link rel="icon" href="data:," />
+    <style>html, body { margin: 0; } canvas { display: block; width: 400px; height: 800px; }</style>
+    <script type="module">
+        import init, * as effects from './pkg/cranpose_effects_web.js';
+        await init();
+        window.effects = effects;
+        await effects.run_app('app');
+    </script>
+</head>
+<body><canvas id="app"></canvas></body>
+</html>

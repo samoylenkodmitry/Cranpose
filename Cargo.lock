@@ -1356,6 +1356,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranpose-effects-web"
+version = "0.32.0"
+dependencies = [
+ "console_error_panic_hook",
+ "cranpose",
+ "cranpose-render-wgpu",
+ "cranpose-ui",
+ "cranpose-ui-graphics",
+ "getrandom 0.4.4",
+ "log",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-logger",
+]
+
+[[package]]
 name = "cranpose-fonts"
 version = "0.32.0"
 dependencies = [

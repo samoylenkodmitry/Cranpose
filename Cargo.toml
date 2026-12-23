@@ -25,6 +25,7 @@ members = [
     "crates/cranpose-platform/desktop-winit",
     "crates/cranpose-platform/android",
     "crates/cranpose-platform/web",
+    "crates/cranpose/tests/effects-web",
     "crates/cranpose/tests/one-text-web",
     "crates/cranpose-render/common",
     "crates/cranpose-render/pixels",
