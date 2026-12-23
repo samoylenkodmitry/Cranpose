@@ -17,6 +17,10 @@
 //! the early returns of its function make of it. What a loop, a `switch` or
 //! a pointer stores is left to the run.
 //!
+//! A call that reads a uniform at a constant place becomes that read (`reads`),
+//! and a call in a value that a constant replaces moves into the side that the
+//! constant drops (`fixed`).
+//!
 //! A value goes under the condition of the lines that read it (`unread`), so a
 //! value whose readers are all ruled out reaches no compiler.
 //!

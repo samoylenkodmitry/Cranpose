@@ -26,6 +26,10 @@ fn get_vec4(index: u32) -> vec4<f32> {{
 fn extent() -> vec2<f32> {{
     return get_vec2(30u);
 }}
+fn after(index: u32) -> f32 {{
+    let at = index + 1u;
+    return uniforms.slots[at / 4u][at % 4u];
+}}
 fn turned(index: u32) -> f32 {{
     return turns * uniforms.slots[index].x;
 }}
@@ -64,6 +68,13 @@ fn a_function_without_arguments_that_reads_a_slot_is_written_out_too() {
     let (ahead, body) = fragment("return vec4<f32>(extent(), 0.0, 1.0);");
     assert!(body.contains("slots[7].zw"), "{body}");
     assert!(!ahead.contains("slots[7]"), "{ahead}");
+}
+
+#[test]
+fn a_place_worked_out_ahead_of_the_read_keeps_its_brackets() {
+    let (_, body) = fragment("return vec4<f32>(after(6u), after(2u + 1u), 0.0, 1.0);");
+    assert!(body.contains("slots[1].w"), "{body}");
+    assert!(body.contains("slots[1].x"), "{body}");
 }
 
 #[test]
