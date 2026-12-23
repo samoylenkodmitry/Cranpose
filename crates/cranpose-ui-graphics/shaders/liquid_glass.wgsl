@@ -110,7 +110,7 @@ override GLASS_KEY_FILL_OFF: bool = false;
 override GLASS_SEPARATE_CONTENT_OFF: bool = false;
 override GLASS_TONE_CURVE_OFF: bool = false;
 override GLASS_PANE_OFF: bool = false;
-// The pane's wide blur follows the refraction. Uniform 186 holds it in place.
+// The pane's wide blur follows the refraction. Uniform 167 holds it in place.
 override GLASS_PANE_STILL_OFF: bool = false;
 override GLASS_INSET_SHADOW_OFF: bool = false;
 override GLASS_HOLDING_OFF: bool = false;
@@ -1434,7 +1434,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         let dims = vec2<f32>(textureDimensions(input_texture));
         let blurred_map = RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), map.projection, map.anchor);
         var pane_displacement = achromatic_displacement + base_displacement;
-        if !GLASS_PANE_STILL_OFF & (get_float(186u) > 0.5) {
+        if !GLASS_PANE_STILL_OFF & (get_float(167u) > 0.5) {
             pane_displacement = vec2<f32>(0.0);
         }
         let blurred = sample_wcksrd_path(blurred_map, uv, tex_size, pane_displacement, 0.0, false).rgb;

@@ -80,7 +80,7 @@ pub const GLASS_ADAPTIVE_TONE_UNIFORM: usize = 166;
 /// Pane blur radius in pixels and normal-blend tint fraction in the following slot.
 pub const GLASS_PANE_BLEND_UNIFORM: usize = 170;
 /// Holds the pane's wide blur in place under the surface; zero lets it follow the refraction.
-pub const GLASS_PANE_STILL_UNIFORM: usize = 186;
+pub const GLASS_PANE_STILL_UNIFORM: usize = 167;
 /// Radius in physical pixels and opacity of the blurred backdrop mixed with the outer edge warp.
 pub const GLASS_BACKDROP_BLUR_UNIFORM: usize = 172;
 /// Enables foreground insertion between the inner warp and chromatic pass. The inner
