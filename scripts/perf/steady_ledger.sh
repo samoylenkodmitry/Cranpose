@@ -67,11 +67,11 @@
 # when it moves the block) the bench's global allocator counts with its
 # calls, on the Rust heap: other threads' C allocations, a GPU driver's,
 # follow their timing. DHAT in heap mode places the start's calls in their
-# groups. The dashboard row runs the `framebuffer_frame` bench, the pixel
-# path of the ESP32 boards, in their 16-bit pixels under DHAT alone: a run
-# minus a run of no frames, its allocator calls from valgrind's trace. An A/B also counts its instructions in RGBA
-# bytes, the pixels watchOS draws, as the row dashboard-rgba. Needs valgrind
-# 3.15 or newer and python3.
+# groups. The rows of FRAMEBUFFER_ROWS run the `framebuffer_frame` bench, the
+# pixel path of the ESP32 boards, in their 16-bit pixels under DHAT alone: a
+# run minus a run of no frames, its allocator calls from valgrind's trace. An
+# A/B also counts their instructions in RGBA bytes, the pixels watchOS draws,
+# as the rows with -rgba. Needs valgrind 3.15 or newer and python3.
 set -euo pipefail
 
 # The measured window of every row: the frames after the start that run
@@ -134,10 +134,12 @@ readonly LAYOUTS=(
     "subcompose-measure-toggle subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_measure_toggle"
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
 )
+# The screens of the framebuffer_frame bench that get a row.
+readonly FRAMEBUFFER_ROWS=(dashboard falling_rings)
 # The layout whose start gets a row of its own, a layout node.
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
-# the start of START_ROW and the dashboard.
+# the start of START_ROW and the framebuffer rows.
 readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide interleaved-keys single-insert-kept-tail "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
@@ -214,17 +216,17 @@ job() {
     [ -z "${LP_NO_RAST:-}" ] || clean+=("LP_NO_RAST=$LP_NO_RAST")
     case $kind in
     fb-instr)
-        "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
+        "${clean[@]}" SCREEN="$row" PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
             --zero-before='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
         return
         ;;
     fb-instr-rgba)
-        "${clean[@]}" SCREEN=dashboard FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
+        "${clean[@]}" SCREEN="$row" FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
             --zero-before='framebuffer_frame::steady_frames*' "$fb" > "$out.$kind" 2>&1
         return
         ;;
     fb-*)
-        "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="${kind#fb-}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$fb" 2>&1 |
+        "${clean[@]}" SCREEN="$row" PIXELS=rgb565 FRAMES="${kind#fb-}" "${dhat[@]}" --mode=copy --trace-malloc=yes "$fb" 2>&1 |
             ledger trace > "$out.$kind"
         return
         ;;
@@ -269,15 +271,17 @@ wanted() {
 
 # The names of all rows, a line each.
 all_rows() {
-    printf '%s\n' "${LAYOUTS[@]%% *}" dashboard
+    printf '%s\n' "${LAYOUTS[@]%% *}" "${FRAMEBUFFER_ROWS[@]}"
 }
 
 # Whether a wanted row runs the binary BIN.
 needed() {
     local layout row bin
     if [ "$1" = framebuffer_frame ]; then
-        wanted dashboard
-        return
+        for row in "${FRAMEBUFFER_ROWS[@]}"; do
+            ! wanted "$row" || return 0
+        done
+        return 1
     fi
     for layout in "${LAYOUTS[@]}"; do
         read -r row bin _ <<< "$layout"
@@ -317,11 +321,16 @@ jobs_of() {
             echo "$run $side $kind $layout"
         done
     done
-    wanted dashboard || return 0
-    echo dashboard >> "$dir/runs/$run/order"
-    [ -z "$instructions" ] || printf '%s\n' "$run $side fb-instr dashboard" "$run $side fb-instr-rgba dashboard"
-    echo "$run $side fb-0 dashboard"
-    echo "$run $side fb-$COUNTED_FRAMES dashboard"
+    for row in "${FRAMEBUFFER_ROWS[@]}"; do
+        wanted "$row" || continue
+        # A base built before its bench had the screen, whose module has the
+        # row's name.
+        grep -q "$row" "$dir/bin/$side-framebuffer_frame" 2> /dev/null || continue
+        echo "$row" >> "$dir/runs/$run/order"
+        [ -z "$instructions" ] || printf '%s\n' "$run $side fb-instr $row" "$run $side fb-instr-rgba $row"
+        echo "$run $side fb-0 $row"
+        echo "$run $side fb-$COUNTED_FRAMES $row"
+    done
 }
 
 # Runs the job lines on stdin, as many at once as the host has cores, under

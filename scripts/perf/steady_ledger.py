@@ -268,7 +268,7 @@ def instruction_rows(run, frames, start_row):
     out = []
     for row in open(f"{run}/order").read().split():
         base = f"{run}/{row}"
-        if row == "dashboard":
+        if os.path.exists(f"{base}.fb-instr.out"):
             out.extend(instructions(row, f"{base}.fb-instr.out", frames))
             out.extend(instructions(f"{row}-rgba", f"{base}.fb-instr-rgba.out", frames))
             continue
@@ -281,17 +281,17 @@ def instruction_rows(run, frames, start_row):
 
 def rows(run, frames, start_row, groups_path, tree):
     """The rows of a run: every steady row, the start row and its groups, and
-    the dashboard. TREE is the source tree of the build."""
+    the framebuffer rows. TREE is the source tree of the build."""
     tree = tree.rstrip("/") + "/"
     out = []
     order = open(f"{run}/order").read().split()
     for row in order:
         base = f"{run}/{row}"
-        if row == "dashboard":
+        if os.path.exists(f"{base}.fb-{frames}"):
             zero, full = trace(f"{base}.fb-0"), trace(f"{base}.fb-{frames}")
-            run, base_run = copies(f"{base}.fb-{frames}.json"), copies(f"{base}.fb-0.json")
-            outside = run.outside + run.cut_outside - base_run.outside - base_run.cut_outside
-            inside = run.inside + run.cut_inside - base_run.inside - base_run.cut_inside
+            shown, still = copies(f"{base}.fb-{frames}.json"), copies(f"{base}.fb-0.json")
+            outside = shown.outside + shown.cut_outside - still.outside - still.cut_outside
+            inside = shown.inside + shown.cut_inside - still.inside - still.cut_inside
             values = {
                 "malloc": full["fresh"] - zero["fresh"],
                 "realloc": full["realloc"] - zero["realloc"],
