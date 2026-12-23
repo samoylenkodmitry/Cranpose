@@ -819,8 +819,10 @@ fn wide_drop_shadow(cutout: bool) -> RenderNode {
 }
 
 // A launch leaves an effect out while its blur compiles. The blit that draws the
-// blur's result lands with it, so the next frame draws the effect whole and no
-// further frame redraws the scene.
+// blur's result lands with it, and so does the shape that cuts a shadow's hole:
+// the next frame draws the effect whole, waits for no build of its own and
+// leaves no further frame to redraw the scene. The first frame comes before the
+// builds that the renderer starts with land, or after.
 #[test]
 fn a_left_out_blur_is_drawn_whole_by_the_frame_after_it_lands() {
     let _lock = support::gpu_test_lock();
@@ -834,35 +836,45 @@ fn a_left_out_blur_is_drawn_whole_by_the_frame_after_it_lands() {
         let mut children = support::striped_page(WIDTH, HEIGHT);
         children.push(left_out);
         let scene = support::page_graph(WIDTH, HEIGHT, children);
-        let device = device_without_driver_cache("left-out-blur");
-        let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
-
-        let hold = CompileHoldGuard::install();
-        let _frame0 = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
-        let stats0 = renderer.last_frame_stats().expect("frame 0 stats");
-        assert_eq!(
-            stats0.blur_passes, 0,
-            "{label}: Frame 0 must leave the blur out: {stats0:?}"
-        );
-        drop(hold);
-        assert!(renderer.wait_for_background_pipelines(Duration::from_secs(30)));
-
-        let _frame1 = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
-        let stats1 = renderer.last_frame_stats().expect("frame 1 stats");
-        drop(renderer);
-        assert!(
-            stats1.blur_passes > 0,
-            "{label}: Frame 1 must draw the blur: {stats1:?}"
-        );
-        // A general shape pipeline may still draw for its specialization: its
-        // pixels are final, and only these stand-ins redraw the scene.
-        let redrawn_stand_ins = (
-            stats1.placeholder_draws,
-            stats1.instant_draws,
-            stats1.kept_stand_in_pixels,
-        );
-        assert_eq!(redrawn_stand_ins, (0, 0, 0), "{label}: {stats1:?}");
+        for renderer_landed in [false, true] {
+            assert_drawn_whole_once_landed(label, &scene, renderer_landed);
+        }
     }
+}
+
+fn assert_drawn_whole_once_landed(label: &str, scene: &LayerNode, renderer_landed: bool) {
+    let label = format!("{label}, stand-ins landed first: {renderer_landed}");
+    let landed = Duration::from_secs(30);
+    let start = (!renderer_landed).then(CompileHoldGuard::install);
+    let device = device_without_driver_cache("left-out-blur");
+    let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
+    assert!(
+        !renderer_landed || renderer.wait_for_background_pipelines(landed),
+        "{label}"
+    );
+
+    let hold = CompileHoldGuard::install();
+    drop(start);
+    let _frame0 = support::capture_graph(&mut renderer, scene, WIDTH, HEIGHT);
+    let stats0 = renderer.last_frame_stats().expect("frame 0 stats");
+    assert_eq!(stats0.blur_passes, 0, "{label}: {stats0:?}");
+    drop(hold);
+    assert!(renderer.wait_for_background_pipelines(landed), "{label}");
+
+    let hold = CompileHoldGuard::install();
+    let _frame1 = support::capture_graph(&mut renderer, scene, WIDTH, HEIGHT);
+    let stats1 = renderer.last_frame_stats().expect("frame 1 stats");
+    drop(hold);
+    drop(renderer);
+    assert!(stats1.blur_passes > 0, "{label}: {stats1:?}");
+    // A general shape pipeline may still draw for its specialization: its
+    // pixels are final, and only these stand-ins redraw the scene.
+    let redrawn_stand_ins = (
+        stats1.placeholder_draws,
+        stats1.instant_draws,
+        stats1.kept_stand_in_pixels,
+    );
+    assert_eq!(redrawn_stand_ins, (0, 0, 0), "{label}: {stats1:?}");
 }
 
 // Fresh installs and updated builds stay `Cold`: when background compiles are

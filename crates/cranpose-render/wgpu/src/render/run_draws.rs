@@ -8,6 +8,7 @@ use super::{
 use crate::{
     draw_pass::{RunCalls, TrackedPass},
     mesh_fallback::{MeshBlend, MeshRecords, PassMeshes, RunMeshes},
+    pending_pipelines::PendingPipeline,
     run_store::{ArcTrig, ArenaBinding, PlacementData, RunDrawCall},
     scene::RunDraw,
 };
@@ -148,6 +149,23 @@ impl GpuRenderer {
                 Ok(())
             }
         }
+    }
+
+    // Readies `key` for a draw in a pass of `depth`. Gives what the draw waits
+    // for when neither its pipeline nor the triangles that stand in are built.
+    pub(super) fn ready_run_draw(
+        &mut self,
+        key: ShapePipelineKey,
+        depth: PassDepth,
+    ) -> Option<PendingPipeline> {
+        let blend = MeshBlend::of(key.blend_mode);
+        if self.pipelines.shape_pipelines.ensure(key) {
+            self.pipelines.queue_mesh_stand_in(depth, blend);
+        }
+        let drawn = self.pipelines.shape_pipelines.get(key).is_some()
+            || (self.pipelines.draws_triangles(depth)
+                && self.pipelines.mesh_pipeline(depth, blend).is_some());
+        (!drawn).then(|| self.pipelines.pending_run_draw(key, None))
     }
 
     // Records `planned` against one batch's tables, uniform and scissor. A

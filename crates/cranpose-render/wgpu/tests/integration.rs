@@ -85,6 +85,7 @@ mod line_coverage;
 mod liquid_control_tone;
 mod liquid_modifier_order;
 mod liquid_scroll_batching;
+mod liquid_toggle_track;
 mod many_images;
 mod mesh_surface_cache;
 mod mesh_surface_pixels;

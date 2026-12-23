@@ -31,7 +31,7 @@ const LEAST_COPY: f32 = 1.2;
 // How wide the cells of a patch are, in tiles.
 const PATCH_CELL: f32 = 0.2;
 // How many steps in the last copy with a number on its plate stands.
-const NUMBERED: i32 = 3;
+pub(super) const NUMBERED: i32 = 4;
 
 // The rings for one winding of the wall.
 struct Wound {

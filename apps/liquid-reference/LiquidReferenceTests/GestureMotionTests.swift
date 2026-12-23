@@ -93,6 +93,17 @@ class NativeGestureMotionTests: ReferenceUITests {
         app.terminate()
     }
 
+    func testFullSwipe() throws {
+        let app = launch("swipe-actions", value: "1")
+        // Slow: open, past the threshold, back before it, past it again.
+        try touch([Step(x: 340, y: 451, at: 0), Step(x: 180, y: 451, at: 0.6), Step(x: 180, y: 451, at: 0.8),
+                   Step(x: 40, y: 451, at: 2.0), Step(x: 40, y: 451, at: 2.4), Step(x: 180, y: 451, at: 3.4),
+                   Step(x: 180, y: 451, at: 3.6), Step(x: 40, y: 451, at: 4.6)], hold: 0.4, settle: 2)
+        // A flick across the row.
+        try touch([Step(x: 340, y: 451, at: 0), Step(x: 200, y: 451, at: 0.06), Step(x: 60, y: 451, at: 0.12)], hold: 0.01)
+        app.terminate()
+    }
+
     func testPullToRefresh() throws {
         for scheme in ["light", "dark"] {
             let app = launch("refresh", value: "1", scheme: scheme)

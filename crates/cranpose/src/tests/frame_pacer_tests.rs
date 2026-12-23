@@ -719,10 +719,55 @@ fn the_frame_clock_of_early_frames_ticks_as_their_slot_opens() {
         "the callback of a vsync that has ticked does not tick again"
     );
     assert_eq!(
-        pacer.early_tick(vsync + 5 * VSYNC, Some(vsync), vsync, VSYNC),
+        pacer.early_tick(vsync + 7 * VSYNC, Some(vsync), vsync, VSYNC),
         None,
         "after a rest the callback ticks first"
     );
+}
+
+#[test]
+fn early_frames_ask_for_the_callback_of_every_fifth_vsync() {
+    let mut pacer = shallow();
+    let regular = FrameStartMode::Regular;
+    assert_eq!(
+        pacer.vsync_wake(SETTLED + VSYNC / 2, SETTLED, VSYNC, regular),
+        VsyncWake::Callback,
+        "frames start on the vsync"
+    );
+
+    let vsync = one_queued_run(&mut pacer, SETTLED + VSYNC, 60, -10_900_000);
+    let sooner = VSYNC * EARLY_START_TENTHS / 10;
+    let mut ticked = vsync;
+    for refresh in 1..=5 {
+        let slot = vsync + refresh * VSYNC;
+        let due = pacer.early_tick(slot - sooner, Some(ticked), vsync, VSYNC);
+        assert_eq!(due, Some(EarlyTick::Due(slot)));
+        ticked = slot;
+        let wake = pacer.vsync_wake(slot - sooner + 100_000, vsync, VSYNC, regular);
+        let next = match refresh {
+            5 => VsyncWake::Callback,
+            _ => VsyncWake::At(slot + VSYNC - sooner),
+        };
+        assert_eq!(wake, next, "after the frame {refresh} vsyncs on");
+    }
+    assert_eq!(
+        pacer.vsync_wake(vsync, 0, VSYNC, regular),
+        VsyncWake::Callback,
+        "no vsync is known"
+    );
+}
+
+// The pacer and the last vsync outlive a shell, and the first frame of the
+// next one waits for no slot: a timer at a slot would start nothing.
+#[test]
+fn the_first_frame_of_a_new_shell_keeps_the_callback_of_the_vsync() {
+    let mut pacer = shallow();
+    let vsync = one_queued_run(&mut pacer, SETTLED + VSYNC, 60, -10_900_000);
+    let soon = vsync + VSYNC / 2;
+    let wakes = [FrameStartMode::Regular, FrameStartMode::Initial]
+        .map(|mode| pacer.vsync_wake(soon, vsync, VSYNC, mode));
+    let slot = vsync + VSYNC - VSYNC * EARLY_START_TENTHS / 10;
+    assert_eq!(wakes, [VsyncWake::At(slot), VsyncWake::Callback]);
 }
 
 // The feed at tier 12 on the Mate 20 X.

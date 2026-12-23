@@ -892,7 +892,7 @@ impl SceneStore {
             tree.flags = tree.flags.with(RecordFlags::MUTATED);
         }
         tree.content_rev = update;
-        let raise = tree.subtree_rev != update || self.hashes.has_carried(update);
+        let raise = tree.subtree_rev != update || self.hashes.carries(index, update);
         self.note_content_run(index);
         if raise {
             self.raise_subtree_revs(id);
@@ -945,11 +945,13 @@ impl SceneStore {
     // at the first ancestor that holds the update already.
     #[inline]
     pub(super) fn note_subtree_change(&mut self, from: Option<RecordId>) {
-        if let Some(record) = from
-            && (self.tree[record.index()].subtree_rev != self.update
-                || self.hashes.has_carried(self.update))
-        {
-            self.raise_subtree_revs(record);
+        if let Some(record) = from {
+            let index = record.index();
+            if self.tree[index].subtree_rev != self.update
+                || self.hashes.carries(index, self.update)
+            {
+                self.raise_subtree_revs(record);
+            }
         }
     }
 
