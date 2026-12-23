@@ -5,8 +5,7 @@
 
 cargo compares the time of a source with the time of its build. A checkout sets
 every time to now, so a target that a cache brought back would build again as a
-whole. RECORD must come from the same cache entry as that target, and lie outside
-of it: cargo marks as its own only a target that it creates. A path whose content
+whole. RECORD must come from the same cache entry as that target. A path whose content
 is new to RECORD gets the present time, and so does a folder that gained or lost a
 name. The time of a content stays the same when a build fails halfway, so a unit
 that never saw the content is stale in the next run too.
