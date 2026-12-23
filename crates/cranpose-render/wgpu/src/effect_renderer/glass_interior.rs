@@ -30,13 +30,15 @@ const ONE_BITS: u32 = 1.0_f32.to_bits();
 const TWO_BITS: u32 = 2.0_f32.to_bits();
 const THREE_BITS: u32 = 3.0_f32.to_bits();
 const CORNER_PULL: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+// How far an amplitude of one moves the outline inwards at most: the three
+// lobes of a wobble at their peak, and a bulge less its mean.
+const WOBBLE_PULL: f32 = 0.5 * (1.0 + 0.6 + 0.35);
+const BULGE_PULL: f32 = 1.0 - 0.212_206_6;
 
 const REQUIRED_INACTIVE_FLAGS: &[&str] = &[
     "GLASS_LOUPE_OFF",
     "GLASS_FOLD_OFF",
     "GLASS_SCENE_SHAPES_OFF",
-    "GLASS_WOBBLE_OFF",
-    "GLASS_ELLIPSE_BLEND_OFF",
     "GLASS_PROJECTION_OFF",
     "GLASS_STRAIN_OFF",
     "GLASS_TOUCH_OFF",
@@ -254,6 +256,32 @@ fn round_rect_inset(radius: f32, reach: f32) -> f32 {
     corner + 1.0
 }
 
+// The inset at which the corner of the inner rect lies `reach` inside an outline
+// that `ellipse` blends from the rounded rect toward its ellipse. Both distances
+// are convex, so the rest of the rect lies deeper than its corners.
+fn ellipse_blend_inset(geom: &GlassGeometry, ellipse: f32, reach: f32) -> Option<f32> {
+    let min_half = geom.half_w.min(geom.half_h);
+    let radius = geom.corner_radius.clamp(0.0, min_half);
+    let depth = |inset: f32| {
+        let rounded = inset.min(radius - std::f32::consts::SQRT_2 * (radius - inset));
+        let corner = (1.0 - inset / geom.half_w).hypot(1.0 - inset / geom.half_h);
+        rounded + ((1.0 - corner) * min_half - rounded) * ellipse
+    };
+    let (mut near, mut far) = (0.0, min_half);
+    if depth(far) < reach {
+        return None;
+    }
+    for _ in 0..10 {
+        let middle = 0.5 * (near + far);
+        if depth(middle) < reach {
+            near = middle;
+        } else {
+            far = middle;
+        }
+    }
+    Some(far + 1.0)
+}
+
 fn non_negative_int_to_u32(value: f32) -> Option<u32> {
     if !value.is_finite() || value < 0.0 {
         return None;
@@ -412,11 +440,16 @@ fn flat_interior_rect(
         geom.optical_scale,
         geom.density,
         key_fill,
-    );
+    ) + (u[32].abs() * WOBBLE_PULL + u[26].abs() * BULGE_PULL) * geom.optical_scale;
     if !reach.is_finite() {
         return None;
     }
-    let inset = round_rect_inset(geom.corner_radius.min(min_half), reach);
+    let ellipse = u[110].clamp(0.0, 1.0);
+    let inset = if ellipse > 0.0 {
+        ellipse_blend_inset(&geom, ellipse, reach)?
+    } else {
+        round_rect_inset(geom.corner_radius.min(min_half), reach)
+    };
     let raw = [
         (eff_x + geom.center_x - (geom.half_w - inset)).max(1.0),
         (eff_y + geom.center_y - (geom.half_h - inset)).max(1.0),

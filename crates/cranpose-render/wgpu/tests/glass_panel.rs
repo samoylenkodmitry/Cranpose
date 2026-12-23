@@ -1,13 +1,13 @@
 // The glass of a panel, whose pane blurs its image: the wide blur stays in
 // place under it, so the color beside the panel tints its edge the most. It
 // draws the same with its own pipeline, with the general one and where
-// materials do not fold.
+// materials do not fold, at rest and while its outline moves.
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
 use cranpose_liquid::{
-    Glass, GlassFaceTone, GlassTintAmount, LiquidModifierExt, LiquidShape, LiquidTheme,
-    LiquidThemeSpec, SchemeMode,
+    Glass, GlassDynamics, GlassFaceTone, GlassMorph, GlassTintAmount, LiquidModifierExt,
+    LiquidShape, LiquidTheme, LiquidThemeSpec, SchemeMode,
 };
 use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot};
 use cranpose_ui_graphics::{Brush, Rect};
@@ -77,6 +77,68 @@ fn Panel(pane_blur_radius: f32) {
     });
 }
 
+// The outline of a menu that moves, with a wobble and a bulge of many times
+// their size there.
+fn moving_outline(ellipse_blend: f32, wobble: (f32, f32)) -> GlassMorph {
+    let (width, height) = (PANEL[2], PANEL[3]);
+    GlassMorph {
+        node_size: (width, height),
+        primary: (width / 2.0, height / 2.0, width, height, 34.0),
+        wobble_amplitude: wobble.0,
+        wobble_phase: wobble.1,
+        bulge_amplitude: 6.0,
+        bulge_direction: 1.0,
+        ellipse_blend,
+        ..GlassMorph::default()
+    }
+}
+
+#[composable]
+fn OpeningPanelPage() {
+    MovingPanel(0.4, (8.0, 5.0));
+}
+
+// The wobble pulls the top edge inwards by almost all that it can.
+#[composable]
+fn SettlingPanelPage() {
+    MovingPanel(0.0, (16.0, 3.5));
+}
+
+// The panel over stripes, which show each pixel that the glass displaces.
+#[composable]
+fn MovingPanel(ellipse_blend: f32, wobble: (f32, f32)) {
+    LiquidTheme(LiquidThemeSpec::system(SchemeMode::Light), move || {
+        FramePage(FRAME.0, FRAME.1, Color::WHITE, move || {
+            Box(
+                Modifier::empty().fill_max_size().draw_behind(|scope| {
+                    for stripe in 0..FRAME.1.div_ceil(40) {
+                        let rect = Rect {
+                            x: 0.0,
+                            y: stripe as f32 * 40.0,
+                            width: FRAME.0 as f32,
+                            height: 20.0,
+                        };
+                        scope.draw_rect_at(rect, Brush::solid(Color::from_rgb_u8(0, 120, 255)));
+                    }
+                }),
+                BoxSpec::default(),
+                move || {
+                    Box(
+                        rect_modifier(PANEL).glass_effect_with(panel_glass(56.0), move || {
+                            GlassDynamics {
+                                morph: Some(moving_outline(ellipse_blend, wobble)),
+                                ..GlassDynamics::default()
+                            }
+                        }),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                },
+            );
+        });
+    });
+}
+
 // How much more blue than red the panel's centre column has `depth` dp below
 // its top edge.
 fn tint(frame: &CapturedFrame, depth: usize) -> i32 {
@@ -85,17 +147,17 @@ fn tint(frame: &CapturedFrame, depth: usize) -> i32 {
     i32::from(frame.pixels[index + 2]) - i32::from(frame.pixels[index])
 }
 
-fn panel_run(toggle: Option<&'static str>, folds: Option<bool>) -> PageRun {
+fn panel_run(folds: Option<bool>) -> PageRun {
     PageRun {
         page: PanelPage,
-        toggle,
+        toggle: None,
         folds,
     }
 }
 
 #[test]
 fn the_color_beside_a_panel_tints_its_edge_the_most() {
-    let runs = capture_page_pair(FRAME, panel_run(None, None), panel_run(None, Some(false)));
+    let runs = capture_page_pair(FRAME, panel_run(None), panel_run(Some(false)));
     let Some(((folded, _), (unfolded, _))) = runs else {
         return;
     };
@@ -115,19 +177,30 @@ fn the_color_beside_a_panel_tints_its_edge_the_most() {
 
 #[test]
 fn a_panel_draws_the_same_with_its_own_pipeline_and_the_general_one() {
-    let general = panel_run(Some("CRANPOSE_NO_SHADER_SPECIALIZATION"), None);
-    let Some(((own, stats), (general, _))) =
-        capture_page_pair(FRAME, panel_run(None, None), general)
-    else {
-        return;
-    };
-    assert!(stats.shader_specialized_draws > 0);
-    assert_specialization_parity(
-        "a panel with its own pipeline and with the general one",
-        FRAME.0,
-        &own.pixels,
-        &general.pixels,
-    );
+    let pages: [(&str, fn()); 3] = [
+        ("a panel at rest", PanelPage),
+        ("a panel that opens", OpeningPanelPage),
+        ("a panel that settles", SettlingPanelPage),
+    ];
+    for (panel, page) in pages {
+        let run = |toggle| PageRun {
+            page,
+            toggle,
+            folds: None,
+        };
+        let general = run(Some("CRANPOSE_NO_SHADER_SPECIALIZATION"));
+        let Some(((own, stats), (general, _))) = capture_page_pair(FRAME, run(None), general)
+        else {
+            return;
+        };
+        assert!(stats.shader_specialized_draws > 0, "{panel}");
+        assert_specialization_parity(
+            &format!("{panel} with its own pipeline and with the general one"),
+            FRAME.0,
+            &own.pixels,
+            &general.pixels,
+        );
+    }
 }
 
 // The first frame of a page with one panel, which blurs everything it draws,
