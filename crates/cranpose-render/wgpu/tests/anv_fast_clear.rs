@@ -165,6 +165,7 @@ fn blended_draws_over_cleared_target_do_not_bleed_prior_frame_pixels() {
     }
 
     verify_depth_on_scene(&mut renderer, &sink_texture, &sink_view, &prime_scene);
+    verify_partial_cover_subtraction(&mut renderer, &sink_texture, &sink_view, &prime_scene);
 }
 
 fn verify_blend_frame(pixels: &[u8], round: usize) {
@@ -225,6 +226,125 @@ fn verify_depth_on_scene(
         ROUNDS,
         "depth-on opaque card interior",
     );
+}
+
+fn build_partial_cover_scene() -> LayerNode {
+    // 12 disjoint opaque covers far below plus 4 opaque islands inside a large
+    // blended band: forces `record_blended` to skip disjoint covers, subtract
+    // multiple overlapping islands into pieces, and bail on a fully covered rect.
+    let mut children = Vec::with_capacity(18);
+    for i in 0..12u32 {
+        children.push(support::solid_rect(
+            Rect {
+                x: 40.0 + (i % 4) as f32 * 200.0,
+                y: 800.0 + (i / 4) as f32 * 100.0,
+                width: 120.0,
+                height: 60.0,
+            },
+            LIGHT_SURFACE,
+        ));
+    }
+    for (ix, iy) in [
+        (100.0f32, 180.0f32),
+        (220.0, 180.0),
+        (100.0, 250.0),
+        (220.0, 250.0),
+    ] {
+        children.push(support::solid_rect(
+            Rect {
+                x: ix,
+                y: iy,
+                width: 60.0,
+                height: 40.0,
+            },
+            LIGHT_SURFACE,
+        ));
+    }
+    children.push(support::solid_rect(
+        Rect {
+            x: 40.0,
+            y: 160.0,
+            width: 300.0,
+            height: 160.0,
+        },
+        TRANSLUCENT_WHITE,
+    ));
+    // Fully covered by the first disjoint cover at (40..160, 800..860).
+    children.push(support::solid_rect(
+        Rect {
+            x: 56.0,
+            y: 816.0,
+            width: 80.0,
+            height: 28.0,
+        },
+        TRANSLUCENT_WHITE,
+    ));
+    support::layer_node(None, WIDTH as f32, HEIGHT as f32, children)
+}
+
+fn verify_partial_cover_subtraction(
+    renderer: &mut WgpuRenderer,
+    sink_texture: &wgpu::Texture,
+    sink_view: &wgpu::TextureView,
+    prime_scene: &LayerNode,
+) {
+    let scene = build_partial_cover_scene();
+
+    for round in 0..8 {
+        renderer.scene_mut().describe(prime_scene);
+        assert_eq!(
+            renderer
+                .render(sink_texture, sink_view, WIDTH, HEIGHT)
+                .expect("partial-cover prime render succeeds"),
+            PresentOutcome::Presented,
+            "partial-cover round {round}: prime render must present"
+        );
+        renderer.scene_mut().describe(&scene);
+        let frame = renderer
+            .capture_frame(WIDTH, HEIGHT)
+            .expect("partial-cover capture succeeds");
+        let stats = renderer.last_frame_stats().expect("partial-cover stats");
+        assert_eq!(
+            stats.composite_passes, 0,
+            "partial-cover round {round}: ANV pre-clear must not increment composite_passes: {stats:?}"
+        );
+        // Un-occluded blended margins and central gap between the 4 islands.
+        check_region(
+            &frame.pixels,
+            (48, 168, 92, 312),
+            EXPECTED_OVER_CLEAR,
+            round,
+            "partial-cover left clear strip",
+        );
+        check_region(
+            &frame.pixels,
+            (168, 168, 212, 312),
+            EXPECTED_OVER_CLEAR,
+            round,
+            "partial-cover middle clear gap",
+        );
+        check_region(
+            &frame.pixels,
+            (288, 168, 332, 312),
+            EXPECTED_OVER_CLEAR,
+            round,
+            "partial-cover right clear strip",
+        );
+        check_region(
+            &frame.pixels,
+            (108, 188, 152, 212),
+            EXPECTED_OVER_COVER,
+            round,
+            "partial-cover opaque island",
+        );
+        check_region(
+            &frame.pixels,
+            (64, 822, 128, 838),
+            EXPECTED_OVER_COVER,
+            round,
+            "fully covered blended rect",
+        );
+    }
 }
 
 fn check_region(

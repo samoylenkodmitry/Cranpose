@@ -284,7 +284,9 @@ impl<B: KeyedBuild> ShapePipelines<B> {
             }
             return true;
         }
-        if need.ready && (!self.checks_readiness || self.slots.refresh_ready(key, B::landed)) {
+        if need.ready
+            && (!self.checks_readiness || need.landed || self.slots.refresh_ready(key, B::landed))
+        {
             return false;
         }
         if self.draws_when_ready && self.slots.warm_on(key, CompileLane::WarmUp).is_some() {
@@ -407,9 +409,13 @@ impl DemandedPaint {
         }
     }
 
-    fn keys(self) -> impl Iterator<Item = ShapePipelineKey> {
-        let interior = self.occluders.then(|| self.key.interior()).flatten();
-        std::iter::once(self.key).chain(interior)
+    #[inline]
+    fn interior(self) -> Option<ShapePipelineKey> {
+        if self.occluders {
+            self.key.interior()
+        } else {
+            None
+        }
     }
 }
 
@@ -423,12 +429,22 @@ impl PipelineDemand {
 
     // Each pipeline, in the order it was added.
     pub(crate) fn keys(&self) -> impl Iterator<Item = ShapePipelineKey> + '_ {
-        self.0.iter().copied().flat_map(DemandedPaint::keys)
+        self.0
+            .iter()
+            .flat_map(|paint| std::iter::once(paint.key).chain(paint.interior()))
     }
 
-    // Each pipeline, leaving the demand empty.
-    pub(crate) fn drain(&mut self) -> impl Iterator<Item = ShapePipelineKey> + '_ {
-        self.0.drain(..).flat_map(DemandedPaint::keys)
+    // Hands `take` each pipeline, in the order it was added, and leaves the
+    // demand empty. Every pass takes its demand, so this is a plain loop.
+    #[inline]
+    pub(crate) fn take_each(&mut self, mut take: impl FnMut(ShapePipelineKey)) {
+        for paint in &self.0 {
+            take(paint.key);
+            if let Some(interior) = paint.interior() {
+                take(interior);
+            }
+        }
+        self.0.clear();
     }
 }
 
@@ -436,9 +452,24 @@ impl PipelineDemand {
 pub(crate) struct Need {
     /// Its value is built.
     pub(crate) ready: bool,
+    /// A frame may draw with its value.
+    landed: bool,
     /// No draw needed the key before.
     pub(crate) first: bool,
 }
+
+// A key in the one word that the table hashes and compares.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PackedKey(u64);
+
+impl From<ShapePipelineKey> for PackedKey {
+    #[inline]
+    fn from(key: ShapePipelineKey) -> Self {
+        Self(key.to_bits())
+    }
+}
+
+type Entries<T> = HashMap<PackedKey, Entry<T>>;
 
 struct Entry<T> {
     value: Arc<OnceLock<T>>,
@@ -447,12 +478,22 @@ struct Entry<T> {
     queued_epoch: u64,
 }
 
+impl<T> Entry<T> {
+    fn need(&mut self) -> Need {
+        Need {
+            ready: self.value.get().is_some(),
+            landed: self.ready,
+            first: !std::mem::replace(&mut self.needed, true),
+        }
+    }
+}
+
 /// Values by key, each built once by whichever thread asks first: a job on
 /// the background compiler, or the frame that needs it. A frame asking for
 /// a value a job is building waits for that build rather than starting a
 /// second.
 pub(crate) struct Slots<B: KeyedBuild> {
-    entries: HashMap<ShapePipelineKey, Entry<B::Output>>,
+    entries: Entries<B::Output>,
     builder: Arc<B>,
     compiler: PipelineCompiler,
     wanted: PipelineDemand,
@@ -471,11 +512,11 @@ impl<B: KeyedBuild> Slots<B> {
     }
 
     fn entry<'a>(
-        entries: &'a mut HashMap<ShapePipelineKey, Entry<B::Output>>,
+        entries: &'a mut Entries<B::Output>,
         builder: &B,
         key: ShapePipelineKey,
     ) -> &'a mut Entry<B::Output> {
-        entries.entry(key).or_insert_with(|| Entry {
+        entries.entry(key.into()).or_insert_with(|| Entry {
             value: builder.shared_slot(key),
             needed: false,
             ready: false,
@@ -484,25 +525,25 @@ impl<B: KeyedBuild> Slots<B> {
     }
 
     fn queued_epoch(&self, key: ShapePipelineKey) -> u64 {
-        self.entries.get(&key).map_or(0, |entry| entry.queued_epoch)
+        self.entries
+            .get(&key.into())
+            .map_or(0, |entry| entry.queued_epoch)
     }
 
     fn holds_key(&self, key: ShapePipelineKey) -> bool {
-        self.entries.get(&key).is_some_and(|entry| {
-            self.compiler
-                .holds_pipeline(Arc::as_ptr(&entry.value) as usize)
-        })
+        self.compiler.holds_pipelines()
+            && self.entries.get(&key.into()).is_some_and(|entry| {
+                self.compiler
+                    .holds_pipeline(Arc::as_ptr(&entry.value) as usize)
+            })
     }
 
     /// Records that a draw needs `key`.
     pub(crate) fn need(&mut self, key: ShapePipelineKey) -> Need {
-        let entry = Self::entry(&mut self.entries, &self.builder, key);
-        let first = !entry.needed;
-        entry.needed = true;
-        Need {
-            ready: entry.value.get().is_some(),
-            first,
+        if let Some(entry) = self.entries.get_mut(&key.into()) {
+            return entry.need();
         }
+        Self::entry(&mut self.entries, &self.builder, key).need()
     }
 
     /// Queues `key`'s build on the warm-up lane, ahead of any draw, unless it
@@ -553,7 +594,7 @@ impl<B: KeyedBuild> Slots<B> {
     }
 
     pub(crate) fn get(&self, key: ShapePipelineKey) -> Option<&B::Output> {
-        self.entries.get(&key)?.value.get()
+        self.entries.get(&key.into())?.value.get()
     }
 
     pub(crate) fn refresh_ready(
@@ -561,7 +602,7 @@ impl<B: KeyedBuild> Slots<B> {
         key: ShapePipelineKey,
         check: fn(&B::Output) -> bool,
     ) -> bool {
-        let Some(entry) = self.entries.get_mut(&key) else {
+        let Some(entry) = self.entries.get_mut(&key.into()) else {
             return false;
         };
         if !entry.ready && entry.value.get().is_some_and(check) {
@@ -572,13 +613,13 @@ impl<B: KeyedBuild> Slots<B> {
 
     #[inline]
     pub(crate) fn ready(&self, key: ShapePipelineKey) -> Option<&B::Output> {
-        let entry = self.entries.get(&key)?;
+        let entry = self.entries.get(&key.into())?;
         entry.ready.then(|| entry.value.get()).flatten()
     }
 
     pub(crate) fn pending(&self, key: ShapePipelineKey) -> Option<Pending<B::Output>> {
         self.entries
-            .get(&key)
+            .get(&key.into())
             .map(|entry| Pending::new(Arc::clone(&entry.value), entry.queued_epoch))
     }
 
@@ -592,13 +633,13 @@ impl<B: KeyedBuild> Slots<B> {
     // Builds here every pipeline draws wanted, handing `built` each key it
     // built now.
     pub(crate) fn build_wanted(&mut self, mut built: impl FnMut(ShapePipelineKey)) {
-        for key in self.wanted.drain() {
+        self.wanted.take_each(|key| {
             let value = &Self::entry(&mut self.entries, &self.builder, key).value;
             if value.get().is_none() {
                 value.get_or_init(|| self.builder.build(key));
                 built(key);
             }
-        }
+        });
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -621,7 +662,7 @@ impl<B: KeyedBuild> Slots<B> {
 }
 
 fn warm_entry<B: KeyedBuild>(
-    entries: &mut HashMap<ShapePipelineKey, Entry<B::Output>>,
+    entries: &mut Entries<B::Output>,
     builder: &Arc<B>,
     stopped: &Arc<AtomicBool>,
     compiler: &PipelineCompiler,
