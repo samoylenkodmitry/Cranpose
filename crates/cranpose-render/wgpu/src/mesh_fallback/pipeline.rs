@@ -5,7 +5,7 @@ use std::sync::Arc;
 use cranpose_ui_graphics::BlendMode;
 
 use super::MeshVertex;
-use crate::{fixed_pipeline::FixedPipelineJob, render::PassDepth};
+use crate::{fixed_pipeline::FixedPipelineJob, render::PassDepth, shared_shader::SharedShader};
 
 pub(crate) const MESH_FALLBACK_PIPELINES: [&str; 4] = [
     "mesh/fallback",
@@ -58,39 +58,31 @@ pub(crate) fn mesh_pipeline_job(
 ) -> FixedPipelineJob {
     let device = Arc::clone(device);
     Box::new(move || {
-        let module = crate::shaders::MESH_FALLBACK.device_module(&device, "Mesh Fallback Shader");
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Mesh Fallback Layout"),
-            bind_group_layouts: &[],
-            immediate_size: 0,
-        });
+        let shader = SharedShader::new(
+            &device,
+            device.adapter_info().backend,
+            "Mesh Fallback Shader",
+            crate::shaders::MESH_FALLBACK,
+            &[],
+        );
+        let stages = shader.stages(("vs_mesh", "fs_mesh"), &[]);
         crate::render::create_render_pipeline_logged(
             &device,
             cache.as_ref(),
             MESH_FALLBACK_PIPELINES[blend.slot(depth)],
             wgpu::RenderPipelineDescriptor {
                 label: Some("Mesh Fallback Pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_mesh"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<MeshVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &MESH_ATTRIBUTES,
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("fs_mesh"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(blend.blend_state()),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
+                layout: Some(shader.layout()),
+                vertex: stages.vertex_state(&[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<MeshVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &MESH_ATTRIBUTES,
+                })]),
+                fragment: Some(stages.fragment_state(&[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend.blend_state()),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })])),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleStrip,
                     strip_index_format: Some(wgpu::IndexFormat::Uint16),

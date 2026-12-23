@@ -308,11 +308,12 @@ impl ShaderCode {
 
     // Static built-in WGSL module with a compile-time source hash for
     // precompiled stage lookup.
-    #[cfg(not(all(target_arch = "wasm32", feature = "gl-templates")))]
     pub(crate) const fn static_wgsl(wgsl: fn() -> Cow<'static, str>, source_hash: u64) -> Self {
         Self {
             wgsl,
             source_hash: Some(source_hash),
+            #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+            built_in: None,
         }
     }
 
