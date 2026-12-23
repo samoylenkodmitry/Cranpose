@@ -8,20 +8,30 @@ work_dir="$(mktemp -d)"
 trap 'rm -r -- "$work_dir"' EXIT
 mkdir "$work_dir/bin"
 # A GitHub that knows the commits in $FAKE/pushed and whose run ends as
-# $FAKE/verdict says.
+# $FAKE/verdict says, once the watch was started $FAKE/watches times. A watch
+# before the last one loses its connection.
 cat > "$work_dir/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE/calls"
 case "$1 $2" in
 "api --silent") grep -qx "${3##*/}" "$FAKE/pushed" ;;
 "workflow run") echo "https://github.com/owner/repo/actions/runs/4711" ;;
-"run watch") exit "$(cat "$FAKE/verdict")" ;;
-"run view") echo "the build broke" ;;
+"run watch")
+    left="$(($(cat "$FAKE/watches") - 1))"
+    echo "$left" > "$FAKE/watches"
+    exit "$((left > 0))"
+    ;;
+"run view")
+    case "$*" in
+    *--log-failed*) echo "the build broke" ;;
+    *) [ "$(cat "$FAKE/watches")" -gt 0 ] || cat "$FAKE/verdict" ;;
+    esac
+    ;;
 "run download") echo "table of $3" > "$7/table.txt" ;;
 esac
 GH
 chmod +x "$work_dir/bin/gh"
-export FAKE="$work_dir" PATH="$work_dir/bin:$PATH"
+export FAKE="$work_dir" PATH="$work_dir/bin:$PATH" LEDGER_AB_RETRY_SECS=0
 head="$(git -C "$HERE" rev-parse HEAD)"
 
 failures=0
@@ -40,13 +50,17 @@ expect() {
 }
 
 echo "$head" > "$work_dir/pushed"
-echo 0 > "$work_dir/verdict"
+echo success > "$work_dir/verdict"
+echo 1 > "$work_dir/watches"
 expect "the table of the started run is printed" 0 "^table of 4711$" HEAD "$head" feed ticker
 if ! grep -qx "workflow run ledger-ab.yml --ref main -f base=$head -f head=$head -f rows=feed ticker" "$work_dir/calls"; then
     echo "FAIL: the run gets the commits and the rows: $(cat "$work_dir/calls")" >&2
     failures=$((failures + 1))
 fi
-echo 1 > "$work_dir/verdict"
+echo 3 > "$work_dir/watches"
+expect "a watch that loses its connection starts again" 0 "^table of 4711$" HEAD "$head"
+echo failure > "$work_dir/verdict"
+echo 1 > "$work_dir/watches"
 expect "a run that fails shows its log" 1 "the build broke" HEAD HEAD
 : > "$work_dir/pushed"
 expect "a commit that GitHub does not have starts no run" 1 "push it first" HEAD HEAD
