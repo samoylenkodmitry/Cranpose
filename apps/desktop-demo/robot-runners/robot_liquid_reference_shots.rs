@@ -105,7 +105,7 @@ fn timeline(touch: &[TouchPoint], frames: &[f32]) -> Vec<RobotTimelineStep> {
 
 fn is_flat(shot: &RobotScreenshot) -> bool {
     let first = &shot.pixels[..4];
-    shot.pixels.chunks_exact(4).all(|pixel| pixel == first)
+    shot.pixels.as_chunks::<4>().0.iter().all(|pixel| pixel == first)
 }
 
 pub(crate) fn main() -> anyhow::Result<()> {
