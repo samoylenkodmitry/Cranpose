@@ -586,6 +586,8 @@ pub struct Glass {
     pub tint_amount: Option<GlassTintAmount>,
     /// Diffuse pane kernel reach in dp; its Gaussian standard deviation is half this value.
     pub pane_blur_radius: f32,
+    /// Blur radius of the pane's transmitted image in dp, zero for a sharp one.
+    pub pane_image_blur_radius: f32,
     /// Backdrop blur radius in dp (defaults per variant).
     pub blur_radius: Option<f32>,
     /// Radius in dp and opacity of the blurred backdrop mixed with an edge lens’s outer warp.
@@ -681,6 +683,7 @@ impl Glass {
             tint_transmission: None,
             tint_amount: None,
             pane_blur_radius: 8.0,
+            pane_image_blur_radius: 0.0,
             blur_radius: None,
             backdrop_blur: None,
             saturation: None,
@@ -984,6 +987,15 @@ impl Glass {
         self
     }
 
+    /// Blurs the pane's transmitted image, which is sharp without this. The
+    /// pane of a large surface, such as a sheet, lets no detail through.
+    pub fn pane_image_blur_radius(mut self, radius: f32) -> Self {
+        if radius.is_finite() && radius >= 0.0 {
+            self.pane_image_blur_radius = radius;
+        }
+        self
+    }
+
     /// Crossfades the edge lens’s outer warp with a fixed-radius blurred backdrop.
     /// Radius uses the renderer's Gaussian convention: twice the standard deviation, in dp.
     /// Nonfinite values disable the blend; finite radius is nonnegative and opacity is clamped to 0–1.
@@ -1073,6 +1085,7 @@ impl Glass {
             tint_transmission: self.tint_transmission,
             tint_amount: self.tint_amount,
             pane_blur_radius: self.pane_blur_radius,
+            pane_image_blur_radius: self.pane_image_blur_radius,
             backdrop_blur: self.backdrop_blur,
             blur_radius_dp: self
                 .blur_radius
@@ -1139,6 +1152,7 @@ pub(crate) struct ResolvedGlass {
     tint_transmission: Option<f32>,
     tint_amount: Option<GlassTintAmount>,
     pane_blur_radius: f32,
+    pane_image_blur_radius: f32,
     backdrop_blur: Option<(f32, f32)>,
     pub blur_radius_dp: f32,
     pub saturation: f32,
@@ -1260,10 +1274,15 @@ impl ResolvedGlass {
     }
 
     fn blur_radii(&self, density: f32, activity: f32, content_mask: bool) -> (f32, f32) {
-        if content_mask || self.tint_amount.is_some() {
+        if content_mask {
             return (0.0, 0.0);
         }
-        let radius = self.blur_radius_dp * density * activity;
+        let radius = if self.tint_amount.is_some() {
+            self.pane_image_blur_radius
+        } else {
+            self.blur_radius_dp
+        } * density
+            * activity;
         if radius > WCKSRD_OPTICAL_BLUR_RADIUS_PX {
             (0.0, radius)
         } else {

@@ -87,11 +87,12 @@ pub(crate) fn menu_material(foreground: Color, radius: f32) -> Glass {
 pub(crate) fn sheet_material(foreground: Color, radius: f32) -> Glass {
     let dark = !foreground_is_dark(foreground);
     let mut glass = surface_material(foreground)
-        .blur_radius(12.0)
         .tint_amount(
             crate::appearance::GlassTintAmount::from_percent(50.0).expect("valid glass fill"),
         )
         .pane_blur_radius(56.0)
+        .pane_image_blur_radius(12.0)
+        .highlight(0.0)
         .face_tone(GlassFaceTone {
             black: if dark { 0.125 } else { 0.531 },
             white: if dark { 0.910 } else { 0.998 },
@@ -107,7 +108,6 @@ pub(crate) fn sheet_material(foreground: Color, radius: f32) -> Glass {
         ))
         .no_clip();
     glass.face_response = None;
-    glass.key_fill = None;
     glass.contour_highlight = Some(GlassContourHighlight {
         height_dp: 1.42 / 3.0,
         offset_dp: -1.42 / 3.0,
