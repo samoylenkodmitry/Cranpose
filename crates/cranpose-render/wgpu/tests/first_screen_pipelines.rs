@@ -495,7 +495,8 @@ fn sparkline_primitives(brush: Brush) -> Vec<DrawPrimitive> {
     path.close();
     let mut recording = cranpose_ui_graphics::CommandRecording::default();
     let mut scope = DrawScopeDefault::new(Size::new(64.0, 50.0), &mut recording);
-    scope.draw_path(&path, brush, DrawStyle::Fill);
+    let paths: &mut dyn DrawScope = &mut scope;
+    paths.draw_path(&path, brush, DrawStyle::Fill);
     scope.into_primitives()
 }
 

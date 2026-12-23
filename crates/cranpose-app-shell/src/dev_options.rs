@@ -75,6 +75,11 @@ where
         if self.app.dev_options == options {
             return;
         }
+        // The counter draws on the application's own window only: another
+        // window would repeat its numbers over content they do not measure.
+        self.surfaces[0].dev_overlay.draw = options
+            .fps_counter
+            .then_some(crate::shell_frame::draw_dev_overlay);
         self.app.dev_options = options;
         self.invalidate_dev_overlay_text();
         self.app.app_context.enter(request_render_invalidation);
@@ -101,5 +106,11 @@ where
         self.invalidate_dev_overlay_text();
         self.app.app_context.enter(request_render_invalidation);
         self.mark_all_dirty();
+    }
+
+    pub(crate) fn invalidate_dev_overlay_text(&mut self) {
+        for surface in &mut self.surfaces {
+            surface.dev_overlay.invalidate();
+        }
     }
 }

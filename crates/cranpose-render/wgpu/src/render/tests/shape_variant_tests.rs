@@ -159,7 +159,7 @@ fn a_depth_pass_draws_with_the_programs_a_pass_without_one_compiled() {
     // depth state then cost no compile of their own.
     let mode = crate::run_store::RunBufferMode {
         storage: true,
-        trig_fill: false,
+        trig_fill: None,
     };
     let program = |key: ShapePipelineKey| {
         let program = key.program(mode);
@@ -212,7 +212,7 @@ fn every_shape_program_lowers_to_webgl_with_its_decided_branches_removed() {
         .unwrap_or_else(|error| panic!("shape.wgsl: {error}"));
     let webgl = crate::run_store::RunBufferMode {
         storage: false,
-        trig_fill: false,
+        trig_fill: None,
     };
     let fill = 1 << FRAGMENT_KIND_FILL;
     let kind_sets = [

@@ -2325,7 +2325,7 @@ fn a_reader_finds_a_node_where_its_layers_draw_it() {
 #[test]
 fn the_inspector_outlines_a_node_where_its_layers_draw_it() {
     let mut shell = moved_button_shell();
-    install_inspector(&mut shell, Some(true));
+    shell.set_inspector_projector(Some(inspector_nodes));
     shell.update();
     let toggle = shell
         .inspector_state()

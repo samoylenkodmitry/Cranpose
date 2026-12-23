@@ -1,12 +1,35 @@
 use super::{RECORD_CHUNK, TABLE_COUNT};
 
+// How the GPU fills the trigonometry of a recording's arcs. A page has no way
+// to fill it. The enum has no variant there, so the compiler drops the code
+// of the fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TrigFill {
+    #[cfg(not(target_arch = "wasm32"))]
+    Compute,
+}
+
+impl TrigFill {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn for_limits(limits: &wgpu::Limits, downlevel: wgpu::DownlevelFlags) -> Option<Self> {
+        (downlevel.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS)
+            && crate::arc_trig_fill::fits(limits))
+        .then_some(Self::Compute)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn for_limits(_limits: &wgpu::Limits, _downlevel: wgpu::DownlevelFlags) -> Option<Self> {
+        None
+    }
+}
+
 /// The run-table binding mode the device supports: storage buffers hold a
 /// recording whole and draw wide arcs as bands; the uniform fallback (the
 /// WebGL floor) draws every run from fixed-size chunks as quads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RunBufferMode {
     pub(crate) storage: bool,
-    pub(crate) trig_fill: bool,
+    pub(crate) trig_fill: Option<TrigFill>,
 }
 
 impl RunBufferMode {
@@ -19,7 +42,9 @@ impl RunBufferMode {
             && downlevel.contains(wgpu::DownlevelFlags::VERTEX_STORAGE);
         Self {
             storage,
-            trig_fill: storage && trig_fill_fits(limits, downlevel),
+            trig_fill: storage
+                .then(|| TrigFill::for_limits(limits, downlevel))
+                .flatten(),
         }
     }
 
@@ -47,14 +72,4 @@ impl RunBufferMode {
             RECORD_CHUNK
         }
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn trig_fill_fits(limits: &wgpu::Limits, downlevel: wgpu::DownlevelFlags) -> bool {
-    downlevel.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) && crate::arc_trig_fill::fits(limits)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn trig_fill_fits(_limits: &wgpu::Limits, _downlevel: wgpu::DownlevelFlags) -> bool {
-    false
 }

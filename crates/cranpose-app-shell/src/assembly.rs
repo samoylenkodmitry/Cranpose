@@ -143,6 +143,7 @@ where
             pending_lane_nodes: Vec::new(),
             geometry_scene_nodes: cranpose_ui::GeometrySceneNodes::default(),
             rest: shell_frame::RestTrim::empty(),
+            refresh_inspector: None,
         }
     }
 }

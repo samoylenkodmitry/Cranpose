@@ -169,13 +169,18 @@ fn unwrap_image(primitive: &DrawPrimitive) -> &DrawPrimitive {
     }
 }
 
+fn primitives_of(size: Size, draw: impl FnOnce(&mut dyn DrawScope)) -> Vec<DrawPrimitive> {
+    let mut recording = CommandRecording::default();
+    let mut scope = DrawScopeDefault::new(size, &mut recording);
+    draw(&mut scope);
+    scope.into_primitives()
+}
+
 #[test]
 fn draw_svg_path_emits_supersampled_image_over_path_bounds() {
-    let mut recording = CommandRecording::default();
-    let mut scope = DrawScopeDefault::new(Size::new(32.0, 32.0), &mut recording);
-    scope.draw_svg_path("M 4 4 H 20 V 20 H 4 Z", Brush::solid(Color::RED));
-
-    let primitives = scope.into_primitives();
+    let primitives = primitives_of(Size::new(32.0, 32.0), |scope| {
+        scope.draw_svg_path("M 4 4 H 20 V 20 H 4 Z", Brush::solid(Color::RED));
+    });
     assert_eq!(primitives.len(), 1);
     let DrawPrimitive::Image { rect, image, .. } = &primitives[0] else {
         panic!("expected image primitive, got {:?}", primitives[0]);
@@ -202,10 +207,10 @@ fn draw_svg_path_emits_supersampled_image_over_path_bounds() {
 
 #[test]
 fn draw_svg_path_ignores_invalid_data() {
-    let mut recording = CommandRecording::default();
-    let mut scope = DrawScopeDefault::new(Size::new(16.0, 16.0), &mut recording);
-    scope.draw_svg_path("definitely not a path", Brush::solid(Color::WHITE));
-    assert!(scope.into_primitives().is_empty());
+    let primitives = primitives_of(Size::new(16.0, 16.0), |scope| {
+        scope.draw_svg_path("definitely not a path", Brush::solid(Color::WHITE));
+    });
+    assert!(primitives.is_empty());
 }
 
 #[test]
@@ -214,10 +219,9 @@ fn vector_mask_pixels_preserve_quantized_color_and_coverage() {
         .expect("curved path");
     for alpha in [0.003, 0.371, 0.5, 1.0] {
         let color = Color::rgba(0.123, 0.456, 0.789, alpha);
-        let mut recording = CommandRecording::default();
-        let mut scope = DrawScopeDefault::new(Size::new(32.0, 32.0), &mut recording);
-        scope.draw_vector_path(&path, Brush::solid(color));
-        let primitives = scope.into_primitives();
+        let primitives = primitives_of(Size::new(32.0, 32.0), |scope| {
+            scope.draw_vector_path(&path, Brush::solid(color));
+        });
         let DrawPrimitive::Image {
             image,
             rect,
@@ -249,13 +253,12 @@ fn draw_vector_path_paints_every_color_of_a_gradient() {
     let red = Color::rgba(1.0, 0.0, 0.0, 1.0);
     let clear_blue = Color::rgba(0.0, 0.0, 1.0, 0.0);
     let raster_of = |size: Size| {
-        let mut recording = CommandRecording::default();
-        let mut scope = DrawScopeDefault::new(size, &mut recording);
-        scope.draw_vector_path(
-            &path,
-            Brush::vertical_gradient_default(vec![red, clear_blue]),
-        );
-        let primitives = scope.into_primitives();
+        let primitives = primitives_of(size, |scope| {
+            scope.draw_vector_path(
+                &path,
+                Brush::vertical_gradient_default(vec![red, clear_blue]),
+            );
+        });
         let DrawPrimitive::Image { image, rect, .. } = &primitives[0] else {
             panic!("expected image primitive");
         };
@@ -287,11 +290,9 @@ fn draw_vector_path_paints_every_color_of_a_gradient() {
 #[test]
 fn draw_vector_path_applies_brush_alpha() {
     let path = crate::VectorPath::parse("M 0 0 H 8 V 8 H 0 Z").expect("valid path");
-    let mut recording = CommandRecording::default();
-    let mut scope = DrawScopeDefault::new(Size::new(16.0, 16.0), &mut recording);
-    scope.draw_vector_path(&path, Brush::solid(Color::rgba(0.0, 0.0, 1.0, 0.5)));
-
-    let primitives = scope.into_primitives();
+    let primitives = primitives_of(Size::new(16.0, 16.0), |scope| {
+        scope.draw_vector_path(&path, Brush::solid(Color::rgba(0.0, 0.0, 1.0, 0.5)));
+    });
     let DrawPrimitive::Image {
         image,
         alpha: primitive_alpha,
@@ -315,10 +316,9 @@ fn draw_vector_path_applies_brush_alpha() {
 fn the_same_path_and_color_reuse_one_raster() {
     let path = crate::VectorPath::parse("M 0 0 H 7 V 7 H 0 Z").expect("valid path");
     let raster_of = |brush: Brush| {
-        let mut recording = CommandRecording::default();
-        let mut scope = DrawScopeDefault::new(Size::new(16.0, 16.0), &mut recording);
-        scope.draw_vector_path(&path, brush);
-        let primitives = scope.into_primitives();
+        let primitives = primitives_of(Size::new(16.0, 16.0), |scope| {
+            scope.draw_vector_path(&path, brush);
+        });
         let DrawPrimitive::Image { image, .. } = &primitives[0] else {
             panic!("expected image primitive");
         };
@@ -333,10 +333,9 @@ fn the_same_path_and_color_reuse_one_raster() {
     assert_ne!(first.id(), other_color.id());
 
     let wider = crate::VectorPath::parse("M 0 0 H 9 V 7 H 0 Z").expect("valid path");
-    let mut recording = CommandRecording::default();
-    let mut scope = DrawScopeDefault::new(Size::new(16.0, 16.0), &mut recording);
-    scope.draw_vector_path(&wider, Brush::solid(Color::rgba(0.0, 0.0, 1.0, 1.0)));
-    let primitives = scope.into_primitives();
+    let primitives = primitives_of(Size::new(16.0, 16.0), |scope| {
+        scope.draw_vector_path(&wider, Brush::solid(Color::rgba(0.0, 0.0, 1.0, 1.0)));
+    });
     let DrawPrimitive::Image { image, .. } = &primitives[0] else {
         panic!("expected image primitive");
     };

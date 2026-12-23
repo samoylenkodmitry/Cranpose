@@ -105,7 +105,7 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) wheel_hover: crate::shell_input::wheel_hover::WheelHoverSettle<R>,
     pub(crate) independent_pointers: IndependentPointers,
     pub(crate) on_rotary_scroll: Option<Rc<dyn Fn(RotaryScrollEvent) -> bool>>,
-    pub(crate) dev_overlay: DevOverlay,
+    pub(crate) dev_overlay: DevOverlay<R>,
     pub(crate) inspector: crate::inspector::DeveloperInspector,
     pub(crate) frame_scheduler: FrameScheduler,
     pub(crate) pointer_icon: PointerIconState,
@@ -315,7 +315,7 @@ impl<R: Renderer> RootSurface<R> {
             needs_frame,
             next_deadline,
         };
-        if app.dev_options.fps_counter && self.id == RootId::Primary {
+        if self.dev_overlay.draw.is_some() {
             self.dev_overlay.schedule(app, &mut schedule);
         }
         schedule
@@ -967,7 +967,7 @@ where
 
     pub(crate) fn rest_or_overlay_due(&self) -> bool {
         self.rest.passed(&self.app)
-            || (self.app.dev_options.fps_counter
+            || (self.surfaces[0].dev_overlay.draw.is_some()
                 && self.surfaces[0].dev_overlay.idle_refresh_due(&self.app))
     }
 }

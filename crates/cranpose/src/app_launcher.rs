@@ -20,6 +20,7 @@ mod android_gpu_backend;
 mod android_overlay_window_options;
 mod application_presence;
 mod custom_cursor_size;
+mod developer_tools;
 #[cfg(all(
     feature = "renderer-wgpu",
     any(feature = "desktop-shell", feature = "ios")
@@ -31,6 +32,7 @@ pub use android_gpu_backend::AndroidGpuBackend;
 pub use android_overlay_window_options::AndroidOverlayWindowOptions;
 pub use application_presence::ApplicationPresence;
 pub use custom_cursor_size::CustomCursorSize;
+pub(crate) use developer_tools::DeveloperTools;
 #[cfg(all(
     feature = "renderer-wgpu",
     any(feature = "desktop-shell", all(feature = "ios", target_os = "ios"))
@@ -42,10 +44,6 @@ pub use launch_error::LaunchError;
 ))]
 pub(crate) use launch_error::exit_after_launch_error;
 pub use launcher_fonts::{AppFonts, DefaultFont, LauncherFonts};
-
-#[cfg(test)]
-#[path = "tests/inspector_settings.rs"]
-mod inspector_settings_tests;
 
 #[cfg(test)]
 #[path = "tests/window_icon_settings.rs"]
@@ -152,16 +150,12 @@ pub struct AppSettings {
     /// robot tests to run in parallel without cluttering the screen
     /// and enables CI environments without a display server.
     pub headless: bool,
-    /// Override the developer inspector default. Unset enables it in debug builds;
-    /// installing a robot driver defaults it to disabled unless explicitly set.
-    pub developer_inspector: Option<bool>,
+    pub(crate) developer_tools: DeveloperTools,
     /// What code that renders with Cranpose's device needs from it beyond
     /// Cranpose's own requests. The desktop window, the web page and embedded
     /// views ask for it.
     #[cfg(feature = "renderer-wgpu")]
     pub gpu_requirements: crate::GpuRequirements,
-    /// Development options for debugging and performance monitoring
-    pub dev_options: cranpose_app_shell::DevOptions,
     /// Initial desktop frame pacing mode.
     #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
     pub frame_pacing_mode: FramePacingMode,
@@ -217,10 +211,9 @@ impl Default for AppSettings {
             input_method: None,
             android_overlay_window: None,
             headless: false,
-            developer_inspector: None,
+            developer_tools: DeveloperTools::default(),
             #[cfg(feature = "renderer-wgpu")]
             gpu_requirements: crate::GpuRequirements::default(),
-            dev_options: cranpose_app_shell::DevOptions::default(),
             #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
             frame_pacing_mode: FramePacingMode::Vsync,
             #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
@@ -927,16 +920,6 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
         self
     }
 
-    /// Enables the developer inspector independently of application semantics.
-    ///
-    /// Enabled by default in debug builds and disabled in release builds.
-    /// Robot drivers default to disabled; this override wins in either builder order.
-    /// Open it with the floating Inspector control; drag the control or panel title to move it.
-    pub fn with_developer_inspector(mut self, enabled: bool) -> Self {
-        self.settings.developer_inspector = Some(enabled);
-        self
-    }
-
     /// Register fonts through the registry directly, for apps that want the
     /// per-face `Result` rather than a logged warning.
     pub fn with_fonts_from(
@@ -1033,77 +1016,6 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
         self
     }
 
-    /// Enable FPS counter overlay on desktop and web.
-    ///
-    /// When enabled, displays a real-time FPS counter in the top-right corner.
-    /// This is rendered directly by the renderer (not via composition) so it
-    /// doesn't affect performance measurements. A viewport too narrow for the
-    /// whole line shows fewer fields, the frame rate and frame work last.
-    /// Android and iOS do not draw the overlay.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use cranpose::AppLauncher;
-    ///
-    /// #[cfg(all(
-    ///     feature = "desktop-shell",
-    ///     feature = "renderer-wgpu",
-    ///     not(target_os = "android")
-    /// ))]
-    /// {
-    ///     AppLauncher::new()
-    ///         .with_title("My App")
-    ///         .with_fps_counter(true)
-    ///         .run(|| {
-    ///             // Your composable UI here
-    ///         });
-    /// }
-    /// ```
-    pub fn with_fps_counter(mut self, enabled: bool) -> Self {
-        self.settings.dev_options.fps_counter = enabled;
-        self
-    }
-
-    /// Set the initial desktop frame pacing mode.
-    ///
-    /// This controls whether the desktop surface uses vsync or no-vsync presentation and,
-    /// for hard caps, limits redraw scheduling to the requested frame rate.
-    #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
-    pub fn with_frame_pacing_mode(mut self, mode: FramePacingMode) -> Self {
-        self.settings.frame_pacing_mode = mode;
-        self.settings.dev_options.frame_pacing_mode = mode;
-        self.settings.frame_pacing_explicit = true;
-        self
-    }
-
-    /// Set the initial desktop frame pacing mode.
-    #[cfg(not(all(feature = "desktop-shell", feature = "renderer-wgpu")))]
-    pub fn with_frame_pacing_mode(self, mode: cranpose_app_shell::FramePacingMode) -> Self {
-        let _ = mode;
-        self
-    }
-
-    /// Enable clickable frame pacing controls in the desktop development overlay.
-    ///
-    /// Enabling the controls also enables the FPS overlay because the controls are rendered
-    /// as part of that overlay.
-    #[cfg(all(feature = "desktop-shell", feature = "renderer-wgpu"))]
-    pub fn with_frame_pacing_controls(mut self, enabled: bool) -> Self {
-        self.settings.dev_options.frame_pacing_controls = enabled;
-        if enabled {
-            self.settings.dev_options.fps_counter = true;
-        }
-        self
-    }
-
-    /// Enable clickable frame pacing controls in the desktop development overlay.
-    #[cfg(not(all(feature = "desktop-shell", feature = "renderer-wgpu")))]
-    pub fn with_frame_pacing_controls(self, enabled: bool) -> Self {
-        let _ = enabled;
-        self
-    }
-
     /// Enable input recording mode.
     ///
     /// When enabled, all mouse and keyboard events are recorded with precise
@@ -1158,11 +1070,10 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
     ))]
     pub fn with_test_driver(mut self, driver: impl FnOnce(crate::Robot) + Send + 'static) -> Self {
         self.settings.test_driver = Some(Box::new(driver));
-        self.settings.developer_inspector.get_or_insert(false);
+        self.settings.developer_tools.robot_attached();
         #[cfg(feature = "renderer-wgpu")]
         if !self.settings.frame_pacing_explicit {
             self.settings.frame_pacing_mode = FramePacingMode::NoVsync;
-            self.settings.dev_options.frame_pacing_mode = FramePacingMode::NoVsync;
         }
         self
     }

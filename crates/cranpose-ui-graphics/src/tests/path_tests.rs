@@ -237,7 +237,7 @@ fn a_closed_contour_strokes_its_closing_edge_with_corners_all_round() {
     );
 }
 
-fn primitives(draw: impl FnOnce(&mut DrawScopeDefault)) -> Vec<DrawPrimitive> {
+fn primitives(draw: impl FnOnce(&mut dyn DrawScope)) -> Vec<DrawPrimitive> {
     let mut recording = CommandRecording::default();
     let mut scope = DrawScopeDefault::new(Size::new(64.0, 64.0), &mut recording);
     draw(&mut scope);

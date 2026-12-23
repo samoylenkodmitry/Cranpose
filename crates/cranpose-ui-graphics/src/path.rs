@@ -103,7 +103,7 @@ impl PathBuffers {
 
 /// A path built from lines and curves: Compose's `Path`.
 ///
-/// Example: a sparkline, stroked by [`crate::DrawScope::draw_path`]:
+/// Example: a sparkline, stroked by `draw_path` of `dyn DrawScope`:
 ///
 /// ```
 /// use cranpose_ui_graphics::{Path, Point};
@@ -369,7 +369,7 @@ impl DashPathEffect {
     }
 }
 
-/// How [`crate::DrawScope::draw_path`] paints a path: Compose's `Fill` and
+/// How `draw_path` of `dyn DrawScope` paints a path: Compose's `Fill` and
 /// `Stroke` draw styles, the stroke dashed when it carries a path effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DrawStyle {

@@ -23,7 +23,8 @@ fn add_contour(path: &mut Path, points: &[(f32, f32)]) {
 fn slices_of(path: &Path) -> Vec<Trapezoid> {
     let mut recording = CommandRecording::default();
     let mut scope = DrawScopeDefault::new(Size::new(FRAME, FRAME), &mut recording);
-    scope.draw_path(path, Brush::solid(Color::WHITE), DrawStyle::Fill);
+    let paths: &mut dyn DrawScope = &mut scope;
+    paths.draw_path(path, Brush::solid(Color::WHITE), DrawStyle::Fill);
     scope
         .into_primitives()
         .into_iter()

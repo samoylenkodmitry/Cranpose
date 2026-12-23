@@ -1,22 +1,18 @@
-use super::*;
+use crate::AppLauncher;
+
+fn shows_inspector(launcher: &AppLauncher) -> bool {
+    launcher.settings.developer_tools.shows_inspector()
+}
 
 #[test]
-fn inspector_defaults_to_debug_builds_and_can_be_overridden() {
-    assert_eq!(AppSettings::default().developer_inspector, None);
-    assert_eq!(
-        AppLauncher::new()
-            .with_developer_inspector(true)
-            .settings
-            .developer_inspector,
-        Some(true)
-    );
-    assert_eq!(
-        AppLauncher::new()
-            .with_developer_inspector(false)
-            .settings
-            .developer_inspector,
-        Some(false)
-    );
+fn the_inspector_shows_in_debug_builds_unless_the_app_says_otherwise() {
+    assert_eq!(shows_inspector(&AppLauncher::new()), cfg!(debug_assertions));
+    for enabled in [false, true] {
+        assert_eq!(
+            shows_inspector(&AppLauncher::new().with_developer_inspector(enabled)),
+            enabled
+        );
+    }
 }
 
 #[cfg(all(
@@ -25,14 +21,10 @@ fn inspector_defaults_to_debug_builds_and_can_be_overridden() {
     feature = "robot"
 ))]
 #[test]
-fn robot_driver_defaults_inspector_off_and_preserves_explicit_choices() {
-    assert_eq!(
-        AppLauncher::new()
-            .with_test_driver(|_| {})
-            .settings
-            .developer_inspector,
-        Some(false)
-    );
+fn a_robot_hides_the_inspector_unless_the_app_asks_for_it() {
+    assert!(!shows_inspector(
+        &AppLauncher::new().with_test_driver(|_| {})
+    ));
     for enabled in [false, true] {
         let before = AppLauncher::new()
             .with_developer_inspector(enabled)
@@ -40,7 +32,7 @@ fn robot_driver_defaults_inspector_off_and_preserves_explicit_choices() {
         let after = AppLauncher::new()
             .with_test_driver(|_| {})
             .with_developer_inspector(enabled);
-        assert_eq!(before.settings.developer_inspector, Some(enabled));
-        assert_eq!(after.settings.developer_inspector, Some(enabled));
+        assert_eq!(shows_inspector(&before), enabled);
+        assert_eq!(shows_inspector(&after), enabled);
     }
 }

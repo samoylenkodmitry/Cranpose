@@ -134,6 +134,8 @@ where
     pub(crate) pending_lane_nodes: Vec<NodeId>,
     pub(crate) geometry_scene_nodes: cranpose_ui::GeometrySceneNodes,
     pub(crate) rest: shell_frame::RestTrim,
+    // Only `set_inspector_projector` names the inspector's code.
+    pub(crate) refresh_inspector: Option<inspector::RefreshInspector<R>>,
 }
 
 fn update_stage_telemetry_threshold_ms() -> Option<f64> {
@@ -595,12 +597,6 @@ where
     pub(crate) fn mark_all_dirty(&mut self) {
         for surface in &mut self.surfaces {
             surface.is_dirty = true;
-        }
-    }
-
-    fn invalidate_dev_overlay_text(&mut self) {
-        for surface in &mut self.surfaces {
-            surface.dev_overlay.invalidate();
         }
     }
 

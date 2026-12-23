@@ -473,6 +473,16 @@ pub struct CommandRecorder<'a> {
 }
 
 impl<'a> CommandRecorder<'a> {
+    // The recorder for a shorter time, for draws recorded outside the scope
+    // that holds it.
+    pub(crate) fn lend(&mut self) -> CommandRecorder<'_> {
+        CommandRecorder {
+            shapes: self.shapes,
+            content: self.content,
+            fresh_shapes: self.fresh_shapes,
+        }
+    }
+
     /// Completes the recording: closes the groups still open and notes its
     /// bounds and counts. A recording into new shape columns gives back the
     /// room its growth left: drawing it again then refills that allocation.

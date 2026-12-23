@@ -7,23 +7,34 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(cranpose_first_screen_glsl)");
     println!("cargo::rustc-check-cfg=cfg(cranpose_gpu_video)");
+    println!("cargo::rustc-check-cfg=cfg(cranpose_platform_shell)");
     println!("cargo::rustc-check-cfg=cfg(cranpose_web_runtime)");
     emit_gpu_video_cfg();
-    emit_web_runtime_cfg();
+    emit_shell_cfgs();
     first_screen_pipelines();
     println!("cargo::rerun-if-changed=examples/localization/locales");
     println!("cargo::rerun-if-env-changed=CARGO_NDK_ANDROID_PLATFORM");
     println!("cargo::rerun-if-env-changed=ANDROID_PLATFORM");
 }
 
-fn emit_web_runtime_cfg() {
+/// Emits `cranpose_web_runtime` for a build that runs in a page, and
+/// `cranpose_platform_shell` for any build that opens a platform's window.
+fn emit_shell_cfgs() {
     let has = |name: &str| std::env::var_os(name).is_some();
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    if arch == "wasm32"
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let web = arch == "wasm32"
         && has("CARGO_FEATURE_WEB_SHELL")
-        && (has("CARGO_FEATURE_RENDERER_WGPU") || has("CARGO_FEATURE_RENDERER_PIXELS"))
-    {
+        && (has("CARGO_FEATURE_RENDERER_WGPU") || has("CARGO_FEATURE_RENDERER_PIXELS"));
+    if web {
         println!("cargo::rustc-cfg=cranpose_web_runtime");
+    }
+    let native = has("CARGO_FEATURE_RENDERER_WGPU")
+        && (has("CARGO_FEATURE_DESKTOP_SHELL")
+            || (has("CARGO_FEATURE_ANDROID") && os == "android")
+            || (has("CARGO_FEATURE_IOS") && os == "ios"));
+    if web || native {
+        println!("cargo::rustc-cfg=cranpose_platform_shell");
     }
 }
 

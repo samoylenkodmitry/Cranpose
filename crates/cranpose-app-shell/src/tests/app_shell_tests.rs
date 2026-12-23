@@ -6338,6 +6338,68 @@ fn clean_frame_reports_no_visual_work_with_dev_overlay_enabled() {
 }
 
 #[test]
+fn the_frame_counter_draws_on_the_applications_own_window_only() {
+    let _guard = test_guard();
+    let window = surface_tests::test_window(200.0, 100.0);
+    let shown = Rc::new(RefCell::new(None));
+    let content_shown = Rc::clone(&shown);
+    let texts = [(); 2].map(|()| Rc::new(RefCell::new(Vec::new())));
+    let renderer = |index: usize| {
+        CountingRenderer::with_overlay_texts(Rc::default(), Rc::clone(&texts[index]))
+    };
+    let mut shell = AppShell::new(renderer(0), location_key(file!(), line!(), column!()), {
+        move || {
+            let count = rememberMutableStateOf(|| 0);
+            *content_shown.borrow_mut() = Some(count);
+            let window = Rc::clone(&window);
+            Column(Modifier::empty(), ColumnSpec::default(), move || {
+                Text(
+                    count.get().to_string(),
+                    Modifier::empty(),
+                    TextStyle::default(),
+                );
+                Box(
+                    Modifier::empty().window_root(Rc::clone(&window)),
+                    BoxSpec::default(),
+                    move || {
+                        Text(
+                            count.get().to_string(),
+                            Modifier::empty(),
+                            TextStyle::default(),
+                        );
+                    },
+                );
+            });
+        }
+    });
+    shell.update();
+    let root = shell.window_roots()[0].node;
+    shell.add_window_surface(root, renderer(1), (200, 100), (200.0, 100.0));
+    shell.update();
+    let drawn = |index: usize| std::mem::take(&mut *texts[index].borrow_mut()).len();
+    assert_eq!(
+        [drawn(0), drawn(1)],
+        [0, 0],
+        "no counter without its option"
+    );
+
+    let counter = |fps_counter| DevOptions {
+        fps_counter,
+        ..DevOptions::default()
+    };
+    let count = shown.borrow().expect("the composition ran");
+    shell.set_dev_options(counter(true));
+    count.set(1);
+    shell.update();
+    assert_eq!([drawn(0) > 0, drawn(1) > 0], [true, false]);
+
+    shell.set_dev_options(counter(false));
+    count.set(2);
+    shell.update();
+    assert_eq!([drawn(0), drawn(1)], [0, 0], "the counter is off");
+}
+
+#[test]
 fn dev_overlay_fits_a_phone_width_viewport() {
     let _guard = test_guard();
     let root_key = location_key(file!(), line!(), column!());

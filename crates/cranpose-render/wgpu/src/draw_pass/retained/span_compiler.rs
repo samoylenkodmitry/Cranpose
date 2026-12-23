@@ -66,7 +66,7 @@ fn first_run_ready(
     depth: PassDepth,
     clip_scissor: &mut clip_scissor::Last,
 ) -> FirstOpReadiness {
-    let trig_fill = renderer.run_store.mode().trig_fill;
+    let trig_fill = renderer.run_store.mode().trig_fill.is_some();
     let check_pipelines = renderer.retained_defers_pipelines();
     if renderer.run_is_stored(draw) {
         return FirstOpReadiness::Ineligible;
@@ -221,7 +221,7 @@ impl SpanCompiler {
             mark,
             atlas_gen_before: renderer.glyph_atlas_generation(),
             check_pipelines,
-            trig_fill: renderer.run_store.mode().trig_fill,
+            trig_fill: renderer.run_store.mode().trig_fill.is_some(),
             plain_glyph_ready,
             aligned_glyph_ready,
             staged_subchunks: Vec::new(),

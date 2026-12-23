@@ -13,7 +13,7 @@ pub(crate) use mapped_pool::{
     MAX_POOLED_GENERATIONS, MapRequests, MappedBuffers, MappedPool, UploadGeneration,
     mapped_open_capacity, take_largest_fitting,
 };
-use pass_timing::{GpuPassTimingReport, PassTimer};
+use pass_timing::{GpuPassTimingReport, PassTimer, PassTiming};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use texture_copies::BufferToTextureCopy;
 pub(crate) use texture_copies::{
@@ -28,7 +28,7 @@ use crate::{idle_pool::RecentPeak, offscreen::OffscreenTarget};
 pub(crate) struct WgpuFrameGraphExecutor {
     transient_textures: TransientTexturePool,
     pub(crate) upload_allocators: FrameUploadAllocators,
-    pass_timer: Option<PassTimer>,
+    pass_timing: PassTiming,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -384,17 +384,17 @@ impl WgpuFrameGraphExecutor {
     }
 
     pub(crate) fn init_pass_timing(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.pass_timer = PassTimer::for_device(device, queue);
+        self.pass_timing = PassTiming::for_device(device, queue);
     }
 
     pub(crate) fn end_pass_timing_frame(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if let Some(timer) = &self.pass_timer {
+        if let Some(timer) = self.pass_timing.timer() {
             timer.end_frame(device, queue);
         }
     }
 
     pub(crate) fn pass_timing_report(&self) -> GpuPassTimingReport {
-        self.pass_timer.as_ref().map_or_default(PassTimer::report)
+        self.pass_timing.timer().map_or_default(PassTimer::report)
     }
 
     pub(crate) fn retained_texture_count(&self) -> usize {
@@ -448,7 +448,7 @@ impl WgpuFrameGraphExecutor {
             transient_texture_bytes: 0,
             copies: TextureCopyStats::default(),
             pass_count: 0,
-            pass_timer: self.pass_timer.as_ref(),
+            pass_timer: self.pass_timing.timer(),
         }
     }
 
@@ -527,7 +527,7 @@ impl WgpuFrameGraphExecutor {
             fence_profile::end_frame(device, queue, &mut encoder, before_passes.take());
         }
         let (submission, upload_writes) =
-            Self::submit_frame(queue, encoder, before_passes, self.pass_timer.as_ref());
+            Self::submit_frame(queue, encoder, before_passes, self.pass_timing.timer());
         self.upload_allocators.recall();
         let retained_texture_bytes = self.retained_texture_bytes();
         let (transient_acquires, transient_news) = self.transient_textures.take_counts();
@@ -567,7 +567,7 @@ impl WgpuFrameGraphExecutor {
             transient_textures: &mut self.transient_textures,
             tally,
             pass_count: 0,
-            pass_timer: self.pass_timer.as_ref(),
+            pass_timer: self.pass_timing.timer(),
         };
         let result = run(&mut context);
         let recorded_pass_count = result?;

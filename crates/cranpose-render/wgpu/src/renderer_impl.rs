@@ -374,7 +374,7 @@ impl Renderer for WgpuRenderer {
             DEV_OVERLAY_NODE_ID,
         ));
         self.frontend.dev_overlay_cache = Some(key);
-        self.frontend.refresh_dev_overlay();
+        self.frontend.show_dev_overlay();
     }
 
     fn note_held_still(&mut self) {
@@ -409,7 +409,7 @@ impl Renderer for WgpuRenderer {
 
     fn set_inspector_overlay(&mut self, overlay: Option<OverlayLayer>) {
         self.frontend.inspector_overlay = overlay;
-        self.frontend.refresh_dev_overlay();
+        self.frontend.show_dev_overlay();
     }
 
     #[cfg(feature = "layer-tree")]

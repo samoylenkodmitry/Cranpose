@@ -6,8 +6,8 @@ use crate::{
     ArcRecordArgs, Brush, Color, ColorFilter, CommandRecorder, CommandRecording, DrawGroup,
     DrawTransform, GroupMarker, ImageBitmap, ImageSampling, PathFillRule, Point, Trapezoid,
     normalized_band,
-    path::{DrawStyle, Path},
-    path_recording::{record_path, record_vector_path, vector_mask_rect},
+    path::Path,
+    path_recording::{record_vector_path, vector_mask_rect},
     stroke::Stroke,
     text_primitive::{TextBlockAt, TextPrimitive, measured_text, text_primitive},
     typography::{DrawTextMeasurer, DrawTextStyle, TextMeasurement},
@@ -850,6 +850,9 @@ pub enum ShadowPrimitive {
 /// The drawing surface passed to draw modifiers. Compose's `DrawScope`. Every method records a
 /// primitive in scope coordinates, with the origin at the top-left corner of the node, and the
 /// `_blend` forms composite with a given blend mode instead of `SrcOver`.
+///
+/// Paths draw through methods of `dyn DrawScope`, so an app that draws none carries no code for
+/// them: a function that draws paths takes `&mut dyn DrawScope`, not a generic scope.
 pub trait DrawScope {
     /// Size of the drawing area, in logical pixels.
     fn size(&self) -> Size;
@@ -986,24 +989,6 @@ pub trait DrawScope {
         blend_mode: BlendMode,
     );
 
-    /// Fills or strokes `path` with `brush`: Compose's
-    /// `drawPath(path, brush, style)`. A fill closes every contour and
-    /// rasterizes it as [`draw_vector_path`](Self::draw_vector_path) does. A
-    /// stroke covers each flattened edge as a line, capped at an open
-    /// contour's ends and joined at its corners as [`crate::for_each_stroke_line`]
-    /// describes; a dashed stroke covers the dashes its effect cuts. A stroke
-    /// that is not opaque, or blends other than source-over, fills what its
-    /// lines cover once, so its corners are no deeper than its edges.
-    fn draw_path(&mut self, path: &Path, brush: Brush, style: DrawStyle);
-    /// As `draw_path`, composited with `blend_mode` instead of `SrcOver`.
-    fn draw_path_blend(
-        &mut self,
-        path: &Path,
-        brush: Brush,
-        style: DrawStyle,
-        blend_mode: BlendMode,
-    );
-
     /// Fills an annular sector — the region between `inner_radius` and
     /// `outer_radius`, limited to an angular sweep, with **flat radial ends**.
     ///
@@ -1095,25 +1080,6 @@ pub trait DrawScope {
         color_filter: Option<ColorFilter>,
         blend_mode: BlendMode,
     );
-    /// Fills a parsed SVG path in scope coordinates (path units are dp).
-    ///
-    /// The fill is rasterized on the CPU into a supersampled, anti-aliased
-    /// bitmap covering the path bounds and drawn as an image primitive, so
-    /// it works on every render backend. Parse the path once with
-    /// [`crate::VectorPath::parse`] and redraw it per frame. A gradient brush
-    /// resolves against the scope's size, as other fills do.
-    fn draw_vector_path(&mut self, path: &crate::VectorPath, brush: Brush);
-    /// Parses SVG path data (the `d` attribute syntax: `M/m L/l H/h V/v
-    /// C/c S/s Q/q T/t A/a Z/z`) and fills it. Invalid path data draws
-    /// nothing. Prefer [`crate::VectorPath::parse`] +
-    /// [`draw_vector_path`](Self::draw_vector_path) to avoid re-parsing
-    /// and to surface parse errors.
-    fn draw_svg_path(&mut self, d: &str, brush: Brush) {
-        if let Ok(path) = crate::VectorPath::parse(d) {
-            self.draw_vector_path(&path, brush);
-        }
-    }
-
     /// The block size, line height and first baseline `text` would occupy in
     /// `style`.
     ///
@@ -1215,6 +1181,10 @@ pub trait DrawScope {
     fn clip_path(&mut self, path: &Path, block: &mut dyn FnMut(&mut dyn DrawScope)) {
         self.with_transform(&[DrawTransform::ClipPath(path)], block);
     }
+
+    /// The recorder the scope's draws go to, lent.
+    #[doc(hidden)]
+    fn recorder(&mut self) -> CommandRecorder<'_>;
 
     /// Consumes the scope and returns the recorded primitives in draw order, including the
     /// `Content` markers.
@@ -1597,27 +1567,6 @@ impl DrawScope for DrawScopeDefault<'_> {
             .push(start, end, stroke.cap);
     }
 
-    fn draw_path(&mut self, path: &Path, brush: Brush, style: DrawStyle) {
-        self.draw_path_blend(path, brush, style, BlendMode::SrcOver);
-    }
-
-    fn draw_path_blend(
-        &mut self,
-        path: &Path,
-        brush: Brush,
-        style: DrawStyle,
-        blend_mode: BlendMode,
-    ) {
-        record_path(
-            &mut self.recording,
-            self.size,
-            path,
-            &brush,
-            style,
-            blend_mode,
-        );
-    }
-
     fn draw_annular_sector(
         &mut self,
         brush: Brush,
@@ -1819,17 +1768,6 @@ impl DrawScope for DrawScopeDefault<'_> {
         );
     }
 
-    fn draw_vector_path(&mut self, path: &crate::VectorPath, brush: Brush) {
-        record_vector_path(
-            &mut self.recording,
-            path,
-            &brush,
-            Rect::from_size(self.size),
-            BlendMode::SrcOver,
-            PathSide::Inside,
-        );
-    }
-
     fn measure_text(&self, text: &str, style: &DrawTextStyle) -> TextMeasurement {
         measured_text(self.text_measurer.as_deref(), text, style).measurement
     }
@@ -1848,6 +1786,10 @@ impl DrawScope for DrawScopeDefault<'_> {
         if let Some(text) = text_primitive(measurer, at, brush, text, style) {
             self.recording.push_other(text);
         }
+    }
+
+    fn recorder(&mut self) -> CommandRecorder<'_> {
+        self.recording.lend()
     }
 
     fn into_primitives(self) -> Vec<DrawPrimitive> {
