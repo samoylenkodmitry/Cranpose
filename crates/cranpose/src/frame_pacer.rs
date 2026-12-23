@@ -50,7 +50,8 @@
 //! ends its GPU work after the compositor's latch there. It lost 0.7
 //! refreshes a second on the vsync and 0.1 with the sooner start. That start
 //! never drains the queue: a frame that is queued behind the shown one only
-//! because it started early does not count.
+//! because it started early does not count. The frame clock ticks with it, so
+//! such a frame holds the content of its vsync ([`EarlyTick`]).
 //!
 //! An unpaced frame that is due starts as soon as the renderer takes it:
 //! holding it back to build it closer to when the GPU starts it brings it to
@@ -77,7 +78,7 @@ const PRESENT_LOG: usize = 16;
 const SKIP_SPACING_NS: i64 = 500_000_000;
 
 /// How early a wake may arrive and still start the slot it was for.
-const SLOT_TOLERANCE_NS: i64 = 1_000_000;
+pub(crate) const SLOT_TOLERANCE_NS: i64 = 1_000_000;
 
 /// Vsyncs after which what the display said about a frame no longer
 /// describes the queue: the display reports a frame a vsync or two after
@@ -285,6 +286,16 @@ impl Stage {
     fn counts_long_gaps(&self) -> bool {
         self.level == Level::Unpaced || self.launching()
     }
+}
+
+/// The frame clock of frames that start before their vsync: it ticks when
+/// their slot opens, with the time of the vsync to come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EarlyTick {
+    /// The tick with this time is due.
+    Due(i64),
+    /// The next tick is due at this time.
+    At(i64),
 }
 
 /// The pacing state: the slot the last frame started in, what the display
@@ -605,15 +616,41 @@ impl FramePacer {
         self.open_slot(now_ns, vsync_ns, vsync_period_ns).is_some()
     }
 
-    /// The current slot's vsync, unless a frame already started in it or no
-    /// vsync is known.
-    fn open_slot(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
+    /// The tick that frames starting before their vsync take next, after the
+    /// one at `last_tick_ns`. `None` when frames start on the vsync, and once
+    /// the last vsync is too old to tell the next: its callback ticks then.
+    pub(crate) fn early_tick(
+        &self,
+        now_ns: i64,
+        last_tick_ns: Option<i64>,
+        vsync_ns: i64,
+        vsync_period_ns: i64,
+    ) -> Option<EarlyTick> {
+        let head_start_ns = self.head_start_ns(vsync_period_ns);
+        let slot_ns = self
+            .slot_ns(now_ns, vsync_ns, vsync_period_ns)
+            .filter(|slot_ns| head_start_ns > 0 && slot_ns - vsync_ns <= 2 * vsync_period_ns)?;
+        let ticked = last_tick_ns.is_some_and(|last| slot_ns - last <= SLOT_TOLERANCE_NS);
+        Some(if ticked {
+            EarlyTick::At(slot_ns + vsync_period_ns - head_start_ns)
+        } else {
+            EarlyTick::Due(slot_ns)
+        })
+    }
+
+    /// The current slot's vsync, unless no vsync is known.
+    fn slot_ns(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
         if vsync_ns <= 0 || vsync_period_ns <= 0 {
             return None;
         }
         let head_start_ns = self.head_start_ns(vsync_period_ns);
         let elapsed = (now_ns + SLOT_TOLERANCE_NS + head_start_ns - vsync_ns).max(0);
-        let slot_ns = vsync_ns + elapsed / vsync_period_ns * vsync_period_ns;
+        Some(vsync_ns + elapsed / vsync_period_ns * vsync_period_ns)
+    }
+
+    /// The current slot's vsync, unless a frame already started in it.
+    fn open_slot(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
+        let slot_ns = self.slot_ns(now_ns, vsync_ns, vsync_period_ns)?;
         let taken = self
             .started_slot_ns
             .is_some_and(|started| slot_ns - started < vsync_period_ns / 2);

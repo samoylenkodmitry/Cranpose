@@ -694,6 +694,37 @@ fn frames_whose_gpu_work_outlasts_the_latch_start_a_third_of_a_period_sooner() {
     );
 }
 
+#[test]
+fn the_frame_clock_of_early_frames_ticks_as_their_slot_opens() {
+    let sooner = VSYNC * EARLY_START_TENTHS / 10;
+    let mut pacer = shallow();
+    let last = Some(SETTLED);
+    let on_vsync = pacer.early_tick(SETTLED + VSYNC - sooner, last, SETTLED, VSYNC);
+    assert_eq!(on_vsync, None, "the vsync callback ticks");
+
+    let vsync = one_queued_run(&mut pacer, SETTLED + VSYNC, 60, -10_900_000);
+    let next = vsync + VSYNC;
+    let opens = EarlyTick::At(next - sooner);
+    let waiting = pacer.early_tick(vsync + VSYNC / 2, Some(vsync), vsync, VSYNC);
+    assert_eq!(waiting, Some(opens));
+    let due = pacer.early_tick(next - sooner, Some(vsync), vsync, VSYNC);
+    assert_eq!(due, Some(EarlyTick::Due(next)));
+    let ticked = pacer.early_tick(next - sooner, Some(next), vsync, VSYNC);
+    assert_eq!(ticked, Some(EarlyTick::At(next + VSYNC - sooner)));
+
+    let called = next + 100_000;
+    assert_eq!(
+        pacer.early_tick(called, Some(next), called, VSYNC),
+        Some(EarlyTick::At(called + VSYNC - sooner)),
+        "the callback of a vsync that has ticked does not tick again"
+    );
+    assert_eq!(
+        pacer.early_tick(vsync + 5 * VSYNC, Some(vsync), vsync, VSYNC),
+        None,
+        "after a rest the callback ticks first"
+    );
+}
+
 // The feed at tier 12 on the Mate 20 X.
 #[test]
 fn frames_that_keep_ten_milliseconds_start_on_the_vsync() {

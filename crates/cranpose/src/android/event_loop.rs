@@ -211,7 +211,7 @@ fn prefetch_while_waiting(
     wait.map(|wait| (now + wait).saturating_duration_since(Instant::now()))
 }
 
-fn earliest_android_poll_timeout(
+pub(super) fn earliest_android_poll_timeout(
     first: Option<Duration>,
     second: Option<Duration>,
 ) -> Option<Duration> {
@@ -1017,13 +1017,11 @@ pub fn run(
         let no_surface = gpu_resources
             .as_ref()
             .is_none_or(|resources| !resources.has_surface());
-        match app_shell.as_ref() {
-            Some(shell) if !no_surface => {
-                android_frame_driver.schedule_frame(shell);
-            }
-            _ => android_frame_driver.clear_wake(),
-        }
-        let frame_deadline_timeout = android_frame_driver.deadline_timeout();
+        let frame_deadline_timeout = android_frame_driver.schedule_next_frame(
+            app_shell.as_ref().filter(|_| !no_surface),
+            &frame_pacer,
+            frame_start_mode,
+        );
         let offscreen = no_surface && cranpose_services::background_active();
         if !offscreen {
             next_offscreen_update = None;

@@ -115,12 +115,15 @@ fn dispatch_vsync_if_ready(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
     registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
-    driver: &super::frame_driver::AndroidFrameDriver,
+    (driver, pacer): (
+        &super::frame_driver::AndroidFrameDriver,
+        &crate::frame_pacer::FramePacer,
+    ),
     mode: FrameStartMode,
 ) {
     if resources.has_surface() && mode == FrameStartMode::Regular {
         crate::android_host_window::with_android_host_window_registry(registry, || {
-            driver.dispatch_vsync(shell);
+            driver.dispatch_vsync(shell, pacer);
         });
     }
 }
@@ -155,7 +158,7 @@ pub(super) fn begin_android_frame(
     pacer: &mut crate::frame_pacer::FramePacer,
     mode: FrameStartMode,
 ) -> (bool, bool) {
-    dispatch_vsync_if_ready(resources, shell, registry, driver, mode);
+    dispatch_vsync_if_ready(resources, shell, registry, (driver, pacer), mode);
     start_pending_frame(resources, shell, pacer, mode)
 }
 

@@ -10,8 +10,11 @@ use std::{
 use cranpose_app_shell::{AppShell, PlatformFrameDriver};
 use cranpose_render_wgpu::WgpuRenderer;
 
-use super::display_timing::DisplayTimingObserver;
-use crate::frame_pacer::{DisplayedFrame, FramePacer};
+use super::{
+    display_timing::DisplayTimingObserver, event_loop::earliest_android_poll_timeout,
+    shell_creation::FrameStartMode,
+};
+use crate::frame_pacer::{DisplayedFrame, EarlyTick, FramePacer, SLOT_TOLERANCE_NS};
 
 pub(super) struct AndroidFrameDriver {
     need_frame: Arc<AtomicBool>,
@@ -99,7 +102,7 @@ impl AndroidFrameDriver {
         self.need_frame.swap(false, Ordering::Relaxed)
     }
 
-    pub(super) fn deadline_timeout(&self) -> Option<Duration> {
+    fn deadline_timeout(&self) -> Option<Duration> {
         self.next_deadline.get().map(duration_until_frame_deadline)
     }
 
@@ -109,7 +112,8 @@ impl AndroidFrameDriver {
         available
     }
 
-    pub(super) fn schedule_frame(&self, shell: &AppShell<WgpuRenderer>) {
+    // Whether the app waits for a tick of the frame clock.
+    pub(super) fn schedule_frame(&self, shell: &AppShell<WgpuRenderer>) -> bool {
         let schedule = shell.schedule_platform_frame(self);
         if schedule.needs_frame {
             self.request_vsync();
@@ -117,6 +121,45 @@ impl AndroidFrameDriver {
             self.clear_wake();
             self.request_frame();
         }
+        schedule.needs_frame
+    }
+
+    fn early_tick(&self, pacer: &FramePacer, now_ns: i64) -> Option<EarlyTick> {
+        let vsync_ns = super::vsync::last_vsync_ns();
+        pacer.early_tick(
+            now_ns,
+            self.last_frame_timestamp.get(),
+            vsync_ns,
+            vsync_period_ns(),
+        )
+    }
+
+    // Asks for the wake that the next frame of `shell`, the shell on screen,
+    // needs. Returns how long the loop waits at most for it.
+    pub(super) fn schedule_next_frame(
+        &self,
+        shell: Option<&AppShell<WgpuRenderer>>,
+        pacer: &FramePacer,
+        mode: FrameStartMode,
+    ) -> Option<Duration> {
+        let tick_wanted = shell.is_some_and(|shell| self.schedule_frame(shell));
+        if shell.is_none() {
+            self.clear_wake();
+        }
+        let early_tick = (tick_wanted && mode == FrameStartMode::Regular)
+            .then(|| self.early_tick_timeout(pacer))
+            .flatten();
+        earliest_android_poll_timeout(self.deadline_timeout(), early_tick)
+    }
+
+    // How long the loop waits for the tick of a frame that starts before its
+    // vsync; `None` when the vsync callback ticks.
+    fn early_tick_timeout(&self, pacer: &FramePacer) -> Option<Duration> {
+        let now_ns = super::frame_telemetry::monotonic_nanos();
+        self.early_tick(pacer, now_ns).map(|tick| match tick {
+            EarlyTick::Due(_) => Duration::ZERO,
+            EarlyTick::At(at_ns) => duration_until_ns(now_ns, at_ns),
+        })
     }
 
     pub(super) fn fallback_frame_timestamp(&self, now_ns: i64) -> i64 {
@@ -127,18 +170,21 @@ impl AndroidFrameDriver {
             .saturating_add(elapsed / period * period)
     }
 
-    pub(super) fn dispatch_vsync(&self, shell: &mut AppShell<WgpuRenderer>) {
+    pub(super) fn dispatch_vsync(&self, shell: &mut AppShell<WgpuRenderer>, pacer: &FramePacer) {
         shell.run_pending_tasks();
-        let timestamp = if self.vsync_available.get() {
-            super::vsync::last_vsync_ns()
+        let now_ns = super::frame_telemetry::monotonic_nanos();
+        let timestamp = if !self.vsync_available.get() {
+            self.fallback_frame_timestamp(now_ns)
+        } else if let Some(EarlyTick::Due(vsync_ns)) = self.early_tick(pacer, now_ns) {
+            vsync_ns
         } else {
-            self.fallback_frame_timestamp(super::frame_telemetry::monotonic_nanos())
+            super::vsync::last_vsync_ns()
         };
         if timestamp <= 0
             || self
                 .last_frame_timestamp
                 .get()
-                .is_some_and(|last| timestamp <= last)
+                .is_some_and(|last| timestamp <= last + SLOT_TOLERANCE_NS)
         {
             return;
         }
