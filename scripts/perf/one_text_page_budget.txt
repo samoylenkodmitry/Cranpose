@@ -1,0 +1,27 @@
+# What the page of one text downloads (crates/cranpose/tests/one-text-web), the
+# least that a web application of Cranpose carries. `just web-one-text-page`
+# builds it with the web demo's profile, without wasm-opt, and compares.
+#
+# `bytes` and `gzip` are the sizes of its wasm file. `slack` is the percentage
+# that each may grow before the check fails: a small change moves the size by
+# some bytes, and a feature that comes into the page adds more than the slack.
+# A growth inside the slack leaves the budget as it is. Only a commit that
+# earns a cut changes it, to the lower value.
+slack 0.1
+bytes 7812175
+gzip 2791719
+#
+# The check fails when the page's wasm or script holds the text after `absent`.
+# Each text belongs to a part that a page links only when its application asks
+# for that part.
+# The player and the media keys:
+absent AudioContext
+absent mediaSession
+# The notifications:
+absent Notification
+# The motion sensor:
+absent DeviceOrientationEvent
+# The vibration:
+absent vibrate
+# The share sheet:
+absent canShare

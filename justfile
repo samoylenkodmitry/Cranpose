@@ -615,6 +615,7 @@ features:
       --exclude desktop-app --exclude desktop-app-platform --exclude xtask \
       --exclude coroflow-demo --exclude coroflow-demo-web --exclude coroflow-demo-android \
       --exclude cranpose-render-wgpu-shared-device-web --exclude cranpose-services-web \
+      --exclude cranpose-one-text-web \
       --exclude effect-layers-bench \
       --exclude cranpose-native-demo --exclude perf-compare-cranpose --exclude perf-data \
       --exclude-features android,ios,watchos,web,web-shell,cranpose-platform-android,cranpose-platform-web,native-windows,uri-android,uri-web,file-picker-web,preferences-web,system-theme-web,web-http,wearable,heart-rate,device-auth,device-motion,storekit,playbilling,aaudio,avaudio
@@ -1350,6 +1351,16 @@ _web-page crate pkg:
         wasm-pack --log-level error build --release --target web \
             --out-dir {{quote(pkg)}} {{quote(crate)}}
 
+# Build the page of one text, the least that a web application downloads, and
+# compare its size and its parts with scripts/perf/one_text_page_budget.txt.
+web-one-text-page: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/web-one-text.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    just _web-page crates/cranpose/tests/one-text-web "$stage/pkg"
+    scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
+
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
 # floated into another window while the original page is hidden.
@@ -1916,7 +1927,7 @@ ci: fmt-check typos workflow-lint versions twin-matrix-check check-forks test-fo
 # Needs a Linux box with the X11 stack, an Android SDK and (on macOS) Xcode.
 
 # Every gate, including the platform builds and the robot suite.
-ci-full: ci clippy-ios clippy-android web-backends web-size-budget wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
+ci-full: ci clippy-ios clippy-android web-backends web-size-budget web-one-text-page wasm-feature-floor android watchos robot vulkan-sync test-emscripten check-cranos
 
 liquid-reference-traces output bundle="io.cranpose.liquid-reference" device="booted":
     python3 apps/liquid-reference/collect-traces.py '{{output}}' --bundle '{{bundle}}' --device '{{device}}'
