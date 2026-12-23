@@ -1,6 +1,8 @@
+use std::ops::Range;
+
 use crate::{
     layout_options::{TextLayoutOptions, TextOverflow},
-    line_breaker::{BrokenLine, starts_paragraph},
+    line_breaker::{BreakKind, BreakOpportunity, BrokenLine},
 };
 
 // Where a line that does not fit shows an ellipsis.
@@ -25,14 +27,21 @@ pub(crate) fn ellipsis_at(options: &TextLayoutOptions) -> Option<EllipsisAt> {
     }
 }
 
-// Makes line `last` run to the end of its paragraph over the lines after it
-// a line limit drops, so its ellipsis cuts the paragraph where it stops
-// fitting, as Android's StaticLayout treats them as one line.
-pub(crate) fn take_rest_of_paragraph(lines: &mut [BrokenLine], text: &str, last: usize) {
-    let end = lines[last + 1..]
+// Makes the last of `lines` that shows, `last`, run to the end of its
+// paragraph, the next hard break of `breaks`, over the lines a line limit
+// drops, so its ellipsis cuts the paragraph where it stops fitting, as
+// Android's StaticLayout treats them as one line.
+pub(crate) fn take_rest_of_paragraph(
+    lines: &mut [BrokenLine],
+    text: &str,
+    breaks: &[BreakOpportunity],
+    last: usize,
+) {
+    let Range { start, end } = lines[last].text;
+    let later = breaks.partition_point(|opportunity| opportunity.offset < end);
+    let end = breaks[later..]
         .iter()
-        .take_while(|line| !starts_paragraph(text, line.text.start))
-        .last()
-        .map_or(lines[last].text.end, |line| line.text.end);
-    lines[last] = BrokenLine::plain(lines[last].text.start..end);
+        .find(|opportunity| opportunity.kind == BreakKind::Hard)
+        .map_or(text.len(), |opportunity| opportunity.offset);
+    lines[last] = BrokenLine::plain(start..end);
 }
