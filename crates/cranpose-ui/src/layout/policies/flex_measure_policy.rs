@@ -306,13 +306,15 @@ impl FlexMeasurePolicy {
         (fixed_space, total_main, max_cross_size, has_baseline)
     }
 
-    /// Compose's intrinsic size along the main axis: the sizes `main_size`
-    /// gives of the unweighted children, the space in which each weighted
-    /// child gets its own size, and the spacing.
+    // Compose's intrinsic size along the main axis: the sizes `main_axis`
+    // gives of the unweighted children, the space in which each weighted
+    // child gets its own size, and the spacing.
+    #[inline(never)]
     fn intrinsic_main_size(
         &self,
         measurables: Measurables<'_>,
-        main_size: impl Fn(MeasurableRef<'_>) -> f32,
+        cross_available: f32,
+        main_axis: ChildIntrinsic,
     ) -> f32 {
         if measurables.is_empty() {
             return 0.0;
@@ -321,7 +323,7 @@ impl FlexMeasurePolicy {
         let mut weight_unit = 0.0_f32;
         let mut total_weight = 0.0_f32;
         for measurable in measurables {
-            let size = main_size(measurable);
+            let size = main_axis.of(measurable, cross_available);
             match child_weight(measurable) {
                 Some(weight) => {
                     total_weight += weight;
@@ -335,17 +337,18 @@ impl FlexMeasurePolicy {
             + self.get_spacing() * (measurables.len() - 1) as f32
     }
 
-    /// Compose's intrinsic size across the main axis, in `main_available`
-    /// main-axis space: each unweighted child asks for the main-axis size
-    /// `main_size` gives it, up to what the children before it leave, and
-    /// the weighted children share the rest. `cross_size` gives a child's
-    /// cross size in the main-axis space it gets.
-    fn intrinsic_cross_size<'a>(
+    // Compose's intrinsic size across the main axis, in `main_available`
+    // main-axis space: each unweighted child asks for the main-axis size
+    // `main_axis` gives it, up to what the children before it leave, and
+    // the weighted children share the rest. `cross_axis` gives a child's
+    // cross size in the main-axis space it gets.
+    #[inline(never)]
+    fn intrinsic_cross_size(
         &self,
-        measurables: Measurables<'a>,
+        measurables: Measurables<'_>,
         main_available: f32,
-        main_size: impl Fn(MeasurableRef<'a>, f32) -> f32,
-        cross_size: impl Fn(MeasurableRef<'a>, f32) -> f32,
+        main_axis: ChildIntrinsic,
+        cross_axis: ChildIntrinsic,
     ) -> f32 {
         if measurables.is_empty() {
             return 0.0;
@@ -359,10 +362,11 @@ impl FlexMeasurePolicy {
                 total_weight += weight;
                 continue;
             }
-            let space =
-                main_size(measurable, f32::INFINITY).min((main_available - fixed_space).max(0.0));
+            let space = main_axis
+                .of(measurable, f32::INFINITY)
+                .min((main_available - fixed_space).max(0.0));
             fixed_space += space;
-            cross = cross.max(cross_size(measurable, space));
+            cross = cross.max(cross_axis.of(measurable, space));
         }
         if total_weight == 0.0 {
             return cross;
@@ -377,10 +381,9 @@ impl FlexMeasurePolicy {
         };
         for measurable in measurables {
             if let Some(weight) = child_weight(measurable) {
-                cross = cross.max(cross_size(
-                    measurable,
-                    round_to_px(weight_unit * weight, self.density),
-                ));
+                cross = cross.max(
+                    cross_axis.of(measurable, round_to_px(weight_unit * weight, self.density)),
+                );
             }
         }
         cross
@@ -749,6 +752,25 @@ fn measured(
         .filter_map(|child| Some((child.placeable.as_ref()?, &child.data)))
 }
 
+#[derive(Clone, Copy)]
+enum ChildIntrinsic {
+    MinWidth,
+    MaxWidth,
+    MinHeight,
+    MaxHeight,
+}
+
+impl ChildIntrinsic {
+    fn of(self, measurable: MeasurableRef<'_>, available: f32) -> f32 {
+        match self {
+            Self::MinWidth => measurable.min_intrinsic_width(available),
+            Self::MaxWidth => measurable.max_intrinsic_width(available),
+            Self::MinHeight => measurable.min_intrinsic_height(available),
+            Self::MaxHeight => measurable.max_intrinsic_height(available),
+        }
+    }
+}
+
 impl MeasurePolicy for FlexMeasurePolicy {
     fn measure(
         &self,
@@ -906,13 +928,13 @@ impl MeasurePolicy for FlexMeasurePolicy {
     fn min_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
         match self.axis {
             Axis::Horizontal => {
-                self.intrinsic_main_size(measurables, |m| m.min_intrinsic_width(height))
+                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MinWidth)
             }
             Axis::Vertical => self.intrinsic_cross_size(
                 measurables,
                 height,
-                MeasurableRef::max_intrinsic_height,
-                MeasurableRef::min_intrinsic_width,
+                ChildIntrinsic::MaxHeight,
+                ChildIntrinsic::MinWidth,
             ),
         }
     }
@@ -920,13 +942,13 @@ impl MeasurePolicy for FlexMeasurePolicy {
     fn max_intrinsic_width(&self, measurables: Measurables<'_>, height: f32) -> f32 {
         match self.axis {
             Axis::Horizontal => {
-                self.intrinsic_main_size(measurables, |m| m.max_intrinsic_width(height))
+                self.intrinsic_main_size(measurables, height, ChildIntrinsic::MaxWidth)
             }
             Axis::Vertical => self.intrinsic_cross_size(
                 measurables,
                 height,
-                MeasurableRef::max_intrinsic_height,
-                MeasurableRef::max_intrinsic_width,
+                ChildIntrinsic::MaxHeight,
+                ChildIntrinsic::MaxWidth,
             ),
         }
     }
@@ -936,11 +958,11 @@ impl MeasurePolicy for FlexMeasurePolicy {
             Axis::Horizontal => self.intrinsic_cross_size(
                 measurables,
                 width,
-                MeasurableRef::max_intrinsic_width,
-                MeasurableRef::min_intrinsic_height,
+                ChildIntrinsic::MaxWidth,
+                ChildIntrinsic::MinHeight,
             ),
             Axis::Vertical => {
-                self.intrinsic_main_size(measurables, |m| m.min_intrinsic_height(width))
+                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MinHeight)
             }
         }
     }
@@ -950,11 +972,11 @@ impl MeasurePolicy for FlexMeasurePolicy {
             Axis::Horizontal => self.intrinsic_cross_size(
                 measurables,
                 width,
-                MeasurableRef::max_intrinsic_width,
-                MeasurableRef::max_intrinsic_height,
+                ChildIntrinsic::MaxWidth,
+                ChildIntrinsic::MaxHeight,
             ),
             Axis::Vertical => {
-                self.intrinsic_main_size(measurables, |m| m.max_intrinsic_height(width))
+                self.intrinsic_main_size(measurables, width, ChildIntrinsic::MaxHeight)
             }
         }
     }

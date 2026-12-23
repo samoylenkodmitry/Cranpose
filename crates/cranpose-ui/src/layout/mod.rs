@@ -48,7 +48,7 @@ pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
 use layout_child_measure_state::{ChildPass, DeferredParentDataDrop, inherited_alignment_lines};
 use layout_node_data::{role_from_modifier_slices, snapshot_node_data};
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
-use live_layout_node::read_live_layout_node;
+use live_layout_node::live_layout_node;
 use placed_children::PlacedChildren;
 pub use semantics_tree::{
     SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsPlacement, SemanticsRole,
@@ -78,7 +78,7 @@ use crate::{
     modifier::{ModifierNodeSlicesDebugStats, Point, Rect as GeometryRect, Size},
     render_state::AppContext,
     subcompose_layout::SubcomposeLayoutNode,
-    widgets::nodes::{ChildPlacement, IntrinsicKind, LayoutNode, LayoutParts, LayoutState},
+    widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts, LayoutState},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -386,7 +386,7 @@ pub fn build_layout_tree_from_applier(
     applier: &mut MemoryApplier,
     root: NodeId,
 ) -> Result<Option<LayoutTree>, NodeError> {
-    let origin = layout_tree_origin(read_live_layout_node(applier, root, |node| node.state())?);
+    let origin = layout_tree_origin(live_layout_node(applier, root).map(|node| node.state()));
     let mut child_stack = Vec::new();
     place_layout_box(
         applier,
@@ -402,7 +402,7 @@ pub fn build_layout_tree_from_applier(
 /// [`build_layout_tree_from_applier`] would place it: the walk stops at the
 /// first such box and reads no node's modifiers or semantics.
 pub fn has_placed_content(applier: &mut MemoryApplier, root: NodeId) -> Result<bool, NodeError> {
-    walk_placed_boxes(applier, root, |_| std::ops::ControlFlow::Break(()))
+    walk_placed_boxes(applier, root, &mut |_| std::ops::ControlFlow::Break(()))
 }
 
 /// The far right and bottom edges of the boxes with area placed under `root`,
@@ -414,7 +414,7 @@ pub fn placed_content_extent(
     root: NodeId,
 ) -> Result<Option<Size>, NodeError> {
     let mut extent: Option<Size> = None;
-    walk_placed_boxes(applier, root, |rect| {
+    walk_placed_boxes(applier, root, &mut |rect| {
         let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
         extent = Some(extent.map_or_else(
             || Size::new(right, bottom),
@@ -430,26 +430,24 @@ pub fn placed_content_extent(
 /// root's subtree and an unplaced node's, until `visit` breaks. Answers
 /// whether it did.
 fn walk_placed_boxes(
-    applier: &mut MemoryApplier,
+    applier: &MemoryApplier,
     root: NodeId,
-    mut visit: impl FnMut(GeometryRect) -> std::ops::ControlFlow<()>,
+    visit: &mut dyn FnMut(GeometryRect) -> std::ops::ControlFlow<()>,
 ) -> Result<bool, NodeError> {
     let mut pending: Vec<(NodeId, Point)> = Vec::new();
-    let placed = read_live_layout_node(applier, root, |node| {
-        let state = node.state();
-        if state.is_placed() {
-            let offset = state.content_offset();
-            node.for_each_child(|child| pending.push((child, offset)));
-        }
-    })?;
-    if placed.is_none() {
+    let Some(root_node) = live_layout_node(applier, root) else {
         return Ok(false);
+    };
+    let state = root_node.state();
+    if state.is_placed() {
+        let offset = state.content_offset();
+        root_node.for_each_child(|child| pending.push((child, offset)));
     }
     while let Some((node_id, origin)) = pending.pop() {
-        if crate::modifier::is_window_root(applier, node_id) {
-            continue;
-        }
-        let rect = read_live_layout_node(applier, node_id, |node| {
+        let rect = live_layout_node(applier, node_id).and_then(|node| {
+            if node.is_window_root() {
+                return None;
+            }
             let state = node.state();
             if !state.is_placed() {
                 return None;
@@ -457,8 +455,7 @@ fn walk_placed_boxes(
             let (rect, content) = semantics_placement(&state, Some(origin));
             node.for_each_child(|child| pending.push((child, content)));
             Some(rect)
-        })?
-        .flatten();
+        });
         if let Some(rect) = rect
             && rect.width > 0.0
             && rect.height > 0.0
@@ -483,16 +480,9 @@ fn layout_tree_origin(root: Option<LayoutState>) -> Point {
 
 /// Places the root at the origin, the one placement no parent makes, and
 /// names what the pass left unplaced.
-fn finish_placement(applier: &mut MemoryApplier, root: NodeId, context: &AppContext) {
-    if applier
-        .with_node::<LayoutNode, _>(root, |node| {
-            node.place(ChildPlacement::default(), None, context);
-        })
-        .is_err()
-    {
-        let _ = applier.with_node::<SubcomposeLayoutNode, _>(root, |node| {
-            node.place(ChildPlacement::default(), None, context);
-        });
+fn finish_placement(applier: &MemoryApplier, root: NodeId, context: &AppContext) {
+    if let Some(node) = live_layout_node(applier, root) {
+        node.place_root(context);
     }
     if let Some(pass) = context.placement_pass().with_unplaced_nodes() {
         record_unplaced_nodes(applier, pass, context);
@@ -511,14 +501,13 @@ fn place_layout_box(
     child_stack: &mut Vec<NodeId>,
 ) -> Result<Option<LayoutBox>, NodeError> {
     let first_child = child_stack.len();
-    let Some(state) = read_live_layout_node(applier, node_id, |node| {
+    let Some(state) = live_layout_node(applier, node_id).map(|node| {
         let state = node.state();
         if state.is_placed() {
             node.extend_children(child_stack);
         }
         state
-    })?
-    else {
+    }) else {
         return Ok(None);
     };
     if !state.is_placed() {
@@ -787,7 +776,7 @@ fn finish_placement_and_outputs(
         }
         return finish_layout_outputs(&mut applier.borrow(), root, measured, options);
     };
-    finish_placement(&mut applier_ref, root, context);
+    finish_placement(&applier_ref, root, context);
     stages.reached();
     if !options.build_layout_tree && !options.collect_semantics {
         return Ok((None, None));
