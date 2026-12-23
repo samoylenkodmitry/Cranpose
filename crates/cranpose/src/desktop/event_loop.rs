@@ -14,7 +14,7 @@ use cranpose_render_wgpu::{GpuTarget, WgpuRenderer, WgpuTextSystem};
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position},
-    event::{ButtonSource, ElementState, WindowEvent},
+    event::{ButtonSource, DeviceEvent, DeviceId, ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
     icon::{Icon, RgbaIcon},
     window::{ResizeDirection, Window, WindowAttributes, WindowId as WinitWindowId},
@@ -161,6 +161,8 @@ mod primary_pointer_poll;
 mod primary_present;
 #[path = "primary_surface.rs"]
 mod primary_surface;
+#[path = "release_elsewhere.rs"]
+mod release_elsewhere;
 #[cfg(feature = "robot")]
 #[path = "robot_driver.rs"]
 mod robot_driver;
@@ -179,6 +181,7 @@ use primary_surface::{
     PrimarySurface, apply_primary_surface_resize, headless_requested_viewport,
     primary_viewport_for_surface_size, surface_logical_viewport_size,
 };
+use release_elsewhere::ReleaseElsewhere;
 #[cfg(feature = "robot")]
 use robot_driver::RobotTurn;
 use robot_seat::{RobotSeat, RobotWindowPresents};
@@ -453,6 +456,7 @@ struct App {
     // platform's pointer.
     pointer_moved_in: Option<WinitWindowId>,
     unreported_button: UnreportedButton,
+    release_elsewhere: ReleaseElsewhere,
     primary_held_press: Option<PhysicalPosition<f64>>,
     handed_press: Option<HandedPress>,
     primary_wrap_size: Option<(u32, u32)>,
@@ -553,6 +557,7 @@ impl App {
             native_global_primary_down: false,
             pointer_moved_in: None,
             unreported_button: UnreportedButton::default(),
+            release_elsewhere: ReleaseElsewhere::default(),
             primary_held_press: None,
             handed_press: None,
             primary_wrap_size: None,
@@ -705,7 +710,10 @@ impl App {
     // whether the event loop has to look at it again before it waits.
     fn poll_pointer(&mut self, event_loop: &dyn ActiveEventLoop, now: Instant) -> bool {
         self.unreported_button.begin_turn();
-        if self.poll_native_primary_release() | self.poll_missed_primary_press() {
+        if self.poll_native_primary_release()
+            | self.poll_missed_primary_press()
+            | self.cancel_press_released_elsewhere(event_loop, now)
+        {
             self.refresh_and_sync_native_windows(event_loop);
         }
         if self.poll_active_native_window_drags(now) {
@@ -2216,7 +2224,7 @@ impl App {
             handover.pointer.position.y,
             handover.relayed_by
         );
-        self.cancel_held_press_elsewhere(app, window_id);
+        self.cancel_held_press(app, Some(window_id));
         let recovered = self.recover_primary_press_into(app, window_id, handover.pointer);
         self.handed_press = handover
             .relayed_by
@@ -2383,16 +2391,13 @@ impl App {
         }
     }
 
-    fn cancel_held_press_elsewhere(
-        &mut self,
-        app: &mut AppShell<WgpuRenderer>,
-        keep: WinitWindowId,
-    ) {
+    // Cancels the press in every window but `keep`.
+    fn cancel_held_press(&mut self, app: &mut AppShell<WgpuRenderer>, keep: Option<WinitWindowId>) {
         if app.has_active_pointer_gesture() {
             cancel_app_input(app);
         }
         for native in self.native_windows.values_mut() {
-            if native.window.id() == keep {
+            if Some(native.window.id()) == keep {
                 continue;
             }
             if let Some(mut surface) = native_surface(app, native)
@@ -2737,7 +2742,7 @@ impl App {
                 sync_after_event = true;
             }
             WindowEvent::Focused(focused) => {
-                on_native_focus(&self.native_window_platform_probe, app, native, focused);
+                on_native_focus(app, native, focused);
             }
             WindowEvent::Moved(position) => {
                 native.vsync_interval = monitor_refresh_interval(&native.window);
@@ -4545,6 +4550,7 @@ impl ApplicationHandler for App {
     ) {
         self.sync_frame_pacing();
         self.track_pointer_for_cursors(window_id, &event);
+        self.watch_for_a_release_elsewhere(event_loop, &event);
         self.observe_presence(window_id, &event);
         if self.primary_window_id() != Some(window_id) {
             self.dispatch_native_window_event(event_loop, window_id, event);
@@ -4765,7 +4771,7 @@ impl ApplicationHandler for App {
                 dispatch_keyboard_input(&mut app.primary(), self.current_modifiers, event);
             }
             WindowEvent::Focused(focused) => {
-                on_primary_focus(&self.native_window_platform_probe, app, focused);
+                on_primary_focus(app, focused);
             }
             WindowEvent::Ime(ime_event) => {
                 dispatch_ime_event(&mut app.primary(), ime_event);
@@ -4835,6 +4841,15 @@ impl ApplicationHandler for App {
         if sync_native_windows_after_event {
             self.sync_native_windows(event_loop);
         }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &dyn ActiveEventLoop,
+        _device_id: Option<DeviceId>,
+        event: DeviceEvent,
+    ) {
+        self.release_elsewhere.on_device_event(&event);
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
@@ -4961,6 +4976,7 @@ impl ApplicationHandler for App {
                     webview_deadline,
                     primary_next_event_time,
                     native.next_event,
+                    self.release_elsewhere.deadline(),
                     self.accessibility
                         .as_ref()
                         .and_then(super::accessibility::DesktopAccessibilityBridge::wake_deadline),
