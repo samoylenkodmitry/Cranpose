@@ -391,9 +391,14 @@ impl RendererPipelines {
         pipeline.queue_or_start_background(&self.compiler, (lane, self.adapter_backend), job);
     }
 
+    // The triangles of the rarer blend modes hold no other build up.
     #[cold]
     pub(crate) fn queue_mesh_stand_in(&self, depth: PassDepth, blend: InstantBlend) {
-        self.queue_mesh_on_lane(depth, blend, stand_in_lane(depth));
+        let lane = match blend {
+            InstantBlend::SrcOver => stand_in_lane(depth),
+            InstantBlend::Src | InstantBlend::DstOut => CompileLane::Demanded,
+        };
+        self.queue_mesh_on_lane(depth, blend, lane);
     }
 
     #[cold]
