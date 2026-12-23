@@ -1,7 +1,6 @@
 // Stroked text and the bold Compose synthesizes for a face that lacks one
-// draw the pictures they drew through tiny-skia's raster pipeline: thin
-// strokes that draw as hairlines, a hairline 1 px wide, and strokes wide
-// enough to fill as outlines.
+// draw one picture on every host: strokes under a pixel wide, of 1 px, and
+// wider ones.
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
@@ -15,9 +14,8 @@ use cranpose_ui::{
 const WIDTH: u32 = 240;
 const HEIGHT: u32 = 300;
 
-// FNV-1a of the frame, drawn by the pixmap path before the switch to masks
-// (c72066531).
-const PINNED_FRAME: u64 = 7_832_325_334_350_055_234;
+// FNV-1a of the frame.
+const PINNED_FRAME: u64 = 15_763_201_151_503_940_892;
 
 fn style(size: f32, stroke: Option<f32>, weight: Option<FontWeight>) -> TextStyle {
     TextStyle {

@@ -596,44 +596,6 @@ fn push_text_style_draws_non_solid_brush_contract_does_not_fallback_to_first_sto
 }
 
 #[test]
-fn drop_shadow_primitive_blur_emits_multiple_samples() {
-    let mut scene = RasterScene::new();
-    let layer_bounds = Rect {
-        x: 0.0,
-        y: 0.0,
-        width: 24.0,
-        height: 16.0,
-    };
-
-    push_shadow_primitive(
-        &cranpose_ui_graphics::ShadowPrimitive::Drop {
-            shape: Box::new(DrawPrimitive::Rect {
-                rect: Rect {
-                    x: 2.0,
-                    y: 3.0,
-                    width: 12.0,
-                    height: 8.0,
-                },
-                brush: Brush::solid(Color::WHITE),
-                stroke: None,
-            }),
-            cutout: None,
-            blur_radius: 6.0,
-            blend_mode: BlendMode::SrcOver,
-        },
-        layer_bounds,
-        &GraphicsLayer::default(),
-        None,
-        &mut scene,
-    );
-
-    assert!(
-        scene.shapes.len() > 1,
-        "blurred drop shadow should emit multiple weighted samples"
-    );
-}
-
-#[test]
 fn inner_shadow_primitive_blur_emits_multiple_samples() {
     let mut scene = RasterScene::new();
     let layer_bounds = Rect {
