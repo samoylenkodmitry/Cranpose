@@ -8,10 +8,9 @@ use cranpose_app_shell::AppShell;
 use cranpose_core::{location_key, remember};
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState};
 use cranpose_liquid::{
-    LiquidCard, LiquidListRow, LiquidListRowSpec, LiquidListSection, LiquidPullToRefreshBox,
-    LiquidScrollEdge, LiquidScrollEdgeEffect, LiquidScrollEdgeEffectStyle, LiquidTabBar,
-    LiquidTabBarSpec, LiquidTheme, LiquidThemeSpec, LiquidToggle, SchemeMode,
-    icons as liquid_icons,
+    LiquidCard, LiquidListRow, LiquidListRowSpec, LiquidPullToRefreshBox, LiquidScrollEdge,
+    LiquidScrollEdgeEffect, LiquidScrollEdgeEffectStyle, LiquidTabBar, LiquidTabBarSpec,
+    LiquidTheme, LiquidThemeSpec, LiquidToggle, SchemeMode, icons as liquid_icons,
 };
 use cranpose_render_wgpu::{
     CancelReason, GpuMemoryBudget, PresentOutcome, RenderStatsSnapshot, WgpuRenderer,
@@ -158,21 +157,7 @@ fn liquid_cards_content(backdrop: LiquidBackdrop, control: RowControl, scroll: S
                 ColumnSpec::default().vertical_arrangement(LinearArrangement::spaced_by(16.0)),
                 move || {
                     for section in 0..SECTION_COUNT {
-                        LiquidListSection(
-                            Modifier::empty().fill_max_width(),
-                            format!("Section {section}"),
-                            move || {
-                                for row in 0..ROWS_PER_SECTION {
-                                    LiquidListRow(
-                                        Modifier::empty(),
-                                        LiquidListRowSpec::default()
-                                            .with_separator(row + 1 < ROWS_PER_SECTION),
-                                        || {},
-                                        move || liquid_list_row_body(section, row, control),
-                                    );
-                                }
-                            },
-                        );
+                        titled_glass_card(section, control);
                     }
                 },
             );
@@ -185,6 +170,38 @@ fn liquid_cards_content(backdrop: LiquidBackdrop, control: RowControl, scroll: S
             }
         });
     });
+}
+
+#[composable]
+fn titled_glass_card(section: usize, control: RowControl) {
+    Column(
+        Modifier::empty().fill_max_width(),
+        ColumnSpec::default(),
+        move || {
+            Text(
+                format!("SECTION {section}"),
+                Modifier::empty().padding_each(20.0, 0.0, 20.0, 6.0),
+                TextStyle::default(),
+            );
+            LiquidCard(Modifier::empty().fill_max_width(), move || {
+                Column(
+                    Modifier::empty().fill_max_width(),
+                    ColumnSpec::default(),
+                    move || {
+                        for row in 0..ROWS_PER_SECTION {
+                            LiquidListRow(
+                                Modifier::empty(),
+                                LiquidListRowSpec::default()
+                                    .with_separator(row + 1 < ROWS_PER_SECTION),
+                                || {},
+                                move || liquid_list_row_body(section, row, control),
+                            );
+                        }
+                    },
+                );
+            });
+        },
+    );
 }
 
 #[composable]
