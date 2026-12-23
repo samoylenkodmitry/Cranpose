@@ -639,7 +639,7 @@ The remaining difference is the shape of the blur, in every style. Native's fros
 
 `LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand on native's rows, one pixel (0.33 points) further left. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.15 (light) and 0.17 (dark) over y 180 to 600, all of it on the edges of the labels.
 
-The grouped cases differ by 2.4 to 2.8 (light) and 0.9 to 1.0 (dark) over the same region, for the surface of `LiquidListSection`: it is a glass card with a shadow and corners of 20 points, where native's is flat, white or (28, 28, 30), with corners of about 26.
+`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there, and ours keeps its corners.
 
 ## Scroll edge effect on iOS 27.2, 2026-12-23
 

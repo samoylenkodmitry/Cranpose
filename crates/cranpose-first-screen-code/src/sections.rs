@@ -20,8 +20,19 @@ const ORDER: [u8; 13] = [
 
 const HEADER: usize = 8;
 
+// How the names of the sections that hold offsets into the code begin.
+const OF_CODE_OFFSETS: [&str; 2] = [".debug", "metadata.code."];
+
 pub(crate) fn place(range: &Range<u64>) -> Range<usize> {
-    range.start as usize..range.end as usize
+    offset(range.start)..offset(range.end)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a module lies in memory, so each of its offsets fits"
+)]
+pub(crate) fn offset(position: u64) -> usize {
+    position as usize
 }
 
 pub(crate) struct Sections<'a> {
@@ -34,9 +45,12 @@ impl<'a> Sections<'a> {
         let mut all = Vec::new();
         for payload in Parser::new(0).parse_all(wasm) {
             let payload = payload?;
-            if matches!(&payload, Payload::CustomSection(section) if section.name().starts_with(".debug"))
+            if let Payload::CustomSection(section) = &payload
+                && OF_CODE_OFFSETS
+                    .iter()
+                    .any(|name| section.name().starts_with(name))
             {
-                return Err(Error::DebugSections);
+                return Err(Error::CodeOffsets(section.name().to_owned()));
             }
             if let Some((id, body)) = payload.as_section() {
                 all.push((id, Cow::Borrowed(&wasm[place(&body)])));
@@ -53,7 +67,7 @@ impl<'a> Sections<'a> {
     }
 
     // Adds `count` entries, written in `entries`, to the end of section `id`.
-    pub(crate) fn append(&mut self, id: u8, count: u32, entries: &[u8]) -> Result<(), Error> {
+    pub(crate) fn append(&mut self, id: u8, count: usize, entries: &[u8]) -> Result<(), Error> {
         let at = self
             .all
             .iter()
@@ -62,8 +76,8 @@ impl<'a> Sections<'a> {
         let body = &self.all[at].1;
         let mut reader = BinaryReader::new(body, 0);
         let mut grown = Vec::with_capacity(body.len() + entries.len() + 5);
-        bytes::number(&mut grown, reader.read_var_u32()? + count);
-        grown.extend_from_slice(&body[reader.original_position() as usize..]);
+        bytes::number(&mut grown, reader.read_var_u32()? as usize + count);
+        grown.extend_from_slice(&body[offset(reader.original_position())..]);
         grown.extend_from_slice(entries);
         self.all[at].1 = Cow::Owned(grown);
         Ok(())
@@ -86,7 +100,7 @@ impl<'a> Sections<'a> {
     pub(crate) fn written(&self) -> Vec<u8> {
         let mut out = self.header.to_vec();
         for (id, body) in &self.all {
-            bytes::with(&mut out, *id, body.len() as u32);
+            bytes::with(&mut out, *id, body.len());
             out.extend_from_slice(body);
         }
         out

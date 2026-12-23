@@ -9,6 +9,7 @@ use wasmparser::{
 use crate::{
     Error,
     blocks::{self, Marks},
+    sections::offset,
     types::{FunctionTypes, Type},
 };
 
@@ -50,9 +51,9 @@ pub(crate) enum Code {
     BrTable(Vec<usize>),
     Return,
     Trap,
-    Get(u32),
-    Set(u32),
-    Tee(u32),
+    Get(usize),
+    Set(usize),
+    Tee(usize),
 }
 
 pub(crate) struct Op {
@@ -163,10 +164,10 @@ impl Function {
         frame != 0 && (branch.from..branch.to).contains(&self.frames[frame].opened)
     }
 
-    pub(crate) fn depth(&self, frame: usize, outer: usize) -> u32 {
+    pub(crate) fn depth(&self, frame: usize, outer: usize) -> usize {
         std::iter::successors(Some(frame), |&frame| Some(self.frames[frame].parent))
             .take_while(|&frame| frame != outer)
-            .count() as u32
+            .count()
     }
 }
 
@@ -194,8 +195,8 @@ impl Reader<'_> {
             match self.code(op) {
                 Some(code) => self.ops.push(Op {
                     code,
-                    start: start as usize,
-                    end: end as usize,
+                    start: offset(start),
+                    end: offset(end),
                 }),
                 None => self.follows = false,
             }
@@ -264,9 +265,9 @@ impl Reader<'_> {
             Operator::If { blockty } => (FrameKind::If, *blockty),
             Operator::Else => return Some(Code::Else(self.top())),
             Operator::End => return self.open.pop().map(Code::End),
-            Operator::LocalGet { local_index } => return Some(Code::Get(*local_index)),
-            Operator::LocalSet { local_index } => return Some(Code::Set(*local_index)),
-            Operator::LocalTee { local_index } => return Some(Code::Tee(*local_index)),
+            Operator::LocalGet { local_index } => return Some(Code::Get(*local_index as usize)),
+            Operator::LocalSet { local_index } => return Some(Code::Set(*local_index as usize)),
+            Operator::LocalTee { local_index } => return Some(Code::Tee(*local_index as usize)),
             _ => return self.jump(op),
         };
         let results = self.types.results(ty)?;

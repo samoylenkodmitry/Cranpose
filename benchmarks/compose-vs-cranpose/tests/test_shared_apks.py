@@ -24,6 +24,13 @@ class BenchmarkDevice(BrowserPhone):
 
 
 class SharedApksTest(unittest.TestCase):
+    def test_main_and_the_release_follow_one_another_and_change_places_every_day(self):
+        apps = ['views', 'cranpose-release', 'compose', 'cranpose', 'egui']
+        self.assertEqual([frameworks.in_turn(apps, day) for day in (0, 1, 2)], [
+            ['compose', 'cranpose', 'cranpose-release', 'egui', 'views'],
+            ['compose', 'cranpose-release', 'cranpose', 'egui', 'views'],
+            ['compose', 'cranpose', 'cranpose-release', 'egui', 'views']])
+
     def test_both_devices_use_the_same_apks_and_only_launch_installed_builds(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
