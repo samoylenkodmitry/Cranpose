@@ -1010,6 +1010,7 @@ test-features-platform:
     # The pixel host alone builds the scene store without window damage.
     cargo test --profile ci -p cranpose-render-pixels
     cargo test --profile ci -p cranpose-render-common --features color-glyphs --test integration color_glyphs
+    cargo test --profile ci -p cranpose-render-wgpu --features color-glyphs --test integration text_images_in_a_list
     cargo clippy -p cranpose-render-common --all-targets --features color-glyphs -- -D warnings
     cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
@@ -1378,7 +1379,8 @@ web-one-text-page: _disk-guard
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
 # Build a page of the framework's effects without a shader of its own and check
-# in headless Chrome that WebGL draws each from the GLSL that the build wrote.
+# in headless Chrome that WebGL draws each from the GLSL that the build wrote,
+# without a wait where a program holds the browser's GPU process as it compiles.
 web-effects-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1387,6 +1389,7 @@ web-effects-check output: _disk-guard
     cp crates/cranpose/tests/effects-web/index.html "$stage/index.html"
     just _web-page crates/cranpose/tests/effects-web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check web-effects --site "$stage" --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check web-held-links --site "$stage" --output {{quote(output / "held-links")}}
 
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when

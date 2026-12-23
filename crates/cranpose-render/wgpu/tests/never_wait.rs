@@ -425,6 +425,7 @@ fn a_built_pipeline_is_awaited_until_frames_may_draw_with_it() {
     drop(landings);
     assert!(awaited, "a frame drawn now stands in for the pipeline");
     assert_final_once_nothing_is_awaited(&mut renderer, &graph);
+    drop(renderer);
 }
 
 /// A panic that ends a build leaves its pipeline empty for good. The page

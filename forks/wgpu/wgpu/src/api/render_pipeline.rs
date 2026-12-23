@@ -31,8 +31,10 @@ impl RenderPipeline {
 
     /// Whether draws with this pipeline can execute now without stalling:
     /// `false` while the browser still compiles it in the background
-    /// ([`Device::compile_pipelines_in_background`]) or a parallel-compile GL
-    /// context is still linking its program; `true` otherwise.
+    /// ([`Device::compile_pipelines_in_background`]), a parallel-compile GL
+    /// context is still linking its program, or the program's link is left to
+    /// [`Device::read_program_links`] ([`Device::defer_program_links`]);
+    /// `true` otherwise.
     pub fn is_ready(&self) -> bool {
         #[cfg(webgpu)]
         if let Some(pipeline) = self.inner.as_webgpu_opt() {
