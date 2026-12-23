@@ -24,6 +24,7 @@ use crate::{
 };
 
 const FRAME_MS: f32 = 1000.0 / 60.0;
+const DENSITY: f32 = 3.0;
 
 #[derive(Clone, Copy)]
 struct TouchPoint {
@@ -78,9 +79,10 @@ fn timeline(touch: &[TouchPoint], frames: &[f32]) -> Vec<RobotTimelineStep> {
     let end = frames.iter().copied().fold(0.0, f32::max);
     let mut wanted = frames.iter().copied().peekable();
     let mut held = false;
-    (0..=(end / FRAME_MS).ceil() as usize)
-        .map(|frame| {
-            let ms = frame as f32 * FRAME_MS;
+    (0_u16..)
+        .map(|frame| f32::from(frame) * FRAME_MS)
+        .take_while(|ms| *ms < end + FRAME_MS)
+        .map(|ms| {
             let mut actions = Vec::new();
             if let Some((x, y)) = position(touch, ms) {
                 actions.push(RobotTimelineAction::MoveTo { x, y });
@@ -95,7 +97,7 @@ fn timeline(touch: &[TouchPoint], frames: &[f32]) -> Vec<RobotTimelineStep> {
             let capture = wanted.next_if(|&at| at <= ms).is_some();
             while wanted.next_if(|&at| at <= ms).is_some() {}
             RobotTimelineStep {
-                advance_ms: if frame == 0 { 0.0 } else { FRAME_MS },
+                advance_ms: if ms > 0.0 { FRAME_MS } else { 0.0 },
                 actions,
                 capture,
             }
@@ -137,7 +139,7 @@ pub(crate) fn main() -> anyhow::Result<()> {
             robot_exit::arm_timeout(120);
             std::thread::sleep(Duration::from_millis(500));
             let shots = robot
-                .capture_interaction_keyframes(3.0, &timeline(&touch, &frames))
+                .capture_interaction_keyframes(DENSITY, &timeline(&touch, &frames))
                 .expect("picture the reference control");
             assert!(!shots.iter().any(is_flat), "{name} draws nothing");
             for (index, shot) in shots.iter().enumerate() {
@@ -152,6 +154,9 @@ pub(crate) fn main() -> anyhow::Result<()> {
             robot.exit().expect("exit robot");
         })
         .try_run(move || {
+            // Blurs and glass count in the pixels of the picture, not in those
+            // of the display that this computer has.
+            cranpose_ui::set_density(DENSITY);
             // What an iPhone 17 Pro's status bar and home indicator cover.
             let insets = EdgeInsets::from_components(0.0, 62.0, 0.0, 34.0);
             cranpose_core::CompositionLocalProvider(

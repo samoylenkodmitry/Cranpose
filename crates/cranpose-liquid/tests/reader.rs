@@ -1,4 +1,5 @@
-// What the platform reader sees of a headless robot's screen.
+// What the platform reader sees of a headless robot's screen, and what the
+// screen lays out and draws.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -7,7 +8,11 @@ use cranpose_testing::{
     PlacedSemanticsNode, RobotTestRule, TestRenderer, create_headless_robot_test,
     placed_semantics_from_shell, robot_assertions::find_semantics_node,
 };
-use cranpose_ui::{Point, SemanticsCustomAction, SemanticsLongClick, SemanticsNode};
+use cranpose_ui::{
+    LayoutBox, Point, SemanticsCustomAction, SemanticsLongClick, SemanticsNode,
+    execute_draw_commands,
+};
+use cranpose_ui_graphics::{DrawPrimitive, Rect};
 
 pub(crate) type Robot = RobotTestRule<TestRenderer>;
 
@@ -116,4 +121,48 @@ pub(crate) fn long_press_action(robot: &mut Robot, label: &str) -> SemanticsLong
     })
     .and_then(|node| node.details().on_long_click.clone())
     .unwrap_or_else(|| panic!("no node offers a {label} long press"))
+}
+
+// Every laid out box of the screen, a parent before its children.
+pub(crate) fn boxes<T>(robot: &mut Robot, mut found: impl FnMut(&LayoutBox) -> Vec<T>) -> Vec<T> {
+    fn visit<T>(node: &LayoutBox, found: &mut dyn FnMut(&LayoutBox) -> Vec<T>, all: &mut Vec<T>) {
+        all.extend(found(node));
+        for child in &node.children {
+            visit(child, found, all);
+        }
+    }
+    robot.shell_mut().with_layout_tree(|tree| {
+        let mut all = Vec::new();
+        visit(
+            tree.expect("a laid out screen").root(),
+            &mut found,
+            &mut all,
+        );
+        all
+    })
+}
+
+pub(crate) fn is_about(length: f32, expected: f32) -> bool {
+    (length - expected).abs() < 0.01
+}
+
+// The rectangles `thickness` points tall that the screen draws, in window
+// points.
+pub(crate) fn lines(robot: &mut Robot, thickness: f32) -> Vec<Rect> {
+    boxes(robot, |node| {
+        let commands = node.node_data.modifier_slices().draw_commands();
+        execute_draw_commands(commands, node.rect.size())
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                DrawPrimitive::Rect { rect, .. } if is_about(rect.height, thickness) => {
+                    Some(Rect {
+                        x: node.rect.x + rect.x,
+                        y: node.rect.y + rect.y,
+                        ..rect
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    })
 }

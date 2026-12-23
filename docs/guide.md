@@ -4373,10 +4373,10 @@ LiquidSnackbarHost(snackbars, Modifier::empty().fill_max_width());
 
 #### LiquidDatePicker
 
-Pick a day in a month calendar, as Compose's `DatePicker`. The buttons beside the month turn it. The picked day is filled. `today` has a ring. The app
+Pick a day in a month calendar, as Compose's `DatePicker`. The buttons beside the month turn it. A tap on the month opens wheels of the months and years. The picked day is filled. The number of `today` has the accent color. The app
 passes today from its clock in its time zone, for example through
-`CalendarDate::from_unix_days`. With the `localization-formatting` feature of
-`cranpose-liquid`, the month, the weekdays, the first day of the week and what a
+`CalendarDate::from_unix_days`. The week starts on the first day of the person's calendar, which the platform names. An app with a setting of its own provides `local_first_day_of_week()`. With the `localization-formatting` feature of
+`cranpose-liquid`, the month, the weekdays and what a
 screen reader hears for each day follow the app's language.
 
 ```rust preview=date_picker
@@ -4475,24 +4475,23 @@ SearchField(Modifier::empty().fill_max_width(), query, "Search books");
 #### LiquidNavBar
 
 Collapse the title as the content scrolls. Share the `ScrollState` with the content.
+Place the bar after the content in a `Box`: the bar frosts the content that scrolls under it.
+A bar at the top of the window takes the insets of the system bars: `LiquidNavBarSpec::new("Library").with_window_insets(local_safe_area_insets().current())`. Its frost then covers the status bar too.
+`LiquidScrollEdgeEffect` with `LiquidScrollEdgeEffectStyle::Bar` draws the same frost under a bar of your own.
 
 ```rust preview=nav_bar
 use cranpose::liquid::prelude::*;
 
 let scroll = remember(|| ScrollState::new(0.0)).with(|state| *state);
-Column(
+Box(
     Modifier::empty().fill_max_size(),
-    ColumnSpec::default(),
+    BoxSpec::default(),
     move || {
-        LiquidNavBar(
-            Modifier::empty(),
-            LiquidNavBarSpec::new("Library"),
-            scroll,
-            || {},
-            || {},
-        );
         Column(
-            Modifier::empty().weight(1.0).vertical_scroll(scroll, false),
+            Modifier::empty()
+                .fill_max_size()
+                .vertical_scroll(scroll, false)
+                .padding_each(0.0, liquid_nav_bar_expanded_height(), 0.0, 0.0),
             ColumnSpec::default(),
             || {
                 for index in 0..30 {
@@ -4503,6 +4502,13 @@ Column(
                     );
                 }
             },
+        );
+        LiquidNavBar(
+            Modifier::empty().fill_max_width(),
+            LiquidNavBarSpec::new("Library"),
+            scroll,
+            || {},
+            || {},
         );
     },
 );

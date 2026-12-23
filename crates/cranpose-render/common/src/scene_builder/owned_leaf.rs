@@ -502,6 +502,9 @@ pub(super) fn move_kept_owned_leaf(
     Some(updated)
 }
 
+// Writes what an owned leaf draws now into its items. `false`, with the store
+// as it was, when the leaf draws another number of items: the parent still
+// names the old ones until it reconciles.
 #[inline(never)]
 fn rewrite_owned_leaf(
     store: &mut SceneStore,
@@ -509,6 +512,9 @@ fn rewrite_owned_leaf(
     node_id: NodeId,
     data: &SnapshotNodeData<'_>,
 ) -> bool {
+    if drawn_item_count(node_id, data) != leaf.item_len() {
+        return false;
+    }
     let mut old = store.lists.take();
     match &store.items(parent)[leaf.item_range()] {
         [] => {}
@@ -528,19 +534,22 @@ fn rewrite_owned_leaf(
         data,
         leaf.item_start(),
     );
-    let ok = if new_items.len() == old.len() {
-        store.replace_owned_leaf_items_in_place(parent, slot, &new_items, new_leaf);
-        own.finish(store);
-        true
-    } else {
-        for &item in &new_items {
-            if !old.contains(&item) {
-                store.remove_item(item);
-            }
-        }
-        false
-    };
+    store.replace_owned_leaf_items_in_place(parent, slot, &new_items, new_leaf);
+    own.finish(store);
     store.lists.give(new_items);
     store.lists.give(old);
-    ok
+    true
+}
+
+// How many items `write_owned_leaf_items` writes for `data`.
+fn drawn_item_count(node_id: NodeId, data: &SnapshotNodeData<'_>) -> usize {
+    let slices = &data.modifier_slices;
+    let backgrounds = slices
+        .draw_commands()
+        .iter()
+        .filter(|command| matches!(command, DrawCommand::Background(_)))
+        .count();
+    let draws_text = slices.has_text()
+        && TextNodeParts::of(node_id, slices, data.layout_state.size()).draws_text();
+    backgrounds + usize::from(draws_text)
 }
