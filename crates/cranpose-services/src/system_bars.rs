@@ -76,7 +76,10 @@ fn change_requests(change: impl FnOnce(&mut Vec<Request>)) {
 
 fn request(asker: Asker, icons: SystemBarIcons) -> u64 {
     let id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
-    change_requests(|requests| requests.push(Request { id, asker, icons }));
+    // A theme that follows the system leaves the bars to the other themes.
+    if (asker, icons) != (Asker::Theme, SystemBarIcons::FollowSystem) {
+        change_requests(|requests| requests.push(Request { id, asker, icons }));
+    }
     id
 }
 
@@ -110,7 +113,7 @@ pub fn SystemBarAppearance(icons: SystemBarIcons) {
 /// this call stays in composition. A design system calls it for the light or
 /// dark colors it provides. Any active [`SystemBarAppearance`] of the app wins
 /// over it, [`SystemBarIcons::FollowSystem`] included. Of several themes the
-/// most recent wins.
+/// most recent wins, and [`SystemBarIcons::FollowSystem`] asks for nothing.
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
 #[track_caller]
 pub fn ThemeSystemBarAppearance(icons: SystemBarIcons) {

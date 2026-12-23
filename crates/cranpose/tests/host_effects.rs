@@ -93,6 +93,18 @@ fn the_bars_follow_the_outermost_theme_as_its_scheme_changes_and_it_leaves() {
 }
 
 #[test]
+fn a_theme_that_follows_the_system_leaves_the_bars_to_the_other_themes() {
+    let _bars = system_bars();
+    let composition = run_test_composition(|| {
+        LiquidTheme(LiquidThemeSpec::system(SchemeMode::Dark), || {});
+        LiquidTheme(LiquidThemeSpec::default(), || {});
+    });
+    assert_eq!(system_bar_icons(), Light);
+    drop(composition);
+    assert_eq!(system_bar_icons(), FollowSystem);
+}
+
+#[test]
 fn the_icons_an_app_asks_for_win_over_its_theme() {
     let _bars = system_bars();
     let dark = || LiquidThemeSpec::system(SchemeMode::Dark);
