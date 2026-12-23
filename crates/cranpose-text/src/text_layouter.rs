@@ -20,6 +20,7 @@ use crate::{
         BreakKind, BrokenLine, LineBalancer, LineBreaker, LineEnd, WrapWidths, Wrapping,
         break_lines, hard_break, has_hard_break, visible_end,
     },
+    line_flags::LineFlags,
     line_hold::{end_ellipsis_hold, fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
@@ -525,13 +526,13 @@ impl TextLayouter {
                 width,
                 range,
             };
-            let ellipsized = self.collect_line(input, options, resolver, (index, &line), layout);
+            let flags = self.collect_line(input, options, resolver, (index, &line), layout);
             reorder_visually(&mut self.pieces, |piece| piece.level);
             let edges = LineEdges {
                 top,
                 first: index == 0,
                 last: index == last,
-                ellipsized,
+                flags,
             };
             let reach;
             (top, reach) = self.push_line(input, resolver, line, edges, layout);
@@ -586,7 +587,7 @@ impl TextLayouter {
             top: LineDepth::default(),
             first: true,
             last: true,
-            ellipsized: false,
+            flags: LineFlags::default(),
         };
         let (bottom, reach) = self.push_line(input, resolver, line, edges, layout);
         self.shaper.note_ink_reach(reach);
@@ -635,8 +636,7 @@ impl TextLayouter {
             indent: line.indent,
             width,
             stretch: 0.0,
-            ellipsized: edges.ellipsized,
-            ends_paragraph: true,
+            flags: edges.flags,
         });
         layout.widest = layout.widest.max(width + line.indent);
         let band = || line_band(&self.pieces, layout.faces());
@@ -648,7 +648,7 @@ impl TextLayouter {
     // Collects the pieces of line `index`, with an ellipsis where it does
     // not fit and the options ask for one, or the hyphen of a hyphenated
     // line, and narrows the layout's hold to the widths that keep the
-    // ellipsis where it is. True when the line shows an ellipsis.
+    // ellipsis where it is. Returns the line's flags.
     fn collect_line(
         &mut self,
         input: &LayoutInput<'_>,
@@ -656,33 +656,44 @@ impl TextLayouter {
         resolver: &FontFamilyResolver,
         (index, line): (usize, &LineText),
         layout: &mut LayoutBody,
-    ) -> bool {
+    ) -> LineFlags {
         self.pieces.clear();
-        let last = index + 1 == self.lines.len();
+        if index + 1 == self.lines.len()
+            && let Some(at) = self.overflow_ellipsis(options, line, layout)
+            && self.ellipsize(input, resolver, at, line, layout)
+        {
+            return LineFlags::ELLIPSIZED;
+        }
+        self.collect_pieces(input, line.range.start..line.drawn, line.visible, layout);
+        if self.lines[index].end == LineEnd::Hyphen {
+            self.push_hyphen(input, line.range.end, layout);
+        }
+        LineFlags::default()
+    }
+
+    // Where the last line shows an ellipsis: when the options ask for one and
+    // the line does not fit or text follows it. Narrows the layout's hold to
+    // the widths where that stays so.
+    fn overflow_ellipsis(
+        &mut self,
+        options: &TextLayoutOptions,
+        line: &LineText,
+        layout: &LayoutBody,
+    ) -> Option<EllipsisAt> {
+        let at = ellipsis_at(options)?;
         // The line's text fits from the width that is its width plus its
         // indent up.
         let fitting = self.measures.widths.width(line.range.start, line.visible) + line.indent;
         let overflows = fitting > line.width;
-        let ellipsis = ellipsis_at(options).filter(|_| last);
-        let shown = ellipsis.filter(|_| overflows || (last && layout.did_overflow_height()));
-        if let Some(hold) = self.pending_hold.as_mut().filter(|_| ellipsis.is_some()) {
-            if shown.is_none() {
+        let shown = overflows || layout.did_overflow_height();
+        if let Some(hold) = self.pending_hold.as_mut() {
+            if !shown {
                 hold.narrow(fitting, f32::INFINITY);
             } else if overflows {
                 hold.narrow(f32::NEG_INFINITY, fitting);
             }
         }
-        let ellipsized = match shown {
-            Some(at) => self.ellipsize(input, resolver, at, line, layout),
-            None => false,
-        };
-        if !ellipsized {
-            self.collect_pieces(input, line.range.start..line.drawn, line.visible, layout);
-            if self.lines[index].end == LineEnd::Hyphen {
-                self.push_hyphen(input, line.range.end, layout);
-            }
-        }
-        ellipsized
+        shown.then_some(at)
     }
 
     // Collects the pieces of a line that does not fit with an ellipsis where

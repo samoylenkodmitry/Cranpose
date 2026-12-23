@@ -15,6 +15,7 @@ use crate::{
     index_range::{IndexRange, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
+    line_flags::LineFlags,
     paragraph::TextAlign,
     shaped_glyphs::GlyphOffset,
     synthesized_style::SynthesizedStyle,
@@ -228,8 +229,7 @@ pub(crate) struct LayoutLine {
     pub(crate) stretch: f32,
     // The level of the paragraph the line is in.
     pub(crate) level: BidiLevel,
-    pub(crate) ellipsized: bool,
-    pub(crate) ends_paragraph: bool,
+    pub(crate) flags: LineFlags,
 }
 
 impl LayoutLine {
@@ -649,7 +649,7 @@ impl TextLayout {
 
     /// Whether `line` shows an ellipsis in place of text.
     pub fn is_line_ellipsized(&self, line: usize) -> bool {
-        self.body.line(line).ellipsized
+        self.body.line(line).flags.is_ellipsized()
     }
 
     /// The offset where `line` starts. Panics when `line` is out of range, as

@@ -27,8 +27,6 @@
 //! style that asks for no line height gets the font's own ascent + descent, as
 //! Compose's does, so a single line of it is exactly as tall as its font.
 
-use std::cell::Cell;
-
 use cranpose_ui_graphics::whole;
 
 use crate::{
@@ -243,20 +241,20 @@ impl LineBoxInputs {
 // style: most lines of a paragraph, and the line of a text laid out again
 // each frame, as a number that changes, need no rounding of their own.
 #[derive(Default)]
-pub(crate) struct LastLineBox(Cell<Option<(LineBoxInputs, LinePixels)>>);
+pub(crate) struct LastLineBox(Option<(LineBoxInputs, LinePixels)>);
 
 impl LastLineBox {
     // The box of the line of `inputs` at `edges`. A line after the first
     // takes the box of the line before it, unless each line of the text is
     // worked out for itself.
-    pub(crate) fn of(&self, inputs: LineBoxInputs, edges: &LineEdges) -> LinePixels {
-        if let Some((kept, pixels)) = self.0.get()
+    pub(crate) fn of(&mut self, inputs: LineBoxInputs, edges: &LineEdges) -> LinePixels {
+        if let Some((kept, pixels)) = &self.0
             && (kept.same(&inputs) || !(edges.first || inputs.for_each_line()))
         {
-            return pixels;
+            return *pixels;
         }
         let pixels = inputs.pixels();
-        self.0.set(Some((inputs, pixels)));
+        self.0 = Some((inputs, pixels));
         pixels
     }
 }
