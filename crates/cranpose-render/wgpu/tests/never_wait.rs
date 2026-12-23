@@ -406,8 +406,14 @@ fn assert_final_once_nothing_is_awaited(renderer: &mut support::LockedRenderer, 
     });
     support::capture_graph(renderer, graph, SIZE, SIZE);
     let stats = renderer.last_frame_stats().expect("frame statistics");
-    assert_eq!(stats.placeholder_draws, 0);
-    assert!(!renderer.awaits_pipelines());
+    assert_eq!(
+        stats.placeholder_draws, 0,
+        "a frame drawn once nothing is awaited is final"
+    );
+    assert!(
+        !renderer.awaits_pipelines(),
+        "a final frame awaits no pipeline"
+    );
 }
 
 /// The thread that built the last pipeline can stop before it lets the scene

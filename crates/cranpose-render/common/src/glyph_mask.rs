@@ -417,6 +417,11 @@ fn glyph_bytes<T: KeptGlyph>(glyph: Option<&T>) -> usize {
 
 type RecentPlacements = RecentSlots<GlyphMaskKey, Option<MaskPlacement>>;
 
+// A glyph in the colors of its font, with the color of the text where a part
+// of the glyph takes it.
+#[cfg(feature = "color-glyphs")]
+type ColorGlyphKey = (GlyphMaskKey, Option<[u8; 3]>);
+
 /// The masks glyphs were drawn with lately, so a glyph drawn again is not
 /// rasterized again. A glyph that covers no pixel is kept as such.
 pub struct GlyphMaskCache {
@@ -425,7 +430,7 @@ pub struct GlyphMaskCache {
     // many bytes of them as of masks, from the first one on. A glyph with a
     // part in the color of the text has one drawing for each such color.
     #[cfg(feature = "color-glyphs")]
-    colored: Option<Box<KeptGlyphs<(GlyphMaskKey, Option<[u8; 3]>), ColorGlyph>>>,
+    colored: Option<Box<KeptGlyphs<ColorGlyphKey, ColorGlyph>>>,
     // The placements of the masks this frame looked up, by glyph id: a frame
     // repeats its glyphs, and a lookup in `masks` hashes the key and moves
     // the mask up the recency order, where the frame's first lookup already
