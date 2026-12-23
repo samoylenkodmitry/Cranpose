@@ -1,0 +1,153 @@
+name: Ledger A/B
+
+# The steady-frame ledger of HEAD against BASE (scripts/perf/steady_ledger.sh)
+# on GitHub's machines. A fat LTO build takes a machine, so on one host the
+# lanes stand in a line; here each A/B has machines of its own.
+# scripts/perf/ledger_ab.sh starts a run, waits for it and prints its table.
+run-name: ledger ${{ inputs.base }} ${{ inputs.head }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit to compare with
+        type: string
+        required: true
+      head:
+        description: The commit to measure
+        type: string
+        required: true
+      rows:
+        description: The rows to measure, for a diff that reaches no other row; all when empty
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ROWS: ${{ inputs.rows }}
+  # samarch-1's home directory. cargo hashes a tree's path into its crate ids,
+  # and a process's stack holds HOME, so other paths would move the counts.
+  LEDGER_HOME: /home/s
+  STEADY_LEDGER_SHARED: /home/s/hotpath
+
+jobs:
+  build:
+    name: build ${{ matrix.side }}
+    strategy:
+      matrix:
+        side: [base, head]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    env:
+      SIDE: ${{ matrix.side }}
+      COMMIT: ${{ matrix.side == 'base' && inputs.base || inputs.head }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fetch the tree
+        id: tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)"
+          git fetch --quiet --depth=1 origin "$sha"
+          git archive -o "$RUNNER_TEMP/tree.tar" "$sha"
+          units="$(git show "$sha:rust-toolchain.toml" "$sha:Cargo.lock" \
+              "$sha:benchmarks/compose-vs-cranpose/cranpose-app/Cargo.lock" | sha256sum | cut -c1-16)"
+          echo "units=$units" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/side/bin"
+          git log -1 --format='%H %s' "$sha" > "$RUNNER_TEMP/side/bin/$SIDE.commit"
+          sudo install -d -o "$USER" "$LEDGER_HOME"
+
+      # One cache for each set of dependencies. The first base with it writes it.
+      - name: Restore the built dependencies
+        id: units
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &kept |
+            /home/s/hotpath/build
+            !/home/s/hotpath/build/unpack
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ledger-ab-units-${{ steps.tree.outputs.units }}
+          restore-keys: ledger-ab-units-
+
+      - name: Build
+        run: >-
+          scripts/perf/steady_ledger.sh --dir "$RUNNER_TEMP/side" --rows "$ROWS"
+          --build-one "$SIDE" "$RUNNER_TEMP/tree.tar"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ledger-side-${{ matrix.side }}
+          path: ${{ runner.temp }}/side/bin
+          compression-level: 1
+          retention-days: 3
+
+      - name: Keep the built dependencies
+        if: matrix.side == 'base' && !inputs.rows && steps.units.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *kept
+          key: ledger-ab-units-${{ steps.tree.outputs.units }}
+
+  # Both sides on one machine: callgrind's counts follow the features of the
+  # processor and the C library.
+  measure:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Name the packages
+        id: packages
+        run: echo "key=ledger-ab-packages-$ImageVersion-${{ hashFiles('.github/workflows/ledger-ab.yml') }}" >> "$GITHUB_OUTPUT"
+      - name: Restore the packages
+        id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ledger-packages
+          key: ${{ steps.packages.outputs.key }}
+      - name: Install valgrind and a software GPU driver
+        run: >-
+          scripts/ci/hosted_packages.sh ~/ledger-packages
+          valgrind libc6-dbg libvulkan1 mesa-vulkan-drivers
+      - name: Keep the packages
+        if: steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ledger-packages
+          key: ${{ steps.packages.outputs.key }}
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ledger-side-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/ledger/bin
+
+      - name: Measure both sides
+        env:
+          LP_NO_RAST: "1"
+        run: |
+          set -o pipefail
+          ledger="$RUNNER_TEMP/ledger"
+          chmod +x "$ledger"/bin/*
+          sudo install -d -o "$USER" "$LEDGER_HOME"
+          {
+              echo "base $(cat "$ledger/bin/base.commit")"
+              echo "head $(cat "$ledger/bin/head.commit")"
+              echo "on $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1), $(valgrind --version), $(ldd --version | head -1)"
+              echo "The counts follow this machine. Compare the differences and no count with another run's."
+              HOME="$LEDGER_HOME" scripts/perf/steady_ledger.sh --dir "$ledger" --rows "$ROWS" --ab-built
+          } | tee "$ledger/table.txt"
+          { echo '```'; cat "$ledger/table.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ledger-ab
+          path: |
+            ${{ runner.temp }}/ledger/table.txt
+            ${{ runner.temp }}/ledger/rows-*.txt
