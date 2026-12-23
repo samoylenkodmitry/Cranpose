@@ -8,13 +8,13 @@ use cranpose_macros::composable;
 use cranpose_ui::{
     Alignment, GraphicsLayer, LinearArrangement, Modifier, Point, SemanticsConfiguration,
     SemanticsExpand, SemanticsWidgetRole, Size, TextStyle, UiString, VerticalAlignment,
-    text::TextAlign,
+    text::{FontWeight, TextAlign},
     widgets::{
         AnimatedVisibility, Box, BoxSpec, Column, ColumnSpec, Crossfade, Row, RowSpec, Text,
         fade_in, fade_out,
     },
 };
-use cranpose_ui_graphics::{Brush, Color, DrawScope, FontWeight};
+use cranpose_ui_graphics::{Brush, Color, DrawScope};
 
 use super::{
     calendar_text::{CalendarText, rememberCalendarText},

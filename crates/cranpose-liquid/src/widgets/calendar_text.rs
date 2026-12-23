@@ -40,6 +40,21 @@ pub(super) struct CalendarText {
     formatters: Option<std::rc::Rc<cranpose_ui::localization::LocaleFormatters>>,
 }
 
+// One provider keeps one set of formatters for its language.
+impl PartialEq for CalendarText {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "localization-formatting")]
+        let same_words = match (&self.formatters, &other.formatters) {
+            (Some(own), Some(other)) => std::rc::Rc::ptr_eq(own, other),
+            (None, None) => true,
+            _ => false,
+        };
+        #[cfg(not(feature = "localization-formatting"))]
+        let same_words = true;
+        same_words && self.first_weekday == other.first_weekday
+    }
+}
+
 // The week starts on the day of the person's own calendar. Where the platform
 // names none, the region of the app's language decides.
 #[expect(non_snake_case, reason = "names follow Compose's casing")]

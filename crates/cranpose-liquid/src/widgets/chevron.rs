@@ -3,7 +3,7 @@
 use cranpose_ui::Point;
 use cranpose_ui_graphics::{Brush, Color, DrawScope, Stroke, StrokeCap, StrokeJoin};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChevronTip {
     Left,
     Right,
