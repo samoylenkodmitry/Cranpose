@@ -8,8 +8,8 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     Brush, Color, CompositingStrategy, DrawPrimitive, DrawScope, DrawScopeDefault, DrawStyle,
-    GraphicsLayer, LayerShape, Path, PathFillRule, Point, Rect, RoundedCornerShape, Size,
-    Trapezoid,
+    GraphicsLayer, LayerShape, Path, PathFillRule, Point, Rect, RenderEffect, RoundedCornerShape,
+    Size, Trapezoid,
 };
 
 use crate::{shared_test_support, support};
@@ -355,27 +355,22 @@ fn under_rounded_clip(primitives: Vec<DrawPrimitive>, size: f32, radius: f32) ->
     )
 }
 
-// The path under a rounded clip, on the page or, at an odd `index`, in an
-// offscreen layer at a fractional place.
-fn clipped_fill(index: usize, path: &Path, side: f32, brush: &Brush) -> LayerNode {
+// The path under a clip rounded by `radius`, on the page or in an offscreen
+// glass layer. The frame cuts that layer at its left and its top, so its
+// surface starts inside the layer and its records draw with an offset.
+fn clipped_fill(path: &Path, side: f32, brush: &Brush, radius: f32, offscreen: bool) -> LayerNode {
     let fill = filled(&scaled_path(path, side / FRAME as f32), brush.clone(), side);
-    let radius = side * [0.5, 0.12, 0.004, 0.3][index % 4];
     let clipped = under_rounded_clip(fill, side, radius);
-    let child = if index.is_multiple_of(2) {
-        clipped
-    } else {
-        layer_at(
-            Point::new(side * 0.21, side * 0.137),
-            GraphicsLayer {
-                compositing_strategy: CompositingStrategy::Offscreen,
-                alpha: 0.7,
-                ..GraphicsLayer::default()
-            },
-            vec![clipped],
-            side,
-        )
+    if !offscreen {
+        return page(vec![clipped], side);
+    }
+    let layer = GraphicsLayer {
+        compositing_strategy: CompositingStrategy::Offscreen,
+        backdrop_effect: Some(RenderEffect::blur(2.0)),
+        ..GraphicsLayer::default()
     };
-    page(vec![child], side)
+    let at = Point::new(side * -0.21, side * -0.137);
+    page(vec![layer_at(at, layer, vec![clipped], side)], side)
 }
 
 // The program of a slice under a rounded clip against the one that draws
@@ -388,12 +383,13 @@ fn a_path_under_a_rounded_clip_shades_as_the_general_program_does() {
         max_storage_buffers_per_shader_stage: 0,
         ..wgpu::Limits::default()
     };
+    const CLIPS: [(f32, bool); 4] = [(0.5, false), (0.3, true), (0.12, false), (0.004, true)];
     // A sheet past the clip's edges: its one slice meets every corner.
     let sheet = polygon([(-4.0, -4.0), (68.0, -4.0), (68.0, 68.0), (-4.0, 68.0)]);
     let shapes: Vec<Path> = paths()
         .into_iter()
         .map(|(_, path)| path)
-        .chain(std::iter::repeat_n(sheet, 4))
+        .chain([sheet])
         .collect();
     let solid = Brush::solid(Color(0.9, 0.7, 0.3, 0.6));
     let ramp = |side: f32| {
@@ -427,18 +423,20 @@ fn a_path_under_a_rounded_clip_shades_as_the_general_program_does() {
                 };
                 let mut lit = 0;
                 for (index, path) in shapes.iter().enumerate() {
-                    let graph = clipped_fill(index, path, side, &brush);
-                    let (own, general) = (settled(&graph, None), settled(&graph, Some("0")));
-                    lit += usize::from(support::distinct_colors(&own) > 1);
-                    let worst = own.iter().zip(&general).map(|(a, b)| a.abs_diff(*b)).max();
-                    assert!(
-                        worst <= Some(1),
-                        "{name} path {index} at scale {scale} differs from the general program \
-                         by {worst:?}"
-                    );
+                    for (radius, offscreen) in CLIPS {
+                        let graph = clipped_fill(path, side, &brush, side * radius, offscreen);
+                        let (own, general) = (settled(&graph, None), settled(&graph, Some("0")));
+                        lit += usize::from(support::distinct_colors(&own) > 1);
+                        let worst = own.iter().zip(&general).map(|(a, b)| a.abs_diff(*b)).max();
+                        assert!(
+                            worst <= Some(1),
+                            "{name} path {index} at scale {scale}, radius {radius} of the side: \
+                             {worst:?} from the general program"
+                        );
+                    }
                 }
                 assert!(
-                    lit * 4 >= shapes.len() * 3,
+                    lit >= shapes.len() * 3,
                     "{name} at scale {scale}: only {lit} paths show under their clips"
                 );
             }
