@@ -42,7 +42,9 @@ fn over_blue_box(modifier: impl Fn() -> Modifier + Clone + 'static) -> Vec<[u8; 
                     .fill_max_size()
                     .background(Color(0.0, 0.0, 1.0, 1.0)),
                 BoxSpec::default(),
-                move || Box(modifier(), BoxSpec::default(), || {}),
+                move || {
+                    Box(modifier(), BoxSpec::default(), || {});
+                },
             );
         },
         (SIDE, SIDE),
