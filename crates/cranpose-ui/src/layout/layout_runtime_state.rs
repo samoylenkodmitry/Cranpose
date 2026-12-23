@@ -242,6 +242,7 @@ impl LayoutRuntimeState {
         let inputs = self.coordinator_chain.sync_subcompose(density, chain);
         if !inputs.uses_chain {
             SubcomposeChainPlan::Bypass {
+                density: density.density(),
                 offset: inputs.offset,
                 moved_coordinators: self.coordinator_chain.take_moved(),
             }

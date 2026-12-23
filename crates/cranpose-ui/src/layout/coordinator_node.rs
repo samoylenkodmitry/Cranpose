@@ -884,7 +884,14 @@ impl CoordinatorNodes {
                         pair.accumulated_offset(1),
                         pair.inner_measured_size().get(),
                     ),
-                    _ if ordinal <= 2 + trailing => (content, Point::default(), inner_size),
+                    _ if ordinal <= 2 + trailing => {
+                        return Some(crate::modifier::Rect {
+                            x: content_offset.x,
+                            y: content_offset.y,
+                            width: inner_size.width,
+                            height: inner_size.height,
+                        });
+                    }
                     _ => return None,
                 }
             }

@@ -201,6 +201,11 @@ impl PackedHalf {
         }
     }
 
+    // A size that ignores the constraints around it, which may break them.
+    fn is_required_size(self) -> bool {
+        matches!(self.kind(), DirectLayoutKind::Size) && self.meta & FLAG_MASK == 0
+    }
+
     fn encode_q16(self) -> Option<u32> {
         let (lo, hi) = match self.meta & KIND_MASK {
             KIND_FILL_FULL => (0, 0),
@@ -307,7 +312,12 @@ const _: () = assert!(
 );
 
 impl DirectPair {
+    // `None` too for a second modifier that may stand off the first one's
+    // padding: the pair keeps no offset of its own.
     fn encode_halves(half0: PackedHalf, half1: PackedHalf) -> Option<([u32; 2], [u8; 2])> {
+        if half1.is_required_size() {
+            return None;
+        }
         let c0 = half0.float_count();
         let c1 = half1.float_count();
         if c0 + c1 <= 2 {

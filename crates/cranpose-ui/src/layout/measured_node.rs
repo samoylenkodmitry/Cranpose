@@ -1,7 +1,8 @@
 //! What the measure of a node left: its size, and where it and its content go.
 
-use cranpose_ui_layout::AlignmentLines;
+use cranpose_ui_layout::{AlignmentLines, Constraints};
 
+use super::apparent_size::apparent_size;
 use crate::modifier::{Point, Size};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -42,7 +43,17 @@ impl MeasuredNode {
         }
     }
 
-    pub(crate) fn size_for_parent(&self) -> Size {
+    // The size that a parent sees of the node measured under `constraints`.
+    #[inline]
+    pub(super) fn size_for_parent(&self, constraints: Constraints) -> Size {
+        if self.window_root {
+            Size::new(0.0, 0.0)
+        } else {
+            apparent_size(self.size, constraints)
+        }
+    }
+
+    pub(crate) fn own_size_for_parent(&self) -> Size {
         if self.window_root {
             Size::new(0.0, 0.0)
         } else {

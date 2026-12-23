@@ -9,6 +9,7 @@ use cranpose_ui_layout::{Constraints, MeasurableList, Measurables, Placement};
 use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeMeasure, LayoutNodeVisit,
     LayoutRuntimeState, MeasuredNode, ModifierChainInputs,
+    apparent_size::Centered,
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     inherited_alignment_lines,
     layout_child_measurable::ChildMeasurableList,
@@ -38,6 +39,21 @@ impl ModifierChainMeasurement {
         MeasuredNode::new(self.size, self.offset, self.content_offset)
             .with_alignment_lines(self.alignment_lines)
             .with_window_root(self.window_root)
+    }
+
+    // Centers a node that breaks its `constraints` on the size that its parent
+    // sees. A window root takes no place in its parent.
+    #[inline]
+    fn center_in(&mut self, constraints: Constraints, density: f32) {
+        if self.window_root {
+            return;
+        }
+        if let Some(centered) = Centered::of(self.size, constraints, density) {
+            self.offset.x += centered.offset.x;
+            self.offset.y += centered.offset.y;
+            self.alignment_lines = self.alignment_lines.translated(centered.offset.y);
+            self.hold = None;
+        }
     }
 }
 
@@ -264,7 +280,7 @@ impl LayoutBuilderState {
     ) -> ((Size, Point), ModifierChainMeasurement) {
         let state = parts.layout_state();
         let prev_geometry = (state.size(), state.content_offset());
-        let measurement = self.measure_through_modifier_chain(
+        let mut measurement = self.measure_through_modifier_chain(
             node_id,
             runtime_state,
             prev_geometry,
@@ -272,6 +288,7 @@ impl LayoutBuilderState {
             constraints,
             buffers,
         );
+        measurement.center_in(constraints, chain.density.density());
         (prev_geometry, measurement)
     }
 

@@ -1,3 +1,4 @@
+mod apparent_size;
 mod bottom_up;
 mod cache_query;
 mod chain_state;

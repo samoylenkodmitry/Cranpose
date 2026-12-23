@@ -483,7 +483,7 @@ impl CachedMeasurement {
                 .unpack_for_size(unpack_compact_constraints(*kind, *bounds), size)?,
             )),
             Self::ValidFull(full) => Some((
-                full.measured.size_for_parent(),
+                full.measured.own_size_for_parent(),
                 full.hold
                     .unpack_for_size(full.constraints, full.measured.size())?,
             )),

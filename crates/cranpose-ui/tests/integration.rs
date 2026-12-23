@@ -5,6 +5,7 @@ mod bottom_up_layout;
 mod cjk_line_breaks;
 mod constant_modifier_builders;
 mod constant_modifier_closures;
+mod content_breaks_constraints;
 mod content_order;
 mod coordinator_changes;
 mod debug_and_draw_scopes;

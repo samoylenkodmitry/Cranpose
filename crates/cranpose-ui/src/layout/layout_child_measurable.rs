@@ -81,7 +81,7 @@ impl<'a> ChildMeasurableList<'a> {
             Some(value) => value,
             None => parts
                 .measure_cached(self.pass, constraints)
-                .map_or(0.0, |node| extent(node.size_for_parent())),
+                .map_or(0.0, |node| extent(node.own_size_for_parent())),
         };
         // A value that read a state holds only while the state does: the
         // measure that asked for it keeps the read and asks again, as
@@ -114,7 +114,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
                     height: 0.0,
                 },
             ),
-            |measured| (measured.size, measured.size_for_parent()),
+            |measured| (measured.size, measured.size_for_parent(constraints)),
         );
         let child_id = parts.record().child_id();
         if parts.layout_state().size() != measured_size
