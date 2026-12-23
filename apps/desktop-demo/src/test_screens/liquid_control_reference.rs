@@ -509,7 +509,7 @@ fn ReferenceSurface(control: Control, initial: f32, activations: cranpose::Mutab
                 LiquidSearchFieldSpec::default(),
             );
         }
-        Control::NavBar => ReferenceNavBar(),
+        Control::NavBar => ReferenceNavBar(initial),
         Control::ListRow => ReferenceListRow(initial as usize),
         _ => unreachable!("surface controls are dispatched by ControlContent"),
     }
@@ -522,14 +522,25 @@ fn ReferenceButton(label: &'static str, spec: GlassButtonSpec, on_click: impl Fn
     });
 }
 
+// The bar over a page scrolled by `offset` points: at rest over the plain
+// page of the native case, else over the stripes of the scroll edge case.
 #[composable]
-fn ReferenceNavBar() {
-    let scroll = cranpose::remember(|| cranpose::ScrollState::new(0.0)).with(|state| *state);
+fn ReferenceNavBar(offset: f32) {
+    let scroll = cranpose::remember(|| cranpose::ScrollState::new(offset)).with(|state| *state);
     let insets = local_safe_area_insets().current();
     Box(
         Modifier::empty().fill_max_size(),
         BoxSpec::default(),
         move || {
+            if offset > 0.0 {
+                Row(
+                    Modifier::empty()
+                        .fill_max_size()
+                        .vertical_scroll(scroll, false),
+                    RowSpec::default(),
+                    || ReferenceStripes(Modifier::empty().height(2000.0)),
+                );
+            }
             LiquidNavBar(
                 Modifier::empty()
                     .fill_max_width()
@@ -642,22 +653,7 @@ fn ReferenceScrollEdge(variant: usize) {
                     0.0,
                 ),
                 RowSpec::default(),
-                || {
-                    for column in 0..4 {
-                        let width = if column == 3 {
-                            Modifier::empty().weight(1.0)
-                        } else {
-                            Modifier::empty().width(100.0)
-                        };
-                        Box(
-                            width
-                                .fill_max_height()
-                                .draw_behind(move |scope| stripes(scope, column)),
-                            BoxSpec::default(),
-                            || {},
-                        );
-                    }
-                },
+                || ReferenceStripes(Modifier::empty().fill_max_height()),
             );
             LiquidScrollEdgeEffect(
                 Modifier::empty().fill_max_width().height(insets.top + bar),
@@ -774,6 +770,26 @@ fn scroll_edge_bar(variant: usize) -> (f32, LiquidScrollEdgeEffectStyle) {
         6 => (44.0, LiquidScrollEdgeEffectStyle::Bar),
         7 => (100.0, LiquidScrollEdgeEffectStyle::Bar),
         _ => (0.0, LiquidScrollEdgeEffectStyle::Soft),
+    }
+}
+
+// The four columns of the scroll edge fixture for a row, each as tall as
+// `height` says.
+#[composable]
+fn ReferenceStripes(height: Modifier) {
+    for column in 0..4 {
+        let width = if column == 3 {
+            Modifier::empty().weight(1.0)
+        } else {
+            Modifier::empty().width(100.0)
+        };
+        Box(
+            width
+                .then(height.clone())
+                .draw_behind(move |scope| stripes(scope, column)),
+            BoxSpec::default(),
+            || {},
+        );
     }
 }
 

@@ -16,7 +16,7 @@ use crate::theme::liquid_colors;
 // outer quarter of the effect and then eases off to nothing at its inner
 // edge; in dark mode it also darkens toward the edge. The hard effect
 // frosts evenly and ends at a hairline. Under a bar the same frost lets some
-// of the sharp content through its inner part, up to a fifth at its edge.
+// of the sharp content through its inner part, up to a sixth at its edge.
 const SOFT_RADIUS_LIGHT: f32 = 13.15;
 const SOFT_RADIUS_DARK: f32 = 12.0;
 // Native's soft kernel keeps fine detail where it blurs least: below half
