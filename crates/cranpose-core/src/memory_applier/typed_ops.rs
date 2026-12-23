@@ -274,13 +274,8 @@ impl MemoryApplier {
     /// stored in a typed slab.
     #[inline]
     pub fn typed_ref<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
-        match self.resolve_node_index(id) {
-            Some(physical_id) => {
-                let slot = *self.state.slots.get(physical_id)?;
-                self.state.slabs.typed_ref::<N>(slot)
-            }
-            None => self.high_id_typed_ref(id),
-        }
+        self.typed_ref_with_generation::<N>(id)
+            .map(|(node, _)| node)
     }
 
     /// Borrows the live node `id` directly as `N` together with its stable-id generation,
@@ -319,15 +314,8 @@ impl MemoryApplier {
         }
     }
 
-    // `typed_ref` of an id with no dense slot, out of line: ids past
-    // `HIGH_ID_THRESHOLD` are rare.
-    #[cold]
-    #[inline(never)]
-    fn high_id_typed_ref<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
-        let node: &dyn Any = self.high_id_node(id).ok()?;
-        node.downcast_ref::<N>()
-    }
-
+    // `typed_ref_with_generation` of an id with no dense slot, out of line: ids
+    // past `HIGH_ID_THRESHOLD` are rare.
     #[cold]
     #[inline(never)]
     fn high_id_typed_ref_with_generation<N: Node + 'static>(
