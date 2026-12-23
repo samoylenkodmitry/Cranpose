@@ -901,8 +901,12 @@ fn number_group(
         .iter_mut()
         .find(|element| element.node_id == group && element.canvas_key.is_none())
     {
-        element
-            .update_details(|details| details.collection = Some(CollectionInfo { rows, columns }));
+        element.update_details(|details| {
+            details.collection = Some(CollectionInfo {
+                rows: Some(rows),
+                columns: Some(columns),
+            });
+        });
         if element.role == AccessibilityRole::StaticText && radio_group {
             element.role = AccessibilityRole::RadioGroup;
         }

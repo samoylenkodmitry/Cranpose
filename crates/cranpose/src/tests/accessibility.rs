@@ -672,8 +672,8 @@ fn tabs_in_a_group_know_their_place() {
     assert_eq!(
         projected[0].details().collection,
         Some(CollectionInfo {
-            rows: 1,
-            columns: 3
+            rows: Some(1),
+            columns: Some(3)
         })
     );
     let places: Vec<_> = projected[1..]
@@ -1880,8 +1880,8 @@ fn a_list_publishes_its_rows_and_takes_a_row_number() {
     });
     root.update_details(|details| {
         details.collection = Some(CollectionInfo {
-            rows: 500,
-            columns: 1,
+            rows: Some(500),
+            columns: Some(1),
         });
     });
     root.update_details(|details| {
@@ -1903,6 +1903,30 @@ fn a_list_publishes_its_rows_and_takes_a_row_number() {
     assert!(scroll_to_index(&root, NodeId(7), 300));
     assert_eq!(*taken.borrow(), vec![300]);
     assert!(!scroll_to_index(&root, NodeId(99), 300), "no such list");
+}
+
+#[test]
+fn a_staggered_grid_names_its_last_item_without_a_count_of_rows() {
+    let mut root = node(
+        NodeId(7),
+        SemanticsRole::Layout,
+        Vec::new(),
+        Some(""),
+        Vec::new(),
+    );
+    root.update_details(|details| {
+        details.vertical_scroll = Some(ScrollAxisRange::new(0.0, 1.0, false));
+        details.collection = Some(CollectionInfo {
+            rows: None,
+            columns: Some(2),
+        });
+        details.scroll_to_index =
+            Some(cranpose_ui::SemanticsScrollToIndex::new(|_| true).with_count(300));
+    });
+    let bounds = HashMap::from_iter([(NodeId(7), AccessibilityRect::new(0.0, 0.0, 400.0, 600.0))]);
+
+    let grid = &project(&placed(&root, &bounds))[0];
+    assert_eq!(grid.details().row_count(), 300);
 }
 
 #[test]

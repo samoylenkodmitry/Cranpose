@@ -281,6 +281,19 @@ pub(super) enum CellLayout {
     Staggered(super::staggered::StaggeredLayout),
 }
 
+impl CellLayout {
+    // How many lines there are, and how many cells or lanes lie across them.
+    fn counts(&self) -> (Option<usize>, Option<usize>) {
+        match self {
+            Self::Grid(grid) => {
+                let lines = grid.lines.borrow();
+                (Some(lines.line_count), Some(lines.columns))
+            }
+            Self::Staggered(staggered) => (None, staggered.lane_count()),
+        }
+    }
+}
+
 /// What a grid measures with beside a list's configuration.
 #[derive(Clone, Debug)]
 pub(super) struct GridLayout {
@@ -884,23 +897,22 @@ fn measure_grid_viewport(
     (result, line_count)
 }
 
-/// Tells a screen reader a grid's lines and the cells across them, where a
-/// list's scroll semantics report one column.
+// Tells a screen reader a grid's lines and the cells across them, where a
+// list's scroll semantics report one column.
 pub(super) fn grid_semantics(
     modifier: Modifier,
     grid: Option<&CellLayout>,
     axis: Axis,
 ) -> Modifier {
-    let Some(CellLayout::Grid(grid)) = grid else {
+    let Some(cells) = grid.cloned() else {
         return modifier;
     };
-    let lines = Rc::clone(&grid.lines);
     modifier.semantics(move |config| {
-        let lines = lines.borrow();
+        let (lines, across) = cells.counts();
         let (rows, columns) = if axis.is_vertical() {
-            (lines.line_count, lines.columns)
+            (lines, across)
         } else {
-            (lines.columns, lines.line_count)
+            (across, lines)
         };
         config.collection = Some(cranpose_foundation::CollectionInfo { rows, columns });
     })

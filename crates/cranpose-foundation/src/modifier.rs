@@ -656,13 +656,17 @@ impl ProgressBarRangeInfo {
 }
 
 /// How many rows and columns a list holds, so a screen reader can say
-/// "list, 12 items" as its cursor enters. Compose's `CollectionInfo`.
+/// "list, 12 items" as its cursor enters. Compose's `CollectionInfo`, with
+/// `None` for a count of -1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CollectionInfo {
-    /// The number of rows the collection holds. A plain list reports its item count here.
-    pub rows: usize,
-    /// The number of columns the collection holds. A plain list reports 1.
-    pub columns: usize,
+    /// The number of rows the collection holds, or `None` when nobody can
+    /// tell it, as in a vertical staggered grid. A plain list reports its item
+    /// count here.
+    pub rows: Option<usize>,
+    /// The number of columns the collection holds, or `None` when nobody can
+    /// tell it, as in a horizontal staggered grid. A plain list reports 1.
+    pub columns: Option<usize>,
 }
 
 /// What a container does when a screen reader pages it, e.g. TalkBack's

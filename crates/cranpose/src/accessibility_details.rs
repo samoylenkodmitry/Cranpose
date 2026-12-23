@@ -28,6 +28,8 @@ pub(crate) struct AccessibilityDetails {
     pub(crate) horizontal_scroll: Option<ScrollAxisRange>,
     /// Whether a screen reader may ask this list for the row at an index.
     pub(crate) scroll_to_index: bool,
+    // How many rows that index counts, when the list said so.
+    pub(crate) index_count: Option<usize>,
     pub(crate) collection: Option<CollectionInfo>,
     pub(crate) pane_title: Option<String>,
     pub(crate) error: Option<String>,
@@ -90,6 +92,7 @@ impl AccessibilityDetails {
         vertical_scroll: None,
         horizontal_scroll: None,
         scroll_to_index: false,
+        index_count: None,
         collection: None,
         pane_title: None,
         error: None,
@@ -116,8 +119,11 @@ impl AccessibilityDetails {
         if !self.scroll_to_index {
             return 0;
         }
-        self.collection
-            .map_or(0, |collection| collection.rows.max(collection.columns))
+        let counted = || {
+            let collection = self.collection?;
+            collection.rows.max(collection.columns)
+        };
+        self.index_count.or_else(counted).unwrap_or(0)
     }
 }
 
@@ -166,6 +172,10 @@ pub(super) fn fill_node_details(
         vertical_scroll: details.vertical_scroll,
         horizontal_scroll: details.horizontal_scroll,
         scroll_to_index: details.scroll_to_index.is_some(),
+        index_count: details
+            .scroll_to_index
+            .as_ref()
+            .and_then(cranpose_ui::SemanticsScrollToIndex::count),
         collection: details.collection,
         pane_title: reuse_text(held.pane_title.take(), details.pane_title.as_deref()),
         error: reuse_text(held.error.take(), details.error.as_deref()),
