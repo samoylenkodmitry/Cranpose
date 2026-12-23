@@ -152,6 +152,7 @@ mod shape_variant_parity;
 mod shared_device_shaders;
 #[cfg(target_os = "linux")]
 mod spirv_stage_file;
+mod stand_ins_swap;
 mod startup_worker_gating;
 mod substrate_reference;
 mod surface_atlas;
@@ -163,6 +164,7 @@ mod text_field_live_edit;
 mod text_glyph_run_reuse;
 mod text_item_reuse;
 mod text_layer_color_filter;
+mod text_past_the_atlas;
 mod text_shadow_cache;
 mod text_span_backgrounds;
 mod transient_pool;

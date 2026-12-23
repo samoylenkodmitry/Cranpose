@@ -10,6 +10,7 @@ use cranpose_render_common::{
         DrawCommandId, DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode,
     },
 };
+use cranpose_render_wgpu::pipelines_created;
 use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawPlacement, DrawPrimitive, DrawScope, DrawScopeDefault,
     GraphicsLayer, LayerShape, Point, Rect, RoundedCornerShape, Size, Stroke, StrokeCap,
@@ -547,6 +548,45 @@ fn turned_opaque_fills_lay_their_interiors_down_and_draw_the_same_pixels() {
     assert_same_pixels(&with.pixels, &without.pixels);
 }
 
+fn turned_cell(area: Rect, color: Color) -> RenderNode {
+    RenderNode::Layer(Box::new(shared_test_support::layer_node(
+        rect(0.0, 0.0, FRAME as f32, FRAME as f32),
+        support::turned_about_centre(area, 3.0),
+        GraphicsLayer::default(),
+        vec![fill(area, color, 3.0, None)],
+    )))
+}
+
+#[test]
+fn a_turned_fill_too_small_to_hide_others_builds_no_pipeline_for_an_interior() {
+    let Ok(mut renderer) = support::headless_renderer() else {
+        return;
+    };
+    let mut capture = |children: Vec<RenderNode>| {
+        let built = pipelines_created();
+        renderer.scene_mut().describe(&frame_of(children));
+        renderer
+            .capture_frame(FRAME, FRAME)
+            .expect("capture should succeed");
+        let stats = renderer.last_frame_stats().expect("stats");
+        (pipelines_created() - built, stats.shape_interior_draws)
+    };
+    let (_, page_interiors) = capture(Vec::new());
+    let (built, interiors) = capture(vec![turned_cell(
+        cell_area(0),
+        Color::from_rgb_u8(60, 170, 90),
+    )]);
+    assert_eq!(
+        (page_interiors, interiors),
+        (1, 1),
+        "the page alone lays an interior down"
+    );
+    assert!(
+        built <= 1,
+        "the turned cell needs the pipeline that paints it, not {built}"
+    );
+}
+
 /// Cells in rows, every other one turned a little in place, or only the
 /// flat ones when `turned` is false: enough changes between flat and turned
 /// for the pass to draw both with the pipeline telling them apart.
@@ -559,16 +599,11 @@ fn alternating_cells(turned: bool) -> LayerNode {
         .filter(|index| turned || index % 2 == 0)
         .map(|index| {
             let area = cell_area(index);
-            let cell = fill(area, palette[index % 2], 3.0, None);
             if index % 2 == 0 {
-                return cell;
+                fill(area, palette[0], 3.0, None)
+            } else {
+                turned_cell(area, palette[1])
             }
-            RenderNode::Layer(Box::new(shared_test_support::layer_node(
-                rect(0.0, 0.0, FRAME as f32, FRAME as f32),
-                support::turned_about_centre(area, 3.0),
-                GraphicsLayer::default(),
-                vec![cell],
-            )))
         })
         .collect();
     frame_of(cells)

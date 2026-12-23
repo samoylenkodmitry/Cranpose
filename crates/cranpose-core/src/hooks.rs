@@ -2,6 +2,7 @@ use std::{hash::Hash, rc::Rc};
 
 use crate::{
     composer_context,
+    observed_derivation::observed_derived_state,
     owned::Owned,
     runtime,
     state::{
@@ -296,70 +297,81 @@ pub fn rememberMutableStateOfNeverEqual<T: Clone + 'static>(
 /// A read between a write to a state `compute` read and the next
 /// recomposition, as in an event handler or an effect, runs `compute` first
 /// and sees the new result.
+///
+/// Called in a composable's body, it remembers its state, whose next run
+/// takes the closure of the latest composition. Called while a [`remember`]
+/// is building its value, or outside a composition as in a view model, it
+/// makes a state with the owner that a [`mutableStateOf`] in its place has.
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
 #[track_caller]
 pub fn derivedStateOf<T: 'static + Clone + PartialEq>(
     compute: impl Fn() -> T + 'static,
 ) -> State<T> {
     let source = crate::caller_location_key();
-    composer_context::with_composer(|composer| {
-        composer.with_group(source, |composer| {
-            let derivation = composer.current_recompose_scope();
-            let marked_now = derivation
-                .as_ref()
-                .is_some_and(|scope| !scope.is_derivation());
-            if let Some(scope) = derivation.as_ref().filter(|_| marked_now) {
-                scope.mark_derivation();
-                // A read subscribes the innermost scope with a callback: the
-                // first derivation's reads would subscribe the reader.
-                composer.set_recompose_fn(|_| {});
-            }
-            let runtime = composer.runtime_handle();
-            let (state, rerun) = composer
-                .remember_at(source, || None::<DerivedState<T>>)
-                .update(|slot| {
-                    let (derived, fresh) = match slot.take() {
-                        // The value stays and the derivation keeps the states
-                        // it read; the next change runs the new closure, which
-                        // can hold values the old one did not.
-                        Some(derived) if restarted_for(composer, &derived) => {
-                            derived.set_compute(Rc::new(compute));
-                            if let Some(scope) = &derivation {
-                                scope.keep_reads();
-                            }
-                            (derived, false)
+    let composer = if runtime::building_owned_value() {
+        None
+    } else {
+        composer_context::current_composer()
+    };
+    let Some(composer) = composer else {
+        return observed_derived_state(&current_runtime("derivedStateOf"), Rc::new(compute));
+    };
+    composer.with_group(source, |composer| {
+        let derivation = composer.current_recompose_scope();
+        let marked_now = derivation
+            .as_ref()
+            .is_some_and(|scope| !scope.is_derivation());
+        if let Some(scope) = derivation.as_ref().filter(|_| marked_now) {
+            scope.mark_derivation();
+            // A read subscribes the innermost scope with a callback: the
+            // first derivation's reads would subscribe the reader.
+            composer.set_recompose_fn(|_| {});
+        }
+        let runtime = composer.runtime_handle();
+        let (state, rerun) = composer
+            .remember_at(source, || None::<DerivedState<T>>)
+            .update(|slot| {
+                let (derived, fresh) = match slot.take() {
+                    // The value stays and the derivation keeps the states
+                    // it read; the next change runs the new closure, which
+                    // can hold values the old one did not.
+                    Some(derived) if restarted_for(composer, &derived) => {
+                        derived.set_compute(Rc::new(compute));
+                        if let Some(scope) = &derivation {
+                            scope.keep_reads();
                         }
-                        Some(derived) => {
-                            derived.set_compute(Rc::new(compute));
-                            derived.recompute();
-                            (derived, false)
-                        }
-                        None => {
-                            let compute = Rc::new(compute);
-                            (
-                                DerivedState::new(runtime, compute, derivation.as_ref()),
-                                true,
-                            )
-                        }
-                    };
-                    let state = derived.state();
-                    // A scope keeps the callback its first composition gave
-                    // it. A new scope, which holds only the placeholder set
-                    // above, gets the rerun even for a kept derived state.
-                    let rerun = (fresh
-                        || marked_now
-                        || derivation
-                            .as_ref()
-                            .is_some_and(|scope| !scope.has_recompose_callback()))
-                    .then(|| derived.rerun());
-                    *slot = Some(derived);
-                    (state, rerun)
-                });
-            if let Some(rerun) = rerun {
-                composer.set_recompose_callback(rerun);
-            }
-            state
-        })
+                        (derived, false)
+                    }
+                    Some(derived) => {
+                        derived.set_compute(Rc::new(compute));
+                        derived.recompute();
+                        (derived, false)
+                    }
+                    None => {
+                        let compute = Rc::new(compute);
+                        (
+                            DerivedState::new(runtime, compute, derivation.as_ref()),
+                            true,
+                        )
+                    }
+                };
+                let state = derived.state();
+                // A scope keeps the callback its first composition gave
+                // it. A new scope, which holds only the placeholder set
+                // above, gets the rerun even for a kept derived state.
+                let rerun = (fresh
+                    || marked_now
+                    || derivation
+                        .as_ref()
+                        .is_some_and(|scope| !scope.has_recompose_callback()))
+                .then(|| derived.rerun());
+                *slot = Some(derived);
+                (state, rerun)
+            });
+        if let Some(rerun) = rerun {
+            composer.set_recompose_callback(rerun);
+        }
+        state
     })
 }
 

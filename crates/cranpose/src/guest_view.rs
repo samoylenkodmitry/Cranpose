@@ -192,14 +192,30 @@ impl GuestView {
         texture: &wgpu::Texture,
         view: &wgpu::TextureView,
     ) -> Result<bool, GuestViewError> {
+        let (width, height) = self.size;
+        self.draw_with(|renderer| renderer.render(texture, view, width, height))
+    }
+
+    // Draws as `draw` does into the texture of `view`, which this view alone
+    // draws into, so a frame draws only what changed since the one before.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn draw_kept(&mut self, view: &wgpu::TextureView) -> Result<bool, GuestViewError> {
+        self.draw_with(|renderer| renderer.render_kept_texture(view))
+    }
+
+    fn draw_with(
+        &mut self,
+        render: impl FnOnce(
+            &mut WgpuRenderer,
+        ) -> Result<
+            cranpose_render_wgpu::PresentOutcome,
+            cranpose_render_wgpu::WgpuRendererError,
+        >,
+    ) -> Result<bool, GuestViewError> {
         if !self.update() {
             return Ok(false);
         }
-        let (width, height) = self.size;
-        let outcome = self
-            .shell
-            .renderer()
-            .render(texture, view, width, height)
+        let outcome = render(self.shell.renderer())
             .map_err(|error| GuestViewError::Render(format!("{error:?}")))?;
         let drew = outcome == cranpose_render_wgpu::PresentOutcome::Presented;
         if drew || outcome == cranpose_render_wgpu::PresentOutcome::Unchanged {

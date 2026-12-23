@@ -3,6 +3,8 @@
 
 /// Source-over blending of straight-alpha byte pixels.
 pub mod byte_blend;
+#[cfg(feature = "color-glyphs")]
+mod color_glyph;
 /// Debug switches read from environment variables, with programmatic overrides.
 pub mod dev_overlay;
 mod left_nodes;

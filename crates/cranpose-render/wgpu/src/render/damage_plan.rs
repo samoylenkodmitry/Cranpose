@@ -101,14 +101,19 @@ impl PresentDamage {
                 let damage =
                     self.swapchain
                         .presented_damage(frame, &self.frame_damages, &mut self.pool);
-                if !(self.swapchain.holds_none(image) && self.swapchain.may_hand_out_unknown()) {
+                // A texture drawn into frame after frame is the only image:
+                // no other one ever needs a copy of the frame.
+                let alone = image.images == 1;
+                if alone
+                    || !(self.swapchain.holds_none(image) && self.swapchain.may_hand_out_unknown())
+                {
                     let over = self.swapchain.changed_since(
                         image,
                         frame,
                         &self.frame_damages,
                         &mut self.pool,
                     );
-                    if !catches_up(&over, frame) {
+                    if alone || !catches_up(&over, frame) {
                         return Some(
                             FrameDamagePlan::new(damage, Keeper::Image(image), held)
                                 .over(over, &mut self.pool),

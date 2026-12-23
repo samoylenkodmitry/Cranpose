@@ -34,6 +34,9 @@ use text::{draw_text, is_static_text, rasterize_text_part, text_raster_rect};
 
 /// Glyph masks a renderer keeps between frames.
 const GLYPH_MASKS: usize = 256;
+// The coverage bytes they hold. All 256 masks of 14 to 16 dp text take 140 KB
+// at a density of 3; of a title at 171 pixels they would take 2.1 MB.
+const GLYPH_MASK_BYTES: usize = 512 * 1024;
 
 /// What drawing text needs: the fonts the app's text lays out with, and the
 /// masks of the glyphs drawn before, so a text that changes rasterizes only
@@ -47,9 +50,10 @@ impl TextRaster {
     pub(crate) fn new(fonts: TextFonts) -> Self {
         Self {
             fonts,
-            glyphs: std::cell::RefCell::new(GlyphMaskCache::with_capacity_at_least_one(
-                GLYPH_MASKS,
-            )),
+            glyphs: std::cell::RefCell::new(
+                GlyphMaskCache::with_capacity_at_least_one(GLYPH_MASKS)
+                    .with_most_bytes(GLYPH_MASK_BYTES),
+            ),
         }
     }
 }

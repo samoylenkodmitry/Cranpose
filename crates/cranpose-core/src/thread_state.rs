@@ -179,9 +179,9 @@ pub(crate) struct RuntimeThreadState {
     pub(crate) bridges: RefCell<FixedHashMap<u64, Rc<dyn Any>>>,
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub(crate) worker_pool: RefCell<crate::worker_pool::Pool>,
-    /// Notes what the calculations of computed states read; made at the
-    /// first such read.
-    pub(crate) computed_observer:
+    /// Notes what the calculations of computed states and of derived states
+    /// outside a composition scope read; made at the first such read.
+    pub(crate) calculation_observer:
         RefCell<Option<crate::snapshot_state_observer::SnapshotStateObserver>>,
     #[cfg(any(test, debug_assertions))]
     pub(crate) location_keys: RefCell<FixedHashMap<Key, crate::LocationKeyDebugInfo>>,
@@ -225,7 +225,7 @@ impl RuntimeThreadState {
             bridges: RefCell::new(fixed_hash_map()),
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             worker_pool: RefCell::new(crate::worker_pool::Pool::new()),
-            computed_observer: RefCell::new(None),
+            calculation_observer: RefCell::new(None),
             #[cfg(any(test, debug_assertions))]
             location_keys: RefCell::new(fixed_hash_map()),
             #[cfg(debug_assertions)]
@@ -269,7 +269,7 @@ impl RuntimeThreadState {
             bridges,
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             worker_pool,
-            computed_observer,
+            calculation_observer,
             #[cfg(any(test, debug_assertions))]
             location_keys,
             #[cfg(debug_assertions)]
@@ -305,7 +305,7 @@ impl RuntimeThreadState {
         swap_values(bridges, &other.bridges);
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         swap_values(worker_pool, &other.worker_pool);
-        swap_values(computed_observer, &other.computed_observer);
+        swap_values(calculation_observer, &other.calculation_observer);
         #[cfg(any(test, debug_assertions))]
         swap_values(location_keys, &other.location_keys);
         #[cfg(debug_assertions)]

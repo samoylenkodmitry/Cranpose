@@ -625,7 +625,7 @@ fn an_inner_shadow_is_what_the_blurred_cutout_leaves_of_its_box() {
         // A pixel that the box's edge cuts takes its share by the distance to
         // the edge, which 16 points do not measure.
         let (worst, at) = (0..size * size)
-            .filter(|&at| held[at] == 0.0 || held[at] == 1.0)
+            .filter(|&at| held[at].fract() == 0.0)
             .map(|at| {
                 let pixel = rect((at % size) as f32, (at / size) as f32, 1.0, 1.0);
                 worst_deviation(&frame, &alpha, pixel)
