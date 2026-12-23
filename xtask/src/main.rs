@@ -18,7 +18,7 @@ use regex::{Captures, Regex};
 
 use crate::{
     duplicate_debt::{DuplicateDebt, ALL_FEATURES_EXTRA_DUPLICATE_DEBT, WORKSPACE_DUPLICATE_DEBT},
-    forked_crates::{published_release_crates, FORKED_CRATES},
+    forked_crates::{check_fork_requirements, published_release_crates, FORKED_CRATES},
 };
 
 fn main() -> ExitCode {
@@ -2068,15 +2068,8 @@ fn check_published_lock(
     Ok(())
 }
 
-/// `just versions`: workspace, lockfile and `apps/isolated-demo` must all
-/// agree on the same cranpose package version.
-///
-/// Ported from the former `scripts/check_cranpose_versions.py` -- Python's
-/// `tomllib` is 3.11+, so the same commit passed or failed this gate
-/// depending on which `python3` happened to be first on a runner's PATH.
-/// Rust and `toml` (already a build dependency of this workspace) are on
-/// every runner that can build the crate at all, so this check can no longer
-/// depend on ambient interpreter state.
+// `just versions`: workspace, lockfile and `apps/isolated-demo` agree on one
+// cranpose package version, and each requirement on a fork is exact.
 fn check_versions() -> Result<(), String> {
     let root = workspace_root()?;
     check_versions_at(&root)
@@ -2110,6 +2103,7 @@ fn check_versions_at(root: &Path) -> Result<(), String> {
         &mut failures,
     )?;
     check_member_manifest_versions(root, &mut failures);
+    check_fork_requirements(root, &root_manifest, &mut failures)?;
     check_isolated_demo_manifest_versions(root, &workspace_version, &mut failures)?;
     check_published_lock(
         &root.join("apps/isolated-demo/Cargo.lock"),

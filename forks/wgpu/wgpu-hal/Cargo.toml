@@ -218,7 +218,7 @@ version = "0.4.29"
 [dependencies.naga]
 package = "cranpose-naga"
 path = "../naga"
-version = "31.0.1"
+version = "=31.0.1"
 default-features = false
 
 [dependencies.naga-types]
@@ -253,7 +253,7 @@ default-features = false
 [dependencies.wgpu-naga-bridge]
 package = "cranpose-wgpu-naga-bridge"
 path = "../wgpu-naga-bridge"
-version = "31.0.1"
+version = "=31.0.1"
 
 [dependencies.wgpu-sync]
 version = "31.0.0"
@@ -274,7 +274,7 @@ version = "0.34.0"
 [dev-dependencies.naga]
 package = "cranpose-naga"
 path = "../naga"
-version = "31.0.1"
+version = "=31.0.1"
 features = [
     "wgsl-in",
     "termcolor",
