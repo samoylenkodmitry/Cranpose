@@ -19,6 +19,10 @@ pub enum UiString {
     PreviousMonth,
     /// Shows the month after in a date picker.
     NextMonth,
+    /// Names the month wheel of a date picker.
+    Month,
+    /// Names the year wheel of a date picker.
+    Year,
     /// Names the hour wheel of a time picker.
     Hour,
     /// Names the minute wheel of a time picker.
@@ -49,6 +53,8 @@ impl UiString {
                 "Search",
                 "Previous month",
                 "Next month",
+                "Month",
+                "Year",
                 "Hour",
                 "Minute",
                 "Increment",
@@ -64,7 +70,7 @@ static SOURCE: crate::localization::SourceCatalog =
     crate::localization::SourceCatalog::new("en", include_str!("../locales/en/cranpose-ui.ftl"));
 
 #[cfg(feature = "localization")]
-static MESSAGES: [crate::localization::Message; 13] = {
+static MESSAGES: [crate::localization::Message; 15] = {
     use crate::localization::Message;
     [
         Message::new("cranpose-ui", "copy", &SOURCE),
@@ -76,6 +82,8 @@ static MESSAGES: [crate::localization::Message; 13] = {
         Message::new("cranpose-ui", "search", &SOURCE),
         Message::new("cranpose-ui", "previous-month", &SOURCE),
         Message::new("cranpose-ui", "next-month", &SOURCE),
+        Message::new("cranpose-ui", "month", &SOURCE),
+        Message::new("cranpose-ui", "year", &SOURCE),
         Message::new("cranpose-ui", "hour", &SOURCE),
         Message::new("cranpose-ui", "minute", &SOURCE),
         Message::new("cranpose-ui", "increment", &SOURCE),

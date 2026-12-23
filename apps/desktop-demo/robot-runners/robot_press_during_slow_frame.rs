@@ -13,7 +13,8 @@ use cranpose_ui::{Modifier, Point};
 
 use crate::{
     drag_pad::{
-        DragPad, SLOW_FRAME, drag_events, forget_events, hold_the_frame_if_asked, slow_next_frame,
+        DragPad, SLOW_FRAME, drag_events, drag_steps, forget_events, hold_the_frame_if_asked,
+        slow_next_frame,
     },
     robot_exit, robot_launch,
     text_showcase_external_helpers::{
@@ -61,11 +62,7 @@ fn check(robot: &Robot, name: &str, hook: &str, window: impl FnOnce() -> String)
     thread::sleep(Duration::from_millis(300));
 
     let seen = drag_events();
-    let ends: Vec<_> = seen
-        .iter()
-        .filter(|(_, kind, _)| *kind != PointerEventKind::Move)
-        .copied()
-        .collect();
+    let ends = drag_steps();
     println!("{name}: {seen:?}");
     if ends
         != [

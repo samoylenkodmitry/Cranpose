@@ -10,7 +10,7 @@ use cranpose_foundation::PointerEventKind;
 use cranpose_ui::{Modifier, Point};
 
 use crate::{
-    drag_pad::{DragPad, drag_events, forget_events},
+    drag_pad::{DragPad, drag_steps, forget_events},
     robot_exit, robot_launch,
     system_pointer::SystemPointer,
 };
@@ -20,14 +20,6 @@ const NEW: &str = "Drag New Window";
 
 const PRESSED_AT: Point = Point { x: 40.0, y: 40.0 };
 const RELEASED_AT: Point = Point { x: 160.0, y: 120.0 };
-
-// The kinds of events of the drag so far, without its moves.
-fn steps() -> Vec<(&'static str, PointerEventKind, Point)> {
-    drag_events()
-        .into_iter()
-        .filter(|(_, kind, _)| *kind != PointerEventKind::Move)
-        .collect()
-}
 
 fn press(robot: &Robot, pointer: &mut SystemPointer) {
     forget_events();
@@ -53,7 +45,7 @@ fn drive(robot: Robot) {
     pointer.move_to(&robot, RELEASED_AT.x, RELEASED_AT.y);
     pointer.release(&robot);
     thread::sleep(Duration::from_millis(300));
-    let seen = steps();
+    let seen = drag_steps();
     println!("a window took the focus: {seen:?}");
     if seen
         != [
@@ -70,7 +62,7 @@ fn drive(robot: Robot) {
         pointer.give_to_another_program();
         pointer.release(&robot);
         thread::sleep(Duration::from_millis(1000));
-        let ends: Vec<_> = steps().into_iter().map(|(_, kind, _)| kind).collect();
+        let ends: Vec<_> = drag_steps().into_iter().map(|(_, kind, _)| kind).collect();
         println!("another program took the pointer: {ends:?}");
         if !matches!(
             ends[..],
