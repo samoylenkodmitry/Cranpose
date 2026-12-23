@@ -11,29 +11,23 @@ use crate::scene_store::SceneStore;
 #[derive(Default)]
 pub(crate) struct DirtyOrder(Vec<Place>);
 
-// A dirty node, the row of the record that holds its outermost record, and
-// how many records hold that one.
+// A dirty node and its place in the order: how many records hold its
+// outermost record in the upper half of `above`, and the row of the one that
+// holds it directly in the lower.
 #[derive(Clone, Copy)]
 struct Place {
     node: NodeId,
-    parent: u32,
-    depth: u32,
+    above: u64,
 }
 
 impl Place {
     fn unknown(node: NodeId) -> Self {
-        Self {
-            node,
-            parent: 0,
-            depth: 0,
-        }
+        Self { node, above: 0 }
     }
 
-    // The order of the places by depth, parent and node, as one number: a
-    // sort compares it without a branch for each part.
+    // One number, which a sort compares without a branch for each part.
     fn key(&self) -> u128 {
-        let parent = u64::from(self.depth) << 32 | u64::from(self.parent);
-        u128::from(parent) << 64 | self.node.0 as u128
+        u128::from(self.above) << 64 | self.node.0 as u128
     }
 }
 
@@ -71,8 +65,7 @@ impl DirtyOrder {
             let Some(parent) = parent_of(place.node) else {
                 return false;
             };
-            place.parent = parent.index() as u32;
-            place.depth = depths.of(store, parent);
+            place.above = u64::from(depths.of(store, parent)) << 32 | parent.index() as u64;
             true
         });
         self.0.sort_unstable_by_key(Place::key);
