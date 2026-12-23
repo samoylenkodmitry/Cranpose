@@ -135,9 +135,8 @@ pub(crate) fn draw_warm_frame(
     returns: &mut RenderReturns,
 ) -> Result<(), String> {
     let texture = warm_image(&renderer.device, &config, image);
-    let format = renderer.surface_format().remove_srgb_suffix();
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
-        format: Some(format),
+        format: Some(renderer.surface_format().remove_srgb_suffix()),
         ..Default::default()
     });
     let surface_epoch = packet.surface_epoch;
@@ -147,7 +146,7 @@ pub(crate) fn draw_warm_frame(
         packet,
         surface_epoch,
         returns,
-        FrameOutput::display(texture, (&view, format), ImageContent::Untracked),
+        FrameOutput::display(texture, &view, ImageContent::Untracked),
     )
 }
 

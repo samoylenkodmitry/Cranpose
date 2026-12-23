@@ -160,27 +160,28 @@ pub fn presentable_root_usages(supported: wgpu::TextureUsages) -> wgpu::TextureU
 // is the conversion, it can be copied as the page is, and it can be sampled
 // when the frame `reads_page` through a backdrop.
 fn surface_is_direct_root(
-    (texture, view_format): (&wgpu::Texture, wgpu::TextureFormat),
+    view: &wgpu::TextureView,
     composition_format: wgpu::TextureFormat,
     viewport: (u32, u32),
     reads_page: bool,
 ) -> bool {
-    let usage = texture.usage();
-    copy_is_conversion((texture, view_format), composition_format, viewport)
+    let usage = view.texture().usage();
+    copy_is_conversion(view, composition_format, viewport)
         && usage.contains(DIRECT_SURFACE_ROOT_USAGES)
         && (!reads_page || usage.contains(wgpu::TextureUsages::TEXTURE_BINDING))
 }
 
-// Whether a copy of the composition target into the presentable image, which
+// Whether a copy of the composition target into the image behind `view`, which
 // is the viewport's size, gives the bytes of the 8-bit output conversion: the
 // conversion is an identity through a view of the composition format, while an
 // sRGB view encodes what is written through it.
 fn copy_is_conversion(
-    (texture, view_format): (&wgpu::Texture, wgpu::TextureFormat),
+    view: &wgpu::TextureView,
     composition_format: wgpu::TextureFormat,
     viewport: (u32, u32),
 ) -> bool {
-    view_format == composition_format
+    let texture = view.texture();
+    view.format() == composition_format
         && texture.usage().contains(wgpu::TextureUsages::COPY_DST)
         && (texture.width(), texture.height()) == viewport
 }
@@ -206,10 +207,10 @@ impl GpuRenderer {
                 .swapchain
                 .begin(surface_epoch, &mut self.damage.pool);
         }
-        if let (OutputMode::Display, Some(view), Some((texture, view_format))) =
+        if let (OutputMode::Display, Some(view), Some(texture)) =
             (output.mode, output.view, output.texture)
             && surface_is_direct_root(
-                (texture, view_format),
+                view,
                 self.pipelines.composition_format,
                 viewport,
                 packet.reads_page(),
@@ -242,16 +243,12 @@ impl GpuRenderer {
     // the image it hands in as soon as the draw returns and may never draw
     // again, so its frame is converted at any rate.
     fn pick_into_image(&self, output: FrameOutput<'_>, viewport: (u32, u32)) -> IntoImage {
-        let (OutputMode::Display, Some(view), Some((texture, view_format))) =
+        let (OutputMode::Display, Some(view), Some(texture)) =
             (output.mode, output.view, output.texture)
         else {
             return IntoImage::Converted;
         };
-        let takes_copy = copy_is_conversion(
-            (texture, view_format),
-            self.pipelines.composition_format,
-            viewport,
-        );
+        let takes_copy = copy_is_conversion(view, self.pipelines.composition_format, viewport);
         let owed_now = output.image == ImageContent::Untracked && !takes_copy;
         if owed_now
             || self
