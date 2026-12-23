@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Counts that written rules keep low, checked so they only go down.
 
-    source_budgets.py            # fail when a count differs from its budget
+    source_budgets.py            # fail when a count is over its budget
     source_budgets.py --lower    # also write the counts that fell below their budget
 
 Each budget in source_budgets.toml is today's count of something a rule
-forbids. A count above its budget fails and names what grew; a count below
-it fails until the budget comes down in the same commit, so the saving stays.
+forbids. A count above its budget fails and names what grew. A count below it
+passes with a note: a budget that every cleanup had to lower was a conflict
+between most pull requests. The release runbook lowers the budgets.
 
 - file_lines: a Rust source file outside tests has at most `limit` lines.
   The files over it are listed with their length, which only goes down.
@@ -157,8 +158,7 @@ def report_rule_sites(matches: list[dict], budgets: dict[str, int], counts: dict
             print(f"    {match['file']}:{match['range']['start']['line'] + 1}", file=sys.stderr)
 
 
-def compare(measured: dict[str, int], budgets: dict[str, int], failures: list[str]) -> bool:
-    lowered = False
+def compare(measured: dict[str, int], budgets: dict[str, int], failures: list[str], fell: list[str]) -> None:
     for name in sorted(set(measured) | set(budgets)):
         count = measured.get(name, 0)
         if name not in budgets:
@@ -168,10 +168,8 @@ def compare(measured: dict[str, int], budgets: dict[str, int], failures: list[st
         if count > budget:
             failures.append(f"{name}: {count}, over the budget of {budget}")
         elif count < budget:
-            lowered = True
             budgets[name] = count
-            failures.append(f"{name}: {count}, under the budget of {budget}")
-    return lowered
+            fell.append(f"{name}: {count}, under the budget of {budget}")
 
 
 def write_budgets(config: dict) -> None:
@@ -193,7 +191,8 @@ def main(argv: list[str]) -> int:
     config = tomllib.loads(BUDGET_FILE.read_text())
     counts, lengths, sites = measure()
     failures: list[str] = []
-    lowered = compare(counts, config["counts"], failures)
+    fell: list[str] = []
+    compare(counts, config["counts"], failures, fell)
     for name, found in sites.items():
         if len(found) > config["counts"].get(name, 0):
             print(f"source-budgets: {name}:", *found[:20], sep="\n    ", file=sys.stderr)
@@ -201,7 +200,7 @@ def main(argv: list[str]) -> int:
         matches = ast_grep_matches()
         rule_counts = dict(collections.Counter(match["ruleId"] for match in matches))
         report_rule_sites(matches, config["ast_grep"], rule_counts)
-        lowered |= compare(rule_counts, config["ast_grep"], failures)
+        compare(rule_counts, config["ast_grep"], failures, fell)
 
     limit = config["file_lines"]["limit"]
     over = config["file_lines"]["over"]
@@ -211,25 +210,22 @@ def main(argv: list[str]) -> int:
             reason = "grew past its listed length" if path in over else f"is over {limit} lines"
             failures.append(f"{path}: {length} lines, {reason} ({allowed}); split it first")
         elif path in over and length < allowed:
-            lowered = True
             if length > limit:
                 over[path] = length
             else:
                 del over[path]
-            failures.append(f"{path}: {length} lines, under its listed length of {allowed}")
+            fell.append(f"{path}: {length} lines, under its listed length of {allowed}")
     for path in [path for path in over if path not in lengths]:
-        lowered = True
         del over[path]
-        failures.append(f"{path}: listed but gone")
+        fell.append(f"{path}: listed but gone")
 
-    if lower and lowered:
+    if lower and fell:
         write_budgets(config)
         print(f"source-budgets: lowered budgets in {BUDGET_FILE.relative_to(ROOT)}")
-        failures = [failure for failure in failures if "under" not in failure and "gone" not in failure]
+    elif fell:
+        print(*(f"source-budgets: {note}" for note in fell), sep="\n")
     for failure in failures:
         print(f"source-budgets: {failure}", file=sys.stderr)
-    if failures and not lower:
-        print("source-budgets: `just source-budgets-lower` writes the counts that fell", file=sys.stderr)
     if not failures:
         summary = ", ".join(f"{name} {count}" for name, count in counts.items())
         print(f"source-budgets: within budget ({summary}; {len(over)} files over {limit} lines)")

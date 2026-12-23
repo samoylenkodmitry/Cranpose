@@ -321,7 +321,9 @@ def main():
     if args.null and args.null not in names[1:]:
         sys.exit(f"the null leg {args.null} is not among the revisions after the base")
     tree = worktree(args.board)
-    run_folder = tempfile.TemporaryDirectory(prefix="run-", dir=tree / "target/esp32-ab")
+    runs = tree / "target/esp32-ab"
+    runs.mkdir(parents=True, exist_ok=True)
+    run_folder = tempfile.TemporaryDirectory(prefix="run-", dir=runs)
     run_dir = pathlib.Path(run_folder.name)
     builds = {commit: build(tree, args.board, commit, args.placements, not args.no_hot_code, run_dir)
               for commit in dict.fromkeys(commits)}

@@ -7,8 +7,9 @@ use cranpose_ui_graphics::Color;
 use cranpose_ui_layout::Alignment;
 
 use crate::material::{
-    Glass, GlassDynamics, GlassFaceResponse, GlassFaceTone, GlassKeyFill, GlassRefraction,
-    GlassShadow, GlassSpecularHighlight, LiquidModifierExt, LiquidShape, foreground_is_dark,
+    Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone, GlassKeyFill,
+    GlassRefraction, GlassShadow, GlassSpecularHighlight, LiquidModifierExt, LiquidShape,
+    foreground_is_dark,
 };
 
 pub(crate) fn surface_material(foreground: Color) -> Glass {
@@ -77,6 +78,57 @@ pub(crate) fn menu_material(foreground: Color, radius: f32) -> Glass {
             0.0,
         ))
         .no_clip()
+}
+
+// The glass of a floating sheet with corners of `radius`, fitted to the medium
+// sheet of iOS 27 over the dimmed screen. The pane mixes the backdrop blurred
+// by a sigma of 6 points with one blurred by 28. A black line stands around
+// it, faint at the top and the bottom, where a light lies inside the edge.
+pub(crate) fn sheet_material(foreground: Color, radius: f32) -> Glass {
+    let dark = !foreground_is_dark(foreground);
+    let mut glass = surface_material(foreground)
+        .tint_amount(
+            crate::appearance::GlassTintAmount::from_percent(50.0).expect("valid glass fill"),
+        )
+        .pane_blur_radius(56.0)
+        .pane_image_blur_radius(12.0)
+        .highlight(0.0)
+        .face_tone(GlassFaceTone {
+            black: if dark { 0.125 } else { 0.531 },
+            white: if dark { 0.910 } else { 0.998 },
+            saturation: if dark { 1.18 } else { 1.02 },
+            max_luminance: 1.0,
+        })
+        .shape(LiquidShape::RoundedRect(radius))
+        .shadow_style(GlassShadow::new(
+            Color::BLACK.with_alpha(if dark { 0.16 } else { 0.11 }),
+            26.0,
+            8.0,
+            0.0,
+        ))
+        .no_clip();
+    glass.face_response = None;
+    glass.contour_highlight = Some(GlassContourHighlight {
+        height_dp: 1.42 / 3.0,
+        offset_dp: -1.42 / 3.0,
+        amount: if dark { 0.75 } else { 0.64 },
+        color_bias: if dark { -0.88 } else { -0.47 },
+        angle_radians: std::f32::consts::FRAC_PI_2,
+        spread_radians: std::f32::consts::FRAC_PI_2,
+    });
+    glass.specular_highlight = Some(GlassSpecularHighlight {
+        height_dp: 2.5 / 3.0,
+        angle_radians: std::f32::consts::FRAC_PI_2,
+        spread_radians: 80.0_f32.to_radians(),
+        curvature: 0.75,
+        diffuse_amount: 0.44,
+        diffuse_height_dp: 11.3,
+        diffuse_spread_radians: 52.0_f32.to_radians(),
+        saturation: 1.1765,
+        luma_gain: 0.908,
+        color_bias: 0.176,
+    });
+    glass
 }
 
 pub(crate) fn card_surface_material(foreground: Color) -> Glass {

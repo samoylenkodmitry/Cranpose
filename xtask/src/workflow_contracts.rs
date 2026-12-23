@@ -31,7 +31,7 @@ const PULL_REQUEST_RECIPES: [&str; 8] = [
     "clippy-wasm",
     "web",
 ];
-const HEAVY_AND_NIGHTLY_RECIPES: [&str; 11] = [
+const HEAVY_AND_NIGHTLY_RECIPES: [&str; 13] = [
     "test",
     "test-forks",
     "clippy",
@@ -43,8 +43,9 @@ const HEAVY_AND_NIGHTLY_RECIPES: [&str; 11] = [
     "test-localization",
     "test-features-ui",
     "test-features-platform",
+    "budgets",
+    "android",
 ];
-const HEAVY_ONLY_RECIPES: [&str; 2] = ["budgets", "android"];
 
 type Check = fn(&Workflows, &Path, &mut Vec<String>) -> Result<(), String>;
 
@@ -261,6 +262,7 @@ fn overlapping_runs(
     for script in [
         "scripts/ci/cancel_young_main_runs.sh",
         "scripts/ci/cancel_pr_runs.sh --repo \"$GITHUB_REPOSITORY\" --closed",
+        "scripts/ci/start_heavy_if_due.sh",
     ] {
         let runs_it = superseded
             .jobs()
@@ -666,7 +668,7 @@ fn merge_board(
     let heavy = workflows.named("heavy-selfhosted.yml")?;
     let nightly = workflows.named("nightly.yml")?;
     check_pr_lane_leaves_macs(pull_request, problems);
-    check_heavy_opt_in(heavy, nightly, problems)?;
+    check_heavy_opt_in(heavy, problems);
     check_lane_recipes(pull_request, heavy, nightly, problems);
     Ok(())
 }
@@ -684,11 +686,7 @@ fn check_pr_lane_leaves_macs(pull_request: &Workflow, problems: &mut Vec<String>
     }
 }
 
-fn check_heavy_opt_in(
-    heavy: &Workflow,
-    nightly: &Workflow,
-    problems: &mut Vec<String>,
-) -> Result<(), String> {
+fn check_heavy_opt_in(heavy: &Workflow, problems: &mut Vec<String>) {
     for (name, job) in heavy.jobs() {
         let guard = job["if"].as_str().unwrap_or_default();
         if guard != NOT_ON_PULL_REQUESTS && guard != OPT_IN_PULL_REQUEST {
@@ -697,15 +695,6 @@ fn check_heavy_opt_in(
             ));
         }
     }
-    for job in ["architecture-budget", "android-apk"] {
-        heavy.job(job)?;
-        if nightly.job(job).is_ok() {
-            problems.push(format!(
-                "nightly.yml runs {job}, which the merge board already runs"
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn check_lane_recipes(
@@ -732,16 +721,9 @@ fn check_lane_recipes(
             problems.push(format!("nightly.yml no longer runs `just {recipe}`"));
         }
     }
-    for recipe in HEAVY_ONLY_RECIPES {
-        if !heavy.runs_recipe(&[recipe]) {
-            problems.push(format!(
-                "heavy-selfhosted.yml no longer runs `just {recipe}`"
-            ));
-        }
-    }
 }
 
-// Every push to main runs the parallel robot class; the nightly runs the
+// The heavy lane runs the parallel robot class; the nightly runs the
 // measuring half alone, one example at a time on an emptied machine.
 fn robot_suite_split(
     workflows: &Workflows,
