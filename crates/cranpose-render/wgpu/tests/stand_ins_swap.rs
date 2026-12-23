@@ -121,7 +121,7 @@ fn wait_for_the_other_builds(shapes: &CompileHoldGuard) {
             "builds in flight and held shape builds: {:?}",
             left()
         );
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::yield_now();
     }
 }
 
