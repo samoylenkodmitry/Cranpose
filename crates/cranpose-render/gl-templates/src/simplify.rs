@@ -57,7 +57,6 @@ fn simplify_function(lines: &mut Vec<String>) {
     loop {
         let mut changed = rewrite_short_circuit_blocks(lines);
         changed |= inline_single_use_locals(lines);
-        changed |= inline_adjacent_bool_temps(lines);
         if !changed {
             break;
         }
@@ -69,9 +68,9 @@ fn rewrite_short_circuit_blocks(lines: &mut Vec<String>) -> bool {
     let mut out = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
-        if let Some((rewritten, consumed)) = match_short_circuit(lines, i) {
+        if let Some(rewritten) = match_short_circuit(lines, i) {
             out.push(rewritten);
-            i += consumed;
+            i += SHORT_CIRCUIT_LINES;
             changed = true;
         } else {
             out.push(lines[i].clone());
@@ -84,12 +83,13 @@ fn rewrite_short_circuit_blocks(lines: &mut Vec<String>) -> bool {
     changed
 }
 
+// `if (a) {`, `local = b;`, `} else {`, `local = false;` and `}`.
+const SHORT_CIRCUIT_LINES: usize = 5;
+
 struct ShortCircuitBranches<'a> {
     local: &'a str,
-    temp_line: Option<(&'a str, &'a str)>,
-    rhs_raw: &'a str,
+    rhs: &'a str,
     fallback: &'a str,
-    consumed: usize,
 }
 
 fn leading_indent(line: &str) -> &str {
@@ -97,7 +97,7 @@ fn leading_indent(line: &str) -> &str {
     line.get(..line.len() - trimmed.len()).unwrap_or("")
 }
 
-fn match_short_circuit(lines: &[String], start: usize) -> Option<(String, usize)> {
+fn match_short_circuit(lines: &[String], start: usize) -> Option<String> {
     let header = lines.get(start)?;
     let indent = leading_indent(header);
     let cond = header.trim().strip_prefix("if (")?.strip_suffix(") {")?;
@@ -105,45 +105,26 @@ fn match_short_circuit(lines: &[String], start: usize) -> Option<(String, usize)
         return None;
     }
     let branches = parse_short_circuit_branches(lines, start)?;
-    let rhs = resolve_branch_rhs(branches.temp_line, branches.rhs_raw)?;
-    let expr = format_short_circuit(cond, &rhs, branches.fallback)?;
-    Some((
-        format!("{indent}{} = ({expr});", branches.local),
-        branches.consumed,
-    ))
+    let expr = format_short_circuit(cond, branches.rhs, branches.fallback)?;
+    Some(format!("{indent}{} = ({expr});", branches.local))
 }
 
 fn parse_short_circuit_branches(
     lines: &[String],
     start: usize,
 ) -> Option<ShortCircuitBranches<'_>> {
-    // Accept either direct assignment or one preceding single-use SSA temp line.
-    let (temp_line, assign_idx) = match parse_temp_decl(lines.get(start + 1)?.trim()) {
-        Some(pair) if count_ident(lines, pair.0) == 2 => (Some(pair), start + 2),
-        _ => (None, start + 1),
-    };
-    let (local, rhs_raw) = parse_local_assign(lines.get(assign_idx)?.trim())?;
-    let has_else = lines.get(assign_idx + 1)?.trim() == "} else {";
-    let has_end = lines.get(assign_idx + 3)?.trim() == "}";
-    if !has_else || !has_end {
+    let (local, rhs) = parse_local_assign(lines.get(start + 1)?.trim())?;
+    let has_else = lines.get(start + 2)?.trim() == "} else {";
+    let has_end = lines.get(start + 4)?.trim() == "}";
+    if !has_else || !has_end || !is_simple_expr(rhs) {
         return None;
     }
-    let (else_local, fallback) = parse_local_assign(lines.get(assign_idx + 2)?.trim())?;
+    let (else_local, fallback) = parse_local_assign(lines.get(start + 3)?.trim())?;
     (else_local == local).then_some(ShortCircuitBranches {
         local,
-        temp_line,
-        rhs_raw,
+        rhs,
         fallback,
-        consumed: assign_idx + 4 - start,
     })
-}
-
-fn resolve_branch_rhs(temp_line: Option<(&str, &str)>, rhs_raw: &str) -> Option<String> {
-    let rhs = match temp_line {
-        Some((name, init)) => replace_single_ident(rhs_raw, name, init)?,
-        None => rhs_raw.to_string(),
-    };
-    is_simple_expr(&rhs).then_some(rhs)
 }
 
 fn format_short_circuit(cond: &str, rhs: &str, fallback: &str) -> Option<String> {
@@ -159,9 +140,9 @@ fn inline_single_use_locals(lines: &mut Vec<String>) -> bool {
     let mut out = Vec::with_capacity(lines.len());
     let mut i = 0;
     while i < lines.len() {
-        if let Some(combined) = try_combine_local_read(lines, i) {
-            drop_locals.push(combined.0);
-            out.push(combined.1);
+        if let Some((local, combined)) = try_combine_local_read(lines, i) {
+            drop_locals.push(local);
+            out.extend(combined);
             i += 2;
         } else {
             out.push(lines[i].clone());
@@ -178,7 +159,10 @@ fn inline_single_use_locals(lines: &mut Vec<String>) -> bool {
     true
 }
 
-fn try_combine_local_read(lines: &[String], index: usize) -> Option<(String, String)> {
+// The operator a local holds goes to the next line where it is all of an operand
+// there. In a larger expression a driver compiles it to other code, so the local
+// stays, declared where it gets the operator.
+fn try_combine_local_read(lines: &[String], index: usize) -> Option<(String, Vec<String>)> {
     let first = lines.get(index)?;
     let second = lines.get(index + 1)?;
     let next = second.trim_start();
@@ -195,72 +179,25 @@ fn try_combine_local_read(lines: &[String], index: usize) -> Option<(String, Str
     {
         return None;
     }
-    let merged = if let Some(rest) = next.strip_prefix("bool ")
-        && let Some((temp, rhs)) = rest.split_once(" = ")
-        && rhs.strip_suffix(';') == Some(local)
-        && is_ssa_temp(temp)
-    {
-        format!("{}bool {temp} = {expr};", leading_indent(second))
-    } else if next.starts_with(&format!("{local} = ")) {
+    if next.starts_with(&format!("{local} = ")) {
         return None;
+    }
+    let combined = if is_whole_operand(second, local) {
+        vec![replace_single_ident(second, local, expr)?]
     } else {
-        replace_single_ident(second, local, expr)?
+        let indent = leading_indent(second);
+        vec![format!("{indent}bool {local} = {expr};"), second.clone()]
     };
-    Some((local.to_string(), merged))
+    Some((local.to_string(), combined))
 }
 
-fn inline_adjacent_bool_temps(lines: &mut Vec<String>) -> bool {
-    let mut changed = false;
-    let mut out = Vec::with_capacity(lines.len());
-    let mut i = 0;
-    while i < lines.len() {
-        if let Some(merged) = try_inline_bool_temp(lines, i) {
-            out.push(merged);
-            i += 2;
-            changed = true;
-        } else {
-            out.push(lines[i].clone());
-            i += 1;
-        }
-    }
-    if changed {
-        *lines = out;
-    }
-    changed
-}
-
-fn try_inline_bool_temp(lines: &[String], index: usize) -> Option<String> {
-    let first = lines.get(index)?;
-    let second = lines.get(index + 1)?;
-    let indent = leading_indent(second);
-    let rest = first.trim().strip_prefix("bool ")?;
-    let (temp, expr) = rest.split_once(" = ")?;
-    let expr = expr.strip_suffix(';')?;
-    if !is_ssa_temp(temp) || count_ident(lines, temp) != 2 {
-        return None;
-    }
-    let next = second.trim();
-    if next
-        .strip_prefix("if (")
-        .and_then(|s| s.strip_suffix(") {"))
-        == Some(temp)
-    {
-        Some(format!("{indent}if ({expr}) {{"))
-    } else if next
-        .strip_prefix("if (!(")
-        .and_then(|s| s.strip_suffix(")) {"))
-        == Some(temp)
-    {
-        Some(format!("{indent}if (!({expr})) {{"))
-    } else if next
-        .strip_prefix("return ")
-        .and_then(|s| s.strip_suffix(';'))
-        == Some(temp)
-    {
-        Some(format!("{indent}return {expr};"))
-    } else {
-        None
-    }
+fn is_whole_operand(line: &str, ident: &str) -> bool {
+    line.split_once(ident).is_some_and(|(before, after)| {
+        ["= ", "return ", "if (", "if (!("]
+            .iter()
+            .any(|head| before.ends_with(head))
+            && matches!(after, ";" | ") {" | ")) {")
+    })
 }
 
 fn parse_local_decl(trimmed: &str) -> Option<&str> {
@@ -290,33 +227,14 @@ fn parse_local_assign(trimmed: &str) -> Option<(&str, &str)> {
     is_local_ident(name).then_some((name, rhs))
 }
 
-fn parse_temp_decl(trimmed: &str) -> Option<(&str, &str)> {
-    let (decl, init) = trimmed.split_once(" = ")?;
-    let init = init.strip_suffix(';')?;
-    let (ty, name) = decl.split_once(' ')?;
-    if !is_ident(ty) || !is_ssa_temp(name) || !is_simple_expr(init) || has_assignment(init) {
-        return None;
-    }
-    Some((name, init))
-}
-
 fn is_local_ident(s: &str) -> bool {
     s == "local"
         || s.strip_prefix("local_")
             .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn is_ssa_temp(s: &str) -> bool {
-    s.strip_prefix("_e")
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
-}
-
 fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn is_ident(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(is_ident_byte)
 }
 
 fn strip_outer_negation(cond: &str) -> Option<&str> {
