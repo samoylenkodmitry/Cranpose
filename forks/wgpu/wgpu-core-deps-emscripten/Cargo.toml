@@ -38,7 +38,7 @@ path = "src/lib.rs"
 [target.'cfg(target_os = "emscripten")'.dependencies.wgpu-hal]
 package = "cranpose-wgpu-hal"
 path = "../wgpu-hal"
-version = "31.0.1"
+version = "=31.0.1"
 default-features = true
 
 [lints.clippy]

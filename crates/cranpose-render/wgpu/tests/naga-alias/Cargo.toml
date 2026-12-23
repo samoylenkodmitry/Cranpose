@@ -15,5 +15,5 @@ workspace = true
 # (forks/README.md). Default features stay off so that a workspace build does
 # not turn on the forks' `ray-tracing` and `hit-objects` for every crate.
 [dependencies]
-naga = { package = "cranpose-naga", version = "31.0.1", default-features = false }
-wgpu = { package = "cranpose-wgpu", version = "31.0.1", default-features = false, features = ["std", "naga-ir"] }
+naga = { package = "cranpose-naga", version = "=31.0.1", default-features = false }
+wgpu = { package = "cranpose-wgpu", version = "=31.0.1", default-features = false, features = ["std", "naga-ir"] }
