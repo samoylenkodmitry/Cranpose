@@ -308,10 +308,10 @@ fn a_slice_holds_its_gradient_s_last_colour_past_the_last_stop() {
                 .into_iter()
                 .enumerate()
                 {
-                    let expected = ((from + (to - from) * t) * 255.0).round() as i32;
-                    let actual = i32::from(pixels[((y * FRAME + x) * 4) as usize + channel]);
+                    let expected = f64::from((from + (to - from) * t) * 255.0).round();
+                    let actual = f64::from(pixels[((y * FRAME + x) * 4) as usize + channel]);
                     assert!(
-                        (actual - expected).abs() <= TOLERANCE,
+                        (actual - expected).abs() <= f64::from(TOLERANCE),
                         "{name}: pixel ({x}, {y}) channel {channel} is {actual}; the gradient \
                          there is {expected}"
                     );
