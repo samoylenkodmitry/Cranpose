@@ -1,4 +1,4 @@
-use cranpose_services::{AccessibilityOptions, isSystemInDarkTheme};
+use cranpose_services::{AccessibilityOptions, SystemBarIcons, isSystemInDarkTheme};
 use cranpose_ui_graphics::Color;
 
 use crate::theme::{LiquidColors, SchemeMode};
@@ -36,6 +36,19 @@ impl Default for LiquidPalette {
 }
 
 impl LiquidPalette {
+    // The system bar icons to show over `colors`, the resolved colors of this
+    // palette. A palette that follows the system leaves them to the system.
+    pub(crate) fn system_bar_icons(&self, colors: &LiquidColors) -> SystemBarIcons {
+        match self {
+            Self::System {
+                scheme: SchemeMode::Auto,
+                ..
+            } => SystemBarIcons::FollowSystem,
+            _ if colors.is_dark => SystemBarIcons::Light,
+            _ => SystemBarIcons::Dark,
+        }
+    }
+
     pub(crate) fn colors(self, options: AccessibilityOptions) -> LiquidColors {
         let colors = match self {
             Self::System { scheme, accent } => {

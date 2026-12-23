@@ -573,7 +573,7 @@ The rest: native's menu glass picks up the lifted tile's blue along its top edge
 
 `LiquidScrollEdgeEffect` draws both styles over the content under it. The soft style blurs through `GradientBlurLevels::SharpAndHalf`, a gradient blur whose renderer blurs only the wide and the half level and whose rows under half the radius blend the sharp content with the half level, as native's do. Its `GradientBlurProfile` holds the start radius over the outer quarter and eases to nothing at the inner edge. In dark a gradient of black follows native's dim. The hard style is a backdrop blur under the measured tint and the one pixel line.
 
-Mean RGB difference against native, x 0–402 by y 0–170 points, without the status bar's clock and icons (the twin's icons stay dark in dark mode, #2059):
+Mean RGB difference against native, x 0–402 by y 0–170 points, without the status bar's clock and icons (the twin's icons stayed dark in dark mode then):
 
 | Variant | Light | Dark |
 | --- | --- | --- |

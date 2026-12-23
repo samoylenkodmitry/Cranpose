@@ -367,7 +367,7 @@ fn native_http_client_builds() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "http-native"))]
 #[test]
 fn certificates_from_der_chain_accepts_valid_roots() {
-    let certificates = certificates_from_der_chain(
+    let certificates = crate::native_http_client::certificates_from_der_chain(
         webpki_root_certs::TLS_SERVER_ROOT_CERTS
             .iter()
             .take(3)
