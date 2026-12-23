@@ -554,32 +554,24 @@ impl Canonical {
         // A text's and a shadow's fields are hashed as numbers. A shape's and
         // an image's `Debug` forms name every field, positions included; an
         // image's pixels are named by the bitmap's id instead of printed.
-        let _ = match self {
-            Self::Text(draw) => {
-                hash_text(&mut hasher.0, draw);
-                Ok(())
-            }
-            Self::Shadow(draw) => {
-                hash_shadow(&mut hasher.0, draw);
-                Ok(())
-            }
-            Self::Shape(draw) => write!(hasher, "shape {draw:?}"),
-            Self::Image(draw) => {
-                write!(
-                    hasher,
-                    "image {} {:?} {:?} {} {:?} {:?} {:?} {:?} {:?}",
-                    draw.image.id(),
-                    draw.rect,
-                    draw.snap_anchor,
-                    draw.alpha,
-                    draw.color_filter,
-                    draw.sampling,
-                    draw.blend_mode,
-                    draw.src_rect,
-                    draw.transform,
-                )
-            }
-        };
+        match self {
+            Self::Text(draw) => hash_text(&mut hasher.0, draw),
+            Self::Shadow(draw) => hash_shadow(&mut hasher.0, draw),
+            Self::Shape(draw) => hasher.print(format_args!("shape {draw:?}")),
+            Self::Image(draw) => hasher.print(format_args!(
+                "image {} {:?} {:?} {} {:?} {:?} {:?} {:?} {:?} {:?}",
+                draw.image.id(),
+                draw.rect,
+                draw.snap_anchor,
+                draw.alpha,
+                draw.color_filter,
+                draw.sampling,
+                draw.blend_mode,
+                draw.src_rect,
+                draw.place,
+                draw.clip,
+            )),
+        }
         hasher.0.finish()
     }
 
@@ -607,9 +599,11 @@ impl Canonical {
             }
         };
         let reach = scene.item_reach(item)?;
+        // The clip that an image on a mesh keeps in its canonical place.
+        let clip = scene.images.first().and_then(|draw| draw.clip);
         let window = clip_rect_to_window(
             reach,
-            None,
+            clip,
             ClipBounds {
                 min_x: i32::MIN / 4,
                 min_y: i32::MIN / 4,
@@ -782,6 +776,13 @@ fn hash_point(hasher: &mut FxHasher, point: Option<Point>) {
 }
 
 struct HashWriter(FxHasher);
+
+impl HashWriter {
+    fn print(&mut self, text: std::fmt::Arguments<'_>) {
+        // The hasher takes every text.
+        self.write_fmt(text).unwrap_or_default();
+    }
+}
 
 impl std::fmt::Write for HashWriter {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
