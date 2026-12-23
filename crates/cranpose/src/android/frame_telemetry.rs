@@ -5,7 +5,10 @@ use std::{
     sync::atomic::{AtomicBool, AtomicI64, Ordering},
 };
 
-use crate::vsync_period::{MAX_VSYNC_PERIOD_NS, MIN_VSYNC_PERIOD_NS};
+use crate::{
+    frame_pacer::DisplayedFrame,
+    vsync_period::{MAX_VSYNC_PERIOD_NS, MIN_VSYNC_PERIOD_NS},
+};
 
 const DEFAULT_WINDOW_FRAMES: usize = 120;
 const PROP_VALUE_MAX: usize = 92;
@@ -299,6 +302,8 @@ pub(crate) enum FramePacing {
     Unreported,
     /// One frame queued behind the shown one.
     Shallow,
+    /// One too, each frame started before its vsync.
+    Early,
     /// Two frames queued.
     Buffered,
     /// As many as the swapchain holds.
@@ -356,7 +361,6 @@ pub(crate) struct AndroidFrameTelemetry {
     /// each, the last bucket counting that many or more.
     queued_behind: [u32; QUEUED_BEHIND_BUCKETS],
     present_margin_us: Vec<i32>,
-    unreported_margins: u32,
     last_present_ns: i64,
     idle_iterations: u32,
     window_start_ns: i64,
@@ -383,7 +387,6 @@ impl AndroidFrameTelemetry {
             present_return_to_display_us: Vec::with_capacity(window_frames),
             queued_behind: [0; QUEUED_BEHIND_BUCKETS],
             present_margin_us: Vec::with_capacity(window_frames),
-            unreported_margins: 0,
             last_present_ns: 0,
             idle_iterations: 0,
             window_start_ns: 0,
@@ -465,8 +468,9 @@ impl AndroidFrameTelemetry {
                 .count()
         };
         log::warn!(
-            "[android-frame]   pacing shallow={} buffered={} unpaced={} unreported={}",
+            "[android-frame]   pacing shallow={} early={} buffered={} unpaced={} unreported={}",
             count(FramePacing::Shallow),
+            count(FramePacing::Early),
             count(FramePacing::Buffered),
             count(FramePacing::Unpaced),
             count(FramePacing::Unreported),
@@ -490,37 +494,28 @@ impl AndroidFrameTelemetry {
             .collect::<Vec<_>>()
             .join(" ");
         log::warn!("[android-frame]   queued_behind {queued_behind}");
-        if !self.present_margin_us.is_empty() || self.unreported_margins > 0 {
+        if !self.present_margin_us.is_empty() {
             self.present_margin_us.sort_unstable();
             let margins = &self.present_margin_us;
             log::warn!(
-                "[android-frame]   present_margin_ms n={} p10={:.2} p50={:.2} p90={:.2} unreported={}",
+                "[android-frame]   present_margin_ms n={} p10={:.2} p50={:.2} p90={:.2}",
                 margins.len(),
                 ms(percentile(margins, 0.10)),
                 ms(percentile(margins, 0.50)),
                 ms(percentile(margins, 0.90)),
-                self.unreported_margins,
             );
         }
     }
 
     /// Records a frame the display showed: how long after its present
     /// returned, how many later frames were queued behind it then, and its
-    /// present margin.
-    pub(crate) fn note_shown(
-        &mut self,
-        present_return_to_display_ns: i64,
-        queued_behind: u32,
-        present_margin_ns: Option<i64>,
-    ) {
+    /// margin.
+    pub(crate) fn note_shown(&mut self, frame: &DisplayedFrame) {
         if self.enabled {
-            match present_margin_ns {
-                Some(margin_ns) => self.present_margin_us.push(us(margin_ns)),
-                None => self.unreported_margins += 1,
-            }
+            self.present_margin_us.push(us(frame.margin_ns));
             self.present_return_to_display_us
-                .push(us(present_return_to_display_ns));
-            let bucket = usize::try_from(queued_behind)
+                .push(us(frame.shown_ns - frame.present.present_returned_ns));
+            let bucket = usize::try_from(frame.present.queued_behind)
                 .map_or(QUEUED_BEHIND_BUCKETS - 1, |depth| {
                     depth.min(QUEUED_BEHIND_BUCKETS - 1)
                 });
@@ -587,7 +582,6 @@ impl AndroidFrameTelemetry {
         self.present_return_to_display_us.clear();
         self.queued_behind = [0; QUEUED_BEHIND_BUCKETS];
         self.present_margin_us.clear();
-        self.unreported_margins = 0;
         self.idle_iterations = 0;
         self.window_start_ns = 0;
     }

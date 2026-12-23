@@ -186,6 +186,7 @@ impl GlassInteriorPipeline {
         Some((pipeline.clone(), inner))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn pipelines(&self) -> impl Iterator<Item = &FixedPipeline> {
         self.pipelines.iter()
     }

@@ -966,7 +966,10 @@ fn assert_records_build_interior_ahead(glass: &Glass, label: &str) {
         built, 0,
         "first-screen records must build {label} and backdrop pipelines ahead"
     );
-    assert_eq!(frame.pixels, expected.pixels);
+    assert_eq!(
+        frame.pixels, expected.pixels,
+        "the second start draws {label} as the first did"
+    );
 }
 
 #[test]
