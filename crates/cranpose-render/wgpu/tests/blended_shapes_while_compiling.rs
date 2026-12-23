@@ -1,10 +1,7 @@
 //! A shape that replaces or erases does so as fallback triangles too, while
 //! its own pipeline compiles.
 
-use cranpose_render_common::{
-    Renderer,
-    graph::{LayerNode, RenderNode},
-};
+use cranpose_render_common::graph::{LayerNode, RenderNode};
 use cranpose_render_wgpu::{CapturedFrame, CompileHoldGuard, RenderStatsSnapshot};
 use cranpose_ui_graphics::{BlendMode, Brush, Color, DrawPrimitive, Rect};
 
