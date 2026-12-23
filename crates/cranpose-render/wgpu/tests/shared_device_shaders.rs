@@ -221,17 +221,21 @@ fn a_dropped_renderer_runs_no_build_of_its_queue() {
     while hold.held_builds() == 0 {
         std::thread::yield_now();
     }
-    let queued = move || background_compiles_in_flight() as u64 > hold.held_builds();
-    assert!(queued(), "builds wait behind those that the threads hold");
+    let queued =
+        |hold: &CompileHoldGuard| background_compiles_in_flight() as u64 > hold.held_builds();
+    assert!(
+        queued(&hold),
+        "builds wait behind those that the threads hold"
+    );
 
     let built_before = pipelines_created_off_frame();
     let begun = std::thread::scope(|scope| {
         let release = scope.spawn(move || {
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            while queued() && std::time::Instant::now() < deadline {
+            while queued(&hold) && std::time::Instant::now() < deadline {
                 std::thread::yield_now();
             }
-            background_compiles_in_flight() as u64
+            hold.held_builds()
         });
         drop(renderer);
         release.join().expect("the hold ends")
