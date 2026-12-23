@@ -214,7 +214,7 @@ fn same_text(old: &TextDraw, new: &TextDraw) -> bool {
         && (Arc::ptr_eq(text, &new.text) || **text == *new.text)
         && *layout == new.layout
         && *ink == new.ink
-        && (Arc::ptr_eq(text_style, &new.text_style) || **text_style == *new.text_style)
+        && *text_style == new.text_style
         && *color == new.color
         && *layer_paint == new.layer_paint
         && scale.to_bits() == new.scale.to_bits()

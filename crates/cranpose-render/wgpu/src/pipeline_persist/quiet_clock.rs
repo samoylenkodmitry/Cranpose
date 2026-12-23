@@ -11,6 +11,7 @@ struct State {
     expired_through: u64,
     persisted_through: u64,
     persisted_count: u64,
+    refused_count: u64,
     released: bool,
 }
 
@@ -69,6 +70,16 @@ impl Inner {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.persisted_through = state.persisted_through.max(revision);
             state.persisted_count += 1;
+        }
+        self.changed.notify_all();
+    }
+
+    // Asks for `revision`'s next try with a new expiry.
+    pub(super) fn note_refused(&self, revision: u64) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.expired_through = revision.saturating_sub(1);
+            state.refused_count += 1;
         }
         self.changed.notify_all();
     }
@@ -150,6 +161,22 @@ impl QuietClock {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner),
                 |state| state.persisted_through < revision,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    /// Waits until a held folder refused `count` writes since this clock was
+    /// installed.
+    pub fn wait_until_refused(&self, count: u64) {
+        let _state = self
+            .inner
+            .changed
+            .wait_while(
+                self.inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+                |state| state.refused_count < count,
             )
             .unwrap_or_else(PoisonError::into_inner);
     }

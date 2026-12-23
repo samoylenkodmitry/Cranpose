@@ -45,7 +45,7 @@ fn a_spans_background_draws_in_a_text_of_a_plain_style() {
                 height: 40.0,
             },
             render_text: std::sync::Arc::clone(text.render_string()),
-            text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+            text_style: cranpose_ui::text::SharedTextStyle::new(TextStyle::from_span_style(style)),
             font_size: 18.0,
             overflow: TextLayoutOptions::default().overflow,
             clip: None,

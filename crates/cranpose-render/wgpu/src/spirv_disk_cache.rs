@@ -3,7 +3,7 @@
 // Compiled only on targets with `vulkan_spirv_cache` (Linux and Android).
 
 use std::{
-    fs::{File, TryLockError},
+    fs::File,
     io::Read,
     path::{Path, PathBuf},
     sync::{
@@ -17,8 +17,7 @@ use web_time::Instant;
 use crate::{
     folded_stage_cache::{StageKey, fnv1a_bytes},
     pipeline_disk_cache::{
-        BUILD_KEY_LEN, PERSIST_LOCK, create_vulkan_spirv_passthrough_module, file_path,
-        write_atomic,
+        BUILD_KEY_LEN, create_vulkan_spirv_passthrough_module, file_path, write_atomic,
     },
     spirv_codegen::{compile_naga_to_spirv, valid_spirv_bytes},
 };
@@ -247,21 +246,6 @@ fn read_file(path: &Path, build_key: [u8; BUILD_KEY_LEN]) -> Option<Stages> {
     stages
 }
 
-// Another process of the app holds the folder of the stage file.
-pub(crate) struct FolderBusy;
-
-// Keeps other processes from the folder's stage file until the lock drops. It
-// never waits for one: the system may have frozen a process that holds it.
-// Where files take no locks, the file is written without one.
-fn lock_folder(folder: &Path) -> std::io::Result<Result<File, FolderBusy>> {
-    std::fs::create_dir_all(folder)?;
-    let folder = File::open(folder)?;
-    match folder.try_lock() {
-        Err(TryLockError::WouldBlock) => Ok(Err(FolderBusy)),
-        Ok(()) | Err(TryLockError::Error(_)) => Ok(Ok(folder)),
-    }
-}
-
 pub(crate) struct SpirvStageCache {
     device: wgpu::Device,
     path: PathBuf,
@@ -344,44 +328,32 @@ impl SpirvStageCache {
         Some(shader)
     }
 
-    // Adds this process's new stages to the file, unless another process
-    // holds the folder: they then wait for the next call.
-    pub(crate) fn persist_if_dirty(&self) -> Result<(), FolderBusy> {
-        if !self.dirty.swap(false, Ordering::AcqRel) {
-            return Ok(());
-        }
-        let persisted = self.persist();
-        if !matches!(persisted, Ok(Ok(()))) {
-            self.dirty.store(true, Ordering::Release);
-        }
-        persisted.unwrap_or_else(|error| {
-            log::warn!("[spirv-cache] write {:?}: {error}", self.path);
-            Ok(())
-        })
+    pub(crate) fn has_new_stages(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
     }
 
-    fn persist(&self) -> std::io::Result<Result<(), FolderBusy>> {
+    // Adds this process's new stages to the file, whose folder the caller
+    // locked.
+    pub(crate) fn persist(&self) {
         let started = Instant::now();
-        let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let _folder = match lock_folder(folder)? {
-            Ok(folder) => folder,
-            Err(busy) => return Ok(Err(busy)),
-        };
+        self.dirty.store(false, Ordering::Release);
         let file = read_file(&self.path, self.build_key).unwrap_or_default();
         let merged = {
             let stages = self.stages.lock().unwrap_or_else(PoisonError::into_inner);
             stages.merged(file)
         };
         let bytes = merged.to_file(self.build_key);
-        write_atomic(&self.path, &bytes)?;
+        if let Err(error) = write_atomic(&self.path, &bytes) {
+            self.dirty.store(true, Ordering::Release);
+            log::warn!("[spirv-cache] write {:?}: {error}", self.path);
+            return;
+        }
         log::info!(
             "[spirv-cache] persisted {} B ({} stages) in {:.1} ms",
             bytes.len(),
             merged.list.len(),
             crate::render::instant_ms(started, Instant::now()),
         );
-        Ok(Ok(()))
     }
 }
 

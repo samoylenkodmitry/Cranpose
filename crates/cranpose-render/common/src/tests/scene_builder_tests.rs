@@ -3110,7 +3110,7 @@ fn rebuilt_text_nodes_share_their_layouts_render_text_and_style() {
         "a rebuild hands over the prepared layout's copy, not a new one"
     );
     assert!(
-        std::sync::Arc::ptr_eq(&before[0].text_style, &after[0].text_style),
+        before[0].text_style.ptr_eq(&after[0].text_style),
         "a rebuild shares the prepared layout's style, not a copy of it"
     );
 }

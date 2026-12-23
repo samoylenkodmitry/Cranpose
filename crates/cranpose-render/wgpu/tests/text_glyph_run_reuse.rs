@@ -290,7 +290,7 @@ fn atlas_and_software_text_paths_draw_same_bytes_at_integer_origin() {
         if let RenderNode::Primitive(entry) = &mut software_node
             && let PrimitiveNode::Text(text) = &mut entry.node
         {
-            text.text_style = std::sync::Arc::new(TextStyle {
+            text.text_style = cranpose_ui::text::SharedTextStyle::new(TextStyle {
                 span_style: SpanStyle {
                     color: Some(Color::WHITE),
                     font_size: TextUnit::Sp(13.0),

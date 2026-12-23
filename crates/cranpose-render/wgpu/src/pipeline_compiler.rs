@@ -74,11 +74,15 @@ pub(crate) fn note_jobs_skipped(count: usize) {
 #[cfg(not(target_arch = "wasm32"))]
 struct FinishInFlight<'a> {
     pool: &'a Pool,
+    built: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for FinishInFlight<'_> {
     fn drop(&mut self) {
+        if !self.built {
+            self.pool.landing.after_lost_build();
+        }
         self.pool.finish_job();
         note_jobs_skipped(1);
     }

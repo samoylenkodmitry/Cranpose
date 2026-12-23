@@ -10,6 +10,7 @@ use std::{
 use web_time::{Duration, Instant};
 
 use crate::{
+    cache_folder::{FileStamp, FolderBusy, FolderLock},
     pipeline_disk_cache::{
         BUILD_KEY_LEN, PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts,
     },
@@ -24,33 +25,8 @@ const PERSIST_QUIET: Duration = Duration::from_millis(500);
 // compiles longer than `PERSIST_QUIET` do not dump the full cache after each job.
 const PERSIST_WARMUP_CHECKPOINT: Duration = Duration::from_secs(4);
 // How often the watcher asks for the folder that another process holds before
-// it waits for the next change. Android may have frozen that process.
+// it writes regardless. Android may have frozen that process.
 const HELD_FOLDER_TRIES: u32 = 8;
-// Tracks same-process writes per cache path so independent devices reload and
-// merge recorded pipeline entries only when another watcher wrote the file.
-static PATH_GENERATIONS: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
-
-fn current_path_generation(path: &Path) -> u64 {
-    let entries = PATH_GENERATIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    entries
-        .iter()
-        .find_map(|(stored, generation)| (stored == path).then_some(*generation))
-        .unwrap_or(0)
-}
-
-fn bump_path_generation(path: &Path) -> u64 {
-    let mut entries = PATH_GENERATIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, generation)) = entries.iter_mut().find(|(stored, _)| stored == path) {
-        *generation += 1;
-        return *generation;
-    }
-    entries.push((path.to_path_buf(), 1));
-    1
-}
 
 fn merge_recorded_entries<T: Clone + PartialEq>(
     base: &[Recorded<T>],
@@ -152,15 +128,14 @@ fn file_matches_parts(path: &Path, parts: &[&[u8]]) -> bool {
 
 fn write_file(job: &mut WatcherJob) {
     let started = Instant::now();
-    let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let disk_generation = current_path_generation(&job.path);
-    if disk_generation != job.path_generation {
+    let found = FileStamp::of(&job.path);
+    if found != job.seen {
         if let Some(disk_records) =
             crate::pipeline_disk_cache::read_records(&job.path, job.build_key)
         {
             job.previous = Arc::new(merge_records(&job.previous, disk_records));
         }
-        job.path_generation = disk_generation;
+        job.seen = found;
     }
     let cache = job.cache.as_ref();
     let path = &job.path;
@@ -220,7 +195,7 @@ fn write_file(job: &mut WatcherJob) {
     }
     match write_atomic_parts(path, &parts) {
         Ok(()) => {
-            job.path_generation = bump_path_generation(path);
+            job.seen = FileStamp::of(path);
             log::info!(
                 "[pipeline-cache] persisted {} B and {} recorded pipelines in {:.1} ms",
                 blob.len(),
@@ -609,35 +584,60 @@ struct WatcherJob {
     written: u64,
     // The recorder's revision the file was last written or found at.
     records_written: Option<u64>,
-    // Same-process write generation of `path` when last loaded or persisted.
-    path_generation: u64,
+    // `path` as `previous` was read from it or as this watcher left it.
+    seen: Option<FileStamp>,
     stopped: Arc<AtomicBool>,
 }
 
+// What a write does while another process holds the folder of the files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldFolder {
+    LeaveIt,
+    WriteAnyway,
+}
+
 impl WatcherJob {
-    // Writes the cache file, unless the driver compiled nothing since its
-    // data was read and the records are as the file keeps them: another
-    // renderer's builds of pipelines the device already holds change neither.
-    // Whether that is all: false while another process holds the folder of the
-    // stage file.
-    fn persist(&mut self) -> bool {
+    // Writes the cache files, unless the driver compiled nothing since its
+    // data was read and the records and the stages are as the files keep them:
+    // another renderer's builds of pipelines the device already holds change
+    // none. Fails while another process holds the folder.
+    fn persist(&mut self, held: HeldFolder) -> Result<(), FolderBusy> {
         #[cfg(vulkan_spirv_cache)]
-        let stages_kept = self
+        let stages = self
             .spirv_cache
-            .as_ref()
-            .is_none_or(|spirv| spirv.persist_if_dirty().is_ok());
+            .as_deref()
+            .filter(|spirv| spirv.has_new_stages());
         #[cfg(not(vulkan_spirv_cache))]
-        let stages_kept = true;
+        let stages: Option<()> = None;
         let records = self.recorder.revision();
         let unsaved = self
             .cache
             .as_ref()
             .is_some_and(wgpu::PipelineCache::has_unsaved_data);
-        if unsaved || self.records_written != Some(records) {
+        let due = unsaved || self.records_written != Some(records);
+        if !due && stages.is_none() {
+            return Ok(());
+        }
+        let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let _folder = match (FolderLock::try_acquire(folder), held) {
+            (Err(busy), HeldFolder::LeaveIt) => return Err(busy),
+            (folder, _) => folder.ok(),
+        };
+        #[cfg(vulkan_spirv_cache)]
+        if let Some(spirv) = stages {
+            spirv.persist();
+        }
+        if due {
             write_file(self);
             self.records_written = Some(records);
         }
-        stages_kept
+        Ok(())
+    }
+
+    fn persist_at_exit(&mut self) {
+        let written = self.persist(HeldFolder::WriteAnyway);
+        debug_assert!(written.is_ok(), "an exit writes though the folder is held");
     }
 }
 
@@ -714,22 +714,32 @@ fn run_watcher(mut job: WatcherJob) {
         quiet: PERSIST_QUIET,
         checkpoint: PERSIST_WARMUP_CHECKPOINT,
     };
-    let mut refusals: u32 = 0;
+    let mut tries: u32 = 0;
     loop {
         match CHANGES.wait_for_quiet(job.written, windows, &job.stopped) {
             Wake::Quiet(revision) => {
-                refusals = if job.persist() { 0 } else { refusals + 1 };
-                if refusals.is_multiple_of(HELD_FOLDER_TRIES) {
+                tries += 1;
+                let held = if tries < HELD_FOLDER_TRIES {
+                    HeldFolder::LeaveIt
+                } else {
+                    HeldFolder::WriteAnyway
+                };
+                let persisted = job.persist(held);
+                if persisted.is_ok() {
+                    tries = 0;
                     job.written = revision;
                 }
                 #[cfg(feature = "test-support")]
                 if let Some(clock) = quiet_clock::active() {
-                    clock.note_persisted(revision);
+                    match persisted {
+                        Ok(()) => clock.note_persisted(revision),
+                        Err(FolderBusy) => clock.note_refused(revision),
+                    }
                 }
             }
             Wake::Stopped(revision) => {
-                if revision != job.written || refusals > 0 {
-                    job.persist();
+                if revision != job.written {
+                    job.persist_at_exit();
                 }
                 return;
             }
@@ -770,7 +780,7 @@ impl Drop for PersistWatcher {
             }
             WatcherState::Dormant(mut job) => {
                 if CHANGES.revision() != job.written {
-                    job.persist();
+                    job.persist_at_exit();
                 }
             }
             WatcherState::Spawning | WatcherState::Done => {}
@@ -781,12 +791,11 @@ impl Drop for PersistWatcher {
 pub(crate) fn spawn_persist_watcher(
     cache: Option<wgpu::PipelineCache>,
     #[cfg(vulkan_spirv_cache)] spirv_cache: Option<Arc<crate::spirv_disk_cache::SpirvStageCache>>,
-    previous: Arc<PipelineRecords>,
+    (previous, seen): (Arc<PipelineRecords>, Option<FileStamp>),
     recorder: PipelineRecorder,
     build_key: [u8; BUILD_KEY_LEN],
 ) -> Option<PersistWatcher> {
     let path = file_path()?;
-    let path_generation = current_path_generation(&path);
     let dormant = CHANGES.register_dormant(WatcherJob {
         cache,
         #[cfg(vulkan_spirv_cache)]
@@ -797,7 +806,7 @@ pub(crate) fn spawn_persist_watcher(
         build_key,
         written: 0,
         records_written: None,
-        path_generation,
+        seen,
         stopped: Arc::new(AtomicBool::new(false)),
     });
     Some(PersistWatcher { dormant })

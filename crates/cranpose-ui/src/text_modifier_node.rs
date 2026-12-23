@@ -13,7 +13,8 @@ use cranpose_foundation::{
 use crate::{
     density::{Density, density_by_id},
     text::{
-        AnnotatedString, RenderString, TextLayoutOptions, TextStyle, layout_cache::CacheAdmission,
+        AnnotatedString, PreparedTextLayout, RenderString, SharedTextStyle, TextLayoutOptions,
+        TextStyle, layout_cache::CacheAdmission,
     },
 };
 
@@ -28,7 +29,7 @@ use crate::{
 /// `compose/foundation/foundation/src/commonMain/kotlin/androidx/compose/foundation/text/modifiers/TextStringSimpleNode.kt`
 pub struct TextModifierNode {
     text: Arc<RenderString>,
-    style: Arc<TextStyle>,
+    style: SharedTextStyle,
     cache: Cell<TextLayoutCache>,
     self_handle: WeakNodeHandle<Self>,
     state: NodeState,
@@ -56,33 +57,19 @@ impl std::fmt::Debug for TextModifierNode {
     }
 }
 
-impl Drop for TextModifierNode {
-    fn drop(&mut self) {
-        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
-            let key = self.table_key();
-            let _: Option<()> = crate::thread_state::try_with(|state| {
-                if let Ok(mut map) = state.rare_text_measured_widths.try_borrow_mut() {
-                    map.remove(&key);
-                }
-            });
-        }
-    }
-}
-
 #[path = "text_modifier_node/cache.rs"]
 mod cache;
 #[path = "text_modifier_node/element.rs"]
 mod element;
 #[path = "text_modifier_node/packed_state.rs"]
 mod packed_state;
-use cache::{TextBounds, TextLayoutCache};
+use cache::{LayoutStamp, TextBounds, TextLayoutCache};
 pub use element::TextModifierElement;
-pub(crate) use element::{RecentTextStyles, shared_text_style, style_render_hash};
+pub(crate) use element::{RecentTextStyles, shared_text_style};
 use packed_state::{
-    DENSITY_ID_RARE, FLAG_CHANGED, FLAG_HAS_MEASURED_BOUNDS, FLAG_MEASURED_WIDTHS_IN_TABLE,
-    FLAG_OVERFLOW_MASK, FLAG_OVERFLOW_SHIFT, MAX_LINES_RARE, MAX_LINES_UNBOUNDED, MIN_LINES_MASK,
-    MIN_LINES_RARE, OVERFLOW_CLIP, OVERFLOW_ELLIPSIS, OVERFLOW_MIDDLE_ELLIPSIS,
-    OVERFLOW_SCALE_DOWN, OVERFLOW_START_ELLIPSIS, OVERFLOW_VISIBLE, RUNTIME_FLAGS_MASK,
+    DENSITY_ID_RARE, FLAG_CHANGED, FLAG_OVERFLOW_MASK, FLAG_OVERFLOW_SHIFT, MAX_LINES_RARE,
+    MAX_LINES_UNBOUNDED, MIN_LINES_MASK, MIN_LINES_RARE, OVERFLOW_CLIP, OVERFLOW_ELLIPSIS,
+    OVERFLOW_MIDDLE_ELLIPSIS, OVERFLOW_SCALE_DOWN, OVERFLOW_START_ELLIPSIS, OVERFLOW_VISIBLE,
     RareTextOptions, SOFT_WRAP_BIT, decode_admission, encode_density_id, encode_source_bits,
     pack_text_state,
 };
@@ -131,17 +118,12 @@ impl TextPreparedLayoutHandle {
         self.borrow_node().options()
     }
 
-    pub(crate) fn measured_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
+    pub(crate) fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
         self.borrow_node().measured_layout()
     }
 }
 
 impl TextModifierNode {
-    #[inline]
-    fn table_key(&self) -> usize {
-        std::ptr::from_ref(self) as usize
-    }
-
     #[inline]
     fn with_cache<R>(&self, read: impl FnOnce(&TextLayoutCache) -> R) -> R {
         let cache = self.cache.take();
@@ -207,86 +189,14 @@ impl TextModifierNode {
 
     #[inline]
     fn equals_annotated(&self, other: &AnnotatedString) -> bool {
-        self.with_cache(|cache| {
-            match cache
-                .rare()
-                .and_then(|rare| rare.annotated_with_handlers.as_ref())
-            {
-                Some(shown) => shown == other,
-                None => {
-                    !other.has_clickable_links()
-                        && (Arc::ptr_eq(&self.text, other.render_string())
-                            || *self.text == **other.render_string())
-                }
+        self.with_cache(|cache| match cache.handled_text() {
+            Some(shown) => shown == other,
+            None => {
+                !other.has_clickable_links()
+                    && (Arc::ptr_eq(&self.text, other.render_string())
+                        || *self.text == **other.render_string())
             }
         })
-    }
-
-    #[inline]
-    fn store_measured_widths_in_table(&self, widths: (f32, f32)) {
-        let key = self.table_key();
-        crate::thread_state::with(|state| {
-            state
-                .rare_text_measured_widths
-                .borrow_mut()
-                .insert(key, widths);
-        });
-        self.set_flag(FLAG_MEASURED_WIDTHS_IN_TABLE);
-    }
-
-    #[inline]
-    fn clear_measured_widths_table(&self) {
-        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
-            let key = self.table_key();
-            crate::thread_state::with(|state| {
-                state.rare_text_measured_widths.borrow_mut().remove(&key);
-            });
-            self.clear_flag(FLAG_MEASURED_WIDTHS_IN_TABLE);
-        }
-    }
-
-    #[inline]
-    fn preserve_inline_measured_widths(&self, cache: &TextLayoutCache) {
-        let flags = self.flags();
-        if (flags & FLAG_HAS_MEASURED_BOUNDS) != 0
-            && (flags & FLAG_MEASURED_WIDTHS_IN_TABLE) == 0
-            && let Some(widths) = cache.inline_measured_widths()
-        {
-            self.store_measured_widths_in_table(widths);
-        }
-    }
-
-    #[inline]
-    fn record_measured_widths_in_cache(&self, cache: &TextLayoutCache, (min_w, max_w): (f32, f32)) {
-        let matches_inline =
-            cache
-                .inline_measured_widths()
-                .is_some_and(|(cached_min, cached_max)| {
-                    cached_min.to_bits() == min_w.to_bits()
-                        && cached_max.to_bits() == max_w.to_bits()
-                });
-        if matches_inline {
-            self.clear_measured_widths_table();
-        } else {
-            self.store_measured_widths_in_table((min_w, max_w));
-        }
-    }
-
-    #[inline]
-    fn measured_widths(&self) -> (f32, f32) {
-        if (self.flags() & FLAG_MEASURED_WIDTHS_IN_TABLE) != 0 {
-            let key = self.table_key();
-            crate::thread_state::with(|state| {
-                state
-                    .rare_text_measured_widths
-                    .borrow()
-                    .get(&key)
-                    .copied()
-                    .unwrap_or((0.0, 0.0))
-            })
-        } else {
-            self.with_cache(|cache| cache.inline_measured_widths().unwrap_or((0.0, 0.0)))
-        }
     }
 
     #[inline]
@@ -366,21 +276,6 @@ impl TextModifierNode {
     }
 
     #[inline]
-    fn has_measured_bounds(&self) -> bool {
-        (self.flags() & FLAG_HAS_MEASURED_BOUNDS) != 0
-    }
-
-    #[inline]
-    fn set_flag(&self, bit: u8) {
-        self.set_flags(self.flags() | bit);
-    }
-
-    #[inline]
-    fn clear_flag(&self, bit: u8) {
-        self.set_flags(self.flags() & !bit);
-    }
-
-    #[inline]
     fn take_changed(&self) -> bool {
         let flags = self.flags();
         if (flags & FLAG_CHANGED) == 0 {
@@ -417,12 +312,12 @@ impl TextModifierNode {
     fn update_source(
         &mut self,
         text: AnnotatedString,
-        style: &Arc<TextStyle>,
+        style: &SharedTextStyle,
         options: TextLayoutOptions,
         density: Density,
     ) {
         let normalized = options.normalized();
-        let shared_style = Arc::ptr_eq(&self.style, style);
+        let shared_style = self.style.ptr_eq(style);
         let same_style = shared_style || *self.style == **style;
         if self.equals_annotated(&text) && same_style && self.options() == normalized {
             if self.density() != density {
@@ -431,7 +326,7 @@ impl TextModifierNode {
             return;
         }
         if !shared_style {
-            self.style = Arc::clone(style);
+            self.style = style.clone();
         }
         self.replace_text(text, normalized, density);
     }
@@ -446,23 +341,15 @@ impl TextModifierNode {
     ) {
         let packed = pack_text_state(text, options, density);
         let replaced = self.annotated_text();
-        self.with_cache(|cache| self.preserve_inline_measured_widths(cache));
         self.text = packed.content;
         self.max_lines = packed.max_lines;
         self.min_lines_and_wrap = packed.min_lines_and_wrap;
-        let runtime = (self.flags() & RUNTIME_FLAGS_MASK) | FLAG_CHANGED;
         let next_flags =
-            runtime | encode_source_bits(CacheAdmission::Changed, packed.overflow_kind);
+            FLAG_CHANGED | encode_source_bits(CacheAdmission::Changed, packed.overflow_kind);
         self.density_and_flags
             .set(u16::from_le_bytes([next_flags, packed.density_id]));
-        let cache = self.cache.get_mut();
-        let retired = crate::render_state::current_app_context().map(|context| {
-            cache.retire_into(replaced, &context);
-        });
-        if retired.is_none() {
-            cache.clear();
-        }
-        cache.replace_rare(packed.rare);
+        self.retire_layouts(replaced);
+        self.cache.get_mut().replace_rare(packed.rare);
     }
 
     fn update_density(&mut self, density: Density) {
@@ -476,7 +363,6 @@ impl TextModifierNode {
         } else if is_rare {
             cache.replace_rare(Some(Box::new(RareTextOptions {
                 scale_down_min_sp: 1.0,
-                measured_max_height: Cell::new(f32::INFINITY),
                 max_lines,
                 min_lines,
                 rare_density: density,
@@ -485,76 +371,43 @@ impl TextModifierNode {
         }
     }
 
-    // The layout in `bounds`, which the cache holds first: the latest one
-    // when it keeps the bounds, else a cached one that takes them, else a
-    // new one.
-    fn prepared(&self, bounds: TextBounds) -> Rc<crate::text::PreparedTextLayout> {
-        let stamp = crate::render_state::text_layout_stamp();
-        let cached = self.with_cache(|cache| {
-            cache
-                .latest_keeps(bounds, stamp)
-                .then(|| Rc::clone(cache.latest_layout()))
-        });
-        if let Some(layout) = cached {
-            return layout;
-        }
-        self.prepare_or_bring_kept(bounds, stamp)
-    }
-
-    // Brings an existing cached layout forward or prepares a new one. Out of
-    // line: most reads hit the inline latest layout.
+    // Lays the text out in `bounds`, whose layout the cache holds first then:
+    // the latest one placed across them when it breaks into the same lines
+    // there, else a new one. Out of line: most asks find a layout held.
     #[inline(never)]
-    fn prepare_or_bring_kept(
-        &self,
-        bounds: TextBounds,
-        stamp: (u64, u32),
-    ) -> Rc<crate::text::PreparedTextLayout> {
-        self.with_cache_mut(|cache| {
-            self.populate_cache(cache, bounds, stamp);
-            Rc::clone(cache.latest_layout())
-        })
-    }
-
-    fn populate_cache(&self, cache: &mut TextLayoutCache, bounds: TextBounds, stamp: (u64, u32)) {
-        if !cache.is_empty() {
-            self.preserve_inline_measured_widths(cache);
-            if cache.bring_kept(bounds, stamp) {
-                return;
-            }
-        }
+    fn lay_out(&self, cache: &mut TextLayoutCache, bounds: TextBounds, now: LayoutStamp) {
         let spare = cache.pop_if_full();
-        let rare = cache.rare();
-        let frame = self.frame_with_rare(bounds, rare);
-        let content = rare
-            .and_then(|rare| rare.annotated_with_handlers.as_ref())
-            .map_or(
-                crate::text::measure::SharedTextContent::Render(&self.text),
-                crate::text::measure::SharedTextContent::Annotated,
-            );
-        let admission = self.admission();
-        let widths = bounds.widths;
-        let align = self.style.paragraph_style.text_align;
-        let latest = cache.latest_for_stamp(stamp);
-        let prepared = match latest.filter(|latest| latest.holds(frame)) {
-            Some(latest) => latest.at_widths(widths, align, spare),
+        let prepared = match cache.latest_held(bounds, now) {
+            Some(latest) => {
+                let align = self.style.paragraph_style.text_align;
+                latest.at_widths(bounds.widths, align, spare)
+            }
             None => {
+                let rare = cache.rare();
+                let content = cache.handled_text().map_or(
+                    crate::text::measure::SharedTextContent::Render(&self.text),
+                    crate::text::measure::SharedTextContent::Annotated,
+                );
                 let text = crate::text::measure::SharedText {
                     text: content,
                     style: &self.style,
-                    style_hash: style_render_hash(&self.style),
                 };
-                let shaped = latest.map(|latest| &latest.layout);
-                crate::text::measure::prepare_shared(&text, frame, admission, shaped)
+                crate::text::measure::prepare_shared(
+                    &text,
+                    self.frame_with_rare(bounds, rare),
+                    self.admission(),
+                    cache.latest(now).map(|latest| &latest.layout),
+                )
             }
         };
-        cache.push_front(widths.0, stamp, prepared);
+        cache.push_front(bounds.widths.0, now, prepared);
     }
 
     // The size of the layout the cache holds for `bounds` and the max widths
     // that keep it; `None` when the cache holds none.
     fn cached_widths(&self, bounds: TextBounds) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
-        let stamp = crate::render_state::text_layout_stamp();
-        self.with_cache(|cache| cache.find_kept(bounds, stamp))
+        let now = LayoutStamp::now();
+        self.with_cache(|cache| cache.find_kept(bounds, now))
     }
 
     // The widest word of the text: see `crate::text::measure::min_intrinsic_text_width`.
@@ -564,57 +417,78 @@ impl TextModifierNode {
     }
 
     fn measure_layout(&self, bounds: TextBounds) -> (Size, cranpose_ui_layout::AlignmentLines) {
-        self.clear_flag(FLAG_HAS_MEASURED_BOUNDS);
-        let stamp = crate::render_state::text_layout_stamp();
-        let result = self.with_cache_mut(|cache| {
-            if let Some(rare) = cache.rare() {
-                rare.measured_max_height.set(bounds.max_height);
+        let now = LayoutStamp::now();
+        let measured = |layout: &PreparedTextLayout| (layout.size(), layout.alignment_lines());
+        self.with_cache_mut(|cache| {
+            if let Some(layout) = cache.measure_in(bounds, now) {
+                return measured(layout);
             }
-            if !cache.latest_keeps(bounds, stamp) {
-                self.populate_cache(cache, bounds, stamp);
-            }
-            let layout = cache.latest_layout();
-            let result = (layout.size(), layout.alignment_lines());
-            self.record_measured_widths_in_cache(cache, bounds.widths);
-            result
-        });
-        self.set_flag(FLAG_HAS_MEASURED_BOUNDS);
-        result
-    }
-
-    fn measured_layout(&self) -> Option<Rc<crate::text::PreparedTextLayout>> {
-        self.has_measured_bounds().then(|| {
-            let max_height = self.with_cache(|cache| {
-                cache
-                    .rare()
-                    .map_or(f32::INFINITY, |rare| rare.measured_max_height.get())
-            });
-            self.prepared(TextBounds {
-                widths: self.measured_widths(),
-                max_height,
-            })
+            self.lay_out(cache, bounds, now);
+            measured(cache.measure_latest())
         })
     }
 
-    // Whether the node shows `text` in `style` with `options` on `density`,
-    // as a node made from an element of them does.
-    pub(crate) fn shows(
+    // The layout the node measured, whose size it takes; `None` before it
+    // measures.
+    fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
+        let now = LayoutStamp::now();
+        self.with_cache(|cache| cache.measured_layout(now).cloned())
+            .or_else(|| self.measured_anew(now))
+    }
+
+    // The layout of the text in the bounds the node measured in last, for a
+    // text, fonts or a scale that changed since. Out of line: a frame measures
+    // such a node before it draws it.
+    #[inline(never)]
+    fn measured_anew(&self, now: LayoutStamp) -> Option<Rc<PreparedTextLayout>> {
+        self.with_cache_mut(|cache| {
+            let bounds = cache.measured_bounds()?;
+            if let Some(layout) = cache.measure_in(bounds, now) {
+                return Some(Rc::clone(layout));
+            }
+            self.lay_out(cache, bounds, now);
+            Some(Rc::clone(cache.measure_latest()))
+        })
+    }
+
+    // Whether the node shows its text in `style` with `options` on
+    // `density`'s grid.
+    pub(crate) fn looks(
         &self,
-        text: &crate::widgets::StaticText,
-        style: &Arc<TextStyle>,
+        style: &SharedTextStyle,
         options: TextLayoutOptions,
         density: Density,
     ) -> bool {
-        let text_matches = self.with_cache(|cache| {
-            let with_handlers = cache
-                .rare()
-                .and_then(|rare| rare.annotated_with_handlers.as_ref());
-            text.is_shown(&self.text, with_handlers)
-        });
-        text_matches
-            && (Arc::ptr_eq(&self.style, style) || *self.style == **style)
-            && self.same_options(options)
-            && self.density() == density
+        self.style == *style && self.same_options(options) && self.density() == density
+    }
+
+    // Whether the node shows `text`.
+    pub(crate) fn reads(&self, text: &crate::widgets::StaticText) -> bool {
+        self.with_cache(|cache| text.is_shown(&self.text, cache.handled_text()))
+    }
+
+    // Shows `text`, which differs from what the node shows, in `style`, equal
+    // to its own, and as the node showed the other: what a ticker asks for
+    // each frame.
+    pub(crate) fn show_text(&mut self, text: AnnotatedString, style: &SharedTextStyle) {
+        if !self.style.ptr_eq(style) {
+            self.style = style.clone();
+        }
+        // The handlers of a text's links stand among the rare options.
+        if text.has_clickable_links() || self.cache.get_mut().handled_text().is_some() {
+            self.replace_text(text, self.options(), self.density());
+            return;
+        }
+        let replaced = std::mem::replace(&mut self.text, text.into_render_string());
+        let overflow = self.flags() & FLAG_OVERFLOW_MASK;
+        self.set_flags(FLAG_CHANGED | overflow | encode_source_bits(CacheAdmission::Changed, 0));
+        self.retire_layouts(AnnotatedString::from(replaced));
+    }
+
+    // Lets go of the layouts of `replaced`, which the node shows no more.
+    fn retire_layouts(&mut self, replaced: AnnotatedString) {
+        let context = crate::render_state::current_app_context();
+        self.cache.get_mut().retire(replaced, context.as_deref());
     }
 
     // Shows `text` in `style` with `options` on `density`'s grid in place
@@ -622,7 +496,7 @@ impl TextModifierNode {
     pub(crate) fn show(
         &mut self,
         text: AnnotatedString,
-        style: &Arc<TextStyle>,
+        style: &SharedTextStyle,
         options: TextLayoutOptions,
         density: Density,
     ) {
@@ -632,7 +506,7 @@ impl TextModifierNode {
     /// A text node sized on `density`'s device pixel grid.
     pub fn new(
         text: AnnotatedString,
-        style: impl Into<Arc<TextStyle>>,
+        style: impl Into<SharedTextStyle>,
         options: TextLayoutOptions,
         density: Density,
     ) -> Self {
@@ -641,7 +515,7 @@ impl TextModifierNode {
 
     fn with_self_handle(
         text: AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         options: TextLayoutOptions,
         density: Density,
         self_handle: WeakNodeHandle<Self>,
@@ -704,15 +578,8 @@ impl TextModifierNode {
 
     /// Returns the node's text with its span styles and annotations.
     pub fn annotated_text(&self) -> AnnotatedString {
-        if let Some(annotated) = self.with_cache(|cache| {
-            cache
-                .rare()
-                .and_then(|rare| rare.annotated_with_handlers.as_ref())
-                .cloned()
-        }) {
-            return annotated;
-        }
-        AnnotatedString::from(Arc::clone(&self.text))
+        self.with_cache(|cache| cache.handled_text().cloned())
+            .unwrap_or_else(|| AnnotatedString::from(Arc::clone(&self.text)))
     }
 
     /// Returns the style the text lays out with.
@@ -733,7 +600,14 @@ impl TextModifierNode {
     }
 
     fn measure_text_content(&self, widths: (f32, f32)) -> Size {
-        self.prepared(TextBounds::between(widths)).size()
+        let (bounds, now) = (TextBounds::between(widths), LayoutStamp::now());
+        self.with_cache_mut(|cache| {
+            if let Some(size) = cache.size_in(bounds, now) {
+                return size;
+            }
+            self.lay_out(cache, bounds, now);
+            cache.latest(now).map_or_default(|layout| layout.size())
+        })
     }
 }
 
@@ -792,11 +666,23 @@ impl LayoutModifierNode for TextModifierNode {
         }
         let bounds = self.bounds(constraints);
         let (text_size, max_widths) = self.cached_widths(bounds)?;
-        let text_size = self.pixel_size(text_size);
-        if size != text_size {
+        // Constraints that neither end the measured size cut leave the text
+        // its own; at an end of theirs the size may be cut.
+        let density_px = self.density_px();
+        let own = |size: f32, text: f32, (min, max): (f32, f32)| {
+            (min < size && size < max)
+                || size.to_bits() == cranpose_ui_layout::ceil_to_grid(text, density_px).to_bits()
+        };
+        if !own(size.width, text_size.width, bounds.widths)
+            || !own(
+                size.height,
+                text_size.height,
+                (constraints.min_height, constraints.max_height),
+            )
+        {
             return None;
         }
-        let mut height = cranpose_ui_layout::AxisHold::sized(text_size.height);
+        let mut height = cranpose_ui_layout::AxisHold::sized(size.height);
         // A text that scales down fits the max height it was given.
         if bounds.max_height.is_finite() {
             height.max = height
@@ -806,7 +692,7 @@ impl LayoutModifierNode for TextModifierNode {
         Some(cranpose_ui_layout::ConstraintsHold {
             width: cranpose_ui_layout::AxisHold {
                 min: cranpose_ui_layout::BoundRange::exactly(constraints.min_width),
-                max: cranpose_ui_layout::BoundRange::from(text_size.width).intersect(max_widths)?,
+                max: cranpose_ui_layout::BoundRange::from(size.width).intersect(max_widths)?,
             },
             height,
         })
@@ -819,16 +705,29 @@ impl LayoutModifierNode for TextModifierNode {
         constraints: Constraints,
     ) -> cranpose_ui_layout::LayoutModifierMeasureResult {
         let (text_size, alignment_lines) = self.measure_layout(self.bounds(constraints));
-        let text_size = self.pixel_size(text_size);
+        let density_px = self.density_px();
+        // A length at the max or past it stays there however it rounds up.
+        let fit = |text: f32, min: f32, max: f32| {
+            if text >= max {
+                max
+            } else {
+                cranpose_ui_layout::ceil_to_grid(text, density_px).clamp(min, max)
+            }
+        };
+        let size = Size {
+            width: fit(
+                text_size.width,
+                constraints.min_width,
+                constraints.max_width,
+            ),
+            height: fit(
+                text_size.height,
+                constraints.min_height,
+                constraints.max_height,
+            ),
+        };
 
-        let width = text_size
-            .width
-            .clamp(constraints.min_width, constraints.max_width);
-        let height = text_size
-            .height
-            .clamp(constraints.min_height, constraints.max_height);
-
-        cranpose_ui_layout::LayoutModifierMeasureResult::with_size(Size { width, height })
+        cranpose_ui_layout::LayoutModifierMeasureResult::with_size(size)
             .with_alignment_lines(alignment_lines)
     }
 
