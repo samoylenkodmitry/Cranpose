@@ -216,6 +216,7 @@ fn test_draw(
         records,
         occluders,
         kinds: 0,
+        arc_trig: ArcTrig::Written,
     })
 }
 
