@@ -1010,6 +1010,7 @@ test-features-platform:
     # The pixel host alone builds the scene store without window damage.
     cargo test --profile ci -p cranpose-render-pixels
     cargo test --profile ci -p cranpose-render-common --features color-glyphs --test integration color_glyphs
+    cargo test --profile ci -p cranpose-render-wgpu --features color-glyphs --test integration text_images_in_a_list
     cargo clippy -p cranpose-render-common --all-targets --features color-glyphs -- -D warnings
     cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts

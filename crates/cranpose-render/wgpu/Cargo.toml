@@ -41,6 +41,9 @@ gl-templates = [
 embedded-default-font = ["cranpose-render-common/embedded-default-font"]
 # Fonts an app installs while it runs; see `cranpose-render-common`.
 installed-fonts = ["cranpose-render-common/installed-fonts"]
+# Draws the glyphs of color fonts in their colors; `cranpose` turns the same
+# feature of `cranpose-render-common` on.
+color-glyphs = ["cranpose-render-common/color-glyphs"]
 # The layer tree that tests describe a scene and an overlay by; see
 # `cranpose-render-common`. No shipped build turns it on.
 layer-tree = ["cranpose-render-common/layer-tree"]
