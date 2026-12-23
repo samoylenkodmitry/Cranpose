@@ -342,9 +342,9 @@ impl Spring {
 
     /// The fastest spring.
     pub const StiffnessHigh: f32 = 10_000.0;
-    /// A fast spring.
-    pub const StiffnessMedium: f32 = 1_500.0;
     /// The default spring's stiffness.
+    pub const StiffnessMedium: f32 = 1_500.0;
+    /// A spring between the default one and a slow one.
     pub const StiffnessMediumLow: f32 = 400.0;
     /// A slow spring.
     pub const StiffnessLow: f32 = 200.0;
