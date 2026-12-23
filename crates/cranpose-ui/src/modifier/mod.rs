@@ -89,6 +89,7 @@ pub(crate) use local::{
 };
 use local::{ModifierLocalConsumerElement, ModifierLocalProviderElement};
 pub use local::{ModifierLocalKey, ModifierLocalReadScope};
+pub use long_press::DragAfterLongPress;
 pub use pointer_input::PointerInputScope;
 pub(crate) use resolved_modifiers::{DimensionConstraint, LayoutProperties, LayoutWeight};
 pub use resolved_modifiers::{ResolvedBackground, ResolvedModifiers};

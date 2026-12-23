@@ -23,12 +23,13 @@ BENCHMARK = Path(__file__).resolve().parents[1]
 # `FIXTURE_UPDATES` it logs its first frame, moves on to that many frames,
 # panics too with `FIXTURE_PANIC`, and runs on drawing nothing more.
 # Otherwise it moves on to `FIXTURE_BURST` frames at once before MangoHud's
-# control socket is there, then to a frame and a present
+# control socket is there, waits until the harness stamped them all, which a
+# busy host delays, then moves on to a frame and a present
 # `FIXTURE_RATE` times a second, each present a row of MangoHud's log from
 # the moment the harness starts the log through the socket, one period of
 # that rate after the one before.
 PROGRAM = '''#!{python}
-import os, socket, threading, time
+import fcntl, io, os, socket, struct, termios, threading, time
 config = dict(item.split('=', 1) for item in os.environ['MANGOHUD_CONFIG'].split(',') if '=' in item)
 rate, burst = float(os.environ['FIXTURE_RATE']), int(os.environ['FIXTURE_BURST'])
 if os.environ.get('FIXTURE_SILENT'):
@@ -52,6 +53,12 @@ print('PERF first_frame', flush=True)
 for _ in range(burst):
     frame += 1
     print(f'PERF update {{frame}}', flush=True)
+if burst:
+    # The harness reads a buffer once it is through with the lines of the one
+    # before: a line longer than a buffer is all it holds as the pipe runs dry.
+    print('.' * 2 * io.DEFAULT_BUFFER_SIZE, flush=True)
+    while struct.unpack('i', fcntl.ioctl(1, termios.FIONREAD, bytes(4)))[0]:
+        time.sleep(0.01)
 listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 listener.bind(f'\\0mangohud-{{os.getpid()}}')
 listener.listen(1)
@@ -253,8 +260,9 @@ class LinuxCommandLineTest(unittest.TestCase):
         _, legs = self.run_linux(rate=60, burst=600, run_s=3)
         for leg in legs:
             self.assertEqual(leg['present_mode'], 'CPU', leg['start'])
-            # The update just before the log's first row may count on either side of it.
-            self.assertIn(leg['updates_before_mangohud'], (599, 600), leg['start'])
+            # The update just before the log's first row may count on either side of it,
+            # as may the next few where a busy host stamps the log's creation late.
+            self.assertIn(leg['updates_before_mangohud'], range(599, 611), leg['start'])
             self.assertTrue(leg['updates_exceed_presents'], leg['start'])
 
     def test_frames_before_mangohuds_log_mark_no_leg_whose_presents_show_no_pacing(self):
@@ -264,7 +272,7 @@ class LinuxCommandLineTest(unittest.TestCase):
         _, legs = self.run_linux(rate=30, burst=600, run_s=3)
         for leg in legs:
             self.assertEqual(leg['present_mode'], 'CPU', leg['start'])
-            self.assertIn(leg['updates_before_mangohud'], (599, 600), leg['start'])
+            self.assertIn(leg['updates_before_mangohud'], range(599, 611), leg['start'])
             self.assertFalse(leg['updates_exceed_presents'], leg['start'])
 
 

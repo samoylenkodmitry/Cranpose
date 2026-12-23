@@ -1,6 +1,7 @@
 //! The X11 connection through which native windows do what winit leaves
 //! out: read the pointer anywhere on the screen and the windows' positions,
-//! and keep an overlay off the task bar.
+//! declare a window's level and focus before it is mapped, and keep an
+//! overlay off the task bar.
 
 #[cfg(all(
     target_os = "linux",
@@ -21,7 +22,20 @@ use winit::{dpi::PhysicalPosition, window::Window};
     not(target_arch = "wasm32"),
     feature = "desktop-x11"
 ))]
-use super::event_loop::NativeWindowPointerState;
+use super::{event_loop::NativeWindowPointerState, native_window_show::FocusOnShow};
+
+// What an overlay asks of the window manager on top of its place above the
+// other windows.
+#[cfg(all(
+    target_os = "linux",
+    not(target_arch = "wasm32"),
+    feature = "desktop-x11"
+))]
+const OVERLAY_STATES: [&[u8]; 3] = [
+    b"_NET_WM_STATE_SKIP_TASKBAR",
+    b"_NET_WM_STATE_SKIP_PAGER",
+    b"_NET_WM_STATE_STICKY",
+];
 
 #[cfg(all(
     target_os = "linux",
@@ -84,6 +98,26 @@ impl NativeWindowPlatformProbe {
             X11WindowClientState::Unavailable => None,
         }
     }
+
+    // Lets `ask` tell the X server something about `window`. A Wayland window
+    // has no X11 id and no say over its stacking and its focus.
+    pub(super) fn ask_for_window(
+        &self,
+        window: &Arc<dyn Window>,
+        what: &str,
+        ask: impl FnOnce(&X11WindowClient, u32) -> Option<()>,
+    ) {
+        let Some(id) = native_window_x11_id(window) else {
+            return;
+        };
+        if self
+            .probe_x11_window_client(|client| ask(client, id))
+            .flatten()
+            .is_none()
+        {
+            log::warn!("cranpose: the X server did not take the {what} of a window");
+        }
+    }
 }
 
 #[cfg(all(
@@ -134,41 +168,76 @@ impl X11WindowClient {
         Some(())
     }
 
-    // Keeps an overlay `window` off the task bar and the pager and on every
-    // desktop, through the EWMH state requests to the root window; any other
-    // level takes those states away. A window the window manager has not
-    // mapped yet reads the states from its property instead.
-    pub(super) fn set_overlay_state(&self, window: u32, level: crate::WindowLevel) -> Option<()> {
-        let overlay = level == crate::WindowLevel::Overlay;
+    // Writes what the window manager reads as it maps `window`: the states of
+    // its level, and a user time of 0 when the window must not take the
+    // focus. A level that the mapped window asks for comes too late: xfwm4
+    // then puts the window below the one that it raised last.
+    pub(super) fn declare_before_map(
+        &self,
+        window: u32,
+        level: crate::WindowLevel,
+        focus: FocusOnShow,
+    ) -> Option<()> {
         use x11rb::{
-            connection::Connection,
-            protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, PropMode},
+            protocol::xproto::{AtomEnum, ConnectionExt, PropMode},
             wrapper::ConnectionExt as _,
         };
 
-        let atom = |name: &[u8]| {
-            self.connection
-                .intern_atom(false, name)
-                .ok()?
-                .reply()
-                .ok()
-                .map(|reply| reply.atom)
-        };
-        let state = atom(b"_NET_WM_STATE")?;
-        let states = [
-            atom(b"_NET_WM_STATE_SKIP_TASKBAR")?,
-            atom(b"_NET_WM_STATE_SKIP_PAGER")?,
-            atom(b"_NET_WM_STATE_STICKY")?,
-        ];
-        if overlay {
-            self.connection
-                .change_property32(PropMode::APPEND, window, state, AtomEnum::ATOM, &states)
-                .ok()?;
+        let mut states = Vec::with_capacity(1 + OVERLAY_STATES.len());
+        if level != crate::WindowLevel::Normal {
+            states.push(self.atom(b"_NET_WM_STATE_ABOVE")?);
         }
+        if level == crate::WindowLevel::Overlay {
+            states.extend(self.overlay_states()?);
+        }
+        let connection = &self.connection;
+        connection
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                self.atom(b"_NET_WM_STATE")?,
+                AtomEnum::ATOM,
+                &states,
+            )
+            .ok()?;
+        let user_time = self.atom(b"_NET_WM_USER_TIME")?;
+        // winit maps the window through a connection of its own, so the
+        // server has to hold both properties first.
+        if focus == FocusOnShow::Take {
+            connection.delete_property(window, user_time).ok()?
+        } else {
+            connection
+                .change_property32(
+                    PropMode::REPLACE,
+                    window,
+                    user_time,
+                    AtomEnum::CARDINAL,
+                    &[0],
+                )
+                .ok()?
+        }
+        .check()
+        .ok()
+    }
+
+    // Asks the window manager to keep the mapped `window` off the task bar
+    // and the pager and on every desktop, or to end that.
+    pub(super) fn request_overlay_states(
+        &self,
+        window: u32,
+        level: crate::WindowLevel,
+    ) -> Option<()> {
+        use x11rb::{
+            connection::Connection,
+            protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask},
+        };
+
+        let state = self.atom(b"_NET_WM_STATE")?;
+        let [skip_taskbar, skip_pager, sticky] = self.overlay_states()?;
         // EWMH asks one or two states per request: 1 adds and 0 removes, and
         // the last 1 names an application as the source.
-        let action = u32::from(overlay);
-        for pair in [[states[0], states[1]], [states[2], 0]] {
+        let action = u32::from(level == crate::WindowLevel::Overlay);
+        for pair in [[skip_taskbar, skip_pager], [sticky, 0]] {
             let request =
                 ClientMessageEvent::new(32, window, state, [action, pair[0], pair[1], 1, 0]);
             self.connection
@@ -182,6 +251,27 @@ impl X11WindowClient {
         }
         self.connection.flush().ok()?;
         Some(())
+    }
+
+    fn overlay_states(&self) -> Option<[u32; 3]> {
+        let [skip_taskbar, skip_pager, sticky] = OVERLAY_STATES;
+        Some([
+            self.atom(skip_taskbar)?,
+            self.atom(skip_pager)?,
+            self.atom(sticky)?,
+        ])
+    }
+
+    fn atom(&self, name: &[u8]) -> Option<u32> {
+        use x11rb::protocol::xproto::ConnectionExt;
+
+        let reply = self
+            .connection
+            .intern_atom(false, name)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(reply.atom)
     }
 
     pub(super) fn window_surface_position(&self, window: u32) -> Option<PhysicalPosition<i32>> {

@@ -19,9 +19,15 @@ pub(super) enum CacheQuery {
 }
 
 impl CacheQuery {
+    #[inline]
+    pub(super) fn reuses(self) -> bool {
+        self != Self::Missed
+    }
+
     // The measurement of a node whose own inputs did not change since it
     // measured at `constraints`, from a cache no older than `cache_floor`:
     // only nodes below it are dirty.
+    #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(super) fn measurement_to_keep(
         self,
         node: &LayoutNode,
@@ -35,9 +41,5 @@ impl CacheQuery {
         (parts.cache().epoch() >= cache_floor)
             .then(|| parts.cached_measurement(constraints))
             .flatten()
-    }
-
-    pub(super) fn reuses(self) -> bool {
-        self != Self::Missed
     }
 }

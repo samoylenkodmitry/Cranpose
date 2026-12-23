@@ -398,9 +398,11 @@ impl Renderer for WgpuRenderer {
             return;
         };
         let renderer = &sync.renderer;
-        let compiler = &renderer.pipelines.compiler;
-        compiler.end_frame(scene_motion, &renderer.device);
-        compiler.watch_paced_landing_unsubmitted(&renderer.device, &renderer.queue);
+        renderer.pipelines.compiler.end_unchanged_frame(
+            scene_motion,
+            &renderer.device,
+            &renderer.queue,
+        );
     }
 
     #[cfg(target_arch = "wasm32")]

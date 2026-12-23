@@ -5,7 +5,6 @@ use cranpose::{
     widgets::{Box, BoxSpec, Column, ColumnSpec, Row, RowSpec, Text},
     Alignment, Brush, Color, Modifier, Rect, Size,
 };
-
 use lists::{ReferenceListRow, ReferenceRefresh, ReferenceSwipeActions};
 
 #[path = "liquid_reference_lists.rs"]
@@ -123,13 +122,6 @@ pub(crate) fn LiquidControlReference(
             Color::from_rgb_u8(0, if dark { 145 } else { 136 }, 255),
         ),
         move || {
-            // The native app's window takes its scheme, and the status bar
-            // icons with it.
-            cranpose::SystemBarAppearance(if dark {
-                cranpose::SystemBarIcons::Light
-            } else {
-                cranpose::SystemBarIcons::Dark
-            });
             let insets = local_safe_area_insets().current();
             Box(
                 super::liquid_tab_reference::reference_background(backdrop, dark),

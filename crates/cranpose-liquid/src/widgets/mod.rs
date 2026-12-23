@@ -27,6 +27,7 @@ mod label_button;
 mod language_picker;
 mod lens_motion;
 mod menu;
+mod menu_gesture;
 mod menu_morph;
 mod menu_placement;
 mod nav_bar;
@@ -90,9 +91,10 @@ pub use glass_surface::GlassSurface;
 pub use language_picker::LiquidLanguagePicker;
 pub use menu::{
     LiquidDropdownMenu, LiquidDropdownMenuSpec, LiquidMenu, LiquidMenuAbsorbedIconButton,
-    LiquidMenuAbsorbedSource, LiquidMenuGesture, LiquidMenuIconButton, LiquidMenuItem,
-    LiquidMenuScope, LiquidMenuSpec, liquid_menu_trigger_input, rememberLiquidMenuGesture,
+    LiquidMenuAbsorbedSource, LiquidMenuIconButton, LiquidMenuItem, LiquidMenuScope,
+    LiquidMenuSpec,
 };
+pub use menu_gesture::{LiquidMenuGesture, liquid_menu_trigger_input, rememberLiquidMenuGesture};
 pub use menu_placement::LiquidMenuPlacement;
 pub use nav_bar::{LiquidNavBar, LiquidNavBarSpec, liquid_nav_bar_expanded_height};
 pub use page_control::LiquidPageControl;
