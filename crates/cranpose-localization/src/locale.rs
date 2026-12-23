@@ -44,6 +44,16 @@ impl Locale {
         self
     }
 
+    /// The country code of this locale, such as `AT` for `de-AT`. A tag without
+    /// one gets the likeliest: `DE` for `de`.
+    pub fn region(&self) -> Option<String> {
+        let mut language = self.language.clone();
+        if language.region.is_none() {
+            language.maximize();
+        }
+        language.region.map(|region| region.as_str().to_owned())
+    }
+
     /// Whether this locale's script reads from right to left.
     pub fn is_rtl(&self) -> bool {
         self.preview == PreviewMode::Rtl

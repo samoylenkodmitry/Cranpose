@@ -32,6 +32,7 @@ pub(super) fn refresh_android_configuration(
     {
         shell.request_root_render();
     }
+    cranpose_services::refresh_first_day_of_week();
     let ui_mode = ui_mode(app);
     if android_platform_env().set_system_theme(system_theme_from(ui_mode))
         && let Some(shell) = shell

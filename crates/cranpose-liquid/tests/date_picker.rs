@@ -1,9 +1,20 @@
 //! `LiquidDatePicker` and its calendar: dates and weekdays match the
-//! Gregorian calendar, a tap picks a day, the month buttons turn the month,
-//! the weekdays start on Sunday in English, and a reader hears each day as
-//! its full date and whether it is picked.
+//! Gregorian calendar, a tap picks a day, the month buttons and the wheels
+//! under the title turn the month, the week starts on the first day of the
+//! person's own calendar, and a reader hears each day as its full date and
+//! whether it is picked.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicI32, AtomicUsize, Ordering},
+};
+
+use cranpose_core::CompositionLocalProvider;
 use cranpose_liquid::prelude::*;
+use cranpose_services::{
+    DayOfWeek, HostController, PlatformDirectories, clear_host_controller, local_first_day_of_week,
+    refresh_first_day_of_week, set_host_controller,
+};
 use cranpose_testing::{
     RobotTestRule, TestRenderer, create_headless_robot_test, placed_semantics_from_shell,
 };
@@ -35,12 +46,33 @@ const TODAY: CalendarDate = CalendarDate {
     day: 14,
 };
 
+// The host of a person whose calendar numbers the first day of the week
+// `first_day`, and the count of the questions about it.
+struct Host {
+    first_day: AtomicI32,
+    questions: AtomicUsize,
+}
+
+impl HostController for Host {
+    fn set_keep_screen_on(&self, _: bool) {}
+    fn platform_directories(&self) -> Option<PlatformDirectories> {
+        None
+    }
+    fn exit(&self) {}
+    fn background(&self) {}
+    fn first_day_of_week(&self) -> Option<DayOfWeek> {
+        self.questions.fetch_add(1, Ordering::Relaxed);
+        DayOfWeek::from_calendar_number(self.first_day.load(Ordering::Relaxed))
+    }
+}
+
 struct Screen {
     robot: RobotTestRule<TestRenderer>,
     state: std::rc::Rc<std::cell::Cell<Option<LiquidDatePickerState>>>,
 }
 
-fn screen() -> Screen {
+// A picker whose platform names the first day of the week `first_day`.
+fn screen(first_day: Option<DayOfWeek>) -> Screen {
     let state: std::rc::Rc<std::cell::Cell<Option<LiquidDatePickerState>>> = std::rc::Rc::default();
     let captured = std::rc::Rc::clone(&state);
     let mut robot = create_headless_robot_test(360, 480, move || {
@@ -48,7 +80,9 @@ fn screen() -> Screen {
         LiquidTheme(LiquidThemeSpec::default(), move || {
             let picker = rememberLiquidDatePickerState(None, TODAY);
             captured.set(Some(picker));
-            LiquidDatePicker(picker, TODAY, Modifier::empty().fill_max_width());
+            CompositionLocalProvider([local_first_day_of_week().provides(first_day)], move || {
+                LiquidDatePicker(picker, TODAY, Modifier::empty().fill_max_width());
+            });
         });
     });
     robot.shell_mut().set_semantics_enabled(true);
@@ -88,7 +122,7 @@ impl Screen {
 
 #[test]
 fn a_tap_picks_the_day_and_a_reader_hears_it_picked() {
-    let mut screen = screen();
+    let mut screen = screen(None);
     assert!(screen.robot.find_by_text("October 2026").exists());
     assert!(screen.picked().is_empty());
     screen.tap("Tuesday, October 20, 2026");
@@ -98,7 +132,7 @@ fn a_tap_picks_the_day_and_a_reader_hears_it_picked() {
 
 #[test]
 fn the_month_buttons_turn_the_month() {
-    let mut screen = screen();
+    let mut screen = screen(None);
     screen.tap("Next month");
     assert_eq!(screen.state().displayed_month(), (2026, 11));
     assert!(screen.robot.find_by_text("November 2026").exists());
@@ -109,35 +143,152 @@ fn the_month_buttons_turn_the_month() {
     assert_eq!(screen.state().selected(), Some(date(2026, 9, 30)));
 }
 
-#[test]
-fn an_english_week_starts_on_sunday() {
-    let mut screen = screen();
-    let names: Vec<(f32, String)> = screen
-        .robot
+// The names over the columns, from the leading one.
+fn column_names(robot: &mut RobotTestRule<TestRenderer>, names: [&str; 7]) -> Vec<String> {
+    let mut found: Vec<(f32, String)> = robot
         .get_all_rects()
         .into_iter()
         .filter_map(|(rect, text)| {
-            text.filter(|text| ["Sun", "Mon", "Sat"].contains(&text.as_str()))
+            text.filter(|text| names.contains(&text.as_str()))
                 .map(|text| (rect.x, text))
         })
         .collect();
-    let leftmost = names
-        .iter()
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .expect("weekday names");
-    assert_eq!(leftmost.1, "Sun");
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+const CAPITALS: [&str; 7] = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+
+// The middle of the day a reader names `label`.
+fn day_center(robot: &mut RobotTestRule<TestRenderer>, label: &str) -> (f32, f32) {
+    let bounds = crate::reader::node(robot, label).target_bounds();
+    (
+        bounds.x + bounds.width / 2.0,
+        bounds.y + bounds.height / 2.0,
+    )
+}
+
+#[test]
+fn an_english_week_starts_on_the_first_day_of_the_person_s_calendar() {
+    // October 1, 2026 is a Thursday.
+    for (day, first, thursday) in [
+        (Some(DayOfWeek::Monday), "MON", 3.0),
+        (Some(DayOfWeek::Saturday), "SAT", 5.0),
+        (Some(DayOfWeek::Sunday), "SUN", 4.0),
+        (None, "SUN", 4.0),
+    ] {
+        let mut screen = screen(day);
+        let names = column_names(&mut screen.robot, CAPITALS);
+        assert_eq!(names.len(), 7);
+        assert_eq!(names[0], first);
+        let (x, _) = day_center(&mut screen.robot, "Thursday, October 1, 2026");
+        let margin = 29.0 / 3.0;
+        let column = (x - margin) / ((360.0 - 2.0 * margin) / 7.0);
+        assert!(
+            (column - thursday - 0.5).abs() < 0.05,
+            "{day:?}: the first of the month stands under its weekday: {column}"
+        );
+    }
+}
+
+// The process has one host. No other test reads the platform's first day.
+#[test]
+fn an_open_calendar_follows_the_platform_and_asks_it_once_for_each_configuration() {
+    let host = Arc::new(Host {
+        first_day: AtomicI32::new(2),
+        questions: AtomicUsize::new(0),
+    });
+    set_host_controller(Arc::clone(&host) as Arc<dyn HostController>);
+    let mut robot = create_headless_robot_test(360, 480, move || {
+        LiquidTheme(LiquidThemeSpec::default(), move || {
+            let picker = rememberLiquidDatePickerState(None, TODAY);
+            LiquidDatePicker(picker, TODAY, Modifier::empty().fill_max_width());
+        });
+    });
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_idle();
+    assert_eq!(column_names(&mut robot, CAPITALS)[0], "MON");
+    let next = crate::reader::node(&mut robot, "Next month").target_bounds();
+    robot.click_at(next.x + next.width / 2.0, next.y + next.height / 2.0);
+    robot.wait_for_motion();
+    assert!(robot.find_by_text("November 2026").exists());
+    assert_eq!(host.questions.load(Ordering::Relaxed), 1);
+
+    host.first_day.store(7, Ordering::Relaxed);
+    refresh_first_day_of_week();
+    robot.wait_for_idle();
+    assert_eq!(column_names(&mut robot, CAPITALS)[0], "SAT");
+    assert_eq!(host.questions.load(Ordering::Relaxed), 2);
+    clear_host_controller();
+}
+
+#[test]
+fn the_weeks_stand_a_native_pitch_apart() {
+    let mut screen = screen(None);
+    let (_, first) = day_center(&mut screen.robot, "Thursday, October 1, 2026");
+    let (_, last) = day_center(&mut screen.robot, "Thursday, October 29, 2026");
+    let pitch = (last - first) / 4.0;
+    // This window has one pixel to a point, on which each week starts.
+    assert!((pitch - 133.0 / 3.0).abs() < 0.5, "{pitch}");
+}
+
+#[test]
+fn the_title_opens_wheels_that_turn_the_month() {
+    let mut screen = screen(None);
+    screen.tap("October 2026");
+    screen.robot.wait_for_motion();
+    let wheel = |screen: &mut Screen, name: &str| {
+        crate::reader::node(&mut screen.robot, name).state_description
+    };
+    assert_eq!(wheel(&mut screen, "Month").as_deref(), Some("October"));
+    assert_eq!(wheel(&mut screen, "Year").as_deref(), Some("2026"));
+    let labels = |screen: &mut Screen| -> Vec<String> {
+        crate::reader::nodes(&mut screen.robot)
+            .into_iter()
+            .filter_map(|node| node.label)
+            .collect()
+    };
+    let open = labels(&mut screen);
+    for gone in ["Next month", "Thursday, October 1, 2026"] {
+        assert!(!open.iter().any(|label| label == gone), "{open:?}");
+    }
+    // Up by two rows: December.
+    let bounds = crate::reader::node(&mut screen.robot, "Month").target_bounds();
+    let x = bounds.x + bounds.width / 2.0;
+    let middle = bounds.y + bounds.height / 2.0;
+    let shell = screen.robot.shell_mut();
+    shell.set_cursor_at_time(x, middle, Some(0));
+    shell.pointer_pressed_at_time(Some(0));
+    for step in 1..=10_i64 {
+        shell.set_cursor_at_time(x, middle - step as f32 * 7.0, Some(step * 30));
+        shell.update();
+    }
+    shell.pointer_released_at_time(Some(800));
+    screen.robot.wait_for_motion();
+    assert_eq!(screen.state().displayed_month(), (2026, 12));
+    screen.tap("December 2026");
+    screen.robot.wait_for_motion();
+    let closed = labels(&mut screen);
+    assert!(
+        closed
+            .iter()
+            .any(|label| label == "Friday, December 25, 2026"),
+        "{closed:?}"
+    );
 }
 
 #[cfg(feature = "localization-formatting")]
 #[test]
-fn a_german_calendar_reads_in_german_and_starts_on_monday() {
+fn a_german_calendar_reads_in_german_and_starts_on_germany_s_first_day() {
     use cranpose_ui::{Catalog, Locale, ProvideLocalization};
     let catalog = Catalog::from_resources("en", &[]).expect("catalog");
     let mut robot = create_headless_robot_test(360, 480, move || {
         ProvideLocalization(&catalog, Locale::parse("de").expect("locale"), || {
             LiquidTheme(LiquidThemeSpec::default(), || {
                 let picker = rememberLiquidDatePickerState(None, TODAY);
-                LiquidDatePicker(picker, TODAY, Modifier::empty().fill_max_width());
+                CompositionLocalProvider([local_first_day_of_week().provides(None)], move || {
+                    LiquidDatePicker(picker, TODAY, Modifier::empty().fill_max_width());
+                });
             });
         });
     });
@@ -150,24 +301,11 @@ fn a_german_calendar_reads_in_german_and_starts_on_monday() {
         .into_iter()
         .filter_map(|node| node.label.clone())
         .collect();
-    assert!(
-        labels.iter().any(|label| label == "Nächster Monat"),
-        "{labels:?}"
+    for expected in ["Nächster Monat", "Dienstag, 20. Oktober 2026"] {
+        assert!(labels.iter().any(|label| label == expected), "{labels:?}");
+    }
+    assert_eq!(
+        column_names(&mut robot, ["MO", "DI", "MI", "DO", "FR", "SA", "SO"]),
+        ["MO", "DI", "MI", "DO", "FR", "SA", "SO"]
     );
-    assert!(
-        labels
-            .iter()
-            .any(|label| label == "Dienstag, 20. Oktober 2026"),
-        "{labels:?}"
-    );
-    let mut headers: Vec<(f32, String)> = robot
-        .get_all_rects()
-        .into_iter()
-        .filter_map(|(rect, text)| {
-            text.filter(|text| ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].contains(&text.as_str()))
-                .map(|text| (rect.x, text))
-        })
-        .collect();
-    headers.sort_by(|a, b| a.0.total_cmp(&b.0));
-    assert_eq!(headers.first().map(|(_, name)| name.as_str()), Some("Mo"));
 }
