@@ -610,7 +610,7 @@ fn redraw_retained_layer(
         ) else {
             return false;
         };
-        let before_own = translated.own_draws(Some(store.layer(container)));
+        let before_own = translated.own_draws(store.layer(container), || true);
         let mut parts = ItemParts::of(store, container);
         let old_before_len = parts.children_start();
         let mut list = store.lists.take();
