@@ -39,7 +39,9 @@ pub fn effect_blur_block(effect: &RenderEffect) -> u32 {
             .substrates()
             .iter()
             .map(|spec| match spec {
-                SubstrateSpec::Blur { radius_px } => substrate_scratch_block(*radius_px),
+                SubstrateSpec::Blur { radius_px } | SubstrateSpec::WideBlur { radius_px } => {
+                    substrate_scratch_block(*radius_px)
+                }
                 SubstrateSpec::Average { .. } | SubstrateSpec::Mean => 1,
             })
             .max()

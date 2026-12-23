@@ -1,6 +1,8 @@
 use std::{fs, path::Path, time::Duration};
 
-use cranpose_liquid::{Glass, GlassDynamics, GlassFaceTone, LiquidColors, LiquidShape};
+use cranpose_liquid::{
+    Glass, GlassDynamics, GlassFaceTone, GlassTintAmount, LiquidColors, LiquidShape,
+};
 use cranpose_render_common::{
     Renderer,
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
@@ -96,9 +98,8 @@ fn offscreen_effect_card(
     })
 }
 
-fn large_flat_glass_pane() -> RenderNode {
-    let colors = LiquidColors::dark(Color::from_rgb_u8(120, 140, 255));
-    let effect = Glass::regular()
+fn large_flat_glass() -> Glass {
+    Glass::regular()
         .shape(LiquidShape::RoundedRect(12.0))
         .no_clip()
         .shadow(false)
@@ -114,7 +115,11 @@ fn large_flat_glass_pane() -> RenderNode {
         .adaptive_frost(Color::WHITE, 0.0)
         .edge_refraction(4.0)
         .highlight(0.0)
-        .backdrop_effect(&colors, 1.0, GlassDynamics::default());
+}
+
+fn glass_node(glass: &Glass) -> RenderNode {
+    let colors = LiquidColors::dark(Color::from_rgb_u8(120, 140, 255));
+    let effect = glass.backdrop_effect(&colors, 1.0, GlassDynamics::default());
     RenderNode::Layer(Box::new(shared_test_support::layer_node(
         Rect::from_size(Size::new(300.0, 190.0)),
         ProjectiveTransform::translation(20.0, 76.0),
@@ -167,7 +172,7 @@ fn multi_pipeline_scene() -> LayerNode {
         Color(0.35, 0.72, 0.52, 1.0),
         "Shader",
     ));
-    children.push(large_flat_glass_pane());
+    children.push(glass_node(&large_flat_glass()));
     support::page_graph(WIDTH, HEIGHT, children)
 }
 
@@ -920,15 +925,14 @@ fn cold_and_updated_starts_still_defer_uncompiled_pipelines() {
 
 // `build_first_screen_pipelines` (used on WebGPU and WebGL) must also build the
 // recorded flat-interior liquid glass pipeline ahead of Frame 0.
-#[test]
-fn first_screen_records_build_glass_interior_ahead() {
+fn assert_records_build_interior_ahead(glass: &Glass, label: &str) {
     let _lock = support::gpu_test_lock();
     let _folds = GlassFolds::set(true);
     let clock = cranpose_render_wgpu::pipeline_disk_cache::FirstScreenClock::install();
     let earlier_device = device_without_driver_cache("glass-interior-earlier");
     let mut earlier = support::LockedRenderer::on_device(&earlier_device);
     let mut children = support::striped_page(WIDTH, HEIGHT);
-    children.push(large_flat_glass_pane());
+    children.push(glass_node(glass));
     let page = support::page_graph(WIDTH, HEIGHT, children);
     let expected = support::capture_graph(&mut earlier, &page, WIDTH, HEIGHT);
     clock.advance(Duration::from_secs(3));
@@ -937,10 +941,11 @@ fn first_screen_records_build_glass_interior_ahead() {
         .expect("first screen records after 2s window");
     drop(earlier);
     drop(earlier_device);
-    let needle = b"effect/liquid-glass-interior";
     assert!(
-        records.windows(needle.len()).any(|window| window == needle),
-        "test scene must exercise and record effect/liquid-glass-interior"
+        records
+            .windows(label.len())
+            .any(|window| window == label.as_bytes()),
+        "test scene must exercise and record {label}"
     );
 
     let later_device = device_without_driver_cache("glass-interior-later");
@@ -959,7 +964,21 @@ fn first_screen_records_build_glass_interior_ahead() {
     drop(later_device);
     assert_eq!(
         built, 0,
-        "first-screen records must build liquid-glass-interior and backdrop pipelines ahead"
+        "first-screen records must build {label} and backdrop pipelines ahead"
     );
     assert_eq!(frame.pixels, expected.pixels);
+}
+
+#[test]
+fn first_screen_records_build_glass_interior_ahead() {
+    assert_records_build_interior_ahead(&large_flat_glass(), "effect/liquid-glass-interior");
+}
+
+#[test]
+fn first_screen_records_build_the_interior_of_a_pane_ahead() {
+    let glass = large_flat_glass()
+        .tint_amount(GlassTintAmount::from_percent(50.0).expect("a valid amount"))
+        .pane_blur_radius(24.0)
+        .surface_refraction(4.0);
+    assert_records_build_interior_ahead(&glass, "effect/liquid-glass-interior-pane");
 }

@@ -489,11 +489,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             &mut side_scratch.slots,
         )?;
         stage_substrate_regions(
-            members,
             items,
             view,
             scale,
             self.renderer.ablation.substrates,
+            &side_scratch.slots,
             sinks,
             &mut side_scratch.member_regions,
         )?;
