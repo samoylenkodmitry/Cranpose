@@ -41,7 +41,7 @@ path = "src/lib.rs"
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd"))'.dependencies.wgpu-hal]
 package = "cranpose-wgpu-hal"
 path = "../wgpu-hal"
-version = "31.0.1"
+version = "=31.0.1"
 default-features = true
 
 [lints.clippy]
