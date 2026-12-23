@@ -320,9 +320,12 @@ cat "${FAKE_CURL_BODY:?}"
 EOF
     chmod +x "$FAKE_CURL"
 
-    # Missing heavy (self-hosted) run must fail.
+    # A missing heavy (self-hosted) run must fail; a pull request's is none.
     cat > "$T7/missing.json" <<'JSON'
-{"workflow_runs":[{"id":1,"name":"Rust","status":"completed","conclusion":"success","created_at":"2026-11-30T01:00:00Z"}]}
+{"workflow_runs":[
+  {"id":1,"name":"Rust","event":"push","status":"completed","conclusion":"success","created_at":"2026-11-30T01:00:00Z"},
+  {"id":2,"name":"heavy (self-hosted)","event":"pull_request","status":"completed","conclusion":"success","created_at":"2026-11-30T01:00:00Z"}
+]}
 JSON
     if FAKE_CURL_COUNT="$T7/cc1" FAKE_CURL_BODY="$T7/missing.json" CURL_BIN="$FAKE_CURL" \
        GITHUB_REPOSITORY=example/Cranpose GITHUB_TOKEN=fake \
@@ -336,9 +339,9 @@ JSON
     # after 1 transient curl 92 failure must succeed.
     cat > "$T7/green.json" <<'JSON'
 {"workflow_runs":[
-  {"id":1,"name":"Rust","status":"completed","conclusion":"failure","created_at":"2026-11-30T01:00:00Z"},
-  {"id":2,"name":"Rust","status":"completed","conclusion":"success","created_at":"2026-11-30T02:00:00Z"},
-  {"id":3,"name":"heavy (self-hosted)","status":"completed","conclusion":"success","created_at":"2026-11-30T02:05:00Z"}
+  {"id":1,"name":"Rust","event":"push","status":"completed","conclusion":"failure","created_at":"2026-11-30T01:00:00Z"},
+  {"id":2,"name":"Rust","event":"push","status":"completed","conclusion":"success","created_at":"2026-11-30T02:00:00Z"},
+  {"id":3,"name":"heavy (self-hosted)","event":"workflow_dispatch","status":"completed","conclusion":"success","created_at":"2026-11-30T02:05:00Z"}
 ]}
 JSON
     FAKE_CURL_COUNT="$T7/cc2" FAKE_CURL_FAILS=1 FAKE_CURL_BODY="$T7/green.json" CURL_BIN="$FAKE_CURL" \

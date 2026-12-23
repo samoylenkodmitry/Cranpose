@@ -1,6 +1,6 @@
-# Today's counts of what written rules forbid; `scripts/ci/source_budgets.py`
-# fails when one differs. A count only goes down: lower it in the commit that
-# removes the cause (`just source-budgets-lower`).
+# The most sites of what written rules forbid; `scripts/ci/source_budgets.py`
+# fails when a count is over. A budget only goes down: `just source-budgets-lower`
+# writes the counts that fell, before each release.
 
 [counts]
 too_many_arguments = 9

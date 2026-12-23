@@ -89,6 +89,7 @@ fatlto() {
     if [ -z "${STEADY_LEDGER_FATLTO:-}" ] && command -v flock > /dev/null; then
         mkdir -p "$SHARED"
         run=(env STEADY_LEDGER_FATLTO=held flock -o "$SHARED/fatlto.lock" "${run[@]}")
+        local -x CRANPOSE_WORKER_FIRST=1
     fi
     local lock="$root/scripts/ci/with_host_lock.sh"
     if [ -x "$lock" ] && [ -z "${CRANPOSE_HOST_LOCK_HELD:-}" ]; then

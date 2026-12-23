@@ -19,6 +19,10 @@
 readonly WORKER_SLICE="${CRANPOSE_WORKER_SLICE:-cranposeworkers.slice}"
 readonly WORKER_SLICE_WEIGHT=10
 readonly WORKER_CPU_PERCENT_BESIDE_CI=25
+# Every command in the slice has weight 100, except one that says so with
+# CRANPOSE_WORKER_FIRST=1. It is for the holder of a lock behind which other
+# commands wait: they get no further before it ends.
+readonly WORKER_FIRST_WEIGHT=1000
 # Every job of CI that works under the shared lock holds this file shared.
 readonly HOST_CI_WORK_FILE="$HOST_CAPACITY_LOCK_FILE.ci"
 
@@ -67,6 +71,8 @@ worker_begins() {
     share_cpu_with_ci
     WORKER_PREFIX=(
         env "XDG_RUNTIME_DIR=$WORKER_RUNTIME_DIR"
-        systemd-run --user --scope --quiet --collect --expand-environment=no "--slice=$WORKER_SLICE" --
+        systemd-run --user --scope --quiet --collect --expand-environment=no "--slice=$WORKER_SLICE"
     )
+    [ -z "${CRANPOSE_WORKER_FIRST:-}" ] || WORKER_PREFIX+=("--property=CPUWeight=$WORKER_FIRST_WEIGHT")
+    WORKER_PREFIX+=(--)
 }
