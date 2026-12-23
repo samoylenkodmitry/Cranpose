@@ -4,7 +4,7 @@ use cranpose_core::{
     MemoryApplier, NodeId, NodeMarks, SceneNodeAttachmentScratch,
     collections::{growth_slack::GrowthSlack, map::HashSet},
 };
-use cranpose_render_common::{RenderScene, Renderer};
+use cranpose_render_common::{NodeUpdate, RenderScene, Renderer};
 use cranpose_ui::{GeometrySceneNodes, LayoutNode};
 
 use crate::{
@@ -22,21 +22,23 @@ pub(crate) enum SurfaceDirtyLane {
 }
 
 impl SurfaceDirtyLane {
-    // The dirty nodes of `surface` in this lane, for the caller to add to.
-    fn of<R: Renderer>(self, surface: &mut RootSurface<R>) -> &mut Vec<NodeId> {
-        match self {
-            Self::Layout => {
-                surface.scene_dirty = true;
-                &mut surface.scoped_layout_scene_nodes
-            }
-            Self::Moved => {
-                surface.scene_dirty = true;
-                &mut surface.scoped_moved_scene_nodes
-            }
-            Self::Draw => &mut surface.scoped_draw_nodes,
-            Self::LayerProperties => &mut surface.scoped_layer_property_nodes,
-            Self::Structural => &mut surface.structural_scene_nodes,
-        }
+    // Adds `nodes` to the dirty nodes of `surface` in this lane.
+    fn add<R: Renderer>(
+        self,
+        surface: &mut RootSurface<R>,
+        nodes: impl IntoIterator<Item = NodeId>,
+    ) {
+        let update = match self {
+            Self::Layout => NodeUpdate::Content,
+            Self::Moved => NodeUpdate::Moved,
+            Self::Draw => return surface.scoped_draw_nodes.extend(nodes),
+            Self::LayerProperties => return surface.scoped_layer_property_nodes.extend(nodes),
+            Self::Structural => return surface.structural_scene_nodes.extend(nodes),
+        };
+        surface.scene_dirty = true;
+        surface
+            .scene_updates
+            .extend(nodes.into_iter().map(|node| (node, update)));
     }
 }
 
@@ -52,7 +54,7 @@ pub(crate) struct SurfaceRoutingScratch {
     // The nodes a layout lane routing gave the surfaces, while the moved
     // lane after it is routed.
     pub(crate) laid_out: NodeMarks,
-    // Each surface's count of layout lane nodes before that routing.
+    // Each surface's count of updates before that routing.
     pub(crate) laid_out_starts: Vec<usize>,
     pub(crate) moved: Vec<NodeId>,
 }
@@ -78,7 +80,7 @@ fn append_surface_dirty_node(
     seen: &mut HashSet<(usize, NodeId)>,
 ) {
     if !matches!(lane, SurfaceDirtyLane::Structural) || seen.insert((surface_index, node)) {
-        lane.of(surface).push(node);
+        lane.add(surface, [node]);
     }
 }
 
@@ -203,8 +205,7 @@ fn route_to_owners<R: Renderer>(
 }
 
 /// Routes the nodes whose layout a pass was asked for, `asked`, and those the
-/// pass laid out again or only moved, `pass`, whose lists a surface may take
-/// and leave empty ones for. A moved node is left out when
+/// pass laid out again or only moved, `pass`. A moved node is left out when
 /// the scene update of its surface lays out its placer again: that update
 /// places every child of the placer's layer anew, so the node's own record
 /// would be found and settled there and nowhere else.
@@ -212,23 +213,21 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
     app: &mut ShellApp,
     surfaces: &mut [RootSurface<R>],
     asked: &[NodeId],
-    pass: &mut GeometrySceneNodes,
+    pass: &GeometrySceneNodes,
     scratch: &mut SurfaceRoutingScratch,
 ) {
     scratch.laid_out_starts.clear();
-    scratch.laid_out_starts.extend(
-        surfaces
-            .iter()
-            .map(|surface| surface.scoped_layout_scene_nodes.len()),
-    );
+    scratch
+        .laid_out_starts
+        .extend(surfaces.iter().map(|surface| surface.scene_updates.len()));
+    route_nodes_by_surface(app, surfaces, asked, SurfaceDirtyLane::Layout, scratch);
     route_pass_nodes(
         app,
         surfaces,
-        &mut pass.reshaped,
+        &pass.reshaped,
         SurfaceDirtyLane::Layout,
         scratch,
     );
-    route_nodes_by_surface(app, surfaces, asked, SurfaceDirtyLane::Layout, scratch);
     if pass.moved.is_empty() {
         return;
     }
@@ -238,7 +237,7 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
         let applier = app.composition.applier_mut();
         scratch.laid_out.reset(&applier);
         for (surface, &start) in surfaces.iter().zip(&scratch.laid_out_starts) {
-            for &node in &surface.scoped_layout_scene_nodes[start..] {
+            for &(node, _) in &surface.scene_updates[start..] {
                 scratch.laid_out.set(&applier, node, 1);
             }
         }
@@ -261,29 +260,23 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
             }
         }
     }
-    route_pass_nodes(app, surfaces, &mut routed, SurfaceDirtyLane::Moved, scratch);
+    route_pass_nodes(app, surfaces, &routed, SurfaceDirtyLane::Moved, scratch);
     scratch.moved = routed;
 }
 
 // Routes the nodes a layout pass noted. The pass reached them from the root,
-// so a surface that shows the whole tree takes the list as it is and leaves
-// its empty one; the scene update drops a node that a composition after the
-// pass took out.
+// so a surface that shows the whole tree takes them as they are; the scene
+// update drops one that a composition after it took out.
 fn route_pass_nodes<R: Renderer>(
     app: &mut ShellApp,
     surfaces: &mut [RootSurface<R>],
-    nodes: &mut Vec<NodeId>,
+    nodes: &[NodeId],
     lane: SurfaceDirtyLane,
     scratch: &mut SurfaceRoutingScratch,
 ) {
     match sole_surface(app, surfaces).map(|index| &mut surfaces[index]) {
         Some(surface) if surface.scene_records == SceneRecords::Held && !nodes.is_empty() => {
-            let waiting = lane.of(surface);
-            if waiting.is_empty() {
-                std::mem::swap(waiting, nodes);
-            } else {
-                waiting.extend_from_slice(nodes);
-            }
+            lane.add(surface, nodes.iter().copied());
         }
         _ => route_nodes_by_surface(app, surfaces, nodes, lane, scratch),
     }

@@ -85,12 +85,12 @@ pub struct RootSurface<R: Renderer> {
     pub(crate) frame_rate_preference: FrameRatePreference,
     pub(crate) scene_dirty: bool,
     pub(crate) scene_records: SceneRecords,
-    pub(crate) scoped_layout_scene_nodes: Vec<NodeId>,
-    /// Nodes the layout pass only moved: the scene moves their layers.
-    pub(crate) scoped_moved_scene_nodes: Vec<NodeId>,
     pub(crate) scoped_draw_nodes: Vec<NodeId>,
     pub(crate) scoped_layer_property_nodes: Vec<NodeId>,
     pub(crate) structural_scene_nodes: Vec<NodeId>,
+    // What the next scene update does. Until the render phase, which adds the
+    // nodes of the lists above, it holds what the layout passes since the
+    // last update laid out again or moved.
     pub(crate) scene_updates: Vec<(NodeId, NodeUpdate)>,
     pub(crate) is_dirty: bool,
     pub(crate) buttons_pressed: PointerButtons,
@@ -138,8 +138,6 @@ impl<R: Renderer> RootSurface<R> {
             frame_rate_preference: FrameRatePreference::default(),
             scene_dirty: true,
             scene_records: SceneRecords::Owed,
-            scoped_layout_scene_nodes: Vec::new(),
-            scoped_moved_scene_nodes: Vec::new(),
             scoped_draw_nodes: Vec::new(),
             scoped_layer_property_nodes: Vec::new(),
             structural_scene_nodes: Vec::new(),
@@ -217,19 +215,27 @@ impl<R: Renderer> RootSurface<R> {
     // scene records the whole tree under it.
     pub(crate) fn take_whole_scene_dirt(&mut self, root: NodeId) {
         self.scene_dirty = true;
-        if !self.scoped_layout_scene_nodes.contains(&root) {
-            self.scoped_layout_scene_nodes.push(root);
+        let whole = (root, NodeUpdate::Content);
+        if !self.scene_updates.contains(&whole) {
+            self.scene_updates.push(whole);
         }
     }
 
+    // Whether some node needs an update in the scene.
+    pub(crate) fn has_dirty_nodes(&self) -> bool {
+        !(self.scene_updates.is_empty()
+            && self.scoped_draw_nodes.is_empty()
+            && self.scoped_layer_property_nodes.is_empty()
+            && self.structural_scene_nodes.is_empty())
+    }
+
     pub(crate) fn invalidate_scene_root(&mut self, root: Option<NodeId>) {
-        self.scoped_layout_scene_nodes.clear();
-        self.scoped_layout_scene_nodes.extend(root);
-        self.scoped_moved_scene_nodes.clear();
         self.scoped_draw_nodes.clear();
         self.scoped_layer_property_nodes.clear();
         self.structural_scene_nodes.clear();
         self.scene_updates.clear();
+        self.scene_updates
+            .extend(root.map(|root| (root, NodeUpdate::Content)));
         self.scene_dirty = true;
     }
 
