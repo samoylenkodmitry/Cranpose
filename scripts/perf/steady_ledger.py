@@ -12,6 +12,7 @@ budget a line, `ROW METRIC BUDGET SPREAD`.
   steady_ledger.py compare ROWS BUDGET GROUPS PHASED
   steady_ledger.py spread ROWS...
   steady_ledger.py diff BUDGET GROUPS BASE_ROWS HEAD_ROWS
+  steady_ledger.py functions BASE_RUN HEAD_RUN FRAMES START_ROW
 """
 
 import json
@@ -249,34 +250,110 @@ INSTRUCTIONS = "instructions"
 TOTALS = re.compile(r"^(?:totals|summary): (\d+)")
 
 
-def instructions(row, path, count):
-    """ROW's instructions a frame or a node from the callgrind profile at
-    PATH, when the run made one."""
-    if not os.path.exists(path):
-        return []
+def instructions(path):
+    """The instructions of the callgrind profile at PATH."""
     with open(path) as handle:
         for line in handle:
             total = TOTALS.match(line)
             if total:
-                return [(row, INSTRUCTIONS, int(total.group(1)) / count)]
+                return int(total.group(1))
     raise SystemExit(f"steady_ledger: no totals in {path}")
+
+
+def profiles(run, frames, start_row):
+    """The callgrind profiles that a run made: each one's row, its path and
+    the frames that it counts. The start counts nodes, which come from the
+    count of the row."""
+    for row in open(f"{run}/order").read().split():
+        base = f"{run}/{row}"
+        found = [(row, f"{base}.fb-instr.out"), (f"{row}-rgba", f"{base}.fb-instr-rgba.out"),
+                 (row, f"{base}.instr.out")]
+        yield from ((name, path, frames) for name, path in found if os.path.exists(path))
+        start = f"{base}.instr-start.out"
+        if row == start_row and os.path.exists(start):
+            yield f"{row}-start", start, bench_counts(f"{base}.count")["nodes"]
 
 
 def instruction_rows(run, frames, start_row):
     """The instructions rows of a run that made only its callgrind profiles,
     and the start row's counts, which give its nodes."""
-    out = []
-    for row in open(f"{run}/order").read().split():
-        base = f"{run}/{row}"
-        if os.path.exists(f"{base}.fb-instr.out"):
-            out.extend(instructions(row, f"{base}.fb-instr.out", frames))
-            out.extend(instructions(f"{row}-rgba", f"{base}.fb-instr-rgba.out", frames))
+    return [(row, INSTRUCTIONS, instructions(path) / count)
+            for row, path, count in profiles(run, frames, start_row)]
+
+
+# A name of a callgrind profile: `(ID) NAME` where it comes first, then `(ID)`.
+NAMED = re.compile(r"\((\d+)\)(?: (.*))?")
+# What a build and callgrind add to a function's name: the module that holds
+# it, its crate's hash and the depth of its recursion.
+ADDED = re.compile(r"\.llvm\.\d+|\[[0-9a-f]{16}\]|::h[0-9a-f]{16}\b|'\d+$")
+
+
+def self_instructions(path):
+    """The instructions that each function of the callgrind profile at PATH
+    ran by itself, with what the compiler inlined into it. The functions of a
+    library without symbols count together under its name."""
+    objects, functions = {}, {}
+    # The object and the name of the function whose lines come, and the
+    # object of its next callee.
+    here = function = there = None
+    of_call = False
+    own = Counter()
+
+    def names(table, value, plain=lambda name: name):
+        named = NAMED.fullmatch(value)
+        if not named:
+            return plain(value)
+        if named[2] is not None:
+            table[named[1]] = plain(named[2])
+        return table[named[1]]
+
+    def plain_in(library):
+        return lambda name: os.path.basename(library or "") if name.startswith("0x") else ADDED.sub("", name)
+
+    with open(path, errors="replace") as handle:
+        for line in handle:
+            key, _, value = line.rstrip("\n").partition("=")
+            if key == "ob":
+                here = there = names(objects, value)
+            elif key == "cob":
+                there = names(objects, value)
+            elif key == "fn":
+                function = names(functions, value, plain_in(here))
+            elif key == "cfn":
+                names(functions, value, plain_in(there))
+            elif key == "calls":
+                of_call, there = True, here
+            elif line[0] in "0123456789+-*":
+                if not of_call:
+                    own[function] += sum(int(cost) for cost in line.split()[1:2])
+                of_call = False
+    return own
+
+
+# The functions that a row names at most. One line sums the others.
+FUNCTIONS_SHOWN = 12
+
+
+def functions(base_run, head_run, frames, start_row):
+    """For each row whose instructions changed, the functions whose own
+    instructions changed most."""
+    bases = {row: (path, count) for row, path, count in profiles(base_run, frames, start_row)}
+    print("the functions behind each change of the instructions: base, head, diff")
+    for row, path, count in profiles(head_run, frames, start_row):
+        if row not in bases or instructions(path) / count == instructions(bases[row][0]) / bases[row][1]:
             continue
-        out.extend(instructions(row, f"{base}.instr.out", frames))
-        if row == start_row:
-            nodes = bench_counts(f"{base}.count")["nodes"]
-            out.extend(instructions(f"{row}-start", f"{base}.instr-start.out", nodes))
-    return out
+        base, head = (Counter({name: own / counted for name, own in self_instructions(profile).items()})
+                      for profile, counted in (bases[row], (path, count)))
+        changes = {name: head[name] - base[name] for name in base.keys() | head.keys()}
+        print(f"{row} {sum(changes.values()):+,.1f}")
+        changed = sorted((name for name in changes if changes[name]), key=lambda name: (-abs(changes[name]), name))
+        shown, others = changed[:FUNCTIONS_SHOWN], changed[FUNCTIONS_SHOWN:]
+        lines = [(name[:140], base[name], head[name]) for name in shown]
+        if others:
+            lines.append((f"{len(others)} others", sum(base[name] for name in others), sum(head[name] for name in others)))
+        for name, before, after in lines:
+            print(f"  {before:>14,.1f} {after:>14,.1f} {after - before:>+12,.1f}  {name}")
+    return 0
 
 
 def rows(run, frames, start_row, groups_path, tree):
@@ -300,8 +377,6 @@ def rows(run, frames, start_row, groups_path, tree):
                 "realloc_bytes": full["realloc_bytes"] - zero["realloc_bytes"] + inside,
             }
             out.extend((row, metric, values[metric] / frames) for metric in METRICS)
-            out.extend(instructions(row, f"{base}.fb-instr.out", frames))
-            out.extend(instructions(f"{row}-rgba", f"{base}.fb-instr-rgba.out", frames))
             continue
         counts = bench_counts(f"{base}.count")
         steady = counts["frames"]
@@ -320,7 +395,6 @@ def rows(run, frames, start_row, groups_path, tree):
         # A base built before the bench counted its busiest frame has none.
         if PEAK in counts:
             out.append((row, PEAK, counts[PEAK]))
-        out.extend(instructions(row, f"{base}.instr.out", steady))
         if row == start_row:
             nodes = counts["nodes"]
             started = copies(f"{base}.copy.json", START)
@@ -337,12 +411,11 @@ def rows(run, frames, start_row, groups_path, tree):
                 values["realloc_bytes"] = counts[f"start_{KEPT}"]
             out.extend((f"{row}-start", metric, values[metric] / nodes) for metric in METRICS
                        if metric in values)
-            out.extend(instructions(f"{row}-start", f"{base}.instr-start.out", nodes))
             groups = load_groups(groups_path)
             calls = group_calls(f"{base}.heap.json", groups, tree)
             for name in list(groups) + ["other"]:
                 out.append((f"{row}-start", GROUP + name, calls[name] / nodes))
-    return out
+    return out + instruction_rows(run, frames, start_row)
 
 
 def read_rows(path):
@@ -506,6 +579,8 @@ def main(argv):
         return spread(argv[2:])
     if command == "diff":
         return diff(argv[2], argv[3], argv[4], argv[5])
+    if command == "functions":
+        return functions(argv[2], argv[3], int(argv[4]), argv[5])
     raise SystemExit(__doc__)
 
 
