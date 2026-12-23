@@ -717,7 +717,7 @@ host_capacity_lock_available() {
 # descriptor: it outlives a caller that is killed while it waits, and would keep
 # the turnstile shut until its wait ends.
 host_capacity_flock() (
-    for fd in 4 5 6 7 8 9; do
+    for fd in 3 4 5 6 7 8 9; do
         [ "$fd" = "${!#}" ] || eval "exec $fd>&-"
     done
     if command -v flock >/dev/null 2>&1; then

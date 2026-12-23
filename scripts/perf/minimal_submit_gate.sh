@@ -86,13 +86,15 @@ command -v valgrind > /dev/null || die "valgrind (callgrind) is needed on Linux"
 
 fatlto() {
     local run=("$@")
+    local turn=()
     if [ -z "${STEADY_LEDGER_FATLTO:-}" ] && command -v flock > /dev/null; then
         mkdir -p "$SHARED"
+        turn=(env CRANPOSE_WORKER_TURN=none)
         run=(env STEADY_LEDGER_FATLTO=held flock -o "$SHARED/fatlto.lock" "${run[@]}")
     fi
     local lock="$root/scripts/ci/with_host_lock.sh"
     if [ -x "$lock" ] && [ -z "${CRANPOSE_HOST_LOCK_HELD:-}" ]; then
-        "$lock" --shared "${run[@]}"
+        ${turn[@]+"${turn[@]}"} "$lock" --shared "${run[@]}"
     else
         "${run[@]}"
     fi

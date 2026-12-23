@@ -40,7 +40,7 @@ class HostLockProcesses(unittest.TestCase):
         self.addCleanup(self.scratch.cleanup)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("bash", "dirname", "date", "python3", "nice"):
+        for name in ("bash", "dirname", "date", "python3", "nice", "mkdir", "getconf"):
             (self.bin / name).symlink_to(shutil.which(name))
         # The caller's own settings are not under test: a CI job goes first at
         # the lock and has a budget, a shell of a developer has neither.
@@ -125,7 +125,7 @@ class HostLockProcesses(unittest.TestCase):
             self.assertTrue(data, f"The command never printed `{text}`:\n{seen.decode()}")
             seen += data
 
-    def holder(self, mode):
+    def holder(self, mode, env=None):
         ready = self.root / f"ready-{len(self.children)}"
         release = self.root / f"release-{len(self.children)}"
         child = self.start(
@@ -135,9 +135,16 @@ class HostLockProcesses(unittest.TestCase):
             "exec('while not Path(sys.argv[2]).exists(): time.sleep(0.02)')",
             ready,
             release,
+            env=env,
         )
         self.wait_file(ready)
         return child, release
+
+    def worker(self, **settings):
+        """The environment of a worker on a host that runs one worker command beside CI and two without it."""
+        outside = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        return dict(outside, CRANPOSE_WORKER_COMMANDS_BESIDE_CI="1", CRANPOSE_WORKER_COMMANDS_ALONE="2",
+                    CRANPOSE_WORKER_QUIET_SECS="0") | settings
 
     def goes_first(self):
         return dict(self.env, CRANPOSE_HOST_LOCK_FIRST="1")
@@ -249,6 +256,73 @@ class HostLockProcesses(unittest.TestCase):
         job = self.start("--shared", spin, together, env=dict(self.env, GITHUB_ACTIONS="true"))
         used = [float(child.communicate(timeout=PATIENCE_SECS)[0].splitlines()[-1]) for child in (worker, job)]
         self.assertLess(used[0], used[1] / 2)
+
+    def test_beside_ci_the_commands_of_workers_run_in_the_order_of_their_arrival(self):
+        one_at_a_time = self.worker(CRANPOSE_WORKER_COMMANDS_ALONE="1")
+        job, end_job = self.holder("--shared")
+        running, end_running = self.holder("--shared", env=one_at_a_time)
+        order, waiting = self.root / "order", []
+        for name in ("a", "b", "c"):
+            waiting.append(self.start("--shared", NOTE, order, name, env=one_at_a_time))
+            self.wait_line(waiting[-1], f"{len(waiting)} commands of workers are ahead")
+        # They wait without the lock, so a measurement needs only the two that run.
+        measurement = self.start("--exclusive", NOTE, order, "measurement ")
+        self.wait_line(measurement, "waiting for the exclusive lock")
+        # One that dies while it waits gives up its place.
+        waiting[1].kill()
+        end_running.touch()
+        end_job.touch()
+        for child in (job, running, measurement, waiting[0], waiting[2]):
+            self.assert_success(child)
+        self.assertEqual(order.read_text(), "measurement ac")
+
+    def test_without_ci_more_commands_of_workers_run_at_once(self):
+        first, end_first = self.holder("--shared", env=self.worker())
+        second, end_second = self.holder("--shared", env=self.worker())
+        third = self.start("--shared", "", env=self.worker())
+        self.wait_line(third, "2 commands of workers are ahead")
+        job, end_job = self.holder("--shared")
+        end_first.touch()
+        self.assert_success(first)
+        # One is left, which is too many beside a job of CI.
+        with self.assertRaises(subprocess.TimeoutExpired):
+            third.wait(timeout=2)
+        end_job.touch()
+        for child in (job, third):
+            self.assert_success(child)
+        end_second.touch()
+        self.assert_success(second)
+
+    def test_a_nested_command_of_a_worker_takes_no_second_place(self):
+        job, end_job = self.holder("--shared")
+        nested = self.start("--shared", "import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))",
+                            WRAPPER, "--shared", sys.executable, "-c", "", env=self.worker())
+        self.assert_success(nested)
+        end_job.touch()
+        self.assert_success(job)
+
+    def test_a_command_behind_a_lock_of_its_own_passes_the_queue(self):
+        job, end_job = self.holder("--shared")
+        running, end_running = self.holder("--shared", env=self.worker())
+        behind_its_lock, end_wait = self.holder("--shared", env=self.worker(CRANPOSE_WORKER_TURN="none"))
+        waiting = self.start("--shared", "", env=self.worker())
+        self.wait_line(waiting, "1 commands of workers are ahead")
+        end_running.touch()
+        self.assert_success(running)
+        self.assert_success(waiting)
+        for end, child in ((end_wait, behind_its_lock), (end_job, job)):
+            end.touch()
+            self.assert_success(child)
+
+    def test_a_worker_that_waited_too_long_for_its_turn_starts_anyway(self):
+        job, end_job = self.holder("--shared")
+        running, end_running = self.holder("--shared", env=self.worker())
+        late = self.start("--shared", "", env=self.worker(CRANPOSE_HOST_LOCK_MAX_WAIT_SECS="1"))
+        self.wait_line(late, "gave up waiting for a turn")
+        self.assert_success(late)
+        for end, child in ((end_running, running), (end_job, job)):
+            end.touch()
+            self.assert_success(child)
 
     def test_shared_commands_overlap(self):
         first, release = self.holder("--shared")

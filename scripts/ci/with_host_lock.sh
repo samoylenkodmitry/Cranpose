@@ -109,6 +109,7 @@ if [[ "$mode" == "exclusive" ]]; then
   fail_on_timeout=1
   host_capacity_turnstile_hold
 else
+  [[ "${GITHUB_ACTIONS:-}" == "true" ]] || worker_waits_for_turn
   host_capacity_shared_admission
 fi
 
@@ -187,7 +188,7 @@ trap 'forward_cancel INT 130' INT
 
 set -m
 (
-  exec 4>&- 7>&- 8>&- 9>&-
+  exec 3>&- 4>&- 7>&- 8>&- 9>&-
   # Catch TERM/INT so the recovery shell waits for its foreground command to
   # finish cleaning up before exiting and never starts an unwrapped rerun.
   # execve(2) resets caught signals to SIG_DFL for the child command itself.

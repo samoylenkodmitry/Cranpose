@@ -304,12 +304,14 @@ rows_of() {
 # without fatlto.lock.
 fatlto() {
     local run=("$@")
+    local turn=()
     if [ -z "${STEADY_LEDGER_FATLTO:-}" ] && command -v flock > /dev/null; then
         mkdir -p "$SHARED"
+        turn=(env CRANPOSE_WORKER_TURN=none)
         run=(env STEADY_LEDGER_FATLTO=held flock -o "$SHARED/fatlto.lock" "${run[@]}")
     fi
     if [ -n "$lock" ] && [ -x "$lock" ]; then
-        "$lock" --shared "${run[@]}"
+        ${turn[@]+"${turn[@]}"} "$lock" --shared "${run[@]}"
     else
         "${run[@]}"
     fi
@@ -408,7 +410,7 @@ ensure_lock() {
     fi
     if [ -f "$tar" ] && tar -tf "$tar" scripts/ci/with_host_lock.sh > /dev/null 2>&1; then
         mkdir -p "$dir/lock"
-        tar -x -C "$dir/lock" -f "$tar" scripts/ci/with_host_lock.sh scripts/dev_build_common.sh
+        tar -x -C "$dir/lock" -f "$tar" scripts/ci scripts/dev_build_common.sh
         lock="$dir/lock/scripts/ci/with_host_lock.sh"
     fi
 }
