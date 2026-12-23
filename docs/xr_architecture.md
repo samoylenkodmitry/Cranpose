@@ -1,7 +1,7 @@
 # Cranpose XR
 
 Cranpose apps should run in headsets with the same composable API as on every other platform
-([tracking issue](https://github.com/samoylenkodmitry/Cranpose/issues/3294)).
+([tracking issue](https://github.com/samoylenkodmitry/Cranpose/issues/2765)).
 A developer writes a `Subspace` of panels and 3D content. Cranpose turns it into what the
 headset's runtime takes. The first target is the Meta Quest through OpenXR. The app goes to the
 Meta Horizon Store as an ordinary APK. Other OpenXR runtimes follow: SteamVR, Pico and Android
