@@ -85,6 +85,10 @@ if [[ -z "${CRANPOSE_HOST_LOCK_HELD_FILE:-}" || "${CRANPOSE_HOST_LOCK_HELD_FILE:
 fi
 if [[ "$same_lock_file" -eq 1 && ( "${CRANPOSE_HOST_LOCK_HELD:-}" == "exclusive" || ( "${CRANPOSE_HOST_LOCK_HELD:-}" == "shared" && "$mode" == "shared" ) ) ]]; then
   echo "with_host_lock: already inside the $CRANPOSE_HOST_LOCK_HELD lock; running the nested $mode command under it"
+  if [[ -n "${CRANPOSE_WORKER_FIRST:-}" && "$CRANPOSE_HOST_LOCK_HELD" == "shared" && "${GITHUB_ACTIONS:-}" != "true" ]]; then
+    holder_begins "$SCRIPT_DIR"
+    set -- "${WORKER_PREFIX[@]}" "$@"
+  fi
   exec "$@"
 fi
 

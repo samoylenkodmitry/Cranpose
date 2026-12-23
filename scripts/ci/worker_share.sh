@@ -19,12 +19,18 @@
 readonly WORKER_SLICE="${CRANPOSE_WORKER_SLICE:-cranposeworkers.slice}"
 readonly WORKER_SLICE_WEIGHT=10
 readonly WORKER_CPU_PERCENT_BESIDE_CI=25
-# Every command in the slice has weight 100, except one that says so with
-# CRANPOSE_WORKER_FIRST=1. It is for the holder of a lock behind which other
-# commands wait: they get no further before it ends.
-readonly WORKER_FIRST_WEIGHT=1000
+# The slice of a command behind which other workers wait, the holder of
+# fatlto.lock: with_host_lock.sh starts it there when CRANPOSE_WORKER_FIRST=1
+# is set on a call inside the shared lock. It has the weight of a runner. In
+# the slice of the others one thread, which is what a fat LTO link is, got 0.23
+# to 0.34 of a core. Beside CI the holder takes two thirds of the workers'
+# share and the others the rest, so the sum stays.
+readonly HOLDER_SLICE="${WORKER_SLICE%.slice}first.slice"
 # Every job of CI that works under the shared lock holds this file shared.
 readonly HOST_CI_WORK_FILE="$HOST_CAPACITY_LOCK_FILE.ci"
+# The watch of worker_first.sh holds this file shared while its holder works. The
+# holder's slice does not tell: a daemon that a build started can live on there.
+readonly HOST_HOLDER_WORK_FILE="$HOST_CAPACITY_LOCK_FILE.holder"
 
 # A runner that is a system service has no XDG_RUNTIME_DIR.
 readonly WORKER_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}"
@@ -33,18 +39,23 @@ worker_slice_available() {
     command -v systemd-run >/dev/null 2>&1 && [ -S "$WORKER_RUNTIME_DIR/systemd/private" ]
 }
 
-# Sets the limit of the slice by whether a job of CI works now. A job that was
-# killed leaves the limit behind; the next caller lifts it.
+# Sets the limits of both slices by whether a job of CI and a holder work now. A
+# job that was killed leaves the limits behind; the next caller lifts them.
 share_cpu_with_ci() {
     worker_slice_available || return 0
     (
+        export XDG_RUNTIME_DIR="$WORKER_RUNTIME_DIR"
         exec 5>"$HOST_CI_WORK_FILE" || exit
-        limit=""
+        exec 6>"$HOST_HOLDER_WORK_FILE" || exit
+        workers="" holder=""
         if ! host_capacity_flock -n -x 5; then
-            limit="$(( $(nproc) * WORKER_CPU_PERCENT_BESIDE_CI ))%"
+            workers=$(( $(nproc) * WORKER_CPU_PERCENT_BESIDE_CI ))
+            holder=$(( workers * 2 / 3 ))
+            host_capacity_flock -n -x 6 || workers=$(( workers - holder ))
         fi
-        XDG_RUNTIME_DIR="$WORKER_RUNTIME_DIR" systemctl --user set-property --runtime \
-            "$WORKER_SLICE" "CPUWeight=$WORKER_SLICE_WEIGHT" "CPUQuota=$limit"
+        systemctl --user set-property --runtime \
+            "$WORKER_SLICE" "CPUWeight=$WORKER_SLICE_WEIGHT" "CPUQuota=${workers:+$workers%}" &&
+            systemctl --user set-property --runtime "$HOLDER_SLICE" "CPUQuota=${holder:+$holder%}"
     ) || echo "host lock: could not set the CPU share of $WORKER_SLICE" >&2
 }
 
@@ -69,10 +80,26 @@ worker_begins() {
     fi
     worker_slice_available || return 0
     share_cpu_with_ci
+    scope_in "$WORKER_SLICE"
+}
+
+# The same for the holder of a lock behind which other workers wait, which
+# waits for nothing more.
+# shellcheck disable=SC2034 # with_host_lock.sh reads it
+holder_begins() {
+    WORKER_PREFIX=(env -u CRANPOSE_WORKER_FIRST)
+    worker_slice_available || return 0
+    # systemd names a scope after its process, which has the scope of a worker.
+    scope_in "$HOLDER_SLICE" "--unit=${HOLDER_SLICE%.slice}-$$"
+    WORKER_PREFIX+=(env -u CRANPOSE_WORKER_FIRST bash "$1/worker_first.sh")
+}
+
+# scope_in SLICE [OPTION...]
+scope_in() {
+    local slice=$1
+    shift
     WORKER_PREFIX=(
         env "XDG_RUNTIME_DIR=$WORKER_RUNTIME_DIR"
-        systemd-run --user --scope --quiet --collect --expand-environment=no "--slice=$WORKER_SLICE"
+        systemd-run --user --scope --quiet --collect --expand-environment=no "--slice=$slice" "$@" --
     )
-    [ -z "${CRANPOSE_WORKER_FIRST:-}" ] || WORKER_PREFIX+=("--property=CPUWeight=$WORKER_FIRST_WEIGHT")
-    WORKER_PREFIX+=(--)
 }
