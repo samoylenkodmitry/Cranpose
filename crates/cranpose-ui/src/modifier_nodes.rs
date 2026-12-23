@@ -174,7 +174,7 @@ fn attach_draw_observer(
 
 fn detach_draw_observer(node_id_cell: &Cell<Option<NodeId>>) {
     if let Some(node_id) = node_id_cell.replace(None) {
-        crate::render_state::clear_draw_observations_for_node(node_id);
+        crate::render_state::clear_draw_observations([node_id]);
     }
 }
 

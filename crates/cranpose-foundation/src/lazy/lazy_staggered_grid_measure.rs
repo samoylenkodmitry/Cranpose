@@ -14,11 +14,12 @@ use std::ops::Range;
 use smallvec::{SmallVec, smallvec};
 
 use super::{
+    lazy_list_layout_info::LazyListLayoutInfo,
     lazy_list_measure::{
         BeyondItem, LazyListMeasureConfig, MAX_UNBOUNDED_REALIZED_ITEMS, publish_without_items,
     },
     lazy_list_measured_item::{LazyListMeasureResult, LazyListMeasuredItem},
-    lazy_list_state::{LazyListLayoutInfo, LazyListState},
+    lazy_list_state::LazyListState,
 };
 
 /// The lane of an item that takes the whole line.

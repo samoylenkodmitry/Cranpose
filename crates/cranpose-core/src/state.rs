@@ -1382,15 +1382,6 @@ impl<T: Clone + 'static> MutableState<T> {
         self.state_id()
     }
 
-    #[doc(hidden)]
-    pub fn subscribe_current_scope_only(&self) {
-        self.subscribe_current_scope();
-    }
-
-    fn subscribe_current_scope(&self) {
-        self.with_inner(MutableStateInner::register_current_scope);
-    }
-
     #[cfg(test)]
     pub(crate) fn watcher_count(&self) -> usize {
         self.with_inner(|inner| inner.watchers.scopes.borrow().len())

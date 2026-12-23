@@ -79,13 +79,10 @@ fn compose_lazy_row_with_background() -> TestComposition {
 }
 
 fn layout_tree(composition: &mut TestComposition, root: NodeId) -> LayoutTree {
-    let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    let tree = build_layout_tree_from_applier(&mut applier, root)
+    let tree = composition
+        .with_runtime_applier(|applier| build_layout_tree_from_applier(applier, root))
         .expect("layout tree build")
         .expect("layout tree present");
-    applier.clear_runtime_handle();
     tree
 }
 

@@ -699,14 +699,9 @@ fn refresh_layout_tree_draws<R: Renderer>(app: &mut ShellApp, surface: &mut Root
     dirty_nodes.sort_unstable();
     dirty_nodes.dedup();
     let dirty_set: HashSet<NodeId> = dirty_nodes.iter().copied().collect();
-    let mut applier = app.composition.applier_mut();
-    let refresh_scope = build_draw_refresh_scope(&mut applier, &dirty_set);
-    refresh_layout_box_data(
-        &mut applier,
-        layout_tree.root_mut(),
-        &refresh_scope,
-        &dirty_set,
-    );
+    let applier = app.composition.applier_handle();
+    let refresh_scope = build_draw_refresh_scope(&mut applier.borrow(), &dirty_set);
+    refresh_layout_box_data(&applier, layout_tree.root_mut(), &refresh_scope, &dirty_set);
 }
 
 fn clear_dispatch_invalidation(
@@ -777,7 +772,7 @@ pub(crate) fn build_draw_refresh_scope(
 }
 
 fn refresh_layout_box_data(
-    applier: &mut MemoryApplier,
+    applier: &ApplierHandle<MemoryApplier>,
     layout: &mut LayoutBox,
     refresh_scope: &HashSet<NodeId>,
     dirty_nodes: &HashSet<NodeId>,
@@ -787,13 +782,15 @@ fn refresh_layout_box_data(
     }
 
     if dirty_nodes.contains(&layout.node_id) {
-        let found = applier
+        let mut tree = applier.borrow();
+        let found = tree
             .with_node::<LayoutNode, _>(layout.node_id, |node| node.clear_needs_redraw())
             .or_else(|_| {
-                applier.with_node::<SubcomposeLayoutNode, _>(layout.node_id, |node| {
+                tree.with_node::<SubcomposeLayoutNode, _>(layout.node_id, |node| {
                     node.clear_needs_redraw();
                 })
             });
+        drop(tree);
         if found.is_ok() {
             layout.node_data.refresh(applier, layout.node_id);
         }

@@ -32,6 +32,8 @@ use crate::{
 /// words shape apart, and one glyph buffer for every call.
 pub struct Shaper {
     faces: Vec<ShapingFace>,
+    // The use of each of `faces`, apart from them: every item searches those.
+    uses: Vec<FaceUse>,
     // The faces made so far: the time an item shapes at.
     made: u64,
     // The most bytes the plans of the faces keep: `KEPT_PLAN_BYTES`, or what
@@ -65,7 +67,11 @@ struct ShapingFace {
     // and what it asked for: an item that asks the same takes it without
     // matching the plans kept.
     last: Option<(PlanAsk, usize)>,
-    // When an item last shaped with the face.
+}
+
+struct FaceUse {
+    // When an item last searched the face's plans: the first item to shape
+    // with it since another face was made does.
     used: u64,
     // Whether the face lost its plans to those of other faces.
     lost_plans: bool,
@@ -129,6 +135,7 @@ impl Default for Shaper {
     fn default() -> Self {
         Self {
             faces: Vec::new(),
+            uses: Vec::new(),
             made: 0,
             most_plan_bytes: KEPT_PLAN_BYTES,
             buffer: Buffer::new(),
@@ -171,13 +178,8 @@ impl Shaper {
             }
         };
         let ShapingFace {
-            font,
-            plans,
-            plain,
-            used,
-            ..
+            font, plans, plain, ..
         } = &mut self.faces[face];
-        *used = self.made;
         // A run of plain glyphs needs neither shaping nor words.
         if let Some(index) = plans[plan].plain
             && let Some(inks_out) =
@@ -188,6 +190,21 @@ impl Shaper {
             }
             return;
         }
+        self.shape_with_harfrust((face, plan), text, (item, span, settings), context, glyphs);
+    }
+
+    // Shapes `item` as `shape` does, with plan `plan` of face `face`. Out of
+    // line, so `shape` holds no more than plain glyphs need.
+    #[inline(never)]
+    fn shape_with_harfrust(
+        &mut self,
+        (face, plan): (usize, usize),
+        text: &str,
+        (item, span, settings): (&TextItem<'_>, &ShapingSpan<'_>, Option<ShapingSettings>),
+        context: Range<usize>,
+        glyphs: &mut ShapedGlyphs,
+    ) {
+        let ShapingFace { font, plans, .. } = &mut self.faces[face];
         // Made here, the HarfRust plan does not take its stack under the
         // shaping font's.
         if plans[plan].harfrust.get().is_none() {
@@ -244,12 +261,13 @@ impl Shaper {
         let (direction, script, language) = &settings;
         let plan = self.plan(face, *direction, *script, language.as_ref());
         self.faces[face].last = asked.map(|asked| (asked, plan));
+        self.uses[face].used = self.made;
         (plan, settings)
     }
 
-    // Shapes `item` as `shape` does, with plan `plan` of face `face`. Out of
-    // line, so the shaping font stays off the stack of the plain glyphs and
-    // of a new plan, which run at the bottom of a layout.
+    // Shapes `item` with the plan that `shape_with_harfrust` made sure of.
+    // Out of line, so the shaping font stays off the stack of a new plan,
+    // which runs at the bottom of a layout.
     #[inline(never)]
     fn shape_with_plan(
         &mut self,
@@ -269,6 +287,7 @@ impl Shaper {
             // `shape` reads the item's glyphs once they are all placed.
             ink_reach: _,
             synthesized: _,
+            uses: _,
             made: _,
             most_plan_bytes: _,
         } = self;
@@ -363,13 +382,14 @@ impl Shaper {
     #[inline(never)]
     fn keep_to_plan_bytes(&mut self, used: usize) {
         let mut bytes: usize = self.faces.iter().map(ShapingFace::plan_bytes).sum();
-        if self.faces[used].lost_plans {
+        if self.uses[used].lost_plans {
             self.most_plan_bytes = self.most_plan_bytes.max(bytes);
         }
         while bytes > self.most_plan_bytes {
             let Some(oldest) = self.longest_unused(Some(used)) else {
                 return;
             };
+            self.uses[oldest].lost_plans = true;
             let oldest = &mut self.faces[oldest];
             bytes -= oldest.plan_bytes();
             oldest.forget_plans();
@@ -380,13 +400,14 @@ impl Shaper {
     fn longest_unused(&self, used: Option<usize>) -> Option<usize> {
         (0..self.faces.len())
             .filter(|&index| Some(index) != used && !self.faces[index].plans.is_empty())
-            .min_by_key(|&index| self.faces[index].used)
+            .min_by_key(|&index| self.uses[index].used)
     }
 
     /// Forgets the faces shaped with so far: a face of a font the app no
     /// longer has would hold its file.
     pub fn forget_faces(&mut self) {
         self.faces.clear();
+        self.uses.clear();
         self.most_plan_bytes = KEPT_PLAN_BYTES;
     }
 
@@ -419,9 +440,16 @@ impl Shaper {
             // A face without plans lost them as the one used longest ago.
             let unused = self.faces.iter().position(|face| face.plans.is_empty());
             let oldest = unused.or_else(|| self.longest_unused(None));
-            self.faces.remove(oldest.unwrap_or(0));
+            let oldest = oldest.unwrap_or(0);
+            self.faces.remove(oldest);
+            self.uses.remove(oldest);
         }
         self.made += 1;
+        // The next item of each face searches its plans, which notes that the
+        // face is still in use. The items after that one have nothing to note.
+        for face in &mut self.faces {
+            face.last = None;
+        }
         let font = if positions.is_empty() {
             typeface.font().clone()
         } else {
@@ -434,6 +462,8 @@ impl Shaper {
             plans: Vec::new(),
             plain: Vec::new(),
             last: None,
+        });
+        self.uses.push(FaceUse {
             used: self.made,
             lost_plans: false,
         });
@@ -503,7 +533,6 @@ impl ShapingFace {
         self.plans = Vec::new();
         self.plain = Vec::new();
         self.last = None;
-        self.lost_plans = true;
     }
 
     // The index of `plain` among the face's plain glyphs: of the ones equal

@@ -494,7 +494,7 @@ fn tab_bar_announces_the_committed_selection() {
     rule.placed_semantics(cranpose_ui::Size::new(400.0, 800.0))
         .expect("place tabs");
     let root = rule.root_id().expect("root");
-    let tree = cranpose_ui::build_semantics_tree_from_applier(&mut rule.applier_mut(), root)
+    let tree = cranpose_ui::build_semantics_tree_from_applier(&rule.applier_handle(), root)
         .expect("semantics")
         .expect("semantics tree");
     let mut pending = vec![tree.root()];
