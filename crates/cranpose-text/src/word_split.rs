@@ -47,6 +47,10 @@ pub(crate) enum SpaceCut {
 pub(crate) struct GlyphSet(Box<[u32]>);
 
 impl GlyphSet {
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(&*self.0)
+    }
+
     pub(crate) fn contains(&self, glyph: u32) -> bool {
         self.0.binary_search(&glyph).is_ok()
     }

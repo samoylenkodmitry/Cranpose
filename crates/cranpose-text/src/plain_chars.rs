@@ -92,6 +92,14 @@ impl Default for PlainChars {
 }
 
 impl PlainChars {
+    // The bytes the slots, the rows and the kerning take.
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(&*self.slots)
+            + size_of_val(&*self.row_of)
+            + self.rows.capacity() * size_of::<[u8; SLOTS]>()
+            + self.kerns.capacity() * size_of::<i16>()
+    }
+
     // The glyph of `ch` and its advance when `ch` is plain, from its slot,
     // or from `read` of `ch` the first time. A glyph or an advance a slot
     // cannot hold is not plain.

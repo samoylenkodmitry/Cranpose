@@ -419,6 +419,12 @@ impl TextLayouter {
         self.shaper.words.set_headroom(headroom);
     }
 
+    /// Forgets the shaping faces of the fonts it laid text out with, so the
+    /// file of a font the app no longer has goes with its last layout.
+    pub fn forget_faces(&mut self) {
+        self.shaper.forget_faces();
+    }
+
     /// Begins a layout pass, as a frame's first layout does: sizes the
     /// caches as [`TextLayouter::set_memory_headroom`] does, and gives back
     /// the storage for shaped glyphs past twice what the last pass needed,

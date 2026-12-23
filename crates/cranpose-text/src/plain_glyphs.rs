@@ -211,6 +211,22 @@ impl PlainGlyphs {
         })
     }
 
+    // The most bytes the glyphs of `font`, their pairs and what their
+    // characters read take.
+    pub(crate) fn bytes(&self, font: &Font) -> usize {
+        // The set of busy glyphs keeps a page of bits, their count and the
+        // page's place for each 512 glyphs in a row that hold one of it.
+        const PAGE_BYTES: u64 = 64 + 8 + 8;
+        let pages = u64::from(font.num_glyphs()) / 512 + 1;
+        let busy = pages.min(self.busy.len()) * PAGE_BYTES;
+        size_of::<Self>()
+            + usize::try_from(busy).unwrap_or(usize::MAX)
+            + size_of_val(&*self.substitutes)
+            + size_of_val(&*self.pairs)
+            + self.kerning.bytes()
+            + self.chars.as_ref().map_or(0, PlainChars::bytes)
+    }
+
     // Whether `other` leaves the same glyphs plain and kerns them the same,
     // so the characters and pairs it meets read as this one reads them.
     pub(crate) fn reads_as(&self, other: &Self) -> bool {

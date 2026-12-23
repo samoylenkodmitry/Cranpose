@@ -107,8 +107,7 @@ fn collect_single_span_atlas_run(
             let fixed_y =
                 (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
             run.for_each_position(|glyph| {
-                let (key, Some(mask)) = placer.lookup(base, run.typeface, glyph.id, size, raster)
-                else {
+                let (key, Some(mask)) = placer.lookup(base, run.typeface, glyph.id) else {
                     return;
                 };
                 let gx = whole::to_i32(whole::round(glyph.x * scale));
@@ -170,9 +169,7 @@ pub fn collect_solid_text_atlas_run(
                 return;
             };
             let base = GlyphMaskKey::of(glyph.typeface, GlyphId(0), glyph.size, glyph.raster);
-            if let (key, Some(mask)) =
-                placer.lookup(base, glyph.typeface, glyph.glyph, glyph.size, glyph.raster)
-            {
+            if let (key, Some(mask)) = placer.lookup(base, glyph.typeface, glyph.glyph) {
                 push_atlas_glyph(&mut ink, out, key, (glyph.x, glyph.y), mask, color);
             }
         });
