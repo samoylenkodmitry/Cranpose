@@ -653,8 +653,9 @@ impl PresentState {
                 .expect("a test image needs its target")
                 .image(*index),
         };
+        let format = self.gpu_renderer.surface_format().remove_srgb_suffix();
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.gpu_renderer.surface_format().remove_srgb_suffix()),
+            format: Some(format),
             ..Default::default()
         });
         let mut returns = RenderReturns {
@@ -667,7 +668,7 @@ impl PresentState {
             packet,
             self.surface_epoch,
             &mut returns,
-            FrameOutput::display(texture, &view, content),
+            FrameOutput::display(texture, (&view, format), content),
         );
         let after_render_ns = self.now();
         if matches!(returns.outcome, PresentOutcome::Cancelled(_)) {
@@ -816,7 +817,11 @@ impl PresentState {
             packet,
             self.surface_epoch,
             &mut returns,
-            FrameOutput::display(texture, &view, crate::frame::ImageContent::Untracked),
+            FrameOutput::display(
+                texture,
+                (&view, texture.format()),
+                crate::frame::ImageContent::Untracked,
+            ),
         );
         let after_render_ns = self.now();
         returns.timings = PresentTimings {

@@ -156,30 +156,31 @@ pub fn presentable_root_usages(supported: wgpu::TextureUsages) -> wgpu::TextureU
         | (supported & (DIRECT_SURFACE_ROOT_USAGES | wgpu::TextureUsages::TEXTURE_BINDING))
 }
 
-// Whether the presented image can be the frame's root target: its bytes
-// are the composition format (so the 8-bit output conversion would be an
-// identity), it is the viewport's size, it can be copied as the page is,
-// and it can be sampled when the frame `reads_page` through a backdrop.
+// Whether the presented image can be the frame's root target: a copy into it
+// is the conversion, it can be copied as the page is, and it can be sampled
+// when the frame `reads_page` through a backdrop.
 fn surface_is_direct_root(
-    texture: &wgpu::Texture,
+    (texture, view_format): (&wgpu::Texture, wgpu::TextureFormat),
     composition_format: wgpu::TextureFormat,
     viewport: (u32, u32),
     reads_page: bool,
 ) -> bool {
     let usage = texture.usage();
-    copy_is_conversion(texture, composition_format, viewport)
+    copy_is_conversion((texture, view_format), composition_format, viewport)
         && usage.contains(DIRECT_SURFACE_ROOT_USAGES)
         && (!reads_page || usage.contains(wgpu::TextureUsages::TEXTURE_BINDING))
 }
 
-// Whether a copy of the composition target into the presentable image gives
-// the bytes of the 8-bit output conversion.
+// Whether a copy of the composition target into the presentable image, which
+// is the viewport's size, gives the bytes of the 8-bit output conversion: the
+// conversion is an identity through a view of the composition format, while an
+// sRGB view encodes what is written through it.
 fn copy_is_conversion(
-    texture: &wgpu::Texture,
+    (texture, view_format): (&wgpu::Texture, wgpu::TextureFormat),
     composition_format: wgpu::TextureFormat,
     viewport: (u32, u32),
 ) -> bool {
-    texture.format().remove_srgb_suffix() == composition_format
+    view_format == composition_format
         && texture.usage().contains(wgpu::TextureUsages::COPY_DST)
         && (texture.width(), texture.height()) == viewport
 }
@@ -205,10 +206,10 @@ impl GpuRenderer {
                 .swapchain
                 .begin(surface_epoch, &mut self.damage.pool);
         }
-        if let (OutputMode::Display, Some(view), Some(texture)) =
+        if let (OutputMode::Display, Some(view), Some((texture, view_format))) =
             (output.mode, output.view, output.texture)
             && surface_is_direct_root(
-                texture,
+                (texture, view_format),
                 self.pipelines.composition_format,
                 viewport,
                 packet.reads_page(),
@@ -239,7 +240,7 @@ impl GpuRenderer {
     // How the composition target goes into the image of `output`, whose frame
     // never waits for the output conversion to compile.
     fn pick_into_image(&self, output: FrameOutput<'_>, viewport: (u32, u32)) -> IntoImage {
-        let (OutputMode::Display, Some(view), Some(texture)) =
+        let (OutputMode::Display, Some(view), Some((texture, view_format))) =
             (output.mode, output.view, output.texture)
         else {
             return IntoImage::Converted;
@@ -250,7 +251,11 @@ impl GpuRenderer {
         {
             return IntoImage::Converted;
         }
-        if copy_is_conversion(texture, self.pipelines.composition_format, viewport) {
+        if copy_is_conversion(
+            (texture, view_format),
+            self.pipelines.composition_format,
+            viewport,
+        ) {
             return IntoImage::Copied(Rc::new(OffscreenTarget::from_surface(
                 texture.clone(),
                 view.clone(),

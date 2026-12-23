@@ -343,7 +343,8 @@ enum OutputMode {
 pub(crate) struct FrameOutput<'a> {
     mode: OutputMode,
     view: Option<&'a wgpu::TextureView>,
-    texture: Option<&'a wgpu::Texture>,
+    // The presentable image and the format of `view`.
+    texture: Option<(&'a wgpu::Texture, wgpu::TextureFormat)>,
     /// What `texture` holds as the frame draws into it.
     image: ImageContent,
 }
@@ -352,13 +353,13 @@ impl<'a> FrameOutput<'a> {
     // A frame displayed in `texture` through `view`, which holds `image`.
     pub(crate) fn display(
         texture: &'a wgpu::Texture,
-        view: &'a wgpu::TextureView,
+        (view, format): (&'a wgpu::TextureView, wgpu::TextureFormat),
         image: ImageContent,
     ) -> Self {
         Self {
             mode: OutputMode::Display,
             view: Some(view),
-            texture: Some(texture),
+            texture: Some((texture, format)),
             image,
         }
     }
@@ -369,7 +370,6 @@ pub(crate) struct GpuRenderer {
     pub(crate) queue: Arc<wgpu::Queue>,
     pub(crate) device_errors: Arc<DeviceErrorSentry>,
     renderer_epoch: u64,
-    #[cfg(not(target_arch = "wasm32"))]
     display_format: wgpu::TextureFormat,
     composition_target: Option<CompositionTarget>,
     output_converter: OutputConverter,
@@ -542,7 +542,6 @@ impl GpuRenderer {
             queue,
             device_errors: init.device_errors,
             renderer_epoch: init.renderer_epoch,
-            #[cfg(not(target_arch = "wasm32"))]
             display_format,
             composition_target: None,
             output_converter,
@@ -1250,7 +1249,6 @@ impl GpuRenderer {
             .snapshot(&self.pipelines.image_bind_group_layout)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn surface_format(&self) -> wgpu::TextureFormat {
         self.display_format
     }
