@@ -175,6 +175,7 @@ mod text_past_the_atlas;
 mod text_shadow_cache;
 mod text_span_backgrounds;
 mod transient_pool;
+mod translucent_replace;
 mod transparent_child;
 mod unpaced_frames;
 mod vertex_gradient_parity;

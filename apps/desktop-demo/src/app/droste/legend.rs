@@ -55,7 +55,9 @@ pub(super) fn Legend(plan: WallPlan, words: TextFieldState, gallery: Gallery) {
         };
         BasicTextFieldWithOptions(
             words,
-            Modifier::empty().width(width),
+            Modifier::empty()
+                .width(width)
+                .content_description("Text on the wall"),
             BasicTextFieldOptions {
                 text_style: style,
                 cursor_color: COBALT,

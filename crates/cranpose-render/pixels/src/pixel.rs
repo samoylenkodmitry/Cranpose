@@ -112,12 +112,11 @@ impl Pixel for [u8; 4] {
 
     fn blend_paint(
         &mut self,
-        &(mut color, blend_mode): &Self::Paint,
+        &(color, blend_mode): &Self::Paint,
         coverage: f32,
         diagnostics: &RenderDiagnostics,
     ) {
-        color[3] *= coverage;
-        blend_pixel(self, color, blend_mode, diagnostics);
+        blend_pixel(self, color, coverage, blend_mode, diagnostics);
     }
 
     // Out of line: inline, the table grew the loop of a fill's rows past
@@ -203,10 +202,9 @@ fn blend_paint_565<P: Rgb565 + GlyphPixel>(
             bytes: [red, green, blue],
             alpha,
         } => pixel.blend_bytes([red, green, blue, unit_byte(alpha * coverage)]),
-        Paint565::Unit(mut color, blend_mode) => {
-            color[3] *= coverage;
+        Paint565::Unit(color, blend_mode) => {
             let mut rgba = pixel.to_rgba();
-            blend_pixel(&mut rgba, color, blend_mode, diagnostics);
+            blend_pixel(&mut rgba, color, coverage, blend_mode, diagnostics);
             *pixel = P::from_rgb(rgba);
         }
     }
@@ -355,7 +353,7 @@ impl BlendTable {
             *pixel = over;
             return;
         }
-        blend_pixel(pixel, color, blend_mode, diagnostics);
+        blend_pixel(pixel, color, 1.0, blend_mode, diagnostics);
         self.keep::<4>(under, *pixel);
     }
 

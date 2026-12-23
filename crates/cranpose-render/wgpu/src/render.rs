@@ -93,40 +93,6 @@ fn mask_rect(rect: Rect) -> [f32; 4] {
     [rect.x, rect.y, rect.width, rect.height]
 }
 
-fn is_blend_mode_supported(mode: BlendMode) -> bool {
-    matches!(
-        mode,
-        BlendMode::Src | BlendMode::SrcOver | BlendMode::DstOut
-    )
-}
-
-pub(crate) fn blend_state_for_mode(mode: BlendMode) -> wgpu::BlendState {
-    match mode {
-        BlendMode::Src => wgpu::BlendState::REPLACE,
-        BlendMode::DstOut => wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        },
-        _ => wgpu::BlendState::ALPHA_BLENDING,
-    }
-}
-
-pub(crate) fn supported_blend_mode(mode: BlendMode) -> BlendMode {
-    if is_blend_mode_supported(mode) {
-        return mode;
-    }
-
-    BlendMode::SrcOver
-}
-
 pub(crate) fn hash_f32_for_cache<H: Hasher>(value: f32, state: &mut H) {
     value.to_bits().hash(state);
 }
@@ -1316,7 +1282,7 @@ impl GpuRenderer {
                 {
                     FixedDraw::Own(pipeline) => pass.set_pipeline(pipeline),
                     FixedDraw::Instant(stand_in) => {
-                        stand_in.bind(pass, variant.texels(InstantBlend::of(blend_mode)));
+                        stand_in.bind(pass, variant.texels());
                     }
                     FixedDraw::LeftOut => continue,
                 }
@@ -1525,6 +1491,8 @@ fn window_draws(draws: &mut Vec<RunDrawCall>, start: usize, window: &std::ops::R
     draws.truncate(kept);
 }
 
+mod blend_modes;
+pub(crate) use blend_modes::{blend_state_for_mode, supported_blend_mode};
 pub(crate) mod clip_scissor;
 mod glyph_draws;
 pub(crate) mod pipeline_builds;
@@ -1554,7 +1522,7 @@ pub(crate) mod transparent_sources;
 mod warm_up;
 use renderer_pipelines::{FixedDraw, RRECT_SHADOW_PIPELINES, RendererPipelines, StandIns};
 
-use crate::{instant_triangles::InstantBlend, mesh_fallback::MESH_FALLBACK_PIPELINES};
+use crate::mesh_fallback::MESH_FALLBACK_PIPELINES;
 mod draw_space;
 mod interior_run_draws;
 mod run_draws;

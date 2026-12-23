@@ -98,8 +98,6 @@ pub(crate) enum InstantTexels {
     Premultiplied,
     // No texel: the vertex colour alone, as a shadow's.
     Solid,
-    // An alpha mask written straight without premultiplying RGB (for `Src`).
-    CoverageStraight,
 }
 
 // The instant pipelines and what their draws bind beside their own. On wasm32
@@ -132,12 +130,11 @@ mod pipelines {
         "instant/dst-out/depth",
     ];
 
-    const TEXELS: [InstantTexels; 5] = [
+    const TEXELS: [InstantTexels; 4] = [
         InstantTexels::Straight,
         InstantTexels::Coverage,
         InstantTexels::Premultiplied,
         InstantTexels::Solid,
-        InstantTexels::CoverageStraight,
     ];
 
     fn slot(depth: PassDepth, blend: InstantBlend) -> usize {
@@ -145,7 +142,7 @@ mod pipelines {
     }
 
     pub(crate) struct InstantBindings {
-        texels: [wgpu::BindGroup; 5],
+        texels: [wgpu::BindGroup; 4],
         untextured: wgpu::BindGroup,
     }
 
@@ -365,7 +362,7 @@ pub(crate) use pipelines::InstantPipelines;
 #[derive(Clone, Copy)]
 pub(crate) struct InstantStandIn<'a> {
     pipeline: &'a wgpu::RenderPipeline,
-    texels: &'a [wgpu::BindGroup; 5],
+    texels: &'a [wgpu::BindGroup; 4],
     untextured: &'a wgpu::BindGroup,
 }
 

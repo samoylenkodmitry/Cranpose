@@ -917,7 +917,9 @@ impl RendererPipelines {
             if let Some(landing) = &self.landing {
                 return landing.landed()
                     || self.stand_ins.deferred.get() == Some(Deferral::NextFrame)
-                    || (self.drew_placeholder.get() && !landing.has_wake());
+                    || (self.drew_placeholder.get()
+                        && !landing.has_wake()
+                        && !landing.waits_in_vain());
             }
             self.drew_placeholder.get()
         }

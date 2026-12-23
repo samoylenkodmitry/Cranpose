@@ -1,7 +1,6 @@
 // A tile of the wall. A tap on a painted one paints the next picture on it.
 
 use cranpose_core::{mutableStateOf, remember, MutableState};
-use cranpose_foundation::SemanticsSpec;
 use cranpose_ui::{
     composable, Box, BoxSpec, DrawScope, ImageSampling, Indication, Modifier, Point, Rect, Size,
 };
@@ -57,6 +56,13 @@ impl Picture {
     }
 }
 
+// What a screen reader tells of the tile at `cell`. Pictures repeat on the
+// wall, so the place tells two of them apart.
+fn description(motif: Motif, cell: Cell) -> String {
+    let (row, column) = (cell.row + 1, cell.column + 1);
+    format!("{}, row {row}, column {column}", motif.name())
+}
+
 fn place(rect: Rect) -> Modifier {
     Modifier::empty()
         .absolute_offset(rect.x, rect.y)
@@ -89,7 +95,7 @@ pub(super) fn Tile(placed: PlacedTile, gallery: Gallery, on_tap: impl Fn(Picture
                     .draw_behind(move |scope| {
                         painted_face(scope, (cell, corners), &gallery, picture.fired);
                     })
-                    .semantics_spec(SemanticsSpec::new().content_description(motif.name()))
+                    .content_description(description(motif, cell))
                     .clickable_with_indication(Indication::NONE, move |_| {
                         picture.pick_next();
                         on_tap(picture);
