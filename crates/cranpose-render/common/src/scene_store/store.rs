@@ -534,17 +534,18 @@ impl SceneStore {
                 self.tree[index] = tree;
                 self.geo[index] = GeoRecord::default();
                 self.warm[index] = warm;
+                self.facts.reopen_row(index);
                 RecordId::from_index(index).expect("a freed row was a record")
             }
             None => {
                 self.tree.push(tree);
                 self.geo.push(GeoRecord::default());
                 self.warm.push(warm);
+                self.facts.push_row();
                 self.generations.push(self.generation_floor);
                 RecordId::from_index(self.tree.len() - 1).expect("fewer than 2^32 records")
             }
         };
-        self.facts.open_row(id.index());
         self.node_records.claim(id, seed.kind, seed.node);
         match seed.parent {
             Some(parent) => {
