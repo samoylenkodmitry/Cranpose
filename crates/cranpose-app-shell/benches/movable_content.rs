@@ -23,7 +23,10 @@ mod graph_renderer;
 use graph_renderer::GraphRenderer;
 #[path = "support/ledger_alloc.rs"]
 mod ledger_alloc;
+#[path = "support/recomposed_closures.rs"]
+mod recomposed_closures;
 use ledger_alloc::{LEDGER, LedgerRegion, PhaseCalls};
+use recomposed_closures::{Captures, ClosuresRoot};
 
 const DEFAULT_WARMUP: usize = 32;
 const DEFAULT_FRAMES: usize = 128;
@@ -80,10 +83,12 @@ enum BenchCase {
     NodeSourcesWide,
     InterleavedKeys,
     SingleInsertKeptTail,
+    EqualClosures,
+    ChangedClosures,
 }
 
 impl BenchCase {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 13] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -95,6 +100,8 @@ impl BenchCase {
         Self::NodeSourcesWide,
         Self::InterleavedKeys,
         Self::SingleInsertKeptTail,
+        Self::EqualClosures,
+        Self::ChangedClosures,
     ];
 
     fn name(self) -> &'static str {
@@ -110,6 +117,8 @@ impl BenchCase {
             Self::NodeSourcesWide => "node_sources_wide",
             Self::InterleavedKeys => "interleaved_keys",
             Self::SingleInsertKeptTail => "single_insert_kept_tail",
+            Self::EqualClosures => "equal_closures",
+            Self::ChangedClosures => "changed_closures",
         }
     }
 
@@ -126,6 +135,8 @@ impl BenchCase {
             "node_sources_wide" => Some(Self::NodeSourcesWide),
             "interleaved_keys" => Some(Self::InterleavedKeys),
             "single_insert_kept_tail" => Some(Self::SingleInsertKeptTail),
+            "equal_closures" => Some(Self::EqualClosures),
+            "changed_closures" => Some(Self::ChangedClosures),
             _ => None,
         }
     }
@@ -318,14 +329,7 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
     let item_count = match case {
         BenchCase::LazyMovableHeavy => HEAVY_ITEM_COUNT,
         BenchCase::LazyMovableScroll | BenchCase::LazyContextMenuScroll => ITEM_COUNT,
-        BenchCase::MovableParentFlip
-        | BenchCase::MovableUnorderedDispose
-        | BenchCase::ParkedRunOnce
-        | BenchCase::IdleRecycleFrames
-        | BenchCase::NodeSources
-        | BenchCase::NodeSourcesWide
-        | BenchCase::InterleavedKeys
-        | BenchCase::SingleInsertKeptTail => unreachable!("non-lazy case uses its own root"),
+        _ => unreachable!("non-lazy case uses its own root"),
     };
     LazyColumn(
         Modifier::empty().fill_max_size(),
@@ -346,7 +350,9 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
                         | BenchCase::NodeSources
                         | BenchCase::NodeSourcesWide
                         | BenchCase::InterleavedKeys
-                        | BenchCase::SingleInsertKeptTail => {
+                        | BenchCase::SingleInsertKeptTail
+                        | BenchCase::EqualClosures
+                        | BenchCase::ChangedClosures => {
                             unreachable!("non-lazy case uses its own root")
                         }
                     });
@@ -618,7 +624,9 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::NodeSources
         | BenchCase::NodeSourcesWide
         | BenchCase::InterleavedKeys
-        | BenchCase::SingleInsertKeptTail => VIEWPORT,
+        | BenchCase::SingleInsertKeptTail
+        | BenchCase::EqualClosures
+        | BenchCase::ChangedClosures => VIEWPORT,
     };
     let key = location_key(file!(), line!(), column!());
     match case {
@@ -693,7 +701,9 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::NodeSources
         | BenchCase::NodeSourcesWide
         | BenchCase::InterleavedKeys
-        | BenchCase::SingleInsertKeptTail => start_stepped_shell(case, key, (width, height)),
+        | BenchCase::SingleInsertKeptTail
+        | BenchCase::EqualClosures
+        | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
     }
 }
 
@@ -723,6 +733,8 @@ fn start_stepped_shell(
             BenchCase::NodeSourcesWide => SourceRowsRoot(Rc::clone(&captured), true),
             BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(&captured)),
             BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(&captured)),
+            BenchCase::EqualClosures => ClosuresRoot(Rc::clone(&captured), Captures::Equal),
+            BenchCase::ChangedClosures => ClosuresRoot(Rc::clone(&captured), Captures::Changed),
             _ => MovableUnorderedRoot(Rc::clone(&captured)),
         },
         (width, height),

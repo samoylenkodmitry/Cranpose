@@ -261,8 +261,11 @@ impl RendererPipelines {
     }
 
     // The count of landings for the frame about to be built, with the
-    // specialized shape pipelines that landed since the last look counted.
+    // specialized shape pipelines and the paced WebGL build that landed since
+    // the last look counted.
     pub(crate) fn count_landings(&mut self) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        self.compiler.land_paced_build(&self.device);
         self.shape_pipelines.count_landings();
         self.landings()
     }

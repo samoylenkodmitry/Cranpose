@@ -10,12 +10,13 @@ use cranpose_foundation::{
     Measurable, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
     NodeState, PointerEvent, PointerInputNode, Size,
 };
-use cranpose_ui_graphics::{DrawScope, PointerIcon};
+use cranpose_ui_graphics::{DrawScope, DrawScopeDefault, PointerIcon};
 
 mod alignment;
 mod background;
 pub(crate) mod clickable;
 mod clip;
+mod draw_command;
 mod fill;
 mod graphics_layer;
 mod intrinsic_size;
@@ -28,6 +29,7 @@ pub(crate) use alignment::AlignmentElement;
 pub use background::{BackgroundElement, CornerShapeElement};
 pub use clickable::{ClickableElement, ClickableNode};
 pub(crate) use clip::ClipToBoundsElement;
+pub(crate) use draw_command::{DrawCommandElement, DrawCommandNode, DrawPhase};
 pub use fill::{FillDirection, FillElement};
 pub(crate) use graphics_layer::{
     GraphicsLayerElement, GraphicsLayerNode, LazyGraphicsLayerElement,
@@ -40,7 +42,7 @@ pub use size::SizeElement;
 pub(crate) use weight::WeightElement;
 
 use crate::{
-    draw::DrawCommand,
+    draw_block::{DrawBlock, same_value},
     modifier::{Brush, RoundedCornerShape},
 };
 
@@ -192,43 +194,51 @@ impl BorderElement {
         }
     }
 
-    /// The draw command stroking the border over the content.
-    pub(crate) fn command(&self) -> DrawCommand {
+    // The border strokes over the content.
+    fn block(&self) -> Rc<dyn DrawBlock> {
+        Rc::new(self.clone())
+    }
+}
+
+impl DrawBlock for BorderElement {
+    fn record(&self, scope: &mut DrawScopeDefault) {
         let Self {
             width,
-            brush,
+            ref brush,
             shape,
-        } = self.clone();
-        DrawCommand::Overlay(Rc::new(move |scope| {
-            let size = scope.size();
-            if width <= 0.0 || size.width <= 0.0 || size.height <= 0.0 {
-                return;
-            }
-            let radii = shape.resolve(size.width, size.height);
-            let half = width / 2.0;
-            if width * 2.0 >= size.width.min(size.height) {
-                // A stroke as thick as half the node covers all of it.
-                scope.draw_round_rect(brush.clone(), radii);
-                return;
-            }
-            let inset = |radius: f32| (radius - half).max(0.0);
-            scope.draw_round_rect_at_stroked(
-                cranpose_ui_graphics::Rect {
-                    x: half,
-                    y: half,
-                    width: size.width - width,
-                    height: size.height - width,
-                },
-                brush.clone(),
-                cranpose_ui_graphics::CornerRadii {
-                    top_left: inset(radii.top_left),
-                    top_right: inset(radii.top_right),
-                    bottom_right: inset(radii.bottom_right),
-                    bottom_left: inset(radii.bottom_left),
-                },
-                cranpose_ui_graphics::Stroke::new(width),
-            );
-        }))
+        } = *self;
+        let size = scope.size();
+        if width <= 0.0 || size.width <= 0.0 || size.height <= 0.0 {
+            return;
+        }
+        let radii = shape.resolve(size.width, size.height);
+        let half = width / 2.0;
+        if width * 2.0 >= size.width.min(size.height) {
+            // A stroke as thick as half the node covers all of it.
+            scope.draw_round_rect(brush.clone(), radii);
+            return;
+        }
+        let inset = |radius: f32| (radius - half).max(0.0);
+        scope.draw_round_rect_at_stroked(
+            cranpose_ui_graphics::Rect {
+                x: half,
+                y: half,
+                width: size.width - width,
+                height: size.height - width,
+            },
+            brush.clone(),
+            cranpose_ui_graphics::CornerRadii {
+                top_left: inset(radii.top_left),
+                top_right: inset(radii.top_right),
+                bottom_right: inset(radii.bottom_right),
+                bottom_left: inset(radii.bottom_left),
+            },
+            cranpose_ui_graphics::Stroke::new(width),
+        );
+    }
+
+    fn same_as(&self, other: &dyn DrawBlock) -> bool {
+        same_value(self, other)
     }
 }
 
@@ -254,11 +264,11 @@ impl ModifierNodeElement for BorderElement {
     type Node = DrawCommandNode;
 
     fn create(&self) -> Self::Node {
-        DrawCommandNode::new(vec![self.command()])
+        DrawCommandNode::of_block(DrawPhase::Overlay, self.block())
     }
 
     fn update(&self, node: &mut Self::Node) {
-        node.commands = vec![self.command()];
+        node.set_block(DrawPhase::Overlay, self.block());
     }
 
     fn capabilities(&self) -> NodeCapabilities {
@@ -717,167 +727,6 @@ impl Hash for SizeReporterElement {
 }
 
 impl_sink_reporter_element!(SizeReporterElement, SizeReporterNode);
-
-pub(crate) struct DrawCommandNode {
-    commands: Vec<DrawCommand>,
-    node_id: Cell<Option<NodeId>>,
-    state: NodeState,
-}
-
-impl DrawCommandNode {
-    pub(crate) fn new(commands: Vec<DrawCommand>) -> Self {
-        Self {
-            commands,
-            node_id: Cell::new(None),
-            state: NodeState::new(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn commands(&self) -> &[DrawCommand] {
-        &self.commands
-    }
-
-    pub(crate) fn observed_commands(
-        &self,
-        modifier_index: usize,
-    ) -> impl Iterator<Item = DrawCommand> + '_ {
-        let node_id = self.node_id.get();
-        self.commands
-            .iter()
-            .cloned()
-            .enumerate()
-            .map(move |(index, command)| {
-                observe_draw_command(command, node_id, modifier_index, index)
-            })
-    }
-}
-
-impl DelegatableNode for DrawCommandNode {
-    fn node_state(&self) -> &NodeState {
-        &self.state
-    }
-}
-
-impl ModifierNode for DrawCommandNode {
-    fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
-        attach_draw_observer(&self.node_id, context);
-    }
-
-    fn on_detach(&mut self) {
-        detach_draw_observer(&self.node_id);
-    }
-
-    fn as_draw_node(&self) -> Option<&dyn DrawModifierNode> {
-        Some(self)
-    }
-
-    fn as_draw_node_mut(&mut self) -> Option<&mut dyn DrawModifierNode> {
-        Some(self)
-    }
-}
-
-impl DrawModifierNode for DrawCommandNode {}
-
-fn observe_draw_command(
-    command: DrawCommand,
-    node_id: Option<NodeId>,
-    modifier_index: usize,
-    command_index: usize,
-) -> DrawCommand {
-    let Some(node_id) = node_id else {
-        return command;
-    };
-    let observation =
-        crate::render_state::DrawObservationScope::new(node_id, modifier_index, command_index);
-    let wrap = |draw: crate::draw::DrawCommandFn| -> crate::draw::DrawCommandFn {
-        Rc::new(move |scope| {
-            crate::render_state::observe_draw_reads(observation, || draw(scope));
-        })
-    };
-    match command {
-        DrawCommand::Behind(draw) => DrawCommand::Behind(wrap(draw)),
-        DrawCommand::WithContent(draw) => DrawCommand::WithContent(wrap(draw)),
-        DrawCommand::Overlay(draw) => DrawCommand::Overlay(wrap(draw)),
-        // A background reads no state.
-        background @ DrawCommand::Background(_) => background,
-    }
-}
-
-fn draw_command_closure_identity(cmd: &DrawCommand) -> Option<*const ()> {
-    match cmd {
-        DrawCommand::Behind(f) | DrawCommand::WithContent(f) | DrawCommand::Overlay(f) => {
-            Some(Rc::as_ptr(f) as *const ())
-        }
-        DrawCommand::Background(_) => None,
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct DrawCommandElement {
-    commands: Vec<DrawCommand>,
-}
-
-impl DrawCommandElement {
-    pub(crate) fn new(command: DrawCommand) -> Self {
-        Self {
-            commands: vec![command],
-        }
-    }
-
-    pub(crate) fn from_commands(commands: Vec<DrawCommand>) -> Self {
-        Self { commands }
-    }
-}
-
-impl std::fmt::Debug for DrawCommandElement {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DrawCommandElement")
-            .field("commands", &self.commands.len())
-            .finish()
-    }
-}
-
-impl PartialEq for DrawCommandElement {
-    fn eq(&self, other: &Self) -> bool {
-        if self.commands.len() != other.commands.len() {
-            return false;
-        }
-        self.commands
-            .iter()
-            .zip(other.commands.iter())
-            .all(|(a, b)| a.same_as(b))
-    }
-}
-
-impl Eq for DrawCommandElement {}
-
-impl Hash for DrawCommandElement {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        "draw_commands".hash(state);
-        self.commands.len().hash(state);
-        for command in &self.commands {
-            std::mem::discriminant(command).hash(state);
-            draw_command_closure_identity(command).hash(state);
-        }
-    }
-}
-
-impl ModifierNodeElement for DrawCommandElement {
-    type Node = DrawCommandNode;
-
-    fn create(&self) -> Self::Node {
-        DrawCommandNode::new(self.commands.clone())
-    }
-
-    fn update(&self, node: &mut Self::Node) {
-        node.commands.clone_from(&self.commands);
-    }
-
-    fn capabilities(&self) -> NodeCapabilities {
-        NodeCapabilities::DRAW
-    }
-}
 
 #[cfg(test)]
 #[path = "tests/modifier_nodes_tests.rs"]
