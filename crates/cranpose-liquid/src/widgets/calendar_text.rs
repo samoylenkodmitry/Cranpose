@@ -57,7 +57,6 @@ impl PartialEq for CalendarText {
 
 // The week starts on the day of the person's own calendar. Where the platform
 // names none, the region of the app's language decides.
-#[expect(non_snake_case, reason = "names follow Compose's casing")]
 #[composable]
 pub(super) fn rememberCalendarText() -> CalendarText {
     let first_day = local_first_day_of_week()
