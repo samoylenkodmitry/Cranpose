@@ -125,7 +125,8 @@ fn forget_acquired_image(acquired_image: &mut Option<u32>, images: &mut Presente
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum SurfaceError {
     #[error("Surface is invalid")]
@@ -155,7 +156,8 @@ impl WebGpuError for SurfaceError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ConfigureSurfaceError {
     #[error(transparent)]

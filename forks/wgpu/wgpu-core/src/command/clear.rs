@@ -24,7 +24,8 @@ use wgt::{
 };
 
 /// Error encountered while attempting a clear.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ClearError {
     #[error(transparent)]

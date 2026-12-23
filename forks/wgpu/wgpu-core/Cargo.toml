@@ -89,7 +89,6 @@ serde = [
     "arrayvec/serde",
     "hashbrown/serde",
     "smallvec/serde",
-    "macro_rules_attribute",
 ]
 spirv = ["naga/spv-in"]
 static-dxc = ["wgpu-hal/static-dxc"]
@@ -159,7 +158,6 @@ version = "0.4.29"
 
 [dependencies.macro_rules_attribute]
 version = "0.2"
-optional = true
 
 [dependencies.naga]
 package = "cranpose-naga"

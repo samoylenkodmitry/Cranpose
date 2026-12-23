@@ -814,7 +814,8 @@ impl fmt::Display for AttachmentErrorLocation {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ColorAttachmentError {
     #[error("Attachment format {0:?} is not a color format")]
@@ -850,7 +851,8 @@ impl WebGpuError for ColorAttachmentError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum AttachmentError {
     #[error("The format of the depth-stencil attachment ({0:?}) is not a depth-or-stencil format")]
@@ -902,7 +904,8 @@ impl WebGpuError for AttachmentError {
 }
 
 /// Error encountered when performing a render pass.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum RenderPassErrorInner {
     #[error(transparent)]
     Device(#[from] DeviceError),
@@ -1057,7 +1060,8 @@ impl From<ImmediateUploadError> for RenderPassErrorInner {
 }
 
 /// Error encountered when performing a render pass.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("{scope}")]
 pub struct RenderPassError {
     pub scope: PassErrorScope,
@@ -2361,7 +2365,7 @@ fn can_share_render_encoder(
 ) -> bool {
     !device.needs_transition_barriers()
         && !has_queries
-        && device.indirect_validation.get().is_none()
+        && device.indirect_validation().is_none()
         && pass_avoids_discard_fixup(discards, color_attachments, depth_stencil_attachment)
         && !commands.iter().any(|cmd| {
             matches!(
@@ -2867,7 +2871,7 @@ pub(super) fn encode_render_pass(
             parent_state.snatch_guard,
         );
 
-        if let Some(indirect_validation) = device.indirect_validation.get() {
+        if let Some(indirect_validation) = device.indirect_validation() {
             indirect_validation
                 .draw
                 .inject_validation_pass(
@@ -3389,7 +3393,7 @@ fn multi_draw_indirect(
         }
     };
 
-    let validate_indirect = state.pass.base.device.indirect_validation.get().is_some()
+    let validate_indirect = state.pass.base.device.indirect_validation().is_some()
         && family != DrawCommandFamily::DrawMeshTasks;
     state.pass.scope.buffers.merge_single(
         &indirect_buffer,

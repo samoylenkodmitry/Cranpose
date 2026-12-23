@@ -496,7 +496,8 @@ pub struct Interface {
     entry_points: FastHashMap<EntryPointKey, EntryPoint>,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum BindingError {
     #[error("Binding is missing from the pipeline layout")]
@@ -547,7 +548,8 @@ impl WebGpuError for BindingError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum FilteringError {
     #[error("Integer textures can't be sampled with a filtering sampler")]
@@ -562,7 +564,8 @@ impl WebGpuError for FilteringError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum InputError {
     #[error("Input is not provided by the earlier stage in the pipeline")]
@@ -584,7 +587,8 @@ impl WebGpuError for InputError {
 }
 
 /// Errors produced when validating a programmable stage of a pipeline.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum StageError {
     #[error("Unable to find entry point {0:?}")]
@@ -2307,7 +2311,8 @@ pub fn validate_color_attachment_bytes_per_sample(
     Ok(())
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum InvalidWorkgroupSizeError {
     #[error(
         "Workgroup size {dimensions:?} ({total} total invocations) must be less or equal to \

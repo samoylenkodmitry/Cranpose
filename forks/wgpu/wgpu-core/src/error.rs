@@ -193,7 +193,8 @@ fn default_error_handler(err: Error) -> ! {
     panic!("wgpu error: {err}\n");
 }
 
-#[derive(Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Error)]
 #[error("Error scope stack is empty")]
 pub struct EmptyErrorScopeStack;
 
@@ -297,7 +298,8 @@ impl Device {
     }
 }
 
-#[derive(Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Error)]
 #[error(
     "In {fn_ident}{}{}{}",
     if self.label.is_empty() { "" } else { ", label = '" },

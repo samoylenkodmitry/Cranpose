@@ -1329,7 +1329,7 @@ fn multi_draw_indirect(
     };
     let instance_limit = state.vertex.limits.instance_limit;
 
-    let buffer_uses = if state.device.indirect_validation.get().is_some()
+    let buffer_uses = if state.device.indirect_validation().is_some()
         && family != DrawCommandFamily::DrawMeshTasks
     {
         wgt::BufferUses::STORAGE_READ_ONLY
@@ -1355,7 +1355,8 @@ fn multi_draw_indirect(
 }
 
 /// Error type returned from `RenderBundleEncoder::new` if the sample count is invalid.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateRenderBundleError {
     #[error(transparent)]
@@ -1392,7 +1393,8 @@ impl WebGpuError for CreateRenderBundleError {
 }
 
 /// Error encountered while executing a finished render bundle.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ExecutionError {
     #[error(transparent)]
@@ -1648,7 +1650,7 @@ impl RenderBundle {
                     vertex_or_index_limit,
                     instance_limit,
                 } => {
-                    let (buffer, offset) = if self.device.indirect_validation.get().is_some()
+                    let (buffer, offset) = if self.device.indirect_validation().is_some()
                         && *family != DrawCommandFamily::DrawMeshTasks
                     {
                         let (dst_resource_index, offset) = indirect_draw_validation_batcher.add(
@@ -1962,7 +1964,8 @@ impl State {
 }
 
 /// Error encountered when finishing recording a render bundle.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum RenderBundleErrorInner {
     #[error(transparent)]
     DebugGroup(#[from] DebugGroupError),
@@ -1992,7 +1995,8 @@ where
 }
 
 /// Error encountered when finishing recording a render bundle.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("{scope}")]
 pub struct RenderBundleError {
     pub scope: PassErrorScope,

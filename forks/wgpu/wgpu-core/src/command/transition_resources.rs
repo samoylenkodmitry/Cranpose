@@ -104,7 +104,8 @@ pub(crate) fn transition_resources(
 }
 
 /// Error encountered while attempting to perform [`CommandEncoder::transition_resources`].
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum TransitionResourcesError {
     #[error(transparent)]

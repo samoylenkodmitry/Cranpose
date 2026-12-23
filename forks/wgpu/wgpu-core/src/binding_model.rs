@@ -41,7 +41,8 @@ use crate::{
     Label,
 };
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum BindGroupLayoutEntryError {
     #[error("Multiple binding types provided, expected exactly one")]
@@ -64,7 +65,8 @@ pub enum BindGroupLayoutEntryError {
     MissingDownlevelFlags(#[from] MissingDownlevelFlags),
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateBindGroupLayoutError {
     #[error(transparent)]
@@ -112,7 +114,8 @@ impl WebGpuError for CreateBindGroupLayoutError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum BindingError {
     #[error(transparent)]
@@ -162,7 +165,8 @@ impl WebGpuError for BindingError {
 
 // TODO: there may be additional variants here that can be extracted into
 // `BindingError`.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateBindGroupError {
     #[error(transparent)]
@@ -334,7 +338,8 @@ impl WebGpuError for CreateBindGroupError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum BindingZone {
     #[error("Stage {0:?}")]
     Stage(wgt::ShaderStages),
@@ -342,7 +347,8 @@ pub enum BindingZone {
     Pipeline,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("Too many bindings of type {kind:?} in {zone}, limit is {limit}, count was {count}. Check the limit `{}` passed to `Adapter::request_device`", .kind.to_config_str())]
 pub struct BindingTypeMaxCountError {
     pub kind: BindingTypeMaxCountErrorKind,
@@ -1384,7 +1390,8 @@ impl BindGroupLayout {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreatePipelineLayoutError {
     #[error(transparent)]
@@ -1425,7 +1432,8 @@ impl WebGpuError for CreatePipelineLayoutError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ImmediateUploadError {
     #[error(
@@ -1662,7 +1670,8 @@ pub enum BindingResource<
     ExternalTexture(ET),
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum BindError {
     #[error(
@@ -1913,7 +1922,8 @@ crate::impl_parent_device!(BindGroup);
 crate::impl_storage_item!(BindGroup);
 crate::impl_trackable!(BindGroup);
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum GetBindGroupLayoutError {
     #[error("Bind group layout index {index} is greater than the device's configured `max_bind_groups` limit {max}")]
@@ -1931,7 +1941,8 @@ impl WebGpuError for GetBindGroupLayoutError {
     }
 }
 
-#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error, Eq, PartialEq)]
 #[error(
     "In bind group index {group_index}, the buffer bound at binding index {binding_index} \
      is bound with size {bound_size} where the shader expects {shader_size}."

@@ -51,7 +51,8 @@ pub(crate) fn buildable_features(features: wgt::Features) -> wgt::Features {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum CreateBlasError {
     #[error(transparent)]
     Device(#[from] DeviceError),
@@ -84,7 +85,8 @@ impl WebGpuError for CreateBlasError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum CreateTlasError {
     #[error(transparent)]
     Device(#[from] DeviceError),
@@ -107,7 +109,8 @@ impl WebGpuError for CreateTlasError {
 }
 
 /// Error encountered while attempting to do a copy on a command encoder.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum BuildAccelerationStructureError {
     #[error(transparent)]
     EncoderState(#[from] EncoderStateError),
@@ -279,7 +282,8 @@ impl WebGpuError for BuildAccelerationStructureError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum ValidateAsActionsError {
     #[error(transparent)]
     DestroyedResource(#[from] DestroyedResourceError),
@@ -494,7 +498,8 @@ pub struct BlasTriangleGeometryInfo {
     pub transform_buffer_offset: Option<BufferAddress>,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum BlasPrepareCompactError {
     #[error(transparent)]
     Device(#[from] DeviceError),
@@ -523,7 +528,8 @@ impl WebGpuError for BlasPrepareCompactError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum CompactBlasError {
     #[error(transparent)]
     Encoder(#[from] EncoderStateError),

@@ -189,7 +189,8 @@ pub struct RayTracingPassDescriptor<'a> {
     pub label: Label<'a>,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum TraceRayError {
     #[error("Ray tracing pipeline must be set")]
@@ -214,7 +215,8 @@ impl WebGpuError for TraceRayError {
 }
 
 /// Error encountered when performing a ray tracing pass.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum RayTracingPassErrorInner {
     #[error(transparent)]
     Device(#[from] DeviceError),
@@ -273,7 +275,8 @@ impl From<InvalidOrDestroyedResourceError> for RayTracingPassErrorInner {
 
 /// Error encountered when performing a ray tracing pass, stored for later reporting
 /// when encoding ends.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("{scope}")]
 pub struct RayTracingPassError {
     pub scope: PassErrorScope,
@@ -1107,7 +1110,7 @@ fn trace_rays_indirect(
     );
 
     let (indirect_buffer, indirect_offset) = if let Some(indirect_validation) =
-        state.pass.base.device.indirect_validation.get()
+        state.pass.base.device.indirect_validation()
     {
         let params = indirect_validation
             .dispatch

@@ -121,7 +121,8 @@ impl<T> ResourceState<T> {
     }
 }
 
-#[derive(thiserror::Error, Debug)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(thiserror::Error)]
 pub enum InvalidOrDestroyedResourceError {
     #[error(transparent)]
     InvalidResource(#[from] InvalidResourceError),
@@ -348,7 +349,8 @@ pub type BufferMapCallback = Box<dyn FnOnce(BufferAccessResult) + Send + 'static
 #[cfg(not(send_sync))]
 pub type BufferMapCallback = Box<dyn FnOnce(BufferAccessResult) + 'static>;
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum BufferAccessError {
@@ -418,7 +420,8 @@ pub enum BufferAccessError {
     InvalidMapMode(#[from] BadMapMode),
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[error("Invalid map mode: {0:?}, exactly one of READ or WRITE map mode must be set")]
 pub struct BadMapMode(MapModeFlags);
@@ -477,7 +480,8 @@ impl WebGpuError for BufferAccessError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[error("Usage flags {actual:?} of {res} do not contain required usage flags {expected:?}")]
 pub struct MissingBufferUsageError {
@@ -492,7 +496,8 @@ impl WebGpuError for MissingBufferUsageError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("Usage flags {actual:?} of {res} do not contain required usage flags {expected:?}")]
 pub struct MissingTextureUsageError {
     pub(crate) res: ResourceErrorIdent,
@@ -506,7 +511,8 @@ impl WebGpuError for MissingTextureUsageError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[error("{0} has been destroyed")]
 pub struct DestroyedResourceError(pub ResourceErrorIdent);
@@ -517,7 +523,8 @@ impl WebGpuError for DestroyedResourceError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[error("{0} is invalid")]
 pub struct InvalidResourceError(pub ResourceErrorIdent);
@@ -1377,7 +1384,8 @@ impl Buffer {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateBufferError {
     #[error(transparent)]
@@ -2594,7 +2602,8 @@ pub enum TextureErrorDimension {
     Z,
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum TextureDimensionError {
     #[error("Dimension {0:?} is zero")]
@@ -2643,7 +2652,8 @@ impl WebGpuError for TextureDimensionError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateTextureError {
     #[error(transparent)]
@@ -2695,7 +2705,8 @@ pub enum CreateTextureError {
     InvalidTextureBindingViewDimension(#[from] TextureBindingViewDimensionError),
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum TextureBindingViewDimensionError {
     #[error(
@@ -2807,7 +2818,8 @@ impl HalTextureViewDescriptor {
     }
 }
 
-#[derive(Debug, Copy, Clone, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Copy, Clone, Error)]
 pub enum TextureViewNotRenderableReason {
     #[error("The texture this view references doesn't include the RENDER_ATTACHMENT usage. Provided usages: {0:?}")]
     Usage(wgt::TextureUsages),
@@ -2956,7 +2968,8 @@ impl TextureView {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateTextureViewError {
     #[error(transparent)]
@@ -3169,7 +3182,8 @@ impl ExternalTexture {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateExternalTextureError {
     #[error(transparent)]
@@ -3333,7 +3347,8 @@ impl fmt::Debug for SamplerFilterErrorType {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateSamplerError {
     #[error(transparent)]
@@ -3384,7 +3399,8 @@ impl WebGpuError for CreateSamplerError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum CreateQuerySetError {
     #[error(transparent)]

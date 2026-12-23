@@ -30,6 +30,8 @@ pub(crate) mod surface_config;
 #[cfg(any(feature = "trace", feature = "replay"))]
 pub mod trace;
 #[cfg(webgl)]
+pub(crate) mod webgl_lacks;
+#[cfg(webgl)]
 mod wgsl_on_gl;
 #[cfg(webgl)]
 pub use wgsl_on_gl::enable_wgsl_on_gl;
@@ -76,7 +78,8 @@ impl Default for RenderPassContext {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum RenderPassCompatibilityError {
     #[error(
@@ -336,7 +339,8 @@ impl WebGpuError for DeviceMismatch {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum DeviceError {
@@ -371,7 +375,8 @@ impl DeviceError {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error("Features {0:?} are required but not enabled on the device")]
 pub struct MissingFeatures(pub wgt::Features);
 
@@ -381,7 +386,8 @@ impl WebGpuError for MissingFeatures {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[error(
     "Downlevel flags {0:?} are required but not supported on the device.\n{DOWNLEVEL_ERROR_MESSAGE}",
 )]

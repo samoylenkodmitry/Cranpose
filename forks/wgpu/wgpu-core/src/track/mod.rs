@@ -346,7 +346,8 @@ fn skip_barrier<F: Flags>(old_state: F, ordered_uses_mask: F, new_state: F) -> b
     old_state.bits() == new_state.bits() && ordered_uses_mask.contains(old_state)
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 pub enum ResourceUsageCompatibilityError {
     #[error("Attempted to use {res} with {invalid_use}.")]
     Buffer {

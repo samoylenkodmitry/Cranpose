@@ -141,7 +141,8 @@ impl From<wgt::QueryType> for SimplifiedQueryType {
 }
 
 /// Error encountered when dealing with queries
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum QueryError {
     #[error(transparent)]
@@ -175,7 +176,8 @@ impl WebGpuError for QueryError {
 }
 
 /// Error encountered while trying to use queries
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum QueryUseError {
     #[error(transparent)]
@@ -221,7 +223,8 @@ impl WebGpuError for QueryUseError {
 }
 
 /// Error encountered while trying to resolve a query.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ResolveError {
     #[error(transparent)]

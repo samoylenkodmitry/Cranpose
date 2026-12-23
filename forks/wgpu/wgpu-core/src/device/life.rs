@@ -133,7 +133,8 @@ impl ActiveSubmission {
     }
 }
 
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum WaitIdleError {
     #[error(transparent)]

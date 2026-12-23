@@ -35,7 +35,8 @@ pub enum CopySide {
 }
 
 /// Error encountered while attempting a data transfer.
-#[derive(Clone, Debug, Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum TransferError {
     #[error("Source and destination cannot be the same buffer")]
