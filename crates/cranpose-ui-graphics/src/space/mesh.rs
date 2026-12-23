@@ -6,7 +6,10 @@ use std::{
 
 use portable_atomic::AtomicU64;
 
-use super::math::{Mat4, Vec3};
+use super::{
+    math::{Mat4, Vec3},
+    uv_search::{UvProbeHit, locate_uv_points},
+};
 
 static NEXT_MESH_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_INDICES_ID: AtomicU64 = AtomicU64::new(1);
@@ -75,12 +78,6 @@ pub struct MeshContact {
     pub distance: f32,
     /// The texture coordinate there.
     pub uv: [f32; 2],
-}
-
-#[derive(Clone, Copy)]
-struct UvProbeHit {
-    corners: [u32; 3],
-    weights: [f32; 3],
 }
 
 // Immutable mesh topology shared across frames derived via `Mesh::with_vertices`,
@@ -446,8 +443,10 @@ impl Mesh {
             &self.topology.uvs,
             &self.topology.indices,
             uvs,
-            out,
-            |hit| self.eval_uv_probe(hit),
+            &mut |index, hit| {
+                out[index] = self.eval_uv_probe(hit);
+                out[index].is_some()
+            },
         );
     }
 
@@ -555,8 +554,10 @@ impl Mesh {
                     &self.topology.uvs,
                     &self.topology.indices,
                     &TEXTURE_PROBES,
-                    &mut hits,
-                    Some,
+                    &mut |index, hit| {
+                        hits[index] = Some(hit);
+                        true
+                    },
                 );
                 hits
             });
@@ -647,63 +648,6 @@ impl Mesh {
     }
 }
 
-fn locate_uv_points<T>(
-    uvs: &[[f32; 2]],
-    indices: &[u32],
-    queries: &[[f32; 2]],
-    hits: &mut [Option<T>],
-    mut map: impl FnMut(UvProbeHit) -> Option<T>,
-) {
-    let mut remaining = queries.len().min(hits.len());
-    if remaining == 0 {
-        return;
-    }
-    for &[ia, ib, ic] in indices.as_chunks::<3>().0 {
-        let (Some(&[ua, va]), Some(&[ub, vb]), Some(&[uc, vc])) = (
-            uvs.get(ia as usize),
-            uvs.get(ib as usize),
-            uvs.get(ic as usize),
-        ) else {
-            continue;
-        };
-        let (v_lo, v_hi) = uv_span(va, vb, vc);
-        let (u_lo, u_hi) = uv_span(ua, ub, uc);
-        let mut inv_det = 0.0_f32;
-        for (slot, &[u, v]) in hits.iter_mut().zip(queries) {
-            if slot.is_some() || v < v_lo || v > v_hi || u < u_lo || u > u_hi {
-                continue;
-            }
-            let (du1, dv1, du2, dv2) = (ub - ua, vb - va, uc - ua, vc - va);
-            if inv_det == 0.0 {
-                let det = du1 * dv2 - dv1 * du2;
-                if !(det * det).is_normal() {
-                    break;
-                }
-                inv_det = 1.0 / det;
-            }
-            let (pu, pv) = (u - ua, v - va);
-            let wb = (pu * dv2 - pv * du2) * inv_det;
-            let wc = (du1 * pv - dv1 * pu) * inv_det;
-            let wa = 1.0 - wb - wc;
-            if wa >= -UV_EDGE
-                && wb >= -UV_EDGE
-                && wc >= -UV_EDGE
-                && let Some(value) = map(UvProbeHit {
-                    corners: [ia, ib, ic],
-                    weights: [wa, wb, wc],
-                })
-            {
-                *slot = Some(value);
-                remaining -= 1;
-                if remaining == 0 {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-const UV_EDGE: f32 = 1.0e-4;
 const TANGENT_STEP: f32 = 1.0 / 64.0;
 const TEXTURE_PROBES: [[f32; 2]; 8] = [
     [0.0, 0.0],
@@ -715,13 +659,6 @@ const TEXTURE_PROBES: [[f32; 2]; 8] = [
     [0.5 + TANGENT_STEP, 0.5],
     [0.5, 0.5 + TANGENT_STEP],
 ];
-
-fn uv_span(a: f32, b: f32, c: f32) -> (f32, f32) {
-    let lo = a.min(b).min(c);
-    let hi = a.max(b).max(c);
-    let pad = (hi - lo) * (4.0 * UV_EDGE) + UV_EDGE;
-    (lo - pad, hi + pad)
-}
 
 fn finite_bounds(low: Vec3, high: Vec3) -> bool {
     low.x.is_finite()
