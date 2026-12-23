@@ -2,17 +2,20 @@
 // program. Until that one lands the glass draws with the programs that it drew
 // last, so it keeps its look and only the new feature comes later.
 
+use std::mem::{Discriminant, discriminant};
+
 use cranpose_core::NodeId;
-use cranpose_ui_graphics::{RenderEffect, RuntimeShader};
+use cranpose_ui_graphics::{RenderEffect, RuntimeShader, SubstrateSpec};
 
 use super::slot::PipelineKey;
 
-// A page draws a few glasses at once. Past this many, the one drawn longest ago
-// goes.
-const KEPT: usize = 32;
+// A phone's screen holds about ten glasses, a tall window a few times as many.
+// Past this many, the one drawn longest ago goes.
+const KEPT: usize = 128;
 
 #[derive(Default)]
 pub(super) struct LastLooks {
+    // Ordered by node.
     drawn: Vec<DrawnEffect>,
     frame: u64,
     // Each program that this frame draws without, beside the one in its place.
@@ -33,23 +36,34 @@ impl LastLooks {
 
     pub(super) fn note(&mut self, node: NodeId, effect: &RenderEffect) {
         let frame = self.frame;
-        if let Some(drawn) = self.drawn.iter_mut().find(|drawn| drawn.node == node) {
+        if let Some(drawn) = self.drawn_by(node) {
+            let drawn = &mut self.drawn[drawn];
             drawn.frame = frame;
             if !every_shader_pair(&drawn.effect, effect, &mut same_program) {
                 drawn.effect = effect.clone();
             }
             return;
         }
+        if self.drawn.len() == KEPT {
+            let ages = self.drawn.iter().enumerate();
+            if let Some((oldest, _)) = ages.min_by_key(|(_, drawn)| drawn.frame) {
+                self.drawn.remove(oldest);
+            }
+        }
+        let place = self.drawn.partition_point(|drawn| drawn.node < node);
+        let effect = effect.clone();
         let drawn = DrawnEffect {
             node,
             frame,
-            effect: effect.clone(),
+            effect,
         };
-        if self.drawn.len() < KEPT {
-            self.drawn.push(drawn);
-        } else if let Some(oldest) = self.drawn.iter_mut().min_by_key(|drawn| drawn.frame) {
-            *oldest = drawn;
-        }
+        self.drawn.insert(place, drawn);
+    }
+
+    fn drawn_by(&self, node: NodeId) -> Option<usize> {
+        self.drawn
+            .binary_search_by_key(&node, |drawn| drawn.node)
+            .ok()
     }
 
     // Draws `effect` of `node` this frame with the programs that the node drew
@@ -63,7 +77,7 @@ impl LastLooks {
         program: impl Fn(&RuntimeShader) -> PipelineKey,
         ready: impl Fn(PipelineKey) -> bool,
     ) -> bool {
-        let Some(drawn) = self.drawn.iter().find(|drawn| drawn.node == node) else {
+        let Some(drawn) = self.drawn_by(node).map(|drawn| &self.drawn[drawn]) else {
             return false;
         };
         let before = self.programs.len();
@@ -123,6 +137,10 @@ fn same_program(drawn: &RuntimeShader, shader: &RuntimeShader) -> bool {
     drawn.source_hash() == shader.source_hash() && drawn.overrides_hash() == shader.overrides_hash()
 }
 
+fn kinds(shader: &RuntimeShader) -> impl Iterator<Item = Discriminant<SubstrateSpec>> {
+    shader.substrates().iter().map(discriminant)
+}
+
 // A constant that only the drawn program fixes is a feature that the glass did
 // not have. A constant that only the new program fixes is a uniform to the
 // drawn one, so a feature that goes is gone at once. The drawn program finds
@@ -133,7 +151,6 @@ fn keeps_look(drawn: &RuntimeShader, shader: &RuntimeShader) -> bool {
         let index = wanted.binary_search_by(|(other, _)| (*other).cmp(name));
         index.ok().and_then(|index| wanted.get(index))
     };
-    let kinds = |shader: &RuntimeShader| shader.substrates().iter().map(std::mem::discriminant);
     drawn.source_hash() == shader.source_hash()
         && drawn.specialization_exact()
         && shader.specialization_exact()

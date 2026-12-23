@@ -16,11 +16,7 @@ use cranpose_ui_graphics::{
     ShaderPlaceholder, ShadowPrimitive, Size, Stroke,
 };
 
-use crate::{
-    pipeline_cache_lifecycle::CacheFiles,
-    shared_test_support,
-    support::{self},
-};
+use crate::{pipeline_cache_lifecycle::CacheFiles, shared_test_support, support};
 
 pub(crate) const WIDTH: u32 = 340;
 pub(crate) const HEIGHT: u32 = 280;

@@ -718,7 +718,7 @@ fn precompiled_webgpu_folded_wgsl_matches_runtime_wgsl_pixels() {
         .expect("emit pre-folded WebGPU WGSL");
     drop(std::fs::remove_dir_all(&dir));
 
-    let reference_shader = liquid_glass_test_shader(true, width, height);
+    let reference_shader = liquid_glass_test_shader(0.0, width, height);
     let (_, _, _, folded_pre) = compiled
         .variants
         .iter()

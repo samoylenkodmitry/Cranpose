@@ -35,9 +35,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
     }
 
-    /// Whether `effect` over a `source_size` source draws a layer at
-    /// `layer_pixel_rect` without waiting for a pipeline to compile. When
-    /// it does not, what it misses is queued and the frame draws a stand-in.
+    // Whether `effect` over a `source_size` source draws without waiting for a
+    // pipeline to compile. When it does not, what it misses is queued and the
+    // frame draws a stand-in.
     pub(super) fn effect_draws_now(
         &mut self,
         effect: &RenderEffect,
@@ -81,7 +81,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             Some(node) => {
                 self.shader_cache().draw_in_last_look(node, item.effect)
-                    && self.effect_draws_with((item.effect, ShaderPrograms::OfLastLook), rect, size)
+                    && self.effect_draws_with((item.effect, ShaderPrograms::OfLastLook), size)
             }
             None => draws,
         };
