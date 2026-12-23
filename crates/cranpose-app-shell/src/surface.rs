@@ -221,6 +221,15 @@ impl<R: Renderer> RootSurface<R> {
         }
     }
 
+    // Makes room for `nodes` that a layout pass noted. A list that has to grow
+    // takes room for as many again: the render phase adds those whose draws,
+    // layers or children changed.
+    pub(crate) fn reserve_updates(&mut self, nodes: usize) {
+        if self.scene_updates.len() + nodes > self.scene_updates.capacity() {
+            self.scene_updates.reserve(2 * nodes);
+        }
+    }
+
     // Whether some node needs an update in the scene.
     pub(crate) fn has_dirty_nodes(&self) -> bool {
         !(self.scene_updates.is_empty()

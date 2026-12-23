@@ -220,6 +220,9 @@ pub(crate) fn route_geometry_scene_nodes<R: Renderer>(
     scratch
         .laid_out_starts
         .extend(surfaces.iter().map(|surface| surface.scene_updates.len()));
+    if let Some(index) = sole_surface(app, surfaces) {
+        surfaces[index].reserve_updates(asked.len() + pass.reshaped.len() + pass.moved.len());
+    }
     route_nodes_by_surface(app, surfaces, asked, SurfaceDirtyLane::Layout, scratch);
     route_pass_nodes(
         app,
