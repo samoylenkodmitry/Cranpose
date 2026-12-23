@@ -69,6 +69,10 @@ fn boxes<T>(robot: &mut Robot, mut found: impl FnMut(&LayoutBox) -> Vec<T>) -> V
     })
 }
 
+fn is_about(length: f32, expected: f32) -> bool {
+    (length - expected).abs() < EXACT
+}
+
 // The rectangles 1 point tall that the screen draws, in window points.
 fn separators(robot: &mut Robot) -> Vec<Rect> {
     boxes(robot, |node| {
@@ -76,7 +80,7 @@ fn separators(robot: &mut Robot) -> Vec<Rect> {
         execute_draw_commands(commands, node.rect.size())
             .into_iter()
             .filter_map(|primitive| match primitive {
-                DrawPrimitive::Rect { rect, .. } if rect.height == 1.0 => Some(Rect {
+                DrawPrimitive::Rect { rect, .. } if is_about(rect.height, 1.0) => Some(Rect {
                     x: node.rect.x + rect.x,
                     y: node.rect.y + rect.y,
                     ..rect
@@ -90,12 +94,12 @@ fn separators(robot: &mut Robot) -> Vec<Rect> {
 // The blocks in the rows, from the first row.
 fn blocks(robot: &mut Robot) -> Vec<Rect> {
     let found = boxes(robot, |node| {
-        (node.rect.width == BLOCK_WIDTH)
+        is_about(node.rect.width, BLOCK_WIDTH)
             .then_some(node.rect)
             .into_iter()
             .collect()
     });
-    assert_eq!(found.len(), TITLES.len());
+    assert_eq!(found.len(), TITLES.len(), "each row draws one block");
     found
 }
 

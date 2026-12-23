@@ -78,9 +78,10 @@ fn timeline(touch: &[TouchPoint], frames: &[f32]) -> Vec<RobotTimelineStep> {
     let end = frames.iter().copied().fold(0.0, f32::max);
     let mut wanted = frames.iter().copied().peekable();
     let mut held = false;
-    (0..=(end / FRAME_MS).ceil() as usize)
-        .map(|frame| {
-            let ms = frame as f32 * FRAME_MS;
+    (0_u16..)
+        .map(|frame| f32::from(frame) * FRAME_MS)
+        .take_while(|ms| *ms < end + FRAME_MS)
+        .map(|ms| {
             let mut actions = Vec::new();
             if let Some((x, y)) = position(touch, ms) {
                 actions.push(RobotTimelineAction::MoveTo { x, y });
@@ -95,7 +96,7 @@ fn timeline(touch: &[TouchPoint], frames: &[f32]) -> Vec<RobotTimelineStep> {
             let capture = wanted.next_if(|&at| at <= ms).is_some();
             while wanted.next_if(|&at| at <= ms).is_some() {}
             RobotTimelineStep {
-                advance_ms: if frame == 0 { 0.0 } else { FRAME_MS },
+                advance_ms: if ms > 0.0 { FRAME_MS } else { 0.0 },
                 actions,
                 capture,
             }
