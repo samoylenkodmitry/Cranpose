@@ -306,9 +306,10 @@ struct GradientSliceOutput {
     @location(5) ramp: vec3<f32>,
 }
 
-// `GradientSliceOutput` for a slice under a rounded clip, with the clip's
-// corner radius, 0 when the clip leaves the slice whole. A solid slice draws
-// through it too, its colour both stops.
+// `GradientSliceOutput` for a slice under a rounded clip: the clip's corner
+// radius, 0 when the clip leaves the slice whole, and `interior`, a rect that
+// the slice and the clip both cover whole (see `slice_interior`). A solid
+// slice draws through it too, its colour both stops.
 struct RoundedSliceOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
@@ -317,7 +318,8 @@ struct RoundedSliceOutput {
     @location(3) @interpolate(flat) clip_rect: vec4<f32>,
     @location(4) @interpolate(flat) color_end: vec4<f32>,
     @location(5) ramp: vec3<f32>,
-    @location(6) @interpolate(flat) clip_radius: f32,
+    @location(6) @interpolate(flat) interior: vec4<f32>,
+    @location(7) @interpolate(flat) clip_radius: f32,
 }
 
 struct GradientFillOutput {
@@ -1234,27 +1236,79 @@ fn vs_record_rounded_slice(
     input: ShapeRecordInput,
 ) -> RoundedSliceOutput {
     let slice = gradient_slice_vertex(shape_record(input), vertex_idx, instance);
-    return RoundedSliceOutput(
-        slice.clip_position,
-        slice.color,
-        slice.edges,
-        slice.bottom,
-        slice.clip_rect,
-        slice.color_end,
-        slice.ramp,
-        slice_clip_radius(slice.edges, slice.bottom.xy, slice.clip_rect),
+    let clipped = (placement.flags & PLACEMENT_CLIPPED) != 0u;
+    let clip = CornerClip(
+        slice.clip_rect.xy + slice.clip_rect.zw * 0.5,
+        slice.clip_rect.zw * 0.5,
+        max(placement.clip_radius, 0.5),
+    );
+    var output: RoundedSliceOutput;
+    output.clip_position = slice.clip_position;
+    output.color = slice.color;
+    output.edges = slice.edges;
+    output.bottom = slice.bottom;
+    output.clip_rect = slice.clip_rect;
+    output.color_end = slice.color_end;
+    output.ramp = slice.ramp;
+    output.interior = slice_interior(slice.edges, slice.bottom, clip, clipped);
+    if (clipped & clip_cuts_slice(slice.edges, slice.bottom.xy, clip)) {
+        output.clip_radius = placement.clip_radius;
+    }
+    return output;
+}
+
+// A rounded clip by its centre, with a radius of half a pixel at least, which
+// keeps the pixels that its edges cut off its corners' rule.
+struct CornerClip {
+    center: vec2<f32>,
+    half_size: vec2<f32>,
+    radius: f32,
+}
+
+// How far up and down from the clip's centre the clip leaves every pixel
+// whole whose centre lies at most `across` beside it; negative where it
+// leaves none.
+fn clip_whole_height(clip: CornerClip, across: f32) -> f32 {
+    let corner = clip.half_size - clip.radius;
+    let inset = clip.radius - 0.5;
+    let past = max(across - corner.x, 0.0);
+    return select(corner.y + sqrt(max(inset * inset - past * past, 0.0)), -1.0, past > inset);
+}
+
+fn clip_cuts_slice(edges: vec4<f32>, bottom: vec2<f32>, clip: CornerClip) -> bool {
+    let first = vec2<f32>(edges.x, min(edges.z, edges.w)) - clip.center;
+    let last = vec2<f32>(edges.y, max(bottom.x, bottom.y)) - clip.center;
+    let reach = max(abs(first), abs(last)) + vec2<f32>(BAND_MARGIN);
+    return reach.y > clip_whole_height(clip, reach.x);
+}
+
+// A rect of pixel centres that the slice covers whole: half a pixel inside
+// its top and bottom and inside a side that is an edge of the path. Of the
+// clip it takes the columns of the slice, or the square that its corners'
+// arcs leave, whichever keeps more.
+fn slice_interior(edges: vec4<f32>, bottom: vec4<f32>, clip: CornerClip, clipped: bool) -> vec4<f32> {
+    let inset = select(vec2<f32>(0.0), vec2<f32>(0.5), bottom.zw < vec2<f32>(0.0));
+    let whole = vec4<f32>(
+        edges.x + inset.x,
+        max(edges.z, edges.w) + 0.5,
+        edges.y - inset.y,
+        min(bottom.x, bottom.y) - 0.5,
+    );
+    if (!clipped) {
+        return whole;
+    }
+    let sides = abs(whole.xz - clip.center.x);
+    let across = max(sides.x, sides.y);
+    let square = clip.half_size.x - clip.radius + (clip.radius - 0.5) * INV_SQRT2;
+    return larger_rect(
+        rect_overlap(whole, clip_whole_rect(clip, across)),
+        rect_overlap(whole, clip_whole_rect(clip, square)),
     );
 }
 
-fn slice_clip_radius(edges: vec4<f32>, bottom: vec2<f32>, clip_rect: vec4<f32>) -> f32 {
-    let half_size = clip_rect.zw * 0.5;
-    let center = clip_rect.xy + half_size;
-    let first = vec2<f32>(edges.x, min(edges.z, edges.w)) - center;
-    let last = vec2<f32>(edges.y, max(bottom.x, bottom.y)) - center;
-    let reach = max(abs(first), abs(last)) + vec2<f32>(BAND_MARGIN);
-    let clipped = (placement.flags & PLACEMENT_CLIPPED) != 0u;
-    let cut = clipped & !clip_leaves_whole(reach, half_size, placement.clip_radius);
-    return select(0.0, placement.clip_radius, cut);
+fn clip_whole_rect(clip: CornerClip, across: f32) -> vec4<f32> {
+    let reach = vec2<f32>(across, clip_whole_height(clip, across) - ARC_INSET_SLACK);
+    return vec4<f32>(clip.center - reach, clip.center + reach);
 }
 
 fn gradient_slice_vertex(record: ShapeRecord, vertex_idx: u32, instance: u32) -> GradientSliceOutput {
@@ -1993,14 +2047,6 @@ fn clip_coverage(local_pos: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32
     return 1.0 - smoothstep(-0.5, 0.5, sdf_rounded_rect(local_pos, half_size, vec4<f32>(radius)));
 }
 
-// Whether `clip_coverage` is 1 for every pixel at most `reach` from the
-// clip's centre: they lie in one of the two bands that its corners leave.
-fn clip_leaves_whole(reach: vec2<f32>, half_size: vec2<f32>, radius: f32) -> bool {
-    let inset = max(radius, 0.5);
-    return all(reach <= half_size - vec2<f32>(inset, 0.5))
-        | all(reach <= half_size - vec2<f32>(0.5, inset));
-}
-
 fn shape_record_coverage(rect_pos: vec2<f32>, turned: bool) -> f32 {
     if (SHAPE_DISCARD) {
         discard;
@@ -2217,15 +2263,19 @@ fn fs_gradient_slice(input: GradientSliceOutput) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_rounded_slice(input: RoundedSliceOutput) -> @location(0) vec4<f32> {
-    var coverage = slice_coverage(input.clip_position.xy, input.edges, input.bottom, input.clip_rect);
-    if (input.clip_radius > 0.0) {
-        let half_size = input.clip_rect.zw * 0.5;
-        let local_pos = input.clip_position.xy + uniforms.viewport_offset - (input.clip_rect.xy + half_size);
-        if (!clip_leaves_whole(abs(local_pos), half_size, input.clip_radius)) {
-            coverage *= clip_coverage(local_pos, half_size, input.clip_radius);
-            if (coverage < 0.001) {
-                discard;
-            }
+    let p = input.clip_position.xy + uniforms.viewport_offset;
+    let interior = input.interior;
+    let inside = (p.x >= interior.x) & (p.x <= interior.z) & (p.y >= interior.y) & (p.y <= interior.w);
+    var coverage = 1.0;
+    if (SHAPE_DISCARD | !inside) {
+        // The clip first: the edges' test after it needs fewer registers.
+        if (input.clip_radius > 0.0) {
+            let half_size = input.clip_rect.zw * 0.5;
+            coverage = clip_coverage(p - (input.clip_rect.xy + half_size), half_size, input.clip_radius);
+        }
+        coverage *= slice_coverage(input.clip_position.xy, input.edges, input.bottom, input.clip_rect);
+        if (coverage < 0.001) {
+            discard;
         }
     }
     var color = input.color;
