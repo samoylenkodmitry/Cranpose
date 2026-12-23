@@ -904,7 +904,7 @@ impl RendererPipelines {
     pub(crate) fn awaits_pipelines(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(landing) = &self.landing {
-            return self.drew_placeholder.get() && landing.in_flight();
+            return self.drew_placeholder.get() && landing.unsettled();
         }
         self.drew_placeholder.get()
     }

@@ -79,6 +79,12 @@ impl Landing {
         self.queued.load(Ordering::Acquire) != self.built()
     }
 
+    // Whether a frame drawn now may still stand in for a queued pipeline. The
+    // thread that builds the last one counts it before it lets the scene go.
+    pub(crate) fn unsettled(&self) -> bool {
+        self.in_flight() || self.barrier_active()
+    }
+
     pub(crate) fn barrier_active(&self) -> bool {
         self.barrier_active.load(Ordering::Acquire)
     }
@@ -278,6 +284,8 @@ impl Landing {
 
     fn complete_inner(&self, count: u64, release: BarrierRelease) -> bool {
         let built = self.built.fetch_add(count, Ordering::SeqCst) + count;
+        #[cfg(feature = "test-support")]
+        super::CompileHoldPoint::Landing.wait();
         if self.barrier_active.load(Ordering::SeqCst) {
             let mut guard = self
                 .barrier
