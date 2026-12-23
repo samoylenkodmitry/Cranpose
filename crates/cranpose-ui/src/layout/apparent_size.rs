@@ -21,6 +21,14 @@ pub(super) fn apparent_size(size: Size, constraints: Constraints) -> Size {
     }
 }
 
+#[inline]
+pub(super) fn keeps(size: Size, constraints: Constraints) -> bool {
+    constraints.min_width <= size.width
+        && size.width <= constraints.max_width
+        && constraints.min_height <= size.height
+        && size.height <= constraints.max_height
+}
+
 // Content that breaks the constraints it was measured under.
 #[derive(Clone, Copy)]
 pub(super) struct Centered {
@@ -34,11 +42,7 @@ impl Centered {
     // does.
     #[inline]
     pub(super) fn of(size: Size, constraints: Constraints, density: f32) -> Option<Self> {
-        let keeps = constraints.min_width <= size.width
-            && size.width <= constraints.max_width
-            && constraints.min_height <= size.height
-            && size.height <= constraints.max_height;
-        if keeps {
+        if keeps(size, constraints) {
             None
         } else {
             Self::on_pixels(size, constraints, density)
@@ -61,7 +65,7 @@ impl Centered {
     // another rounding.
     #[cold]
     #[inline(never)]
-    fn on_pixels(size: Size, constraints: Constraints, density: f32) -> Option<Self> {
+    pub(super) fn on_pixels(size: Size, constraints: Constraints, density: f32) -> Option<Self> {
         let apparent = apparent_size(size, constraints);
         let density = if density.is_finite() && density > 0.0 {
             density

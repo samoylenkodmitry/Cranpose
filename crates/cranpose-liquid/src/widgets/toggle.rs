@@ -261,8 +261,7 @@ pub fn LiquidToggle(modifier: Modifier, checked: bool, on_change: impl Fn(bool) 
         let lens_for_layer = lens_progress;
         let physics_axis = Rc::clone(&lens_axis);
         let layer_axis = Rc::clone(&lens_axis);
-        let lens = Modifier::empty()
-            .required_size(Size::new(node_w, node_h))
+        let lens = super::control_lens::lens_node(Size::new(node_w, node_h))
             .offset(0.0, (TRACK_HEIGHT - node_h) * 0.5 + LENS_VERTICAL_OFFSET)
             .graphics_layer(move || GraphicsLayer {
                 translation_x: lens_translation_x(layer_axis.value(), node_w),

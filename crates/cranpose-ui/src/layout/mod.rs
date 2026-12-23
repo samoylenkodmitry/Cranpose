@@ -1062,6 +1062,7 @@ impl LayoutBuilderState {
             measured_children,
         }: SubcomposeMeasureStart,
     ) -> Result<MeasuredNode, NodeError> {
+        let density = plan.density();
         let subcompose_measure::SubcomposeChainMeasurement {
             size,
             offset,
@@ -1102,11 +1103,14 @@ impl LayoutBuilderState {
         node_handle.recycle_placed_roots(placed_roots);
         node_handle.recycle_placement_scratch(placements);
 
-        let measured = MeasuredNode::new(size, offset, content_offset).with_alignment_lines(
+        let mut measured = MeasuredNode::new(size, offset, content_offset).with_alignment_lines(
             alignment_lines
                 .translated(offset.y)
                 .with_overrides(explicit_lines),
         );
+        if let Some(centered) = self.center_node(node_id, size, constraints, density) {
+            measured = measured.centered(centered);
+        }
         cache.store_measurement(constraints, measured, prev_size);
         Ok(measured)
     }

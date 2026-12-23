@@ -9,11 +9,12 @@ use cranpose_ui_layout::{Constraints, MeasurableList, Measurables, Placement};
 use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeMeasure, LayoutNodeVisit,
     LayoutRuntimeState, MeasuredNode, ModifierChainInputs,
-    apparent_size::Centered,
+    apparent_size::{Centered, keeps},
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     inherited_alignment_lines,
     layout_child_measurable::ChildMeasurableList,
     layout_child_measure_state::{DeferredParentDataDrop, index_placements},
+    live_layout_node::live_layout_node,
 };
 use crate::{
     modifier::{Point, Size},
@@ -41,19 +42,12 @@ impl ModifierChainMeasurement {
             .with_window_root(self.window_root)
     }
 
-    // Centers a node that breaks its `constraints` on the size that its parent
-    // sees. A window root takes no place in its parent.
-    #[inline]
-    fn center_in(&mut self, constraints: Constraints, density: f32) {
-        if self.window_root {
-            return;
-        }
-        if let Some(centered) = Centered::of(self.size, constraints, density) {
-            self.offset.x += centered.offset.x;
-            self.offset.y += centered.offset.y;
-            self.alignment_lines = self.alignment_lines.translated(centered.offset.y);
-            self.hold = None;
-        }
+    #[cold]
+    fn center(&mut self, centered: Centered) {
+        self.offset.x += centered.offset.x;
+        self.offset.y += centered.offset.y;
+        self.alignment_lines = self.alignment_lines.translated(centered.offset.y);
+        self.hold = None;
     }
 }
 
@@ -288,8 +282,54 @@ impl LayoutBuilderState {
             constraints,
             buffers,
         );
-        measurement.center_in(constraints, chain.density.density());
+        // A window root takes no place in its parent.
+        if !chain.window_root
+            && let Some(centered) = self.center_node(
+                node_id,
+                measurement.size,
+                constraints,
+                chain.density.density(),
+            )
+        {
+            measurement.center(centered);
+        }
         (prev_geometry, measurement)
+    }
+
+    // Where a node of `size` that breaks its `constraints` stands on the size
+    // that its parent sees.
+    #[inline]
+    pub(super) fn center_node(
+        &self,
+        node_id: NodeId,
+        size: Size,
+        constraints: Constraints,
+        density: f32,
+    ) -> Option<Centered> {
+        if keeps(size, constraints) {
+            None
+        } else {
+            self.center_broken_node(node_id, size, constraints, density)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn center_broken_node(
+        &self,
+        node_id: NodeId,
+        size: Size,
+        constraints: Constraints,
+        density: f32,
+    ) -> Option<Centered> {
+        let mut centered = Centered::on_pixels(size, constraints, density)?;
+        // Meshes stand in the frame of their node: a picture that is larger
+        // than its place must not move them.
+        let applier = self.applier.borrow();
+        if live_layout_node(&applier, node_id).is_some_and(|node| node.draws_on_mesh()) {
+            centered.offset = Point::default();
+        }
+        Some(centered)
     }
 
     pub(super) fn measure_through_modifier_chain(

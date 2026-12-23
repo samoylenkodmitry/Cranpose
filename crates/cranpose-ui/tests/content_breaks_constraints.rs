@@ -2,12 +2,13 @@
 // may. As in Compose, what stands around it counts the nearest size that keeps
 // them, and the content stands centered on that size.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use cranpose_core::MutableState;
 use cranpose_ui::{
     Box, BoxSpec, BoxWithConstraints, Color, Column, ColumnSpec, HeadlessRenderer, Layout,
     LayoutTree, Modifier, RenderOp, Row, RowSpec, Size,
+    space::{Mat4, Material, Mesh, MeshSurface, Vec3},
 };
 use cranpose_ui_graphics::DrawPrimitive;
 use cranpose_ui_layout::{
@@ -101,6 +102,37 @@ fn a_box_with_constraints_that_breaks_its_own_is_centered_too() {
         assert_eq!(rect(&layout, "content"), (-10.0, 0.0, 8.0, 8.0));
         assert_eq!(rect(&layout, "next").0, 40.0);
     }
+}
+
+// The transform of a mesh counts from the corner of the place that the node
+// has in its scene. The picture on the mesh takes as many pixels as it needs.
+#[test]
+fn a_picture_on_a_mesh_starts_at_the_corner_of_its_place() {
+    let on_mesh = |modifier: Modifier| {
+        let plane = Arc::new(Mesh::plane());
+        modifier.mesh_surface(move || MeshSurface {
+            mesh: Arc::clone(&plane),
+            transform: Mat4::scaling(Vec3::new(20.0, 10.0, 1.0)),
+            material: Material::Unlit,
+            casts_shadow: false,
+            solid: true,
+        })
+    };
+    let layout = lay_out(move || {
+        Row(
+            Modifier::empty().size_points(40.0, 30.0),
+            RowSpec::default(),
+            move || {
+                let picture = Modifier::empty().required_size(Size::new(60.0, 50.0));
+                holder(on_mesh(picture.clone()));
+                BoxWithConstraints(on_mesh(picture).content_description("subcomposed"), |_| {});
+                tile(Modifier::empty().size_points(5.0, 5.0), "next");
+            },
+        );
+    });
+    assert_eq!(rect(&layout, "holder"), (0.0, 0.0, 60.0, 50.0));
+    assert_eq!(rect(&layout, "subcomposed"), (40.0, 0.0, 60.0, 50.0));
+    assert_eq!(rect(&layout, "next").0, 40.0);
 }
 
 fn background_rect(layout: &LayoutTree) -> (f32, f32, f32, f32) {

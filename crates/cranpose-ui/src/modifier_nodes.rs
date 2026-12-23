@@ -32,7 +32,7 @@ pub(crate) use clip::ClipToBoundsElement;
 pub(crate) use draw_command::{DrawCommandElement, DrawCommandNode, DrawPhase};
 pub use fill::{FillDirection, FillElement};
 pub(crate) use graphics_layer::{
-    GraphicsLayerElement, GraphicsLayerNode, LazyGraphicsLayerElement,
+    GraphicsLayerElement, GraphicsLayerNode, LayerContent, LazyGraphicsLayerElement,
 };
 pub(crate) use intrinsic_size::IntrinsicSizeElement;
 pub use offset::{FractionalOffsetElement, OffsetElement};

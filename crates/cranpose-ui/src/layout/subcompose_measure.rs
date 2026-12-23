@@ -9,7 +9,6 @@ use cranpose_ui_layout::{AlignmentLines, Constraints, Placement};
 
 use super::{
     CacheQuery, LayoutBuilderState, MeasuredNode,
-    apparent_size::Centered,
     coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
     live_layout_node::{LiveLayoutNode, live_layout_node, live_layout_node_with_generation},
@@ -40,6 +39,16 @@ pub(crate) enum SubcomposeChainPlan {
         density: f32,
         offset: Point,
     },
+}
+
+impl SubcomposeChainPlan {
+    pub(super) fn density(&self) -> f32 {
+        match *self {
+            Self::Bypass { density, .. }
+            | Self::Direct { density, .. }
+            | Self::General { density, .. } => density,
+        }
+    }
 }
 
 pub(crate) struct SubcomposeMeasureStart {
@@ -131,19 +140,6 @@ pub(super) enum KeptUnplaced {
     Present,
 }
 
-impl SubcomposeChainMeasurement {
-    // Centers a node that breaks its `constraints` on the size that its parent
-    // sees.
-    fn center_in(mut self, constraints: Constraints, density: f32) -> Self {
-        if let Some(centered) = Centered::of(self.size, constraints, density) {
-            self.offset.x += centered.offset.x;
-            self.offset.y += centered.offset.y;
-            self.explicit_lines = self.explicit_lines.translated(centered.offset.y);
-        }
-        self
-    }
-}
-
 impl KeptUnplaced {
     #[inline]
     pub(super) fn of(subcompose: &SubcomposeLayoutNode) -> Self {
@@ -172,9 +168,9 @@ impl LayoutBuilderState {
         let measure_error = RefCell::new(None);
         match plan {
             SubcomposeChainPlan::Bypass {
-                density,
                 offset,
                 moved_coordinators,
+                ..
             } => {
                 let (result, composed) = self.subcompose_policy_result(
                     node_handle,
@@ -196,8 +192,7 @@ impl LayoutBuilderState {
                     moved_coordinators,
                     invalidations: 0,
                     composed,
-                }
-                .center_in(constraints, density))
+                })
             }
             SubcomposeChainPlan::Direct { density, offset } => {
                 let mut trace = super::coordinator_chain::ChainMeasureTrace::default();
@@ -248,8 +243,7 @@ impl LayoutBuilderState {
                     moved_coordinators,
                     invalidations: 0,
                     composed,
-                }
-                .center_in(constraints, density))
+                })
             }
             SubcomposeChainPlan::General { density, offset } => self
                 .measure_subcompose_general_chain(
@@ -327,8 +321,7 @@ impl LayoutBuilderState {
             moved_coordinators,
             invalidations,
             composed: leaf.composed.get(),
-        }
-        .center_in(constraints, density))
+        })
     }
 
     // The result of `node_handle`'s policy at `constraints`: from the slots

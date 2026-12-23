@@ -2,7 +2,7 @@
 
 use cranpose_ui_layout::{AlignmentLines, Constraints};
 
-use super::apparent_size::apparent_size;
+use super::apparent_size::{Centered, apparent_size};
 use crate::modifier::{Point, Size};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -32,6 +32,13 @@ impl MeasuredNode {
 
     pub(super) fn with_alignment_lines(mut self, alignment_lines: AlignmentLines) -> Self {
         self.alignment_lines = alignment_lines;
+        self
+    }
+
+    pub(super) fn centered(mut self, centered: Centered) -> Self {
+        self.offset.x += centered.offset.x;
+        self.offset.y += centered.offset.y;
+        self.alignment_lines = self.alignment_lines.translated(centered.offset.y);
         self
     }
 
