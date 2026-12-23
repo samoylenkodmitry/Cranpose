@@ -110,6 +110,33 @@ fn Zone1RowA() {
                     );
                 },
             );
+            // The sibling follows the width that the row allows.
+            Row(
+                Modifier::empty()
+                    .test_tag("z1_req_row")
+                    .size_points(40.0, 22.0)
+                    .background(RED_SOFT),
+                RowSpec::default(),
+                || {
+                    Box(
+                        Modifier::empty()
+                            .test_tag("z1_req_row_c")
+                            .required_width(60.0)
+                            .height(10.0)
+                            .background(Color::from_rgba_u8(0xDC, 0x26, 0x26, 0x66)),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                    Box(
+                        Modifier::empty()
+                            .test_tag("z1_req_row_next")
+                            .size_points(6.0, 6.0)
+                            .background(RED),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                },
+            );
         },
     );
 }
@@ -328,6 +355,34 @@ fn Zone1RowD() {
                             .background(EMERALD),
                         BoxSpec::default(),
                         || {},
+                    );
+                },
+            );
+            // The content is centered on the room that the padding leaves.
+            Box(
+                Modifier::empty()
+                    .test_tag("z1_req_pad_p")
+                    .size_points(40.0, 20.0)
+                    .background(AMBER_SOFT),
+                BoxSpec::default(),
+                || {
+                    Box(
+                        Modifier::empty()
+                            .test_tag("z1_req_pad")
+                            .padding(5.0)
+                            .required_size(Size::new(47.0, 26.0))
+                            .background(Color::from_rgba_u8(0xD9, 0x77, 0x06, 0x66)),
+                        BoxSpec::default(),
+                        || {
+                            Box(
+                                Modifier::empty()
+                                    .test_tag("z1_req_pad_c")
+                                    .size_points(8.0, 8.0)
+                                    .background(AMBER),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        },
                     );
                 },
             );
