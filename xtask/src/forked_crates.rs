@@ -1,4 +1,10 @@
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+use crate::{all_dependency_tables, dependency_version, display_version, load_toml, test_layout};
 
 /// Upstream crates Cranpose ships patched under its own names
 /// (forks/README.md). They keep the upstream version and publish ahead of
@@ -63,4 +69,83 @@ pub(crate) fn published_release_crates(lockfile: &toml::Value) -> impl Fn(&str) 
         }
     }
     move |name: &str| crate::is_release_crate(name) && !forks.contains(name)
+}
+
+// A released Cranpose works with the forks that it was built with. A caret
+// requirement lets an app that updates its lockfile pair an old Cranpose with a
+// fork made for a newer one, so each requirement on a fork is `=` its version.
+pub(crate) fn check_fork_requirements(
+    root: &Path,
+    root_manifest: &toml::Value,
+    failures: &mut Vec<String>,
+) -> Result<(), String> {
+    let forks = fork_manifests(&root.join("forks"))?;
+    let versions: BTreeMap<&str, &str> = forks
+        .iter()
+        .filter_map(|(_, manifest)| {
+            let package = manifest.get("package")?;
+            Some((
+                package.get("name")?.as_str()?,
+                package.get("version")?.as_str()?,
+            ))
+        })
+        .collect();
+    let mut check = |place: &str, tables: Vec<&toml::Table>| {
+        for (key, spec) in tables.into_iter().flatten() {
+            let package = spec.get("package").and_then(toml::Value::as_str);
+            let name = package.unwrap_or(key);
+            let Some(version) = versions.get(name) else {
+                continue;
+            };
+            let required = dependency_version(spec);
+            let path_only = required.is_none() && spec.get("path").is_some();
+            if !path_only && required.as_deref() != Some(format!("={version}").as_str()) {
+                failures.push(format!(
+                    "{place} requires {name} {}, expected ={version}",
+                    display_version(&required)
+                ));
+            }
+        }
+    };
+    let shared = root_manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("dependencies")?.as_table());
+    check("Cargo.toml", shared.into_iter().collect());
+    for member in test_layout::workspace_members(root).unwrap_or_default() {
+        if let Ok(manifest) = load_toml(&root.join(&member).join("Cargo.toml")) {
+            check(
+                &format!("{member}/Cargo.toml"),
+                all_dependency_tables(&manifest),
+            );
+        }
+    }
+    for (place, manifest) in &forks {
+        check(place, all_dependency_tables(manifest));
+    }
+    Ok(())
+}
+
+// The manifest of each `forks/<upstream>/<crate>`, with its path from the root.
+fn fork_manifests(forks: &Path) -> Result<Vec<(String, toml::Value)>, String> {
+    let mut manifests = Vec::new();
+    for upstream in directories(forks) {
+        for name in directories(&forks.join(&upstream)) {
+            let path = forks.join(&upstream).join(&name).join("Cargo.toml");
+            if path.is_file() {
+                let place = format!("forks/{upstream}/{name}/Cargo.toml");
+                manifests.push((place, load_toml(&path)?));
+            }
+        }
+    }
+    Ok(manifests)
+}
+
+fn directories(parent: &Path) -> BTreeSet<String> {
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect()
 }
