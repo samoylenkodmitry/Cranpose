@@ -281,9 +281,11 @@ impl RendererPipelines {
 
     pub(crate) fn ensure_run_pipelines(&mut self, pipelines: &mut PipelineDemand) {
         let mut queued = [false; MeshBlend::ALL.len()];
-        for key in pipelines.drain() {
-            queued[MeshBlend::of(key.blend_mode) as usize] |= self.shape_pipelines.ensure(key);
-        }
+        pipelines.take_each(|key| {
+            if self.shape_pipelines.ensure(key) {
+                queued[MeshBlend::of(key.blend_mode) as usize] = true;
+            }
+        });
         for blend in MeshBlend::ALL {
             if queued[blend as usize] {
                 self.queue_mesh_stand_in(PassDepth::Off, blend);
