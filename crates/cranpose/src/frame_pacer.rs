@@ -569,16 +569,22 @@ impl FramePacer {
         (!taken).then_some(slot_ns)
     }
 
-    /// Lets a second frame start in a taken slot when the queue is meant to
-    /// hold more than one and the display last reported it holding fewer.
-    /// One extra frame at a time: the display reports it only a few vsyncs
-    /// later.
+    // Lets a second frame start in a taken slot when the queue is meant to
+    // hold more than one and the display last reported it holding fewer.
+    // One extra frame at a time: the display reports it only a few vsyncs
+    // later. A launch starts none: two frames queued bound it, and a loop
+    // that keeps up with fewer shows its frames sooner.
     fn start_extra(&mut self, depth: u32, now_ns: i64, vsync_period_ns: i64) -> bool {
         let shallower = self.depths.last().is_some_and(|last| *last < depth);
         let settled = self
             .last_extra_ns
             .is_none_or(|extra| now_ns - extra > vsync_period_ns * SHOWN_FRESH_VSYNCS);
-        if depth < 2 || !shallower || !settled || !self.shown_recently(now_ns, vsync_period_ns) {
+        if depth < 2
+            || self.stage.is_none_or(|stage| stage.launching())
+            || !shallower
+            || !settled
+            || !self.shown_recently(now_ns, vsync_period_ns)
+        {
             return false;
         }
         self.last_extra_ns = Some(now_ns);

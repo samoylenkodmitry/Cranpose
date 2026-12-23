@@ -151,6 +151,14 @@ fn a_launch_that_keeps_up_holds_two_frames_queued_however_shallow_its_queue() {
 }
 
 #[test]
+fn a_launch_does_not_fill_a_queue_shorter_than_two() {
+    let mut pacer = FramePacer::default();
+    let now = shown_run(&mut pacer, 0, READY_FRAMES - 1, 1);
+    assert!(begin_at(&mut pacer, now));
+    assert!(!pacer.begin_frame(now + VSYNC / 2, now, VSYNC));
+}
+
+#[test]
 fn a_launch_begins_its_hold_only_after_a_window_without_a_missed_vsync() {
     let mut pacer = FramePacer::default();
     let now = shown_run(&mut pacer, 0, READY_FRAMES - 1, 1);
