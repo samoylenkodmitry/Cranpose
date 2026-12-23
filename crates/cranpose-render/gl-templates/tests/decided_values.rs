@@ -35,6 +35,10 @@ fn covered(turned: bool) -> f32 {
     return 1.0;
 }
 
+fn bias() -> f32 {
+    return level.z;
+}
+
 fn raise(value: ptr<function, f32>) {
     *value = level.w;
 }
@@ -69,7 +73,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     if 1.5 < mode {
         color.g = 0.1875;
     }
-    if mode == 2.0 && level.z > 0.25 {
+    if mode == 2.0 && bias() > 0.25 {
         color.g = 0.3125;
     }
 

@@ -24,17 +24,20 @@ fn leaves(block: &Block) -> bool {
 }
 
 // Whether an `if` with these sides is naga's form of `a && b` or `a || b`: each
-// side only stores to one local. `simplify` makes it the operator again.
+// side works out one value and stores it to the same local. `simplify` makes
+// it the operator again.
 fn is_operator(accept: &Block, reject: &Block) -> bool {
     let stored = |block: &Block| {
         let (last, before) = block.split_last()?;
         let Statement::Store { pointer, .. } = *last else {
             return None;
         };
-        let plain = before
-            .iter()
-            .all(|statement| matches!(statement, Statement::Emit(_)));
-        plain.then_some(pointer)
+        let works_out = |statement: &Statement| match statement {
+            Statement::Emit(_) | Statement::Call { .. } => true,
+            Statement::If { accept, reject, .. } => is_operator(accept, reject),
+            _ => false,
+        };
+        before.iter().all(works_out).then_some(pointer)
     };
     stored(accept).is_some_and(|local| stored(reject) == Some(local))
 }
@@ -73,10 +76,14 @@ impl<'a, 'd> Transform<'a, 'd> {
             let mut when_rest = Condition::ALWAYS;
             let statement = match *statement {
                 Statement::If {
+                    condition,
                     ref accept,
                     ref reject,
-                    ..
-                } if is_operator(accept, reject) => statement.clone(),
+                } if is_operator(accept, reject) => Statement::If {
+                    condition,
+                    accept: self.block(accept),
+                    reject: self.block(reject),
+                },
                 Statement::If {
                     condition,
                     ref accept,

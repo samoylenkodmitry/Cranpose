@@ -4,13 +4,18 @@
 //! validated. Each side of an `if` that the pipeline constants can rule out
 //! goes under a preprocessor `#if` that holds for the constants that leave
 //! the side reachable, and each function under one that holds where a call
-//! to it is left. The `if` itself stays, its condition reading the constants
-//! as macros, so a side the constants rule out reaches the compiler empty.
-//! What the constants decide is worked out as naga's pruning does it
-//! (`wgpu_hal::auxil::prune`): integer and bool operations, `select`,
-//! `min`, `max`, and calls of functions whose first statement returns a
-//! value. A condition joins a constant to a run-time value with `&`: naga
-//! writes WGSL's `&&` with a run-time side as a branch of its own.
+//! to it is left. The statements after a side that always leaves go under
+//! the condition of the other side. The `if` itself stays, its condition
+//! reading the constants as macros, so a side the constants rule out reaches
+//! the compiler empty. An `if` that is naga's form of `a && b` or `a || b`
+//! stays whole: `simplify` makes it the operator again.
+//!
+//! `evaluation` works out what the constants decide, statement by statement.
+//! It follows integers, bools and floats with a whole value through
+//! operations, `select`, `min`, `max`, `clamp` and casts. A local holds what
+//! the statements before left in it. A call returns what its arguments and
+//! the early returns of its function make of it. What a loop, a `switch` or
+//! a pointer stores is left to the run.
 //!
 //! naga's GLSL writer neither writes directives nor reads unresolved
 //! constants, so the generator marks each directive as a call to an empty
