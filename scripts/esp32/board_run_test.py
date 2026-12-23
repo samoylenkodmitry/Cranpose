@@ -110,7 +110,8 @@ class BuildRust(unittest.TestCase):
         # Each esp-idf-sys release left its copy of an older build's bootloader here.
         (release / "bootloader.bin").write_bytes(b"stale copy of 0.39")
         (release / "build" / "bootloader.bin").write_bytes(b"stale copy of 0.38")
-        self.env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        # A home of its own: a build on this host holds the lock in the user's.
+        self.env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HOME": str(root / "home"),
                     "FAKE_PACKAGE_ID": "registry+https://github.com/rust-lang/crates.io-index#esp-idf-sys@{version}"}
 
     def build(self, version, **env):

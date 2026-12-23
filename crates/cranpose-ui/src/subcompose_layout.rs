@@ -20,7 +20,7 @@ use crate::{
     layout::MeasuredNode,
     modifier::{ElementMatch, Modifier, ModifierChainHandle, ResolvedModifiers, Size},
     render_state::AppContext,
-    widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
+    widgets::nodes::{LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
 
 mod measure_scratch;
@@ -773,11 +773,6 @@ impl SubcomposeLayoutNode {
 
     pub(crate) fn layout_parts(&self) -> &Rc<LayoutParts> {
         &self.parts
-    }
-
-    // Updates this node's position during placement; self-reports moves to scene.
-    pub(crate) fn place(&self, at: ChildPlacement, placer: Option<NodeId>, context: &AppContext) {
-        self.parts.place(self.id.get(), at, placer, context);
     }
 
     /// Updates the measured size of this node. Called during measurement. An

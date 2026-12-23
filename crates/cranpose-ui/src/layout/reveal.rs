@@ -1,6 +1,6 @@
-use cranpose_core::{Applier, MemoryApplier, NodeError, NodeId};
+use cranpose_core::{MemoryApplier, NodeError, NodeId};
 
-use super::live_layout_node::read_live_layout_node;
+use super::live_layout_node::live_layout_node;
 
 /// Proves that revealing `target` cannot scroll any ancestor in `root`'s surface.
 ///
@@ -17,7 +17,7 @@ pub fn can_skip_scroll_reveal_from_applier(
     let mut current = target;
     let mut child = None;
     for _ in 0..applier.capacity() {
-        let Some((parent, accepted)) = read_live_layout_node(applier, current, |node| {
+        let Some((parent, accepted)) = live_layout_node(applier, current).map(|node| {
             let accepted = node.state().is_placed()
                 && (current == root || !node.is_window_root())
                 && child.is_none_or(|child| node.contains_child(child))
@@ -26,8 +26,7 @@ pub fn can_skip_scroll_reveal_from_applier(
                         .semantics()
                         .is_some_and(|config| config.scroll_by.is_some()));
             (node.parent(), accepted)
-        })?
-        else {
+        }) else {
             return Ok(false);
         };
         if !accepted {
@@ -39,7 +38,7 @@ pub fn can_skip_scroll_reveal_from_applier(
         let Some(parent) = parent else {
             return Ok(false);
         };
-        let parent = match applier.get_mut(parent) {
+        let parent = match applier.get_ref(parent) {
             Ok(node) if node.is_virtual() => node.parent(),
             Ok(_) => Some(parent),
             Err(NodeError::Missing { .. }) => None,
