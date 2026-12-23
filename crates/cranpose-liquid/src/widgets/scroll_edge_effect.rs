@@ -45,7 +45,7 @@ const BAR_PROFILE: GradientBlurProfile = GradientBlurProfile {
     ramp_end: 1.0,
     levels: GradientBlurLevels::SharpAndWide,
 };
-const BAR_INNER_SHARE: f32 = 0.82;
+const BAR_INNER_SHARE: f32 = 0.84;
 const HAIRLINE_LIGHT: Color = Color::rgba(0.0, 0.0, 0.0, 0.10);
 const HAIRLINE_DARK: Color = Color::rgba(1.0, 1.0, 1.0, 0.10);
 
