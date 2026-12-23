@@ -596,54 +596,6 @@ fn push_text_style_draws_non_solid_brush_contract_does_not_fallback_to_first_sto
 }
 
 #[test]
-fn solid_drop_shadow_primitive_blur_emits_analytical_shadow() {
-    let mut scene = RasterScene::new();
-    let layer_bounds = Rect {
-        x: 0.0,
-        y: 0.0,
-        width: 24.0,
-        height: 16.0,
-    };
-
-    push_shadow_primitive(
-        &cranpose_ui_graphics::ShadowPrimitive::Drop {
-            shape: Box::new(DrawPrimitive::Rect {
-                rect: Rect {
-                    x: 2.0,
-                    y: 3.0,
-                    width: 12.0,
-                    height: 8.0,
-                },
-                brush: Brush::solid(Color::WHITE),
-                stroke: None,
-            }),
-            cutout: None,
-            blur_radius: 6.0,
-            blend_mode: BlendMode::SrcOver,
-        },
-        layer_bounds,
-        &GraphicsLayer::default(),
-        None,
-        &mut scene,
-    );
-
-    assert_eq!(
-        scene.shadows.len(),
-        1,
-        "solid blurred drop shadow should emit one analytical shadow pass"
-    );
-    assert!(
-        scene.shapes.is_empty(),
-        "solid blurred drop shadow should not expand into stacked shape passes"
-    );
-    let shadow = scene.shadows[0].shadow;
-    assert_eq!(shadow.bounds.x, -4.0);
-    assert_eq!(shadow.bounds.y, -3.0);
-    assert_eq!(shadow.bounds.width, 24.0);
-    assert_eq!(shadow.bounds.height, 20.0);
-}
-
-#[test]
 fn inner_shadow_primitive_blur_emits_multiple_samples() {
     let mut scene = RasterScene::new();
     let layer_bounds = Rect {

@@ -38,7 +38,8 @@ impl Default for DpOffset {
 /// Static shadow configuration.
 ///
 /// This mirrors Compose's static `Shadow` object where radius/spread/offset
-/// are provided in density-independent units and converted to pixels at draw time.
+/// are provided in density-independent units. A [`ShadowScope`] takes the same
+/// numbers: a draw scope measures in dp, and the renderer applies the density.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shadow {
     /// Blur radius. Negative values count as 0.
@@ -78,12 +79,12 @@ impl Default for Shadow {
 }
 
 impl Shadow {
-    /// Converts the lengths to pixels at `density`.
-    pub fn to_scope(&self, density: Density) -> ShadowScope {
+    /// The shadow as a draw scope draws it.
+    pub fn to_scope(&self) -> ShadowScope {
         ShadowScope {
-            radius: self.radius.to_px(density).0,
-            spread: self.spread.to_px(density).0,
-            offset: self.offset.to_px(density),
+            radius: self.radius.0,
+            spread: self.spread.0,
+            offset: Point::new(self.offset.x.0, self.offset.y.0),
             color: self.color,
             brush: self.brush.clone(),
             alpha: self.alpha,
@@ -93,14 +94,14 @@ impl Shadow {
     }
 }
 
-/// Pixel-space shadow scope used by block-based APIs.
+/// Shadow scope used by block-based APIs, in the units of the draw scope: dp.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShadowScope {
-    /// Blur radius, in pixels. Negative values count as 0.0.
+    /// Blur radius. Negative values count as 0.0.
     pub radius: f32,
-    /// Growth of the shadow shape before blurring, in pixels. Negative values shrink it.
+    /// Growth of the shadow shape before blurring. Negative values shrink it.
     pub spread: f32,
-    /// Shift of the shadow relative to the element, in pixels.
+    /// Shift of the shadow relative to the element.
     pub offset: Point,
     /// Shadow color, used when `brush` is `None`.
     pub color: Color,
