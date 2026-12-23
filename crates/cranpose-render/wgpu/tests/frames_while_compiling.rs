@@ -75,7 +75,7 @@ fn page_with_tilted_card_and(more: Vec<RenderNode>) -> LayerNode {
 }
 
 /// A pane drawn by a shader no other test draws, red while it compiles.
-fn shader_pane() -> RenderNode {
+pub(crate) fn shader_pane() -> RenderNode {
     let mut shader = RuntimeShader::new(&format!(
         "{RUNTIME_SHADER_PRELUDE_WGSL}
          // a pane beside a kept card {}

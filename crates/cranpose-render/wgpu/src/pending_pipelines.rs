@@ -181,12 +181,22 @@ pub(crate) enum PendingKind {
     Other,
 }
 
+// What shows in place of a draw until the pipeline it waits for lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Meanwhile {
+    // nothing, or the placeholder of an effect
+    LeftOut,
+    // its own picture, through a pipeline that was ready
+    StoodIn,
+}
+
 #[derive(Clone)]
 pub(crate) enum PendingPipeline {
     Pipeline {
         slot: Arc<OnceLock<wgpu::RenderPipeline>>,
         kind: PendingKind,
         queued_epoch: u64,
+        meanwhile: Meanwhile,
     },
     Optional {
         slot: Arc<OnceLock<Option<wgpu::RenderPipeline>>>,
@@ -209,6 +219,7 @@ impl PendingPipeline {
             slot: pending.value,
             kind,
             queued_epoch: pending.queued_epoch,
+            meanwhile: Meanwhile::LeftOut,
         }
     }
 
@@ -237,6 +248,7 @@ impl PendingPipeline {
             slot: pending.value,
             kind: PendingKind::Shape(key),
             queued_epoch: pending.queued_epoch,
+            meanwhile: Meanwhile::LeftOut,
         }
     }
 
@@ -248,6 +260,14 @@ impl PendingPipeline {
         Self::AnyLanding
     }
 
+    // This wait, for a draw that another pipeline drew meanwhile.
+    pub(crate) fn stood_in(mut self) -> Self {
+        if let Self::Pipeline { meanwhile, .. } = &mut self {
+            *meanwhile = Meanwhile::StoodIn;
+        }
+        self
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (
@@ -255,13 +275,20 @@ impl PendingPipeline {
                     slot: a,
                     kind: kind_a,
                     queued_epoch: epoch_a,
+                    meanwhile: meanwhile_a,
                 },
                 Self::Pipeline {
                     slot: b,
                     kind: kind_b,
                     queued_epoch: epoch_b,
+                    meanwhile: meanwhile_b,
                 },
-            ) => kind_a == kind_b && epoch_a == epoch_b && Arc::ptr_eq(a, b),
+            ) => {
+                kind_a == kind_b
+                    && epoch_a == epoch_b
+                    && meanwhile_a == meanwhile_b
+                    && Arc::ptr_eq(a, b)
+            }
             (
                 Self::Optional {
                     slot: a,
@@ -301,12 +328,19 @@ impl PendingPipeline {
         }
     }
 
+    // The `Arc::as_ptr` address of the pipeline when draws stay without it
+    // until the scene's other pipelines land too: what was left out appears
+    // at once, and what stood in changes to its own pipeline as that lands.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn slot_addr(&self) -> Option<usize> {
+    pub(crate) fn held_slot(&self) -> Option<usize> {
         match self {
-            Self::Pipeline { slot, .. } => Some(Arc::as_ptr(slot) as usize),
+            Self::Pipeline {
+                slot,
+                meanwhile: Meanwhile::LeftOut,
+                ..
+            } => Some(Arc::as_ptr(slot) as usize),
             Self::Optional { slot, .. } => Some(Arc::as_ptr(slot) as usize),
-            Self::DeferredFill(_) | Self::AnyLanding => None,
+            Self::Pipeline { .. } | Self::DeferredFill(_) | Self::AnyLanding => None,
         }
     }
 
