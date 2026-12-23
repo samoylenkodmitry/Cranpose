@@ -19,7 +19,8 @@ name: Cancel superseded runs
 # that quick merges cannot keep main without a verdict, and the newest merge
 # waits behind it. When two merges land within minutes, the first run is the one
 # nobody needs: the push cancels it while it is young
-# (`scripts/ci/cancel_young_main_runs.sh`).
+# (`scripts/ci/cancel_young_main_runs.sh`). The push also starts the heavy lane
+# when that is due (`scripts/ci/start_heavy_if_due.sh`).
 on:
   pull_request:
     types: [closed]
@@ -72,3 +73,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cancel_young_main_runs.sh --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+
+  # One at a time: of two pushes seconds apart the second must see the run that
+  # the first one started.
+  start-heavy:
+    name: start the heavy lane when it is due
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: start-heavy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start it unless a run works there or passed in the last three hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/start_heavy_if_due.sh --repo "$GITHUB_REPOSITORY"

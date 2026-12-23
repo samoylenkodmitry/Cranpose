@@ -24,7 +24,7 @@ use crate::{
     widgets::{
         layout::{LayoutEnvironment, ModifierApply},
         nodes::{
-            ChildPlacement, LayoutDirt, LayoutParts, LayoutState, NodeCache, NodeChildren,
+            LayoutDirt, LayoutParts, LayoutState, NodeCache, NodeChildren,
             layout_node_registry::{
                 register_layout_node, resolve_modifier_local_from_parent_chain,
                 unregister_layout_node,
@@ -861,13 +861,6 @@ impl LayoutNode {
     /// actual change reports itself to the scene phase.
     pub fn set_measured_size(&self, size: Size, context: &AppContext) {
         self.parts.set_size(self.id.get(), size, context);
-    }
-
-    // Updates the position of this node, which `placer` placed. Called
-    // during placement. `LayoutState::place` self-reports actual moves to
-    // the scene phase.
-    pub(crate) fn place(&self, at: ChildPlacement, placer: Option<NodeId>, context: &AppContext) {
-        self.parts.place(self.id.get(), at, placer, context);
     }
 
     /// Records the content offset (e.g. from padding).

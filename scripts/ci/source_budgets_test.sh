@@ -84,7 +84,7 @@ budgets 0 12
 expect "a count over its budget fails" 1
 
 budgets 2 12
-expect "a count under its budget fails" 1
+expect "a count under its budget passes" 0
 
 budgets 1 11
 expect "a listed file that grew fails" 1

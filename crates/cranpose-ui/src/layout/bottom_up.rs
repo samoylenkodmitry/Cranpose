@@ -37,7 +37,7 @@ use smallvec::SmallVec;
 
 use super::{
     CacheQuery, ForParent, LayoutBuilderState, MeasuredNode,
-    live_layout_node::{LiveLayoutNode, read_live_layout_node},
+    live_layout_node::{LiveLayoutNode, live_layout_node},
 };
 use crate::widgets::nodes::{LayoutDirt, LayoutNode, LayoutParts, NodeCache};
 
@@ -318,19 +318,15 @@ impl LayoutBuilderState {
         root: NodeId,
         constraints: Constraints,
     ) -> Option<MeasuredNode> {
-        let mut applier = self.applier.try_borrow().ok()?;
-        applier
-            .with_node::<LayoutNode, _>(root, |node| {
-                if needs_layout_itself(node.cache())
-                    || Node::is_virtual(node)
-                    || node.cache().epoch() < self.cache_floor
-                {
-                    return None;
-                }
-                node.layout_parts().cached_measurement(constraints)
-            })
-            .ok()
-            .flatten()
+        let applier = self.applier.try_borrow().ok()?;
+        let node = applier.typed_ref::<LayoutNode>(root)?;
+        if needs_layout_itself(node.cache())
+            || Node::is_virtual(node)
+            || node.cache().epoch() < self.cache_floor
+        {
+            return None;
+        }
+        node.layout_parts().cached_measurement(constraints)
     }
 
     // Checks that every node from `node` up to `root` is a layout node or
@@ -338,10 +334,10 @@ impl LayoutBuilderState {
     // node's parent last gave it, and clears the marks the bubbles left on
     // its ancestors into `cleared`.
     fn plan(&self, node: NodeId, root: NodeId, cleared: &mut Cleared) -> Plan {
-        let Ok(mut applier) = self.applier.try_borrow() else {
+        let Ok(applier) = self.applier.try_borrow() else {
             return Plan::WalkDown;
         };
-        let dirty = match read_dirty_node(&mut applier, node) {
+        let dirty = match read_dirty_node(&applier, node) {
             Some(dirty) if !dirty.dirt.any() => return Plan::Clean,
             Some(dirty) if !dirty.window_root && dirty.node != root => dirty,
             _ => return Plan::WalkDown,
@@ -349,33 +345,30 @@ impl LayoutBuilderState {
         let mut walk = PlanWalk::new(&dirty);
         let mut next = dirty.parent;
         while let Some(id) = next {
-            let step = read_live_layout_node(&mut applier, id, |ancestor| {
-                walk.visit(id, &ancestor, cleared)
-            });
+            let step =
+                live_layout_node(&applier, id).map(|ancestor| walk.visit(id, &ancestor, cleared));
             next = match step {
-                Ok(Some(Step::Up(parent))) => {
+                Some(Step::Up(parent)) => {
                     walk.passed(id);
                     if id == root {
                         return walk.into_plan();
                     }
                     parent
                 }
-                Ok(Some(Step::StartHere(parent, own))) if id != root => {
+                Some(Step::StartHere(parent, own)) if id != root => {
                     walk.start_at(id, own);
                     parent
                 }
-                Ok(Some(Step::SlotHost(parent))) => {
+                Some(Step::SlotHost(parent)) => {
                     // The node below the slot host keeps its marks for the
                     // subcompose node's policy.
                     if walk.child != walk.start
                         && let Some(&(content, dirt)) = cleared.last()
                     {
-                        let restored = read_live_layout_node(&mut applier, content, |content| {
-                            content.cache().restore_dirt(dirt);
-                        });
-                        if !matches!(restored, Ok(Some(()))) {
+                        let Some(content) = live_layout_node(&applier, content) else {
                             return Plan::WalkDown;
-                        }
+                        };
+                        content.cache().restore_dirt(dirt);
                         cleared.pop();
                     }
                     parent
@@ -388,15 +381,12 @@ impl LayoutBuilderState {
 
     // Clears the marks of the nodes `cleared` names.
     fn clear_marks(&self, cleared: &Cleared) {
-        let Ok(mut applier) = self.applier.try_borrow() else {
+        let Ok(applier) = self.applier.try_borrow() else {
             return;
         };
         for &(id, _) in cleared {
-            let read = read_live_layout_node(&mut applier, id, |node| {
+            if let Some(node) = live_layout_node(&applier, id) {
                 node.cache().clear_layout_dirt();
-            });
-            if read.is_err() {
-                return;
             }
         }
     }
@@ -404,13 +394,13 @@ impl LayoutBuilderState {
     // Puts back the marks `cleared` holds, the latest first, so a node it
     // names twice gets the marks it had before the first.
     fn restore_marks(&self, cleared: &Cleared) {
-        let Ok(mut applier) = self.applier.try_borrow() else {
+        let Ok(applier) = self.applier.try_borrow() else {
             return;
         };
         for &(id, dirt) in cleared.iter().rev() {
-            let _ = read_live_layout_node(&mut applier, id, |node| {
+            if let Some(node) = live_layout_node(&applier, id) {
                 node.cache().restore_dirt(dirt);
-            });
+            }
         }
     }
 
@@ -475,10 +465,8 @@ impl LayoutBuilderState {
     }
 
     fn read_node<R>(&self, node: NodeId, read: impl FnOnce(LiveLayoutNode<'_>) -> R) -> Option<R> {
-        let mut applier = self.applier.try_borrow().ok()?;
-        read_live_layout_node(&mut applier, node, read)
-            .ok()
-            .flatten()
+        let applier = self.applier.try_borrow().ok()?;
+        live_layout_node(&applier, node).map(read)
     }
 
     // The node that lays out `child`: its parent `parent` or, when that is
@@ -490,22 +478,18 @@ impl LayoutBuilderState {
         parent: NodeId,
         child: NodeId,
     ) -> Option<(NodeId, Constraints)> {
-        let mut applier = self.applier.try_borrow().ok()?;
-        let recorded = read_live_layout_node(&mut applier, parent, |node| match node {
+        let applier = self.applier.try_borrow().ok()?;
+        let recorded = match live_layout_node(&applier, parent)? {
             LiveLayoutNode::Layout(node) if !Node::is_virtual(node) => {
                 Ok(given_constraints(node, child))
             }
             LiveLayoutNode::Layout(host) => Err(Node::parent(host)),
             LiveLayoutNode::Subcompose(_) => Err(Some(parent)),
-        })
-        .ok()??;
+        };
         match recorded {
             Ok(constraints) => Some((parent, constraints?)),
             Err(layout_parent) => {
-                let constraints = read_live_layout_node(&mut applier, child, |child| {
-                    own_constraints(child.cache())
-                })
-                .ok()??;
+                let constraints = own_constraints(live_layout_node(&applier, child)?.cache());
                 Some((layout_parent?, constraints?))
             }
         }
@@ -526,22 +510,21 @@ impl LayoutBuilderState {
         measured: &MeasuredNode,
         changed_itself: bool,
     ) -> Result<(bool, Option<NodeId>), NodeError> {
-        let mut applier = self
+        let applier = self
             .applier
             .try_borrow()
             .map_err(|_| NodeError::MissingContext {
                 id: parent,
                 reason: "layout applier borrowed",
             })?;
-        let (parent_data, in_parent) = read_live_layout_node(&mut applier, child, |child| {
+        let (parent_data, in_parent) = live_layout_node(&applier, child).map_or_default(|child| {
             child.stay_placed(parent, &self.context);
             (
                 changed_itself.then(|| child.parent_data()),
                 child.has_in_parent(),
             )
-        })?
-        .unwrap_or_default();
-        let taken = read_live_layout_node(&mut applier, parent, |node| {
+        });
+        let taken = live_layout_node(&applier, parent).map(|node| {
             let unaffected = match &node {
                 LiveLayoutNode::Layout(node) => {
                     Self::lays_out_as_before(node, child, previous, measured, parent_data.as_ref())
@@ -559,7 +542,7 @@ impl LayoutBuilderState {
             }
             let subcompose = matches!(node, LiveLayoutNode::Subcompose(_));
             (unaffected, subcompose, node.parent())
-        })?;
+        });
         drop(applier);
         let Some((unaffected, subcompose, grandparent)) = taken else {
             return Ok((false, None));
@@ -610,24 +593,20 @@ impl LayoutBuilderState {
 
 // Reads the node `node` names, or the subcompose node above it when it is
 // a slot host, which lays out nothing itself.
-fn read_dirty_node(applier: &mut MemoryApplier, mut node: NodeId) -> Option<DirtyNode> {
+fn read_dirty_node(applier: &MemoryApplier, mut node: NodeId) -> Option<DirtyNode> {
     loop {
-        let read = read_live_layout_node(applier, node, |live| {
-            if live.is_virtual() {
-                return Err(live.parent());
-            }
-            Ok(DirtyNode {
-                node,
-                dirt: live.cache().dirt(),
-                window_root: live.is_window_root(),
-                parent: live.parent(),
-                own_constraints: own_constraints(live.cache()),
-            })
-        });
-        match read.ok()?? {
-            Ok(dirty) => return Some(dirty),
-            Err(parent) => node = parent?,
+        let live = live_layout_node(applier, node)?;
+        if live.is_virtual() {
+            node = live.parent()?;
+            continue;
         }
+        return Some(DirtyNode {
+            node,
+            dirt: live.cache().dirt(),
+            window_root: live.is_window_root(),
+            parent: live.parent(),
+            own_constraints: own_constraints(live.cache()),
+        });
     }
 }
 
