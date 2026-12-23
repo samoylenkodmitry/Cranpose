@@ -314,14 +314,14 @@ impl SceneStore {
             }
             _ => false,
         };
-        if presence_changed {
+        let inputs_changed = before != after;
+        if presence_changed || inputs_changed {
             self.sync_props_flags(index);
         }
-        // The other flags and the facts follow from the inputs alone.
-        if before == after {
+        // The facts follow from the inputs alone.
+        if !inputs_changed {
             return;
         }
-        self.sync_props_flags(index);
         #[cfg(feature = "window-damage")]
         let children_changed = before.1 != after.1 || before.2 != after.2;
         #[cfg(not(feature = "window-damage"))]

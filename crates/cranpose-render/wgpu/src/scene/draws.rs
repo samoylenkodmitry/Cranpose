@@ -80,8 +80,7 @@ impl RunDraw {
     }
 
     // A run of the shapes of a shape item, in the chunk the store shares
-    // among its shape items.
-    // `None` for an item that draws nothing.
+    // among its shape items; `None` for an item that draws nothing.
     pub(crate) fn of_shapes(
         shape: ShapeRef<'_>,
         placement: impl FnOnce() -> Placement,
