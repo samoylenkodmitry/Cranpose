@@ -11,19 +11,23 @@
 //! passed it and stopped there, so one bubble with the flags they carried
 //! goes on from its new parent.
 
-/// The low bits of a pass hold the bubble's flags, the rest its round.
+use crate::{NodeId, collections::map::HashMap};
+
+// The low bits of a pass hold the bubble's flags, the rest its round.
 const FLAG_BITS: u32 = 3;
 const FLAG_MASK: u32 = (1 << FLAG_BITS) - 1;
 const MAX_ROUND: u32 = u32::MAX >> FLAG_BITS;
 
 #[derive(Default)]
 pub(crate) struct BubblePasses {
-    /// How many batches are open; walks note passes only inside one.
+    // How many batches are open; walks note passes only inside one.
     open_batches: u32,
     round: u32,
-    /// Per node index, the round of the last pass and the flags the round's
-    /// passes carried.
+    // Per low node index, the round of the last pass and the flags the
+    // round's passes carried.
     passes: Vec<u32>,
+    // Passes for nodes outside the dense low array.
+    elsewhere: HashMap<NodeId, u32>,
 }
 
 impl BubblePasses {
@@ -47,24 +51,34 @@ impl BubblePasses {
             self.passes.fill(0);
             self.round = 0;
         }
+        if !self.elsewhere.is_empty() {
+            self.elsewhere.clear();
+        }
         self.round += 1;
     }
 
     // The flags of the bubbles that passed the node at `index` in the
     // open round: 0 when none did.
     pub(crate) fn passed(&self, index: usize) -> u8 {
-        match self.passes.get(index) {
-            Some(&pass)
-                if self.open_batches > 0 && pass & !FLAG_MASK == self.round << FLAG_BITS =>
-            {
+        self.decode_pass(self.passes.get(index).copied())
+    }
+
+    pub(crate) fn passed_elsewhere(&self, id: NodeId) -> u8 {
+        self.decode_pass(self.elsewhere.get(&id).copied())
+    }
+
+    #[inline]
+    fn decode_pass(&self, pass: Option<u32>) -> u8 {
+        match pass {
+            Some(pass) if self.open_batches > 0 && pass & !FLAG_MASK == self.round << FLAG_BITS => {
                 (pass & FLAG_MASK) as u8
             }
             _ => 0,
         }
     }
 
-    /// Notes that a bubble carrying `flags` passed the node at `index`;
-    /// `true` when one carrying all of them passed it earlier in the round.
+    // Notes that a bubble carrying `flags` passed the node at `index`;
+    // `true` when one carrying all of them passed it earlier in the round.
     pub(crate) fn note(&mut self, index: usize, flags: u8) -> bool {
         if self.open_batches == 0 {
             return false;
@@ -72,9 +86,22 @@ impl BubblePasses {
         if index >= self.passes.len() {
             self.passes.resize(index + 1, 0);
         }
-        let flags = u32::from(flags) & FLAG_MASK;
         let stamp = self.round << FLAG_BITS;
-        let pass = &mut self.passes[index];
+        Self::update_pass(&mut self.passes[index], stamp, flags)
+    }
+
+    pub(crate) fn note_elsewhere(&mut self, id: NodeId, flags: u8) -> bool {
+        if self.open_batches == 0 {
+            return false;
+        }
+        let stamp = self.round << FLAG_BITS;
+        let pass = self.elsewhere.entry(id).or_insert(0);
+        Self::update_pass(pass, stamp, flags)
+    }
+
+    #[inline]
+    fn update_pass(pass: &mut u32, stamp: u32, flags: u8) -> bool {
+        let flags = u32::from(flags) & FLAG_MASK;
         if *pass & !FLAG_MASK != stamp {
             *pass = stamp | flags;
             return false;

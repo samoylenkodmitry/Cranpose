@@ -6,15 +6,17 @@ use crate::{Node, NodeId};
 /// children skip the type check of that slab.
 pub struct TypedNodes<'a, N: Node + 'static> {
     applier: &'a MemoryApplier,
-    slab: Option<(u16, &'a TypedSlab<N>)>,
+    slab: Option<(u8, &'a TypedSlab<N>)>,
 }
 
 impl<'a, N: Node + 'static> TypedNodes<'a, N> {
     pub(super) fn new(applier: &'a MemoryApplier) -> Self {
-        Self {
-            applier,
-            slab: None,
-        }
+        let slab = applier
+            .state
+            .slabs
+            .slab_id_for::<N>()
+            .and_then(|id| applier.state.slabs.slab_ref::<N>(id).map(|slab| (id, slab)));
+        Self { applier, slab }
     }
 
     /// The live node `id` as an `N`; `None` when no such node lives or it
@@ -22,15 +24,17 @@ impl<'a, N: Node + 'static> TypedNodes<'a, N> {
     #[inline]
     pub fn get(&mut self, id: NodeId) -> Option<&'a N> {
         let applier = self.applier;
-        let Some(physical) = applier.resolve_node_index(id) else {
-            return applier.typed_ref::<N>(id);
-        };
-        let slot = *applier.state.slots.get(physical)?;
-        match (slot.slab_id(), self.slab) {
-            (Some(slab_id), Some((kept, slab))) if slab_id == kept => slab.slot_ref(slot.index()),
-            (Some(slab_id), _) => self.read_and_keep_slab(slab_id, slot.index()),
-            (None, _) => applier.state.slabs.typed_ref::<N>(slot),
+        if let Some(slot) = applier.state.stable_index.low_slot(id) {
+            if let Some((kept, slab)) = self.slab
+                && slot.slab_byte() == kept
+            {
+                return slab.slot_ref(slot.index());
+            }
+            if !slot.is_boxed() {
+                return None;
+            }
         }
+        self.slow_node(id)
     }
 
     /// The live node `id` as an `N` together with its stable-id generation;
@@ -38,24 +42,55 @@ impl<'a, N: Node + 'static> TypedNodes<'a, N> {
     #[inline]
     pub fn node_with_generation(&mut self, id: NodeId) -> Option<(&'a N, u32)> {
         let applier = self.applier;
-        let Some((physical, generation)) = applier.resolve_node_index_with_generation(id) else {
-            return applier.typed_ref_with_generation::<N>(id);
-        };
-        let slot = *applier.state.slots.get(physical)?;
-        let node = match (slot.slab_id(), self.slab) {
-            (Some(slab_id), Some((kept, slab))) if slab_id == kept => slab.slot_ref(slot.index()),
-            (Some(slab_id), _) => self.read_and_keep_slab(slab_id, slot.index()),
-            (None, _) => applier.state.slabs.typed_ref::<N>(slot),
-        }?;
-        Some((node, generation))
+        if let Some((slot, generation)) = applier.state.stable_index.low_slot_and_generation(id) {
+            if let Some((kept, slab)) = self.slab
+                && slot.slab_byte() == kept
+            {
+                return slab.slot_ref(slot.index()).map(|node| (node, generation));
+            }
+            if !slot.is_boxed() {
+                return None;
+            }
+        }
+        self.node_with_generation_slow(id)
     }
 
-    // Reads slot `index` of slab `slab_id`, keeping the slab when it holds
-    // `N`s. Out of line: the children of a node mostly share one slab.
+    #[cold]
     #[inline(never)]
-    fn read_and_keep_slab(&mut self, slab_id: u16, index: u32) -> Option<&'a N> {
-        let slab = self.applier.state.slabs.slab_ref::<N>(slab_id)?;
-        self.slab = Some((slab_id, slab));
-        slab.slot_ref(index)
+    fn slow_node(&self, id: NodeId) -> Option<&'a N> {
+        let applier = self.applier;
+        if let Some(slot) = applier.state.stable_index.slot(id) {
+            if let Some((kept, slab)) = self.slab
+                && slot.slab_byte() == kept
+            {
+                return slab.slot_ref(slot.index());
+            }
+            if slot.is_boxed() {
+                return applier.state.slabs.boxed_typed_ref::<N>(slot);
+            }
+            return None;
+        }
+        applier
+            .high_id_typed_ref_with_generation::<N>(id)
+            .map(|(node, _)| node)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn node_with_generation_slow(&self, id: NodeId) -> Option<(&'a N, u32)> {
+        let applier = self.applier;
+        if let Some((slot, generation)) = applier.state.stable_index.slot_and_generation(id) {
+            let node = if let Some((kept, slab)) = self.slab
+                && slot.slab_byte() == kept
+            {
+                slab.slot_ref(slot.index())
+            } else if slot.is_boxed() {
+                applier.state.slabs.boxed_typed_ref::<N>(slot)
+            } else {
+                None
+            }?;
+            return Some((node, generation));
+        }
+        applier.high_id_typed_ref_with_generation::<N>(id)
     }
 }

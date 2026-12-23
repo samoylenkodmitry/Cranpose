@@ -132,8 +132,6 @@ pub(crate) struct UiThreadState {
     pub(crate) rare_chain_inner_sizes: RefCell<FixedHashMap<usize, crate::modifier::Size>>,
     pub(crate) child_parent_data: RefCell<FixedHashMap<usize, crate::modifier::SharedParentData>>,
     pub(crate) dropped_parent_data: RefCell<Vec<crate::modifier::SharedParentData>>,
-    pub(crate) child_subcompose_slots:
-        RefCell<FixedHashMap<usize, crate::subcompose_layout::SubcomposeSlot>>,
     pub(crate) rare_text_measured_widths: RefCell<FixedHashMap<usize, (f32, f32)>>,
     pub(crate) kept_modifiers: KeptModifiers,
     pub(crate) z_index_parent_parts:
@@ -171,7 +169,6 @@ impl UiThreadState {
             rare_chain_inner_sizes: RefCell::new(fixed_hash_map()),
             child_parent_data: RefCell::new(fixed_hash_map()),
             dropped_parent_data: RefCell::new(Vec::new()),
-            child_subcompose_slots: RefCell::new(fixed_hash_map()),
             rare_text_measured_widths: RefCell::new(fixed_hash_map()),
             kept_modifiers: RefCell::new(Vec::new()),
             z_index_parent_parts: RefCell::new(fixed_hash_map()),

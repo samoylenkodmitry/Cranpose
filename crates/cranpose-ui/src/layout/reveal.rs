@@ -1,6 +1,8 @@
 use cranpose_core::{ApplierHandle, MemoryApplier, NodeError, NodeId};
 
-use super::{borrowed_tree::BorrowedTree, live_layout_node::live_layout_node_cold as live_layout_node};
+use super::{
+    borrowed_tree::BorrowedTree, live_layout_node::live_layout_node_cold as live_layout_node,
+};
 
 /// Proves that revealing `target` cannot scroll any ancestor in `root`'s surface.
 ///

@@ -30,7 +30,7 @@ impl PooledNode {
 
     pub(crate) fn from_slab(
         stable_id: NodeId,
-        slab: u16,
+        slab: u8,
         index: u32,
         origin: RecycleOrigin,
     ) -> Self {
@@ -400,7 +400,7 @@ impl RecyclePool {
 
     pub(crate) fn remap_slab_slots(
         &mut self,
-        slab_id: u16,
+        slab_id: u8,
         mut remap: impl FnMut(u32) -> Option<u32>,
     ) {
         for list in [&mut self.warm, &mut self.returning, &mut self.cold] {

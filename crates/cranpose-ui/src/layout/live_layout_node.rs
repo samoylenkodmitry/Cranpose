@@ -7,7 +7,7 @@ use cranpose_foundation::{SemanticsReach, SemanticsSources};
 use crate::{
     modifier::Point,
     render_state::AppContext,
-    subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
+    subcompose_layout::SubcomposeLayoutNode,
     widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
 
@@ -140,11 +140,6 @@ impl LiveLayoutNode<'_> {
     }
 
     #[inline]
-    pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
-        self.parts().record().subcompose_slot()
-    }
-
-    #[inline]
     pub(super) fn parent_data(&self) -> crate::modifier::SharedParentData {
         match self {
             Self::Layout(node) => node.parent_data(),
@@ -191,7 +186,7 @@ pub(super) fn live_layout_node(
 
 #[cold]
 #[inline(never)]
-fn live_subcompose_layout_node(
+pub(super) fn live_subcompose_layout_node(
     applier: &MemoryApplier,
     node_id: NodeId,
 ) -> Option<LiveLayoutNode<'_>> {
@@ -222,7 +217,7 @@ pub(super) fn live_layout_node_with_generation(
 
 #[cold]
 #[inline(never)]
-fn live_subcompose_layout_node_with_generation(
+pub(super) fn live_subcompose_layout_node_with_generation(
     applier: &MemoryApplier,
     node_id: NodeId,
 ) -> Option<(LiveLayoutNode<'_>, u32)> {

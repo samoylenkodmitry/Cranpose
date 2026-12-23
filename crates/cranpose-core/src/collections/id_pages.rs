@@ -1,15 +1,19 @@
 //! A table of values by an id that a counter hands out, such as a stable
 //! node id: live ids cluster and retire roughly in the order they were made,
-//! so a two-level radix table holds them. A lookup reads two arrays where a
-//! hash map hashed the id and probed its groups. A page is freed once all of
-//! its values are vacant, and one spare page waits for the next range the
-//! counter reaches.
+//! so a two-level radix table holds them (with a directory tier for sparse
+//! far ids). A lookup reads two arrays where a hash map hashed the id and
+//! probed its groups. A page is freed once all of its values are vacant, and
+//! one spare page waits for the next range the counter reaches.
 
 /// The ids one page of an [`IdPages`] holds unless it names another count.
 pub const PAGE_LEN: usize = 128;
 /// The pages one directory of an [`IdPages`] lists unless it names another
 /// count.
 pub const DIRECTORY_LEN: usize = 128;
+
+// Pages held directly in a flat array before spilling to directories:
+// 4096 pages cover 524,288 ids at `PAGE_LEN = 128` in two array reads.
+const DIRECT_PAGES: usize = 4096;
 
 /// A value an [`IdPages`] entry holds, with the state an entry without a
 /// value is in.
@@ -59,29 +63,32 @@ impl<T, const PAGE: usize, const DIRECTORY: usize> Directory<T, PAGE, DIRECTORY>
     }
 }
 
-// The directory, page and entry an id lives at, in pages of `PAGE` ids and
-// directories of `DIRECTORY` pages.
 #[inline]
-fn split<const PAGE: usize, const DIRECTORY: usize>(id: usize) -> (usize, usize, usize) {
+fn split_page<const PAGE: usize>(id: usize) -> (usize, usize) {
+    const {
+        assert!(PAGE.is_power_of_two(), "pages split an id by its low bits");
+    };
+    (id >> PAGE.trailing_zeros(), id & (PAGE - 1))
+}
+
+#[inline]
+fn split_far<const DIRECTORY: usize>(page_index: usize) -> (usize, usize) {
     const {
         assert!(
-            PAGE.is_power_of_two() && DIRECTORY.is_power_of_two(),
-            "pages and directories split an id by its bits"
+            DIRECTORY.is_power_of_two(),
+            "directories split a page index by its low bits"
         );
     };
-    let page_bits = PAGE.trailing_zeros();
-    let directory_bits = DIRECTORY.trailing_zeros();
-    (
-        id >> (page_bits + directory_bits),
-        (id >> page_bits) & (DIRECTORY - 1),
-        id & (PAGE - 1),
-    )
+    let far = page_index - DIRECT_PAGES;
+    (far >> DIRECTORY.trailing_zeros(), far & (DIRECTORY - 1))
 }
 
 /// Values by id in pages of `PAGE` ids, which come and go with the values,
-/// listed in directories of `DIRECTORY` pages. Both counts are powers of
-/// two: a table of few values takes smaller ones.
+/// listed directly for low ids and in directories of `DIRECTORY` pages for
+/// far ids. Both counts are powers of two: a table of few values takes
+/// smaller ones.
 pub struct IdPages<T, const PAGE: usize = PAGE_LEN, const DIRECTORY: usize = DIRECTORY_LEN> {
+    direct: Vec<Option<Box<Page<T, PAGE>>>>,
     directories: Vec<Option<Box<Directory<T, PAGE, DIRECTORY>>>>,
     occupied: usize,
     pages: usize,
@@ -91,6 +98,7 @@ pub struct IdPages<T, const PAGE: usize = PAGE_LEN, const DIRECTORY: usize = DIR
 impl<T, const PAGE: usize, const DIRECTORY: usize> Default for IdPages<T, PAGE, DIRECTORY> {
     fn default() -> Self {
         Self {
+            direct: Vec::new(),
             directories: Vec::new(),
             occupied: 0,
             pages: 0,
@@ -104,12 +112,14 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
     /// it is vacant.
     #[inline]
     pub fn entry(&self, id: usize) -> Option<&T> {
-        let (directory, page, entry) = split::<PAGE, DIRECTORY>(id);
-        self.directories
-            .get(directory)
-            .and_then(Option::as_deref)
-            .and_then(|directory| directory.pages[page].as_deref())
-            .map(|page| &page.entries[entry])
+        let (page_index, entry_index) = split_page::<PAGE>(id);
+        if let Some(slot) = self.direct.get(page_index) {
+            return slot.as_deref().map(|page| &page.entries[entry_index]);
+        }
+        if page_index >= DIRECT_PAGES {
+            return self.far_entry(page_index, entry_index);
+        }
+        None
     }
 
     /// The entry of `id` to change in place, which must stay as vacant or
@@ -117,71 +127,107 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
     /// holds it.
     #[inline]
     pub fn entry_mut(&mut self, id: usize) -> Option<&mut T> {
-        let (directory, page, entry) = split::<PAGE, DIRECTORY>(id);
+        let (page_index, entry_index) = split_page::<PAGE>(id);
+        if page_index < self.direct.len() {
+            return self.direct[page_index]
+                .as_deref_mut()
+                .map(|page| &mut page.entries[entry_index]);
+        }
+        if page_index >= DIRECT_PAGES {
+            return self.far_entry_mut(page_index, entry_index);
+        }
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn far_entry(&self, page_index: usize, entry_index: usize) -> Option<&T> {
+        let (directory_index, offset) = split_far::<DIRECTORY>(page_index);
         self.directories
-            .get_mut(directory)
+            .get(directory_index)
+            .and_then(Option::as_deref)
+            .and_then(|directory| directory.pages[offset].as_deref())
+            .map(|page| &page.entries[entry_index])
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn far_entry_mut(&mut self, page_index: usize, entry_index: usize) -> Option<&mut T> {
+        let (directory_index, offset) = split_far::<DIRECTORY>(page_index);
+        self.directories
+            .get_mut(directory_index)
             .and_then(Option::as_deref_mut)
-            .and_then(|directory| directory.pages[page].as_deref_mut())
-            .map(|page| &mut page.entries[entry])
+            .and_then(|directory| directory.pages[offset].as_deref_mut())
+            .map(|page| &mut page.entries[entry_index])
     }
 
     #[cold]
     #[inline(never)]
-    fn allocate_page<'a>(
-        directories: &'a mut Vec<Option<Box<Directory<T, PAGE, DIRECTORY>>>>,
-        pages: &mut usize,
-        spare: &mut Option<Box<Page<T, PAGE>>>,
-        directory_index: usize,
-        page_index: usize,
-    ) -> &'a mut Page<T, PAGE> {
-        if directories.len() <= directory_index {
-            directories.resize_with(directory_index + 1, || None);
+    fn allocate_page(&mut self, page_index: usize) -> &mut Page<T, PAGE> {
+        if page_index < DIRECT_PAGES {
+            if self.direct.len() <= page_index {
+                self.direct.resize_with(page_index + 1, || None);
+            }
+            if self.direct[page_index].is_none() {
+                self.direct[page_index] = Some(self.spare.take().unwrap_or_else(Page::new));
+                self.pages += 1;
+            }
+            return self.direct[page_index]
+                .as_deref_mut()
+                .expect("direct page allocated above");
         }
-        let directory = directories[directory_index].get_or_insert_with(Directory::new);
-        if directory.pages[page_index].is_none() {
-            directory.pages[page_index] = Some(spare.take().unwrap_or_else(Page::new));
+        let (directory_index, offset) = split_far::<DIRECTORY>(page_index);
+        if self.directories.len() <= directory_index {
+            self.directories.resize_with(directory_index + 1, || None);
+        }
+        let directory = self.directories[directory_index].get_or_insert_with(Directory::new);
+        if directory.pages[offset].is_none() {
+            directory.pages[offset] = Some(self.spare.take().unwrap_or_else(Page::new));
             directory.occupied += 1;
-            *pages += 1;
+            self.pages += 1;
         }
-        directory.pages[page_index]
+        directory.pages[offset]
             .as_deref_mut()
-            .expect("page allocated above")
+            .expect("far page allocated above")
     }
 
     #[cold]
     #[inline(never)]
-    fn release_empty_page(&mut self, directory_index: usize, page_index: usize) {
+    fn release_empty_page(&mut self, page_index: usize) {
+        if page_index < DIRECT_PAGES {
+            if let Some(slot) = self.direct.get_mut(page_index)
+                && let Some(freed) = slot.take()
+            {
+                self.pages -= 1;
+                if self.spare.is_none() {
+                    self.spare = Some(freed);
+                }
+            }
+            trim_trailing_none(&mut self.direct);
+            return;
+        }
+        let (directory_index, offset) = split_far::<DIRECTORY>(page_index);
         if let Some(directory) = self
             .directories
             .get_mut(directory_index)
             .and_then(Option::as_deref_mut)
         {
-            free_page(directory, page_index, &mut self.pages, &mut self.spare);
+            free_directory_page(directory, offset, &mut self.pages, &mut self.spare);
             if directory.occupied == 0 {
                 self.directories[directory_index] = None;
+                trim_trailing_none(&mut self.directories);
             }
         }
     }
 
     #[inline]
-    fn ensure_page_mut<'a>(
-        directories: &'a mut Vec<Option<Box<Directory<T, PAGE, DIRECTORY>>>>,
-        pages: &mut usize,
-        spare: &mut Option<Box<Page<T, PAGE>>>,
-        directory_index: usize,
-        page_index: usize,
-    ) -> &'a mut Page<T, PAGE> {
-        let missing = directories
-            .get(directory_index)
-            .and_then(Option::as_deref)
-            .is_none_or(|directory| directory.pages[page_index].is_none());
-        if missing {
-            return Self::allocate_page(directories, pages, spare, directory_index, page_index);
+    fn ensure_page_mut(&mut self, page_index: usize) -> &mut Page<T, PAGE> {
+        if self.direct.get(page_index).is_some_and(Option::is_some) {
+            return self.direct[page_index]
+                .as_deref_mut()
+                .expect("direct page checked present above");
         }
-        directories[directory_index]
-            .as_deref_mut()
-            .and_then(|directory| directory.pages[page_index].as_deref_mut())
-            .expect("page checked present above")
+        self.allocate_page(page_index)
     }
 
     /// Stores a non-vacant `value` at `id`, allocating its page if it has none.
@@ -191,14 +237,8 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
             !value.is_vacant(),
             "insert_held requires a non-vacant value"
         );
-        let (directory_index, page_index, entry_index) = split::<PAGE, DIRECTORY>(id);
-        let page = Self::ensure_page_mut(
-            &mut self.directories,
-            &mut self.pages,
-            &mut self.spare,
-            directory_index,
-            page_index,
-        );
+        let (page_index, entry_index) = split_page::<PAGE>(id);
+        let page = self.ensure_page_mut(page_index);
         let entry = &mut page.entries[entry_index];
         let was_vacant = entry.is_vacant();
         *entry = value;
@@ -211,14 +251,8 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
     /// Changes `id`'s entry, allocating its page if it has none and freeing
     /// the page once all of its entries are vacant.
     pub fn update(&mut self, id: usize, change: impl FnOnce(&mut T)) {
-        let (directory_index, page_index, entry_index) = split::<PAGE, DIRECTORY>(id);
-        let page = Self::ensure_page_mut(
-            &mut self.directories,
-            &mut self.pages,
-            &mut self.spare,
-            directory_index,
-            page_index,
-        );
+        let (page_index, entry_index) = split_page::<PAGE>(id);
+        let page = self.ensure_page_mut(page_index);
         let entry = &mut page.entries[entry_index];
         let held_before = usize::from(!entry.is_vacant());
         change(entry);
@@ -227,26 +261,50 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
         let page_empty = page.occupied == 0;
         self.occupied = self.occupied + held_after - held_before;
         if page_empty {
-            self.release_empty_page(directory_index, page_index);
+            self.release_empty_page(page_index);
         }
     }
 
     /// Makes vacant every held entry for which `keep` says no, freeing the
     /// pages that empty.
     pub fn retain(&mut self, mut keep: impl FnMut(usize, &T) -> bool) {
+        let page_bits = PAGE.trailing_zeros();
+        for page_index in 0..self.direct.len() {
+            let Some(page) = self.direct[page_index].as_deref_mut() else {
+                continue;
+            };
+            let base = page_index << page_bits;
+            for (offset, entry) in page.entries.iter_mut().enumerate() {
+                if entry.is_vacant() || keep(base | offset, entry) {
+                    continue;
+                }
+                *entry = T::vacant();
+                page.occupied -= 1;
+                self.occupied -= 1;
+            }
+            if page.occupied == 0 {
+                let freed = self.direct[page_index].take();
+                self.pages -= 1;
+                if self.spare.is_none() {
+                    self.spare = freed;
+                }
+            }
+        }
+        trim_trailing_none(&mut self.direct);
+
+        let dir_bits = DIRECTORY.trailing_zeros();
         for directory_index in 0..self.directories.len() {
             let Some(directory) = self.directories[directory_index].as_deref_mut() else {
                 continue;
             };
-            for page_index in 0..DIRECTORY {
-                let Some(page) = directory.pages[page_index].as_deref_mut() else {
+            for offset in 0..DIRECTORY {
+                let Some(page) = directory.pages[offset].as_deref_mut() else {
                     continue;
                 };
-                let page_bits = PAGE.trailing_zeros();
-                let base = (directory_index << (page_bits + DIRECTORY.trailing_zeros()))
-                    | (page_index << page_bits);
-                for (offset, entry) in page.entries.iter_mut().enumerate() {
-                    if entry.is_vacant() || keep(base | offset, entry) {
+                let page_number = DIRECT_PAGES + (directory_index << dir_bits) + offset;
+                let base = page_number << page_bits;
+                for (entry_offset, entry) in page.entries.iter_mut().enumerate() {
+                    if entry.is_vacant() || keep(base | entry_offset, entry) {
                         continue;
                     }
                     *entry = T::vacant();
@@ -254,11 +312,76 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
                     self.occupied -= 1;
                 }
                 if page.occupied == 0 {
-                    free_page(directory, page_index, &mut self.pages, &mut self.spare);
+                    free_directory_page(directory, offset, &mut self.pages, &mut self.spare);
                 }
             }
             if directory.occupied == 0 {
                 self.directories[directory_index] = None;
+            }
+        }
+        trim_trailing_none(&mut self.directories);
+    }
+
+    pub(crate) fn for_each_held(&self, mut visit: impl FnMut(usize, &T)) {
+        let page_bits = PAGE.trailing_zeros();
+        for (page_index, slot) in self.direct.iter().enumerate() {
+            let Some(page) = slot.as_deref() else {
+                continue;
+            };
+            let base = page_index << page_bits;
+            for (offset, entry) in page.entries.iter().enumerate() {
+                if !entry.is_vacant() {
+                    visit(base | offset, entry);
+                }
+            }
+        }
+        let dir_bits = DIRECTORY.trailing_zeros();
+        for (directory_index, dir_slot) in self.directories.iter().enumerate() {
+            let Some(directory) = dir_slot.as_deref() else {
+                continue;
+            };
+            for (offset, page_slot) in directory.pages.iter().enumerate() {
+                let Some(page) = page_slot.as_deref() else {
+                    continue;
+                };
+                let base = (DIRECT_PAGES + (directory_index << dir_bits) + offset) << page_bits;
+                for (entry_offset, entry) in page.entries.iter().enumerate() {
+                    if !entry.is_vacant() {
+                        visit(base | entry_offset, entry);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn for_each_held_mut(&mut self, mut visit: impl FnMut(usize, &mut T)) {
+        let page_bits = PAGE.trailing_zeros();
+        for (page_index, slot) in self.direct.iter_mut().enumerate() {
+            let Some(page) = slot.as_deref_mut() else {
+                continue;
+            };
+            let base = page_index << page_bits;
+            for (offset, entry) in page.entries.iter_mut().enumerate() {
+                if !entry.is_vacant() {
+                    visit(base | offset, entry);
+                }
+            }
+        }
+        let dir_bits = DIRECTORY.trailing_zeros();
+        for (directory_index, dir_slot) in self.directories.iter_mut().enumerate() {
+            let Some(directory) = dir_slot.as_deref_mut() else {
+                continue;
+            };
+            for (offset, page_slot) in directory.pages.iter_mut().enumerate() {
+                let Some(page) = page_slot.as_deref_mut() else {
+                    continue;
+                };
+                let base = (DIRECT_PAGES + (directory_index << dir_bits) + offset) << page_bits;
+                for (entry_offset, entry) in page.entries.iter_mut().enumerate() {
+                    if !entry.is_vacant() {
+                        visit(base | entry_offset, entry);
+                    }
+                }
             }
         }
     }
@@ -274,8 +397,17 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
     }
 }
 
+fn trim_trailing_none<T>(slots: &mut Vec<Option<T>>) {
+    while slots.last().is_some_and(Option::is_none) {
+        slots.pop();
+    }
+    if slots.is_empty() {
+        slots.shrink_to_fit();
+    }
+}
+
 // Frees an empty page, keeping it as the spare when there is none.
-fn free_page<T, const PAGE: usize, const DIRECTORY: usize>(
+fn free_directory_page<T, const PAGE: usize, const DIRECTORY: usize>(
     directory: &mut Directory<T, PAGE, DIRECTORY>,
     page_index: usize,
     pages: &mut usize,

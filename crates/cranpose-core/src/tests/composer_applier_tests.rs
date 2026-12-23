@@ -345,7 +345,11 @@ fn memory_applier_dump_tree_reports_stale_physical_mapping() {
     impl Node for Counted {}
 
     let mut applier = MemoryApplier::new();
-    applier.state.stable_index.set_slot(NodeId(42), 4_096);
+    applier.state.stable_index.set_slot(
+        NodeId(42),
+        memory_applier::DenseSlot::boxed(4_096),
+        RecycleOrigin::Cold,
+    );
 
     let tree = applier.dump_tree(Some(NodeId(42)));
 
@@ -441,7 +445,11 @@ fn memory_applier_shared_read_rejects_missing_and_removed_nodes() {
             id: NodeId(usize::MAX)
         })
     ));
-    applier.state.stable_index.set_slot(NodeId(42), 4_096);
+    applier.state.stable_index.set_slot(
+        NodeId(42),
+        memory_applier::DenseSlot::boxed(4_096),
+        RecycleOrigin::Cold,
+    );
     assert!(matches!(
         applier.get_ref(NodeId(42)),
         Err(NodeError::Missing { id: NodeId(42) })

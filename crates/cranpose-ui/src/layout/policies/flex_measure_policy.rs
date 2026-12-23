@@ -761,6 +761,7 @@ enum ChildIntrinsic {
 }
 
 impl ChildIntrinsic {
+    #[inline]
     fn of(self, measurable: MeasurableRef<'_>, available: f32) -> f32 {
         match self {
             Self::MinWidth => measurable.min_intrinsic_width(available),

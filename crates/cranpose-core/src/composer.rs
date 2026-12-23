@@ -722,8 +722,8 @@ impl Composer {
     /// Checks if a node has no parent (is a root node).
     /// Used by SubcomposeMeasureScope to filter subcompose results.
     pub fn node_has_no_parent(&self, node_id: NodeId) -> bool {
-        let mut applier = self.borrow_applier();
-        match applier.get_mut(node_id) {
+        let applier = self.borrow_applier();
+        match applier.get_ref(node_id) {
             Ok(node) => node.parent().is_none(),
             Err(_) => true,
         }
@@ -733,9 +733,7 @@ impl Composer {
     ///
     /// Returns an error when the node is no longer present in the applier.
     pub fn node_parent(&self, node_id: NodeId) -> Result<Option<NodeId>, NodeError> {
-        self.borrow_applier()
-            .get_mut(node_id)
-            .map(|node| node.parent())
+        self.borrow_applier().get_ref(node_id).map(Node::parent)
     }
 
     /// Gets the children of a node from the Applier.

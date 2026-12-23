@@ -10,7 +10,7 @@ use cranpose_ui_layout::Constraints;
 use super::{
     CacheQuery, ForParent, LayoutBuilderState, MeasuredNode,
     layout_runtime_state::NextLayoutChild,
-    live_layout_node::{LiveLayoutNode, live_layout_node},
+    live_layout_node::{LiveLayoutNode, live_layout_node, live_subcompose_layout_node},
 };
 use crate::{
     subcompose_layout::SubcomposeLayoutNode,
@@ -249,10 +249,15 @@ impl LayoutBuilderState {
         else {
             return NextSubcomposeChild::End;
         };
+        let mut layout_nodes = applier.typed_nodes::<LayoutNode>();
         while *index < children.len() {
             let child_id = children[*index];
             *index += 1;
-            let Some(node) = live_layout_node(&applier, child_id) else {
+            let Some(node) = layout_nodes
+                .get(child_id)
+                .map(LiveLayoutNode::Layout)
+                .or_else(|| live_subcompose_layout_node(&applier, child_id))
+            else {
                 return NextSubcomposeChild::Refuse;
             };
             let Some(view) = ChildView::of(&node) else {
@@ -272,7 +277,6 @@ impl LayoutBuilderState {
         NextSubcomposeChild::End
     }
 
-    #[inline(never)]
     fn remeasure_kept_child(
         self: &Rc<Self>,
         parent_id: NodeId,

@@ -13,6 +13,7 @@ use super::{
     core::Placeable,
     live_layout_node::{
         LiveLayoutNode, live_layout_node, live_layout_node_cold, live_layout_node_with_generation,
+        live_subcompose_layout_node, live_subcompose_layout_node_with_generation,
     },
     placed_root_measurements::PlacedRootMeasurements,
 };
@@ -420,6 +421,7 @@ impl LayoutBuilderState {
         Ok(Some(kept))
     }
 
+    #[inline]
     fn measure_subcompose_child(
         self: &Rc<Self>,
         node_id: NodeId,
@@ -435,15 +437,11 @@ impl LayoutBuilderState {
         let mut recorded = false;
         if let Some(before_gen) = before_generation
             && let Ok(applier) = self.applier.try_borrow()
-            && let Some((node, after_gen)) = live_layout_node_with_generation(&applier, node_id)
-            && after_gen == before_gen
+            && applier.live_node_generation(node_id) == Some(before_gen)
         {
-            record_subcompose_child_slot(
-                measured_children,
-                node.parts(),
-                (node_id, after_gen),
-                &measured,
-            );
+            measured_children
+                .borrow_mut()
+                .record((node_id, before_gen), &measured);
             recorded = true;
         }
         if !recorded {
@@ -527,7 +525,7 @@ impl LayoutBuilderState {
                 let live = LiveLayoutNode::Layout(node);
                 live.place(retained, node_id, &self.context);
                 live.keep_in_parent();
-            } else if let Some(node) = live_layout_node_cold(&applier, placement.node_id) {
+            } else if let Some(node) = live_subcompose_layout_node(&applier, placement.node_id) {
                 node.place(retained, node_id, &self.context);
                 node.keep_in_parent();
             }
@@ -787,21 +785,19 @@ fn place_carried_live_child(
         let Some((node, generation)) = layout_nodes
             .node_with_generation(child_id)
             .map(|(node, generation)| (LiveLayoutNode::Layout(node), generation))
-            .or_else(|| live_layout_node_with_generation(applier, child_id))
+            .or_else(|| live_subcompose_layout_node_with_generation(applier, child_id))
         else {
             return;
         };
         node.place(retained, placer, context);
         node.keep_in_parent();
-        if let Some(slot) = node.subcompose_slot() {
-            measured.mark_placed(slot, (child_id, generation));
-        }
+        measured.mark_placed((child_id, generation));
         return;
     }
     let Some(node) = layout_nodes
         .get(child_id)
         .map(LiveLayoutNode::Layout)
-        .or_else(|| live_layout_node_cold(applier, child_id))
+        .or_else(|| live_subcompose_layout_node(applier, child_id))
     else {
         return;
     };
@@ -822,10 +818,7 @@ fn try_place_recorded_with_nodes(
     alignment_lines: &mut AlignmentLines,
 ) -> bool {
     if let Some((node, generation)) = layout_nodes.node_with_generation(placement.node_id) {
-        let Some(child) = measured.take_placed(
-            node.layout_parts().record().subcompose_slot(),
-            (placement.node_id, generation),
-        ) else {
+        let Some(child) = measured.take_placed((placement.node_id, generation)) else {
             return false;
         };
         apply_live_placement(
@@ -862,8 +855,7 @@ fn try_place_recorded_live_child(
     else {
         return false;
     };
-    let Some(child) = measured.take_placed(node.subcompose_slot(), (placement.node_id, generation))
-    else {
+    let Some(child) = measured.take_placed((placement.node_id, generation)) else {
         return false;
     };
     apply_live_placement(&node, target, placement, child, context, alignment_lines);
@@ -883,23 +875,6 @@ fn apply_live_placement(
     node.place(retained, node_id, context);
     node.keep_in_parent();
     merge_alignment_lines(alignment_lines, child, policy_position);
-}
-
-#[inline]
-fn record_subcompose_child_slot(
-    measured_children: &MeasuredChildren,
-    parts: &LayoutParts,
-    child: (NodeId, u32),
-    measured: &MeasuredNode,
-) {
-    let record = parts.record();
-    let current = record.subcompose_slot();
-    let assigned = measured_children
-        .borrow_mut()
-        .record(current, child, measured);
-    if assigned != current {
-        record.set_subcompose_slot(assigned);
-    }
 }
 
 fn subcompose_placement(

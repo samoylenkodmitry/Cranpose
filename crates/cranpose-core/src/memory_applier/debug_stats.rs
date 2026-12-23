@@ -51,18 +51,19 @@ pub struct MemoryApplierDebugStats {
 
 impl MemoryApplierDebugStats {
     pub(super) fn from_applier(applier: &MemoryApplier) -> Self {
+        let free_ids = applier.freelist_len();
         Self {
             next_stable_id: applier.state.next_stable_id,
             nodes_len: applier.len(),
-            nodes_cap: applier.state.slots.len(),
-            physical_stable_ids_len: applier.state.physical_stable_ids.len(),
-            physical_stable_ids_cap: applier.state.physical_stable_ids.capacity(),
+            nodes_cap: applier.capacity(),
+            physical_stable_ids_len: applier.state.stable_index.low_len(),
+            physical_stable_ids_cap: applier.state.stable_index.low_capacity(),
             stable_to_physical_len: applier.state.stable_index.live(),
             stable_to_physical_cap: applier.state.stable_index.capacity(),
             stable_generations_len: applier.state.stable_index.occupied(),
             stable_generations_cap: applier.state.stable_index.capacity(),
-            free_ids_len: applier.state.free_ids.len(),
-            free_ids_cap: applier.state.free_ids.capacity(),
+            free_ids_len: free_ids,
+            free_ids_cap: free_ids,
             high_id_nodes_len: applier.high_id_nodes().count(),
             high_id_nodes_cap: applier.state.high_ids.capacity(),
             high_id_generations_len: applier.state.high_ids.len(),

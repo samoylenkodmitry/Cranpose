@@ -1,9 +1,9 @@
 //! A small value for each applier node, kept in the applier's dense node
-//! order: one walk over the tree reads and sets a node's mark with the two
-//! array reads that find its storage, where a hash set hashed the id and
-//! probed its groups.
+//! order: one walk over the tree reads and sets a node's mark with the array
+//! read that finds its storage, where a hash set hashed the id and probed its
+//! groups.
 
-use crate::{MemoryApplier, NodeId, collections::map::HashMap};
+use crate::{MemoryApplier, NodeId, collections::map::HashMap, memory_applier::DenseSlot};
 
 /// Marks on the nodes of one [`MemoryApplier`], for one walk over its tree.
 ///
@@ -74,7 +74,7 @@ impl NodeMarks {
     /// Unmarks every node, with room for every node `applier` holds now.
     pub fn reset(&mut self, applier: &MemoryApplier) {
         self.marked.clear(&mut self.dense);
-        let nodes = applier.state.slots.len();
+        let nodes = applier.state.stable_index.low_len();
         if self.dense.len() < nodes {
             self.dense.resize(nodes, 0);
         }
@@ -148,7 +148,7 @@ impl NodeMarks {
     #[inline]
     pub(crate) fn mark_at(&self, place: MarkPlace) -> u8 {
         match place {
-            MarkPlace::Dense(slot) => self.dense.get(slot).copied().unwrap_or(0),
+            MarkPlace::Dense { index, .. } => self.dense.get(index).copied().unwrap_or(0),
             MarkPlace::Elsewhere(id) => self.elsewhere.get(&id).copied().unwrap_or(0),
         }
     }
@@ -156,10 +156,10 @@ impl NodeMarks {
     #[inline]
     pub(crate) fn entry_at(&mut self, place: MarkPlace) -> &mut u8 {
         match place {
-            MarkPlace::Dense(slot) if slot < self.dense.len() => {
-                let entry = &mut self.dense[slot];
+            MarkPlace::Dense { index, .. } if index < self.dense.len() => {
+                let entry = &mut self.dense[index];
                 if self.marked.room != 0 && *entry == 0 {
-                    self.marked.note(slot);
+                    self.marked.note(index);
                 }
                 entry
             }
@@ -172,29 +172,30 @@ impl NodeMarks {
     #[inline(never)]
     fn grown_entry_at(&mut self, place: MarkPlace) -> &mut u8 {
         match place {
-            MarkPlace::Dense(slot) => {
-                self.dense.resize(slot + 1, 0);
-                self.marked.note(slot);
-                &mut self.dense[slot]
+            MarkPlace::Dense { index, .. } => {
+                self.dense.resize(index + 1, 0);
+                self.marked.note(index);
+                &mut self.dense[index]
             }
             MarkPlace::Elsewhere(id) => self.elsewhere.entry(id).or_insert(0),
         }
     }
 }
 
-// Where a node's mark is kept, and its node in the applier: the node's
-// dense storage slot, or its id for a node kept apart.
+// Where a node's mark is kept, and its slab location in the applier: the
+// node's low-array index + `DenseSlot`, or its id for a node kept apart.
 #[derive(Clone, Copy)]
 pub(crate) enum MarkPlace {
-    Dense(usize),
+    Dense { index: usize, slot: DenseSlot },
     Elsewhere(NodeId),
 }
 
 impl MarkPlace {
     #[inline]
     pub(crate) fn of(applier: &MemoryApplier, id: NodeId) -> Self {
-        applier
-            .resolve_node_index(id)
-            .map_or(Self::Elsewhere(id), Self::Dense)
+        match applier.state.stable_index.low_slot(id) {
+            Some(slot) if slot.is_live() => Self::Dense { index: id.0, slot },
+            _ => Self::Elsewhere(id),
+        }
     }
 }
