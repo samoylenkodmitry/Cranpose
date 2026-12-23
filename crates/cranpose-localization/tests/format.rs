@@ -1,6 +1,8 @@
 #![cfg(feature = "formatting")]
 
 use cranpose_localization::{FormatError, Locale, LocaleFormatters};
+use cranpose_services::DayOfWeek;
+use icu_calendar::week::{WeekInformation, WeekPreferences};
 
 fn formatters(locale: &str) -> LocaleFormatters {
     LocaleFormatters::new(&Locale::parse(locale).expect("valid locale")).expect("compiled ICU data")
@@ -87,9 +89,18 @@ fn invalid_dates_numbers_and_currency_codes_are_reported() {
 }
 
 #[test]
-fn a_week_starts_on_the_locale_s_first_day() {
-    assert_eq!(formatters("en-US").first_weekday(), 7, "Sunday");
-    assert_eq!(formatters("de-DE").first_weekday(), 1, "Monday");
+fn the_service_s_first_day_of_each_region_is_the_one_of_icu() {
+    let letters = || (b'A'..=b'Z').map(char::from);
+    let differing: Vec<String> = letters()
+        .flat_map(|first| letters().map(move |second| format!("{first}{second}")))
+        .filter(|region| {
+            let locale = format!("en-{region}").parse::<icu_locale::Locale>();
+            let week = WeekInformation::try_new(WeekPreferences::from(&locale.expect("locale")));
+            let icu = week.expect("compiled ICU data").first_weekday as u8;
+            DayOfWeek::first_in_region(region).iso_day_number() != icu
+        })
+        .collect();
+    assert!(differing.is_empty(), "{differing:?}");
 }
 
 #[test]

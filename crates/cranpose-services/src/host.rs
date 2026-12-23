@@ -108,7 +108,10 @@ pub trait HostController: Send + Sync {
         Vec::new()
     }
     /// The day the week starts on in the person's calendar.
-    /// `None` lets [`first_day_of_week`](crate::first_day_of_week) ask the platform itself.
+    /// `None` lets [`first_day_of_week`](crate::first_day_of_week) ask the
+    /// platform itself. A host whose platform tells it about a new
+    /// configuration calls
+    /// [`refresh_first_day_of_week`](crate::refresh_first_day_of_week) then.
     fn first_day_of_week(&self) -> Option<crate::DayOfWeek> {
         None
     }
@@ -416,6 +419,12 @@ pub fn advance_lifecycle(target: LifecycleState) {
     }
 }
 
+const HOST_LIFECYCLE: HostValue<LifecycleState> = HostValue {
+    sources: |thread| &thread.lifecycle_sources,
+    read: current_lifecycle_state,
+    after: |event| Some(event.to),
+};
+
 /// The `CompositionLocal` carrying the host's current lifecycle state.
 ///
 /// Where no [`ProvideLifecycle`] is in scope, it follows the host: a screen
@@ -426,11 +435,7 @@ pub fn advance_lifecycle(target: LifecycleState) {
 pub fn local_lifecycle_state() -> cranpose_core::CompositionLocal<LifecycleState> {
     crate::composition_locals::cached_local(
         |locals| &locals.lifecycle,
-        || {
-            cranpose_core::compositionLocalWithComputedDefaultOf(|_| {
-                crate::lifecycle_source::observed_lifecycle_state()
-            })
-        },
+        || cranpose_core::compositionLocalWithComputedDefaultOf(|_| HOST_LIFECYCLE.observed()),
     )
 }
 

@@ -32,6 +32,7 @@ pub mod heart_rate;
 mod helper_process;
 pub mod host;
 pub mod host_messages;
+mod host_source;
 pub mod host_surface;
 /// HTTP requests, downloads and the client that sends them.
 pub mod http;
@@ -43,7 +44,6 @@ mod inbox;
 pub mod incoming_share;
 pub mod launch_args;
 pub mod launcher;
-mod lifecycle_source;
 pub mod media;
 pub mod media_captures;
 mod media_source;
@@ -412,7 +412,7 @@ pub use wearable_framed::{Delivery, FramedWearableLink, WearableTransport};
 #[cfg(all(target_arch = "wasm32", feature = "web-services"))]
 #[doc(hidden)]
 pub use web::media_element;
-pub use week::{DayOfWeek, first_day_of_week};
+pub use week::{DayOfWeek, first_day_of_week, local_first_day_of_week, refresh_first_day_of_week};
 pub use writable_folder::{
     FolderEntry, FolderError, FolderReader, FolderWriter, WritableFolderStore,
     WritableFolderStoreRef, open_writable_folder, set_writable_folder_store_factory,

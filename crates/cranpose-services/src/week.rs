@@ -4,6 +4,14 @@
 //! Android, iOS, macOS, watchOS and Windows. It does not follow the language of
 //! the app: a calendar with English words starts on Monday in Germany.
 
+use cranpose_core::{CompositionLocal, compositionLocalWithComputedDefaultOf};
+
+use crate::{
+    composition_locals::cached_local,
+    host::{LifecycleEvent, LifecycleState},
+    host_source::HostValue,
+};
+
 /// A day of the week, counted from Monday as ISO 8601 does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DayOfWeek {
@@ -60,7 +68,8 @@ impl DayOfWeek {
     /// such as `DE`, by the CLDR's week data. Monday in a region without an
     /// entry of its own.
     pub fn first_in_region(region: &str) -> Self {
-        // CLDR 49, `weekData.firstDay`.
+        // CLDR 49, `weekData.firstDay`. A test of cranpose-localization
+        // compares it with the data of ICU for each code.
         const SUNDAY: &str = "AG AS BD BR BS BT BW BZ CA CO DM DO ET GT GU HK HN ID IL IN IS JM \
             JP KE KH KR LA MH MM MO MT MX MZ NI NP PA PE PH PK PR PT PY SA SG SV TH TT TW UM US \
             VE VI WS YE ZA ZW";
@@ -85,10 +94,47 @@ impl DayOfWeek {
 /// host's [`HostController::first_day_of_week`](crate::HostController::first_day_of_week)
 /// says, else the platform's setting, else the custom of the region that the
 /// platform names. `None` where nothing tells the region.
+///
+/// Each call asks the platform. A composable reads
+/// [`local_first_day_of_week`] instead.
 pub fn first_day_of_week() -> Option<DayOfWeek> {
     crate::host_controller()
         .and_then(|host| host.first_day_of_week())
         .or_else(platform_first_day_of_week)
+}
+
+const FIRST_DAY: HostValue<Option<DayOfWeek>> = HostValue {
+    sources: |thread| &thread.first_day_sources,
+    read: first_day_of_week,
+    after: first_day_after,
+};
+
+// The person changes the day in the settings of the system, so it can be
+// another one when the app comes back. Android tells its host about the change.
+fn first_day_after(event: LifecycleEvent) -> Option<Option<DayOfWeek>> {
+    (cfg!(not(target_os = "android")) && event.to == LifecycleState::Resumed)
+        .then(first_day_of_week)
+}
+
+/// The `CompositionLocal` carrying [`first_day_of_week`].
+///
+/// The first read in a runtime asks the platform. The platform is asked again
+/// after a change of the configuration on Android, and elsewhere when the app
+/// comes back to the foreground. A composable that reads the local composes
+/// again when the day is another one. An app with a setting of its own provides
+/// that day here.
+pub fn local_first_day_of_week() -> CompositionLocal<Option<DayOfWeek>> {
+    cached_local(
+        |locals| &locals.first_day_of_week,
+        || compositionLocalWithComputedDefaultOf(|_| FIRST_DAY.observed()),
+    )
+}
+
+/// Asks the platform for the first day of the week again, where a composable
+/// of this thread read [`local_first_day_of_week`]. A shell calls it when its
+/// platform reports a new configuration.
+pub fn refresh_first_day_of_week() {
+    FIRST_DAY.refresh();
 }
 
 #[cfg(target_vendor = "apple")]

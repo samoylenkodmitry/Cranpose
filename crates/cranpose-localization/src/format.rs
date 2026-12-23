@@ -2,11 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Mutex};
 
-use icu_calendar::{
-    Date,
-    types::Weekday,
-    week::{WeekInformation, WeekPreferences},
-};
+use icu_calendar::Date;
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences, NoCalendarFormatter, fieldsets, input::Time,
     preferences::HourCycle,
@@ -84,8 +80,6 @@ struct CalendarFormatters {
     date: DateTimeFormatter<fieldsets::YMD>,
     long_date: DateTimeFormatter<fieldsets::YMDE>,
     weekday: DateTimeFormatter<fieldsets::E>,
-    /// The day a week starts on, 1 for Monday through 7 for Sunday.
-    first_weekday: u8,
     time: NoCalendarFormatter<fieldsets::T>,
     /// Times on a 12-hour clock, whichever clock the locale prefers.
     twelve_hour_time: NoCalendarFormatter<fieldsets::T>,
@@ -106,11 +100,6 @@ impl CalendarFormatters {
                 .map_err(data)?,
             weekday: DateTimeFormatter::try_new(locale.into(), fieldsets::E::short())
                 .map_err(data)?,
-            first_weekday: weekday_number(
-                WeekInformation::try_new(WeekPreferences::from(locale))
-                    .map_err(|error| data_error(tag, error))?
-                    .first_weekday,
-            ),
             time: NoCalendarFormatter::try_new(time_preferences, fieldsets::T::hm())
                 .map_err(data)?,
             twelve_hour_time: NoCalendarFormatter::try_new(
@@ -186,12 +175,6 @@ impl LocaleFormatters {
     pub fn format_weekday(&self, year: i32, month: u8, day: u8) -> Result<String, FormatError> {
         let date = self.date_input(year, month, day)?;
         Ok(self.calendar.weekday.format(&date).to_string())
-    }
-
-    /// The day the locale's week starts on, 1 for Monday through 7 for
-    /// Sunday.
-    pub fn first_weekday(&self) -> u8 {
-        self.calendar.first_weekday
     }
 
     /// Formats a time of day on the locale's clock: "9:05 PM", "21:05".
@@ -302,18 +285,6 @@ impl LocaleFormatters {
 
 fn time_input(hour: u8, minute: u8) -> Result<Time, FormatError> {
     Time::try_new(hour, minute, 0, 0).map_err(|_| FormatError::InvalidTime { hour, minute })
-}
-
-fn weekday_number(weekday: Weekday) -> u8 {
-    match weekday {
-        Weekday::Monday => 1,
-        Weekday::Tuesday => 2,
-        Weekday::Wednesday => 3,
-        Weekday::Thursday => 4,
-        Weekday::Friday => 5,
-        Weekday::Saturday => 6,
-        Weekday::Sunday => 7,
-    }
 }
 
 fn decimal(value: f64, fraction_digits: u8) -> Result<Decimal, FormatError> {

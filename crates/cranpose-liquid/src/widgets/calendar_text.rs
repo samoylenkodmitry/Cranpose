@@ -1,8 +1,7 @@
 //! The words of a calendar and the day its weeks start on.
 
-use cranpose_core::remember;
 use cranpose_macros::composable;
-use cranpose_services::{DayOfWeek, first_day_of_week};
+use cranpose_services::{DayOfWeek, local_first_day_of_week};
 
 use super::date_picker::CalendarDate;
 
@@ -42,38 +41,35 @@ pub(super) struct CalendarText {
 }
 
 // The week starts on the day of the person's own calendar. Where the platform
-// names none, it starts on the day that the app's language suggests, else on
-// Sunday.
+// names none, the region of the app's language decides.
 #[expect(non_snake_case, reason = "names follow Compose's casing")]
 #[composable]
 pub(super) fn rememberCalendarText() -> CalendarText {
-    let own = remember(first_day_of_week).with(|day| day.map(DayOfWeek::iso_day_number));
-    CalendarText::new(own)
+    let first_day = local_first_day_of_week()
+        .current()
+        .unwrap_or_else(|| DayOfWeek::first_in_region(&language_region()));
+    CalendarText {
+        first_weekday: first_day.iso_day_number(),
+        #[cfg(feature = "localization-formatting")]
+        formatters: cranpose_ui::localization::local_formatters().ok(),
+    }
+}
+
+// The region of the app's language, or of the English that the controls speak
+// without one.
+#[composable]
+fn language_region() -> String {
+    #[cfg(feature = "localization")]
+    if let Some(region) = cranpose_ui::localization::local_translator()
+        .current()
+        .and_then(|translator| translator.formatting_locale().region())
+    {
+        return region;
+    }
+    "US".to_owned()
 }
 
 impl CalendarText {
-    #[cfg(feature = "localization-formatting")]
-    fn new(own_first_weekday: Option<u8>) -> Self {
-        let formatters = cranpose_ui::localization::local_formatters().ok();
-        Self {
-            first_weekday: own_first_weekday
-                .or_else(|| {
-                    formatters
-                        .as_ref()
-                        .map(|formatters| formatters.first_weekday())
-                })
-                .unwrap_or(7),
-            formatters,
-        }
-    }
-
-    #[cfg(not(feature = "localization-formatting"))]
-    fn new(own_first_weekday: Option<u8>) -> Self {
-        Self {
-            first_weekday: own_first_weekday.unwrap_or(7),
-        }
-    }
-
     pub(super) fn month_title(&self, (year, month): (i32, u8)) -> String {
         #[cfg(feature = "localization-formatting")]
         if let Some(title) = self

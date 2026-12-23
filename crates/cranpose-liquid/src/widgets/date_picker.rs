@@ -186,7 +186,7 @@ const YEARS: std::ops::RangeInclusive<i32> = 1900..=2100;
 /// A month calendar to pick a day in, as Compose's `DatePicker` and the
 /// graphical style of SwiftUI's: the month and buttons to the months around it,
 /// the weekdays from the first of the person's own week
-/// ([`first_day_of_week`](cranpose_services::first_day_of_week)), and the days,
+/// ([`local_first_day_of_week`](cranpose_services::local_first_day_of_week)), and the days,
 /// of which the picked one is filled and `today` in the accent. A tap, Space or
 /// Enter picks a day; a tap on the month opens wheels of the months and years.
 /// A reader hears each day as its full date and whether it is picked.
