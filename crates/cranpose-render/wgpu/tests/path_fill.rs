@@ -356,8 +356,8 @@ fn under_rounded_clip(primitives: Vec<DrawPrimitive>, size: f32, radius: f32) ->
 }
 
 // The path under a clip rounded by `radius`, on the page or in an offscreen
-// glass layer. The frame cuts that layer at its left and its top, so its
-// surface starts inside the layer and its records draw with an offset.
+// glass layer. That layer starts inside the frame, so its surface does too and
+// its records draw with an offset.
 fn clipped_fill(path: &Path, side: f32, brush: &Brush, radius: f32, offscreen: bool) -> LayerNode {
     let fill = filled(&scaled_path(path, side / FRAME as f32), brush.clone(), side);
     let clipped = under_rounded_clip(fill, side, radius);
@@ -369,7 +369,7 @@ fn clipped_fill(path: &Path, side: f32, brush: &Brush, radius: f32, offscreen: b
         backdrop_effect: Some(RenderEffect::blur(2.0)),
         ..GraphicsLayer::default()
     };
-    let at = Point::new(side * -0.21, side * -0.137);
+    let at = Point::new(side * 0.21, side * 0.137);
     page(vec![layer_at(at, layer, vec![clipped], side)], side)
 }
 
