@@ -88,6 +88,7 @@ readonly LAYOUTS=(
     "backdrop-hit-present steady_frames steady_frames::steady_frames --scenario=backdrop_hit --tcols=4 --trows=6 --present-images=3"
     "backdrop-miss-present steady_frames steady_frames::steady_frames --scenario=backdrop_miss --tcols=4 --trows=6 --present-images=3"
     "shadows-present steady_frames steady_frames::steady_frames --scenario=shadows --tcols=4 --trows=6 --present-images=3"
+    "borders-present steady_frames steady_frames::steady_frames --scenario=borders --tcols=2 --trows=2 --depth=24 --present-images=3"
     "blurs-64-present steady_frames steady_frames::steady_frames --scenario=blurs --tcols=8 --trows=8 --present-images=3"
     "blur-shader-64-present steady_frames steady_frames::steady_frames --scenario=blur_shader --tcols=8 --trows=8 --present-images=3"
     "backdrop-hit-64-present steady_frames steady_frames::steady_frames --scenario=backdrop_hit --tcols=8 --trows=8 --present-images=3"
