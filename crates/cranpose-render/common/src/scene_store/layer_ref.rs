@@ -357,6 +357,14 @@ impl<'a> LayerRef<'a> {
         self.flags().contains(RecordFlags::MUTATED)
     }
 
+    /// Whether update `update` changed the record's own content or properties
+    /// and an earlier one made the record.
+    #[cfg(feature = "window-damage")]
+    #[inline]
+    pub fn started_to_change(self, update: SceneUpdate) -> bool {
+        self.was_mutated() && self.store.tree[self.id.index()].content_rev == update
+    }
+
     /// Pointer handling of the node.
     #[inline]
     pub fn hit_test(self) -> Option<&'a HitTestNode> {

@@ -72,21 +72,20 @@ fn raster_scale(
     content_hash: u64,
     cacheable: bool,
 ) -> f32 {
-    let raster = if cacheable {
-        motion.retained_scale(node_id, scale, content_hash)
-    } else {
-        scale
-    };
     let store = SceneStore::from_layer(&LayerNode {
         node_id,
         ..Default::default()
     });
-    motion.record_scale(
-        store.root_layer().expect("the store holds the layer"),
-        raster,
-        content_hash,
-    );
-    raster
+    let layer = store.root_layer().expect("the store holds the layer");
+    let policy = if cacheable {
+        CachePolicy::Auto
+    } else {
+        CachePolicy::None
+    };
+    let content = (content_hash, SceneUpdate::default());
+    let held = motion.held_raster(layer, (scale, policy), content);
+    motion.record(layer, (scale, held.drawn(false)), content_hash);
+    held.surface
 }
 
 fn corners(width: f32, height: f32, radius: f32) -> RoundedClipCorners {
@@ -603,8 +602,14 @@ fn layer_motion_keeps_the_raster_for_unchanged_content_across_small_scale_change
     motion.end_frame();
     assert_eq!(
         raster_scale(&mut motion, Some(NodeId(1)), 0.92, 8, true),
+        0.9,
+        "content that changes while the scale moves stays on the raster it had"
+    );
+    motion.end_frame();
+    assert_eq!(
+        raster_scale(&mut motion, Some(NodeId(1)), 0.92, 9, true),
         0.92,
-        "new content is drawn afresh anyway, so it rasterizes at its own scale"
+        "new content at rest is drawn afresh anyway, so it rasterizes at its own scale"
     );
     motion.end_frame();
     assert_eq!(
