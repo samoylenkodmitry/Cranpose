@@ -31,6 +31,10 @@ localized-devanagari = ["dep:cranpose-fonts", "cranpose-fonts/devanagari"]
 localized-cjk = ["dep:cranpose-fonts", "cranpose-fonts/cjk"]
 # Wrap Thai, Lao, Khmer and Burmese lines between words (ICU's dictionaries).
 southeast-asian-line-breaks = ["cranpose-ui/southeast-asian-line-breaks"]
+# Draw glyphs in the colors of their font, as emoji fonts have them: `COLR`
+# layers and paints, and the pictures of `CBDT` and `sbix`. Without it a color
+# font draws its outlines in the color of the text.
+color-glyphs = ["cranpose-render-common/color-glyphs"]
 # Fonts an app installs while it runs, such as a font pack it downloads:
 # `install_font_file`.
 installed-fonts = [
