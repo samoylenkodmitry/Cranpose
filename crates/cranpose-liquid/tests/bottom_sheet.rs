@@ -305,7 +305,7 @@ fn tall_screen(skip_partially_expanded: bool) -> (Screen, Rc<RefCell<Option<Liqu
     let robot = window(move || {
         let counted = Rc::clone(&counted);
         let installed = Rc::clone(&installed);
-        LiquidTheme(LiquidThemeSpec::default(), move || {
+        LiquidTheme(LiquidThemeSpec::system(SchemeMode::Light), move || {
             let open = rememberMutableStateOf(|| true);
             let sheet = rememberLiquidSheetState(skip_partially_expanded);
             *installed.borrow_mut() = Some(sheet.clone());

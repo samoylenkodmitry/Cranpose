@@ -152,12 +152,13 @@ check "an A/B archives the repository's top from a subdirectory" 2 "holds no ste
 # --exclusive turnstile waiter.
 lock_repo="$work_dir/lock-repo"
 mkdir -p "$lock_repo/scripts/ci" "$lock_repo/scripts/perf"
-touch "$lock_repo/Cargo.toml" "$lock_repo/scripts/dev_build_common.sh"
+touch "$lock_repo/Cargo.toml" "$lock_repo/scripts/dev_build_common.sh" "$lock_repo/scripts/ci/worker_share.sh"
 cp "$HERE"/steady_ledger.sh "$HERE"/steady_ledger.py "$lock_repo/scripts/perf/"
 cat > "$lock_repo/scripts/ci/with_host_lock.sh" <<'LOCK'
 #!/usr/bin/env bash
 set -euo pipefail
-echo "LOCK_ORDER mode=$1 fatlto=${STEADY_LEDGER_FATLTO:-unset}"
+. "${BASH_SOURCE[0]%/*}/worker_share.sh"
+echo "LOCK_ORDER mode=$1 fatlto=${STEADY_LEDGER_FATLTO:-unset} first=${CRANPOSE_WORKER_FIRST:-unset}"
 shift
 exec "$@"
 LOCK
@@ -171,6 +172,11 @@ output=$(cd "$lock_repo" && STEADY_LEDGER_SHARED="$work_dir/lock-shared" \
     bash scripts/perf/steady_ledger.sh --dir "$work_dir/lock-run" --base HEAD 2>&1) || actual=$?
 check "base build acquires host shared lock before fatlto.lock" 2 \
     "LOCK_ORDER mode=--shared fatlto=unset" "$output" "$actual"
+
+if command -v flock > /dev/null; then
+    check "the holder of fatlto.lock goes ahead of the other workers' commands" 2 \
+        "fatlto=unset first=1" "$output" "$actual"
+fi
 
 # A job of CI builds while a worker's A/B holds the lock of the fat LTO builds.
 if command -v flock > /dev/null; then
