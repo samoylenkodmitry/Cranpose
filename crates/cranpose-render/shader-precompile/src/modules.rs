@@ -208,10 +208,6 @@ impl ShaderModuleBundle {
             ("IMAGE", framework_shaders::IMAGE_WGSL),
             ("GLYPH_ATLAS", framework_shaders::GLYPH_ATLAS_WGSL),
             ("RRECT_SHADOW", framework_shaders::RRECT_SHADOW_WGSL),
-            (
-                "LIQUID_GLASS_INTERIOR",
-                framework_shaders::LIQUID_GLASS_INTERIOR_WGSL,
-            ),
             ("OFFSET", framework_shaders::OFFSET_WGSL),
             (
                 "OUTPUT_CONVERSION",
@@ -243,6 +239,17 @@ impl ShaderModuleBundle {
                 "mesh_surface_shadowed_soft_masked_fs".to_owned(),
             )],
         });
+
+        for (name, value) in [
+            ("LIQUID_GLASS_INTERIOR", 0.0),
+            ("LIQUID_GLASS_INTERIOR_PANE", 1.0),
+        ] {
+            self.add_specialized(
+                name,
+                framework_shaders::LIQUID_GLASS_INTERIOR_WGSL,
+                &[("INTERIOR_PANE", value)],
+            );
+        }
 
         for (name, value) in [("BLIT_GENERAL", 0.0), ("BLIT_UNMASKED_NEAREST", 1.0)] {
             self.add_specialized_entries(

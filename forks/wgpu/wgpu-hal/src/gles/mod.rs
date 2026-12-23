@@ -751,7 +751,20 @@ struct PipelineInner {
 #[derive(Debug)]
 struct ProgramLink {
     pending: Option<Box<device::PendingLink>>,
+    /// Who reads the link while it is pending.
+    reader: LinkReader,
     linked: Option<Arc<LinkedProgram>>,
+}
+
+/// Who reads a pending link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkReader {
+    /// The submission that first draws with the program, or an earlier one
+    /// that waited for another program's link.
+    Submission,
+    /// The caller of `Device::read_program_links`, which knows when a read
+    /// waits for nothing (see `Device::defer_program_links`).
+    Caller,
 }
 
 /// What only the linked program tells: the uniforms its draws set.

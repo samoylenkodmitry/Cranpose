@@ -332,7 +332,11 @@ preview = ["embed", "dep:inventory", "cranpose-ui/inspection"]
 # Development-only structural keys for hot-patched previews; the plugin's
 # development runner enables it for private debug builds. Release builds and
 # the default feature set are unaffected.
-hot-reload = ["cranpose-core/hot-reload", "cranpose-macros/hot-reload"]
+hot-reload = [
+    "cranpose-core/hot-reload",
+    "cranpose-macros/hot-reload",
+    "cranpose-ui/hot-reload",
+]
 webview = ["dep:wry", "dep:gtk"]
 # Renderer-agnostic registry behind `Tray`, `MenuBar`, and `GlobalShortcut`
 # (`cranpose::menu_host`), serviced by the desktop shell and external OS compositors.
@@ -399,6 +403,7 @@ web-sys = { version = "0.3", optional = true, features = [
     "Performance",
     # Lazy list items composed between frames (`web_idle_prefetch`)
     "IdleDeadline",
+    "IdleRequestOptions",
     "MouseEvent",
     "EventTarget",
     "Touch",

@@ -1,9 +1,10 @@
-use std::rc::Rc;
+use cranpose_ui_graphics::DrawScope;
 
-use cranpose_ui_graphics::{DrawScope, DrawScopeDefault};
-
-use super::{DrawCacheBuilder, DrawCommand, Modifier};
-use crate::modifier_nodes::DrawCommandElement;
+use super::{DrawCacheBuilder, Modifier};
+use crate::{
+    draw_block::{CapturingBlock, ClosureBlock, DrawBlock},
+    modifier_nodes::{DrawCommandElement, DrawPhase},
+};
 
 impl Modifier {
     /// Draw around content.
@@ -13,18 +14,47 @@ impl Modifier {
     /// (after) phases. With no `draw_content()` call, all primitives draw as
     /// overlay content.
     ///
+    /// The closure runs again on the conditions of [`Self::draw_behind`].
+    ///
     /// Example: `Modifier::empty().draw_with_content(|scope| { ... })`
     pub fn draw_with_content(self, f: impl Fn(&mut dyn DrawScope) + 'static) -> Self {
-        let func = Rc::new(move |scope: &mut DrawScopeDefault| f(scope));
-        self.push_draw_command(DrawCommand::WithContent(func))
+        self.push_draw(DrawPhase::WithContent, ClosureBlock(f))
+    }
+
+    // `draw_with_content` as `#[composable]` calls it: with the values that
+    // the closure captured.
+    #[doc(hidden)]
+    pub fn __draw_with_content_captured<K: PartialEq + 'static>(
+        self,
+        captures: K,
+        draw: impl Fn(&mut dyn DrawScope) + 'static,
+    ) -> Self {
+        self.push_draw(DrawPhase::WithContent, CapturingBlock { captures, draw })
     }
 
     /// Draw content behind.
     ///
+    /// The closure runs again when a state that it read changes. A
+    /// recomposition makes the closure again. It runs then if it captured
+    /// another value than before, or a value that is not `Copy` and
+    /// `PartialEq`. A value in a thread local or a static has no observer: a
+    /// closure that reads one, and captures nothing that changed, does not
+    /// run again. Read such a value in the composable and capture it.
+    ///
     /// Example: `Modifier::empty().draw_behind(|scope| { ... })`
     pub fn draw_behind(self, f: impl Fn(&mut dyn DrawScope) + 'static) -> Self {
-        let func = Rc::new(move |scope: &mut DrawScopeDefault| f(scope));
-        self.push_draw_command(DrawCommand::Behind(func))
+        self.push_draw(DrawPhase::Behind, ClosureBlock(f))
+    }
+
+    // `draw_behind` as `#[composable]` calls it: with the values that the
+    // closure captured.
+    #[doc(hidden)]
+    pub fn __draw_behind_captured<K: PartialEq + 'static>(
+        self,
+        captures: K,
+        draw: impl Fn(&mut dyn DrawScope) + 'static,
+    ) -> Self {
+        self.push_draw(DrawPhase::Behind, CapturingBlock { captures, draw })
     }
 
     /// Draw with cache.
@@ -33,18 +63,15 @@ impl Modifier {
     pub fn draw_with_cache(self, build: impl FnOnce(&mut DrawCacheBuilder)) -> Self {
         let mut builder = DrawCacheBuilder::default();
         build(&mut builder);
-        self.push_draw_commands(builder.finish())
+        self.push_draw_element(DrawCommandElement::from_commands(builder.finish()))
+    }
+
+    fn push_draw(self, phase: DrawPhase, block: impl DrawBlock) -> Self {
+        self.push_draw_element(DrawCommandElement::new(phase, block))
     }
 
     #[inline(never)]
-    fn push_draw_command(self, command: DrawCommand) -> Self {
-        let modifier = Self::with_element(DrawCommandElement::new(command));
-        self.then(modifier)
-    }
-
-    #[inline(never)]
-    fn push_draw_commands(self, commands: Vec<DrawCommand>) -> Self {
-        let modifier = Self::with_element(DrawCommandElement::from_commands(commands));
-        self.then(modifier)
+    fn push_draw_element(self, element: DrawCommandElement) -> Self {
+        self.then(Self::with_element(element))
     }
 }
