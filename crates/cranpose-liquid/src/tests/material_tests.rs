@@ -70,11 +70,11 @@ fn a_pane_blurs_its_transmitted_image_only_when_asked() {
     let RenderEffect::Chain { first, second } = pane(12.0) else {
         panic!("the image of the pane is blurred before the glass");
     };
-    let RenderEffect::Blur { radius_x, .. } = *first else {
+    let RenderEffect::Blur { radius_x, .. } = first.as_ref() else {
         panic!("the image of the pane is blurred before the glass");
     };
-    assert_eq!(radius_x, 36.0);
-    let RenderEffect::Shader { shader } = *second else {
+    assert_eq!(*radius_x, 36.0);
+    let RenderEffect::Shader { shader } = second.as_ref() else {
         panic!("the glass follows the blur");
     };
     assert_eq!(

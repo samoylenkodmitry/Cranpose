@@ -24,6 +24,10 @@ use cranpose_ui_graphics::DrawPrimitive;
 const WIDTH: f32 = 300.0;
 const HEIGHT: f32 = 600.0;
 
+fn window(content: impl FnMut() + 'static) -> RobotTestRule<TestRenderer> {
+    create_headless_robot_test(WIDTH as u32, HEIGHT as u32, content)
+}
+
 struct Screen {
     robot: RobotTestRule<TestRenderer>,
     dismissed: Rc<Cell<u32>>,
@@ -36,7 +40,7 @@ fn screen(with_list: bool) -> Screen {
     let counted = Rc::clone(&dismissed);
     let scroll: Rc<RefCell<Option<ScrollState>>> = Rc::default();
     let installed = Rc::clone(&scroll);
-    let robot = create_headless_robot_test(WIDTH as u32, HEIGHT as u32, move || {
+    let robot = window(move || {
         let counted = Rc::clone(&counted);
         let installed = Rc::clone(&installed);
         LiquidTheme(LiquidThemeSpec::default(), move || {
@@ -298,7 +302,7 @@ fn tall_screen(skip_partially_expanded: bool) -> (Screen, Rc<RefCell<Option<Liqu
     let counted = Rc::clone(&dismissed);
     let captured: Rc<RefCell<Option<LiquidSheetState>>> = Rc::default();
     let installed = Rc::clone(&captured);
-    let robot = create_headless_robot_test(WIDTH as u32, HEIGHT as u32, move || {
+    let robot = window(move || {
         let counted = Rc::clone(&counted);
         let installed = Rc::clone(&installed);
         LiquidTheme(LiquidThemeSpec::default(), move || {
@@ -414,7 +418,7 @@ const FILL: &str = "fill";
 fn filled_screen(skip_partially_expanded: bool) -> Screen {
     let dismissed = Rc::new(Cell::new(0));
     let counted = Rc::clone(&dismissed);
-    let robot = create_headless_robot_test(WIDTH as u32, HEIGHT as u32, move || {
+    let robot = window(move || {
         let counted = Rc::clone(&counted);
         LiquidTheme(LiquidThemeSpec::default(), move || {
             let counted = Rc::clone(&counted);
