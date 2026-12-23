@@ -88,6 +88,8 @@ pub(super) struct ShaderSource {
     pub(super) precompiled: Option<Arc<PrecompiledShader>>,
     pub(super) module: Option<LazyGpuResource<Option<super::validation::RuntimeShaderModule>>>,
     pub(super) facts: Option<super::validation::ModuleFacts>,
+    // The compiler epoch in which a job of this source was last queued.
+    pub(super) queued_epoch: u64,
     #[cfg(target_arch = "wasm32")]
     pub(super) module_ahead: bool,
 }
@@ -105,6 +107,7 @@ impl ShaderSource {
             precompiled,
             module: None,
             facts,
+            queued_epoch: 0,
             #[cfg(target_arch = "wasm32")]
             module_ahead: false,
         }

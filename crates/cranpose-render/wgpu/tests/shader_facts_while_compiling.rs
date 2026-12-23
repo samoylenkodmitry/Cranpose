@@ -205,3 +205,39 @@ fn a_new_shader_that_reads_the_pixel_position_is_parsed_away_from_the_frame() {
         assert_landed_as_built_in_place(case, &graph, &landed);
     }
 }
+
+// With no compiler thread a frame builds what it draws with. It parses the
+// shader before it plans the layer, so the layer takes no pipeline that a
+// declaring shader does without.
+#[cfg(feature = "test-support")]
+#[test]
+fn a_shader_that_its_frame_builds_takes_no_more_pipelines_than_a_declaring_one() {
+    use cranpose_render_wgpu::{
+        WorkerSpawnFailureGuard, pipelines_created, pipelines_created_off_frame,
+    };
+
+    let _lock = support::gpu_test_lock();
+    let _no_threads = WorkerSpawnFailureGuard::install();
+    for layer in [Layer::Shaded, Layer::Translucent, Layer::Kept] {
+        let case = Case {
+            layer,
+            content: false,
+            placeholder: false,
+            reads_position: false,
+        };
+        let [parsed, declared] = ["parsed alone", "declared alone"].map(|name| {
+            let mut shader = shader(case, name);
+            if name == "declared alone" {
+                shader.set_position_independent(true);
+            }
+            let mut renderer =
+                LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
+            let built = || pipelines_created() + pipelines_created_off_frame();
+            let before = built();
+            let pixels = support::settled_capture(&mut renderer, &page(case, shader));
+            (pixels, built() - before)
+        });
+        support::assert_same_bytes(&format!("{case:?}"), SIZE, &parsed.0, &declared.0);
+        assert_eq!(parsed.1, declared.1, "{case:?}: pipelines built");
+    }
+}

@@ -15,7 +15,8 @@ pub(crate) use validation::{ModuleFacts, RuntimeShaderModule};
 
 use crate::{
     lazy_resource::LazyGpuResource,
-    pipeline_compiler::{CompileLane, PipelineCompiler, QueueState},
+    pending_pipelines::PendingPipeline,
+    pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler, QueueState},
     pipeline_records::ShaderPipelineRecord,
 };
 
@@ -135,6 +136,8 @@ pub(crate) struct ShaderPipelineCache {
     // The sources whose module a job or a draw asked for since their module
     // was last let go.
     modules_out: Vec<u64>,
+    // The sources a frame planned layers with before their facts were known.
+    planned_blind: Vec<u64>,
     /// The shared stand-ins of the last launch's first screen.
     stand_ins: Vec<StandIn>,
     /// The recorded pipelines a stand-in covers, queued once the first frame
@@ -193,6 +196,7 @@ impl ShaderPipelineCache {
             forced: Vec::new(),
             forced_hash: 0,
             modules_out: Vec::new(),
+            planned_blind: Vec::new(),
             stand_ins: Vec::new(),
             after_first_frame: Vec::new(),
             noted: FxHashSet::default(),
@@ -313,30 +317,39 @@ impl ShaderPipelineCache {
     }
 
     // `UNKNOWN` for a source whose module compiles away from the frame: the
-    // frame after it is parsed reads its facts.
+    // frame after it is parsed reads its facts, and draws its layers.
     fn facts(&mut self, shader: &RuntimeShader) -> ModuleFacts {
+        if let Some(known) = self.known_facts(shader) {
+            return known;
+        }
+        let hash = shader.source_hash();
+        if !self.planned_blind.contains(&hash) {
+            self.planned_blind.push(hash);
+        }
+        ModuleFacts::UNKNOWN
+    }
+
+    fn known_facts(&mut self, shader: &RuntimeShader) -> Option<ModuleFacts> {
         let hash = shader.source_hash();
         if let Some(&known) = self.facts_cache.get(&hash) {
-            return known;
+            return Some(known);
         }
         let known =
             crate::precompiled_shaders::lookup_precompiled_facts(hash, shader.precompiled())
                 .or_else(|| self.shared.facts(hash))
-                .or_else(|| self.module_facts(hash, shader));
-        if let Some(known) = known {
-            self.facts_cache.insert(hash, known);
-        }
-        known.unwrap_or(ModuleFacts::UNKNOWN)
+                .or_else(|| self.module_facts(hash, shader))?;
+        self.facts_cache.insert(hash, known);
+        Some(known)
     }
 
     fn module_facts(&mut self, hash: u64, shader: &RuntimeShader) -> Option<ModuleFacts> {
-        let builds_inline = self.compiler.queue_state(0) == QueueState::BuildInline;
         self.ensure_source(hash, shader.source(), shader.precompiled().cloned());
         let source = self.sources.get_mut(&hash)?;
         if source.facts.is_some() {
             return source.facts;
         }
-        let module = if builds_inline {
+        // A frame that has to build the pipeline itself parses the module anyway.
+        let module = if self.compiler.queue_state(source.queued_epoch) == QueueState::BuildInline {
             source
                 .module
                 .get_or_insert_with(|| self.shared.module(hash, MODULE_LABEL))
@@ -363,6 +376,7 @@ impl ShaderPipelineCache {
     // Ends a frame: sources whose module is built drop it. A later build parses
     // the source again.
     pub(crate) fn end_frame(&mut self) {
+        self.planned_blind.clear();
         let sources = &mut self.sources;
         self.modules_out.retain(|hash| {
             let Some(source) = sources.get_mut(hash) else {
@@ -456,17 +470,29 @@ impl ShaderPipelineCache {
         if lane == CompileLane::WarmUp && key.forced == 0 {
             job.warm_recorder = Some(self.recorder.clone());
         }
+        self.queue_job(key, lane, move || {
+            #[cfg(not(target_arch = "wasm32"))]
+            let _warm_claim = warm_claim;
+            job.build()
+        });
+    }
+
+    fn queue_job(
+        &mut self,
+        key: PipelineKey,
+        lane: CompileLane,
+        build: impl FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
+    ) {
         let slot = self
             .shared
             .slot_mut(&mut self.pipelines, key, self.factory.format);
-        let assigned = slot
+        let epoch = slot
             .resource
-            .queue(&self.compiler, lane, self.factory.backend, move || {
-                #[cfg(not(target_arch = "wasm32"))]
-                let _warm_claim = warm_claim;
-                job.build()
-            });
-        slot.mark_queued(assigned, lane);
+            .queue(&self.compiler, lane, self.factory.backend, build);
+        slot.mark_queued(epoch, lane);
+        if let Some(source) = self.sources.get_mut(&key.source) {
+            source.queued_epoch = epoch;
+        }
     }
 
     // On WebGPU, makes a warm-up's shader module in the page's idle periods
@@ -592,6 +618,14 @@ impl ShaderPipelineCache {
         false
     }
 
+    fn pending_for(&self, key: PipelineKey) -> PendingPipeline {
+        self.pipelines
+            .get(&key)
+            .map_or_else(PendingPipeline::any_landing, |slot| {
+                PendingPipeline::optional(&slot.resource, slot.queued_epoch)
+            })
+    }
+
     /// Whether drawing `shader` now finds a pipeline built: its
     /// own or a first screen's stand-in. When neither is, its own is asked
     /// for, unless a stand-in covers it.
@@ -599,16 +633,26 @@ impl ShaderPipelineCache {
         &mut self,
         shader: &RuntimeShader,
         specialization: DrawSpecialization<'_>,
-    ) -> Option<crate::pending_pipelines::PendingPipeline> {
-        use crate::pending_pipelines::PendingPipeline;
-        let pending_for = |cache: &Self, key: PipelineKey| {
-            cache
-                .pipelines
-                .get(&key)
-                .map_or_else(PendingPipeline::any_landing, |slot| {
-                    PendingPipeline::optional(&slot.resource, slot.queued_epoch)
-                })
-        };
+    ) -> Option<PendingPipeline> {
+        let missing = self.missing_pipeline(shader, specialization);
+        if missing.is_some() || !self.planned_blind.contains(&shader.source_hash()) {
+            return missing;
+        }
+        // The shader landed since this frame planned its layer without the
+        // facts. That plan draws with pipelines that no later frame needs, so
+        // the next frame draws the layer.
+        self.known_facts(shader)?;
+        let key = self.key(shader, specialization);
+        let (drawn, ..) = self.choose(shader, specialization, key);
+        let slot = self.slot_mut(drawn);
+        Some(PendingPipeline::optional(&slot.resource, slot.queued_epoch))
+    }
+
+    fn missing_pipeline(
+        &mut self,
+        shader: &RuntimeShader,
+        specialization: DrawSpecialization<'_>,
+    ) -> Option<PendingPipeline> {
         let key = self.key(shader, specialization);
         let held = self.holds_key(key);
         if let Some(slot) = self.pipelines.get(&key)
@@ -627,7 +671,7 @@ impl ShaderPipelineCache {
                 {
                     self.build_now(shader, specialization, key, None);
                 }
-                return (!self.ready(key)).then(|| pending_for(self, key));
+                return (!self.ready(key)).then(|| self.pending_for(key));
             }
             return None;
         }
@@ -640,10 +684,10 @@ impl ShaderPipelineCache {
         {
             let stand_in = self.stand_ins[index].key;
             return (self.holds_key(stand_in) || !self.ready(stand_in))
-                .then(|| pending_for(self, stand_in));
+                .then(|| self.pending_for(stand_in));
         }
         self.demand(shader, specialization, key);
-        Some(pending_for(self, key))
+        Some(self.pending_for(key))
     }
 
     #[cfg(test)]
@@ -855,20 +899,11 @@ impl ShaderPipelineCache {
         {
             job.warm_recorder = warm_recorder;
         }
-        let slot = self
-            .shared
-            .slot_mut(&mut self.pipelines, key, self.factory.format);
-        let assigned = slot.resource.queue(
-            &self.compiler,
-            CompileLane::WarmUp,
-            self.factory.backend,
-            move || {
-                #[cfg(not(target_arch = "wasm32"))]
-                let _warm_claim = warm_claim;
-                job.build()
-            },
-        );
-        slot.mark_queued(assigned, CompileLane::WarmUp);
+        self.queue_job(key, CompileLane::WarmUp, move || {
+            #[cfg(not(target_arch = "wasm32"))]
+            let _warm_claim = warm_claim;
+            job.build()
+        });
     }
 
     fn stand_in_for(
