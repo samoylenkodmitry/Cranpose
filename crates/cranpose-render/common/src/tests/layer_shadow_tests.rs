@@ -357,3 +357,49 @@ fn rows_and_columns_alike_take_one_coverage() {
     }
     assert!(shared > 400, "only {shared} pairs of rows share a key");
 }
+
+#[test]
+fn drop_shadow_outsets_caster_and_leaves_interior_unpunched() {
+    let caster = Rect {
+        x: 90.0,
+        y: 130.0,
+        width: 760.0,
+        height: 500.0,
+    };
+    let shadow = ShadowRRect::drop_shadow(caster, [12.0; 4], 26.0).expect("valid drop shadow");
+    assert_rect(
+        shadow.bounds,
+        [64.0, 104.0, 812.0, 552.0],
+        "drop shadow bounds",
+    );
+    assert_eq!(shadow.radii, [38.0; 4]);
+    assert_close(shadow.umbra_inset, 52.0, "umbra inset");
+    assert_close(shadow.distance_correction, 1.0, "distance correction");
+    assert!(
+        shadow.hole.is_none(),
+        "drop shadow without cutout fills interior"
+    );
+    assert_close(
+        shadow.coverage(470.0, 380.0),
+        shadow_falloff(1.0),
+        "deep interior full coverage",
+    );
+    assert_close(shadow.coverage(63.5, 380.0), 0.0, "outside outer bound");
+
+    assert!(ShadowRRect::drop_shadow(caster, [0.0; 4], 0.0).is_none());
+    assert!(ShadowRRect::drop_shadow(caster, [0.0; 4], f32::NAN).is_none());
+    assert!(ShadowRRect::drop_shadow(caster, [f32::NAN, 0.0, 0.0, 0.0], 8.0).is_none());
+    assert!(
+        ShadowRRect::drop_shadow(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 20.0
+            },
+            [0.0; 4],
+            8.0
+        )
+        .is_none()
+    );
+}
