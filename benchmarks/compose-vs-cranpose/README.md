@@ -653,6 +653,12 @@ This catches delayed animation delivery without requiring an overloaded app to
 sustain the display rate. A paused workspace only repaints its footer and does
 not need to present at the display rate. The same command supports `--app compose`.
 
+The latency poller of `benchmarks/compose-vs-cranpose/perf_window.sh`
+and the Mali reader end with the script, also when `adb`
+drops the script midway. Before each leg the harness ends a sampler that an
+older dropped run left on the phone and prints that it did. A leg beside the
+samplers of a run that still goes on fails with that reason.
+
 `benchmarks/compose-vs-cranpose/perf_window.sh` runs on the device for one
 run, started right after the launch command, so adb round trips stay outside
 the measured interval. The run's zero is the device clock read just before

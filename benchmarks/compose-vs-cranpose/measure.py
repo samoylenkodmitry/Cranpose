@@ -728,6 +728,29 @@ def stage_sampler(device):
         device.shell('rm', '-f', REMOTE_MALI_CYCLES)
 
 
+def end_leftover_samplers(device):
+    """Ends the samplers a dropped run left on the phone, whose script is gone,
+    so their parent is 1: on 2026-12-23 one had polled SurfaceFlinger twice a
+    second beside every run on a Mi TV Stick for 24 days. Raises beside the
+    samplers of a run that still goes on."""
+    samplers = {}
+    # `ARGS` leaves the folder out of a program's name.
+    for fields in (line.split(None, 2) for line in device.shell('ps', '-A', '-o', 'PID,PPID,CMDLINE').splitlines()):
+        if len(fields) == 3 and (REMOTE_WINDOW in fields[2] or REMOTE_MALI_CYCLES in fields[2]):
+            samplers[fields[0]] = fields[1], fields[2]
+    if not samplers:
+        return
+    for pid, (parent, command) in samplers.items():
+        while parent in samplers:
+            parent = samplers[parent][0]
+        if parent != '1':
+            raise RuntimeError(f'another run samples the phone: process {pid}, {command[:120]}')
+    device.shell('kill', *samplers, check=False)
+    for pid, (_, command) in samplers.items():
+        print(f'ended a sampler that a dropped run left behind: process {pid}, {command[:120]}', flush=True)
+    device.shell('sh', '-c', 'rm -f /data/local/tmp/perf_window_*.[0-9]*')
+
+
 def mali_cycle_counts(lines):
     """The reader's M lines: their times on the uptime clock, and the cycles
     the GPU was active up to each, from the reader's start. Both are empty
@@ -1059,6 +1082,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     extras = load_extras(scenario, args)
     run['extras'] = extras
     launched_host = time.monotonic()
+    end_leftover_samplers(device)
     target.prepare(device)
     sent = time.monotonic()
     output = device.shell('sh', REMOTE_WINDOW, target.package, target.processes, target.layer_pattern,
