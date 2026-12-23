@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, atomic::Ordering};
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-mod compile_hold;
+pub(crate) mod compile_hold;
 #[cfg(not(target_arch = "wasm32"))]
 mod landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]

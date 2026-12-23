@@ -628,6 +628,10 @@ fn warm_entry<B: KeyedBuild>(
             let stopped = Arc::clone(stopped);
             let building = Arc::clone(&value);
             entry.queued_epoch = compiler.enqueue(lane, move || {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+                crate::pipeline_compiler::compile_hold::wait(
+                    crate::pipeline_compiler::compile_hold::HeldBuilds::Shapes,
+                );
                 if !stopped.load(Ordering::Acquire) {
                     building.get_or_init(|| builder.build(key));
                 }

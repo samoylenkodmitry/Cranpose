@@ -936,7 +936,7 @@ fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::i
                     .then(web_time::Instant::now);
                     let _in_flight = FinishInFlight { pool: &pool };
                     #[cfg(feature = "test-support")]
-                    super::compile_hold::wait();
+                    super::compile_hold::wait(super::compile_hold::HeldBuilds::Every);
                     crate::apple_pool::drain_after(job);
                     if started.is_some_and(|t| t.elapsed() >= SLOW_COMPILE_EXPAND) {
                         pool.expand_warm_ups();
