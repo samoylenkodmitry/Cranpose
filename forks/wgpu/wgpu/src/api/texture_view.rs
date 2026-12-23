@@ -16,6 +16,7 @@ use crate::*;
 pub struct TextureView {
     pub(crate) inner: dispatch::DispatchTextureView,
     pub(crate) texture: Texture,
+    pub(crate) format: TextureFormat,
 }
 #[cfg(send_sync)]
 static_assertions::assert_impl_all!(TextureView: Send, Sync);
@@ -29,6 +30,12 @@ impl TextureView {
     /// by cloning it.
     pub fn texture(&self) -> &Texture {
         &self.texture
+    }
+
+    /// The format that this view reads and writes the texels in, which may
+    /// differ from the texture's in its sRGB suffix (Cranpose fork).
+    pub fn format(&self) -> TextureFormat {
+        self.format
     }
 
     /// Get the [`wgpu_hal`] texture view from this `TextureView`.
@@ -101,9 +108,11 @@ impl TextureView {
     /// - `core_texture_view` - wgpu-core texture view.
     pub fn from_core(core_texture_view: alloc::sync::Arc<wgc::resource::TextureView>) -> Self {
         let texture = Texture::from_core(core_texture_view.texture().clone());
+        let format = core_texture_view.format();
         Self {
             inner: crate::backend::wgpu_core::CoreTextureView::from_core(core_texture_view).into(),
             texture,
+            format,
         }
     }
 

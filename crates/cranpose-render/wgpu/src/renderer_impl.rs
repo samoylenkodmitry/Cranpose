@@ -250,7 +250,6 @@ impl WgpuRenderer {
             submit,
         } = self.backend.sync_mut()?;
         let mut returns = RenderReturns::default();
-        let view = (view, gpu_renderer.surface_format());
         let result = gpu_renderer.render(
             submit,
             (width, height),
