@@ -55,15 +55,17 @@ const LINK_SETTLE_CAP_MS = 2500;
 const POST_PIPELINE_DRAW_CAP_MS = 250;
 // Cap for flushing an active WebGPU queue before tearing down a page.
 const LEAVE_FLUSH_CAP_MS = 1000;
-// Cold first-frame ANGLE/Vulkan shader compile and readback can exceed the
-// 15 s default CDP command limit when another GPU job shares the runner.
-const SCREENSHOT_TIMEOUT_MS = 45000;
+// A page answers no command while its driver compiles. The first page after a
+// shader change finds nothing in the driver's cache, and on a loaded runner its
+// compiles outlast the default limit.
+const COLD_COMPILE_TIMEOUT_MS = 45000;
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const startedAt = Date.now();
 const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
 const logStep = label => console.log(`[+${elapsed()}] start ${label}`);
 const { cdp, close } = await launchChrome([`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS], output);
+cdp.commandTimeoutMs = COLD_COMPILE_TIMEOUT_MS;
 const results = [];
 
 // Observes real pipeline compilation, frame submission/draws and WebGL2 context
@@ -263,7 +265,7 @@ async function distinctColors(file) {
     const { data } = await cdp.send("Page.captureScreenshot", {
         format: "png",
         clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT, scale: 0.25 },
-    }, SCREENSHOT_TIMEOUT_MS);
+    });
     writeFileSync(join(output, file), Buffer.from(data, "base64"));
     return cdp.evaluate(`(async () => {
         const image = new Image();

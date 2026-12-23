@@ -57,7 +57,7 @@ The `cranpose` features an app chooses:
 - Platforms: `desktop` (`desktop-x11`, `desktop-wayland`), `android`, `ios`,
   `web`, `watchos`, `framebuffer` and `embed`.
 - Renderers: `renderer-wgpu`, `renderer-wgpu-gles` and `renderer-pixels`.
-- Text: `embedded-default-font` (default), `installed-fonts`, `text-shaping`,
+- Text: `embedded-default-font` (default), `installed-fonts`, `color-glyphs`,
   `localization`, `localization-formatting`, `localized-arabic`,
   `localized-devanagari`, `localized-cjk` and `southeast-asian-line-breaks`.
 - Services: `audio`, `audio-desktop`, `camera-desktop`, `media`, `media-wav`,

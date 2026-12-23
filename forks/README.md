@@ -86,7 +86,7 @@ background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
 `cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes`, `PipelineCache::has_unsaved_data` and `TextureView::format`, which a frame checks before it draws straight into a caller's view.
 `cranpose-naga` carries `SOURCE_KEY`, which names its code in the caches of
-translated shaders, the SPIR-V opcode message, the `hit-objects` feature, and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
+translated shaders, the SPIR-V opcode message, the `hit-objects` feature, the GLSL without temporaries read once, and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
 
 | fork | upstream |
 | --- | --- |
@@ -229,6 +229,17 @@ browser checks the GLSL. Cranpose's build writes the templates
 the gauntlet's content came 1.95 and 2.09 s after navigation with naga,
 1.74 and 1.73 s with the templates, and its frames are the same to the
 pixel.
+
+### GLSL has no temporary for a value it reads once
+
+naga's GLSL writer puts each loaded value, each named value and each call's
+result into a temporary, also when one expression reads it. A browser and
+the driver behind it compile all of that text while the page waits. The fork
+writes the value where it is read when the move takes no work past a store,
+a call or a branch (`back/glsl/moved_temporaries.rs`), so the driver gets the
+same code in the same order. It does so for every GLSL module, the templates
+and the shaders of a device at run time. Arm's offline compiler gives each
+template of Cranpose the same cycles and registers as before.
 
 ### A page links naga for WebGL only when it asks for it
 

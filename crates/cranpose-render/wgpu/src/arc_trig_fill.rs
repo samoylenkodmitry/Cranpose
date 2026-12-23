@@ -158,9 +158,8 @@ impl ArcTrigFill {
     // that a pipeline that lands in the middle of it changes no part of it.
     pub(crate) fn begin_frame(&mut self) {
         self.awaited.set(false);
-        self.compiling = self.compiler.holds_pipeline(self.pipeline.slot_addr())
-            || (self.pipeline.get().is_none()
-                && self.compiler.queue_state(self.queued.epoch()) != QueueState::BuildInline);
+        self.compiling = self.pipeline.get().is_none()
+            && self.compiler.queue_state(self.queued.epoch()) != QueueState::BuildInline;
     }
 
     pub(crate) fn compiling(&self) -> bool {

@@ -1,7 +1,7 @@
 use cranpose_ui_graphics::{RecordSegment, band_class_segments, strip_indices};
 
 use super::{ArcTrigFill, RunBufferMode, active_fill, occlusion_cut, segment_holds_arcs};
-use crate::render::ShapePipelineKey;
+use crate::{render::ShapePipelineKey, shape_pipelines::DemandedPaint};
 
 pub(super) const JOINED_PLAIN_RECORDS: u32 = 16;
 
@@ -126,6 +126,13 @@ impl RunDrawCall {
         self.records.end = segment.records.end;
         self.occluders |= segment.occluders;
         true
+    }
+
+    pub(crate) fn pipelines(&self) -> DemandedPaint {
+        DemandedPaint {
+            key: self.key,
+            occluders: self.occluders,
+        }
     }
 
     // The indices each record of the draw is instanced over.

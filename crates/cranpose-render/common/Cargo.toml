@@ -31,6 +31,7 @@ ab_glyph_rasterizer = "0.1.10"
 thiserror = "2.0.21"
 smallvec = "1.16.6"
 bytemuck = { workspace = true }
+read-fonts = { version = "0.47", optional = true }
 
 [dev-dependencies]
 # The journal tests read where redraws changed the scene. The tests describe
@@ -50,6 +51,10 @@ embedded-default-font = []
 # Fonts an app installs while it runs, such as a downloaded font pack: the
 # app's fonts take them in at its next frame.
 installed-fonts = []
+# Glyphs in the colors of their font: `COLR` layers and paints, and the
+# pictures of `CBDT` and `sbix`. Without it a color font draws its outlines in
+# the color of the text.
+color-glyphs = ["dep:read-fonts", "cranpose-text/color-glyphs", "tiny-skia/png-format"]
 # Where each redraw changed the scene's pixels, for a journal reader that
 # follows it, such as the window damage of the wgpu renderer. Without it a
 # redraw logs no reach.
