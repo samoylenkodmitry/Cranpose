@@ -3,7 +3,9 @@ use cranpose_text::{
     ShapingSpan, TextDirection, font_feature_settings,
 };
 
-use crate::fonts::{ARABIC_VF, DEJAVU, DEVANAGARI_VF, NOTO_SANS_MERGED, ROBOTO, span, typeface};
+use crate::fonts::{
+    ARABIC_VF, DEJAVU, DEVANAGARI_VF, NOTO_SANS_MERGED, ROBOTO, TEST_KERN_TABLE, span, typeface,
+};
 
 // How the spans of a test shape.
 #[derive(Clone, Copy)]
@@ -83,6 +85,28 @@ fn a_kerned_pair_moves_the_pen_less_than_its_glyphs_apart_unless_kerning_is_off(
         2 * advance(&resolver, "n", &[]),
         "a pair the font does not kern"
     );
+}
+
+#[test]
+fn a_font_with_no_positioning_rules_kerns_by_its_kern_table_unless_kerning_is_off() {
+    let resolver = FontFamilyResolver::new([typeface(TEST_KERN_TABLE)]);
+    let off: Vec<FontFeature> = font_feature_settings("kern 0").collect();
+    // Where the glyphs of `text` draw from its start.
+    let places = |text, features: &[FontFeature]| -> Vec<i32> {
+        let glyphs = shape(&resolver, text, &[], style(400, features, None));
+        let mut pen = 0;
+        (0..glyphs.len())
+            .map(|index| {
+                let place = pen + glyphs.offset(index).x;
+                pen += glyphs[index].advance;
+                place
+            })
+            .collect()
+    };
+
+    assert_eq!(places("AVA To", &[]), [0, 420, 860, 1360, 1860, 2260]);
+    assert_eq!(places("oT A", &[]), [0, 500, 1000, 1500]);
+    assert_eq!(places("AVA To", &off), [0, 500, 1000, 1500, 2000, 2500]);
 }
 
 #[test]

@@ -176,7 +176,7 @@ private struct ReferenceControl: View {
         case "nav-bar":
             ReferenceNavigationBar().ignoresSafeArea()
         case "list-row":
-            ReferenceListRow().frame(width: 300, height: 44)
+            ReferenceListRow(variant: selection)
         case "card":
             Text("Content").frame(width: 300, height: 160)
                 .glassEffect(.regular, in: .rect(cornerRadius: 20))
@@ -286,11 +286,11 @@ private struct ReferenceControl: View {
         case "toolbar":
             ReferenceToolbar(variant: selection).ignoresSafeArea()
         case "context-menu":
-            ReferenceContextMenu(variant: selection).accessibilityIdentifier("reference-context-menu")
+            ReferenceContextMenu(variant: selection, activations: $activations).accessibilityIdentifier("reference-context-menu")
         case "swipe-actions":
             ReferenceSwipeRow().frame(width: 300, height: 44).accessibilityIdentifier("reference-swipe-actions")
         case "scroll-edge":
-            ReferenceScrollEdge(variant: selection).ignoresSafeArea()
+            if selection == 13 { ReferenceSafeAreaBar() } else { ReferenceScrollEdge(variant: selection).ignoresSafeArea() }
         case "sheet":
             // Value 0 opens the sheet at its medium detent, 1 at its large one.
             Color.clear.frame(width: 300, height: 44)
@@ -298,7 +298,10 @@ private struct ReferenceControl: View {
                     Text("Sheet content").presentationDetents(selection == 1 ? [.large] : [.medium, .large])
                 }
         case "refresh":
-            ReferenceRefresh().ignoresSafeArea()
+            // Value 0 refreshes from the start, 1 waits for a pull.
+            ReferenceRefresh(refreshing: selection == 0).ignoresSafeArea()
+        case "popover":
+            ReferencePopover()
         case "date":
             DatePicker("Date", selection: .constant(ReferenceChoices.date), displayedComponents: .date)
                 .datePickerStyle(.graphical).frame(width: 320)
@@ -446,17 +449,20 @@ private struct ReferenceToolbar: UIViewControllerRepresentable {
 // edge. Variant 3 lifts a custom 240 by 160 preview in place of the tile.
 // Variant 4 sits 71 points left of the middle, so its preview fits whole
 // while a menu centred under it would not.
+// Variant 5 disables Share. The count of activations tells which action ran:
+// Copy adds 1, Share 10 and Delete 100.
 private struct ReferenceContextMenu: View {
     let variant: Int
+    @Binding var activations: Int
 
     var body: some View {
         let tile = RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.blue)
             .overlay(Text("Photo").foregroundStyle(.white))
             .frame(width: 160, height: 100)
         let actions = Group {
-            Button("Copy") {}
-            Button("Share") {}
-            Button("Delete", role: .destructive) {}
+            Button("Copy") { activations += 1 }
+            Button("Share") { activations += 10 }.disabled(variant == 5)
+            Button("Delete", role: .destructive) { activations += 100 }
         }
         switch variant {
         case 1: tile.contextMenu { actions }.offset(y: 330)
@@ -479,7 +485,11 @@ private struct ReferenceContextMenu: View {
 // automatic style, 2 the hard one; 3 and 4 add a navigation bar, automatic
 // and hard; 5 adds a bottom toolbar; 6 and 7 stand a custom bar 44 and 100
 // points tall over the top edge. Variant 8 shows the toolbar at rest, for a
-// test that scrolls it by a drag.
+// test that scrolls it by a drag. The rest look for an effect at the bottom:
+// 9 names the scroll view to the controller that owns the toolbar, 10 stands
+// the scroll view in a tab bar controller, 11 and 12 stand a custom bar 44
+// points tall over the bottom edge, automatic and hard, and 13 is SwiftUI's
+// `safeAreaBar` over a `ScrollView`.
 private struct ReferenceScrollEdge: UIViewControllerRepresentable {
     let variant: Int
 
@@ -506,15 +516,17 @@ private struct ReferenceScrollEdge: UIViewControllerRepresentable {
             ]
             scroll.backgroundColor = .clear
             if variant == 2 || variant == 4 { scroll.topEdgeEffect.style = .hard }
+            if variant == 12 { scroll.bottomEdgeEffect.style = .hard }
+            if variant == 9 { setContentScrollView(scroll, for: [.top, .bottom]) }
             view.addSubview(scroll)
-            guard variant >= 6 else { return }
+            guard [6, 7, 11, 12].contains(variant) else { return }
             let bar = UILabel()
             bar.text = "Bar"
             bar.textAlignment = .center
-            bar.tag = variant == 6 ? 44 : 100
+            bar.tag = variant == 7 ? 100 : 44
             let container = UIScrollEdgeElementContainerInteraction()
             container.scrollView = scroll
-            container.edge = .top
+            container.edge = variant > 7 ? .bottom : .top
             bar.addInteraction(container)
             view.addSubview(bar)
         }
@@ -523,7 +535,9 @@ private struct ReferenceScrollEdge: UIViewControllerRepresentable {
             super.viewDidLayoutSubviews()
             scroll.frame = view.bounds
             for bar in view.subviews where bar is UILabel {
-                bar.frame = CGRect(x: 0, y: view.safeAreaInsets.top, width: view.bounds.width, height: CGFloat(bar.tag))
+                let height = CGFloat(bar.tag)
+                let y = variant > 7 ? view.bounds.height - view.safeAreaInsets.bottom - height : view.safeAreaInsets.top
+                bar.frame = CGRect(x: 0, y: y, width: view.bounds.width, height: height)
             }
             guard !placed, view.bounds.width > 0 else { return }
             placed = true
@@ -551,19 +565,54 @@ private struct ReferenceScrollEdge: UIViewControllerRepresentable {
         }
     }
 
-    func makeUIViewController(context: Context) -> UINavigationController {
-        let navigation = UINavigationController(rootViewController: Content(variant: variant))
+    func makeUIViewController(context: Context) -> UIViewController {
+        let content = Content(variant: variant)
+        if variant == 10 {
+            content.tabBarItem = UITabBarItem(title: "Stripes", image: UIImage(systemName: "star"), tag: 0)
+            let other = UIViewController()
+            other.tabBarItem = UITabBarItem(title: "Other", image: UIImage(systemName: "bag"), tag: 1)
+            let tabs = UITabBarController()
+            tabs.viewControllers = [content, other]
+            tabs.view.backgroundColor = .clear
+            return tabs
+        }
+        let navigation = UINavigationController(rootViewController: content)
         navigation.setNavigationBarHidden(variant != 3 && variant != 4, animated: false)
-        navigation.setToolbarHidden(variant != 5 && variant != 8, animated: false)
+        navigation.setToolbarHidden(![5, 8, 9].contains(variant), animated: false)
         navigation.view.backgroundColor = .clear
         return navigation
     }
 
-    func updateUIViewController(_ uiViewController: UINavigationController, context: Context) {}
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 }
 
-// A list of rows whose refresh control spins, shown from the start.
+// The stripes in SwiftUI's own scroll view under a 44 point `safeAreaBar`,
+// scrolled 200 points.
+private struct ReferenceSafeAreaBar: View {
+    @State private var position = ScrollPosition(y: 200)
+
+    var body: some View {
+        ScrollView {
+            HStack(spacing: 0) {
+                Color.black.frame(width: 100)
+                ForEach([6.0, 24.0], id: \.self) { period in
+                    Image(uiImage: ReferenceScrollEdge.Content.stripe(period: period)).resizable(resizingMode: .tile)
+                        .frame(width: 100)
+                }
+                Color.white
+            }
+            .frame(height: 3000)
+        }
+        .scrollPosition($position)
+        .safeAreaBar(edge: .bottom) { Text("Bar").frame(maxWidth: .infinity).frame(height: 44) }
+    }
+}
+
+// A list of rows with a refresh control, which spins from the start when
+// `refreshing`. A pull starts it for 1.5 seconds.
 private struct ReferenceRefresh: UIViewRepresentable {
+    let refreshing: Bool
+
     final class Coordinator: NSObject, UITableViewDataSource {
         func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 20 }
         func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -580,7 +629,12 @@ private struct ReferenceRefresh: UIViewRepresentable {
         let table = UITableView(frame: .zero, style: .plain)
         table.dataSource = context.coordinator
         table.backgroundColor = .clear
-        table.refreshControl = UIRefreshControl()
+        let control = UIRefreshControl()
+        control.addAction(UIAction { [weak control] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { control?.endRefreshing() }
+        }, for: .valueChanged)
+        table.refreshControl = control
+        guard refreshing else { return table }
         // While it refreshes the control adds its height to the inset, so
         // the inset's top is where the list rests.
         DispatchQueue.main.async {
@@ -630,28 +684,6 @@ private struct ReferenceSwipeRow: UIViewRepresentable {
         let table = UITableView(frame: .zero, style: .plain)
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
-        table.rowHeight = 44
-        table.isScrollEnabled = false
-        table.backgroundColor = .clear
-        return table
-    }
-    func updateUIView(_ uiView: UITableView, context: Context) {}
-}
-
-private struct ReferenceListRow: UIViewRepresentable {
-    final class Coordinator: NSObject, UITableViewDataSource {
-        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
-        func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-            cell.textLabel?.text = "Content"
-            cell.backgroundColor = .clear
-            return cell
-        }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIView(context: Context) -> UITableView {
-        let table = UITableView(frame: .zero, style: .plain)
-        table.dataSource = context.coordinator
         table.rowHeight = 44
         table.isScrollEnabled = false
         table.backgroundColor = .clear

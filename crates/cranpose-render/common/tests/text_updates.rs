@@ -129,3 +129,43 @@ fn a_text_restyled_or_changed_in_place_paints_as_a_fresh_scene_does() {
         );
     }
 }
+
+// A dialog clears its message in the same update in which it adds a button.
+// The message is a leaf in the draws of the dialog, and it stops drawing.
+#[test]
+fn a_text_that_becomes_empty_beside_a_new_child_leaves_the_scene() {
+    type Dialog = (MutableState<&'static str>, MutableState<usize>);
+    let states = std::rc::Rc::new(std::cell::Cell::new(None::<Dialog>));
+    let slot = std::rc::Rc::clone(&states);
+    let mut composition = run_test_composition(move || {
+        let slot = std::rc::Rc::clone(&slot);
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            let message = cranpose_core::rememberMutableStateOf(|| "Reading");
+            let buttons = cranpose_core::rememberMutableStateOf(|| 0);
+            slot.set(Some((message, buttons)));
+            Text("title", Modifier::empty(), TextStyle::default());
+            Column(Modifier::empty(), ColumnSpec::default(), move || {
+                for name in ["one", "two"].into_iter().take(buttons.get()) {
+                    Text(name, Modifier::empty().padding(4.0), TextStyle::default());
+                }
+            });
+            Text(message.get(), Modifier::empty(), TextStyle::default());
+            for name in ["three", "four"].into_iter().take(buttons.get()) {
+                Text(name, Modifier::empty().padding(4.0), TextStyle::default());
+            }
+        });
+    });
+    let root = composition.root().expect("root");
+    let mut graph = initial_graph(&mut composition, root, VIEWPORT);
+    let (message, buttons) = states.get().expect("dialog states");
+    for (value, count) in [("", 2), ("Copied", 1), ("", 1), ("Copied", 1), ("", 0)] {
+        message.set(value);
+        buttons.set(count);
+        update_scene(&mut composition, root, VIEWPORT, &mut graph);
+        assert_eq!(
+            painted(&graph),
+            painted(&fresh_graph(&mut composition, root)),
+            "the updated scene draws what a fresh one does"
+        );
+    }
+}

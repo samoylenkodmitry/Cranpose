@@ -35,8 +35,7 @@ fn window_with_the_focus() -> String {
     dispatch2::run_on_main(|main_thread| {
         objc2_app_kit::NSApplication::sharedApplication(main_thread)
             .keyWindow()
-            .map(|window| window.title().to_string())
-            .unwrap_or_default()
+            .map_or_default(|window| window.title().to_string())
     })
 }
 

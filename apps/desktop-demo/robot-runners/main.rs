@@ -11,6 +11,7 @@ mod explainer_robot;
 mod external_x11_frame_telemetry;
 mod glass_backdrop_scroll_helpers;
 mod hacker_news_robot_support;
+mod key_pad;
 mod liquid_cheatsheets;
 #[path = "../src/test_screens/liquid_control_reference.rs"]
 mod liquid_control_reference;
@@ -163,6 +164,7 @@ runners! {
     robot_liquid_on_white_click_cheatsheet,
     robot_liquid_on_white_click_hold_cheatsheet,
     robot_liquid_on_white_touched_up_cheatsheet,
+    robot_liquid_reference_shots,
     robot_liquid_round_glass_edge_refraction,
     robot_liquid_scroll_exact_external_contract,
     robot_liquid_segmented_cheatsheet,
@@ -246,6 +248,7 @@ runners! {
     robot_shader_rect,
     robot_shader_rect_external_animation,
     robot_shadow_fields,
+    robot_shortcut_over_own_window,
     robot_subcompose_invalidation,
     robot_subcompose_lazy,
     robot_subcompose_loop_disposal,
@@ -271,6 +274,7 @@ runners! {
     robot_ui_breakage,
     robot_underline_screenshot,
     robot_viewport_uniform_growth,
+    robot_wayland_input,
     robot_wear_watch_fps,
     robot_wsz_native_window_geometry,
     robot_xwayland_display_backend,

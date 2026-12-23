@@ -1,18 +1,27 @@
 //! A month calendar to pick a day in, as Compose's `DatePicker`.
 
-use cranpose_core::{MutableState, mutableStateOf, remember};
+use std::rc::Rc;
+
+use cranpose_animation::{animateFloatAsState, spring};
+use cranpose_core::{MutableState, mutableStateOf, remember, rememberMutableStateOf};
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Alignment, Modifier, Point, Size, TextStyle, UiString, VerticalAlignment,
-    text::TextAlign,
-    widgets::{Box, BoxSpec, Column, ColumnSpec, Row, RowSpec, Text},
+    Alignment, GraphicsLayer, LinearArrangement, Modifier, Point, SemanticsConfiguration,
+    SemanticsExpand, SemanticsWidgetRole, Size, TextStyle, UiString, VerticalAlignment,
+    text::{FontWeight, TextAlign},
+    widgets::{
+        AnimatedVisibility, Box, BoxSpec, Column, ColumnSpec, Crossfade, Row, RowSpec, Text,
+        fade_in, fade_out,
+    },
 };
-use cranpose_ui_graphics::{Brush, Stroke};
+use cranpose_ui_graphics::{Brush, Color, DrawScope};
 
-use crate::{
-    icons::{CHEVRON_LEFT, CHEVRON_RIGHT, Icon},
-    theme::{liquid_colors, liquid_typography},
+use super::{
+    calendar_text::{CalendarText, rememberCalendarText},
+    chevron::{Chevron, ChevronTip},
+    wheel_picker::LiquidWheelPicker,
 };
+use crate::theme::{liquid_colors, liquid_typography};
 
 /// A day of the Gregorian calendar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -144,259 +153,304 @@ pub fn rememberLiquidDatePickerState(
     .with(|state| *state)
 }
 
-/// The words a calendar shows, in the app's language when the
-/// `localization-formatting` feature is on and in English otherwise.
-struct CalendarText {
-    /// 1 for Monday through 7 for Sunday.
-    first_weekday: u8,
-    #[cfg(feature = "localization-formatting")]
-    formatters: Option<std::rc::Rc<cranpose_ui::localization::LocaleFormatters>>,
-}
+// The iOS 27 graphical date picker, measured on the simulator at 3x: a header
+// 44 points tall with the month 20 points in, the weekdays under it in 13 point
+// capitals and weeks 133/3 points apart in 20 point digits. The columns share
+// the width between margins of 29/3 points, 44 points each in a picker as wide
+// as the narrowest iPhone allows. The picked day fills a circle 44 points wide.
+const HEADER_HEIGHT: f32 = 44.0;
+const TITLE_INSET: f32 = 20.0;
+const TITLE_GAP: f32 = 20.0 / 3.0;
+const TITLE_CHEVRON: Chevron = Chevron {
+    width: 6.9,
+    height: 11.94,
+    stroke: 1.94,
+    tip: ChevronTip::Right,
+};
+const MONTH_BUTTON_GAP: f32 = 5.0 / 3.0;
+const MONTH_CHEVRON: Chevron = Chevron {
+    width: 10.2,
+    height: 17.5,
+    stroke: 2.64,
+    tip: ChevronTip::Right,
+};
+const GRID_MARGIN: f32 = 29.0 / 3.0;
+const WEEKDAYS_HEIGHT: f32 = 29.0;
+const WEEKDAYS_TOP: f32 = 11.6;
+const CELL_HEIGHT: f32 = 133.0 / 3.0;
+const DOT_RADIUS: f32 = 22.0;
+// The years that the wheel offers, those of Compose's `DatePicker`; it grows
+// to hold the shown year.
+const YEARS: std::ops::RangeInclusive<i32> = 1900..=2100;
 
-const ENGLISH_MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-const ENGLISH_WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const ENGLISH_LONG_WEEKDAYS: [&str; 7] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-];
-
-impl CalendarText {
-    #[cfg(feature = "localization-formatting")]
-    fn current() -> Self {
-        let formatters = cranpose_ui::localization::local_formatters().ok();
-        Self {
-            first_weekday: formatters
-                .as_ref()
-                .map_or(7, |formatters| formatters.first_weekday()),
-            formatters,
-        }
-    }
-
-    #[cfg(not(feature = "localization-formatting"))]
-    fn current() -> Self {
-        Self { first_weekday: 7 }
-    }
-
-    fn month_title(&self, (year, month): (i32, u8)) -> String {
-        #[cfg(feature = "localization-formatting")]
-        if let Some(title) = self
-            .formatters
-            .as_deref()
-            .and_then(|formatters| formatters.format_year_month(year, month).ok())
-        {
-            return title;
-        }
-        format!("{} {year}", ENGLISH_MONTHS[usize::from(month - 1)])
-    }
-
-    fn weekday(&self, date: CalendarDate) -> String {
-        #[cfg(feature = "localization-formatting")]
-        if let Some(name) = self.formatters.as_deref().and_then(|formatters| {
-            formatters
-                .format_weekday(date.year, date.month, date.day)
-                .ok()
-        }) {
-            return name;
-        }
-        ENGLISH_WEEKDAYS[usize::from(date.weekday() - 1)].to_owned()
-    }
-
-    /// The date in full, as a reader reads a day.
-    fn long_date(&self, date: CalendarDate) -> String {
-        #[cfg(feature = "localization-formatting")]
-        if let Some(text) = self.formatters.as_deref().and_then(|formatters| {
-            formatters
-                .format_long_date(date.year, date.month, date.day)
-                .ok()
-        }) {
-            return text;
-        }
-        format!(
-            "{}, {} {}, {}",
-            ENGLISH_LONG_WEEKDAYS[usize::from(date.weekday() - 1)],
-            ENGLISH_MONTHS[usize::from(date.month - 1)],
-            date.day,
-            date.year
-        )
-    }
-}
-
-const CELL_HEIGHT: f32 = 40.0;
-const DOT_RADIUS: f32 = 18.0;
-
-/// A month calendar to pick a day in, as Compose's `DatePicker`: the month
-/// and buttons to the months around it, the weekdays from the locale's
-/// first one, and the days, of which the picked one is filled and `today`
-/// ringed. A tap, Space or Enter picks a day; a reader hears each day as
-/// its full date and whether it is picked.
+/// A month calendar to pick a day in, as Compose's `DatePicker` and the
+/// graphical style of SwiftUI's: the month and buttons to the months around it,
+/// the weekdays from the first of the person's own week
+/// ([`local_first_day_of_week`](cranpose_services::local_first_day_of_week)), and the days,
+/// of which the picked one is filled and `today` in the accent. A tap, Space or
+/// Enter picks a day; a tap on the month opens wheels of the months and years.
+/// A reader hears each day as its full date and whether it is picked.
 #[composable]
 pub fn LiquidDatePicker(state: LiquidDatePickerState, today: CalendarDate, modifier: Modifier) {
-    let text = CalendarText::current();
-    let colors = liquid_colors();
-    let typography = liquid_typography();
-    let shown = state.displayed_month();
-    let selected = state.selected();
-    let title = text.month_title(shown);
-    let (previous, next) = (
-        UiString::PreviousMonth.resolve(),
-        UiString::NextMonth.resolve(),
-    );
-    let first = CalendarDate {
-        year: shown.0,
-        month: shown.1,
-        day: 1,
-    };
-    // Days before the first of the month, back to the week's first day.
-    let lead = (first.weekday() + 7 - text.first_weekday) % 7;
-    let length = days_in_month(shown.0, shown.1);
-    let weeks = (u16::from(lead) + u16::from(length)).div_ceil(7);
-    let weekdays: Vec<String> = (0..7)
-        .map(|column| {
-            // A week of 2024-01-01 (a Monday) through 2024-01-07.
-            let day = 1 + (text.first_weekday - 1 + column) % 7;
-            text.weekday(CalendarDate {
-                year: 2024,
-                month: 1,
-                day,
-            })
-        })
-        .collect();
-    let days: Vec<(CalendarDate, String)> = (1..=length)
-        .map(|day| {
-            let date = CalendarDate {
-                year: shown.0,
-                month: shown.1,
-                day,
-            };
-            (date, text.long_date(date))
-        })
-        .collect();
-    let title_style = TextStyle {
-        span_style: cranpose_ui::SpanStyle {
-            color: Some(colors.label),
-            ..typography.headline.span_style.clone()
-        },
-        ..typography.headline.clone()
-    };
-    let centered = |style: &TextStyle| TextStyle {
-        paragraph_style: cranpose_ui::ParagraphStyle {
-            text_align: TextAlign::Center,
-            ..style.paragraph_style.clone()
-        },
-        ..style.clone()
-    };
-    let weekday_style = centered(&TextStyle {
-        span_style: cranpose_ui::SpanStyle {
-            color: Some(colors.secondary_label),
-            ..typography.caption1.span_style.clone()
-        },
-        ..typography.caption1.clone()
-    });
-    let day_style = centered(&typography.body);
+    let text = rememberCalendarText();
+    let choosing_month = rememberMutableStateOf(|| false);
     Column(modifier, ColumnSpec::default(), move || {
-        Row(
-            Modifier::empty().fill_max_width(),
-            RowSpec::default().vertical_alignment(VerticalAlignment::CenterVertically),
-            {
-                let (title, title_style) = (title.clone(), title_style.clone());
-                let (previous, next) = (previous.clone(), next.clone());
-                move || {
-                    Text(
-                        title.clone(),
-                        Modifier::empty().weight(1.0).padding_horizontal(8.0),
-                        title_style.clone(),
-                    );
-                    MonthButton(CHEVRON_LEFT, previous.clone(), move || {
-                        let (year, month) = shift_month(state.displayed_month(), -1);
-                        state.show_month(year, month);
-                    });
-                    MonthButton(CHEVRON_RIGHT, next.clone(), move || {
-                        let (year, month) = shift_month(state.displayed_month(), 1);
-                        state.show_month(year, month);
-                    });
-                }
-            },
+        Header(
+            state,
+            text.month_title(state.displayed_month()),
+            choosing_month,
         );
-        Row(Modifier::empty().fill_max_width(), RowSpec::default(), {
-            let (weekdays, weekday_style) = (weekdays.clone(), weekday_style.clone());
-            move || {
-                for name in &weekdays {
-                    Text(
-                        name.clone(),
-                        Modifier::empty()
-                            .weight(1.0)
-                            .padding_vertical(6.0)
-                            .hide_from_accessibility(),
-                        weekday_style.clone(),
-                    );
-                }
+        let text = text.clone();
+        Crossfade(choosing_month.get(), spring(1.0, 300.0), move |choosing| {
+            if choosing {
+                MonthWheels(state, text.months());
+            } else {
+                MonthGrid(state, today, text.clone());
             }
         });
-        for week in 0..weeks {
-            let days = days.clone();
-            let day_style = day_style.clone();
+    });
+}
+
+// The month with the chevron that opens the wheels, and the buttons to the
+// months around it.
+#[composable]
+fn Header(state: LiquidDatePickerState, title: String, choosing_month: MutableState<bool>) {
+    let choosing = choosing_month.get();
+    let colors = liquid_colors();
+    let (accent, on_title) = (
+        colors.accent,
+        if choosing {
+            colors.accent
+        } else {
+            colors.label
+        },
+    );
+    let title_style = colored(liquid_typography().headline, on_title);
+    let turn = animateFloatAsState(
+        f32::from(choosing),
+        spring(1.0, 300.0),
+        "liquid-date-picker-chevron",
+    );
+    Row(
+        Modifier::empty().fill_max_width().height(HEADER_HEIGHT),
+        RowSpec::default().vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            let title = title.clone();
+            let title_style = title_style.clone();
             Row(
-                Modifier::empty().fill_max_width(),
-                RowSpec::default(),
+                Modifier::empty()
+                    .weight(1.0)
+                    .fill_max_height()
+                    .clickable(move |_| choosing_month.set(!choosing))
+                    .semantics(move |config: &mut SemanticsConfiguration| {
+                        config.role = Some(SemanticsWidgetRole::Button);
+                        let action = SemanticsExpand::new(move || {
+                            choosing_month.set(!choosing);
+                            true
+                        });
+                        if choosing {
+                            config.collapse = Some(action);
+                        } else {
+                            config.expand = Some(action);
+                        }
+                    })
+                    .padding_horizontal(TITLE_INSET),
+                RowSpec::default()
+                    .vertical_alignment(VerticalAlignment::CenterVertically)
+                    .horizontal_arrangement(LinearArrangement::spaced_by(TITLE_GAP)),
                 move || {
-                    for column in 0..7_u16 {
-                        let slot = week * 7 + column;
-                        let day = slot
-                            .checked_sub(u16::from(lead))
-                            .and_then(|index| days.get(usize::from(index)));
-                        match day {
-                            Some((date, description)) => DayCell(
-                                *date,
-                                description.clone(),
-                                selected == Some(*date),
-                                *date == today,
-                                day_style.clone(),
-                                state,
-                            ),
-                            None => {
-                                Box(
-                                    Modifier::empty().weight(1.0).height(CELL_HEIGHT),
-                                    BoxSpec::default(),
-                                    || {},
-                                );
+                    Text(title.clone(), Modifier::empty(), title_style.clone());
+                    Box(
+                        Modifier::empty()
+                            .size(Size::new(TITLE_CHEVRON.width, TITLE_CHEVRON.height))
+                            .graphics_layer(move || GraphicsLayer {
+                                rotation_z: 90.0 * turn.value(),
+                                ..Default::default()
+                            })
+                            .draw_behind(move |scope| draw_centered(scope, TITLE_CHEVRON, accent)),
+                        BoxSpec::default(),
+                        || {},
+                    );
+                },
+            );
+            AnimatedVisibility(!choosing, fade_in(), fade_out(), move || {
+                Row(
+                    Modifier::empty(),
+                    RowSpec::default()
+                        .horizontal_arrangement(LinearArrangement::spaced_by(MONTH_BUTTON_GAP)),
+                    move || {
+                        MonthButton(state, ChevronTip::Left);
+                        MonthButton(state, ChevronTip::Right);
+                    },
+                );
+            });
+        },
+    );
+}
+
+// The button to the month before the shown one or after it.
+#[composable]
+fn MonthButton(state: LiquidDatePickerState, tip: ChevronTip) {
+    let accent = liquid_colors().accent;
+    let (step, name) = match tip {
+        ChevronTip::Left => (-1, UiString::PreviousMonth),
+        ChevronTip::Right => (1, UiString::NextMonth),
+    };
+    let chevron = Chevron {
+        tip,
+        ..MONTH_CHEVRON
+    };
+    Box(
+        Modifier::empty()
+            .size(Size::new(44.0, HEADER_HEIGHT))
+            .clickable(move |_| {
+                let (year, month) = shift_month(state.displayed_month(), step);
+                state.show_month(year, month);
+            })
+            .content_description(name.resolve())
+            .draw_behind(move |scope| draw_centered(scope, chevron, accent)),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+fn draw_centered(scope: &mut dyn DrawScope, chevron: Chevron, color: Color) {
+    let size = scope.size();
+    let center = Point::new(size.width * 0.5, size.height * 0.5);
+    chevron.draw(scope, center, color);
+}
+
+// The weekdays and the days of the shown month.
+#[composable]
+fn MonthGrid(state: LiquidDatePickerState, today: CalendarDate, text: CalendarText) {
+    let shown = state.displayed_month();
+    let selected = state.selected();
+    let day_in_month = |day| CalendarDate {
+        year: shown.0,
+        month: shown.1,
+        day,
+    };
+    // Days before the first of the month, back to the week's first day.
+    let lead = (day_in_month(1).weekday() + 7 - text.first_weekday) % 7;
+    let length = days_in_month(shown.0, shown.1);
+    let weeks = (u16::from(lead) + u16::from(length)).div_ceil(7);
+    let weekdays = text.weekdays();
+    let days: Rc<[(CalendarDate, String)]> = (1..=length)
+        .map(|day| (day_in_month(day), text.long_date(day_in_month(day))))
+        .collect();
+    Column(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_horizontal(GRID_MARGIN),
+        ColumnSpec::default(),
+        move || {
+            WeekdayNames(weekdays.clone());
+            for week in 0..weeks {
+                let days = Rc::clone(&days);
+                Row(
+                    Modifier::empty().fill_max_width(),
+                    RowSpec::default(),
+                    move || {
+                        for column in 0..7_u16 {
+                            let day = (week * 7 + column)
+                                .checked_sub(u16::from(lead))
+                                .and_then(|index| days.get(usize::from(index)));
+                            match day {
+                                Some((date, description)) => DayCell(
+                                    *date,
+                                    description.clone(),
+                                    selected == Some(*date),
+                                    *date == today,
+                                    state,
+                                ),
+                                None => {
+                                    Box(
+                                        Modifier::empty().weight(1.0).height(CELL_HEIGHT),
+                                        BoxSpec::default(),
+                                        || {},
+                                    );
+                                }
                             }
                         }
+                    },
+                );
+            }
+        },
+    );
+}
+
+#[composable]
+fn WeekdayNames(names: Vec<String>) {
+    let mut style = colored(
+        liquid_typography().footnote,
+        liquid_colors().secondary_label,
+    );
+    style.span_style.font_weight = Some(FontWeight::SEMI_BOLD);
+    style.paragraph_style.text_align = TextAlign::Center;
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .height(WEEKDAYS_HEIGHT)
+            .padding_each(0.0, WEEKDAYS_TOP, 0.0, 0.0),
+        RowSpec::default().vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            for name in &names {
+                Text(
+                    name.clone(),
+                    Modifier::empty().weight(1.0).hide_from_accessibility(),
+                    style.clone(),
+                );
+            }
+        },
+    );
+}
+
+// Wheels of the months and the years, which turn the shown month.
+#[composable]
+fn MonthWheels(state: LiquidDatePickerState, months: Vec<String>) {
+    let (year, month) = state.displayed_month();
+    let first_year = year.min(*YEARS.start());
+    let years: Vec<String> = (first_year..=year.max(*YEARS.end()))
+        .map(|year| year.to_string())
+        .collect();
+    let (month_name, year_name) = (UiString::Month.resolve(), UiString::Year.resolve());
+    Row(
+        Modifier::empty()
+            .fill_max_width()
+            .padding_horizontal(GRID_MARGIN),
+        RowSpec::default(),
+        move || {
+            let months: Vec<&str> = months.iter().map(String::as_str).collect();
+            LiquidWheelPicker(
+                Modifier::empty().weight(1.0),
+                &month_name,
+                &months,
+                usize::from(month - 1),
+                move |index| {
+                    if let Some(month) = (1..=12).nth(index) {
+                        state.show_month(state.displayed_month().0, month);
                     }
                 },
             );
-        }
-    });
+            let years: Vec<&str> = years.iter().map(String::as_str).collect();
+            LiquidWheelPicker(
+                Modifier::empty().weight(1.0),
+                &year_name,
+                &years,
+                (first_year..year).count(),
+                move |index| {
+                    if let Some(year) = (first_year..).nth(index) {
+                        state.show_month(year, state.displayed_month().1);
+                    }
+                },
+            );
+        },
+    );
 }
 
-#[composable]
-fn MonthButton(icon: &'static str, label: String, on_click: impl Fn() + 'static) {
-    let accent = liquid_colors().accent;
-    Box(
-        Modifier::empty()
-            .size(Size::new(44.0, 44.0))
-            .clickable(move |_| on_click())
-            .content_description(label),
-        BoxSpec::default().content_alignment(Alignment::CENTER),
-        move || Icon(icon, None, 24.0, accent),
-    );
+fn colored(mut style: TextStyle, color: Color) -> TextStyle {
+    style.span_style.color = Some(color);
+    style
 }
 
 #[composable]
@@ -405,43 +459,27 @@ fn DayCell(
     description: String,
     selected: bool,
     today: bool,
-    style: TextStyle,
     state: LiquidDatePickerState,
 ) {
     let colors = liquid_colors();
-    let (accent, on_accent, label) = (colors.accent, colors.on_accent, colors.label);
-    let style = TextStyle {
-        span_style: cranpose_ui::SpanStyle {
-            color: Some(if selected {
-                on_accent
-            } else if today {
-                accent
-            } else {
-                label
-            }),
-            ..style.span_style.clone()
-        },
-        ..style
+    let (dot, digits, weight) = match (selected, today) {
+        (true, true) => (Some(colors.accent), colors.on_accent, FontWeight::SEMI_BOLD),
+        (true, false) => (Some(colors.label), colors.background, FontWeight::SEMI_BOLD),
+        (false, true) => (None, colors.accent, FontWeight::NORMAL),
+        (false, false) => (None, colors.label, FontWeight::NORMAL),
     };
+    let mut style = colored(liquid_typography().title3, digits);
+    style.span_style.font_weight = Some(weight);
     Box(
         Modifier::empty()
             .weight(1.0)
             .height(CELL_HEIGHT)
             .draw_behind(move |scope| {
-                let size = scope.size();
-                let center = Point::new(size.width * 0.5, size.height * 0.5);
-                let radius = DOT_RADIUS.min(size.width * 0.5);
-                if selected {
-                    scope.draw_circle(Brush::solid(accent), center, radius);
-                } else if today {
-                    scope.draw_arc(
-                        Brush::solid(accent),
-                        center,
-                        radius - 0.75,
-                        0.0,
-                        std::f32::consts::TAU,
-                        Stroke::new(1.5),
-                    );
+                if let Some(dot) = dot {
+                    let size = scope.size();
+                    let center = Point::new(size.width * 0.5, size.height * 0.5);
+                    let radius = DOT_RADIUS.min(size.width * 0.5);
+                    scope.draw_circle(Brush::solid(dot), center, radius);
                 }
             })
             .selectable(selected, None, move || state.select(Some(date)))
