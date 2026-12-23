@@ -1,10 +1,16 @@
 // The raster scales of animated layers, held from frame to frame while
 // their content stays.
 
-use cranpose_core::{NodeId, RecordRef, collections::map::HashMap};
-use cranpose_render_common::scene_store::{LayerRef, SceneStore};
+use cranpose_core::{NodeId, RecordRef, SceneUpdate, collections::map::HashMap};
+use cranpose_render_common::{
+    graph::CachePolicy,
+    scene_store::{LayerRef, SceneStore},
+};
 
 pub(super) const ANIMATED_RASTER_STEPS_PER_OCTAVE: f32 = 8.0;
+// How far from its own size, in steps, a layer that starts to scale takes a
+// raster of its own size.
+const OWN_SIZE_STEPS: f32 = 0.25;
 
 #[derive(Default)]
 pub(crate) struct LayerMotion {
@@ -16,24 +22,81 @@ pub(crate) struct LayerMotion {
 struct Motion {
     record: RecordRef,
     content_hash: u64,
-    raster: f32,
+    scale: f32,
+    held: HeldRaster,
+}
+
+// The raster scale of a layer's surface, and whether the layer may draw in
+// place at its own scale instead.
+#[derive(Clone, Copy)]
+pub(super) struct HeldRaster {
+    pub(super) surface: f32,
+    pub(super) in_place: bool,
+}
+
+impl HeldRaster {
+    pub(super) fn exact(scale: f32) -> Self {
+        Self {
+            surface: scale,
+            in_place: true,
+        }
+    }
+
+    // The raster of a layer that drew in place, or through its surface.
+    pub(super) fn drawn(self, in_place: bool) -> Self {
+        Self { in_place, ..self }
+    }
+
+    // The scale at which a layer of `scale` would draw in place.
+    pub(super) fn own_scale(self, scale: f32) -> f32 {
+        if self.in_place { scale } else { self.surface }
+    }
 }
 
 impl LayerMotion {
-    pub(super) fn retained_scale(
+    // The raster of `layer` at `scale` in update `update`. A layer rests on
+    // the raster it holds last, so no raster comes from the scale that one
+    // frame of a motion had: that scale depends on when the frame ran.
+    pub(super) fn held_raster(
         &self,
-        node_id: Option<NodeId>,
-        scale: f32,
-        content_hash: u64,
-    ) -> f32 {
-        node_id
-            .and_then(|id| self.previous.get(&id))
-            .filter(|previous| previous.content_hash == content_hash)
-            .filter(|_| scale.is_finite() && scale > 0.0)
-            .map_or(scale, |previous| held_raster_scale(previous.raster, scale))
+        layer: LayerRef<'_>,
+        (scale, cache_policy): (f32, CachePolicy),
+        (content_hash, update): (u64, SceneUpdate),
+    ) -> HeldRaster {
+        let exact = HeldRaster::exact(scale);
+        if !cache_policy.keeps_pixels() || !scale.is_finite() || scale <= 0.0 {
+            return exact;
+        }
+        let Some(previous) = layer.node_id().and_then(|id| self.previous.get(&id)) else {
+            let starts =
+                layer.started_to_change(update) && within_steps(1.0, scale, OWN_SIZE_STEPS);
+            return HeldRaster {
+                surface: if starts { 1.0 } else { scale },
+                ..exact
+            };
+        };
+        let moves = previous.scale != scale;
+        if previous.content_hash == content_hash {
+            return HeldRaster {
+                surface: held_raster_scale(previous.held.surface, scale),
+                in_place: previous.held.in_place && !moves,
+            };
+        }
+        let keeps = moves
+            && !layer.content_churns(update)
+            && within_steps(previous.held.surface, scale, 1.0);
+        HeldRaster {
+            surface: if keeps { previous.held.surface } else { scale },
+            ..exact
+        }
     }
 
-    pub(super) fn record_scale(&mut self, layer: LayerRef<'_>, raster: f32, content_hash: u64) {
+    pub(super) fn record(
+        &mut self,
+        layer: LayerRef<'_>,
+        (scale, held): (f32, HeldRaster),
+        content_hash: u64,
+    ) {
         let Some(node_id) = layer.node_id() else {
             return;
         };
@@ -42,7 +105,8 @@ impl LayerMotion {
             Motion {
                 record: layer.store().record_ref(layer.id()),
                 content_hash,
-                raster,
+                scale,
+                held,
             },
         );
     }
@@ -59,6 +123,12 @@ impl LayerMotion {
         std::mem::swap(&mut self.previous, &mut self.current);
         self.current.clear();
     }
+}
+
+// Whether `raster` lies within `steps` steps of `scale`.
+fn within_steps(raster: f32, scale: f32, steps: f32) -> bool {
+    let reach = (steps / ANIMATED_RASTER_STEPS_PER_OCTAVE).exp2();
+    raster * reach >= scale && raster <= scale * reach
 }
 
 fn held_raster_scale(held: f32, scale: f32) -> f32 {

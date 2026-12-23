@@ -7,9 +7,11 @@ use cranpose_testing::{
     PlacedSemanticsNode, RobotTestRule, TestRenderer, create_headless_robot_test,
     placed_semantics_from_shell, robot_assertions::find_semantics_node,
 };
-use cranpose_ui::{SemanticsCustomAction, SemanticsLongClick, SemanticsNode};
+use cranpose_ui::{Point, SemanticsCustomAction, SemanticsLongClick, SemanticsNode};
 
 pub(crate) type Robot = RobotTestRule<TestRenderer>;
+
+pub(crate) const FRAME_NANOS: u64 = 16_666_667;
 
 // What a screen's taps ran, in order.
 pub(crate) type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -57,12 +59,8 @@ pub(crate) fn tap(robot: &mut Robot, x: f32, y: f32) {
 
 // A tap at the middle of where the reader node named `label` shows.
 pub(crate) fn tap_node(robot: &mut Robot, label: &str) {
-    let bounds = node(robot, label).target_bounds();
-    tap(
-        robot,
-        bounds.x + bounds.width * 0.5,
-        bounds.y + bounds.height * 0.5,
-    );
+    let place = middle(robot, label);
+    tap(robot, place.x, place.y);
 }
 
 // The custom action named `label` that a node of the screen offers a reader.
@@ -87,6 +85,27 @@ pub(crate) fn hold(robot: &mut Robot, x: f32, y: f32, millis: u64) {
     for _ in 0..millis / 50 {
         robot.advance_time(50_000_000);
     }
+}
+
+// Moves the held pointer from `from` to `to` over ten frames.
+pub(crate) fn slide(robot: &mut Robot, from: Point, to: Point) {
+    for step in 1..=10 {
+        let part = step as f32 / 10.0;
+        robot.advance_time(FRAME_NANOS);
+        robot.mouse_move(
+            from.x + (to.x - from.x) * part,
+            from.y + (to.y - from.y) * part,
+        );
+    }
+}
+
+// The middle of where the reader node named `label` shows.
+pub(crate) fn middle(robot: &mut Robot, label: &str) -> Point {
+    let bounds = node(robot, label).target_bounds();
+    Point::new(
+        bounds.x + bounds.width * 0.5,
+        bounds.y + bounds.height * 0.5,
+    )
 }
 
 // The long press that a node of the screen offers a reader under `label`.
