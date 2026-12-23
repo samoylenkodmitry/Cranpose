@@ -3,7 +3,8 @@ set -euo pipefail
 
 # clippy_budget.py against a stand-in cargo that prints fixed clippy JSON:
 # one float_cmp site reported by two targets, a second float_cmp site, a
-# summary line without a span, and optionally a warning outside the budget.
+# summary line without a span, and optionally a warning outside the budget or a
+# third float_cmp site below the others, which it moves by a line.
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workdir="$(mktemp -d)"
@@ -15,11 +16,15 @@ cp "$script_dir/clippy_budget.py" "$workdir/repo/scripts/ci/"
 cat > "$workdir/bin/cargo" <<'CARGO'
 #!/usr/bin/env bash
 site() {
-  printf '{"reason":"compiler-message","message":{"level":"warning","message":"%s","code":{"code":"%s"},"rendered":"warning: %s\\n","spans":[{"is_primary":true,"file_name":"%s","line_start":%s,"column_start":1}]}}\n' "$1" "$2" "$1" "$3" "$4"
+  printf '{"reason":"compiler-message","message":{"level":"warning","message":"%s","code":{"code":"%s"},"rendered":"warning: %s\\n","spans":[{"is_primary":true,"file_name":"%s","line_start":%s,"column_start":1,"text":[{"text":"    %s"}]}]}}\n' "$1" "$2" "$1" "$3" "$4" "${5:-}"
 }
-site "strict comparison" clippy::float_cmp src/lib.rs 3
-site "strict comparison" clippy::float_cmp src/lib.rs 3
-site "strict comparison" clippy::float_cmp src/lib.rs 9
+moved=${THIRD_SITE:+1}
+site "strict comparison" clippy::float_cmp src/lib.rs $((3 + ${moved:-0})) "a == b"
+site "strict comparison" clippy::float_cmp src/lib.rs $((3 + ${moved:-0})) "a == b"
+site "strict comparison" clippy::float_cmp src/lib.rs $((9 + ${moved:-0})) "c == d"
+if [ -n "${THIRD_SITE:-}" ]; then
+  site "strict comparison" clippy::float_cmp src/lib.rs 14 "$THIRD_SITE"
+fi
 if [ -n "${EXTRA_WARNING:-}" ]; then
   site "unused variable" unused_variables src/lib.rs 12
 fi
@@ -50,6 +55,23 @@ expect() {
 
 budget 2
 expect "a site two targets report counts once and matches its budget" 0
+
+names() {
+  local name="$1" want="$2" got
+  got="$(grep -oE 'src/lib\.rs:[0-9]+:[0-9]+' "$workdir/out" | tr '\n' ' ')"
+  if [ "$got" = "$want" ]; then
+    echo "ok: $name"
+  else
+    echo "FAIL: $name (named '$got', wanted '$want')"
+    cat "$workdir/out"
+    failures=$((failures + 1))
+  fi
+}
+THIRD_SITE="e == f" expect "a third site fails after a run that passed" 1
+names "it alone is named, not the ones it moved" "src/lib.rs:14:1 "
+THIRD_SITE="a == b" expect "a third site with the text of a known one fails too" 1
+names "one site of that text is named" "src/lib.rs:14:1 "
+rm -r "$workdir/repo/target"
 
 budget 1
 expect "a count over its budget fails" 1
