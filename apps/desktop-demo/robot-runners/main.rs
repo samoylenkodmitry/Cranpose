@@ -163,6 +163,7 @@ runners! {
     robot_liquid_on_white_click_cheatsheet,
     robot_liquid_on_white_click_hold_cheatsheet,
     robot_liquid_on_white_touched_up_cheatsheet,
+    robot_liquid_reference_shots,
     robot_liquid_round_glass_edge_refraction,
     robot_liquid_scroll_exact_external_contract,
     robot_liquid_segmented_cheatsheet,
