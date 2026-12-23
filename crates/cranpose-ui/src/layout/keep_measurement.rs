@@ -12,7 +12,10 @@ use super::{
     layout_runtime_state::NextLayoutChild,
     live_layout_node::{LiveLayoutNode, read_live_layout_node},
 };
-use crate::{subcompose_layout::SubcomposeLayoutNode, widgets::nodes::LayoutParts};
+use crate::{
+    subcompose_layout::SubcomposeLayoutNode,
+    widgets::nodes::{LayoutNode, LayoutParts, NodeCache},
+};
 
 // Whether a kept parent's measurement stays valid when a changed child
 // changes size while keeping its alignment lines and offset.
@@ -29,6 +32,34 @@ pub(super) struct KeptNode {
     pub(super) parts: Rc<LayoutParts>,
     // Whether a child that measures to another size leaves the node as it is.
     pub(super) ignores_child_sizes: bool,
+}
+
+impl KeptNode {
+    #[inline]
+    pub(super) fn new(parts: &Rc<LayoutParts>, measured: MeasuredNode) -> Self {
+        Self {
+            measured,
+            parts: Rc::clone(parts),
+            ignores_child_sizes: parts.cache().ignores_child_sizes(),
+        }
+    }
+}
+
+// Out of line so a changed node's hot visit keeps no kept-leaf borrow on
+// `measure_node_untimed`'s stack and returns a 1-byte bool instead of a
+// full `LayoutNodeVisit`.
+#[inline(never)]
+pub(super) fn try_keep_layout_leaf(
+    node: &LayoutNode,
+    parts: &LayoutParts,
+    constraints: Constraints,
+) -> bool {
+    if node.children.is_empty() && parts.runtime_state().borrow().children.is_none() {
+        parts.store_kept_measurement(constraints);
+        parts.cache().clear_layout_dirt();
+        return true;
+    }
+    false
 }
 
 // What measuring one changed child of a kept node again needs.
@@ -121,6 +152,7 @@ impl LayoutBuilderState {
             parts,
             ignores_child_sizes,
         } = node;
+        let start_revision = parts.cache().revision();
         let child_sizes = if ignores_child_sizes {
             ChildSizePolicy::IgnoresChildSizes
         } else {
@@ -164,9 +196,15 @@ impl LayoutBuilderState {
             else {
                 return Ok(None);
             };
+            if kept_measurement_invalidated(parts.cache(), start_revision) {
+                return Ok(None);
+            }
             resized |= child_resized;
         }
         let cache = parts.cache();
+        if kept_measurement_invalidated(cache, start_revision) {
+            return Ok(None);
+        }
         if resized {
             cache.store_resized_measurement(constraints, measured);
         } else {
@@ -305,4 +343,10 @@ impl LayoutBuilderState {
             child.stay_placed(parent, &self.context);
         });
     }
+}
+
+#[inline]
+fn kept_measurement_invalidated(cache: &NodeCache, start_revision: u32) -> bool {
+    let dirt = cache.dirt();
+    cache.revision() != start_revision || !cache.has_measurement() || dirt.measure || dirt.layout
 }

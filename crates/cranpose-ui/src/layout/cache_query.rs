@@ -19,6 +19,11 @@ pub(super) enum CacheQuery {
 }
 
 impl CacheQuery {
+    #[inline]
+    pub(super) fn reuses(self) -> bool {
+        self != Self::Missed
+    }
+
     // The measurement of a node whose own inputs did not change since it
     // measured at `constraints`, from a cache no older than `cache_floor`:
     // only nodes below it are dirty.

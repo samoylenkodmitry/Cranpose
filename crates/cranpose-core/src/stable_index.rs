@@ -71,6 +71,16 @@ impl StableIndex {
             .then_some((entry.slot as usize, entry.generation & VIRTUAL != 0))
     }
 
+    // The dense storage slot `id`'s node sits in, and how many times `id`'s
+    // storage was recycled.
+    #[inline]
+    pub(crate) fn slot_and_generation(&self, id: NodeId) -> Option<(usize, u32)> {
+        let entry = self.entry(id);
+        entry
+            .has_slot()
+            .then_some((entry.slot as usize, entry.generation & !VIRTUAL))
+    }
+
     /// How many times `id`'s node left the tree; `0` for an id never seen.
     pub(crate) fn generation(&self, id: NodeId) -> u32 {
         self.entry(id).generation & !VIRTUAL

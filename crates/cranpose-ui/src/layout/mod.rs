@@ -950,7 +950,7 @@ impl LayoutBuilderState {
         constraints: Constraints,
     ) -> Result<(&'static str, MeasuredNode), NodeError> {
         enum Visit {
-            Keep(MeasuredNode, subcompose_measure::KeptUnplaced),
+            Keep(subcompose_measure::KeptSubcompose),
             Measure(SubcomposeMeasureStart),
         }
 
@@ -972,7 +972,11 @@ impl LayoutBuilderState {
                             && let Some(cached) =
                                 node.layout_parts().cached_measurement(constraints)
                         {
-                            Visit::Keep(cached, subcompose_measure::KeptUnplaced::of(node))
+                            Visit::Keep(subcompose_measure::KeptSubcompose {
+                                cached,
+                                unplaced: subcompose_measure::KeptUnplaced::of(node),
+                                start_revision: node.cache().revision(),
+                            })
                         } else {
                             Visit::Measure(node.begin_measure())
                         }
@@ -984,9 +988,9 @@ impl LayoutBuilderState {
             };
             drop(applier);
             match visit {
-                Visit::Keep(cached, unplaced) => {
+                Visit::Keep(kept_subcompose) => {
                     if let Some(kept) =
-                        self.keep_subcompose_measurement(node_id, constraints, &cached, unplaced)?
+                        self.keep_subcompose_measurement(node_id, constraints, kept_subcompose)?
                     {
                         return Ok(("subcompose kept", kept));
                     }
@@ -1115,36 +1119,6 @@ impl LayoutBuilderState {
         Ok(measured)
     }
 
-    fn measure_layout_node(
-        self: &Rc<Self>,
-        node_id: NodeId,
-        constraints: Constraints,
-        mut query: CacheQuery,
-    ) -> Result<Option<MeasuredNode>, NodeError> {
-        let (applier, measure) = loop {
-            let Ok(mut applier) = self.applier.try_borrow() else {
-                return Ok(None);
-            };
-            match applier.with_node::<LayoutNode, _>(node_id, |node| {
-                self.visit_layout_node(node, constraints, query)
-            }) {
-                Ok(LayoutNodeVisit::Measure(measure)) => break (applier, measure),
-                Ok(LayoutNodeVisit::Cached(measured)) => return Ok(Some(measured)),
-                Ok(LayoutNodeVisit::Keep(node)) => {
-                    drop(applier);
-                    if let Some(kept) = self.keep_measurement(node_id, constraints, node)? {
-                        return Ok(Some(kept));
-                    }
-                    query = CacheQuery::Reuse;
-                }
-                Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
-                Err(err) => return Err(err),
-            }
-        };
-        self.measure_changed_layout_node(applier, node_id, constraints, measure)
-            .map(Some)
-    }
-
     /// The intrinsic size `kind` names of a layout node, through its modifier
     /// chain and measure policy, as Compose computes it: no measure, no
     /// placement, and the node's measurement cache stays as it was. `None`
@@ -1171,8 +1145,8 @@ impl LayoutBuilderState {
         };
         let _child_errors = self.child_error.enter();
         let mut dropped_parent_data = DeferredParentDataDrop::default();
-        let bind_result = self.bind_layout_children(
-            &mut applier,
+        self.bind_layout_children(
+            &applier,
             (node_id, &parts),
             &pools.child_ids,
             ChildPass::Intrinsics,
@@ -1180,7 +1154,6 @@ impl LayoutBuilderState {
         );
         drop(applier);
         dropped_parent_data.finish();
-        bind_result?;
 
         let runtime_state = parts.runtime_state().borrow();
         let child_states = runtime_state.child_states();
@@ -1216,24 +1189,17 @@ impl LayoutBuilderState {
         let parts = node.layout_parts();
         if parts.cache().is_plain_empty() {
             parts.cache().set_epoch(self.cache_epoch);
-        } else if query == CacheQuery::Missed {
-            parts.activate_cache(self.cache_epoch);
-            parts.cache().clear_measurement();
         } else {
             if let Some(measured) = query.measurement_to_keep(node, constraints, self.cache_floor) {
-                if node.children.is_empty() && parts.runtime_state().borrow().children.is_none() {
-                    parts.store_kept_measurement(constraints);
-                    parts.cache().clear_layout_dirt();
-                    return LayoutNodeVisit::Cached(measured);
-                }
-                return LayoutNodeVisit::Keep(KeptNode {
-                    ignores_child_sizes: parts.cache().ignores_child_sizes(),
-                    measured,
-                    parts: Rc::clone(parts),
-                });
+                return if keep_measurement::try_keep_layout_leaf(node, parts, constraints) {
+                    LayoutNodeVisit::Cached(measured)
+                } else {
+                    LayoutNodeVisit::Keep(KeptNode::new(parts, measured))
+                };
             }
             parts.activate_cache(self.cache_epoch);
-            if !Node::layout_dirty(node)
+            if query.reuses()
+                && !Node::layout_dirty(node)
                 && let Some(cached) = parts.reuse_measurement(constraints)
             {
                 node.clear_needs_measure();
