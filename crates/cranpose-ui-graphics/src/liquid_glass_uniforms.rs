@@ -1,5 +1,7 @@
 // The uniform slots of `liquid_glass.wgsl` as float indices.
 
+use crate::RuntimeShader;
+
 /// Uniform slot containing the adaptive frost strength; its neighbourhood
 /// reads the substrate the renderer packs beside the source.
 pub const GLASS_ADAPTIVE_FROST_UNIFORM: usize = 91;
@@ -73,8 +75,17 @@ pub const GLASS_INNER_SHADOW_UNIFORM: usize = 156;
 /// Two uniform slots for an independent inner return depth in dp and its presence.
 pub const GLASS_EDGE_RETURN_DEPTH_UNIFORM: usize = 164;
 
-/// Horizontal and vertical scale of the complete optical field about its primary center.
+/// Two slots for the scale of the complete optical field about its primary center, across
+/// and along: the inverse of each scale less one. Zero keeps the field.
 pub const GLASS_OPTICAL_PROJECTION_UNIFORM: usize = 168;
+
+/// Scales the complete optical field of a glass `shader` about its primary center. A scale of
+/// one keeps the field.
+pub fn set_glass_optical_projection(shader: &mut RuntimeShader, scale: (f32, f32)) {
+    let spread = (1.0 / scale.0 - 1.0, 1.0 / scale.1 - 1.0);
+    shader.set_float2(GLASS_OPTICAL_PROJECTION_UNIFORM, spread.0, spread.1);
+}
+
 /// Enables the mean-backdrop face transfer curve; zero preserves the material's fixed tone.
 pub const GLASS_ADAPTIVE_TONE_UNIFORM: usize = 166;
 /// Pane blur radius in pixels and normal-blend tint fraction in the following slot.

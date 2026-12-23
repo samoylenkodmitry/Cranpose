@@ -986,12 +986,12 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // An optical projection scales the whole glass about its center. The glass
     // is worked out at the fragment's place before the projection, and
     // `tex_size` pixels of the glass span the region, so a ray of the backdrop
-    // grows with it. Only the first product differs between fragments: the
-    // rest is uniform, and a projection of one leaves every value as it is.
-    let set_projection = get_vec2(168u);
-    let shrink = 1.0 / select(vec2<f32>(1.0), set_projection, all(set_projection > vec2<f32>(0.0)));
-    let tex_size = logical_extent() * shrink;
-    let coord = uv * tex_size - (effect_rect.xy * shrink + center * (shrink - 1.0));
+    // grows with it. The uniform holds the inverse of the scale less one: zero
+    // leaves every value as it is, and no fragment pays for a division.
+    let spread = get_vec2(168u);
+    let extent = logical_extent();
+    let tex_size = extent + extent * spread;
+    let coord = uv * tex_size - (effect_rect.xy + (effect_rect.xy + center) * spread);
     var corner_radius = get_float(6u) * s;
     if corner_radius < 0.0 {
         // Capsule sentinel: the radius follows the smaller half-extent.

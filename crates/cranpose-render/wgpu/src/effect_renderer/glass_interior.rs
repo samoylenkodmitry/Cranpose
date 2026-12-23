@@ -349,11 +349,8 @@ fn glass_geometry(
 }
 
 fn is_projected(u: &[f32; RuntimeShader::MAX_UNIFORMS]) -> bool {
-    let projection = [
-        u[GLASS_OPTICAL_PROJECTION_UNIFORM],
-        u[GLASS_OPTICAL_PROJECTION_UNIFORM + 1],
-    ];
-    projection[0] > 0.0 && projection[1] > 0.0 && projection != [1.0, 1.0]
+    !is_zero(u[GLASS_OPTICAL_PROJECTION_UNIFORM])
+        || !is_zero(u[GLASS_OPTICAL_PROJECTION_UNIFORM + 1])
 }
 
 fn supports_flat_interior(shader: &RuntimeShader, u: &[f32; RuntimeShader::MAX_UNIFORMS]) -> bool {
