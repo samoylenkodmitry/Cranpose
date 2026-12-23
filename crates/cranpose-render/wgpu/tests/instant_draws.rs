@@ -432,8 +432,7 @@ fn assert_blend_stand_in(blend_mode: BlendMode, mode: PassMode) -> Vec<u8> {
 // Leaves the record of a launch whose first screen drew one flat rect: a later
 // launch finds its text, shadow and composite pipelines cold, where a launch
 // with no record builds them as it starts.
-fn seed_first_screen_of_a_rect() {
-    let mut seed = support::headless_renderer_compiling_in_background().expect("GPU required");
+pub(crate) fn seed_first_screen_of_a_rect(mut seed: support::LockedRenderer) {
     let rect_page = flat_page(vec![support::solid_rect(
         rect(1.0, 1.0, 2.0, 2.0),
         Color(0.2, 0.2, 0.3, 1.0),
@@ -447,7 +446,9 @@ fn seed_first_screen_of_a_rect() {
 #[test]
 fn shared_plain_glyphs_use_the_instant_pipeline_before_atlas_lands() {
     let _cache = support::TempCacheToggle::new("shared-plain-glyphs.bin");
-    seed_first_screen_of_a_rect();
+    seed_first_screen_of_a_rect(
+        support::headless_renderer_compiling_in_background().expect("GPU required"),
+    );
     let shadow_prime = flat_page(vec![composite_patch(
         rect(112.0, 8.0, 36.0, 20.0),
         GraphicsLayer {
@@ -469,7 +470,9 @@ fn shared_plain_glyphs_use_the_instant_pipeline_before_atlas_lands() {
 #[test]
 fn unaligned_plain_glyphs_use_the_instant_pipeline_when_aligned_is_built() {
     let _cache = support::TempCacheToggle::new("unaligned-plain-glyphs.bin");
-    seed_first_screen_of_a_rect();
+    seed_first_screen_of_a_rect(
+        support::headless_renderer_compiling_in_background().expect("GPU required"),
+    );
     let aligned_prime = flat_page(vec![
         support::solid_rect(rect(1.0, 1.0, 2.0, 2.0), Color(0.2, 0.2, 0.3, 1.0)),
         card(

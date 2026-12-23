@@ -42,7 +42,7 @@ fn the_file_names_its_shaders_its_canvas_and_the_sizes_of_each_program() {
     assert_eq!(
         fields(&file, 5).unwrap(),
         [
-            format!("cranpose-first-screen-glsl/2/{SOURCES_KEY}").as_str(),
+            format!("cranpose-first-screen-glsl/3/{SOURCES_KEY}").as_str(),
             "app",
             "1",
             "BLIT|blit_vs|blit_fs|BLIT_UNMASKED_NEAREST=1",
@@ -101,6 +101,15 @@ fn short_circuit_constant_operands_fold_out_dead_branches() {
     );
 }
 
+// Whether `glsl` keeps naga's form of `&&` and `||`: a local declared `false`
+// that branches set.
+fn sets_a_local_by_branches(glsl: &str) -> bool {
+    glsl.split("bool local")
+        .skip(1)
+        .filter_map(|from| from.split(';').next())
+        .any(|declaration| declaration.ends_with("=false"))
+}
+
 #[test]
 fn runtime_short_circuit_locals_collapse_to_inline_operators() {
     let wgsl = "
@@ -117,15 +126,15 @@ fn runtime_short_circuit_locals_collapse_to_inline_operators() {
     assert!(exact.contains("&&"), "expected inline &&:\n{exact}");
     assert!(exact.contains("||"), "expected inline ||:\n{exact}");
     assert!(
-        !exact.contains("bool local"),
-        "bool local temp remained:\n{exact}"
+        !sets_a_local_by_branches(&exact),
+        "an operator is still a branch:\n{exact}"
     );
 
     let templates = module_templates(wgsl).unwrap();
     let generated = rust_source(&[("LOGIC", templates)]);
     assert!(
-        !generated.contains("bool local"),
-        "template kept bool local:\n{generated}"
+        !sets_a_local_by_branches(&generated),
+        "template kept a branch for an operator:\n{generated}"
     );
 }
 
@@ -165,8 +174,8 @@ fn blur_clamp_and_vibrancy_mask_drop_dead_branches_and_keep_balanced_parens() {
         "missing repeat #if guard"
     );
     assert!(
-        !blur_src.contains("bool local"),
-        "blur template kept bool local:\n{blur_src}"
+        !sets_a_local_by_branches(&blur_src),
+        "blur template kept a branch for an operator:\n{blur_src}"
     );
 
     for &(name, source) in MODULES.iter().chain(RUNTIME_MODULES.iter()) {

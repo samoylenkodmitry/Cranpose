@@ -1615,6 +1615,7 @@ dependencies = [
  "cranpose-ui",
  "cranpose-ui-graphics",
  "cranpose-ui-layout",
+ "read-fonts",
  "smallvec",
  "stats_alloc",
  "thiserror 2.0.21",
@@ -1837,6 +1838,7 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
+ "png",
  "tiny-skia-path",
 ]
 

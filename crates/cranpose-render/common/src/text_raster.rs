@@ -228,14 +228,24 @@ fn paint_glyphs<'a>(
         origin_offset(request.origin, Point::new(rect.x, rect.y), motion)
     };
     visit_placed_glyphs(request.layout, paints, scale, |glyph| {
+        let (x, y) = (glyph.x + offset_x, glyph.y + offset_y);
+        #[cfg(feature = "color-glyphs")]
+        if glyph.typeface.is_color()
+            && let Some(colored) = cache.colored(&glyph)
+        {
+            let placed = PlacedMask::at(&colored.mask, x, y);
+            if overlaps(placed, area, margin(glyph.paint)) {
+                let paint = canvas_paint(glyph.paint);
+                let opacity = glyph.paint.text_color.3 * ink;
+                let layer = (opacity, request.layer_paint);
+                canvas.paint_colors((placed, &colored.colors), &paint, layer);
+            }
+            return;
+        }
         let Some(mask) = cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster) else {
             return;
         };
-        let placed = PlacedMask {
-            mask,
-            x: glyph.x + offset_x + mask.left,
-            y: glyph.y + offset_y + mask.top,
-        };
+        let placed = PlacedMask::at(mask, x, y);
         let (_, paint, margin) = match &last {
             Some(found) if std::ptr::eq(found.0, glyph.paint) => found,
             _ => &*last.insert((glyph.paint, canvas_paint(glyph.paint), margin(glyph.paint))),

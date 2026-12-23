@@ -108,6 +108,11 @@ pub(crate) struct SpanPaint {
     weight: FontWeight,
     style: FontStyle,
     synthesis: FontSynthesis,
+    // The color of the text before its layer's paint, black under a gradient:
+    // a color glyph draws in its opacity, and the parts of it that a font
+    // leaves to the text in the color.
+    #[cfg(feature = "color-glyphs")]
+    pub(crate) text_color: Color,
 }
 
 impl SpanPaint {
@@ -117,6 +122,11 @@ impl SpanPaint {
         let (brush, alpha) = match &style.brush {
             Some(brush) => (brush.clone(), style.alpha.unwrap_or(1.0).clamp(0.0, 1.0)),
             None => (Brush::solid(style.resolve_foreground_color(fallback)), 1.0),
+        };
+        #[cfg(feature = "color-glyphs")]
+        let text_color = match brush {
+            Brush::Solid(color) => Color(color.0, color.1, color.2, color.3 * alpha),
+            _ => Color(0.0, 0.0, 0.0, alpha),
         };
         Self {
             brush,
@@ -131,6 +141,8 @@ impl SpanPaint {
             weight: style.font_weight.unwrap_or_default(),
             style: style.font_style.unwrap_or_default(),
             synthesis: style.font_synthesis.unwrap_or(FontSynthesis::All),
+            #[cfg(feature = "color-glyphs")]
+            text_color,
         }
     }
 

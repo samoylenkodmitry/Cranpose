@@ -13,8 +13,6 @@ use crate::{
     state::StructuralEqual,
 };
 
-/// Derives a value again once a state it read changed: before the next read
-/// and before the next recomposition, whichever comes first.
 struct ObservedDerivation {
     this: Weak<Self>,
     runtime: RuntimeHandle,
@@ -23,8 +21,6 @@ struct ObservedDerivation {
     refresh_queued: Cell<bool>,
 }
 
-/// A derived state that whoever builds a value now owns, as a
-/// `mutableStateOf` made in its place.
 pub(crate) fn observed_derived_state<T: Clone + PartialEq + 'static>(
     runtime: &RuntimeHandle,
     compute: Rc<dyn Fn() -> T>,
