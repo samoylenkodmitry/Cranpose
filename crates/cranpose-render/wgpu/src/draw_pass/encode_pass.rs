@@ -20,6 +20,7 @@ use crate::{
     render::{GlyphKind, GpuRenderer, ImageSlot, PassDepth, PassFrame, RunStage},
     retained_pass::RetainedChunk,
     run_store::RunDrawCall,
+    scene::RunDraw,
     shape_pipelines::PipelineDemand,
 };
 
@@ -235,6 +236,16 @@ impl GpuRenderer {
 
     pub(crate) fn pass_uses_depth(&self, segments: PassSegments<'_>) -> bool {
         matches!(self.pass_depth(segments).0, PassDepth::On)
+    }
+
+    // The depth a pass over `run` alone draws with.
+    pub(crate) fn run_pass_depth(&self, run: &RunDraw) -> PassDepth {
+        let occludes = || run.segment_records().any(|records| records.occluders);
+        if self.depth_gate.is_open() && occludes() {
+            PassDepth::On
+        } else {
+            PassDepth::Off
+        }
     }
 
     // The depth a pass over `segments` draws with, and the shape pipelines
