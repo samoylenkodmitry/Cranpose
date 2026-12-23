@@ -4,6 +4,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use cranpose_liquid::prelude::{LiquidTheme, LiquidThemeSpec, SchemeMode};
+use cranpose_render_common::scene_store::{ItemRef, LayerRef};
 use cranpose_testing::{
     PlacedSemanticsNode, RobotTestRule, TestRenderer, create_headless_robot_test,
     placed_semantics_from_shell, robot_assertions::find_semantics_node,
@@ -12,7 +13,7 @@ use cranpose_ui::{
     LayoutBox, Point, SemanticsCustomAction, SemanticsLongClick, SemanticsNode,
     execute_draw_commands,
 };
-use cranpose_ui_graphics::{DrawPrimitive, Rect};
+use cranpose_ui_graphics::{DrawPrimitive, ProjectiveTransform, Rect};
 
 pub(crate) type Robot = RobotTestRule<TestRenderer>;
 
@@ -142,6 +143,38 @@ pub(crate) fn boxes<T>(robot: &mut Robot, mut found: impl FnMut(&LayoutBox) -> V
         );
         all
     })
+}
+
+// What the layers over a text make of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LayersOver {
+    pub(crate) opacity: f32,
+    pub(crate) scale: f32,
+    pub(crate) to_window: ProjectiveTransform,
+}
+
+// The layers over the text `label` as the screen draws it, `None` when it is
+// not there.
+pub(crate) fn layers_over(robot: &mut Robot, label: &str) -> Option<LayersOver> {
+    fn within(layer: LayerRef<'_>, label: &str) -> Option<LayersOver> {
+        layer.items().find_map(|item| match item {
+            ItemRef::Text(text) if text.render_text.text() == label => Some(LayersOver {
+                opacity: 1.0,
+                scale: 1.0,
+                to_window: ProjectiveTransform::identity(),
+            }),
+            ItemRef::Layer(layer) | ItemRef::Leaf(layer) => {
+                within(layer, label).map(|over| LayersOver {
+                    opacity: over.opacity * layer.opacity(),
+                    scale: over.scale * layer.graphics_layer().scale,
+                    to_window: over.to_window.then(layer.transform_to_parent()),
+                })
+            }
+            _ => None,
+        })
+    }
+    let root = robot.shell_mut().scene().root_layer().expect("a scene");
+    within(root, label)
 }
 
 pub(crate) fn is_about(length: f32, expected: f32) -> bool {

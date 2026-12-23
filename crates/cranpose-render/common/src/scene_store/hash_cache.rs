@@ -38,19 +38,58 @@ impl Entry {
 #[derive(Clone, Default)]
 pub(crate) struct HashCache {
     entries: RefCell<HashMap<u32, Entry>>,
-    carried_update: Option<SceneUpdate>,
-    carried_count: u32,
+    carried: CarriedMarks,
+}
+
+// The records whose entry `update` carried forward, a bit each: every record
+// that changes asks for its own.
+#[derive(Clone, Default)]
+struct CarriedMarks {
+    update: Option<SceneUpdate>,
+    words: Vec<u64>,
+}
+
+impl CarriedMarks {
+    #[inline]
+    fn contains(&self, index: usize, update: SceneUpdate) -> bool {
+        self.update == Some(update)
+            && self
+                .words
+                .get(index / 64)
+                .is_some_and(|word| word >> (index % 64) & 1 != 0)
+    }
+
+    fn insert(&mut self, index: usize, update: SceneUpdate) {
+        if self.update != Some(update) {
+            self.clear();
+            self.update = Some(update);
+        }
+        let word = index / 64;
+        if self.words.len() <= word {
+            self.words.resize(word + 1, 0);
+        }
+        self.words[word] |= 1 << (index % 64);
+    }
+
+    fn remove(&mut self, index: usize) {
+        if let Some(word) = self.words.get_mut(index / 64) {
+            *word &= !(1 << (index % 64));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.update = None;
+        self.words.clear();
+    }
 }
 
 impl HashCache {
     // Drops the hashes of the record at `index`, which leaves its row.
     pub(super) fn remove(&mut self, index: usize) {
         let entries = self.entries.get_mut();
-        if !entries.is_empty()
-            && let Some(removed) = entries.remove(&row(index))
-            && self.carried_update == Some(removed.rev)
-        {
-            self.carried_count = self.carried_count.saturating_sub(1);
+        if !entries.is_empty() {
+            entries.remove(&row(index));
+            self.carried.remove(index);
         }
     }
 
@@ -114,29 +153,30 @@ impl HashCache {
 
     pub(super) fn clear(&mut self) {
         self.entries.get_mut().clear();
-        self.carried_update = None;
-        self.carried_count = 0;
+        self.carried.clear();
     }
 
+    // Whether `update` carried the entry of the record at `index` forward.
     #[inline]
-    pub(super) fn has_carried(&self, update: SceneUpdate) -> bool {
-        self.carried_update == Some(update) && self.carried_count > 0
+    pub(super) fn carries(&self, index: usize, update: SceneUpdate) -> bool {
+        self.carried.contains(index, update)
     }
 
     // Drops an entry carried forward in `update` when a later mutation in the
     // same update changes the record or one of its descendants.
+    #[inline]
     pub(super) fn invalidate_carried(&mut self, index: usize, update: SceneUpdate) -> bool {
-        if !self.has_carried(update) {
-            return false;
+        let carries = self.carries(index, update);
+        if carries {
+            self.drop_carried(index);
         }
-        let key = row(index);
-        let entries = self.entries.get_mut();
-        if entries.get(&key).is_some_and(|entry| entry.rev == update) {
-            entries.remove(&key);
-            self.carried_count = self.carried_count.saturating_sub(1);
-            return true;
-        }
-        false
+        carries
+    }
+
+    #[cold]
+    fn drop_carried(&mut self, index: usize) {
+        self.entries.get_mut().remove(&row(index));
+        self.carried.remove(index);
     }
 
     // Carries a record's cached `target_content` and `translated_content`
@@ -161,18 +201,14 @@ impl HashCache {
             if (entry.present & HAS_DIRECT) != 0 {
                 entry.direct.effect = effect_hash();
             }
-            if self.carried_update == Some(next_rev) {
-                self.carried_count = self.carried_count.saturating_add(1);
-            } else {
-                self.carried_update = Some(next_rev);
-                self.carried_count = 1;
-            }
+            self.carried.insert(index, next_rev);
         }
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
         // A table keeps one control byte beside each slot.
         self.entries.borrow().capacity() * (size_of::<(u32, Entry)>() + 1)
+            + self.carried.words.capacity() * size_of::<u64>()
     }
 }
 

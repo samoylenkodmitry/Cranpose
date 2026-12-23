@@ -11,38 +11,42 @@ use cranpose::{
 
 use super::body;
 
-// The native fixture's list of 20 rows, refreshing from the start, below
-// the status bar as UIKit insets a table.
+// The native fixture's list of 20 rows below the status bar, as UIKit insets a
+// table. It refreshes from the start or from the first pull on.
 #[composable]
-pub(super) fn ReferenceRefresh() {
+pub(super) fn ReferenceRefresh(from_the_start: bool) {
+    let refreshing = cranpose::rememberMutableStateOf(move || from_the_start);
     let scroll = cranpose::rememberScrollState!(0.0);
     let top = local_safe_area_insets().current().top;
     LiquidPullToRefreshBox(
         Modifier::empty()
             .fill_max_size()
             .padding_each(0.0, top, 0.0, 0.0),
-        true,
+        refreshing.get(),
         "Refresh",
-        || {},
-        move || {
-            Column(
-                Modifier::empty()
-                    .fill_max_size()
-                    .vertical_scroll(scroll, false),
-                ColumnSpec::default(),
-                || {
-                    for row in 1..=20 {
-                        LiquidListRow(
-                            Modifier::empty().fill_max_width(),
-                            LiquidListRowSpec::default().with_separator(true),
-                            || {},
-                            move || {
-                                Text(format!("Row {row}"), Modifier::empty(), body());
-                            },
-                        );
-                    }
-                },
-            );
+        move || refreshing.set(true),
+        move || ReferenceRows(scroll),
+    );
+}
+
+#[composable]
+fn ReferenceRows(scroll: cranpose::ScrollState) {
+    Column(
+        Modifier::empty()
+            .fill_max_size()
+            .vertical_scroll(scroll, false),
+        ColumnSpec::default(),
+        || {
+            for row in 1..=20 {
+                LiquidListRow(
+                    Modifier::empty().fill_max_width(),
+                    LiquidListRowSpec::default().with_separator(true),
+                    || {},
+                    move || {
+                        Text(format!("Row {row}"), Modifier::empty(), body());
+                    },
+                );
+            }
         },
     );
 }

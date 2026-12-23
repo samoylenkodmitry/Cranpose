@@ -11,7 +11,7 @@ use super::{
         AlertAction, LiquidAlertRole, LiquidAlertScope, StackedActions, collect_actions,
         text_styles,
     },
-    popover::{PopoverAnchor, PopoverCard},
+    popover::{CardMotion, PopoverAnchor, PopoverCard, rememberCardMotion},
 };
 
 // The iOS 27 confirmation dialog on iPhone, measured on the simulator at 3x:
@@ -46,12 +46,21 @@ pub fn LiquidConfirmationDialog<A>(
     A: FnMut() + 'static,
 {
     let anchor = PopoverAnchor(modifier, anchor_content);
-    if presented {
+    if let Some(motion) = rememberCardMotion(presented) {
+        let mut actions = collect_actions(actions);
+        let mut on_dismiss: Rc<dyn Fn()> = Rc::new(on_dismiss_request);
+        if motion.closing {
+            // The choice is made. A second tap while the card shrinks runs nothing.
+            on_dismiss = Rc::new(|| {});
+            for action in &mut actions {
+                action.on_click = Rc::clone(&on_dismiss);
+            }
+        }
         ConfirmationCard(
-            anchor,
-            Rc::new(on_dismiss_request),
+            (anchor, motion),
+            on_dismiss,
             (title.to_owned(), message.to_owned()),
-            collect_actions(actions),
+            actions,
         );
     }
 }
@@ -60,7 +69,7 @@ pub fn LiquidConfirmationDialog<A>(
 // one, which a dismissal runs.
 #[composable(no_skip)]
 fn ConfirmationCard(
-    anchor: Rect,
+    (anchor, motion): (Rect, CardMotion),
     on_dismiss: Rc<dyn Fn()>,
     (title, message): (String, String),
     actions: Vec<AlertAction>,
@@ -103,5 +112,5 @@ fn ConfirmationCard(
             },
         );
     };
-    PopoverCard(anchor, dismiss, Rc::new(content));
+    PopoverCard(anchor, motion, dismiss, Rc::new(content));
 }

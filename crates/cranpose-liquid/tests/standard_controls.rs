@@ -5,9 +5,12 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_liquid::prelude::*;
 use cranpose_render_common::text_fonts::TextFonts;
 use cranpose_testing::create_headless_robot_test_with_fonts;
-use cranpose_ui::{Modifier, SemanticsWidgetRole};
+use cranpose_ui::{
+    Modifier, SemanticsWidgetRole, execute_draw_commands,
+    widgets::{Column, ColumnSpec, Text},
+};
 
-use crate::reader::{Robot, node, nodes, tap, tap_node};
+use crate::reader::{FRAME_NANOS, Robot, boxes, layers_over, middle, node, nodes, tap, tap_node};
 
 fn robot(content: impl FnMut() + 'static) -> Robot {
     let fonts = TextFonts::from_fonts_or_default(&[include_bytes!(
@@ -95,6 +98,35 @@ fn a_spinner_reads_as_a_busy_progress_bar() {
     assert_eq!(spinner.layout_bounds.height, 37.0);
 }
 
+// The spokes that the screen draws, as text that two equal wheels share.
+fn spokes(robot: &mut Robot) -> String {
+    let drawn = boxes(robot, |node| {
+        execute_draw_commands(
+            node.node_data.modifier_slices().draw_commands(),
+            node.rect.size(),
+        )
+    });
+    format!("{drawn:?}")
+}
+
+#[test]
+fn a_spinner_turns_in_sixteen_steps_of_a_twentieth_of_a_second() {
+    let mut robot = robot(|| {
+        LiquidActivityIndicator(Modifier::empty(), LiquidActivityIndicatorSize::Large, None);
+    });
+    robot.advance_time(25_000_000);
+    let first = spokes(&mut robot);
+    let mut seen = vec![first.clone()];
+    for _ in 1..16 {
+        robot.advance_time(50_000_000);
+        let step = spokes(&mut robot);
+        assert!(!seen.contains(&step), "step {} came before", seen.len());
+        seen.push(step);
+    }
+    robot.advance_time(50_000_000);
+    assert_eq!(spokes(&mut robot), first, "a turn takes 800 ms");
+}
+
 #[test]
 fn a_page_control_turns_one_page_per_tap_toward_the_tapped_side() {
     let slot: Slot<usize> = Rc::default();
@@ -161,7 +193,7 @@ fn a_disclosure_group_shows_its_content_only_while_open() {
             expanded.get(),
             move |next| expanded.set(next),
             || {
-                cranpose_ui::widgets::Text(
+                Text(
                     "More information",
                     Modifier::empty(),
                     liquid_typography().body,
@@ -176,6 +208,87 @@ fn a_disclosure_group_shows_its_content_only_while_open() {
     tap_node(&mut robot, "Details");
     robot.wait_for_motion();
     assert!(!robot.find_by_text("More information").exists());
+}
+
+// The top of the text `label`, read without running a frame.
+fn top_of(robot: &mut Robot, label: &str) -> f32 {
+    boxes(robot, |node| {
+        let text = node.node_data.modifier_slices().text_content();
+        Vec::from_iter((text.as_deref() == Some(label)).then_some(node.rect.y))
+    })[0]
+}
+
+fn opacity(robot: &mut Robot, label: &str) -> Option<f32> {
+    layers_over(robot, label).map(|over| over.opacity)
+}
+
+// The share of its way that SwiftUI's spring of half a second has gone after
+// `seconds`.
+fn spring_share(seconds: f32) -> f32 {
+    let turn = std::f32::consts::TAU * seconds / 0.5;
+    1.0 - (1.0 + turn) * (-turn).exp()
+}
+
+#[test]
+fn a_disclosure_group_dims_under_a_finger_and_grows_over_its_content() {
+    let mut robot = robot(|| {
+        Column(Modifier::empty(), ColumnSpec::default(), || {
+            let expanded = rememberMutableStateOf(|| false);
+            LiquidDisclosureGroup(
+                Modifier::empty().width(300.0),
+                "Details",
+                expanded.get(),
+                move |next| expanded.set(next),
+                || {
+                    Text("More", Modifier::empty(), liquid_typography().body);
+                },
+            );
+            Text("Below", Modifier::empty(), liquid_typography().body);
+        });
+    });
+    let closed = top_of(&mut robot, "Below");
+    let place = middle(&mut robot, "Details");
+    let press = |robot: &mut Robot| {
+        robot.mouse_move(place.x, place.y);
+        robot.mouse_down();
+        robot.advance_time(FRAME_NANOS);
+        robot.advance_time(FRAME_NANOS);
+    };
+    press(&mut robot);
+    assert_eq!(opacity(&mut robot, "Details"), Some(0.2));
+    robot.mouse_up();
+    let mut opening = Vec::new();
+    for _ in 0..12 {
+        robot.advance_time(FRAME_NANOS);
+        opening.push((top_of(&mut robot, "Below"), opacity(&mut robot, "Details")));
+    }
+    assert_eq!(
+        opacity(&mut robot, "More"),
+        Some(1.0),
+        "the content does not fade in"
+    );
+    robot.wait_for_motion();
+    let open = top_of(&mut robot, "Below");
+    for (index, (y, alpha)) in opening.into_iter().enumerate() {
+        let share = (y - closed) / (open - closed);
+        let expected = spring_share(index as f32 / 60.0);
+        assert!((share - expected).abs() < 0.09, "frame {index}: {share}");
+        let alpha = (alpha.expect("the label shows") - 0.2) / 0.8;
+        assert!((alpha - expected).abs() < 0.09, "frame {index}: {alpha}");
+    }
+
+    press(&mut robot);
+    robot.mouse_up();
+    robot.advance_time(FRAME_NANOS);
+    robot.advance_time(FRAME_NANOS);
+    assert!(
+        top_of(&mut robot, "Below") > closed + 1.0,
+        "the group shrinks on its spring"
+    );
+    assert!(
+        matches!(opacity(&mut robot, "More"), None | Some(0.0)),
+        "closing hides the content at once"
+    );
 }
 
 #[test]
