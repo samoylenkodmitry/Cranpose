@@ -31,6 +31,7 @@ mod function;
 mod generate;
 mod line;
 mod partial;
+mod reads;
 mod rust_source;
 mod simplify;
 mod template_code;

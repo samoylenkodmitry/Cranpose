@@ -139,7 +139,8 @@ pub fn generate(
     mark_constants(&mut module).map_err(|error| format!("{entry_point}: {error}"))?;
     let written = crate::written::write(&module, &info, entry_point, naga_stage)?;
     let simplified = crate::simplify::run(&written.glsl);
-    let read = crate::unread::run(&crate::fixed::run(&simplified), &mut directives);
+    let settled = crate::fixed::run(&crate::reads::run(&simplified));
+    let read = crate::unread::run(&settled, &mut directives);
     Ok(Generated {
         glsl: finish(&read, &directives, &macros)?,
         macros: macros

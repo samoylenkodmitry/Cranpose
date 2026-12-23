@@ -66,3 +66,18 @@ pub(crate) fn writes(line: &str, locals: &BTreeSet<&str>, writers: &BTreeMap<&st
         || line.names().any(|name| writers.get(name) == Some(&true))
         || line.stored().is_some_and(|name| !locals.contains(name))
 }
+
+// The variables that some function stores to and that are none of its locals.
+pub(crate) fn written_globals<'t>(
+    lines: &[&'t str],
+    functions: &[Function<'t>],
+) -> BTreeSet<&'t str> {
+    let mut written = BTreeSet::new();
+    for function in functions {
+        let body = &lines[function.start + 1..function.end];
+        let locals = locals(body);
+        let stored = body.iter().filter_map(|line| Line::of(line).stored());
+        written.extend(stored.filter(|name| !locals.contains(name)));
+    }
+    written
+}
