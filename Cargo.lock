@@ -1797,6 +1797,7 @@ name = "cranpose-testing"
 version = "0.32.0"
 dependencies = [
  "cranpose",
+ "cranpose-animation",
  "cranpose-app-shell",
  "cranpose-core",
  "cranpose-coroflow",
