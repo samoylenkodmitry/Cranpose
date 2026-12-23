@@ -12,7 +12,7 @@ mod spawn_failure;
 mod worker_pool;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-pub use compile_hold::CompileHoldGuard;
+pub use compile_hold::{CompileHoldGuard, CompileHoldPoint};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use landing::Landing;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]

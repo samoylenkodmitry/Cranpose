@@ -65,6 +65,7 @@ mod glyph_outline_bounds;
 mod gpu_fence_uploads;
 mod gpu_memory_budget;
 mod gradient_blur_reference;
+mod held_compiler_threads;
 mod held_images;
 mod held_shapes;
 #[cfg(all(target_os = "linux", feature = "backend-gles"))]

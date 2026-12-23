@@ -20,8 +20,8 @@ use crate::{
     support::{self, glass_page::GlassFolds},
 };
 
-const WIDTH: u32 = 340;
-const HEIGHT: u32 = 280;
+pub(crate) const WIDTH: u32 = 340;
+pub(crate) const HEIGHT: u32 = 280;
 
 fn sampled_app_shader_variant(tag: usize) -> RuntimeShader {
     let green = 0.65 + (tag % 6) as f32 * 0.05;
@@ -171,7 +171,7 @@ fn multi_pipeline_scene() -> LayerNode {
     support::page_graph(WIDTH, HEIGHT, children)
 }
 
-fn six_shader_scene() -> LayerNode {
+pub(crate) fn six_shader_scene(first_tag: usize) -> LayerNode {
     let mut children = support::striped_page(WIDTH, HEIGHT);
     for idx in 0..6 {
         let col = (idx % 3) as f32;
@@ -179,7 +179,7 @@ fn six_shader_scene() -> LayerNode {
         children.push(offscreen_effect_card(
             (12.0 + col * 106.0, 16.0 + row * 120.0),
             (92.0, 96.0),
-            RenderEffect::runtime_shader(sampled_app_shader_variant(10 + idx)),
+            RenderEffect::runtime_shader(sampled_app_shader_variant(first_tag + idx)),
             Color(0.25 + col * 0.2, 0.45 + row * 0.2, 0.75, 1.0),
             &format!("S{idx}"),
         ));
@@ -718,7 +718,7 @@ fn collect_swapchain_trace(
 #[test]
 fn atomic_swap_in_prevents_partial_intermediate_frames_across_multiple_shaders() {
     let _lock = support::gpu_test_lock();
-    let scene = six_shader_scene();
+    let scene = six_shader_scene(10);
     let ref_device = device_without_driver_cache("atomic-swap-ref");
     let mut ref_renderer = support::LockedRenderer::on_device(&ref_device);
     let expected = support::capture_graph(&mut ref_renderer, &scene, WIDTH, HEIGHT);

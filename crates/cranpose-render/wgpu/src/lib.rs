@@ -177,7 +177,7 @@ pub use {
     inline_present_runtime::InlinePresentRuntime,
     kept_pixels_restore::KeptRestoreExitGuard,
     pipeline_compiler::{
-        CompileHoldGuard, WorkerSpawnFailureGuard, background_compile_threads,
+        CompileHoldGuard, CompileHoldPoint, WorkerSpawnFailureGuard, background_compile_threads,
         background_compiles_in_flight,
     },
     present_thread::{FrameHold, HoldPoint},
