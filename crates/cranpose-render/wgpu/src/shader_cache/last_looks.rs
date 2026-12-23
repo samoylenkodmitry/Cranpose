@@ -2,143 +2,111 @@
 // program. Until that one lands the glass draws with the programs that it drew
 // last, so it keeps its look and only the new feature comes later.
 
-use std::mem::{Discriminant, discriminant};
+use std::mem::discriminant;
 
 use cranpose_core::NodeId;
-use cranpose_ui_graphics::{RenderEffect, RuntimeShader, SubstrateSpec};
+use cranpose_ui_graphics::{RenderEffect, RuntimeShader};
+use smallvec::SmallVec;
 
-use super::slot::PipelineKey;
+use super::{ShaderPipelineCache, slot::PipelineKey};
 
 // A phone's screen holds about ten glasses, a tall window a few times as many.
-// Past this many, the one drawn longest ago goes.
+// Past this many, a new one takes the place of the one that came first.
 const KEPT: usize = 128;
+
+// A program that this frame draws without, beside the one in its place.
+type InPlace = (PipelineKey, PipelineKey);
 
 #[derive(Default)]
 pub(super) struct LastLooks {
-    // Ordered by node.
-    drawn: Vec<DrawnEffect>,
-    frame: u64,
-    // Each program that this frame draws without, beside the one in its place.
-    programs: Vec<(PipelineKey, PipelineKey)>,
-}
-
-struct DrawnEffect {
-    node: NodeId,
-    frame: u64,
-    effect: RenderEffect,
+    drawn: Vec<(NodeId, RenderEffect)>,
+    next: usize,
+    programs: Vec<InPlace>,
 }
 
 impl LastLooks {
     pub(super) fn end_frame(&mut self) {
-        self.frame += 1;
         self.programs.clear();
     }
 
-    pub(super) fn note(&mut self, node: NodeId, effect: &RenderEffect) {
-        let frame = self.frame;
-        if let Some(drawn) = self.drawn_by(node) {
-            let drawn = &mut self.drawn[drawn];
-            drawn.frame = frame;
-            if !every_shader_pair(&drawn.effect, effect, &mut same_program) {
-                drawn.effect = effect.clone();
-            }
-            return;
-        }
-        if self.drawn.len() == KEPT {
-            let ages = self.drawn.iter().enumerate();
-            if let Some((oldest, _)) = ages.min_by_key(|(_, drawn)| drawn.frame) {
-                self.drawn.remove(oldest);
-            }
-        }
-        let place = self.drawn.partition_point(|drawn| drawn.node < node);
-        let effect = effect.clone();
-        let drawn = DrawnEffect {
-            node,
-            frame,
-            effect,
-        };
-        self.drawn.insert(place, drawn);
-    }
-
-    fn drawn_by(&self, node: NodeId) -> Option<usize> {
-        self.drawn
-            .binary_search_by_key(&node, |drawn| drawn.node)
-            .ok()
-    }
-
-    // Draws `effect` of `node` this frame with the programs that the node drew
-    // last. It takes all of them or none, so a lens of several passes never
-    // mixes two looks. A program that already stands in for another look of
-    // this frame gives none either.
-    pub(super) fn draw(
-        &mut self,
-        node: NodeId,
-        effect: &RenderEffect,
-        program: impl Fn(&RuntimeShader) -> PipelineKey,
-        ready: impl Fn(PipelineKey) -> bool,
-    ) -> bool {
-        let Some(drawn) = self.drawn_by(node).map(|drawn| &self.drawn[drawn]) else {
-            return false;
-        };
-        let before = self.programs.len();
-        let programs = &mut self.programs;
-        let draws = every_shader_pair(&drawn.effect, effect, &mut |drawn, shader| {
-            let (last, wanted) = (program(drawn), program(shader));
-            let taken = programs.iter().find(|(other, _)| *other == wanted);
-            let free = taken.is_none_or(|(_, other)| *other == last);
-            if last != wanted && taken.is_none() {
-                programs.push((wanted, last));
-            }
-            free && keeps_look(drawn, shader) && ready(last)
-        });
-        if !draws {
-            self.programs.truncate(before);
-        }
-        draws
+    fn place(&self, node: NodeId) -> Option<usize> {
+        self.drawn.iter().position(|(other, _)| *other == node)
     }
 
     // The program that draws in place of `wanted` this frame.
     pub(super) fn in_place_of(&self, wanted: PipelineKey) -> Option<PipelineKey> {
-        self.programs
-            .iter()
-            .find(|(other, _)| *other == wanted)
-            .map(|(_, last)| *last)
+        let mut programs = self.programs.iter();
+        let found = programs.find(|(other, _)| *other == wanted);
+        found.map(|(_, last)| *last)
     }
 }
 
-// Whether `drawn` and `effect` have one shape and `test` holds for the shaders
-// at each place of it.
-fn every_shader_pair(
-    drawn: &RenderEffect,
-    effect: &RenderEffect,
-    test: &mut dyn FnMut(&RuntimeShader, &RuntimeShader) -> bool,
-) -> bool {
-    match (drawn, effect) {
-        (RenderEffect::Shader { shader: drawn }, RenderEffect::Shader { shader }) => {
-            test(drawn, shader)
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "the last looks of the glasses in their file"
+)]
+impl ShaderPipelineCache {
+    // Notes that `node` draws `effect` with the effect's own programs.
+    pub(crate) fn note_drawn_by(&mut self, node: NodeId, effect: &RenderEffect) {
+        let looks = &mut self.last_looks;
+        let known = looks.place(node);
+        if known.is_some_and(|place| looks.drawn[place].1.same_program(effect)) {
+            return;
         }
-        (
-            RenderEffect::Chain {
-                first: drawn_first,
-                second: drawn_second,
-            },
-            RenderEffect::Chain { first, second },
-        ) => {
-            every_shader_pair(drawn_first, first, test)
-                && every_shader_pair(drawn_second, second, test)
+        let look = (node, effect.clone());
+        let place = known.unwrap_or_else(|| {
+            let place = looks.next;
+            looks.next = (place + 1) % KEPT;
+            place
+        });
+        match looks.drawn.get_mut(place) {
+            Some(drawn) => *drawn = look,
+            None => looks.drawn.push(look),
         }
-        (RenderEffect::Blur { .. }, RenderEffect::Blur { .. })
-        | (RenderEffect::Offset { .. }, RenderEffect::Offset { .. }) => true,
-        _ => false,
+    }
+
+    // Whether `effect` of `node` draws this frame with the programs that the
+    // node drew last, while its own compile. It takes all of them or none, so
+    // a lens of several passes never mixes two looks. A program that already
+    // stands in for another look of this frame gives none either.
+    pub(crate) fn draw_in_last_look(&mut self, node: NodeId, effect: &RenderEffect) -> bool {
+        let Some(place) = self.last_looks.place(node) else {
+            return false;
+        };
+        let (mut drawn, mut wanted) = (SmallVec::new(), SmallVec::new());
+        shaders(&self.last_looks.drawn[place].1, &mut drawn);
+        shaders(effect, &mut wanted);
+        if drawn.len() != wanted.len() {
+            return false;
+        }
+        let mut pairs = SmallVec::<[InPlace; 4]>::new();
+        for (drawn, shader) in drawn.iter().zip(&wanted) {
+            let (last, own) = (self.key(drawn), self.key(shader));
+            let mut taken = self.last_looks.programs.iter().chain(&pairs);
+            if !keeps_look(drawn, shader)
+                || !self.ready(last)
+                || taken.any(|(other, stand_in)| *other == own && *stand_in != last)
+            {
+                return false;
+            }
+            if last != own {
+                pairs.push((own, last));
+            }
+        }
+        self.last_looks.programs.extend(pairs);
+        true
     }
 }
 
-fn same_program(drawn: &RuntimeShader, shader: &RuntimeShader) -> bool {
-    drawn.source_hash() == shader.source_hash() && drawn.overrides_hash() == shader.overrides_hash()
-}
-
-fn kinds(shader: &RuntimeShader) -> impl Iterator<Item = Discriminant<SubstrateSpec>> {
-    shader.substrates().iter().map(discriminant)
+fn shaders<'a>(effect: &'a RenderEffect, found: &mut SmallVec<[&'a RuntimeShader; 4]>) {
+    match effect {
+        RenderEffect::Shader { shader } => found.push(shader),
+        RenderEffect::Chain { first, second } => {
+            shaders(first, found);
+            shaders(second, found);
+        }
+        RenderEffect::Blur { .. } | RenderEffect::Offset { .. } => {}
+    }
 }
 
 // A constant that only the drawn program fixes is a feature that the glass did
@@ -147,15 +115,13 @@ fn kinds(shader: &RuntimeShader) -> impl Iterator<Item = Discriminant<SubstrateS
 // each blurred copy of the backdrop by its place, so both read the same kinds.
 fn keeps_look(drawn: &RuntimeShader, shader: &RuntimeShader) -> bool {
     let wanted = shader.overrides();
-    let other = |name: &str| {
-        let index = wanted.binary_search_by(|(other, _)| (*other).cmp(name));
-        index.ok().and_then(|index| wanted.get(index))
-    };
+    let kinds = |shader: &RuntimeShader| shader.substrates().iter().map(discriminant);
     drawn.source_hash() == shader.source_hash()
         && drawn.specialization_exact()
         && shader.specialization_exact()
         && kinds(drawn).eq(kinds(shader))
         && drawn.overrides().iter().all(|(name, value)| {
-            other(name).is_none_or(|(_, wanted)| wanted.to_bits() == value.to_bits())
+            let place = wanted.binary_search_by(|(other, _)| (*other).cmp(name));
+            place.map_or(true, |place| wanted[place].1.to_bits() == value.to_bits())
         })
 }

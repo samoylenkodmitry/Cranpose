@@ -5,10 +5,8 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_core::NodeId;
 use cranpose_ui_graphics::{
-    FxHashMap, FxHashSet, PrecompiledShader, RenderEffect, RuntimeShader,
-    runtime_shader_source_hash,
+    FxHashMap, FxHashSet, PrecompiledShader, RuntimeShader, runtime_shader_source_hash,
 };
 pub(crate) use slot::PipelineCacheTarget;
 use slot::{PipelineFactory, ShaderSource, SharedRuntimeStore};
@@ -668,25 +666,6 @@ impl ShaderPipelineCache {
         }
         self.demand(shader, key);
         Some(self.pending_for(key))
-    }
-
-    /// Notes that `node` draws `effect` with the effect's own programs.
-    pub(crate) fn note_drawn_by(&mut self, node: NodeId, effect: &RenderEffect) {
-        self.last_looks.note(node, effect);
-    }
-
-    /// Whether `effect` of `node` draws this frame with the programs that the
-    /// node drew last, while its own compile.
-    pub(crate) fn draw_in_last_look(&mut self, node: NodeId, effect: &RenderEffect) -> bool {
-        let mut last_looks = std::mem::take(&mut self.last_looks);
-        let draws = last_looks.draw(
-            node,
-            effect,
-            |shader| self.key(shader),
-            |key| self.ready(key),
-        );
-        self.last_looks = last_looks;
-        draws
     }
 
     #[cfg(test)]
