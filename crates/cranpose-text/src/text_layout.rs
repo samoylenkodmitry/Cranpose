@@ -717,7 +717,17 @@ impl TextLayout {
     /// runs in different directions the caret has two places, and `direction`
     /// picks one.
     pub fn horizontal_position(&self, offset: usize, direction: CaretDirection) -> f32 {
-        let line_index = self.line_for_offset(offset);
+        self.position_on_line(self.line_for_offset(offset), offset, direction)
+    }
+
+    /// The x of a caret at `offset` on `line`, which holds `offset` or ends at
+    /// it: where a line wraps inside a word, its end and the start of the next
+    /// line are one offset.
+    pub fn horizontal_position_on_line(&self, line: usize, offset: usize) -> f32 {
+        self.position_on_line(line, offset, CaretDirection::Primary)
+    }
+
+    fn position_on_line(&self, line_index: usize, offset: usize, direction: CaretDirection) -> f32 {
         let line = self.body.line(line_index);
         let runs = self.body.line_runs(line_index);
         let after = runs
