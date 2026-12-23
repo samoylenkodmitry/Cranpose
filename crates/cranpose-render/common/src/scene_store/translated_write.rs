@@ -50,7 +50,6 @@ impl SceneStore {
         let children_changed = !before_own_draws.is_noted()
             && items.is_some_and(|items| !super::facts::same_children(self.items(id), items));
         let items_replaced = items.is_some_and(|items| self.replace_items(id, items));
-        let own_draws_changed = before_own_draws.changed(self.layer(id));
         let flags = self.tree[index].flags;
         let flags = if origin_sinks {
             flags.with(RecordFlags::ORIGIN_SINKS)
@@ -67,9 +66,9 @@ impl SceneStore {
         }
         if !(offset_changed
             || children_changed
-            || own_draws_changed
             || !same_handlers
-            || flags_written)
+            || flags_written
+            || before_own_draws.changed(self.layer(id)))
         {
             if items_replaced {
                 self.stale(index);

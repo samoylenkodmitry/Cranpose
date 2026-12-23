@@ -54,6 +54,13 @@ impl SceneStore {
         {
             return None;
         }
+        self.held_graphics_layer_id(index)
+    }
+
+    // Out of line: most records hold no graphics layer, and every walk asks
+    // each of them.
+    #[inline(never)]
+    fn held_graphics_layer_id(&self, index: usize) -> Option<GraphicsLayerId> {
         self.record_graphics_layers
             .get(&Self::record_map_key(index))
             .copied()
