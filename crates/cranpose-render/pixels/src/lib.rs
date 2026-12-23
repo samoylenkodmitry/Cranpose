@@ -11,6 +11,7 @@ mod rewrite;
 /// The retained scene and hit regions of the pixel renderer.
 pub mod scene;
 mod scene_item;
+mod shadow;
 mod shift;
 pub mod sprites;
 mod style;
