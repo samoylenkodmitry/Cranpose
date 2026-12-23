@@ -425,6 +425,7 @@ fn write_report(
     node.placement = SemanticsPlacement::of(state);
 }
 
+#[derive(Default)]
 struct ChildFrame {
     content_origin: Point,
     transform: Option<ProjectiveTransform>,
@@ -487,7 +488,9 @@ struct VisitContext {
 }
 
 // What a visit reads of a node while it borrows the tree. The node's
-// semantics come from closures of the app, which run after the borrow.
+// semantics come from closures of the app, which run after the borrow. The
+// read writes it in place: it is large, and each move of it copies it.
+#[derive(Default)]
 struct VisitedNode {
     // `None` for a node that keeps what it reported last.
     role: Option<SemanticsRole>,
@@ -556,19 +559,20 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
         ctx: &VisitContext,
         node: &mut SemanticsNode,
     ) -> Result<Option<ChildFrame>, NodeError> {
-        let read = match self.read_layout(ctx) {
+        let mut visited = VisitedNode::default();
+        let read = match self.read_layout(ctx, &mut visited) {
             Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
-                self.read_subcompose(ctx)
+                self.read_subcompose(ctx, &mut visited)
             }
             read => read,
         };
-        let visited = match read {
-            Ok(Some(visited)) => visited,
-            Ok(None) | Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
+        match read {
+            Ok(true) => {}
+            Ok(false) | Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => {
                 return Ok(None);
             }
             Err(err) => return Err(err),
-        };
+        }
         let sources = &visited.sources;
         let reach = match visited.reach {
             Some(known) => known,
@@ -596,13 +600,18 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
         Ok(Some(visited.child_frame))
     }
 
-    fn read_layout(&mut self, ctx: &VisitContext) -> Result<Option<VisitedNode>, NodeError> {
+    // Reads a layout node into `visited`. Answers whether the node is placed.
+    fn read_layout(
+        &mut self,
+        ctx: &VisitContext,
+        visited: &mut VisitedNode,
+    ) -> Result<bool, NodeError> {
         let fresh = self.walk == Walk::Fresh;
         let child_stack = &mut self.child_stack;
         self.tree.with_node::<LayoutNode, _>(ctx.node_id, |layout| {
             let state = layout.layout_state();
             if !state.is_placed() {
-                return None;
+                return false;
             }
             let reach = if fresh {
                 Some(SemanticsReach::default())
@@ -611,63 +620,54 @@ impl<'a, 'tree> SemanticsUpdate<'a, 'tree> {
             };
             layout.update_modifier_slices();
             let slices = layout.modifier_slices();
-            let (bounds, child_frame) =
+            (visited.bounds, visited.child_frame) =
                 transformed_semantics_frame(&state, ctx.origin, ctx.parent_transform, &slices);
             let keeps_report = !fresh
                 && ctx.same
                 && !layout.semantics_changed()
                 && reach.is_some_and(|reach| !reach.merges_live_state);
-            let (role, sources) = if keeps_report {
-                (None, SemanticsSources::default())
-            } else {
-                (
-                    Some(role_from_modifier_slices(&slices)),
-                    layout.semantics_sources(),
-                )
-            };
-            let has_live_layer = slices.has_live_graphics_layer();
+            if !keeps_report {
+                visited.role = Some(role_from_modifier_slices(&slices));
+                visited.sources = layout.semantics_sources();
+            }
+            visited.has_live_layer = slices.has_live_graphics_layer();
             if !fresh {
                 layout.clear_needs_semantics();
             }
             layout.children.extend_into(child_stack);
-            Some(VisitedNode {
-                role,
-                reach,
-                sources,
-                state,
-                bounds,
-                child_frame,
-                has_live_layer,
-            })
+            visited.reach = reach;
+            visited.state = state;
+            true
         })
     }
 
-    fn read_subcompose(&mut self, ctx: &VisitContext) -> Result<Option<VisitedNode>, NodeError> {
+    // As `read_layout`, for a subcompose node.
+    fn read_subcompose(
+        &mut self,
+        ctx: &VisitContext,
+        visited: &mut VisitedNode,
+    ) -> Result<bool, NodeError> {
         let fresh = self.walk == Walk::Fresh;
         let child_stack = &mut self.child_stack;
         self.tree
             .with_node::<SubcomposeLayoutNode, _>(ctx.node_id, |subcompose| {
                 let state = subcompose.layout_state();
                 if !state.is_placed() {
-                    return None;
+                    return false;
                 }
                 subcompose.update_modifier_slices();
                 let slices = subcompose.modifier_slices_snapshot();
-                let (bounds, child_frame) =
+                (visited.bounds, visited.child_frame) =
                     transformed_semantics_frame(&state, ctx.origin, ctx.parent_transform, &slices);
                 if !fresh {
                     subcompose.clear_needs_semantics();
                 }
                 subcompose.with_active_children(|children| child_stack.extend_from_slice(children));
-                Some(VisitedNode {
-                    role: Some(SemanticsRole::Subcompose),
-                    reach: Some(SUBCOMPOSE_REACH),
-                    sources: subcompose.semantics_sources(),
-                    state,
-                    bounds,
-                    child_frame,
-                    has_live_layer: false,
-                })
+                visited.role = Some(SemanticsRole::Subcompose);
+                visited.reach = Some(SUBCOMPOSE_REACH);
+                visited.sources = subcompose.semantics_sources();
+                visited.state = state;
+                true
             })
     }
 
