@@ -43,7 +43,7 @@ if [ "$(free_gb)" -lt "$MIN_FREE_GB" ]; then
     exit 0
 fi
 mkdir -p "$kept"
-"$SCRIPT_DIR/trim_ci_target.sh" "$kept" 3
+"$SCRIPT_DIR/trim_ci_target.sh" "$kept" 3 $((MAX_GB * 1024))
 # Only what cargo wrote lasts: a test, a script or a Python environment must
 # not find the files of an earlier run. cargo puts a lock into the directory of
 # a profile and a tag into each target, one of a script's own too. The tag of

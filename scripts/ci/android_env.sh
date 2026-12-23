@@ -29,8 +29,9 @@ fi
 target_dir="$cache_root/targets/$RUNNER_NAME"
 
 test -d "$sdk_root"
-# The target lasts between jobs; what no job built for three days goes.
-"$(dirname "${BASH_SOURCE[0]}")/trim_ci_target.sh" "$target_dir" 3
+# The target lasts between jobs. What no job built for three days goes, and so
+# does what takes it over 80 GB.
+"$(dirname "${BASH_SOURCE[0]}")/trim_ci_target.sh" "$target_dir" 3 $((80 * 1024))
 mkdir -p "$cache_root/sccache" "$target_dir"
 {
     echo "ANDROID_HOME=$sdk_root"
