@@ -97,11 +97,8 @@ pub use rotary_input::RotaryInputModifierNode;
 #[cfg(feature = "test-helpers")]
 pub use scroll::{last_fling_velocity, reset_last_fling_velocity};
 use semantics::SemanticsElement;
+pub(crate) use semantics::SemanticsRequesterElement;
 pub use semantics::{SemanticsRequester, collect_semantics_from_modifier};
-pub(crate) use semantics::{
-    SemanticsRequesterElement, collect_semantics_from_chain, collect_semantics_into,
-    collect_shared_semantics_into, semantics_reach_of_chain,
-};
 pub use slices::{
     ModifierNodeSlices, ModifierNodeSlicesDebugStats, ModifierSlicesRef, OuterLayerSlice,
     SliceTextRef, collect_modifier_slices, collect_slices_from_modifier,

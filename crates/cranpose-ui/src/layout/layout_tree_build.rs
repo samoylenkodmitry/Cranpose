@@ -1,10 +1,11 @@
 //! Builds the [`LayoutTree`] that a debugger, a robot or a test reads.
 
-use cranpose_core::{Applier, MemoryApplier, NodeError, NodeId};
+use cranpose_core::{Applier, ApplierHandle, MemoryApplier, NodeError, NodeId};
 use cranpose_ui_graphics::ProjectiveTransform;
 
 use super::{
     LayoutBox, LayoutTree, MeasuredNode,
+    borrowed_tree::BorrowedTree,
     layout_node_data::{apply_parent_transform, snapshot_node_data},
     live_layout_node::live_layout_node,
     placed_children::PlacedChildren,
@@ -20,13 +21,14 @@ use crate::{
 /// robot, and tests that need an owned [`LayoutTree`] without forcing every
 /// layout pass to allocate one.
 pub fn build_layout_tree_from_applier(
-    applier: &mut MemoryApplier,
+    applier: &ApplierHandle<MemoryApplier>,
     root: NodeId,
 ) -> Result<Option<LayoutTree>, NodeError> {
-    let origin = layout_tree_origin(live_layout_node(applier, root).map(|node| node.state()));
+    let tree = &mut BorrowedTree::of(applier);
+    let origin = layout_tree_origin(live_layout_node(tree, root).map(|node| node.state()));
     let mut child_stack = Vec::new();
     place_layout_box(
-        applier,
+        tree,
         root,
         origin,
         Some(ProjectiveTransform::identity()),
@@ -51,14 +53,14 @@ fn layout_tree_origin(root: Option<LayoutState>) -> Point {
 /// from there while its descendants push and pop above them, and pops them
 /// when done, so no node's child list is copied out of the applier.
 fn place_layout_box(
-    applier: &mut MemoryApplier,
+    tree: &mut BorrowedTree<'_>,
     node_id: NodeId,
     parent_content_origin: Point,
     parent_transform: Option<ProjectiveTransform>,
     child_stack: &mut Vec<NodeId>,
 ) -> Result<Option<LayoutBox>, NodeError> {
     let first_child = child_stack.len();
-    let Some(state) = live_layout_node(applier, node_id).map(|node| {
+    let Some(state) = live_layout_node(tree, node_id).map(|node| {
         let state = node.state();
         if state.is_placed() {
             node.extend_children(child_stack);
@@ -76,7 +78,7 @@ fn place_layout_box(
         y: parent_content_origin.y + state.position().y,
     };
     let (data, window_transform) =
-        snapshot_node_data(applier, node_id, top_left, state.size(), parent_transform)?;
+        snapshot_node_data(tree, node_id, top_left, state.size(), parent_transform)?;
     let origin = apply_parent_transform(
         top_left,
         data.modifier_slices.placement_offset(),
@@ -91,34 +93,30 @@ fn place_layout_box(
     let mut children = Vec::with_capacity(end - first_child);
     for index in first_child..end {
         let child_id = child_stack[index];
-        if crate::modifier::is_window_root(applier, child_id) {
+        if crate::modifier::is_window_root(tree, child_id) {
             continue;
         }
-        if let Some(child) = place_layout_box(
-            applier,
-            child_id,
-            child_origin,
-            window_transform,
-            child_stack,
-        )? {
+        if let Some(child) =
+            place_layout_box(tree, child_id, child_origin, window_transform, child_stack)?
+        {
             children.push(child);
         }
     }
     child_stack.truncate(first_child);
 
     Ok(Some(LayoutBox {
-        node_generation: applier.node_generation(node_id),
+        node_generation: tree.node_generation(node_id),
         ..LayoutBox::new(node_id, rect, state.content_offset(), data, children)
     }))
 }
 
 pub(super) fn build_layout_tree(
-    applier: &mut MemoryApplier,
+    tree: &mut BorrowedTree<'_>,
     node_id: NodeId,
     node: &MeasuredNode,
 ) -> Result<LayoutTree, NodeError> {
     fn place(
-        applier: &mut MemoryApplier,
+        tree: &mut BorrowedTree<'_>,
         node_id: NodeId,
         node: &MeasuredNode,
         origin: Point,
@@ -135,11 +133,11 @@ pub(super) fn build_layout_tree(
             height: node.size.height,
         };
         let (data, window_transform) =
-            snapshot_node_data(applier, node_id, top_left, node.size, parent_transform)?;
-        let placed = PlacedChildren::of(applier, node_id);
-        let mut children = Vec::with_capacity(placed.len(applier));
-        placed.visit(applier, |applier, child_id, offset, child| {
-            if crate::modifier::is_window_root(applier, child_id) {
+            snapshot_node_data(tree, node_id, top_left, node.size, parent_transform)?;
+        let placed = PlacedChildren::of(tree, node_id);
+        let mut children = Vec::with_capacity(placed.len(tree));
+        placed.visit(tree, |tree, child_id, offset, child| {
+            if crate::modifier::is_window_root(tree, child_id) {
                 return Ok(());
             }
             let child_origin = Point {
@@ -147,7 +145,7 @@ pub(super) fn build_layout_tree(
                 y: top_left.y + offset.y,
             };
             children.push(place(
-                applier,
+                tree,
                 child_id,
                 child,
                 child_origin,
@@ -156,13 +154,13 @@ pub(super) fn build_layout_tree(
             Ok(())
         })?;
         Ok(LayoutBox {
-            node_generation: applier.node_generation(node_id),
+            node_generation: tree.node_generation(node_id),
             ..LayoutBox::new(node_id, rect, node.content_offset, data, children)
         })
     }
 
     Ok(LayoutTree::new(place(
-        applier,
+        tree,
         node_id,
         node,
         Point { x: 0.0, y: 0.0 },

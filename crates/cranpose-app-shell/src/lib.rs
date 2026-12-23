@@ -34,8 +34,8 @@ use std::{
 };
 
 use cranpose_core::{
-    Applier, Composition, MemoryApplier, NodeError, NodeId, collections::map::HashSet,
-    enter_event_handler_scope, location_key, run_in_mutable_snapshot,
+    Applier, ApplierHandle, Composition, MemoryApplier, NodeError, NodeId,
+    collections::map::HashSet, enter_event_handler_scope, location_key, run_in_mutable_snapshot,
 };
 #[cfg(any(test, feature = "test-support"))]
 use cranpose_core::{

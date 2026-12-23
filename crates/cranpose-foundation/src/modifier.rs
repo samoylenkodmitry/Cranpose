@@ -21,6 +21,7 @@ mod node_state;
 mod scroll_axis_range;
 mod semantics_configuration;
 mod semantics_node;
+mod semantics_sources;
 
 pub use any_element::*;
 pub use chain::*;
@@ -31,6 +32,7 @@ pub use node_state::NodeState;
 pub use scroll_axis_range::ScrollAxisRange;
 pub use semantics_configuration::{SemanticsConfiguration, SemanticsSpec};
 pub use semantics_node::{SemanticsNode, SemanticsReach};
+pub use semantics_sources::SemanticsSources;
 
 /// Identifies which part of the rendering pipeline should be invalidated
 /// after a modifier node changes state.

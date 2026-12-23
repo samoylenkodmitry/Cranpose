@@ -862,7 +862,7 @@ fn pointer_input_scope_size_is_filled_by_the_layout_pass() {
         let applier = composition.applier_handle();
         applier.borrow().set_runtime_handle(handle);
         crate::measure_layout(&applier, root, size).expect("layout measurement");
-        crate::build_layout_tree_from_applier(&mut applier.borrow(), root)
+        crate::build_layout_tree_from_applier(&applier, root)
             .expect("layout tree build")
             .expect("layout tree present");
         applier.borrow().clear_runtime_handle();

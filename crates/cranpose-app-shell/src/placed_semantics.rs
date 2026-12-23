@@ -185,11 +185,10 @@ pub fn placed_semantics_from_applier(
 ) -> Result<Option<PlacedSemanticsNode>, NodeError> {
     applier.compute_layout(root, size)?;
 
-    let mut applier = applier.borrow();
-    let Some(layout) = build_layout_tree_from_applier(&mut applier, root)? else {
+    let Some(layout) = build_layout_tree_from_applier(applier, root)? else {
         return Ok(None);
     };
-    let Some(semantics) = build_semantics_tree_from_applier(&mut applier, root)? else {
+    let Some(semantics) = build_semantics_tree_from_applier(applier, root)? else {
         return Ok(None);
     };
 
@@ -197,7 +196,7 @@ pub fn placed_semantics_from_applier(
     index_layout_bounds(layout.root(), &mut layout_bounds);
 
     let mut touch_bounds = HashMap::default();
-    if let Some(store) = build_from_applier(&mut applier, root) {
+    if let Some(store) = build_from_applier(&mut applier.borrow(), root) {
         let mut sink = TouchBoundsSink {
             bounds: &mut touch_bounds,
         };

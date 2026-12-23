@@ -5,9 +5,11 @@ use std::{
 
 use cranpose_core::{ApplierHandle, MemoryApplier, NodeId, SlotId};
 use cranpose_ui::{
-    Box, BoxSpec, LayoutEngine, MeasureLayoutOptions, Modifier, Placement, Size, SubcomposeLayout,
-    SubcomposeLayoutScope, SubcomposeMeasureScope, measure_layout_with_options,
-    run_test_composition,
+    Box, BoxSpec, LayoutEngine, LayoutNode, MeasureLayoutOptions, Modifier, Placement, Size,
+    SubcomposeLayout, SubcomposeLayoutScope, SubcomposeMeasureScope,
+    build_layout_tree_from_applier, build_semantics_tree_from_applier,
+    layout::can_skip_scroll_reveal_from_applier, measure_layout_with_options, run_test_composition,
+    top_modal_from_applier, update_semantics_tree_from_applier,
 };
 
 const VIEWPORT: Size = Size {
@@ -119,4 +121,39 @@ fn a_layout_pass_runs_recorders_while_nothing_borrows_the_tree() {
     assert_recorders_find_the_tree_free("compute_layout", EVERY_RECORDER, |tree, root, _| {
         tree.compute_layout(root, VIEWPORT).expect("layout");
     });
+}
+
+#[test]
+fn a_walk_of_the_placed_nodes_runs_recorders_while_nothing_borrows_the_tree() {
+    assert_recorders_find_the_tree_free("layout tree", EVERY_RECORDER, |tree, root, _| {
+        build_layout_tree_from_applier(tree, root).expect("layout tree");
+    });
+    assert_recorders_find_the_tree_free("semantics tree", EVERY_RECORDER, |tree, root, _| {
+        build_semantics_tree_from_applier(tree, root).expect("semantics tree");
+    });
+    assert_recorders_find_the_tree_free(
+        "kept semantics tree",
+        EVERY_RECORDER,
+        |tree, root, inner| {
+            let mut kept = None;
+            update_semantics_tree_from_applier(tree, root, &mut kept).expect("the first tree");
+            tree.borrow()
+                .with_node::<LayoutNode, _>(inner, |node| node.mark_needs_semantics())
+                .expect("the slot's content");
+            update_semantics_tree_from_applier(tree, root, &mut kept).expect("an update");
+        },
+    );
+    assert_recorders_find_the_tree_free("top modal", EVERY_RECORDER, |tree, root, _| {
+        assert_eq!(top_modal_from_applier(tree, root), Ok(None));
+    });
+    assert_recorders_find_the_tree_free(
+        "scroll reveal",
+        &["box", "subcompose"],
+        |tree, root, inner| {
+            assert_eq!(
+                can_skip_scroll_reveal_from_applier(tree, root, inner),
+                Ok(true)
+            );
+        },
+    );
 }

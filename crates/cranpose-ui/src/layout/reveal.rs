@@ -1,6 +1,6 @@
-use cranpose_core::{MemoryApplier, NodeError, NodeId};
+use cranpose_core::{ApplierHandle, MemoryApplier, NodeError, NodeId};
 
-use super::live_layout_node::live_layout_node;
+use super::{borrowed_tree::BorrowedTree, live_layout_node::live_layout_node};
 
 /// Proves that revealing `target` cannot scroll any ancestor in `root`'s surface.
 ///
@@ -10,27 +10,30 @@ use super::live_layout_node::live_layout_node;
 /// scroll actions return `false`; callers must use their usual reveal handling.
 /// Modal eligibility and geometry are left to that handling.
 pub fn can_skip_scroll_reveal_from_applier(
-    applier: &mut MemoryApplier,
+    applier: &ApplierHandle<MemoryApplier>,
     root: NodeId,
     target: NodeId,
 ) -> Result<bool, NodeError> {
+    let mut tree = BorrowedTree::of(applier);
     let mut current = target;
     let mut child = None;
-    for _ in 0..applier.capacity() {
-        let Some((parent, accepted)) = live_layout_node(applier, current).map(|node| {
-            let accepted = node.state().is_placed()
+    for _ in 0..tree.capacity() {
+        let Some(node) = live_layout_node(&tree, current).filter(|node| {
+            node.state().is_placed()
                 && (current == root || !node.is_window_root())
                 && child.is_none_or(|child| node.contains_child(child))
-                && (child.is_none()
-                    || !node
-                        .semantics()
-                        .is_some_and(|config| config.scroll_by.is_some()));
-            (node.parent(), accepted)
         }) else {
             return Ok(false);
         };
-        if !accepted {
-            return Ok(false);
+        let parent = node.parent();
+        if child.is_some() {
+            let sources = node.semantics_sources();
+            if tree
+                .report(&sources)
+                .is_some_and(|config| config.scroll_by.is_some())
+            {
+                return Ok(false);
+            }
         }
         if current == root {
             return Ok(true);
@@ -38,7 +41,7 @@ pub fn can_skip_scroll_reveal_from_applier(
         let Some(parent) = parent else {
             return Ok(false);
         };
-        let parent = match applier.get_ref(parent) {
+        let parent = match tree.get_ref(parent) {
             Ok(node) if node.is_virtual() => node.parent(),
             Ok(_) => Some(parent),
             Err(NodeError::Missing { .. }) => None,
