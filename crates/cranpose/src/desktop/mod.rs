@@ -9,6 +9,7 @@ pub(crate) mod bundled_assets;
 #[cfg(feature = "screen-capture-desktop")]
 pub(crate) mod capture_files;
 pub(crate) mod cursor;
+mod display_mode;
 pub(crate) mod event_loop;
 mod event_loop_builder;
 mod frame_wake;

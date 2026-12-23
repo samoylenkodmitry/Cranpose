@@ -6,6 +6,8 @@ use std::sync::Arc;
 use cranpose_services::{Screen, ScreenId, Screens};
 use winit::{monitor::MonitorHandle, window::Window};
 
+use super::display_mode::DisplayMode;
+
 struct DesktopScreens {
     window: Arc<dyn Window>,
 }
@@ -31,7 +33,7 @@ pub(super) fn screen(monitor: &MonitorHandle) -> Option<Screen> {
     if scale <= 0.0 {
         return None;
     }
-    let size = monitor.current_video_mode()?.size();
+    let size = DisplayMode::of(monitor)?.size;
     Some(Screen {
         id: ScreenId::new(monitor.native_id()),
         x: position.x as f32 / scale,

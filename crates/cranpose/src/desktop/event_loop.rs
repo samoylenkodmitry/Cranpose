@@ -4284,8 +4284,8 @@ fn system_theme_from_winit(theme: winit::window::Theme) -> cranpose_services::Sy
 fn monitor_refresh_interval(window: &Arc<dyn Window>) -> Duration {
     window
         .current_monitor()
-        .and_then(|monitor| monitor.current_video_mode())
-        .and_then(|mode| mode.refresh_rate_millihertz())
+        .and_then(|monitor| super::display_mode::DisplayMode::of(&monitor))
+        .and_then(|mode| mode.refresh_rate_millihertz)
         .map_or_else(default_vsync_interval, |millihertz| {
             let nanos = 1_000_000_000_000u64 / u64::from(millihertz.get());
             Duration::from_nanos(nanos)
