@@ -386,6 +386,24 @@ impl Renderer for WgpuRenderer {
     }
 
     #[cfg(target_arch = "wasm32")]
+    fn end_unchanged_frame(&mut self) {
+        use crate::frame_packet::SceneMotion;
+
+        let scene_motion = if std::mem::take(&mut self.frontend.pointer_held) {
+            SceneMotion::Held
+        } else {
+            SceneMotion::Moving
+        };
+        let PresentBackend::Sync(sync) = &mut self.backend else {
+            return;
+        };
+        let renderer = &sync.renderer;
+        let compiler = &renderer.pipelines.compiler;
+        compiler.end_frame(scene_motion, &renderer.device);
+        compiler.watch_paced_landing_unsubmitted(&renderer.device, &renderer.queue);
+    }
+
+    #[cfg(target_arch = "wasm32")]
     fn build_while_idle(&mut self) -> bool {
         self.settle_ready_pending();
         let PresentBackend::Sync(sync) = &mut self.backend else {

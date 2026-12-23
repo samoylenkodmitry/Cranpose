@@ -1,56 +1,88 @@
 #!/usr/bin/env node
 // Opens the page of crates/cranpose/tests/effects-web on WebGL. The page has no
 // shader of its own, so the module must hold no WGSL compiler, and each runtime
-// shader of the framework must build from its GLSL without an error.
+// shader of the framework must build from its GLSL without an error. An app that
+// asks for frames and changes nothing in them must get the pipelines it draws
+// with too, and an app at rest must ask for no frame.
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
 
 const [url, output] = process.argv.slice(2);
 assert.ok(url && output, "pass the URL of the effects page and an output directory");
 
-// The runtime shaders, and the fixed ones that take pipeline constants. The page
-// lists them on WebGL alone. It also draws a mesh, a turned layer and an offset:
-// their shaders take no constants, so only an error tells of them.
-const SHADERS = [
+// The shaders that the page draws at rest: the runtime ones, and the fixed ones
+// that take pipeline constants. The page lists them on WebGL alone. It also draws
+// a mesh, a turned layer and an offset: their shaders take no constants, so only
+// an error tells of them.
+const DRAWN = [
     "LIQUID_GLASS", "GRADIENT_BLUR", "GRADIENT_CUT_MASK", "ROUNDED_ALPHA_MASK", "GRADIENT_FADE_DST_OUT",
-    "LIQUID_VIBRANCY", "LIQUID_TAB_LIGHTING", "LIQUID_CONTROL_CONTENT", "LIQUID_FLOATING_LIGHTING",
     "GPU_TEXT_BRUSH_EFFECT", "SHAPE", "BLUR",
+];
+// The shaders of a control in motion. The page builds them ahead while it rests.
+const WARMED_UP = [
+    "LIQUID_VIBRANCY", "LIQUID_TAB_LIGHTING", "LIQUID_CONTROL_CONTENT", "LIQUID_FLOATING_LIGHTING",
 ];
 // A message of the WGSL parser.
 const COMPILER = "no definition in scope for identifier";
+const PAGE_SETUP = `
+    Object.defineProperty(Navigator.prototype, "gpu", { get() { return undefined; } });
+    window.framesAsked = 0;
+    const ask = window.requestAnimationFrame;
+    window.requestAnimationFrame = callback => { framesAsked++; return ask.call(window, callback); };
+`;
+const wait = milliseconds => new Promise(done => setTimeout(done, milliseconds));
 
-const { cdp, close } = await launchChrome(["--window-size=400,800", ...GPU_FLAGS], output);
-const built = new Set();
-const read = async () => {
-    for (const line of (await cdp.evaluate("effects.built_stages()")).split("\n")) built.add(line.split("|")[2]);
-    return SHADERS.filter(name => !built.has(name));
-};
-try {
-    const source = "Object.defineProperty(Navigator.prototype, 'gpu', { get() { return undefined; } });";
-    await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source });
-    await cdp.send("Page.navigate", { url: new URL("index.html", url).href });
-    await cdp.until("window.effects !== undefined");
-    const holdsCompiler = await cdp.evaluate(`(async () => {
-        const wasm = await (await fetch('pkg/cranpose_effects_web_bg.wasm')).arrayBuffer();
-        return new TextDecoder('latin1').decode(wasm).includes(${JSON.stringify(COMPILER)});
-    })()`);
-    assert.equal(holdsCompiler, false, "the page of the framework's effects links the WGSL compiler");
-    let missing = await read();
-    for (let wait = 0; wait < 200 && missing.length > 0; wait++) {
-        await new Promise(done => setTimeout(done, 200));
-        missing = await read();
+// How many frames the page asks for in a second once it built all it waits for.
+async function framesAtRest(cdp) {
+    let asked;
+    for (let second = 0; second < 10 && asked !== 0; second++) {
+        const before = await cdp.evaluate("framesAsked");
+        await wait(1000);
+        asked = await cdp.evaluate("framesAsked") - before;
     }
-    const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
-    writeFileSync(join(output, "effects.png"), Buffer.from(data, "base64"));
-    writeFileSync(join(output, "report.json"), JSON.stringify({ built: [...built], console: cdp.logs }, null, 2));
-    assert.deepEqual(cdp.logs.filter(line => /error|panicked|exception|fell back/i.test(line)), []);
-    assert.deepEqual(missing, [], "the page did not build these shaders");
-    console.log(`ok   (web-effects) WebGL built ${SHADERS.length} shaders of the framework without a WGSL compiler`);
-} catch (error) {
-    console.error(cdp.logs.join("\n").slice(0, 4000));
-    throw error;
-} finally {
-    await close();
+    return asked;
 }
+
+// Opens the page at `address`, waits until it built `shaders`, then runs `atEnd`.
+async function check(address, folder, shaders, atEnd = async () => {}) {
+    mkdirSync(folder, { recursive: true });
+    const { cdp, close } = await launchChrome(["--window-size=400,800", ...GPU_FLAGS], folder);
+    const built = new Set();
+    const read = async () => {
+        for (const line of (await cdp.evaluate("effects.built_stages()")).split("\n")) built.add(line.split("|")[2]);
+        return shaders.filter(name => !built.has(name));
+    };
+    try {
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_SETUP });
+        await cdp.send("Page.navigate", { url: new URL(address, url).href });
+        await cdp.until("window.effects !== undefined");
+        const holdsCompiler = await cdp.evaluate(`(async () => {
+            const wasm = await (await fetch('pkg/cranpose_effects_web_bg.wasm')).arrayBuffer();
+            return new TextDecoder('latin1').decode(wasm).includes(${JSON.stringify(COMPILER)});
+        })()`);
+        assert.equal(holdsCompiler, false, "the page of the framework's effects links the WGSL compiler");
+        let missing = await read();
+        for (let tries = 0; tries < 200 && missing.length > 0; tries++) {
+            await wait(200);
+            missing = await read();
+        }
+        const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(folder, "effects.png"), Buffer.from(data, "base64"));
+        writeFileSync(join(folder, "report.json"), JSON.stringify({ built: [...built], console: cdp.logs }, null, 2));
+        assert.deepEqual(cdp.logs.filter(line => /error|panicked|exception|fell back/i.test(line)), []);
+        assert.deepEqual(missing, [], `${address} did not build these shaders`);
+        await atEnd(cdp);
+    } catch (error) {
+        console.error(cdp.logs.join("\n").slice(0, 4000));
+        throw error;
+    } finally {
+        await close();
+    }
+}
+
+await check("index.html", output, [...DRAWN, ...WARMED_UP], async cdp =>
+    assert.equal(await framesAtRest(cdp), 0, "the page at rest asks for frames"));
+await check("index.html?frame-loop", join(output, "frame-loop"), DRAWN);
+console.log(`ok   (web-effects) WebGL built ${DRAWN.length + WARMED_UP.length} shaders of the framework without a WGSL compiler`);

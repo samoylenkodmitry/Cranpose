@@ -1006,8 +1006,7 @@ where
             let result = self.process_frame_in_context(composed);
             stages.reached();
             log_update_stage_telemetry(&stages, outcome);
-            self.end_update(result, frame_time);
-            result
+            self.end_update(result, frame_time)
         })
     }
 

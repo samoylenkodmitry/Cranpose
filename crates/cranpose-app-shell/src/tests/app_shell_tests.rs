@@ -892,6 +892,42 @@ fn renderer_warmup_waits_until_no_animation_frame_is_pending() {
 }
 
 #[test]
+fn a_frame_loop_that_changes_nothing_presents_a_renderer_warmup() {
+    let _guard = test_guard();
+    let needs_warmup = Rc::new(Cell::new(false));
+    let mut shell = AppShell::new(
+        WarmupRenderer {
+            scene: TestScene,
+            needs_warmup: Rc::clone(&needs_warmup),
+        },
+        location_key(file!(), line!(), column!()),
+        || {
+            cranpose_core::LaunchedEffect((), async move |scope| {
+                while scope.is_active() {
+                    scope.with_frame_nanos(|_| {}).await;
+                }
+            });
+        },
+    );
+    shell.update();
+    shell.update();
+    assert!(!shell.update().visual_changed, "the loop changes nothing");
+
+    needs_warmup.set(true);
+    assert!(
+        shell.update().visual_changed,
+        "the frame that the loop asked for shows what the renderer has warmed up"
+    );
+    assert!(
+        !shell.update_without_frame().visual_changed,
+        "an update between two frames presents no warm-up"
+    );
+
+    needs_warmup.set(false);
+    assert!(!shell.update().visual_changed);
+}
+
+#[test]
 fn idle_ui_task_wakes_for_an_update_without_scheduling_a_frame() {
     let _guard = test_guard();
     let mut shell = AppShell::new(

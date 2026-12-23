@@ -5,6 +5,8 @@ use std::{
 
 use cranpose_app_shell::{AppShell, FrameUpdateResult};
 #[cfg(feature = "renderer-wgpu")]
+use cranpose_render_common::Renderer;
+#[cfg(feature = "renderer-wgpu")]
 use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use web_sys::HtmlCanvasElement;
@@ -24,11 +26,13 @@ use super::{
 };
 #[cfg(feature = "renderer-wgpu")]
 use super::{
-    canvas_presenter::{CanvasPresenter, CanvasPresenterArgs},
+    canvas_presenter::{CanvasPresenter, CanvasPresenterArgs, WebPresentResult},
     device_loss::{Recovery, WebDeviceLoss},
     wgpu_host::{self, WgpuStart},
 };
 use crate::app_launcher::AppSettings;
+#[cfg(feature = "renderer-wgpu")]
+use crate::wgpu_surface::PresentStep;
 
 pub(super) struct CanvasMetrics {
     pub(super) css: (u32, u32),
@@ -115,20 +119,24 @@ impl WebPresenter {
                 device_loss,
                 recovery,
             } => {
-                let presents = presenter.presents(app, update_result);
+                let step = presenter.present_step(app, update_result);
                 device_loss.recover(recovery);
-                if presents && !device_loss.paused() {
-                    match presenter.present(app, frame_started_at) {
-                        super::canvas_presenter::WebPresentResult::Visible => {
+                if device_loss.paused() {
+                    return WebFramePresent::NotVisible;
+                }
+                match step {
+                    Some(PresentStep::Present) => match presenter.present(app, frame_started_at) {
+                        WebPresentResult::Visible => {
                             device_loss.presented();
                             return WebFramePresent::Visible;
                         }
-                        super::canvas_presenter::WebPresentResult::Hidden => {
-                            device_loss.presented();
-                            return WebFramePresent::NotVisible;
-                        }
-                        super::canvas_presenter::WebPresentResult::NotPresented => {}
+                        WebPresentResult::Hidden => device_loss.presented(),
+                        WebPresentResult::NotPresented => {}
+                    },
+                    Some(PresentStep::Shown | PresentStep::Unasked) => {
+                        app.borrow_mut().renderer().end_unchanged_frame();
                     }
+                    None => {}
                 }
                 WebFramePresent::NotVisible
             }

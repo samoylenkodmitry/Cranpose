@@ -940,11 +940,33 @@ where
         primary.focus_check_due = dpad;
     }
 
+    // An armed frame callback puts a renderer's warm-up off to the frame that
+    // it asked for (`renderer_warmup_due`). In that frame a surface that
+    // changed nothing still presents for the warm-up. An app whose frame loop
+    // changes nothing would show its stand-ins for good otherwise.
+    fn present_awaited_warmups(&mut self, result: &mut FrameUpdateResult) {
+        for surface in &mut self.surfaces {
+            if !surface.last_update.visual_changed
+                && surface.renderer.needs_frame_warmup()
+                && self.app.composition.runtime().has_frame_callbacks()
+            {
+                surface.last_update.visual_changed = true;
+                surface.frame_owed = true;
+                result.visual_changed = true;
+            }
+        }
+    }
+
     // Ends the update at `frame_time` that made `result`: the surfaces are
     // clean, the recycle pools keep what recent frames asked for, after a
     // layout the primary window keeps a focused target when it is set to,
-    // and the rest before a trim starts or ends.
-    pub(crate) fn end_update(&mut self, result: FrameUpdateResult, frame_time: Option<u64>) {
+    // and the rest before a trim starts or ends. Returns what the update
+    // changed, with the warm-ups that its frame presents.
+    pub(crate) fn end_update(
+        &mut self,
+        mut result: FrameUpdateResult,
+        frame_time: Option<u64>,
+    ) -> FrameUpdateResult {
         for surface in &mut self.surfaces {
             surface.is_dirty = false;
         }
@@ -963,6 +985,10 @@ where
             result
         };
         self.trim_at_rest(trim_result, frame_time);
+        if frame_time.is_some() {
+            self.present_awaited_warmups(&mut result);
+        }
+        result
     }
 
     pub(crate) fn rest_or_overlay_due(&self) -> bool {
