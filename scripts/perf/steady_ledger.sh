@@ -30,6 +30,11 @@
 #   --host H                             with --ab or --base: build and run
 #                                        on host H over ssh (valgrind runs
 #                                        on Linux)
+#   --rows "ROW ROW..."                  with --ab: measure the head in these
+#                                        rows alone and build only their
+#                                        binaries, for a diff that reaches no
+#                                        other row; the output names the rows
+#                                        left out. The base keeps all rows
 #   --size SCRIPT                        with --ab, also run SCRIPT BASE HEAD
 #                                        here (a code size A/B) and print it
 #   --dir DIR                            builds and runs (default:
@@ -37,6 +42,16 @@
 #                                        path on H, default steady-ledger)
 #   steady_ledger.sh --compare ROWS BUDGET GROUPS
 #                                        compare a rows file with a budget
+#
+# The parts of an A/B whose sides are built on machines of their own
+# (.github/workflows/ledger-ab.yml, which ledger_ab.sh starts); --rows holds
+# for both sides:
+#
+#   steady_ledger.sh --build-one SIDE TAR
+#                                        build the tree of TAR as SIDE, `base`
+#                                        or `head`: DIR/bin/SIDE-*
+#   steady_ledger.sh --ab-built          measure both sides of DIR/bin here and
+#                                        print the difference a row
 #
 # Every fat LTO build takes ~/hotpath/fatlto.lock, one at a time a host. A base
 # is measured under a lock of its own, once: a second A/B from it waits for the
@@ -190,6 +205,9 @@ job() {
     if [ -n "${STEADY_LEDGER_HEAP_SHIFT:-}" ]; then
         clean+=("SHIFT=$STEADY_LEDGER_HEAP_SHIFT" "LD_PRELOAD=$SHARED/heap_shift.so")
     fi
+    # Mesa's software driver, all that a machine without a GPU has, would spend
+    # the run on pixels that no row counts. With this it leaves them out.
+    [ -z "${LP_NO_RAST:-}" ] || clean+=("LP_NO_RAST=$LP_NO_RAST")
     case $kind in
     fb-instr)
         "${clean[@]}" SCREEN=dashboard PIXELS=rgb565 FRAMES="$COUNTED_FRAMES" "${callgrind[@]}" \
@@ -240,6 +258,30 @@ fixed_path() {
     echo "$exe/$name"
 }
 
+# Whether --rows, when given, names ROW.
+wanted() {
+    [ -z "$rows" ] || [[ " $rows " == *" $1 "* ]]
+}
+
+# The names of all rows, a line each.
+all_rows() {
+    printf '%s\n' "${LAYOUTS[@]%% *}" dashboard
+}
+
+# Whether a wanted row runs the binary BIN.
+needed() {
+    local layout row bin
+    if [ "$1" = framebuffer_frame ]; then
+        wanted dashboard
+        return
+    fi
+    for layout in "${LAYOUTS[@]}"; do
+        read -r row bin _ <<< "$layout"
+        [ "$bin" != "$1" ] || ! wanted "$row" || return 0
+    done
+    return 1
+}
+
 # The job lines of one run of SIDE's binaries into runs/RUN; with a third
 # argument, `instructions`, the callgrind runs of an A/B too.
 jobs_of() {
@@ -248,6 +290,7 @@ jobs_of() {
     : > "$dir/runs/$run/order"
     for layout in "${LAYOUTS[@]}"; do
         read -r row bin _ <<< "$layout"
+        wanted "$row" || continue
         [ -x "$dir/bin/$side-$bin" ] || continue
         if [[ " $layout " == *" --present-images="* ]] && ! grep -q "present-images" "$dir/bin/$side-$bin" 2>/dev/null; then
             continue
@@ -270,6 +313,7 @@ jobs_of() {
             echo "$run $side $kind $layout"
         done
     done
+    wanted dashboard || return 0
     echo dashboard >> "$dir/runs/$run/order"
     [ -z "$instructions" ] || printf '%s\n' "$run $side fb-instr dashboard" "$run $side fb-instr-rgba dashboard"
     echo "$run $side fb-0 dashboard"
@@ -334,6 +378,7 @@ fatlto() {
 build_bin() {
     local side=$1 name=$2 target=$3
     shift 3
+    needed "$name" || return 0
     local json="$dir/build-$side-$name.json" exe
     (
         [ -z "$target" ] || export CARGO_TARGET_DIR="$target"
@@ -347,11 +392,17 @@ build_bin() {
     cp "$exe" "$dir/bin/$side-$name"
 }
 
-# Builds the bench app's steady_frames example with the app's release profile,
-# the framebuffer_frame bench, and the movable_content bench of the tree at
-# src as bin/SIDE-*, with line tables, so that DHAT names the start's sites.
+# Builds the binaries of the tree at src as bin/SIDE-*.
 build() {
     local side=$1 app_target=${2:-} ws_target=${3:-}
+    prepare_build
+    build_app "$side" "$app_target"
+    build_benches "$side" "$ws_target"
+}
+
+# What all builds share: line tables, so that DHAT names the start's sites, and
+# one path of the tree.
+prepare_build() {
     mkdir -p "$dir/bin"
     export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none
     # Every side builds in BUILD_TREE: cargo hashes the absolute path of the
@@ -360,30 +411,33 @@ build() {
     # same code then build alike.
     export RUSTFLAGS="--remap-path-prefix=$BUILD_TREE=$SOURCE_ROOT"
     export CARGO_PROFILE_BENCH_DEBUG=line-tables-only CARGO_PROFILE_BENCH_STRIP=none
-    build_bin "$side" steady_frames "$app_target" \
+}
+
+# Builds the bench app's steady_frames example with the app's release profile.
+build_app() {
+    local side=$1 target=$2
+    build_bin "$side" steady_frames "$target" \
         cargo build --release --manifest-path benchmarks/compose-vs-cranpose/cranpose-app/Cargo.toml \
         --example steady_frames
+}
+
+# Builds the benches of the workspace.
+build_benches() {
+    local side=$1 target=$2 bench
     # A tree whose cranpose-core has a fixed hash seed builds the benches
     # with it, as the bench app's manifest does, so that their counts repeat.
     local seed=()
     if grep -q '^fixed-hash-seed' "$src/crates/cranpose-core/Cargo.toml"; then
         seed=(--features cranpose-core/fixed-hash-seed)
     fi
-    build_bin "$side" framebuffer_frame "$ws_target" \
+    build_bin "$side" framebuffer_frame "$target" \
         cargo bench -p cranpose --no-default-features --features framebuffer,embedded-default-font \
         "${seed[@]}" --bench framebuffer_frame --no-run
-    if [ -f "$src/crates/cranpose-app-shell/benches/movable_content.rs" ]; then
-        build_bin "$side" movable_content "$ws_target" \
-            cargo bench -p cranpose-app-shell "${seed[@]}" --bench movable_content --no-run
-    fi
-    if [ -f "$src/crates/cranpose-app-shell/benches/subcompose_chain.rs" ]; then
-        build_bin "$side" subcompose_chain "$ws_target" \
-            cargo bench -p cranpose-app-shell "${seed[@]}" --bench subcompose_chain --no-run
-    fi
-    if [ -f "$src/crates/cranpose-app-shell/benches/scene_lower.rs" ]; then
-        build_bin "$side" scene_lower "$ws_target" \
-            cargo bench -p cranpose-app-shell "${seed[@]}" --bench scene_lower --no-run
-    fi
+    for bench in movable_content subcompose_chain scene_lower; do
+        [ -f "$src/crates/cranpose-app-shell/benches/$bench.rs" ] || continue
+        build_bin "$side" "$bench" "$target" \
+            cargo bench -p cranpose-app-shell "${seed[@]}" --bench "$bench" --no-run
+    done
 }
 
 # Puts the tree of TAR at AREA/src, keeping the times of files whose content
@@ -475,9 +529,38 @@ ab_tars() {
     build head "$dir/target-app" "$dir/target-ws"
     jobs_of head head instructions | run_jobs
     rows_of head > "$dir/rows-head.txt"
+    print_ab "$base/rows.$FORMAT.txt" "$dir/rows-head.txt"
+}
+
+# The table of an A/B from the rows of the base and of the head.
+print_ab() {
     echo "steady ledger A/B: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); $START_ROW-start a layout node"
-    ledger diff "$tools/steady_ledger_budget.txt" "$tools/steady_ledger_groups.txt" \
-        "$base/rows.$FORMAT.txt" "$dir/rows-head.txt"
+    ledger diff "$tools/steady_ledger_budget.txt" "$tools/steady_ledger_groups.txt" "$1" "$2"
+    [ -z "$rows" ] || echo "left out by --rows: $(all_rows | while read -r row; do wanted "$row" || echo "$row"; done | xargs)"
+}
+
+# Builds the tree of TAR as SIDE on a machine that builds nothing else: in
+# BUILD_TREE itself, the bench app beside the workspace's benches, as each fat
+# LTO link is one thread for most of its time.
+build_one() {
+    local side=$1 tar=$2 app
+    export STEADY_LEDGER_FATLTO=held
+    unpack "$tar" "$SHARED/build"
+    prepare_build
+    # Two first calls of a fresh rustup would both install the toolchain.
+    (cd "$BUILD_TREE" && cargo --version)
+    build_app "$side" "$SHARED/build/target-app" &
+    app=$!
+    build_benches "$side" "$SHARED/build/target-ws"
+    wait "$app"
+}
+
+# Measures the two sides of bin on this machine and prints their difference.
+ab_built() {
+    { jobs_of base base instructions && jobs_of head head instructions; } | run_jobs >&2
+    rows_of base > "$dir/rows-base.txt"
+    rows_of head > "$dir/rows-head.txt"
+    print_ab "$dir/rows-base.txt" "$dir/rows-head.txt"
 }
 
 # The script, its arithmetic, its groups and its budget lie in one directory,
@@ -490,6 +573,7 @@ lock=""
 dir=""
 host=""
 size=""
+rows=""
 repeats=0
 mode=check
 args=()
@@ -498,6 +582,7 @@ while [ $# -gt 0 ]; do
     --dir) dir=$2; shift 2 ;;
     --host) host=$2; shift 2 ;;
     --size) size=$2; shift 2 ;;
+    --rows) rows=$2; shift 2 ;;
     --repeats) mode=repeats; repeats=$2; shift 2 ;;
     --heap-spread) mode=heap-spread; shift ;;
     --ab) mode=ab; args=("$2" "$3"); shift 3 ;;
@@ -506,11 +591,20 @@ while [ $# -gt 0 ]; do
     --base-tar) mode="base-tar"; args=("$2" "$3"); shift 3 ;;
     --build-base) mode="build-base"; args=("$2"); shift 2 ;;
     --measure-base) mode="measure-base"; shift ;;
+    --build-one) mode="build-one"; args=("$2" "$3"); shift 3 ;;
+    --ab-built) mode="ab-built"; shift ;;
     --compare) mode=compare; args=("$2" "$3" "$4"); shift 4 ;;
     --job) mode=job; shift; args=("$@"); break ;;
     *) die "unknown argument $1 (see the head of $self)" ;;
     esac
 done
+
+if [ -n "$rows" ]; then
+    case $mode in ab | ab-tars | build-one | ab-built) ;; *) die "--rows leaves rows out of an A/B" ;; esac
+    for row in $rows; do
+        [[ " $(all_rows | xargs) " == *" $row "* ]] || die "no row $row; the rows: $(all_rows | xargs)"
+    done
+fi
 
 case $mode in
 compare) ledger compare "${args[@]}" "$PHASED_ROWS"; exit ;;
@@ -559,7 +653,7 @@ repository_root() {
 }
 
 case $mode in
-ab | base | check | repeats | heap-spread)
+ab | base | check | repeats | heap-spread | ab-built)
     root=$(repository_root)
     use_tree "$root"
     ;;
@@ -630,7 +724,7 @@ if [ -n "$host" ]; then
         remote=(--base-tar "$remote_base" "$base_sha")
     fi
     # At a low priority, as the host can be a desktop in use.
-    ssh "$host" "STEADY_LEDGER_SHARED=\"$shared_on_host\" nice -n 10 bash '$dir/steady_ledger.sh' --dir '$dir' ${remote[*]}"
+    ssh "$host" "STEADY_LEDGER_SHARED=\"$shared_on_host\" nice -n 10 bash '$dir/steady_ledger.sh' --dir '$dir' --rows '$rows' ${remote[*]}"
 else
     dir=${dir:-$root/target/steady-ledger}
     mkdir -p "$dir"
@@ -649,6 +743,12 @@ else
         ;;
     ab-tars)
         ab_tars "${args[0]}" "${args[1]}" "${args[2]}"
+        ;;
+    build-one)
+        build_one "${args[0]}" "${args[1]}"
+        ;;
+    ab-built)
+        ab_built
         ;;
     base-tar)
         ensure_base "${args[0]}" "${args[1]}"
