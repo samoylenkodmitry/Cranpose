@@ -16,6 +16,7 @@ mod layout_node_data;
 mod layout_runtime_state;
 mod live_layout_node;
 mod measure_telemetry;
+mod measured_node;
 mod modifier_chain_measure;
 mod placed_children;
 mod placed_root_measurements;
@@ -39,7 +40,7 @@ use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsWidgetRole,
 };
 use cranpose_ui_graphics::ProjectiveTransform;
-use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy};
+use cranpose_ui_layout::{Constraints, Measurables, MeasurePolicy};
 use for_parent::ForParent;
 pub(crate) use frame_layout_arena::FrameLayoutArena;
 use frame_layout_arena::VecPools;
@@ -49,6 +50,7 @@ use layout_child_measure_state::{ChildPass, DeferredParentDataDrop, inherited_al
 use layout_node_data::{role_from_modifier_slices, snapshot_node_data};
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use live_layout_node::live_layout_node;
+pub(crate) use measured_node::MeasuredNode;
 use placed_children::PlacedChildren;
 pub use semantics_tree::{
     SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsPlacement, SemanticsRole,
@@ -1216,57 +1218,6 @@ impl LayoutBuilderState {
             chain,
             pools,
         })
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct MeasuredNode {
-    pub(crate) size: Size,
-    pub(crate) offset: Point,
-    pub(crate) content_offset: Point,
-    pub(crate) alignment_lines: AlignmentLines,
-    pub(crate) window_root: bool,
-}
-
-impl MeasuredNode {
-    fn new(size: Size, offset: Point, content_offset: Point) -> Self {
-        Self {
-            size,
-            offset,
-            content_offset,
-            alignment_lines: AlignmentLines::default(),
-            window_root: false,
-        }
-    }
-
-    fn with_window_root(mut self, window_root: bool) -> Self {
-        self.window_root = window_root;
-        self
-    }
-
-    fn with_alignment_lines(mut self, alignment_lines: AlignmentLines) -> Self {
-        self.alignment_lines = alignment_lines;
-        self
-    }
-
-    pub(crate) fn alignment_lines_for_parent(&self) -> AlignmentLines {
-        if self.window_root {
-            AlignmentLines::default()
-        } else {
-            self.alignment_lines
-        }
-    }
-
-    pub(crate) fn size_for_parent(&self) -> Size {
-        if self.window_root {
-            Size::new(0.0, 0.0)
-        } else {
-            self.size
-        }
-    }
-
-    pub(crate) fn size(&self) -> Size {
-        self.size
     }
 }
 
