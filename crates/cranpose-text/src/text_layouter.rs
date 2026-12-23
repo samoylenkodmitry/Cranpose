@@ -21,7 +21,7 @@ use crate::{
         break_lines, hard_break, has_hard_break, visible_end,
     },
     line_flags::LineFlags,
-    line_hold::{end_ellipsis_hold, fitting_hold, wrapped_hold},
+    line_hold::{fitting_hold, wrapped_hold},
     line_runs::{line_extent, place_runs},
     line_text::{LineDepth, LineEdges, LineText, before_hard_break, indent},
     paragraph::{LineBreak, ResolvedTextDirection},
@@ -724,7 +724,9 @@ impl TextLayouter {
             let Some(ellipsis) = self.ellipsis_piece(input, resolver, span, level, layout) else {
                 return false;
             };
-            let cut = self.ellipsis_cut(input.text, at, line, ellipsis.width);
+            let line = (input.text, line);
+            let hold = &mut self.pending_hold;
+            let cut = at.cut(line, ellipsis.width, &self.measures.widths, hold);
             let replaced = span_at(cut.replaced);
             if span != first || replaced == first {
                 break (ellipsis, cut);
@@ -742,57 +744,6 @@ impl TextLayouter {
             self.collect_pieces(input, tail..line.drawn, visible, layout);
         }
         true
-    }
-
-    // The cut of a line whose ellipsis is `width` wide and shows where `at`
-    // says. The widths that keep the layout narrow to those that keep the cut
-    // of an end ellipsis.
-    fn ellipsis_cut(
-        &mut self,
-        text: &str,
-        at: EllipsisAt,
-        line: &LineText,
-        width: f32,
-    ) -> EllipsisCut {
-        let (start, visible) = (line.range.start, line.visible);
-        let widths = &self.measures.widths;
-        let room = (line.width - line.indent - width).max(0.0);
-        match at {
-            EllipsisAt::End => {
-                let edge = width + line.indent;
-                let cut = widths.last_fitting(start, visible, edge, line.width);
-                if let Some(hold) = self.pending_hold.as_mut() {
-                    let kept = end_ellipsis_hold(widths, text, line, cut, edge);
-                    hold.narrow(kept.min, kept.max);
-                }
-                EllipsisCut {
-                    head: visible_end(text, start, cut),
-                    replaced: cut,
-                    tail: line.range.end,
-                }
-            }
-            EllipsisAt::Start => {
-                self.pending_hold = None;
-                EllipsisCut {
-                    head: start,
-                    replaced: start,
-                    tail: widths.first_fitting(start, visible, room),
-                }
-            }
-            EllipsisAt::Middle => {
-                // The end takes up to half the room and the start the rest,
-                // as Android cuts a middle ellipsis.
-                self.pending_hold = None;
-                let tail = widths.first_fitting(start, visible, room / 2.0);
-                let used = widths.width(tail, visible);
-                let head = widths.last_fitting(start, tail, 0.0, room - used);
-                EllipsisCut {
-                    head,
-                    replaced: head,
-                    tail,
-                }
-            }
-        }
     }
 
     // The ellipsis in the typeface that `span` resolves it to, at `level`.

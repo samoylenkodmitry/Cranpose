@@ -1,8 +1,12 @@
 use std::ops::Range;
 
 use crate::{
+    cluster_widths::ClusterWidths,
     layout_options::{TextLayoutOptions, TextOverflow},
-    line_breaker::{BreakKind, BreakOpportunity, BrokenLine},
+    line_breaker::{BreakKind, BreakOpportunity, BrokenLine, visible_end},
+    line_hold::end_ellipsis_hold,
+    line_text::LineText,
+    text_layout::WidthRange,
 };
 
 // Where a line that does not fit shows an ellipsis.
@@ -11,6 +15,58 @@ pub(crate) enum EllipsisAt {
     Start,
     Middle,
     End,
+}
+
+impl EllipsisAt {
+    // The cut of `line` of `text`, whose clusters are `widths` wide, for an
+    // ellipsis of `width` here. Narrows `hold`, the widths that keep the
+    // layout, to those that keep the cut of an end ellipsis.
+    pub(crate) fn cut(
+        self,
+        (text, line): (&str, &LineText),
+        width: f32,
+        widths: &ClusterWidths,
+        hold: &mut Option<WidthRange>,
+    ) -> EllipsisCut {
+        let (start, visible) = (line.range.start, line.visible);
+        let room = (line.width - line.indent - width).max(0.0);
+        match self {
+            Self::End => {
+                let edge = width + line.indent;
+                let cut = widths.last_fitting(start, visible, edge, line.width);
+                if let Some(hold) = hold {
+                    let kept = end_ellipsis_hold(widths, text, line, cut, edge);
+                    hold.narrow(kept.min, kept.max);
+                }
+                EllipsisCut {
+                    head: visible_end(text, start, cut),
+                    replaced: cut,
+                    tail: line.range.end,
+                }
+            }
+            Self::Start => {
+                *hold = None;
+                EllipsisCut {
+                    head: start,
+                    replaced: start,
+                    tail: widths.first_fitting(start, visible, room),
+                }
+            }
+            Self::Middle => {
+                // The end takes up to half the room and the start the rest,
+                // as Android cuts a middle ellipsis.
+                *hold = None;
+                let tail = widths.first_fitting(start, visible, room / 2.0);
+                let used = widths.width(tail, visible);
+                let head = widths.last_fitting(start, tail, 0.0, room - used);
+                EllipsisCut {
+                    head,
+                    replaced: head,
+                    tail,
+                }
+            }
+        }
+    }
 }
 
 // What an ellipsis leaves of its line: the text before `head` and the text
