@@ -315,14 +315,20 @@ alone() {
     fi
 }
 
-# Runs a command that makes a fat LTO build under SHARED/fatlto.lock.
+# Runs a command that makes a fat LTO build under SHARED/fatlto.lock. Once it
+# holds that lock, a second call of the host's lock gives it the CPU share of a
+# command behind which others wait.
 fatlto() {
     if [ -n "${STEADY_LEDGER_FATLTO:-}" ]; then
         "$@"
         return
     fi
     local -x CRANPOSE_WORKER_FIRST=1
-    alone "$SHARED/fatlto.lock" env STEADY_LEDGER_FATLTO=held "$@"
+    local run=("$@")
+    if [ -n "$lock" ] && [ -x "$lock" ]; then
+        run=("$lock" --shared "$@")
+    fi
+    alone "$SHARED/fatlto.lock" env STEADY_LEDGER_FATLTO=held "${run[@]}"
 }
 
 build_bin() {

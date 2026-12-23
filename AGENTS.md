@@ -130,7 +130,7 @@ Each section holds the rules for one kind of operation. They are project require
 - `just web` always uses release mode; `just android` assembles the Android demo release; root `perf*.sh` scripts run performance checks.
 - Prefer SSH builds on `samarch-1` or `macm3`; follow [Hosts](#hosts). More traps are in [development troubleshooting](docs/development_troubleshooting.md).
 - Both SSH hosts use zsh: upload a script and run it with Bash, or quote `bash -lc` without premature variable expansion.
-- On samarch-1, use `scripts/ci/with_host_lock.sh --shared` for builds and `--exclusive` for measurements; acquire the lock instead of polling load. A shared command outside CI runs in the slice `cranposeworkers.slice`, which has a low CPU weight and a quarter of the threads while a CI job works there (`scripts/ci/worker_share.sh`).
+- On samarch-1, use `scripts/ci/with_host_lock.sh --shared` for builds and `--exclusive` for measurements; acquire the lock instead of polling load. A shared command outside CI runs in the slice `cranposeworkers.slice`, which has a low CPU weight and a quarter of the threads while a CI job works there; the holder of `fatlto.lock` gets two thirds of that share in a slice of its own (`scripts/ci/worker_share.sh`).
 - Invoke `run_robot_test.sh` bare: it takes the host lock itself, and an outer lock self-deadlocks.
 - Preserve command failures and stderr; a pipeline's final command or an absent error message does not prove success.
 
