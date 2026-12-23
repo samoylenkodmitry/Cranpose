@@ -547,6 +547,8 @@ build_one() {
     export STEADY_LEDGER_FATLTO=held
     unpack "$tar" "$SHARED/build"
     prepare_build
+    # Two first calls of a fresh rustup would both install the toolchain.
+    (cd "$BUILD_TREE" && cargo --version)
     build_app "$side" "$SHARED/build/target-app" &
     app=$!
     build_benches "$side" "$SHARED/build/target-ws"
