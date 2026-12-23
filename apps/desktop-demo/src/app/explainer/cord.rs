@@ -70,10 +70,10 @@ pub(super) fn Cord(
                 MeshSurface {
                     mesh: Arc::new(mesh),
                     transform: world_to_scene(node),
-                    material: Material::Shaded(Shaded {
-                        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(CORD_WGSL))),
+                    material: Material::Shaded(Shaded::new(
+                        Arc::clone(SHADER.get_or_init(|| Arc::from(CORD_WGSL))),
                         params,
-                    }),
+                    )),
                     casts_shadow: true,
                     solid: false,
                 }

@@ -124,11 +124,11 @@ fn metal_pipeline_cache_stays_empty_until_pipeline_build_and_recovers_if_temp_fi
                 label: Some("cache-test-shader"),
                 runtime_checks: wgt::ShaderRuntimeChecks::default(),
             },
-            ShaderInput::Naga(crate::NagaShader {
-                module: std::sync::Arc::new(module),
-                info: std::sync::Arc::new(info),
-                debug_source: None,
-            }),
+            ShaderInput::Naga(crate::NagaShader::new(
+                std::sync::Arc::new(module),
+                std::sync::Arc::new(info),
+                None,
+            )),
         )
     }
     .expect("create shader");

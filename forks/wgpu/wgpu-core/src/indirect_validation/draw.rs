@@ -574,11 +574,11 @@ fn create_validation_module(
             inner,
         })
     })?;
-    let hal_shader = hal::ShaderInput::Naga(hal::NagaShader {
-        module: Arc::new(module),
-        info: Arc::new(info),
-        debug_source: None,
-    });
+    let hal_shader = hal::ShaderInput::Naga(hal::NagaShader::new(
+        Arc::new(module),
+        Arc::new(info),
+        None,
+    ));
     let hal_desc = hal::ShaderModuleDescriptor {
         label: hal_label(
             Some("(wgpu internal) Indirect draw validation shader module"),

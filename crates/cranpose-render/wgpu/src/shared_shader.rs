@@ -340,6 +340,19 @@ impl ShaderCode {
         device.create_shader_module_glsl_templates(Some(label), built_in.glsl)
     }
 
+    // The module of a built-in shader that needs no pipeline constants and no
+    // layout of `SharedShader`.
+    pub(crate) fn device_module(&self, device: &wgpu::Device, label: &str) -> wgpu::ShaderModule {
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        if let Some(module) = self.template_module(device, device.adapter_info().backend, label) {
+            return module;
+        }
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl((self.wgsl)()),
+        })
+    }
+
     fn wgsl_module(
         &self,
         device: &wgpu::Device,

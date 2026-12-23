@@ -28,7 +28,7 @@ wgpu-custom = ["wgpu/custom"]
 # GL-class fallback backend (GLES/OpenGL) for native targets. Pulls naga's
 # GLSL writer for runtime-shader portability validation. Web always compiles
 # the WebGL fallback and does not need this feature.
-backend-gles = ["wgpu/gles", "naga/glsl-out"]
+backend-gles = ["wgpu/gles", "naga/glsl-out", "cranpose-shader-passes/glsl"]
 # On the web, GLSL templates of the built-in shaders, written at build time:
 # a WebGL device builds their pipelines without naga on the page. The `web`
 # feature of `cranpose` turns it on.
@@ -157,6 +157,7 @@ wgpu = { workspace = true, features = [
     "webgl",
     "wgsl",
 ] }
+cranpose-shader-passes = { workspace = true, features = ["glsl"] }
 # The WebGL fallback is always compiled on web, so runtime-shader GL
 # portability validation needs naga's GLSL writer there unconditionally.
 naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
@@ -168,6 +169,7 @@ web-sys = { version = "0.3", features = ["Window", "Navigator"] }
 # backend on the WebGL2 context the host made current.
 [target.'cfg(target_os = "emscripten")'.dependencies]
 wgpu = { workspace = true, features = ["std", "gles", "wgsl"] }
+cranpose-shader-passes = { workspace = true, features = ["glsl"] }
 naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
@@ -195,6 +197,7 @@ cranpose-macros = { path = "../../cranpose-macros" }
 # Unit tests exercise the embedded fallback font and GL portability validation
 # on every platform, independent of the production feature set.
 cranpose-render-common = { path = "../common", features = ["embedded-default-font"] }
+cranpose-shader-passes = { path = "../shader-passes", features = ["glsl"] }
 naga = { workspace = true, features = ["wgsl-in", "glsl-out"] }
 png = "0.18.1"
 pollster = "1.0.3"

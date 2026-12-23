@@ -89,6 +89,7 @@ mod device;
 
 #[cfg(all(unix, native))]
 pub use device::ImportTextureError;
+pub(crate) use device::WriteGlsl;
 
 ///cbindgen:ignore
 #[cfg(all(not(webgl), any(not(windows), windows_angle)))]

@@ -158,6 +158,7 @@ pub use render::{
 };
 pub use scene::{HitRegion, Scene};
 pub use scene_pass::SCENE_DEPTH_FORMAT;
+pub use shaders::PictureShader;
 pub use shared_shader::{shader_stages_flattened, shader_stages_folded};
 #[cfg(vulkan_spirv_cache)]
 pub use spirv_disk_cache::spirv_cache_hits;
@@ -333,6 +334,9 @@ impl WgpuRenderer {
     }
 
     fn install_gpu(&mut self, target: GpuTarget, pipeline_compilation: PipelineCompilation) {
+        // Without templates a page writes the GLSL of every built-in shader itself.
+        #[cfg(all(target_arch = "wasm32", not(feature = "gl-templates")))]
+        wgpu::enable_wgsl_on_gl();
         let init = self.next_gpu_init(target, pipeline_compilation);
         self.backend = PresentBackend::Sync(self.sync_presenter(init));
     }

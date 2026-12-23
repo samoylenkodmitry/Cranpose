@@ -1,3 +1,11 @@
+#![cfg_attr(
+    webgl,
+    allow(
+        dead_code,
+        reason = "WebGL has neither indirect draws nor compute shaders"
+    )
+)]
+
 use crate::{
     device::DeviceError,
     pipeline::{CreatePipelineError, CreateShaderModuleError},

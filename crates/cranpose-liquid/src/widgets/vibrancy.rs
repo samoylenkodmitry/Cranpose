@@ -43,8 +43,7 @@ fn shader(pass: InkPass) -> RuntimeShader {
     static SHADERS: [OnceLock<RuntimeShader>; 2] = [OnceLock::new(), OnceLock::new()];
     SHADERS[pass as usize]
         .get_or_init(|| {
-            crate::web_shaders::register_liquid_vibrancy();
-            let mut shader = RuntimeShader::new(cranpose_ui_graphics::LIQUID_VIBRANCY_WGSL);
+            let mut shader = RuntimeShader::of_framework(&crate::web_shaders::LIQUID_VIBRANCY);
             shader.set_position_independent(true);
             shader.set_float(0, 0.9);
             shader.set_override("VIBRANCY_MASK", f64::from(matches!(pass, InkPass::Mask)));

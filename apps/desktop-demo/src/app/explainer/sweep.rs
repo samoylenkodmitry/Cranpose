@@ -106,8 +106,8 @@ fn lit_paper(plan: &Plan, pull: f32) -> Material {
         plan.caption_right - 150.0 * u,
         plan.caption_right + (400.0 - 150.0 * pull) * u,
     ]);
-    Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(SWEEP_WGSL))),
+    Material::Shaded(Shaded::new(
+        Arc::clone(SHADER.get_or_init(|| Arc::from(SWEEP_WGSL))),
         params,
-    })
+    ))
 }

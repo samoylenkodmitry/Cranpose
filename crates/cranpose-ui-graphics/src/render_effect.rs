@@ -8,7 +8,8 @@ use std::sync::{Arc, OnceLock};
 use arrayvec::ArrayVec;
 
 use crate::{
-    Color, Rect,
+    Color, FrameworkShader, Rect,
+    app_wgsl::enable_app_wgsl,
     runtime_shader_source::{
         cached_shader_source, cached_shared_shader_source_hash, runtime_shader_overrides_hash,
     },
@@ -358,6 +359,7 @@ impl RuntimeShader {
     /// Create a new RuntimeShader from WGSL source code.
     #[track_caller]
     pub fn new(wgsl_source: &str) -> Self {
+        enable_app_wgsl();
         let (source, source_hash) =
             cached_shader_source(std::panic::Location::caller(), wgsl_source);
         Self::with_source(source, source_hash)
@@ -368,8 +370,16 @@ impl RuntimeShader {
     /// This avoids repeatedly copying large shader modules for animated effects
     /// that rebuild only their uniform payload every frame.
     pub fn from_shared_source(source: Arc<str>) -> Self {
+        enable_app_wgsl();
         let source_hash = cached_shared_shader_source_hash(&source);
         Self::with_source(source, source_hash)
+    }
+
+    /// Creates a shader of the framework. A page whose shaders all come from
+    /// here links no WGSL compiler.
+    pub fn of_framework(shader: &'static FrameworkShader) -> Self {
+        let (source, source_hash) = shader.source();
+        Self::with_source(Arc::clone(source), source_hash)
     }
 
     fn with_source(source: Arc<str>, source_hash: u64) -> Self {

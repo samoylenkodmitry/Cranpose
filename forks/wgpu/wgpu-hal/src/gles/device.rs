@@ -74,7 +74,18 @@ type ShaderStage<'a> = (
 );
 type NameBindingMap = FastHashMap<String, (super::BindingRegister, u8)>;
 
-struct CompilationContext<'a> {
+/// Writes the GLSL of a stage of a module that naga holds as IR.
+pub(crate) type WriteGlsl = fn(
+    &glow::Context,
+    &crate::NagaShader,
+    (
+        naga::ShaderStage,
+        &crate::ProgrammableStage<super::ShaderModule>,
+    ),
+    CompilationContext<'_>,
+) -> Result<String, crate::PipelineError>;
+
+pub(crate) struct CompilationContext<'a> {
     layout: &'a super::PipelineLayout,
     sampler_map: &'a mut super::SamplerBindMap,
     name_binding_map: &'a mut NameBindingMap,
@@ -787,20 +798,11 @@ impl super::Device {
         stage: &'a crate::ProgrammableStage<'a, super::ShaderModule>,
         context: CompilationContext,
     ) -> Result<Cow<'a, str>, crate::PipelineError> {
-        use naga::back::glsl;
-        let pipeline_options = glsl::PipelineOptions {
-            shader_stage: naga_stage,
-            entry_point: stage.entry_point.to_owned(),
-            multiview: context
-                .multiview_mask
-                .map(|a| NonZeroU32::new(a.get().count_ones()).unwrap()),
-        };
-
-        let naga = match stage.module.source {
-            super::ShaderModuleSource::Naga(ref naga) => naga,
-            super::ShaderModuleSource::Passthrough { ref source } => {
-                return Ok(Cow::Borrowed(source));
+        match stage.module.source {
+            super::ShaderModuleSource::Naga(ref naga) => {
+                (naga.write_glsl)(gl, naga, (naga_stage, stage), context).map(Cow::Owned)
             }
+            super::ShaderModuleSource::Passthrough { ref source } => Ok(Cow::Borrowed(source)),
             super::ShaderModuleSource::Templates(templates) => {
                 let template = templates
                     .iter()
@@ -822,27 +824,28 @@ impl super::Device {
                     .expand(stage.constants)
                     .map_err(|msg| crate::PipelineError::PipelineConstants(stages, msg))?;
                 context.consume_template(template);
-                return Ok(Cow::Owned(glsl));
+                Ok(Cow::Owned(glsl))
             }
-        };
-
-        Self::naga_glsl(gl, naga, (naga_stage, stage), context, &pipeline_options).map(Cow::Owned)
+        }
     }
 
-    /// The GLSL naga writes for a stage of a module it holds as IR. The
-    /// built-in shaders take GLSL templates, so this stays out of
-    /// [`Self::stage_glsl`]: a WebAssembly page compiles a function whole at
-    /// its first call, and every pipeline's first call would compile naga's
-    /// writer with it.
-    #[inline(never)]
-    fn naga_glsl(
+    /// The GLSL naga writes for a stage of a module it holds as IR. Only a
+    /// [`crate::NagaShader`] names it: the built-in shaders take GLSL
+    /// templates, so a page of built-in shaders links no GLSL writer.
+    pub(crate) fn naga_glsl(
         gl: &glow::Context,
         naga: &crate::NagaShader,
         (naga_stage, stage): (naga::ShaderStage, &crate::ProgrammableStage<super::ShaderModule>),
         context: CompilationContext,
-        pipeline_options: &naga::back::glsl::PipelineOptions,
     ) -> Result<String, crate::PipelineError> {
         use naga::back::glsl;
+        let pipeline_options = glsl::PipelineOptions {
+            shader_stage: naga_stage,
+            entry_point: stage.entry_point.to_owned(),
+            multiview: context
+                .multiview_mask
+                .map(|a| NonZeroU32::new(a.get().count_ones()).unwrap()),
+        };
         let (module, info) = naga::back::pipeline_constants::process_overrides(
             &naga.module,
             &naga.info,
@@ -906,7 +909,7 @@ impl super::Device {
             &module,
             &info,
             naga_options,
-            pipeline_options,
+            &pipeline_options,
             policies,
         )
         .map_err(|e| {

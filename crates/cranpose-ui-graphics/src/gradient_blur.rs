@@ -100,8 +100,7 @@ fn build_gradient_blur_shader(
 ) -> RuntimeShader {
     let start_radius_px = start_radius_px.max(0.0);
     let end_radius_px = end_radius_px.max(0.0);
-    crate::runtime_shader_registry::register_gradient_blur_shader();
-    let mut shader = RuntimeShader::new(GRADIENT_BLUR_WGSL);
+    let mut shader = RuntimeShader::of_framework(&crate::runtime_shader_registry::GRADIENT_BLUR);
     shader.set_position_independent(true);
     shader.set_float(0, start_radius_px);
     shader.set_float(1, end_radius_px);

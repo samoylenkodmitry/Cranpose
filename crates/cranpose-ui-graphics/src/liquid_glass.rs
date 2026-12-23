@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     Color, PlaceholderShape, Rect, RenderEffect, RuntimeShader, ShaderPlaceholder, SubstrateSpec,
+    runtime_shader_registry::LIQUID_GLASS,
 };
 
 /// One pipeline-overridable flag of `liquid_glass.wgsl` and the uniform
@@ -537,7 +538,7 @@ pub const GLASS_ADAPTIVE_NEIGHBOURHOOD_DP: f32 = 16.0;
 /// outer warp, inner warp, and chromatic lighting, omitting an identity outer warp.
 /// Content masks and other refraction modes use one image.
 pub fn liquid_glass_runtime_effect(shader: RuntimeShader) -> RenderEffect {
-    crate::runtime_shader_registry::register_liquid_glass_shader();
+    LIQUID_GLASS.register();
     if (1.5..2.5).contains(&slot(shader.uniforms(), GLASS_REFRACTION_MODE_UNIFORM))
         && slot(shader.uniforms(), 112) <= 0.5
         && slot(shader.uniforms(), GLASS_OPTICAL_STAGE_UNIFORM) == 0.0
@@ -875,7 +876,7 @@ pub fn liquid_glass_effect(
     area_width: f32,
     area_height: f32,
 ) -> RenderEffect {
-    let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    let mut shader = RuntimeShader::of_framework(&LIQUID_GLASS);
 
     let cx = rect.left + rect.width * 0.5;
     let cy = rect.top + rect.height * 0.5;
@@ -935,7 +936,7 @@ pub fn liquid_menu_glass_effect(
 ) -> RenderEffect {
     let (w, h) = (node_size.0.max(1.0), node_size.1.max(1.0));
     let p = progress.clamp(0.0, 1.0);
-    let mut shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    let mut shader = RuntimeShader::of_framework(&LIQUID_GLASS);
     shader.set_float2(0, w, h);
     shader.set_float2(2, w * 0.5, h * 0.5);
     shader.set_float2(4, w, h);

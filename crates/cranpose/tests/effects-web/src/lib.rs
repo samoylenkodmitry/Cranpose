@@ -1,0 +1,222 @@
+// A page of the framework's effects. It writes no shader and asks for no
+// device, so on WebGL each effect draws from the GLSL that the build wrote:
+// `just web-effects-check` fails for a shader without it.
+#![cfg(target_arch = "wasm32")]
+
+use std::sync::Arc;
+
+use cranpose::{
+    AppLauncher,
+    liquid::prelude::*,
+    prelude::*,
+    space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
+};
+use cranpose_ui::text::TextUnit;
+use cranpose_ui_graphics::{
+    Brush, CutDirection, GradientBlurDirection, GradientBlurProfile, GradientCutMaskSpec,
+    GradientFadeMaskSpec, GraphicsLayer, RenderEffect, gradient_cut_mask_effect,
+    gradient_fade_dst_out_effect, rounded_alpha_mask_effect,
+};
+use wasm_bindgen::prelude::*;
+
+#[global_allocator]
+static HEAP: cranpose::web::Heap = cranpose::web::Heap::new();
+
+const FONT: &[u8] = include_bytes!("../../../../cranpose-ui/assets/CranposeTestMono.ttf");
+const TILE: Size = Size::new(60.0, 40.0);
+
+#[composable]
+fn Tile(modifier: Modifier) {
+    let modifier = Modifier::empty().padding(5.0).then(modifier);
+    let tile = modifier.size(TILE).background(Color(0.85, 0.2, 0.3, 1.0));
+    Box(tile, BoxSpec::default(), || {});
+}
+
+fn with_effect(effect: fn(f32, f32) -> RenderEffect) -> Modifier {
+    Modifier::empty().graphics_layer(move || GraphicsLayer {
+        render_effect: Some(effect(TILE.width, TILE.height)),
+        ..GraphicsLayer::default()
+    })
+}
+
+#[composable]
+fn Effects() {
+    Row(Modifier::empty().height(60.0), RowSpec::default(), || {
+        Tile(with_effect(|width, height| {
+            gradient_cut_mask_effect(&GradientCutMaskSpec::default(), width, height)
+        }));
+        Tile(with_effect(|width, height| {
+            rounded_alpha_mask_effect(width, height, 18.0, 6.0)
+        }));
+        Tile(with_effect(|width, height| {
+            let fade = GradientFadeMaskSpec {
+                start: 0.0,
+                end: height,
+                direction: CutDirection::TopToBottom,
+            };
+            gradient_fade_dst_out_effect(&fade, width, height)
+        }));
+        Tile(with_effect(|_, _| RenderEffect::blur(4.0)));
+        Tile(with_effect(|_, _| RenderEffect::offset(3.0, 3.0)));
+    });
+}
+
+#[composable]
+fn Layers() {
+    Row(Modifier::empty().height(60.0), RowSpec::default(), || {
+        Tile(Modifier::empty().graphics_layer(|| GraphicsLayer {
+            rotation_y: 30.0,
+            alpha: 0.5,
+            ..GraphicsLayer::default()
+        }));
+        Tile(Modifier::empty().shadow(8.0));
+        Box(
+            Modifier::empty()
+                .size(Size::new(120.0, 60.0))
+                .scene3d(|| Scene3d {
+                    camera: Camera::look_at(
+                        Vec3::new(60.0, 30.0, -200.0),
+                        Vec3::new(60.0, 30.0, 0.0),
+                        Vec3::new(0.0, 1.0, 0.0),
+                        200.0,
+                    ),
+                    light: Some(Light {
+                        direction: Vec3::new(0.4, 0.5, 1.0),
+                        ambient: 0.3,
+                        shadows: true,
+                        size: 0.0,
+                    }),
+                    eye: None,
+                    multisample: Multisample::X4,
+                }),
+            BoxSpec::default(),
+            || {
+                let ball = Arc::new(Mesh::sphere(24, 12));
+                Tile(Modifier::empty().mesh_surface(move || {
+                    let place = Mat4::translation(Vec3::new(60.0, 30.0, 0.0));
+                    MeshSurface {
+                        mesh: Arc::clone(&ball),
+                        transform: Mat4::scaling(Vec3::new(20.0, 20.0, 20.0)).then(&place),
+                        material: Material::Lit,
+                        casts_shadow: true,
+                        solid: true,
+                    }
+                }));
+            },
+        );
+    });
+}
+
+#[composable]
+fn Glazed() {
+    let row = Modifier::empty().fill_max_width().height(140.0);
+    let stripes = row.draw_behind(|scope| {
+        let colors = vec![Color::RED, Color::GREEN, Color::BLUE];
+        scope.draw_rect(Brush::linear_gradient(colors));
+    });
+    Box(stripes, BoxSpec::default(), || {
+        let glass = Modifier::empty().padding(20.0).size(Size::new(180.0, 90.0));
+        GlassSurface(glass, Glass::regular(), || {
+            Text("On glass", Modifier::empty(), TextStyle::default());
+        });
+        let blurred = Modifier::empty().size(Size::new(320.0, 20.0));
+        let blurred = blurred.backdrop_gradient_blur(
+            Dp(12.0),
+            Dp(0.0),
+            GradientBlurDirection::default(),
+            GradientBlurProfile::default(),
+        );
+        Box(blurred, BoxSpec::default(), || {});
+    });
+}
+
+#[composable]
+fn BrushedText() {
+    let brush = Brush::linear_gradient(vec![Color::RED, Color::BLUE]);
+    let style = TextStyle::from_span_style(SpanStyle {
+        brush: Some(brush),
+        font_size: TextUnit::Sp(30.0),
+        ..SpanStyle::default()
+    });
+    Text("Gradient", Modifier::empty().height(60.0), style);
+}
+
+#[composable]
+fn Controls() {
+    let row = || Modifier::empty().fill_max_width().height(80.0);
+    Box(row(), BoxSpec::default(), || {
+        LiquidToggle(Modifier::empty(), true, |_| {});
+    });
+    Box(row(), BoxSpec::default(), || {
+        let width = Modifier::empty().width(300.0);
+        LiquidSegmentedControl(
+            width,
+            1,
+            |_| {},
+            |scope| {
+                for label in ["One", "Two", "Three"] {
+                    scope.segment(label);
+                }
+            },
+        );
+    });
+    Box(row(), BoxSpec::default(), || {
+        LiquidTabBar(
+            Modifier::empty(),
+            LiquidTabBarSpec::default(),
+            0,
+            |_| {},
+            |scope| {
+                scope.tab(icons::SEARCH, "Search");
+                scope.tab(icons::SHARE, "Share");
+            },
+        );
+    });
+    Box(row(), BoxSpec::default(), || {
+        GlassButton(
+            Modifier::empty(),
+            GlassButtonSpec::default(),
+            || {},
+            || {
+                GlassButtonLabel("Press".into(), GlassButtonSpec::default());
+            },
+        );
+    });
+}
+
+#[composable]
+fn AllEffects() {
+    LiquidTheme(LiquidThemeSpec::default(), || {
+        Column(
+            Modifier::empty().fill_max_width(),
+            ColumnSpec::default(),
+            || {
+                Glazed();
+                Effects();
+                Layers();
+                BrushedText();
+                Controls();
+            },
+        );
+    });
+}
+
+#[wasm_bindgen]
+pub async fn run_app(canvas_id: &str) -> Result<(), JsValue> {
+    console_error_panic_hook::set_once();
+    wasm_logger::init(wasm_logger::Config::new(log::Level::Warn));
+    cranpose_render_wgpu::list_first_screen_stages();
+    AppLauncher::new()
+        .with_fonts(&[FONT])
+        .run_web(canvas_id, AllEffects)
+        .await
+}
+
+// The stages of the shaders that the page built since the last call, a line
+// each: `|CANVAS|MODULE|VERTEX|FRAGMENT|CONSTANTS`.
+#[wasm_bindgen]
+pub fn built_stages() -> String {
+    let built = cranpose_render_wgpu::first_screen_stages(None, "");
+    cranpose_render_wgpu::list_first_screen_stages();
+    built
+}

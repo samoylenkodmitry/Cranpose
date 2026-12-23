@@ -23,7 +23,7 @@ use crate::{
     },
     command::ColorAttachmentError,
     device::{
-        AttachmentData, Device, DeviceError, MissingDownlevelFlags, MissingFeatures,
+        stage_compiler::CompileNagaStage, AttachmentData, Device, DeviceError, MissingDownlevelFlags, MissingFeatures,
         RenderPassContext,
     },
     pipeline_cache,
@@ -82,6 +82,9 @@ pub enum ShaderModuleState {
     NagaModule {
         shader: hal::NagaShader,
         runtime_checks: wgt::ShaderRuntimeChecks,
+        // The module brings the code of its stages, so a WebGL page that
+        // makes no such module links none of it.
+        compile: CompileNagaStage,
     },
     Passthrough {
         raw: Box<dyn hal::DynShaderModule>,
@@ -284,13 +287,6 @@ pub enum CreateShaderModuleError {
         limit: u32,
     },
 
-    #[error("Generic shader passthrough does not contain any code compatible with this backend.")]
-    NotCompiledForBackend,
-
-    #[error(
-        "Generic passthrough shaders which use GLSL or DXIL must contain exactly one entry point."
-    )]
-    IncorrectPassthroughEntryPointCount,
 }
 
 impl WebGpuError for CreateShaderModuleError {
@@ -301,16 +297,64 @@ impl WebGpuError for CreateShaderModuleError {
 
             Self::Generation => ErrorType::Internal,
 
-            Self::Validation(..)
-            | Self::InvalidGroupIndex { .. }
-            | Self::IncorrectPassthroughEntryPointCount
-            | Self::NotCompiledForBackend => ErrorType::Validation,
+            Self::Validation(..) | Self::InvalidGroupIndex { .. } => ErrorType::Validation,
             #[cfg(feature = "wgsl")]
             Self::Parsing(..) => ErrorType::Validation,
             #[cfg(feature = "glsl")]
             Self::ParsingGlsl(..) => ErrorType::Validation,
             #[cfg(feature = "spirv")]
             Self::ParsingSpirV(..) => ErrorType::Validation,
+        }
+    }
+}
+
+/// Why no module came of code in a backend's own language. It names no error
+/// of naga, which never reads such code.
+#[derive(Clone, Debug, Error)]
+#[non_exhaustive]
+pub enum CreatePassthroughShaderModuleError {
+    #[error("Failed to generate the backend-specific code")]
+    Generation,
+
+    #[error(transparent)]
+    Device(#[from] DeviceError),
+
+    #[error(transparent)]
+    MissingFeatures(#[from] MissingFeatures),
+
+    #[error("Generic shader passthrough does not contain any code compatible with this backend.")]
+    NotCompiledForBackend,
+
+    #[error(
+        "Generic passthrough shaders which use GLSL or DXIL must contain exactly one entry point."
+    )]
+    IncorrectPassthroughEntryPointCount,
+}
+
+impl WebGpuError for CreatePassthroughShaderModuleError {
+    fn webgpu_error_type(&self) -> ErrorType {
+        match self {
+            Self::Device(e) => e.webgpu_error_type(),
+            Self::MissingFeatures(e) => e.webgpu_error_type(),
+            Self::Generation => ErrorType::Internal,
+            Self::NotCompiledForBackend | Self::IncorrectPassthroughEntryPointCount => {
+                ErrorType::Validation
+            }
+        }
+    }
+}
+
+impl CreatePassthroughShaderModuleError {
+    pub(crate) fn compilation_info(&self) -> wgt::CompilationInfo {
+        match self {
+            Self::Device(_) | Self::Generation => wgt::CompilationInfo::default(),
+            _ => wgt::CompilationInfo {
+                messages: alloc::vec![wgt::CompilationMessage {
+                    message: self.to_string(),
+                    message_type: wgt::CompilationMessageType::Error,
+                    location: None,
+                }],
+            },
         }
     }
 }

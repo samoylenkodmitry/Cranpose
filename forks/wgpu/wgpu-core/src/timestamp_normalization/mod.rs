@@ -70,6 +70,7 @@ pub enum TimestampNormalizerInitError {
 
 /// Normalizes GPU timestamps to have a consistent 1GHz period.
 /// See module documentation for more information.
+#[derive(Default)]
 pub struct TimestampNormalizer {
     state: Option<InternalState>,
 }
@@ -83,6 +84,7 @@ impl TimestampNormalizer {
     /// # Errors
     ///
     /// If any resources are invalid, this will return an error.
+    #[cfg_attr(webgl, expect(dead_code, reason = "WebGL has no timestamp queries"))]
     pub fn new(
         device: &Device,
         timestamp_period: f32,
@@ -163,11 +165,11 @@ impl TimestampNormalizer {
                     inner,
                 })
             })?;
-            let hal_shader = hal::ShaderInput::Naga(hal::NagaShader {
-                module: Arc::new(module),
-                info: Arc::new(info),
-                debug_source: None,
-            });
+            let hal_shader = hal::ShaderInput::Naga(hal::NagaShader::new(
+                Arc::new(module),
+                Arc::new(info),
+                None,
+            ));
             let hal_desc = hal::ShaderModuleDescriptor {
                 label: hal_label(
                     Some("(wgpu internal) Timestamp normalizer shader module"),

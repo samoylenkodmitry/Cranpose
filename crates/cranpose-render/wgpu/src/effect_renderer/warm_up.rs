@@ -123,12 +123,13 @@ impl EffectRenderer {
 pub(crate) fn framework_shader_sources() -> impl Iterator<Item = &'static str> {
     cranpose_ui_graphics::BUILTIN_RUNTIME_SHADER_SOURCES
         .into_iter()
-        .chain([crate::pipeline::GPU_TEXT_BRUSH_EFFECT_SHADER])
+        .chain([cranpose_ui_graphics::framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL])
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn framework_shader_sources() -> impl Iterator<Item = &'static str> {
-    cranpose_ui_graphics::runtime_shader_registry::registered_runtime_shader_sources()
-        .into_iter()
-        .chain([crate::pipeline::GPU_TEXT_BRUSH_EFFECT_SHADER])
+    use cranpose_ui_graphics::runtime_shader_registry as registry;
+
+    registry::GPU_TEXT_BRUSH_EFFECT.register();
+    registry::registered_runtime_shader_sources().into_iter()
 }

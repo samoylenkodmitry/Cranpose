@@ -146,12 +146,8 @@ impl WebVideoConverter {
 impl BlitPass {
     fn new(gpu: &GpuContext) -> Self {
         let device = &gpu.device;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("web video blit"),
-            source: wgpu::ShaderSource::Wgsl(
-                cranpose_macros::include_wgsl!("video_blit.wgsl").into(),
-            ),
-        });
+        let module =
+            cranpose_render_wgpu::PictureShader::VideoBlit.module(device, "web video blit");
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("web video blit"),
             entries: &[

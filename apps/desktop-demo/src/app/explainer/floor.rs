@@ -70,8 +70,8 @@ fn concrete(room: Room, openings: Openings) -> Material {
         room.eye_distance(),
         room.ahead().y,
     ]);
-    Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(FLOOR_WGSL))),
+    Material::Shaded(Shaded::new(
+        Arc::clone(SHADER.get_or_init(|| Arc::from(FLOOR_WGSL))),
         params,
-    })
+    ))
 }

@@ -115,8 +115,8 @@ fn paper(card: Size, ink: Color) -> Material {
     for (first, color) in [(4, PAPER), (8, ink), (12, MARKER)] {
         params[first..first + 3].copy_from_slice(&[color.0, color.1, color.2]);
     }
-    Material::Shaded(Shaded {
-        shader: Arc::clone(SHADER.get_or_init(|| Arc::from(PAPER_WGSL))),
+    Material::Shaded(Shaded::new(
+        Arc::clone(SHADER.get_or_init(|| Arc::from(PAPER_WGSL))),
         params,
-    })
+    ))
 }

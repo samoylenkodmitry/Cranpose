@@ -166,10 +166,10 @@ pub(super) fn flat_copy(figure: &Figure, node: Size, progress: f32) -> MeshSurfa
     MeshSurface {
         mesh: Arc::new(mesh),
         transform: world_to_scene(node),
-        material: Material::Shaded(Shaded {
-            shader: Arc::clone(SHADER.get_or_init(|| Arc::from(FACE_WGSL))),
+        material: Material::Shaded(Shaded::new(
+            Arc::clone(SHADER.get_or_init(|| Arc::from(FACE_WGSL))),
             params,
-        }),
+        )),
         casts_shadow: false,
         solid: true,
     }

@@ -4,7 +4,7 @@
 //! masking workflows, such as revealing/cutting content with a rounded shape
 //! and a feathered opacity transition.
 
-use crate::{CornerRadii, RenderEffect, RuntimeShader};
+use crate::{CornerRadii, RenderEffect, RuntimeShader, runtime_shader_registry as registry};
 
 /// Direction of the gradient cut mask.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -116,8 +116,7 @@ pub fn gradient_cut_mask_effect(
     area_width: f32,
     area_height: f32,
 ) -> RenderEffect {
-    crate::runtime_shader_registry::register_gradient_cut_mask_shader();
-    let mut shader = RuntimeShader::new(GRADIENT_CUT_MASK_WGSL);
+    let mut shader = RuntimeShader::of_framework(&registry::GRADIENT_CUT_MASK);
     shader.set_position_independent(true);
     shader.set_batched_source(true);
     shader.set_float2(0, area_width.max(1.0), area_height.max(1.0));
@@ -153,8 +152,7 @@ pub fn rounded_corner_alpha_mask_effect(
     corner_radii: CornerRadii,
     edge_feather: f32,
 ) -> RenderEffect {
-    crate::runtime_shader_registry::register_rounded_alpha_mask_shader();
-    let mut shader = RuntimeShader::new(ROUNDED_ALPHA_MASK_WGSL);
+    let mut shader = RuntimeShader::of_framework(&registry::ROUNDED_ALPHA_MASK);
     shader.set_position_independent(true);
     shader.set_batched_source(true);
     shader.set_float2(0, area_width.max(1.0), area_height.max(1.0));
@@ -179,8 +177,7 @@ pub fn gradient_fade_dst_out_effect(
     area_width: f32,
     area_height: f32,
 ) -> RenderEffect {
-    crate::runtime_shader_registry::register_gradient_fade_dst_out_shader();
-    let mut shader = RuntimeShader::new(GRADIENT_FADE_DST_OUT_WGSL);
+    let mut shader = RuntimeShader::of_framework(&registry::GRADIENT_FADE_DST_OUT);
     shader.set_position_independent(true);
     shader.set_batched_source(true);
     shader.set_float2(0, area_width.max(1.0), area_height.max(1.0));

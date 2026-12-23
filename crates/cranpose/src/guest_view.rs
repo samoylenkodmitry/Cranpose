@@ -56,6 +56,9 @@ impl GuestView {
         density: f32,
         content: impl FnMut() + 'static,
     ) -> Result<Self, GuestViewError> {
+        // The host draws on this device too, with shaders of its own.
+        #[cfg(target_arch = "wasm32")]
+        wgpu::enable_wgsl_on_gl();
         let max_dimension = gpu.device.limits().max_texture_dimension_2d;
         validate_size(width, height, density, max_dimension)?;
         let text_system = WgpuTextSystem::from_text_fonts(settings.resolve_fonts());

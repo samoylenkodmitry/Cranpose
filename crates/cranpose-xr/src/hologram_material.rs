@@ -191,9 +191,9 @@ impl Glow {
             self.inner.0,
             self.inner.1,
         ]);
-        Material::ShadedGlow(Shaded {
-            shader: Arc::clone(HOLOGRAM.get_or_init(|| Arc::from(HOLOGRAM_WGSL))),
+        Material::ShadedGlow(Shaded::new(
+            Arc::clone(HOLOGRAM.get_or_init(|| Arc::from(HOLOGRAM_WGSL))),
             params,
-        })
+        ))
     }
 }

@@ -54,9 +54,21 @@ pub static MESH_VOLUME_PRELUDE_WGSL: &str = static_framework_wgsl!("mesh_volume.
 pub static MESH_SHADED_PRELUDE_WGSL: &str =
     static_framework_wgsl!("mesh_common.wgsl", "mesh_shaded.wgsl");
 
+/// Triangles of position and colour, which stand in for the shapes whose
+/// pipeline has not compiled yet.
+pub static MESH_FALLBACK_WGSL: &str = static_framework_wgsl!("mesh_fallback.wgsl");
+/// Fills rectangles of a cleared pass with the clear's colour, on a driver whose
+/// fast clear leaves stale pixels.
+pub static PRE_CLEAR_WGSL: &str = static_framework_wgsl!("pre_clear.wgsl");
+/// Writes a frame read from an sRGB texture into a texture without the sRGB
+/// conversion.
+pub static EXTERNAL_FRAME_ENCODE_WGSL: &str = static_framework_wgsl!("external_frame_encode.wgsl");
+/// Crops and turns a browser's video picture.
+pub static VIDEO_BLIT_WGSL: &str = static_framework_wgsl!("video_blit.wgsl");
+
 /// Each module the renderer builds pipelines from, by name: the shaders a
 /// WebGL page gets as GLSL templates written at build time.
-pub const MODULES: [(&str, &str); 11] = [
+pub const MODULES: [(&str, &str); 15] = [
     ("SHAPE", SHAPE_WGSL),
     ("IMAGE", IMAGE_WGSL),
     ("GLYPH_ATLAS", GLYPH_ATLAS_WGSL),
@@ -68,6 +80,10 @@ pub const MODULES: [(&str, &str); 11] = [
     ("PROJECTIVE_BLIT", PROJECTIVE_BLIT_WGSL),
     ("OUTPUT_CONVERSION", OUTPUT_CONVERSION_WGSL),
     ("MESH_SURFACE", MESH_SURFACE_WGSL),
+    ("MESH_FALLBACK", MESH_FALLBACK_WGSL),
+    ("PRE_CLEAR", PRE_CLEAR_WGSL),
+    ("EXTERNAL_FRAME_ENCODE", EXTERNAL_FRAME_ENCODE_WGSL),
+    ("VIDEO_BLIT", VIDEO_BLIT_WGSL),
 ];
 
 /// RuntimeShader source for GPU text brush effects (gradient/stroked text).

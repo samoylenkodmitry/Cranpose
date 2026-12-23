@@ -719,8 +719,9 @@ impl Device {
         let downlevel = adapter.raw.capabilities.downlevel.clone();
         let limits = &adapter.raw.capabilities.limits;
 
-        let indirect_validation_enabled = instance_flags
-            .contains(wgt::InstanceFlags::VALIDATION_INDIRECT_CALL)
+        // WebGL has neither indirect draws nor compute shaders.
+        let indirect_validation_enabled = cfg!(not(webgl))
+            && instance_flags.contains(wgt::InstanceFlags::VALIDATION_INDIRECT_CALL)
             && downlevel.flags.contains(
                 wgt::DownlevelFlags::INDIRECT_EXECUTION | wgt::DownlevelFlags::COMPUTE_SHADERS,
             )
@@ -866,11 +867,13 @@ impl Device {
     }
 
     pub fn late_init_resources_with_queue(self: &Arc<Self>) -> Result<(), RequestDeviceError> {
-        let queue = self.get_queue().unwrap();
-
+        // WebGL has no timestamp queries.
+        #[cfg(webgl)]
+        let timestamp_normalizer = crate::timestamp_normalization::TimestampNormalizer::default();
+        #[cfg(not(webgl))]
         let timestamp_normalizer = crate::timestamp_normalization::TimestampNormalizer::new(
             self,
-            queue.get_raw_timestamp_period(),
+            self.get_queue().unwrap().get_raw_timestamp_period(),
         )?;
 
         self.timestamp_normalizer
@@ -1879,6 +1882,16 @@ impl Device {
     fn get_or_init_indirect_validation(
         &self,
     ) -> Result<Option<&crate::indirect_validation::IndirectValidation>, DeviceError> {
+        #[cfg(webgl)]
+        return Ok(None);
+        #[cfg(not(webgl))]
+        self.init_indirect_validation()
+    }
+
+    #[cfg(not(webgl))]
+    fn init_indirect_validation(
+        &self,
+    ) -> Result<Option<&crate::indirect_validation::IndirectValidation>, DeviceError> {
         if !self.indirect_validation_enabled {
             return Ok(None);
         }
@@ -2690,7 +2703,20 @@ impl Device {
         Ok(sampler)
     }
 
+    /// A module of WGSL or of naga's IR. A WebGL device takes one once the
+    /// page called [`enable_wgsl_on_gl`](super::enable_wgsl_on_gl).
     pub fn create_shader_module<'a>(
+        self: &Arc<Self>,
+        desc: &pipeline::ShaderModuleDescriptor<'a>,
+        source: pipeline::ShaderModuleSource<'a>,
+    ) -> Arc<pipeline::ShaderModule> {
+        #[cfg(webgl)]
+        return super::wgsl_on_gl::create_shader_module(self, desc, source);
+        #[cfg(not(webgl))]
+        self.create_shader_module_from_source(desc, source)
+    }
+
+    pub(super) fn create_shader_module_from_source<'a>(
         self: &Arc<Self>,
         desc: &pipeline::ShaderModuleDescriptor<'a>,
         source: pipeline::ShaderModuleSource<'a>,
@@ -2858,12 +2884,13 @@ impl Device {
         // result.
         let module = pipeline::ShaderModule {
             state: ResourceState::Valid(pipeline::ShaderModuleState::NagaModule {
-                shader: hal::NagaShader {
-                    module: Arc::new(module.into_owned()),
-                    info: Arc::new(info),
+                shader: hal::NagaShader::new(
+                    Arc::new(module.into_owned()),
+                    Arc::new(info),
                     debug_source,
-                },
+                ),
                 runtime_checks: desc.runtime_checks,
+                compile: super::stage_compiler::compile_naga_stage,
             }),
             device: self.clone(),
             label: desc.label.to_string(),
@@ -2891,7 +2918,7 @@ impl Device {
                 let shader = pipeline::ShaderModule::invalid(
                     Arc::clone(self),
                     desc.label.to_string(),
-                    shader_module_error_into_compilation_info(&e),
+                    e.compilation_info(),
                 );
                 self.handle_error(
                     e,
@@ -2939,7 +2966,7 @@ impl Device {
     pub(crate) unsafe fn create_shader_module_passthrough_inner<'a>(
         self: &Arc<Self>,
         descriptor: &pipeline::ShaderModuleDescriptorPassthrough<'a>,
-    ) -> Result<Arc<pipeline::ShaderModule>, pipeline::CreateShaderModuleError> {
+    ) -> Result<Arc<pipeline::ShaderModule>, pipeline::CreatePassthroughShaderModuleError> {
         self.check_is_valid()?;
         self.require_features(wgt::Features::PASSTHROUGH_SHADERS)?;
 
@@ -2947,7 +2974,7 @@ impl Device {
         if (descriptor.dxil.is_some() || descriptor.glsl.is_some())
             && descriptor.entry_points.len() != 1
         {
-            return Err(pipeline::CreateShaderModuleError::IncorrectPassthroughEntryPointCount);
+            return Err(pipeline::CreatePassthroughShaderModuleError::IncorrectPassthroughEntryPointCount);
         }
 
         let entry_point_hashmap = || {
@@ -2963,7 +2990,7 @@ impl Device {
                 descriptor
                     .spirv
                     .as_ref()
-                    .ok_or(pipeline::CreateShaderModuleError::NotCompiledForBackend)?,
+                    .ok_or(pipeline::CreatePassthroughShaderModuleError::NotCompiledForBackend)?,
             ),
             wgt::Backend::Dx12 => {
                 if let Some(dxil) = &descriptor.dxil {
@@ -2971,7 +2998,7 @@ impl Device {
                 } else if let Some(hlsl) = &descriptor.hlsl {
                     hal::ShaderInput::Hlsl { shader: hlsl }
                 } else {
-                    return Err(pipeline::CreateShaderModuleError::NotCompiledForBackend);
+                    return Err(pipeline::CreatePassthroughShaderModuleError::NotCompiledForBackend);
                 }
             }
             wgt::Backend::Metal => {
@@ -2986,17 +3013,17 @@ impl Device {
                         num_workgroups: entry_point_hashmap(),
                     }
                 } else {
-                    return Err(pipeline::CreateShaderModuleError::NotCompiledForBackend);
+                    return Err(pipeline::CreatePassthroughShaderModuleError::NotCompiledForBackend);
                 }
             }
             wgt::Backend::Gl => hal::ShaderInput::Glsl {
                 shader: descriptor
                     .glsl
                     .as_ref()
-                    .ok_or(pipeline::CreateShaderModuleError::NotCompiledForBackend)?,
+                    .ok_or(pipeline::CreatePassthroughShaderModuleError::NotCompiledForBackend)?,
             },
             wgt::Backend::Noop => {
-                return Err(pipeline::CreateShaderModuleError::NotCompiledForBackend)
+                return Err(pipeline::CreatePassthroughShaderModuleError::NotCompiledForBackend)
             }
             wgt::Backend::BrowserWebGpu => unreachable!(),
         };
@@ -3011,11 +3038,11 @@ impl Device {
             Err(error) => {
                 return Err(match error {
                     hal::ShaderError::Device(error) => {
-                        pipeline::CreateShaderModuleError::Device(self.handle_hal_error(error))
+                        pipeline::CreatePassthroughShaderModuleError::Device(self.handle_hal_error(error))
                     }
                     hal::ShaderError::Compilation(ref msg) => {
                         log::error!("Shader error: {msg}");
-                        pipeline::CreateShaderModuleError::Generation
+                        pipeline::CreatePassthroughShaderModuleError::Generation
                     }
                 })
             }
@@ -3087,7 +3114,7 @@ impl Device {
                 let shader = pipeline::ShaderModule::invalid(
                     Arc::clone(self),
                     label.to_string(),
-                    shader_module_error_into_compilation_info(&e),
+                    e.compilation_info(),
                 );
                 self.handle_error(
                     e,
@@ -3103,10 +3130,10 @@ impl Device {
         self: &Arc<Self>,
         label: &crate::Label<'_>,
         templates: &'static [hal::GlslTemplate],
-    ) -> Result<Arc<pipeline::ShaderModule>, pipeline::CreateShaderModuleError> {
+    ) -> Result<Arc<pipeline::ShaderModule>, pipeline::CreatePassthroughShaderModuleError> {
         self.check_is_valid()?;
         if self.backend() != wgt::Backend::Gl {
-            return Err(pipeline::CreateShaderModuleError::NotCompiledForBackend);
+            return Err(pipeline::CreatePassthroughShaderModuleError::NotCompiledForBackend);
         }
         let hal_desc = hal::ShaderModuleDescriptor {
             label: label.to_hal(self.instance_flags),
@@ -3118,11 +3145,11 @@ impl Device {
         }
         .map_err(|error| match error {
             hal::ShaderError::Device(error) => {
-                pipeline::CreateShaderModuleError::Device(self.handle_hal_error(error))
+                pipeline::CreatePassthroughShaderModuleError::Device(self.handle_hal_error(error))
             }
             hal::ShaderError::Compilation(ref msg) => {
                 log::error!("Shader error: {msg}");
-                pipeline::CreateShaderModuleError::Generation
+                pipeline::CreatePassthroughShaderModuleError::Generation
             }
         })?;
         Ok(Arc::new(pipeline::ShaderModule {

@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use crate::PrecompiledShader;
+use crate::{FrameworkShader, PrecompiledShader};
 
 #[cfg(all(target_arch = "wasm32", feature = "web-gpu-shaders"))]
 mod gl_templates {
@@ -230,55 +230,35 @@ pub fn lookup_registered_gl_templates(
         .map(|entry| (entry.name, entry.templates))
 }
 
-macro_rules! register_graphics_builtin_once {
-    ($name:literal, $wgsl:expr, $tmpl:ident) => {{
-        #[cfg(target_arch = "wasm32")]
-        {
-            static REGISTERED: std::sync::Once = std::sync::Once::new();
-            REGISTERED.call_once(|| {
-                #[cfg(feature = "web-gpu-shaders")]
+macro_rules! graphics_shaders {
+    ($($(#[$doc:meta])* $visibility:vis $name:ident = $wgsl:expr;)+) => {$(
+        $(#[$doc])*
+        $visibility static $name: FrameworkShader = FrameworkShader::new(
+            stringify!($name),
+            $wgsl,
+            {
+                #[cfg(all(target_arch = "wasm32", feature = "web-gpu-shaders"))]
                 {
-                    let (hash, len) =
-                        const { crate::framework_shaders::runtime_module_identity($name) };
-                    register_runtime_gl_templates($name, hash, len, gl_templates::$tmpl);
+                    gl_templates::$name
                 }
-                register_runtime_shader_source($wgsl);
-            });
-        }
-    }};
+                #[cfg(not(all(target_arch = "wasm32", feature = "web-gpu-shaders")))]
+                {
+                    &[]
+                }
+            },
+        );
+    )+};
 }
 
-/// Registers `LIQUID_GLASS_WGSL` and its WebGL GLSL templates once on `wasm32`.
-pub fn register_liquid_glass_shader() {
-    register_graphics_builtin_once!("LIQUID_GLASS", crate::LIQUID_GLASS_WGSL, LIQUID_GLASS);
-}
-
-pub(crate) fn register_gradient_blur_shader() {
-    register_graphics_builtin_once!("GRADIENT_BLUR", crate::GRADIENT_BLUR_WGSL, GRADIENT_BLUR);
-}
-
-pub(crate) fn register_gradient_cut_mask_shader() {
-    register_graphics_builtin_once!(
-        "GRADIENT_CUT_MASK",
-        crate::GRADIENT_CUT_MASK_WGSL,
-        GRADIENT_CUT_MASK
-    );
-}
-
-pub(crate) fn register_rounded_alpha_mask_shader() {
-    register_graphics_builtin_once!(
-        "ROUNDED_ALPHA_MASK",
-        crate::ROUNDED_ALPHA_MASK_WGSL,
-        ROUNDED_ALPHA_MASK
-    );
-}
-
-pub(crate) fn register_gradient_fade_dst_out_shader() {
-    register_graphics_builtin_once!(
-        "GRADIENT_FADE_DST_OUT",
-        crate::GRADIENT_FADE_DST_OUT_WGSL,
-        GRADIENT_FADE_DST_OUT
-    );
+graphics_shaders! {
+    /// The liquid glass.
+    pub LIQUID_GLASS = crate::LIQUID_GLASS_WGSL;
+    /// The brush of a text whose colour is a gradient or whose glyphs are stroked.
+    pub GPU_TEXT_BRUSH_EFFECT = crate::framework_shaders::GPU_TEXT_BRUSH_EFFECT_WGSL;
+    pub(crate) GRADIENT_BLUR = crate::GRADIENT_BLUR_WGSL;
+    pub(crate) GRADIENT_CUT_MASK = crate::GRADIENT_CUT_MASK_WGSL;
+    pub(crate) ROUNDED_ALPHA_MASK = crate::ROUNDED_ALPHA_MASK_WGSL;
+    pub(crate) GRADIENT_FADE_DST_OUT = crate::GRADIENT_FADE_DST_OUT_WGSL;
 }
 
 #[cfg(test)]

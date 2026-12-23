@@ -230,6 +230,25 @@ the gauntlet's content came 1.95 and 2.09 s after navigation with naga,
 1.74 and 1.73 s with the templates, and its frames are the same to the
 pixel.
 
+### A page links naga for WebGL only when it asks for it
+
+Upstream's WebGL device parses, checks and translates every shader with naga,
+so each page that can draw through WebGL carries naga's parser, its checker
+and its GLSL writer. A page whose shaders are all GLSL templates runs none of
+them. The fork holds that code behind one slot of `wgpu-core`
+(`device/wgsl_on_gl.rs`), and `wgpu::enable_wgsl_on_gl()` is the only function
+that names it: a page that never calls it does not link it. The call needs no
+device and a second one does nothing. A WGSL or naga module that arrives
+before the call is invalid, and the device reports an error with the module's
+label and the name of the function. The two parts of `wgpu-core` that build
+shaders of their own, the indirect draw checks and the timestamp normalizer,
+do not run on WebGL, which has no indirect draws and no timestamp queries.
+
+An app calls nothing: Cranpose calls the function where an app's own shader
+or the GPU device reaches it (`gpu_context`, `RuntimeShader`, `Volume`,
+`Shaded`, `GuestView`). An app that takes `wgpu` without Cranpose calls it
+before its first WGSL module for WebGL.
+
 ### GL programs read their shader status only when they fail to link
 
 Upstream's GL device reads each shader's compile status and info log, then

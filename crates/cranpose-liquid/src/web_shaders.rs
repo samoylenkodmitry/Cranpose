@@ -1,5 +1,8 @@
-// Per-shader registration of Liquid runtime shader sources and web build-time
-// GLSL/WebGPU accelerators on first use.
+// The runtime shaders of the Liquid widgets, each with the GLSL templates that
+// the build wrote for a WebGL page, and the pre-folded WebGPU stages of the
+// glass.
+
+use cranpose_ui_graphics::{FrameworkShader, RuntimeShader, runtime_shader_registry as registry};
 
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
 mod gl_templates {
@@ -19,92 +22,58 @@ mod webgpu_folded {
     include!(concat!(env!("OUT_DIR"), "/liquid_webgpu_folded.rs"));
 }
 
-#[cfg(target_arch = "wasm32")]
-macro_rules! register_widget_shader_once {
-    ($name:literal, $wgsl:expr, $tmpl:ident) => {{
-        static REGISTERED: std::sync::Once = std::sync::Once::new();
-        REGISTERED.call_once(|| {
-            #[cfg(feature = "gl-templates")]
-            cranpose_ui_graphics::runtime_shader_registry::register_web_gpu_shader(|| {
-                let (hash, len) = const {
-                    cranpose_ui_graphics::framework_shaders::runtime_module_identity($name)
-                };
-                cranpose_ui_graphics::runtime_shader_registry::register_runtime_gl_templates(
-                    $name,
-                    hash,
-                    len,
-                    gl_templates::$tmpl,
-                );
-            });
-            cranpose_ui_graphics::runtime_shader_registry::register_runtime_shader_source($wgsl);
-        });
-    }};
+macro_rules! widget_shaders {
+    ($($name:ident = $wgsl:ident;)+) => {$(
+        pub(crate) static $name: FrameworkShader = FrameworkShader::new(
+            stringify!($name),
+            cranpose_ui_graphics::$wgsl,
+            {
+                #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+                {
+                    gl_templates::$name
+                }
+                #[cfg(not(all(target_arch = "wasm32", feature = "gl-templates")))]
+                {
+                    &[]
+                }
+            },
+        );
+    )+};
+}
+
+widget_shaders! {
+    LIQUID_VIBRANCY = LIQUID_VIBRANCY_WGSL;
+    LIQUID_TAB_LIGHTING = LIQUID_TAB_LIGHTING_WGSL;
+    LIQUID_CONTROL_CONTENT = LIQUID_CONTROL_CONTENT_WGSL;
+    LIQUID_FLOATING_LIGHTING = LIQUID_FLOATING_LIGHTING_WGSL;
 }
 
 pub(crate) fn register_liquid_glass() {
     #[cfg(target_arch = "wasm32")]
     {
-        static REGISTERED: std::sync::Once = std::sync::Once::new();
-        REGISTERED.call_once(|| {
-            // Register pre-folded WebGPU presets before registering the WGSL source so
-            // any pending first-screen flush observes both together.
-            #[cfg(feature = "gl-templates")]
-            cranpose_ui_graphics::runtime_shader_registry::register_web_gpu_shader(|| {
-                cranpose_ui_graphics::runtime_shader_registry::register_runtime_precompiled_provider(
-                    webgpu_folded::precompiled_variant,
-                );
+        // Register pre-folded WebGPU presets before registering the WGSL source so
+        // any pending first-screen flush observes both together.
+        #[cfg(feature = "gl-templates")]
+        {
+            static REGISTERED: std::sync::Once = std::sync::Once::new();
+            REGISTERED.call_once(|| {
+                registry::register_web_gpu_shader(|| {
+                    registry::register_runtime_precompiled_provider(
+                        webgpu_folded::precompiled_variant,
+                    );
+                });
             });
-            cranpose_ui_graphics::runtime_shader_registry::register_liquid_glass_shader();
-        });
+        }
+        registry::LIQUID_GLASS.register();
     }
 }
 
-pub(crate) fn register_liquid_vibrancy() {
-    #[cfg(target_arch = "wasm32")]
-    register_widget_shader_once!(
-        "LIQUID_VIBRANCY",
-        cranpose_ui_graphics::LIQUID_VIBRANCY_WGSL,
-        LIQUID_VIBRANCY
-    );
-}
-
-pub(crate) fn register_liquid_tab_lighting() {
-    #[cfg(target_arch = "wasm32")]
-    register_widget_shader_once!(
-        "LIQUID_TAB_LIGHTING",
-        cranpose_ui_graphics::LIQUID_TAB_LIGHTING_WGSL,
-        LIQUID_TAB_LIGHTING
-    );
-}
-
-pub(crate) fn register_liquid_control_content() {
-    #[cfg(target_arch = "wasm32")]
-    register_widget_shader_once!(
-        "LIQUID_CONTROL_CONTENT",
-        cranpose_ui_graphics::LIQUID_CONTROL_CONTENT_WGSL,
-        LIQUID_CONTROL_CONTENT
-    );
-}
-
-pub(crate) fn register_liquid_floating_lighting() {
-    #[cfg(target_arch = "wasm32")]
-    register_widget_shader_once!(
-        "LIQUID_FLOATING_LIGHTING",
-        cranpose_ui_graphics::LIQUID_FLOATING_LIGHTING_WGSL,
-        LIQUID_FLOATING_LIGHTING
-    );
-}
-
-pub(crate) fn cached_liquid_glass_shader(
-    init: fn(&mut cranpose_ui_graphics::RuntimeShader),
-) -> cranpose_ui_graphics::RuntimeShader {
-    static SHADER: std::sync::OnceLock<cranpose_ui_graphics::RuntimeShader> =
-        std::sync::OnceLock::new();
+pub(crate) fn cached_liquid_glass_shader(init: fn(&mut RuntimeShader)) -> RuntimeShader {
+    static SHADER: std::sync::OnceLock<RuntimeShader> = std::sync::OnceLock::new();
     SHADER
         .get_or_init(|| {
             register_liquid_glass();
-            let mut shader =
-                cranpose_ui_graphics::RuntimeShader::new(cranpose_ui_graphics::LIQUID_GLASS_WGSL);
+            let mut shader = RuntimeShader::of_framework(&registry::LIQUID_GLASS);
             init(&mut shader);
             shader
         })

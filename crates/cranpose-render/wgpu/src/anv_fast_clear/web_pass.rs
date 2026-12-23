@@ -18,29 +18,6 @@ use crate::{
     render::PassDepth,
 };
 
-const PRE_CLEAR_WGSL: &str = "
-struct VsOut {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) rgba: vec4<f32>,
-};
-
-@vertex
-fn vs_main(
-    @builtin(vertex_index) vertex_index: u32,
-    @location(0) ndc: vec4<f32>,
-    @location(1) rgba: vec4<f32>,
-) -> VsOut {
-    let x = select(ndc.x, ndc.z, (vertex_index & 1u) != 0u);
-    let y = select(ndc.y, ndc.w, (vertex_index & 2u) != 0u);
-    return VsOut(vec4<f32>(x, y, 0.0, 1.0), rgba);
-}
-
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return in.rgba;
-}
-";
-
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct PreClearInstance {
@@ -101,10 +78,7 @@ impl WebPreClearResources {
             bind_group_layouts: &[],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ANV Pre-Clear Shader"),
-            source: wgpu::ShaderSource::Wgsl(PRE_CLEAR_WGSL.into()),
-        });
+        let shader = crate::shaders::PRE_CLEAR.device_module(device, "ANV Pre-Clear Shader");
         let buffers = [Some(PreClearInstance::layout())];
         let build = |depth: PassDepth| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
