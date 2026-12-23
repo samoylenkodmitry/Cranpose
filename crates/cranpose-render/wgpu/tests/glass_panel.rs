@@ -5,6 +5,7 @@
 
 use cranpose_liquid::{
     Glass, GlassTintAmount, LiquidModifierExt, LiquidShape, LiquidTheme, LiquidThemeSpec,
+    SchemeMode,
 };
 use cranpose_render_wgpu::CapturedFrame;
 use cranpose_ui_graphics::{Brush, Rect};
@@ -38,7 +39,7 @@ fn panel_glass() -> Glass {
 
 #[composable]
 fn PanelPage() {
-    LiquidTheme(LiquidThemeSpec::default(), move || {
+    LiquidTheme(LiquidThemeSpec::system(SchemeMode::Light), move || {
         FramePage(FRAME.0, FRAME.1, Color::WHITE, move || {
             Box(
                 Modifier::empty().fill_max_size().draw_behind(|scope| {

@@ -1434,10 +1434,8 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         let dims = vec2<f32>(textureDimensions(input_texture));
         let blurred_map = RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), map.projection, map.anchor);
         var pane_displacement = achromatic_displacement + base_displacement;
-        if !GLASS_PANE_STILL_OFF {
-            if get_float(186u) > 0.5 {
-                pane_displacement = vec2<f32>(0.0);
-            }
+        if !GLASS_PANE_STILL_OFF & (get_float(186u) > 0.5) {
+            pane_displacement = vec2<f32>(0.0);
         }
         let blurred = sample_wcksrd_path(blurred_map, uv, tex_size, pane_displacement, 0.0, false).rgb;
         let amount = get_float(171u);
