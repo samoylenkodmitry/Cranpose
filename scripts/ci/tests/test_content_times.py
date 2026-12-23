@@ -34,6 +34,7 @@ class ContentTimesTest(unittest.TestCase):
     def run_in(self, *command):
         environment = {name: value for name, value in os.environ.items()
                        if name not in ("CARGO_TARGET_DIR", "RUSTC_WRAPPER") and not name.startswith("GIT_")}
+        environment["CARGO_TERM_COLOR"] = "never"
         return subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True, env=environment)
 
     def write(self, path, text):
