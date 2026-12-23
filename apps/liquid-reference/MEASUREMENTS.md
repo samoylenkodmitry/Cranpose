@@ -605,6 +605,12 @@ The bar variants stand the hard style in for the bar's own look, whose lower thi
 - An inset grouped table as wide as the screen stands on (242, 242, 247) in light and black in dark. Its card spans x 16 to 386, with corners of about 26 points, in white or (28, 28, 30). Its separators keep 20 points from both sides of the card. The last row draws none.
 - An inset grouped table 300 points wide has no card: its rows span the whole table, lines of full width stand above the first row and below the last, and the separators run as in a plain table.
 
+## Liquid list rows, 2026-12-23
+
+`LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand one pixel (0.33 points) below native's. The plain cases differ by 0.32 (light) and 0.33 (dark) over y 180 to 600, all of it on the edges of the labels.
+
+The grouped cases differ by 2.5 to 2.9 (light) and 1.0 to 1.1 (dark) over the same region, for the surface of `LiquidListSection`: it is a glass card with a shadow and corners of 20 points, where native's is flat, white or (28, 28, 30), with corners of about 26.
+
 ## Scroll edge effect on iOS 27.2, 2026-12-23
 
 The same cases on iOS 27.2 read as on 27.0, but for two:
@@ -614,6 +620,6 @@ The same cases on iOS 27.2 read as on 27.0, but for two:
 
 ## Liquid refresh, 2026-11-18
 
-`LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case still differs by 4.49 (light) and 5.42 (dark): `LiquidListRow` rows are 44 points tall with 16 point insets, where native's are 52 and 20, so the rows drift apart down the list.
+`LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case differs by 0.75 (light) and 0.76 (dark) with the rows below: the spinner's phase and the edges of the labels remain.
 
 The sheet differs by 7.2 to 57.3 and the date picker by 5.2 to 13.4: Liquid draws an opaque sheet edge to edge with small corners, and a calendar that starts on Sunday with smaller type and a blue picked day.

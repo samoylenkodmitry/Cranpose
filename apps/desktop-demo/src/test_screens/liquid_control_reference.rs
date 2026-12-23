@@ -3,7 +3,7 @@ use cranpose::{
     liquid::prelude::*,
     local_safe_area_insets, rememberMutableStateOf,
     widgets::{Box, BoxSpec, Column, ColumnSpec, Row, RowSpec, Text},
-    Alignment, Brush, Color, Modifier, Rect, Size,
+    Alignment, Brush, Color, HorizontalAlignment, Modifier, Rect, Size,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -766,7 +766,9 @@ fn ReferenceRefresh() {
 #[composable]
 fn ReferenceListRow(variant: usize) {
     if variant == 4 {
-        Column(Modifier::empty(), ColumnSpec::default(), || {
+        let centred =
+            ColumnSpec::default().horizontal_alignment(HorizontalAlignment::CenterHorizontally);
+        Column(Modifier::empty(), centred, || {
             for width in [
                 320.0, 340.0, 350.0, 360.0, 370.0, 375.0, 380.0, 385.0, 390.0, 395.0, 402.0,
             ] {
