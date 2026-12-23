@@ -51,9 +51,13 @@ const COPY_LIMIT: CopyLimit = CopyLimit {
     items: 128,
     windows: 2.0,
 };
+// Past it the first frame of a start is copied for the frames after it, a
+// window of memory more. Below it the second frame starts the copy and draws
+// the page whole once more. On the Mi TV Stick that costs a page of 432 items
+// over 4.4 windows no frame and one of 805 items over 4.5 windows two.
 const START_COPY_LIMIT: CopyLimit = CopyLimit {
-    items: 1024,
-    windows: 8.0,
+    items: 512,
+    windows: 5.0,
 };
 /// The packets back whose damages the renderer keeps.
 const HISTORY: usize = 8;
