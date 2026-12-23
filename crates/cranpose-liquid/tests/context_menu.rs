@@ -27,7 +27,8 @@ use cranpose_ui::{
 };
 
 use crate::reader::{
-    Log, Robot, hold, liquid_screen, long_press_action, node, nodes, tap, tap_node,
+    FRAME_NANOS, Log, Robot, hold, liquid_screen, long_press_action, middle, node, nodes, slide,
+    tap, tap_node,
 };
 
 const TILE: Size = Size {
@@ -38,7 +39,6 @@ const PREVIEW: Size = Size {
     width: 240.0,
     height: 160.0,
 };
-const FRAME_NANOS: u64 = 16_666_667;
 
 // Where the tile stands and what it lifts.
 #[derive(Clone, Copy)]
@@ -321,26 +321,6 @@ fn hold_open(robot: &mut Robot) {
     hold(robot, 200.0, 400.0, 800);
     robot.wait_for_motion();
     assert!(shown(robot, "Copy") > 0, "the menu opens under the press");
-}
-
-// Moves the held pointer from `from` to `to` over ten frames.
-fn slide(robot: &mut Robot, from: Point, to: Point) {
-    for step in 1..=10 {
-        let part = step as f32 / 10.0;
-        robot.advance_time(FRAME_NANOS);
-        robot.mouse_move(
-            from.x + (to.x - from.x) * part,
-            from.y + (to.y - from.y) * part,
-        );
-    }
-}
-
-fn middle(robot: &mut Robot, label: &str) -> Point {
-    let bounds = node(robot, label).target_bounds();
-    Point::new(
-        bounds.x + bounds.width * 0.5,
-        bounds.y + bounds.height * 0.5,
-    )
 }
 
 const PRESS: Point = Point { x: 200.0, y: 400.0 };
