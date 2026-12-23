@@ -24,6 +24,7 @@ use crate::{
 };
 
 const FRAME_MS: f32 = 1000.0 / 60.0;
+const DENSITY: f32 = 3.0;
 
 #[derive(Clone, Copy)]
 struct TouchPoint {
@@ -137,7 +138,7 @@ pub(crate) fn main() -> anyhow::Result<()> {
             robot_exit::arm_timeout(120);
             std::thread::sleep(Duration::from_millis(500));
             let shots = robot
-                .capture_interaction_keyframes(3.0, &timeline(&touch, &frames))
+                .capture_interaction_keyframes(DENSITY, &timeline(&touch, &frames))
                 .expect("picture the reference control");
             assert!(!shots.iter().any(is_flat), "{name} draws nothing");
             for (index, shot) in shots.iter().enumerate() {
@@ -152,6 +153,9 @@ pub(crate) fn main() -> anyhow::Result<()> {
             robot.exit().expect("exit robot");
         })
         .try_run(move || {
+            // Blurs and glass count in the pixels of the picture, not in those
+            // of the display that this computer has.
+            cranpose_ui::set_density(DENSITY);
             // What an iPhone 17 Pro's status bar and home indicator cover.
             let insets = EdgeInsets::from_components(0.0, 62.0, 0.0, 34.0);
             cranpose_core::CompositionLocalProvider(

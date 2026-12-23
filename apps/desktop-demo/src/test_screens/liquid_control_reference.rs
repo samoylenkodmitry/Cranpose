@@ -672,7 +672,7 @@ fn ReferenceScrollEdge(variant: usize) {
                         .height(bar),
                     BoxSpec::default().content_alignment(Alignment::CENTER),
                     || {
-                        Text("Bar", Modifier::empty(), liquid_typography().body);
+                        Text("Bar", Modifier::empty(), body());
                     },
                 );
             }
