@@ -193,14 +193,14 @@ impl ScrollTarget for ScrollState {
     }
 
     fn can_scroll(&self) -> bool {
-        self.max_value() > 0.0
+        self.max_value_non_reactive() > 0.0
     }
 
     fn can_consume(&self, gesture_delta: f32) -> bool {
         let value = self.value_non_reactive();
         let raw = -gesture_delta;
         if raw > 0.0 {
-            value < self.max_value()
+            value < self.max_value_non_reactive()
         } else {
             value > 0.0
         }
