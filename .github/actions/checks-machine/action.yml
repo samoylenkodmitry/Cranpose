@@ -24,7 +24,7 @@ runs:
   using: composite
   steps:
     - name: Provision a machine of ours
-      if: runner.environment == 'self-hosted'
+      if: runner.environment == 'self-hosted' && inputs.save != 'true'
       shell: bash
       run: scripts/ci/with_host_lock.sh --shared scripts/ci/provision_toolchain.sh
 
