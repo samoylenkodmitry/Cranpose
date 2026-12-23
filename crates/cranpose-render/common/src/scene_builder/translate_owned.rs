@@ -18,8 +18,8 @@ use super::{
     text_node,
     translate_layer::{
         ItemParts, OldChild, PlacedChild, SlicesWrite, TranslateChildrenScratch, TranslateInputs,
-        TranslateScratch, apply_translated_container_placement, children_item_range,
-        classify_kept_child, collect_placed_fresh, finish_kept_children_layer,
+        TranslateScratch, TranslatedContainer, apply_translated_container_placement,
+        children_item_range, classify_kept_child, collect_placed_fresh, finish_kept_children_layer,
         finish_translated_layer, match_child_ids, publish_translated_geometry_for,
     },
 };
@@ -265,12 +265,17 @@ pub(super) fn prepare_mixed_branch(
     applier: &MemoryApplier,
     store: &mut SceneStore,
     (container, ownership): (RecordId, LeafOwnership),
-    before_own: OwnDrawsStamp,
+    translated: TranslatedContainer,
     dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     scratch: &mut TranslateScratch,
     inputs: TranslateInputs<'_, '_>,
 ) -> Option<SlicesWrite> {
     let old_range = children_item_range(store, container);
+    let slices = inputs.modifier_slices;
+    let own_draws = !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
+        || slices.has_text();
+    let drawn = own_draws || old_range != (0..store.items(container).len());
+    let before_own = translated.own_draws(drawn.then(|| store.layer(container)));
     translated_children_mixed(
         applier,
         store,
@@ -295,13 +300,11 @@ pub(super) fn prepare_mixed_branch(
         inputs.layout_state,
         inputs.ancestors.inherited.parent_content_offset,
     );
-    let slices = inputs.modifier_slices;
     branch.ownership = ownership;
     branch.old_range = old_range;
     branch.before_own = before_own;
     branch.size = inputs.layout_state.size();
-    branch.own_draws = !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
-        || slices.has_text();
+    branch.own_draws = own_draws;
     Some(SlicesWrite::of(store, container, slices))
 }
 
@@ -406,7 +409,7 @@ pub(super) fn finish_mixed_branch(
                 (parts, list, new_owned, leaving_owned_nodes),
             );
             if owned_changed || *owned_mutated {
-                store.note_content_change(container);
+                store.note_rewrite(container, prepared.before_own);
             }
             true
         }
@@ -430,7 +433,7 @@ pub(super) fn finish_kept_in_order(
         (own_slices, prepared.size, slices_write, prepared.before_own),
     );
     if done && owned_mutated {
-        store.note_content_change(container);
+        store.note_rewrite(container, prepared.before_own);
     }
     done
 }

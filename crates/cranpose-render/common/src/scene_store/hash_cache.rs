@@ -6,8 +6,9 @@
 
 use std::{cell::RefCell, mem::size_of};
 
-use cranpose_core::{SceneUpdate, collections::map::HashMap};
+use cranpose_core::{RecordId, SceneUpdate, collections::map::HashMap};
 
+use super::{SceneStore, content_hash::hash_optional_render_effect};
 use crate::raster_cache::LayerRasterCacheHashes;
 
 const HAS_DIRECT: u8 = 1 << 0;
@@ -38,19 +39,14 @@ impl Entry {
 #[derive(Clone, Default)]
 pub(crate) struct HashCache {
     entries: RefCell<HashMap<u32, Entry>>,
-    carried_update: Option<SceneUpdate>,
-    carried_count: u32,
 }
 
 impl HashCache {
     // Drops the hashes of the record at `index`, which leaves its row.
     pub(super) fn remove(&mut self, index: usize) {
         let entries = self.entries.get_mut();
-        if !entries.is_empty()
-            && let Some(removed) = entries.remove(&row(index))
-            && self.carried_update == Some(removed.rev)
-        {
-            self.carried_count = self.carried_count.saturating_sub(1);
+        if !entries.is_empty() {
+            entries.remove(&row(index));
         }
     }
 
@@ -114,65 +110,66 @@ impl HashCache {
 
     pub(super) fn clear(&mut self) {
         self.entries.get_mut().clear();
-        self.carried_update = None;
-        self.carried_count = 0;
     }
 
-    #[inline]
-    pub(super) fn has_carried(&self, update: SceneUpdate) -> bool {
-        self.carried_update == Some(update) && self.carried_count > 0
-    }
-
-    // Drops an entry carried forward in `update` when a later mutation in the
-    // same update changes the record or one of its descendants.
-    pub(super) fn invalidate_carried(&mut self, index: usize, update: SceneUpdate) -> bool {
-        if !self.has_carried(update) {
-            return false;
-        }
+    // Drops the hashes of the record at `index` when the update in progress,
+    // `update`, carried them forward. Returns whether it did.
+    fn drop_carried(&mut self, index: usize, update: SceneUpdate) -> bool {
         let key = row(index);
         let entries = self.entries.get_mut();
-        if entries.get(&key).is_some_and(|entry| entry.rev == update) {
+        let carried = entries.get(&key).is_some_and(|entry| entry.rev == update);
+        if carried {
             entries.remove(&key);
-            self.carried_count = self.carried_count.saturating_sub(1);
-            return true;
         }
-        false
+        carried
     }
 
-    // Carries a record's cached `target_content` and `translated_content`
-    // hashes forward across an update that changed only the record's outer
-    // composite properties (transform, composite opacity, or effect
-    // parameters) without changing what the record itself draws.
-    pub(super) fn advance_composite_only(
-        &mut self,
-        index: usize,
-        prev_rev: SceneUpdate,
-        next_rev: SceneUpdate,
-        effect_hash: impl FnOnce() -> u64,
-    ) {
-        if prev_rev == next_rev {
-            return;
-        }
-        let entries = self.entries.get_mut();
-        if let Some(entry) = entries.get_mut(&row(index))
-            && entry.rev == prev_rev
-        {
-            entry.rev = next_rev;
-            if (entry.present & HAS_DIRECT) != 0 {
-                entry.direct.effect = effect_hash();
-            }
-            if self.carried_update == Some(next_rev) {
-                self.carried_count = self.carried_count.saturating_add(1);
-            } else {
-                self.carried_update = Some(next_rev);
-                self.carried_count = 1;
-            }
+    fn holds(&self, index: usize, rev: SceneUpdate) -> bool {
+        self.entries
+            .borrow()
+            .get(&row(index))
+            .is_some_and(|entry| entry.rev == rev)
+    }
+
+    // Moves the hashes of the record at `index` to the revision `next`, with
+    // `effect` as the hash of its effect.
+    fn carry(&mut self, index: usize, next: SceneUpdate, effect: u64) {
+        if let Some(entry) = self.entries.get_mut().get_mut(&row(index)) {
+            entry.rev = next;
+            entry.direct.effect = effect;
         }
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
         // A table keeps one control byte beside each slot.
         self.entries.borrow().capacity() * (size_of::<(u32, Entry)>() + 1)
+    }
+}
+
+#[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
+impl SceneStore {
+    // Carries the hashes of the record at `index`, worked out at its subtree
+    // revision `held`, across the change that the update in progress noted for
+    // it. The change left what the record itself draws: it moved the record,
+    // or changed its opacity on its parent or the parameters of its effect.
+    pub(super) fn carry_hashes(&mut self, index: usize, held: SceneUpdate) {
+        let update = self.update();
+        if held == update || !self.hashes.holds(index, held) {
+            return;
+        }
+        let id = RecordId::from_index(index).expect("a row is a record");
+        let effect = hash_optional_render_effect(self.layer(id).effect());
+        self.hashes.carry(index, update, effect);
+        self.tree[index].states.mark_hashes_carried();
+    }
+
+    // Drops the hashes that the update in progress carried forward for the
+    // record at `index`, as a later change of the same update beneath or of
+    // the record leaves them stale. Returns whether it held any.
+    #[inline]
+    pub(super) fn drop_carried_hashes(&mut self, index: usize) -> bool {
+        self.tree[index].states.take_hashes_carried()
+            && self.hashes.drop_carried(index, self.update())
     }
 }
 

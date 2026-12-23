@@ -7,7 +7,7 @@ use std::rc::Rc;
 use cranpose_core::RecordId;
 use cranpose_ui::Point;
 
-use super::{Item, RecordFlags, SceneStore};
+use super::{Item, RecordEvent, RecordFlags, SceneStore};
 use crate::graph::HitTestNode;
 
 pub(crate) struct TranslatedWrite<'a> {
@@ -45,10 +45,10 @@ impl SceneStore {
         let index = id.index();
         let (offset_changed, same_handlers) =
             self.write_translated_props(id, translated_content_offset, hit_test);
-        // The content change noted below leaves the container's containment
-        // and reach to be worked out again.
-        let children_changed =
-            items.is_some_and(|items| !super::facts::same_children(self.items(id), items));
+        // The content change noted before the step or below leaves the
+        // container's containment and reach to be worked out again.
+        let children_changed = !before_own_draws.is_noted()
+            && items.is_some_and(|items| !super::facts::same_children(self.items(id), items));
         let items_replaced = items.is_some_and(|items| self.replace_items(id, items));
         let own_draws_changed = before_own_draws.changed(self.layer(id));
         let flags = self.tree[index].flags;
@@ -60,6 +60,10 @@ impl SceneStore {
         let flags_written = self.write_flag_row(index, flags);
         if flags_written && let Some(parent) = self.tree[index].parent {
             self.stale(parent.index());
+        }
+        if before_own_draws.is_noted() {
+            self.note_rewrite(id, before_own_draws);
+            return;
         }
         if !(offset_changed
             || children_changed
@@ -83,6 +87,35 @@ impl SceneStore {
             self.note_translate_step(id);
         }
         self.note_content_change(id);
+    }
+
+    // Notes that the update in progress changed the properties of `id` and
+    // what it draws with them, as a resize does.
+    pub(crate) fn note_resize(&mut self, id: RecordId) {
+        if self.content_rev(id) != self.update() {
+            self.log(RecordEvent::Changed, id);
+        }
+        self.note_content_change(id);
+    }
+
+    // Notes a content change of `id`, whose draws a step rewrote after it took
+    // `before`. A record that noted one before the step only leaves what
+    // follows from its draws to be worked out again.
+    pub(crate) fn note_rewrite(&mut self, id: RecordId, before: super::OwnDrawsStamp) {
+        if before.is_noted() {
+            self.stale(id.index());
+            super::facts::forget_own(self, id.index());
+        } else {
+            self.note_content_change(id);
+        }
+    }
+
+    // Notes the rewrite of the own draws of `id` when they differ from
+    // `before`.
+    pub(crate) fn note_redraw(&mut self, id: RecordId, before: super::OwnDrawsStamp) {
+        if before.is_noted() || before.changed(self.layer(id)) {
+            self.note_rewrite(id, before);
+        }
     }
 
     fn write_translated_props(

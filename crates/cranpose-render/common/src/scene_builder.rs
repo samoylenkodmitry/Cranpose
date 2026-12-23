@@ -11,8 +11,7 @@ use crate::{
     graph::ProjectiveTransform,
     layer_transform::layer_transform_to_parent,
     scene_store::{
-        HeadKind, Item, LayerHead, LayerRef, MotionState, OwnDrawsStamp, RecordFlags, RecordKind,
-        SceneStore,
+        HeadKind, Item, LayerHead, LayerRef, MotionState, RecordFlags, RecordKind, SceneStore,
     },
 };
 
@@ -62,8 +61,7 @@ mod translate_layer;
 mod translate_owned;
 pub(crate) use translate_layer::TranslateScratch;
 use translate_layer::{
-    ItemParts, TranslatedContainer, translate_tracking_hits, translated_container,
-    write_own_content_around_children,
+    ItemParts, translate_tracking_hits, translated_container, write_own_content_around_children,
 };
 
 #[derive(Clone, Copy)]
@@ -602,19 +600,17 @@ fn redraw_retained_layer(
         if !retained_layer_matches_layout(layer, &data, placement, Wrapping::Bare, kept) {
             return false;
         }
-        if translated_container(
+        let Some(translated) = translated_container(
             store,
             container,
             &data.layout_state,
             &data.modifier_slices,
             inherited,
             Wrapping::Bare,
-        )
-        .is_none()
-        {
+        ) else {
             return false;
-        }
-        let before_own = OwnDrawsStamp::of(store.layer(container));
+        };
+        let before_own = translated.own_draws(Some(store.layer(container)));
         let mut parts = ItemParts::of(store, container);
         let old_before_len = parts.children_start();
         let mut list = store.lists.take();
@@ -637,9 +633,7 @@ fn redraw_retained_layer(
         own.finish(store);
         store.lists.give(list);
         parts.give_back(store);
-        if before_own.changed(store.layer(container)) {
-            store.note_content_change(container);
-        }
+        store.note_redraw(container, before_own);
         true
     })
     .unwrap_or(false)

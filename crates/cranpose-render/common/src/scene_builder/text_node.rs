@@ -6,8 +6,7 @@ use cranpose_ui::{
 };
 
 use super::{
-    SnapshotNodeData, TranslateAncestorContext, TranslatedContainer, Wrapping,
-    modifier_slices_have_origin_sinks,
+    SnapshotNodeData, TranslateAncestorContext, Wrapping, modifier_slices_have_origin_sinks,
     node_layer::GeometryPublish,
     publish_node_geometry, read_node_data,
     translate_layer::{apply_translated_container_placement, translated_write},
@@ -15,7 +14,7 @@ use super::{
 };
 use crate::{
     graph::TextPrimitiveNode,
-    scene_store::{Item, ItemKind, OwnDrawsStamp, RecordKind, SceneStore},
+    scene_store::{Item, ItemKind, RecordKind, SceneStore},
     text_paint::TextPaintCache,
 };
 
@@ -67,7 +66,7 @@ pub(super) fn translate_leaf_text(
         return None;
     }
     let layout_state = &data.layout_state;
-    let Some(TranslatedContainer { node_id }) = translated_container(
+    let Some(translated) = translated_container(
         store,
         container,
         layout_state,
@@ -77,8 +76,8 @@ pub(super) fn translate_leaf_text(
     ) else {
         return Some(false);
     };
-    let before_own = OwnDrawsStamp::of(store.layer(container));
-    let parts = TextNodeParts::of(node_id, slices, layout_state.size());
+    let before_own = translated.own_draws(Some(store.layer(container)));
+    let parts = TextNodeParts::of(translated.node_id, slices, layout_state.size());
     if !refresh_text_node(drawn_text(store, container)?, &parts) {
         return None;
     }

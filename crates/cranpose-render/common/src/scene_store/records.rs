@@ -47,16 +47,43 @@ pub(crate) enum OwnReachState {
     Unknown = 3,
 }
 
-// Packed reach flags in one byte: bits 0..2 hold subtree reach. Bits 2..4 hold
-// own-draw reach. Bit 4 marks whether the cached own-draw reach is current.
-#[cfg(feature = "window-damage")]
+// What the store keeps of a row in one byte beside its flags. Bits 0..2 hold
+// subtree reach. Bits 2..4 hold own-draw reach. Bit 4 marks whether the cached
+// own-draw reach is current. Bit 5 marks a row whose raster cache hashes an
+// update carried forward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
-pub(crate) struct ReachStates(u8);
+pub(crate) struct RowStates(u8);
+
+impl RowStates {
+    pub(crate) const EMPTY: Self = Self(0);
+    const HASHES_CARRIED: u8 = 1 << 5;
+
+    #[inline]
+    pub(crate) fn hashes_carried(self) -> bool {
+        self.0 & Self::HASHES_CARRIED != 0
+    }
+
+    #[inline]
+    pub(crate) fn mark_hashes_carried(&mut self) {
+        self.0 |= Self::HASHES_CARRIED;
+    }
+
+    // Whether the row's hashes were carried, which it then forgets.
+    #[inline]
+    pub(crate) fn take_hashes_carried(&mut self) -> bool {
+        let carried = self.hashes_carried();
+        self.0 &= !Self::HASHES_CARRIED;
+        carried
+    }
+}
 
 #[cfg(feature = "window-damage")]
-impl ReachStates {
-    pub(crate) const EMPTY: Self = Self(0);
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "reach is kept for window damage alone"
+)]
+impl RowStates {
     const REACH_MASK: u8 = 0b11;
     const OWN_SHIFT: u8 = 2;
     const OWN_MASK: u8 = 0b11 << Self::OWN_SHIFT;
@@ -207,8 +234,7 @@ pub(crate) struct TreeRecord {
     pub(crate) parent: Option<RecordId>,
     pub(crate) items: Span,
     pub(crate) kind: RecordKind,
-    #[cfg(feature = "window-damage")]
-    pub(crate) reach_state: ReachStates,
+    pub(crate) states: RowStates,
     pub(crate) flags: RecordFlags,
     pub(crate) content_rev: SceneUpdate,
     pub(crate) place_rev: SceneUpdate,
