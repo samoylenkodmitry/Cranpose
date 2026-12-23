@@ -595,6 +595,23 @@ The bar variants stand the hard style in for the bar's own look, whose lower thi
 - While it refreshes, the list rests 60 points down: the first row spans 121 to 173. The spinner is the medium activity indicator's wheel at 1.45 times its size, tips at 4.8 to 5.6 and 14.1 to 14.8 points from its centre and spokes 3.6 points wide, centred at 201 by 91.8, in the middle of the gap. Rows are 52 points tall, their labels and separators 20 points in from both sides; the separator is 1 point of gray 232.
 - The graphical date picker starts its weeks on Monday, names the weekdays in capitals (MON to SUN), heads the month with "January 2026" and a chevron in the accent, and fills the picked day with a black circle in light mode.
 
+## List rows, native, 2026-12-23
+
+`testListRows` and `testListRowMargins` capture three rows of plain and inset grouped tables on the iPhone 17 Pro simulator with iOS 27.2. No height is forced on a row.
+
+- A row takes 52 points: 51 of its content and a separator of 1 point at its bottom. The separator is (232, 232, 232) in light, (42, 42, 44) in a dark plain table and (56, 56, 59) in a dark grouped one.
+- The text starts 16 points from the edge of a table 300 or 320 points wide, and 20 points from the edge of one 340 to 402 points wide.
+- The separator starts below the text. In a plain table it ends 8 points before the edge of a 300 point table and 16 points before the edge of a 402 point one.
+- An inset grouped table as wide as the screen stands on (242, 242, 247) in light and black in dark. Its card spans x 16 to 386, with corners of about 26 points, in white or (28, 28, 30). Its separators keep 20 points from both sides of the card. The last row draws none.
+- An inset grouped table 300 points wide has no card: its rows span the whole table, lines of full width stand above the first row and below the last, and the separators run as in a plain table.
+
+## Scroll edge effect on iOS 27.2, 2026-12-23
+
+The same cases on iOS 27.2 read as on 27.0, but for two:
+
+- A drag no longer turns the top effect into the frost. The dragged captures equal the programmatic one pixel for pixel over the effect 0, 1, 3 and 7 seconds after the release, bare, with a toolbar and with a tab bar.
+- Two bars draw an effect at the bottom edge: a custom bar with a `UIScrollEdgeElementContainerInteraction`, in either style, and SwiftUI's `safeAreaBar`. It is the frost of the top bars, from a hairline at the bar's top edge to the bottom of the screen. A toolbar draws none, with or without `setContentScrollView`, and neither does a tab bar controller.
+
 ## Liquid refresh, 2026-11-18
 
 `LiquidPullToRefreshBox` moves its content down with the pull and rests it 60 points down while it refreshes. Its spinner is the activity indicator's wheel at 1.45 times the medium size, centred in the gap; a pull brings its spokes in one by one, and they turn only while the list refreshes. The twin's spinner lands at 201.0 by 91.7, 28.7 points across, against native's 91.8 and 29.7. The refresh case still differs by 4.49 (light) and 5.42 (dark): `LiquidListRow` rows are 44 points tall with 16 point insets, where native's are 52 and 20, so the rows drift apart down the list.

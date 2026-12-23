@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub(crate) struct LiquidThreadState {
+    pub(crate) in_list_section: OnceCell<CompositionLocal<bool>>,
     pub(crate) colors: OnceCell<CompositionLocal<LiquidColors>>,
     pub(crate) typography: OnceCell<CompositionLocal<LiquidTypography>>,
     pub(crate) glass_tint: OnceCell<CompositionLocal<GlassTintAmount>>,
@@ -18,6 +19,7 @@ pub(crate) struct LiquidThreadState {
 impl LiquidThreadState {
     const fn new() -> Self {
         Self {
+            in_list_section: OnceCell::new(),
             colors: OnceCell::new(),
             typography: OnceCell::new(),
             glass_tint: OnceCell::new(),

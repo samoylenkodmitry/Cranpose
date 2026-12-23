@@ -7,6 +7,7 @@ mod context_menu;
 mod date_picker;
 mod floating_button_interaction;
 mod glass_placeholder;
+mod list_row;
 #[cfg(feature = "localization")]
 mod localization;
 mod pop_up_button;
