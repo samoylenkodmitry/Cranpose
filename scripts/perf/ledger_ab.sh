@@ -2,7 +2,8 @@
 # ledger_ab.sh BASE HEAD [ROW...]   the steady-frame ledger of HEAD against BASE
 #                                   on GitHub's machines: starts a run of
 #                                   .github/workflows/ledger-ab.yml, waits for
-#                                   it and prints its table. ROWs limit the A/B
+#                                   it and prints its table, with the size of the
+#                                   code of each binary. ROWs limit the A/B
 #                                   to them, as --rows of steady_ledger.sh does.
 #
 # Both commits must be on GitHub. Runs do not wait for each other. The tools are
