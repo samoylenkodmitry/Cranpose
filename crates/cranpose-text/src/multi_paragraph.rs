@@ -7,6 +7,7 @@ use crate::{
     annotated_string::{AnnotatedString, RangeStyle},
     body_lines::BuiltLines,
     font_family_resolver::FontFamilyResolver,
+    glyph_ink::PendingInkPast,
     index_range::{narrow, widen},
     layout_body::LayoutBody,
     layout_input::{LayoutInput, ParagraphLengths},
@@ -19,7 +20,7 @@ use crate::{
     shaped_glyphs::ShapedGlyphs,
     style::{ParagraphStyle, TextStyle},
     synthesized_style::SynthesizedStyle,
-    text_layout::{LayoutLine, LineRun, TextLayout, WidthRange},
+    text_layout::{FillReach, LayoutLine, LineRun, TextLayout, WidthRange},
     text_layouter::TextLayouter,
 };
 
@@ -243,7 +244,11 @@ fn stacked_layout(
                     break;
                 }
             }
-            let reach = (body.ink_reach(), stack.synthesized);
+            let reach = FillReach {
+                ink: body.ink_reach(),
+                synthesized: stack.synthesized,
+                past: PendingInkPast::Scan,
+            };
             (stack.finish(&whole, layouter, body), reach)
         });
     });

@@ -171,6 +171,56 @@ pub(crate) fn line_band(pieces: &[Piece], faces: &[Typeface]) -> FontExtent {
     })
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum PendingInkPast {
+    #[default]
+    Scan,
+    None,
+    Band {
+        y: f32,
+        height: f32,
+    },
+}
+
+// How the ink of a single line's pieces reaches past `0.0..body_height`
+// when no glyph leaves its typeface's ASCII band and no glyph is moved off
+// its pen: matches `PastInk::add_run` without rebuilding runs or `GlyphRun`s.
+pub(crate) fn single_line_band_past(
+    pieces: &[Piece],
+    faces: &[Typeface],
+    baseline: f32,
+    body_height: f32,
+) -> (InkReach, PendingInkPast) {
+    let mut band: Option<(f32, f32)> = None;
+    for piece in pieces {
+        let inks = faces[piece.face].glyph_inks();
+        let scale = piece.advances.scale;
+        let base = baseline - piece.baseline_shift;
+        let cuts = |(top, bottom): (f32, f32)| {
+            base - top * scale < 0.0 || base - bottom * scale > body_height
+        };
+        if cuts((inks.ascent, inks.descent)) && cuts(inks.band) {
+            let (top, bottom) = inks.band;
+            let y = base - top * scale;
+            let height = (top - bottom) * scale;
+            if y < 0.0 || y + height > body_height {
+                band = Some(match band {
+                    None => (y, height),
+                    Some((cur_y, cur_height)) => {
+                        let min_y = cur_y.min(y);
+                        let max_bottom = (cur_y + cur_height).max(y + height);
+                        (min_y, max_bottom - min_y)
+                    }
+                });
+            }
+        }
+    }
+    match band {
+        Some((y, height)) => (InkReach::Lines, PendingInkPast::Band { y, height }),
+        None => (InkReach::Within, PendingInkPast::None),
+    }
+}
+
 // The box around the ink that the glyphs of `layout` put past the visible
 // text of its lines, which reaches from `left` to `right`, or past the
 // layout's box; `None` when every glyph's ink lies within them. A glyph
@@ -197,8 +247,8 @@ pub(crate) fn find_ink_past_lines(
     for index in 0..body.lines.len() {
         let line = body.line(index);
         let runs = body.line_runs(index);
-        for (run, glyph_run) in runs.iter().zip(body.glyph_runs(index)) {
-            past.add_run(body, (&line, run), &glyph_run);
+        for run in runs.iter() {
+            past.add_run(body, &line, run);
         }
     }
     past.ink
@@ -228,16 +278,12 @@ impl PastInk {
         }
     }
 
-    // Adds the ink of `glyph_run`, the glyphs of `run` on `line` of `body`.
-    fn add_run(
-        &mut self,
-        body: &LayoutBody,
-        (line, run): (&LayoutLine, &LineRun),
-        glyph_run: &GlyphRun<'_>,
-    ) {
-        let face = glyph_run.typeface;
+    // Adds the ink of `run` on `line` of `body`, building a `GlyphRun` only
+    // when individual glyph outlines must be traced.
+    fn add_run(&mut self, body: &LayoutBody, line: &LayoutLine, run: &LineRun) {
+        let face = &body.faces()[widen(run.face)];
         let inks = face.glyph_inks();
-        let scale = glyph_run.size / f32::from(face.units_per_em());
+        let scale = run.size / f32::from(face.units_per_em());
         let baseline = line.baseline - run.baseline_shift;
         // Whether the box cuts the lines from `top` down to `bottom`.
         let cuts = |(top, bottom): (f32, f32)| {
@@ -262,7 +308,16 @@ impl PastInk {
             || (self.glyphs_leave
                 && any_traced(body.glyphs.run(run.glyphs.range()), (face, inks), traced))
         {
-            self.add_outlines(glyph_run, (inks, scale), traced);
+            let glyph_run = GlyphRun {
+                typeface: face,
+                size: run.size,
+                glyphs: body.glyphs.run(run.glyphs.range()),
+                offsets: body.glyphs.offsets(run.glyphs.range()),
+                run: *run,
+                pen: line.left + run.left(),
+                baseline: line.baseline,
+            };
+            self.add_outlines(&glyph_run, (inks, scale), traced);
         }
     }
 

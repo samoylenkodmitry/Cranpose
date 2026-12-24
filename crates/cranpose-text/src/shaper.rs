@@ -251,6 +251,11 @@ impl Shaper {
         &self.faces[face].font
     }
 
+    #[inline]
+    pub(crate) fn ink_reach(&self) -> InkReach {
+        self.ink_reach
+    }
+
     // How the ink of the glyphs shaped or noted since the last call
     // reaches, and the bold and the italic the glyphs ask of faces that
     // lack them.

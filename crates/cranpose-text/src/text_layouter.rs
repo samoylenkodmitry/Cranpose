@@ -9,7 +9,7 @@ use crate::{
     break_finder::find_breaks,
     ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
-    glyph_ink::{InkReach, line_band},
+    glyph_ink::{InkReach, PendingInkPast, line_band, single_line_band_past},
     glyph_scratch::GlyphScratch,
     index_range::narrow,
     itemizer::{Itemizer, TextItem},
@@ -37,7 +37,7 @@ use crate::{
         shape_item, spaced_width,
     },
     shaper::Shaper,
-    text_layout::{LayoutLine, TextLayout, WidthRange},
+    text_layout::{FillReach, LayoutLine, TextLayout, WidthRange},
     typeface::Typeface,
 };
 #[cfg(feature = "hyphenation")]
@@ -66,6 +66,7 @@ pub struct TextLayouter {
     line_box: LastLineBox,
     pending_hold: Option<WidthRange>,
     pending_shaped: usize,
+    pending_ink_past: PendingInkPast,
     #[cfg(feature = "hyphenation")]
     hyphens: HyphenBreaks,
 }
@@ -119,7 +120,7 @@ impl TextLayouter {
             body.set_faces(faces);
             let width = self.fill(input, resolver, shaped, body);
             body.give_back_room();
-            (width, self.shaper.take_ink_reach())
+            (width, self.take_fill_reach(body))
         });
         layout
     }
@@ -139,8 +140,22 @@ impl TextLayouter {
             body.set_faces(faces);
             let width = self.fill(input, resolver, None, body);
             body.give_back_room();
-            (width, self.shaper.take_ink_reach())
+            (width, self.take_fill_reach(body))
         });
+    }
+
+    fn take_fill_reach(&mut self, layout: &LayoutBody) -> FillReach {
+        let (ink, synthesized) = self.shaper.take_ink_reach();
+        let past = if layout.glyphs.has_offsets() {
+            PendingInkPast::Scan
+        } else {
+            std::mem::take(&mut self.pending_ink_past)
+        };
+        FillReach {
+            ink,
+            synthesized,
+            past,
+        }
     }
 
     // Lays the items just shaped of `input` out into `layout`, with what
@@ -156,6 +171,7 @@ impl TextLayouter {
     ) -> f32 {
         let options = input.options.normalized();
         (self.pending_shaped, self.pending_hold) = (self.glyphs.len(), None);
+        self.pending_ink_past = PendingInkPast::Scan;
         layout.glyphs = shaped
             .and_then(|shaped| shaped.body().shaped_glyphs())
             .cloned()
@@ -660,9 +676,31 @@ impl TextLayouter {
             flags: edges.flags,
         });
         layout.widest = layout.widest.max(width + line.indent);
-        let band = || line_band(&self.pieces, layout.faces());
         let height = bottom.layout - top.layout;
-        let reach = InkReach::of_line(baseline - top.layout, height, (extent, band));
+        let base_in_line = baseline - top.layout;
+        let cuts_fonts = base_in_line < extent.ascent || height - base_in_line < extent.descent;
+        let single_line = edges.first && edges.last && input.placeholders.is_none();
+        let reach = if !cuts_fonts {
+            if single_line && self.shaper.ink_reach() == InkReach::Within {
+                self.pending_ink_past = PendingInkPast::None;
+            }
+            InkReach::Within
+        } else if single_line {
+            let body_height = if input.lengths.min_height > bottom.layout {
+                whole::round(input.lengths.min_height * grid) / grid
+            } else {
+                bottom.layout
+            };
+            let (reach, past) =
+                single_line_band_past(&self.pieces, layout.faces(), baseline, body_height);
+            if self.shaper.ink_reach() == InkReach::Within {
+                self.pending_ink_past = past;
+            }
+            reach
+        } else {
+            let band = || line_band(&self.pieces, layout.faces());
+            InkReach::of_line(base_in_line, height, (extent, band))
+        };
         (bottom, reach)
     }
 

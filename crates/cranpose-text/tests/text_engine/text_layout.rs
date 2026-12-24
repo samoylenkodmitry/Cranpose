@@ -775,3 +775,57 @@ fn short_and_long_glyph_runs_preserve_glyph_positions_and_ink_reach_across_reuse
         }
     }
 }
+
+#[test]
+fn single_line_short_band_reach_matches_aligned_rescan() {
+    let resolver = resolver();
+    let mut layouter = TextLayouter::default();
+    let paragraph = ParagraphStyle::default();
+
+    let cases: &[(&str, f32, Option<f32>, f32, Option<f32>)] = &[
+        ("00042", 0.9, Some(0.9 * 1.4), 0.0, None),
+        ("123", 0.78, Some(0.78 * 1.4), 0.0, None),
+        ("tight line", 16.0, Some(8.0), 0.0, None),
+        ("min height hides band", 16.0, Some(8.0), 32.0, None),
+        ("negative spacing", 16.0, Some(8.0), 0.0, Some(-2.0)),
+    ];
+
+    for &(text, size, line_height, min_height, letter_spacing) in cases {
+        let spans = [ShapingSpan {
+            range: 0..text.len(),
+            size,
+            letter_spacing,
+            ..span(0..text.len())
+        }];
+        let input = LayoutInput {
+            text,
+            spans: &spans,
+            placeholders: None,
+            paragraph: &paragraph,
+            lengths: ParagraphLengths {
+                line_height,
+                min_height,
+                ..ParagraphLengths::default()
+            },
+            min_width: 0.0,
+            max_width: 200.0,
+            options: TextLayoutOptions::default(),
+        };
+        let initial = layouter.layout(&input, &resolver);
+        let initial_reach = initial.glyph_reach();
+
+        // Moving the line across forces `move_lines` -> `find_ink_past_lines`,
+        // keeping vertical reach identical to the initial single-line band path.
+        let mut aligned = initial.clone();
+        aligned.align(200.0, 200.0, TextAlign::End);
+        let aligned_reach = aligned.glyph_reach();
+        assert_eq!(
+            initial_reach.y, aligned_reach.y,
+            "initial and rescanned top ink reach must match for {text:?}"
+        );
+        assert_eq!(
+            initial_reach.height, aligned_reach.height,
+            "initial and rescanned height ink reach must match for {text:?}"
+        );
+    }
+}

@@ -11,7 +11,9 @@ use cranpose_ui_graphics::{Rect, whole};
 use crate::{
     bidi_level::BidiLevel,
     glyph_id::GlyphId,
-    glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines, outline_box_cached},
+    glyph_ink::{
+        InkReach, PendingInkPast, find_ink_past_lines, may_ink_past_lines, outline_box_cached,
+    },
     index_range::{IndexRange, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
@@ -71,11 +73,18 @@ fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
+pub(crate) struct FillReach {
+    pub(crate) ink: InkReach,
+    pub(crate) synthesized: SynthesizedStyle,
+    pub(crate) past: PendingInkPast,
+}
+
 // How far the glyphs of `body`, in the places its lines now take, reach, as
 // `TextLayout::glyph_reach` gives it; `reach` tells whether a glyph may put
-// ink past its advance or its typeface's lines.
+// ink past its advance or its typeface's lines, and `past` carries a band
+// already computed by `push_line` when it answers without rescanning runs.
 #[inline]
-fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
+fn glyph_reach_with(body: &LayoutBody, reach: InkReach, past: PendingInkPast) -> Rect {
     let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
@@ -83,10 +92,26 @@ fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
         width: right - left,
         height: 0.0,
     };
-    if !may_ink_past_lines(body, reach) {
-        return lines;
+    match past {
+        PendingInkPast::None => lines,
+        PendingInkPast::Band { y, height } => lines.union(Rect {
+            x: left,
+            y,
+            width: right - left,
+            height,
+        }),
+        PendingInkPast::Scan => {
+            if !may_ink_past_lines(body, reach) {
+                return lines;
+            }
+            find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
+        }
     }
-    find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
+}
+
+#[inline]
+fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
+    glyph_reach_with(body, reach, PendingInkPast::Scan)
 }
 
 // Widths from `min` up to but not including `max`.
@@ -442,21 +467,21 @@ impl TextLayout {
     pub(crate) fn refill(
         &mut self,
         widths: (f32, f32),
-        fill: impl FnOnce(&mut LayoutBody) -> (f32, (InkReach, SynthesizedStyle)),
+        fill: impl FnOnce(&mut LayoutBody) -> (f32, FillReach),
     ) {
         if Arc::get_mut(&mut self.body).is_none() {
             self.body = Arc::default();
         }
         let body = Arc::make_mut(&mut self.body);
-        let (ink_reach, synthesized);
-        (self.wrap, (ink_reach, synthesized)) = fill(body);
-        body.set_ink_reach(ink_reach);
-        body.set_synthesized(synthesized);
-        self.synthesizes = synthesized != SynthesizedStyle::default();
+        let reach;
+        (self.wrap, reach) = fill(body);
+        body.set_ink_reach(reach.ink);
+        body.set_synthesized(reach.synthesized);
+        self.synthesizes = reach.synthesized != SynthesizedStyle::default();
         self.has_glyphs = body.glyphs.len() > 0;
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
-        body.glyph_reach = glyph_reach(body, ink_reach);
+        body.glyph_reach = glyph_reach_with(body, reach.ink, reach.past);
         self.id = next_id();
     }
 
