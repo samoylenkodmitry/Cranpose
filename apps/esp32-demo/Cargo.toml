@@ -101,13 +101,13 @@ opt-level = 2
 
 # Cold one-shot shaping, font, Unicode, stroked-glyph and ESP-IDF init crates.
 [profile.release.package.cranpose-text]
-opt-level = "z"
+opt-level = 2
 [profile.release.package.cranpose-services]
 opt-level = "z"
 [profile.release.package.cranpose-app-shell]
-opt-level = "z"
+opt-level = 2
 [profile.release.package.cranpose]
-opt-level = "z"
+opt-level = 2
 [profile.release.package.harfrust]
 opt-level = "z"
 [profile.release.package.read-fonts]
@@ -142,6 +142,12 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.esp-idf-sys]
 opt-level = "z"
+
+[profile.release.package.cranpose-foundation]
+opt-level = 2
+
+[profile.release.package.cranpose-ui-graphics]
+opt-level = 2
 
 [profile.dev]
 debug = true
