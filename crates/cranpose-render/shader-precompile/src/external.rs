@@ -5,11 +5,13 @@ use std::{borrow::Cow, fs, path::Path};
 use cranpose_ui_graphics::{PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload};
 
 use crate::{
-    CompiledBundle, CompiledStageKind, GeneratedEntry, ModulePrecompileReport, PrecompileReport,
-    PrecompileTarget, PrecompiledExpr,
+    CompiledBundle, CompiledStageKind, ModulePrecompileReport, PrecompileReport, PrecompileTarget,
     analyze::{AnalyzedShader, fnv1a_bytes},
-    compiled_bundle_from_variants, emit_empty_rs, emit_lookup_fns, emit_no_archive_consts,
-    generated_entry, module_emit,
+    bundle_emit::{
+        GeneratedEntry, PrecompiledExpr, emit_empty_rs, emit_lookup_fns, emit_no_archive_consts,
+        generated_entry,
+    },
+    compiled_bundle_from_variants, module_emit,
 };
 
 /// Validated, specialized WGSL runtime shader handed to an external offline
