@@ -575,7 +575,6 @@ fn text_lowering_uses_the_same_style_translation_the_draw_scope_measured_with() 
         *params[0].text_style,
         cranpose_ui::text::text_style_for_draw_style(&style)
     );
-    assert_eq!(params[0].style_hash, params[0].text_style.render_hash());
 }
 
 #[test]
@@ -588,8 +587,10 @@ fn a_gradient_text_lowers_with_the_gradient_in_its_style_and_that_style_s_hash()
     let gradient = lower_text(primitive, &GraphicsLayer::default());
     let solid = lower_text(sample_text_primitive(), &GraphicsLayer::default());
     assert!(gradient[0].text_style.span_style.brush.is_some());
-    assert_eq!(gradient[0].style_hash, gradient[0].text_style.render_hash());
-    assert_ne!(gradient[0].style_hash, solid[0].style_hash);
+    assert_ne!(
+        gradient[0].text_style.render_hash(),
+        solid[0].text_style.render_hash()
+    );
     // The solid text still takes the style the draw scope measured with.
     assert_eq!(
         *solid[0].text_style,

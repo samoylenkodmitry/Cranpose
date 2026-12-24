@@ -462,7 +462,7 @@ fn push_backdrop_layer(
         });
     let snap_anchor = context
         .snap_anchor
-        .or_else(|| rigid_snap_anchor(rect, &local_layer));
+        .unwrap_or_else(|| rigid_snap_anchor(rect));
     scene.push_backdrop_layer(BackdropLayer {
         node_id: layer.node_id(),
         alpha: local_layer.alpha,
@@ -470,7 +470,7 @@ fn push_backdrop_layer(
         clip,
         reach: context.visual_clip,
         rounded_clip,
-        snap_anchor,
+        snap_anchor: Some(snap_anchor),
         effect: effect.clone(),
         z_index: 0,
     });
@@ -576,11 +576,9 @@ fn isolated_child(
         surface_content(visit, motion, (&content_settings, translated), parent);
     let parent_bounds = transform.bounds_for_rect(visit.bounds);
     let rigid = context.translated || has_pixel_sensitive_subtree;
-    let snap_anchor = context.snap_anchor.or_else(|| {
-        rigid
-            .then(|| rigid_snap_anchor(parent_bounds, &local_layer))
-            .flatten()
-    });
+    let snap_anchor = context
+        .snap_anchor
+        .or_else(|| rigid.then(|| rigid_snap_anchor(parent_bounds)));
     let alpha = if graphics.compositing_strategy == CompositingStrategy::ModulateAlpha {
         1.0
     } else {
@@ -667,18 +665,13 @@ fn collect_into(
     let rounding = rounding_within(layer_clip, context);
     let translated = context.translated || layer.translated_content_context();
     let allow_rigid_snap = translated || !layer.motion_context_animated();
-    let boundary_anchor = boundary_anchor(
-        layer,
-        ContentMotion::from(context.translated),
-        layer_bounds,
-        &local_layer,
-    );
+    let boundary_anchor =
+        boundary_anchor(layer, ContentMotion::from(context.translated), layer_bounds);
     let translated_anchor = context.snap_anchor.or(boundary_anchor);
     let motion_kind = ContentMotion::from(translated);
     let layer_anchor = translated_anchor.or_else(|| {
         (allow_rigid_snap && content_needs_rigid_snap(layer, motion_kind))
-            .then(|| rigid_snap_anchor(layer_bounds, &local_layer))
-            .flatten()
+            .then(|| rigid_snap_anchor(layer_bounds))
     });
     let content = ContentContext {
         // The node's own draws and text sit in its local space, whose origin
@@ -849,12 +842,9 @@ fn collect_child(
         record_hidden(child, context, out);
         return context.settings.wants_pixel_sensitive && layer_has_pixel_sensitive_subtree(child);
     }
-    let child_anchor = context.snap_anchor.or_else(|| {
-        context
-            .translated
-            .then(|| rigid_snap_anchor(child_bounds, &local_content_layer_for(visit.graphics)))
-            .flatten()
-    });
+    let child_anchor = context
+        .snap_anchor
+        .or_else(|| context.translated.then(|| rigid_snap_anchor(child_bounds)));
     let shadows_from = out.bank().shadow_mark();
     if has_graphics && layer_casts_shadow(visit.graphics) {
         push_direct_layer_shadow(

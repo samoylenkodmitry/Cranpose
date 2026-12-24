@@ -1495,12 +1495,12 @@ robot-runtime-linux: _disk-guard
     done
 
 # Runtime robots for the macOS desktop, from a prebuilt robot binary: the
-# native menu bar and `WindowMenuBar`, windows that let go of their surfaces
-# when they leave the composition, a drag over which a new window takes the
-# focus, secure and Unicode text input, navigation that restores a covered
-# screen, and recovery from a lost GPU device.
+# native menu bar and `WindowMenuBar`, a click with Control held, windows that
+# let go of their surfaces when they leave the composition, a drag over which a
+# new window takes the focus, secure and Unicode text input, navigation that
+# restores a covered screen, and recovery from a lost GPU device.
 robot-runtime-macos binary:
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_new_window robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
+    for runner in robot_desktop_menus robot_control_click robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_new_window robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
         echo "robot: $runner"; \
         {{quote(binary)}} "$runner" || exit 1; \
     done

@@ -163,16 +163,9 @@ impl SceneStore {
         let prev_rev = self.tree[index].subtree_rev;
         let write = self.write_graphics_layer(id, layer);
         if write.changed() {
-            let next_rev = self.update();
-            let keep_content_hash = write.preserves_local_content() && prev_rev != next_rev;
             self.note_property_change(id);
-            if keep_content_hash {
-                let effect = super::content_hash::hash_optional_render_effect(
-                    self.graphics_layer(id)
-                        .and_then(|layer| layer.render_effect.as_ref()),
-                );
-                self.hashes
-                    .advance_composite_only(index, prev_rev, next_rev, || effect);
+            if write.preserves_local_content() {
+                self.carry_hashes(index, prev_rev);
             }
         }
     }

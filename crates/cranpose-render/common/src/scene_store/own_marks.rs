@@ -66,7 +66,7 @@ impl Marks {
 pub(super) fn ensure_baseline(store: &mut SceneStore, id: RecordId) {
     let index = id.index();
     let tree = &mut store.tree[index];
-    tree.reach_state.invalidate_own();
+    tree.states.invalidate_own();
     if tree.flags.contains(RecordFlags::OWN_MARKS_HELD) != store.marks.tracks_redrawn_reach {
         sync_baseline(store, id);
     }
@@ -92,7 +92,7 @@ pub(super) fn release_record(store: &mut SceneStore, id: RecordId) {
         .marks
         .pool
         .free_span(std::mem::take(&mut store.warm[index].own_marks));
-    if store.tree[index].reach_state.own_reach() == super::OwnReachState::SideRect {
+    if store.tree[index].states.own_reach() == super::OwnReachState::SideRect {
         store.marks.own_reach_rects.remove(&id);
     }
 }

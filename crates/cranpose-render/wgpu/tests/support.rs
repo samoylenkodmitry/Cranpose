@@ -1491,7 +1491,7 @@ pub(crate) fn text_node(node_id: usize, text: &str, rect: Rect, font_size: f32) 
                     node_id: NodeId(node_id),
                     rect,
                     render_text: cranpose_ui::text::shared_plain_render_string(text),
-                    text_style: std::sync::Arc::new(style),
+                    text_style: cranpose_ui::text::SharedTextStyle::new(style),
                     font_size,
                     overflow: cranpose_ui::TextLayoutOptions::default().overflow,
                     clip: None,

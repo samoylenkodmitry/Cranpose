@@ -636,18 +636,18 @@ fn offline_metal_binary_archive_hits_for_specialized_liquid_glass() {
     let mut bundle = RuntimeShaderBundle::new("framework_glass_offline")
         .with_target(PrecompileTarget::MacOsMetal)
         .with_apple_gpu_archs(&[gpu_arch.as_str()]);
-    bundle.add_framework_runtime_shaders();
+    let [plain, popover] = [0.0, 12.0].map(|tail| liquid_glass_test_shader(tail, width, height));
+    bundle.add_runtime_shader("plain", &plain);
+    bundle.add_runtime_shader("popover", &popover);
     let compiled = bundle
         .compile_in_memory_bundle(&dir)
-        .expect("compile framework runtime shaders + offline metal-tt binary archive");
+        .expect("compile the glasses + offline metal-tt binary archive");
     let archive_path = compiled
         .binary_archive
-        .expect("metal-tt must produce a binary archive for framework runtime shaders");
+        .expect("metal-tt must produce a binary archive for the glasses");
 
-    let plain_scene =
-        liquid_glass_scene(liquid_glass_test_shader(0.0, width, height), width, height);
-    let popover_scene =
-        liquid_glass_scene(liquid_glass_test_shader(12.0, width, height), width, height);
+    let plain_scene = liquid_glass_scene(plain, width, height);
+    let popover_scene = liquid_glass_scene(popover, width, height);
 
     let prev_file = debug_toggle_os("CRANPOSE_PIPELINE_CACHE_FILE");
     let prev_enabled = debug_toggle_os("CRANPOSE_PIPELINE_DISK_CACHE");
@@ -712,22 +712,18 @@ fn precompiled_webgpu_folded_wgsl_matches_runtime_wgsl_pixels() {
     let dir = parity_test_dir("web_wgsl_parity");
     let mut bundle =
         RuntimeShaderBundle::new("web_wgsl_parity").with_target(PrecompileTarget::WebWgsl);
-    bundle.add_framework_webgpu_folded_shaders();
+    let reference_shader = liquid_glass_test_shader(0.0, width, height);
+    bundle.add_specialized(
+        "glass",
+        cranpose_ui_graphics::LIQUID_GLASS_WGSL,
+        reference_shader.overrides(),
+    );
     let compiled = bundle
         .compile_in_memory_bundle(&dir)
         .expect("emit pre-folded WebGPU WGSL");
     drop(std::fs::remove_dir_all(&dir));
-
-    let reference_shader = liquid_glass_test_shader(0.0, width, height);
-    let (_, _, _, folded_pre) = compiled
-        .variants
-        .iter()
-        .find(|(_, source_hash, overrides_hash, _)| {
-            *source_hash == reference_shader.source_hash()
-                && *overrides_hash == reference_shader.overrides_hash()
-        })
-        .expect("folded default Liquid Glass preset must exist in WebWgsl bundle");
-    let folded_wgsl = folded_pre
+    let folded_wgsl = compiled.variants[0]
+        .3
         .wgsl
         .as_deref()
         .expect("WebWgsl variant must include folded WGSL text");

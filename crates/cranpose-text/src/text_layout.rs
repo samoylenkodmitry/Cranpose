@@ -680,9 +680,15 @@ impl TextLayout {
         self.body.line(line).bottom
     }
 
+    /// The baselines of the first and the last line.
+    #[inline]
+    pub fn baselines(&self) -> (f32, f32) {
+        self.body.lines.baselines()
+    }
+
     /// The baseline of `line`.
     pub fn line_baseline(&self, line: usize) -> f32 {
-        self.body.line(line).baseline
+        self.body.lines.baseline(line)
     }
 
     /// The left edge of the visible text of `line`.

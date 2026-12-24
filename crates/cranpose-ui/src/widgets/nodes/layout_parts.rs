@@ -131,6 +131,10 @@ impl LayoutParts {
         self.cache.held_size_and_hold(self.layout_state.size())
     }
 
+    pub(crate) fn forget_held_constraints(&self) -> bool {
+        self.cache.forget_held_constraints(self.layout_state.size())
+    }
+
     #[inline]
     pub(crate) fn store_kept_measurement(&self, constraints: Constraints) {
         self.cache

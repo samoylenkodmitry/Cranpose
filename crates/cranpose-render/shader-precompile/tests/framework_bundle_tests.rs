@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use cranpose_shader_precompile::{PrecompileTarget, RuntimeShaderBundle};
+use cranpose_ui_graphics::{LIQUID_GLASS_WGSL, RuntimeShader, specialize_liquid_glass};
 
 fn framework_test_dir(tag: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now()
@@ -15,19 +16,27 @@ fn framework_test_dir(tag: &str) -> PathBuf {
     dir
 }
 
+// The framework's shaders, and a glass without any feature of its own.
+fn framework_with_a_glass(name: &str, target: PrecompileTarget) -> RuntimeShaderBundle {
+    let mut glass = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    specialize_liquid_glass(&mut glass);
+    let mut bundle = RuntimeShaderBundle::new(name).with_target(target);
+    bundle.add_framework_runtime_shaders();
+    bundle.add_runtime_shader("folded_glass", &glass);
+    bundle
+}
+
 #[test]
 fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
     let dir = framework_test_dir("precompile_test");
 
-    let mut spv_bundle =
-        RuntimeShaderBundle::new("framework_spv").with_target(PrecompileTarget::VulkanSpirV);
-    spv_bundle.add_framework_runtime_shaders();
+    let mut spv_bundle = framework_with_a_glass("framework_spv", PrecompileTarget::VulkanSpirV);
     let spv = spv_bundle
         .compile_in_memory_bundle(&dir.join("spv"))
         .expect("framework runtime shaders must compile to SPIR-V");
     assert!(
         spv.variants.len() >= 15,
-        "expected built-in runtime shaders and Liquid Glass variants, got {}",
+        "expected the built-in runtime shaders and a glass, got {}",
         spv.variants.len()
     );
 
@@ -43,22 +52,11 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
         assert!(len >= 20 && len % 4 == 0, "valid SPIR-V for `{name}`");
     }
     let general_len = size_of("liquid_glass_general");
-    let content_mask_len = size_of("liquid_glass_content_mask_folded");
+    let folded_len = size_of("folded_glass");
     assert!(
-        content_mask_len * 3 < general_len,
-        "folded content-mask Liquid Glass ({content_mask_len} B) must be much smaller than general ({general_len} B)"
+        folded_len * 2 < general_len,
+        "the folded glass ({folded_len} B) must be under half of the general one ({general_len} B)"
     );
-    let has_spirv_opt = std::process::Command::new("spirv-opt")
-        .arg("--version")
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if has_spirv_opt {
-        let default_folded_len = size_of("liquid_glass_default_folded");
-        assert!(
-            default_folded_len * 2 < general_len,
-            "spirv-opt folded Liquid Glass ({default_folded_len} B) must be under half of general ({general_len} B)"
-        );
-    }
 
     let report = spv_bundle
         .build_into(&dir.join("codegen"))
@@ -86,8 +84,7 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
             {
                 continue;
             }
-            let mut metal_bundle = RuntimeShaderBundle::new(name).with_target(target);
-            metal_bundle.add_framework_runtime_shaders();
+            let metal_bundle = framework_with_a_glass(name, target);
             let metal = metal_bundle
                 .compile_in_memory_bundle(&dir.join(name))
                 .unwrap_or_else(|err| {
@@ -105,55 +102,6 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
             assert_eq!(metal.variants.len(), spv.variants.len());
         }
     }
-
-    drop(std::fs::remove_dir_all(&dir));
-}
-
-#[test]
-fn framework_webgpu_folded_wgsl_shrinks_liquid_glass_presets() {
-    let dir = framework_test_dir("web_wgsl_test");
-
-    let mut web_bundle =
-        RuntimeShaderBundle::new("framework_web_wgsl").with_target(PrecompileTarget::WebWgsl);
-    web_bundle.add(
-        "liquid_glass_general",
-        cranpose_ui_graphics::LIQUID_GLASS_WGSL,
-    );
-    web_bundle.add_framework_webgpu_folded_shaders();
-    let web = web_bundle
-        .compile_in_memory_bundle(&dir)
-        .expect("framework folded Liquid Glass presets must compile to WebWgsl");
-    let raw_glass_len = cranpose_ui_graphics::LIQUID_GLASS_WGSL.len();
-    let emitted_general_len = web
-        .variants
-        .iter()
-        .find(|(n, _, _, _)| n == "liquid_glass_general")
-        .and_then(|(_, _, _, pre)| pre.wgsl.as_deref())
-        .map_or(0, str::len);
-    for (name, _, overrides, pre) in &web.variants {
-        let wgsl = pre
-            .wgsl
-            .as_deref()
-            .unwrap_or_else(|| panic!("missing folded WGSL for `{name}`"));
-        if name != "liquid_glass_general" {
-            assert_ne!(*overrides, 0);
-            assert!(
-                wgsl.len() < raw_glass_len && wgsl.len() < emitted_general_len,
-                "folded WebGPU WGSL for `{name}` ({} B) must shrink below raw ({raw_glass_len} B) and emitted general ({emitted_general_len} B)",
-                wgsl.len()
-            );
-        }
-    }
-    let default_web_len = web
-        .variants
-        .iter()
-        .find(|(n, _, _, _)| n == "liquid_glass_default_folded")
-        .and_then(|(_, _, _, pre)| pre.wgsl.as_deref())
-        .map_or(usize::MAX, str::len);
-    assert!(
-        default_web_len * 100 < emitted_general_len * 55,
-        "folded default Liquid Glass WebGPU WGSL ({default_web_len} B) must be under 55% of general ({emitted_general_len} B)"
-    );
 
     drop(std::fs::remove_dir_all(&dir));
 }

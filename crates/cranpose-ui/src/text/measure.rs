@@ -15,7 +15,7 @@ use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Size};
 
 pub use super::prepared_text_layout::PreparedTextLayout;
 use super::{
-    AnnotatedString, LineBox, SpanStyle, TextDrawStyle, TextUnit,
+    AnnotatedString, LineBox, SharedTextStyle, SpanStyle, TextDrawStyle, TextUnit,
     layout_cache::{CacheAdmission, Cached, LayoutCache, Miss},
     layout_input::{ParagraphSpans, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
@@ -79,11 +79,10 @@ impl SharedTextContent<'_> {
     }
 }
 
-// A text and style a node holds, and the style's render hash.
+// A text and the style a node shows it in.
 pub(crate) struct SharedText<'a> {
     pub(crate) text: SharedTextContent<'a>,
-    pub(crate) style: &'a Arc<TextStyle>,
-    pub(crate) style_hash: u64,
+    pub(crate) style: &'a SharedTextStyle,
 }
 
 impl LayoutSource<'_> {
@@ -127,17 +126,17 @@ impl LayoutSource<'_> {
         }
     }
 
-    fn shared_style(&self) -> Arc<TextStyle> {
+    fn shared_style(&self) -> SharedTextStyle {
         match self {
-            Self::Borrowed { style, .. } => Arc::new((*style).clone()),
-            Self::Shared { text, .. } => Arc::clone(text.style),
+            Self::Borrowed { style, .. } => SharedTextStyle::new((*style).clone()),
+            Self::Shared { text, .. } => text.style.clone(),
         }
     }
 
     fn style_hash(&self) -> u64 {
         match self {
             Self::Borrowed { style, .. } => style.render_hash(),
-            Self::Shared { text, .. } => text.style_hash,
+            Self::Shared { text, .. } => text.style.render_hash(),
         }
     }
 
@@ -213,7 +212,6 @@ impl TextFrame {
 /// The app's fonts and the text engine its text lays out with, and the
 /// layouts and intrinsic widths recent passes used.
 pub(crate) struct TextService {
-    generation: Cell<u64>,
     /// Whether a frame started since the last pass began: the first use of
     /// the service outside a layout pass then begins one.
     pass_owed: Cell<bool>,
@@ -234,7 +232,6 @@ pub(crate) struct TextService {
 impl TextService {
     pub(crate) fn new() -> Self {
         Self {
-            generation: Cell::new(1),
             pass_owed: Cell::new(false),
             fonts: RefCell::new(default_fonts()),
             layouter: RefCell::new(TextLayouter::default()),
@@ -252,14 +249,8 @@ impl TextService {
     pub(crate) fn set_fonts(&self, fonts: FontFamilyResolver) {
         self.layouter.borrow_mut().forget_faces();
         *self.fonts.borrow_mut() = fonts;
-        self.generation
-            .set(self.generation.get().wrapping_add(1).max(1));
         self.layouts.borrow_mut().clear();
         self.intrinsics.borrow_mut().clear();
-    }
-
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation.get()
     }
 
     // The layout of `source` in `frame` with sizes in `units`: a cached one
@@ -433,7 +424,7 @@ impl TextService {
     fn lay_out(
         &self,
         text: &AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> PreparedTextLayout {
@@ -452,7 +443,7 @@ impl TextService {
     fn lay_out_scaled_down(
         &self,
         text: &AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
         min_font_size_sp: f32,
@@ -686,7 +677,7 @@ fn scaled_drawing(
     text: &AnnotatedString,
     style: &TextStyle,
     factor: f32,
-) -> (AnnotatedString, Arc<TextStyle>) {
+) -> (AnnotatedString, SharedTextStyle) {
     let mut scaled_style = style.clone();
     scaled_style.span_style.font_size =
         TextUnit::Sp(style.resolve_font_size(DEFAULT_FONT_SIZE) * factor);
@@ -701,7 +692,7 @@ fn scaled_drawing(
             scale_span_drawing(span, factor);
         })
     };
-    (text, Arc::new(scaled_style))
+    (text, scaled_style.into())
 }
 
 // Scales the letter spacing, shadow and stroke of `span` by `factor`.

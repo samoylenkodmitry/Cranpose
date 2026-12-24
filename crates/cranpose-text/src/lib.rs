@@ -66,6 +66,8 @@ mod shaped_item;
 pub mod shaper;
 /// The stretches of a paragraph that shape alike.
 pub mod shaping_span;
+/// A text style shared by the texts that show it.
+pub mod shared_text_style;
 mod simple_glyf;
 mod small_one;
 /// Text styles: `SpanStyle`, `ParagraphStyle` and `TextStyle`.
@@ -115,6 +117,7 @@ pub use script::Script;
 pub use shaped_glyphs::{GlyphOffset, ShapedGlyph, ShapedGlyphs};
 pub use shaper::Shaper;
 pub use shaping_span::ShapingSpan;
+pub use shared_text_style::SharedTextStyle;
 pub use style::{
     BaselineShift, LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim,
     LocaleList, ParagraphStyle, PlatformParagraphStyle, PlatformSpanStyle, PlatformTextStyle,

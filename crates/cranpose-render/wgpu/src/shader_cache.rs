@@ -541,11 +541,12 @@ impl ShaderPipelineCache {
     }
 
     fn holds_key(&self, key: PipelineKey) -> bool {
-        self.compiler.holding_effects()
-            || self
-                .pipelines
-                .get(&key)
-                .is_some_and(|slot| self.compiler.holds_pipeline(slot.resource.slot_addr()))
+        self.compiler.holds_pipelines()
+            && (self.compiler.holding_effects()
+                || self
+                    .pipelines
+                    .get(&key)
+                    .is_some_and(|slot| self.compiler.holds_pipeline(slot.resource.slot_addr())))
     }
 
     // Whether `shader`'s pipeline (or its shared stand-in) is already queued

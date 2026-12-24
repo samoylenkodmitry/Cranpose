@@ -6,24 +6,20 @@ use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 
 use super::{
     AbsOrigin, GraphChanges, Inherited, Level, LowerContext, ParentOrigin,
-    TranslateAncestorContext, inline_leaf::fold_kept_leaf, layer_identity, lend_placed_node_data,
-    note_space_change, owned_leaf::update_dirty_owned_leaf, parent_origin::ChildrenOrigin,
-    rebuild_tracking_hits, redraw_retained_layer, release_for_rebuild, try_update_retained_layer,
-    update_dirty_inline, write_node_layer,
+    TranslateAncestorContext, dirty_order::DirtyOrder, inline_leaf::fold_kept_leaf, layer_identity,
+    lend_placed_node_data, note_space_change, owned_leaf::update_dirty_owned_leaf,
+    parent_origin::ChildrenOrigin, rebuild_tracking_hits, redraw_retained_layer,
+    release_for_rebuild, try_update_retained_layer, update_dirty_inline, write_node_layer,
 };
 use crate::{
     NodeUpdate,
     scene_store::{Item, NodeLocation, RecordKind, SceneStore},
 };
 
-// A dirty node in the order its update takes: the depth of its outermost
-// record, the record that holds that one, and the node.
-pub(crate) type DirtyPlace = (u32, RecordId, NodeId);
-
 // Updates the records of the nodes in `dirty` that the store draws, each
 // with its update, and takes those nodes out of `dirty`: the nodes the store
-// holds no record of stay. `order` is room for the nodes. `None` when the
-// data of a node is gone. Out of line in a page: the update that adds the
+// holds no record of stay. `order` names every node of `dirty`. `None` when
+// the data of a node is gone. Out of line in a page: the update that adds the
 // first content names the root alone, and a browser compiles this at the
 // first record.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -31,25 +27,12 @@ pub(super) fn update_dirty_records(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     dirty: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut Vec<DirtyPlace>,
+    order: &mut DirtyOrder,
 ) -> Option<GraphChanges> {
-    order.clear();
-    order.extend(dirty.keys().filter_map(|&node| {
-        let parent = dirty_parent(store, node)?;
-        Some((0, parent, node))
-    }));
-    // The update of a record may rewrite or drop the records beneath it, so
-    // the records nearest the root go first. Siblings come together, and
-    // share what the records above them pass down.
-    if order.len() > 1 {
-        for (depth_of, parent, _) in order.iter_mut() {
-            *depth_of = depth(store, *parent);
-        }
-        order.sort_unstable();
-    }
     let mut changes = GraphChanges::default();
     let mut last: Option<Lineage> = None;
-    for &(_, _, node) in order.iter() {
+    order.sort(store, |node| dirty_parent(store, node));
+    for node in order.nodes() {
         let Some(target) = dirty_target(store, node) else {
             continue;
         };
@@ -120,16 +103,6 @@ fn dirty_target(store: &SceneStore, node: NodeId) -> Option<DirtyTarget> {
         }
         NodeLocation::OwnedLeaf(leaf) => Some(DirtyTarget::OwnedLeaf { leaf }),
     }
-}
-
-// How many records hold `record`.
-fn depth(store: &SceneStore, mut record: RecordId) -> u32 {
-    let mut depth = 0;
-    while let Some(parent) = store.parent(record) {
-        depth += 1;
-        record = parent;
-    }
-    depth
 }
 
 fn update_dirty_record(

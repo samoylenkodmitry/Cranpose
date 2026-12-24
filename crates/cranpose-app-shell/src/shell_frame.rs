@@ -1,11 +1,14 @@
 use super::*;
 
 mod dev_overlay;
+mod dirty_routing;
 mod draw_observations;
 mod frame_telemetry;
 mod layout_phase;
 mod trim;
 pub(crate) use dev_overlay::{DevOverlay, draw_dev_overlay};
+pub(crate) use dirty_routing::SurfaceRoutingScratch;
+use dirty_routing::{SurfaceDirtyLane, route_nodes_by_surface};
 use frame_telemetry::{
     FrameStages, RenderPhaseDirtyDiagnostics, frame_stage_telemetry_threshold_ms,
     log_frame_stage_telemetry, log_render_phase_dirty_diagnostics,
@@ -72,36 +75,22 @@ struct SurfaceDirt {
     use_partial_update: bool,
 }
 
-fn any_nodes(lists: &[&[NodeId]]) -> bool {
-    lists.iter().any(|nodes| !nodes.is_empty())
-}
-
 impl SurfaceDirt {
     fn classify<R: Renderer>(
         surface: &mut RootSurface<R>,
-        frame: &FrameDirt,
+        frame: FrameDirt,
         scene_dirty: bool,
         draw_repass_pending: bool,
     ) -> Self {
         let structural_dirty = !surface.structural_scene_nodes.is_empty();
-        // Moved nodes are not part of the partial list: the scene moves them.
-        let layout_changed = any_nodes(&[
-            &surface.scoped_layout_scene_nodes,
-            &surface.scoped_moved_scene_nodes,
-        ]);
-        let has_partial = any_nodes(&[
-            &surface.scoped_draw_nodes,
-            &surface.scoped_layout_scene_nodes,
-            &surface.scoped_moved_scene_nodes,
-            &surface.structural_scene_nodes,
-            &surface.scoped_layer_property_nodes,
-        ]);
+        let layout_changed = !surface.scene_updates.is_empty();
+        let has_partial = surface.has_dirty_nodes();
         let render_only_dirty =
             frame.render_dirty && !frame.attributed && !has_partial && !draw_repass_pending;
-        let visual_only_partial_dirty = any_nodes(&[
-            &surface.scoped_draw_nodes,
-            &surface.scoped_layer_property_nodes,
-        ]) && !layout_changed
+        let draws_changed = !(surface.scoped_draw_nodes.is_empty()
+            && surface.scoped_layer_property_nodes.is_empty());
+        let visual_only_partial_dirty = draws_changed
+            && !layout_changed
             && !frame.pointer_dirty
             && !frame.recomposed_this_frame
             && !structural_dirty;
@@ -109,7 +98,7 @@ impl SurfaceDirt {
         let full_scene_dirty = scene_dirty && !scoped_scene_dirty && !visual_only_partial_dirty;
         let needs_scene_rebuild = full_scene_dirty || has_partial || draw_repass_pending;
         let use_partial_update = has_partial && !render_only_dirty && !full_scene_dirty;
-        fill_scene_updates(surface, frame.pointer_dirty);
+        add_draw_updates(surface, frame.pointer_dirty);
         Self {
             draw_repass_pending,
             render_only_dirty,
@@ -140,7 +129,7 @@ impl SurfaceDirt {
     fn log<R: Renderer>(
         self,
         surface: &RootSurface<R>,
-        frame: &FrameDirt,
+        frame: FrameDirt,
         scene_dirty: bool,
         path: &str,
     ) {
@@ -151,17 +140,13 @@ impl SurfaceDirt {
             draw_repass_pending: self.draw_repass_pending,
             draw_dirty_nodes: surface.scoped_draw_nodes.len(),
             layer_property_nodes: surface.scoped_layer_property_nodes.len(),
-            layout_dirty_nodes: surface.scoped_layout_scene_nodes.len(),
-            moved_nodes: surface.scoped_moved_scene_nodes.len(),
             structural_dirty_nodes: surface.structural_scene_nodes.len(),
             scene_updates: surface.scene_updates.len(),
             dirty_node_ids: render_phase_dirty_diagnostics_enabled().then(|| {
                 format!(
-                    "draw={:?} layers={:?} layout={:?} moved={:?} structural={:?} updates={:?}",
+                    "draw={:?} layers={:?} structural={:?} updates={:?}",
                     surface.scoped_draw_nodes,
                     surface.scoped_layer_property_nodes,
-                    surface.scoped_layout_scene_nodes,
-                    surface.scoped_moved_scene_nodes,
                     surface.structural_scene_nodes,
                     surface.scene_updates,
                 )
@@ -173,29 +158,23 @@ impl SurfaceDirt {
     }
 }
 
-// A node in two of the lists stays in both: the scene merges a node's
-// updates as it keys them, and draws with any other change record the
-// node's content, so sorting every id to drop the second copy would do
-// that work twice. The laid out nodes and the structural parents are
-// recorded again. A draw node's draws read state that changed: the
+// Adds to the updates of the layout passes those of the nodes whose draws,
+// layer properties or children changed. A node in two of the lists stays in
+// both: the scene merges a node's updates as it keys them, and draws with
+// any other change record the node's content, so sorting every id to drop the
+// second copy would do that work twice. The structural parents are recorded
+// again. A draw node's draws read state that changed: the
 // scene records them around the child layers it keeps, or the whole
 // node when its layer no longer fits it, even in a frame that composed
 // or laid out other nodes. After a pointer pass every draw node is
 // recorded whole, which collects its hits again.
-fn fill_scene_updates<R: Renderer>(surface: &mut RootSurface<R>, pointer_dirty: bool) {
+fn add_draw_updates<R: Renderer>(surface: &mut RootSurface<R>, pointer_dirty: bool) {
     let draws = if pointer_dirty {
         NodeUpdate::Content
     } else {
         NodeUpdate::Draws
     };
     let updates = &mut surface.scene_updates;
-    updates.clear();
-    updates.extend(
-        surface
-            .scoped_moved_scene_nodes
-            .iter()
-            .map(|&id| (id, NodeUpdate::Moved)),
-    );
     updates.extend(
         surface
             .scoped_layer_property_nodes
@@ -203,11 +182,12 @@ fn fill_scene_updates<R: Renderer>(surface: &mut RootSurface<R>, pointer_dirty: 
             .map(|&id| (id, NodeUpdate::Layer)),
     );
     updates.extend(surface.scoped_draw_nodes.iter().map(|&id| (id, draws)));
-    let recorded = surface
-        .scoped_layout_scene_nodes
-        .iter()
-        .chain(&surface.structural_scene_nodes);
-    updates.extend(recorded.map(|&id| (id, NodeUpdate::Content)));
+    updates.extend(
+        surface
+            .structural_scene_nodes
+            .iter()
+            .map(|&id| (id, NodeUpdate::Content)),
+    );
 }
 
 struct SurfaceFrame {
@@ -497,7 +477,7 @@ where
         route_nodes_by_surface(
             &mut self.app,
             &mut self.surfaces,
-            self.pending_dirty_nodes.iter().copied(),
+            &self.pending_dirty_nodes,
             SurfaceDirtyLane::Draw,
             &mut self.routing_scratch,
         );
@@ -507,7 +487,7 @@ where
         route_nodes_by_surface(
             &mut self.app,
             &mut self.surfaces,
-            self.pending_lane_nodes.iter().copied(),
+            &self.pending_lane_nodes,
             SurfaceDirtyLane::LayerProperties,
             &mut self.routing_scratch,
         );
@@ -515,20 +495,14 @@ where
         route_nodes_by_surface(
             &mut self.app,
             &mut self.surfaces,
-            self.pending_dirty_nodes.iter().copied(),
+            &self.pending_dirty_nodes,
             SurfaceDirtyLane::Structural,
             &mut self.routing_scratch,
         );
         self.pending_dirty_nodes.clear();
         self.pending_lane_nodes.clear();
         let _ = self.app.app_context.has_focused_field();
-        let attributed = self.surfaces.iter().any(|surface| {
-            !surface.scoped_draw_nodes.is_empty()
-                || !surface.scoped_layer_property_nodes.is_empty()
-                || !surface.structural_scene_nodes.is_empty()
-                || !surface.scoped_layout_scene_nodes.is_empty()
-                || !surface.scoped_moved_scene_nodes.is_empty()
-        });
+        let attributed = self.surfaces.iter().any(RootSurface::has_dirty_nodes);
         let frame = FrameDirt {
             render_dirty,
             pointer_dirty,
@@ -538,7 +512,7 @@ where
 
         let mut result = FrameUpdateResult::default();
         for surface in &mut self.surfaces {
-            let mut frame = render_surface(&mut self.app, surface, &frame);
+            let mut frame = render_surface(&mut self.app, surface, frame);
             if let Some(refresh) = self.refresh_inspector {
                 frame.result.visual_changed |= refresh(&mut self.app, surface, inspector_revision);
             }
@@ -557,7 +531,7 @@ where
 fn render_surface<R>(
     app: &mut ShellApp,
     surface: &mut RootSurface<R>,
-    frame: &FrameDirt,
+    frame: FrameDirt,
 ) -> SurfaceFrame
 where
     R: Renderer,
@@ -582,8 +556,7 @@ where
     if let Some(draw) = surface.dev_overlay.draw {
         draw(app, surface);
     }
-    surface.scoped_layout_scene_nodes.clear();
-    surface.scoped_moved_scene_nodes.clear();
+    surface.scene_updates.clear();
     SurfaceFrame {
         result: FrameUpdateResult {
             visual_changed: true,
@@ -600,7 +573,7 @@ where
 fn keep_surface_scene<R>(
     app: &mut ShellApp,
     surface: &mut RootSurface<R>,
-    (frame, scene_dirty): (&FrameDirt, bool),
+    (frame, scene_dirty): (FrameDirt, bool),
     dirt: SurfaceDirt,
 ) -> SurfaceFrame
 where
@@ -641,7 +614,7 @@ where
 fn rebuild_surface_scene<R>(
     app: &mut ShellApp,
     surface: &mut RootSurface<R>,
-    frame: &FrameDirt,
+    frame: FrameDirt,
     scene_dirty: bool,
     dirt: SurfaceDirt,
 ) where

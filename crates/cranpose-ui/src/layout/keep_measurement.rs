@@ -8,22 +8,15 @@ use cranpose_core::{Applier, NodeError, NodeId};
 use cranpose_ui_layout::Constraints;
 
 use super::{
-    CacheQuery, ForParent, LayoutBuilderState, MeasuredNode,
+    CacheQuery, LayoutBuilderState, MeasuredNode,
+    for_parent::{ForParent, FromChildren, KeptFor},
     layout_runtime_state::NextLayoutChild,
     live_layout_node::{LiveLayoutNode, live_layout_node},
 };
 use crate::{
     subcompose_layout::SubcomposeLayoutNode,
-    widgets::nodes::{LayoutNode, LayoutParts, NodeCache},
+    widgets::nodes::{HoldUse, LayoutNode, LayoutParts, NodeCache},
 };
-
-// Whether a kept parent's measurement stays valid when a changed child
-// changes size while keeping its alignment lines and offset.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ChildSizePolicy {
-    Sensitive,
-    IgnoresChildSizes,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RemeasuredAction {
@@ -36,8 +29,7 @@ enum RemeasuredAction {
 pub(super) struct KeptNode {
     pub(super) measured: MeasuredNode,
     pub(super) parts: Rc<LayoutParts>,
-    // Whether a child that measures to another size leaves the node as it is.
-    pub(super) ignores_child_sizes: bool,
+    pub(super) from_children: FromChildren,
 }
 
 impl KeptNode {
@@ -46,7 +38,7 @@ impl KeptNode {
         Self {
             measured,
             parts: Rc::clone(parts),
-            ignores_child_sizes: parts.cache().ignores_child_sizes(),
+            from_children: FromChildren::of(parts.cache()),
         }
     }
 }
@@ -71,6 +63,8 @@ pub(super) fn try_keep_layout_leaf(
 // What measuring one changed child of a kept node again needs.
 #[derive(Clone, Copy)]
 struct ChangedChild {
+    // What the child gave the kept node before the change.
+    previous: Option<ForParent>,
     constraints: Constraints,
     placed: bool,
 }
@@ -89,6 +83,7 @@ struct ChildView {
     // The child's parent data, read only when the child changed itself:
     // only its own modifiers give it.
     parent_data: Option<crate::modifier::SharedParentData>,
+    previous: Option<ForParent>,
     cached_constraints: Option<Constraints>,
     read_intrinsics: bool,
     placed: bool,
@@ -96,7 +91,7 @@ struct ChildView {
 
 impl ChildView {
     #[inline]
-    fn of(node: &LiveLayoutNode<'_>) -> Option<Self> {
+    fn of(node: &LiveLayoutNode<'_>, parent: HoldUse) -> Option<Self> {
         let cache = node.cache();
         let dirt = cache.dirt();
         let self_dirty = dirt.measure || dirt.layout;
@@ -106,6 +101,7 @@ impl ChildView {
         Some(Self {
             self_dirty,
             parent_data: self_dirty.then(|| node.parent_data()),
+            previous: ForParent::watch(node.parts(), parent),
             cached_constraints: cache.measured_constraints(),
             read_intrinsics: cache.has_intrinsics(),
             placed: node.is_placed(),
@@ -118,10 +114,10 @@ impl ChildView {
     reason = "kept measurement walk in its own module"
 )]
 impl LayoutBuilderState {
-    fn read_child_view(&self, child_id: NodeId) -> Option<Option<ChildView>> {
+    fn read_child_view(&self, child_id: NodeId, parent: HoldUse) -> Option<Option<ChildView>> {
         let applier = self.applier.try_borrow().ok()?;
         let node = live_layout_node(&applier, child_id)?;
-        Some(ChildView::of(&node))
+        Some(ChildView::of(&node, parent))
     }
 
     // Measures again the children of `node_id` that changed, at their last
@@ -138,15 +134,15 @@ impl LayoutBuilderState {
         let KeptNode {
             measured,
             parts,
-            ignores_child_sizes,
+            from_children,
         } = node;
         let start_revision = parts.cache().revision();
-        let child_sizes = if ignores_child_sizes {
-            ChildSizePolicy::IgnoresChildSizes
+        let hold_use = if parts.cache().measured_constraints() == Some(constraints) {
+            parts.cache().hold_use()
         } else {
-            ChildSizePolicy::Sensitive
+            HoldUse::Answers
         };
-        let mut resized = false;
+        let mut kept_for = KeptFor::Held;
         let mut index = 0usize;
         loop {
             let (child_id, child_constraints, parent_data_record) = match parts
@@ -162,7 +158,7 @@ impl LayoutBuilderState {
                     parent_data,
                 } => (child_id, constraints, parent_data),
             };
-            let Some(view) = self.read_child_view(child_id) else {
+            let Some(view) = self.read_child_view(child_id, hold_use) else {
                 return Ok(None);
             };
             let Some(view) = view else {
@@ -175,32 +171,33 @@ impl LayoutBuilderState {
                 return Ok(None);
             }
             let child = ChangedChild {
+                previous: view.previous,
                 constraints: child_constraints,
                 placed: view.placed,
             };
-            let Some(child_resized) = self.remeasure_kept_child(
+            kept_for = kept_for.min(self.remeasure_kept_child(
                 node_id,
                 child_id,
                 child,
-                child_sizes,
+                from_children,
                 RemeasuredAction::None,
-            )?
-            else {
-                return Ok(None);
-            };
-            if kept_measurement_invalidated(parts.cache(), start_revision) {
+            )?);
+            if kept_for == KeptFor::Nothing
+                || kept_measurement_invalidated(parts.cache(), start_revision)
+            {
                 return Ok(None);
             }
-            resized |= child_resized;
         }
         let cache = parts.cache();
         if kept_measurement_invalidated(cache, start_revision) {
             return Ok(None);
         }
-        if resized {
-            cache.store_resized_measurement(constraints, measured);
-        } else {
+        if kept_for == KeptFor::Held {
             parts.store_kept_measurement(constraints);
+        } else if cache.measured_constraints() == Some(constraints) {
+            parts.forget_held_constraints();
+        } else {
+            return Ok(None);
         }
         cache.clear_layout_dirt();
         Ok(Some(measured))
@@ -218,16 +215,16 @@ impl LayoutBuilderState {
                 NextSubcomposeChild::Refuse => return Ok(None),
                 NextSubcomposeChild::Dirty { child_id, child } => (child_id, child),
             };
-            let Some(_) = self.remeasure_kept_child(
+            let kept_for = self.remeasure_kept_child(
                 node_id,
                 child_id,
                 child,
-                ChildSizePolicy::Sensitive,
+                FromChildren::ALL,
                 RemeasuredAction::MarkWithoutPolicy,
-            )?
-            else {
+            )?;
+            if kept_for == KeptFor::Nothing {
                 return Ok(None);
-            };
+            }
         }
         Ok(Some(*cached))
     }
@@ -255,13 +252,15 @@ impl LayoutBuilderState {
             let Some(node) = live_layout_node(&applier, child_id) else {
                 return NextSubcomposeChild::Refuse;
             };
-            let Some(view) = ChildView::of(&node) else {
+            // The node's measurement holds for its own constraints alone.
+            let Some(view) = ChildView::of(&node, HoldUse::None) else {
                 continue;
             };
             return match view.cached_constraints.filter(|_| !view.self_dirty) {
                 Some(constraints) if !view.read_intrinsics => NextSubcomposeChild::Dirty {
                     child_id,
                     child: ChangedChild {
+                        previous: view.previous,
                         constraints,
                         placed: view.placed,
                     },
@@ -278,37 +277,30 @@ impl LayoutBuilderState {
         parent_id: NodeId,
         child_id: NodeId,
         child: ChangedChild,
-        child_sizes: ChildSizePolicy,
+        from_children: FromChildren,
         after: RemeasuredAction,
-    ) -> Result<Option<bool>, NodeError> {
-        let Some(previous) = self.previous_for_parent(child_id)? else {
-            return Ok(None);
+    ) -> Result<KeptFor, NodeError> {
+        let Some(previous) = child.previous else {
+            return Ok(KeptFor::Nothing);
         };
         let measured = self.measure_node(child_id, child.constraints, CacheQuery::Ask)?;
         if after == RemeasuredAction::MarkWithoutPolicy {
             self.mark_measured_without_policy(child_id);
         }
-        let now = ForParent::of(&measured);
-        let mut resized = false;
-        if !previous.same_as(&now) {
-            if !(child_sizes == ChildSizePolicy::IgnoresChildSizes && previous.same_but_size(&now))
-            {
-                return Ok(None);
-            }
-            resized = true;
-        }
-        if child.placed {
-            self.place_where_it_was(parent_id, child_id);
-        }
-        Ok(Some(resized))
-    }
-
-    fn previous_for_parent(&self, child_id: NodeId) -> Result<Option<ForParent>, NodeError> {
         self.with_applier_result(|applier| {
-            Ok(match live_layout_node(applier, child_id) {
-                Some(node) => node.parts().held_measurement().map(|m| ForParent::of(&m)),
-                None => Some(ForParent::default()),
-            })
+            let node = live_layout_node(applier, child_id);
+            let hold = node
+                .as_ref()
+                .map_or_default(|node| node.cache().watched_hold());
+            let kept_for = previous.keeps(&measured, hold, from_children);
+            if child.placed
+                && kept_for != KeptFor::Nothing
+                && let Some(node) = node
+            {
+                // The parent's policy would place it there again.
+                node.stay_placed(parent_id, &self.context);
+            }
+            Ok(kept_for)
         })
     }
 
@@ -321,17 +313,6 @@ impl LayoutBuilderState {
         };
         if let Ok(node) = applier.get_mut(child_id) {
             node.mark_descendant_needs_layout(true);
-        }
-    }
-
-    // Places a child of the kept node `parent` where it was: the node's
-    // policy would place it there again.
-    fn place_where_it_was(&self, parent: NodeId, child_id: NodeId) {
-        let Ok(applier) = self.applier.try_borrow() else {
-            return;
-        };
-        if let Some(child) = live_layout_node(&applier, child_id) {
-            child.stay_placed(parent, &self.context);
         }
     }
 }

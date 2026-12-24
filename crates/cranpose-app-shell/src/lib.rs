@@ -74,7 +74,7 @@ use shell_frame::Composed;
 #[cfg(test)]
 use shell_frame::build_draw_refresh_scope;
 pub use surface::{RootId, RootSurface, SurfaceMut};
-use surface::{SurfaceDirtyLane, TextInputRouter, TextInputRoutes, route_nodes_by_surface};
+use surface::{TextInputRouter, TextInputRoutes};
 pub use touch_router::{TouchRouter, TouchSample};
 use web_time::Instant;
 pub use wheel::WheelScroll;
@@ -129,7 +129,7 @@ where
 {
     pub(crate) app: ShellApp,
     pub(crate) surfaces: Vec<RootSurface<R>>,
-    pub(crate) routing_scratch: surface::SurfaceRoutingScratch,
+    pub(crate) routing_scratch: shell_frame::SurfaceRoutingScratch,
     pub(crate) pending_dirty_nodes: Vec<NodeId>,
     pub(crate) pending_lane_nodes: Vec<NodeId>,
     pub(crate) geometry_scene_nodes: cranpose_ui::GeometrySceneNodes,

@@ -445,7 +445,7 @@ impl<'a> LayerRef<'a> {
             return Reach::Unknown;
         }
         let index = self.id.index();
-        let states = self.store.tree[index].reach_state;
+        let states = self.store.tree[index].states;
         if !states.own_valid() {
             return super::reach::own_items_reach(self).within(self.visual_clip_rect());
         }

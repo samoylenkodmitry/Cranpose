@@ -6,10 +6,12 @@ use cranpose_ui_graphics::{
     Size,
 };
 
+mod drawn_text;
 mod outer_layer;
 mod primary;
 mod snapshot;
 
+pub use drawn_text::DrawnText;
 use outer_layer::OuterLayer;
 pub use outer_layer::OuterLayerSlice;
 pub(crate) use primary::MultiSlice;
@@ -743,6 +745,26 @@ impl ModifierNodeSlices {
             TextSliceRef::Field(field) => Some(field.layout.measured_layout(&field.style)),
             text => text.text_layout()?.measured_layout(),
         }
+    }
+
+    /// The text the node draws in a node of `node_size`, as a renderer takes
+    /// it: `None` when the node carries no text, or a `Text` that has not been
+    /// measured yet.
+    #[inline]
+    pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
+        let text = self.primary.text()?;
+        let (layout, pan) = match text {
+            TextSliceRef::Field(field) => (
+                field.layout.measured_layout(&field.style),
+                field.pan.clone(),
+            ),
+            text => (text.text_layout()?.measured_layout()?, None),
+        };
+        Some(DrawnText {
+            rect: text.rect(node_size),
+            pan,
+            layout,
+        })
     }
 
     /// Returns the graphics layer that the layer modifiers of the chain combine into, or `None`
