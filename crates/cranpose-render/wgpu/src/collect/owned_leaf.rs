@@ -3,7 +3,7 @@
 // identical to a standalone inline leaf record without allocating one.
 
 use cranpose_render_common::scene_store::{Item, LayerRef, OwnedLeaf};
-use cranpose_ui_graphics::{GraphicsLayer, Point, Rect};
+use cranpose_ui_graphics::{Point, Rect};
 
 use super::{
     WalkContext, push_content,
@@ -51,7 +51,7 @@ pub(super) fn collect_owned_leaf(
     });
     let leaf_content = ContentContext {
         layer_bounds: leaf_bounds,
-        local_layer: &GraphicsLayer::DEFAULT,
+        local_layer: child_context.settings.paint,
         visual_clip: child_context.visual_clip,
         rounding: child_context.rounding,
         anchor,
@@ -106,7 +106,7 @@ pub(super) fn collect_inline(
     });
     let content = ContentContext {
         layer_bounds: bounds,
-        local_layer: &GraphicsLayer::DEFAULT,
+        local_layer: context.settings.paint,
         visual_clip: context.visual_clip,
         rounding: context.rounding,
         anchor,

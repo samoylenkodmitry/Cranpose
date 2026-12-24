@@ -11,10 +11,11 @@
 
 use cranpose_core::{RecordId, RecordRef};
 use cranpose_render_common::{
-    graph::ProjectiveTransform, graph_scene::RenderDiagnostics, scene_store::SceneStore,
+    graph::ProjectiveTransform, graph_scene::RenderDiagnostics, layer_paint::LayerPaint,
+    scene_store::SceneStore,
 };
 
-use super::{ContentStyle, LightSource, RasterTraversalContext, WalkLight, push_subtree};
+use super::{LightSource, RasterTraversalContext, WalkLight, push_subtree};
 use crate::{
     area_join::merge_areas,
     damage::expand_for_backdrop_blurs,
@@ -399,16 +400,13 @@ impl<'a> Repush<'a> {
         reason = "the push and the frame step call it: out of line, the dashboard update took more instructions"
     )]
     #[inline(always)]
-    fn inherited(&self, passed: Option<&PassedDown>) -> (ProjectiveTransform, ContentStyle) {
+    fn inherited(&self, passed: Option<&PassedDown>) -> (ProjectiveTransform, LayerPaint) {
         let transform = passed.map_or_else(
             || ProjectiveTransform::uniform_scale(self.scale),
             |passed| passed.transform,
         );
-        let style = passed.map_or(ContentStyle::PLAIN, |passed| ContentStyle {
-            alpha: passed.alpha,
-            color_filter: passed.color_filter.clone(),
-        });
-        (transform, style)
+        let paint = passed.map_or(LayerPaint::NONE, |passed| passed.paint.clone());
+        (transform, paint)
     }
 
     // The context a push of the children of the record that passed down
@@ -421,14 +419,14 @@ impl<'a> Repush<'a> {
     fn context<'c>(
         &self,
         passed: Option<&PassedDown>,
-        inherited: &'c (ProjectiveTransform, ContentStyle),
+        inherited: &'c (ProjectiveTransform, LayerPaint),
     ) -> RasterTraversalContext<'c>
     where
         'a: 'c,
     {
         RasterTraversalContext {
             parent_transform: &inherited.0,
-            parent_content_style: &inherited.1,
+            parent_paint: &inherited.1,
             parent_visual_clip: passed.and_then(|passed| passed.clip),
             inherited_translated_snap_anchor: passed.and_then(|passed| passed.snap_anchor),
             inherited_translated_content_context: passed.is_some_and(|passed| passed.translated),
