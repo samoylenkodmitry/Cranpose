@@ -185,7 +185,7 @@ fn render_graph_text(
     push_text_style_draws(scene, text, placement);
 }
 
-pub(crate) fn push_draw_primitive(
+fn push_draw_primitive(
     primitive: &DrawPrimitive,
     layer_bounds: Rect,
     layer: &GraphicsLayer,

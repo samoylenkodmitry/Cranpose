@@ -46,17 +46,13 @@ pub(crate) fn main() {
                 let center_x = x + w / 2.0;
                 let center_y = y + h / 2.0;
 
-                let start = std::time::Instant::now();
                 for _ in 0..10 {
                     robot
                         .drag(center_x, center_y + 100.0, center_x, center_y - 200.0)
                         .ok();
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                let scroll_time = start.elapsed();
                 std::thread::sleep(Duration::from_millis(100));
-
-                println!("  Scroll time: {scroll_time:?}");
             }
 
             let after_scroll = read_stats();

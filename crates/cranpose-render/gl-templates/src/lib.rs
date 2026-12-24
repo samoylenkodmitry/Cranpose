@@ -17,6 +17,9 @@
 //! A page whose first screen was recorded also fetches the exact GLSL of
 //! the stages that screen compiles ([`first_screen_glsl`]): each specialized
 //! by its pipeline's constants, folded and flattened.
+//!
+//! A release build gives the shaders of a page names of a letter or two
+//! ([`ShortNames`]) and lists them beside the source that it writes.
 
 mod analysis;
 mod arithmetic;
@@ -33,6 +36,7 @@ mod line;
 mod partial;
 mod reads;
 mod rust_source;
+mod short_names;
 mod simplify;
 mod template_code;
 mod transform;
@@ -41,7 +45,8 @@ mod wgsl_lines;
 mod written;
 
 pub use first_screen::first_screen_glsl;
-pub use generate::{Generated, MacroKind, Template, generate, module_templates};
-pub use rust_source::{rust_source, rust_source_graphics, write_wasm_graphics_templates};
+pub use generate::{Generated, MacroKind, Template, check_wgsl, generate, module_templates};
+pub use rust_source::{rust_source, write_wasm_graphics_templates, write_wasm_templates};
+pub use short_names::ShortNames;
 pub use wgsl_lines::wgsl_with_lines;
 pub use written::{BlockBinding, TextureBinding, compact};

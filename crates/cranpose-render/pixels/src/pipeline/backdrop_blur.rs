@@ -1,13 +1,10 @@
 // Backdrop blur extraction and layer emission for `PixelsRenderer`.
 
-use cranpose_render_common::scene_store::LayerRef;
+use cranpose_render_common::{scene_store::LayerRef, style_shared::scale_corner_radii};
 use cranpose_ui_graphics::{CornerRadii, GraphicsLayer, LayerShape, Rect, RenderEffect};
 
 use super::RasterLayerMapping;
-use crate::{
-    scene::{BackdropBlurDraw, RasterScene},
-    style::scale_corner_radii,
-};
+use crate::scene::{BackdropBlurDraw, RasterScene};
 
 pub(super) fn is_backdrop_effect_supported(effect: &RenderEffect) -> bool {
     matches!(effect, RenderEffect::Blur { .. })

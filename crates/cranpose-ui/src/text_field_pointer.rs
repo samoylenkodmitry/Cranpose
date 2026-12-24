@@ -302,24 +302,29 @@ impl FieldPointer {
         } else {
             Axis::Vertical
         };
-        let mut pan = self.refs.gesture.pan.borrow_mut();
-        if starts && pan.as_ref().is_none_or(|(built_for, _)| *built_for != axis) {
-            let target = PanTarget {
-                pan: Rc::clone(&self.refs.pan),
-                field: Rc::clone(&self.refs.node_id),
-            };
-            let gesture = RunningDragGesture::of_node(
-                Rc::clone(&self.refs.focus_node),
-                axis,
-                Rc::new(target),
-            );
-            *pan = Some((axis, Rc::new(gesture)));
-        }
-        let running = pan.as_ref().map(|(_, gesture)| Rc::clone(gesture));
-        drop(pan);
+        let held = self.refs.gesture.pan.borrow().clone();
+        let running = match held {
+            Some((built_for, gesture)) if built_for == axis => Some(gesture),
+            _ => starts.then(|| self.new_pan(axis)),
+        };
         if running.is_some_and(|gesture| gesture.takes(event)) {
             event.consume();
         }
+    }
+
+    // Makes the gesture that moves the text along `axis` and keeps it.
+    fn new_pan(&self, axis: Axis) -> Rc<RunningDragGesture> {
+        let target = PanTarget {
+            pan: Rc::clone(&self.refs.pan),
+            field: Rc::clone(&self.refs.node_id),
+        };
+        let gesture = Rc::new(RunningDragGesture::of_node(
+            Rc::clone(&self.refs.focus_node),
+            axis,
+            Rc::new(target),
+        ));
+        *self.refs.gesture.pan.borrow_mut() = Some((axis, Rc::clone(&gesture)));
+        gesture
     }
 }
 

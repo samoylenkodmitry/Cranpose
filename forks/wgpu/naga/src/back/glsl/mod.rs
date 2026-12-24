@@ -71,6 +71,7 @@ use crate::{
 };
 use conv::*;
 use features::FeaturesManager;
+pub use keywords::RESERVED_KEYWORDS;
 
 /// Contains simple 1:1 conversion functions.
 mod conv;

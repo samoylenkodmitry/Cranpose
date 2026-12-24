@@ -2,6 +2,8 @@
 // steps, a picture at each, then a drag over a line of the bent copy, the
 // print, selects words that show marked on the flat copy, the board, and
 // typing into the line that can be edited changes it.
+//
+// robot-class: parallel. It waits for frames and asserts no time.
 
 use std::{path::Path, time::Duration};
 

@@ -15,7 +15,6 @@ mod scene_item;
 mod shadow;
 mod shift;
 pub mod sprites;
-mod style;
 mod surface;
 #[cfg(test)]
 #[path = "tests/text_draws.rs"]

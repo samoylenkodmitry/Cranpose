@@ -43,6 +43,29 @@ macro_rules! static_framework_wgsl {
     }};
 }
 
+// The text of a whole module that the renderer builds, which no code of an app
+// joins. In a release build of a page its files have short names: the build
+// script reads the names of these files here, and checks each module.
+macro_rules! fixed_module_wgsl {
+    ($($name:literal),+ $(,)?) => {
+        static_framework_wgsl!($($name),+)
+    };
+}
+
+// A text that joins a fixed module at run time.
+macro_rules! fixed_part_wgsl {
+    ($name:literal) => {
+        static_framework_wgsl!($name)
+    };
+}
+
+// The hash of a fixed module whose texts join at run time.
+macro_rules! fixed_module_hash {
+    ($($name:literal),+ $(,)?) => {
+        crate::runtime_shader_source_hash(concat!($(framework_wgsl!($name)),+))
+    };
+}
+
 /// A runtime shader's source: the prelude every runtime shader starts from,
 /// followed by the named framework WGSL files.
 macro_rules! runtime_shader_wgsl {
@@ -111,6 +134,7 @@ mod runtime_shader_uniforms;
 mod shader_warm_up;
 mod shadow;
 mod shape_records;
+mod shape_tables;
 pub mod shared_sort;
 pub mod space;
 mod stroke;
