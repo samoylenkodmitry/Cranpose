@@ -1385,6 +1385,7 @@ fn invalid_contour_reflections_and_invisible_ring_shadows_do_not_expand_the_surf
     let colors = light_colors();
     let baseline = glass.backdrop_effect(&colors, 3.0, GlassDynamics::default());
     let contour = GlassContourHighlight {
+        light_share: 0.0,
         height_dp: 1.0,
         offset_dp: -2.0 / 3.0,
         amount: 0.5,

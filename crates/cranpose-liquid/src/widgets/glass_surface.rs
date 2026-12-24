@@ -13,6 +13,7 @@ use crate::{
         GlassKeyFill, GlassRefraction, GlassShadow, GlassSpecularHighlight, LiquidModifierExt,
         LiquidShape, foreground_is_dark,
     },
+    theme::LiquidColors,
 };
 
 pub(crate) fn surface_material(foreground: Color) -> Glass {
@@ -123,26 +124,8 @@ fn panel_material(foreground: Color, radius: f32, tone: GlassFaceTone, outline: 
         ))
         .no_clip();
     glass.face_response = None;
-    glass.contour_highlight = Some(GlassContourHighlight {
-        height_dp: 1.42 / 3.0,
-        offset_dp: -1.42 / 3.0,
-        amount: outline,
-        color_bias: if dark { -0.88 } else { -0.47 },
-        angle_radians: std::f32::consts::FRAC_PI_2,
-        spread_radians: std::f32::consts::FRAC_PI_2,
-    });
-    glass.specular_highlight = Some(GlassSpecularHighlight {
-        height_dp: 2.5 / 3.0,
-        angle_radians: std::f32::consts::FRAC_PI_2,
-        spread_radians: 80.0_f32.to_radians(),
-        curvature: 0.75,
-        diffuse_amount: 0.44,
-        diffuse_height_dp: 11.3,
-        diffuse_spread_radians: 52.0_f32.to_radians(),
-        saturation: 1.1765,
-        luma_gain: 0.908,
-        color_bias: 0.176,
-    });
+    glass.contour_highlight = Some(edge_line(foreground, outline));
+    glass.specular_highlight = Some(edge_light(11.3));
     glass
 }
 
@@ -174,6 +157,39 @@ pub(crate) fn card_surface_material(foreground: Color, radius: f32) -> Glass {
     glass
 }
 
+// The line outside the edge of a glass on iOS 27.2. It is black and has its full
+// opacity `amount` at the sides. Toward the top and the bottom it fades out in
+// dark and to a third in light.
+fn edge_line(foreground: Color, amount: f32) -> GlassContourHighlight {
+    let dark = !foreground_is_dark(foreground);
+    GlassContourHighlight {
+        height_dp: 0.5,
+        offset_dp: -0.5,
+        amount,
+        light_share: if dark { 1.0 } else { 0.69 },
+        color_bias: -1.0,
+        angle_radians: 0.0,
+        spread_radians: 70.0_f32.to_radians(),
+    }
+}
+
+// The light inside the edge of a glass on iOS 27.2, as fitted over flat colors.
+// Its soft part ends `diffuse_height_dp` from the edge.
+fn edge_light(diffuse_height_dp: f32) -> GlassSpecularHighlight {
+    GlassSpecularHighlight {
+        height_dp: 1.25,
+        angle_radians: std::f32::consts::FRAC_PI_2,
+        spread_radians: std::f32::consts::FRAC_PI_2,
+        curvature: 2.6,
+        diffuse_amount: 0.262,
+        diffuse_height_dp,
+        diffuse_spread_radians: 44.0_f32.to_radians(),
+        saturation: 1.32,
+        luma_gain: 0.84,
+        color_bias: 0.268,
+    }
+}
+
 // The glass of a button, a toolbar or a field of `height`, fitted to iOS 27.2
 // over flat colors.
 pub(crate) fn floating_material(foreground: Color, height: f32) -> Glass {
@@ -198,19 +214,44 @@ pub(crate) fn floating_material(foreground: Color, height: f32) -> Glass {
         return_reach_dp: height * 0.5,
         return_depth_dp: height * 0.25,
     };
-    glass.specular_highlight = Some(GlassSpecularHighlight {
-        height_dp: 1.0,
-        angle_radians: std::f32::consts::FRAC_PI_2,
-        spread_radians: 80.0_f32.to_radians(),
-        curvature: 0.75,
-        diffuse_amount: 0.15,
-        diffuse_height_dp: 8.0,
-        diffuse_spread_radians: 52.0_f32.to_radians(),
-        saturation: 1.1765,
-        luma_gain: 0.9118,
-        color_bias: 0.1471,
+    let line = if dark { 0.59 } else { 0.35 };
+    glass.contour_highlight = Some(edge_line(foreground, line));
+    glass.specular_highlight = Some(edge_light(16.0));
+    glass
+}
+
+// The glass of a prominent button. In dark iOS keeps the accent at full strength.
+// In light a solid line in a darker shade of the accent stands around it.
+pub(crate) fn prominent_material(colors: &LiquidColors, height: f32) -> Glass {
+    let glass = floating_material(colors.label, height);
+    if colors.is_dark {
+        return glass.transmission_tint(colors.accent, 1.0);
+    }
+    let mut glass = glass.transmission_tint(colors.accent, 0.6);
+    glass.contour_highlight = Some(GlassContourHighlight {
+        light_share: 0.0,
+        color_bias: -0.22,
+        // A light this wide falls on the whole edge.
+        spread_radians: 64.0,
+        ..edge_line(colors.label, 1.0)
     });
     glass
+}
+
+// Shows a glass with the band `line` on its way from the look of the `plain` one,
+// from which it differs in its tint and its band alone.
+pub(super) fn crossfade(
+    dynamics: &mut GlassDynamics,
+    plain: &Glass,
+    line: Option<GlassContourHighlight>,
+    progress: f32,
+) {
+    let progress = progress.clamp(0.0, 1.0);
+    dynamics.tint_crossfade = Some((plain.tint.unwrap_or(Color::TRANSPARENT), progress));
+    dynamics.contour_highlight = plain
+        .contour_highlight
+        .zip(line)
+        .map(|(from, to)| from.toward(to, progress));
 }
 
 pub(crate) fn floating_dynamics(

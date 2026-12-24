@@ -11,8 +11,8 @@ use std::cell::RefCell;
 use cranpose_ui::{Modifier, current_density};
 use cranpose_ui_graphics::{
     Color, GLASS_ACTIVITY_UNIFORM, GLASS_ADAPTIVE_FROST_UNIFORM, GLASS_ADAPTIVE_TONE_UNIFORM,
-    GLASS_BLUR_RADIUS_UNIFORM, GLASS_CONTOUR_HIGHLIGHT_UNIFORM, GLASS_DISPERSION_UNIFORM,
-    GLASS_EDGE_REFRACTION_REACH_UNIFORM, GLASS_EDGE_RETURN_DEPTH_UNIFORM,
+    GLASS_BLUR_RADIUS_UNIFORM, GLASS_CONTOUR_HIGHLIGHT_UNIFORM, GLASS_CONTOUR_LIGHT_SHARE_UNIFORM,
+    GLASS_DISPERSION_UNIFORM, GLASS_EDGE_REFRACTION_REACH_UNIFORM, GLASS_EDGE_RETURN_DEPTH_UNIFORM,
     GLASS_EDGE_SPECTRUM_UNIFORM, GLASS_EFFECT_DENSITY_UNIFORM, GLASS_FACE_LIGHTING_OFF_UNIFORM,
     GLASS_FACE_RESPONSE_UNIFORM, GLASS_FACE_TONE_UNIFORM, GLASS_FOLD_DEPTH_UNIFORM,
     GLASS_INNER_SHADOW_UNIFORM, GLASS_KEY_FILL_UNIFORM, GLASS_LAYER_CLIPPED_UNIFORM,
@@ -217,6 +217,9 @@ pub struct GlassDynamics {
     /// The second value is the contour stroke width in dp; the shadow radius
     /// is its Gaussian standard deviation. Nonfinite or nonpositive widths disable it.
     pub ring_shadow: Option<(GlassShadow, f32)>,
+    /// Per-frame band at the edge in place of the material's. A material without
+    /// a band draws none.
+    pub contour_highlight: Option<GlassContourHighlight>,
     /// Independent inner return depth for an edge lens, in dp. Zero removes its depth.
     /// Nonfinite or negative values preserve the material's default depth ratio.
     pub edge_return_depth_dp: Option<f32>,
@@ -340,7 +343,8 @@ pub(crate) fn neutral_surface_tint(foreground: Color, light_alpha: f32, dark_alp
 /// Invalid dimensions or nonfinite fields disable the reflection.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassSpecularHighlight {
-    /// Width of the sharp reflection in dp.
+    /// Distance from the edge at which the sharp reflection ends, in dp. It falls
+    /// in a straight line.
     pub height_dp: f32,
     /// Direction of the first light in screen-space radians; the second is opposite.
     pub angle_radians: f32,
@@ -1318,6 +1322,11 @@ impl ResolvedGlass {
         (refraction_mode, refraction_reach, spectrum_reach)
     }
 
+    fn contour(&self, dynamics: &GlassDynamics) -> Option<GlassContourHighlight> {
+        self.contour_highlight
+            .map(|own| dynamics.contour_highlight.unwrap_or(own))
+    }
+
     fn set_shadow_uniforms(
         &self,
         shader: &mut RuntimeShader,
@@ -1347,12 +1356,11 @@ impl ResolvedGlass {
             shadow.offset_y * point,
             shadow.spread * point,
         );
-        shader.set_float4(
+        let color = [shadow.color.r(), shadow.color.g(), shadow.color.b()];
+        set_shader_floats(
+            shader,
             cranpose_ui_graphics::GLASS_SHADOW_COLOR_UNIFORM,
-            shadow.color.r(),
-            shadow.color.g(),
-            shadow.color.b(),
-            0.0,
+            &color,
         );
         let ring_shadow = dynamics.ring_shadow.filter(|(ring, width)| {
             ring.color.a() > 0.0 && ring.uniforms().is_some() && width.is_finite() && *width > 0.0
@@ -1381,7 +1389,7 @@ impl ResolvedGlass {
             3.0 * ring.radius + ring.offset_y.abs() + width * 0.5 + ring.spread.abs()
         });
         let contour_reach = self
-            .contour_highlight
+            .contour(dynamics)
             .and_then(GlassContourHighlight::uniforms)
             .filter(|values| values[2] > 0.0 && activity > 0.0)
             .map_or(0.0, |values| (-values[1]).max(0.0));
@@ -1655,11 +1663,13 @@ impl ResolvedGlass {
         if let Some(values) = self.face_response.and_then(GlassFaceResponse::uniforms) {
             set_shader_floats(shader, GLASS_FACE_RESPONSE_UNIFORM, &values);
         }
-        if let Some(values) = self
-            .contour_highlight
-            .and_then(GlassContourHighlight::uniforms)
+        if let Some((contour, values)) = self
+            .contour(dynamics)
+            .and_then(|contour| Some((contour, contour.uniforms()?)))
         {
             set_shader_floats(shader, GLASS_CONTOUR_HIGHLIGHT_UNIFORM, &values);
+            let share = contour.light_share.clamp(0.0, 1.0);
+            shader.set_float(GLASS_CONTOUR_LIGHT_SHARE_UNIFORM, share);
         }
         if let Some(values) = self.inner_shadow.and_then(GlassShadow::uniforms) {
             set_shader_floats(shader, GLASS_INNER_SHADOW_UNIFORM, &values);
@@ -1809,6 +1819,7 @@ fn glass_dynamics_match(a: &GlassDynamics, b: &GlassDynamics) -> bool {
             refraction,
             shadow,
             ring_shadow,
+            contour_highlight,
             edge_return_depth_dp,
             optical_projection,
             activity,
@@ -1827,6 +1838,7 @@ fn glass_dynamics_match(a: &GlassDynamics, b: &GlassDynamics) -> bool {
                 *contact_lighting,
                 ring_shadow.map(|(ring, width)| (shadow_bits(ring), width.to_bits())),
                 tint_crossfade.map(|(Color(r, g, b, a), p)| [r, g, b, a, p].map(f32::to_bits)),
+                contour_highlight.map(GlassContourHighlight::bits),
             ),
             refraction.map(|refraction| {
                 match refraction {

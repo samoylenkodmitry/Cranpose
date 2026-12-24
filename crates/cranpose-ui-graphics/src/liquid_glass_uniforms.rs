@@ -120,6 +120,8 @@ pub const GLASS_SHADOW_COLOR_UNIFORM: usize = 183;
 pub const GLASS_RING_SHADOW_UNIFORM: usize = 187;
 /// Height, offset, amount, color bias, angle and angular spread of contour reflection.
 pub const GLASS_CONTOUR_HIGHLIGHT_UNIFORM: usize = 196;
+/// Share of the contour reflection's amount that follows its light.
+pub const GLASS_CONTOUR_LIGHT_SHARE_UNIFORM: usize = 186;
 
 /// Uniform slot selecting the rim style: 0 is the regular surface rim, 1
 /// the lens rim whose meniscus reflects, transmits with loss and carries

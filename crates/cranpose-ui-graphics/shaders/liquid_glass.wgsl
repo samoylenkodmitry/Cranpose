@@ -1181,7 +1181,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         clamp(-d - contour_offset + 0.5, 0.0, 1.0)
             * clamp(contour_offset + contour_height + d + 0.5, 0.0, 1.0),
         contour_height > 0.0);
-    let contour_alpha = contour_band * clamp(select(get_float(198u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF), 0.0, 1.0) * material_activity;
+    var contour_alpha = contour_band * clamp(select(get_float(198u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF), 0.0, 1.0) * material_activity;
     if !intermediate_stage && surface_coverage <= 0.0 && contour_alpha <= 0.0 {
         return surface_shadow;
     }
@@ -1220,6 +1220,10 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         let axis = vec2<f32>(cos(get_float(200u)), sin(get_float(200u)));
         let light = light_lobe(outward_normal, axis, get_float(201u));
         contour_color = vec3<f32>(clamp(0.5 + 0.5 * light + get_float(199u), 0.0, 1.0));
+        if (!GLASS_TINT_TRANSMISSION_OFF) {
+            contour_color *= tint_color.rgb;
+        }
+        contour_alpha *= mix(1.0, light, get_float(186u));
     }
     let contour_outside = vec4<f32>(contour_color * contour_alpha, contour_alpha)
         + surface_shadow * (1.0 - contour_alpha);
@@ -1889,9 +1893,9 @@ fn light_lobe(normal: vec2<f32>, axis: vec2<f32>, spread: f32) -> f32 {
 fn specular_reflection(d: f32, normal: vec2<f32>, height: f32, scale: f32) -> f32 {
     let axis = vec2<f32>(cos(get_float(206u)), sin(get_float(206u)));
     let sharp_angle = pow(light_lobe(normal, axis, get_float(207u)), get_float(208u));
-    let sharp = clamp(height + d + 0.5, 0.0, 1.0) * sharp_angle;
+    let sharp = clamp(1.0 + d / height, 0.0, 1.0) * sharp_angle;
     let diffuse_angle = light_lobe(normal, axis, get_float(211u));
     let inward = clamp(1.0 + d / (get_float(210u) * scale), 0.0, 1.0);
     let diffuse = clamp(get_float(209u), 0.0, 1.0) * inward * inward * inward * inward * diffuse_angle;
-    return max(sharp, diffuse);
+    return mix(sharp, 1.0, diffuse);
 }

@@ -154,7 +154,7 @@ pub(super) fn FloatingButtonSurface(
     native_material: bool,
     hit_inset: f32,
     feedback: HapticFeedback,
-    tint_progress: Option<(State<f32>, cranpose_ui_graphics::Color)>,
+    plain: Option<(State<f32>, Glass)>,
     on_click: impl Fn() + 'static,
 ) -> (Modifier, Modifier, Modifier, Modifier, State<f32>) {
     let on_click = Rc::new(on_click);
@@ -164,7 +164,7 @@ pub(super) fn FloatingButtonSurface(
         native_material,
         hit_inset,
         feedback,
-        tint_progress,
+        plain,
         move |_| clicked(),
     );
     let gesture = read_as_button(feedback, on_click).then(gesture);
@@ -187,6 +187,13 @@ pub(super) fn read_as_button(feedback: HapticFeedback, on_click: Rc<dyn Fn()>) -
         .focusable()
 }
 
+fn warm_up_lighting() {
+    static WARM_UP: Once = Once::new();
+    WARM_UP.call_once(|| {
+        cranpose_ui_graphics::request_shader_warm_ups([lighting_shader()]);
+    });
+}
+
 // The glass that lifts under a finger, as a button's and a toolbar capsule's
 // do. A press that ends on it runs `on_tap` with the place where it began.
 #[composable]
@@ -195,7 +202,7 @@ pub(super) fn FloatingSurface(
     native_material: bool,
     hit_inset: f32,
     feedback: HapticFeedback,
-    tint_progress: Option<(State<f32>, cranpose_ui_graphics::Color)>,
+    plain: Option<(State<f32>, Glass)>,
     on_tap: impl Fn(Point) + 'static,
 ) -> (Modifier, Modifier, Modifier, Modifier, State<f32>) {
     let size = remember(|| Rc::new(Cell::new(Size::ZERO))).with(Rc::clone);
@@ -206,10 +213,7 @@ pub(super) fn FloatingSurface(
     let scale_size = Rc::clone(&size);
     let native_lighting = native_material && material.is_some();
     if native_lighting {
-        static WARM_UP: Once = Once::new();
-        WARM_UP.call_once(|| {
-            cranpose_ui_graphics::request_shader_warm_ups([lighting_shader()]);
-        });
+        warm_up_lighting();
     }
     let transform = Modifier::empty().graphics_layer(move || {
         let size = scale_size.get();
@@ -265,6 +269,7 @@ pub(super) fn FloatingSurface(
     if let Some(glass) = material {
         let glass_size = Rc::clone(&size);
         let origin = Rc::clone(&contact);
+        let line = glass.contour_highlight;
         surface = surface.glass_effect_with(glass, move || {
             let size = glass_size.get();
             let center = (size.width * 0.5, size.height * 0.5);
@@ -276,7 +281,9 @@ pub(super) fn FloatingSurface(
                     light.get(),
                     (center.0 + start.0 + x.get(), center.1 + start.1 + y.get()),
                 );
-                dynamics.tint_crossfade = tint_progress.map(|(state, color)| (color, state.get()));
+                if let Some((progress, plain)) = &plain {
+                    super::glass_surface::crossfade(&mut dynamics, plain, line, progress.get());
+                }
                 dynamics
             } else {
                 GlassDynamics::default().touched_up(

@@ -64,6 +64,7 @@ pub(super) fn material(kind: ControlContactKind) -> Glass {
         height_dp: 1.0,
         offset_dp: -2.0 / 3.0,
         amount: 0.5,
+        light_share: 0.0,
         color_bias: -0.3,
         angle_radians: std::f32::consts::FRAC_PI_2,
         spread_radians: std::f32::consts::FRAC_PI_2,

@@ -188,11 +188,9 @@ impl GlassButtonSpec {
                 colors.label,
                 height,
             )),
-            // In dark mode iOS keeps the accent at full strength.
-            GlassButtonStyle::Prominent => Some(
-                super::glass_surface::floating_material(colors.label, height)
-                    .transmission_tint(colors.accent, if colors.is_dark { 1.0 } else { 0.6 }),
-            ),
+            GlassButtonStyle::Prominent => {
+                Some(super::glass_surface::prominent_material(&colors, height))
+            }
             GlassButtonStyle::Plain | GlassButtonStyle::Destructive => None,
         }
     }
@@ -225,7 +223,7 @@ pub(crate) fn GlassButtonWithFeedback(
     spec: GlassButtonSpec,
     metrics: ButtonMetrics,
     feedback: HapticFeedback,
-    tint_progress: Option<State<f32>>,
+    selection: Option<State<f32>>,
     on_click: impl Fn() + 'static,
     content: impl FnMut() + 'static,
 ) {
@@ -236,13 +234,9 @@ pub(crate) fn GlassButtonWithFeedback(
         spec.glass.is_none(),
         0.0,
         feedback,
-        tint_progress.map(|state| {
-            (
-                state,
-                super::glass_surface::floating_material(colors.label, metrics.height)
-                    .tint
-                    .unwrap_or(Color::TRANSPARENT),
-            )
+        selection.map(|progress| {
+            let plain = super::glass_surface::floating_material(colors.label, metrics.height);
+            (progress, plain)
         }),
         on_click,
     );

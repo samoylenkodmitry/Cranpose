@@ -157,13 +157,21 @@ fn chip_transition_endpoints_preserve_the_clear_and_prominent_materials() {
             .renderer()
             .capture_frame(720, 80)
             .expect("chip material endpoints");
-        for index in 0..3 {
-            let center = (34 * 720 + index * 240 + 60) * 4;
-            let chip = center + 120 * 4;
-            assert_eq!(
-                &frame.pixels[center..center + 4],
-                &frame.pixels[chip..chip + 4],
-                "chip material endpoint differs: dark={dark}, selected={selected}, background={index}"
+        // The button with its surroundings, and the chip 120 pixels beside it.
+        // The dither of the glass differs between the two places.
+        for (index, x, y) in (0..3 * 116 * 36).map(|at| {
+            let (index, at) = (at / (116 * 36), at % (116 * 36));
+            (index, 2 + at % 116, 16 + at / 116)
+        }) {
+            let button = (y * 720 + index * 240 + x) * 4;
+            let (button, chip) = (
+                &frame.pixels[button..button + 4],
+                &frame.pixels[button + 480..button + 484],
+            );
+            assert!(
+                button.iter().zip(chip).all(|(a, b)| a.abs_diff(*b) <= 1),
+                "chip material endpoint differs: dark={dark}, selected={selected}, \
+                 background={index}, {x} {y}: {button:?} and {chip:?}"
             );
         }
         assert_eq!(shell.renderer().device_error_count_for_tests(), 0);
