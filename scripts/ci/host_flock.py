@@ -9,6 +9,8 @@ import time
 DEFAULT_LOCK_FILE = "/tmp/cranpose-host-capacity.lock"
 DEFAULT_TURNSTILE_FILE = "/tmp/cranpose-host-capacity.turnstile.lock"
 DEFAULT_MAX_WAIT_SECS = 2700.0
+DEFAULT_OVERDUE_SECS = 1200.0
+POLL_SECS = 0.05
 
 
 def acquire_fd(fd, operation, *, nonblocking=False, wait_seconds=None):
@@ -30,7 +32,58 @@ def acquire_fd(fd, operation, *, nonblocking=False, wait_seconds=None):
         remaining = deadline - time.monotonic()
         if nonblocking or remaining <= 0:
             return False
-        time.sleep(min(0.05, remaining))
+        time.sleep(min(POLL_SECS, remaining))
+
+
+def overdue_seconds():
+    """How long a job of a push goes ahead of a waiting measurement.
+
+    The nightly names a shorter time for the hours from 1 to 5 UTC: pushes kept
+    samarch-1 busy all through its night of 2026-12-23, so each of the robot
+    suite's three waits took the whole 20 minutes. The hour counts when a wait
+    begins, so a nightly that works into the day waits as long there as one that
+    starts by day.
+    """
+    night = os.environ.get("CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS")
+    if night and 1 <= time.gmtime().tm_hour < 5:
+        return float(night)
+    return float(os.environ.get("CRANPOSE_HOST_LOCK_OVERDUE_SECS") or DEFAULT_OVERDUE_SECS)
+
+
+def wait_alone(turnstile, lock, lock_path, max_wait_seconds, parent=None):
+    """Takes `lock` for a measurement; False when that took too long.
+
+    Builds queue behind the turnstile, so a stream of them cannot starve the
+    measurement. A job that goes first passes it, and while one works the
+    measurement cannot get the lock: it lets the builds through beside that job.
+    Once the measurement is overdue it stops them all. A step of CI works for 20
+    minutes at most, so it then gets the lock within its 45 minutes.
+
+    With `parent` the wait ends when that process does: this one has the
+    turnstile from it and would keep it shut.
+    """
+    import fcntl
+
+    began = time.monotonic()
+    overdue_at = began + overdue_seconds()
+    is_overdue = False
+    with open(lock_path + ".first", "a") as first, open(lock_path + ".overdue", "a") as overdue:
+        while parent is None or os.getppid() == parent:
+            now = time.monotonic()
+            if now < overdue_at and not acquire_fd(first.fileno(), fcntl.LOCK_EX, nonblocking=True):
+                fcntl.flock(turnstile, fcntl.LOCK_UN)
+            elif acquire_fd(turnstile, fcntl.LOCK_EX, nonblocking=True):
+                if now >= overdue_at and not is_overdue:
+                    is_overdue = True
+                    fcntl.flock(overdue, fcntl.LOCK_EX)
+                    print("host lock: the measurement is overdue; no other job goes ahead of it now", flush=True)
+                if acquire_fd(lock, fcntl.LOCK_EX, nonblocking=True):
+                    return True
+            fcntl.flock(first, fcntl.LOCK_UN)
+            if now >= began + max_wait_seconds:
+                return False
+            time.sleep(POLL_SECS)
+    return False
 
 
 def exclusive_lock(max_wait_seconds=None):
@@ -64,50 +117,33 @@ def _capacity_lock(mode, max_wait_seconds):
         max_wait_seconds = float(
             os.environ.get("CRANPOSE_HOST_LOCK_MAX_WAIT_SECS", DEFAULT_MAX_WAIT_SECS)
         )
-    deadline = time.monotonic() + max_wait_seconds
-
-    turnstile = open(turnstile_path, "a")
-    lock = None
-    try:
-        remaining = max(0.0, deadline - time.monotonic())
-        if not acquire_fd(turnstile.fileno(), fcntl.LOCK_EX, wait_seconds=remaining):
-            raise TimeoutError(
-                f"host lock: gave up waiting for turnstile {turnstile_path} after {max_wait_seconds:.0f}s"
-            )
-        # Only a measurement keeps the turnstile while it waits: builds queue
-        # behind it there, so a stream of them cannot starve it.
-        if mode == "shared":
-            turnstile.close()
-        lock = open(lock_path, "a")
-        operation = fcntl.LOCK_EX if mode == "exclusive" else fcntl.LOCK_SH
-        remaining = max(0.0, deadline - time.monotonic())
-        if not acquire_fd(lock.fileno(), operation, wait_seconds=remaining):
+    began = time.monotonic()
+    with open(lock_path, "a") as lock:
+        with open(turnstile_path, "a") as turnstile:
+            if mode == "exclusive":
+                took = wait_alone(turnstile.fileno(), lock.fileno(), lock_path, max_wait_seconds)
+            else:
+                took = acquire_fd(turnstile.fileno(), fcntl.LOCK_EX, wait_seconds=max_wait_seconds)
+        if took and mode == "shared":
+            remaining = max(0.0, began + max_wait_seconds - time.monotonic())
+            took = acquire_fd(lock.fileno(), fcntl.LOCK_SH, wait_seconds=remaining)
+        if not took:
             raise TimeoutError(
                 f"host lock: gave up waiting for {mode} lock {lock_path} after {max_wait_seconds:.0f}s"
             )
-    except BaseException:
-        if lock is not None:
-            lock.close()
-        turnstile.close()
-        raise
-
-    # Release the turnstile once the lock is held so waiting readers
-    # queue on the capacity lock and pass when this leg releases it.
-    turnstile.close()
-    os.environ["CRANPOSE_HOST_LOCK_HELD"] = mode
-    os.environ["CRANPOSE_HOST_LOCK_HELD_FILE"] = lock_path
-    try:
-        yield
-    finally:
-        if held is None:
-            os.environ.pop("CRANPOSE_HOST_LOCK_HELD", None)
-        else:
-            os.environ["CRANPOSE_HOST_LOCK_HELD"] = held
-        if held_file is None:
-            os.environ.pop("CRANPOSE_HOST_LOCK_HELD_FILE", None)
-        else:
-            os.environ["CRANPOSE_HOST_LOCK_HELD_FILE"] = held_file
-        lock.close()
+        os.environ["CRANPOSE_HOST_LOCK_HELD"] = mode
+        os.environ["CRANPOSE_HOST_LOCK_HELD_FILE"] = lock_path
+        try:
+            yield
+        finally:
+            if held is None:
+                os.environ.pop("CRANPOSE_HOST_LOCK_HELD", None)
+            else:
+                os.environ["CRANPOSE_HOST_LOCK_HELD"] = held
+            if held_file is None:
+                os.environ.pop("CRANPOSE_HOST_LOCK_HELD_FILE", None)
+            else:
+                os.environ["CRANPOSE_HOST_LOCK_HELD_FILE"] = held_file
 
 
 def main():
@@ -119,10 +155,14 @@ def main():
     mode.add_argument("-x", action="store_true")
     parser.add_argument("-n", action="store_true")
     parser.add_argument("-w", type=float)
+    parser.add_argument("--measurement", nargs=3, metavar=("TURNSTILE_FD", "LOCK_FILE", "PARENT_PID"))
     parser.add_argument("fd", type=int)
     args = parser.parse_args()
     if args.w is not None and (not math.isfinite(args.w) or args.w < 0):
         parser.error("wait duration must be finite and nonnegative")
+    if args.measurement:
+        turnstile, lock_path, parent = args.measurement
+        return 0 if wait_alone(int(turnstile), args.fd, lock_path, args.w, int(parent)) else 1
     operation = fcntl.LOCK_SH if args.s else fcntl.LOCK_EX
     return 0 if acquire_fd(args.fd, operation, nonblocking=args.n, wait_seconds=args.w) else 1
 
