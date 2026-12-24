@@ -238,8 +238,8 @@
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
-# The plain_fills rows come from one hosted A/B (run 51551241668) at the
-# commit that adds them on e55b72364, with the same spreads.
+# The plain_fills rows come from one hosted A/B (run 51556884004) on
+# main cadd325f0, with the same spreads.
 # The disc_edges rows and the lowered instructions of dashboard, falling_rings
 # and plain_fills come from the hosted A/B (run 51553382467) of the antialiased
 # corners.
@@ -459,8 +459,8 @@ plain_fills      realloc                      0.00       0.00
 plain_fills      live                         0.00       0.00
 plain_fills      copied                      57196          0
 plain_fills      realloc_bytes                   0          0
-plain_fills      instructions           4033016.00       9.65
-plain_fills-rgba instructions           4515082.00       9.65
+plain_fills      instructions           3688973.00       9.65
+plain_fills-rgba instructions           4171038.00       9.65
 disc_edges       malloc                       0.00       0.00
 disc_edges       realloc                      0.00       0.00
 disc_edges       live                         0.00       0.00
