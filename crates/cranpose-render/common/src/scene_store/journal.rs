@@ -153,6 +153,18 @@ impl Default for RecordEvents {
 }
 
 impl Journal {
+    pub(super) fn following(followed: RecordEvents) -> Self {
+        Self {
+            followed,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(feature = "window-damage")]
+    pub(super) fn events_want_redrawn_reach(events: RecordEvents) -> bool {
+        events.0 & REDRAWN_REACH != 0 && events.0 & RecordEvent::Redrawn(Reach::Empty).bit() != 0
+    }
+
     // Whether an entry of `event` in `update` is kept: the update did not
     // clear the store, and the store follows such entries.
     #[inline]

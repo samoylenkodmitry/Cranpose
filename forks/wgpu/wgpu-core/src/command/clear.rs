@@ -184,6 +184,7 @@ pub(super) fn clear_buffer(
 ) -> Result<(), ClearError> {
     dst_buffer.same_device(state.device)?;
 
+    state.ensure_buffer_tracker_sized();
     let dst_pending = state
         .tracker
         .buffers

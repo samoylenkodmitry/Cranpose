@@ -162,8 +162,10 @@ impl SurfaceDirt {
 // layer properties or children changed. A node in two of the lists stays in
 // both: the scene merges a node's updates as it keys them, and draws with
 // any other change record the node's content, so sorting every id to drop the
-// second copy would do that work twice. The structural parents are recorded
-// again. A draw node's draws read state that changed: the
+// second copy would do that work twice. When layout and draw lanes both name
+// nodes in ascending id order, a linear in-place merge keeps siblings in
+// document order instead of splitting them into separate waves. The structural
+// parents are recorded again. A draw node's draws read state that changed: the
 // scene records them around the child layers it keeps, or the whole
 // node when its layer no longer fits it, even in a frame that composed
 // or laid out other nodes. After a pointer pass every draw node is
@@ -175,19 +177,63 @@ fn add_draw_updates<R: Renderer>(surface: &mut RootSurface<R>, pointer_dirty: bo
         NodeUpdate::Draws
     };
     let updates = &mut surface.scene_updates;
+    append_draw_updates(updates, &surface.scoped_draw_nodes, draws);
     updates.extend(
         surface
             .scoped_layer_property_nodes
             .iter()
             .map(|&id| (id, NodeUpdate::Layer)),
     );
-    updates.extend(surface.scoped_draw_nodes.iter().map(|&id| (id, draws)));
     updates.extend(
         surface
             .structural_scene_nodes
             .iter()
             .map(|&id| (id, NodeUpdate::Content)),
     );
+}
+
+fn append_draw_updates(
+    updates: &mut Vec<(NodeId, NodeUpdate)>,
+    draw_nodes: &[NodeId],
+    draws: NodeUpdate,
+) {
+    if draw_nodes.is_empty() {
+        return;
+    }
+    if updates.is_empty() || !updates.is_sorted_by_key(|&(id, _)| id) || !draw_nodes.is_sorted() {
+        updates.extend(draw_nodes.iter().map(|&id| (id, draws)));
+        return;
+    }
+    merge_sorted_draw_updates(updates, draw_nodes, draws);
+}
+
+#[inline(never)]
+fn merge_sorted_draw_updates(
+    updates: &mut Vec<(NodeId, NodeUpdate)>,
+    draw_nodes: &[NodeId],
+    draws: NodeUpdate,
+) {
+    let layout_len = updates.len();
+    let draw_len = draw_nodes.len();
+    updates.resize(layout_len + draw_len, (NodeId(0), draws));
+    let mut left = layout_len;
+    let mut right = draw_len;
+    let mut write = layout_len + draw_len;
+    while left > 0 && right > 0 {
+        write -= 1;
+        if updates[left - 1].0 > draw_nodes[right - 1] {
+            left -= 1;
+            updates[write] = updates[left];
+        } else {
+            right -= 1;
+            updates[write] = (draw_nodes[right], draws);
+        }
+    }
+    while right > 0 {
+        write -= 1;
+        right -= 1;
+        updates[write] = (draw_nodes[right], draws);
+    }
 }
 
 struct SurfaceFrame {
