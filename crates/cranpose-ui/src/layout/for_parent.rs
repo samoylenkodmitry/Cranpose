@@ -7,13 +7,13 @@ use crate::{
 };
 
 // What a parent's policy reads of a child's measurement under constraints that
-// stay the same: the size and the baselines, and the offset it places the
-// child by.
+// stay the same: the size, the offset it places the child by, and the
+// baselines once somebody has read them.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ForParent {
     size: Size,
     offset: Point,
-    alignment_lines: AlignmentLines,
+    alignment_lines: Option<AlignmentLines>,
 }
 
 // What of a parent's measurement comes from its children.
@@ -59,17 +59,13 @@ impl ForParent {
     #[inline]
     pub(super) fn watch(child: &LayoutParts, parent: HoldUse) -> Option<Self> {
         let measured = child.held_measurement()?;
-        child.cache().watch_hold(parent);
-        Some(Self::of(&measured))
-    }
-
-    #[inline]
-    fn of(measured: &MeasuredNode) -> Self {
-        Self {
+        let cache = child.cache();
+        cache.watch_hold(parent);
+        Some(Self {
             size: measured.size,
             offset: measured.offset,
-            alignment_lines: measured.alignment_lines,
-        }
+            alignment_lines: cache.holds_all_lines().then_some(measured.alignment_lines),
+        })
     }
 
     // What stays of the parent's measurement with `measured` in place of
@@ -81,12 +77,12 @@ impl ForParent {
         hold: WatchedHold,
         parent: FromChildren,
     ) -> KeptFor {
-        let now = Self::of(measured);
-        let same_size = self.size == now.size;
+        let same_size = self.size == measured.size;
         let reads_the_same = (same_size || !parent.size)
-            && self.offset == now.offset
-            && self.alignment_lines.first_baseline() == now.alignment_lines.first_baseline()
-            && self.alignment_lines.last_baseline() == now.alignment_lines.last_baseline();
+            && self.offset == measured.offset
+            && self
+                .alignment_lines
+                .is_none_or(|lines| lines == measured.alignment_lines);
         if !reads_the_same {
             KeptFor::Nothing
         } else if !parent.hold || (same_size && hold == WatchedHold::Stays) {

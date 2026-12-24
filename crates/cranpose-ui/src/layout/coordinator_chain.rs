@@ -8,11 +8,12 @@ use std::{
 
 use cranpose_core::NodeId;
 use cranpose_foundation::{NodeCapabilities, PlainIntrinsic, PrepareAt};
-use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy, Placement};
+use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy};
 use smallvec::SmallVec;
 
 use super::{
-    LayoutNodeContext, ModifierChainInputs,
+    LayoutBuilderState, LayoutNodeContext, ModifierChainInputs,
+    alignment_line_reads::lines_of_chain_content,
     apparent_size::Centered,
     chain_state::{
         CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_PLACED_BIT,
@@ -24,13 +25,12 @@ use super::{
     },
     core::{Measurable, Placeable},
     direct_chain::{DirectEntry, DirectMeasure, HeldLinks},
-    layout_child_measure_state::{ChildPlacements, inherited_alignment_lines},
     policy_intrinsic,
 };
 use crate::{
     modifier::{Point, Rect as GeometryRect, Size},
     modifier_nodes::OffsetElement,
-    widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts, MeasuredHold},
+    widgets::nodes::{IntrinsicKind, LayoutNode, MeasuredHold},
 };
 
 /// The intrinsic size `kind` names, of a measurable.
@@ -68,7 +68,7 @@ fn plain_intrinsic(kind: IntrinsicKind) -> PlainIntrinsic {
 }
 
 pub(super) trait SubcomposeCoordinatorLeaf {
-    fn measure_leaf(&self, constraints: Constraints) -> Placeable;
+    fn measure_leaf(&self, constraints: Constraints) -> Size;
 }
 
 enum CoordinatorLeaf<'a> {
@@ -76,9 +76,6 @@ enum CoordinatorLeaf<'a> {
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
-        child_states: &'a [Rc<LayoutParts>],
-        placements: RefCell<&'a mut Vec<Placement>>,
-        placement_indices: RefCell<&'a mut Vec<usize>>,
     },
     Subcompose(&'a dyn SubcomposeCoordinatorLeaf),
 }
@@ -122,6 +119,7 @@ impl ChainMeasureTrace {
 }
 
 pub(super) struct CoordinatorFrame<'a> {
+    pass: &'a LayoutBuilderState,
     density: f32,
     invalidations: Cell<u8>,
     trace: Option<&'a ChainMeasureTrace>,
@@ -130,15 +128,14 @@ pub(super) struct CoordinatorFrame<'a> {
 
 impl<'a> CoordinatorFrame<'a> {
     pub(super) fn new(
+        pass: &'a LayoutBuilderState,
         measure_policy: &'a dyn MeasurePolicy,
         scope: &'a dyn cranpose_ui_layout::MeasureScope,
         measurables: Measurables<'a>,
-        child_states: &'a [Rc<LayoutParts>],
-        placements: &'a mut Vec<Placement>,
-        placement_indices: &'a mut Vec<usize>,
     ) -> Self {
         let density = scope.density();
         Self {
+            pass,
             density,
             invalidations: Cell::new(0),
             trace: None,
@@ -146,9 +143,6 @@ impl<'a> CoordinatorFrame<'a> {
                 measure_policy,
                 scope,
                 measurables,
-                child_states,
-                placements: RefCell::new(placements),
-                placement_indices: RefCell::new(placement_indices),
             },
         }
     }
@@ -157,8 +151,13 @@ impl<'a> CoordinatorFrame<'a> {
         self.trace = Some(trace);
     }
 
-    pub(super) fn for_subcompose(density: f32, leaf: &'a dyn SubcomposeCoordinatorLeaf) -> Self {
+    pub(super) fn for_subcompose(
+        pass: &'a LayoutBuilderState,
+        density: f32,
+        leaf: &'a dyn SubcomposeCoordinatorLeaf,
+    ) -> Self {
         Self {
+            pass,
             density,
             invalidations: Cell::new(0),
             trace: None,
@@ -171,6 +170,14 @@ impl<'a> CoordinatorFrame<'a> {
     }
 }
 
+// What a measure of the chain from one coordinator in gives.
+#[derive(Clone, Copy)]
+pub(super) struct MeasuredLink {
+    pub(super) size: Size,
+    // From the edge of the coordinator to the content of the measure policy.
+    pub(super) content_offset: Point,
+}
+
 // The chain from coordinator `index` in, as one measure of the chain walks
 // it: the coordinators are a slice the measure takes once.
 struct CoordinatorLink<'chain, 'frame_ref, 'frame_data> {
@@ -178,9 +185,8 @@ struct CoordinatorLink<'chain, 'frame_ref, 'frame_data> {
     nodes: LinkNodes<'chain>,
     frame: &'frame_ref CoordinatorFrame<'frame_data>,
     index: usize,
-    // What the last measure of this link told the one around it: the lines,
-    // and where the content stands on the size that the other saw.
-    alignment_lines: Cell<AlignmentLines>,
+    // Where the content of the last measure of this link stands on the size
+    // that the link around it saw.
     centering: Cell<Point>,
 }
 
@@ -195,7 +201,6 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             nodes,
             frame,
             index: 0,
-            alignment_lines: Cell::default(),
             centering: Cell::default(),
         }
     }
@@ -207,46 +212,33 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             nodes: self.nodes,
             frame: self.frame,
             index: self.index + 1,
-            alignment_lines: Cell::default(),
             centering: Cell::default(),
         }
     }
 
     #[inline]
-    fn measure_leaf(&self, constraints: Constraints) -> Placeable {
+    fn measure_leaf(&self, constraints: Constraints) -> Size {
         match &self.frame.leaf {
             CoordinatorLeaf::Policy {
                 measure_policy,
                 scope,
                 measurables,
-                child_states,
-                placements,
-                placement_indices,
             } => {
-                let mut placements = placements.borrow_mut();
+                let pass = self.frame.pass;
+                let mut placements = pass.take_chain_placements();
                 let measurement =
                     measure_policy.measure_into(*scope, *measurables, constraints, &mut placements);
+                pass.note_chain_policy(placements, measurement.alignment_lines);
                 if let Some(trace) = self.frame.trace {
                     trace.policy.set(Some((constraints, measurement.size)));
                 }
-                Placeable::value(
-                    measurement.size.width,
-                    measurement.size.height,
-                    NodeId::default(),
-                )
-                .with_alignment_lines(
-                    inherited_alignment_lines(
-                        child_states,
-                        ChildPlacements::new(&placements, &mut placement_indices.borrow_mut()),
-                    )
-                    .with_overrides(measurement.alignment_lines),
-                )
+                measurement.size
             }
             CoordinatorLeaf::Subcompose(leaf) => leaf.measure_leaf(constraints),
         }
     }
 
-    fn measure_from(&self, constraints: Constraints) -> Placeable {
+    fn measure_from(&self, constraints: Constraints) -> MeasuredLink {
         let (index, frame, state) = (self.index, self.frame, self.state);
         let Some(super::coordinator_node::LinkNodeRef {
             source,
@@ -254,7 +246,10 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             accumulated_offset,
         }) = self.nodes.get(index)
         else {
-            return self.measure_leaf(constraints);
+            return MeasuredLink {
+                size: self.measure_leaf(constraints),
+                content_offset: Point::default(),
+            };
         };
 
         let wrapped = self.wrapped();
@@ -279,21 +274,15 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         // A modifier that measures nothing itself passes its content's
         // measure through.
         let Some(result) = measured else {
-            let placeable = wrapped.measure_from(constraints);
+            let content = wrapped.measure_from(constraints);
             if let Some(cell) = measured_size {
-                state.place(
-                    cell,
-                    Size {
-                        width: placeable.width(),
-                        height: placeable.height(),
-                    },
-                );
+                state.place(cell, content.size);
             }
             if let Some(cell) = accumulated_offset {
                 let child_accumulated = self.nodes.content_offset_from(index + 1);
                 state.place(cell, child_accumulated);
             }
-            return placeable;
+            return content;
         };
 
         if let Some(cell) = measured_size {
@@ -312,20 +301,14 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         if let Some(cell) = accumulated_offset {
             state.place(cell, accumulated);
         }
+        frame
+            .pass
+            .note_chain_link(result.alignment_lines, local_offset.y);
 
-        Placeable::value_with_offset(
-            result.size.width,
-            result.size.height,
-            NodeId::default(),
-            (accumulated.x, accumulated.y),
-        )
-        .with_alignment_lines(
-            wrapped
-                .alignment_lines
-                .get()
-                .translated(local_offset.y)
-                .with_overrides(result.alignment_lines),
-        )
+        MeasuredLink {
+            size: result.size,
+            content_offset: accumulated,
+        }
     }
 
     fn intrinsic_from(&self, kind: IntrinsicKind) -> f32 {
@@ -360,19 +343,17 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
 
 impl Measurable for CoordinatorLink<'_, '_, '_> {
     fn measure(&self, constraints: Constraints) -> Placeable {
-        let mut placeable = self.measure_from(constraints);
-        let size = Size {
-            width: placeable.width(),
-            height: placeable.height(),
-        };
+        let mut size = self.measure_from(constraints).size;
         let mut centering = Point::default();
         if let Some(centered) = Centered::of(size, constraints, self.frame.density) {
             centering = centered.offset;
-            placeable = centered.placeable(&placeable);
+            size = centered.size;
+            let pass = self.frame.pass;
+            pass.note_chain_link(AlignmentLines::default(), centering.y);
         }
         self.centering.set(centering);
-        self.alignment_lines.set(placeable.alignment_lines());
-        placeable
+        Placeable::value(size.width, size.height, NodeId::default())
+            .with_alignment_lines_from(lines_of_chain_content)
     }
 
     fn min_intrinsic_width(&self, height: f32) -> f32 {
@@ -713,7 +694,7 @@ impl CoordinatorChain {
         &self,
         frame: &CoordinatorFrame<'_>,
         constraints: Constraints,
-    ) -> Placeable {
+    ) -> MeasuredLink {
         self.nodes.with_link(|nodes| {
             CoordinatorLink::new(&self.state, nodes, frame).measure_from(constraints)
         })

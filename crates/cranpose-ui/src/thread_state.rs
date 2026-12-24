@@ -136,6 +136,8 @@ pub(crate) struct UiThreadState {
     pub(crate) z_index_parent_parts:
         RefCell<FixedHashMap<usize, Weak<crate::widgets::nodes::LayoutParts>>>,
     pub(crate) rare_chain_states: RefCell<crate::modifier::RareChainStates>,
+    // The layout pass that runs, whose nodes a read of baselines reaches.
+    pub(crate) layout_pass: RefCell<Weak<crate::layout::LayoutBuilderState>>,
 }
 
 impl UiThreadState {
@@ -171,6 +173,7 @@ impl UiThreadState {
             kept_modifiers: RefCell::new(Vec::new()),
             z_index_parent_parts: RefCell::new(fixed_hash_map()),
             rare_chain_states: RefCell::new(crate::modifier::RareChainStates::new()),
+            layout_pass: RefCell::new(Weak::new()),
         }
     }
 }

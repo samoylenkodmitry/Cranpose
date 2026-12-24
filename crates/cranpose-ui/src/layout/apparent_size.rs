@@ -2,7 +2,7 @@
 //! the nearest size that keeps the constraints of its measure. Content that
 //! breaks them is centered on that size.
 
-use cranpose_ui_layout::{Constraints, Placeable};
+use cranpose_ui_layout::Constraints;
 
 use crate::modifier::{Point, Size};
 
@@ -55,20 +55,6 @@ impl Centered {
         } else {
             Self::on_pixels(size, constraints, density)
         }
-    }
-
-    // The content `real` as the coordinator around it sees it.
-    #[cold]
-    #[inline(never)]
-    pub(super) fn placeable(self, real: &Placeable) -> Placeable {
-        let (x, y) = real.content_offset();
-        Placeable::value_with_offset(
-            self.size.width,
-            self.size.height,
-            real.node_id(),
-            (x + self.offset.x, y + self.offset.y),
-        )
-        .with_alignment_lines(real.alignment_lines().translated(self.offset.y))
     }
 
     // A length that differs by less than a device pixel is the same one after

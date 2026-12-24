@@ -7,7 +7,7 @@ use std::{
 };
 
 use cranpose_core::{NodeId, NodeIdCell};
-use cranpose_ui_layout::{AlignmentLines, Constraints, FlexParentData, ParentData};
+use cranpose_ui_layout::{Constraints, FlexParentData, ParentData};
 use smallvec::SmallVec;
 
 use super::{
@@ -29,8 +29,7 @@ use layout_child_frame::PlacedZIndexChange;
 pub(super) use layout_child_frame::{ChildPass, LayoutChildFrame};
 pub(super) use parent_data::DeferredParentDataDrop;
 use parent_data::{insert_parent_data_entry, remove_parent_data_entry, replace_parent_data_entry};
-use placements::merge_child_lines;
-pub(super) use placements::{ChildPlacements, inherited_alignment_lines};
+pub(super) use placements::ChildPlacements;
 
 pub(super) struct LayoutChildBinding<'a> {
     pub(super) parts: &'a Rc<LayoutParts>,
@@ -713,16 +712,15 @@ impl LayoutRuntimeState {
         })
     }
 
-    // Places the children where the last measure put them, notes that in each
-    // child's record and gives the baselines of the placed ones. A child that
-    // the measure did not place leaves the screen.
+    // Places the children where the last measure put them and notes that in
+    // each child's record. A child that the measure did not place leaves the
+    // screen.
     pub(super) fn settle_children(
         &self,
         parent: (NodeId, &Rc<LayoutParts>),
         context: &AppContext,
         mut placements: ChildPlacements<'_>,
-    ) -> AlignmentLines {
-        let mut lines = AlignmentLines::default();
+    ) {
         for child in self.child_states().iter() {
             let record = child.record();
             let offset = if record.measured_this_pass() {
@@ -747,9 +745,7 @@ impl LayoutRuntimeState {
             };
             child.place_at(parent, child_id, position, placement.z_index, context);
             record.settle(InParent::Placed);
-            merge_child_lines(&mut lines, child, placement);
         }
-        lines
     }
 }
 
