@@ -20,8 +20,8 @@ pub enum CaretHandle {
     /// menu of the caret.
     #[default]
     Shown,
-    /// No handle, as on iOS. A tap that leaves the caret in its place opens
-    /// the menu of the caret or closes it.
+    /// No handle, as on iOS. A tap of a finger that leaves the caret in its
+    /// place opens the menu of the caret or closes it.
     Hidden,
 }
 
@@ -99,23 +99,23 @@ pub(super) fn ShowCaretMenu(menu: CaretMenu, anchor: MenuAnchor, visible: bool) 
     );
 }
 
-// Opens or closes `menu` after a press on the focused field that left its caret
-// in place.
+// Opens or closes `menu` after a tap of a finger on the focused field that left
+// its caret in place.
 #[composable(no_skip)]
 pub(super) fn WatchCaretTaps(controller: TextFieldHandleController, menu: CaretMenu) {
     let focused = controller.metrics().is_some_and(|metrics| metrics.focused);
     let selection = menu.field.selection();
     let caret = (focused && selection.collapsed()).then_some(selection.start);
     let pressed = controller.press().is_some();
-    // The presses and the caret when no finger was down last.
+    // The taps and the caret when no finger was down last.
     let rest = remember(|| Rc::new(Cell::new((0, None)))).with(Rc::clone);
     SideEffect(move || {
         if pressed {
             return;
         }
-        let presses = controller.presses();
-        let (seen, resting) = rest.replace((presses, caret));
-        if presses != seen && caret.is_some() && caret == resting {
+        let taps = controller.finger_taps();
+        let (seen, resting) = rest.replace((taps, caret));
+        if taps != seen && caret.is_some() && caret == resting {
             menu.toggle();
         }
     });

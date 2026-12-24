@@ -53,6 +53,7 @@ mod draw;
 mod draw_block;
 mod environment_locals;
 mod eye;
+mod finger_taps;
 pub mod fling_animation;
 mod focus_dispatch;
 /// Moving focus between focus targets, as `LocalFocusManager` does in Compose.
