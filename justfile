@@ -1452,9 +1452,12 @@ web-services-check output: _disk-guard
     python3 scripts/a11y/web_robot.py --check web-services --site "$stage" --output {{quote(output)}}
 
 # Kill a script that started headless Chrome with SIGKILL, as a CI cancel does.
-# Check that its Chrome exits as well.
+# Check that its Chrome exits as well. Check too that the recording of a page's
+# first screen starts a Chrome that failed again, and what a build does without
+# a recording.
 web-chrome-lifeline:
     node scripts/a11y/tests/chrome-lifeline.mjs
+    node scripts/a11y/tests/first-screen-recording.mjs
 
 # Build and package the web demo, then open every page on WebGPU and on WebGL2,
 # play the Music tab and open the page without WebAssembly and without scripts.
