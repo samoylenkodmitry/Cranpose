@@ -91,6 +91,13 @@ pub fn module_templates(source: &str) -> Result<Vec<Template>, String> {
         .collect()
 }
 
+/// Whether the WGSL `source` is a whole and valid module, and what it misses.
+pub fn check_wgsl(source: &str) -> Result<(), String> {
+    let module =
+        naga::front::wgsl::parse_str(source).map_err(|error| error.emit_to_string(source))?;
+    validate(&module).map(drop)
+}
+
 /// A template as the build script writes it into the renderer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Generated {

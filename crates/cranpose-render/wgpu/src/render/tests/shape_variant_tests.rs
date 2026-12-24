@@ -208,8 +208,10 @@ fn every_shape_program_lowers_to_webgl_with_its_decided_branches_removed() {
         FRAGMENT_KIND_ARC, FRAGMENT_KIND_LINE, FRAGMENT_KIND_STROKE, FRAGMENT_KIND_TRAPEZOID,
     };
 
-    let shader = crate::gles_lowering::ParsedShader::new(crate::shaders::SHADER)
-        .unwrap_or_else(|error| panic!("shape.wgsl: {error}"));
+    let shader = crate::gles_lowering::ParsedShader::new(
+        cranpose_ui_graphics::framework_shaders::SHAPE_WGSL,
+    )
+    .unwrap_or_else(|error| panic!("shape.wgsl: {error}"));
     let webgl = crate::run_store::RunBufferMode {
         storage: false,
         trig_fill: None,

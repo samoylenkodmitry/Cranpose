@@ -2,7 +2,7 @@ use std::{borrow::Cow, hash::Hash};
 
 use cranpose_ui_graphics::{
     BlendMode, FRAGMENT_KIND_ARC, FRAGMENT_KIND_FILL, FRAGMENT_KIND_LINE, FRAGMENT_KIND_STROKE,
-    FRAGMENT_KIND_TRAPEZOID, RecordSegment,
+    FRAGMENT_KIND_TRAPEZOID, RecordSegment, framework_shaders,
 };
 
 use super::{
@@ -37,9 +37,9 @@ pub(super) fn shape_shader(
 
 fn shape_shader_code(mode: RunBufferMode) -> ShaderCode {
     if mode.trig_fill.is_some() {
-        ShaderCode::wgsl(|| Cow::Owned(shaders::filling_shape_shader()))
+        ShaderCode::wgsl(|| Cow::Owned(framework_shaders::filling_shape_wgsl()))
     } else if mode.storage {
-        ShaderCode::wgsl(|| Cow::Owned(shaders::storage_shape_shader()))
+        ShaderCode::wgsl(|| Cow::Owned(framework_shaders::storage_shape_wgsl()))
     } else {
         shaders::SHAPE
     }
