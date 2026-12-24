@@ -89,6 +89,8 @@ pub(crate) mod keyboard;
 pub(crate) mod launch_args;
 #[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
 pub(crate) mod locale_list;
+#[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
+mod loss_drill;
 #[cfg(all(feature = "media-backend", target_os = "android"))]
 pub(crate) mod media;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]

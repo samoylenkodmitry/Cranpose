@@ -3,18 +3,27 @@
 //! The renderer's loss callback marks the generation of the device it ran
 //! on, so the loss that a replaced device reports as it is dropped is told
 //! apart from the loss of the device in use. A host gives up after
-//! [`MAX_RECOVERIES`] recoveries in a row without a presented frame.
+//! [`MAX_RECOVERIES`] recoveries in a row, none of which brought a device
+//! that drew for [`STEADY_DEVICE`].
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 use cranpose_render_wgpu::DeviceLostHandler;
+use web_time::Instant;
 
-/// Recoveries in a row, without a frame presented between them, after which
-/// a host stops replacing its device.
+/// Recoveries in a row after which a host stops replacing its device.
 pub(crate) const MAX_RECOVERIES: u32 = 3;
+
+// How long a device that drew has to last for its loss to start the count of
+// recoveries again. A driver that fails at the same work on every device draws
+// a frame or more before it gets there, so a frame alone proves nothing.
+const STEADY_DEVICE: Duration = Duration::from_secs(5);
 
 /// The losses of one host's devices.
 pub(crate) struct LossSignal {
@@ -22,6 +31,9 @@ pub(crate) struct LossSignal {
     lost: Arc<AtomicU64>,
     generation: u64,
     recoveries: u32,
+    // When the last recovery began; `None` while the first device lasts.
+    recovered_at: Option<Instant>,
+    drew: bool,
 }
 
 // Whether an asynchronous present completed on the current device before the
@@ -87,6 +99,8 @@ impl Default for LossSignal {
             lost: Arc::default(),
             generation: 1,
             recoveries: 0,
+            recovered_at: None,
+            drew: false,
         }
     }
 }
@@ -106,9 +120,17 @@ impl LossSignal {
         })
     }
 
-    /// A frame reached the screen, so the device works.
+    /// The current device drew a frame.
     pub(crate) fn presented(&mut self) {
-        self.recoveries = 0;
+        self.drew = true;
+    }
+
+    // Whether the current device drew and lasted for [`STEADY_DEVICE`].
+    fn device_was_steady(&self) -> bool {
+        self.drew
+            && self
+                .recovered_at
+                .is_some_and(|began| began.elapsed() >= STEADY_DEVICE)
     }
 
     // Whether the current device was lost since the last call.
@@ -153,7 +175,8 @@ impl LossSignal {
 
     // Credits any frame drained from the current device before checking for
     // loss, then advances to the next generation when recovery starts. Returns
-    // `RecoveryStep::Exhausted` once `MAX_RECOVERIES` in a row brought no frame.
+    // `RecoveryStep::Exhausted` once `MAX_RECOVERIES` in a row brought no
+    // steady device.
     pub(crate) fn begin_recovery(&mut self, drained: DrainedPresent) -> RecoveryStep {
         if drained == DrainedPresent::Presented {
             self.presented();
@@ -161,11 +184,16 @@ impl LossSignal {
         if !self.take_loss() {
             return RecoveryStep::Healthy;
         }
+        if self.device_was_steady() {
+            self.recoveries = 0;
+        }
         if self.recoveries >= MAX_RECOVERIES {
             return RecoveryStep::Exhausted;
         }
         self.recoveries += 1;
         self.generation += 1;
+        self.recovered_at = Some(Instant::now());
+        self.drew = false;
         RecoveryStep::Recover
     }
 }
@@ -202,7 +230,8 @@ const DRILL_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 /// app that draws no frames while idle runs the drill too. It reports the
 /// loss as the device's loss callback does rather than destroying the
 /// device: a destroy while the present thread draws freezes some drivers,
-/// where a driver reset reports a loss without that.
+/// where a driver reset reports a loss without that. On Android the loss
+/// comes within a frame when the app draws one.
 #[cfg(any(
     all(feature = "android", target_os = "android"),
     all(feature = "ios", target_os = "ios")
@@ -217,18 +246,14 @@ pub(crate) struct LossDrill {
     all(feature = "ios", target_os = "ios")
 ))]
 impl LossDrill {
-    /// The drill the launch asks for, which reports its loss through
-    /// `signal` and then calls `wake`.
-    pub(crate) fn from_launch_args(
-        signal: &LossSignal,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
+    /// The drill the launch asks for, which loses the device through `lose`.
+    pub(crate) fn from_launch_args(lose: impl FnOnce() -> DeviceLostHandler) -> Self {
         let asked = cranpose_services::is_debuggable()
             && cranpose_services::launch_args()
                 .boolean("cranpose_lose_gpu_device")
                 .unwrap_or(false);
         Self {
-            lose: asked.then(|| signal.handler(wake)),
+            lose: asked.then(lose),
         }
     }
 
@@ -249,10 +274,10 @@ impl LossDrill {
             .name("cranpose-loss-drill".into())
             .spawn(move || {
                 std::thread::sleep(DRILL_DELAY);
-                log::warn!(
-                    "[gpu-device] reporting a device loss, as cranpose_lose_gpu_device asks"
-                );
                 lose();
+                log::warn!(
+                    "[gpu-device] device lost by the drill, as cranpose_lose_gpu_device asks"
+                );
             });
         if let Err(error) = timer {
             log::warn!("[gpu-device] the device loss drill could not start: {error}");

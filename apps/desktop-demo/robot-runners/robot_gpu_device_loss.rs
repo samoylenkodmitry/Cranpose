@@ -1,9 +1,9 @@
 // The app opens another GPU device when its device is lost: frames reach
 // the screen again, `gpu_context()` survives an unmounted first read inside
-// `remember` and publishes replacements, native-window-only apps reset the
-// recovery count on native presents and recover when first-frame or resize
-// draws see an invalid device, and four losses in a row without a frame end
-// the app with `LaunchError::GpuDeviceLost`.
+// `remember` and publishes replacements, native-window-only apps start the
+// recovery count again once a device drew for five seconds and recover when
+// first-frame or resize draws see an invalid device, and a fourth loss in a row
+// ends the app with `LaunchError::GpuDeviceLost`, though each device drew.
 
 use std::{
     cell::RefCell,
@@ -131,7 +131,7 @@ fn drive_primary_robot(robot: Robot) {
     if !click_and_wait(&robot, "Count 0", "Count 1") {
         robot_exit::fail(&robot, "the counter did not count before the loss");
     }
-    for (loss, count, devices) in [(1, 2, "Devices 2"), (2, 3, "Devices 3")] {
+    for (loss, count, devices) in [(1, 2, "Devices 2"), (2, 3, "Devices 3"), (3, 4, "Devices 4")] {
         if let Err(error) = robot.lose_gpu_device(1) {
             robot_exit::fail(&robot, &format!("losing the device failed: {error}"));
         }
@@ -145,6 +145,9 @@ fn drive_primary_robot(robot: Robot) {
         if !red_box_shows(&robot) {
             robot_exit::fail(&robot, &format!("no frame after loss {loss}"));
         }
+        if loss == 3 {
+            break;
+        }
         if !click_and_wait(
             &robot,
             &format!("Count {}", count - 1),
@@ -156,10 +159,10 @@ fn drive_primary_robot(robot: Robot) {
             );
         }
     }
-    if let Err(error) = robot.lose_gpu_device(4) {
+    if let Err(error) = robot.lose_gpu_device(1) {
         robot_exit::fail(
             &robot,
-            &format!("losing four devices in a row failed: {error}"),
+            &format!("losing the fourth device in a row failed: {error}"),
         );
     }
 }
@@ -291,9 +294,13 @@ fn drive_native_only_robot(robot: Robot, devices_seen: Arc<AtomicU32>) {
         robot_exit::fail(&robot, "native-only window never presented initial frame");
     }
     let _ = robot.wait_for_idle();
-    // Four separated losses prove native `Presented` resets the recovery counter
-    // through `begin_recovery(drained)` while the primary window stays hidden.
+    // Three recoveries in a row are the most. The native window's frames alone
+    // show that the fourth device drew, while the primary window stays hidden,
+    // so its loss after five seconds starts the count again.
     for loss in 1..=4u32 {
+        if loss == 4 {
+            std::thread::sleep(Duration::from_millis(5_200));
+        }
         if let Err(error) = robot.invoke_app_hook(HOOK_CLEAR_PRESENTED, "") {
             robot_exit::fail(&robot, &format!("clear presented {loss} failed: {error}"));
         }
