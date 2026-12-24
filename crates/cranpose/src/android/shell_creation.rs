@@ -1,11 +1,17 @@
-use std::{num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
 use cranpose_ui::text::AdvanceRounding;
 
-use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
-use crate::frame_pacer::FrameStartMode;
+use super::{
+    event_loop::{GpuResources, android_platform_env},
+    frame_driver::AndroidFrameDriver,
+};
+use crate::{
+    android_host_window::AndroidHostWindowRegistry, app_launcher::AppSettings,
+    frame_pacer::FrameStartMode, gpu_context::GpuContextSlot,
+};
 
 // Allows a full screen of cached or warmed offscreen shader layers to batch
 // into a single atlas pass on Android GPUs without frame-by-frame popping,
@@ -17,6 +23,19 @@ pub(super) const ANDROID_FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFi
     span: Duration::from_millis(200),
     idle_bytes: 48 * 1024 * 1024,
 });
+
+// What an app shell on Android is built from: the app, its content, the GPU
+// context that the content reads, the app's settings, the frame driver, the
+// registry of host windows and whether frames present on their own thread.
+pub(super) struct ShellInputs<'a, F> {
+    pub(super) app: &'a android_activity::AndroidApp,
+    pub(super) content: &'a Rc<RefCell<F>>,
+    pub(super) gpu: &'a GpuContextSlot,
+    pub(super) settings: &'a AppSettings,
+    pub(super) frame_driver: &'a AndroidFrameDriver,
+    pub(super) host_window_registry: &'a Rc<AndroidHostWindowRegistry>,
+    pub(super) present_thread: bool,
+}
 
 pub(super) fn create<F: FnMut() + 'static>(
     renderer: WgpuRenderer,

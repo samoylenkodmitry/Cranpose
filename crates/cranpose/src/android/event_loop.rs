@@ -30,7 +30,7 @@ use super::{
     overlay_window,
     pipeline_cache::keep_pipeline_cache,
     shell_creation::{
-        AndroidPresentResult, begin_android_frame, finish_initial_present,
+        AndroidPresentResult, ShellInputs, begin_android_frame, finish_initial_present,
         note_initial_shell_created, publish_to_present_thread, share_gpu_context,
         update_shell_frame,
     },
@@ -476,23 +476,6 @@ fn init_gpu_threaded_for_android(
         .map_err(|error| AndroidSurfaceError::PresentRuntime(format!("{error:?}")))
 }
 
-/// Opens a new device when the one in use was lost, on the window the old
-/// one drew to, and hands it to the renderer: the composition, its state and
-/// its input stay. When devices keep getting lost without a frame, the
-/// activity finishes.
-// What an app shell on Android is built from: its content, the GPU context
-// that the content reads, the app's settings, the frame driver, the registry
-// of host windows and whether frames present on their own thread.
-pub(super) struct ShellInputs<'a, F> {
-    pub(super) app: &'a android_activity::AndroidApp,
-    pub(super) content: &'a Rc<RefCell<F>>,
-    pub(super) gpu: &'a crate::gpu_context::GpuContextSlot,
-    pub(super) settings: &'a AppSettings,
-    frame_driver: &'a AndroidFrameDriver,
-    pub(super) host_window_registry: &'a Rc<android_host_window::AndroidHostWindowRegistry>,
-    present_thread: bool,
-}
-
 // The window rendering starts on, its size in pixels and the display's
 // density.
 #[derive(Clone)]
@@ -503,6 +486,10 @@ struct WindowTarget {
     density: f32,
 }
 
+// Opens a new device when the one in use was lost, on the window the old
+// one drew to, and hands it to the renderer: the composition, its state and
+// its input stay. When devices keep getting lost without a frame, the
+// activity finishes.
 fn recover_lost_device<F>(
     app: &android_activity::AndroidApp,
     (device_loss, device_loss_drill, drained): (
