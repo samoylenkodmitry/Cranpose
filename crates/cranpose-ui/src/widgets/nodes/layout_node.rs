@@ -225,7 +225,8 @@ impl LayoutNode {
 
     // A newly emitted node constructed directly in place for `measure_policy`
     // and `environment`, skipping a temporary bare shell and its TLS parts.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(crate) fn fresh(
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
         environment: LayoutEnvironment,
