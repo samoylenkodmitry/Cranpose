@@ -1,13 +1,15 @@
 // The children of a container in a translate step: each child its node
 // places now, paired with what the container held of it before the step.
 
-use std::ops::Range;
+use std::{iter::Peekable, ops::Range};
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 use cranpose_ui::{LayoutNode, Point, Size};
 
 use super::{
-    PlacedGeometry, SnapshotChildren, child_identity, placed_geometry_in,
+    PlacedGeometry, SnapshotChildren, child_identity,
+    dirty_records::{DirtyTarget, dirty_target},
+    placed_geometry_in,
     text_node::{draws_text_alone, text_alone},
 };
 use crate::{
@@ -16,11 +18,20 @@ use crate::{
 };
 
 // A child as the container held it before the step.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OldChild {
     Record(Item),
     // The leaf at this index among the container's owned leaves.
     Owned(u32),
+}
+
+impl OldChild {
+    fn key(self) -> (bool, usize) {
+        match self {
+            Self::Record(item) => (false, item.index()),
+            Self::Owned(leaf) => (true, leaf as usize),
+        }
+    }
 }
 
 // What a translated container does with the layer of a previous child it
@@ -62,46 +73,42 @@ pub(super) struct TranslateChildrenScratch {
     pub(super) leaves_changed: bool,
     // Whether a child that stays lies elsewhere now or takes its text again.
     pub(super) moves: bool,
-    // Every child the container held, once they are out of order.
-    held: HeldIndex,
+    // The children the container held that its node places no more.
+    pub(super) leaving: Vec<OldChild>,
+    // The children that stay but lie elsewhere among the others.
+    out_of_order: Vec<OldChild>,
     pub(super) leaving_owned_nodes: Vec<NodeId>,
 }
 
 impl TranslateChildrenScratch {
-    // Pairs the children the node places now, `fresh_children`, with those
-    // `container` holds in `children_range` of its items. `None` when the
-    // step cannot keep them: the container must be lowered again.
+    // Pairs the children the node places now, `fresh_children`, with those in
+    // `children_range` of the items the container holds. `None` when the step
+    // cannot keep them: the container must be lowered again.
     pub(super) fn pair(
         &mut self,
         applier: &MemoryApplier,
-        (store, container, children_range): (&SceneStore, RecordId, Range<usize>),
+        (held, children_range): (HeldChildren<'_>, Range<usize>),
         fresh_children: SnapshotChildren<'_>,
         dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ) -> Option<()> {
         let mut layouts = applier.typed_nodes::<LayoutNode>();
-        let held = HeldChildren::of(store, container);
-        let mut next = held.in_range(children_range.clone());
+        let mut walk = held.in_range(children_range).peekable();
         let mut fresh_slices = false;
         let mut in_order = true;
         let mut may_demote = false;
         let mut leaves_changed = false;
         let mut moves = false;
         self.placed_fresh.clear();
+        self.leaving.clear();
+        self.out_of_order.clear();
         for id in (0..fresh_children.len()).filter_map(|index| fresh_children.get(index)) {
             let Some(geometry) = placed_geometry_in(&mut layouts, applier, id) else {
                 continue;
             };
-            let mut old = None;
-            if in_order {
-                old = next.next().filter(|&child| held.is(child, id));
-                if old.is_none() {
-                    in_order = false;
-                    let paired = self.placed_fresh.len();
-                    self.held.fill(held, children_range.clone(), paired)?;
-                }
-            }
-            if !in_order {
-                old = self.held.find(id);
+            let mut old = walk.next_if(|&child| held.node(child) == Some(id));
+            if old.is_none() {
+                in_order = false;
+                old = self.find(held, &mut walk, id);
             }
             let mut kept = KeptChild::Left;
             if let Some(child) = old {
@@ -124,10 +131,10 @@ impl TranslateChildrenScratch {
                 kept,
             });
         }
-        if in_order && next.next().is_some() {
+        self.leaving.extend(walk);
+        if !self.leaving.is_empty() {
             in_order = false;
-            let paired = self.placed_fresh.len();
-            self.held.fill(held, children_range, paired)?;
+            self.settle_leaving(held)?;
         }
         self.fresh_slices = fresh_slices;
         self.in_order = in_order;
@@ -137,106 +144,106 @@ impl TranslateChildrenScratch {
         Some(())
     }
 
-    // The children the container held that its node places no more.
-    pub(super) fn leaving(&self) -> impl Iterator<Item = OldChild> {
-        let held: &[HeldChild] = if self.in_order {
-            &[]
-        } else {
-            &self.held.children
-        };
-        held.iter()
-            .filter_map(|held| (!held.kept).then_some(held.child))
-    }
-}
-
-const MATCH_SEARCHES: usize = 16;
-
-struct HeldChild {
-    id: NodeId,
-    child: OldChild,
-    // Whether the node still places it.
-    kept: bool,
-}
-
-// The children a container held, found by their nodes in the order the node
-// places them now.
-#[derive(Default)]
-struct HeldIndex {
-    children: Vec<HeldChild>,
-    // The smallest and the largest of their nodes: most children that enter
-    // are newer than both.
-    lowest: NodeId,
-    highest: NodeId,
-    // Where the next child is looked for first.
-    cursor: usize,
-    searches: usize,
-    // Filled past `MATCH_SEARCHES` searches.
-    index_by_id: HashMap<NodeId, usize>,
-}
-
-impl HeldIndex {
-    // Takes in the children `held` has in `range`, the first `paired` of
-    // which came in order. `None` when one of them has no node.
+    // The child of the node `id`, which the container does not hold next;
+    // `None` for one that enters. `walk` goes on behind the child when it
+    // lies ahead: those before it leave, unless the node places them later.
     #[inline(never)]
-    fn fill(&mut self, held: HeldChildren<'_>, range: Range<usize>, paired: usize) -> Option<()> {
-        let (mut lowest, mut highest) = (NodeId(usize::MAX), NodeId(0));
-        self.children.clear();
-        for child in held.in_range(range) {
-            let id = held.node(child)?;
-            lowest = lowest.min(id);
-            highest = highest.max(id);
-            let kept = self.children.len() < paired;
-            self.children.push(HeldChild { id, child, kept });
+    fn find(
+        &mut self,
+        held: HeldChildren<'_>,
+        walk: &mut Peekable<OldChildren<'_>>,
+        id: NodeId,
+    ) -> Option<OldChild> {
+        let child = held.child(id)?;
+        let ahead = if self.out_of_order.is_empty() {
+            walk.clone().position(|held| held == child)
+        } else {
+            None
+        };
+        if let Some(ahead) = ahead {
+            self.leaving.extend(walk.by_ref().take(ahead));
+            walk.next();
+        } else {
+            self.out_of_order.push(child);
         }
-        self.lowest = lowest;
-        self.highest = highest;
-        self.cursor = paired;
-        self.searches = 0;
-        self.index_by_id.clear();
-        Some(())
+        Some(child)
     }
 
-    // The child of the node `id`, which stays; `None` for one that enters.
+    // Takes the children the node places out of order out of `leaving`.
+    // `None` when a child that leaves has no node.
     #[inline(never)]
-    fn find(&mut self, id: NodeId) -> Option<OldChild> {
-        let next = self.children.get(self.cursor);
-        let index = if next.is_some_and(|held| held.id == id) {
-            self.cursor
-        } else if id < self.lowest || id > self.highest {
-            return None;
-        } else if self.searches < MATCH_SEARCHES {
-            self.searches += 1;
-            self.children.iter().position(|held| held.id == id)?
-        } else {
-            if self.index_by_id.is_empty() {
-                let children = self.children.iter().enumerate();
-                self.index_by_id
-                    .extend(children.map(|(index, held)| (held.id, index)));
-            }
-            *self.index_by_id.get(&id)?
-        };
-        self.cursor = index + 1;
-        let held = &mut self.children[index];
-        held.kept = true;
-        Some(held.child)
+    fn settle_leaving(&mut self, held: HeldChildren<'_>) -> Option<()> {
+        let Self {
+            leaving,
+            out_of_order,
+            ..
+        } = self;
+        if leaving.len() == out_of_order.len() {
+            leaving.clear();
+        } else if !out_of_order.is_empty() {
+            out_of_order.sort_unstable_by_key(|child| child.key());
+            leaving.retain(|child| {
+                let place = out_of_order.binary_search_by_key(&child.key(), |child| child.key());
+                place.is_err()
+            });
+        }
+        let named = leaving.iter().all(|&child| held.node(child).is_some());
+        named.then_some(())
     }
 }
 
 // The items and the owned leaves of a container before the step.
 #[derive(Clone, Copy)]
-struct HeldChildren<'a> {
+pub(super) struct HeldChildren<'a> {
     store: &'a SceneStore,
-    items: &'a [Item],
+    container: RecordId,
+    pub(super) items: &'a [Item],
     leaves: &'a [OwnedLeaf],
 }
 
 impl<'a> HeldChildren<'a> {
-    fn of(store: &'a SceneStore, container: RecordId) -> Self {
+    pub(super) fn of(store: &'a SceneStore, container: RecordId) -> Self {
         Self {
             store,
+            container,
             items: store.items(container),
             leaves: store.owned_leaves(container),
         }
+    }
+
+    // Where the children lie among the items: past the own draws before them,
+    // up to those after them.
+    pub(super) fn range(self) -> Range<usize> {
+        let is_child = |item: &Item| {
+            item.as_child()
+                .is_some_and(|child| self.store.kind(child) != RecordKind::DrawGroup)
+        };
+        let first_owned = self.leaves.first().map(|leaf| leaf.item_start());
+        let first = if first_owned == Some(0) {
+            0
+        } else {
+            let first_record = self.items.iter().position(is_child);
+            match (first_record, first_owned) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => self.items.len(),
+            }
+        };
+        let end_owned = self
+            .leaves
+            .last()
+            .map(|leaf| leaf.item_start() + leaf.item_len());
+        let end = if end_owned == Some(self.items.len()) {
+            self.items.len()
+        } else {
+            let end_record = self.items.iter().rposition(is_child).map(|last| last + 1);
+            match (end_record, end_owned) {
+                (Some(a), Some(b)) => a.max(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => first,
+            }
+        };
+        first..end
     }
 
     fn in_range(self, range: Range<usize>) -> OldChildren<'a> {
@@ -256,10 +263,13 @@ impl<'a> HeldChildren<'a> {
         }
     }
 
-    // Whether `child` is the child of the node `id`.
-    #[inline]
-    fn is(self, child: OldChild, id: NodeId) -> bool {
-        self.node(child) == Some(id)
+    // The child of the node `id` among these.
+    fn child(self, id: NodeId) -> Option<OldChild> {
+        let target = dirty_target(self.store, id)?;
+        (target.parent() == self.container).then_some(match target {
+            DirtyTarget::Record { record, .. } => OldChild::Record(Item::child(record)),
+            DirtyTarget::OwnedLeaf { leaf } => OldChild::Owned(leaf.slot),
+        })
     }
 
     fn is_leaf(self, item: Item) -> bool {
@@ -335,6 +345,7 @@ impl<'a> HeldChildren<'a> {
 }
 
 // The children a container holds in `range` of its items, in their order.
+#[derive(Clone)]
 struct OldChildren<'a> {
     items: &'a [Item],
     leaves: &'a [OwnedLeaf],

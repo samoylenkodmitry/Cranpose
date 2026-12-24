@@ -106,6 +106,18 @@ fn frames() -> Vec<Frame> {
         ),
         frame("many rows enter", 25.0, 2, (0..60).collect()),
         frame(
+            "the first ten rows leave and ten follow the last",
+            30.0,
+            2,
+            (10..70).collect(),
+        ),
+        frame(
+            "ten rows enter before the others and the last ten leave",
+            30.0,
+            2,
+            (0..60).collect(),
+        ),
+        frame(
             "many rows move, turn round and every fifth leaves",
             35.0,
             3,

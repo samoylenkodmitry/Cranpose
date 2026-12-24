@@ -33,13 +33,15 @@ pub(super) fn update_dirty_records(
     let mut last: Option<Lineage> = None;
     order.sort(store, |node| dirty_parent(store, node));
     for node in order.nodes() {
-        let Some(target) = dirty_target(store, node) else {
-            continue;
-        };
-        let parent = target.parent();
+        // A step above took the update of many a child with its own.
         let Some(kind) = dirty.remove(&node) else {
             continue;
         };
+        let Some(target) = dirty_target(store, node) else {
+            dirty.insert(node, kind);
+            continue;
+        };
+        let parent = target.parent();
         if last
             .as_ref()
             .is_some_and(|lineage| lineage.children.record() != parent)
@@ -66,7 +68,7 @@ pub(super) fn update_dirty_records(
     Some(changes)
 }
 
-enum DirtyTarget {
+pub(super) enum DirtyTarget {
     Record {
         parent: RecordId,
         record: RecordId,
@@ -77,7 +79,7 @@ enum DirtyTarget {
 }
 
 impl DirtyTarget {
-    fn parent(&self) -> RecordId {
+    pub(super) fn parent(&self) -> RecordId {
         match *self {
             Self::Record { parent, .. } => parent,
             Self::OwnedLeaf { leaf } => leaf.parent.id,
@@ -89,7 +91,7 @@ fn dirty_parent(store: &SceneStore, node: NodeId) -> Option<RecordId> {
     dirty_target(store, node).map(|target| target.parent())
 }
 
-fn dirty_target(store: &SceneStore, node: NodeId) -> Option<DirtyTarget> {
+pub(super) fn dirty_target(store: &SceneStore, node: NodeId) -> Option<DirtyTarget> {
     match store.locate(node)? {
         NodeLocation::Record(mut record) => {
             while let Some(parent) = store.parent(record)

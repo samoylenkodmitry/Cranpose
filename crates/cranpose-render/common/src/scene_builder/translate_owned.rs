@@ -9,7 +9,7 @@ use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 
 use super::{
     LowerContext, TranslateAncestorContext, TranslateGeometry, forget_dirty_node,
-    kept_children::{KeptChild, OldChild, PlacedChild, TranslateChildrenScratch},
+    kept_children::{HeldChildren, KeptChild, OldChild, PlacedChild, TranslateChildrenScratch},
     move_kept_child,
     owned_leaf::{
         ChildSink, LeafOwnership, OwnedLeafUpdate, can_demote_leaf, lower_child_into,
@@ -17,8 +17,8 @@ use super::{
     },
     translate_layer::{
         ItemParts, SlicesWrite, TranslateInputs, TranslateScratch, TranslatedContainer,
-        apply_translated_container_placement, children_item_range, finish_kept_children_layer,
-        finish_translated_layer, publish_translated_geometry_for,
+        apply_translated_container_placement, finish_kept_children_layer, finish_translated_layer,
+        publish_translated_geometry_for,
     },
 };
 use crate::{
@@ -168,6 +168,23 @@ pub(super) struct PreparedMixedBranch {
     pub(super) own_draws: bool,
 }
 
+impl PreparedMixedBranch {
+    // Whether `children`, which the container keeps in order, take a place
+    // from it: a child that lies where it lay takes none from an unmoved
+    // container beneath which no node reads its origin.
+    fn places(&self, children: &TranslateChildrenScratch) -> bool {
+        children.moves || self.content_moved || self.geometry.child_abs().is_some()
+    }
+
+    // Whether the step leaves `children` as they are.
+    pub(super) fn leaves_alone(&self, children: &TranslateChildrenScratch) -> bool {
+        children.in_order
+            && !children.may_demote
+            && !children.leaves_changed
+            && !self.places(children)
+    }
+}
+
 pub(super) enum ReconciledMixedBranch {
     KeptInOrder {
         old_range: Range<usize>,
@@ -193,16 +210,17 @@ pub(super) fn prepare_mixed_branch(
     scratch: &mut TranslateScratch,
     inputs: TranslateInputs<'_, '_>,
 ) -> Option<SlicesWrite> {
-    let old_range = children_item_range(store, container);
+    let held = HeldChildren::of(store, container);
+    let old_range = held.range();
     let slices = inputs.modifier_slices;
     let own_draws = !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
         || slices.has_text();
     let before_own = translated.own_draws(store.layer(container), || {
-        own_draws || old_range != (0..store.items(container).len())
+        own_draws || old_range.len() != held.items.len()
     });
     scratch.children.pair(
         applier,
-        (store, container, old_range.clone()),
+        (held, old_range.clone()),
         inputs.fresh_children,
         dirty_nodes,
     )?;
@@ -253,9 +271,7 @@ pub(super) fn reconcile_mixed_branch(
         );
         owned_mutated = updated;
         if all_ok {
-            // A child that lies where it lay has nothing to take from an
-            // unmoved container beneath which no node reads its origin.
-            if scratch.moves || prepared.content_moved || prepared.geometry.child_abs().is_some() {
+            if prepared.places(scratch) {
                 owned_mutated |= move_kept_children_in_place(
                     applier,
                     store,
@@ -375,7 +391,7 @@ fn reconcile_mixed_children(
 ) -> bool {
     let mut leaving_owned_nodes = std::mem::take(&mut scratch.leaving_owned_nodes);
     leaving_owned_nodes.clear();
-    for old_child in scratch.leaving() {
+    for &old_child in &scratch.leaving {
         match old_child {
             OldChild::Record(item) => {
                 forget_dirty_node(store, item, dirty_nodes);

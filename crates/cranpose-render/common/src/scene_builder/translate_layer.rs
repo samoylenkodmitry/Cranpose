@@ -11,7 +11,7 @@ use super::{
     DrawTarget, GraphChanges, GroupPaint, Inherited, OwnDraws, ParentOrigin, SnapshotNodeData,
     TranslateAncestorContext, TranslateGeometry, WrapperPlacement, Wrapping, clear_wrapper_draws,
     collect_wrapper_chain, hit_test_from_slices,
-    kept_children::TranslateChildrenScratch,
+    kept_children::{HeldChildren, TranslateChildrenScratch},
     layer_and_node_bounds, layer_identity, modifier_slices_have_origin_sinks,
     owned_leaf::LeafOwnership,
     placing_transform, read_node_data, read_node_data_with_applier,
@@ -165,7 +165,19 @@ fn try_translate_bare_layer(
                 &data,
                 scratch,
             ) {
-                Some(slices_write) => BareTranslatePrep::Mixed(slices_write),
+                Some(slices_write) => {
+                    let prepared = &scratch.prep.branch;
+                    if !prepared.leaves_alone(&scratch.children) {
+                        return BareTranslatePrep::Mixed(slices_write);
+                    }
+                    BareTranslatePrep::Done(finish_kept_in_order(
+                        store,
+                        container,
+                        prepared.own_draws.then_some(&data.modifier_slices),
+                        (prepared, slices_write),
+                        (prepared.old_range.clone(), false),
+                    ))
+                }
                 None => BareTranslatePrep::Done(false),
             }
         }) else {
@@ -461,7 +473,7 @@ pub(super) struct ItemParts {
 impl ItemParts {
     // Parts the items of `container`; a draw group counts as an own draw.
     pub(super) fn of(store: &mut SceneStore, container: RecordId) -> Self {
-        let children = children_item_range(store, container);
+        let children = HeldChildren::of(store, container).range();
         Self::of_range(store, container, children)
     }
 
@@ -532,40 +544,6 @@ impl ItemParts {
         store.lists.give(std::mem::take(&mut self.items));
         store.lists.give_leaves(std::mem::take(&mut self.old_owned));
     }
-}
-
-pub(super) fn children_item_range(store: &SceneStore, container: RecordId) -> Range<usize> {
-    let items = store.items(container);
-    let old_owned = store.owned_leaves(container);
-    let is_child = |item: &Item| {
-        item.as_child()
-            .is_some_and(|child| store.kind(child) != RecordKind::DrawGroup)
-    };
-    let first_owned = old_owned.first().map(|leaf| leaf.item_start());
-    let first = if first_owned == Some(0) {
-        0
-    } else {
-        let first_record = items.iter().position(is_child);
-        match (first_record, first_owned) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) | (None, Some(a)) => a,
-            (None, None) => items.len(),
-        }
-    };
-    let end_owned = old_owned
-        .last()
-        .map(|leaf| leaf.item_start() + leaf.item_len());
-    let end = if end_owned == Some(items.len()) {
-        items.len()
-    } else {
-        let end_record = items.iter().rposition(is_child).map(|last| last + 1);
-        match (end_record, end_owned) {
-            (Some(a), Some(b)) => a.max(b),
-            (Some(a), None) | (None, Some(a)) => a,
-            (None, None) => first,
-        }
-    };
-    first..end
 }
 
 #[inline(never)]
