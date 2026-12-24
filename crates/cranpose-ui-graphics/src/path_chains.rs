@@ -46,20 +46,25 @@ impl ChainSlicer {
         rightmost: usize,
         slices: &mut Vec<Trapezoid>,
     ) -> ChainSlicing {
-        self.first.clear();
         self.second.clear();
         let first = if leftmost < rightmost {
             self.second.extend(points[..=leftmost].iter().rev());
             self.second.extend(points[rightmost..].iter().rev());
-            &points[leftmost..=rightmost]
+            Chain::whole(&points[leftmost..=rightmost])
         } else {
-            self.first.extend_from_slice(&points[leftmost..]);
-            self.first.extend_from_slice(&points[..=rightmost]);
             self.second
                 .extend(points[rightmost..=leftmost].iter().rev());
-            &self.first
+            let rest = &points[leftmost..];
+            if rightmost == 0 {
+                Chain::closing(rest, points[0])
+            } else {
+                self.first.clear();
+                self.first.extend_from_slice(rest);
+                self.first.extend_from_slice(&points[..=rightmost]);
+                Chain::whole(&self.first)
+            }
         };
-        slice_chains(Chain::whole(first), Chain::whole(&self.second), slices)
+        slice_chains(first, Chain::whole(&self.second), slices)
     }
 
     // Cuts an open stroke into `slices`, whose two sides run the same way and
@@ -113,6 +118,19 @@ impl<'a> Chain<'a> {
             before: None,
             points,
             after: None,
+        }
+    }
+
+    // The chain `points` of a contour whose closing edge leads to its right end,
+    // `start`, where the contour starts.
+    fn closing(points: &'a [Point], start: Point) -> Self {
+        Self {
+            before: None,
+            points,
+            after: points
+                .last()
+                .filter(|end| end.x < start.x)
+                .map(|end| [*end, start]),
         }
     }
 
