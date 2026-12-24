@@ -8,6 +8,7 @@ use std::{path::Path, time::Duration};
 use cranpose::{PointerButton, Robot, RobotScreenshot};
 use cranpose_ui::Modifiers;
 
+pub(crate) use crate::robot_shot::wait;
 use crate::{pointer_drag, robot_exit, robot_launch, robot_shot};
 
 pub(crate) const WIDTH: f32 = 1200.0;
@@ -29,18 +30,6 @@ pub(crate) fn app_hook(name: String, argument: String) -> Result<Option<String>,
         return Ok(cranpose_ui::clipboard_session::clipboard_read_text());
     }
     robot_launch::set_tab_hook(name, argument)
-}
-
-// Lets `time` pass and the app draw a few frames.
-//
-// robot-class: measured. The article's scenes move by the clock, and the
-// runners judge what they show after a fixed time. Beside other jobs, at loads
-// of 62 and 140 on 12 CPUs, two of the nine failed.
-pub(crate) fn wait(robot: &Robot, time: Duration) {
-    std::thread::sleep(time);
-    if let Err(err) = robot.pump_frames(3) {
-        robot_exit::fail(robot, &format!("pump frames: {err}"));
-    }
 }
 
 // Lets every animation run out: a scene that moves only while it is

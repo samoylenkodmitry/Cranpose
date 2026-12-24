@@ -231,9 +231,12 @@ impl SlotsHost {
             (drops, nested, inner.runtime_state.clone())
         };
         let mut any = !forgotten.is_empty();
-        drop(forgotten);
-        for host in nested {
+        // The effects of the content inside go first, then the last effect.
+        for host in nested.into_iter().rev() {
             any |= host.forget_effects();
+        }
+        for effect in forgotten.into_iter().rev() {
+            effect.dispose();
         }
         if any {
             self.borrow()
@@ -523,8 +526,7 @@ impl SlotsHost {
     pub(crate) fn debug_stats(&self) -> SlotTableDebugStats {
         self.settle_for_introspection();
         let inner = self.inner.borrow();
-        let pending = inner.active_pass.and_then(|_| inner.pass_state.as_deref());
-        let local = inner.table.debug_stats_with_pending(pending);
+        let local = inner.table.debug_stats();
         let lifecycle = inner.lifecycle.debug_stats();
         let retention = inner
             .runtime_state

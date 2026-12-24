@@ -840,7 +840,7 @@ impl super::Device {
                     ));
                 }
                 let glsl = template
-                    .expand(stage.constants)
+                    .expand(&|name| stage.constants.get(name).copied())
                     .map_err(|msg| crate::PipelineError::PipelineConstants(stages, msg))?;
                 context.consume_template(template);
                 Ok(Cow::Owned(glsl))

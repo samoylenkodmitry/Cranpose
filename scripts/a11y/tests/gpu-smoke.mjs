@@ -24,7 +24,7 @@ import {
     waitForFirstFrameCommitStats,
 } from "../first-frame-commit.mjs";
 import { FIRST_SCREEN_LINKS_PROBE, firstScreenLinkErrors, firstScreenLinks } from "../first-screen-links.mjs";
-import { DEVICE_FAULTS, DEVICE_REFUSAL, firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe } from "../first-screen-objects.mjs";
+import { DEVICE_REFUSAL, FIRST_SCREEN_RECORDS_PROBE, FIRST_STARTS, firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe } from "../first-screen-objects.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -672,10 +672,20 @@ async function firstScreenLinksAheadOfTheApp() {
     });
 }
 
-async function firstScreenObjectsAheadOfTheApp(fault) {
-    await firstScreenAheadOfTheApp(`(first-screen-objects${fault && `-${fault}`})`, firstScreenObjectsProbe(fault), async errors => {
+// Leaves the records of a first screen that is not the recorded one.
+async function leaveRecordsOfAnotherScreen() {
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST_SCREEN_RECORDS_PROBE });
+    await open("tab=counter", backend);
+    await cdp.until("window.__firstScreenRecorded");
+    await leave();
+    await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+}
+
+async function firstScreenObjectsAheadOfTheApp(firstStart) {
+    if (firstStart === "updated") await leaveRecordsOfAnotherScreen();
+    await firstScreenAheadOfTheApp(`(first-screen-objects${firstStart && `-${firstStart}`})`, firstScreenObjectsProbe(firstStart), async errors => {
         const objects = await firstScreenObjects(cdp);
-        errors.push(...firstScreenObjectErrors(objects, fault));
+        errors.push(...firstScreenObjectErrors(objects, firstStart));
         return objects;
     });
 }
@@ -1583,23 +1593,30 @@ async function textSelectionMenuAndLoupe() {
     const pressX = Math.round(rect.left + 28);
     const pressY = Math.round(rect.top + rect.height * 0.5);
     const copyBtn = `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === 'Copy')`;
-    // Long-press (> 500 ms) on "Type here..." to select a word and open LiquidTextMenu.
-    // Hold the touch down until Copy mounts so slow frames cannot lift before the 500 ms watcher fires.
+    // A long press on "Type here..." selects a word, and its end opens LiquidTextMenu.
+    // Hold the touch until the field shows the selection, so slow frames cannot lift it too early.
+    const selected = `(document.querySelector('${fieldSel}').getAttribute('data-cranpose-selection') || '0:0')
+        .split(':').reduce((anchor, focus) => anchor !== focus)`;
     await cdp.send("Input.dispatchTouchEvent", {
         type: "touchStart",
         touchPoints: [{ x: pressX, y: pressY, id: 1 }],
+    });
+    try {
+        await cdp.until(selected, 4000);
+    } catch {
+        errors.push(`long-press on Basic text field at (${pressX}, ${pressY}) selected no word`);
+    }
+    await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
     });
     let menuOpened = false;
     try {
         await cdp.until(`!!(${copyBtn})`, 4000);
         menuOpened = true;
     } catch {
-        errors.push(`long-press on Basic text field at (${pressX}, ${pressY}) did not open the text selection menu`);
+        errors.push(`the end of the long press did not open the text selection menu`);
     }
-    await cdp.send("Input.dispatchTouchEvent", {
-        type: "touchEnd",
-        touchPoints: [],
-    });
     await waitForSettledFrame(backend);
     const afterDot = (await cdp.send("Page.captureScreenshot", { format: "png", clip: dotClip })).data;
     const handleDot = await cdp.evaluate(`(async () => {
@@ -1720,7 +1737,7 @@ try {
     await pressCounts();
     await explainerScrollInvariant();
     if (backend === "webgpu") {
-        for (const fault of DEVICE_FAULTS) await firstScreenObjectsAheadOfTheApp(fault);
+        for (const firstStart of FIRST_STARTS) await firstScreenObjectsAheadOfTheApp(firstStart);
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
         for (const storage of Object.keys(STORAGE)) await corePipelineFailureFallsBackToWebGl(storage);

@@ -5,17 +5,17 @@
 
 use std::rc::Rc;
 
-use cranpose_foundation::{ScrollId, ScrollStop, lazy::LazyListState};
+use cranpose_foundation::{ScrollId, ScrollStop, SettlePolicy, lazy::LazyListState};
 use cranpose_ui_layout::Axis;
 
 use crate::{
     anchored_draggable::AnchoredDraggableState,
     draggable::{DraggableState, ScrollableState},
     nested_scroll::NestedScrollSource,
-    scroll::{ScrollSettlePolicy, ScrollState},
+    scroll::ScrollState,
 };
 
-pub(super) trait ScrollTarget {
+pub(crate) trait ScrollTarget {
     fn apply_delta(&self, delta: f32) -> f32;
 
     fn apply_wheel_delta(&self, delta: f32) -> f32 {
@@ -37,7 +37,7 @@ pub(super) trait ScrollTarget {
         self.can_scroll()
     }
 
-    fn settle_policy(&self) -> Option<ScrollSettlePolicy> {
+    fn settle_policy(&self) -> Option<SettlePolicy> {
         None
     }
 
@@ -128,7 +128,7 @@ impl ScrollTarget for NestedTarget {
         self.target.can_consume(gesture_delta)
     }
 
-    fn settle_policy(&self) -> Option<ScrollSettlePolicy> {
+    fn settle_policy(&self) -> Option<SettlePolicy> {
         self.target.settle_policy()
     }
 
@@ -206,7 +206,7 @@ impl ScrollTarget for ScrollState {
         }
     }
 
-    fn settle_policy(&self) -> Option<ScrollSettlePolicy> {
+    fn settle_policy(&self) -> Option<SettlePolicy> {
         Self::settle_policy(self)
     }
 
@@ -253,7 +253,7 @@ impl ScrollTarget for LazyListState {
         }
     }
 
-    fn settle_policy(&self) -> Option<ScrollSettlePolicy> {
+    fn settle_policy(&self) -> Option<SettlePolicy> {
         Self::settle_policy(self)
     }
 

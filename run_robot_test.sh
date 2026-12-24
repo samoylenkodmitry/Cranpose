@@ -19,8 +19,8 @@
 #   CRANPOSE_ROBOT_TIMEOUT_RETRY_ATTEMPTS=N
 #                   Attempts allowed per example when a run is killed by the
 #                   timeout guard (exit 124/137), default 2. A failure the
-#                   example itself reports (nonzero exit, panic, FAIL/FATAL in
-#                   its output) is never retried — it gets exactly one attempt,
+#                   example itself reports (nonzero exit, panic, FAIL/FATAL or
+#                   a line marked ✗ or ⚠) is never retried — it gets exactly one attempt,
 #                   because retrying it would hide a genuine failure as flake.
 #   --help          Show this help message
 
@@ -344,8 +344,7 @@ robot_example_units() {
 # The tokens that make an example's result depend on how busy the machine is.
 #
 # A clock read or a frame statistic derived from one measures time: such an
-# example runs alone on a host the exclusive lock has emptied. So does one that
-# says `robot-class: measured` with its reason, or reaches a module that does.
+# example runs alone on a host the exclusive lock has emptied.
 #
 # A wait with a budget -- `settle`, `wait_for_text`, `scroll_until_...` --
 # gives the application a fixed number of attempts to reach a state, and five
@@ -362,8 +361,12 @@ robot_example_units() {
 # examples that call it run in parallel without trouble.
 #
 # An example that names none of these asserts on pixels and structure alone,
-# and a neighbour on another core cannot change its answer.
-ROBOT_MEASURING_SURFACE='Instant::now|\.elapsed\(|work_avg_ms|work_p95_ms|avg_ms|p95_ms|fps|frame_time|robot-class: measured'
+# and a neighbour on another core cannot change its answer. Neither can it for
+# one that says `robot-class: parallel` with its reason: a clock that only ends
+# a wait far past the time a busy host takes, or a rate it prints. The jobs of a
+# push run this class alone, so a fault that another class finds stays on main
+# until the night.
+ROBOT_MEASURING_SURFACE='Instant::now|\.elapsed\(|work_avg_ms|work_p95_ms|avg_ms|p95_ms|fps|frame_time'
 ROBOT_WAITING_SURFACE='settle\(|wait_for_text|wait_for_no_text|scroll_until_'
 
 # An example's class -- measured, serial or parallel -- by its source and the
@@ -373,6 +376,10 @@ ROBOT_WAITING_SURFACE='settle\(|wait_for_text|wait_for_no_text|scroll_until_'
 robot_example_class() {
     local unit source
     local sources=()
+    if grep -q 'robot-class: parallel' "$(robot_source_path "$1")"; then
+        echo parallel
+        return
+    fi
     while IFS= read -r unit; do
         source="$(robot_source_path "$unit")" && sources+=("$source")
     done < <(robot_example_units "$1")
@@ -931,9 +938,6 @@ run_test() {
         robot_leetcodedaily_full_layout_scroll_stability)
             timeout_secs=540
             ;;
-        robot_content_type_reuse|robot_lazy_perf_validation)
-            timeout_secs=240
-            ;;
         robot_fling_edge_cases)
             timeout_secs=240
             ;;
@@ -1119,11 +1123,12 @@ run_test() {
 
         cat "$attempt_output" >> "$output_file" 2>/dev/null
 
+        # A robot that marks a line with a cross or a warning sign did not see
+        # what it looked for, whatever its exit code says.
         local fail_in_log=false
-        if grep -qiE '\bFAIL\b|\bFATAL\b|panicked' "$attempt_output"; then
-            if grep -iE '\bFAIL\b|\bFATAL\b|panicked' "$attempt_output" | grep -qvE '^[[:space:]]*0 failed|test result:.*0 failed'; then
-                fail_in_log=true
-            fi
+        if [ -n "$(grep -iE '\bFAIL\b|\bFATAL\b|panicked|✗|⚠' "$attempt_output" \
+            | grep -vE '^[[:space:]]*0 failed|test result:.*0 failed')" ]; then
+            fail_in_log=true
         fi
 
         if [ $exit_code -eq 0 ] && [ "$fail_in_log" = false ]; then
@@ -1148,7 +1153,7 @@ run_test() {
             return 75
         fi
 
-        # Any other failure (nonzero exit, panic, FAIL/FATAL in the log) is
+        # Any other failure (nonzero exit, panic, a failure in the log) is
         # the example reporting its own result, not the timeout guard cutting
         # it off — retrying it would risk turning a genuine failure into a
         # flake-shaped pass. It gets exactly one attempt.

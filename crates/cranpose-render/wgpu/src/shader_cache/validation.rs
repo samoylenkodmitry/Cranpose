@@ -113,6 +113,22 @@ fn webgl_builtin_runtime_templates(
     Some(entry)
 }
 
+// How much code the WebGL program of `shader` holds, where its GLSL was
+// written ahead.
+#[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+pub(super) fn program_code(shader: &cranpose_ui_graphics::RuntimeShader) -> Option<usize> {
+    let (_, templates) =
+        webgl_builtin_runtime_templates(shader.source_hash(), shader.source().len())?;
+    let fragment = templates
+        .iter()
+        .find(|template| template.stage == ShaderStage::Fragment)?;
+    let constant = |name: &str| {
+        let mut held = shader.overrides().iter();
+        held.find(|held| held.0 == name).map(|held| held.1)
+    };
+    Some(fragment.expand(&constant).ok()?.len())
+}
+
 // What a runtime shader's module tells of the shader.
 #[derive(Clone, Copy)]
 pub(crate) struct ModuleFacts {

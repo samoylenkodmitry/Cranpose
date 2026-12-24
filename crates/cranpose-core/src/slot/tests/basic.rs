@@ -356,7 +356,7 @@ fn take_all_drops_reserves_only_payload_count() {
     assert_eq!(drops.capacity(), 1);
     assert!(table.groups.is_empty());
     assert_eq!(table.payloads.len(), 0);
-    assert!(table.nodes.is_empty());
+    assert_eq!(table.nodes.len(), 0);
 }
 
 #[test]

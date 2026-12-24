@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use cranpose_core::{DefaultScheduler, NodeId, Runtime};
 use cranpose_foundation::{
     BasicModifierNodeContext, ModifierNodeChain, PointerButton, PointerButtons, PointerEvent,
-    PointerEventKind,
+    PointerEventKind, SettlePolicy,
     lazy::{LazyListScope, rememberLazyListState},
 };
 use cranpose_ui_graphics::Point;
@@ -1133,7 +1133,7 @@ fn detaching_scroll_cancels_pending_motion_on_both_axes() {
             let state = ScrollState::new(0.0);
             measure_scroll_max(state, 10_000.0);
             if matches!(motion, DetachedScrollMotion::Settle) {
-                state.set_settle_policy(Some(Rc::new(|_, _| 1000.0)));
+                state.set_settle_policy(Some(SettlePolicy::new(|_, _| 1000.0)));
             }
             let modifier = if axis.is_vertical() {
                 Modifier::empty().vertical_scroll(state, false)
@@ -1735,7 +1735,7 @@ fn drag_release_inside_settle_band_springs_to_policy_edge() {
     let runtime = Runtime::new(Arc::new(DefaultScheduler));
     let scroll_state = ScrollState::new(0.0);
     measure_scroll_max(scroll_state, 400.0);
-    scroll_state.set_settle_policy(Some(Rc::new(|proposed, _velocity| {
+    scroll_state.set_settle_policy(Some(SettlePolicy::new(|proposed, _velocity| {
         if proposed <= 0.0 || proposed >= 52.0 {
             proposed
         } else if proposed < 26.0 {
@@ -1775,7 +1775,7 @@ fn drag_release_below_band_midpoint_springs_back_to_zero() {
     let runtime = Runtime::new(Arc::new(DefaultScheduler));
     let scroll_state = ScrollState::new(0.0);
     measure_scroll_max(scroll_state, 400.0);
-    scroll_state.set_settle_policy(Some(Rc::new(|proposed, _velocity| {
+    scroll_state.set_settle_policy(Some(SettlePolicy::new(|proposed, _velocity| {
         if proposed <= 0.0 || proposed >= 52.0 {
             proposed
         } else if proposed < 26.0 {
@@ -1810,7 +1810,7 @@ fn fling_release_is_retargeted_by_settle_policy() {
     let runtime = Runtime::new(Arc::new(DefaultScheduler));
     let scroll_state = ScrollState::new(0.0);
     measure_scroll_max(scroll_state, 10_000.0);
-    scroll_state.set_settle_policy(Some(Rc::new(|proposed, _velocity| {
+    scroll_state.set_settle_policy(Some(SettlePolicy::new(|proposed, _velocity| {
         if proposed > 0.0 && proposed < 9_000.0 {
             123.0
         } else {
@@ -1851,7 +1851,7 @@ fn a_fling_that_a_policy_moves_a_little_rests_on_its_target() {
     measure_scroll_max(scroll_state, 10_000.0);
     let target = Rc::new(Cell::new(0.0f32));
     let chosen = Rc::clone(&target);
-    scroll_state.set_settle_policy(Some(Rc::new(move |proposed, _velocity| {
+    scroll_state.set_settle_policy(Some(SettlePolicy::new(move |proposed, _velocity| {
         chosen.set((proposed / 97.0).ceil() * 97.0);
         chosen.get()
     })));
@@ -1906,7 +1906,7 @@ fn wheel_idle_inside_settle_band_snaps_to_policy_edge() {
     let runtime = Runtime::new(Arc::new(DefaultScheduler));
     let scroll_state = ScrollState::new(0.0);
     measure_scroll_max(scroll_state, 400.0);
-    scroll_state.set_settle_policy(Some(Rc::new(|proposed, _velocity| {
+    scroll_state.set_settle_policy(Some(SettlePolicy::new(|proposed, _velocity| {
         if proposed <= 0.0 || proposed >= 52.0 {
             proposed
         } else if proposed < 26.0 {

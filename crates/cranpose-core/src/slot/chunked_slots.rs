@@ -58,12 +58,6 @@ impl<T> ChunkedSlots<T> {
         self.len
     }
 
-    #[cfg(test)]
-    #[inline]
-    pub(in crate::slot) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
     pub(in crate::slot) fn capacity(&self) -> usize {
         self.chunks.iter().map(Vec::capacity).sum()
     }

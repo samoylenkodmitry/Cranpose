@@ -36,6 +36,11 @@ impl DemandQueue {
         self.missing.is_empty() && self.covered.is_empty()
     }
 
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    pub(super) fn misses(&self) -> bool {
+        !self.missing.is_empty()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn len(&self) -> usize {
         self.missing.len() + self.covered.len()

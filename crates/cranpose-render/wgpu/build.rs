@@ -55,8 +55,14 @@ fn main() {
     {
         println!("cargo::rustc-cfg=vulkan_spirv_cache");
     }
+    // The templates of the runtime shaders are in the crates that own them
+    // (`cranpose-ui-graphics` and `cranpose-liquid`), so an app that never makes
+    // one of those effects links none of them.
     #[cfg(feature = "gl-templates")]
-    if is_wasm && let Err(error) = templates::write() {
+    if let Err(error) = cranpose_gl_templates::write_wasm_templates(
+        "gl_templates.rs",
+        &cranpose_ui_graphics::framework_shaders::MODULES,
+    ) {
         println!("cargo::error={error}");
     }
 
@@ -235,30 +241,5 @@ fn resolve_apple_gpu_archs(has_manifest: bool) -> Vec<String> {
         default_archs.iter().map(|&arch| arch.to_owned()).collect()
     } else {
         Vec::new()
-    }
-}
-
-#[cfg(feature = "gl-templates")]
-mod templates {
-    use cranpose_ui_graphics::framework_shaders::MODULES;
-
-    pub(super) fn write() -> Result<(), String> {
-        let out = std::env::var_os("OUT_DIR").ok_or("OUT_DIR unset")?;
-        // Runtime shader GLSL templates are emitted and registered by their
-        // owning crates (`cranpose-ui-graphics`, `cranpose-liquid`)
-        // so apps that never construct those effects dead-strip them.
-        let modules = MODULES
-            .into_iter()
-            .map(|(name, wgsl)| {
-                cranpose_gl_templates::module_templates(wgsl)
-                    .map(|templates| (name, templates))
-                    .map_err(|error| format!("{name}: {error}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        std::fs::write(
-            std::path::Path::new(&out).join("gl_templates.rs"),
-            cranpose_gl_templates::rust_source(&modules),
-        )
-        .map_err(|error| error.to_string())
     }
 }

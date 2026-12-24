@@ -11,8 +11,8 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_ui_graphics::{Point, ProjectiveTransform, Rect, WindowCoordinates};
 
 use crate::{
-    finger_taps::FingerTaps,
-    text_field_modifier_node::{PointerPressTrack, TextFieldRefs},
+    text_field_modifier_node::TextFieldRefs,
+    text_field_pointer::FieldTouch,
     text_field_presentation::{FieldPresentation, PresentationCache},
 };
 
@@ -24,7 +24,8 @@ pub struct TextFieldHandleMetrics {
     pub local_to_window: ProjectiveTransform,
     pub padding_left: f32,
     pub padding_top: f32,
-    pub scroll_offset: f32,
+    /// How far the text is scrolled: a single line to the left, several lines up.
+    pub scroll_offset: Point,
     pub line_height: f32,
     pub glyph_box: (f32, f32),
     pub wrap_width: Option<f32>,
@@ -45,12 +46,10 @@ struct TextFieldHandleControllerInner {
     metrics: Cell<Option<TextFieldHandleMetrics>>,
     activation: MutableState<u64>,
     geometry: MutableState<u64>,
-    gesture_claim: RefCell<Option<Rc<Cell<bool>>>>,
-    press_track: Cell<Option<MutableState<Option<PointerPressTrack>>>>,
+    touch: Cell<Option<MutableState<FieldTouch>>>,
     presentation: RefCell<Option<Rc<PresentationCache>>>,
     window: RefCell<Option<Rc<Cell<WindowCoordinates>>>>,
     focused: RefCell<Option<Rc<RefCell<bool>>>>,
-    finger_taps: RefCell<Option<Rc<FingerTaps>>>,
 }
 
 impl TextFieldHandleController {
@@ -60,12 +59,10 @@ impl TextFieldHandleController {
                 metrics: Cell::new(None),
                 activation: mutableStateOf(0u64),
                 geometry: mutableStateOf(0u64),
-                gesture_claim: RefCell::new(None),
-                press_track: Cell::new(None),
+                touch: Cell::new(None),
                 presentation: RefCell::new(None),
                 window: RefCell::new(None),
                 focused: RefCell::new(None),
-                finger_taps: RefCell::new(None),
             }),
         }
     }
@@ -124,23 +121,12 @@ impl TextFieldHandleController {
         self.inner.metrics.get()
     }
 
-    pub(crate) fn adopt_gesture_claim(&self, claim: &Rc<Cell<bool>>) {
-        adopt(&self.inner.gesture_claim, claim);
-    }
-
-    pub(crate) fn adopt_press_track(&self, press_track: MutableState<Option<PointerPressTrack>>) {
-        if self.inner.press_track.get() != Some(press_track) {
-            self.inner.press_track.set(Some(press_track));
-            self.bump(&self.inner.activation);
-        }
-    }
-
     // Shares the field's text as shown, where the scene places the field in
-    // the window, whether the field holds the focus, and the taps on it.
+    // the window, whether the field holds the focus, and the fingers on it.
     pub(crate) fn adopt_refs(&self, refs: &TextFieldRefs) {
         adopt(&self.inner.presentation, &refs.presentation);
         adopt(&self.inner.window, &refs.window);
-        adopt(&self.inner.finger_taps, &refs.finger_taps);
+        self.inner.touch.set(Some(refs.touch));
         adopt(&self.inner.focused, &refs.is_focused);
     }
 
@@ -204,28 +190,12 @@ impl TextFieldHandleController {
         cache.unwrap_or_default().get(state)
     }
 
-    pub fn press(&self) -> Option<PointerPressTrack> {
-        self.inner.press_track.get().and_then(|state| state.get())
-    }
-
-    // How many taps of a finger the field has taken.
-    pub(crate) fn finger_taps(&self) -> u32 {
-        let taps = self.inner.finger_taps.borrow();
-        taps.as_ref().map_or(0, |taps| taps.count())
-    }
-
-    pub fn claim_gesture(&self) {
-        if let Some(claim) = self.inner.gesture_claim.borrow().as_ref() {
-            claim.set(true);
-        }
-    }
-
-    pub fn gesture_claimed(&self) -> bool {
+    // What the fingers on the field have done and do.
+    pub(crate) fn touch(&self) -> FieldTouch {
         self.inner
-            .gesture_claim
-            .borrow()
-            .as_ref()
-            .is_some_and(|claim| claim.get())
+            .touch
+            .get()
+            .map_or_else(FieldTouch::default, |touch| touch.get())
     }
 }
 

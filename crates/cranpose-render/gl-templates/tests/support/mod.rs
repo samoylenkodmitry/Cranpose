@@ -43,11 +43,11 @@ pub(crate) fn expand_source(
     source: String,
     constants: &[(&str, f64)],
 ) -> Result<String, String> {
-    let constants: naga::back::PipelineConstants = constants
-        .iter()
-        .map(|(name, value)| (name.to_string(), *value))
-        .collect();
-    hal_template(template, source).expand(&constants)
+    let constant = |name: &str| {
+        let mut held = constants.iter();
+        held.find(|held| held.0 == name).map(|held| held.1)
+    };
+    hal_template(template, source).expand(&constant)
 }
 
 pub(crate) fn expand(template: &Template, constants: &[(&str, f64)]) -> Result<String, String> {

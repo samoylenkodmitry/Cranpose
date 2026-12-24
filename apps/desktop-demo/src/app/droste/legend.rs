@@ -4,7 +4,7 @@ use cranpose_foundation::text::{InputTransformation, TextFieldLineLimits, TextFi
 use cranpose_ui::{
     composable, measure_text_with_options,
     text::{AnnotatedString, TextLayoutOptions},
-    BasicTextFieldOptions, BasicTextFieldWithOptions, Modifier, TextStyle,
+    BasicTextFieldOptions, BasicTextFieldWithOptions, FocusRequester, Modifier, TextStyle,
 };
 
 use super::{
@@ -34,7 +34,13 @@ fn no_longer_than(lines: usize, width: f32, style: TextStyle) -> InputTransforma
 }
 
 #[composable(no_skip)]
-pub(super) fn Legend(plan: WallPlan, words: TextFieldState, gallery: Gallery) {
+pub(super) fn Legend(
+    plan: WallPlan,
+    words: TextFieldState,
+    keys: &FocusRequester,
+    gallery: Gallery,
+) {
+    let keys = keys.clone();
     Slab(SlabKind::Legend, plan, gallery, move || {
         let width = plan.legend.width - plan.tile;
         let (style, line_limits, input_transformation) = match SlabKind::Legend.lines(&plan) {
@@ -46,7 +52,7 @@ pub(super) fn Legend(plan: WallPlan, words: TextFieldState, gallery: Gallery) {
             Lines::Two => {
                 let style = lettering(plan.tile * 0.46, COBALT);
                 let limits = TextFieldLineLimits::MultiLine {
-                    min_lines: 2,
+                    min_lines: 1,
                     max_lines: 2,
                 };
                 let short = no_longer_than(2, width, style.clone());
@@ -57,11 +63,15 @@ pub(super) fn Legend(plan: WallPlan, words: TextFieldState, gallery: Gallery) {
             words,
             Modifier::empty()
                 .width(width)
+                .focus_requester(&keys)
                 .content_description("Text on the wall"),
             BasicTextFieldOptions {
                 text_style: style,
                 cursor_color: COBALT,
                 line_limits,
+                // The opening gives the legend the keys, and a phone keeps its
+                // keyboard shut until a person taps the words.
+                show_keyboard_on_focus: false,
                 input_transformation,
                 ..BasicTextFieldOptions::default()
             },

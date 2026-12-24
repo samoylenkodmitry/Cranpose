@@ -8,17 +8,19 @@ use cranpose_core::{MutableState, mutableStateOf};
 use cranpose_foundation::{
     Constraints, DelegatableNode, DrawModifierNode, FocusState, InvalidationKind,
     LayoutModifierNode, Measurable, ModifierNode, ModifierNodeContext, ModifierNodeElement,
-    NodeCapabilities, NodeState, PointerEvent, PointerEventKind, PointerInputNode,
-    SemanticsConfiguration, SemanticsNode, Size,
+    NodeCapabilities, NodeState, PointerEvent, PointerInputNode, SemanticsConfiguration,
+    SemanticsNode, Size,
     text::{OutputTransformation, TextFieldLineLimits, TextFieldState, TextRange},
 };
-use cranpose_ui_graphics::{Brush, Color, Point, WindowCoordinates};
+use cranpose_ui_graphics::{Brush, Color, Point, Rect, WindowCoordinates};
 use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
-    finger_taps::FingerTaps,
+    text::TextStyle,
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
     text_field_lines::FieldLines,
+    text_field_pan::{CURSOR_WIDTH, FieldPan, TextPanResolver, text_pan},
+    text_field_pointer::{FieldGesture, FieldPointer, FieldTouch},
     text_field_presentation::{PresentationCache, TextFieldLayoutHandle},
 };
 
@@ -28,85 +30,28 @@ const DEFAULT_SELECTION_COLOR: Color =
 
 const DEFAULT_LINE_HEIGHT: f32 = 20.0;
 
+// The sizes that a field takes.
+#[derive(Clone, Copy)]
+struct SizeLimits {
+    min: Size,
+    max_height: f32,
+}
+
 /// What Compose's `textFieldMinSize` lays out to find a field's smallest
 /// box: one line of ten 'H's.
 const MIN_SIZE_TEXT: &str = "HHHHHHHHHH";
 
-const CURSOR_WIDTH: f32 = 2.0;
-
-pub(crate) fn compute_horizontal_scroll_offset(
-    current_offset: f32,
-    cursor_x: f32,
-    text_width: f32,
-    viewport_width: f32,
-) -> f32 {
-    if viewport_width <= 0.0 {
-        return 0.0;
-    }
-    let max_offset = (text_width + CURSOR_WIDTH - viewport_width).max(0.0);
-    let mut offset = current_offset.clamp(0.0, max_offset);
-    let visible_end = offset + viewport_width - CURSOR_WIDTH;
-    if cursor_x > visible_end {
-        offset = cursor_x - viewport_width + CURSOR_WIDTH;
-    } else if cursor_x < offset {
-        offset = cursor_x;
-    }
-    offset.clamp(0.0, max_offset)
-}
-
-pub(crate) fn intersect_rect(
-    rect: cranpose_ui_graphics::Rect,
-    bounds: cranpose_ui_graphics::Rect,
-) -> Option<cranpose_ui_graphics::Rect> {
+pub(crate) fn intersect_rect(rect: Rect, bounds: Rect) -> Option<Rect> {
     let x0 = rect.x.max(bounds.x);
     let y0 = rect.y.max(bounds.y);
     let x1 = (rect.x + rect.width).min(bounds.x + bounds.width);
     let y1 = (rect.y + rect.height).min(bounds.y + bounds.height);
-    (x1 > x0 && y1 > y0).then_some(cranpose_ui_graphics::Rect {
+    (x1 > x0 && y1 > y0).then_some(Rect {
         x: x0,
         y: y0,
         width: x1 - x0,
         height: y1 - y0,
     })
-}
-
-/// Resolver that recomputes (and stores) the horizontal pan offset for a
-/// text field given the current content viewport width in px.
-pub type TextPanResolver = Rc<dyn Fn(f32) -> f32>;
-
-/// The text offset under a point of the field's content: the hit on the
-/// shown text, mapped back to the text.
-fn hit_test_offset(
-    state: TextFieldState,
-    refs: &TextFieldRefs,
-    style: &TextStyle,
-    x: f32,
-    y: f32,
-) -> usize {
-    let presentation = refs.presentation.get(state);
-    presentation.to_source(crate::text::offset_for_position_wrapped(
-        presentation.text(),
-        style,
-        refs.wrap_width.get(),
-        x,
-        y,
-    ))
-}
-
-fn selection_anchor_at(
-    state: TextFieldState,
-    pos: usize,
-    granularity: crate::text_selection::SelectionGranularity,
-) -> crate::text_selection::SelectionAnchor {
-    state.with_text(|text| crate::text_selection::SelectionAnchor::at(text, pos, granularity))
-}
-
-fn dragged_selection(
-    state: TextFieldState,
-    anchor: crate::text_selection::SelectionAnchor,
-    pos: usize,
-) -> TextRange {
-    state.with_text(|text| anchor.dragged_to(text, pos))
 }
 
 fn build_focus_handler(
@@ -130,7 +75,7 @@ fn build_focus_handler(
         crate::text_field_handler::CaretGeometryRefs {
             window: Rc::clone(&refs.window),
             content_origin: Rc::clone(&refs.content_origin),
-            scroll_offset: Rc::clone(&refs.scroll_offset),
+            pan: Rc::clone(&refs.pan),
             wrap_width: Rc::clone(&refs.wrap_width),
             presentation: Rc::clone(&refs.presentation),
             style: style.clone(),
@@ -138,7 +83,7 @@ fn build_focus_handler(
     )
 }
 
-fn request_pointer_focus(
+pub(crate) fn request_pointer_focus(
     state: TextFieldState,
     refs: &TextFieldRefs,
     line_limits: TextFieldLineLimits,
@@ -216,21 +161,18 @@ pub(crate) struct TextFieldRefs {
     /// Where the field's content sits in its node: the rect its layout
     /// placed the field at, after every layout modifier before it.
     pub content_origin: Rc<RefCell<crate::modifier::CoordinatorRect>>,
-    pub drag_anchor: Rc<Cell<Option<crate::text_selection::SelectionAnchor>>>,
-    pub taps: Rc<crate::tap_counter::TapCounter>,
-    pub(crate) finger_taps: Rc<FingerTaps>,
+    pub(crate) gesture: Rc<FieldGesture>,
+    pub(crate) touch: MutableState<FieldTouch>,
     pub node_id: Rc<Cell<Option<cranpose_core::NodeId>>>,
     /// The node focus and semantics know the field by: the decoration box
     /// around a decorated field, else the field's own node.
     pub focus_node: Rc<Cell<Option<cranpose_core::NodeId>>>,
-    pub scroll_offset: Rc<Cell<f32>>,
+    pub(crate) pan: Rc<FieldPan>,
     pub direct_manipulation: Rc<Cell<bool>>,
     /// The field's size and window transform, written by layout.
     pub window: Rc<Cell<WindowCoordinates>>,
     pub line_height: Rc<Cell<f32>>,
     pub wrap_width: Rc<Cell<Option<f32>>>,
-    pub press_track: MutableState<Option<PointerPressTrack>>,
-    pub gesture_claimed: Rc<Cell<bool>>,
     focus_options: Rc<Cell<TextFieldFocusOptions>>,
     /// The keyboard the field asks for, read when it gains focus and when
     /// its action runs.
@@ -242,29 +184,20 @@ pub(crate) struct TextFieldRefs {
     pub(crate) presentation: Rc<PresentationCache>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointerPressTrack {
-    pub start: Point,
-    pub position: Point,
-}
-
 impl TextFieldRefs {
     pub(crate) fn new() -> Self {
         Self {
             is_focused: Rc::new(RefCell::new(false)),
             content_origin: Rc::default(),
-            drag_anchor: Rc::new(Cell::new(None)),
-            taps: Rc::default(),
-            finger_taps: Rc::default(),
+            gesture: Rc::default(),
+            touch: mutableStateOf(FieldTouch::default()),
             node_id: Rc::new(Cell::new(None::<cranpose_core::NodeId>)),
             focus_node: Rc::new(Cell::new(None::<cranpose_core::NodeId>)),
-            scroll_offset: Rc::new(Cell::new(0.0_f32)),
+            pan: Rc::default(),
             direct_manipulation: Rc::new(Cell::new(false)),
             window: Rc::new(Cell::new(WindowCoordinates::default())),
             line_height: Rc::new(Cell::new(DEFAULT_LINE_HEIGHT)),
             wrap_width: Rc::new(Cell::new(None::<f32>)),
-            press_track: mutableStateOf(None::<PointerPressTrack>),
-            gesture_claimed: Rc::new(Cell::new(false)),
             focus_options: Rc::new(Cell::new(TextFieldFocusOptions {
                 modal_depth: 0,
                 show_keyboard_on_focus: true,
@@ -295,8 +228,6 @@ impl PartialEq for TextFieldRefs {
     }
 }
 
-use crate::text::TextStyle;
-
 /// The modifier node behind an editable text field. It measures and draws the text, the cursor and
 /// the selection, and handles pointer input.
 pub struct TextFieldModifierNode {
@@ -310,8 +241,8 @@ pub struct TextFieldModifierNode {
     cached_selection: TextRange,
     node_state: NodeState,
     measured_size: Rc<Cell<Size>>,
-    /// [`Self::min_size`] and the density it was taken at.
-    min_size: Cell<Option<(f32, Size)>>,
+    /// [`Self::size_limits`] and the density they were taken at.
+    size_limits: Cell<Option<(f32, SizeLimits)>>,
     measured_line_height: Rc<Cell<f32>>,
     measured_wrap_width: Rc<Cell<Option<f32>>>,
     cached_handler: Rc<dyn Fn(PointerEvent)>,
@@ -350,10 +281,15 @@ impl TextFieldModifierNode {
         let refs_line_height = Rc::clone(&refs.line_height);
         let refs_wrap_width = Rc::clone(&refs.wrap_width);
         let line_limits = TextFieldLineLimits::default();
-        let cached_handler =
-            Self::create_handler(state, refs.clone(), line_limits, style.clone(), 0);
-        let cached_pan_resolver =
-            Self::create_pan_resolver(state, refs.clone(), line_limits, style.clone());
+        let cached_handler = FieldPointer {
+            state,
+            refs: refs.clone(),
+            line_limits,
+            style: style.clone(),
+            modal_depth: 0,
+        }
+        .handler();
+        let cached_pan_resolver = text_pan(state, refs.clone(), line_limits, style.clone());
 
         Self {
             state,
@@ -369,7 +305,7 @@ impl TextFieldModifierNode {
                 width: 0.0,
                 height: 0.0,
             })),
-            min_size: Cell::new(None),
+            size_limits: Cell::new(None),
             measured_line_height: refs_line_height,
             measured_wrap_width: refs_wrap_width,
             cached_handler,
@@ -390,14 +326,15 @@ impl TextFieldModifierNode {
     }
 
     fn rebuild_cached_closures(&mut self) {
-        self.cached_handler = Self::create_handler(
-            self.state,
-            self.refs.clone(),
-            self.line_limits,
-            self.style.clone(),
-            self.modal_depth,
-        );
-        self.cached_pan_resolver = Self::create_pan_resolver(
+        self.cached_handler = FieldPointer {
+            state: self.state,
+            refs: self.refs.clone(),
+            line_limits: self.line_limits,
+            style: self.style.clone(),
+            modal_depth: self.modal_depth,
+        }
+        .handler();
+        self.cached_pan_resolver = text_pan(
             self.state,
             self.refs.clone(),
             self.line_limits,
@@ -411,144 +348,20 @@ impl TextFieldModifierNode {
         self
     }
 
-    fn create_pan_resolver(
-        state: TextFieldState,
-        refs: TextFieldRefs,
-        line_limits: TextFieldLineLimits,
-        style: TextStyle,
-    ) -> TextPanResolver {
-        Rc::new(move |viewport_width: f32| {
-            if !line_limits.is_single_line() {
-                refs.scroll_offset.set(0.0);
-                return 0.0;
-            }
-            let presentation = refs.presentation.get(state);
-            let pos = presentation.to_shown(state.selection().start);
-            let text_width = crate::text::measure_text(&presentation.shown, &style).width;
-            let cursor_x = crate::text::measure_text(
-                &crate::text::AnnotatedString::from(&presentation.text()[..pos]),
-                &style,
-            )
-            .width;
-            let offset = compute_horizontal_scroll_offset(
-                refs.scroll_offset.get(),
-                cursor_x,
-                text_width,
-                viewport_width,
-            );
-            refs.scroll_offset.set(offset);
-            offset
-        })
+    /// Returns the resolver of how far the field moves its text, by which a renderer moves
+    /// the glyphs as the field moves its cursor and its selection.
+    pub fn text_pan_resolver(&self) -> TextPanResolver {
+        Rc::clone(&self.cached_pan_resolver)
     }
 
-    /// Returns the pan resolver for single-line fields, `None` for multi-line.
-    ///
-    /// Exposed to the modifier slices so the render scene builder can pan the
-    /// text glyphs by the same offset used for the cursor and selection.
-    pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
-        self.line_limits
-            .is_single_line()
-            .then(|| Rc::clone(&self.cached_pan_resolver))
-    }
-
-    /// Returns the current horizontal scroll (pan) offset in px.
-    pub fn scroll_offset(&self) -> f32 {
-        self.refs.scroll_offset.get()
+    /// Returns how far the text is scrolled in px: a single line to the left, several lines up.
+    pub fn scroll_offset(&self) -> Point {
+        self.refs.pan.offset()
     }
 
     /// Returns the current line limits configuration.
     pub fn line_limits(&self) -> TextFieldLineLimits {
         self.line_limits
-    }
-
-    pub(crate) fn create_handler(
-        state: TextFieldState,
-        refs: TextFieldRefs,
-        line_limits: TextFieldLineLimits,
-        style: TextStyle,
-        modal_depth: usize,
-    ) -> Rc<dyn Fn(PointerEvent)> {
-        use crate::text_selection::{
-            SelectionGranularity, resolve_selection_tap_count, tap_selection_granularity,
-        };
-
-        Rc::new(move |event: PointerEvent| {
-            let content = refs.content_origin.borrow().origin();
-            let click_x = (event.position.x - content.x + refs.scroll_offset.get()).max(0.0);
-            let click_y = (event.position.y - content.y).max(0.0);
-            let claimed = refs.gesture_claimed.get();
-            refs.finger_taps.handle_event(&event, claimed);
-
-            match event.kind {
-                PointerEventKind::Down => {
-                    refs.direct_manipulation.set(true);
-                    refs.press_track.set(Some(PointerPressTrack {
-                        start: event.global_position,
-                        position: event.global_position,
-                    }));
-                    refs.gesture_claimed.set(false);
-
-                    request_pointer_focus(state, &refs, line_limits, &style, modal_depth);
-
-                    let uptime = event.uptime();
-                    let pos = hit_test_offset(state, &refs, &style, click_x, click_y);
-                    let selection = state.selection();
-                    let tap_in_selection =
-                        !selection.collapsed() && pos >= selection.min() && pos <= selection.max();
-                    let effective_count = resolve_selection_tap_count(
-                        refs.taps.count_at(uptime, event.position),
-                        refs.taps.last_count(),
-                        tap_in_selection,
-                        refs.taps.in_place(event.position),
-                    );
-
-                    let granularity = tap_selection_granularity(effective_count);
-                    let anchor = selection_anchor_at(state, pos, granularity);
-                    refs.drag_anchor.set(Some(anchor));
-                    state.edit(|buffer| match granularity {
-                        SelectionGranularity::Caret => buffer.place_cursor_before_char(pos),
-                        _ => buffer.select(TextRange::new(anchor.start, anchor.end)),
-                    });
-
-                    refs.taps.record(uptime, event.position, effective_count);
-                    event.consume();
-                }
-                PointerEventKind::Move => {
-                    if let Some(mut track) = refs.press_track.get() {
-                        track.position = event.global_position;
-                        refs.press_track.set(Some(track));
-                        if let Some(node_id) = refs.node_id.get() {
-                            crate::schedule_draw_repass(node_id);
-                        }
-                        crate::request_render_invalidation();
-                    }
-                    if claimed {
-                        event.consume();
-                        return;
-                    }
-                    if let Some(anchor) = refs.drag_anchor.get()
-                        && *refs.is_focused.borrow()
-                    {
-                        let current_pos = hit_test_offset(state, &refs, &style, click_x, click_y);
-                        state.set_selection(dragged_selection(state, anchor, current_pos));
-
-                        crate::request_render_invalidation();
-
-                        event.consume();
-                    }
-                }
-                PointerEventKind::Up | PointerEventKind::Cancel => {
-                    refs.drag_anchor.set(None);
-                    refs.press_track.set(None);
-                    refs.gesture_claimed.set(false);
-                    if let Some(node_id) = refs.node_id.get() {
-                        crate::schedule_draw_repass(node_id);
-                    }
-                    crate::request_render_invalidation();
-                }
-                _ => {}
-            }
-        })
     }
 
     /// Sets the focus state.
@@ -558,8 +371,6 @@ impl TextFieldModifierNode {
             *self.refs.is_focused.borrow_mut() = focused;
             if !focused {
                 self.refs.direct_manipulation.set(false);
-                self.refs.press_track.set(None);
-                self.refs.gesture_claimed.set(false);
             }
         }
     }
@@ -646,25 +457,46 @@ impl TextFieldModifierNode {
         )
     }
 
-    /// The smallest box the field takes, as Compose's `textFieldMinSize`
-    /// gives it: one line of ten 'H's in its style, so an empty field is as
-    /// tall as a line and wide enough to type into.
-    fn min_size(&self, density: f32) -> Size {
-        if let Some((taken_at, size)) = self.min_size.get()
+    // The sizes the field takes. Compose's `textFieldMinSize` gives the
+    // smallest: a line of ten 'H's in its style, so an empty field is as tall as
+    // a line and wide enough to type into. The limits of its lines count each
+    // further line as Compose's `heightInLines` does, by what a second line adds.
+    fn size_limits(&self, density: f32) -> SizeLimits {
+        if let Some((taken_at, limits)) = self.size_limits.get()
             && taken_at == density
         {
-            return size;
+            return limits;
         }
-        let metrics = crate::text::measure_text(
-            &crate::text::AnnotatedString::from(MIN_SIZE_TEXT),
-            &self.style,
-        );
-        let size = Size {
-            width: ceil_to_px(metrics.width, density),
-            height: ceil_to_px(metrics.height, density),
+        let measure = |text: &str| {
+            crate::text::measure_text(&crate::text::AnnotatedString::from(text), &self.style)
         };
-        self.min_size.set(Some((density, size)));
-        size
+        let first = measure(MIN_SIZE_TEXT);
+        let (min_lines, max_lines) = (self.line_limits.min_lines(), self.line_limits.max_lines());
+        let limited = !self.line_limits.is_single_line() && max_lines != usize::MAX;
+        let further = if min_lines > 1 || limited {
+            measure("H\nH").height - measure("H").height
+        } else {
+            0.0
+        };
+        let height = |lines: usize| {
+            ceil_to_px(
+                first.height + further * lines.saturating_sub(1) as f32,
+                density,
+            )
+        };
+        let limits = SizeLimits {
+            min: Size {
+                width: ceil_to_px(first.width, density),
+                height: height(min_lines),
+            },
+            max_height: if limited {
+                height(max_lines)
+            } else {
+                f32::INFINITY
+            },
+        };
+        self.size_limits.set(Some((density, limits)));
+        limits
     }
 
     fn update_cached_state(&mut self) -> bool {
@@ -677,10 +509,9 @@ impl TextFieldModifierNode {
     }
 
     fn intrinsic_height(&self, width: f32, density: f32) -> f32 {
-        self.text_size(self.wrap_width(width), density)
-            .0
-            .height
-            .max(self.min_size(density).height)
+        let limits = self.size_limits(density);
+        let text = self.text_size(self.wrap_width(width), density).0;
+        text.height.max(limits.min.height).min(limits.max_height)
     }
 }
 
@@ -758,7 +589,8 @@ impl LayoutModifierNode for TextFieldModifierNode {
         let wrap_width = self.wrap_width(constraints.max_width);
         self.measured_wrap_width.set(wrap_width);
         let (text, laid) = self.text_size(wrap_width, density);
-        let min = self.min_size(density);
+        self.refs.pan.set_text_height(text.height);
+        let SizeLimits { min, max_height } = self.size_limits(density);
         // The minimum joins the constraints' own, as a floor they bound.
         let fit = |length: f32, min: f32, low: f32, high: f32| {
             length.max(min.max(low).min(high)).min(high)
@@ -771,7 +603,7 @@ impl LayoutModifierNode for TextFieldModifierNode {
                 constraints.max_width,
             ),
             height: fit(
-                text.height,
+                text.height.min(max_height),
                 min.height,
                 constraints.min_height,
                 constraints.max_height,
@@ -779,7 +611,7 @@ impl LayoutModifierNode for TextFieldModifierNode {
         };
         self.measured_size.set(size);
 
-        let _ = (self.cached_pan_resolver)(size.width);
+        let _ = (self.cached_pan_resolver)(size);
 
         cranpose_ui_layout::LayoutModifierMeasureResult::with_size(size)
             .with_alignment_lines(laid.alignment_lines())
@@ -807,7 +639,7 @@ impl LayoutModifierNode for TextFieldModifierNode {
 /// The field's content viewport: its measured text area, or the draw
 /// scope's size before the first measure. The draw scope is the field's
 /// content rect, already inside the padding declared before the field.
-fn content_viewport(measured: Size, size: Size) -> (f32, f32) {
+fn content_viewport(measured: Size, size: Size) -> Size {
     let width = if measured.width > 0.0 {
         measured.width
     } else {
@@ -818,7 +650,7 @@ fn content_viewport(measured: Size, size: Size) -> (f32, f32) {
     } else {
         size.height
     };
-    (width, height)
+    Size { width, height }
 }
 
 impl DrawModifierNode for TextFieldModifierNode {
@@ -839,8 +671,6 @@ impl DrawModifierNode for TextFieldModifierNode {
         let handle_controller = self.handle_controller.clone();
         let window = Rc::clone(&self.refs.window);
         let direct_manipulation = Rc::clone(&self.refs.direct_manipulation);
-        let press_track = self.refs.press_track;
-        let gesture_claimed = Rc::clone(&self.refs.gesture_claimed);
         let presentation_cache = Rc::clone(&self.refs.presentation);
 
         Some(Rc::new(move |scope| {
@@ -853,7 +683,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                         local_to_window: window.get().local_to_window,
                         padding_left: 0.0,
                         padding_top: 0.0,
-                        scroll_offset: 0.0,
+                        scroll_offset: Point::ZERO,
                         line_height: cached_line_height.get(),
                         glyph_box: crate::text::glyph_line_box(&style, cached_line_height.get()),
                         wrap_width: measured_wrap_width.get(),
@@ -869,12 +699,10 @@ impl DrawModifierNode for TextFieldModifierNode {
             let selection = state.selection();
             let line_height = cached_line_height.get();
 
-            let (viewport_width, viewport_height) = content_viewport(measured_size.get(), size);
-            let pan = pan_resolver(viewport_width);
+            let viewport = content_viewport(measured_size.get(), size);
+            let pan = pan_resolver(viewport).unwrap_or(Point::ZERO);
 
             if let Some(controller) = &handle_controller {
-                controller.adopt_gesture_claim(&gesture_claimed);
-                controller.adopt_press_track(press_track);
                 controller.publish(TextFieldHandleMetrics {
                     focused: true,
                     direct_manipulation: direct_manipulation.get(),
@@ -887,12 +715,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                     wrap_width: measured_wrap_width.get(),
                 });
             }
-            let clip_bounds = cranpose_ui_graphics::Rect {
-                x: 0.0,
-                y: 0.0,
-                width: viewport_width,
-                height: viewport_height,
-            };
+            let clip_bounds = Rect::from_size(viewport);
 
             if let Some(comp_range) = state.composition() {
                 let (comp_start, comp_end) = presentation.range_to_shown(comp_range);
@@ -904,9 +727,9 @@ impl DrawModifierNode for TextFieldModifierNode {
                     let lines =
                         FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
                     for line_rect in lines.range_rects(comp_start..comp_end) {
-                        let underline_rect = cranpose_ui_graphics::Rect {
-                            x: line_rect.x - pan,
-                            y: line_rect.y + line_rect.height - underline_height,
+                        let underline_rect = Rect {
+                            x: line_rect.x - pan.x,
+                            y: line_rect.y - pan.y + line_rect.height - underline_height,
                             width: line_rect.width,
                             height: underline_height,
                         };
@@ -925,8 +748,9 @@ impl DrawModifierNode for TextFieldModifierNode {
                 let pos = presentation.to_shown(selection.start);
                 let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
                 let caret = lines.caret(pos, crate::text_selection::LineAffinity::Upstream);
-                let cursor_rect = cranpose_ui_graphics::Rect {
-                    x: caret.x - pan,
+                let cursor_rect = Rect {
+                    x: caret.x - pan.x,
+                    y: caret.y - pan.y,
                     width: CURSOR_WIDTH,
                     ..caret
                 };
@@ -969,20 +793,16 @@ impl DrawModifierNode for TextFieldModifierNode {
             }
             let presentation = presentation_cache.get(state);
             let (selection_start, selection_end) = presentation.range_to_shown(selection);
-            let (viewport_width, viewport_height) = content_viewport(measured_size.get(), size);
-            let pan = pan_resolver(viewport_width);
-            let clip_bounds = cranpose_ui_graphics::Rect {
-                x: 0.0,
-                y: 0.0,
-                width: viewport_width,
-                height: viewport_height,
-            };
+            let viewport = content_viewport(measured_size.get(), size);
+            let pan = pan_resolver(viewport).unwrap_or(Point::ZERO);
+            let clip_bounds = Rect::from_size(viewport);
 
             let mut primitives = Vec::new();
             let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
             for sel_rect in lines.range_rects(selection_start..selection_end) {
-                let sel_rect = cranpose_ui_graphics::Rect {
-                    x: sel_rect.x - pan,
+                let sel_rect = Rect {
+                    x: sel_rect.x - pan.x,
+                    y: sel_rect.y - pan.y,
                     ..sel_rect
                 };
                 if let Some(clipped) = intersect_rect(sel_rect, clip_bounds) {
@@ -1310,12 +1130,15 @@ impl ModifierNodeElement for TextFieldElement {
     fn update(&self, node: &mut Self::Node) {
         node.state = self.state;
         if node.style != self.style {
-            node.min_size.set(None);
+            node.size_limits.set(None);
             node.style = self.style.clone();
         }
         node.cursor_brush = Brush::solid(self.cursor_color);
         node.selection_brush = Brush::solid(self.selection_color);
-        node.line_limits = self.line_limits;
+        if node.line_limits != self.line_limits {
+            node.size_limits.set(None);
+            node.line_limits = self.line_limits;
+        }
         node.handle_controller.clone_from(&self.handle_controller);
         node.modal_depth = self.modal_depth;
         let previous_focus_options = node.refs.focus_options.replace(TextFieldFocusOptions {

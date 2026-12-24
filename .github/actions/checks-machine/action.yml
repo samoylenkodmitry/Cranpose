@@ -64,6 +64,7 @@ runs:
       env:
         CHECK: ${{ inputs.check }}
         MACHINE_KEPT: ${{ steps.machine.outputs.cache-hit }}
+        GITHUB_TOKEN: ${{ github.token }}
       run: |
         kept="$(du -sm target 2>/dev/null | cut -f1 || true)"
         if [ "${kept:-0}" -gt 6000 ]; then
