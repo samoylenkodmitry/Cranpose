@@ -818,6 +818,15 @@ so a read above 5 is followed by another one. A report keeps both states under
 `display` with every ambient read, and each leg the rate and the longest gap of
 its display's link.
 
+A still window of FrameCount lies over the windows of the owner's apps in every
+leg and every ambient read (`--cover`), so an animated picture in one of them
+does not move the display. The app under test opens above it. The cover takes
+no focus and no mouse input, and it closes with the leg, or when `desktop.py`
+ends, killed or not. [display_cover.swift](tests/display_cover.swift) checks
+this on the benchmark Mac. Whatever moves above the cover still stops the run.
+A leg whose window another window hides fails: macOS stops the frames of a
+window that nobody can see.
+
 The static probe ignores mouse input. The [ambient cursor test](tests/ambient_cursor.swift)
 checks the redraw rate with the pointer resting over the probe on the benchmark Mac.
 
