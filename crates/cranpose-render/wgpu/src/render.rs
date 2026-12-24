@@ -524,6 +524,7 @@ impl GpuRenderer {
                 recorder,
                 #[cfg(not(target_arch = "wasm32"))]
                 landing: pipeline_compiler.landing(),
+                scenes: pipeline_compiler.for_scenes(adapter_backend, &device),
                 compiler: pipeline_compiler,
                 built_at_frame_start: 0,
                 drew_placeholder: Cell::new(false),

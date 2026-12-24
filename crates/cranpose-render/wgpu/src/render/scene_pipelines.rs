@@ -42,10 +42,9 @@ impl GpuRenderer {
         kind: ScenePipeline,
         samples: Multisample,
     ) -> Option<&wgpu::RenderPipeline> {
-        self.pipelines.ready_or_left_out(
+        self.pipelines.scene_ready_or_left_out(
             &self.frame_stats,
             self.scene_pass.pipeline(kind, samples),
-            crate::pending_pipelines::PendingKind::Other,
             || self.scene_surface_pipeline_job(kind, samples),
         )
     }

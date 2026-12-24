@@ -212,6 +212,8 @@ pub(crate) struct PipelineCompiler {
 
 mod demand_queue;
 use demand_queue::DemandQueue;
+mod scene_builds;
+pub(crate) use scene_builds::SceneBuilds;
 #[cfg(any(target_arch = "wasm32", test))]
 mod web_pacing;
 #[cfg(test)]

@@ -16,11 +16,12 @@ use crate::{
     draw_pass::TrackedPass,
     fill_budget::Deferral,
     fixed_pipeline::FixedPipelineJob,
+    frame_packet::SceneMotion,
     gpu_stats::FrameStats,
     instant_triangles::{InstantBlend, InstantBuffers, InstantDraw, InstantStandIn},
     mesh_fallback::MeshBlend,
     pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
-    pipeline_compiler::PipelineCompiler,
+    pipeline_compiler::{PipelineCompiler, SceneBuilds},
     rrect_shadow::create_rrect_shadow_pipeline,
     run_store::{ArcTrig, RunDrawCall},
     shaders,
@@ -82,6 +83,8 @@ pub(crate) struct RendererPipelines {
     /// The background compiler, which builds a pass's missing pipelines side
     /// by side.
     pub(crate) compiler: PipelineCompiler,
+    // The same for the pipelines that a scene's surfaces draw with.
+    pub(crate) scenes: SceneBuilds,
     /// Where the background compiler says a pipeline a placeholder waited
     /// for landed.
     #[cfg(not(target_arch = "wasm32"))]
@@ -149,8 +152,9 @@ impl RendererPipelines {
         }
     }
 
-    pub(crate) fn end_frame(&mut self, scene_motion: crate::frame_packet::SceneMotion) {
+    pub(crate) fn end_frame(&mut self, scene_motion: SceneMotion) {
         self.shape_pipelines.build_wanted();
+        let scene_motion = self.scenes.end_frame(scene_motion);
         self.compiler.end_frame(scene_motion, &self.device);
     }
 
@@ -435,11 +439,11 @@ impl RendererPipelines {
     where
         J: FnOnce() -> Option<wgpu::RenderPipeline> + CompilerSend + 'static,
     {
-        let ready =
-            pipeline.when_ready((&self.recorder, &self.compiler, self.adapter_backend), job);
-        match ready {
+        let builds = (&self.recorder, self.scenes.compiler(), self.adapter_backend);
+        match pipeline.when_ready(builds, job) {
             Some(built) => built.as_ref(),
             None => {
+                self.scenes.note_left_out();
                 self.note_placeholder(stats, PendingPipeline::optional_pending(pipeline.pending()));
                 None
             }
@@ -607,16 +611,31 @@ impl RendererPipelines {
         })
     }
 
-    /// `pipeline` for a draw, or `None` while it compiles, noting the draw
-    /// left out (see [`FixedPipeline::when_ready`]).
-    pub(super) fn ready_or_left_out<'a>(
+    // `pipeline` for a draw of a scene, or `None` while it compiles.
+    pub(super) fn scene_ready_or_left_out<'a>(
         &self,
         stats: &FrameStats,
+        pipeline: &'a FixedPipeline,
+        job: impl Fn() -> FixedPipelineJob,
+    ) -> Option<&'a wgpu::RenderPipeline> {
+        let compiler = self.scenes.compiler();
+        let ready = self.ready_or_left_out((stats, compiler), pipeline, PendingKind::Other, job);
+        if ready.is_none() {
+            self.scenes.note_left_out();
+        }
+        ready
+    }
+
+    /// `pipeline` for a draw, or `None` while `compiler` builds it, noting the draw
+    /// left out (see [`FixedPipeline::when_ready`]).
+    fn ready_or_left_out<'a>(
+        &self,
+        (stats, compiler): (&FrameStats, &PipelineCompiler),
         pipeline: &'a FixedPipeline,
         kind: PendingKind,
         job: impl Fn() -> FixedPipelineJob,
     ) -> Option<&'a wgpu::RenderPipeline> {
-        let ready = pipeline.when_ready(&self.recorder, &self.compiler, self.adapter_backend, job);
+        let ready = pipeline.when_ready(&self.recorder, compiler, self.adapter_backend, job);
         if ready.is_none() {
             self.note_placeholder(stats, PendingPipeline::fixed(pipeline, kind));
         }
@@ -688,7 +707,7 @@ impl RendererPipelines {
         depth: PassDepth,
     ) -> Option<&wgpu::RenderPipeline> {
         let ready = self.ready_or_left_out(
-            stats,
+            (stats, &self.compiler),
             &self.rrect_shadow_pipeline[depth.index()],
             PendingKind::RRectShadow,
             || self.rrect_shadow_pipeline_job(depth),
