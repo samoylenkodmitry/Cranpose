@@ -201,6 +201,26 @@ fn AllEffects() {
     });
 }
 
+// A glass alone. A click on it folds its edge and shows all the effects after it.
+#[composable]
+fn GlassFirst() {
+    let clicked = rememberMutableStateOf(|| false);
+    LiquidTheme(LiquidThemeSpec::default(), move || {
+        Column(Modifier::empty(), ColumnSpec::default(), move || {
+            let mut glass = Glass::regular();
+            if clicked.get() {
+                glass = glass.fold_depth(12.0);
+            }
+            let place = Modifier::empty().size(Size::new(180.0, 90.0));
+            let place = place.clickable(move |_| clicked.set(true));
+            GlassSurface(place, glass, || {});
+            if clicked.get() {
+                AllEffects();
+            }
+        });
+    });
+}
+
 // Asks for every frame and changes nothing in it.
 #[composable]
 fn FrameLoop() {
@@ -223,6 +243,11 @@ pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
         AllEffects();
     })
     .await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_glass_first(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, GlassFirst).await
 }
 
 async fn run(canvas_id: &str, content: impl FnMut() + 'static) -> Result<(), JsValue> {

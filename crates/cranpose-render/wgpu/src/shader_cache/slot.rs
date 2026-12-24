@@ -90,8 +90,6 @@ pub(super) struct ShaderSource {
     pub(super) facts: Option<super::validation::ModuleFacts>,
     // The compiler epoch in which a job of this source was last queued.
     pub(super) queued_epoch: u64,
-    #[cfg(target_arch = "wasm32")]
-    pub(super) module_ahead: bool,
 }
 
 impl ShaderSource {
@@ -108,8 +106,6 @@ impl ShaderSource {
             module: None,
             facts,
             queued_epoch: 0,
-            #[cfg(target_arch = "wasm32")]
-            module_ahead: false,
         }
     }
 
@@ -444,7 +440,7 @@ impl PipelineSlot {
 
     pub(super) fn mark_queued(&mut self, epoch: u64, lane: CompileLane) {
         self.queued_epoch = epoch;
-        if lane == CompileLane::Demanded {
+        if matches!(lane, CompileLane::Demanded | CompileLane::Covered) {
             self.demanded_epoch = epoch;
         }
     }
@@ -458,7 +454,9 @@ impl PipelineSlot {
         match compiler.warm_queue_state(queued) {
             QueueState::BuildInline => false,
             QueueState::Enqueue => true,
-            QueueState::InFlight => lane == CompileLane::Demanded && demanded != queued,
+            QueueState::InFlight => {
+                matches!(lane, CompileLane::Demanded | CompileLane::Covered) && demanded != queued
+            }
         }
     }
 }

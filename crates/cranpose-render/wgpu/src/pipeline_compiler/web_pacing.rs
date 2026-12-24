@@ -2,8 +2,6 @@
 // `KHR_parallel_shader_compile`), serialized WebGPU builds (WebKit / Safari),
 // and idle warm-ups on parallel WebGPU.
 
-#[cfg(target_arch = "wasm32")]
-use std::collections::VecDeque;
 use std::sync::{
     Arc,
     atomic::{AtomicU32, Ordering},
@@ -22,23 +20,12 @@ pub(super) enum WebBuilds {
     // yet.
     #[default]
     AtFirstUse,
-    // One at a time between frames (WebGL and serialized WebGPU).
+    // At the end of frames and between them, a few at once at most (WebGL
+    // and serialized WebGPU).
     Paced,
-    // On parallel WebGPU, as at first use, and its warm-ups in the page's idle
-    // periods once the browser compiles pipelines in the background.
-    WarmsInBackground,
-}
-
-// On WebGPU, the warm-ups waiting for the page's idle periods, the shader
-// modules made ahead of them, and whether the browser compiles the pipelines
-// created from now on in the background: until it does, creating one holds
-// the page until it compiled.
-#[cfg(target_arch = "wasm32")]
-#[derive(Default)]
-pub(super) struct BackgroundWarmUps {
-    pub(super) compiling_in_background: std::cell::Cell<bool>,
-    pub(super) modules: std::cell::RefCell<VecDeque<Job>>,
-    pub(super) jobs: std::cell::RefCell<VecDeque<Job>>,
+    // On parallel WebGPU, at first use until the browser compiles pipelines
+    // in the background, then as `Paced`.
+    PacedInBackground,
 }
 
 // On WebGL without parallel compile, the fences behind the last paced build
@@ -86,10 +73,11 @@ const MOVING_FRAMES_PER_ASYNC_BUILD: u32 = 2;
 #[cfg(target_arch = "wasm32")]
 const UNCHANGED_FRAMES_AT_REST: u32 = 10;
 
-// Concurrent background GL program links on contexts supporting
-// `KHR_parallel_shader_compile`, keeping each main-thread step to one link.
+// The pipelines a browser builds beside the page's frames at once, on WebGL
+// with `KHR_parallel_shader_compile` and on WebGPU: more of them take the
+// threads that its frames need.
 #[cfg(target_arch = "wasm32")]
-const MAX_PARALLEL_GL_LINKS: usize = 4;
+const MAX_PARALLEL_BUILDS: usize = 4;
 
 impl PacedLanding {
     pub(crate) fn may_build(&self) -> bool {
@@ -222,36 +210,11 @@ impl PipelineCompiler {
                 job();
             }
         }
-        if device.serializes_background_compiles() {
-            if self.paced_async_in_flight.get() && !device.compiles_in_background() {
-                self.paced_async_in_flight.set(false);
-                self.note_landing();
-            }
-            if !device.compiles_in_background()
-                && let Some(job) = self.next_async_paced(
-                    scene_motion,
-                    self.background_warm_ups.compiling_in_background.get(),
-                )
+        if let Some(at_once) = self.builds_at_once(device) {
+            if self.read_landed(device).linking < at_once
+                && let Some(job) = self.next_beside_frames(scene_motion)
             {
-                job();
-                self.paced_landing.reset_moving();
-                if device.compiles_in_background() {
-                    self.paced_async_in_flight.set(true);
-                } else {
-                    self.note_landing();
-                }
-            }
-            return;
-        }
-        if device.has_parallel_shader_compile() {
-            let links = device.read_program_links();
-            if links.read > 0 {
-                self.note_landing();
-            }
-            if links.linking < MAX_PARALLEL_GL_LINKS
-                && let Some(job) = self.next_async_paced(scene_motion, true)
-            {
-                job();
+                self.build_beside_frames(job, device);
                 self.paced_landing.reset_moving();
             }
             return;
@@ -297,13 +260,40 @@ impl PipelineCompiler {
         }
     }
 
-    fn next_async_paced(&self, scene_motion: SceneMotion, allow_warm_ups: bool) -> Option<Job> {
+    // How many builds run beside the page's frames at once. None where one
+    // holds the browser's GPU process: a fence behind each paces those.
+    fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
+        if device.serializes_background_compiles() {
+            Some(1)
+        } else if self.is_webgpu || device.has_parallel_shader_compile() {
+            Some(MAX_PARALLEL_BUILDS)
+        } else {
+            None
+        }
+    }
+
+    // Reads which of the builds beside the page's frames landed since the
+    // last call. A landing counts once, whoever reads it.
+    pub(crate) fn read_landed(&self, device: &wgpu::Device) -> wgpu::ProgramLinks {
+        let builds = device.read_program_links();
+        if builds.read > 0 {
+            self.note_landing();
+        }
+        builds
+    }
+
+    fn build_beside_frames(&self, job: Job, device: &wgpu::Device) {
+        job();
+        // Until a WebGPU browser compiles in the background, a build has
+        // landed once it was made.
+        if self.is_webgpu && !device.compiles_in_background() {
+            self.note_landing();
+        }
+    }
+
+    fn next_beside_frames(&self, scene_motion: SceneMotion) -> Option<Job> {
         let role = match scene_motion {
-            SceneMotion::Still => Some(if allow_warm_ups {
-                WorkerRole::Single
-            } else {
-                WorkerRole::DemandedOnly
-            }),
+            SceneMotion::Still => Some(self.idle_role()),
             SceneMotion::Moving | SceneMotion::Held => {
                 let demanded = !self.paced.borrow().demanded.is_empty();
                 self.paced_landing
@@ -314,86 +304,43 @@ impl PipelineCompiler {
         role.and_then(|role| self.paced.borrow_mut().next(role, true))
     }
 
-    // While the page draws no frames: advances paced builds and link reads
-    // one step at a time, and on parallel WebGPU runs idle warm-ups.
-    // Returns whether a build, a link read or a warm-up still waits.
-    pub(crate) fn build_while_idle(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        if device.serializes_background_compiles() {
-            return self.build_while_idle_serialized_webgpu(device);
+    // On WebGPU a warm-up waits until the browser compiles in the background:
+    // until then, a build holds the page.
+    fn idle_role(&self) -> WorkerRole {
+        if !self.is_webgpu || self.compiling_in_background.get() {
+            WorkerRole::Single
+        } else {
+            WorkerRole::DemandedOnly
         }
-        if device.has_parallel_shader_compile() {
-            return self.build_while_idle_parallel_gl(device);
+    }
+
+    // While the page draws no frames: advances the paced builds and the reads
+    // of their landings one step at a time. Returns whether one still waits.
+    pub(crate) fn build_while_idle(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if let Some(at_once) = self.builds_at_once(device) {
+            let builds = self.read_landed(device);
+            if builds.read > 0 {
+                return builds.linking > 0 || !self.paced.borrow().is_empty();
+            }
+            let role = self.idle_role();
+            if builds.linking < at_once
+                && let Some(job) = self.paced.borrow_mut().next(role, true)
+            {
+                self.build_beside_frames(job, device);
+                return true;
+            }
+            return builds.linking > 0;
         }
         self.land_paced_build(device);
         if !self.paced_landing.may_build() {
             return true;
         }
-        if let Some(job) = self.paced.borrow_mut().next(WorkerRole::Single, true) {
+        let paced = self.paced.borrow_mut().next(WorkerRole::Single, true);
+        let builds = paced.is_some();
+        if let Some(job) = paced {
             build_deferred(job, device);
             self.paced_landing.built_between_frames(queue);
-            return true;
         }
-        self.build_while_idle_background_warm_ups(device)
-    }
-
-    fn build_while_idle_serialized_webgpu(&self, device: &wgpu::Device) -> bool {
-        if device.compiles_in_background() {
-            return true;
-        }
-        if self.paced_async_in_flight.replace(false) {
-            self.note_landing();
-            return !self.paced.borrow().is_empty();
-        }
-        let role = if self.background_warm_ups.compiling_in_background.get() {
-            WorkerRole::Single
-        } else {
-            WorkerRole::DemandedOnly
-        };
-        let Some(job) = self.paced.borrow_mut().next(role, true) else {
-            return false;
-        };
-        job();
-        if device.compiles_in_background() {
-            self.paced_async_in_flight.set(true);
-            return true;
-        }
-        self.note_landing();
-        !self.paced.borrow().is_empty()
-    }
-
-    fn build_while_idle_parallel_gl(&self, device: &wgpu::Device) -> bool {
-        let links = device.read_program_links();
-        if links.read > 0 {
-            self.note_landing();
-            return links.linking > 0 || !self.paced.borrow().is_empty();
-        }
-        if links.linking < MAX_PARALLEL_GL_LINKS
-            && let Some(job) = self.paced.borrow_mut().next(WorkerRole::Single, true)
-        {
-            job();
-            return true;
-        }
-        links.linking > 0
-    }
-
-    fn build_while_idle_background_warm_ups(&self, device: &wgpu::Device) -> bool {
-        let warm_ups = &self.background_warm_ups;
-        if !warm_ups.compiling_in_background.get() {
-            return false;
-        }
-        if let Some(module) = warm_ups.modules.borrow_mut().pop_front() {
-            module();
-            return true;
-        }
-        if warm_ups.jobs.borrow().is_empty() {
-            return false;
-        }
-        if device.compiles_in_background() {
-            return true;
-        }
-        if let Some(job) = warm_ups.jobs.borrow_mut().pop_front() {
-            job();
-        }
-        true
+        builds
     }
 }

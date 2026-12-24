@@ -94,18 +94,20 @@ impl PipelineJob {
                     if source.is_empty() {
                         return None;
                     }
-                    let module = module
-                        .get_or_init(factory.backend, || factory.module(&source, key.source))
-                        .as_ref()?;
                     validation::build_wgsl_pipeline(
-                        &factory.device,
-                        factory.pipeline_cache.as_ref(),
-                        &factory.layout,
+                        &factory,
                         &label,
-                        module,
+                        &source,
+                        || {
+                            module
+                                .get_or_init(factory.backend, || {
+                                    factory.module(&source, key.source)
+                                })
+                                .as_ref()
+                        },
                         &constants,
                         color,
-                    )
+                    )?
                 }
             }
         };
@@ -455,10 +457,6 @@ impl ShaderPipelineCache {
         let mut job = self.job(shader, key);
         #[cfg(target_arch = "wasm32")]
         let job = self.job(shader, key);
-        #[cfg(target_arch = "wasm32")]
-        if lane == CompileLane::WarmUp {
-            self.make_module_ahead(key.source, job.precompiled.clone());
-        }
         #[cfg(not(target_arch = "wasm32"))]
         if lane == CompileLane::WarmUp && key.forced == 0 {
             job.warm_recorder = Some(self.recorder.clone());
@@ -486,35 +484,6 @@ impl ShaderPipelineCache {
         if let Some(source) = self.sources.get_mut(&key.source) {
             source.queued_epoch = epoch;
         }
-    }
-
-    // On WebGPU, makes a warm-up's shader module in the page's idle periods
-    // ahead of the warm-ups' compiles, which run one at a time.
-    #[cfg(target_arch = "wasm32")]
-    fn make_module_ahead(
-        &mut self,
-        source_hash: u64,
-        precompiled: Option<crate::precompiled_shaders::PrecompiledJob>,
-    ) {
-        if let Some(pre) = precompiled {
-            let (device, backend) = (self.factory.device.clone(), self.factory.backend);
-            self.compiler.make_module_ahead(move || {
-                let _ = pre.module(&device, backend);
-            });
-            return;
-        }
-        let shared = &self.shared;
-        let Some(source) = self.sources.get_mut(&source_hash) else {
-            return;
-        };
-        if std::mem::replace(&mut source.module_ahead, true) {
-            return;
-        }
-        let module = source.shared_module(shared, source_hash, MODULE_LABEL);
-        let (factory, text) = (self.factory.clone(), Arc::clone(&source.text));
-        self.compiler.make_module_ahead(move || {
-            module.get_or_init(factory.backend, || factory.module(&text, source_hash));
-        });
     }
 
     pub(crate) fn warm(&mut self, shader: &RuntimeShader) {
@@ -611,9 +580,13 @@ impl ShaderPipelineCache {
 
     /// Whether drawing `shader` now finds a pipeline built: its
     /// own or a first screen's stand-in. When neither is, its own is asked
-    /// for, unless a stand-in covers it.
-    pub(crate) fn missing_to_draw(&mut self, shader: &RuntimeShader) -> Option<PendingPipeline> {
-        let missing = self.missing_pipeline(shader);
+    /// for on `lane`, unless a stand-in covers it.
+    pub(crate) fn missing_to_draw(
+        &mut self,
+        shader: &RuntimeShader,
+        lane: CompileLane,
+    ) -> Option<PendingPipeline> {
+        let missing = self.missing_pipeline(shader, lane);
         if missing.is_some() || !self.planned_blind.contains(&shader.source_hash()) {
             return missing;
         }
@@ -627,7 +600,11 @@ impl ShaderPipelineCache {
         Some(PendingPipeline::optional(&slot.resource, slot.queued_epoch))
     }
 
-    fn missing_pipeline(&mut self, shader: &RuntimeShader) -> Option<PendingPipeline> {
+    fn missing_pipeline(
+        &mut self,
+        shader: &RuntimeShader,
+        lane: CompileLane,
+    ) -> Option<PendingPipeline> {
         let key = self.key(shader);
         if self.last_looks.in_place_of(key).is_some() {
             return Some(self.pending_for(key));
@@ -664,13 +641,14 @@ impl ShaderPipelineCache {
             return (self.holds_key(stand_in) || !self.ready(stand_in))
                 .then(|| self.pending_for(stand_in));
         }
-        self.demand(shader, key);
+        self.demand(shader, key, lane);
         Some(self.pending_for(key))
     }
 
     #[cfg(test)]
     pub(crate) fn ready_to_draw(&mut self, shader: &RuntimeShader) -> bool {
-        self.missing_to_draw(shader).is_none()
+        self.missing_to_draw(shader, CompileLane::Demanded)
+            .is_none()
     }
 
     fn has_prebuilt_metal_pipeline(&self, shader: &RuntimeShader, key: PipelineKey) -> bool {
@@ -697,15 +675,15 @@ impl ShaderPipelineCache {
         key.forced == 0 && self.cached.contains(&key.identity())
     }
 
-    /// Asks for `key` on the demand lane, unless a stand-in covers it until
+    /// Asks for `key` on `lane`, unless a stand-in covers it until
     /// the first frame is drawn.
-    fn demand(&mut self, shader: &RuntimeShader, key: PipelineKey) {
+    fn demand(&mut self, shader: &RuntimeShader, key: PipelineKey, lane: CompileLane) {
         if !self
             .after_first_frame
             .iter()
             .any(|(later, _)| *later == key)
         {
-            self.request(shader, key, CompileLane::Demanded);
+            self.request(shader, key, lane);
         }
     }
 
@@ -732,7 +710,7 @@ impl ShaderPipelineCache {
         {
             return (key, own_fit, None);
         }
-        self.demand(shader, key);
+        self.demand(shader, key, CompileLane::Demanded);
         // A shared stand-in, queued ahead of the recorded pipelines, draws a
         // first screen while its materials' own pipelines compile. A draw
         // that did not ask whether it is ready waits for it, already queued

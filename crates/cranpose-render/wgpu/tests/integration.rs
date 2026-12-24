@@ -78,6 +78,7 @@ mod initial_present_contract;
 mod instant_draws;
 mod kept_effect_output;
 mod kept_frames;
+mod kept_glass_code;
 mod last_look;
 mod layer_effect_cache;
 mod lazy_indirect_validation;

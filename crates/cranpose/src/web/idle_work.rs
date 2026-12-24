@@ -186,7 +186,7 @@ impl IdleWork {
     }
 
     // Waits on in-flight WebGPU background compiles so the next idle step runs
-    // as soon as the browser finishes instead of polling on a timer.
+    // as soon as the browser finishes one instead of polling on a timer.
     fn wait_for_background_compiles(self: &Rc<Self>, resume: IdleResume) -> bool {
         #[cfg(feature = "renderer-wgpu")]
         if let Some(future) = self.app.upgrade().and_then(|app| {
@@ -194,7 +194,7 @@ impl IdleWork {
             app.renderer()
                 .as_wgpu()?
                 .try_device()?
-                .when_background_compiles_idle()
+                .when_background_compile_settles()
         }) {
             let this = Rc::clone(self);
             wasm_bindgen_futures::spawn_local(async move {

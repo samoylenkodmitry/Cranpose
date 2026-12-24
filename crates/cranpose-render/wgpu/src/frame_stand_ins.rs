@@ -73,7 +73,15 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     pub(super) fn backdrop_draws_now(&mut self, item: &PendingBackdrop<'_>) -> bool {
         let size = item.capture_rect.pixel_size();
-        let draws = self.effect_draws_now(item.effect, size);
+        let drew_before = item
+            .node_id
+            .is_some_and(|node| self.shader_cache().has_last_look(node));
+        let own = if drew_before {
+            ShaderPrograms::OwnAfterLastLook
+        } else {
+            ShaderPrograms::Own
+        };
+        let draws = self.effect_draws_with((item.effect, own), size);
         let draws = match item.node_id {
             Some(node) if draws => {
                 self.shader_cache().note_drawn_by(node, item.effect);

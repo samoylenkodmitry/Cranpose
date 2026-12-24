@@ -21,7 +21,7 @@ const SENTINEL: u32 = 0xC0DE_0000;
 pub(crate) struct OverrideMacro {
     pub(crate) name: String,
     pub(crate) kind: MacroKind,
-    default: Option<String>,
+    pub(crate) default: Option<String>,
     index: usize,
     /// Set by the pipeline: its default is a literal. A constant the shader
     /// derives from others is its definition, in `#if` and in code alike.

@@ -65,6 +65,10 @@ impl ShaderPipelineCache {
         }
     }
 
+    pub(crate) fn has_last_look(&self, node: NodeId) -> bool {
+        self.last_looks.place(node).is_some()
+    }
+
     // Whether `effect` of `node` draws this frame with the programs that the
     // node drew last, while its own compile. It takes all of them or none, so
     // a lens of several passes never mixes two looks. A program that already
@@ -115,11 +119,13 @@ fn shaders<'a>(effect: &'a RenderEffect, found: &mut SmallVec<[&'a RuntimeShader
 // each blurred copy of the backdrop by its place, so both read the same kinds.
 fn keeps_look(drawn: &RuntimeShader, shader: &RuntimeShader) -> bool {
     let wanted = shader.overrides();
-    let kinds = |shader: &RuntimeShader| shader.substrates().iter().map(discriminant);
+    let kinds = |shader: &RuntimeShader| -> SmallVec<[_; 4]> {
+        shader.substrates().iter().map(discriminant).collect()
+    };
     drawn.source_hash() == shader.source_hash()
         && drawn.specialization_exact()
         && shader.specialization_exact()
-        && kinds(drawn).eq(kinds(shader))
+        && kinds(drawn) == kinds(shader)
         && drawn.overrides().iter().all(|(name, value)| {
             let place = wanted.binary_search_by(|(other, _)| (*other).cmp(name));
             place.map_or(true, |place| wanted[place].1.to_bits() == value.to_bits())

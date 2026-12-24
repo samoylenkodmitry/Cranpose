@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     pending_pipelines::{PendingKind, PendingPipeline},
+    pipeline_compiler::CompileLane,
     render::PassDepth,
 };
 
@@ -21,6 +22,9 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShaderPrograms {
     Own,
+    // Its own too. Until they are built, the effect's node has a last look to
+    // draw.
+    OwnAfterLastLook,
     // The ones that the effect's node drew last, which are ready.
     OfLastLook,
 }
@@ -38,7 +42,7 @@ impl EffectRenderer {
         device: &wgpu::Device,
         composite: crate::render::scene_families::LayerComposite,
     ) {
-        use crate::{pipeline_compiler::CompileLane, render::scene_families::LayerComposite};
+        use crate::render::scene_families::LayerComposite;
 
         let (lane, depth) = (CompileLane::WarmUp, PassDepth::Off);
         drop(match composite {
@@ -67,10 +71,13 @@ impl EffectRenderer {
     ) -> bool {
         match effect {
             RenderEffect::Shader { shader } => {
-                let missing_program = match programs {
-                    ShaderPrograms::Own => self.shader_cache.missing_to_draw(shader),
+                let lane = match programs {
+                    ShaderPrograms::Own => Some(CompileLane::Demanded),
+                    ShaderPrograms::OwnAfterLastLook => Some(CompileLane::Covered),
                     ShaderPrograms::OfLastLook => None,
                 };
+                let missing_program =
+                    lane.and_then(|lane| self.shader_cache.missing_to_draw(shader, lane));
                 let mut ready = match missing_program {
                     Some(pending) => {
                         missing(pending);

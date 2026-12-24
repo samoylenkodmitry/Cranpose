@@ -11,12 +11,15 @@ use crate::util::Mutex;
 use crate::*;
 pub use wgt::error::*;
 
-/// Progress of reading pending GL program links.
+/// Progress of the pipelines that a browser or a GL driver builds beside the
+/// frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProgramLinks {
-    /// Programs whose link finished since the previous read.
+    /// Programs whose link, or on WebGPU pipelines whose compile, finished
+    /// since the previous read.
     pub read: usize,
-    /// Programs still linking on background threads.
+    /// Programs still linking, or pipelines still compiling, in the
+    /// background.
     pub linking: usize,
 }
 
@@ -243,8 +246,15 @@ impl Device {
     /// previous call. When the GL context supports
     /// `KHR_parallel_shader_compile`, programs still linking on background
     /// threads are left unread without blocking and counted in
-    /// [`ProgramLinks::linking`]. Returns empty counts on other backends.
+    /// [`ProgramLinks::linking`]. On WebGPU counts the pipelines that the
+    /// browser compiles in the background
+    /// ([`Self::compile_pipelines_in_background`]). Returns empty counts on
+    /// other backends.
     pub fn read_program_links(&self) -> ProgramLinks {
+        #[cfg(webgpu)]
+        if let Some(device) = self.inner.as_webgpu_opt() {
+            return device.read_background_compiles();
+        }
         #[cfg(wgpu_core)]
         if let Some(device) = self.inner.as_core_opt() {
             return device.read_program_links();
@@ -591,15 +601,16 @@ impl Device {
         false
     }
 
-    /// Returns a future that resolves once every pipeline currently compiling
-    /// in the background has settled; `None` when none is in flight.
+    /// Returns a future that resolves once one of the pipelines currently
+    /// compiling in the background has settled; `None` when none is in
+    /// flight.
     #[cfg(webgpu)]
-    pub fn when_background_compiles_idle(
+    pub fn when_background_compile_settles(
         &self,
     ) -> Option<impl core::future::Future<Output = ()> + 'static> {
         self.inner
             .as_webgpu_opt()
-            .and_then(crate::backend::webgpu::WebDevice::when_background_compiles_idle)
+            .and_then(crate::backend::webgpu::WebDevice::when_background_compile_settles)
     }
 
     /// Takes the pipelines compiling in the background whose draws a pass

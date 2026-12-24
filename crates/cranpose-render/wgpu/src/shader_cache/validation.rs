@@ -2,6 +2,8 @@ use cranpose_shader_passes::{AppShaderError, AppShaderFacts, AppShaderKind, AppS
 #[cfg(any(not(target_arch = "wasm32"), feature = "gl-templates"))]
 use naga::ShaderStage;
 
+use super::PipelineFactory;
+
 pub(super) fn declared_override(text: &'static str, name: &str) -> Option<&'static str> {
     const OVERRIDE: &str = "override ";
     text.match_indices(OVERRIDE).find_map(|(at, _)| {
@@ -247,37 +249,56 @@ fn fold_runtime_stage(
     }))
 }
 
-pub(super) fn build_wgsl_pipeline(
-    device: &wgpu::Device,
-    pipeline_cache: Option<&wgpu::PipelineCache>,
-    layout: &wgpu::PipelineLayout,
+// The pipeline of `source`, by the code that `constants` leave of it where this
+// build or the browser can be given that alone. `shared` makes the module of
+// the whole text.
+pub(super) fn build_wgsl_pipeline<'m>(
+    factory: &PipelineFactory,
     label: &str,
-    module: &RuntimeShaderModule,
+    #[cfg_attr(
+        not(all(target_arch = "wasm32", feature = "gl-templates")),
+        expect(unused_variables, reason = "native modules hold their parsed text")
+    )]
+    source: &str,
+    shared: impl FnOnce() -> Option<&'m RuntimeShaderModule>,
     constants: &[(&'static str, f64)],
     color: wgpu::ColorTargetState,
-) -> wgpu::RenderPipeline {
+) -> Option<wgpu::RenderPipeline> {
+    let strip = |(vertex, fragment): (&wgpu::ShaderModule, &wgpu::ShaderModule),
+                 constants: &[(&'static str, f64)]| {
+        crate::shared_shader::create_fullscreen_strip_pipeline(
+            &factory.device,
+            factory.pipeline_cache.as_ref(),
+            label,
+            "RuntimeShader Effect Pipeline",
+            &factory.layout,
+            crate::shared_shader::StripStages {
+                vertex: (vertex, crate::render::FULLSCREEN_VS),
+                fragment: (fragment, "effect_fs"),
+                fragment_constants: constants,
+            },
+            (color, None),
+        )
+    };
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    if let Some(kept) = kept_module(factory, source, constants) {
+        return Some(strip((&kept, &kept), constants));
+    }
+    let module = shared()?;
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     if let Some(name) = module.builtin_gl_name {
         let entries = (crate::render::FULLSCREEN_VS, "effect_fs");
         if let Some(list) = crate::first_screen_glsl::listing() {
             list(name, entries, constants);
         }
-        if let Some(exact_module) = crate::first_screen_glsl::program(name, entries, constants)
-            .and_then(|program| device.create_shader_module_glsl_templates(Some(name), program))
+        if let Some(exact) =
+            crate::first_screen_glsl::program(name, entries, constants).and_then(|program| {
+                factory
+                    .device
+                    .create_shader_module_glsl_templates(Some(name), program)
+            })
         {
-            return crate::shared_shader::create_fullscreen_strip_pipeline(
-                device,
-                pipeline_cache,
-                label,
-                "RuntimeShader Effect Pipeline",
-                layout,
-                crate::shared_shader::StripStages {
-                    vertex: (&exact_module, crate::render::FULLSCREEN_VS),
-                    fragment: (&exact_module, "effect_fs"),
-                    fragment_constants: &[],
-                },
-                (color, None),
-            );
+            return Some(strip((&exact, &exact), &[]));
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -285,46 +306,47 @@ pub(super) fn build_wgsl_pipeline(
         && !cranpose_core::DIAGNOSTICS.no_shader_fold.equals("1")
         && let Some(parsed) = module.parsed.as_ref()
         && let Some((vertex, fragment)) = fold_runtime_stage(
-            device,
+            &factory.device,
             parsed,
             ShaderStage::Vertex,
             crate::render::FULLSCREEN_VS,
             constants,
         )
         .zip(fold_runtime_stage(
-            device,
+            &factory.device,
             parsed,
             ShaderStage::Fragment,
             "effect_fs",
             constants,
         ))
     {
-        return crate::shared_shader::create_fullscreen_strip_pipeline(
-            device,
-            pipeline_cache,
-            label,
-            "RuntimeShader Effect Pipeline",
-            layout,
-            crate::shared_shader::StripStages {
-                vertex: (&vertex, crate::render::FULLSCREEN_VS),
-                fragment: (&fragment, "effect_fs"),
-                fragment_constants: &[],
-            },
-            (color, None),
-        );
+        return Some(strip((&vertex, &fragment), &[]));
     }
-    crate::shared_shader::create_fullscreen_strip_pipeline(
-        device,
-        pipeline_cache,
-        label,
-        "RuntimeShader Effect Pipeline",
-        layout,
-        crate::shared_shader::StripStages {
-            vertex: (&module.module, crate::render::FULLSCREEN_VS),
-            fragment: (&module.module, "effect_fs"),
-            fragment_constants: constants,
-        },
-        (color, None),
+    Some(strip((&module.module, &module.module), constants))
+}
+
+// On WebGPU, a module of the code that `constants` leave of a framework shader
+// whose text tells it by `//#if` lines. Given the whole text, the browser hands
+// the driver all of its code.
+#[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+fn kept_module(
+    factory: &PipelineFactory,
+    source: &str,
+    constants: &[(&'static str, f64)],
+) -> Option<wgpu::ShaderModule> {
+    if factory.backend != wgpu::Backend::BrowserWebGpu || !source.contains("//#if ") {
+        return None;
+    }
+    let kept = wgpu::hal::kept_wgsl(source, constants)
+        .inspect_err(|error| log::warn!("[runtime-shader] the whole text compiles: {error}"))
+        .ok()?;
+    Some(
+        factory
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("RuntimeShader Effect"),
+                source: wgpu::ShaderSource::Wgsl(kept.into()),
+            }),
     )
 }
 

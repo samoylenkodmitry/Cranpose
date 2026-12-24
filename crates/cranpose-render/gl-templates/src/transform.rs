@@ -14,7 +14,7 @@ use crate::{
 
 // Whether nothing runs after `block`, whichever way through it is taken. A
 // `discard` is no end: a function that ends in one still needs its `return`.
-fn leaves(block: &Block) -> bool {
+pub(crate) fn leaves(block: &Block) -> bool {
     match block.last() {
         Some(Statement::Return { .. } | Statement::Break | Statement::Continue) => true,
         Some(Statement::Block(inner)) => leaves(inner),
@@ -26,7 +26,7 @@ fn leaves(block: &Block) -> bool {
 // Whether an `if` with these sides is naga's form of `a && b` or `a || b`: each
 // side works out one value and stores it to the same local. `simplify` makes
 // it the operator again.
-fn is_operator(accept: &Block, reject: &Block) -> bool {
+pub(crate) fn is_operator(accept: &Block, reject: &Block) -> bool {
     let stored = |block: &Block| {
         let (last, before) = block.split_last()?;
         let Statement::Store { pointer, .. } = *last else {
@@ -42,7 +42,7 @@ fn is_operator(accept: &Block, reject: &Block) -> bool {
     stored(accept).is_some_and(|local| stored(reject) == Some(local))
 }
 
-type Calls = Vec<(Handle<Function>, Condition)>;
+pub(crate) type Calls = Vec<(Handle<Function>, Condition)>;
 
 /// One function's pass over its body: each side of an `if` that the
 /// constants can rule out goes under a directive, and each call is noted
@@ -183,7 +183,7 @@ const MAX_REACH_TESTS: usize = 64;
 /// `module`, by handle index, from the calls each body makes in
 /// [`Validated::bodies`] order. naga lets a function call only those before
 /// it, so a function's callers are all known once the ones after it are.
-fn reachability(module: &Module, calls: &[Calls], root: usize) -> Vec<Condition> {
+pub(crate) fn reachability(module: &Module, calls: &[Calls], root: usize) -> Vec<Condition> {
     let count = module.functions.len();
     let mut terms: Vec<Vec<Condition>> = vec![Vec::new(); count];
     for (callee, when) in calls.get(count + root).into_iter().flatten() {

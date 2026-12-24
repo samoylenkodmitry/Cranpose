@@ -162,6 +162,9 @@ pub(crate) enum CompileLane {
     /// A frame drew without this pipeline, with a stand-in, a placeholder or
     /// fallback triangles, or left its draw out, until it is ready.
     Demanded,
+    /// A glass drew its last look in place of this pipeline's: built behind
+    /// the demanded ones.
+    Covered,
     /// No frame has asked for this pipeline yet; it is built ahead of its
     /// first use.
     WarmUp,
@@ -187,26 +190,28 @@ pub(crate) struct PipelineCompiler {
     workers: Option<Arc<Workers>>,
     #[cfg(target_arch = "wasm32")]
     first_frame: std::rc::Rc<FirstFrame>,
-    // On WebGL, the builds that link one a frame (see `paced`), and on
-    // WebGPU the warm-ups built in idle periods, shared by every handle, and
-    // how this handle builds.
+    // The builds that run at the end of frames and between them (see
+    // `paced`), shared by every handle.
     #[cfg(target_arch = "wasm32")]
     paced: std::rc::Rc<std::cell::RefCell<Queues>>,
     #[cfg(target_arch = "wasm32")]
     paced_landing: std::rc::Rc<PacedLanding>,
-    // Whether a paced WebGPU compile launched by this compiler is in flight.
-    #[cfg(target_arch = "wasm32")]
-    paced_async_in_flight: std::rc::Rc<std::cell::Cell<bool>>,
     // The landings of the pipelines a draw may stand in for: paced builds
     // and pipelines the browser compiled in the background.
     #[cfg(target_arch = "wasm32")]
     landings: std::rc::Rc<std::cell::Cell<u64>>,
     #[cfg(target_arch = "wasm32")]
-    background_warm_ups: std::rc::Rc<BackgroundWarmUps>,
+    is_webgpu: bool,
+    // Whether a WebGPU page has shown a whole frame. Until then a draw builds
+    // its pipeline at once, because the first frame waits for all of them.
+    #[cfg(target_arch = "wasm32")]
+    compiling_in_background: std::rc::Rc<std::cell::Cell<bool>>,
     #[cfg(target_arch = "wasm32")]
     builds: WebBuilds,
 }
 
+mod demand_queue;
+use demand_queue::DemandQueue;
 #[cfg(any(target_arch = "wasm32", test))]
 mod web_pacing;
 #[cfg(test)]
@@ -214,7 +219,7 @@ pub(crate) use web_pacing::MOVING_FRAMES_PER_BUILD;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) use web_pacing::PacedLanding;
 #[cfg(target_arch = "wasm32")]
-use web_pacing::{BackgroundWarmUps, FirstFrame, WebBuilds};
+use web_pacing::{FirstFrame, WebBuilds};
 
 /// The jobs waiting for a compiler thread, or on WebGL for a frame's end, per lane.
 #[derive(Default)]
@@ -226,7 +231,7 @@ struct Queues {
     stand_ins_pending: usize,
     #[cfg(not(target_arch = "wasm32"))]
     active_jobs: usize,
-    demanded: VecDeque<Job>,
+    demanded: DemandQueue,
     warm_up: VecDeque<Job>,
     #[cfg(not(target_arch = "wasm32"))]
     later: Vec<Job>,
@@ -283,8 +288,9 @@ impl Queues {
             #[cfg(not(target_arch = "wasm32"))]
             CompileLane::StandIn => self.stand_ins.push_back(job),
             #[cfg(target_arch = "wasm32")]
-            CompileLane::StandIn => self.demanded.push_front(job),
-            CompileLane::Demanded => self.demanded.push_back(job),
+            CompileLane::StandIn => self.demanded.push_stand_in(job),
+            CompileLane::Demanded => self.demanded.push_missing(job),
+            CompileLane::Covered => self.demanded.push_covered(job),
             CompileLane::WarmUp | CompileLane::Later => self.warm_up.push_back(job),
         }
     }
@@ -329,7 +335,7 @@ impl Queues {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn clear_pending(&mut self) -> (usize, [VecDeque<Job>; 3], Vec<Job>) {
+    fn clear_pending(&mut self) -> (usize, [VecDeque<Job>; 2], (DemandQueue, Vec<Job>)) {
         let count = self.stand_ins.len() + self.demanded.len() + self.warm_up.len();
         self.stand_ins_pending = 0;
         self.primary_fallback = false;
@@ -340,10 +346,12 @@ impl Queues {
             count,
             [
                 std::mem::take(&mut self.stand_ins),
-                std::mem::take(&mut self.demanded),
                 std::mem::take(&mut self.warm_up),
             ],
-            std::mem::take(&mut self.later),
+            (
+                std::mem::take(&mut self.demanded),
+                std::mem::take(&mut self.later),
+            ),
         )
     }
 
@@ -402,13 +410,7 @@ impl PipelineCompiler {
     }
 
     #[cfg(any(test, target_arch = "wasm32"))]
-    pub(crate) fn spawn(
-        #[cfg_attr(
-            target_arch = "wasm32",
-            expect(unused_variables, reason = "the web build compiles on its one thread")
-        )]
-        backend: wgpu::Backend,
-    ) -> Self {
+    pub(crate) fn spawn(backend: wgpu::Backend) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         {
             Self::spawn_for_launch(
@@ -418,7 +420,10 @@ impl PipelineCompiler {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Self::inactive()
+            Self {
+                is_webgpu: backend == wgpu::Backend::BrowserWebGpu,
+                ..Self::inactive()
+            }
         }
     }
 
@@ -494,7 +499,11 @@ impl PipelineCompiler {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.builds == WebBuilds::Paced
+            match self.builds {
+                WebBuilds::AtFirstUse => false,
+                WebBuilds::Paced => true,
+                WebBuilds::PacedInBackground => self.compiling_in_background.get(),
+            }
         }
     }
 
@@ -591,7 +600,8 @@ impl PipelineCompiler {
     }
 
     // Whether a warm-up queued on this handle is built ahead of its first
-    // use: where `is_active`, and on WebGPU in the page's idle periods.
+    // use: where `is_active`, and on WebGPU once the browser compiles in the
+    // background.
     pub(crate) fn takes_warm_ups(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -615,11 +625,13 @@ impl PipelineCompiler {
     // builds, one per `MOVING_FRAMES_PER_BUILD` frames, and a held pointer
     // none until it rests, which AppShell decides. Where the browser
     // compiles in the background, no frame waits for a build: a held pointer
-    // then counts as a moving scene. On WebGPU its warm-ups build in the
-    // page's idle periods, once the browser compiles in the background: a
-    // Galaxy Tab S7+'s first tap on the demo's tab bar created ten glass
-    // pipelines, which compiled in 1.9-2.9 s, and the lens flew without its
-    // glass meanwhile. Elsewhere it is this compiler.
+    // then counts as a moving scene. A few build at once there at most: the
+    // demo's Liquid UI tab asks for 36 pipelines in its first seconds, and
+    // their compiles took the threads that its scroll needs. Its warm-ups
+    // build while the page rests: a Galaxy Tab S7+'s first tap on the demo's
+    // tab bar created ten glass pipelines, which compiled in 1.9-2.9 s, and
+    // the lens flew without its glass meanwhile. Elsewhere it is this
+    // compiler.
     #[cfg_attr(
         not(target_arch = "wasm32"),
         expect(unused_variables, reason = "native builds compile on threads")
@@ -632,7 +644,7 @@ impl PipelineCompiler {
                 wgpu::Backend::BrowserWebGpu if device.serializes_background_compiles() => {
                     WebBuilds::Paced
                 }
-                wgpu::Backend::BrowserWebGpu => WebBuilds::WarmsInBackground,
+                wgpu::Backend::BrowserWebGpu => WebBuilds::PacedInBackground,
                 _ => WebBuilds::AtFirstUse,
             };
             if builds != WebBuilds::AtFirstUse {
@@ -655,19 +667,7 @@ impl PipelineCompiler {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.builds == WebBuilds::Paced || self.first_frame.drawing.get()
-        }
-    }
-
-    // On WebGPU, queues `make`, which makes a warm-up's shader module, to
-    // run in the page's idle periods ahead of the warm-ups.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn make_module_ahead(&self, make: impl FnOnce() + 'static) {
-        if self.builds == WebBuilds::WarmsInBackground {
-            self.background_warm_ups
-                .modules
-                .borrow_mut()
-                .push_back(Box::new(make));
+            self.is_active() || self.first_frame.drawing.get()
         }
     }
 
@@ -675,12 +675,12 @@ impl PipelineCompiler {
     // background, so the warm-ups that waited for it may build.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn compile_in_background(&self) {
-        self.background_warm_ups.compiling_in_background.set(true);
+        self.compiling_in_background.set(true);
     }
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn is_compiling_in_background(&self) -> bool {
-        self.background_warm_ups.compiling_in_background.get()
+        self.compiling_in_background.get()
     }
 
     /// Starts a frame drawn while none has shown whole yet: the jobs queued
@@ -836,18 +836,11 @@ impl PipelineCompiler {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            match self.builds {
-                WebBuilds::Paced => self.paced.borrow_mut().push(lane, Box::new(job)),
-                _ if self.first_frame.drawing.get() => {
-                    self.first_frame.held.borrow_mut().push(Box::new(job));
-                }
-                WebBuilds::WarmsInBackground if lane == CompileLane::WarmUp => {
-                    self.background_warm_ups
-                        .jobs
-                        .borrow_mut()
-                        .push_back(Box::new(job));
-                }
-                WebBuilds::WarmsInBackground | WebBuilds::AtFirstUse => drop((lane, job)),
+            let warms = lane == CompileLane::WarmUp && self.builds != WebBuilds::AtFirstUse;
+            if !self.is_active() && self.first_frame.drawing.get() {
+                self.first_frame.held.borrow_mut().push(Box::new(job));
+            } else if self.is_active() || warms {
+                self.paced.borrow_mut().push(lane, Box::new(job));
             }
             1
         }

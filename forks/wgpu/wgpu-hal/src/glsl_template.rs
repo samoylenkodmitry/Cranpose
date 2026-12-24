@@ -77,42 +77,7 @@ impl GlslTemplate {
                 macros.define(item.name, Cow::Owned(macro_value(item, value)?));
             }
         }
-        let length = self.glsl.iter().map(|piece| piece.len()).sum::<usize>();
-        let mut code = String::with_capacity(length);
-        let mut version = "";
-        // Whether the lines of each open conditional are kept.
-        let mut kept: Vec<bool> = Vec::new();
-        for line in self.glsl.iter().flat_map(|piece| piece.split_inclusive('\n')) {
-            let keeping = kept.last().copied().unwrap_or(true);
-            let Some(directive) = line.trim_start().strip_prefix('#') else {
-                if keeping {
-                    code.push_str(line);
-                }
-                continue;
-            };
-            let directive = directive.trim_end();
-            let (name, rest) = directive.split_once(' ').unwrap_or((directive, ""));
-            match name {
-                "version" => version = line,
-                "ifndef" => kept.push(keeping && !macros.defined(rest.trim())),
-                "if" => {
-                    let holds = keeping && macros.evaluate(rest)? != 0;
-                    kept.push(holds);
-                }
-                "endif" => {
-                    kept.pop().ok_or("#endif without #if")?;
-                }
-                "define" if keeping => {
-                    let (macro_name, value) = rest.split_once(' ').unwrap_or((rest, ""));
-                    macros.define(macro_name, Cow::Borrowed(value));
-                }
-                "define" => {}
-                other => return Err(format!("#{other} in a GLSL template")),
-            }
-        }
-        if !kept.is_empty() {
-            return Err("a GLSL template leaves a conditional open".into());
-        }
+        let (version, code) = macros.keep(self.glsl, "#")?;
         let mut glsl = String::with_capacity(version.len() + 48 * self.macros.len() + code.len());
         glsl.push_str(version);
         for item in self.macros {
@@ -123,6 +88,17 @@ impl GlslTemplate {
         glsl.push_str(&code);
         Ok(glsl)
     }
+}
+
+/// The WGSL `source` without the code that its `//#if` lines rule out for a
+/// pipeline whose constants are `constants`. Errors on a line that reads a
+/// value that is no whole one.
+pub fn kept_wgsl(source: &str, constants: &[(&str, f64)]) -> Result<String, String> {
+    let mut macros = Macros::default();
+    for (name, value) in constants {
+        macros.define(name, Cow::Owned(format!("{value}")));
+    }
+    Ok(macros.keep(&[source], "//#")?.1)
 }
 
 /// A pipeline constant's value as its macro: a bool as 1 or 0, an integer
@@ -178,6 +154,49 @@ impl<'t> Macros<'t> {
 
     fn defined(&self, name: &str) -> bool {
         self.values.contains_key(name)
+    }
+
+    /// The `version` line of a text and its other lines that the directives
+    /// among them keep. The text comes in `pieces`. A directive starts with
+    /// `mark`.
+    fn keep(&mut self, pieces: &[&'t str], mark: &str) -> Result<(&'t str, String), String> {
+        let length = pieces.iter().map(|piece| piece.len()).sum::<usize>();
+        let mut code = String::with_capacity(length);
+        let mut version = "";
+        // Whether the lines of each open conditional are kept.
+        let mut kept: Vec<bool> = Vec::new();
+        for line in pieces.iter().flat_map(|piece| piece.split_inclusive('\n')) {
+            let keeping = kept.last().copied().unwrap_or(true);
+            let Some(directive) = line.trim_start().strip_prefix(mark) else {
+                if keeping {
+                    code.push_str(line);
+                }
+                continue;
+            };
+            let directive = directive.trim_end();
+            let (name, rest) = directive.split_once(' ').unwrap_or((directive, ""));
+            match name {
+                "version" => version = line,
+                "ifndef" => kept.push(keeping && !self.defined(rest.trim())),
+                "if" => {
+                    let holds = keeping && self.evaluate(rest)? != 0;
+                    kept.push(holds);
+                }
+                "endif" => {
+                    kept.pop().ok_or("#endif without #if")?;
+                }
+                "define" if keeping => {
+                    let (macro_name, value) = rest.split_once(' ').unwrap_or((rest, ""));
+                    self.define(macro_name, Cow::Borrowed(value));
+                }
+                "define" => {}
+                other => return Err(format!("#{other} in a template")),
+            }
+        }
+        if !kept.is_empty() {
+            return Err("a template leaves a conditional open".into());
+        }
+        Ok((version, code))
     }
 
     /// The value of the `#if` expression `text`.

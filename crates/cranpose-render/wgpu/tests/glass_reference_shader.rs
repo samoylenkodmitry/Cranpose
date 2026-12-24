@@ -21,7 +21,7 @@ fn reference_wgsl() -> &'static str {
     });
     &SOURCE
 }
-const FRAME_WIDTH: u32 = 360;
+pub(crate) const FRAME_WIDTH: u32 = 360;
 const FRAME_HEIGHT: u32 = 240;
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
@@ -194,7 +194,7 @@ fn lenses(source: &str) -> LayerNode {
     support::page_graph(FRAME_WIDTH, FRAME_HEIGHT, children)
 }
 
-fn variants(source: &str) -> LayerNode {
+pub(crate) fn variants(source: &str) -> LayerNode {
     variants_with_dispersion(source, 1.0)
 }
 
@@ -335,7 +335,7 @@ fn frosted_card_with_depth(
     support::page_graph(FRAME_WIDTH, FRAME_HEIGHT, children)
 }
 
-fn capture(
+pub(crate) fn capture(
     renderer: &mut support::LockedRenderer,
     graph: &LayerNode,
     root_scale: f32,

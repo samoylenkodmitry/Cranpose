@@ -1523,7 +1523,7 @@ pub struct WebDevice {
     background_pipelines: Rc<RefCell<Option<Vec<BackgroundPipeline>>>>,
     /// The pipelines compiling in the background that have neither compiled
     /// nor failed yet, taken or not.
-    background_compiles: Rc<Cell<u32>>,
+    background_compiles: Rc<Cell<crate::ProgramLinks>>,
     /// Labels of background render pipelines whose creation promise rejected,
     /// capped so repeated failures cannot grow without bound.
     failed_background_pipelines: Rc<RefCell<Vec<String>>>,
@@ -1747,6 +1747,8 @@ struct BackgroundPipeline {
     compiling: Promise,
     settled: Rc<Cell<bool>>,
     left_out: Rc<Cell<bool>>,
+    /// Whether `Device::take_background_pipelines` returned it.
+    taken: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2257,7 +2259,15 @@ impl PipelineDraws {
 impl WebDevice {
     /// See `Device::compiles_in_background`.
     pub(crate) fn compiles_in_background(&self) -> bool {
-        self.background_compiles.get() > 0
+        self.background_compiles.get().linking > 0
+    }
+
+    /// See `Device::read_program_links`.
+    pub(crate) fn read_background_compiles(&self) -> crate::ProgramLinks {
+        let compiles = self.background_compiles.get();
+        self.background_compiles
+            .set(crate::ProgramLinks { read: 0, ..compiles });
+        compiles
     }
 
     /// See `Device::serializes_background_compiles`.
@@ -2265,8 +2275,8 @@ impl WebDevice {
         self.serializes_background_compiles
     }
 
-    /// See `Device::when_background_compiles_idle`.
-    pub(crate) fn when_background_compiles_idle(
+    /// See `Device::when_background_compile_settles`.
+    pub(crate) fn when_background_compile_settles(
         &self,
     ) -> Option<impl Future<Output = ()> + 'static> {
         let background = self.background_pipelines.borrow();
@@ -2280,7 +2290,7 @@ impl WebDevice {
         if active.length() == 0 {
             return None;
         }
-        let settled = wasm_bindgen_futures::JsFuture::from(Promise::all_settled(&active));
+        let settled = wasm_bindgen_futures::JsFuture::from(Promise::race(&active));
         Some(async move {
             let _ = settled.await;
         })
@@ -2303,10 +2313,9 @@ impl WebDevice {
         let mut background = self.background_pipelines.borrow_mut();
         let pending = background.as_mut()?;
         let taken = js_sys::Array::new();
-        pending.retain(|pipeline| {
-            if pipeline.left_out.get() {
+        pending.retain_mut(|pipeline| {
+            if pipeline.left_out.get() && !core::mem::replace(&mut pipeline.taken, true) {
                 taken.push(&pipeline.compiling);
-                return false;
             }
             !pipeline.settled.get()
         });
@@ -3031,12 +3040,17 @@ impl dispatch::DeviceInterface for WebDevice {
             let compiles = Rc::clone(&self.background_compiles);
             let failed = Rc::clone(&self.failed_background_pipelines);
             let label = desc.label.unwrap_or("unnamed").to_string();
-            compiles.set(compiles.get() + 1);
+            let mut counts = compiles.get();
+            counts.linking += 1;
+            compiles.set(counts);
             pending.push(BackgroundPipeline {
                 compiling: wasm_bindgen_futures::future_to_promise(async move {
                     let pipeline = wasm_bindgen_futures::JsFuture::from(compiling).await;
                     settling.set(true);
-                    compiles.set(compiles.get() - 1);
+                    let mut counts = compiles.get();
+                    counts.linking -= 1;
+                    counts.read += 1;
+                    compiles.set(counts);
                     match pipeline {
                         Ok(pipeline) => {
                             let _ = compiled.set(pipeline.unchecked_into());
@@ -3055,6 +3069,7 @@ impl dispatch::DeviceInterface for WebDevice {
                 }),
                 settled: Rc::clone(&settled),
                 left_out: Rc::clone(&left_out),
+                taken: false,
             });
         } else {
             let _ = render_pipeline.set(self.inner.create_render_pipeline(&mapped_desc).unwrap());

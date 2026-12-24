@@ -52,7 +52,7 @@ fn glass(tag: &str, look: Look) -> RenderEffect {
          override RAISE_OFF: i32 = 0;
          override MODE: i32 = 0;
          @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
-             let raised = select(get_float(0u), 0.0, RAISE_OFF == 1);
+             let raised = select(u[0].x, 0.0, RAISE_OFF == 1);
              return vec4<f32>(0.0, raised, select(1.0, 0.0, MODE == 2), 1.0);
          }}",
         std::process::id()

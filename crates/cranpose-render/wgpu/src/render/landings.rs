@@ -65,7 +65,7 @@ impl GpuRenderer {
     /// what those frames drew and kept, the layers and the blurred shadows.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn background_pipelines_landed(&mut self) {
-        self.pipelines.compiler.note_landing();
+        self.pipelines.compiler.read_landed(&self.device);
     }
 
     // The stand-ins drawn so far: a layer drawn while the mark moved may

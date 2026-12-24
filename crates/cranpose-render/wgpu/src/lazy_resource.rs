@@ -134,7 +134,10 @@ impl QueuedBuild {
 }
 
 fn demands_priority(lane: CompileLane) -> bool {
-    matches!(lane, CompileLane::StandIn | CompileLane::Demanded)
+    matches!(
+        lane,
+        CompileLane::StandIn | CompileLane::Demanded | CompileLane::Covered
+    )
 }
 
 // A resource a compiler thread or a later frame builds, which a caller waits
