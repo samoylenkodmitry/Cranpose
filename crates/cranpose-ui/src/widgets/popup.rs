@@ -94,6 +94,10 @@ impl Dismissal {
             Self::Modal(on_dismiss) | Self::BesideFocus(on_dismiss) => Some(on_dismiss),
         }
     }
+
+    fn closes(&self) -> bool {
+        !matches!(self, Self::Never)
+    }
 }
 
 impl PartialEq for Dismissal {
@@ -218,14 +222,11 @@ impl HostedPopupRegistries {
             if subscribe && let Some(revision) = registry.revision.as_ref() {
                 let _ = revision.value();
             }
-            registry.entries.borrow().iter().any(|entry| {
-                entry
-                    .data
-                    .get_non_reactive()
-                    .dismissal
-                    .on_dismiss()
-                    .is_some()
-            })
+            registry
+                .entries
+                .borrow()
+                .iter()
+                .any(|entry| entry.data.get_non_reactive().dismissal.closes())
         })
     }
 }
@@ -284,8 +285,8 @@ impl PopupRegistry {
         let mut entries = self.inner.entries.borrow_mut();
         if let Some(existing) = entries.iter_mut().find(|entry| entry.id == id) {
             let state = existing.data.clone();
-            let dismissable = |content: &PopupContent| content.dismissal.on_dismiss().is_some();
-            let dismiss_changed = dismissable(&state.get_non_reactive()) != dismissable(&next);
+            let dismiss_changed =
+                state.get_non_reactive().dismissal.closes() != next.dismissal.closes();
             drop(entries);
             state.set(next);
             if dismiss_changed {
