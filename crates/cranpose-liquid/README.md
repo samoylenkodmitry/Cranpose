@@ -37,7 +37,8 @@ their own `is_dark` value. `LiquidTheme` applies accessibility settings to both
 sources and configures text-selection appearance from the resulting palette.
 
 Use `LiquidThemeSpec::system(SchemeMode::Dark)` for a generated palette with the
-default accent. Use `LiquidThemeSpec::system_with_accent(scheme, accent)` when
+blue accent of iOS 27, `(0, 136, 255)` in light mode and `(0, 145, 255)` in dark
+mode. Use `LiquidThemeSpec::system_with_accent(scheme, accent)` when
 choosing an accent color.
 
 ```rust

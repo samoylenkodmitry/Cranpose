@@ -7,6 +7,12 @@ use crate::{
     modifier::{Point, Size},
 };
 
+// Whether two lengths have the same bits, which the words keep.
+#[inline]
+fn is_same(one: f32, other: f32) -> bool {
+    one.to_bits() == other.to_bits()
+}
+
 // The constraints of one axis.
 #[derive(Clone, Copy)]
 struct AxisBounds {
@@ -46,17 +52,16 @@ impl Key {
     // `None` for an axis with another minimum than zero and its maximum.
     #[inline]
     pub(super) fn of(constraints: Constraints) -> Option<Self> {
-        let is_open = |min: f32| min.to_bits() == 0;
-        let is_fixed = |min: f32, max: f32| min.to_bits() == max.to_bits();
+        let is_open = |min| is_same(min, 0.0);
         let mut fixed = 0;
         if !is_open(constraints.min_width) {
-            if !is_fixed(constraints.min_width, constraints.max_width) {
+            if !is_same(constraints.min_width, constraints.max_width) {
                 return None;
             }
             fixed |= FIXED_WIDTH;
         }
         if !is_open(constraints.min_height) {
-            if !is_fixed(constraints.min_height, constraints.max_height) {
+            if !is_same(constraints.min_height, constraints.max_height) {
                 return None;
             }
             fixed |= FIXED_HEIGHT;
@@ -94,10 +99,10 @@ impl Key {
     // by its maximum first.
     #[inline]
     pub(super) fn is_of(self, constraints: Constraints) -> bool {
-        self.width == constraints.max_width
-            && self.height == constraints.max_height
-            && self.width().min == constraints.min_width
-            && self.height().min == constraints.min_height
+        is_same(self.width, constraints.max_width)
+            && is_same(self.height, constraints.max_height)
+            && is_same(self.width().min, constraints.min_width)
+            && is_same(self.height().min, constraints.min_height)
     }
 
     #[inline]
@@ -217,7 +222,7 @@ impl AxisForm {
             && if self == Self::SIZED {
                 query.min <= size
             } else {
-                query.min == key.min
+                is_same(query.min, key.min)
             }
     }
 }
@@ -252,33 +257,33 @@ impl Values {
     fn push_axis(&mut self, hold: AxisHold, key: AxisBounds, size: f32) -> Option<AxisForm> {
         let BoundRange { low, high } = hold.min;
         let min = if low == f32::NEG_INFINITY {
-            if high == size {
+            if is_same(high, size) {
                 MinForm::UpToSize
             } else {
                 self.push(high)?;
                 MinForm::UpToValue
             }
-        } else if low != high {
+        } else if !is_same(low, high) {
             return None;
-        } else if high == key.min {
+        } else if is_same(high, key.min) {
             MinForm::AtKey
-        } else if high == size {
+        } else if is_same(high, size) {
             MinForm::AtSize
         } else {
             self.push(high)?;
             MinForm::AtValue
         };
         let BoundRange { low, high } = hold.max;
-        let max = if high == f32::INFINITY && low == size {
+        let max = if high == f32::INFINITY && is_same(low, size) {
             MaxForm::FromSize
-        } else if low == high {
-            if high == key.max {
+        } else if is_same(low, high) {
+            if is_same(high, key.max) {
                 MaxForm::AtKey
             } else {
                 self.push(high)?;
                 MaxForm::AtValue
             }
-        } else if low == size {
+        } else if is_same(low, size) {
             self.push(high)?;
             MaxForm::SizeToValue
         } else {
@@ -330,18 +335,18 @@ impl Values {
         // Each side takes its values, whatever the other one says.
         let min = match form.min() {
             MinForm::UpToSize => query.min <= size,
-            MinForm::AtKey => query.min == key.min,
+            MinForm::AtKey => is_same(query.min, key.min),
             MinForm::UpToValue => query.min <= self.next(),
-            MinForm::AtSize => query.min == size,
-            MinForm::AtValue => query.min == self.next(),
+            MinForm::AtSize => is_same(query.min, size),
+            MinForm::AtValue => is_same(query.min, self.next()),
         };
         let max = match form.max() {
             MaxForm::FromSize => query.max >= size,
             MaxForm::FromValue => query.max >= self.next(),
             MaxForm::SizeToValue => (size..=self.next()).contains(&query.max),
             MaxForm::Between => (self.next()..=self.next()).contains(&query.max),
-            MaxForm::AtKey => query.max == key.max,
-            MaxForm::AtValue => query.max == self.next(),
+            MaxForm::AtKey => is_same(query.max, key.max),
+            MaxForm::AtValue => is_same(query.max, self.next()),
         };
         min && max
     }
@@ -478,7 +483,7 @@ impl MeasurementWords {
             (None, None) => {}
             (Some(first), Some(last)) => {
                 self.values[VALUES - 1] = last;
-                if first.to_bits() == last.to_bits() {
+                if is_same(first, last) {
                     self.contents.insert(Contents::ONE_BASELINE);
                 } else {
                     self.values[VALUES - 2] = first;
