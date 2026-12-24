@@ -19,7 +19,8 @@ use crate::{
     },
     report::{FootprintSnapshot, FramePhase, LaunchMetadata, LaunchTracker, StepOutcome},
     wgpu_shell::{
-        FirstFrameMode, SettleState, StepMemory, init_effect_shell, record_wgpu_step, step_outcome,
+        FirstFrameMode, ReuseState, SettleState, StepMemory, init_effect_shell, record_wgpu_step,
+        step_outcome,
     },
 };
 
@@ -445,7 +446,10 @@ pub async fn render_effect_reference(
     ))
 }
 
-async fn present_post_settled_reuse_frame(
+// Toggles a full-window translucent scrim over the settled picture, so each
+// frame draws the kept layers again. The last frame shows the picture without
+// the scrim, as the synchronous reference does.
+async fn present_reuse_frames(
     window: &web_sys::Window,
     session: &WebGpuSession,
     shell: &mut AppShell<WgpuRenderer>,
@@ -453,18 +457,12 @@ async fn present_post_settled_reuse_frame(
     scrim: &Cell<bool>,
     launch_offset_ms: f64,
 ) -> Result<(), JsValue> {
-    const MIN_POST_SETTLED_CACHED_FRAMES: u64 = 3;
     let performance = window
         .performance()
         .ok_or_else(|| JsValue::from_str("no window.performance"))?;
-    let mut last_outcome = StepOutcome::Cancelled;
-    let mut last_stats = None;
-    let mut cached_presentations = 0_u64;
-    // Toggle a full-window translucent scrim across four presented frames so
-    // at least three post-settlement redraws reuse cached layers and the final
-    // canvas shows the unscrimmed picture matching the synchronous reference.
-    for visible in [true, false, true, false] {
-        scrim.set(visible);
+    let mut reuse = ReuseState::default();
+    while !reuse.is_done() || scrim.get() {
+        scrim.set(!scrim.get());
         shell.request_root_render();
         next_animation_frame(window).await?;
         let now_ms = process_elapsed_ms(&performance, launch_offset_ms);
@@ -474,20 +472,12 @@ async fn present_post_settled_reuse_frame(
             shell,
             (now_ms * 1_000_000.0) as u64,
         )?;
-        if !stats
-            .as_ref()
-            .is_some_and(cranpose_render_wgpu::RenderStatsSnapshot::pipelines_settled)
-        {
-            return Err(JsValue::from_str(&format!(
-                "post-settlement reuse frame lost pipeline readiness: {stats:?}"
-            )));
-        }
         let elapsed_ms = process_elapsed_ms(&performance, launch_offset_ms) as u64;
         let gpu_bytes = stats.as_ref().map_or(0, |s| {
             s.retained_texture_bytes
                 .saturating_add(s.transient_texture_bytes)
         });
-        last_outcome = record_wgpu_step(
+        let outcome = record_wgpu_step(
             tracker,
             present,
             stats.as_ref(),
@@ -498,31 +488,11 @@ async fn present_post_settled_reuse_frame(
             FramePhase::Resting,
             elapsed_ms,
         );
-        if last_outcome == StepOutcome::Presented
-            && stats.as_ref().is_some_and(|s| s.layer_cache_hits > 0)
-        {
-            cached_presentations += 1;
-        }
-        last_stats = stats;
+        reuse
+            .advance(outcome, stats.as_ref())
+            .map_err(|fault| JsValue::from_str(&format!("{fault}: {reuse:?} {stats:?}")))?;
     }
-    if last_outcome == StepOutcome::Presented
-        && cached_presentations >= MIN_POST_SETTLED_CACHED_FRAMES
-        && tracker.post_settled_frames >= MIN_POST_SETTLED_CACHED_FRAMES
-        && tracker.post_settled_cached_frames >= MIN_POST_SETTLED_CACHED_FRAMES
-        && tracker.last_frame_layer_cache_hits > 0
-    {
-        return Ok(());
-    }
-    Err(JsValue::from_str(&format!(
-        "post-settlement reuse required {MIN_POST_SETTLED_CACHED_FRAMES} cached presented frames \
-         (outcome={last_outcome:?}, settled={:?}, total_frames={}, post_frames={}, \
-         post_cached={}, loop_cached={cached_presentations}, last_hits={}, stats={last_stats:?})",
-        tracker.settled_frame,
-        tracker.total_frames,
-        tracker.post_settled_frames,
-        tracker.post_settled_cached_frames,
-        tracker.last_frame_layer_cache_hits,
-    )))
+    Ok(())
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -686,15 +656,7 @@ async fn run_effect_launch_request(request: LaunchRequest) -> Result<String, JsV
     )
     .await?;
     if request.mode == LaunchMode::PostSettledReuse {
-        present_post_settled_reuse_frame(
-            &window,
-            &session,
-            &mut shell,
-            &mut tracker,
-            &scrim,
-            offset,
-        )
-        .await?;
+        present_reuse_frames(&window, &session, &mut shell, &mut tracker, &scrim, offset).await?;
     }
     let start = request.start;
     let layers = spec.layers;
