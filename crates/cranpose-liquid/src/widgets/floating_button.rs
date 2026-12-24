@@ -13,7 +13,7 @@ use cranpose_ui::{
     Modifier, PointerEvent, PointerEventKind, PointerInputScope,
     widgets::{Box, BoxSpec},
 };
-use cranpose_ui_graphics::{GraphicsLayer, RenderEffect, RuntimeShader, Size};
+use cranpose_ui_graphics::{GraphicsLayer, Point, RenderEffect, RuntimeShader, Size};
 use cranpose_ui_layout::Alignment;
 
 use crate::{
@@ -136,6 +136,12 @@ impl Contact {
         self.target(3, y, spring(1.0, 400.0), time);
     }
 
+    // Where the press went down on a surface of `size`.
+    fn began(&self, size: Size) -> Point {
+        let (x, y) = self.origin.get();
+        Point::new(size.width * 0.5 + x, size.height * 0.5 + y)
+    }
+
     fn states(&self) -> [State<f32>; 4] {
         let channels = self.channels.borrow();
         std::array::from_fn(|index| channels[index].state())
@@ -150,6 +156,47 @@ pub(super) fn FloatingButtonSurface(
     feedback: HapticFeedback,
     tint_progress: Option<(State<f32>, cranpose_ui_graphics::Color)>,
     on_click: impl Fn() + 'static,
+) -> (Modifier, Modifier, Modifier, Modifier, State<f32>) {
+    let on_click = Rc::new(on_click);
+    let clicked = Rc::clone(&on_click);
+    let (transform, surface, gesture, content, light) = FloatingSurface(
+        material,
+        native_material,
+        hit_inset,
+        feedback,
+        tint_progress,
+        move |_| clicked(),
+    );
+    let gesture = read_as_button(feedback, on_click).then(gesture);
+    (transform, surface, gesture, content, light)
+}
+
+// Announces a button that a reader and a keyboard run by `on_click`.
+pub(super) fn read_as_button(feedback: HapticFeedback, on_click: Rc<dyn Fn()>) -> Modifier {
+    let activate = SemanticsCustomAction::new("", move || {
+        default_haptics().perform(feedback);
+        on_click();
+    });
+    Modifier::empty()
+        .stable_semantics(move |config| {
+            config.role = Some(SemanticsWidgetRole::Button);
+            config.is_clickable = true;
+            config.merge_descendants = true;
+            config.on_click = Some(activate.clone());
+        })
+        .focusable()
+}
+
+// The glass that lifts under a finger, as a button's and a toolbar capsule's
+// do. A press that ends on it runs `on_tap` with the place where it began.
+#[composable]
+pub(super) fn FloatingSurface(
+    material: Option<Glass>,
+    native_material: bool,
+    hit_inset: f32,
+    feedback: HapticFeedback,
+    tint_progress: Option<(State<f32>, cranpose_ui_graphics::Color)>,
+    on_tap: impl Fn(Point) + 'static,
 ) -> (Modifier, Modifier, Modifier, Modifier, State<f32>) {
     let size = remember(|| Rc::new(Cell::new(Size::ZERO))).with(Rc::clone);
     let content_size = remember(|| Rc::new(Cell::new(Size::ZERO))).with(Rc::clone);
@@ -240,7 +287,7 @@ pub(super) fn FloatingButtonSurface(
             }
         });
     }
-    let gesture = floating_gesture(size, contact, hit_inset, feedback, on_click);
+    let gesture = floating_gesture(size, contact, hit_inset, feedback, on_tap);
     (transform, surface, gesture, content, light)
 }
 
@@ -249,29 +296,15 @@ fn floating_gesture(
     contact: Rc<Contact>,
     hit_inset: f32,
     feedback: HapticFeedback,
-    on_click: impl Fn() + 'static,
+    on_tap: impl Fn(Point) + 'static,
 ) -> Modifier {
-    let on_click = Rc::new(on_click);
-    let activate = {
-        let on_click = Rc::clone(&on_click);
-        SemanticsCustomAction::new("", move || {
-            default_haptics().perform(feedback);
-            on_click();
-        })
-    };
+    let on_tap = Rc::new(on_tap);
     Modifier::empty()
         .report_size(Rc::clone(&size))
-        .stable_semantics(move |config| {
-            config.role = Some(SemanticsWidgetRole::Button);
-            config.is_clickable = true;
-            config.merge_descendants = true;
-            config.on_click = Some(activate.clone());
-        })
-        .focusable()
         .pointer_input(hit_inset.to_bits(), move |scope: PointerInputScope| {
             let size = Rc::clone(&size);
             let contact = Rc::clone(&contact);
-            let on_click = Rc::clone(&on_click);
+            let on_tap = Rc::clone(&on_tap);
             async move {
                 scope
                     .await_pointer_event_scope(|input| async move {
@@ -301,7 +334,7 @@ fn floating_gesture(
                                 70.0 - hit_inset,
                             ) {
                                 default_haptics().perform(feedback);
-                                on_click();
+                                on_tap(contact.began(size.get()));
                             }
                             previous = Some(event);
                         }
@@ -314,7 +347,7 @@ fn floating_gesture(
 fn advance_contact(
     contact: &Contact,
     size: Size,
-    down: &mut Option<(PointerId, cranpose_ui_graphics::Point)>,
+    down: &mut Option<(PointerId, Point)>,
     event: &PointerEvent,
     margin: f32,
 ) -> bool {
