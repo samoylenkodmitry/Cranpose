@@ -308,12 +308,12 @@ impl MemoryApplier {
 
     /// Returns the number of slots in the dense node table, both live and free.
     pub fn capacity(&self) -> usize {
-        self.state.slabs.slot_cursor_len()
+        self.state.live_count + self.state.slabs.free_slot_count()
     }
 
     /// Returns the number of free slots in the dense node table.
     pub fn tombstone_count(&self) -> usize {
-        self.capacity().saturating_sub(self.state.live_count)
+        self.state.slabs.free_slot_count()
     }
 
     /// Returns the number of freed table slots that new nodes can reuse.
@@ -338,7 +338,7 @@ impl MemoryApplier {
     pub fn trim_recycled_nodes(&mut self) {
         let state = &mut self.state;
         state.recycle_pools.rest(&mut state.slabs);
-        self.prune_stable_generations();
+        self.compact();
     }
 
     /// Returns the number of pooled recycled nodes of all types.
@@ -662,7 +662,12 @@ impl MemoryApplier {
         if let Some(slot) = self.state.stable_index.low_slot(id)
             && let Some(index) = slot.primary_index()
         {
-            return self.state.slabs.primary_ref().node_ref_result(index, id);
+            return self
+                .state
+                .slabs
+                .primary_ref()
+                .node_ref(index)
+                .ok_or(NodeError::Missing { id });
         }
         self.node_ref_slow(id)
     }
@@ -711,7 +716,9 @@ impl MemoryApplier {
                 .state
                 .slabs
                 .primary_ref()
-                .node_ref_with_generation(index, id, generation);
+                .node_ref(index)
+                .map(|node| (node, generation))
+                .ok_or(NodeError::Missing { id });
         }
         self.node_ref_with_generation_slow(id)
     }
