@@ -114,10 +114,11 @@ fn shared_paint(
     let style_hash = style.render_hash();
     let synthesized = layout.synthesized_style();
     let bold = synthesized.bold_size.map_or(0, f32::to_bits);
+    // No size is negative, so its sign has room for the italic.
+    let slant = u32::from(synthesized.italic) << 31;
     let mut key = FxHasher::default();
     key.write_u64(style_hash);
-    key.write_u64(u64::from(font_size.to_bits()) << 32 | u64::from(bold));
-    key.write_u8(u8::from(synthesized.italic) | u8::from(synthesized.bold_size.is_some()) << 1);
+    key.write_u64(u64::from(font_size.to_bits()) << 32 | u64::from(bold | slant));
     crate::thread_state::with(|state| {
         state.text_paints.borrow_mut().with(
             key.finish(),

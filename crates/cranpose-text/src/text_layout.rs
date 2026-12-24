@@ -41,6 +41,7 @@ pub struct TextLayout {
     // Kept beside the body, so the paint of a text that asks none does not
     // load the body.
     synthesizes: bool,
+    has_glyphs: bool,
     id: u32,
 }
 
@@ -450,6 +451,7 @@ impl TextLayout {
         body.set_ink_reach(ink_reach);
         body.set_synthesized(synthesized);
         self.synthesizes = synthesized != SynthesizedStyle::default();
+        self.has_glyphs = body.glyphs.len() > 0;
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
         body.glyph_reach = glyph_reach(body, ink_reach);
@@ -611,6 +613,12 @@ impl TextLayout {
     /// The typefaces the glyphs come from.
     pub fn typefaces(&self) -> &[Typeface] {
         self.body.faces()
+    }
+
+    /// Whether the text has a glyph to draw. An empty text has none.
+    #[inline]
+    pub fn has_glyphs(&self) -> bool {
+        self.has_glyphs
     }
 
     /// The bold and the italic the glyphs ask of faces that lack them, which
