@@ -187,7 +187,6 @@ impl TextDraw {
         snap_anchor: Option<SnapAnchor>,
         clip: Option<Rect>,
         layer: &GraphicsLayer,
-        scale: f32,
     ) -> Self {
         let string = Arc::clone(&node.render_text);
         let text_hash = string.render_hash();
@@ -220,7 +219,6 @@ impl TextDraw {
         let extra = if layer_paint == LayerPaint::NONE
             && paint.spread == InkSpread::default()
             && exact_color.is_none()
-            && scale.to_bits() == 1.0f32.to_bits()
             && snap_step.to_bits() == 1.0f32.to_bits()
         {
             None
@@ -229,7 +227,7 @@ impl TextDraw {
                 layer_paint,
                 spread: paint.spread,
                 exact_color,
-                scale,
+                scale: 1.0,
                 snap_step,
             }))
         };

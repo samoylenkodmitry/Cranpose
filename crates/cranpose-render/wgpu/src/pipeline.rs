@@ -2,14 +2,12 @@ use std::{ops::Range, sync::Arc};
 
 use cranpose_core::NodeId;
 #[cfg(test)]
-use cranpose_render_common::geometry::{expand_blurred_rect, union_rect};
-#[cfg(test)]
 use cranpose_render_common::primitive_emit::resolve_clip;
 use cranpose_render_common::{
     Brush,
     graph::TextPrimitiveNode,
     layer_paint::LayerPaint,
-    layer_transform::{apply_layer_to_rect, layer_uniform_scale},
+    layer_transform::corner_bounds,
     primitive_emit::{
         DrawPrimitiveSink, ImageDrawParams, ShapeDrawParams, TextDrawParams, emit_draw_primitive,
     },
@@ -26,16 +24,14 @@ use cranpose_ui_graphics::{
 
 use crate::{
     scene::{
-        ClipRounding, ContentContext, DrawnText, EffectLayer, ImageDraw, Placement, ShadowDraw,
-        ShadowOwner, SnapAnchor, TextDraw, TextDrawInit,
+        ClipRounding, ContentContext, DrawnText, ImageDraw, Placement, ShadowDraw, ShadowOwner,
+        SnapAnchor, TextDraw, TextDrawInit,
     },
     scenes::SceneBank,
 };
 
 mod shadows;
 mod style;
-#[cfg(test)]
-mod text_bounds;
 mod text_effect;
 use cranpose_render_common::{
     style_shared::resolve_layer_brush,
@@ -48,8 +44,6 @@ use cranpose_render_common::{
 use shadows::push_shadow_primitive;
 pub(crate) use shadows::{layer_casts_shadow, push_layer_shadow};
 use style::{apply_layer_to_brush, apply_layer_to_color};
-#[cfg(test)]
-pub(crate) use text_bounds::estimate_text_style_draw_bounds;
 use text_effect::{mask_style, push_text_effect};
 
 const GPU_TEXT_BRUSH_EFFECT_MAX_STOPS: usize = 16;
@@ -149,18 +143,10 @@ fn expand_text_effect_rect(text_rect: Rect, stroke_padding: f32) -> Rect {
 fn gpu_text_material_for_style(
     text_style: &TextStyle,
     (fallback_color, layer_paint): (Color, &LayerPaint),
-    text_scale: f32,
 ) -> GpuTextMaterial {
-    let scale = if text_scale.is_finite() && text_scale > 0.0 {
-        text_scale
-    } else {
-        1.0
-    };
     let draw_mode = match text_style.span_style.draw_style {
         Some(TextDrawStyle::Stroke { width }) if width.is_finite() && width > 0.0 => {
-            GpuTextDrawMode::Stroke {
-                width: width * scale,
-            }
+            GpuTextDrawMode::Stroke { width }
         }
         _ => GpuTextDrawMode::Fill,
     };
@@ -351,7 +337,6 @@ fn gpu_text_effect_for_style(
     text_style: &TextStyle,
     text_rect: Rect,
     fallback: (Color, &LayerPaint),
-    text_scale: f32,
 ) -> Option<(RenderEffect, Rect)> {
     let uses_non_solid_brush = matches!(
         text_style.span_style.brush,
@@ -369,7 +354,7 @@ fn gpu_text_effect_for_style(
         return None;
     }
 
-    let material = gpu_text_material_for_style(text_style, fallback, text_scale);
+    let material = gpu_text_material_for_style(text_style, fallback);
     build_gpu_text_effect(&material, text_rect)
 }
 
@@ -388,12 +373,9 @@ fn text_for_gpu_mask(text: impl Into<AnnotatedString>) -> AnnotatedString {
     })
 }
 
-// `text` with its span colors on eight bits and its span gradients in the
-// geometry of `content_layer`. The materials apply the layer's paint.
-fn text_with_layer_placed_span_paint(
-    text: &AnnotatedString,
-    content_layer: &GraphicsLayer,
-) -> AnnotatedString {
+// `text` with the colors of its spans on eight bits. The materials apply the
+// layer's paint.
+fn text_with_eight_bit_span_paint(text: &AnnotatedString) -> AnnotatedString {
     if text.span_styles().is_empty() {
         return text.clone();
     }
@@ -403,7 +385,7 @@ fn text_with_layer_placed_span_paint(
         span.brush = span
             .brush
             .take()
-            .map(|brush| style::apply_layer_geometry_to_brush(brush, content_layer));
+            .map(|brush| brush.map_colors(Color::srgb_8bit));
     })
 }
 
@@ -426,7 +408,6 @@ fn gpu_text_material_batches_for_text(
     text: &AnnotatedString,
     text_style: &TextStyle,
     fallback: (Color, &LayerPaint),
-    text_scale: f32,
 ) -> Vec<GpuTextMaterialBatch> {
     let mut batches: Vec<GpuTextMaterialBatch> = Vec::new();
     for window in text.span_boundaries().windows(2) {
@@ -445,7 +426,7 @@ fn gpu_text_material_batches_for_text(
         let mut range_style = text_style.clone();
         range_style.span_style =
             merged_span_style_for_range(text, &text_style.span_style, start, end);
-        let material = gpu_text_material_for_style(&range_style, fallback, text_scale);
+        let material = gpu_text_material_for_style(&range_style, fallback);
         if let Some(last_batch) = batches.last_mut()
             && last_batch.material == material
         {
@@ -487,79 +468,18 @@ fn text_for_gpu_mask_batch(
         .to_annotated_string()
 }
 
-trait TextStyleDrawSink {
-    fn current_z(&mut self) -> usize;
-
-    fn push_shape(
-        &mut self,
-        primitive: DrawPrimitive,
-        clip: Option<Rect>,
-        anchor: Option<SnapAnchor>,
-    );
-
-    fn push_text(&mut self, draw: TextDraw);
-
-    fn push_shadow_text(&mut self, draw: TextDraw, blur_radius: f32);
-
-    fn push_effect_layer(&mut self, layer: EffectLayer);
-}
-
-impl TextStyleDrawSink for SceneBank {
-    fn current_z(&mut self) -> usize {
-        self.next_z()
-    }
-
-    fn push_shape(
-        &mut self,
-        primitive: DrawPrimitive,
-        clip: Option<Rect>,
-        anchor: Option<SnapAnchor>,
-    ) {
-        self.push_loose(primitive, Placement::at(Point::default(), anchor, clip));
-    }
-
-    fn push_text(&mut self, draw: TextDraw) {
-        Self::push_text(self, draw);
-    }
-
-    fn push_shadow_text(&mut self, draw: TextDraw, blur_radius: f32) {
-        let clip = draw.clip();
-        self.push_shadow_draw(ShadowDraw {
-            owner: Some(ShadowOwner::Text(draw.node_id)),
-            shapes: None,
-            post_blur_cutouts: None,
-            texts: vec![draw],
-            blur_radius,
-            clip,
-            rounded_clip: None,
-            z_index: 0,
-        });
-    }
-
-    fn push_effect_layer(&mut self, layer: EffectLayer) {
-        Self::push_effect_layer(self, layer);
-    }
-}
-
-// `text_rect` is the text's box after the layer's transform.
-// `transformed_text_style` is its style in the layer's geometry, unpainted.
-fn push_span_gpu_text_material_draws<S: TextStyleDrawSink>(
-    sink: &mut S,
+// Pushes the spans of a text node in `style` over `text_rect`, a batch for
+// each material. False when one of them draws through no effect.
+fn push_span_gpu_text_material_draws(
+    scene: &mut SceneBank,
     node: &TextPrimitiveNode,
-    placement: &TextPlacement<'_>,
-    text_rect: Rect,
-    transformed_text_style: &TextStyle,
+    (text_rect, clip): (Rect, Option<Rect>),
+    style: &TextStyle,
     fallback: (Color, &LayerPaint),
 ) -> bool {
     let text = &AnnotatedString::from(Arc::clone(&node.render_text));
-    let text_scale = layer_uniform_scale(placement.layer);
-    let transformed_span_text = text_with_layer_placed_span_paint(text, placement.layer);
-    let material_batches = gpu_text_material_batches_for_text(
-        &transformed_span_text,
-        transformed_text_style,
-        fallback,
-        text_scale,
-    );
+    let material_batches =
+        gpu_text_material_batches_for_text(&text_with_eight_bit_span_paint(text), style, fallback);
     if material_batches.is_empty() {
         return false;
     }
@@ -572,13 +492,13 @@ fn push_span_gpu_text_material_draws<S: TextStyleDrawSink>(
         batch_effects.push((batch.visible_ranges, effect, effect_rect));
     }
 
-    let mask = mask_style(transformed_text_style, Color(1.0, 1.0, 1.0, 0.0));
+    let mask = mask_style(style, Color(1.0, 1.0, 1.0, 0.0));
     for (visible_ranges, effect, effect_rect) in batch_effects {
         let mask_text = text_for_gpu_mask_batch(text, &visible_ranges);
         push_text_effect(
-            sink,
+            scene,
             node,
-            (text_rect, text_scale, placement.clip),
+            (text_rect, clip),
             (&mask_text, mask.0.clone(), mask.1),
             (effect, effect_rect),
         );
@@ -587,17 +507,31 @@ fn push_span_gpu_text_material_draws<S: TextStyleDrawSink>(
     true
 }
 
+// The shadow of a text: its glyphs, blurred.
+fn push_shadow_text(scene: &mut SceneBank, draw: TextDraw, blur_radius: f32) {
+    let clip = draw.clip();
+    scene.push_shadow_draw(ShadowDraw {
+        owner: Some(ShadowOwner::Text(draw.node_id)),
+        shapes: None,
+        post_blur_cutouts: None,
+        texts: vec![draw],
+        blur_radius,
+        clip,
+        rounded_clip: None,
+        z_index: 0,
+    });
+}
+
 // Out of line: a text in one colour needs none of it.
 #[inline(never)]
-fn emit_text_style_draws<S: TextStyleDrawSink>(
-    sink: &mut S,
+fn emit_text_style_draws(
+    scene: &mut SceneBank,
     node: &TextPrimitiveNode,
     placement: TextPlacement<'_>,
 ) {
     let TextPlacement {
-        bounds: rect,
         text_rect,
-        layer: content_layer,
+        layer,
         clip: text_clip,
         snap_anchor,
     } = placement;
@@ -608,56 +542,53 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
         ..
     } = node;
     let (node_id, font_size) = (node.node_id(), node.font_size());
-    let text_scale = layer_uniform_scale(content_layer);
-    let transformed_text_rect = apply_layer_to_rect(text_rect, rect, content_layer);
     // A box or a line of the text, in layout pixels, filled with `brush`
     // where the node draws it.
     let filled = |part: Rect, brush: &Brush| DrawPrimitive::Rect {
-        rect: apply_layer_to_rect(
-            part.translate(text_rect.x, text_rect.y),
-            rect,
-            content_layer,
-        ),
-        brush: apply_layer_to_brush(brush.clone(), content_layer),
+        rect: corner_bounds(part.translate(text_rect.x, text_rect.y)),
+        brush: apply_layer_to_brush(brush.clone(), layer),
         stroke: None,
     };
     let styled: cranpose_render_common::text_glyphs::StyledTextRef<'_> =
         render_text.as_ref().into();
     visit_text_backgrounds(layout, styled, text_style, |part, brush| {
-        sink.push_shape(filled(part, brush), text_clip, snap_anchor);
+        scene.push_loose(
+            filled(part, brush),
+            Placement::at(Point::default(), snap_anchor, text_clip),
+        );
     });
 
     let text_color =
         resolve_text_color_without_gradient_fallback(text_style, Color(1.0, 1.0, 1.0, 1.0));
-    let transformed_text_style =
+    let unshadowed_style =
         if text_style.span_style.shadow.is_none() && text_style.span_style.brush.is_none() {
             text_style.clone()
         } else {
-            let mut transformed = TextStyle::clone(text_style);
-            transformed.span_style.shadow = None;
-            transformed.span_style.brush = text_style
+            let mut style = TextStyle::clone(text_style);
+            style.span_style.shadow = None;
+            style.span_style.brush = style
                 .span_style
                 .brush
-                .clone()
-                .map(|brush| style::apply_layer_geometry_to_brush(brush, content_layer));
-            SharedTextStyle::new(transformed)
+                .map(|brush| brush.map_colors(Color::srgb_8bit));
+            SharedTextStyle::new(style)
         };
 
     if let Some(shadow) = text_style.span_style.shadow {
         let shadow_rect = text_rect.translate(shadow.offset.x, shadow.offset.y);
         // The shadow draws the glyphs in its own color, whatever the spans
         // paint them in, and blurs them.
-        let shadow_color = apply_layer_to_color(shadow.color, content_layer);
-        let mut shadow_text_style = TextStyle::clone(&transformed_text_style);
+        let shadow_color = apply_layer_to_color(shadow.color, layer);
+        let mut shadow_text_style = TextStyle::clone(&unshadowed_style);
         shadow_text_style.span_style.brush = None;
         shadow_text_style.span_style.alpha = None;
         shadow_text_style.span_style.color = Some(shadow_color);
-        let blur_radius = shadow.blur_radius.max(0.0) * text_scale;
+        let blur_radius = shadow.blur_radius.max(0.0);
         let shadow_text = Arc::clone(text_for_gpu_mask(Arc::clone(render_text)).render_string());
-        sink.push_shadow_text(
+        push_shadow_text(
+            scene,
             TextDraw::new(TextDrawInit {
                 node_id,
-                rect: apply_layer_to_rect(shadow_rect, rect, content_layer),
+                rect: corner_bounds(shadow_rect),
                 snap_anchor: None,
                 text: DrawnText::of_laid_out(shadow_text, &shadow_text_style, layout),
                 layout: layout.clone(),
@@ -665,7 +596,7 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
                 layer_paint: LayerPaint::NONE,
                 text_style: SharedTextStyle::new(shadow_text_style),
                 font_size,
-                scale: text_scale,
+                scale: 1.0,
                 clip: text_clip,
             }),
             blur_radius,
@@ -673,48 +604,52 @@ fn emit_text_style_draws<S: TextStyleDrawSink>(
     }
 
     emit_text_glyph_draws(
-        sink,
+        scene,
         node,
-        &placement,
-        (
-            transformed_text_rect,
-            &transformed_text_style,
-            (text_color.srgb_8bit(), &LayerPaint::of(content_layer)),
-        ),
+        (corner_bounds(text_rect), text_clip),
+        &unshadowed_style,
+        (text_color.srgb_8bit(), &LayerPaint::of(layer)),
     );
 
     visit_text_lines(layout, styled, text_style, text_color, |part, brush| {
-        sink.push_shape(filled(part, brush), text_clip, snap_anchor);
+        scene.push_loose(
+            filled(part, brush),
+            Placement::at(Point::default(), snap_anchor, text_clip),
+        );
     });
 }
 
 // Pushes the glyphs of a text node in `style` over `text_rect`, all under the
 // layer's paint: through a GPU effect for a gradient, in batches by material
 // for spans that paint their own way, or as one text draw.
-fn emit_text_glyph_draws<S: TextStyleDrawSink>(
-    sink: &mut S,
+fn emit_text_glyph_draws(
+    scene: &mut SceneBank,
     node: &TextPrimitiveNode,
-    placement: &TextPlacement<'_>,
-    (text_rect, style, fallback): (Rect, &SharedTextStyle, (Color, &LayerPaint)),
+    (text_rect, text_clip): (Rect, Option<Rect>),
+    style: &SharedTextStyle,
+    fallback: (Color, &LayerPaint),
 ) {
-    let text_clip = placement.clip;
-    let text_scale = layer_uniform_scale(placement.layer);
     // The spans are read from the render string, whose header the draw
     // touches anyway: a text without spans never loads `text`.
     let spans = node.render_text.span_styles();
     let has_span_foreground_overrides = spans_override_foreground(spans);
     if has_span_foreground_overrides
-        && push_span_gpu_text_material_draws(sink, node, placement, text_rect, style, fallback)
+        && push_span_gpu_text_material_draws(scene, node, (text_rect, text_clip), style, fallback)
     {
         return;
     }
 
     if !has_span_foreground_overrides
-        && let Some((effect, effect_rect)) =
-            gpu_text_effect_for_style(style, text_rect, fallback, text_scale)
+        && let Some((effect, effect_rect)) = gpu_text_effect_for_style(style, text_rect, fallback)
     {
         if spans_override_foreground_color(spans)
-            && push_span_gpu_text_material_draws(sink, node, placement, text_rect, style, fallback)
+            && push_span_gpu_text_material_draws(
+                scene,
+                node,
+                (text_rect, text_clip),
+                style,
+                fallback,
+            )
         {
             return;
         }
@@ -722,16 +657,16 @@ fn emit_text_glyph_draws<S: TextStyleDrawSink>(
         let (mask, color) = mask_style(style, Color::WHITE);
         let mask_text = text_for_gpu_mask(Arc::clone(&node.render_text));
         push_text_effect(
-            sink,
+            scene,
             node,
-            (text_rect, text_scale, text_clip),
+            (text_rect, text_clip),
             (&mask_text, mask, color),
             (effect, effect_rect),
         );
         return;
     }
 
-    sink.push_text(TextDraw::new(TextDrawInit {
+    scene.push_text(TextDraw::new(TextDrawInit {
         node_id: node.node_id(),
         rect: text_rect,
         snap_anchor: None,
@@ -741,16 +676,15 @@ fn emit_text_glyph_draws<S: TextStyleDrawSink>(
         layer_paint: fallback.1.clone(),
         text_style: style.clone(),
         font_size: node.font_size(),
-        scale: text_scale,
+        scale: 1.0,
         clip: text_clip,
     }));
 }
 
-// Where a text node draws: the bounds and transform of its layer, its box
-// before the transform, its clip and the anchor its draws snap with.
+// Where a text node draws: its box, the layer whose alpha and color filter it
+// takes, its clip and the anchor its draws snap with.
 #[derive(Clone, Copy)]
 pub(crate) struct TextPlacement<'a> {
-    pub(crate) bounds: Rect,
     pub(crate) text_rect: Rect,
     pub(crate) layer: &'a GraphicsLayer,
     pub(crate) clip: Option<Rect>,
@@ -767,11 +701,10 @@ pub(crate) fn push_text_style_draws(
         scene.push_text(TextDraw::plain_srgb8(
             node,
             paint,
-            apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
+            corner_bounds(placement.text_rect),
             placement.snap_anchor,
             placement.clip,
             placement.layer,
-            layer_uniform_scale(placement.layer),
         ));
         return;
     }
