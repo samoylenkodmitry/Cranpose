@@ -112,6 +112,7 @@ mod text_field_handler;
 mod text_field_input;
 mod text_field_lines;
 mod text_field_modifier_node;
+mod text_field_pan;
 mod text_field_presentation;
 pub mod text_input_session;
 pub mod text_layout_result;
@@ -337,7 +338,8 @@ pub use text::{
     measure_text_with_options, prepare_text_layout, set_text_fonts,
 };
 pub use text_field_focus::{ImeEditorState, has_focused_field};
-pub use text_field_modifier_node::{TextFieldElement, TextFieldModifierNode, TextPanResolver};
+pub use text_field_modifier_node::{TextFieldElement, TextFieldModifierNode};
+pub use text_field_pan::TextPanResolver;
 pub use text_input_session::PlatformTextInputHandler;
 pub use text_modifier_node::{TextModifierElement, TextModifierNode};
 pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors};

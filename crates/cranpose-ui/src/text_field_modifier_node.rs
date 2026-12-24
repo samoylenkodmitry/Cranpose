@@ -19,6 +19,7 @@ use crate::{
     finger_taps::FingerTaps,
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
     text_field_lines::FieldLines,
+    text_field_pan::{CURSOR_WIDTH, TextPanResolver, text_pan},
     text_field_presentation::{PresentationCache, TextFieldLayoutHandle},
 };
 
@@ -31,28 +32,6 @@ const DEFAULT_LINE_HEIGHT: f32 = 20.0;
 /// What Compose's `textFieldMinSize` lays out to find a field's smallest
 /// box: one line of ten 'H's.
 const MIN_SIZE_TEXT: &str = "HHHHHHHHHH";
-
-const CURSOR_WIDTH: f32 = 2.0;
-
-pub(crate) fn compute_horizontal_scroll_offset(
-    current_offset: f32,
-    cursor_x: f32,
-    text_width: f32,
-    viewport_width: f32,
-) -> f32 {
-    if viewport_width <= 0.0 {
-        return 0.0;
-    }
-    let max_offset = (text_width + CURSOR_WIDTH - viewport_width).max(0.0);
-    let mut offset = current_offset.clamp(0.0, max_offset);
-    let visible_end = offset + viewport_width - CURSOR_WIDTH;
-    if cursor_x > visible_end {
-        offset = cursor_x - viewport_width + CURSOR_WIDTH;
-    } else if cursor_x < offset {
-        offset = cursor_x;
-    }
-    offset.clamp(0.0, max_offset)
-}
 
 pub(crate) fn intersect_rect(
     rect: cranpose_ui_graphics::Rect,
@@ -69,10 +48,6 @@ pub(crate) fn intersect_rect(
         height: y1 - y0,
     })
 }
-
-/// Resolver that recomputes (and stores) the horizontal pan offset for a
-/// text field given the current content viewport width in px.
-pub type TextPanResolver = Rc<dyn Fn(f32) -> f32>;
 
 /// The text offset under a point of the field's content: the hit on the
 /// shown text, mapped back to the text.
@@ -295,8 +270,6 @@ impl PartialEq for TextFieldRefs {
     }
 }
 
-use crate::text::TextStyle;
-
 /// The modifier node behind an editable text field. It measures and draws the text, the cursor and
 /// the selection, and handles pointer input.
 pub struct TextFieldModifierNode {
@@ -352,8 +325,7 @@ impl TextFieldModifierNode {
         let line_limits = TextFieldLineLimits::default();
         let cached_handler =
             Self::create_handler(state, refs.clone(), line_limits, style.clone(), 0);
-        let cached_pan_resolver =
-            Self::create_pan_resolver(state, refs.clone(), line_limits, style.clone());
+        let cached_pan_resolver = text_pan(state, refs.clone(), line_limits, style.clone());
 
         Self {
             state,
@@ -397,7 +369,7 @@ impl TextFieldModifierNode {
             self.style.clone(),
             self.modal_depth,
         );
-        self.cached_pan_resolver = Self::create_pan_resolver(
+        self.cached_pan_resolver = text_pan(
             self.state,
             self.refs.clone(),
             self.line_limits,
@@ -409,36 +381,6 @@ impl TextFieldModifierNode {
     pub fn with_handle_controller(mut self, controller: TextFieldHandleController) -> Self {
         self.handle_controller = Some(controller);
         self
-    }
-
-    fn create_pan_resolver(
-        state: TextFieldState,
-        refs: TextFieldRefs,
-        line_limits: TextFieldLineLimits,
-        style: TextStyle,
-    ) -> TextPanResolver {
-        Rc::new(move |viewport_width: f32| {
-            if !line_limits.is_single_line() {
-                refs.scroll_offset.set(0.0);
-                return 0.0;
-            }
-            let presentation = refs.presentation.get(state);
-            let pos = presentation.to_shown(state.selection().start);
-            let text_width = crate::text::measure_text(&presentation.shown, &style).width;
-            let cursor_x = crate::text::measure_text(
-                &crate::text::AnnotatedString::from(&presentation.text()[..pos]),
-                &style,
-            )
-            .width;
-            let offset = compute_horizontal_scroll_offset(
-                refs.scroll_offset.get(),
-                cursor_x,
-                text_width,
-                viewport_width,
-            );
-            refs.scroll_offset.set(offset);
-            offset
-        })
     }
 
     /// Returns the pan resolver for single-line fields, `None` for multi-line.
