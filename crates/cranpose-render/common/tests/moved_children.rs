@@ -3,14 +3,17 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::MutableState;
+use cranpose_core::{MutableState, NodeId};
+use cranpose_render_common::NodeUpdate;
 use cranpose_ui::{
     Box, BoxSpec, Color, Column, ColumnSpec, Modifier, ScrollState, Size, Spacer, Text, TextStyle,
     run_test_composition,
 };
 use cranpose_ui_graphics::GraphicsLayer;
 
-use crate::scene_probe::{fresh_graph, initial_graph, painted_text, picture, update_scene};
+use crate::scene_probe::{
+    fresh_graph, initial_graph, painted_text, picture, update_scene_in_order,
+};
 
 const VIEWPORT: Size = Size::new(240.0, 160.0);
 const ABOVE: f32 = 200.0;
@@ -148,6 +151,16 @@ fn frames() -> Vec<Frame> {
 
 #[test]
 fn children_that_move_and_leave_in_one_frame_draw_in_the_order_of_a_fresh_scene() {
+    draw_as_a_fresh_scene(|_| {});
+}
+
+#[test]
+fn the_picture_does_not_follow_the_order_of_the_updates() {
+    draw_as_a_fresh_scene(|updates| updates.reverse());
+}
+
+// Draws every frame with its updates in the order that `arrange` gives them.
+fn draw_as_a_fresh_scene(arrange: fn(&mut [(NodeId, NodeUpdate)])) {
     let states: Rc<Cell<Option<States>>> = Rc::new(Cell::new(None));
     let slot = Rc::clone(&states);
     let mut composition = run_test_composition(move || {
@@ -182,7 +195,7 @@ fn children_that_move_and_leave_in_one_frame_draw_in_the_order_of_a_fresh_scene(
         states.above.set(frame.above);
         states.turn.set(frame.turn);
         states.rows.set(frame.rows.clone());
-        update_scene(&mut composition, root, VIEWPORT, &mut graph);
+        update_scene_in_order(&mut composition, root, VIEWPORT, &mut graph, arrange);
         assert_eq!(
             picture(&graph),
             picture(&fresh_graph(&mut composition, root)),
