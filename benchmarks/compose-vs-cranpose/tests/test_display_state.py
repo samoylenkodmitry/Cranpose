@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import json
 import sys
@@ -139,10 +140,25 @@ class DisplayLegTest(unittest.TestCase):
 
 class DisplayRunTest(unittest.TestCase):
     """`main` on a run a stand-in for `run` returns, with the display the
-    stand-in for `observe_display` reports at its start and at its end."""
+    stand-in for `observe_display` reports at its start and at its end. The
+    stand-in for `FrameCount.app` notes when its cover opens and closes."""
 
     def main(self, observations):
-        ran = []
+        ran, self.seen = [], []
+
+        @contextlib.contextmanager
+        def covered_display():
+            self.seen.append('covered')
+            try:
+                yield
+            finally:
+                self.seen.append('uncovered')
+
+        def observe_display(_stage, label):
+            self.seen.append(label)
+            return next(shown)
+
+        shown = iter(observations)
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / 'out'
             arguments = ['desktop.py', '--no-host-lock', '--output', str(output), '--apps', 'fyne', '--tier', '16']
@@ -150,7 +166,8 @@ class DisplayRunTest(unittest.TestCase):
             with patch.object(sys, 'argv', arguments), patch.object(desktop, 'current_framecount'), \
                     patch.object(desktop, 'serve_page', return_value='page'), \
                     patch.object(desktop, 'run', lambda *args: ran.append(args) or report), \
-                    patch.object(desktop, 'observe_display', side_effect=observations):
+                    patch.object(desktop, 'covered_display', covered_display), \
+                    patch.object(desktop, 'observe_display', observe_display):
                 try:
                     desktop.main()
                     exit_message = None
@@ -167,12 +184,14 @@ class DisplayRunTest(unittest.TestCase):
         self.assertIsNone(exit_message)
         self.assertEqual((written['display']['start']['ambient_fps'], written['display']['end']['ambient_fps']),
                          (1.6, 2.3))
+        self.assertEqual(self.seen, ['covered', 'start', 'end', 'uncovered'])
 
     def test_a_display_that_something_moves_on_is_refused_before_the_first_leg(self):
         ran, written, exit_message = self.main([(state(), ['something moves on the display: 60 times a second'])])
         self.assertEqual(ran, [], 'nothing is measured')
         self.assertIsNone(written)
         self.assertIn('something moves on the display', exit_message)
+        self.assertEqual(self.seen, ['covered', 'start', 'uncovered'])
 
     def test_a_display_that_something_moved_on_by_the_end_is_kept_in_a_report_that_is_not_published(self):
         ran, written, exit_message = self.main([(state(), []), (state(), ['something moves on the display'])])
