@@ -252,7 +252,8 @@ fn click_wall_tab(robot: &Robot, label: &str) {
     if let Err(err) = robot.click(x + width * 0.5, y + height * 0.5) {
         robot_exit::fail(robot, &format!("click the wall's tab {label:?}: {err}"));
     }
-    robot_shot::settle(robot, 500);
+    // The room behind the tab moves, so the app does not go idle.
+    robot_shot::wait_in_frames(robot, Duration::from_millis(500), FRAME);
 }
 
 /// Steps the eye into the room behind the east wall with that room's own
