@@ -15,6 +15,8 @@ cat > "$work_dir/budget.txt" <<'BUDGET'
 wall-t20 malloc 2.00 0.00
 wall-t20 copied 31556 10
 wall-t20-start group:node 4.00 0.02
+wall-t20-start held 630 0
+wall-t20-start held:node 264 0
 dashboard malloc 33.90 0.50
 wall-t20 live 0.00 0.00
 feed live 8.83 0.00
@@ -47,6 +49,8 @@ expect() {
 at_budget="wall-t20 malloc 2.00
 wall-t20 copied 31556
 wall-t20-start group:node 4.00
+wall-t20-start held 629.62
+wall-t20-start held:node 264.31
 dashboard malloc 33.90
 wall-t20 live 0.00
 feed live 8.83"
@@ -59,6 +63,10 @@ expect "copied bytes inside 2% past the spread pass" 0 "wall-t20 .* ok" "${at_bu
 expect "copied bytes past 2% beyond the spread fail" 1 "wall-t20 .* ROSE copied" "${at_budget/31556/32198}"
 expect "a group that rises fails" 1 "wall-t20-start .* ROSE group:node" "${at_budget/4.00/4.10}"
 expect "the start row prints its groups with their targets" 0 "node 4.00 \[1\]" "$at_budget"
+expect "a byte more that a node keeps fails" 1 "wall-t20-start .* ROSE held$" "${at_budget/629.62/630.62}"
+expect "a byte more of one group fails" 1 "wall-t20-start .* ROSE held:node" "${at_budget/264.31/265.31}"
+expect "the start row prints the bytes that a node keeps" 0 \
+    "holds 630 bytes a node at its end: node 264" "$at_budget"
 expect "a fall passes and names the value" 0 "wall-t20 .* fell malloc" \
     "${at_budget/2.00/1.00}"
 # The feed's scene changes in its window, so its live count follows the
@@ -346,7 +354,7 @@ output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazy dashboard" --ab-tars 
 check "--rows builds the binaries of its rows alone" 0 "^c framebuffer_frame c movable_content$" \
     "$(xargs < "$ab_log")" "$actual"
 check "--rows names the rows that it leaves out" 0 \
-    "^left out by --rows: wall-t20 .* charts movable-heavy .* scene-lower-fresh falling_rings$" "$output" "$actual"
+    "^left out by --rows: wall-t20 .* charts movable-heavy .* scene-lower-fresh falling_rings plain_fills$" "$output" "$actual"
 actual=0
 output=$(ab --dir "$work_dir/ab-rows" --rows "movable-lazi" --ab-tars - "$work_dir/c.tar" cafe) || actual=$?
 check "--rows refuses a row that does not exist" 2 "no row movable-lazi" "$output" "$actual"
