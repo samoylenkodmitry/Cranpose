@@ -212,13 +212,13 @@ fn AllEffects() {
     });
 }
 
-// A screen that loads: the bars come some frames after the switches, and a row
-// under them is gone before its programs are built.
+// A screen that loads from `first` on: the bars come some frames after the
+// switches, and a row under them is gone before its programs are built.
 #[composable]
-fn LoadingScreen() {
-    let step = rememberMutableStateOf(|| 0);
+fn LoadingScreen(first: i32) {
+    let step = rememberMutableStateOf(move || first);
     LaunchedEffect((), async move |scope| {
-        for next in 1..=LAST_LOADING_STEP {
+        for next in first + 1..=LAST_LOADING_STEP {
             scope.with_frame_nanos(|_| {}).await;
             step.set(next);
         }
@@ -234,6 +234,7 @@ fn LoadingScreen() {
 }
 
 // A glass alone. A click on it folds its edge and opens another screen under it.
+// That one stands there whole from the first frame on when `opened`.
 #[composable]
 fn GlassFirst(opened: bool) {
     let clicked = rememberMutableStateOf(|| opened);
@@ -247,7 +248,7 @@ fn GlassFirst(opened: bool) {
             let place = place.clickable(move |_| clicked.set(true));
             GlassSurface(place, glass, || {});
             if clicked.get() {
-                LoadingScreen();
+                LoadingScreen(if opened { LAST_LOADING_STEP } else { 0 });
             }
         });
     });
