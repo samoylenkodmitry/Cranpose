@@ -23,6 +23,7 @@ mod memory_applier_slab;
 mod movable_lifetime;
 mod nested_context;
 mod node_marks;
+mod node_slab_invariants;
 mod node_sources;
 mod ordered_nodes;
 #[path = "support/ordered_parent.rs"]
@@ -53,5 +54,6 @@ mod task_wakes;
 #[path = "support/tracked_parent.rs"]
 mod tracked_parent;
 mod typed_reads;
+mod update_during_apply;
 mod value_slot_handle_ui;
 mod worker_jobs;

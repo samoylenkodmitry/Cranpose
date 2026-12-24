@@ -390,7 +390,8 @@ impl FrameStatsSnapshot {
     /// left out, and none drew a placeholder, fallback triangles, a general
     /// pipeline, a glass's last one or the instant pipeline while its own
     /// compiled. No part of the frame kept such a stand-in from an earlier
-    /// frame either.
+    /// frame either, but for one that a general shape pipeline drew: its
+    /// pixels are final, so the specialized pipeline may still compile.
     pub fn pipelines_settled(&self) -> bool {
         self.shape_pipeline_fallback_draws == 0
             && self.shader_pipeline_fallback_draws == 0

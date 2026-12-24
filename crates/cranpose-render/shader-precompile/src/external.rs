@@ -2,12 +2,14 @@
 
 use std::{borrow::Cow, fs, path::Path};
 
-use cranpose_ui_graphics::{PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload};
+use cranpose_ui_graphics::{
+    PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload, PrecompiledWords,
+};
 
 use crate::{
     CompiledBundle, CompiledStageKind, ModulePrecompileReport, PrecompileReport, PrecompileTarget,
     analyze::{AnalyzedShader, fnv1a_bytes},
-    bundle_emit::{GeneratedBundle, PrecompiledExpr, generated_entry},
+    bundle_emit::{GeneratedBundle, PrecompiledExpr, generated_entry, plain_words},
     compiled_bundle_from_variants, module_emit,
 };
 
@@ -107,7 +109,7 @@ pub(crate) fn compile_in_memory(
                 vertex_entry: Cow::Owned(vertex_entry),
                 fragment_entry: Cow::Owned(fragment_entry),
                 metallib: None,
-                spirv: Some(Cow::Owned(bytes)),
+                spirv: Some(PrecompiledWords::Plain(Cow::Owned(bytes))),
                 wgsl: None,
                 library_hash,
                 metal_binary_archive: false,
@@ -168,7 +170,7 @@ pub(crate) fn build_into(
                     "const {const_name}: &[u8] = include_bytes!({:?});\n",
                     artifact.to_string_lossy()
                 ));
-                let spirv_expr = format!("Some(std::borrow::Cow::Borrowed({const_name}))");
+                let spirv_expr = format!("Some({})", plain_words(&const_name));
                 generated.entries.push(generated_entry(
                     shader,
                     &PrecompiledExpr {
@@ -314,7 +316,9 @@ fn stage_from_external_output(
             Ok(PrecompiledStage {
                 compiled_entry: Cow::Owned(compiled_entry),
                 library_hash,
-                payload: PrecompiledStagePayload::BinaryWords(Cow::Owned(bytes)),
+                payload: PrecompiledStagePayload::BinaryWords(PrecompiledWords::Plain(Cow::Owned(
+                    bytes,
+                ))),
             })
         }
         ExternalStageOutput::FoldedWgsl {

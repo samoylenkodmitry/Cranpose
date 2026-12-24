@@ -1,7 +1,10 @@
 use std::any::TypeId;
 
-use super::{MemoryApplier, typed_ops::NodeVirtuality};
-use crate::{Applier, Node, NodeError, NodeId, RecycleOrigin, RecycledNode, RecycledNodeInsertion};
+use super::{HighIdSlot, MemoryApplier, typed_ops::NodeVirtuality};
+use crate::{
+    Applier, Node, NodeError, NodeId, RecycleOrigin, RecycledNode, RecycledNodeInsertion,
+    collections::map::HashMap, stable_index::StableIndex,
+};
 
 impl Applier for MemoryApplier {
     #[inline]
@@ -16,8 +19,7 @@ impl Applier for MemoryApplier {
     }
 
     fn create(&mut self, node: Box<dyn Node>) -> NodeId {
-        let stable_id = self.state.next_stable_id;
-        self.state.next_stable_id = self.state.next_stable_id.next();
+        let stable_id = self.state.alloc_fresh_stable_id();
         if stable_id >= Self::HIGH_ID_THRESHOLD {
             self.insert_high_id_node(stable_id, node, RecycleOrigin::Cold);
             return stable_id;
@@ -117,12 +119,16 @@ impl Applier for MemoryApplier {
         stable_id: NodeId,
         node: Box<dyn Node>,
     ) -> RecycledNodeInsertion {
-        if self.contains_node_id(stable_id) {
+        if self.is_reserved_node_id(stable_id) {
             let id = self.create(node);
             return RecycledNodeInsertion::fresh(
                 id,
                 Some(NodeError::AlreadyExists { id: stable_id }),
             );
+        }
+        if !self.can_reuse_preferred_id(stable_id) {
+            let id = self.create(node);
+            return RecycledNodeInsertion::fresh(id, None);
         }
 
         self.insert_available_with_id(stable_id, node);
@@ -141,6 +147,10 @@ impl Applier for MemoryApplier {
             return;
         }
         if tombstone_count >= live_count {
+            if self.state.active_dense_loans > 0 {
+                self.prune_stable_generations();
+                return;
+            }
             let state = &mut self.state;
             state
                 .slabs
@@ -180,8 +190,17 @@ impl Applier for MemoryApplier {
 
     fn clear_recycled_nodes(&mut self) {
         let state = &mut self.state;
+        let next_stable_id = &mut state.next_stable_id;
+        let stable_index = &mut state.stable_index;
+        let high_ids = &mut state.high_ids;
+        let slabs = &mut state.slabs;
+        let mut alloc_warm_id = || {
+            let stable_id = alloc_fresh_stable_id_parts(next_stable_id, high_ids);
+            reserve_retired_generation_parts(stable_id, stable_index, high_ids);
+            stable_id
+        };
         for pool in state.recycle_pools.values_mut() {
-            pool.end_pass(&mut state.next_stable_id, &mut state.slabs);
+            pool.end_pass(&mut alloc_warm_id, slabs);
         }
         self.prune_stable_generations();
         self.compact();
@@ -203,5 +222,47 @@ impl MemoryApplier {
             .high_ids
             .get_mut(&id)
             .and_then(|slot| slot.node.as_deref_mut())
+    }
+}
+
+#[inline]
+pub(super) fn alloc_fresh_stable_id_parts(
+    next_stable_id: &mut NodeId,
+    high_ids: &HashMap<NodeId, HighIdSlot>,
+) -> NodeId {
+    let stable_id = *next_stable_id;
+    if stable_id < MemoryApplier::HIGH_ID_THRESHOLD {
+        *next_stable_id = stable_id.next();
+        return stable_id;
+    }
+    alloc_fresh_high_id_parts(next_stable_id, high_ids)
+}
+
+#[cold]
+#[inline(never)]
+fn alloc_fresh_high_id_parts(
+    next_stable_id: &mut NodeId,
+    high_ids: &HashMap<NodeId, HighIdSlot>,
+) -> NodeId {
+    let mut candidate = *next_stable_id;
+    while high_ids.contains_key(&candidate) {
+        candidate = candidate.next();
+    }
+    *next_stable_id = candidate.next();
+    candidate
+}
+
+pub(super) fn reserve_retired_generation_parts(
+    stable_id: NodeId,
+    stable_index: &mut StableIndex,
+    high_ids: &mut HashMap<NodeId, HighIdSlot>,
+) {
+    if stable_id < MemoryApplier::HIGH_ID_THRESHOLD {
+        stable_index.reserve_retired_generation(stable_id);
+        return;
+    }
+    let slot = high_ids.entry(stable_id).or_default();
+    if slot.generation == 0 {
+        slot.generation = 1;
     }
 }
