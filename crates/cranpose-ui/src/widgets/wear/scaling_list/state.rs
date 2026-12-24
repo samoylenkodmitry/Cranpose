@@ -34,17 +34,17 @@ pub struct WearScalingListState {
 }
 
 pub(super) struct WearScalingListInner {
-    pub(super) layout: Rc<RefCell<WearScalingLayoutInfo>>,
-    pub(super) items: Rc<RefCell<Vec<WearScalingItemInfo>>>,
-    pub(super) heights: Rc<RefCell<ItemHeights>>,
-    pub(super) indicator: Rc<RefCell<IndicatorState>>,
+    pub(super) layout: RefCell<WearScalingLayoutInfo>,
+    pub(super) items: RefCell<Vec<WearScalingItemInfo>>,
+    pub(super) heights: RefCell<ItemHeights>,
+    pub(super) indicator: RefCell<IndicatorState>,
     scroll_animation: RefCell<Option<FrameCallbackRegistration>>,
     // The fling of a swipe that moves the list now and how to stop it.
     fling: RefCell<RunningScroll>,
-    pub(super) held_scroll: Rc<HeldScroll>,
+    pub(super) held_scroll: HeldScroll,
     pub(super) summary: MutableState<WearScalingListSummary>,
     // Who read the layout, the items, the heights or the indicator.
-    pub(super) readers: Rc<LayoutReaders>,
+    pub(super) readers: LayoutReaders,
 }
 
 /// The observable part of a scaling list's layout.
@@ -456,18 +456,18 @@ pub fn rememberWearScalingListState(initial: CentreAnchor) -> WearScalingListSta
             .expect("rememberWearScalingListState requires an active runtime");
         RuntimeCell::with_runtime(
             WearScalingListInner {
-                layout: Rc::new(RefCell::new(WearScalingLayoutInfo::default())),
-                items: Rc::new(RefCell::new(Vec::new())),
-                heights: Rc::new(RefCell::new(ItemHeights::default())),
-                indicator: Rc::new(RefCell::new(IndicatorState::default())),
+                layout: RefCell::default(),
+                items: RefCell::default(),
+                heights: RefCell::default(),
+                indicator: RefCell::default(),
                 scroll_animation: RefCell::new(None),
                 fling: RefCell::new(RunningScroll::default()),
-                held_scroll: Rc::new(HeldScroll::default()),
+                held_scroll: HeldScroll::default(),
                 summary: MutableState::with_runtime(
                     WearScalingListSummary::default(),
                     runtime.clone(),
                 ),
-                readers: Rc::new(LayoutReaders::new()),
+                readers: LayoutReaders::new(),
             },
             runtime,
         )
