@@ -193,7 +193,15 @@ pub(crate) fn find_ink_past_lines(
         && let Some(single) = body.lines.single()
         && let Some(face) = body.first_face()
     {
-        return single_line_band_past(face, single.size, single.baseline, body.height, lines);
+        let scale = single.size / f32::from(face.units_per_em());
+        return run_band_past(
+            face.glyph_inks(),
+            scale,
+            (single.baseline, body.height),
+            lines,
+            false,
+        )
+        .1;
     }
     let mut past = PastInk {
         lines,
@@ -211,33 +219,36 @@ pub(crate) fn find_ink_past_lines(
     past.ink
 }
 
-#[inline]
-fn single_line_band_past(
-    face: &Typeface,
-    size: f32,
-    baseline: f32,
-    body_height: f32,
+// Whether `height` cuts `inks`'s ascent/descent around `baseline`, and the
+// ASCII ink band across `(left, right)` when `short`, `!moved`, and the band
+// reaches past `0..height`.
+fn run_band_past(
+    inks: &GlyphInks,
+    scale: f32,
+    (baseline, height): (f32, f32),
     (left, right): (f32, f32),
-) -> Option<Rect> {
-    let inks = face.glyph_inks();
-    let scale = size / f32::from(face.units_per_em());
+    moved: bool,
+) -> (bool, Option<Rect>) {
     let cuts = |(top, bottom): (f32, f32)| {
-        baseline - top * scale < 0.0 || baseline - bottom * scale > body_height
+        baseline - top * scale < 0.0 || baseline - bottom * scale > height
     };
-    if cuts((inks.ascent, inks.descent)) && cuts(inks.band) {
+    let short = cuts((inks.ascent, inks.descent));
+    let band = if short && !moved && cuts(inks.band) {
+        // The glyphs inside the band ink within it, across the visible text:
+        // a box, as tracing each would cost more.
         let (top, bottom) = inks.band;
         let y = baseline - top * scale;
-        let height = (top - bottom) * scale;
-        if y < 0.0 || y + height > body_height {
-            return Some(Rect {
-                x: left,
-                y,
-                width: right - left,
-                height,
-            });
-        }
-    }
-    None
+        let band_height = (top - bottom) * scale;
+        (y < 0.0 || y + band_height > height).then_some(Rect {
+            x: left,
+            y,
+            width: right - left,
+            height: band_height,
+        })
+    } else {
+        None
+    };
+    (short, band)
 }
 
 // The ink the glyphs of a layout put past the visible text of its lines,
@@ -271,23 +282,10 @@ impl PastInk {
         let inks = face.glyph_inks();
         let scale = run.size / f32::from(face.units_per_em());
         let baseline = line.baseline - run.baseline_shift;
-        // Whether the box cuts the lines from `top` down to `bottom`.
-        let cuts = |(top, bottom): (f32, f32)| {
-            baseline - top * scale < 0.0 || baseline - bottom * scale > body.height
-        };
-        let short = cuts((inks.ascent, inks.descent));
         let moved = moves_glyphs(body, run);
-        if short && !moved && cuts(inks.band) {
-            // The glyphs inside the band ink within it, across the visible
-            // text: a box, as tracing each would cost more.
-            let (top, bottom) = inks.band;
-            let (left, right) = self.lines;
-            self.add(Rect {
-                x: left,
-                y: baseline - top * scale,
-                width: right - left,
-                height: (top - bottom) * scale,
-            });
+        let (short, band) = run_band_past(inks, scale, (baseline, body.height), self.lines, moved);
+        if let Some(band) = band {
+            self.add(band);
         }
         let traced = |state: u8| moved || state == OUT || (short && state == LOOSE);
         if moved

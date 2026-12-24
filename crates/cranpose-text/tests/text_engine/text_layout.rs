@@ -776,56 +776,117 @@ fn short_and_long_glyph_runs_preserve_glyph_positions_and_ink_reach_across_reuse
     }
 }
 
+struct BandCase {
+    text: &'static str,
+    split: usize,
+    size: f32,
+    line_height: Option<f32>,
+    min_height: f32,
+    letter_spacing: Option<f32>,
+}
+
+impl BandCase {
+    const fn new(
+        text: &'static str,
+        split: usize,
+        size: f32,
+        line_height: Option<f32>,
+        min_height: f32,
+        letter_spacing: Option<f32>,
+    ) -> Self {
+        Self {
+            text,
+            split,
+            size,
+            line_height,
+            min_height,
+            letter_spacing,
+        }
+    }
+}
+
 #[test]
-fn single_line_short_band_reach_matches_aligned_rescan() {
-    let resolver = resolver();
+fn single_line_short_band_reach_matches_two_run_slow_path() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let family = FontFamily::SansSerif;
     let mut layouter = TextLayouter::default();
     let paragraph = ParagraphStyle::default();
-
-    let cases: &[(&str, f32, Option<f32>, f32, Option<f32>)] = &[
-        ("00042", 0.9, Some(0.9 * 1.4), 0.0, None),
-        ("123", 0.78, Some(0.78 * 1.4), 0.0, None),
-        ("tight line", 16.0, Some(8.0), 0.0, None),
-        ("min height hides band", 16.0, Some(8.0), 32.0, None),
-        ("negative spacing", 16.0, Some(8.0), 0.0, Some(-2.0)),
+    let cases = [
+        BandCase::new("00042", 2, 0.9, Some(0.9 * 1.4), 0.0, None),
+        BandCase::new("123", 1, 0.78, Some(0.78 * 1.4), 0.0, None),
+        BandCase::new("tight line", 6, 16.0, Some(8.0), 0.0, None),
+        BandCase::new("min height hides band", 11, 16.0, Some(8.0), 32.0, None),
+        BandCase::new("negative spacing", 9, 16.0, Some(8.0), 0.0, Some(-2.0)),
     ];
 
-    for &(text, size, line_height, min_height, letter_spacing) in cases {
-        let spans = [ShapingSpan {
-            range: 0..text.len(),
-            size,
-            letter_spacing,
-            ..span(0..text.len())
-        }];
-        let input = LayoutInput {
-            text,
-            spans: &spans,
+    let mut saw_band_past = false;
+    for case in cases {
+        let make_span = |range| ShapingSpan {
+            size: case.size,
+            letter_spacing: case.letter_spacing,
+            ..span(range, &family, 400)
+        };
+        let single_spans = [make_span(0..case.text.len())];
+        let two_spans = [
+            make_span(0..case.split),
+            make_span(case.split..case.text.len()),
+        ];
+        let lengths = ParagraphLengths {
+            line_height: case.line_height,
+            min_height: case.min_height,
+            ..ParagraphLengths::default()
+        };
+        let input = |spans| LayoutInput {
+            text: case.text,
+            spans,
             placeholders: None,
             paragraph: &paragraph,
-            lengths: ParagraphLengths {
-                line_height,
-                min_height,
-                ..ParagraphLengths::default()
-            },
+            lengths,
             min_width: 0.0,
             max_width: 200.0,
             options: TextLayoutOptions::default(),
         };
-        let initial = layouter.layout(&input, &resolver);
-        let initial_reach = initial.glyph_reach();
 
-        // Moving the line across forces `move_lines` -> `find_ink_past_lines`,
-        // keeping vertical reach identical to the initial single-line band path.
-        let mut aligned = initial.clone();
-        aligned.align(200.0, 200.0, TextAlign::End);
-        let aligned_reach = aligned.glyph_reach();
+        let mut fast = layouter.layout(&input(&single_spans), &resolver);
+        let mut slow = layouter.layout(&input(&two_spans), &resolver);
+        assert_eq!(fast.glyph_runs(0).count(), 1, "one run for {:?}", case.text);
         assert_eq!(
-            initial_reach.y, aligned_reach.y,
-            "initial and rescanned top ink reach must match for {text:?}"
+            slow.glyph_runs(0).count(),
+            2,
+            "two runs for {:?}",
+            case.text
+        );
+
+        let (fast_reach, slow_reach) = (fast.glyph_reach(), slow.glyph_reach());
+        if case.letter_spacing.is_none()
+            && (fast_reach.y < 0.0 || fast_reach.height > fast.height())
+        {
+            saw_band_past = true;
+        }
+        assert_eq!(fast_reach.y, slow_reach.y, "top reach for {:?}", case.text);
+        assert_eq!(
+            fast_reach.height, slow_reach.height,
+            "height reach for {:?}",
+            case.text
+        );
+
+        fast.align(200.0, 200.0, TextAlign::End);
+        slow.align(200.0, 200.0, TextAlign::End);
+        assert_eq!(
+            fast.glyph_reach().y,
+            slow.glyph_reach().y,
+            "aligned top for {:?}",
+            case.text
         );
         assert_eq!(
-            initial_reach.height, aligned_reach.height,
-            "initial and rescanned height ink reach must match for {text:?}"
+            fast.glyph_reach().height,
+            slow.glyph_reach().height,
+            "aligned height for {:?}",
+            case.text
         );
     }
+    assert!(
+        saw_band_past,
+        "at least one single-run case must extend ink reach past its line box"
+    );
 }
