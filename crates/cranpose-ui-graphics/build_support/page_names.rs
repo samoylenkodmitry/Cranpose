@@ -94,12 +94,14 @@ fn shader_uses(folder: &Path) -> Result<Vec<ShaderUse>, String> {
             continue;
         }
         let code = read(&path)?;
-        for (at, _) in code.match_indices("!(") {
-            let name = code[..at]
+        let mut rest = code.as_str();
+        while let Some((before, after)) = rest.split_once("!(") {
+            rest = after;
+            let name = before
                 .rsplit(|at: char| !at.is_ascii_alphanumeric() && at != '_')
                 .next()
                 .unwrap_or_default();
-            let arguments = code[at..].split_once(')').map_or("", |(text, _)| text);
+            let arguments = after.split_once(')').map_or("", |(text, _)| text);
             let files: Vec<String> = arguments
                 .split('"')
                 .skip(1)
