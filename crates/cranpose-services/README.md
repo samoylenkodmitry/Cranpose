@@ -210,7 +210,7 @@ The default feature set is empty. Select only the host integrations the applicat
 | `system-theme`, `system-theme-web` | Native or browser theme detection |
 | `notifier-native` | Desktop notifications through host commands |
 
-Android and iOS file pickers register through the `cranpose` platform backends. The `cranpose` facade selects service features for its platform; app authors can also choose features directly for custom hosts. `cranpose-audio` implements short sound playback, `cranpose-media` implements native long-form playback, and `cranpose-capabilities` writes app permission declarations.
+The Android file picker and writable folder are part of this crate, and an app carries them once it calls them. The iOS file picker registers through the `cranpose` platform backends. The `cranpose` facade selects service features for its platform; app authors can also choose features directly for custom hosts. `cranpose-audio` implements short sound playback, `cranpose-media` implements native long-form playback, and `cranpose-capabilities` writes app permission declarations.
 
 ## Links
 

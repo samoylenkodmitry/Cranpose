@@ -12,13 +12,15 @@ use cranpose_services::{HapticFeedback, Haptics, HapticsRef, set_platform_haptic
 use cranpose_ui::{EdgeInsets, Size, clipboard_session::PlatformClipboard};
 use jni::{
     EnvUnowned, Outcome, jni_sig, jni_str,
-    objects::{JClass, JObject, JString, JValue},
+    objects::{JClass, JObject, JValue},
     sys::{jboolean, jfloat, jint, jlong},
 };
 use ndk::native_window::NativeWindow;
 
 use super::{
-    jni::{AndroidContext, CachedClass, CachedStaticMethod, map_jni_error, natives},
+    jni::{
+        AndroidContext, CachedClass, CachedStaticMethod, map_jni_error, natives, nullable_string,
+    },
     process::ServiceStart,
     surface::{AndroidSurfaceError, create_android_wgpu_surface},
 };
@@ -234,19 +236,6 @@ pub(crate) fn selected_text() -> Option<String> {
     call_service_string(&SELECTED_TEXT, []).filter(|s| !s.is_empty())
 }
 
-// The text of `value`, a `String` the service returned, or none for null.
-fn nullable_string<'local>(
-    env: &mut jni::Env<'local>,
-    value: JObject<'local>,
-) -> jni::errors::Result<Option<String>> {
-    if value.is_null() {
-        return Ok(None);
-    }
-    JString::cast_local(env, value)?
-        .try_to_string(env)
-        .map(Some)
-}
-
 pub(crate) fn delete_surrounding_text(before: usize, after: usize) {
     let before = jint::try_from(before).unwrap_or(jint::MAX);
     let after = jint::try_from(after).unwrap_or(jint::MAX);
@@ -343,7 +332,7 @@ fn call_service_string<const N: usize>(
 fn call_service<T>(
     run: impl for<'local> FnOnce(&mut jni::Env<'local>, &JObject<'local>) -> Result<T, String>,
 ) -> Option<T> {
-    let Some(context) = super::process::context() else {
+    let Some(context) = cranpose_services::android::context() else {
         log::warn!("the keyboard has no application context");
         return None;
     };

@@ -406,6 +406,12 @@ pub(crate) fn install_activity(app: android_activity::AndroidApp) {
     };
     #[cfg(any(feature = "media-backend", feature = "video"))]
     super::media_session::set_activity(app.clone());
+    let installed = with_android_activity_env(&app, |env, activity| {
+        cranpose_services::android::install_activity(env, &activity)
+    });
+    if let Err(error) = installed {
+        log::error!("cranpose: the choosers do not know the activity: {error}");
+    }
     set_host_controller(Arc::new(AndroidHost {
         activity: Some(app),
         ..process.clone()

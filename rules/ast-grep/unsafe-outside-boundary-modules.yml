@@ -44,6 +44,9 @@ ignores:
   - crates/cranpose-storekit/src/apple.rs
   - crates/cranpose-storekit/src/tests/apple_tests.rs
   - apps/xr-demo/src/pattern_writer.rs
+  - crates/cranpose-services/src/android/documents.rs
+  - crates/cranpose-services/src/android/java_class.rs
+  - crates/cranpose-services/src/android/writable_folder.rs
   - crates/cranpose-services/src/external_surface.rs
   - crates/cranpose-services/src/video_decoder/d3d11_frame.rs
   - crates/cranpose-services/src/video_decoder/decompression_session.rs
@@ -89,7 +92,6 @@ ignores:
   - crates/cranpose/src/android/aeabi_memory.rs
   - crates/cranpose/src/android/display_timing.rs
   - crates/cranpose/src/android_entry.rs
-  - crates/cranpose/src/android/file_picker.rs
   - crates/cranpose/src/android/frame_rate.rs
   - crates/cranpose/src/android/frame_telemetry.rs
   - crates/cranpose/src/android/hardware_buffer_device.rs
@@ -109,7 +111,6 @@ ignores:
   - crates/cranpose/src/android_symbols.rs
   - crates/cranpose/src/android/text_input.rs
   - crates/cranpose/src/android/vsync.rs
-  - crates/cranpose/src/android/writable_folder.rs
   - crates/cranpose/src/android/ycbcr_converter.rs
   - crates/cranpose/src/android/ycbcr_pipeline.rs
   - crates/cranpose/src/apple/audio_session.rs

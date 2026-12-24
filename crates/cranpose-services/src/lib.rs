@@ -6,6 +6,9 @@ use cranpose_core::{Composition, MemoryApplier, location_key};
 
 pub mod accessibility_options;
 pub mod accessibility_state;
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+pub mod android;
 pub mod app_info;
 pub mod app_update;
 pub mod async_io;

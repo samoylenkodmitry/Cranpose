@@ -1752,6 +1752,7 @@ dependencies = [
  "directories",
  "futures-util",
  "image",
+ "jni 0.22.5",
  "js-sys",
  "libc",
  "log",

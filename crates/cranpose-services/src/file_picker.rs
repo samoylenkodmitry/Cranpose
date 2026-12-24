@@ -231,11 +231,11 @@ pub trait FilePicker {
 /// Shared handle to a [`FilePicker`].
 pub type FilePickerRef = Rc<dyn FilePicker>;
 
-/// Registers the platform-provided chooser (Android SAF / iOS UIDocumentPicker).
+/// Registers a chooser that takes precedence over the built-in one.
 ///
-/// The cranpose crate's Android and iOS backends call this during startup, when
-/// they have access to the Activity / root view controller. Once registered it
-/// takes precedence over the built-in desktop/web choosers.
+/// The iOS backend of the `cranpose` crate calls it at startup, when the root
+/// view controller exists. Android, the desktops and the web have built-in
+/// choosers.
 pub fn set_platform_file_picker(picker: FilePickerRef) {
     crate::thread_state::with(|state| *state.file_picker.borrow_mut() = Some(picker));
 }
@@ -303,7 +303,13 @@ impl FilePicker for PlatformFilePicker {
     }
 
     fn take_recovered_pick(&self) -> Option<RecoveredPick> {
-        registered_platform_file_picker().and_then(|picker| picker.take_recovered_pick())
+        match registered_platform_file_picker() {
+            Some(picker) => picker.take_recovered_pick(),
+            #[cfg(target_os = "android")]
+            None => crate::android::file_picker::take_recovered_pick(),
+            #[cfg(not(target_os = "android"))]
+            None => None,
+        }
     }
 }
 
@@ -331,81 +337,8 @@ pub fn ProvideFilePicker(content: impl FnOnce()) {
     });
 }
 
-mod builtin {
-
-    #[cfg(all(
-        not(target_arch = "wasm32"),
-        not(target_os = "android"),
-        not(target_os = "ios"),
-        feature = "file-picker-native"
-    ))]
-    pub(super) use super::desktop::{
-        pick_file, pick_files, pick_folder, pick_writable_folder, save_document,
-    };
-    #[cfg(all(target_arch = "wasm32", feature = "file-picker-web"))]
-    pub(super) use super::web::{
-        pick_file, pick_files, pick_folder, pick_writable_folder, save_document,
-    };
-
-    #[cfg(not(any(
-        all(
-            not(target_arch = "wasm32"),
-            not(target_os = "android"),
-            not(target_os = "ios"),
-            feature = "file-picker-native"
-        ),
-        all(target_arch = "wasm32", feature = "file-picker-web")
-    )))]
-    mod unsupported {
-        use crate::{
-            content::{ContentFolderRef, ContentHandle, ContentSinkRef},
-            file_picker::{FilePickerError, FilePickerOptions, PickerFuture, SaveDocumentRequest},
-        };
-
-        pub(in crate::file_picker) fn pick_file(
-            _options: FilePickerOptions,
-        ) -> PickerFuture<Result<Option<ContentHandle>, FilePickerError>> {
-            Box::pin(async { Err(FilePickerError::UnsupportedPlatform) })
-        }
-
-        pub(in crate::file_picker) fn pick_files(
-            _options: FilePickerOptions,
-        ) -> PickerFuture<Result<Vec<ContentHandle>, FilePickerError>> {
-            Box::pin(async { Err(FilePickerError::UnsupportedPlatform) })
-        }
-
-        pub(in crate::file_picker) fn pick_folder(
-            _options: FilePickerOptions,
-        ) -> PickerFuture<Result<Option<ContentFolderRef>, FilePickerError>> {
-            Box::pin(async { Err(FilePickerError::UnsupportedPlatform) })
-        }
-
-        pub(in crate::file_picker) fn save_document(
-            _request: SaveDocumentRequest,
-        ) -> PickerFuture<Result<Option<ContentSinkRef>, FilePickerError>> {
-            Box::pin(async { Err(FilePickerError::UnsupportedPlatform) })
-        }
-
-        pub(in crate::file_picker) fn pick_writable_folder(
-            _options: FilePickerOptions,
-        ) -> PickerFuture<Result<Option<String>, FilePickerError>> {
-            Box::pin(async { Err(FilePickerError::UnsupportedPlatform) })
-        }
-    }
-
-    #[cfg(not(any(
-        all(
-            not(target_arch = "wasm32"),
-            not(target_os = "android"),
-            not(target_os = "ios"),
-            feature = "file-picker-native"
-        ),
-        all(target_arch = "wasm32", feature = "file-picker-web")
-    )))]
-    pub(super) use unsupported::{
-        pick_file, pick_files, pick_folder, pick_writable_folder, save_document,
-    };
-}
+#[cfg(target_os = "android")]
+use crate::android::file_picker as builtin;
 
 #[cfg(all(
     not(target_arch = "wasm32"),
@@ -413,13 +346,27 @@ mod builtin {
     not(target_os = "ios"),
     feature = "file-picker-native"
 ))]
-mod desktop;
+#[path = "file_picker/desktop.rs"]
+mod builtin;
 
 #[cfg(all(target_arch = "wasm32", feature = "file-picker-web"))]
-mod web;
+#[path = "file_picker/web.rs"]
+mod builtin;
 
 #[cfg(all(target_arch = "wasm32", feature = "file-picker-web"))]
 mod web_folder;
+
+#[cfg(not(any(
+    target_os = "android",
+    all(
+        not(target_arch = "wasm32"),
+        not(target_os = "ios"),
+        feature = "file-picker-native"
+    ),
+    all(target_arch = "wasm32", feature = "file-picker-web")
+)))]
+#[path = "file_picker/unsupported.rs"]
+mod builtin;
 
 #[cfg(test)]
 #[path = "tests/file_picker_tests.rs"]

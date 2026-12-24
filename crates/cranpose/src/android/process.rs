@@ -9,14 +9,15 @@
 //! [`AppLauncher::with_process_start`](crate::AppLauncher::with_process_start).
 #![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
 
-use std::sync::{Once, OnceLock};
+use std::sync::Once;
 
+use cranpose_services::android::install_context;
 use jni::{
     EnvUnowned, JavaVM, Outcome,
     objects::{JClass, JObject},
 };
 
-use super::jni::AndroidContext;
+use super::jni::{AndroidContext, with_android_activity_env};
 use crate::{AppSettings, capabilities::ServiceHost};
 
 // When the platform code of a declared service starts, and with what.
@@ -49,8 +50,6 @@ impl ServiceHost<'_> {
     }
 }
 
-static CONTEXT: OnceLock<AndroidContext> = OnceLock::new();
-
 /// Starts the process once, with the context `context` gives, and then the
 /// application's process start.
 fn start(settings: &AppSettings, context: impl FnOnce() -> Result<AndroidContext, String>) {
@@ -65,7 +64,7 @@ fn start(settings: &AppSettings, context: impl FnOnce() -> Result<AndroidContext
         install_panic_log();
         match context() {
             Ok(context) => {
-                let context = CONTEXT.get_or_init(|| context);
+                let context = install_context(context);
                 super::host::install_process(context);
                 super::decoder_capabilities::register(context);
                 settings.capabilities.start(Moment::Process(context));
@@ -104,19 +103,11 @@ fn install_panic_log() {
     ));
 }
 
-// The application context the process started with.
-//
-// Never inlined, so no function of a service names `CONTEXT` beside a static of
-// that service. LLVM joins statics that one function names into one, and the
-// linker then keeps the service in every app that was built without LTO.
-#[inline(never)]
-pub(crate) fn context() -> Option<&'static AndroidContext> {
-    CONTEXT.get()
-}
-
 /// Starts the process for the activity `app` runs, if no service started it.
 pub(crate) fn start_for_activity(app: &android_activity::AndroidApp, settings: &AppSettings) {
-    start(settings, || AndroidContext::of_activity(app));
+    start(settings, || {
+        with_android_activity_env(app, |env, activity| AndroidContext::new(env, &activity))
+    });
 }
 
 // Whether an activity ran when the system started a service.
@@ -155,7 +146,7 @@ pub(crate) fn start_for_service(
     if let Outcome::Err(_) | Outcome::Panic(_) = started.into_outcome() {
         log::error!("the process start for a service failed");
     }
-    let Some(context) = CONTEXT.get() else {
+    let Some(context) = cranpose_services::android::context() else {
         return;
     };
     settings.capabilities.start(Moment::SystemService(context));

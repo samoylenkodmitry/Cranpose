@@ -5,8 +5,12 @@
     reason = "JNI calls and exports for Android MediaSession and AudioFocus"
 )]
 
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
+use android_activity::AndroidApp;
 use cranpose_services::{
     AudioFocus, MediaCommand, MediaMetadata, publish_audio_focus, publish_media_command,
 };
@@ -38,25 +42,33 @@ const COMMAND_SEEK: jint = 6;
 
 const NO_DURATION: jlong = -1;
 
-static ACTIVITY: OnceLock<android_activity::AndroidApp> = OnceLock::new();
+// The activity that started last: a process can run several, one after the other.
+static ACTIVITY: Mutex<Option<AndroidApp>> = Mutex::new(None);
 
-pub(crate) fn set_activity(app: android_activity::AndroidApp) {
-    drop(ACTIVITY.set(app));
+pub(crate) fn set_activity(app: AndroidApp) {
+    *ACTIVITY.lock().unwrap_or_else(PoisonError::into_inner) = Some(app);
+}
+
+fn activity() -> Option<AndroidApp> {
+    ACTIVITY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
 }
 
 pub(crate) fn request_focus() -> bool {
-    let Some(app) = ACTIVITY.get() else {
+    let Some(app) = activity() else {
         return true;
     };
-    call_bool(app, jni_str!("cranposeMediaRequestFocus"), true)
+    call_bool(&app, jni_str!("cranposeMediaRequestFocus"), true)
 }
 
 pub(crate) fn abandon_focus() {
-    let Some(app) = ACTIVITY.get() else {
+    let Some(app) = activity() else {
         return;
     };
     call_void(
-        app,
+        &app,
         jni_str!("cranposeMediaAbandonFocus"),
         jni_sig!("()V"),
         &[],
@@ -69,7 +81,7 @@ pub(crate) fn update_session(
     duration: Option<Duration>,
     speed: f32,
 ) {
-    let Some(app) = ACTIVITY.get() else {
+    let Some(app) = activity() else {
         return;
     };
     let pos_ms = i64::try_from(position.as_millis()).unwrap_or(i64::MAX);
@@ -77,7 +89,7 @@ pub(crate) fn update_session(
         i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
     });
     call_void(
-        app,
+        &app,
         jni_str!("cranposeMediaSessionUpdate"),
         jni_sig!("(IJJF)V"),
         &[
@@ -90,10 +102,10 @@ pub(crate) fn update_session(
 }
 
 pub(crate) fn set_metadata(metadata: &MediaMetadata) {
-    let Some(app) = ACTIVITY.get() else {
+    let Some(app) = activity() else {
         return;
     };
-    let called = with_android_activity_env(app, |env, activity| {
+    let called = with_android_activity_env(&app, |env, activity| {
         let title = env.new_string(&metadata.title).map_err(|error| {
             clear_pending_android_jni_exception(env);
             error.to_string()
@@ -130,11 +142,7 @@ pub(crate) fn set_metadata(metadata: &MediaMetadata) {
     }
 }
 
-fn call_bool(
-    app: &android_activity::AndroidApp,
-    name: &'static jni::strings::JNIStr,
-    default: bool,
-) -> bool {
+fn call_bool(app: &AndroidApp, name: &'static jni::strings::JNIStr, default: bool) -> bool {
     let called = with_android_activity_env(app, |env, activity| {
         env.call_method(&activity, name, jni_sig!("()Z"), &[])
             .and_then(jni::JValueOwned::z)
@@ -153,7 +161,7 @@ fn call_bool(
 }
 
 fn call_void(
-    app: &android_activity::AndroidApp,
+    app: &AndroidApp,
     name: &'static jni::strings::JNIStr,
     signature: MethodSignature<'static, 'static>,
     arguments: &[JValue<'_>],

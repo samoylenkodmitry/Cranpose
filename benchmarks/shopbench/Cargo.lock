@@ -1074,6 +1074,7 @@ dependencies = [
  "directories",
  "futures-util",
  "image",
+ "jni",
  "libc",
  "log",
  "ndk",

@@ -173,6 +173,10 @@ fn builtin_open(handle: &str) -> Option<WritableFolderStoreRef> {
     {
         return Some(desktop::open(handle));
     }
+    #[cfg(target_os = "android")]
+    {
+        return Some(crate::android::writable_folder::open(handle));
+    }
     #[allow(unreachable_code, reason = "platforms without a folder end before it")]
     {
         let _ = handle;

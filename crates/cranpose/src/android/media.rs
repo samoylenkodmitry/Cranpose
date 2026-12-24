@@ -9,14 +9,14 @@ use std::{
 use cranpose_media::SoftwareMediaPlayer;
 use cranpose_services::{
     EqualizerBand, EqualizerSettings, MediaCapabilities, MediaError, MediaItem, MediaMetadata,
-    MediaPlayer, MediaSourceHandle, MediaSourceOpener, playback_progress,
-    set_platform_media_player, set_platform_media_source_opener,
+    MediaPlayer, MediaSourceHandle, MediaSourceOpener,
+    android::{content_uri_length, open_content_uri},
+    playback_progress, set_platform_media_player, set_platform_media_source_opener,
 };
 
 use super::media_session::{self, SESSION_PAUSED, SESSION_PLAYING, SESSION_STOPPED};
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    media_session::set_activity(app);
+pub(crate) fn register() {
     set_platform_media_source_opener(Arc::new(DocumentOpener));
     set_platform_media_player(Arc::new(AndroidMediaPlayer {
         player: SoftwareMediaPlayer::new(),
@@ -29,8 +29,8 @@ struct DocumentOpener;
 impl MediaSourceOpener for DocumentOpener {
     fn open(&self, uri: &str) -> std::io::Result<MediaSourceHandle> {
         Ok(MediaSourceHandle::new(
-            super::file_picker::open_content_uri(uri)?,
-            super::file_picker::content_uri_length(uri),
+            open_content_uri(uri)?,
+            content_uri_length(uri),
         ))
     }
 }

@@ -163,8 +163,6 @@ mod scoped_weak_stack;
 ))]
 mod uikit_editor_info;
 #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
-pub use android::file_picker::open_content_uri;
-#[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
 pub use android::finish::finish_activity;
 #[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
 pub use android::host_text_input::AndroidInputMethod;
@@ -181,6 +179,8 @@ pub use android::meta_entitlement::{
 pub use android::permission_prompt::{
     AndroidPermission, android_permission, request_android_permissions,
 };
+#[cfg(all(feature = "android", feature = "renderer-wgpu", target_os = "android"))]
+pub use cranpose_services::android::open_content_uri;
 #[cfg(any(test, cranpose_platform_shell))]
 mod accessibility;
 #[cfg(any(test, cranpose_platform_shell))]

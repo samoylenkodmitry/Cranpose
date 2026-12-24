@@ -114,10 +114,8 @@ fn function(text: &str, end: char) -> (&str, Signature) {
 
 fn defined_in_rust() -> Natives {
     let mut natives = Natives::new();
-    let files = texts("src", "rs")
-        .into_iter()
-        .chain(texts("../cranpose-xr/src", "rs"));
-    for (_, text) in files {
+    let crates = ["src", "../cranpose-services/src", "../cranpose-xr/src"];
+    for (_, text) in crates.into_iter().flat_map(|sources| texts(sources, "rs")) {
         for registered in text.split("CachedClass::with_natives(").skip(1) {
             let (class, rest) = until(registered, "natives! {");
             let class = class.trim().trim_matches([',', '"']);

@@ -889,6 +889,7 @@ dependencies = [
  "cranpose-macros",
  "cranpose-ui-graphics",
  "directories",
+ "jni",
  "js-sys",
  "libc",
  "log",

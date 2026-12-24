@@ -567,6 +567,10 @@ pub fn resolve_content(uri: &str) -> Option<ContentHandle> {
     {
         return Some(content);
     }
+    #[cfg(target_os = "android")]
+    if let Some(content) = crate::android::resolve(uri) {
+        return Some(content);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Some(path) = crate::media::path_from_uri(uri) {

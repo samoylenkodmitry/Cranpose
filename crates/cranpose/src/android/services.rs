@@ -68,8 +68,6 @@ pub(crate) fn register_all(
     app: &android_activity::AndroidApp,
     settings: &crate::app_launcher::AppSettings,
 ) {
-    super::file_picker::register(app.clone());
-    super::writable_folder::register(app.clone());
     register(app.clone(), &settings.capabilities);
     super::host::install_activity(app.clone());
     crate::process_info::install();
@@ -98,7 +96,7 @@ pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapa
     set_platform_bundled_assets(Arc::new(AndroidBundledAssets { app: app.clone() }));
     capabilities.start(super::process::Moment::Activity(&app));
     #[cfg(feature = "media-backend")]
-    super::media::register(app.clone());
+    super::media::register();
     set_platform_launch_args(Arc::new(read_launch_arguments(&app)));
     #[cfg(feature = "playbilling")]
     {
@@ -943,6 +941,21 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
         Outcome::Err(_) | Outcome::Panic(_) => {
             log::warn!("incoming share: the strings did not decode");
         }
+    }
+}
+
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeRecordResumablePick<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    flags: jint,
+    entries: JString<'local>,
+) {
+    if let Some(entries) = super::jni::decode_jni_string(&mut env, entries) {
+        cranpose_services::android::record_recoverable_pick(flags, entries);
     }
 }
 

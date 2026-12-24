@@ -3,6 +3,7 @@ language: rust
 severity: warning
 message: An unsafe block in a reviewed boundary module states its invariant in a `// SAFETY:` comment above its statement.
 files:
+  - crates/cranpose-services/src/android/java_class.rs
   - crates/cranpose/src/android/jni.rs
   - crates/cranpose/src/android/surface.rs
   - crates/cranpose/src/ios/accessibility.rs

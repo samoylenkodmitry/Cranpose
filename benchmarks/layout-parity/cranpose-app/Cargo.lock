@@ -867,6 +867,7 @@ dependencies = [
  "cranpose-macros",
  "cranpose-ui-graphics",
  "directories",
+ "jni",
  "libc",
  "log",
  "ndk",

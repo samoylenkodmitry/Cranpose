@@ -10,7 +10,6 @@ use cranpose_services::{
 };
 
 use super::{
-    file_picker,
     media_session::{self, SESSION_PAUSED, SESSION_PLAYING, SESSION_STOPPED},
     player_extractor::{
         AudioCodecDecoder, AudioTrackInfo, DecodedAudio, MediaExtractor, VideoTrackInfo,
@@ -321,7 +320,7 @@ fn open_extractor(
         return Ok((ext, None, Duration::ZERO));
     }
     if item.uri.starts_with("content://") {
-        let file = file_picker::open_content_uri(&item.uri)
+        let file = cranpose_services::android::open_content_uri(&item.uri)
             .map_err(|err| PlayerError::Source(format!("open content URI: {err}")))?;
         let ext = MediaExtractor::from_file(file).map_err(PlayerError::Source)?;
         return Ok((ext, None, Duration::ZERO));
