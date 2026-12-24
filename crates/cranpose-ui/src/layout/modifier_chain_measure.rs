@@ -394,8 +394,9 @@ impl LayoutBuilderState {
     #[cold]
     #[inline(never)]
     fn center_broken_node(&self, node_id: NodeId, mut centered: Centered) -> Centered {
-        let applier = self.applier.borrow();
-        if live_layout_node(&applier, node_id).is_some_and(|node| node.draws_on_mesh()) {
+        if let Ok(applier) = self.applier.try_borrow()
+            && live_layout_node(&applier, node_id).is_some_and(|node| node.draws_on_mesh())
+        {
             centered.offset = Point::default();
         }
         centered
