@@ -309,8 +309,8 @@ fn a_signed_distance_field_gives_a_closed_surface_on_a_grid_of_any_fineness() {
         .expect("the sphere's surface lies in the box");
         // The seam's vertices have copies, so a place names a corner.
         let place = |index: u32| mesh.positions()[index as usize].map(f32::to_bits);
-        let mut open = std::collections::HashSet::new();
-        for triangle in mesh.indices().chunks_exact(3) {
+        let mut open = std::collections::BTreeSet::new();
+        for triangle in mesh.indices().as_chunks::<3>().0 {
             for (from, to) in [(0, 1), (1, 2), (2, 0)] {
                 let (from, to) = (place(triangle[from]), place(triangle[to]));
                 if !open.remove(&(to, from)) {
