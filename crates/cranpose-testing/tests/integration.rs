@@ -76,6 +76,7 @@ mod teardown_survivor_state_test;
 mod test_tag_test;
 mod test_window;
 mod text_field_caret_moves_test;
+mod text_field_drag_test;
 mod text_field_graphemes_test;
 mod text_field_input_transformation_test;
 mod text_field_output_transformation_test;

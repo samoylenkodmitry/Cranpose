@@ -307,7 +307,9 @@ fn cursor_y_position_at_zero_without_padding() {
     });
 }
 
-use crate::text_field_modifier_node::{compute_horizontal_scroll_offset, intersect_rect};
+use crate::{
+    text_field_modifier_node::intersect_rect, text_field_pan::compute_horizontal_scroll_offset,
+};
 
 const CURSOR_WIDTH: f32 = 2.0;
 const LONG_TEXT: &str = "The quick brown fox jumps over the lazy dog and keeps on running";

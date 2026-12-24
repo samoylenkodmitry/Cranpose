@@ -15,7 +15,7 @@ use crate::{
     scroll::{ScrollSettlePolicy, ScrollState},
 };
 
-pub(super) trait ScrollTarget {
+pub(crate) trait ScrollTarget {
     fn apply_delta(&self, delta: f32) -> f32;
 
     fn apply_wheel_delta(&self, delta: f32) -> f32 {

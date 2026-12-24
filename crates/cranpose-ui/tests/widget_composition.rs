@@ -750,7 +750,6 @@ fn a_text_selection_menu_composes_copy_cut_and_paste() {
                 line_bottom: 60.0,
             },
             true,
-            None,
             true,
             true,
             || {},
@@ -771,7 +770,6 @@ fn a_liquid_text_menu_composes_the_items_it_is_given() {
                 line_bottom: 60.0,
             },
             true,
-            None,
             vec![TextMenuItem::new("Copy", || {})],
         );
     });

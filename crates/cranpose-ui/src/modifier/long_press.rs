@@ -31,7 +31,7 @@ pub enum DragAfterLongPress {
     Cancel,
 }
 
-type OnDrag = Rc<dyn Fn(DragAfterLongPress)>;
+pub(crate) type OnDrag = Rc<dyn Fn(DragAfterLongPress)>;
 
 impl Modifier {
     /// Calls `on_drag` when a press rests on this node for `long_press`
@@ -112,10 +112,10 @@ impl ModifierNodeElement for LongPressElement {
     type Node = LongPressNode;
 
     fn create(&self) -> Self::Node {
-        let press = Rc::new(Press::new(self.rest_nanos, Rc::clone(&self.on_drag)));
+        let press = Rc::new(LongPress::new(self.rest_nanos, Rc::clone(&self.on_drag)));
         let dispatch_press = Rc::clone(&press);
         LongPressNode {
-            dispatch: Rc::new(move |event| Press::on_event(&dispatch_press, &event)),
+            dispatch: Rc::new(move |event| LongPress::on_event(&dispatch_press, &event)),
             press,
             state: NodeState::new(),
         }
@@ -123,7 +123,7 @@ impl ModifierNodeElement for LongPressElement {
 
     fn update(&self, node: &mut Self::Node) {
         node.press.rest_nanos.set(self.rest_nanos);
-        *node.press.on_drag.borrow_mut() = Rc::clone(&self.on_drag);
+        node.press.set_on_drag(Rc::clone(&self.on_drag));
     }
 
     fn always_update(&self) -> bool {
@@ -149,7 +149,7 @@ enum Phase {
 }
 
 // One held press and the frame timer that turns it into a long press.
-struct Press {
+pub(crate) struct LongPress {
     rest_nanos: Cell<u64>,
     on_drag: RefCell<OnDrag>,
     node: Cell<Option<NodeId>>,
@@ -161,8 +161,8 @@ struct Press {
     timer: RefCell<Option<FrameCallbackRegistration>>,
 }
 
-impl Press {
-    fn new(rest_nanos: u64, on_drag: OnDrag) -> Self {
+impl LongPress {
+    pub(crate) fn new(rest_nanos: u64, on_drag: OnDrag) -> Self {
         Self {
             rest_nanos: Cell::new(rest_nanos),
             on_drag: RefCell::new(on_drag),
@@ -174,7 +174,21 @@ impl Press {
         }
     }
 
-    fn on_event(press: &Rc<Self>, event: &PointerEvent) {
+    // The node that a rested press is given to.
+    pub(crate) fn set_node(&self, node: Option<NodeId>) {
+        self.node.set(node);
+    }
+
+    pub(crate) fn set_on_drag(&self, on_drag: OnDrag) {
+        *self.on_drag.borrow_mut() = on_drag;
+    }
+
+    // Whether a press has rested long enough and has not ended.
+    pub(crate) fn drags(&self) -> bool {
+        matches!(self.phase.get(), Phase::Dragging { .. })
+    }
+
+    pub(crate) fn on_event(press: &Rc<Self>, event: &PointerEvent) {
         if press.holder.get().is_some_and(|held| held != event.id) {
             return;
         }
@@ -289,19 +303,19 @@ impl Press {
 
 struct LongPressNode {
     dispatch: Rc<dyn Fn(PointerEvent)>,
-    press: Rc<Press>,
+    press: Rc<LongPress>,
     state: NodeState,
 }
 
 impl ModifierNode for LongPressNode {
     fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
-        self.press.node.set(context.node_id());
+        self.press.set_node(context.node_id());
         context.invalidate(cranpose_foundation::InvalidationKind::PointerInput);
     }
 
     fn on_detach(&mut self) {
         self.press.end();
-        self.press.node.set(None);
+        self.press.set_node(None);
     }
 
     impl_pointer_input_node!();
