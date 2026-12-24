@@ -25,6 +25,9 @@ static HEAP: cranpose::web::Heap = cranpose::web::Heap::new();
 const FONT: &[u8] = include_bytes!("../../../../cranpose-ui/assets/CranposeTestMono.ttf");
 const TILE: Size = Size::new(60.0, 40.0);
 
+const BARS_AT_STEP: i32 = 4;
+const LAST_LOADING_STEP: i32 = 8;
+
 #[composable]
 fn Tile(modifier: Modifier) {
     let modifier = Modifier::empty().padding(5.0).then(modifier);
@@ -141,13 +144,16 @@ fn BrushedText() {
     Text("Gradient", Modifier::empty().height(60.0), style);
 }
 
+fn control_row() -> Modifier {
+    Modifier::empty().fill_max_width().height(80.0)
+}
+
 #[composable]
-fn Controls() {
-    let row = || Modifier::empty().fill_max_width().height(80.0);
-    Box(row(), BoxSpec::default(), || {
+fn Switches() {
+    Box(control_row(), BoxSpec::default(), || {
         LiquidToggle(Modifier::empty(), true, |_| {});
     });
-    Box(row(), BoxSpec::default(), || {
+    Box(control_row(), BoxSpec::default(), || {
         let width = Modifier::empty().width(300.0);
         LiquidSegmentedControl(
             width,
@@ -160,7 +166,11 @@ fn Controls() {
             },
         );
     });
-    Box(row(), BoxSpec::default(), || {
+}
+
+#[composable]
+fn Bars() {
+    Box(control_row(), BoxSpec::default(), || {
         LiquidTabBar(
             Modifier::empty(),
             LiquidTabBarSpec::default(),
@@ -172,7 +182,7 @@ fn Controls() {
             },
         );
     });
-    Box(row(), BoxSpec::default(), || {
+    Box(control_row(), BoxSpec::default(), || {
         GlassButton(
             Modifier::empty(),
             GlassButtonSpec::default(),
@@ -195,16 +205,39 @@ fn AllEffects() {
                 Effects();
                 Layers();
                 BrushedText();
-                Controls();
+                Switches();
+                Bars();
             },
         );
     });
 }
 
-// A glass alone. A click on it folds its edge and shows all the effects after it.
+// A screen that loads from `first` on: the bars come some frames after the
+// switches, and a row under them is gone before its programs are built.
 #[composable]
-fn GlassFirst() {
-    let clicked = rememberMutableStateOf(|| false);
+fn LoadingScreen(first: i32) {
+    let step = rememberMutableStateOf(move || first);
+    LaunchedEffect((), async move |scope| {
+        for next in first + 1..=LAST_LOADING_STEP {
+            scope.with_frame_nanos(|_| {}).await;
+            step.set(next);
+        }
+    });
+    Glazed();
+    Switches();
+    if step.get() >= BARS_AT_STEP {
+        Bars();
+    }
+    if step.get() < LAST_LOADING_STEP {
+        Effects();
+    }
+}
+
+// A glass alone. A click on it folds its edge and opens another screen under it.
+// That one stands there whole from the first frame on when `opened`.
+#[composable]
+fn GlassFirst(opened: bool) {
+    let clicked = rememberMutableStateOf(|| opened);
     LiquidTheme(LiquidThemeSpec::default(), move || {
         Column(Modifier::empty(), ColumnSpec::default(), move || {
             let mut glass = Glass::regular();
@@ -215,7 +248,7 @@ fn GlassFirst() {
             let place = place.clickable(move |_| clicked.set(true));
             GlassSurface(place, glass, || {});
             if clicked.get() {
-                AllEffects();
+                LoadingScreen(if opened { LAST_LOADING_STEP } else { 0 });
             }
         });
     });
@@ -247,7 +280,21 @@ pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
 
 #[wasm_bindgen]
 pub async fn run_app_glass_first(canvas_id: &str) -> Result<(), JsValue> {
-    run(canvas_id, GlassFirst).await
+    run(canvas_id, || GlassFirst(false)).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_later_screen(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, || GlassFirst(true)).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_glass_first_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, || {
+        FrameLoop();
+        GlassFirst(false);
+    })
+    .await
 }
 
 async fn run(canvas_id: &str, content: impl FnMut() + 'static) -> Result<(), JsValue> {

@@ -15,6 +15,11 @@ bundle-id = "com.example.cranorbit.watch"
 name = "Cranorbit"
 ```
 
+The runner calls `entry` itself, so fonts given to an app launcher do not
+reach the watch. `fonts` (or `--fonts`) names them as a public
+`&[&'static [u8]]` of the app crate, for example `fonts = "ui::FONTS"`.
+Without it text draws in the default font.
+
 A watch app that an iPhone app carries names that app's bundle id as
 `companion` (or `--companion`); the watch bundle id must start with it and a
 dot. Without it the watch app stands alone. Put the built `CranposeWatch.app`

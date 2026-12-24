@@ -15,7 +15,7 @@ use cranpose_foundation::{
 use cranpose_ui_graphics::{Color, Point, ProjectiveTransform, Rect};
 
 use crate::{
-    bring_into_view::local_bring_into_view_responder,
+    caret_reveal::{ask_caret_reveal, find_keyboard},
     clipboard_session::{clipboard_can_paste, clipboard_paste_into_focus, clipboard_write_text},
     composable,
     keyboard_options::{KeyboardActionHandler, KeyboardOptions},
@@ -323,7 +323,7 @@ pub(crate) fn TextFieldNode(
 
     let node = Layout(combined_modifier, EmptyMeasurePolicy, || {});
 
-    BringCaretIntoView(state, options.text_style.clone(), controller.clone());
+    BringCaretIntoView(state, controller.clone());
 
     SelectionHandles(
         state,
@@ -341,73 +341,29 @@ pub(crate) fn TextFieldNode(
 #[path = "tests/basic_text_field_options_tests.rs"]
 mod options_tests;
 
-/// Window-space rect of the field's caret (the cursor line at byte `offset`),
-/// derived from the field's published handle [`TextFieldHandleMetrics`]. Its top
-/// is the top of the caret's visual line; its height is one line.
-fn caret_window_rect(
-    text: &str,
-    style: &TextStyle,
-    metrics: &TextFieldHandleMetrics,
-    offset: usize,
-) -> Rect {
-    caret_window_geometry(text, style, metrics, offset, LineAffinity::Upstream).rect
-}
-
-/// Consumer half of bug 2: while the field is focused, asks the nearest scroll
-/// container (via [`local_bring_into_view_responder`]) to scroll the caret clear
-/// of the on-screen keyboard ([`local_ime_insets`]).
-///
-/// The request is triggered only by focus, caret movement, or a change in the
-/// keyboard inset — never by scrolling — so the user is never yanked back while
-/// deliberately scrolling the field out of view. The caret rect handed to the
-/// responder is always recomputed from the live metrics, so the scroll delta is
-/// correct even as the keyboard animates in.
+// Asks for the caret in sight where the caret of the focused field moved or the
+// keyboard changed. The request for the focus itself asks for the first one. A
+// scroll asks for nothing, so the user may scroll the field away.
 #[composable]
-fn BringCaretIntoView(
-    state: TextFieldState,
-    style: TextStyle,
-    controller: TextFieldHandleController,
-) {
+fn BringCaretIntoView(state: TextFieldState, controller: TextFieldHandleController) {
     let Some(metrics) = controller.metrics() else {
         return;
     };
-    let ime_bottom = local_ime_insets().current().bottom;
-    let responder = local_bring_into_view_responder().current();
-
-    let previous: Rc<Cell<Option<(usize, usize, i64)>>> =
-        remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
-
+    let keyboard = local_ime_insets().current().bottom;
+    let seen: Rc<Cell<Option<TextRange>>> = remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
     if !metrics.focused {
-        previous.set(None);
+        seen.set(None);
         return;
     }
-    let Some(responder) = responder else {
-        return;
-    };
-
-    let presentation = controller.presentation(state);
     let selection = state.selection();
-
-    let key = (
-        selection.start,
-        selection.end,
-        (ime_bottom * 4.0).round() as i64,
-    );
     SideEffect(move || {
-        if previous.get() == Some(key) {
-            return;
+        find_keyboard(keyboard);
+        if seen
+            .replace(Some(selection))
+            .is_some_and(|before| before != selection)
+        {
+            ask_caret_reveal();
         }
-        previous.set(Some(key));
-        let Some(metrics) = controller.metrics_now() else {
-            return;
-        };
-        let caret = caret_window_rect(
-            presentation.text(),
-            &style,
-            &metrics,
-            presentation.to_shown(selection.start),
-        );
-        responder.bring_into_view(caret, ime_bottom);
     });
 }
 

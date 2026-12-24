@@ -12,7 +12,7 @@ use cranpose_core::{DisposableEffect, derivedStateOf};
 use cranpose_macros::composable;
 use cranpose_ui::{
     LazyColumn, LazyColumnSpec, LazyItems, LazyListScope, LazyListState, Modifier, PaddingValues,
-    ProgressBarRangeInfo, SemanticsSetProgress,
+    ProgressBarRangeInfo, SemanticsSetProgress, SettlePolicy,
     text::{AnnotatedString, TextUnit, measure_text},
     widgets::{Box, BoxSpec},
 };
@@ -293,7 +293,7 @@ pub(super) fn Wheel(
 ) {
     DisposableEffect((), move |scope| {
         // A release rests on the row nearest to where it would stop.
-        list.set_settle_policy(Some(Rc::new(move |proposed, _velocity| {
+        list.set_settle_policy(Some(SettlePolicy::new(move |proposed, _velocity| {
             (proposed / style.row()).round() * style.row()
         })));
         scope.on_dispose(move || list.set_settle_policy(None))

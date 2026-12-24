@@ -399,6 +399,9 @@ pub(super) struct PipelineSlot {
     warm_queued: Arc<AtomicBool>,
     pub(super) queued_epoch: u64,
     pub(super) demanded_epoch: u64,
+    // An earlier start drew with it, so the browser holds its program.
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    pub(super) recorded: bool,
 }
 
 impl PipelineSlot {
@@ -408,6 +411,8 @@ impl PipelineSlot {
             resource: LazyGpuResource::new("runtime-shader"),
             queued_epoch: 0,
             demanded_epoch: 0,
+            #[cfg(feature = "gl-templates")]
+            recorded: false,
         }
     }
 
@@ -436,6 +441,15 @@ impl PipelineSlot {
         self.resource
             .get()
             .is_some_and(|built| built.as_ref().is_none_or(wgpu::RenderPipeline::await_ready))
+    }
+
+    // Whether the slot's own program is there or comes next: a frame asked for
+    // it or the browser holds it. An app's warm-up alone can wait.
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+    pub(super) fn comes_next(&self) -> bool {
+        self.resource.get().is_some()
+            || self.recorded
+            || (self.queued_epoch != 0 && self.demanded_epoch == self.queued_epoch)
     }
 
     pub(super) fn mark_queued(&mut self, epoch: u64, lane: CompileLane) {

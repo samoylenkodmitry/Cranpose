@@ -6,7 +6,7 @@ use cranpose_foundation::{SemanticsReach, SemanticsSources};
 
 use super::layout_child_measure_state::InParent;
 use crate::{
-    modifier::{ModifierChainHandle, Point},
+    modifier::{ModifierChainHandle, Point, TranslatedContentContextNode},
     render_state::AppContext,
     subcompose_layout::SubcomposeLayoutNode,
     widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
@@ -46,6 +46,20 @@ impl LiveLayoutNode<'_> {
         match self {
             Self::Layout(node) => node.modifier_chain().draws_on_mesh(),
             Self::Subcompose(node) => node.with_modifier_chain(ModifierChainHandle::draws_on_mesh),
+        }
+    }
+
+    // Reads the node that translates the content of a scroll container.
+    pub(super) fn scrolled_content<R>(
+        &self,
+        read: impl Fn(&TranslatedContentContextNode) -> R,
+    ) -> Option<R> {
+        match self {
+            Self::Layout(node) => {
+                TranslatedContentContextNode::read_from(node.modifier_chain(), read)
+            }
+            Self::Subcompose(node) => node
+                .with_modifier_chain(|chain| TranslatedContentContextNode::read_from(chain, read)),
         }
     }
 

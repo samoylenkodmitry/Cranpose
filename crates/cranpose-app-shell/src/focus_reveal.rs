@@ -1,3 +1,5 @@
+mod caret_reveal;
+
 use cranpose_core::{NodeId, run_in_mutable_snapshot};
 use cranpose_foundation::{ScrollAxisRange, SemanticsScrollBy};
 use cranpose_render_common::{RenderScene, Renderer};
@@ -84,39 +86,46 @@ where
     }
 
     fn reveal_within_container(&mut self, index: usize, focused: NodeId, ancestor: NodeId) -> bool {
-        let mut revealed = false;
-        let mut previous_distance = f32::INFINITY;
-        loop {
-            let surface = &mut self.surfaces[index];
-            let request = surface
-                .layout_tree_in_context(&mut self.app)
-                .and_then(|tree| {
-                    Some((
-                        bounds_of(tree.root(), focused)?,
-                        bounds_of(tree.root(), ancestor)?,
-                    ))
-                })
-                .and_then(|(target, viewport)| {
-                    let tree = surface.semantics_tree_for_input(&mut self.app)?;
-                    scroll_request(semantics_of(tree.root(), ancestor)?, target, viewport)
-                });
-            let Some((action, dx, dy)) = request else {
-                break;
-            };
+        self.scroll_while_nearer(|shell| {
+            let surface = &mut shell.surfaces[index];
+            let tree = surface.layout_tree_in_context(&mut shell.app)?;
+            let target = bounds_of(tree.root(), focused)?;
+            let viewport = bounds_of(tree.root(), ancestor)?;
+            let tree = surface.semantics_tree_for_input(&mut shell.app)?;
+            scroll_request(semantics_of(tree.root(), ancestor)?, target, viewport)
+        })
+    }
+
+    // Scrolls by what `request` asks for, one layout pass after another, while
+    // that gets less. Returns whether anything moved.
+    pub(crate) fn scroll_while_nearer(
+        &mut self,
+        mut request: impl FnMut(&mut Self) -> Option<ScrollRequest>,
+    ) -> bool {
+        let mut moved = false;
+        let mut left = f32::INFINITY;
+        while let Some(ScrollRequest { action, dx, dy }) = request(self) {
             let distance = dx.abs() + dy.abs();
-            if distance >= previous_distance {
+            if distance >= left {
                 break;
             }
-            previous_distance = distance;
+            left = distance;
             if !run_in_mutable_snapshot(|| action.invoke(dx, dy)).unwrap_or(false) {
                 break;
             }
-            revealed = true;
+            moved = true;
             self.app.request_layout_pass();
             self.run_layout_phase_in_context();
         }
-        revealed
+        moved
     }
+}
+
+// A scroll of one container by `dx` and `dy`.
+pub(crate) struct ScrollRequest {
+    pub(crate) action: SemanticsScrollBy,
+    pub(crate) dx: f32,
+    pub(crate) dy: f32,
 }
 
 pub(crate) fn scroll_ancestors(node: &SemanticsNode, target: NodeId) -> Option<Vec<NodeId>> {
@@ -154,11 +163,7 @@ pub(crate) fn bounds_of(node: &LayoutBox, target: NodeId) -> Option<Rect> {
         .find_map(|node| bounds_of(node, target))
 }
 
-fn scroll_request(
-    node: &SemanticsNode,
-    target: Rect,
-    viewport: Rect,
-) -> Option<(SemanticsScrollBy, f32, f32)> {
+fn scroll_request(node: &SemanticsNode, target: Rect, viewport: Rect) -> Option<ScrollRequest> {
     let details = node.details();
     let action = details.scroll_by.clone()?;
     let dx = axis_delta(
@@ -175,10 +180,10 @@ fn scroll_request(
         viewport.height,
         details.vertical_scroll,
     );
-    (dx != 0.0 || dy != 0.0).then_some((action, dx, dy))
+    (dx != 0.0 || dy != 0.0).then_some(ScrollRequest { action, dx, dy })
 }
 
-fn axis_delta(
+pub(crate) fn axis_delta(
     start: f32,
     size: f32,
     viewport_start: f32,

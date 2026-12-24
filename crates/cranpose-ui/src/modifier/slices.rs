@@ -725,10 +725,8 @@ impl ModifierNodeSlices {
         self.rare().is_some_and(|rare| rare.follows_window)
     }
 
-    /// The write target for a scroll container's composited window rect, if this
-    /// node carries a `report_window_rect` modifier. The layout pass writes the
-    /// node's true on-screen viewport rect here so a `BringIntoViewResponder`
-    /// can scroll a focused field's caret above the soft keyboard.
+    /// Where the layout pass writes the place of this node in the window, if the
+    /// node carries a `report_window_rect` modifier.
     pub fn viewport_window_rect(&self) -> Option<&Rc<dyn crate::modifier_nodes::WindowRectSink>> {
         self.rare()?.viewport_window_rect.as_ref()
     }

@@ -112,9 +112,12 @@ pub mod liquid_glass;
 mod liquid_glass_uniforms;
 pub mod liquid_loupe;
 mod liquid_widget_shaders;
+#[cfg(all(target_arch = "wasm32", feature = "web-gpu-shaders"))]
+pub mod look_program;
 mod memory_headroom;
 mod opaque_resting_glass;
 mod path;
+mod path_chains;
 mod path_drawing;
 mod path_fill;
 mod path_recording;

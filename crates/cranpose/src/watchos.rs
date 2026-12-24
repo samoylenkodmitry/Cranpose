@@ -36,12 +36,15 @@ pub struct Application {
 impl Application {
     /// Composes shared application content at the display's physical resolution.
     /// `density` is physical pixels per point, as reported by the watch.
+    /// Text draws in `fonts`; with none, in the embedded default font of the
+    /// `embedded-default-font` feature.
     /// The host calls [`Self::set_active`] when the scene enters the foreground
     /// and [`Self::set_visible`] when it goes to the background or returns.
     pub fn new(
         width: u32,
         height: u32,
         density: f32,
+        fonts: &[&'static [u8]],
         content: impl FnMut() + 'static,
     ) -> Result<Self, SurfaceError> {
         let mut pixels = Vec::new();
@@ -52,7 +55,7 @@ impl Application {
         crate::watchos_services::register();
         // A watch shows its apps on black.
         let framebuffer =
-            Framebuffer::new(width, height, density, SystemTheme::Dark, &[], content)?;
+            Framebuffer::new(width, height, density, SystemTheme::Dark, fonts, content)?;
         pixels.resize(pixels.capacity(), 0);
         let mut sprites = SpriteFrame::default();
         apply_sprite_budget(&mut sprites);
