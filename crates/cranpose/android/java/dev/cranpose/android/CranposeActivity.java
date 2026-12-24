@@ -870,6 +870,16 @@ public class CranposeActivity extends NativeActivity {
     @SuppressWarnings("deprecation")
     private static final class CranposeAccessibilityProvider extends AccessibilityNodeProvider {
         private static final int HOST_ID = View.NO_ID;
+        /** The kinds of the app's events, as its {@code encode_event} numbers them. */
+        private static final int EVENT_FOCUSED = 0;
+        private static final int EVENT_SCROLLED = 1;
+        private static final int EVENT_PANE_TITLE = 2;
+        /** The changes of a pane from {@link #EVENT_PANE_TITLE} on, in that order. */
+        private static final int[] PANE_CHANGES = {
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_TITLE,
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_DISAPPEARED,
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_PANE_APPEARED,
+        };
         private final View host;
         private final CranposeAccessibilityUpdates queued;
         private ArrayList<CranposeAccessibilityElement> elements = new ArrayList<>();
@@ -1000,6 +1010,16 @@ public class CranposeActivity extends NativeActivity {
             } catch (RuntimeException cutShort) {
                 return false;
             }
+            int events;
+            int eventsEnd;
+            try {
+                int eventBytes = in.getInt();
+                events = in.position();
+                eventsEnd = events + eventBytes;
+                in.position(eventsEnd);
+            } catch (RuntimeException cutShort) {
+                return false;
+            }
             boolean complete = readRecords(in);
             updates++;
             ArrayList<CranposeAccessibilityElement> next = nextElements;
@@ -1024,6 +1044,8 @@ public class CranposeActivity extends NativeActivity {
                         ACCESSIBILITY_STARTUP_GC_DELAY_MS);
             }
             setElements(next);
+            in.position(events);
+            while (in.position() < eventsEnd) sendAppEvent(in);
             return complete;
         }
 
@@ -1139,6 +1161,35 @@ public class CranposeActivity extends NativeActivity {
                 sendEvent(element.id, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);
                 return;
             }
+        }
+
+        /**
+         * Sends one event of the app: the control that took focus, the
+         * content that moved, the pane that opened, closed or got another
+         * title. Services follow input focus, play a sound as a list moves
+         * and read out a pane by these events.
+         */
+        private void sendAppEvent(ByteBuffer in) {
+            int kind = in.getInt();
+            int id = in.getInt();
+            if (kind == EVENT_FOCUSED) {
+                sendEvent(id, AccessibilityEvent.TYPE_VIEW_FOCUSED);
+                return;
+            }
+            if (kind == EVENT_SCROLLED) {
+                AccessibilityEvent event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_SCROLLED);
+                event.setScrollX(in.getInt());
+                event.setScrollY(in.getInt());
+                event.setMaxScrollX(in.getInt());
+                event.setMaxScrollY(in.getInt());
+                event.setScrollable(true);
+                send(id, event);
+                return;
+            }
+            AccessibilityEvent event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
+            event.setContentChangeTypes(PANE_CHANGES[kind - EVENT_PANE_TITLE]);
+            event.getText().add(text(in, null));
+            send(id, event);
         }
 
         /**

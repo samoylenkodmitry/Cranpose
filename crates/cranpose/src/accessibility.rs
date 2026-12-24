@@ -37,7 +37,9 @@ use details::{Inherited, fill_node_details};
 pub(crate) use identity::AccessibilityIdentityError;
 pub(crate) use identity::AccessibilitySnapshot;
 #[cfg(any(
+    test,
     all(feature = "desktop-shell", feature = "renderer-wgpu"),
+    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
     cranpose_web_runtime
 ))]
 pub(crate) use identity::Replaced;

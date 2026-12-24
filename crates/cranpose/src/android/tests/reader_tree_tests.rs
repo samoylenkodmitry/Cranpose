@@ -10,10 +10,12 @@ use cranpose_ui::{
     BasicTextField, Column, ColumnSpec, FocusRequester, Key, KeyEvent, Modifier, Text, TextStyle,
     composable,
 };
-use web_time::Instant;
 
-use super::{HostNews, Reach, Reader, ReaderTree};
-use crate::accessibility::{AccessibilitySnapshot, snapshot_if_changed};
+use super::{HostNews, Reach, Reader};
+use crate::{
+    accessibility::{AccessibilitySnapshot, snapshot_if_changed},
+    android::reader_page::ReaderPage,
+};
 
 const FIELD_TEXT: &str = "blue";
 
@@ -61,31 +63,11 @@ fn PageContent() {
     });
 }
 
-struct Host {
-    shell: AppShell<WgpuRenderer>,
-    page: Page,
-    tree: ReaderTree,
-    now: Instant,
-}
+type Host = ReaderPage<Page>;
 
 impl Host {
     fn new() -> Self {
-        let mut shell = AppShell::new(
-            WgpuRenderer::new(&[]),
-            location_key(file!(), line!(), column!()),
-            PageContent,
-        );
-        shell.set_buffer_size(320, 900);
-        shell.set_viewport(320.0, 900.0);
-        shell.set_semantics_enabled(true);
-        shell.update();
-        let page = PAGE.take().expect("the page composed");
-        Self {
-            shell,
-            page,
-            tree: ReaderTree::new(),
-            now: Instant::now(),
-        }
+        Self::shown(PageContent, || PAGE.take())
     }
 
     // What the app sends to its host now.

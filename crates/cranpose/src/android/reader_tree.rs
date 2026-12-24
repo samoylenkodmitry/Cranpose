@@ -60,6 +60,8 @@ pub(crate) struct ReaderTree {
     watch: accessibility::TreeWatch,
     policy: AccessibilityPublishPolicy,
     reach: Reach,
+    // The reach of the published snapshot.
+    held: Option<Reach>,
     // Whether a service asked for the tree since it was switched on.
     wanted: bool,
 }
@@ -72,6 +74,7 @@ impl ReaderTree {
             watch: accessibility::TreeWatch::default(),
             policy: AccessibilityPublishPolicy::new(),
             reach: Reach::Focused,
+            held: None,
             wanted: false,
         }
     }
@@ -105,6 +108,7 @@ impl ReaderTree {
         }
         if self.policy.update_enabled(reader != Reader::None) {
             self.watch.forget();
+            self.held = None;
             self.reach = Reach::Focused;
             self.wanted = false;
         }
@@ -115,9 +119,8 @@ impl ReaderTree {
             return Ok(Due::default());
         }
         self.wanted |= news.read || news.asked || reader == Reader::TouchExplorer;
-        let before = self.reach;
         // Before the first layout there is no tree to give.
-        let hands_over = (news.asked || self.wanted && before == Reach::Focused)
+        let hands_over = (news.asked || self.wanted && self.reach == Reach::Focused)
             && shell.semantics_tree().is_some();
         if hands_over {
             self.reach = Reach::Whole;
@@ -126,13 +129,18 @@ impl ReaderTree {
         let Some(elements) = self.elements(shell, now, hands_over || news.lost) else {
             return Ok(Due::default());
         };
-        // The first whole tree is all news, as a first snapshot is: nothing of
-        // it is read out.
-        let announcements = match before {
-            Reach::Whole => self.announcements(&elements),
-            Reach::Focused => Vec::new(),
+        // A tree of another reach is all news: nothing of it is read out, and
+        // no pane of it opened or closed just now.
+        let follows = self.held.replace(self.reach) == Some(self.reach);
+        let announcements = if follows {
+            accessibility::live_region_announcements(&self.published.elements, &elements)
+        } else {
+            Vec::new()
         };
-        let update = self.wire.publish(&mut self.published, elements, density)?;
+        let mut update = self.wire.publish(&mut self.published, elements, density)?;
+        if !follows {
+            update.events.clear();
+        }
         if self.reach == Reach::Whole && !hands_over && update.is_empty() {
             return Ok(Due {
                 update: None,
@@ -177,13 +185,6 @@ impl ReaderTree {
                 self.published.changed(elements, at_once)
             }
         }
-    }
-
-    fn announcements(&self, elements: &[AccessibilityElement]) -> Vec<Announcement> {
-        let before = &self.published.elements;
-        let mut announcements = accessibility::live_region_announcements(before, elements);
-        announcements.extend(accessibility::pane_title_announcements(before, elements));
-        announcements
     }
 }
 

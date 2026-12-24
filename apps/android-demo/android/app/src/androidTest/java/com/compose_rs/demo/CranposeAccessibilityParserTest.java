@@ -233,18 +233,19 @@ public final class CranposeAccessibilityParserTest {
 
     /**
      * Hands the provider one update as the app writes it: the count of ids
-     * and the ids, the count of move numbers and the moves, then the records,
+     * and the ids, the count of move numbers and the moves, no event, then the records,
      * in an array longer than the update, as the kept array often is.
      */
     private static boolean update(AccessibilityNodeProvider provider, int[] order, byte[] records,
             int[] moves) throws Exception {
         int recordBytes = records == null ? 0 : records.length;
-        ByteBuffer message = ByteBuffer.allocate(8 + 4 * (order.length + moves.length) + recordBytes + 64)
+        ByteBuffer message = ByteBuffer.allocate(12 + 4 * (order.length + moves.length) + recordBytes + 64)
                 .order(ByteOrder.LITTLE_ENDIAN);
         message.putInt(order.length);
         for (int id : order) message.putInt(id);
         message.putInt(moves.length);
         for (int number : moves) message.putInt(number);
+        message.putInt(0);
         if (records != null) message.put(records);
         Method method = provider.getClass().getDeclaredMethod(
                 "update", byte[].class, int.class, boolean.class);

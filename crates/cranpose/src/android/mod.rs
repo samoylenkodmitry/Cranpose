@@ -159,6 +159,11 @@ pub(crate) mod purchase_wire;
 pub(crate) mod purchases;
 #[cfg(all(feature = "video", feature = "renderer-wgpu", target_os = "android"))]
 mod raw_device;
+#[cfg(any(test, feature = "renderer-wgpu"))]
+mod reader_events;
+#[cfg(all(test, feature = "renderer-wgpu"))]
+#[path = "tests/reader_page.rs"]
+mod reader_page;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod reader_requests;
 #[cfg(all(feature = "renderer-wgpu", any(test, target_os = "android")))]

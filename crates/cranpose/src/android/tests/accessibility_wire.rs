@@ -208,6 +208,7 @@ fn the_host_reads_the_order_then_the_moves_then_the_records_in_one_message() {
     };
     assert_eq!(numbers(&mut reader), ids);
     assert_eq!(numbers(&mut reader), vec![ids[1], 0, 80, 200, 120]);
+    assert_eq!(reader.word(), [0; 4], "no event");
     assert_eq!(&message[reader.at..], &update.records[..]);
     assert_eq!(fields(&update.records)[0][9], "Uno");
 }

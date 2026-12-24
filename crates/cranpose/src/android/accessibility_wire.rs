@@ -1,6 +1,7 @@
 use cranpose_core::collections::map::HashMap;
 use cranpose_ui::ToggleableState;
 
+use super::reader_events::{ReaderEvent, events_since};
 use crate::accessibility::{
     AccessibilityElement, AccessibilityIdentityError, AccessibilityRect, AccessibilitySnapshot,
     CollectionItem, checked_state, spoken_changes, utf16_offset,
@@ -16,6 +17,9 @@ pub(crate) struct AccessibilityUpdate {
     /// The records back to back, as [`RecordWriter`] writes them.
     pub(crate) records: Vec<u8>,
     pub(crate) moves: Vec<i32>,
+    // The events of single controls back to back, as `encode_event` writes
+    // them.
+    pub(crate) events: Vec<u8>,
     reordered: bool,
 }
 
@@ -27,18 +31,20 @@ impl AccessibilityUpdate {
 
     /// The update as the one message the host reads, byte by byte: the
     /// count of ids and the ids in order, the count of move numbers and the
-    /// moves, then the records, every number a little-endian `i32`. It is
-    /// read straight into the host's array, so no copy of the records is
-    /// made.
+    /// moves, how many bytes the events take and the events, then the
+    /// records, every number a little-endian `i32`. It is read straight into
+    /// the host's array, so no copy of the records is made.
     pub(crate) fn message(&self) -> impl Iterator<Item = u8> + '_ {
         message_numbers(&self.order)
             .chain(message_numbers(&self.moves))
+            .chain(count(self.events.len()).to_le_bytes())
+            .chain(self.events.iter().copied())
             .chain(self.records.iter().copied())
     }
 
     /// How many bytes [`Self::message`] holds.
     pub(crate) fn message_len(&self) -> usize {
-        4 * (2 + self.order.len() + self.moves.len()) + self.records.len()
+        4 * (3 + self.order.len() + self.moves.len()) + self.events.len() + self.records.len()
     }
 }
 
@@ -74,6 +80,10 @@ impl AccessibilityWire {
         let density = density.max(f32::EPSILON);
         let mut replaced = snapshot.update(elements)?;
         let changed = spoken_changes(&replaced.elements, &snapshot.elements, &replaced.was);
+        let mut events = Vec::new();
+        for (id, event) in events_since(&replaced, snapshot) {
+            encode_event(&mut events, id, &event);
+        }
         let parents = scroll_parent_ids(&snapshot.elements, &snapshot.ids);
         let known = self.density == Some(density.to_bits());
         let mut records = Vec::new();
@@ -114,6 +124,7 @@ impl AccessibilityWire {
             order: snapshot.ids.clone(),
             records,
             moves,
+            events,
             reordered,
         })
     }
@@ -209,6 +220,32 @@ fn encode_record(
     record.number(selection_end);
     record.text(details.hint_text.as_deref().unwrap_or(""));
     record.text(resource_name(element));
+}
+
+// Appends one event to `out`: its kind and its control, then what the kind
+// needs.
+fn encode_event(out: &mut Vec<u8>, id: i32, event: &ReaderEvent) {
+    let kind = match event {
+        ReaderEvent::Focused => 0,
+        ReaderEvent::Scrolled { .. } => 1,
+        ReaderEvent::PaneTitle(_) => 2,
+        ReaderEvent::PaneDisappeared(_) => 3,
+        ReaderEvent::PaneAppeared(_) => 4,
+    };
+    let mut record = RecordWriter(out);
+    record.number(kind);
+    record.number(id);
+    match event {
+        ReaderEvent::Focused => {}
+        ReaderEvent::Scrolled { at, end } => {
+            for number in at.iter().chain(end) {
+                record.number(*number);
+            }
+        }
+        ReaderEvent::PaneTitle(title)
+        | ReaderEvent::PaneDisappeared(title)
+        | ReaderEvent::PaneAppeared(title) => record.text(title),
+    }
 }
 
 // The view id resource name UI Automator's `By.res` finds the control by: its
