@@ -296,11 +296,6 @@ impl DisposalBatch {
     }
 
     #[inline]
-    pub(crate) fn has_spare_storage(&self) -> bool {
-        self.inner.is_some()
-    }
-
-    #[inline]
     pub(crate) fn within_spare_capacity(&self) -> bool {
         self.inner
             .as_deref()

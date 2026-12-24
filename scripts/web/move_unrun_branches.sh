@@ -4,8 +4,9 @@
 # picture (cranpose-first-screen-code). Records the code that runs in headless
 # Chrome, and with it the WebGPU objects that the page creates ahead of its wasm
 # (first_screen_webgpu.mjs). <module> is the app's wasm as <site-dir> serves it; its file is
-# rewritten. A recording that fails leaves it as it is. NODE names the node to
-# run when it is not on the PATH.
+# rewritten. A recording that fails leaves it as it is where a build goes on
+# without one (recording_failed.sh). NODE names the node to run when it is not
+# on the PATH.
 set -euo pipefail
 
 if [ "$#" -lt 5 ]; then
@@ -34,5 +35,6 @@ if first_screen_code mark "$MODULE" "$MARKED" &&
         "$SITE_DIR" "$ENTRY_HTML" "$MODULE" "$MARKED" "$MARKS" "$@"; then
     first_screen_code move "$MODULE" "$MARKS"
 else
-    echo "Warning: recording the first screen's code failed; its functions keep the branches that it does not run"
+    "$REPO_ROOT/scripts/web/recording_failed.sh" \
+        "recording the first screen's code failed; its functions keep the branches that it does not run"
 fi

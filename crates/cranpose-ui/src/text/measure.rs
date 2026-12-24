@@ -6,6 +6,8 @@ use std::{
 };
 
 use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
+#[cfg(feature = "text-hyphenation")]
+use cranpose_text::HyphenationDictionary;
 use cranpose_text::{
     AdvanceRounding, CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
     FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString,
@@ -200,6 +202,18 @@ impl TextService {
     // from now on; whether that changed.
     pub(crate) fn set_static_advances(&self, advances: AdvanceRounding) -> bool {
         let changed = self.static_advances.replace(advances) != advances;
+        if changed {
+            self.forget_layouts();
+        }
+        changed
+    }
+
+    // Hyphenates in the languages of `dictionaries` from now on; whether that
+    // changed.
+    #[cfg(feature = "text-hyphenation")]
+    pub(super) fn hyphenate_in(&self, dictionaries: &'static [HyphenationDictionary]) -> bool {
+        let mut layouter = self.layouter.borrow_mut();
+        let changed = layouter.hyphenator_mut().set_dictionaries(dictionaries);
         if changed {
             self.forget_layouts();
         }

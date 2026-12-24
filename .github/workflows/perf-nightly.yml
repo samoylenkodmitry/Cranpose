@@ -382,6 +382,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: just perf-report "$PERF_OUTPUT/run.json"
 
+      # The tablet hangs on the same Mac. Its Adreno refuses shaders that the
+      # Mali of the other devices takes.
+      - name: Start main once on the Adreno tablet
+        if: ${{ !cancelled() && steps.apks.outcome == 'success' }}
+        timeout-minutes: 10
+        run: just perf-adreno-start R52R40K1F2A "$PERF_OUTPUT/apks/cranpose.apk"
+
       - name: Keep the run
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

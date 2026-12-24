@@ -3,11 +3,11 @@
 //! every pixel it covers, so a shadow takes no surface, blur or composite.
 
 use bytemuck::{Pod, Zeroable};
-use cranpose_render_common::layer_shadow::{ShadowHole, ShadowRRect};
+use cranpose_render_common::layer_shadow::{ShadowHole, ShadowRRect, ShadowTurn};
 use cranpose_ui_graphics::{BlendMode, Rect};
 
 use crate::{
-    geometry::{canonicalize_device_coordinate, snap_delta_for_anchor},
+    geometry::{SegmentTransform, canonicalize_device_coordinate, snap_delta_for_anchor},
     render::{PassDepth, blend_state_for_mode, create_render_pipeline_logged},
     scene::RRectShadowDraw,
     shared_shader::SharedShader,
@@ -26,6 +26,39 @@ pub(crate) struct ShadowInstance {
     radii: [f32; 4],
     ramp: [f32; 4],
     color: [f32; 4],
+}
+
+// How the rect of an instance that tests no hole lies.
+#[derive(Clone, Copy, PartialEq)]
+enum RectLies {
+    Upright,
+    // Turned about the shadow's middle, as the shadow is.
+    WithTheShadow,
+}
+
+// The last two numbers of an instance's ramp where its pixels test no hole:
+// the turn of the shadow, its cosine moved below zero, where a hole has its
+// radius, and farther when the instance's rect turns too. An instance has room
+// for one of the two, as a turned shadow has no hole.
+fn turn_ramp(turn: ShadowTurn, rect: RectLies) -> [f32; 2] {
+    let below = match rect {
+        RectLies::Upright => 3.0,
+        RectLies::WithTheShadow => 6.0,
+    };
+    [turn.sin, turn.cos - below]
+}
+
+fn turn_of_ramp([sin, cos]: [f32; 2]) -> (ShadowTurn, RectLies) {
+    let (below, rect) = if cos < -4.5 {
+        (6.0, RectLies::WithTheShadow)
+    } else {
+        (3.0, RectLies::Upright)
+    };
+    let turn = ShadowTurn {
+        cos: cos + below,
+        sin,
+    };
+    (turn, rect)
 }
 
 impl ShadowInstance {
@@ -48,7 +81,14 @@ impl ShadowInstance {
     // shadow's colour.
     pub(crate) fn part(&self) -> ([f32; 4], ShadowRRect, [f32; 4]) {
         let [left, top, right, bottom] = self.bounds;
-        let [umbra_inset, distance_correction, inset, radius] = self.ramp;
+        let [umbra_inset, distance_correction, last @ ..] = self.ramp;
+        let (hole, (turn, rect)) = match last {
+            [inset, radius] if radius >= 0.0 => (
+                Some(ShadowHole { inset, radius }),
+                (ShadowTurn::NONE, RectLies::Upright),
+            ),
+            turn => (None, turn_of_ramp(turn)),
+        };
         let shadow = ShadowRRect {
             bounds: Rect {
                 x: left,
@@ -59,9 +99,14 @@ impl ShadowInstance {
             radii: self.radii,
             umbra_inset,
             distance_correction,
-            hole: (radius >= 0.0).then_some(ShadowHole { inset, radius }),
+            hole,
+            turn,
         };
-        (self.draw, shadow, self.color)
+        let covered = match rect {
+            RectLies::Upright => self.draw,
+            RectLies::WithTheShadow => edges(shadow.covered()),
+        };
+        (covered, shadow, self.color)
     }
 }
 
@@ -73,13 +118,13 @@ pub(crate) fn device_shadow(draw: &RRectShadowDraw, root_scale: f32) -> ShadowRR
     draw.shadow.translated(snap.x, snap.y).scaled(root_scale)
 }
 
-/// The logical rect `draw` may cover: its bounds moved by its anchor's snap,
-/// within its clip.
+/// The logical rect `draw` may cover: the rect around it moved by its
+/// anchor's snap, within its clip.
 pub(crate) fn rrect_shadow_bounds(draw: &RRectShadowDraw, root_scale: f32) -> Option<Rect> {
     let snap = draw
         .snap_anchor
         .map_or_default(|anchor| snap_delta_for_anchor(anchor, root_scale));
-    let bounds = draw.shadow.bounds.translate(snap.x, snap.y);
+    let bounds = draw.shadow.covered().translate(snap.x, snap.y);
     match draw.clip {
         Some(clip) => clip.translate(snap.x, snap.y).intersect(bounds),
         None => Some(bounds),
@@ -108,6 +153,10 @@ fn edges(rect: Rect) -> [f32; 4] {
     [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]
 }
 
+fn holds(outer: [f32; 4], inner: [f32; 4]) -> bool {
+    outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3]
+}
+
 fn intersect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     let cut = [
         a[0].max(b[0]),
@@ -118,19 +167,19 @@ fn intersect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     (cut[0] < cut[2] && cut[1] < cut[3]).then_some(cut)
 }
 
-/// Appends the instances `draw`'s shadow takes in device pixels: the rects
-/// around a square hole, which leave it out whole, or one rect whose pixels
-/// test a round hole, each cut to the clip.
+/// Appends the instances `draw`'s shadow takes in the device pixels of a
+/// segment at `root_scale`, which `transform` places: the rects around a square
+/// hole, which leave it out whole, or one rect whose pixels test a round hole,
+/// each cut to the clip.
 pub(crate) fn append_shadow_instances(
     draw: &RRectShadowDraw,
-    root_scale: f32,
+    (root_scale, transform): (f32, SegmentTransform),
     instances: &mut Vec<ShadowInstance>,
 ) {
     let shadow = device_shadow(draw, root_scale);
-    let bounds = edges(shadow.bounds);
-    let Some(area) =
-        device_clip(draw, root_scale).map_or(Some(bounds), |clip| intersect(bounds, clip))
-    else {
+    let (bounds, covered) = (edges(shadow.bounds), edges(shadow.covered()));
+    let clip = device_clip(draw, root_scale);
+    let Some(area) = clip.map_or(Some(covered), |clip| intersect(covered, clip)) else {
         return;
     };
     let color = [
@@ -139,39 +188,58 @@ pub(crate) fn append_shadow_instances(
         draw.color.b(),
         draw.color.a(),
     ];
-    let ramp = |hole_inset: f32, hole_radius: f32| {
-        [
-            shadow.umbra_inset,
-            shadow.distance_correction,
-            hole_inset,
-            hole_radius,
-        ]
-    };
-    let instance = |rect: [f32; 4], ramp: [f32; 4]| ShadowInstance {
+    let instance = |rect: [f32; 4], [hole_or_sine, radius_or_cosine]: [f32; 2]| ShadowInstance {
         draw: rect,
         bounds,
         radii: shadow.radii,
-        ramp,
+        ramp: [
+            shadow.umbra_inset,
+            shadow.distance_correction,
+            hole_or_sine,
+            radius_or_cosine,
+        ],
         color,
     };
+    let whole = turn_ramp(shadow.turn, RectLies::Upright);
     match (shadow.hole, shadow.hole_rect()) {
         (Some(hole), Some(rect)) if hole.radius <= 0.0 => {
             let [left, top, right, bottom] = edges(rect);
-            let bands = [
-                [bounds[0], bounds[1], bounds[2], top],
-                [bounds[0], bottom, bounds[2], bounds[3]],
+            let across = [[bounds[0], bounds[2]]];
+            let parts = [[bounds[0], left], [left, right], [right, bounds[2]]];
+            // An edge that slants has to end at the same points for the rects
+            // on both of its sides: else pixels between them stay empty.
+            let columns = if transform.slants() {
+                parts.as_slice()
+            } else {
+                across.as_slice()
+            };
+            let beside = [
                 [bounds[0], top, left, bottom],
                 [right, top, bounds[2], bottom],
             ];
             instances.extend(
-                bands
-                    .into_iter()
+                columns
+                    .iter()
+                    .flat_map(|&[from, to]| {
+                        [[from, bounds[1], to, top], [from, bottom, to, bounds[3]]]
+                    })
+                    .chain(beside)
                     .filter_map(|band| intersect(band, area))
-                    .map(|band| instance(band, ramp(0.0, -1.0))),
+                    .map(|band| instance(band, whole)),
             );
         }
-        (Some(hole), _) => instances.push(instance(area, ramp(hole.inset, hole.radius))),
-        (None, _) => instances.push(instance(area, ramp(0.0, -1.0))),
+        (Some(hole), _) => instances.push(instance(area, [hole.inset, hole.radius])),
+        // What the turned bounds leave empty of the rect around them takes no
+        // pixels where no clip cuts that rect.
+        (None, _)
+            if shadow.turn != ShadowTurn::NONE && clip.is_none_or(|clip| holds(clip, covered)) =>
+        {
+            instances.push(instance(
+                bounds,
+                turn_ramp(shadow.turn, RectLies::WithTheShadow),
+            ));
+        }
+        (None, _) => instances.push(instance(area, whole)),
     }
 }
 

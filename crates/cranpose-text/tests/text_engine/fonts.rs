@@ -104,6 +104,20 @@ pub(crate) fn lay_out(
     )
 }
 
+// A layouter that hyphenates every language, where it hyphenates.
+pub(crate) fn layouter() -> TextLayouter {
+    #[cfg(feature = "hyphenation")]
+    {
+        let mut layouter = TextLayouter::default();
+        layouter
+            .hyphenator_mut()
+            .set_dictionaries(cranpose_text::hyphenation_dictionaries::ALL);
+        layouter
+    }
+    #[cfg(not(feature = "hyphenation"))]
+    TextLayouter::default()
+}
+
 // The text of each line of `laid`, a layout of `text`.
 pub(crate) fn line_texts<'a>(laid: &TextLayout, text: &'a str) -> Vec<&'a str> {
     (0..laid.line_count())
@@ -157,7 +171,7 @@ pub(crate) fn lay_out_between(
         size,
         ..span(0..text.len(), &family, 400)
     }];
-    TextLayouter::default().layout(
+    layouter().layout(
         &LayoutInput {
             paragraph,
             lengths,

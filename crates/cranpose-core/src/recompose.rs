@@ -1,56 +1,43 @@
+use smallvec::SmallVec;
+
 use crate::{
-    Command, Composer, ComposerCore, DirtyBubble, NodeId, RecomposeScope,
+    ChildPlace, Command, Composer, ComposerCore, DirtyBubble, NodeError, NodeId, RecomposeScope,
     debug_scope_invalidation_sources, debug_scope_label,
     slot::{RootBefore, SlotWriteSession},
 };
 
-#[derive(Clone, Copy)]
-pub(crate) enum RecomposeChildCursor {
-    Unknown,
-    After { first: NodeId, placed: usize },
-    At(usize),
+// Where the first root that the open group emits goes in `parent_hint`:
+// before the first root that the group holds, or after what the composition
+// emitted there before the group when it holds none.
+fn place_of_open_group(slots: &SlotWriteSession<'_>, parent_hint: Option<NodeId>) -> ChildPlace {
+    let Some(parent) = parent_hint else {
+        return ChildPlace::Last;
+    };
+    match slots.open_group_first_root_node() {
+        Some(first) => ChildPlace::Before(first),
+        None => place_after_root_before(slots, parent),
+    }
 }
 
-impl RecomposeChildCursor {
-    // Where the roots of the open group go in `parent_hint`: where its first
-    // root is, or after what the composition emitted there before the group
-    // when it holds none.
-    fn at_open_group(slots: &SlotWriteSession<'_>, parent_hint: Option<NodeId>) -> Self {
-        let Some(parent) = parent_hint else {
-            return Self::Unknown;
-        };
-        match slots.open_group_first_root_node() {
-            Some(first) => Self::After { first, placed: 0 },
-            None => Self::after_root_before(slots, parent),
-        }
-    }
-
-    // Where the first root of the open group goes when it holds none yet.
-    #[cold]
-    #[inline(never)]
-    fn after_root_before(slots: &SlotWriteSession<'_>, parent: NodeId) -> Self {
-        match slots.open_group_root_before(parent) {
-            Some(RootBefore::Node(previous)) => Self::After {
-                first: previous,
-                placed: 1,
-            },
-            Some(RootBefore::Nothing) => Self::At(0),
-            None => Self::Unknown,
-        }
+// Where the first root of the open group goes when it holds none yet.
+#[cold]
+#[inline(never)]
+fn place_after_root_before(slots: &SlotWriteSession<'_>, parent: NodeId) -> ChildPlace {
+    match slots.open_group_root_before(parent) {
+        Some(RootBefore::Node(previous)) => ChildPlace::After(previous),
+        Some(RootBefore::Nothing) => ChildPlace::First,
+        None => ChildPlace::Last,
     }
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
 impl Composer {
-    fn begin_scope_group(&self, scope: &RecomposeScope) -> Option<RecomposeChildCursor> {
+    fn begin_scope_group(&self, scope: &RecomposeScope) -> Option<ChildPlace> {
         let parent_hint = scope.parent_hint();
         let started = self.with_slot_session_mut(|slots| {
-            slots.begin_recompose_at_scope(scope).map(|group| {
-                (
-                    group,
-                    RecomposeChildCursor::at_open_group(slots, parent_hint),
-                )
-            })
+            slots
+                .begin_recompose_at_scope(scope)
+                .map(|group| (group, place_of_open_group(slots, parent_hint)))
         });
         log::trace!(
             target: "cranpose::compose::recompose",
@@ -60,23 +47,44 @@ impl Composer {
             started.map(|(group, _)| group),
             debug_scope_invalidation_sources(scope.id()),
         );
-        started.map(|(_, cursor)| cursor)
+        started.map(|(_, place)| place)
     }
 
-    pub(crate) fn resolve_recompose_child_cursor(&self) -> RecomposeChildCursor {
-        let cursor = self.core.recompose_child_cursor.get();
-        let RecomposeChildCursor::After { first, placed } = cursor else {
-            return cursor;
+    // The children ahead of the place of the next node, when it lies before
+    // a node that the disposals of the batch may drop.
+    pub(crate) fn children_before_place(&self) -> Result<Option<Vec<NodeId>>, NodeError> {
+        let (ChildPlace::Before(next), Some(parent)) = (
+            self.core.recompose_place.get(),
+            self.core.recompose_parent_hint.get(),
+        ) else {
+            return Ok(None);
         };
-        let index = self.core.recompose_parent_hint.get().and_then(|parent| {
-            let mut applier = self.borrow_applier();
-            applier.get_mut(parent).ok()?.owned_child_index(first)
+        self.flush_pending_commands_large()?;
+        let mut children = SmallVec::<[NodeId; 8]>::new();
+        self.borrow_applier()
+            .get_mut(parent)?
+            .collect_owned_children_into(&mut children);
+        Ok(children
+            .iter()
+            .position(|&child| child == next)
+            .map(|index| children[..index].to_vec()))
+    }
+
+    // Names the place of the next node again after the disposals: after the
+    // last of the children ahead of it that stayed.
+    pub(crate) fn place_after_disposals(&self, children_before: &[NodeId]) {
+        let Some(parent) = self.core.recompose_parent_hint.get() else {
+            return;
+        };
+        let mut applier = self.borrow_applier();
+        let place = applier.get_mut(parent).map_or(ChildPlace::Last, |parent| {
+            children_before
+                .iter()
+                .rev()
+                .find(|&&child| parent.owned_child_index(child).is_some())
+                .map_or(ChildPlace::First, |&child| ChildPlace::After(child))
         });
-        let resolved = index.map_or(RecomposeChildCursor::Unknown, |index| {
-            RecomposeChildCursor::At(index + placed)
-        });
-        self.core.recompose_child_cursor.set(resolved);
-        resolved
+        self.core.recompose_place.set(place);
     }
 
     // A derivation's callback derives its value again from the derived
@@ -131,29 +139,32 @@ impl Composer {
             }
         }
 
-        if let Some(cursor) = self.begin_scope_group(scope) {
+        if let Some(place) = self.begin_scope_group(scope) {
             let parent_hint = scope.parent_hint();
-            let previous_cursor = self.resolve_recompose_child_cursor();
             let previous_hint = self.core.recompose_parent_hint.replace(parent_hint);
-            self.core.recompose_child_cursor.set(cursor);
+            let previous_place = self.core.recompose_place.replace(place);
+            let previous_moved_depth = self.core.moved_depth.replace(0);
             let previous_restarted = self.core.restarted_scope.replace(Some(scope.clone()));
             struct HintGuard<'a> {
                 core: &'a ComposerCore,
                 previous: Option<NodeId>,
-                previous_cursor: RecomposeChildCursor,
+                previous_place: ChildPlace,
+                previous_moved_depth: u32,
                 previous_restarted: Option<RecomposeScope>,
             }
             impl Drop for HintGuard<'_> {
                 fn drop(&mut self) {
                     self.core.recompose_parent_hint.set(self.previous);
-                    self.core.recompose_child_cursor.set(self.previous_cursor);
+                    self.core.recompose_place.set(self.previous_place);
+                    self.core.moved_depth.set(self.previous_moved_depth);
                     *self.core.restarted_scope.borrow_mut() = self.previous_restarted.take();
                 }
             }
             let _hint_guard = HintGuard {
                 core: &self.core,
                 previous: previous_hint,
-                previous_cursor,
+                previous_place,
+                previous_moved_depth,
                 previous_restarted,
             };
             {
@@ -191,7 +202,7 @@ impl Composer {
                 self.request_root_render();
             }
             if let Some(parent_hint) = scope.parent_hint().or_else(|| self.root()) {
-                self.commands_mut().push(Command::BubbleDirty {
+                self.queue_command(Command::BubbleDirty {
                     node_id: parent_hint,
                     bubble: DirtyBubble::LAYOUT_AND_MEASURE,
                 });

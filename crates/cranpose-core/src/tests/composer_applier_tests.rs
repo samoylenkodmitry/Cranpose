@@ -36,6 +36,7 @@ fn deferred_reparenting_removes_the_node_from_its_previous_container() {
     composer.attach_to_parent(control);
     composer.pop_parent();
     let mut commands = composer.take_commands();
+    let commands = commands.queue_mut();
     drop(composer);
     teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
     commands.apply(&mut applier).expect("apply parent change");
@@ -473,6 +474,7 @@ fn slot_pass_finalization_error_returns_from_try_pass() {
             })
             .expect("initial slot pass should finalize");
         let mut commands = composer.take_commands();
+        let commands = commands.queue_mut();
         drop(composer);
         teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
         commands
@@ -514,6 +516,7 @@ fn slot_pass_wrapper_returns_body_result_after_finalization_error() {
             })
             .expect("initial slot pass should finalize");
         let mut commands = composer.take_commands();
+        let commands = commands.queue_mut();
         drop(composer);
         teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
         commands
@@ -631,7 +634,8 @@ fn new_parent_attaches_children_immediately_without_sync_children() {
         },
     );
 
-    let commands = composer.take_commands();
+    let mut commands = composer.take_commands();
+    let commands = commands.queue_mut();
     assert_eq!(commands.attach_children.len(), 1);
     assert_eq!(commands.sync_children.len(), 0);
     assert!(commands.sync_child_ids.is_empty());
@@ -706,7 +710,8 @@ fn reused_parent_with_existing_children_still_defers_to_sync_children() {
     }
     composer.pop_parent();
 
-    let commands = composer.take_commands();
+    let mut commands = composer.take_commands();
+    let commands = commands.queue_mut();
     assert_eq!(commands.attach_children.len(), 0);
     assert_eq!(commands.sync_children.len(), 1);
     assert_eq!(commands.sync_children[0].parent_id, parent_id);
@@ -760,7 +765,8 @@ fn non_reused_parent_with_existing_children_still_defers_to_sync_children() {
     }
     composer.pop_parent();
 
-    let commands = composer.take_commands();
+    let mut commands = composer.take_commands();
+    let commands = commands.queue_mut();
     assert_eq!(commands.attach_children.len(), 0);
     assert_eq!(commands.sync_children.len(), 1);
     assert_eq!(commands.sync_children[0].parent_id, parent_id);
@@ -835,7 +841,7 @@ fn queued_sync_children_preserves_child_reparented_later_in_same_apply() {
     commands.push(Command::AttachChild {
         parent_id: new_parent,
         child_id: child,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
 
@@ -910,7 +916,7 @@ fn large_mid_composition_flush_returns_command_error() {
         }
     }
 
-    let result = composer.flush_pending_commands_if_large();
+    let result = composer.flush_pending_commands_large();
 
     assert!(matches!(
         result,
@@ -940,6 +946,7 @@ fn emitted_node_replacement_removes_displaced_node() {
             },
         );
         let mut commands = composer.take_commands();
+        let commands = commands.queue_mut();
         drop(composer);
         teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
         commands
@@ -962,6 +969,7 @@ fn emitted_node_replacement_removes_displaced_node() {
             },
         );
         let mut commands = composer.take_commands();
+        let commands = commands.queue_mut();
         drop(composer);
         teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
         commands
@@ -1091,6 +1099,7 @@ fn recyclable_emit_discards_mismatched_recycled_shell() {
         },
     );
     let mut commands = composer.take_commands();
+    let commands = commands.queue_mut();
     drop(composer);
     teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
     commands
@@ -1164,6 +1173,7 @@ fn recyclable_emit_creates_fresh_id_when_recycled_stable_id_is_live() {
         },
     );
     let mut commands = composer.take_commands();
+    let commands = commands.queue_mut();
     drop(composer);
     teardown_composer(&mut slots, &mut applier, slots_host, applier_host);
     commands
@@ -2427,7 +2437,7 @@ fn reattaching_a_dirty_child_still_bubbles_to_ancestors() {
     commands.push(Command::AttachChild {
         parent_id: parent,
         child_id: child,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
     commands
@@ -2455,7 +2465,7 @@ fn reattaching_a_clean_child_bubbles_nothing() {
     commands.push(Command::AttachChild {
         parent_id: parent,
         child_id: child,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
     commands
@@ -2569,7 +2579,7 @@ fn a_bubble_after_a_move_in_the_same_batch_marks_the_new_ancestors() {
     commands.push(Command::AttachChild {
         parent_id: other,
         child_id: parent,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
     commands.push(Command::BubbleDirty {
@@ -2612,7 +2622,7 @@ fn a_bubble_after_a_first_attach_in_the_same_batch_marks_the_new_ancestors() {
     commands.push(Command::AttachChild {
         parent_id: parent,
         child_id: top,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
     commands.push(Command::BubbleDirty {

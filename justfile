@@ -344,11 +344,10 @@ clippy-release: _disk-guard
 clippy-svg:
     cargo clippy -p cranpose-ui --features svg --all-targets -- -D warnings
 
-# Lint the embedded hyphenation dictionary. `text-hyphenation-embedded` is
-# off by default and no crate in the workspace ever turns it on, so
-# `just clippy` never builds the dictionary-backed path.
+# Lint hyphenation. `text-hyphenation` is off by default and no crate in the
+# workspace ever turns it on, so `just clippy` never builds it.
 clippy-hyphenation:
-    cargo clippy -p cranpose-ui --features text-hyphenation-embedded --all-targets -- -D warnings
+    cargo clippy -p cranpose-ui --features text-hyphenation --all-targets -- -D warnings
 
 # Lint the robot runners, which `just clippy` cannot reach.
 #
@@ -1001,9 +1000,9 @@ test-features-ui:
     cargo test --profile ci -p cranpose-core --features host-timers --test integration host_timers
     cargo clippy -p cranpose-core --all-targets --features host-timers -- -D warnings
     cargo test --profile ci -p cranpose-ui --features svg
-    cargo test --profile ci -p cranpose-ui --features text-hyphenation-embedded
-    cargo test --profile ci -p cranpose-text --features hyphenation-embedded --test text_engine --test allocations hyphenation
-    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation-embedded,cranpose-ui/text-hyphenation-embedded -- -D warnings
+    cargo test --profile ci -p cranpose-ui --features text-hyphenation
+    cargo test --profile ci -p cranpose-text --features hyphenation --test text_engine --test allocations hyphenation
+    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation,cranpose-ui/text-hyphenation -- -D warnings
     cargo test --profile ci -p cranpose-ui --features southeast-asian-line-breaks --test integration thai_line_breaks
     cargo clippy -p cranpose-ui --all-targets --features southeast-asian-line-breaks -- -D warnings
     cargo test --profile ci -p cranpose-text --features whole-advances --test text_engine advance_rounding
@@ -1089,6 +1088,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/ci/tests/test_side_by_side.py
     python3 scripts/ci/tests/test_in_parallel.py
     python3 scripts/ci/tests/test_with_github_curl_auth.py
+    python3 scripts/ci/tests/test_run_mac_runner.py
     python3 benchmarks/layout-parity/tests/test_compare.py
     scripts/ci/clippy_budget_test.sh
     scripts/ci/source_budgets_test.sh
@@ -1145,6 +1145,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
     python3 scripts/perf/nightly_test.py
+    python3 scripts/perf/adreno_start_test.py
     python3 scripts/perf/report_test.py
     python3 scripts/perf/propose_versions_test.py
     COMMANDS
@@ -1452,9 +1453,12 @@ web-services-check output: _disk-guard
     python3 scripts/a11y/web_robot.py --check web-services --site "$stage" --output {{quote(output)}}
 
 # Kill a script that started headless Chrome with SIGKILL, as a CI cancel does.
-# Check that its Chrome exits as well.
+# Check that its Chrome exits as well. Check too that the recording of a page's
+# first screen starts a Chrome that failed again, and what a build does without
+# a recording.
 web-chrome-lifeline:
     node scripts/a11y/tests/chrome-lifeline.mjs
+    node scripts/a11y/tests/first-screen-recording.mjs
 
 # Build and package the web demo, then open every page on WebGPU and on WebGL2,
 # play the Music tab and open the page without WebAssembly and without scripts.
@@ -1472,6 +1476,7 @@ web-backends: web
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"
     just web-effects-check "$run/effects"
+    just web-isolated-check "$run/isolated"
     just web-chrome-lifeline
 
 test-web-ime-webdriver endpoint browser url output *args:
@@ -2023,6 +2028,10 @@ perf-mi-tv output apks:
 # Compare the latest release with main on the attached Android device.
 perf-nightly serial output apks="":
     python3 scripts/perf/nightly.py --serial {{quote(serial)}} --output {{quote(output)}} {{if apks == "" { "" } else { "--apks " + quote(apks) }}}
+
+# One first start of `apk` on the Adreno tablet: red on a lost device or no frame.
+perf-adreno-start serial apk:
+    python3 scripts/perf/adreno_start.py --serial {{quote(serial)}} --apk {{quote(apk)}}
 
 # Every framework's app on the phone: the builds in `apks` (APP.apk, from
 # benchmarks/compose-vs-cranpose/build_apps.sh) beside Cranpose's latest

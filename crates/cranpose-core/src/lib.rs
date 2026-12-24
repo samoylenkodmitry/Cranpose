@@ -10,8 +10,10 @@ pub use applier::Applier;
 mod blocking;
 mod bubble_passes;
 mod callbacks;
+mod child_place;
 mod child_positions;
 mod child_sync;
+pub(crate) use child_place::ChildPlace;
 pub(crate) use child_positions::{
     build_child_positions, insert_child_into_diff_state, move_child_in_diff_state,
 };
@@ -26,8 +28,9 @@ pub(crate) use command::{
 mod command_queue;
 pub(crate) use command_queue::{
     ApplyBatchContext, BatchSubtreeMark, CHILD_LIST_INLINE, COMMAND_FLUSH_THRESHOLD, ChildList,
-    CommandQueue, DisposalBatch, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, StagedRetainGuard,
-    StagedRetainScope, StagedRetainSubtree, TeardownAnchorTarget, same_weak_applier_host,
+    CommandQueue, DisposalBatch, PassCommands, SMALL_CHILD_SYNC_LINEAR_THRESHOLD,
+    StagedRetainGuard, StagedRetainScope, StagedRetainSubtree, TeardownAnchorTarget,
+    same_weak_applier_host,
 };
 #[cfg(test)]
 pub(crate) use command_queue::{CommandTag, SyncChildrenCommand};

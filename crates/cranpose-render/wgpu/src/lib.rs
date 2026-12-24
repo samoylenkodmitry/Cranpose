@@ -191,7 +191,7 @@ pub use {
 pub use {
     next_backend::{InlineAdoption, NextBackend},
     present_observer::PresentObserver,
-    present_thread::PresentThread,
+    present_thread::{PresentThread, SurfaceHeld},
 };
 
 /// Why a [`WgpuRenderer`] call failed.

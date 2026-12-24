@@ -65,8 +65,13 @@ export const firstScreenObjectsProbe = fault => `(() => {
         if (!appStarted) {
             state.ahead++;
             made.then(pipeline => ahead.add(pipeline), () => {});
-            if ("${fault}" === "lost") this.destroy();
-            release();
+            // The browser tells of the loss a moment after \`destroy\`.
+            if ("${fault}" === "lost") {
+                this.destroy();
+                this.lost.then(release);
+            } else {
+                release();
+            }
         }
         return made;
     };

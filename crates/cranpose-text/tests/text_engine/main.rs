@@ -9,7 +9,7 @@ mod font_feature;
 mod fonts;
 mod glyph_outline;
 mod harfrust_oracle;
-#[cfg(feature = "hyphenation-embedded")]
+#[cfg(feature = "hyphenation")]
 mod hyphenation;
 mod intrinsics;
 mod itemizer;

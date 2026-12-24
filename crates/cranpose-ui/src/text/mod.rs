@@ -2,6 +2,8 @@ pub use cranpose_text::{
     annotated_string, decoration, font, layout_options, line_box, paragraph, style, unit,
 };
 pub mod draw_scope_text;
+#[cfg(feature = "text-hyphenation")]
+mod hyphenation;
 pub(crate) mod layout_cache;
 mod layout_input;
 /// Text measurement, line wrapping and cursor hit testing.
@@ -26,6 +28,8 @@ pub use cranpose_text::{
     AdvanceRounding, FontFeatureSettings, LineBreak, LineBreakStrategy, LineBreakStrictness,
     Placeholder, PlaceholderVerticalAlign, SharedTextStyle, WordBreak,
 };
+#[cfg(feature = "text-hyphenation")]
+pub use cranpose_text::{HyphenationDictionary, hyphenation_dictionaries};
 pub use decoration::{Shadow, TextDecoration};
 pub use draw_scope_text::{
     AppContextTextMeasurer, draw_style_line_box, drawn_text_style, text_style_for_draw_style,
@@ -34,6 +38,8 @@ pub use font::{
     FileBackedFontFamily, FontFamily, FontFile, FontStyle, FontSynthesis, FontWeight,
     LoadedTypefacePath,
 };
+#[cfg(feature = "text-hyphenation")]
+pub use hyphenation::set_hyphenation_dictionaries;
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox};
 pub use measure::{

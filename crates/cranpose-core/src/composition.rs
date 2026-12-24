@@ -218,7 +218,8 @@ impl<A: Applier + 'static> Composition<A> {
                 }
             };
             #[cfg(any(test, feature = "leak-debug"))]
-            composer.with_commands(|commands| self.last_pass_stats.record(commands, &side_effects));
+            self.last_pass_stats
+                .record(&composer.commands_mut(), &side_effects);
             self.apply_pass_outcome_for_host(
                 &Rc::clone(&self.slots),
                 &runtime_handle,
@@ -569,7 +570,8 @@ impl<A: Applier + 'static> Composition<A> {
                 }
             };
         #[cfg(any(test, feature = "leak-debug"))]
-        composer.with_commands(|commands| self.last_pass_stats.record(commands, &side_effects));
+        self.last_pass_stats
+            .record(&composer.commands_mut(), &side_effects);
         self.apply_pass_outcome_for_host(host, runtime_handle, &composer, outcome)?;
         if root.is_some() {
             self.root = root;

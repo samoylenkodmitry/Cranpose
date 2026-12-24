@@ -284,6 +284,7 @@ fn round_shadow(
         umbra_inset: umbra,
         distance_correction: umbra / 4.0,
         hole,
+        turn: ShadowTurn::NONE,
     }
 }
 

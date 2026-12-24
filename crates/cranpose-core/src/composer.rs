@@ -8,11 +8,12 @@ use std::{
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, ApplierGuard, ApplierHost, Command, CommandQueue, CompositionLocal,
-    ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot, LocalStateEntry,
-    MutableState, Node, NodeError, NodeId, ProvidedValue, RecomposeOptions, RecomposeScope,
-    RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId, SlotTable, SlotsHost, SnapshotStateList,
-    SnapshotStateMap, StaticCompositionLocal, SubcomposeState, composer_context,
+    Applier, ApplierGuard, ApplierHost, COMMAND_FLUSH_THRESHOLD, Command, CommandQueue,
+    CompositionLocal, ComputedLocalEntry, DirtyBubble, Key, LocalKey, LocalStackSnapshot,
+    LocalStateEntry, MutableState, Node, NodeError, NodeId, PassCommands, ProvidedValue,
+    RecomposeOptions, RecomposeScope, RecomposeScopeInner, RuntimeHandle, ScopeId, SlotId,
+    SlotTable, SlotsHost, SnapshotStateList, SnapshotStateMap, StaticCompositionLocal,
+    SubcomposeState, composer_context,
     composition_locals::{entry_value, provided_entry},
     runtime,
     slot::{FinishGroupResult, GroupStartKind, RootNodeIds},
@@ -101,19 +102,6 @@ fn reparent_restored_scopes(
     });
 }
 
-/// How many applied command queues a thread keeps for its passes.
-const SPARE_COMMAND_QUEUES: usize = 8;
-
-/// The most commands a kept queue has room for. A larger one grew in a
-/// spike such as the first composition, and keeping it would hold its memory.
-const SPARE_COMMAND_CAPACITY: usize = 1024;
-
-fn spare_commands() -> CommandQueue {
-    crate::thread_state::try_runtimes(|state| state.spare_commands.borrow_mut().pop())
-        .flatten()
-        .unwrap_or_default()
-}
-
 /// The stacks a composer grows while it composes, kept empty between passes
 /// so the next composer on this thread starts with their storage.
 #[derive(Default)]
@@ -160,19 +148,6 @@ fn recycle_composer_stacks(mut stacks: ComposerStacks) {
     crate::thread_state::try_runtimes(|state| state.spare_composer_stacks.set(Some(stacks)));
 }
 
-/// Keeps an applied, empty command queue for the next pass on this thread.
-pub(crate) fn recycle_commands(commands: CommandQueue) {
-    if commands.has_work() || !commands.within_spare_capacity(SPARE_COMMAND_CAPACITY) {
-        return;
-    }
-    crate::thread_state::try_runtimes(|state| {
-        let mut spare = state.spare_commands.borrow_mut();
-        if spare.len() < SPARE_COMMAND_QUEUES {
-            spare.push(commands);
-        }
-    });
-}
-
 pub(crate) struct ComposerCore {
     pub(crate) shared_state: Rc<ComposerRuntimeState>,
     /// The branch fold stack of the runtime state, which its nested
@@ -185,7 +160,7 @@ pub(crate) struct ComposerCore {
     pub(crate) parent_stack: RefCell<Vec<ParentFrame>>,
     pub(crate) subcompose_stack: RefCell<SubcomposeStack>,
     pub(crate) root: Cell<Option<NodeId>>,
-    pub(crate) commands: RefCell<CommandQueue>,
+    pub(crate) commands: RefCell<PassCommands>,
     pub(crate) scope_stack: RefCell<Vec<ScopeFrame>>,
     subcomposition_owner_scope: RefCell<Option<RecomposeScope>>,
     pub(crate) local_stack: RefCell<LocalStackSnapshot>,
@@ -194,7 +169,12 @@ pub(crate) struct ComposerCore {
     pub(crate) pending_scope_options: Cell<Option<RecomposeOptions>>,
     pub(crate) phase: Cell<crate::Phase>,
     pub(crate) recompose_parent_hint: Cell<Option<NodeId>>,
-    pub(crate) recompose_child_cursor: Cell<crate::recompose::RecomposeChildCursor>,
+    // Where the next node goes that the restarted scope emits outside a
+    // node of its own.
+    pub(crate) recompose_place: Cell<crate::ChildPlace>,
+    // How many open groups of the restarted scope changed their place or came
+    // back: the nodes that stay in them take their places in the parent again.
+    pub(crate) moved_depth: Cell<u32>,
     // The scope whose body runs again from its own invalidation: the bodies
     // that run below it run because it called them, with the arguments it
     // worked out.
@@ -207,6 +187,9 @@ pub(crate) struct ComposerCore {
     // every group runs its body.
     reused_depth: Cell<u32>,
     pub(crate) has_latched_error: Cell<bool>,
+    // Whether a command left the queue long enough to apply it before the pass
+    // ends. Every closing group asks.
+    flush_due: Cell<bool>,
     pub(crate) _not_send: PhantomData<*const ()>,
 }
 
@@ -269,13 +252,7 @@ impl Drop for ComposerCore {
     /// A pass that queued nothing never takes its queue: hand its storage
     /// back for the next pass.
     fn drop(&mut self) {
-        let mut commands = std::mem::take(self.commands.get_mut());
-        if commands.disposals.has_work() {
-            commands.disposals.bind_applier(&self.applier);
-            commands.disposals.dispose_on_drop();
-        } else if !commands.has_work() && commands.has_spare_storage() {
-            recycle_commands(commands);
-        }
+        self.commands.take().release(Some(&self.applier));
         let stacks = self.take_stacks();
         if stacks.holds_storage() {
             recycle_composer_stacks(stacks);
@@ -309,7 +286,7 @@ impl ComposerCore {
             parent_stack: RefCell::new(parent_stack),
             subcompose_stack: RefCell::default(),
             root: Cell::new(root),
-            commands: RefCell::new(spare_commands()),
+            commands: RefCell::default(),
             scope_stack: RefCell::new(scope_stack),
             subcomposition_owner_scope: RefCell::new(None),
             local_stack: RefCell::new(None),
@@ -318,12 +295,14 @@ impl ComposerCore {
             pending_scope_options: Cell::new(None),
             phase: Cell::new(crate::Phase::Compose),
             recompose_parent_hint: Cell::new(None),
-            recompose_child_cursor: Cell::new(crate::recompose::RecomposeChildCursor::Unknown),
+            recompose_place: Cell::new(crate::ChildPlace::Last),
+            moved_depth: Cell::new(0),
             restarted_scope: RefCell::new(None),
             root_render_requested: Cell::new(false),
             locals_changed: Cell::new(false),
             reused_depth: Cell::new(0),
             has_latched_error: Cell::new(false),
+            flush_due: Cell::new(false),
             _not_send: PhantomData,
         }
     }
@@ -364,12 +343,14 @@ impl ComposerCore {
             pending_scope_options,
             phase,
             recompose_parent_hint,
-            recompose_child_cursor,
+            recompose_place,
+            moved_depth,
             restarted_scope,
             root_render_requested,
             locals_changed,
             reused_depth,
             has_latched_error,
+            flush_due,
             _not_send: _,
         } = self;
         if !Rc::ptr_eq(shared_state, &parts.shared_state) {
@@ -387,10 +368,7 @@ impl ComposerCore {
         root.set(parts.root);
         let commands = commands.get_mut();
         if commands.has_work() {
-            std::mem::take(commands).disposals.dispose_on_drop();
-            *commands = spare_commands();
-        } else if !commands.has_spare_storage() {
-            *commands = spare_commands();
+            std::mem::take(commands).release(None);
         }
         scope_stack.get_mut().clear();
         *subcomposition_owner_scope.get_mut() = None;
@@ -400,12 +378,14 @@ impl ComposerCore {
         pending_scope_options.set(None);
         phase.set(crate::Phase::Compose);
         recompose_parent_hint.set(None);
-        recompose_child_cursor.set(crate::recompose::RecomposeChildCursor::Unknown);
+        recompose_place.set(crate::ChildPlace::Last);
+        moved_depth.set(0);
         *restarted_scope.get_mut() = None;
         root_render_requested.set(false);
         locals_changed.set(false);
         reused_depth.set(0);
         has_latched_error.set(false);
+        flush_due.set(false);
     }
 
     /// Lets go of what the finished pass composed under: its stacks, locals,
@@ -664,11 +644,19 @@ impl Composer {
     }
 
     pub(crate) fn commands_mut(&self) -> RefMut<'_, CommandQueue> {
-        self.core.commands.borrow_mut()
+        RefMut::map(self.core.commands.borrow_mut(), PassCommands::queue_mut)
+    }
+
+    pub(crate) fn queue_command(&self, command: Command) {
+        let mut commands = self.commands_mut();
+        commands.push(command);
+        if commands.len() >= COMMAND_FLUSH_THRESHOLD {
+            self.core.flush_due.set(true);
+        }
     }
 
     pub(crate) fn enqueue_semantics_invalidation(&self, id: NodeId) {
-        self.commands_mut().push(Command::BubbleDirty {
+        self.queue_command(Command::BubbleDirty {
             node_id: id,
             bubble: DirtyBubble::SEMANTICS,
         });
@@ -821,6 +809,7 @@ impl Composer {
         }
     }
 
+    #[inline(never)]
     fn handle_finished_group_result(
         &self,
         host: &SlotsHost,
@@ -860,6 +849,7 @@ impl Composer {
 
     /// Handles what a group's body left, when it left anything, and pops
     /// the group's scope.
+    #[inline]
     fn close_finished_group(
         &self,
         host: &SlotsHost,

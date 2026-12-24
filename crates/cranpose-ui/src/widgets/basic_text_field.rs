@@ -582,8 +582,12 @@ fn SelectionHandles(
             let to_window = field_to_window(&controller, metrics.local_to_window);
             let tip = followed_tip(caret.laid, &presentation, &style, &controller, metrics);
             let in_sight = handle_in_sight(&controller, top_inset);
-            let on_drag =
-                drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
+            let on_drag = drag_caret_closure(
+                state,
+                style.clone(),
+                controller.clone(),
+                Rc::clone(&drag_bias),
+            );
             let grab_bias = Rc::clone(&drag_bias);
             let end_bias = Rc::clone(&drag_bias);
             cursor_tip_y.set(caret.tip.y);
@@ -618,6 +622,7 @@ fn SelectionHandles(
         }
 
         ShowCaretMenu(
+            controller,
             caret_menu,
             MenuAnchor {
                 center_x: caret.tip.x,
@@ -731,26 +736,20 @@ fn SelectionHandles(
                 slide_point,
                 !secure,
                 can_paste,
-                move || {
+                controller.menu_action(menu_open, || {
                     if let Some(text) = dispatch_copy() {
                         clipboard_write_text(&text);
                     }
-                    menu_open.set(false);
-                },
-                move || {
+                }),
+                controller.menu_action(menu_open, || {
                     if let Some(text) = dispatch_cut() {
                         clipboard_write_text(&text);
                     }
-                    menu_open.set(false);
-                },
-                move || {
-                    clipboard_paste_into_focus();
-                    menu_open.set(false);
-                },
-                move || {
+                }),
+                controller.menu_action(menu_open, clipboard_paste_into_focus),
+                controller.menu_action(menu_open, || {
                     dispatch_select_all();
-                    menu_open.set(false);
-                },
+                }),
             );
         }
     }

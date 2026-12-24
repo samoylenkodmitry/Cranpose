@@ -36,6 +36,10 @@ smallvec = "1.16"
 thiserror = "2.0.21"
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std"] }
 
+[build-dependencies]
+bincode = { version = "1.3.3", optional = true }
+hyphenation = { version = "0.8.4", features = ["embed_all"], optional = true }
+
 [[test]]
 name = "allocations"
 path = "tests/allocations/main.rs"
@@ -59,7 +63,5 @@ southeast-asian-line-breaks = []
 # Japanese line breaks between the phrases a model finds, for
 # `WordBreak::Phrase`.
 japanese-phrase-line-breaks = ["dep:celesta-budoux"]
-# `Hyphens.Auto` with the dictionaries an app registers.
-hyphenation = ["dep:hyphenation"]
-# `Hyphens.Auto` with the dictionaries of every language built in.
-hyphenation-embedded = ["hyphenation", "hyphenation/embed_all"]
+# `Hyphens.Auto` with the dictionaries of the languages an app names.
+hyphenation = ["dep:hyphenation", "dep:bincode"]

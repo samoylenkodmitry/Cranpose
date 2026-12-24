@@ -4,8 +4,7 @@ use std::rc::Rc;
 
 use super::{Composer, ComposerCore, bind_slots_host_to_runtime_state};
 use crate::{
-    ApplyBatchContext, BatchSubtreeMark, COMMAND_FLUSH_THRESHOLD, NodeError, RuntimeHandle,
-    SlotsHost,
+    ApplyBatchContext, BatchSubtreeMark, NodeError, RuntimeHandle, SlotsHost,
     slots_host::{PassCompactionMode, SlotPassOutcome},
     subcompose::SubcomposeDisposal,
 };
@@ -99,13 +98,12 @@ impl Composer {
             self.park_disposals_after_error(host);
             return Err(err);
         }
-        self.with_commands(|commands| {
-            commands.apply_batch(&ApplyBatchContext {
-                applier_host: &self.core.applier,
-                shared_state: &self.core.shared_state,
-                root_host: host,
-                outside_runtime,
-            })
+        let mut commands = self.core.commands.borrow_mut();
+        commands.apply_batch(&ApplyBatchContext {
+            applier_host: &self.core.applier,
+            shared_state: &self.core.shared_state,
+            root_host: host,
+            outside_runtime,
         })
     }
 
@@ -133,7 +131,7 @@ impl Composer {
         mode: crate::slot::SlotPassMode,
         f: impl FnOnce(&Self) -> R,
     ) -> (R, SlotPassOutcome) {
-        let preflight_start = self.core.commands.borrow().disposals.subtree_mark();
+        let preflight_start = self.core.commands.borrow().subtree_mark();
         let guard = self.begin_slot_host_pass(&slots, mode);
         let result = f(self);
         let outcome = match self.finish_slot_host_pass_at(&guard.host, preflight_start) {
@@ -147,8 +145,8 @@ impl Composer {
             .core
             .commands
             .borrow()
-            .disposals
-            .has_subtrees_past(preflight_start)
+            .queued()
+            .is_some_and(|queue| queue.disposals.has_subtrees_past(preflight_start))
         {
             self.preflight_infallible_pass_tail(&guard.host, preflight_start);
         }
@@ -253,8 +251,8 @@ impl Composer {
                 .core
                 .commands
                 .borrow()
-                .disposals
-                .has_subtrees_for_host(slots.storage_key())
+                .queued()
+                .is_some_and(|queue| queue.disposals.has_subtrees_for_host(slots.storage_key()))
         {
             PassCompactionMode::Defer
         } else {
@@ -301,7 +299,7 @@ impl Composer {
 
     #[inline]
     pub(crate) fn maybe_flush_large_commands(&self) {
-        if self.core.commands.borrow().len() >= COMMAND_FLUSH_THRESHOLD {
+        if self.core.flush_due.get() {
             self.flush_pending_commands_large_and_latch();
         }
     }
@@ -309,28 +307,19 @@ impl Composer {
     #[cold]
     #[inline(never)]
     fn flush_pending_commands_large_and_latch(&self) {
+        self.core.flush_due.set(false);
         if let Err(err) = self.flush_pending_commands_large() {
             log::error!("mid-composition command flush failed: {err}");
             self.latch_error(err);
         }
     }
 
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn flush_pending_commands_if_large(&self) -> Result<(), NodeError> {
-        if self.core.commands.borrow().len() < COMMAND_FLUSH_THRESHOLD {
-            return Ok(());
-        }
-        self.flush_pending_commands_large()
-    }
-
     #[cold]
     #[inline(never)]
-    fn flush_pending_commands_large(&self) -> Result<(), NodeError> {
+    pub(crate) fn flush_pending_commands_large(&self) -> Result<(), NodeError> {
         if self.core.has_latched_error.get() {
             return Ok(());
         }
-        self.resolve_recompose_child_cursor();
         let mut applier = self.borrow_applier();
         self.commands_mut().apply_command_prefix(&mut *applier)
     }

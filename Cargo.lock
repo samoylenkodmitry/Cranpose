@@ -1846,6 +1846,7 @@ version = "0.32.0"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
+ "bincode",
  "celesta-budoux",
  "compact_str",
  "cranpose-ui-graphics",
