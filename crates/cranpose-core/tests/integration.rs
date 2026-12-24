@@ -52,5 +52,6 @@ mod task_wakes;
 #[path = "support/tracked_parent.rs"]
 mod tracked_parent;
 mod typed_reads;
+mod update_during_apply;
 mod value_slot_handle_ui;
 mod worker_jobs;
