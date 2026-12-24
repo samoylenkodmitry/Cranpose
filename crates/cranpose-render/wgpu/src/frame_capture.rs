@@ -8,13 +8,15 @@ use cranpose_ui_graphics::{BlendMode, Point};
 use super::{
     Beneath, BeneathSegment, CaptureRegion, ChildFrame, ChildLayer, DeviceRect, LayerPass, Page,
     PageBase, PagePlacement, PendingBackdrop, SurfacePlan, child_surface_bound, composite_coverage,
-    draw_op_z, ensure_sorted_by_key, filtered_ops_in_range, region_offset, shaded_backdrop,
+    draw_op_z, ensure_sorted_by_key, filtered_ops_in_range,
+    page_flush::awaited_page_fill,
+    region_offset, shaded_backdrop,
     stage_plan::{StagePlanScratch, stage_has_direct_gradient_blur_atlas},
     surface_sources,
 };
 use crate::{
     draw_pass::{
-        PassTarget, ResolvedComposite, ResolvedCompositeKind, op_draw_bounds,
+        FirstRun, PassTarget, ResolvedComposite, ResolvedCompositeKind, op_draw_bounds,
         pass_segment::{CompositesSpan, OpsSpan, PassSegmentScratch, PassSegmentSpec},
         segment_draws_anything,
     },
@@ -194,6 +196,9 @@ pub(super) struct CaptureOwn {
     pub(super) offset: [f32; 2],
     pub(super) own_end: usize,
     pub(super) scissor: (u32, u32, u32, u32),
+    // The colour of the clear that the page still waits for, which the
+    // capture's first op draws in place of its own.
+    page_fill: Option<[f32; 4]>,
 }
 
 #[derive(Default)]
@@ -235,8 +240,13 @@ impl CaptureScratch {
                     own.width as u32,
                     own.height as u32,
                 );
-                let spec =
-                    own_segment_spec(layer_index, fixup, own_end, offset, scissor, pass.scale);
+                let mut own = CaptureOwn {
+                    offset,
+                    own_end,
+                    scissor,
+                    page_fill: None,
+                };
+                let spec = own_segment_spec(layer_index, fixup, own, pass.scale);
                 let seg = spec.resolve(
                     pass.layer,
                     pass.deferred,
@@ -245,11 +255,8 @@ impl CaptureScratch {
                     &[],
                 );
                 fixes_up |= segment_draws_anything(target, &seg);
-                CaptureOwn {
-                    offset,
-                    own_end,
-                    scissor,
-                }
+                own.page_fill = awaited_page_fill(pass, seg.ops, seg.composites);
+                own
             });
             self.fixups.push(fixup);
             self.own.push(own);
@@ -313,14 +320,9 @@ impl CaptureScratch {
             });
             push_translated_beneath_pending(&mut self.segments, pass, region, region_scissor);
             if let Some(own) = own {
-                self.segments.specs.push(own_segment_spec(
-                    layer_index,
-                    fixup,
-                    own.own_end,
-                    own.offset,
-                    own.scissor,
-                    pass.scale,
-                ));
+                self.segments
+                    .specs
+                    .push(own_segment_spec(layer_index, fixup, own, pass.scale));
             }
         }
     }
@@ -376,18 +378,16 @@ fn push_translated_beneath_pending(
 fn own_segment_spec(
     layer_index: LayerIndex,
     ops: OpsSpan,
-    own_end: usize,
-    offset: [f32; 2],
-    scissor: (u32, u32, u32, u32),
+    own: CaptureOwn,
     scale: f32,
 ) -> PassSegmentSpec {
     PassSegmentSpec {
         scene: Some(layer_index),
         ops,
-        composites: CompositesSpan::Pending(0, own_end),
-        offset,
-        scissor: Some(scissor),
-        first_run_window: None,
+        composites: CompositesSpan::Pending(0, own.own_end),
+        offset: own.offset,
+        scissor: Some(own.scissor),
+        first_run_window: own.page_fill.map(FirstRun::SnappedPageFill),
         transform: SegmentTransform::IDENTITY,
         scale,
     }
