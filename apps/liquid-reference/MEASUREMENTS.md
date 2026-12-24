@@ -73,7 +73,7 @@ The 25% reversal is the calibration route. The remaining tint levels and indepen
 
 ## Tint amount
 
-`GlassTintAmount::from_percent` accepts finite values in 0…100. `LiquidThemeSpec::glass_tint_amount` supplies the floating navigation surface, with 25% as the default; `Glass::tint_amount` configures a material directly. The setting blends sharp and blurred backdrop samples and never changes the opacity of the entire widget. The reference application accepts `REFERENCE_MATERIAL_PROFILE` for repeatable runs.
+`GlassTintAmount::from_percent` accepts finite values in 0…100. `LiquidThemeSpec::glass_tint_amount` supplies every glass surface, with 50% as the default, where a fresh iOS stands; `Glass::tint_amount` configures a material directly. The setting blends sharp and blurred backdrop samples and never changes the opacity of the entire widget. The reference application accepts `REFERENCE_MATERIAL_PROFILE` for repeatable runs.
 
 On the physical iOS 27 reference, the pane's blur-fill radius stays at 8 pt, while normal blend opacity is 0 / 0.25 / 0.5 / 1, lighten opacity is 0.675 / 0.7875 / 0.9 / 0.9, and white face tint alpha is 0 / 0.1 / 0.2 / 0.5. The shader uses a separate blur substrate to retain the sharp source. These filter values explain the missing checkerboard detail under a whole-pane Gaussian blur. Full light/dark and arbitrary-background calibration remains required; matching filter inputs alone does not prove equal output pixels.
 
@@ -403,16 +403,7 @@ Native at each tint against native at 50%, mean RGB difference:
 
 Every state over a plain background stays within 2 levels at every tint, with no visible pixel. The menus change by the same amount between any two captures, including 0% against 100% where the grouped menu differs by 0.17 and no visible pixel; that difference is capture timing, not tint.
 
-Cranpose's cards, buttons, search fields and menus ignore `LiquidThemeSpec::glass_tint_amount`; only the tab bar reads it. Cranpose against native at each tint, mean RGB difference:
-
-| State | 0% | 25% | 50% | 100% |
-| --- | --- | --- | --- | --- |
-| Dark card on the checkerboard | 15.97 | 17.29 | 19.17 | 26.83 |
-| Light card on the checkerboard | 4.99 | 4.42 | 5.65 | 8.52 |
-| Dark button on the checkerboard | 1.08 | 0.62 | 0.59 | 2.69 |
-| Light button on the checkerboard | 1.04 | 0.61 | 0.33 | 1.00 |
-
-The dark card is far from iOS at every tint, so its excess color is no setting artifact. The light card matches best at 25%, the buttons at 50%. The light card face on white now draws 254 as iOS does (247 before); the GPU tone test holds every neutral sample within 5 levels.
+<!-- The table of the four amounts goes here: tintcmp.py after the refit of the dark rates. -->
 
 Two captures of the same Cranpose build give 11.5 and 13.5 for the mean difference after the release, with the frames aligned on the release. In the second, the touch-down reached the app 25 ms late: UIKit stamped the release 167 ms after the touch-down, while the app received it 142 ms after. The motions start from the delivery time, so the 225 ms minimum lift ended 20 ms later. One toggle tap capture cannot resolve a change smaller than 2 levels.
 
