@@ -109,6 +109,10 @@ extern crate alloc;
 
 extern crate naga_types as nt;
 
+#[doc(hidden)]
+#[macro_use]
+pub mod error_debug;
+
 mod arena;
 pub mod back;
 pub mod common;

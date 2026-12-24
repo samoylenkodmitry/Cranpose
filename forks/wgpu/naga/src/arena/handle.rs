@@ -12,7 +12,8 @@ use core::{cmp::Ordering, fmt, hash, marker::PhantomData};
 /// the same size and representation as `Handle<T>`.
 pub type Index = crate::non_max_u32::NonMaxU32;
 
-#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, thiserror::Error, PartialEq)]
 #[error("Handle {index} of {kind} is either not present, or inaccessible yet")]
 pub struct BadHandle {
     pub kind: &'static str,

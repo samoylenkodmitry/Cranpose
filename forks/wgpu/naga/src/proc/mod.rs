@@ -608,7 +608,8 @@ impl GlobalCtx<'_> {
     }
 }
 
-#[derive(Error, Debug, Clone, Copy, PartialEq)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Error, Clone, Copy, PartialEq)]
 pub enum ResolveArraySizeError {
     #[error("array element count must be positive (> 0)")]
     ExpectedPositiveArrayLength,

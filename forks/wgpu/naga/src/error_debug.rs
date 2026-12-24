@@ -1,22 +1,23 @@
-//! What `{:?}` prints for the errors of this crate.
+//! What `{:?}` prints for the errors of naga and of `wgpu-core`.
 //!
 //! `Error` requires `Debug`, so the table of a boxed error holds the `Debug` of
-//! that error and, through its fields, of every type below it. A page carries
-//! all of that code and downloads it. In a WebGL build `{:?}` prints the name of
-//! the variant and the error's text, and then the same of its cause. Every other
-//! build prints the fields.
+//! that error and, through its fields, of every type below it. An app carries
+//! all of that code. In a release build `{:?}` prints the name of the variant and
+//! the error's text, and then the same of its cause. A build with debug
+//! assertions prints the fields.
 //!
 //! An enum with a `cfg` on a variant keeps `derive(Debug)`: the rules below would
 //! name a variant that the build leaves out.
 
 macro_rules_attribute::attribute_alias! {
     #[apply(error_debug!)] =
-        #[cfg_attr(not(webgl), derive(Debug))]
-        #[cfg_attr(webgl, macro_rules_attribute::macro_rules_derive(ErrorName))];
+        #[cfg_attr(debug_assertions, derive(Debug))]
+        #[cfg_attr(not(debug_assertions), macro_rules_attribute::macro_rules_derive(error_name))];
 }
 
-#[cfg(webgl)]
-macro_rules! ErrorName {
+#[doc(hidden)]
+#[macro_export]
+macro_rules! error_name {
     (
         $(#[$_attribute:meta])*
         $_vis:vis enum $error:ident {
@@ -44,8 +45,7 @@ macro_rules! ErrorName {
     };
 }
 
-#[cfg(webgl)]
-pub(crate) fn name_and_text(
+pub fn name_and_text(
     name: &str,
     error: &(dyn core::error::Error + 'static),
     f: &mut core::fmt::Formatter<'_>,

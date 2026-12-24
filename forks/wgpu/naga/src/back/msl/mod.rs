@@ -201,7 +201,8 @@ enum ResolvedInterpolation {
 
 // Note: some of these should be removed in favor of proper IR validation.
 
-#[derive(Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
     Format(#[from] FmtError),
@@ -255,7 +256,8 @@ pub enum Error {
     PerVertexNotSupported,
 }
 
-#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, PartialEq, thiserror::Error)]
 #[cfg_attr(feature = "serialize", derive(serde::Serialize))]
 #[cfg_attr(feature = "deserialize", derive(serde::Deserialize))]
 pub enum EntryPointError {
