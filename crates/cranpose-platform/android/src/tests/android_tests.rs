@@ -1,4 +1,4 @@
-use super::AndroidPlatform;
+use super::{AndroidPlatform, SurfaceBorder};
 
 #[test]
 fn default_platform_uses_mdpi_and_zero_input_offset() {
@@ -55,4 +55,59 @@ fn physical_rect_inverts_pointer_position_and_covers_whole_pixels() {
     assert!(bottom_right.x >= rect.x + rect.width && bottom_right.y >= rect.y + rect.height);
     assert!(rect.x - top_left.x < 1.0 / 2.75);
     assert!(bottom_right.y - (rect.y + rect.height) < 1.0 / 2.75);
+}
+
+// Where a touch at `touch` lands in the surface, at a density of one.
+fn touched(border: SurfaceBorder, surface: (i32, i32), touch: (f64, f64)) -> (f32, f32) {
+    let mut platform = AndroidPlatform::new();
+    let (x_px, y_px) = border.offset_px(surface.0, surface.1);
+    platform.set_input_surface_offset_px(x_px, y_px);
+    let point = platform.pointer_position(touch.0, touch.1);
+    (point.x, point.y)
+}
+
+#[test]
+fn a_touch_in_a_window_that_fills_the_screen_stays_in_its_place() {
+    let screen = (2800, 1752);
+    for border in [
+        SurfaceBorder::Exact { left: 0, top: 0 },
+        SurfaceBorder::Frame {
+            width: screen.0,
+            height: screen.1,
+        },
+    ] {
+        assert_eq!(
+            touched(border, screen, (1740.0, 441.0)),
+            (1740.0, 441.0),
+            "{border:?}"
+        );
+    }
+}
+
+#[test]
+fn a_touch_in_a_freeform_window_moves_by_the_border() {
+    for border in [
+        SurfaceBorder::Exact { left: 39, top: 39 },
+        SurfaceBorder::Frame {
+            width: 447,
+            height: 801,
+        },
+    ] {
+        assert_eq!(
+            touched(border, (525, 879), (100.0, 200.0)),
+            (139.0, 239.0),
+            "{border:?}"
+        );
+    }
+}
+
+#[test]
+fn an_exact_border_holds_while_the_surface_grows_before_the_frame() {
+    let border = SurfaceBorder::Exact { left: 39, top: 39 };
+
+    assert_eq!(
+        touched(border, (725, 979), (100.0, 200.0)),
+        (139.0, 239.0),
+        "the size of the surface has no part in it"
+    );
 }

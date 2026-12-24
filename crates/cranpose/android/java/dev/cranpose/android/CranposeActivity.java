@@ -23,6 +23,7 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.util.SparseArray;
 import android.util.SparseIntArray;
+import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.WindowManager;
 import android.window.BackEvent;
@@ -2557,6 +2558,12 @@ public class CranposeActivity extends NativeActivity {
     /** System-bar/cutout insets changed (physical px). */
     private static native void nativeOnInsetsChanged(int left, int top, int right, int bottom);
 
+    /** The border of the window's surface around the window's frame (physical px). */
+    private static native void nativeOnSurfaceBorder(int left, int top);
+
+    /** The size of the window's frame (physical px), where the system tells no border. */
+    private static native void nativeOnSurfaceFrame(int width, int height);
+
     /**
      * A link the application was opened with: the deep link of a tapped notification, or
      * the URL of a VIEW intent in one of the application's schemes.
@@ -3031,6 +3038,40 @@ public class CranposeActivity extends NativeActivity {
     private static String escapeLaunchArgument(String value) {
         return value.replace("%", "%25").replace("\t", "%09")
                 .replace("\n", "%0A").replace("\r", "%0D");
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        tellSurfaceBorder(holder);
+        super.surfaceCreated(holder);
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        tellSurfaceBorder(holder);
+        super.surfaceChanged(holder, format, width, height);
+    }
+
+    /**
+     * Tells the native side how to move a touch, which is relative to the frame of
+     * the window, into the surface. A free window has a border around its frame.
+     *
+     * <p>Runs before the surface itself is told, so the border is there when the
+     * native side handles the surface. Both locations of a view leave out the same
+     * scroll, so their difference is the border alone.
+     */
+    private void tellSurfaceBorder(SurfaceHolder holder) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            View decor = getWindow().getDecorView();
+            int[] inSurface = new int[2];
+            int[] inWindow = new int[2];
+            decor.getLocationInSurface(inSurface);
+            decor.getLocationInWindow(inWindow);
+            nativeOnSurfaceBorder(inSurface[0] - inWindow[0], inSurface[1] - inWindow[1]);
+        } else {
+            Rect frame = holder.getSurfaceFrame();
+            nativeOnSurfaceFrame(frame.width(), frame.height());
+        }
     }
 
     private void installInsetsListener() {
