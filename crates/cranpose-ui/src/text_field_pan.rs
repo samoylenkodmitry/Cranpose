@@ -1,34 +1,91 @@
 use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::NodeId;
-use cranpose_foundation::text::{TextFieldLineLimits, TextFieldState};
+use cranpose_foundation::text::{TextFieldLineLimits, TextFieldState, TextRange};
+use cranpose_ui_graphics::{Point, Size};
+use cranpose_ui_layout::Axis;
 
 use crate::{
     modifier::ScrollTarget,
     text::{AnnotatedString, TextStyle, measure_text},
+    text_field_lines::FieldLines,
     text_field_modifier_node::TextFieldRefs,
+    text_selection::LineAffinity,
 };
 
 pub(crate) const CURSOR_WIDTH: f32 = 2.0;
 
-/// Resolver that recomputes (and stores) the horizontal pan offset for a
-/// text field given the current content viewport width in px.
-pub type TextPanResolver = Rc<dyn Fn(f32) -> f32>;
+/// Tells how far a text field moves its text to the left and up in a box of a size, so that
+/// the caret stays in the box. `None` stands for a text of several lines that fits.
+pub type TextPanResolver = Rc<dyn Fn(Size) -> Option<Point>>;
 
-// How far the text of a single-line field is moved to the left.
-#[derive(Default)]
+// How far the text of a field is moved: a single line to the left, several lines
+// up.
 pub(crate) struct FieldPan {
+    axis: Cell<Axis>,
     offset: Cell<f32>,
     // The offset that shows the end of the text.
     reach: Cell<f32>,
-    // The x of the caret, the width of the text and the width of the field that
-    // the offset last followed.
-    followed: Cell<Option<[f32; 3]>>,
+    // What the offset last followed.
+    followed: Cell<Option<Followed>>,
+    // The selection last seen, and the end of it that moved last.
+    selection: Cell<(TextRange, usize)>,
+    // The height of the text at its last measure.
+    text_height: Cell<f32>,
+}
+
+impl Default for FieldPan {
+    fn default() -> Self {
+        Self {
+            axis: Cell::new(Axis::Horizontal),
+            offset: Cell::default(),
+            reach: Cell::default(),
+            followed: Cell::default(),
+            selection: Cell::default(),
+            text_height: Cell::default(),
+        }
+    }
+}
+
+// The caret, the length of the text and that of the field along the axis on
+// which the text moves.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Followed {
+    pub(crate) caret: f32,
+    pub(crate) caret_length: f32,
+    pub(crate) text: f32,
+    pub(crate) field: f32,
+}
+
+impl Followed {
+    // The offset nearest to `current` that shows the caret.
+    pub(crate) fn offset_from(self, current: f32) -> f32 {
+        if self.field <= 0.0 {
+            return 0.0;
+        }
+        let reach = self.reach();
+        let offset = current.clamp(0.0, reach);
+        let end = self.caret + self.caret_length;
+        let offset = if end > offset + self.field {
+            end - self.field
+        } else {
+            offset.min(self.caret)
+        };
+        offset.clamp(0.0, reach)
+    }
+
+    fn reach(self) -> f32 {
+        (self.text - self.field).max(0.0)
+    }
 }
 
 impl FieldPan {
-    pub(crate) fn offset(&self) -> f32 {
-        self.offset.get()
+    pub(crate) fn offset(&self) -> Point {
+        let offset = self.offset.get();
+        match self.axis.get() {
+            Axis::Horizontal => Point::new(offset, 0.0),
+            Axis::Vertical => Point::new(0.0, offset),
+        }
     }
 
     // Whether the text is longer than the field.
@@ -36,33 +93,58 @@ impl FieldPan {
         self.reach.get() > 0.0
     }
 
-    // Brings the caret at `cursor_x` into the field once it, the text or the
-    // field changed. A person who dragged the text sees it where they left it.
-    fn follow(&self, cursor_x: f32, text_width: f32, viewport_width: f32) -> f32 {
-        let reach = (text_width + CURSOR_WIDTH - viewport_width).max(0.0);
-        let caret = Some([cursor_x, text_width, viewport_width]);
-        let offset = if self.followed.replace(caret) == caret {
+    pub(crate) fn set_text_height(&self, height: f32) {
+        self.text_height.set(height);
+    }
+
+    // Brings the caret into the field once it, the text or the field changed. A
+    // person who dragged the text sees it where they left it.
+    fn follow(&self, axis: Axis, now: Followed) -> Point {
+        let reach = now.reach();
+        let offset = if self.followed.replace(Some(now)) == Some(now) {
             self.offset.get().clamp(0.0, reach)
         } else {
-            compute_horizontal_scroll_offset(
-                self.offset.get(),
-                cursor_x,
-                text_width,
-                viewport_width,
-            )
+            now.offset_from(self.offset.get())
         };
+        self.axis.set(axis);
         self.reach.set(reach);
         self.offset.set(offset);
-        offset
+        self.offset()
+    }
+
+    // Leaves the text where it is, in a field that shows no caret.
+    fn stay(&self, axis: Axis, reach: f32) -> Point {
+        self.axis.set(axis);
+        self.reach.set(reach);
+        self.offset.set(self.offset.get().clamp(0.0, reach));
+        self.followed.set(None);
+        self.offset()
     }
 
     fn rest_at_start(&self) {
         self.offset.set(0.0);
         self.reach.set(0.0);
+        self.followed.set(None);
     }
 
-    // Moves the text by `delta` to the left, as far as it goes, and returns by
-    // how much it moved.
+    // The end of `selection` that moved last, which the text follows as in
+    // Compose.
+    fn moved_end(&self, selection: TextRange) -> usize {
+        let (seen, end) = self.selection.get();
+        if seen == selection {
+            return end;
+        }
+        let end = if selection.start == seen.start {
+            selection.end
+        } else {
+            selection.start
+        };
+        self.selection.set((selection, end));
+        end
+    }
+
+    // Moves the text on by `delta`, as far as it goes, and returns by how much it
+    // moved.
     fn move_by(&self, delta: f32) -> f32 {
         let offset = self.offset.get();
         let moved = (offset + delta).clamp(0.0, self.reach.get());
@@ -94,7 +176,7 @@ impl ScrollTarget for PanTarget {
     }
 
     fn current_offset(&self) -> f32 {
-        self.pan.offset()
+        self.pan.offset.get()
     }
 
     fn can_scroll(&self) -> bool {
@@ -103,9 +185,9 @@ impl ScrollTarget for PanTarget {
 
     fn can_consume(&self, gesture_delta: f32) -> bool {
         if gesture_delta < 0.0 {
-            self.pan.offset() < self.pan.reach.get()
+            self.pan.offset.get() < self.pan.reach.get()
         } else {
-            self.pan.offset() > 0.0
+            self.pan.offset.get() > 0.0
         }
     }
 }
@@ -116,36 +198,42 @@ pub(crate) fn text_pan(
     line_limits: TextFieldLineLimits,
     style: TextStyle,
 ) -> TextPanResolver {
-    Rc::new(move |viewport_width: f32| {
-        if !line_limits.is_single_line() {
-            refs.pan.rest_at_start();
-            return 0.0;
+    Rc::new(move |field: Size| {
+        let pan = &refs.pan;
+        let single_line = line_limits.is_single_line();
+        if !single_line && pan.text_height.get() <= field.height {
+            pan.rest_at_start();
+            return None;
+        }
+        if !single_line && !*refs.is_focused.borrow() {
+            let reach = pan.text_height.get() - field.height;
+            return Some(pan.stay(Axis::Vertical, reach));
         }
         let presentation = refs.presentation.get(state);
-        let pos = presentation.to_shown(state.selection().start);
-        let text_width = measure_text(&presentation.shown, &style).width;
-        let cursor_x =
-            measure_text(&AnnotatedString::from(&presentation.text()[..pos]), &style).width;
-        refs.pan.follow(cursor_x, text_width, viewport_width)
+        let caret = presentation.to_shown(pan.moved_end(state.selection()));
+        Some(if single_line {
+            let before = AnnotatedString::from(&presentation.text()[..caret]);
+            pan.follow(
+                Axis::Horizontal,
+                Followed {
+                    caret: measure_text(&before, &style).width,
+                    caret_length: CURSOR_WIDTH,
+                    text: measure_text(&presentation.shown, &style).width + CURSOR_WIDTH,
+                    field: field.width,
+                },
+            )
+        } else {
+            let lines = FieldLines::of(&presentation.shown, &style, refs.wrap_width.get());
+            let line = lines.span(lines.line_at(caret, LineAffinity::Upstream));
+            pan.follow(
+                Axis::Vertical,
+                Followed {
+                    caret: line.start,
+                    caret_length: line.end - line.start,
+                    text: pan.text_height.get(),
+                    field: field.height,
+                },
+            )
+        })
     })
-}
-
-pub(crate) fn compute_horizontal_scroll_offset(
-    current_offset: f32,
-    cursor_x: f32,
-    text_width: f32,
-    viewport_width: f32,
-) -> f32 {
-    if viewport_width <= 0.0 {
-        return 0.0;
-    }
-    let max_offset = (text_width + CURSOR_WIDTH - viewport_width).max(0.0);
-    let mut offset = current_offset.clamp(0.0, max_offset);
-    let visible_end = offset + viewport_width - CURSOR_WIDTH;
-    if cursor_x > visible_end {
-        offset = cursor_x - viewport_width + CURSOR_WIDTH;
-    } else if cursor_x < offset {
-        offset = cursor_x;
-    }
-    offset.clamp(0.0, max_offset)
 }
