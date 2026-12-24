@@ -21,7 +21,7 @@ use cranpose_render_common::{
     Renderer,
     graph::{DrawCommandId, DrawRunNode, LayerNode, PrimitivePhase, RenderNode},
 };
-use cranpose_render_wgpu::{FrameDamage, RenderStatsSnapshot, WgpuRenderer};
+use cranpose_render_wgpu::{CompileHoldGuard, FrameDamage, RenderStatsSnapshot, WgpuRenderer};
 use cranpose_ui::{
     Alignment, BasicText, Box, BoxSpec, Canvas, Color, Column, ColumnSpec, ContentScale,
     GraphicsLayer, Image, LayerShape, LazyColumn, LazyColumnSpec, LinearArrangement, Modifier,
@@ -159,9 +159,9 @@ enum Scene {
     SparseGrid,
     // The same tiles on a ground that changes colour each step.
     FadingGrid,
-    // The same tiles under a layer painted by a shader no other test draws,
-    // at the spot from the first frame on.
-    GridEarlyShader,
+    // The same under a layer painted by a shader no other test draws, at the
+    // spot from step 1 on.
+    FadingGridUnderShader,
     // Two lines on a ground of their own at the bottom of the window, shrunk
     // to fit, under a liquid glass capsule in the bottom corner that shows
     // at one step only, as a status shows over a translated paragraph.
@@ -504,7 +504,7 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::ReplacingLayer
         | Scene::LateShader
         | Scene::EarlyShader
-        | Scene::GridEarlyShader
+        | Scene::FadingGridUnderShader
         | Scene::SlowShader => {
             return empty_layer(scene, step);
         }
@@ -910,10 +910,13 @@ fn empty_layer(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
             render_effect: Some(unseen_shader("early")),
             ..Default::default()
         })),
-        Scene::GridEarlyShader => Some(spot().graphics_layer(|| GraphicsLayer {
-            render_effect: Some(unseen_shader("grid early")),
-            ..Default::default()
-        })),
+        Scene::FadingGridUnderShader if step.get() >= 1 => {
+            Some(spot().graphics_layer(|| GraphicsLayer {
+                render_effect: Some(unseen_shader("grid")),
+                ..Default::default()
+            }))
+        }
+        Scene::FadingGridUnderShader => None,
         Scene::SlowShader => Some(spot().graphics_layer(|| GraphicsLayer {
             render_effect: Some(slow_shader()),
             ..Default::default()
@@ -1124,7 +1127,7 @@ fn SparseTiles() {
 
 #[composable]
 fn Page(scene: Scene, step: MutableState<u32>) {
-    let ground = if scene == Scene::FadingGrid {
+    let ground = if matches!(scene, Scene::FadingGrid | Scene::FadingGridUnderShader) {
         shade(step.get())
     } else {
         Color(0.06, 0.06, 0.1, 1.0)
@@ -1135,7 +1138,7 @@ fn Page(scene: Scene, step: MutableState<u32>) {
         move || {
             if matches!(
                 scene,
-                Scene::SparseGrid | Scene::FadingGrid | Scene::GridEarlyShader
+                Scene::SparseGrid | Scene::FadingGrid | Scene::FadingGridUnderShader
             ) {
                 SparseTiles();
             } else if scene != Scene::BareSpinner {
@@ -2819,9 +2822,9 @@ fn a_kept_texture_takes_no_copy_after_a_landing() {
     });
 }
 
-// A page of medium weight that draws a placeholder while its shader compiles:
-// the images that hold a frame from before the landing draw the window whole.
-// No frame takes a copy or its window of memory.
+// A page of medium weight changes the whole window under a placeholder until
+// every swapchain image holds one. Once the shader landed each image draws the
+// window whole: no frame takes a copy or its window of memory.
 #[test]
 fn images_behind_a_landing_on_a_page_of_medium_weight_draw_it_whole() {
     let Some((_lock, renderer)) = support::headless_renderer_parts_compiling_in_background_for(
@@ -2832,14 +2835,22 @@ fn images_behind_a_landing_on_a_page_of_medium_weight_draw_it_whole() {
         return;
     };
     let keeper = Keeper::Swapchain(DIRECT);
-    let mut harness = Harness::new(renderer, Scene::GridEarlyShader, 1.0, keeper);
-    frames_until_the_shader_is_drawn(&mut harness, 0, |label, stats| {
-        assert!(!copies_a_window(stats), "{label}: copied");
-        assert!(
-            stats.offscreen_pool_bytes < COPY_BYTES,
-            "{label}: {} bytes of targets",
-            stats.offscreen_pool_bytes
-        );
+    let mut harness = Harness::new(renderer, Scene::FadingGridUnderShader, 1.0, keeper);
+    for _ in 0..2 * SWAPCHAIN_START_FRAMES {
+        harness.frame(0);
+        support::wait_for_background_compiler_idle();
+    }
+    let compiles = CompileHoldGuard::install();
+    for step in 1..=SWAPCHAIN_START_FRAMES {
+        let stats = harness.frame(step).stats;
+        assert!(stats.placeholder_draws > 0, "step {step}: {stats:?}");
+    }
+    drop(compiles);
+    support::wait_for_background_compiler_idle();
+    frames_until_the_shader_is_drawn(&mut harness, SWAPCHAIN_START_FRAMES, |label, stats| {
+        assert!(!copies_a_window(stats), "copied a window: {label}");
+        let held = stats.offscreen_pool_bytes;
+        assert!(held < COPY_BYTES, "holds {held} bytes: {label}");
     });
 }
 
