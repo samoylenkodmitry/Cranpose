@@ -147,7 +147,10 @@ fn render_layout(
     measure_layout(context, composition);
 }
 
-fn measure_layout(context: &Rc<AppContext>, composition: &mut Composition<MemoryApplier>) {
+pub(super) fn measure_layout(
+    context: &Rc<AppContext>,
+    composition: &mut Composition<MemoryApplier>,
+) {
     context.enter(|| {
         let root = composition.root().expect("subcompose root");
         let runtime = composition.runtime_handle();

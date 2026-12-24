@@ -182,7 +182,11 @@ impl<A: Applier + 'static> ConcreteApplierHost<A> {
     /// Borrows the applier mutably with its concrete type. Panics if it is already borrowed.
     #[inline]
     pub fn borrow_typed(&self) -> ApplierGuard<'_, A> {
-        self.guard(self.inner.borrow_mut())
+        self.guard(
+            self.inner
+                .try_borrow_mut()
+                .unwrap_or_else(|_| applier_reentrant_borrow_panic()),
+        )
     }
 
     /// Borrows the applier mutably with its concrete type. Returns an error if it is already
@@ -221,10 +225,12 @@ impl<A: Applier + 'static> ConcreteApplierHost<A> {
 
 impl<A: Applier + 'static> ApplierHost for ConcreteApplierHost<A> {
     fn borrow_dyn(&self) -> ApplierGuard<'_, dyn Applier> {
+        let inner = self
+            .inner
+            .try_borrow_mut()
+            .unwrap_or_else(|_| applier_reentrant_borrow_panic());
         ApplierGuard {
-            inner: RefMut::map(self.inner.borrow_mut(), |applier| {
-                applier as &mut dyn Applier
-            }),
+            inner: RefMut::map(inner, |applier| applier as &mut dyn Applier),
             disposals: &self.disposals,
             as_dyn: |applier| applier,
         }
@@ -248,6 +254,16 @@ impl<A: Applier + 'static> ApplierHost for ConcreteApplierHost<A> {
     fn compact(&self) {
         self.borrow_typed().compact();
     }
+}
+
+#[cold]
+#[inline(never)]
+fn applier_reentrant_borrow_panic() -> ! {
+    panic!(
+        "applier is already mutably borrowed: a node mutation callback \
+         (such as emit_recyclable_node_with or with_node_mut) cannot compose \
+         or reenter the applier; return an action and run it after the borrow ends"
+    );
 }
 
 #[inline(never)]

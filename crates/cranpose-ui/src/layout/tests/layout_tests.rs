@@ -2106,11 +2106,11 @@ fn parent_data_uses_resolved_layout_properties() {
     let child_states = [state];
     let list = ChildMeasurableList::new(&child_states, &builder.state);
     let measurable = Measurables::new(&list).at(0);
-    let parent_data = measurable
-        .flex_parent_data()
-        .expect("expected weight to propagate via resolved modifiers");
-    assert_eq!(parent_data.weight, 1.0);
-    assert!(parent_data.fill);
+    let flex_data = measurable.flex_parent_data();
+    assert_eq!(flex_data.weight, 1.0);
+    assert!(flex_data.fill);
+    assert_eq!(flex_data.row_alignment, Some(VerticalAlignment::Bottom));
+    assert_eq!(flex_data.column_alignment, Some(HorizontalAlignment::End));
 
     let parent_data = measurable.parent_data();
     assert_eq!(parent_data.box_alignment, Some(Alignment::BOTTOM_END));

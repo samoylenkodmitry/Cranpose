@@ -13,16 +13,18 @@ use crate::{
 
 mod applier_impl;
 mod debug_stats;
+mod dense_slot;
 mod lent_node;
 mod node_slab;
 mod typed_nodes;
 mod typed_ops;
 pub use debug_stats::MemoryApplierDebugStats;
+pub(crate) use dense_slot::{DenseSlot, PooledShell};
 pub use lent_node::LentNode;
 use lent_node::TypedRestore;
-pub(crate) use node_slab::{DenseSlot, NodeSlabs, PooledShell, SlabTier};
+pub(crate) use node_slab::{NodeSlabs, SlabTier};
 pub use typed_nodes::TypedNodes;
-pub(crate) use typed_ops::EmittedNode;
+pub(crate) use typed_ops::{EmittedNode, NodeVirtuality};
 
 /// The stock [`Applier`]: it keeps nodes in memory under ids that stay stable for the life of the
 /// node.
@@ -43,15 +45,34 @@ pub(crate) struct MemoryApplierState {
     pub(crate) structural_change_parents: Vec<NodeId>,
     pub(crate) bubble_passes: bubble_passes::BubblePasses,
     pub(crate) layout_dirt_roots: layout_dirt_roots::LayoutDirtRoots,
+    pub(crate) active_dense_loans: u32,
+}
+
+impl MemoryApplierState {
+    #[inline]
+    pub(super) fn alloc_fresh_stable_id(&mut self) -> NodeId {
+        applier_impl::alloc_fresh_stable_id_parts(&mut self.next_stable_id, &self.high_ids)
+    }
+
+    pub(super) fn alloc_warm_recycled_id(&mut self) -> NodeId {
+        let stable_id = self.alloc_fresh_stable_id();
+        applier_impl::reserve_retired_generation_parts(
+            stable_id,
+            &mut self.stable_index,
+            &mut self.high_ids,
+        );
+        stable_id
+    }
 }
 
 // A node stored under an id too high for the dense table: the node while it
-// lives, whether it came from a warm shell, and the generation its id has
-// reached, which stays after the node goes.
+// lives, whether it came from a warm shell, whether a `LentNode` guard holds
+// it, and the generation its id has reached, which stays after the node goes.
 #[derive(Default)]
 pub(crate) struct HighIdSlot {
     node: Option<Box<dyn Node>>,
     origin: RecycleOrigin,
+    lent: bool,
     generation: u32,
 }
 
@@ -541,8 +562,7 @@ impl MemoryApplier {
 
         self.remember_recycle_pool_limit(key, recycle_pool_limit);
         let state = &mut self.state;
-        let stable_id = state.next_stable_id;
-        state.next_stable_id = state.next_stable_id.next();
+        let stable_id = state.alloc_warm_recycled_id();
         let pool = state.recycle_pools.pool_mut(key);
         pool.remember_prototype(shell.as_ref());
         pool.push_warm(
@@ -633,8 +653,33 @@ impl MemoryApplier {
         self.state.layout_dirt_roots.any()
     }
 
-    fn contains_node_id(&self, id: NodeId) -> bool {
-        self.state.stable_index.slot(id).is_some() || self.high_id_node(id).is_ok()
+    pub(super) fn is_reserved_node_id(&self, id: NodeId) -> bool {
+        if id >= Self::HIGH_ID_THRESHOLD {
+            return self
+                .state
+                .high_ids
+                .get(&id)
+                .is_some_and(|slot| slot.node.is_some() || slot.lent);
+        }
+        self.state.stable_index.is_reserved(id)
+    }
+
+    pub(super) fn can_reuse_preferred_id(&self, id: NodeId) -> bool {
+        if id >= Self::HIGH_ID_THRESHOLD {
+            return match self.state.high_ids.get(&id) {
+                Some(slot) => {
+                    slot.node.is_none()
+                        && !slot.lent
+                        && slot.generation > 0
+                        && slot.generation < u32::MAX
+                }
+                None => id >= self.state.next_stable_id,
+            };
+        }
+        if id >= self.state.next_stable_id {
+            return true;
+        }
+        self.state.stable_index.can_reuse_retired(id)
     }
 
     fn insert_high_id_node(
@@ -654,16 +699,13 @@ impl MemoryApplier {
             return;
         }
 
-        let is_virtual = node.is_virtual();
+        let virtuality = NodeVirtuality::of(&*node);
         let slot = self.state.slabs.insert_boxed(node);
         self.state.live_count += 1;
         self.state.next_stable_id = self.state.next_stable_id.max(stable_id.next());
         self.state
             .stable_index
-            .set_slot(stable_id, slot, RecycleOrigin::Cold);
-        if is_virtual {
-            self.state.stable_index.mark_virtual(stable_id);
-        }
+            .set_slot(stable_id, slot, RecycleOrigin::Cold, virtuality);
     }
 
     /// Borrows a live node without requiring exclusive access to the tree.
@@ -814,7 +856,7 @@ impl MemoryApplier {
             && let Some(node) = slot.node.take()
         {
             let origin = std::mem::take(&mut slot.origin);
-            slot.generation = slot.generation.wrapping_add(1);
+            slot.generation = slot.generation.saturating_add(1);
             if let Some(key) = node.recycle_key() {
                 let recycle_pool_limit = node.recycle_pool_limit();
                 self.push_recycled_node(

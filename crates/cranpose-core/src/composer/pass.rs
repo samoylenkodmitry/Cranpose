@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::{Composer, ComposerCore, bind_slots_host_to_runtime_state};
 use crate::{
-    ApplyBatchContext, BatchSubtreeMark, NodeError, RuntimeHandle, SlotsHost,
+    ApplyBatchContext, ApplyingCommands, BatchSubtreeMark, NodeError, RuntimeHandle, SlotsHost,
     slots_host::{PassCompactionMode, SlotPassOutcome},
     subcompose::SubcomposeDisposal,
 };
@@ -98,6 +98,7 @@ impl Composer {
             self.park_disposals_after_error(host);
             return Err(err);
         }
+        // No composer is current here, so no node queues a command.
         let mut commands = self.core.commands.borrow_mut();
         commands.apply_batch(&ApplyBatchContext {
             applier_host: &self.core.applier,
@@ -321,6 +322,10 @@ impl Composer {
             return Ok(());
         }
         let mut applier = self.borrow_applier();
-        self.commands_mut().apply_command_prefix(&mut *applier)
+        // Outside the borrow: a node may queue a command when one reaches it.
+        ApplyingCommands::of(&self.core.commands)
+            .commands
+            .queue_mut()
+            .apply_command_prefix(&mut *applier)
     }
 }

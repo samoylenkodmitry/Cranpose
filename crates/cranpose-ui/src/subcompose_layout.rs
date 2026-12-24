@@ -23,12 +23,14 @@ use crate::{
     widgets::nodes::{LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
 
+mod lent_state;
 mod measure_scratch;
 mod modifier_slices;
 mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
 
+use lent_state::{LENT, LentState};
 pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots};
 pub(crate) use retained_measure_scope::RetainedMeasureScope;
 pub(crate) use retained_slot_children::RetainedSlotChildren;
@@ -548,6 +550,7 @@ impl SubcomposeLayoutNode {
         let mut inner_data = SubcomposeLayoutNodeInner::new(measure_policy);
         inner_data
             .state
+            .get_or_insert_default()
             .set_policy(Box::new(cranpose_core::ContentTypeReusePolicy));
         let inner = Rc::new(RefCell::new(inner_data));
         let mut node = Self {
@@ -579,7 +582,7 @@ impl SubcomposeLayoutNode {
 
     #[doc(hidden)]
     pub fn debug_scope_ids_by_slot(&self) -> Vec<(u64, Vec<usize>)> {
-        self.inner.borrow().state.debug_scope_ids_by_slot()
+        self.state().debug_scope_ids_by_slot()
     }
 
     #[doc(hidden)]
@@ -587,7 +590,7 @@ impl SubcomposeLayoutNode {
         &self,
         slot_id: SlotId,
     ) -> Option<Vec<cranpose_core::SlotDebugEntry>> {
-        self.inner.borrow().state.debug_slot_table_for_slot(slot_id)
+        self.state().debug_slot_table_for_slot(slot_id)
     }
 
     #[doc(hidden)]
@@ -595,10 +598,7 @@ impl SubcomposeLayoutNode {
         &self,
         slot_id: SlotId,
     ) -> Option<Vec<cranpose_core::subcompose::DebugSlotGroup>> {
-        self.inner
-            .borrow()
-            .state
-            .debug_slot_table_groups_for_slot(slot_id)
+        self.state().debug_slot_table_groups_for_slot(slot_id)
     }
 
     /// Replaces the measure policy and invalidates the subcomposition. Does nothing if `policy` is
@@ -627,7 +627,7 @@ impl SubcomposeLayoutNode {
         let locals_changed = context.locals_changed();
         self.inner.borrow_mut().captured_context = Some(context);
         if locals_changed {
-            self.inner.borrow().state.invalidate_locals();
+            self.with_state(SubcomposeState::invalidate_locals);
             self.request_measure_recompose();
         }
     }
@@ -753,20 +753,39 @@ impl SubcomposeLayoutNode {
         read(&self.modifier_chain)
     }
 
+    // Does nothing while a measure of this node has the state.
+    fn with_state(&self, change: impl FnOnce(&SubcomposeState)) {
+        if let Some(state) = &self.inner.borrow().state {
+            change(state);
+        }
+    }
+
     /// Borrows the subcomposition state that tracks the slots composed for this node.
+    ///
+    /// # Panics
+    ///
+    /// While the node measures, because the measure policy has the state then.
     pub fn state(&self) -> Ref<'_, SubcomposeState> {
-        Ref::map(self.inner.borrow(), |inner| &inner.state)
+        Ref::map(self.inner.borrow(), |inner| {
+            inner.state.as_deref().expect(LENT)
+        })
     }
 
     /// Mutably borrows the subcomposition state that tracks the slots composed for this node.
+    ///
+    /// # Panics
+    ///
+    /// While the node measures, because the measure policy has the state then.
     pub fn state_mut(&self) -> RefMut<'_, SubcomposeState> {
-        RefMut::map(self.inner.borrow_mut(), |inner| &mut inner.state)
+        RefMut::map(self.inner.borrow_mut(), |inner| {
+            inner.state.as_deref_mut().expect(LENT)
+        })
     }
 
     /// Invalidates the recompose scopes of all slots and schedules a measure, so the measure policy
     /// subcomposes again.
     pub fn invalidate_subcomposition(&self) {
-        self.inner.borrow().state.invalidate_scopes();
+        self.with_state(SubcomposeState::invalidate_scopes);
         self.mark_needs_measure();
         if let Some(id) = self.id.get() {
             cranpose_core::bubble_measure_dirty_in_composer(id);
@@ -1058,7 +1077,7 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
 
     fn on_removed_from_parent(&mut self) {
         self.parent.set(None);
-        self.inner.borrow().state.bump_content_generation();
+        self.with_state(SubcomposeState::bump_content_generation);
     }
 
     fn parent(&self) -> Option<NodeId> {
@@ -1138,7 +1157,7 @@ impl SubcomposeLayoutNodeHandle {
         node_id: NodeId,
         constraints: Constraints,
     ) -> Option<MeasureResult> {
-        let (policy, state, mut scratch, density, owner_epoch) = {
+        let (policy, mut scratch, density, owner_epoch) = {
             let mut inner = self.inner.borrow_mut();
             let policy = Rc::clone(inner.retained_measure_policy.as_ref()?);
             let owner_epoch = inner.captured_context.as_ref().map_or(
@@ -1147,15 +1166,15 @@ impl SubcomposeLayoutNodeHandle {
             );
             (
                 policy,
-                std::mem::take(&mut inner.state),
                 std::mem::take(&mut inner.measure_scratch),
                 inner.density,
                 owner_epoch,
             )
         };
+        let mut lent = LentState::of(&self.inner);
         let result = policy(
             &mut RetainedMeasureScope::new(
-                &state,
+                lent.get(),
                 applier,
                 node_id,
                 (density, owner_epoch),
@@ -1163,8 +1182,8 @@ impl SubcomposeLayoutNodeHandle {
             ),
             constraints,
         );
+        drop(lent);
         let mut inner = self.inner.borrow_mut();
-        inner.state = state;
         inner.measure_scratch = scratch;
         if let Some(result) = &result {
             inner.replace_placed_children(
@@ -1192,23 +1211,17 @@ impl SubcomposeLayoutNodeHandle {
             retained_measure_lookup,
             error,
         } = callbacks;
-        let (policy, mut state, slots_host, mut scratch, captured_context, density) = {
+        let (policy, slots_host, mut scratch, captured_context, density) = {
             let mut inner = self.inner.borrow_mut();
             let policy = Rc::clone(&inner.measure_policy);
-            let state = std::mem::take(&mut inner.state);
             let slots_host = inner.slots.clone();
             let scratch = std::mem::take(&mut inner.measure_scratch);
             let captured_context = inner.captured_context.clone();
             let density = inner.density;
-            (
-                policy,
-                state,
-                slots_host,
-                scratch,
-                captured_context,
-                density,
-            )
+            (policy, slots_host, scratch, captured_context, density)
         };
+        let mut lent = LentState::of(&self.inner);
+        let state = lent.get();
         state.begin_pass();
 
         let fallback_context;
@@ -1228,7 +1241,7 @@ impl SubcomposeLayoutNodeHandle {
                 let mut scope = SubcomposeMeasureScopeImpl {
                     composer: inner_composer.clone(),
                     density_scope: crate::density::DensityMeasureScope::new(density),
-                    state: &mut state,
+                    state: &mut *state,
                     constraints,
                     measurer,
                     retained_measure_lookup,
@@ -1246,10 +1259,10 @@ impl SubcomposeLayoutNodeHandle {
 
         let disposed = state.finish_pass();
         let disposal = Composer::dispose_measure_subcomposed_nodes(applier, disposed);
+        drop(lent);
 
         {
             let mut inner = self.inner.borrow_mut();
-            inner.state = state;
             inner.measure_scratch = scratch;
 
             inner.replace_placed_children(
@@ -1288,7 +1301,9 @@ impl SubcomposeLayoutNodeHandle {
 }
 
 struct SubcomposeLayoutNodeInner {
-    state: SubcomposeState,
+    // `None` while a measure has it. In a box: each measure moves it out and
+    // back.
+    state: Option<Box<SubcomposeState>>,
     measure_policy: Rc<MeasurePolicy>,
     retained_measure_policy: Option<Rc<RetainedMeasurePolicy>>,
     children: Vec<NodeId>,
@@ -1336,7 +1351,7 @@ impl SubcomposeLayoutNodeInner {
 
     fn new(measure_policy: Rc<MeasurePolicy>) -> Self {
         Self {
-            state: SubcomposeState::default(),
+            state: Some(Box::default()),
             measure_policy,
             retained_measure_policy: None,
             children: Vec::new(),
