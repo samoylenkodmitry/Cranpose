@@ -7,10 +7,11 @@ use crate::{
     modifier::{Point, Size},
 };
 
-// Whether two lengths have the same bits, which the words keep.
+// Whether two lengths are the same number. The lengths of a query lie in
+// float registers, from which a comparison of their bits would move them.
 #[inline]
 fn is_same(one: f32, other: f32) -> bool {
-    one.to_bits() == other.to_bits()
+    BoundRange::exactly(one).contains(other)
 }
 
 // The constraints of one axis.
@@ -52,16 +53,17 @@ impl Key {
     // `None` for an axis with another minimum than zero and its maximum.
     #[inline]
     pub(super) fn of(constraints: Constraints) -> Option<Self> {
-        let is_open = |min| is_same(min, 0.0);
+        let is_open = |min: f32| min.to_bits() == 0;
+        let is_fixed = |min: f32, max: f32| min.to_bits() == max.to_bits();
         let mut fixed = 0;
         if !is_open(constraints.min_width) {
-            if !is_same(constraints.min_width, constraints.max_width) {
+            if !is_fixed(constraints.min_width, constraints.max_width) {
                 return None;
             }
             fixed |= FIXED_WIDTH;
         }
         if !is_open(constraints.min_height) {
-            if !is_same(constraints.min_height, constraints.max_height) {
+            if !is_fixed(constraints.min_height, constraints.max_height) {
                 return None;
             }
             fixed |= FIXED_HEIGHT;
@@ -483,7 +485,7 @@ impl MeasurementWords {
             (None, None) => {}
             (Some(first), Some(last)) => {
                 self.values[VALUES - 1] = last;
-                if is_same(first, last) {
+                if first.to_bits() == last.to_bits() {
                     self.contents.insert(Contents::ONE_BASELINE);
                 } else {
                     self.values[VALUES - 2] = first;
