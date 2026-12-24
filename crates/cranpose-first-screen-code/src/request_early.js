@@ -1,27 +1,36 @@
 if (typeof WebAssembly === "object" && (navigator.gpu || self.WebGL2RenderingContext)) {
     const plain = fetch;
-    const file = new URL("MODULE_FILE", document.baseURI).href;
-    const stop = new AbortController();
-    const asked = plain(file, { signal: stop.signal }).then(answer => (answer.ok ? answer : null), () => null);
+    const address = what => {
+        try {
+            return new URL(what.url ?? what, document.baseURI).href;
+        } catch {
+            return null;
+        }
+    };
+    const asked = new Map();
+    const ask = file => {
+        const stop = new AbortController();
+        const answer = plain(file, { signal: stop.signal }).then(answer => (answer.ok ? answer : null), () => null);
+        asked.set(address(file), { answer, stop });
+    };
+    const forget = file => {
+        asked.delete(file);
+        if (asked.size === 0 && globalThis.fetch === early) globalThis.fetch = plain;
+    };
+    const early = (what, ...how) => {
+        const file = address(what);
+        const given = asked.get(file);
+        if (!given) return plain(what, ...how);
+        forget(file);
+        if (how.length === 0 && !what.url) return given.answer.then(answer => answer ?? plain(what));
+        given.stop.abort();
+        return plain(what, ...how);
+    };
+    ask("MODULE_FILE");
     const link = document.createElement("link");
     link.rel = "modulepreload";
     link.href = "SCRIPT_FILE";
     document.head.append(link);
-    const asksFor = what => {
-        try {
-            return new URL(what.url ?? what, document.baseURI).href === file;
-        } catch {
-            return false;
-        }
-    };
-    let given = false;
-    const early = (what, ...how) => {
-        if (given || !asksFor(what)) return plain(what, ...how);
-        given = true;
-        if (globalThis.fetch === early) globalThis.fetch = plain;
-        if (how.length === 0 && !what.url) return asked.then(answer => answer ?? plain(what));
-        stop.abort();
-        return plain(what, ...how);
-    };
     globalThis.fetch = early;
+    ASK_FOR_LINKS;
 }

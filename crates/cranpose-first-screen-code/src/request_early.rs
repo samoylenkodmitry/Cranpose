@@ -6,9 +6,12 @@ const CLOSE: &str = "</script>\n";
 /// Makes a page ask for its module while the browser still reads its document.
 ///
 /// `document` is the text of the page. `module` is the path of the module from
-/// the page's folder, such as `pkg/app_bg.wasm`. Without this step the browser
-/// first loads the document, then the script that wasm-bindgen wrote beside the
-/// module. That script asks for the module as it runs.
+/// the page's folder, such as `pkg/app_bg.wasm`. `links` is the path of the
+/// WebGL programs of the first screen, where the build wrote that file.
+///
+/// Without this step the browser first loads the document, then the script that
+/// wasm-bindgen wrote beside the module. That script asks for the module as it
+/// runs.
 ///
 /// The document gets a script ahead of all else that it loads. The script asks
 /// for the module with an ordinary `fetch`. The page's own `fetch` of the same
@@ -19,19 +22,23 @@ const CLOSE: &str = "</script>\n";
 /// no WebAssembly, or neither WebGPU nor WebGL 2, gets no early request. A page
 /// whose policy forbids inline scripts loads the module as before.
 ///
+/// The script asks for `links` too where the page will draw on WebGL. A browser
+/// without `navigator.gpu` tells that at once. Chrome has `navigator.gpu` and no
+/// WebGPU adapter on Android before version 12. In a first start there the script
+/// asks for an adapter and hands the answer to the page, which asks for none of
+/// its own. It asks for `links` once no adapter came. Any other browser that has
+/// `navigator.gpu` gets the request for the module alone.
+///
 /// # Errors
 ///
 /// [`Error::Document`] for a document that may load another module or none. Its
 /// scripts import no script of that module by name, or they work out a name as
 /// they run, or the document names another module. Such a document has to stay as
 /// it is. A document that already has the script gets the same text again.
-pub fn request_early(document: &str, module: &str) -> Result<String, Error> {
+pub fn request_early(document: &str, module: &str, links: Option<&str>) -> Result<String, Error> {
     let script = module
         .strip_suffix("_bg.wasm")
-        .filter(|name| {
-            name.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
-        })
+        .filter(|name| is_plain(name))
         .map(|name| format!("{name}.js"))
         .ok_or(Error::Document("the module has no name of wasm-bindgen"))?;
     let document = without_request(document);
@@ -42,11 +49,31 @@ pub fn request_early(document: &str, module: &str) -> Result<String, Error> {
     if !imports_one_script(&document, &script)? {
         return Err(Error::Document("no script in it imports the module"));
     }
+    // The entry `adapter` among the files that the script asked for keeps its
+    // `fetch` in place until it knows whether to ask for `links`.
+    let ask_for_links = match links {
+        Some(links) if is_plain(links) => {
+            include_str!("request_links.js").replace("LINKS_FILE", links)
+        }
+        Some(_) => {
+            return Err(Error::Document(
+                "the file of its programs has no plain name",
+            ));
+        }
+        None => String::new(),
+    };
     let request = include_str!("request_early.js")
+        .replace("    ASK_FOR_LINKS;\n", &ask_for_links)
         .replace("MODULE_FILE", module)
         .replace("SCRIPT_FILE", &script);
     let (before, after) = document.split_at(place);
     Ok([before, OPEN, &request, CLOSE, after].concat())
+}
+
+// Whether the script can hold the path `name` between quotes.
+fn is_plain(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
 }
 
 // `document` without the script of an earlier run.
