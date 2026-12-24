@@ -148,10 +148,9 @@ impl<F: FnMut() + 'static> IosApp<F> {
     ) -> Self {
         let device_loss = crate::gpu_loss::LossSignal::default();
         let drill_proxy = event_proxy.clone();
-        let device_loss_drill =
-            crate::gpu_loss::LossDrill::from_launch_args(&device_loss, move || {
-                drill_proxy.wake_up();
-            });
+        let device_loss_drill = crate::gpu_loss::LossDrill::from_launch_args(|| {
+            device_loss.handler(move || drill_proxy.wake_up())
+        });
         let pressure_proxy = event_proxy.clone();
         let memory_pressure = crate::platform_env::PressureSignal::new(move || {
             pressure_proxy.wake_up();
@@ -248,7 +247,7 @@ impl<F: FnMut() + 'static> IosApp<F> {
 
     /// Opens a new device when the one in use was lost and hands it to the
     /// renderer, keeping the composition, its state and its input; ends the
-    /// app when devices keep getting lost without a frame.
+    /// app when devices keep getting lost.
     fn recover_lost_device(&mut self, event_loop: &dyn ActiveEventLoop) {
         use crate::gpu_loss::{DrainedPresent, RecoveryStep};
         match self.device_loss.begin_recovery(DrainedPresent::None) {
@@ -262,6 +261,10 @@ impl<F: FnMut() + 'static> IosApp<F> {
         let Some(adapter) = self.gpu.as_ref().map(|gpu| &gpu.adapter) else {
             return;
         };
+        // The next device gets the memory that the last one held.
+        if let Some(shell) = self.shell.as_mut() {
+            shell.renderer().release_gpu();
+        }
         let (device, queue) =
             match pollster::block_on(adapter.request_device(&ios_device_descriptor(adapter))) {
                 Ok(pair) => pair,
