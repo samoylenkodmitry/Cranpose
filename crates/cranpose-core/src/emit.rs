@@ -340,12 +340,7 @@ impl Composer {
                 let (scope_id, scope_label) = self.trace_scope();
                 log::trace!(
                     target: "cranpose::compose::emit",
-                    "creating node #{} (gen={}) as {} [scope_id={} scope_label={:?}]",
-                    id,
-                    generation,
-                    type_name,
-                    scope_id,
-                    scope_label,
+                    "creating node #{id} (gen={generation}) as {type_name} [scope_id={scope_id} scope_label={scope_label:?}]",
                 );
             }
             self.mount_made_node(id);

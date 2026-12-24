@@ -228,7 +228,7 @@ fn read_collected_with_applier_erased(
     let Some(node) = ReadNode::in_applier(applier, node_id) else {
         return;
     };
-    let _: Option<()> = node_data(node, &*applier, |data, applier| read(data, applier));
+    let _: Option<()> = node_data(node, &*applier, read);
 }
 
 pub(super) fn read_node_data<R>(

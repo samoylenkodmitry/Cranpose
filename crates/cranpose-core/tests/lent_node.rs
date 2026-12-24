@@ -98,7 +98,8 @@ fn typed_slab_lending_survives_small_chunk_growth_and_compaction() {
                 let emitted = with_current_composer(|composer| {
                     let mut list = Vec::with_capacity(count);
                     for index in 0..count {
-                        let id = composer.with_group(Key(100 + index as u64), || {
+                        let key = Key(100 + u64::try_from(index).expect("index fits u64"));
+                        let id = composer.with_group(key, |_| {
                             composer.emit_recyclable_node(
                                 || Labeled(0),
                                 |node, _| {

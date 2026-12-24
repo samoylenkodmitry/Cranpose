@@ -20,6 +20,7 @@ impl NodeVirtuality {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct EmittedNode {
     pub(crate) id: NodeId,
     pub(crate) generation: u32,
