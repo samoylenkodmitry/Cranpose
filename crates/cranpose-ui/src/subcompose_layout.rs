@@ -634,7 +634,6 @@ impl SubcomposeLayoutNode {
 
     /// Records the grid the composition provided, re-measuring if it moved.
     ///
-    /// Mirrors [`LayoutNode::set_density`](crate::widgets::nodes::LayoutNode::set_density):
     /// `SubcomposeLayout` captures this at the same composition site that
     /// captures the subcomposition context, so the two cannot disagree.
     pub fn set_density(&mut self, density: crate::density::Density) {

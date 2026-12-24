@@ -337,8 +337,7 @@ fn emit_layout_node(
             cranpose_core::RecyclableEmit::Reused => {
                 modifier.set_on(node);
                 policy.update(node);
-                node.set_density(environment.density);
-                node.set_layout_direction(environment.direction);
+                node.set_environment(&environment);
                 if node.children.is_empty() {
                     Emitted::KeptEmpty
                 } else {
@@ -358,8 +357,7 @@ fn emit_layout_node(
             if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
                 modifier.set_on(node);
                 policy.update(node);
-                node.set_density(environment.density);
-                node.set_layout_direction(environment.direction);
+                node.set_environment(&environment);
             }) {
                 debug_assert!(false, "failed to update Layout node: {err}");
             }
