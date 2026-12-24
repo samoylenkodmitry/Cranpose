@@ -3,7 +3,6 @@
 
 mod app;
 mod data;
-mod fonts;
 mod presentation;
 mod screens;
 mod theme;
