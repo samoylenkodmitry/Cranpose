@@ -344,8 +344,7 @@ robot_example_units() {
 # The tokens that make an example's result depend on how busy the machine is.
 #
 # A clock read or a frame statistic derived from one measures time: such an
-# example runs alone on a host the exclusive lock has emptied. So does one that
-# says `robot-class: measured` with its reason, or reaches a module that does.
+# example runs alone on a host the exclusive lock has emptied.
 #
 # A wait with a budget -- `settle`, `wait_for_text`, `scroll_until_...` --
 # gives the application a fixed number of attempts to reach a state, and five
@@ -362,8 +361,12 @@ robot_example_units() {
 # examples that call it run in parallel without trouble.
 #
 # An example that names none of these asserts on pixels and structure alone,
-# and a neighbour on another core cannot change its answer.
-ROBOT_MEASURING_SURFACE='Instant::now|\.elapsed\(|work_avg_ms|work_p95_ms|avg_ms|p95_ms|fps|frame_time|robot-class: measured'
+# and a neighbour on another core cannot change its answer. Neither can it for
+# one that says `robot-class: parallel` with its reason: a clock that only ends
+# a wait far past the time a busy host takes, or a rate it prints. The jobs of a
+# push run this class alone, so a fault that another class finds stays on main
+# until the night.
+ROBOT_MEASURING_SURFACE='Instant::now|\.elapsed\(|work_avg_ms|work_p95_ms|avg_ms|p95_ms|fps|frame_time'
 ROBOT_WAITING_SURFACE='settle\(|wait_for_text|wait_for_no_text|scroll_until_'
 
 # An example's class -- measured, serial or parallel -- by its source and the
@@ -373,6 +376,10 @@ ROBOT_WAITING_SURFACE='settle\(|wait_for_text|wait_for_no_text|scroll_until_'
 robot_example_class() {
     local unit source
     local sources=()
+    if grep -q 'robot-class: parallel' "$(robot_source_path "$1")"; then
+        echo parallel
+        return
+    fi
     while IFS= read -r unit; do
         source="$(robot_source_path "$unit")" && sources+=("$source")
     done < <(robot_example_units "$1")

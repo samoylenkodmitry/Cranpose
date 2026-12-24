@@ -1,5 +1,7 @@
 // A window that leaves the composition lets go of its surface and its
 // renderer: opening and closing a window three times leaves none behind.
+//
+// robot-class: parallel. Its clock only ends a wait.
 
 use std::{
     process::ExitCode,

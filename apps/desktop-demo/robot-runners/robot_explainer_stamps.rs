@@ -2,6 +2,8 @@
 // page's button scrolls to it, a stamp under the pointer curls up off the
 // sheet, a drag over the sheet's title cancels the words with a red
 // postmark, and a click on a stamp opens its demo tab.
+//
+// robot-class: parallel. It waits for frames and asserts no time.
 
 use std::path::Path;
 
