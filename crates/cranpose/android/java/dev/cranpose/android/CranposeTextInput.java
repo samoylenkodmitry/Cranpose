@@ -368,7 +368,12 @@ public final class CranposeTextInput {
             Rect frame = new Rect();
             root.getWindowVisibleDisplayFrame(frame);
             int windowHeight = root.getHeight();
-            int covered = windowHeight - frame.bottom;
+            // The visible frame counts from the top of the display, and a
+            // window below a status bar or in a split screen does not start
+            // there.
+            int[] windowOrigin = new int[2];
+            root.getLocationOnScreen(windowOrigin);
+            int covered = windowOrigin[1] + windowHeight - frame.bottom;
             // Ignore small margins (navigation bar / rounding) that are not the
             // keyboard, so a hidden keyboard reports zero.
             int keyboardHeight = covered > windowHeight / 6 ? covered : 0;
