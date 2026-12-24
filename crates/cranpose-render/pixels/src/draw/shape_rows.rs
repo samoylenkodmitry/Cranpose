@@ -332,9 +332,10 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
 trait RowPattern<const N: usize> {
     fn cell(&self, px: i32) -> usize;
 
-    // Paints `run`, whose first pixel lies in the column `start`, with the
-    // opaque `pixels`; says no when the cells do not step by one along it.
-    fn fill<P: Pixel>(&self, run: &mut [P], start: i32, pixels: [P; N]) -> bool;
+    // Paints `run`, the pixels of the columns from the first of `columns` up to
+    // the second, with the opaque `pixels`; says no when the cells do not step
+    // by one along it.
+    fn fill<P: Pixel>(&self, run: &mut [P], columns: (i32, i32), pixels: [P; N]) -> bool;
 }
 
 // One color for all pixels.
@@ -345,7 +346,7 @@ impl RowPattern<1> for Every {
         0
     }
 
-    fn fill<P: Pixel>(&self, run: &mut [P], _start: i32, [pixel]: [P; 1]) -> bool {
+    fn fill<P: Pixel>(&self, run: &mut [P], _columns: (i32, i32), [pixel]: [P; 1]) -> bool {
         P::fill(run, pixel);
         true
     }
@@ -354,11 +355,11 @@ impl RowPattern<1> for Every {
 // The four columns of the dither pattern in turn.
 impl RowPattern<4> for DitherAxis {
     fn cell(&self, px: i32) -> usize {
-        DitherAxis::cell(*self, px)
+        Self::cell(*self, px)
     }
 
-    fn fill<P: Pixel>(&self, run: &mut [P], start: i32, pixels: [P; 4]) -> bool {
-        let Some(first) = self.stepping_cell(start, start + run.len() as i32) else {
+    fn fill<P: Pixel>(&self, run: &mut [P], (start, end): (i32, i32), pixels: [P; 4]) -> bool {
+        let Some(first) = self.stepping_cell(start, end) else {
             return false;
         };
         P::fill_pattern(run, [0, 1, 2, 3].map(|step| pixels[(first + step) & 3]));
@@ -381,7 +382,7 @@ impl<const N: usize, C: Fn(f32) -> [[f32; 4]; N], R: RowPattern<N>> RowPaint<'_,
         let ClipBounds { min_x, max_x, .. } = rows.bounds;
         for py in rows.whole.clone() {
             let colors = (self.colors)(py as f32 + 0.5);
-            self.paint_run(&colors, target.row(py, min_x, max_x), min_x);
+            self.paint_run(&colors, target.row(py, min_x, max_x), (min_x, max_x));
         }
         if let Some(corners) = &rows.corners {
             self.paint_corner_rows(target, rows, corners);
@@ -402,7 +403,7 @@ impl<const N: usize, C: Fn(f32) -> [[f32; 4]; N], R: RowPattern<N>> RowPaint<'_,
             let colors = (self.colors)(py as f32 + 0.5);
             let row = corners.row(py);
             let pixels = target.row(py, min_x, max_x);
-            self.paint_run(&colors, row.run(pixels), row.start);
+            self.paint_run(&colors, row.run(pixels), (row.start, row.end));
             row.paint_cuts(pixels, |px, dst, share| {
                 let color = colors[self.columns.cell(px)];
                 EdgePaint::<P>::new(color, self.blend_mode, self.diagnostics).blend(dst, share);
@@ -410,16 +411,18 @@ impl<const N: usize, C: Fn(f32) -> [[f32; 4]; N], R: RowPattern<N>> RowPaint<'_,
         }
     }
 
-    // Paints the pixels of `run`, the first of them in the column `start`.
+    // Paints the pixels of `run`, those of the columns from `start` up to `end`.
     #[inline]
-    fn paint_run<P: Pixel>(&self, colors: &[[f32; 4]; N], run: &mut [P], start: i32) {
+    fn paint_run<P: Pixel>(&self, colors: &[[f32; 4]; N], run: &mut [P], (start, end): (i32, i32)) {
         // A pixel whose color covers it opaquely takes the color's bytes, as a
         // pixel of an opaque solid fill does.
         let opaque = self.blend_mode == BlendMode::SrcOver && colors.iter().all(|c| c[3] >= 1.0);
         if opaque
-            && self
-                .columns
-                .fill(run, start, colors.map(|c| P::opaque(opaque_bytes(c))))
+            && self.columns.fill(
+                run,
+                (start, end),
+                colors.map(|c| P::opaque(opaque_bytes(c))),
+            )
         {
             return;
         }
@@ -461,7 +464,7 @@ impl<P: Pixel> EdgePaint<P> {
             Self::Bytes([red, green, blue, alpha]) => {
                 // The product of two bytes over 255, rounded.
                 let product = u32::from(*alpha) * u32::from(share) + 128;
-                let alpha = ((product + (product >> 8)) >> 8) as u8;
+                let [_, alpha, ..] = (product + (product >> 8)).to_le_bytes();
                 dst.blend_bytes([*red, *green, *blue, alpha]);
             }
             Self::Paint(paint) => dst.blend_paint(paint, UNIT[usize::from(share)]),

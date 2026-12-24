@@ -85,7 +85,7 @@ impl Round {
         // The smooth step from half a pixel before the arc to half a pixel
         // past it. The pixel is not whole and not clear, so this rounds to a
         // byte.
-        nearest(127.5 + past * (510.0 * past * past - 382.5)) as u8
+        nearest(127.5 + past * (510.0 * past * past - 382.5)).to_le_bytes()[0]
     }
 }
 
@@ -217,7 +217,7 @@ impl PlacedRect {
         let (right, bottom) = (steps(rect.x + rect.width), steps(rect.y + rect.height));
         let first = Round::new(radii.top_left);
         let corner = |left: i32, top: i32, radius: f32| {
-            let round = if radius == radii.top_left {
+            let round = if radius.to_bits() == radii.top_left.to_bits() {
                 first
             } else {
                 Round::new(radius)
@@ -263,8 +263,9 @@ struct Arc<'a> {
 
 // A row of a fill that a corner reaches, within the bounds of its drawing.
 pub(super) struct FillRow<'a> {
-    // The first column of the drawing.
+    // The first column of the drawing, and the one past its last.
     first: i32,
+    past: i32,
     // The run that the fill covers whole.
     pub(super) start: i32,
     pub(super) end: i32,
@@ -277,7 +278,7 @@ impl FillRow<'_> {
     // bounds of the drawing.
     #[inline]
     pub(super) fn run<'p, P>(&self, pixels: &'p mut [P]) -> &'p mut [P] {
-        let place = |x: i32| (x - self.first) as usize;
+        let place = |x: i32| (x - self.first).cast_unsigned() as usize;
         pixels
             .get_mut(place(self.start)..place(self.end))
             .unwrap_or_default()
@@ -288,10 +289,9 @@ impl FillRow<'_> {
     // the share of it that the fill covers.
     #[inline]
     pub(super) fn paint_cuts<P>(&self, pixels: &mut [P], mut paint: impl FnMut(i32, &mut P, u8)) {
-        let past = self.first + pixels.len() as i32;
         // The centres of both arcs can lie on one pixel of the row. The left
         // arc paints it.
-        let sides = [(self.first, past, 0), (-past, -self.start, -1)];
+        let sides = [(self.first, self.past, 0), (-self.past, -self.start, -1)];
         for (arc, (start, end, mirror)) in self.arcs.iter().zip(sides) {
             // From the whole pixels outwards.
             let mut column = end.min(arc.whole);
@@ -304,7 +304,7 @@ impl FillRow<'_> {
                     break;
                 }
                 let x = column ^ mirror;
-                if let Some(pixel) = pixels.get_mut((x - self.first) as usize) {
+                if let Some(pixel) = pixels.get_mut((x - self.first).cast_unsigned() as usize) {
                     paint(x, pixel, arc.round.share(place));
                 }
             }
@@ -379,8 +379,9 @@ impl FillRows {
 
 // The rows of a fill that its corners reach.
 pub(super) struct CornerRows {
-    // The first column of the drawing.
+    // The first column of the drawing, and the one past its last.
     first: i32,
+    past: i32,
     // The upper left, the upper right, the lower left and the lower right one.
     edges: [Edge; 4],
 }
@@ -398,6 +399,7 @@ impl CornerRows {
         let lower = |corner, seen: (i32, i32)| Edge::new(corner, seen, seen.0);
         Self {
             first: bounds.min_x,
+            past: bounds.max_x,
             edges: [
                 upper(upper_left, left),
                 upper(upper_right, right),
@@ -420,6 +422,7 @@ impl CornerRows {
         let arcs = [side(0), side(1)];
         FillRow {
             first: self.first,
+            past: self.past,
             start: arcs[0].whole,
             end: -arcs[1].whole,
             arcs,

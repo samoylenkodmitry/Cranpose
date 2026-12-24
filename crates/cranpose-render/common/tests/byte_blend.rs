@@ -7,8 +7,9 @@ const SOURCES: [u8; 8] = [0, 1, 63, 127, 128, 200, 254, 255];
 
 // `source` at `alpha` over `under`, rounded.
 fn mixed(source: u8, under: u8, alpha: u8) -> u8 {
-    let (source, under, alpha) = (i32::from(source), i32::from(under), i32::from(alpha));
-    ((source * alpha + under * (255 - alpha)) as f64 / 255.0).round() as u8
+    let (source, under, alpha) = (u32::from(source), u32::from(under), u32::from(alpha));
+    let parts = source * alpha + under * (255 - alpha);
+    u8::try_from((2 * parts + 255) / 510).expect("a share of two bytes is a byte")
 }
 
 #[test]

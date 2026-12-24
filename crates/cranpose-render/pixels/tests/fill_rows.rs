@@ -618,9 +618,9 @@ fn Discs(discs: Vec<Round>) {
 
 // Asserts that `discs`, which lie apart, cover each pixel of the picture as
 // far as the pixel lies in them.
-fn assert_discs(discs: Vec<Round>) {
+fn assert_discs(discs: &[Round]) {
     let mut shell = shell({
-        let discs = discs.clone();
+        let discs = discs.to_vec();
         move || Discs(discs.clone())
     });
     let (whole, by_pixel) = pictures(&mut shell, Format::Rgba);
@@ -664,11 +664,7 @@ fn a_corner_of_any_radius_cuts_the_pixels_on_its_arc() {
         // picture.
         let past = (radius * std::f32::consts::FRAC_1_SQRT_2).floor();
         for (right, down) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
-            assert_discs(vec![(
-                middle.0 + right * past,
-                middle.1 + down * past,
-                radius,
-            )]);
+            assert_discs(&[(middle.0 + right * past, middle.1 + down * past, radius)]);
         }
     }
 }
@@ -682,7 +678,7 @@ fn a_corner_at_any_part_of_a_pixel_cuts_the_pixels_on_its_arc() {
             let part = place as f32 / 24.0;
             (5.0 + column * 10.0 + part, 6.0 + row * 11.0 - part, radius)
         });
-        assert_discs(discs.collect());
+        assert_discs(&discs.collect::<Vec<_>>());
     }
 }
 
@@ -783,9 +779,10 @@ fn a_pixel_drawn_alone_beside_a_fill_with_uneven_corners_takes_what_lies_below()
 fn two_fills_that_meet_paint_each_pixel_along_their_edge_once() {
     let white = Brush::solid(Color(1.0, 1.0, 1.0, 0.5));
     let radii = CornerRadii::uniform(1.0);
-    // The centre of a pixel lies on the edge, and half of a step of the
-    // renderer's edges past and before it.
-    for edge in [10.5, 10.500_976_6, 10.499_023_4, 10.498_046_9] {
+    // The centre of a pixel lies on the edge, or a part of a step of the
+    // renderer's edges past or before it.
+    for steps in [0.0, 0.25, -0.25, -0.5] {
+        let edge = 10.5 + steps / 256.0;
         let shapes = vec![
             (rect(0.0, 0.0, edge, 8.0), radii),
             (rect(edge, 0.0, 21.0 - edge, 8.0), radii),

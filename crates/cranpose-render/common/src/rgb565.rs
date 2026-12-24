@@ -129,7 +129,8 @@ fn blend_bytes_565(pixel: &mut impl Stored, src: [u8; 4]) {
             let green = mix_halves(u32::from(src[1]), green, alpha);
             let blended =
                 ((red_blue >> 8) & 0xF800) | ((green & 0xFC) << 3) | ((red_blue & 0xF8) >> 3);
-            *pixel = Stored::of_value(blended as u16);
+            let [low, high, ..] = blended.to_le_bytes();
+            *pixel = Stored::of_value(u16::from_le_bytes([low, high]));
         }
     }
 }
