@@ -3974,7 +3974,6 @@ LiquidTextMenu(
         line_bottom: 100.0,
     },
     true,
-    None,
     vec![TextMenuItem::new("Mark", move || marked.set(true))],
 );
 ```
@@ -3992,7 +3991,7 @@ fn EditorSelectionMenu(
     paste: impl Fn() + 'static,
     select_all: impl Fn() + 'static,
 ) {
-    TextSelectionMenu(anchor, true, None, true, copy, cut, paste, select_all);
+    TextSelectionMenu(anchor, true, true, true, copy, cut, paste, select_all);
 }
 ```
 
