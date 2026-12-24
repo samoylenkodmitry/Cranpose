@@ -1181,8 +1181,10 @@ fn frames_that_keep_their_time_early_in_a_shorter_queue_drain_it() {
 
 #[test]
 fn a_miss_of_early_frames_holds_the_vsync_before_they_start_early_again() {
-    // Both would start early: with a frame less in the queue, and as they are.
-    for kept in [ROOM_FOR_EARLY_NS, SHALLOW_ROOM_NS - 1] {
+    // All would start early: the first as they are, the others with a frame less
+    // in the queue. On the vsync that would leave the last too little.
+    let too_little = SHALLOW_ROOM_NS - 1;
+    for kept in [too_little, ROOM_FOR_EARLY_NS, VSYNC + too_little] {
         let mut pacer = shallow();
         let vsync = margin_run(&mut pacer, SETTLED + VSYNC, ROOM_FRAMES, kept);
         assert_eq!(level(&mut pacer, vsync), Some(Level::Early));

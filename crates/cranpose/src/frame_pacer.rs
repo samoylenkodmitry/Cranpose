@@ -424,13 +424,14 @@ impl FramePacer {
     // What a start before the vsync adds to the time that a frame shown at
     // `shown_ns` has to spare, beyond the room that it needs then. It counts
     // where one frame queued is the aim, so frames that keep their time that
-    // way wait behind no other. While the vsync is held it adds nothing.
+    // way wait behind no other. While the vsync is held it adds nothing, and
+    // frames wait behind another unless they keep their room on the vsync.
     fn sooner_ns(&self, shown_ns: i64, vsync_period_ns: i64) -> i64 {
         let Some(stage) = self.stage.filter(|stage| stage.level.depth() == Some(1)) else {
             return 0;
         };
         if stage.until_ns.is_some_and(|until| shown_ns < until) {
-            return 0;
+            return -SHALLOW_ROOM_NS;
         }
         Level::Early.head_start_ns(vsync_period_ns)
             - stage.level.head_start_ns(vsync_period_ns)
