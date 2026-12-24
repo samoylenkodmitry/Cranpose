@@ -5,8 +5,8 @@ use std::{
 
 use cranpose_core::{NodeId, collections::map::HashMap};
 use cranpose_ui::{
-    CanvasSemanticsNode, ProgressBarRangeInfo, ScrollAxisRange, SemanticsAction, SemanticsCallback,
-    SemanticsCustomAction, SemanticsDetails, SemanticsNode, SemanticsRole, SemanticsWidgetRole,
+    CanvasSemanticsNode, ProgressBarRangeInfo, ScrollAxisRange, SemanticsCustomAction,
+    SemanticsDetails, SemanticsNode, SemanticsRole, SemanticsWidgetRole,
 };
 
 use super::*;
@@ -17,9 +17,12 @@ fn voiceover_content_updates_preserve_navigation_order() {
     let current = AccessibilityElement {
         node_id: NodeId(7),
         label: "Receipt".into(),
-        value: Some("Preparing".into()),
         role: AccessibilityRole::Button,
         clickable: true,
+        details: Some(Box::new(AccessibilityDetails {
+            value: Some("Preparing".into()),
+            ..Default::default()
+        })),
         ..Default::default()
     };
     let mut next = current.clone();
@@ -29,7 +32,7 @@ fn voiceover_content_updates_preserve_navigation_order() {
         std::slice::from_ref(&next)
     ));
     next.label = "Receipt ready".into();
-    next.value = Some("One page".into());
+    next.update_details(|details| details.value = Some("One page".into()));
     next.selected = Some(true);
     assert!(voiceover_same_structure(&[current], &[next]));
 }
@@ -44,7 +47,7 @@ fn voiceover_reorders_only_when_native_elements_change() {
     ));
     assert!(!voiceover_same_structure(std::slice::from_ref(&first), &[]));
     let mut canvas = first.clone();
-    canvas.canvas_key = Some(3);
+    canvas.update_details(|details| details.canvas_key = Some(3));
     assert!(!voiceover_same_structure(
         std::slice::from_ref(&first),
         &[canvas]
@@ -125,9 +128,9 @@ fn voiceover_values_include_control_state_without_repeating_the_label() {
     let mut element = AccessibilityElement {
         role: AccessibilityRole::Switch,
         label: "Notifications".into(),
-        value: Some("Notifications".into()),
         toggled: Some(ToggleableState::On),
         details: Some(Box::new(AccessibilityDetails {
+            value: Some("Notifications".into()),
             error: Some("Network unavailable".into()),
             ..Default::default()
         })),
@@ -154,16 +157,16 @@ fn voiceover_values_keep_text_state_and_collection_position_together() {
     let element = AccessibilityElement {
         role: AccessibilityRole::TextField,
         label: "Name".into(),
-        value: Some("Ada".into()),
         details: Some(Box::new(AccessibilityDetails {
+            value: Some("Ada".into()),
             state_description: Some("Required".into()),
+            collection_item: Some(CollectionItem {
+                position: 2,
+                count: 3,
+                horizontal: false,
+            }),
             ..Default::default()
         })),
-        collection_item: Some(CollectionItem {
-            position: 2,
-            count: 3,
-            horizontal: false,
-        }),
         ..Default::default()
     };
     assert_eq!(
@@ -186,9 +189,9 @@ fn voiceover_passwords_never_read_values_and_radios_read_checked_state() {
         role: AccessibilityRole::TextField,
         details: Some(Box::new(AccessibilityDetails {
             password: true,
+            value: Some("private".into()),
             ..Default::default()
         })),
-        value: Some("private".into()),
         ..Default::default()
     };
     assert_eq!(voiceover_value(&element).as_deref(), Some("password"));
@@ -229,7 +232,7 @@ fn inspector_uses_sanitized_projection_and_reports_actions_and_state() {
     assert!(inspected.details.contains("Enabled: true  Focused: true"));
     let mut password = element_with(NodeId(43), None);
     password.update_details(|details| details.password = true);
-    password.value = Some("private password".into());
+    password.update_details(|details| details.value = Some("private password".into()));
     let inspected = inspector_node(password);
     assert!(inspected.details.contains("[protected]"));
     assert!(!inspected.details.contains("private password"));
@@ -242,17 +245,22 @@ fn inspector_uses_sanitized_projection_and_reports_actions_and_state() {
 fn node(
     node_id: NodeId,
     role: SemanticsRole,
-    actions: Vec<SemanticsAction>,
     description: Option<&str>,
     children: Vec<SemanticsNode>,
 ) -> SemanticsNode {
     SemanticsNode {
         node_id,
         role,
-        actions,
         children,
         description: description.map(str::to_owned),
         ..SemanticsNode::default()
+    }
+}
+
+fn clickable(node: SemanticsNode) -> SemanticsNode {
+    SemanticsNode {
+        clickable: true,
+        ..node
     }
 }
 
@@ -289,13 +297,11 @@ fn merged_test_row(children: Vec<SemanticsNode>) -> SemanticsNode {
 #[test]
 fn merged_names_exclude_independent_controls_and_passwords() {
     let mut button = text_node(NodeId(3), "Delete");
-    button.actions.push(SemanticsAction::Click {
-        handler: SemanticsCallback::new(NodeId(3)),
-    });
+    button.clickable = true;
     let mut password = text_node(NodeId(4), "secret passphrase");
     password.update_details(|details| details.editable_text = true);
     password.update_details(|details| details.password = true);
-    password.text = Some("secret passphrase".into());
+    password.update_details(|details| details.text = Some("secret passphrase".into()));
     let tree = merged_test_row(vec![text_node(NodeId(2), "Account"), button, password]);
     let projected = project_test_tree(&tree);
     assert_eq!(
@@ -356,15 +362,15 @@ fn a_blank_description_does_not_hide_descendant_text() {
 fn only_an_editable_field_publishes_an_empty_value() {
     let pane = SemanticsNode {
         node_id: NodeId(1),
-        text: Some(String::new()),
         details: Some(Box::new(SemanticsDetails {
+            text: Some(String::new()),
             pane_title: Some("Settings".into()),
             ..Default::default()
         })),
         children: vec![SemanticsNode {
             node_id: NodeId(2),
-            text: Some(String::new()),
             details: Some(Box::new(SemanticsDetails {
+                text: Some(String::new()),
                 editable_text: true,
                 ..Default::default()
             })),
@@ -379,7 +385,7 @@ fn only_an_editable_field_publishes_an_empty_value() {
         elements
             .iter()
             .find(|element| element.node_id == node_id)
-            .map(|element| element.value.clone())
+            .map(|element| element.details().value.clone())
             .expect("projected node")
     };
     assert_eq!(value(NodeId(1)), None);
@@ -389,8 +395,8 @@ fn only_an_editable_field_publishes_an_empty_value() {
 fn action_test_node() -> SemanticsNode {
     SemanticsNode {
         node_id: NodeId(2),
-        text: Some("abc".into()),
         details: Some(Box::new(SemanticsDetails {
+            text: Some("abc".into()),
             set_progress: Some(cranpose_ui::SemanticsSetProgress::new(|_| true)),
             set_text: Some(cranpose_ui::SemanticsSetText::new(|_| true)),
             set_selection: Some(cranpose_ui::SemanticsSetSelection::new(|_, _| true)),
@@ -527,32 +533,26 @@ fn actionable_parent_uses_descendant_text_without_duplicate_leaf() {
     let root = node(
         NodeId(1),
         SemanticsRole::Layout,
-        Vec::new(),
         None,
         vec![
-            node(
+            clickable(node(
                 button_id,
                 SemanticsRole::Button,
-                vec![SemanticsAction::Click {
-                    handler: SemanticsCallback::new(button_id),
-                }],
                 None,
                 vec![node(
                     NodeId(3),
                     SemanticsRole::Text {
                         value: "Library".into(),
                     },
-                    Vec::new(),
                     None,
                     Vec::new(),
                 )],
-            ),
+            )),
             node(
                 NodeId(4),
                 SemanticsRole::Text {
                     value: "Receipts".into(),
                 },
-                Vec::new(),
                 None,
                 Vec::new(),
             ),
@@ -604,7 +604,7 @@ fn drawn_controls_become_elements_positioned_inside_their_canvas() {
     assert_eq!(
         projected
             .iter()
-            .map(|element| element.canvas_key)
+            .map(AccessibilityElement::canvas_key)
             .collect::<Vec<_>>(),
         vec![Some(1), Some(2), Some(3)]
     );
@@ -626,26 +626,19 @@ fn drawn_controls_become_elements_positioned_inside_their_canvas() {
     assert!(!projected[2].enabled);
 }
 
-fn click(node_id: NodeId) -> SemanticsAction {
-    SemanticsAction::Click {
-        handler: SemanticsCallback::new(node_id),
-    }
-}
-
 fn tab(node_id: NodeId, label: &str, picked: bool) -> SemanticsNode {
-    let mut tab = node(
+    let mut tab = clickable(node(
         node_id,
         SemanticsRole::Layout,
-        vec![click(node_id)],
         Some(label),
         Vec::new(),
-    );
+    ));
     tab.selected = Some(picked);
     tab
 }
 
 fn tab_group(node_id: NodeId, tabs: Vec<SemanticsNode>) -> SemanticsNode {
-    let mut group = node(node_id, SemanticsRole::Layout, Vec::new(), None, tabs);
+    let mut group = node(node_id, SemanticsRole::Layout, None, tabs);
     group.update_details(|details| details.selectable_group = true);
     group
 }
@@ -678,7 +671,11 @@ fn tabs_in_a_group_know_their_place() {
     );
     let places: Vec<_> = projected[1..]
         .iter()
-        .map(|tab| tab.collection_item.expect("a tab knows its place"))
+        .map(|tab| {
+            tab.details()
+                .collection_item
+                .expect("a tab knows its place")
+        })
         .collect();
     assert_eq!(
         places,
@@ -707,7 +704,6 @@ fn a_tab_pages_the_list_around_its_group() {
     let mut list = node(
         NodeId(1),
         SemanticsRole::Layout,
-        Vec::new(),
         None,
         vec![tab_group(NodeId(2), vec![tab(NodeId(3), "Home", true)])],
     );
@@ -740,7 +736,7 @@ fn root_of(node: SemanticsNode) -> SemanticsNode {
 }
 
 fn canvas_node(node_id: NodeId, controls: Vec<CanvasSemanticsNode>) -> SemanticsNode {
-    let mut canvas = node(node_id, SemanticsRole::Layout, Vec::new(), None, Vec::new());
+    let mut canvas = node(node_id, SemanticsRole::Layout, None, Vec::new());
     canvas.update_details(|details| details.canvas_children = controls);
     canvas
 }
@@ -751,7 +747,6 @@ fn text_node(node_id: NodeId, label: &str) -> SemanticsNode {
         SemanticsRole::Text {
             value: label.into(),
         },
-        Vec::new(),
         None,
         Vec::new(),
     )
@@ -765,19 +760,13 @@ fn rows_tree(rows: Vec<SemanticsNode>) -> (SemanticsNode, HashMap<NodeId, Access
         let y = f32::from(index) * 40.0;
         (row.node_id, AccessibilityRect::new(0.0, y, 300.0, 40.0))
     }));
-    let root = node(NodeId(1), SemanticsRole::Layout, Vec::new(), None, rows);
+    let root = node(NodeId(1), SemanticsRole::Layout, None, rows);
     (root, bounds)
 }
 
 // An empty editable field, NodeId(7), that a test gives its actions.
 fn editable_field() -> SemanticsNode {
-    let mut field = node(
-        NodeId(7),
-        SemanticsRole::Layout,
-        Vec::new(),
-        Some(""),
-        Vec::new(),
-    );
+    let mut field = node(NodeId(7), SemanticsRole::Layout, Some(""), Vec::new());
     field.update_details(|details| details.editable_text = true);
     field
 }
@@ -787,14 +776,12 @@ fn a_pane_is_published_with_its_title_and_no_label() {
     let mut screen = node(
         NodeId(1),
         SemanticsRole::Layout,
-        Vec::new(),
         None,
         vec![node(
             NodeId(2),
             SemanticsRole::Text {
                 value: "Milk".into(),
             },
-            Vec::new(),
             None,
             Vec::new(),
         )],
@@ -826,7 +813,6 @@ fn a_merged_row_is_one_stop() {
     let mut row = node(
         NodeId(2),
         SemanticsRole::Layout,
-        Vec::new(),
         None,
         vec![
             node(
@@ -834,14 +820,12 @@ fn a_merged_row_is_one_stop() {
                 SemanticsRole::Text {
                     value: "Milk".into(),
                 },
-                Vec::new(),
                 None,
                 Vec::new(),
             ),
             node(
                 NodeId(4),
                 SemanticsRole::Text { value: "2".into() },
-                Vec::new(),
                 None,
                 Vec::new(),
             ),
@@ -850,20 +834,13 @@ fn a_merged_row_is_one_stop() {
                 SemanticsRole::Text {
                     value: "3.40".into(),
                 },
-                Vec::new(),
                 None,
                 Vec::new(),
             ),
         ],
     );
     row.merge_descendants = true;
-    let root = node(
-        NodeId(1),
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        vec![row],
-    );
+    let root = node(NodeId(1), SemanticsRole::Layout, None, vec![row]);
     let bounds = HashMap::from_iter(
         (1..=5).map(|id| (NodeId(id), AccessibilityRect::new(0.0, 0.0, 300.0, 40.0))),
     );
@@ -878,25 +855,12 @@ fn a_merged_row_is_one_stop() {
 
 #[test]
 fn a_hidden_node_and_everything_under_it_stay_out() {
-    let mut placeholder = node(
-        NodeId(2),
-        SemanticsRole::Layout,
-        Vec::new(),
-        Some("Item"),
-        Vec::new(),
-    );
+    let mut placeholder = node(NodeId(2), SemanticsRole::Layout, Some("Item"), Vec::new());
     placeholder.hidden = true;
-    let mut root = node(
-        NodeId(1),
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        vec![placeholder],
-    );
+    let mut root = node(NodeId(1), SemanticsRole::Layout, None, vec![placeholder]);
     root.children[0].children.push(node(
         NodeId(3),
         SemanticsRole::Layout,
-        Vec::new(),
         Some("Under it"),
         Vec::new(),
     ));
@@ -915,16 +879,10 @@ fn a_hidden_node_and_everything_under_it_stay_out() {
 }
 
 fn projected_field(name: Option<&str>, text: &str, password: bool) -> Vec<AccessibilityElement> {
-    let mut field = node(
-        NodeId(2),
-        SemanticsRole::Layout,
-        Vec::new(),
-        name,
-        Vec::new(),
-    );
+    let mut field = node(NodeId(2), SemanticsRole::Layout, name, Vec::new());
     field.update_details(|details| details.editable_text = true);
     field.update_details(|details| details.password = password);
-    field.text = Some(text.to_owned());
+    field.update_details(|details| details.text = Some(text.to_owned()));
     let (root, bounds) = rows_tree(vec![field]);
     project(&placed(&root, &bounds))
 }
@@ -940,7 +898,7 @@ fn an_empty_text_field_is_still_a_stop() {
     );
     assert_eq!(projected[0].role, AccessibilityRole::TextField);
     assert_eq!(projected[0].label, "");
-    assert_eq!(projected[0].value.as_deref(), Some(""));
+    assert_eq!(projected[0].details().value.as_deref(), Some(""));
 }
 
 #[test]
@@ -948,7 +906,7 @@ fn a_named_text_field_keeps_its_name_and_carries_its_text() {
     let projected = projected_field(Some("Folder name"), "Milk", false);
 
     assert_eq!(projected[0].label, "Folder name");
-    assert_eq!(projected[0].value.as_deref(), Some("Milk"));
+    assert_eq!(projected[0].details().value.as_deref(), Some("Milk"));
 }
 
 #[test]
@@ -973,15 +931,12 @@ fn drawn_controls_without_a_label_or_a_size_are_not_published() {
 #[test]
 fn a_labelled_canvas_keeps_its_own_element_ahead_of_its_drawn_controls() {
     let canvas_id = NodeId(9);
-    let mut root = node(
+    let mut root = clickable(node(
         canvas_id,
         SemanticsRole::Layout,
-        vec![SemanticsAction::Click {
-            handler: SemanticsCallback::new(canvas_id),
-        }],
         Some("Orbit Breaker. CAMPAIGN. Turn the crown to change the choice."),
         Vec::new(),
-    );
+    ));
     root.widget_role = Some(SemanticsWidgetRole::RadioButton);
     root.update_details(|details| details.state_description = Some("CAMPAIGN".into()));
     root.update_details(|details| details.on_click_label = Some("CAMPAIGN".into()));
@@ -1001,7 +956,7 @@ fn a_labelled_canvas_keeps_its_own_element_ahead_of_its_drawn_controls() {
     let projected = project(&placed(&root, &bounds));
 
     assert_eq!(projected.len(), 3);
-    assert_eq!(projected[0].canvas_key, None);
+    assert_eq!(projected[0].canvas_key(), None);
     assert_eq!(projected[0].role, AccessibilityRole::RadioButton);
     assert_eq!(
         projected[0].details().state_description.as_deref(),
@@ -1023,7 +978,6 @@ fn custom_action_labels_reach_the_platform_in_publication_order() {
     let mut root = node(
         arena_id,
         SemanticsRole::Layout,
-        Vec::new(),
         Some("Level 4. Score 120."),
         Vec::new(),
     );
@@ -1050,13 +1004,7 @@ fn a_custom_action_runs_the_handler_the_tree_currently_holds() {
     let canvas_id = NodeId(5);
     let fired = Rc::new(RefCell::new(Vec::new()));
 
-    let mut root = node(
-        arena_id,
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        Vec::new(),
-    );
+    let mut root = node(arena_id, SemanticsRole::Layout, None, Vec::new());
     root.update_details(|details| {
         details.custom_actions = vec![SemanticsCustomAction::new("Pause", {
             let fired = Rc::clone(&fired);
@@ -1093,7 +1041,6 @@ fn rebuilding_a_custom_action_handler_is_not_a_published_change() {
         let mut root = node(
             arena_id,
             SemanticsRole::Layout,
-            Vec::new(),
             Some("Level 4."),
             Vec::new(),
         );
@@ -1206,12 +1153,12 @@ fn a_new_error_is_a_spoken_change() {
 fn a_password_field_never_reads_its_text_out() {
     let named = projected_field(Some("Passphrase"), "hunter2", true);
     assert_eq!(named[0].label, "Passphrase");
-    assert_eq!(named[0].value, None, "the text stays unspoken");
+    assert_eq!(named[0].details().value, None, "the text stays unspoken");
     assert!(named[0].details().password);
 
     let unnamed = projected_field(None, "hunter2", true);
     assert_eq!(unnamed[0].label, "password", "no name reads no secret");
-    assert_eq!(unnamed[0].value, None);
+    assert_eq!(unnamed[0].details().value, None);
 }
 
 #[test]
@@ -1221,7 +1168,6 @@ fn a_traversal_index_moves_a_node_in_the_reading_order() {
         SemanticsRole::Text {
             value: "Search".into(),
         },
-        Vec::new(),
         None,
         Vec::new(),
     );
@@ -1231,17 +1177,10 @@ fn a_traversal_index_moves_a_node_in_the_reading_order() {
         SemanticsRole::Text {
             value: "Receipts".into(),
         },
-        Vec::new(),
         None,
         Vec::new(),
     );
-    let root = node(
-        NodeId(1),
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        vec![title, search],
-    );
+    let root = node(NodeId(1), SemanticsRole::Layout, None, vec![title, search]);
     let bounds = HashMap::from_iter([
         (NodeId(1), AccessibilityRect::new(0.0, 0.0, 300.0, 200.0)),
         (NodeId(2), AccessibilityRect::new(0.0, 60.0, 300.0, 40.0)),
@@ -1268,18 +1207,11 @@ fn a_control_that_opens_reads_as_closed_and_back() {
         SemanticsRole::Text {
             value: "Details".into(),
         },
-        Vec::new(),
         None,
         Vec::new(),
     );
     row.update_details(|details| details.expand = Some(cranpose_ui::SemanticsExpand::new(|| true)));
-    let root = node(
-        NodeId(1),
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        vec![row.clone()],
-    );
+    let root = node(NodeId(1), SemanticsRole::Layout, None, vec![row.clone()]);
     let bounds = HashMap::from_iter([
         (NodeId(1), AccessibilityRect::new(0.0, 0.0, 300.0, 200.0)),
         (NodeId(2), AccessibilityRect::new(0.0, 0.0, 300.0, 40.0)),
@@ -1306,13 +1238,7 @@ fn a_control_that_opens_reads_as_closed_and_back() {
     open.update_details(|details| {
         details.collapse = Some(cranpose_ui::SemanticsExpand::new(|| true));
     });
-    let root = node(
-        NodeId(1),
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        vec![open],
-    );
+    let root = node(NodeId(1), SemanticsRole::Layout, None, vec![open]);
     let projected = project(&placed(&root, &bounds));
     assert_eq!(projected[0].details().expanded, Some(true));
     assert_eq!(expansion_word(&projected[0]), Some("expanded"));
@@ -1333,13 +1259,7 @@ fn a_control_says_what_it_does_when_a_reader_sends_it_away() {
         }));
     });
     let quiet = text_node(NodeId(3), "Bread");
-    let root = node(
-        NodeId(1),
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        vec![row, quiet],
-    );
+    let root = node(NodeId(1), SemanticsRole::Layout, None, vec![row, quiet]);
     let bounds = HashMap::from_iter([
         (NodeId(1), AccessibilityRect::new(0.0, 0.0, 300.0, 200.0)),
         (NodeId(2), AccessibilityRect::new(0.0, 0.0, 300.0, 40.0)),
@@ -1464,7 +1384,6 @@ fn a_dropdown_and_a_picker_keep_their_own_roles() {
         SemanticsRole::Text {
             value: "Sort by".into(),
         },
-        Vec::new(),
         None,
         Vec::new(),
     );
@@ -1474,7 +1393,6 @@ fn a_dropdown_and_a_picker_keep_their_own_roles() {
         SemanticsRole::Text {
             value: "Copies".into(),
         },
-        Vec::new(),
         None,
         Vec::new(),
     );
@@ -1521,14 +1439,12 @@ fn a_live_region_reaches_every_control_under_it() {
     let mut root = node(
         NodeId(1),
         SemanticsRole::Layout,
-        Vec::new(),
         None,
         vec![node(
             NodeId(2),
             SemanticsRole::Text {
                 value: "2 left".into(),
             },
-            Vec::new(),
             None,
             Vec::new(),
         )],
@@ -1549,13 +1465,7 @@ fn an_adjustable_control_publishes_its_range_and_takes_a_new_value() {
     let taken = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&taken);
     let bounds = HashMap::from_iter([(NodeId(7), AccessibilityRect::new(0.0, 0.0, 200.0, 40.0))]);
-    let mut root = node(
-        NodeId(7),
-        SemanticsRole::Layout,
-        Vec::new(),
-        Some("Volume"),
-        Vec::new(),
-    );
+    let mut root = node(NodeId(7), SemanticsRole::Layout, Some("Volume"), Vec::new());
     root.update_details(|details| {
         details.progress = Some(ProgressBarRangeInfo::new(0.4, 0.0, 1.0, 0));
     });
@@ -1648,7 +1558,6 @@ fn a_magic_tap_is_listed_after_the_long_press_and_runs_from_the_list() {
     let mut root = node(
         NodeId(7),
         SemanticsRole::Layout,
-        Vec::new(),
         Some("Shutter"),
         Vec::new(),
     );
@@ -1705,7 +1614,6 @@ fn voice_control_names_and_a_language_reach_the_element() {
     let mut root = node(
         NodeId(7),
         SemanticsRole::Layout,
-        Vec::new(),
         Some("Importieren"),
         Vec::new(),
     );
@@ -1728,7 +1636,7 @@ fn a_reader_moves_the_caret_of_a_field() {
     let taken = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&taken);
     let mut root = editable_field();
-    root.text = Some("añb😀c".to_owned());
+    root.update_details(|details| details.text = Some("añb😀c".to_owned()));
     root.update_details(|details| {
         details.set_selection = Some(cranpose_ui::SemanticsSetSelection::new(
             move |anchor, focus| {
@@ -1777,17 +1685,11 @@ fn text_offsets_convert_between_bytes_utf16_units_and_characters() {
 #[test]
 fn an_editable_field_publishes_where_its_caret_is_and_a_password_does_not() {
     for (password, expected) in [(false, Some((1, 3))), (true, None)] {
-        let mut field = node(
-            NodeId(2),
-            SemanticsRole::Layout,
-            Vec::new(),
-            Some("Name"),
-            Vec::new(),
-        );
+        let mut field = node(NodeId(2), SemanticsRole::Layout, Some("Name"), Vec::new());
         field.update_details(|details| details.editable_text = true);
         field.update_details(|details| details.password = password);
         field.update_details(|details| details.multiline = true);
-        field.text = Some("Milk".to_owned());
+        field.update_details(|details| details.text = Some("Milk".to_owned()));
         field.update_details(|details| {
             details.text_selection = Some(cranpose_ui::TextRange::new(1, 3));
         });
@@ -1868,13 +1770,7 @@ fn a_list_publishes_its_rows_and_takes_a_row_number() {
     let taken = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&taken);
     let bounds = HashMap::from_iter([(NodeId(7), AccessibilityRect::new(0.0, 0.0, 400.0, 600.0))]);
-    let mut root = node(
-        NodeId(7),
-        SemanticsRole::Layout,
-        Vec::new(),
-        Some(""),
-        Vec::new(),
-    );
+    let mut root = node(NodeId(7), SemanticsRole::Layout, Some(""), Vec::new());
     root.update_details(|details| {
         details.vertical_scroll = Some(ScrollAxisRange::new(0.0, 1.0, false));
     });
@@ -1907,13 +1803,7 @@ fn a_list_publishes_its_rows_and_takes_a_row_number() {
 
 #[test]
 fn a_staggered_grid_names_its_last_item_without_a_count_of_rows() {
-    let mut root = node(
-        NodeId(7),
-        SemanticsRole::Layout,
-        Vec::new(),
-        Some(""),
-        Vec::new(),
-    );
+    let mut root = node(NodeId(7), SemanticsRole::Layout, Some(""), Vec::new());
     root.update_details(|details| {
         details.vertical_scroll = Some(ScrollAxisRange::new(0.0, 1.0, false));
         details.collection = Some(CollectionInfo {
@@ -1959,15 +1849,8 @@ fn the_projection_names_the_list_above_each_row() {
     let mut list = node(
         NodeId(1),
         SemanticsRole::Layout,
-        vec![],
         None,
-        vec![node(
-            NodeId(2),
-            SemanticsRole::Button,
-            vec![],
-            Some("Milk"),
-            vec![],
-        )],
+        vec![node(NodeId(2), SemanticsRole::Button, Some("Milk"), vec![])],
     );
     list.update_details(|details| {
         details.vertical_scroll = Some(ScrollAxisRange::new(0.0, 900.0, false));
@@ -1975,17 +1858,10 @@ fn the_projection_names_the_list_above_each_row() {
     let root = node(
         NodeId(0),
         SemanticsRole::Layout,
-        vec![],
         None,
         vec![
             list,
-            node(
-                NodeId(3),
-                SemanticsRole::Button,
-                vec![],
-                Some("Pay"),
-                vec![],
-            ),
+            node(NodeId(3), SemanticsRole::Button, Some("Pay"), vec![]),
         ],
     );
 
@@ -2017,13 +1893,7 @@ fn the_projection_names_the_list_above_each_row() {
 #[test]
 fn a_control_without_a_range_is_never_adjustable() {
     let bounds = HashMap::from_iter([(NodeId(7), AccessibilityRect::new(0.0, 0.0, 200.0, 40.0))]);
-    let root = node(
-        NodeId(7),
-        SemanticsRole::Layout,
-        Vec::new(),
-        Some("Volume"),
-        Vec::new(),
-    );
+    let root = node(NodeId(7), SemanticsRole::Layout, Some("Volume"), Vec::new());
     let elements = project(&placed(&root, &bounds));
     assert!(elements[0].details().progress.is_none());
     assert!(!elements[0].details().adjustable);
@@ -2084,13 +1954,13 @@ fn placed(root: &SemanticsNode, bounds: &HashMap<NodeId, AccessibilityRect>) -> 
 fn busy_screen(y: f32) -> SemanticsNode {
     let mut field = text_node(NodeId(2), "Name");
     field.update_details(|details| details.editable_text = true);
-    field.text = Some("Ada".into());
+    field.update_details(|details| details.text = Some("Ada".into()));
     field
         .update_details(|details| details.text_selection = Some(cranpose_ui::TextRange::new(1, 2)));
     field.update_details(|details| details.language = Some("en".into()));
     field.update_details(|details| details.error = Some("Too short".into()));
     let mut button = text_node(NodeId(3), "Archive");
-    button.actions.push(click(NodeId(3)));
+    button.clickable = true;
     button.update_details(|details| details.on_click_label = Some("archive the message".into()));
     button.update_details(|details| details.state_description = Some("Ready".into()));
     button.update_details(|details| details.input_labels = vec!["Archive".into(), "Store".into()]);
@@ -2114,7 +1984,6 @@ fn busy_screen(y: f32) -> SemanticsNode {
     let mut pane = node(
         NodeId(7),
         SemanticsRole::Layout,
-        Vec::new(),
         None,
         vec![row, field, button, canvas],
     );
@@ -2154,12 +2023,14 @@ fn a_projection_over_another_snapshot_says_what_a_fresh_one_does() {
         .into_iter()
         .rev()
         .map(|mut element| {
-            element.value = Some("stale".into());
-            element.update_details(|details| details.custom_actions.push("Stale".into()));
-            element.collection_item = Some(CollectionItem {
-                position: 1,
-                count: 1,
-                horizontal: true,
+            element.update_details(|details| {
+                details.value = Some("stale".into());
+                details.custom_actions.push("Stale".into());
+                details.collection_item = Some(CollectionItem {
+                    position: 1,
+                    count: 1,
+                    horizontal: true,
+                });
             });
             element
         })
@@ -2175,7 +2046,7 @@ fn a_projection_like_the_last_one_reuses_its_strings() {
     let labels: Vec<*const u8> = first.iter().map(|element| element.label.as_ptr()).collect();
     let values: Vec<Option<*const u8>> = first
         .iter()
-        .map(|element| element.value.as_ref().map(|value| value.as_ptr()))
+        .map(|element| element.details().value.as_ref().map(|value| value.as_ptr()))
         .collect();
     let moved = project_over(&busy_screen(12.5), first);
     assert_eq!(
@@ -2189,7 +2060,7 @@ fn a_projection_like_the_last_one_reuses_its_strings() {
     assert_eq!(
         moved
             .iter()
-            .map(|element| element.value.as_ref().map(|value| value.as_ptr()))
+            .map(|element| element.details().value.as_ref().map(|value| value.as_ptr()))
             .collect::<Vec<_>>(),
         values
     );
@@ -2201,8 +2072,8 @@ fn a_mirror_keeps_a_control_as_written_only_while_just_its_place_changes() {
     let field = AccessibilityElement {
         node_id: NodeId(2),
         role: AccessibilityRole::TextField,
-        value: Some("a".into()),
         details: Some(Box::new(AccessibilityDetails {
+            value: Some("a".into()),
             text_selection: Some((1, 1)),
             ..Default::default()
         })),
@@ -2226,7 +2097,7 @@ fn a_mirror_keeps_a_control_as_written_only_while_just_its_place_changes() {
     );
 
     let mut typed = applied.clone();
-    typed[1].value = Some("ab".into());
+    typed[1].update_details(|details| details.value = Some("ab".into()));
     typed[1].update_details(|details| details.text_selection = Some((2, 2)));
     assert!(
         !typed[1].same_but_bounds(&applied[1]),
@@ -2236,29 +2107,11 @@ fn a_mirror_keeps_a_control_as_written_only_while_just_its_place_changes() {
 
 #[test]
 fn a_test_tag_reaches_no_screen_reader() {
-    let mut pay = node(
-        NodeId(2),
-        SemanticsRole::Button,
-        Vec::new(),
-        Some("Pay"),
-        Vec::new(),
-    );
+    let mut pay = node(NodeId(2), SemanticsRole::Button, Some("Pay"), Vec::new());
     pay.update_details(|details| details.test_tag = Some("pay-button".into()));
-    let mut tag_only = node(
-        NodeId(3),
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        Vec::new(),
-    );
+    let mut tag_only = node(NodeId(3), SemanticsRole::Layout, None, Vec::new());
     tag_only.update_details(|details| details.test_tag = Some("spacer-tag".into()));
-    let root = node(
-        NodeId(1),
-        SemanticsRole::Layout,
-        Vec::new(),
-        None,
-        vec![pay, tag_only],
-    );
+    let root = node(NodeId(1), SemanticsRole::Layout, None, vec![pay, tag_only]);
 
     let elements = project_test_tree(&root);
     assert_eq!(

@@ -7,12 +7,12 @@ A rows file holds one value a line, `ROW METRIC VALUE`; the budget file one
 budget a line, `ROW METRIC BUDGET SPREAD`.
 
   valgrind --trace-malloc=yes ... 2>&1 | steady_ledger.py trace > LOG
-  steady_ledger.py rows RUN_DIR FRAMES START_ROW GROUPS TREE > ROWS
-  steady_ledger.py instructions RUN_DIR FRAMES START_ROW > ROWS
+  steady_ledger.py rows RUN_DIR FRAMES START_ROWS GROUPS TREE > ROWS
+  steady_ledger.py instructions RUN_DIR FRAMES START_ROWS > ROWS
   steady_ledger.py compare ROWS BUDGET GROUPS PHASED
   steady_ledger.py spread ROWS...
   steady_ledger.py diff BUDGET GROUPS BASE_ROWS HEAD_ROWS
-  steady_ledger.py functions BASE_RUN HEAD_RUN FRAMES START_ROW
+  steady_ledger.py functions BASE_RUN HEAD_RUN FRAMES START_ROWS
 """
 
 import json
@@ -270,7 +270,7 @@ def instructions(path):
     raise SystemExit(f"steady_ledger: no totals in {path}")
 
 
-def profiles(run, frames, start_row):
+def profiles(run, frames, start_rows):
     """The callgrind profiles that a run made: each one's row, its path and
     the frames that it counts. The start counts nodes, which come from the
     count of the row."""
@@ -280,15 +280,15 @@ def profiles(run, frames, start_row):
                  (row, f"{base}.instr.out")]
         yield from ((name, path, frames) for name, path in found if os.path.exists(path))
         start = f"{base}.instr-start.out"
-        if row == start_row and os.path.exists(start):
+        if row in start_rows.split() and os.path.exists(start):
             yield f"{row}-start", start, bench_counts(f"{base}.count")["nodes"]
 
 
-def instruction_rows(run, frames, start_row):
+def instruction_rows(run, frames, start_rows):
     """The instructions rows of a run that made only its callgrind profiles,
     and the start row's counts, which give its nodes."""
     return [(row, INSTRUCTIONS, instructions(path) / count)
-            for row, path, count in profiles(run, frames, start_row)]
+            for row, path, count in profiles(run, frames, start_rows)]
 
 
 # A name of a callgrind profile: `(ID) NAME` where it comes first, then `(ID)`.
@@ -344,12 +344,12 @@ def self_instructions(path):
 FUNCTIONS_SHOWN = 12
 
 
-def functions(base_run, head_run, frames, start_row):
+def functions(base_run, head_run, frames, start_rows):
     """For each row whose instructions changed, the functions whose own
     instructions changed most."""
-    bases = {row: (path, count) for row, path, count in profiles(base_run, frames, start_row)}
+    bases = {row: (path, count) for row, path, count in profiles(base_run, frames, start_rows)}
     print("the functions behind each change of the instructions: base, head, diff")
-    for row, path, count in profiles(head_run, frames, start_row):
+    for row, path, count in profiles(head_run, frames, start_rows):
         if row not in bases or instructions(path) / count == instructions(bases[row][0]) / bases[row][1]:
             continue
         base, head = (Counter({name: own / counted for name, own in self_instructions(profile).items()})
@@ -366,7 +366,7 @@ def functions(base_run, head_run, frames, start_row):
     return 0
 
 
-def rows(run, frames, start_row, groups_path, tree):
+def rows(run, frames, start_rows, groups_path, tree):
     """The rows of a run: every steady row, the start row and its groups, and
     the framebuffer rows. TREE is the source tree of the build."""
     tree = tree.rstrip("/") + "/"
@@ -405,7 +405,7 @@ def rows(run, frames, start_row, groups_path, tree):
         # A base built before the bench counted its busiest frame has none.
         if PEAK in counts:
             out.append((row, PEAK, counts[PEAK]))
-        if row == start_row:
+        if row in start_rows.split():
             nodes = counts["nodes"]
             started = copies(f"{base}.copy.json", START)
             if started.cut_outside or started.cut_inside:
@@ -428,7 +428,7 @@ def rows(run, frames, start_row, groups_path, tree):
             out.append((f"{row}-start", HELD, held.total() / nodes))
             for name in list(groups) + ["other"]:
                 out.append((f"{row}-start", HELD_GROUP + name, held[name] / nodes))
-    return out + instruction_rows(run, frames, start_row)
+    return out + instruction_rows(run, frames, start_rows)
 
 
 def read_rows(path):

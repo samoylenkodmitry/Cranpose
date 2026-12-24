@@ -171,11 +171,14 @@ fn collection_positions_use_accesskits_zero_based_index() {
     for position in 1..=3 {
         let element = AccessibilityElement {
             role: AccessibilityRole::Tab,
-            collection_item: Some(accessibility::CollectionItem {
-                position,
-                count: 3,
-                horizontal: true,
-            }),
+            details: Some(Box::new(AccessibilityDetails {
+                collection_item: Some(accessibility::CollectionItem {
+                    position,
+                    count: 3,
+                    horizontal: true,
+                }),
+                ..Default::default()
+            })),
             ..AccessibilityElement::default()
         };
         let node = accesskit_node(&element);
@@ -422,8 +425,8 @@ fn field(value: &str, anchor: usize, focus: usize) -> AccessibilityElement {
     AccessibilityElement {
         node_id: cranpose_core::NodeId(7),
         label: "Note".into(),
-        value: Some(value.into()),
         details: Some(Box::new(AccessibilityDetails {
+            value: Some(value.into()),
             text_selection: Some((anchor, focus)),
             ..Default::default()
         })),
@@ -598,9 +601,9 @@ fn drawn_controls_sharing_a_layout_node_become_separate_accesskit_nodes() {
     let elements = vec![
         AccessibilityElement {
             node_id: cranpose_core::NodeId(4),
-            canvas_key: Some(1),
             label: "Haptics".into(),
             details: Some(Box::new(AccessibilityDetails {
+                canvas_key: Some(1),
                 state_description: Some("On".into()),
                 ..Default::default()
             })),
@@ -612,8 +615,11 @@ fn drawn_controls_sharing_a_layout_node_become_separate_accesskit_nodes() {
         },
         AccessibilityElement {
             node_id: cranpose_core::NodeId(4),
-            canvas_key: Some(2),
             label: "Sound effects".into(),
+            details: Some(Box::new(AccessibilityDetails {
+                canvas_key: Some(2),
+                ..Default::default()
+            })),
             bounds: AccessibilityRect::new(0.0, 60.0, 100.0, 50.0),
             role: AccessibilityRole::Switch,
             clickable: true,
