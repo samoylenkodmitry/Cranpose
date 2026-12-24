@@ -153,9 +153,11 @@ pub(super) fn build_layout_tree(
             )?);
             Ok(())
         })?;
+        let content_offset =
+            live_layout_node(tree, node_id).map_or_default(|node| node.state().content_offset());
         Ok(LayoutBox {
             node_generation: tree.node_generation(node_id),
-            ..LayoutBox::new(node_id, rect, node.content_offset, data, children)
+            ..LayoutBox::new(node_id, rect, content_offset, data, children)
         })
     }
 

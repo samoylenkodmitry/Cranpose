@@ -79,30 +79,17 @@ pub(super) fn unpack_compact_constraints(
 }
 
 use crate::{
-    layout::MeasuredNode,
-    modifier::{Point, Size, coordinator_rect::decode_inset_q16},
+    layout::{MeasuredNode, ParentView},
+    modifier::{Point, Size},
 };
 
 #[inline]
-pub(super) fn decode_offset_q16(x: u16, y: u16) -> Point {
-    Point {
-        x: decode_inset_q16(x),
-        y: decode_inset_q16(y),
-    }
-}
-
-#[inline]
-pub(super) fn measured_with(
-    size: Size,
-    content_offset: Point,
-    alignment_lines: AlignmentLines,
-) -> MeasuredNode {
+pub(super) fn measured_with(size: Size, alignment_lines: AlignmentLines) -> MeasuredNode {
     MeasuredNode {
         size,
         offset: Point::default(),
-        content_offset,
         alignment_lines,
-        window_root: false,
+        parent_view: ParentView::Measured,
     }
 }
 

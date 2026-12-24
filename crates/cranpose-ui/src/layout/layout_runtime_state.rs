@@ -282,7 +282,7 @@ impl LayoutRuntimeState {
         &self,
         ordinal: usize,
         node_size: Size,
-        content_offset: crate::modifier::Point,
+        content_offset: impl Fn() -> crate::modifier::Point,
     ) -> Option<GeometryRect> {
         self.coordinator_chain
             .placed_rect(ordinal, node_size, content_offset)
