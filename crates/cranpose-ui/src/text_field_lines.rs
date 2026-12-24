@@ -54,6 +54,11 @@ impl FieldLines {
         }
     }
 
+    // From the top to the bottom of `line`.
+    pub(crate) fn span(&self, line: usize) -> Range<f32> {
+        self.prepared.layout.line_top(line)..self.prepared.layout.line_bottom(line)
+    }
+
     // The text of `line`, without its line break.
     pub(crate) fn line_range(&self, line: usize) -> Range<usize> {
         self.prepared.line_range(line)

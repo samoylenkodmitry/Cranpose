@@ -46,7 +46,7 @@ pub(super) fn Legend(plan: WallPlan, words: TextFieldState, gallery: Gallery) {
             Lines::Two => {
                 let style = lettering(plan.tile * 0.46, COBALT);
                 let limits = TextFieldLineLimits::MultiLine {
-                    min_lines: 2,
+                    min_lines: 1,
                     max_lines: 2,
                 };
                 let short = no_longer_than(2, width, style.clone());
