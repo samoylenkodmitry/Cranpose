@@ -287,7 +287,7 @@ pub use native_window::{
 pub use window_local::LocalWindowState;
 /// Includes the app capability declaration from the build script.
 ///
-/// Defines `pub const CAPABILITIES: cranpose::capabilities::Capabilities` from
+/// Defines `pub const CAPABILITIES: cranpose::capabilities::AppCapabilities` from
 /// the file produced by `cranpose::capabilities::Declaration::emit`:
 ///
 /// ```ignore
@@ -332,9 +332,7 @@ renderer_wgpu_platform_modules!(present_mode, surface_format, wgpu_surface);
 
 #[cfg(feature = "audio")]
 pub use cranpose_audio::{AudioEngine, install as install_audio};
-/// Declare app services, permissions and required hardware in the build script.
-/// [`app_capabilities!`](crate::app_capabilities) includes the generated values.
-pub use cranpose_capabilities as capabilities;
+pub mod capabilities;
 mod composition_api {
     pub use cranpose_core::{
         BlockingError, BlockingExecutor, BlockingExecutorConfig, BlockingTask, BlockingWork,

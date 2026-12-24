@@ -31,6 +31,8 @@ mod saver_forms;
 mod screen_capture_integration;
 mod split_access_units_integration;
 mod theme_integration;
+#[cfg(target_vendor = "apple")]
+mod undeclared_services;
 mod uri_handler_integration;
 mod video_decoder_integration;
 mod video_toolbox_integration;

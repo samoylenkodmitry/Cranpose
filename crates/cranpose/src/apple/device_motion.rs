@@ -26,6 +26,7 @@ use objc2_core_motion::{CMAttitudeReferenceFrame, CMDeviceMotion, CMMotionManage
 use objc2_foundation::{NSError, NSOperationQueue, NSProcessInfo, NSQualityOfService};
 
 use super::mobile::on_main_after;
+use crate::capabilities::Backend;
 
 // What one reading of `CMMotionManager` asks for when the rate is the
 // fastest: Core Motion clamps an interval to the rate the hardware has.
@@ -49,7 +50,10 @@ fn held() -> MutexGuard<'static, Option<Held>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) fn register() {
+#[doc(hidden)]
+pub const DEVICE_MOTION: Backend = Backend::new(|_| register());
+
+fn register() {
     on_main_after(Duration::ZERO, |_| {
         // SAFETY: a fresh manager, asked whether the device has the sensor.
         let manager = unsafe { CMMotionManager::new() };

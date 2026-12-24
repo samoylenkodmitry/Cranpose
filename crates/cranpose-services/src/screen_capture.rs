@@ -145,7 +145,8 @@ pub trait ScreenCapture: Send + Sync {
 /// Shared handle to a [`ScreenCapture`] backend.
 pub type ScreenCaptureRef = Arc<dyn ScreenCapture>;
 
-static PLATFORM_SCREEN_CAPTURE: ServiceRegistry<dyn ScreenCapture> = ServiceRegistry::new();
+static PLATFORM_SCREEN_CAPTURE: ServiceRegistry<dyn ScreenCapture> =
+    ServiceRegistry::declared("Use::screen_capture()");
 static SCREEN_CAPTURE_STATE: OnceLock<Mutex<ScreenCaptureState>> = OnceLock::new();
 static SCREEN_CAPTURE_EVENTS: OnceLock<Mutex<Vec<ScreenCaptureEvent>>> = OnceLock::new();
 static SCREEN_CAPTURE_CHANGES: AtomicU64 = AtomicU64::new(0);

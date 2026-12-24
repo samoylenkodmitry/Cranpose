@@ -9,17 +9,40 @@
 //! The native host owns presentation and feeds physical surface sizes, touch
 //! positions in points, crown deltas, and lifecycle changes into this runtime.
 //! Application content remains an ordinary Rust composable. No wgpu or winit
-//! dependency is required. The host installs the application's folders, taps,
-//! the microphone permission and, with the `wearable` feature, the link to the
-//! iPhone app. Audio playback, purchases, and accessibility are not yet
-//! implemented by this experimental host.
+//! dependency is required. The host installs the application's folders and
+//! taps. [`start_services`] adds the services that the application declares.
+//! Audio playback, purchases, and accessibility are not yet implemented by this
+//! experimental host.
 
 pub use cranpose_render_pixels::sprites::{SPRITE_FLOATS, SpriteFrame, TextureUpload, field};
 use cranpose_services::SystemTheme;
 use cranpose_ui::EdgeInsets;
 
-use crate::framebuffer::{Framebuffer, PixelRect, TouchPhase, frame_bytes};
 pub use crate::framebuffer::{NextTick, SurfaceError};
+use crate::{
+    capabilities::AppCapabilities,
+    framebuffer::{Framebuffer, PixelRect, TouchPhase, frame_bytes},
+};
+
+/// Starts the services declared by the application's build script, before the
+/// host creates the [`Application`]: the microphone, and with their cargo
+/// features the heart rate, the rotation of the watch and the link to the
+/// iPhone app. The first call of a service that nothing started logs the line
+/// that the build script needs.
+///
+/// ```ignore
+/// cranpose::app_capabilities!();
+///
+/// cranpose::watchos::start_services(&CAPABILITIES);
+/// ```
+#[cfg_attr(
+    not(target_os = "watchos"),
+    expect(unused_variables, reason = "only a watch starts services")
+)]
+pub fn start_services(capabilities: &AppCapabilities) {
+    #[cfg(target_os = "watchos")]
+    capabilities.start(crate::capabilities::LAUNCH);
+}
 
 /// One watch UI composition, drawn as sprites or into a retained RGBA
 /// framebuffer on request.
