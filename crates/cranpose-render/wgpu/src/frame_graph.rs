@@ -435,12 +435,11 @@ impl WgpuFrameGraphExecutor {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn begin<'a>(
         &'a mut self,
-        device: &'a wgpu::Device,
+        device: &wgpu::Device,
         queue: &'a wgpu::Queue,
         label: Option<&'static str>,
     ) -> WgpuFrameEncoder<'a> {
         WgpuFrameEncoder {
-            device,
             queue,
             encoder: Self::create_command_encoder(device, label),
             uploads: &mut self.upload_allocators,
@@ -995,7 +994,6 @@ impl FrameCommandRecorder for PassContext<'_> {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) struct WgpuFrameEncoder<'a> {
-    device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     encoder: wgpu::CommandEncoder,
     uploads: &'a mut FrameUploadAllocators,
