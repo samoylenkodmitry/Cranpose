@@ -1,5 +1,6 @@
 mod api_surface;
 mod baseline_alignment_integration;
+mod baselines_read_on_demand;
 mod basic_text_field_style_integration;
 mod bottom_up_layout;
 mod cjk_line_breaks;

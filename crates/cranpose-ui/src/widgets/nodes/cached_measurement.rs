@@ -540,22 +540,27 @@ impl CachedMeasurement {
         }
     }
 
-    #[inline]
-    pub(super) fn held_alignment_lines(&self) -> Option<AlignmentLines> {
-        match self.inner() {
-            Self::ValidSingleBaseline { baseline, .. } => {
-                Some(AlignmentLines::new(Some(*baseline), Some(*baseline)))
-            }
-            Self::ValidBaselines {
-                alignment_lines, ..
-            }
-            | Self::ValidBaselinesBoundedWidth {
-                alignment_lines, ..
-            } => Some(*alignment_lines),
-            Self::ValidFull(full) => Some(full.measured.alignment_lines),
-            Self::Valid { .. } | Self::Empty { .. } | Self::EmptyFull(_) => None,
-            Self::WithIntrinsics(_) => unreachable!("unwrapped by inner"),
+    // Puts `alignment_lines` into the valid measurement, which keeps its key
+    // and its hold.
+    pub(super) fn set_alignment_lines(&mut self, alignment_lines: AlignmentLines, size: Size) {
+        let inner = self.inner_mut();
+        if let Self::ValidFull(full) = inner {
+            full.measured.alignment_lines = alignment_lines;
+            return;
         }
+        let Some(mut measured) = inner.valid_measured(size) else {
+            return;
+        };
+        if measured.alignment_lines == alignment_lines {
+            return;
+        }
+        measured.alignment_lines = alignment_lines;
+        let constraints = inner.last_constraints();
+        let hold = inner.valid_size_and_hold(size).map(|(_, hold)| hold);
+        inner.repack(|hold_box, full_box| {
+            let hold = CompactHold::pack(hold, constraints, measured, hold_box);
+            Self::pack_valid(constraints, measured, hold, full_box)
+        });
     }
 
     #[inline]

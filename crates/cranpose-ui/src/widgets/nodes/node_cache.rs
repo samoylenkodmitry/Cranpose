@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use cranpose_ui_layout::{Constraints, ConstraintsHold};
+use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold};
 
 use super::{
     cached_measurement::{CachedMeasurement, KeyMatch},
@@ -37,7 +37,9 @@ const HOLDS_ALONE_BIT: u32 = 1 << 20;
 // Set by `watch_hold` and cleared by a store of another hold.
 const HOLD_STAYS_BIT: u32 = 1 << 21;
 const HAS_NONZERO_OFFSET_BIT: u32 = 1 << 22;
-const HAS_ALIGNMENT_LINES_BIT: u32 = 1 << 23;
+// Set from the first read of the node's baselines on: the measurement then
+// holds those of the children too.
+const HOLDS_ALL_LINES_BIT: u32 = 1 << 23;
 const FLAGS_SHIFT: u32 = 24;
 const NON_FLAGS_MASK: u32 = (1 << FLAGS_SHIFT) - 1;
 
@@ -75,7 +77,7 @@ pub(crate) struct NodeCache {
     cache: Cell<CachedMeasurement>,
     // Bits 0..19: `revision` (counts clears and drops so a parent's record
     // detects recycled parts); bits 19..22: the hold's flags; bits 22..24:
-    // cached offset/baseline flags;
+    // whether the node has an offset and whether its baselines were read;
     // bits 24..32: `LayoutDirt`, intrinsic/ignore, and cache occupancy flags.
     revision_and_flags: Cell<u32>,
     epoch: Cell<u32>,
@@ -125,7 +127,6 @@ impl NodeCache {
             | HOLDS_ALONE_BIT
             | HOLD_STAYS_BIT
             | HAS_NONZERO_OFFSET_BIT
-            | HAS_ALIGNMENT_LINES_BIT
             | (u32::from(PLAIN_EMPTY_BIT | IGNORES_CHILD_SIZES_BIT) << FLAGS_SHIFT);
         let flags = HAS_MEASUREMENT_BIT
             | if ignores_child_sizes {
@@ -138,16 +139,9 @@ impl NodeCache {
         } else {
             0
         };
-        let lines_bit = if measured.alignment_lines.first_baseline().is_some()
-            || measured.alignment_lines.last_baseline().is_some()
-        {
-            HAS_ALIGNMENT_LINES_BIT
-        } else {
-            0
-        };
         self.update_bits(
             clear,
-            (u32::from(flags) << FLAGS_SHIFT) | hold_bits | offset_bit | lines_bit,
+            (u32::from(flags) << FLAGS_SHIFT) | hold_bits | offset_bit,
         );
     }
 
@@ -269,8 +263,7 @@ impl NodeCache {
 
     #[inline]
     fn apply_retired_bits(&self, extra_clear: u8, plain_empty: bool) {
-        let clear = HAS_ALIGNMENT_LINES_BIT
-            | (u32::from(HAS_MEASUREMENT_BIT | extra_clear) << FLAGS_SHIFT)
+        let clear = (u32::from(HAS_MEASUREMENT_BIT | extra_clear) << FLAGS_SHIFT)
             | if plain_empty {
                 HAS_NONZERO_OFFSET_BIT
             } else {
@@ -437,11 +430,15 @@ impl NodeCache {
     }
 
     #[inline]
-    pub(crate) fn held_alignment_lines(&self) -> Option<cranpose_ui_layout::AlignmentLines> {
-        if (self.revision_and_flags.get() & HAS_ALIGNMENT_LINES_BIT) == 0 {
-            return None;
-        }
-        self.with_cache(CachedMeasurement::held_alignment_lines)
+    pub(crate) fn holds_all_lines(&self) -> bool {
+        (self.revision_and_flags.get() & HOLDS_ALL_LINES_BIT) != 0
+    }
+
+    // Puts `lines`, the node's own baselines and those of its children, into
+    // the measurement that the cache holds.
+    pub(crate) fn hold_all_lines(&self, lines: AlignmentLines, size: crate::modifier::Size) {
+        self.update_bits(0, HOLDS_ALL_LINES_BIT);
+        self.with_cache_mut(|cache| cache.set_alignment_lines(lines, size));
     }
 
     #[inline]

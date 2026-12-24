@@ -1,3 +1,4 @@
+mod alignment_line_reads;
 mod apparent_size;
 mod borrowed_tree;
 mod bottom_up;
@@ -37,12 +38,11 @@ mod unplaced_nodes;
 
 use std::{cell::RefCell, mem::size_of, rc::Rc};
 
+use alignment_line_reads::ReadPass;
 pub(crate) use apparent_size::AnsweredSizes;
 pub(crate) use borrowed_tree::BorrowedTree;
 use cache_query::CacheQuery;
-use cranpose_core::{
-    Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId, RuntimeHandle,
-};
+use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId};
 use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsReach,
     SemanticsWidgetRole,
@@ -728,6 +728,7 @@ fn process_pending_layout_repasses(
 /// gives back when dropped.
 struct LayoutBuilder<'a> {
     state: Rc<LayoutBuilderState>,
+    _reads: ReadPass,
     context: &'a AppContext,
 }
 
@@ -737,12 +738,14 @@ impl<'a> LayoutBuilder<'a> {
         epoch: u32,
         context: &'a Rc<AppContext>,
     ) -> Self {
+        let state = Rc::new(LayoutBuilderState::new_with_epoch(
+            applier,
+            epoch,
+            Rc::clone(context),
+        ));
         Self {
-            state: Rc::new(LayoutBuilderState::new_with_epoch(
-                applier,
-                epoch,
-                Rc::clone(context),
-            )),
+            _reads: ReadPass::enter(&state),
+            state,
             context,
         }
     }
@@ -756,6 +759,7 @@ impl Drop for LayoutBuilder<'_> {
         let Ok(mut frame_arena) = self.state.frame_arena.try_borrow_mut() else {
             return;
         };
+        frame_arena.open_chains.close();
         self.context
             .replace_layout_frame_arena(std::mem::take(&mut *frame_arena));
     }
@@ -763,7 +767,6 @@ impl Drop for LayoutBuilder<'_> {
 
 pub(crate) struct LayoutBuilderState {
     applier: ApplierHandle<MemoryApplier>,
-    runtime_handle: RefCell<Option<RuntimeHandle>>,
     cache_epoch: u32,
     cache_floor: u32,
     child_error: layout_runtime_state::ChildErrorSlot,
@@ -799,11 +802,8 @@ impl LayoutBuilderState {
         epoch: u32,
         context: Rc<AppContext>,
     ) -> Self {
-        let runtime_handle = applier.borrow().runtime_handle();
-
         Self {
             applier,
-            runtime_handle: RefCell::new(runtime_handle),
             cache_epoch: epoch,
             cache_floor: context.layout_cache_floor(),
             child_error: layout_runtime_state::ChildErrorSlot::default(),
@@ -987,8 +987,8 @@ impl LayoutBuilderState {
         self.mark_invalidations(node_id, invalidations);
 
         let placed_roots = node_handle.take_placed_roots();
-        let alignment_lines = self.place_subcompose_children(
-            (node_id, content_offset, inner_constraints),
+        self.place_subcompose_children(
+            (node_id, inner_constraints),
             &placements,
             &placed_roots,
             composed.then_some(&*measured_children),
@@ -999,14 +999,13 @@ impl LayoutBuilderState {
         let mut measured = MeasuredNode {
             size,
             offset,
-            alignment_lines: alignment_lines
-                .translated(offset.y)
-                .with_overrides(explicit_lines),
+            alignment_lines: explicit_lines,
             own_size: OwnSize::AsSeen,
         };
         if let Some(centered) = self.center_node(node_id, size, constraints, density) {
             measured = measured.centered(centered);
         }
+        self.complete_lines(node_id, &parts, &mut measured);
         cache.store_measurement(constraints, measured, prev_size);
         Ok(measured)
     }
@@ -1053,15 +1052,12 @@ impl LayoutBuilderState {
         let children = child_list.measurables(&chain);
         let value = if chain.uses_chain {
             let scope = crate::density::DensityMeasureScope::new(chain.density);
-            let frame = CoordinatorFrame::new(
-                runtime_state.measure_policy(),
-                &scope,
-                children,
-                &child_states,
-                &mut pools.placements,
-                &mut pools.placement_indices,
-            );
-            runtime_state.coordinator_chain.intrinsic(&frame, kind)
+            let frame =
+                CoordinatorFrame::new(self, runtime_state.measure_policy(), &scope, children);
+            let (value, _) = self.with_open_chain(node_id, &mut pools.placements, || {
+                runtime_state.coordinator_chain.intrinsic(&frame, kind)
+            });
+            value
         } else {
             policy_intrinsic(runtime_state.measure_policy(), children, kind)
         };

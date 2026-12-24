@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use cranpose_core::NodeId;
 use cranpose_ui_layout::Placement;
 
+use super::alignment_line_reads::OpenChains;
 use crate::widgets::nodes::PackedChildId;
 
 // The scratch lists of one measure, taken from the arena and given back
@@ -22,6 +23,7 @@ pub(crate) struct FrameLayoutArena {
     pub(super) dirty_roots: Vec<NodeId>,
     /// The marks a pass that starts from the dirty nodes cleared.
     pub(super) cleared_marks: Vec<(NodeId, crate::widgets::nodes::LayoutDirt)>,
+    pub(super) open_chains: OpenChains,
 }
 
 #[cfg(test)]
