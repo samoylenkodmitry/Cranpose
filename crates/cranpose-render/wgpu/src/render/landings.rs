@@ -203,6 +203,7 @@ impl GpuRenderer {
     pub(crate) fn warm_visited(&mut self, records: &[u8]) {
         let records =
             crate::pipeline_records::decode_visited(records, self.pipelines.adapter_backend);
+        self.pipelines.recorder.resume_pace(records.pace);
         if records.shapes.is_empty() && records.shaders.is_empty() && records.fixed.is_empty() {
             return;
         }

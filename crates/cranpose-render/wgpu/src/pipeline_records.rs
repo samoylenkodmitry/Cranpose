@@ -2,6 +2,8 @@
 //! them: the next launch builds the last first screen's ahead of its first
 //! frame, and after an update every recent one once that frame is drawn.
 
+use crate::draw_cost::Pace;
+
 /// One runtime shader pipeline as its draw named it: the shader's source and
 /// override set, and the overrides it compiled with.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +47,8 @@ pub(crate) struct RecordedPipelines<F> {
     pub(crate) shapes: Vec<Recorded<u64>>,
     pub(crate) shaders: Vec<Recorded<ShaderPipelineRecord>>,
     pub(crate) fixed: Vec<Recorded<F>>,
+    // How fast the GPU ran the heavy draws that told it.
+    pub(crate) pace: Option<Pace>,
     // True when loaded from another build's cache file whose compiled driver
     // blob was discarded, so uncompiled shader records are not re-emitted as
     // trusted hits under this build's cache key.
@@ -86,6 +90,9 @@ const VISITED: &[u8; 4] = b"CPV1";
 
 // Caps distinct viewport sets kept per browser build in IndexedDB.
 pub(crate) const MAX_FIRST_SCREEN_VIEWPORTS: usize = 4;
+
+// Opens the pace behind the lists of a section that has one.
+const PACE: &[u8; 4] = b"GPC1";
 
 // Caps distinct visited-screen pipelines kept per kind in IndexedDB.
 const MAX_VISITED_PER_KIND: usize = 128;
@@ -152,7 +159,7 @@ pub(crate) fn encode_first_screen(
         .filter(|fixed| fixed.first_screen)
         .map(|fixed| fixed.as_ref().map(|label| *label))
         .collect();
-    encode(&shapes, &shaders, &fixed, &mut bytes)?;
+    encode(&shapes, &shaders, &fixed, None, &mut bytes)?;
     Some(bytes)
 }
 
@@ -327,7 +334,8 @@ pub(crate) fn merge_visited(
         .iter()
         .map(|fixed| fixed.as_ref().map(String::as_str))
         .collect();
-    encode(&merged.shapes, &shaders, &fixed, &mut bytes)?;
+    let pace = drawn.pace.or(merged.pace);
+    encode(&merged.shapes, &shaders, &fixed, pace, &mut bytes)?;
     Some(bytes)
 }
 
@@ -366,6 +374,7 @@ pub(crate) fn encode(
     shapes: &[Recorded<u64>],
     shaders: &[Recorded<&ShaderPipelineRecord>],
     fixed: &[Recorded<&str>],
+    pace: Option<Pace>,
     bytes: &mut Vec<u8>,
 ) -> Option<()> {
     bytes.extend_from_slice(SECTION);
@@ -383,7 +392,12 @@ pub(crate) fn encode(
         }
         Some(())
     })?;
-    put_list(bytes, fixed, |bytes, &label| put_name(bytes, label))
+    put_list(bytes, fixed, |bytes, &label| put_name(bytes, label))?;
+    if let Some(Pace(pace)) = pace {
+        bytes.extend_from_slice(PACE);
+        bytes.extend_from_slice(&pace.to_le_bytes());
+    }
+    Some(())
 }
 
 // Appends the count of `records`, then each entry `put` writes followed by
@@ -432,11 +446,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(PipelineRecords, &[u8])> {
         })
     })?;
     let fixed = reader.list(Reader::name)?;
+    let pace = match reader.0.strip_prefix(PACE.as_slice()) {
+        Some(rest) => {
+            reader.0 = rest;
+            Some(Pace(reader.u64()?))
+        }
+        None => None,
+    };
     Some((
         PipelineRecords {
             shapes,
             shaders,
             fixed,
+            pace,
             #[cfg(not(target_arch = "wasm32"))]
             from_other_build: false,
         },

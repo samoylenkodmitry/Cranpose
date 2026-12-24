@@ -13,10 +13,12 @@ use slot::{PipelineFactory, ShaderSource, SharedRuntimeStore};
 pub(crate) use validation::{ModuleFacts, RuntimeShaderModule};
 
 use crate::{
+    draw_cost::{DrawCosts, DrawSplit},
     lazy_resource::LazyGpuResource,
     pending_pipelines::PendingPipeline,
     pipeline_compiler::{CompileLane, CompilerSend, PipelineCompiler, QueueState},
     pipeline_records::ShaderPipelineRecord,
+    render::TargetRect,
 };
 
 pub(crate) fn shader_specialization_enabled() -> bool {
@@ -149,6 +151,7 @@ pub(crate) struct ShaderPipelineCache {
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
     last_looks: LastLooks,
+    costs: DrawCosts,
     // The looks that no frame could draw yet and no build was asked for.
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     waiting: Vec<cranpose_ui_graphics::look_program::LookProgram>,
@@ -208,6 +211,7 @@ impl ShaderPipelineCache {
             after_first_frame: Vec::new(),
             noted: FxHashSet::default(),
             last_looks: LastLooks::default(),
+            costs: DrawCosts::new(recorder.clone()),
             #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
             waiting: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -505,16 +509,38 @@ impl ShaderPipelineCache {
         shader: &RuntimeShader,
     ) -> Option<(&wgpu::RenderPipeline, ShaderPipelineFit)> {
         let key = self.key(shader);
-        self.note_drawn(shader, key);
+        let first = self.note_drawn(shader, key);
         let (build, fit, stand_in) = self.choose(shader, key);
         if !self.ready(build) {
             self.build_now(shader, build, stand_in);
+        }
+        if first {
+            self.note_cost(shader);
         }
         self.slot_mut(build)
             .resource
             .get()
             .and_then(Option::as_ref)
             .map(|pipeline| (pipeline, fit))
+    }
+
+    // Notes what `shader` costs a pixel. The framework's own shaders are known
+    // to be fast on the devices it ships for.
+    fn note_cost(&mut self, shader: &RuntimeShader) {
+        let mut own = crate::effect_renderer::framework_shader_sources();
+        if !own.any(|source| source == shader.source())
+            && let Some(facts) = self.known_facts(shader)
+        {
+            self.costs
+                .note_shader(shader.source_hash(), facts.operations);
+        }
+    }
+
+    // How the draw of `shader` over `area` splits, where the GPU takes too
+    // long for it. The shader's pipeline came from `get_or_create`.
+    #[inline]
+    pub(crate) fn split(&self, shader: &RuntimeShader, area: TargetRect) -> Option<DrawSplit> {
+        self.costs.split(shader.source_hash(), area)
     }
 
     fn is_ready_without_queueing_state(&self, key: PipelineKey) -> bool {
@@ -754,14 +780,21 @@ impl ShaderPipelineCache {
             .for_draw(&self.recorder, backend, || job.build());
     }
 
-    fn note_drawn(&mut self, shader: &RuntimeShader, key: PipelineKey) {
-        if key.forced != 0 || !self.noted.insert(key) {
-            return;
+    // Whether this is the first draw of `key`.
+    fn note_drawn(&mut self, shader: &RuntimeShader, key: PipelineKey) -> bool {
+        if !self.noted.insert(key) {
+            return false;
         }
-        let first_screen = self.recorder.in_first_screen();
-        let record =
-            crate::pipeline_recorder::shader_record(key.source, key.overrides, shader.overrides());
-        self.recorder.note_shader(record, first_screen);
+        if key.forced == 0 {
+            let first_screen = self.recorder.in_first_screen();
+            let record = crate::pipeline_recorder::shader_record(
+                key.source,
+                key.overrides,
+                shader.overrides(),
+            );
+            self.recorder.note_shader(record, first_screen);
+        }
+        true
     }
 
     fn decode_records_slice(

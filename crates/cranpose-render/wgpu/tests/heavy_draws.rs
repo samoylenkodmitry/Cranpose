@@ -1,0 +1,307 @@
+//! An app's shader that takes the GPU too long for one submit draws in rows
+//! with a submit each. The picture stays the picture of one draw.
+
+use std::{cell::Cell, sync::Arc};
+
+use cranpose_app_shell::AppShell;
+use cranpose_core::{MutableState, location_key, rememberMutableStateOf};
+use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot, WgpuRenderer};
+use cranpose_ui::{
+    Box, BoxSpec, Color, Modifier, Size, composable,
+    space::{Camera, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Vec3},
+};
+use cranpose_ui_graphics::{
+    GraphicsLayer, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader,
+};
+
+use crate::support;
+
+thread_local! {
+    static PHASE: Cell<Option<MutableState<f32>>> = const { Cell::new(None) };
+}
+
+const WIDTH: u32 = 480;
+const HEIGHT: u32 = 360;
+
+// Where a page draws with the shader.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Page {
+    // On a layer between a page and a card that covers a part of it.
+    Layer,
+    // There too, by a shader that may draw in the page's own pass.
+    Tail,
+    // On two faint boxes without content, which share a texture.
+    Swatches,
+    // As the last of a chain that starts with a blur.
+    Chain,
+    // On what lies beneath three panes.
+    Backdrops,
+    // On the content of a mesh in a multisampled scene.
+    Space,
+}
+
+const PAGES: [Page; 6] = [
+    Page::Layer,
+    Page::Tail,
+    Page::Swatches,
+    Page::Chain,
+    Page::Backdrops,
+    Page::Space,
+];
+
+// Two loops around the shader's work run it once. The module of a light shader
+// tells that, and the module of a heavy one leaves it open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Weight {
+    Light,
+    Heavy,
+}
+
+fn shader(page: Page, weight: Weight, opacity: f32, phase: f32) -> RuntimeShader {
+    // A shader that reads its position in the target draws in a pass of its own.
+    let pixel = match page {
+        Page::Tail | Page::Swatches => "floor(input.uv * region.zw)",
+        _ => "input.position.xy",
+    };
+    let bound = match weight {
+        Weight::Light => "1",
+        Weight::Heavy => "i32(u[0].x)",
+    };
+    let mut shader = RuntimeShader::new(&format!(
+        "{RUNTIME_SHADER_PRELUDE_WGSL}
+        @fragment fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {{
+            let whole = vec2<f32>(textureDimensions(input_texture));
+            let told = u[59];
+            let region = select(vec4<f32>(0.0, 0.0, whole), told, told.z > 0.5);
+            let at = (region.xy + input.uv * region.zw) / whole;
+            let below = textureSampleLevel(input_texture, input_sampler, at, 0.0);
+            let pixel = {pixel};
+            var grain = 0.0;
+            for (var once = 0; once < {bound}; once++) {{
+                for (var again = 0; again < {bound}; again++) {{
+                    for (var wave = 0; wave < i32(u[0].z); wave++) {{
+                        let turn = pixel.x * 0.31 + pixel.y * f32(wave);
+                        grain += sin(turn + u[0].w);
+                    }}
+                }}
+            }}
+            let ink = vec3<f32>(grain * 0.1 + 0.5, input.uv);
+            let painted = mix(ink, below.rgb, 0.5);
+            return vec4<f32>(painted, 1.0) * u[0].y;
+        }}"
+    ));
+    for (slot, value) in [1.0, opacity, 3.0, phase].into_iter().enumerate() {
+        shader.set_float(slot, value);
+    }
+    shader
+}
+
+fn sized(width: f32, height: f32) -> Modifier {
+    Modifier::empty().size(Size { width, height })
+}
+
+#[composable]
+fn Card(at: (f32, f32), size: (f32, f32), color: Color) {
+    let card = sized(size.0, size.1)
+        .background(color)
+        .rounded_corners(12.0);
+    Box(
+        Modifier::empty().offset(at.0, at.1).then(card),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+#[composable]
+fn Painted(effect: RenderEffect) {
+    let layer = GraphicsLayer {
+        render_effect: Some(effect),
+        ..GraphicsLayer::default()
+    };
+    Box(
+        Modifier::empty()
+            .offset(30.0, 20.0)
+            .then(sized(400.0, 300.0))
+            .graphics_layer_value(layer)
+            .background(Color(0.9, 0.8, 0.2, 1.0)),
+        BoxSpec::default(),
+        || {
+            Card((20.0, 30.0), (150.0, 90.0), Color(0.1, 0.4, 0.9, 1.0));
+            Card((90.0, 140.0), (260.0, 120.0), Color(0.8, 0.2, 0.3, 1.0));
+        },
+    );
+}
+
+#[composable]
+fn PaintedMesh(effect: RenderEffect) {
+    let size = Size {
+        width: WIDTH as f32,
+        height: HEIGHT as f32,
+    };
+    let scene = Modifier::empty().size(size).scene3d(|| Scene3d {
+        camera: Camera::look_at(
+            Vec3::new(0.0, 0.0, -800.0),
+            Vec3::ZERO,
+            Vec3::new(0.0, 1.0, 0.0),
+            600.0,
+        ),
+        light: Some(Light {
+            direction: Vec3::new(1.0, 0.0, 1.0),
+            ambient: 0.4,
+            shadows: true,
+            size: 0.0,
+        }),
+        eye: None,
+        multisample: Multisample::X4,
+    });
+    Box(scene, BoxSpec::default(), move || {
+        let effect = effect.clone();
+        let mesh = Arc::new(Mesh::sphere(48, 24));
+        let ball = Mat4::scaling(Vec3::new(190.0, 190.0, 190.0));
+        let surface = Modifier::empty()
+            .required_size(size)
+            .mesh_surface(move || MeshSurface {
+                mesh: Arc::clone(&mesh),
+                transform: ball,
+                material: Material::Lit,
+                casts_shadow: true,
+                solid: true,
+            });
+        Box(surface, BoxSpec::default(), move || {
+            Painted(effect.clone());
+        });
+    });
+}
+
+#[composable]
+fn Scene(page: Page, weight: Weight, opacity: f32) {
+    let phase = rememberMutableStateOf(|| 0.0f32);
+    PHASE.with(|slot| slot.set(Some(phase)));
+    let paint = move || {
+        let mut shader = shader(page, weight, opacity, phase.get());
+        shader.set_batched_source(page == Page::Backdrops);
+        RenderEffect::runtime_shader(shader)
+    };
+    let ground = Color(0.2, 0.3, 0.25, 1.0);
+    Box(
+        sized(WIDTH as f32, HEIGHT as f32).background(ground),
+        BoxSpec::default(),
+        move || {
+            Card((10.0, 10.0), (300.0, 200.0), Color(0.95, 0.95, 0.9, 1.0));
+            match page {
+                Page::Layer | Page::Tail => Painted(paint()),
+                Page::Swatches => {
+                    for swatch in 0..2 {
+                        let layer = GraphicsLayer {
+                            render_effect: Some(paint()),
+                            alpha: 0.9,
+                            ..GraphicsLayer::default()
+                        };
+                        Box(
+                            Modifier::empty()
+                                .offset(30.0, 20.0 + 160.0 * swatch as f32)
+                                .then(sized(400.0, 150.0))
+                                .graphics_layer_value(layer),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    }
+                }
+                Page::Chain => Painted(RenderEffect::blur(4.0).then(paint())),
+                Page::Backdrops => {
+                    for pane in 0..3 {
+                        Box(
+                            Modifier::empty()
+                                .offset(20.0 + 40.0 * pane as f32, 10.0 + 115.0 * pane as f32)
+                                .then(sized(340.0, 105.0))
+                                .backdrop_effect(paint()),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    }
+                }
+                Page::Space => PaintedMesh(paint()),
+            }
+            Card((200.0, 160.0), (160.0, 90.0), Color(0.3, 0.8, 0.5, 1.0));
+        },
+    );
+}
+
+type Shown = (Page, Weight, f32);
+
+fn shell(renderer: WgpuRenderer, (page, weight, opacity): Shown) -> AppShell<WgpuRenderer> {
+    let mut shell = AppShell::new(
+        renderer,
+        location_key(file!(), line!(), column!()),
+        move || Scene(page, weight, opacity),
+    );
+    shell.set_viewport(WIDTH as f32, HEIGHT as f32);
+    shell.set_buffer_size(WIDTH, HEIGHT);
+    shell.update();
+    shell
+}
+
+// The first frame of `shown`, whose shaders no draw has timed yet.
+fn first_frame(shown: Shown) -> (RenderStatsSnapshot, CapturedFrame) {
+    let (_lock, renderer) = support::headless_renderer_parts().expect("the test needs a GPU");
+    support::update_and_capture(&mut shell(renderer, shown), WIDTH, HEIGHT)
+}
+
+#[test]
+fn a_draw_too_long_for_one_submit_keeps_its_picture() {
+    for page in PAGES {
+        let (whole, picture) = first_frame((page, Weight::Light, 1.0));
+        assert!(
+            support::distinct_colors(&picture.pixels) > 500,
+            "{page:?} shows its shader"
+        );
+        let (split, cut) = first_frame((page, Weight::Heavy, 1.0));
+        assert!(
+            split.submit_count > whole.submit_count + 1,
+            "{page:?}: {split:?}"
+        );
+        let differing = support::differing_pixels(WIDTH, &picture.pixels, &cut.pixels);
+        assert!(
+            differing.is_empty(),
+            "{page:?} in {} submits: {}",
+            split.submit_count,
+            support::describe_differing(&differing)
+        );
+    }
+}
+
+#[test]
+fn a_see_through_draw_in_rows_stays_within_one_step() {
+    for page in PAGES {
+        let (whole, picture) = first_frame((page, Weight::Light, 0.6));
+        let (split, cut) = first_frame((page, Weight::Heavy, 0.6));
+        assert!(
+            split.submit_count > whole.submit_count,
+            "{page:?}: {split:?}"
+        );
+        let label = format!("{page:?}");
+        support::page_pair::assert_within_one_lsb(&label, WIDTH, &picture.pixels, &cut.pixels);
+    }
+}
+
+#[test]
+fn a_draw_that_proved_fast_is_one_submit_again() {
+    // The submits and the picture of each frame while the shader changes.
+    let frames = |weight| {
+        let (_lock, renderer) = support::headless_renderer_parts().expect("the test needs a GPU");
+        let mut shell = shell(renderer, (Page::Backdrops, weight, 1.0));
+        let phase = PHASE.with(Cell::get).expect("the page is composed");
+        let frames = (0..6u8).map(|frame| {
+            shell.debug_enter_app_context(|| phase.set(f32::from(frame)));
+            let (stats, frame) = support::update_and_capture(&mut shell, WIDTH, HEIGHT);
+            (stats.submit_count, frame.pixels)
+        });
+        frames.collect::<Vec<_>>()
+    };
+    let (light, heavy) = (frames(Weight::Light), frames(Weight::Heavy));
+    assert_ne!(light[0].1, light[5].1, "each frame draws the shader anew");
+    assert!(heavy[0].0 > light[0].0 + 1, "no draw told its time yet");
+    let settled = heavy[5].0;
+    assert_eq!(settled, light[5].0, "three rounds a pixel are fast");
+    assert!(light[5].1 == heavy[5].1, "the same picture");
+}

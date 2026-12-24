@@ -190,6 +190,9 @@ impl GpuRenderer {
         };
         batches.clear();
         scratch.batches = batches;
+        for (descriptor, painted) in scratch.ahead.drain(..) {
+            recorder.release_transient_offscreen(descriptor, painted);
+        }
         result
     }
 
@@ -319,6 +322,7 @@ impl GpuRenderer {
                 | Batch::Arena { .. }
                 | Batch::RetainedShapes(_)
                 | Batch::Shader(..)
+                | Batch::Ahead(_)
                 | Batch::Instant(..) => {}
             }
         }
@@ -548,6 +552,7 @@ impl GpuRenderer {
                 }
                 Batch::Composite(..)
                 | Batch::Shader(..)
+                | Batch::Ahead(_)
                 | Batch::Projective(..)
                 | Batch::Instant(..) => {
                     self.draw_layer(pass, frame, batch, segments, buffers)?;
@@ -627,6 +632,16 @@ impl GpuRenderer {
                 prepared,
                 slot.bind_group(segments)?,
             ),
+            Batch::Ahead(ahead) => {
+                let (painted, prepared) = &**ahead;
+                let texture = painted.cached_bind_group();
+                self.effect_renderer.draw_prepared_composite(
+                    pass,
+                    (&self.device, target_size),
+                    prepared,
+                    texture.ok_or("a shader drawn ahead without its bind group")?,
+                );
+            }
             Batch::Projective(slot, prepared) => {
                 self.effect_renderer.draw_prepared_projective_composite(
                     pass,

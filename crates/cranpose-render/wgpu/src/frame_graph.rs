@@ -2,11 +2,12 @@ mod buffer_uploads;
 pub(crate) mod fence_profile;
 mod mapped_pool;
 pub(crate) mod pass_timing;
+mod submit;
 pub(crate) mod submit_nothing;
 pub(crate) mod texture_copies;
 mod transient_pool;
 
-use std::{fmt, rc::Rc};
+use std::{fmt, rc::Rc, sync::Arc};
 
 use buffer_uploads::{BeforePassWriter, BufferUploads};
 pub(crate) use mapped_pool::{
@@ -14,6 +15,7 @@ pub(crate) use mapped_pool::{
     mapped_open_capacity, take_largest_fitting,
 };
 use pass_timing::{GpuPassTimingReport, PassTimer, PassTiming};
+use submit::{FrameCuts, submit_frame};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use texture_copies::BufferToTextureCopy;
 pub(crate) use texture_copies::{
@@ -22,7 +24,7 @@ pub(crate) use texture_copies::{
 pub(crate) use transient_pool::TransientTexturePool;
 use web_time::Instant;
 
-use crate::{idle_pool::RecentPeak, offscreen::OffscreenTarget};
+use crate::{draw_cost::DrawClock, idle_pool::RecentPeak, offscreen::OffscreenTarget};
 
 #[derive(Default)]
 pub(crate) struct WgpuFrameGraphExecutor {
@@ -302,12 +304,13 @@ impl ResourceGraph {
     }
 }
 
-// What a frame's passes leave for its end: the bytes transient textures took
-// and the copies made.
-#[derive(Clone, Copy, Default)]
+// What a frame's passes leave for its end: the bytes transient textures took,
+// the copies made and the parts of heavy draws.
+#[derive(Default)]
 struct FrameTally {
     transient_bytes: u64,
     copies: TextureCopyStats,
+    cuts: FrameCuts,
 }
 
 pub(crate) struct PassContext<'pass> {
@@ -446,6 +449,7 @@ impl WgpuFrameGraphExecutor {
             transient_releases: PendingTransientReleases::new(&mut self.transient_textures),
             transient_texture_bytes: 0,
             copies: TextureCopyStats::default(),
+            cuts: FrameCuts::default(),
             pass_count: 0,
             pass_timer: self.pass_timing.timer(),
         }
@@ -521,12 +525,14 @@ impl WgpuFrameGraphExecutor {
         self.upload_allocators.buffers.finish();
         self.upload_allocators.finish_frame();
         let mut before_passes = self.upload_allocators.buffers.take_before_passes();
-        let encoder_count = 1 + u32::from(before_passes.is_some());
+        let submit_count = 1 + tally.cuts.count();
+        let encoder_count = submit_count + u32::from(before_passes.is_some());
         if fence_profile::enabled() {
             fence_profile::end_frame(device, queue, &mut encoder, before_passes.take());
         }
+        let parts = (tally.cuts, encoder);
         let (submission, upload_writes) =
-            Self::submit_frame(queue, encoder, before_passes, self.pass_timing.timer());
+            submit_frame(queue, before_passes, parts, self.pass_timing.timer());
         self.upload_allocators.recall();
         let retained_texture_bytes = self.retained_texture_bytes();
         let (transient_acquires, transient_news) = self.transient_textures.take_counts();
@@ -534,7 +540,7 @@ impl WgpuFrameGraphExecutor {
             submission,
             stats: FrameCommandStats {
                 encoder_count,
-                submit_count: 1,
+                submit_count,
                 pass_count,
                 pass_pixels: take_render_pass_pixels(),
                 transient_texture_bytes: tally.transient_bytes,
@@ -581,72 +587,6 @@ impl WgpuFrameGraphExecutor {
         label: Option<&'static str>,
     ) -> wgpu::CommandEncoder {
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label })
-    }
-
-    /// Submits the frame and returns how many buffer writes it carried.
-    fn submit(
-        queue: &wgpu::Queue,
-        encoder: wgpu::CommandEncoder,
-        before_passes: Option<wgpu::CommandEncoder>,
-    ) -> (Option<wgpu::SubmissionIndex>, u32) {
-        let submission = queue.submit(
-            before_passes
-                .map(wgpu::CommandEncoder::finish)
-                .into_iter()
-                .chain(std::iter::once(encoder.finish())),
-        );
-        (submission, take_upload_write_calls())
-    }
-
-    fn submit_with_timing(
-        queue: &wgpu::Queue,
-        encoder: wgpu::CommandEncoder,
-        before_passes: Option<wgpu::CommandEncoder>,
-    ) -> (Option<wgpu::SubmissionIndex>, u32) {
-        let Some(threshold_ms) = frame_graph_pass_telemetry_threshold_ms() else {
-            return Self::submit(queue, encoder, before_passes);
-        };
-        let finish_start = Instant::now();
-        let before_passes = before_passes.map(wgpu::CommandEncoder::finish);
-        let command_buffer = encoder.finish();
-        let submit_start = Instant::now();
-        let submission = queue.submit(
-            before_passes
-                .into_iter()
-                .chain(std::iter::once(command_buffer)),
-        );
-        let submit_end = Instant::now();
-
-        let finish_ms = submit_start.duration_since(finish_start).as_secs_f64() * 1000.0;
-        let submit_ms = submit_end.duration_since(submit_start).as_secs_f64() * 1000.0;
-        let upload_writes = take_upload_write_calls();
-        let pass_labels = take_render_pass_labels();
-        if finish_ms + submit_ms >= threshold_ms {
-            let pass_total: u32 = pass_labels.iter().map(|(_, count)| count).sum();
-            let mut split = String::new();
-            for (label, count) in &pass_labels {
-                use std::fmt::Write;
-                let _ = write!(split, " [{label}]={count}");
-            }
-            log::warn!(
-                "[wgpu-render-stage:submit] finish_ms={finish_ms:.3} submit_ms={submit_ms:.3} \
-                 upload_writes={upload_writes} passes={pass_total}{split}"
-            );
-        }
-        (submission, upload_writes)
-    }
-
-    fn submit_frame(
-        queue: &wgpu::Queue,
-        encoder: wgpu::CommandEncoder,
-        before_passes: Option<wgpu::CommandEncoder>,
-        pass_timer: Option<&PassTimer>,
-    ) -> (Option<wgpu::SubmissionIndex>, u32) {
-        let submitted = Self::submit_with_timing(queue, encoder, before_passes);
-        if let Some(timer) = pass_timer {
-            timer.frame_submitted(queue);
-        }
-        submitted
     }
 }
 
@@ -739,6 +679,10 @@ pub(crate) trait FrameCommandRecorder {
     ) -> wgpu::RenderPass<'_>;
 
     fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>);
+
+    // Ends a submit with what is recorded, the last of it a part of the draw
+    // that `clock` times.
+    fn cut(&mut self, device: &wgpu::Device, clock: &Arc<DrawClock>);
 
     fn record_empty_color_pass(
         &mut self,
@@ -917,6 +861,13 @@ impl FrameCommandRecorder for PassContext<'_> {
         pass_timing::record_empty_render_pass(self.pass_timer, self.encoder, descriptor);
     }
 
+    fn cut(&mut self, device: &wgpu::Device, clock: &Arc<DrawClock>) {
+        // The profile submits each pass by itself.
+        if !fence_profile::enabled() {
+            self.tally.cuts.cut(device, self.encoder, clock);
+        }
+    }
+
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {
         self.encoder
             .begin_compute_pass(&compute_pass_descriptor(label))
@@ -1000,6 +951,7 @@ pub(crate) struct WgpuFrameEncoder<'a> {
     transient_releases: PendingTransientReleases<'a>,
     transient_texture_bytes: u64,
     copies: TextureCopyStats,
+    cuts: FrameCuts,
     pass_count: u32,
     pass_timer: Option<&'a PassTimer>,
 }
@@ -1024,13 +976,11 @@ impl WgpuFrameEncoder<'_> {
         self.uploads.buffers.finish();
         self.uploads.finish_frame();
         let before_passes = self.uploads.buffers.take_before_passes();
-        let encoder_count = 1 + u32::from(before_passes.is_some());
-        let (submission, upload_writes) = WgpuFrameGraphExecutor::submit_frame(
-            self.queue,
-            self.encoder,
-            before_passes,
-            self.pass_timer,
-        );
+        let submit_count = 1 + self.cuts.count();
+        let encoder_count = submit_count + u32::from(before_passes.is_some());
+        let parts = (self.cuts, self.encoder);
+        let (submission, upload_writes) =
+            submit_frame(self.queue, before_passes, parts, self.pass_timer);
         self.uploads.recall();
         let retained_texture_bytes = transient_releases.retained_texture_bytes();
         let (transient_acquires, transient_news) = transient_releases.take_counts();
@@ -1038,7 +988,7 @@ impl WgpuFrameEncoder<'_> {
             submission,
             stats: FrameCommandStats {
                 encoder_count,
-                submit_count: 1,
+                submit_count,
                 pass_count,
                 pass_pixels: take_render_pass_pixels(),
                 transient_texture_bytes,
@@ -1130,6 +1080,10 @@ impl FrameCommandRecorder for WgpuFrameEncoder<'_> {
 
     fn record_empty_render_pass(&mut self, descriptor: &wgpu::RenderPassDescriptor<'_>) {
         pass_timing::record_empty_render_pass(self.pass_timer, &mut self.encoder, descriptor);
+    }
+
+    fn cut(&mut self, device: &wgpu::Device, clock: &Arc<DrawClock>) {
+        self.cuts.cut(device, &mut self.encoder, clock);
     }
 
     fn begin_compute_pass(&mut self, label: &'static str) -> wgpu::ComputePass<'_> {

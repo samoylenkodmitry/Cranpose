@@ -19,6 +19,7 @@ pub(crate) use crate::pipeline_persist::{PersistWatcher, note_change, spawn_pers
 pub use crate::pipeline_recorder::FirstScreenClock;
 use crate::{
     cache_folder::FileStamp,
+    draw_cost::Pace,
     pipeline_records::{self, PipelineRecords, Recorded, ShaderPipelineRecord},
 };
 
@@ -390,9 +391,12 @@ fn current_contents(file: &[u8], expected_build_key: [u8; BUILD_KEY_LEN]) -> Opt
 #[inline(never)]
 pub(crate) fn file_header_bytes(
     build_key: [u8; BUILD_KEY_LEN],
-    shapes: &[Recorded<u64>],
-    shaders: &[Recorded<&ShaderPipelineRecord>],
-    fixed: &[Recorded<&str>],
+    (shapes, shaders, fixed): (
+        &[Recorded<u64>],
+        &[Recorded<&ShaderPipelineRecord>],
+        &[Recorded<&str>],
+    ),
+    pace: Option<Pace>,
 ) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(4096);
     bytes.extend_from_slice(&build_key);
@@ -407,7 +411,7 @@ pub(crate) fn file_header_bytes(
         .copied()
         .filter(|shape| !shape.first_screen)
         .collect();
-    pipeline_records::encode(&other_shapes, shaders, fixed, &mut bytes)?;
+    pipeline_records::encode(&other_shapes, shaders, fixed, pace, &mut bytes)?;
     Some(bytes)
 }
 

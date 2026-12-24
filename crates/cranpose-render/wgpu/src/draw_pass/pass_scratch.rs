@@ -1,11 +1,15 @@
+use std::rc::Rc;
+
 use super::{
     HeldDraws, SegmentRun, Unpainted,
     batch::{Batch, RetainedGlyphsBatch, RetainedShapesBatch},
     retained::{PendingRetained, span_held::SpanHeldDraws},
 };
 use crate::{
+    frame_graph::FrameTextureDescriptor,
     idle_pool::{FrameScratch, IDLE_FRAMES},
     instant_triangles::InstantTriangles,
+    offscreen::OffscreenTarget,
     rrect_shadow::ShadowInstance,
     run_store::RunDrawCall,
     shape_pipelines::PipelineDemand,
@@ -65,6 +69,8 @@ pub(crate) struct PassScratch {
     pub(super) current_segment: u32,
     pub(super) next_composite: u32,
     pub(super) composite_draws: u32,
+    // The targets of the shaders drawn ahead of the pass.
+    pub(super) ahead: Vec<(FrameTextureDescriptor, Rc<OffscreenTarget>)>,
 }
 
 /// Where the image draws an item appends start in a pass's scratch.
@@ -93,6 +99,7 @@ impl PassScratch {
         self.current_segment = 0;
         self.next_composite = 0;
         self.composite_draws = 0;
+        self.ahead.clear();
     }
 
     // Opens a frame: stand-in triangles keep their storage only while

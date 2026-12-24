@@ -12,6 +12,7 @@ use super::{
     upload_specs::effect_uniform_spec,
 };
 use crate::{
+    draw_cost::DrawSplit,
     draw_pass::TrackedPass,
     frame_graph::{FrameCommandRecorder, UniformUpload, UploadAllocatorId},
     gpu_target::AtlasViewportBounds,
@@ -40,6 +41,11 @@ pub(crate) struct ShaderCompositeBatchItem<'a> {
     pub(crate) placement: QuadPlacement,
 }
 
+fn atlas_texture<'a>(item: &ShaderCompositeBatchItem<'a>) -> &'a wgpu::BindGroup {
+    let texture = item.source.cached_bind_group();
+    texture.expect("shader atlas texture bind group prepared above")
+}
+
 pub(crate) struct PreparedShaderDraw {
     uniform: UniformUpload,
     scissor: Option<(u32, u32, u32, u32)>,
@@ -47,6 +53,13 @@ pub(crate) struct PreparedShaderDraw {
     viewport: (f32, f32, f32, f32),
     pipeline: wgpu::RenderPipeline,
     interior: Option<(wgpu::RenderPipeline, TargetRect)>,
+    pub(crate) split: Option<Box<DrawSplit>>,
+}
+
+impl PreparedShaderDraw {
+    pub(crate) fn scissor(&self) -> Option<TargetRect> {
+        self.scissor
+    }
 }
 
 #[expect(
@@ -117,22 +130,24 @@ impl EffectRenderer {
             viewport: item.placement.viewport,
             pipeline,
             interior,
+            split: self
+                .split_quad(item.shader, &item.placement, item.scissor)
+                .map(Box::new),
         })
     }
 
-    fn draw_prepared_shader_rect(
+    pub(super) fn draw_prepared_shader_rect(
         &self,
         pass: &mut TrackedPass<'_, '_>,
-        viewport: (u32, u32),
         draw: &PreparedShaderDraw,
         texture: &wgpu::BindGroup,
+        scissor: TargetRect,
     ) {
         pass.set_bind_group(0, texture, &[]);
         pass.set_bind_group(1, &draw.uniform.bind_group, &[draw.uniform.offset]);
         let (x, y, width, height) = draw.dest_viewport;
         let (left, top, view_width, view_height) = draw.viewport;
         pass.set_viewport_rect(left, top, view_width, view_height);
-        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
         self.debug_shader_pixels
             .set(self.debug_shader_pixels.get() + shaded_pixels((x, y, width, height), scissor));
         if let Some((ref interior_pipeline, inner_rect)) = draw.interior
@@ -166,7 +181,8 @@ impl EffectRenderer {
         draw: &PreparedShaderDraw,
         texture: &wgpu::BindGroup,
     ) {
-        self.draw_prepared_shader_rect(pass, viewport, draw, texture);
+        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
+        self.draw_prepared_shader_rect(pass, draw, texture, scissor);
         pass.set_viewport(viewport);
     }
 
@@ -175,7 +191,7 @@ impl EffectRenderer {
         recorder: &mut C,
         device: &wgpu::Device,
         target: &OffscreenTarget,
-        (label, load_op): (&'static str, wgpu::LoadOp<wgpu::Color>),
+        (label, mut load_op): (&'static str, wgpu::LoadOp<wgpu::Color>),
         [prepare_items, draw_items]: [&mut dyn Iterator<Item = ShaderCompositeBatchItem<'_>>; 2],
     ) -> Result<u32, String>
     where
@@ -198,21 +214,36 @@ impl EffectRenderer {
             }
             let count = u32::try_from(prepared.len()).unwrap_or(u32::MAX);
             let viewport = (target.width, target.height);
-            {
-                let mut raw_pass = recorder.begin_color_pass(label, &target.view, load_op);
-                let mut pass =
-                    TrackedPass::new(&mut raw_pass, viewport, AtlasViewportBounds::WithinTarget);
-                for (draw, item) in prepared.drain(..).zip(draw_items) {
-                    let texture = item
-                        .source
-                        .cached_bind_group()
-                        .expect("shader atlas texture bind group prepared above");
-                    self.draw_prepared_shader_rect(&mut pass, viewport, &draw, texture);
+            let mut passes = 0;
+            // Draws that stay whole share a pass, up to the next one that splits.
+            for run in prepared.chunk_by(|a, b| a.split.is_none() && b.split.is_none()) {
+                if let [draw] = run
+                    && let Some(split) = &draw.split
+                    && let Some(item) = draw_items.next()
+                {
+                    let pass = (target, (label, &target.view, load_op));
+                    let texture = atlas_texture(&item);
+                    passes +=
+                        self.encode_prepared_rows(recorder, device, pass, (draw, split), texture);
+                } else {
+                    let mut raw_pass = recorder.begin_color_pass(label, &target.view, load_op);
+                    let mut pass = TrackedPass::new(
+                        &mut raw_pass,
+                        viewport,
+                        AtlasViewportBounds::WithinTarget,
+                    );
+                    for (draw, item) in run.iter().zip(&mut *draw_items) {
+                        let scissor = draw.scissor.unwrap_or((0, 0, viewport.0, viewport.1));
+                        let texture = atlas_texture(&item);
+                        self.draw_prepared_shader_rect(&mut pass, draw, texture, scissor);
+                    }
+                    passes += 1;
                 }
+                load_op = wgpu::LoadOp::Load;
             }
             self.debug_effects
                 .set(self.debug_effects.get().saturating_add(count));
-            Ok(1)
+            Ok(passes)
         })();
         prepared.clear();
         self.shader_prepared_draws = prepared;

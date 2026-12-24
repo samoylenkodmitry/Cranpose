@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use cranpose_ui_graphics::BlendMode;
 
 use super::{
@@ -7,10 +9,10 @@ use super::{
 };
 use crate::{
     effect_renderer::{
-        BlitDest, CompositeBatchItem, ProjectiveCompositeItem, QuadPlacement,
-        ShaderCompositeBatchItem,
+        BlitDest, CompositeBatchItem, CompositeSampleMode, PreparedShaderDraw,
+        ProjectiveCompositeItem, QuadPlacement, ShaderCompositeBatchItem,
     },
-    frame_graph::FrameCommandRecorder,
+    frame_graph::{FrameCommandRecorder, FrameTextureDescriptor},
     instant_triangles::{InstantBlend, InstantDraw, LayerTexels},
     pending_pipelines::PendingPipeline,
     render::{GpuRenderer, TargetRect, blend_modes::supported_layer_blend_mode},
@@ -140,7 +142,8 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 scratch.composite_draws += u32::from(pushed);
             }
             ResolvedCompositeKind::Shader { .. } => {
-                let ok = self.shader_item(renderer, (slot, composite), (dest, scissor, offset))?;
+                let place = (dest, scissor, offset);
+                let ok = self.shader_item(renderer, (slot, composite), place, scratch)?;
                 scratch.composite_draws += u32::from(ok);
             }
             ResolvedCompositeKind::Projective {
@@ -192,6 +195,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         renderer: &mut GpuRenderer,
         (slot, composite): (CompositeSlot, &'s ResolvedComposite),
         (dest, scissor, offset): ((f32, f32, f32, f32), Option<TargetRect>, [f32; 2]),
+        scratch: &mut PassScratch,
     ) -> Result<bool, String> {
         let ResolvedCompositeKind::Shader {
             shader,
@@ -225,7 +229,55 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             .effect_renderer
             .prepare_shader_draw(self.recorder, &renderer.device, &item)
             .ok_or_else(|| "shader composite preparation failed".to_string())?;
+        if prepared.split.is_some() {
+            return self.draw_shader_ahead(renderer, composite, &prepared, scratch);
+        }
         self.batches.push(Batch::Shader(slot, prepared));
+        Ok(true)
+    }
+
+    // Draws the shader of `composite`, which takes the GPU too long for one
+    // submit, into a target of its own before the pass begins: no submit ends
+    // within a pass. The pass then draws the target's pixels as they are.
+    // Returns whether the pass has the draw.
+    #[cold]
+    #[inline(never)]
+    fn draw_shader_ahead(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        composite: &ResolvedComposite,
+        prepared: &PreparedShaderDraw,
+        scratch: &mut PassScratch,
+    ) -> Result<bool, String> {
+        let (Some(split), Some(texture)) = (&prepared.split, composite.source.cached_bind_group())
+        else {
+            return Err("a shader drawn ahead without its input".to_string());
+        };
+        if !renderer.effect_renderer.shows_draws_ahead(&renderer.device) {
+            return Ok(false);
+        }
+        let (width, height) = self.target_size();
+        let format = renderer.pipelines.composition_format;
+        let descriptor =
+            FrameTextureDescriptor::render_attachment("Shader Ahead", width, height, format);
+        let (fx, dev) = (&mut renderer.effect_renderer, &renderer.device);
+        let painted = self.recorder.acquire_transient_offscreen(dev, descriptor);
+        fx.draw_ahead(self.recorder, dev, &painted, (prepared, split), texture);
+        let item = CompositeBatchItem {
+            source: &painted,
+            alpha: 1.0,
+            scissor: prepared.scissor(),
+            rounded_mask: None,
+            blend_mode: BlendMode::SrcOver,
+            dest_viewport: None,
+            source_viewport: None,
+            sample_mode: CompositeSampleMode::Nearest,
+            depth: None,
+        };
+        let draw = fx.prepare_composite_draw(self.recorder, dev, self.load_op, &item);
+        self.batches
+            .push(Batch::Ahead(Box::new((Rc::clone(&painted), draw))));
+        scratch.ahead.push((descriptor, painted));
         Ok(true)
     }
 }

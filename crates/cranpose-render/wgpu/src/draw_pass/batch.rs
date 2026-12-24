@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use cranpose_ui_graphics::BlendMode;
 
 use super::{
@@ -7,6 +9,7 @@ use crate::{
     effect_renderer::{PreparedCompositeDraw, PreparedProjectiveComposite, PreparedShaderDraw},
     idle_pool::FrameScratch,
     instant_triangles::InstantDraw,
+    offscreen::OffscreenTarget,
     render::{PassDepth, RunStage, StoreRunBatch, TargetRect},
     retained_pass::RetainedChunkKey,
     run_store::RunDrawCall,
@@ -153,6 +156,8 @@ pub(super) enum Batch {
     },
     Composite(CompositeSlot, PreparedCompositeDraw),
     Shader(CompositeSlot, PreparedShaderDraw),
+    // What a shader too long for one submit drew into a target of its own.
+    Ahead(Box<(Rc<OffscreenTarget>, PreparedCompositeDraw)>),
     Projective(CompositeSlot, PreparedProjectiveComposite),
     Instant(Option<CompositeSlot>, InstantDraw),
     RetainedShapes(u32),
@@ -179,7 +184,9 @@ impl Batch {
             Self::Images { .. } => DrawKind::Images,
             Self::Glyphs { .. } | Self::RetainedGlyphs(_) => DrawKind::Glyphs,
             Self::Shadows { .. } => DrawKind::Shadows,
-            Self::Composite(..) | Self::Shader(..) | Self::Projective(..) => DrawKind::Layers,
+            Self::Composite(..) | Self::Shader(..) | Self::Ahead(_) | Self::Projective(..) => {
+                DrawKind::Layers
+            }
             Self::Instant(..) => DrawKind::StandIns,
         }
     }

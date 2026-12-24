@@ -370,10 +370,12 @@ fn kept_module(
 }
 
 impl ModuleFacts {
-    // Facts that hold of any shader.
+    // Facts that hold of any shader, and no work: a shader without a module
+    // draws nothing.
     pub(super) const UNKNOWN: Self = Self {
         position_independent: false,
         sizes_input: true,
+        operations: 0,
     };
 }
 

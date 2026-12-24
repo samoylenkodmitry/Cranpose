@@ -54,6 +54,7 @@ fn merge_records(base: &PipelineRecords, on_disk: PipelineRecords) -> PipelineRe
         shapes: merge_recorded_entries(&base.shapes, on_disk.shapes),
         shaders,
         fixed: merge_recorded_entries(&base.fixed, on_disk.fixed),
+        pace: on_disk.pace.or(base.pace),
         from_other_build: false,
     }
 }
@@ -141,6 +142,7 @@ fn write_file(job: &mut WatcherJob) {
     let path = &job.path;
     let previous = &job.previous;
     let recorder = &job.recorder;
+    let pace = recorder.pace().or(previous.pace);
     let blob = cache
         .and_then(|cache| {
             crate::pipeline_disk_cache::note_whole_read();
@@ -170,7 +172,7 @@ fn write_file(job: &mut WatcherJob) {
             let fixed = recent(&drawn.fixed, &prev_fixed);
             let count = shapes.len() + shaders.len() + fixed.len();
             (
-                file_header_bytes(job.build_key, &shapes, &shaders, &fixed),
+                file_header_bytes(job.build_key, (&shapes, &shaders, &fixed), pace),
                 count,
             )
         } else {
@@ -181,7 +183,11 @@ fn write_file(job: &mut WatcherJob) {
             };
             let count = previous.shapes.len() + shaders.len() + prev_fixed.len();
             (
-                file_header_bytes(job.build_key, &previous.shapes, &shaders, &prev_fixed),
+                file_header_bytes(
+                    job.build_key,
+                    (&previous.shapes, &shaders, &prev_fixed),
+                    pace,
+                ),
                 count,
             )
         }
