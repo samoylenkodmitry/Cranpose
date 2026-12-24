@@ -20,6 +20,16 @@ pub enum RecyclableShell {
     Pooled,
 }
 
+/// Whether [`Composer::emit_recyclable_node_with`](crate::Composer::emit_recyclable_node_with)
+/// reused the node already at this call site or filled a newly created or pooled shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecyclableEmit {
+    /// The existing node at this call site is being reused and updated in place.
+    Reused,
+    /// A newly created or pooled shell is being initialized.
+    New(RecyclableShell),
+}
+
 /// A removed node kept in a pool with its old id, so that a later node of the same type can reuse
 /// it.
 pub struct RecycledNode {

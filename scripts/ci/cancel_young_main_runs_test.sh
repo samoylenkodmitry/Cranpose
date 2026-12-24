@@ -53,7 +53,8 @@ for arg in "$@"; do
 done
 exit 1
 GH
-chmod +x "$work_dir/bin/gh"
+printf '#!/bin/sh\n' > "$work_dir/bin/sleep"
+chmod +x "$work_dir/bin/gh" "$work_dir/bin/sleep"
 
 minutes_ago() {
     python3 -c '

@@ -103,6 +103,32 @@ fn the_writes_of_a_pass_that_panics_are_told_together_with_the_next_pass() {
 }
 
 #[test]
+fn a_pass_that_panics_leaves_its_snapshot() {
+    let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
+    let level = OwnedMutableState::with_runtime(0, runtime.handle());
+    let heard = Rc::new(Cell::new(0));
+    let observer = SnapshotStateObserver::new(|callback| callback());
+    observer.start();
+    let read_level = || {
+        let (sink, read) = (Rc::clone(&heard), level.clone());
+        observer.observe_reads(
+            Scope(0),
+            move |_| sink.set(read.get_non_reactive()),
+            || level.get(),
+        )
+    };
+    assert_eq!(read_level(), 0);
+
+    let pass = || observer.observe_reads(Scope(1), |_| {}, || panic!("the pass stops here"));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pass));
+    assert!(ended.is_err());
+
+    level.set(1);
+    assert_eq!(heard.get(), 1, "the write left the pass that panicked");
+    assert_eq!(read_level(), 1);
+}
+
+#[test]
 fn selective_clear_preserves_colliding_scopes_and_releases_removed_callbacks() {
     let runtime = Runtime::new(scheduler_ref(DefaultScheduler));
     let state = OwnedMutableState::with_runtime(0, runtime.handle());

@@ -1,11 +1,7 @@
 //! What a layout node keeps between its measures: its children's records,
 //! its modifier coordinators and its measure policy.
 
-use std::{
-    cell::{Ref, RefCell},
-    ops::Deref,
-    rc::Rc,
-};
+use std::cell::RefCell;
 
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
@@ -15,15 +11,12 @@ use super::{
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
-    widgets::{
-        held_policy::StoredMeasurePolicy,
-        nodes::{LayoutNode, LayoutParts},
-    },
+    widgets::{held_policy::StoredMeasurePolicy, nodes::LayoutNode},
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct ParentDataRecord {
-    pub(super) bound_frame: bool,
+    pub(super) bound: bool,
     pub(super) bound_key: Option<usize>,
 }
 
@@ -81,7 +74,7 @@ impl ParentDataRecord {
         runtime_state: &RefCell<LayoutRuntimeState>,
         data: &SharedParentData,
     ) -> bool {
-        if !self.bound_frame {
+        if !self.bound {
             return true;
         }
         let Some(key) = self.bound_key else {
@@ -149,7 +142,7 @@ pub(super) enum NextLayoutChild {
 
 pub(crate) struct LayoutRuntimeState {
     // `None` until the node first binds a child: most nodes are leaves.
-    pub(super) children: Option<Rc<LayoutChildren>>,
+    pub(super) children: Option<Box<LayoutChildren>>,
     pub(super) coordinator_chain: CoordinatorChain,
     pub(super) measure_policy: StoredMeasurePolicy,
 }
@@ -165,7 +158,7 @@ impl LayoutRuntimeState {
 
     // Lets go of what the node held, as it leaves the tree for the recycle
     // pool: its children, its coordinators and its measure policy. The
-    // children's list and frame keep their room for the node that comes in.
+    // children's list keeps its room for the node that comes in.
     pub(crate) fn release_for_recycle(&mut self) {
         self.release_children();
         self.coordinator_chain.clear_rare_inner_size();
@@ -174,27 +167,9 @@ impl LayoutRuntimeState {
     }
 
     // Makes the state, which `release_for_recycle` let go of, the state of a
-    // new node that `policy` measures. Gives `policy` back while a child's
-    // record still holds the children's frame.
-    pub(crate) fn refill(
-        &mut self,
-        policy: StoredMeasurePolicy,
-    ) -> Result<(), StoredMeasurePolicy> {
-        if !self.restart_child_frame() {
-            return Err(policy);
-        }
+    // new node that `policy` measures.
+    pub(crate) fn refill(&mut self, policy: StoredMeasurePolicy) {
         self.measure_policy = policy;
-        Ok(())
-    }
-
-    // How many weak handles of the node's parts the state holds: a frame with
-    // nonzero-z-index children keeps one in `UiThreadState::z_index_parent_parts`.
-    pub(crate) fn own_parts_handles(&self) -> usize {
-        usize::from(
-            self.children
-                .as_ref()
-                .is_some_and(|children| children.frame.has_z_index_children()),
-        )
     }
 
     pub(super) fn with_measure_policy<R>(
@@ -292,19 +267,6 @@ impl LayoutRuntimeState {
     ) -> Option<GeometryRect> {
         self.coordinator_chain
             .placed_rect(ordinal, node_size, content_offset)
-    }
-}
-
-// Borrowed view of a parent's bound child records, holding the single
-// shared borrow of `LayoutChildren::list` when the node has children.
-pub(super) struct ChildStatesRef<'a>(pub(super) Option<Ref<'a, [Rc<LayoutParts>]>>);
-
-impl Deref for ChildStatesRef<'_> {
-    type Target = [Rc<LayoutParts>];
-
-    #[inline]
-    fn deref(&self) -> &[Rc<LayoutParts>] {
-        self.0.as_deref().unwrap_or(&[])
     }
 }
 

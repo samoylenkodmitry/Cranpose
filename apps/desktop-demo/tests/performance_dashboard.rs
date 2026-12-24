@@ -1716,38 +1716,31 @@ fn a_linux_card_says_whether_its_first_frame_is_the_first_present_or_the_apps_li
 }
 
 #[test]
-fn every_card_with_pages_says_whether_they_count_from_a_picture_or_from_a_line_before_it() {
-    let pictured = "First frame of a page: the first present with a picture of the app";
-    let early = "First frame of a page: read too early in this run";
+fn every_card_with_pages_says_whether_their_first_frames_compare_with_a_newer_run() {
+    let texts = [
+        "First frame of a page: read too early in this run",
+        "First frame of a page: Cranpose's is read too early in this run",
+        "First frame of a page: the first present with a picture of the app",
+    ];
     // The Linux, the Mac's and the browser's cards; an Android app and a
     // board show no page of the harness.
-    let old = labels_of(
-        LINUX_V2_AND_ALL_CARDS_INDEX,
-        FrameSource::Files(Rc::default()),
-    );
-    let new = labels_of(
-        &LINUX_V2_AND_ALL_CARDS_INDEX.replace(
-            r#""protocol": {"#,
-            r#""protocol": {"first_frame_reader": 3, "#,
-        ),
-        FrameSource::Files(Rc::default()),
-    );
-    let cards = |labels: &[String], text: &str| {
-        labels
-            .iter()
-            .filter(|label| label.starts_with(text))
-            .count()
-    };
-    assert_eq!(
-        (cards(&old, pictured), cards(&old, early)),
-        (0, 3),
-        "{old:?}"
-    );
-    assert_eq!(
-        (cards(&new, pictured), cards(&new, early)),
-        (3, 0),
-        "{new:?}"
-    );
+    for (reader, cards) in [("", [3, 0, 0]), ("3", [0, 3, 0]), ("4", [0, 0, 3])] {
+        let index = match reader {
+            "" => LINUX_V2_AND_ALL_CARDS_INDEX.to_string(),
+            _ => LINUX_V2_AND_ALL_CARDS_INDEX.replace(
+                r#""protocol": {"#,
+                &format!(r#""protocol": {{"first_frame_reader": {reader}, "#),
+            ),
+        };
+        let labels = labels_of(&index, FrameSource::Files(Rc::default()));
+        let shown = texts.map(|text| {
+            labels
+                .iter()
+                .filter(|label| label.starts_with(text))
+                .count()
+        });
+        assert_eq!(shown, cards, "reader {reader:?}: {labels:?}");
+    }
 }
 
 #[test]

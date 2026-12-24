@@ -17,8 +17,8 @@ const SMALLEST: f32 = 0.27;
 const STIFFNESS: f32 = 850.0;
 
 // A menu that morphs out of its button.
-pub(super) const MORPH_STIFFNESS: f32 = 62.0;
-pub(super) const REVEAL_STIFFNESS: f32 = 26.0;
+const MORPH_STIFFNESS: f32 = 62.0;
+const REVEAL_STIFFNESS: f32 = 26.0;
 
 // How the card of a menu opens.
 #[derive(Clone, Copy, PartialEq)]

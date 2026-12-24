@@ -3,11 +3,12 @@
 
 use std::{iter::Peekable, ops::Range};
 
-use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
+use cranpose_core::{MemoryApplier, NodeId, RecordId};
 use cranpose_ui::{LayoutNode, Point, Size};
 
 use super::{
     PlacedGeometry, SnapshotChildren, child_identity,
+    dirty_nodes::DirtyNodes,
     dirty_records::{DirtyTarget, dirty_target},
     placed_geometry_in,
     text_node::{draws_text_alone, text_alone},
@@ -85,7 +86,7 @@ impl TranslateChildrenScratch {
         held: HeldChildren<'_>,
         children_range: Range<usize>,
         fresh_children: SnapshotChildren<'_>,
-        dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+        dirty_nodes: &mut DirtyNodes,
     ) -> Option<()> {
         let mut layouts = applier.typed_nodes::<LayoutNode>();
         let mut walk = held.in_range(children_range).peekable();
@@ -333,18 +334,20 @@ impl<'a> HeldChildren<'a> {
         child: OldChild,
         id: NodeId,
         size: Size,
-        dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+        dirty_nodes: &mut DirtyNodes,
     ) -> Option<KeptChild> {
         let fits = size == self.size(child)?;
-        Some(match dirty_nodes.get_mut(&id) {
+        let mut none = None;
+        let update = dirty_nodes.update_of(id).unwrap_or(&mut none);
+        Some(match *update {
             None if !fits => return None,
             None => KeptChild::Moved,
-            Some(kind @ (NodeUpdate::Moved | NodeUpdate::MovedLayer)) if !fits => {
-                *kind = NodeUpdate::Content;
+            Some(NodeUpdate::Moved | NodeUpdate::MovedLayer) if !fits => {
+                *update = Some(NodeUpdate::Content);
                 KeptChild::Left
             }
             Some(NodeUpdate::Moved) => {
-                dirty_nodes.remove(&id);
+                *update = None;
                 KeptChild::Moved
             }
             // The child moves with the others; the walk beneath the container

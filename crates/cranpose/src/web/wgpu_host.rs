@@ -37,7 +37,6 @@ pub(super) struct WgpuStart {
 }
 
 pub(super) async fn start(
-    window: &web_sys::Window,
     canvas: &HtmlCanvasElement,
     settings: &AppSettings,
     preference: WebBackendPreference,

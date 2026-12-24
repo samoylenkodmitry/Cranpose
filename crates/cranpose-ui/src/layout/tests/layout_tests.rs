@@ -2079,7 +2079,7 @@ fn parent_data_uses_resolved_layout_properties() {
     let node_id = applier.create(Box::new(layout_node));
     let context = crate::render_state::require_current_app_context("a layout test");
     let builder = LayoutBuilder::new_with_epoch(ApplierHandle::new(applier), 1, &context);
-    let children = Rc::new(LayoutChildren::empty());
+    let mut children = LayoutChildren::with_capacity(1);
     let state = builder
         .state
         .applier
@@ -2087,8 +2087,8 @@ fn parent_data_uses_resolved_layout_properties() {
         .with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
             let mut dropped_parent_data = DeferredParentDataDrop::default();
-            parts.bind_child(
-                node_id,
+            children.bind(
+                (0, node_id),
                 LayoutChildBinding {
                     parts: &parts,
                     layout_node: true,
@@ -2096,8 +2096,7 @@ fn parent_data_uses_resolved_layout_properties() {
                     dirty: false,
                     descendant_dirty: false,
                 },
-                (&children, None),
-                &builder.state,
+                (ChildPass::Measure, &builder.state),
                 &mut dropped_parent_data,
             );
             dropped_parent_data.finish();
@@ -3471,7 +3470,7 @@ fn placed_z_index_flag_tracks_child_transitions_and_removal() -> Result<(), Node
 
     let z_state = z_state_holder.borrow().expect("state initialized");
     let root = composition.root().expect("a root");
-    let cases: [(&[f32], bool); 7] = [
+    let cases: [(&[f32], bool); 9] = [
         (&[0.0, 0.0], false),
         (&[2.0, 0.0], true),
         (&[2.0, 3.0], true),
@@ -3479,6 +3478,8 @@ fn placed_z_index_flag_tracks_child_transitions_and_removal() -> Result<(), Node
         (&[0.0], false),
         (&[5.0], true),
         (&[0.0], false),
+        (&[5.0], true),
+        (&[], false),
     ];
 
     for (z_values, expected) in cases {

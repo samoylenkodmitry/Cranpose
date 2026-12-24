@@ -5,11 +5,10 @@ use std::rc::Rc;
 
 use super::{
     CapturedCompositionContext, Composer, ComposerCore, ComposerParts, ComposerRuntimeState,
-    InitialParentFrame, SubcomposeFrame, SubcomposeStackGuard, detach, recycle_commands,
-    take_subcompose_frame,
+    InitialParentFrame, SubcomposeFrame, SubcomposeStackGuard, detach, take_subcompose_frame,
 };
 use crate::{
-    ApplierHost, ApplyBatchContext, CommandQueue, NodeError, NodeId, RecomposeScope, RuntimeHandle,
+    ApplierHost, ApplyBatchContext, NodeError, NodeId, PassCommands, RecomposeScope, RuntimeHandle,
     SlotsHost, composer_context, composition_locals::LocalStackSnapshot,
     slots_host::SlotPassOutcome,
 };
@@ -49,7 +48,7 @@ impl SubcomposeSite<'_> {
         &self,
         slots: &SlotsHost,
         shared_state: &ComposerRuntimeState,
-        mut commands: CommandQueue,
+        mut commands: PassCommands,
         outcome: SlotPassOutcome,
         side_effects: Vec<Box<dyn FnOnce()>>,
     ) -> Result<(), NodeError> {
@@ -62,7 +61,7 @@ impl SubcomposeSite<'_> {
             slots.abandon_after_apply_failure();
             return Err(err);
         }
-        recycle_commands(commands);
+        commands.recycle();
         if outcome.compacted() {
             self.applier.compact();
             self.applier.borrow_dyn().clear_recycled_nodes();
@@ -125,8 +124,6 @@ pub(super) fn subcompose_slot_at<R>(
         leaked: false,
     };
     let root_group_key = crate::location_key!();
-    // The closure returns no command queue: its result moves out of
-    // `install`, and a queue is 248 bytes.
     let (result, outcome) = composer.install(|composer| {
         composer.try_with_slot_host_pass(slots, crate::slot::SlotPassMode::Compose, |composer| {
             let output = composer.with_group(root_group_key, |composer| f(composer));

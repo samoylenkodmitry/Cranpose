@@ -82,6 +82,36 @@ fn a_pop_up_button_selects_the_option_chosen_from_its_menu() {
     );
 }
 
+// The button in the lower half of the window: its menu opens up from the
+// button's lower edge and still lists the options from the top.
+#[test]
+fn a_pop_up_menu_that_opens_up_keeps_the_order_of_the_options() {
+    let mut robot = create_headless_robot_test(400, 600, || {
+        LiquidTheme(LiquidThemeSpec::default(), || {
+            LiquidPopUpButton(
+                Modifier::empty().offset(100.0, 450.0),
+                "Fruit",
+                &FRUITS,
+                1,
+                |_| {},
+            );
+        });
+    });
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_idle();
+    let button = node(&mut robot, "Fruit").layout_bounds;
+    // Layout rounds to whole pixels at this density.
+    assert!((button.height - 103.0 / 3.0).abs() < 0.5, "{button:?}");
+    activate(&mut robot, "Fruit");
+    let rows = FRUITS.map(|fruit| node(&mut robot, fruit).layout_bounds);
+    assert!(rows[0].y < rows[1].y && rows[1].y < rows[2].y, "{rows:?}");
+    let menu_end = rows[2].y + rows[2].height + 10.0;
+    assert!(
+        (menu_end - button.y - button.height).abs() < 1.0,
+        "{rows:?} on {button:?}"
+    );
+}
+
 #[test]
 fn a_color_well_reads_as_a_button_and_calls_its_action() {
     let taps = Rc::new(Cell::new(0));

@@ -37,7 +37,7 @@ pub(crate) fn page_targets(
                 .iter()
                 .position(|candidate| std::ptr::eq(candidate, container))?;
             let (dx, dy) = accessibility::page_delta(container, true);
-            let rows = accessibility::row_count(container);
+            let rows = container.details().row_count();
             Some(PageTarget {
                 container: *ids.get(index)?,
                 dx,

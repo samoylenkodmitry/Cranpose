@@ -65,8 +65,8 @@ Run the inspector end-to-end robot with:
 CRANPOSE_INSPECTOR_ARTIFACTS=/tmp/inspector-pictures ./run_robot_test.sh --example robot_developer_inspector --sequential
 ```
 
-On Linux without an X11 or Wayland session, prefix the command with `xvfb-run -a`
-(put the environment assignment before that prefix). The runner acquires its
+On Linux without an X11 or Wayland session, prefix the command with
+`scripts/ci/with_private_display.sh 1280x1024x24` (put the environment assignment before that prefix). The runner acquires its
 own host lock; do not wrap it in another host lock.
 
 The robot checks distinct rendered modes, exact picture restoration, tree isolation,
@@ -109,7 +109,7 @@ Each command runs seven assertion groups and saves the native tree, application
 log, and executable SHA-256. macOS requires Accessibility permission for the
 terminal or runner; the recipe installs its pinned PyObjC dependency in a local
 virtual environment. Linux requires Python GObject introspection, the AT-SPI 2
-typelib, `busctl`, `dbus-run-session`, and `xvfb-run`. It enables accessibility on
+typelib, `busctl`, `dbus-run-session`, and `Xvfb`. It enables accessibility on
 a private session bus, starts an AT-SPI bus and registry of its own there
 ([`linux_a11y_bus.sh`](../scripts/a11y/linux_a11y_bus.sh): at-spi's own launcher
 needs a systemd user manager when the system uses dbus-broker), and takes the

@@ -50,11 +50,18 @@ for arg in "$@"; do
 done
 case "$*" in
     *"/pulls?state=open"*) printf 'owner/repo:open-branch\nfork/repo:other-branch\n' ;;
-    *"actions/runs/101 --jq .status") echo "$CANCEL_PR_RUNS_TEST_STATUS_NOW" ;;
+    # Each look at the run gives its next status, and the last one stays.
+    *"actions/runs/101 --jq .status")
+        looks="$(grep -c 'actions/runs/101 --jq .status' "$CANCEL_PR_RUNS_TEST_CALLS")"
+        read -ra statuses <<< "$CANCEL_PR_RUNS_TEST_STATUSES"
+        [ "$looks" -le "${#statuses[@]}" ] || looks="${#statuses[@]}"
+        echo "${statuses[looks - 1]}"
+        ;;
     *) cat "$CANCEL_PR_RUNS_TEST_RUNS" ;;
 esac
 GH
-chmod +x "$bin_dir/gh"
+printf '#!/bin/sh\n' > "$bin_dir/sleep"
+chmod +x "$bin_dir/gh" "$bin_dir/sleep"
 
 export CANCEL_PR_RUNS_TEST_CALLS="$calls_file"
 export CANCEL_PR_RUNS_TEST_RUNS="$runs_file"
@@ -140,11 +147,14 @@ cat > "$runs_file" <<JSON
 JSON
 export CANCEL_PR_RUNS_TEST_CANCEL_FAILS=1
 status=0
-CANCEL_PR_RUNS_TEST_STATUS_NOW=in_progress run_script || status=$?
+CANCEL_PR_RUNS_TEST_STATUSES=in_progress run_script || status=$?
 check "a runner left holding a slot is reported as a failure" test "$status" -ne 0
 status=0
-CANCEL_PR_RUNS_TEST_STATUS_NOW=completed run_script || status=$?
+CANCEL_PR_RUNS_TEST_STATUSES=completed run_script || status=$?
 check "a run that ended after the list was read is no failure" test "$status" -eq 0
+status=0
+CANCEL_PR_RUNS_TEST_STATUSES="in_progress completed" run_script || status=$?
+check "a run that another cancel is ending is no failure" test "$status" -eq 0
 unset CANCEL_PR_RUNS_TEST_CANCEL_FAILS
 
 status=0

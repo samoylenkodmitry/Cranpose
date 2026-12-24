@@ -6,21 +6,24 @@ use std::{
 };
 
 use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
+#[cfg(feature = "text-hyphenation")]
+use cranpose_text::HyphenationDictionary;
 use cranpose_text::{
     AdvanceRounding, CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
-    FontStyle, FontWeight, LayoutInput, ParagraphIntrinsics, ParagraphLengths, RenderString,
+    FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString,
     Retired, TextLayout, TextLayouter, paragraph_line_box,
 };
-use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Size};
+use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Rect, Size};
 
 pub use super::prepared_text_layout::PreparedTextLayout;
 use super::{
-    AnnotatedString, LineBox, SharedTextStyle, SpanStyle, TextDrawStyle, TextUnit,
+    AnnotatedString, LineBox, SharedTextStyle,
     layout_cache::{CacheAdmission, Cached, LayoutCache, Miss},
-    layout_input::{ParagraphSpans, TextUnits},
+    layout_input::{ParagraphSpans, SharedLengths, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
+    scaled_drawing::scaled_drawing,
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
-    style::{TextMotion, TextStyle},
+    style::TextStyle,
     text_frame::TextFrame,
     text_key::TextKey,
 };
@@ -205,6 +208,18 @@ impl TextService {
         changed
     }
 
+    // Hyphenates in the languages of `dictionaries` from now on; whether that
+    // changed.
+    #[cfg(feature = "text-hyphenation")]
+    pub(super) fn hyphenate_in(&self, dictionaries: &'static [HyphenationDictionary]) -> bool {
+        let mut layouter = self.layouter.borrow_mut();
+        let changed = layouter.hyphenator_mut().set_dictionaries(dictionaries);
+        if changed {
+            self.forget_layouts();
+        }
+        changed
+    }
+
     fn forget_layouts(&self) {
         self.layouts.borrow_mut().clear();
         self.intrinsics.borrow_mut().clear();
@@ -368,9 +383,13 @@ impl TextService {
         let slot = Rc::get_mut(&mut spare)?;
         let style = source.shared_style();
         source.with_annotated(|text| {
-            self.with_input(text, &style, frame, units, |layouter, input, fonts| {
-                layouter.layout_into(input, fonts, &mut slot.layout);
-            });
+            if text.multi_paragraph().is_some() {
+                slot.layout = self.layout(text, &style, frame, (units, None));
+            } else {
+                self.with_input(text, &style, frame, units, |layouter, input, fonts| {
+                    layouter.layout_into(input, fonts, &mut slot.layout);
+                });
+            }
             slot.retext(text, style, frame);
         });
         Some(spare)
@@ -449,7 +468,7 @@ impl TextService {
             }
         }
         let (text, style) = scaled_drawing(text, &style, factor);
-        PreparedTextLayout::new(&text, style, best, frame)
+        PreparedTextLayout::new(&text, style, best, frame).scaled_by(factor)
     }
 
     // One layout of `text` in `style` in `frame`, with sizes in `units`, with
@@ -461,6 +480,11 @@ impl TextService {
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> TextLayout {
+        if let Some(paragraphs) = text.multi_paragraph() {
+            return self.with_paragraphs((text, style), frame, units, |input, layouter, fonts| {
+                paragraphs.layout(input, layouter, fonts)
+            });
+        }
         self.with_input(
             text,
             style,
@@ -471,14 +495,6 @@ impl TextService {
                 None => layouter.layout(input, fonts),
             },
         )
-    }
-
-    // What rounds along the lines of a text in `style`.
-    fn advances_of(&self, style: &TextStyle) -> AdvanceRounding {
-        match style.paragraph_style.text_motion {
-            Some(TextMotion::Animated) => AdvanceRounding::None,
-            Some(TextMotion::Static) | None => self.static_advances.get(),
-        }
     }
 
     // Runs `lay_out` on the layouter with the input of `text` in `style` in
@@ -494,20 +510,53 @@ impl TextService {
         let paragraph = ParagraphSpans::new(text, style, units);
         let fonts = self.fonts.borrow();
         let spans = paragraph.spans(&fonts);
-        let input = LayoutInput {
-            text: text.text(),
-            spans: &spans,
-            paragraph: &style.paragraph_style,
-            lengths: ParagraphLengths {
-                advances: self.advances_of(style),
-                min_height: self.min_lines_height(style, frame.options.min_lines, units),
-                ..paragraph.lengths
-            },
-            min_width: frame.min_width,
-            max_width: frame.max_width,
-            options: frame.options,
-        };
+        let input = paragraph.input(
+            (text.text(), style),
+            &spans,
+            frame,
+            self.shared_lengths(style, frame, units),
+        );
         lay_out(&mut self.layouter.borrow_mut(), &input, &fonts)
+    }
+
+    // Runs `lay_out` with the input of a text that has paragraph styles or
+    // placeholders of its own, as `with_input` does for any other. Out of
+    // line, as most text has none.
+    #[inline(never)]
+    fn with_paragraphs<R>(
+        &self,
+        (text, style): (&AnnotatedString, &TextStyle),
+        frame: TextFrame,
+        units: TextUnits,
+        lay_out: impl FnOnce(&MultiParagraphInput<'_>, &mut TextLayouter, &FontFamilyResolver) -> R,
+    ) -> R {
+        let shared = self.shared_lengths(style, frame, units);
+        let fonts = self.fonts.borrow();
+        let input = MultiParagraphInput {
+            text,
+            style,
+            paragraph: &|text, style, lay_out| {
+                let paragraph = ParagraphSpans::new(text, style, units);
+                let spans = paragraph.spans(&fonts);
+                lay_out(&paragraph.input((text.text(), style), &spans, frame, shared));
+            },
+            sp: &|size| units.sp(size),
+        };
+        lay_out(&input, &mut self.layouter.borrow_mut(), &fonts)
+    }
+
+    // What the whole of a text in `style` with sizes in `units` lays out by in
+    // `frame`, whatever its paragraphs' own styles say.
+    fn shared_lengths(
+        &self,
+        style: &TextStyle,
+        frame: TextFrame,
+        units: TextUnits,
+    ) -> SharedLengths {
+        SharedLengths {
+            still: self.static_advances.get(),
+            min_height: self.min_lines_height(style, frame.options.min_lines, units),
+        }
     }
 
     // The intrinsic widths of `text` in `style`, with sizes in `units`.
@@ -529,9 +578,15 @@ impl TextService {
             return found;
         }
         let frame = TextFrame::unbounded(TextLayoutOptions::default());
-        let found = self.with_input(text, style, frame, units, |layouter, input, fonts| {
-            layouter.intrinsics(input, fonts)
-        });
+        let found = if let Some(paragraphs) = text.multi_paragraph() {
+            self.with_paragraphs((text, style), frame, units, |input, layouter, fonts| {
+                paragraphs.intrinsics(input, layouter, fonts)
+            })
+        } else {
+            self.with_input(text, style, frame, units, |layouter, input, fonts| {
+                layouter.intrinsics(input, fonts)
+            })
+        };
         if let Some(key) = key {
             self.intrinsics.borrow_mut().push(key, found);
         }
@@ -647,46 +702,6 @@ fn default_fonts() -> FontFamilyResolver {
     #[cfg(not(any(test, feature = "test-helpers")))]
     {
         FontFamilyResolver::new([])
-    }
-}
-
-// `text` and `style` as a text scaled down by `factor` draws them: sizes,
-// shadows and strokes `factor` of what they say, as its glyphs are. A text
-// whose spans scale nothing keeps its own string.
-fn scaled_drawing(
-    text: &AnnotatedString,
-    style: &TextStyle,
-    factor: f32,
-) -> (AnnotatedString, SharedTextStyle) {
-    let mut scaled_style = style.clone();
-    scaled_style.span_style.font_size =
-        TextUnit::Sp(style.resolve_font_size(DEFAULT_FONT_SIZE) * factor);
-    scale_span_drawing(&mut scaled_style.span_style, factor);
-    let text = if text.span_styles().is_empty() {
-        text.clone()
-    } else {
-        text.map_span_styles(|span| {
-            if let TextUnit::Sp(size) = span.font_size {
-                span.font_size = TextUnit::Sp(size * factor);
-            }
-            scale_span_drawing(span, factor);
-        })
-    };
-    (text, scaled_style.into())
-}
-
-// Scales the letter spacing, shadow and stroke of `span` by `factor`.
-fn scale_span_drawing(span: &mut SpanStyle, factor: f32) {
-    if let TextUnit::Sp(spacing) = span.letter_spacing {
-        span.letter_spacing = TextUnit::Sp(spacing * factor);
-    }
-    if let Some(shadow) = &mut span.shadow {
-        shadow.offset.x *= factor;
-        shadow.offset.y *= factor;
-        shadow.blur_radius *= factor;
-    }
-    if let Some(TextDrawStyle::Stroke { width }) = &mut span.draw_style {
-        *width *= factor;
     }
 }
 
@@ -837,6 +852,30 @@ pub(crate) fn offset_in_drawn_text(
     prepare_borrowed(text, style, TextFrame::drawn(size, options), host_units())
         .layout
         .offset_for_position(point.x, point.y)
+}
+
+// Where each placeholder of `text` sits as a node's content of `size` draws
+// the text, in the content's coordinates and in text order; `None` for one
+// the line limit or an ellipsis cuts off: Compose's `placeholderRects`.
+pub(crate) fn placeholder_rects(
+    text: &AnnotatedString,
+    style: &TextStyle,
+    options: TextLayoutOptions,
+    size: Size,
+) -> Vec<Option<Rect>> {
+    let units = host_units();
+    let frame = TextFrame::drawn(size, options);
+    let prepared = prepare_borrowed(text, style, frame, units);
+    // The room of a text that shrank to fit shrank with it.
+    let units = TextUnits {
+        factor: units.factor * prepared.factor(),
+        ..units
+    };
+    crate::render_state::with_text_service(|service| {
+        service.with_paragraphs((text, style), frame, units, |input, _, _| {
+            input.placeholder_rects(&prepared.layout)
+        })
+    })
 }
 
 /// The byte offset of the caret nearest to the point (`x`, `y`) of `text`

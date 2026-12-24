@@ -126,6 +126,7 @@ pub(crate) fn try_enqueue_composer_node_update(update: Command) -> Option<Comman
     };
     core.commands
         .borrow_mut()
+        .queue_mut()
         .disposals
         .push_update(&core.applier, update);
     None

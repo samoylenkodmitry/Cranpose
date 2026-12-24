@@ -9,9 +9,10 @@ use cranpose_ui::{
 use super::{
     alert_dialog::{
         AlertAction, LiquidAlertRole, LiquidAlertScope, StackedActions, collect_actions,
-        text_styles,
+        take_input, text_styles,
     },
-    popover::{CardMotion, PopoverAnchor, PopoverCard, rememberCardMotion},
+    card_motion::CardMotion,
+    popover::{PopoverAnchor, PopoverCard, rememberPopoverMotion},
 };
 
 // The iOS 27 confirmation dialog on iPhone, measured on the simulator at 3x:
@@ -46,16 +47,12 @@ pub fn LiquidConfirmationDialog<A>(
     A: FnMut() + 'static,
 {
     let anchor = PopoverAnchor(modifier, anchor_content);
-    if let Some(motion) = rememberCardMotion(presented) {
-        let mut actions = collect_actions(actions);
-        let mut on_dismiss: Rc<dyn Fn()> = Rc::new(on_dismiss_request);
-        if motion.closing {
-            // The choice is made. A second tap while the card shrinks runs nothing.
-            on_dismiss = Rc::new(|| {});
-            for action in &mut actions {
-                action.on_click = Rc::clone(&on_dismiss);
-            }
-        }
+    if let Some(motion) = rememberPopoverMotion(presented) {
+        let (actions, on_dismiss) = take_input(
+            motion,
+            collect_actions(actions),
+            Rc::new(on_dismiss_request),
+        );
         ConfirmationCard(
             (anchor, motion),
             on_dismiss,

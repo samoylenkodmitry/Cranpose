@@ -1,3 +1,4 @@
+mod alignment_line_reads;
 mod apparent_size;
 mod borrowed_tree;
 mod bottom_up;
@@ -37,12 +38,11 @@ mod unplaced_nodes;
 
 use std::{cell::RefCell, mem::size_of, rc::Rc};
 
+use alignment_line_reads::ReadPass;
 pub(crate) use apparent_size::AnsweredSizes;
 pub(crate) use borrowed_tree::BorrowedTree;
 use cache_query::CacheQuery;
-use cranpose_core::{
-    Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId, RuntimeHandle,
-};
+use cranpose_core::{Applier, ApplierHandle, MemoryApplier, Node, NodeError, NodeId};
 use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsReach,
     SemanticsWidgetRole,
@@ -52,11 +52,11 @@ pub(crate) use frame_layout_arena::FrameLayoutArena;
 use frame_layout_arena::VecPools;
 use keep_measurement::KeptNode;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
-use layout_child_measure_state::{ChildPass, DeferredParentDataDrop};
+use layout_child_measure_state::{ChildPass, DeferredParentDataDrop, ReboundChildren};
 use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use layout_tree_build::build_layout_tree;
-use live_layout_node::{LiveLayoutNode, live_layout_node};
+use live_layout_node::{LiveLayoutNode, live_layout_node_cold as live_layout_node};
 pub(crate) use measured_node::{MeasuredNode, OwnSize};
 use placed_children::{PlacedChildren, with_own_size};
 pub use semantics_tree::{
@@ -728,6 +728,7 @@ fn process_pending_layout_repasses(
 /// gives back when dropped.
 struct LayoutBuilder<'a> {
     state: Rc<LayoutBuilderState>,
+    _reads: ReadPass,
     context: &'a AppContext,
 }
 
@@ -737,12 +738,14 @@ impl<'a> LayoutBuilder<'a> {
         epoch: u32,
         context: &'a Rc<AppContext>,
     ) -> Self {
+        let state = Rc::new(LayoutBuilderState::new_with_epoch(
+            applier,
+            epoch,
+            Rc::clone(context),
+        ));
         Self {
-            state: Rc::new(LayoutBuilderState::new_with_epoch(
-                applier,
-                epoch,
-                Rc::clone(context),
-            )),
+            _reads: ReadPass::enter(&state),
+            state,
             context,
         }
     }
@@ -756,6 +759,7 @@ impl Drop for LayoutBuilder<'_> {
         let Ok(mut frame_arena) = self.state.frame_arena.try_borrow_mut() else {
             return;
         };
+        frame_arena.open_chains.close();
         self.context
             .replace_layout_frame_arena(std::mem::take(&mut *frame_arena));
     }
@@ -763,7 +767,6 @@ impl Drop for LayoutBuilder<'_> {
 
 pub(crate) struct LayoutBuilderState {
     applier: ApplierHandle<MemoryApplier>,
-    runtime_handle: RefCell<Option<RuntimeHandle>>,
     cache_epoch: u32,
     cache_floor: u32,
     child_error: layout_runtime_state::ChildErrorSlot,
@@ -775,18 +778,18 @@ pub(crate) struct LayoutBuilderState {
     measure_telemetry: Option<NodeMeasureTelemetry>,
 }
 
-enum LayoutNodeVisit<'a> {
+enum LayoutNodeVisit {
     Cached(MeasuredNode),
     /// Only nodes below this one changed: its measurement holds unless a
     /// changed child measures differently.
     Keep(KeptNode),
-    Measure(LayoutNodeMeasure<'a>),
+    Measure(LayoutNodeMeasure),
 }
 
-struct LayoutNodeMeasure<'a> {
+struct LayoutNodeMeasure {
     parts: Rc<LayoutParts>,
     chain: ModifierChainInputs,
-    pools: Option<VecPools<'a>>,
+    children: ReboundChildren,
 }
 
 #[expect(
@@ -799,11 +802,8 @@ impl LayoutBuilderState {
         epoch: u32,
         context: Rc<AppContext>,
     ) -> Self {
-        let runtime_handle = applier.borrow().runtime_handle();
-
         Self {
             applier,
-            runtime_handle: RefCell::new(runtime_handle),
             cache_epoch: epoch,
             cache_floor: context.layout_cache_floor(),
             child_error: layout_runtime_state::ChildErrorSlot::default(),
@@ -987,8 +987,8 @@ impl LayoutBuilderState {
         self.mark_invalidations(node_id, invalidations);
 
         let placed_roots = node_handle.take_placed_roots();
-        let alignment_lines = self.place_subcompose_children(
-            (node_id, content_offset, inner_constraints),
+        self.place_subcompose_children(
+            (node_id, inner_constraints),
             &placements,
             &placed_roots,
             composed.then_some(&*measured_children),
@@ -999,14 +999,13 @@ impl LayoutBuilderState {
         let mut measured = MeasuredNode {
             size,
             offset,
-            alignment_lines: alignment_lines
-                .translated(offset.y)
-                .with_overrides(explicit_lines),
+            alignment_lines: explicit_lines,
             own_size: OwnSize::AsSeen,
         };
         if let Some(centered) = self.center_node(node_id, size, constraints, density) {
             measured = measured.centered(centered);
         }
+        self.complete_lines(node_id, &parts, &mut measured);
         cache.store_measurement(constraints, measured, prev_size);
         Ok(measured)
     }
@@ -1023,45 +1022,47 @@ impl LayoutBuilderState {
         let Ok(mut applier) = self.applier.try_borrow() else {
             return Ok(None);
         };
-        let mut pools = VecPools::acquire(&self.frame_arena);
-        let bound = applier.with_node::<LayoutNode, _>(node_id, |node| {
+        let visited = applier.with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
-            let chain = parts.runtime_state().borrow_mut().bind_node(node);
-            node.children.extend_packed_into(&mut pools.child_ids);
-            (parts, chain)
+            let mut runtime_state = parts.runtime_state().borrow_mut();
+            let chain = runtime_state.bind_node(node);
+            let children =
+                runtime_state.rebind_children(&node.children, (ChildPass::Intrinsics, self));
+            drop(runtime_state);
+            (parts, chain, children)
         });
-        let (parts, chain) = match bound {
+        let (parts, chain, children) = match visited {
             Ok(bound) => bound,
             Err(NodeError::TypeMismatch { .. } | NodeError::Missing { .. }) => return Ok(None),
             Err(err) => return Err(err),
         };
         let _child_errors = self.child_error.enter();
         let mut dropped_parent_data = DeferredParentDataDrop::default();
-        self.bind_layout_children(
-            &applier,
-            (node_id, &parts),
-            &pools.child_ids,
-            ChildPass::Intrinsics,
-            &mut dropped_parent_data,
-        );
+        if let ReboundChildren::First(bound) = children {
+            self.bind_changed_children(
+                &applier,
+                (node_id, &parts),
+                bound,
+                ChildPass::Intrinsics,
+                &mut dropped_parent_data,
+            );
+        }
         drop(applier);
         dropped_parent_data.finish();
 
         let runtime_state = parts.runtime_state().borrow();
         let child_states = runtime_state.child_states();
-        let child_list = layout_child_measurable::ChildMeasurableList::new(&child_states, self);
+        let child_list = layout_child_measurable::ChildMeasurableList::new(child_states, self);
         let children = child_list.measurables(&chain);
         let value = if chain.uses_chain {
+            let mut pools = VecPools::acquire(&self.frame_arena);
             let scope = crate::density::DensityMeasureScope::new(chain.density);
-            let frame = CoordinatorFrame::new(
-                runtime_state.measure_policy(),
-                &scope,
-                children,
-                &child_states,
-                &mut pools.placements,
-                &mut pools.placement_indices,
-            );
-            runtime_state.coordinator_chain.intrinsic(&frame, kind)
+            let frame =
+                CoordinatorFrame::new(self, runtime_state.measure_policy(), &scope, children);
+            let (value, _) = self.with_open_chain(node_id, &mut pools.placements, || {
+                runtime_state.coordinator_chain.intrinsic(&frame, kind)
+            });
+            value
         } else {
             policy_intrinsic(runtime_state.measure_policy(), children, kind)
         };
@@ -1076,7 +1077,7 @@ impl LayoutBuilderState {
         node: &mut LayoutNode,
         constraints: Constraints,
         query: CacheQuery,
-    ) -> LayoutNodeVisit<'_> {
+    ) -> LayoutNodeVisit {
         let parts = node.layout_parts();
         if parts.cache().is_plain_empty() {
             parts.cache().set_epoch(self.cache_epoch);
@@ -1100,23 +1101,16 @@ impl LayoutBuilderState {
             parts.cache().clear_measurement();
         }
         let parts = Rc::clone(node.layout_parts());
-        let (chain, is_empty_leaf) = {
+        let (chain, children) = {
             let mut runtime_state = parts.runtime_state().borrow_mut();
             let chain = runtime_state.bind_node(node);
-            (
-                chain,
-                node.children.is_empty() && runtime_state.child_states().is_empty(),
-            )
+            let pass = (ChildPass::Measure, self);
+            (chain, runtime_state.rebind_children(&node.children, pass))
         };
-        let pools = (!is_empty_leaf).then(|| {
-            let mut pools = VecPools::acquire(&self.frame_arena);
-            node.children.extend_packed_into(&mut pools.child_ids);
-            pools
-        });
         LayoutNodeVisit::Measure(LayoutNodeMeasure {
             parts,
             chain,
-            pools,
+            children,
         })
     }
 }

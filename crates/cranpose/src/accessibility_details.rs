@@ -28,6 +28,8 @@ pub(crate) struct AccessibilityDetails {
     pub(crate) horizontal_scroll: Option<ScrollAxisRange>,
     /// Whether a screen reader may ask this list for the row at an index.
     pub(crate) scroll_to_index: bool,
+    // How many rows that index counts, when the list said so.
+    pub(crate) index_count: Option<usize>,
     pub(crate) collection: Option<CollectionInfo>,
     pub(crate) pane_title: Option<String>,
     pub(crate) error: Option<String>,
@@ -90,6 +92,7 @@ impl AccessibilityDetails {
         vertical_scroll: None,
         horizontal_scroll: None,
         scroll_to_index: false,
+        index_count: None,
         collection: None,
         pane_title: None,
         error: None,
@@ -102,6 +105,26 @@ impl AccessibilityDetails {
         multiline: false,
         test_tag: None,
     };
+
+    // How many rows a list holds, for a platform that has to name the last
+    // one. A list that runs down the screen holds its rows in one column, and
+    // one that runs across holds them in one row.
+    #[cfg(any(
+        test,
+        all(feature = "desktop-shell", feature = "renderer-wgpu"),
+        all(feature = "ios", feature = "renderer-wgpu", target_os = "ios"),
+        cranpose_web_runtime
+    ))]
+    pub(crate) fn row_count(&self) -> usize {
+        if !self.scroll_to_index {
+            return 0;
+        }
+        let counted = || {
+            let collection = self.collection?;
+            collection.rows.max(collection.columns)
+        };
+        self.index_count.or_else(counted).unwrap_or(0)
+    }
 }
 
 impl Default for AccessibilityDetails {
@@ -149,6 +172,10 @@ pub(super) fn fill_node_details(
         vertical_scroll: details.vertical_scroll,
         horizontal_scroll: details.horizontal_scroll,
         scroll_to_index: details.scroll_to_index.is_some(),
+        index_count: details
+            .scroll_to_index
+            .as_ref()
+            .and_then(cranpose_ui::SemanticsScrollToIndex::count),
         collection: details.collection,
         pane_title: reuse_text(held.pane_title.take(), details.pane_title.as_deref()),
         error: reuse_text(held.error.take(), details.error.as_deref()),

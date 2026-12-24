@@ -1,11 +1,12 @@
 // Leaf nodes that draw in their parent's layer: which nodes lower so, how
 // they lower, and how a scene update brings one to its node's state.
 
-use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
+use cranpose_core::{MemoryApplier, NodeId, RecordId};
 use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size};
 
 use super::{
     AbsOrigin, DrawTarget, Level, LowerContext, SnapshotNodeData, assign_layer,
+    dirty_nodes::DirtyNodes,
     draw_recording::OwnDraws,
     lend_placed_node_data, modifier_slices_have_origin_sinks,
     node_layer::NodeContent,
@@ -206,7 +207,7 @@ pub(super) fn update_dirty_inline(
     (record, node_id, kind): (RecordId, NodeId, NodeUpdate),
     context: LowerContext,
     window: impl FnOnce(&SceneStore) -> AbsOrigin,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
 ) -> Option<bool> {
     let inline = read_placed_node_data(applier, node_id, Level::Child, |data| {
         if !lowers_inline(&data) {

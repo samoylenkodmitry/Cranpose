@@ -1,3 +1,6 @@
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::idle_pool::RecentPeak;
+
 const STAGING_CHUNK_BYTES: u64 = 256 * 1024;
 const SHRINK_FACTOR: u64 = 4;
 const BURST_WINDOW_FRAMES: u32 = 30;
@@ -20,10 +23,12 @@ pub(crate) struct BufferUploads {
 #[derive(Default)]
 pub(crate) struct QueuedWrites {
     batched: bool,
-    bytes: Vec<u8>,
+    // The frame's bytes: the blocks that are full, then the one that takes more.
+    full: Vec<Vec<u8>>,
+    open: Vec<u8>,
     copies: Vec<QueuedCopy>,
     buffer: Option<wgpu::Buffer>,
-    retained_workload: u64,
+    recent: RecentPeak,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -36,12 +41,45 @@ struct QueuedCopy {
 
 #[cfg(any(target_arch = "wasm32", test))]
 impl QueuedWrites {
+    fn staged(&self) -> u64 {
+        self.full
+            .iter()
+            .chain([&self.open])
+            .map(|block| block.len() as u64)
+            .sum()
+    }
+
+    // A frame opens its block with room for what recent frames staged and a
+    // quarter more. One that outgrows it opens another as large as all it staged
+    // so far: a block that grew would copy what it holds, and a screen's first
+    // frame stages megabytes.
+    #[cold]
+    #[inline(never)]
+    fn open_block(&mut self, len: usize) {
+        let recent = self.recent.value();
+        let room = self.staged().max(len as u64).max(recent + recent / 4);
+        let room = usize::try_from(align_up(room, STAGING_CHUNK_BYTES)).unwrap_or(len);
+        let filled = std::mem::replace(&mut self.open, Vec::with_capacity(room));
+        if !filled.is_empty() {
+            self.full.push(filled);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.full.clear();
+        self.open.clear();
+        self.copies.clear();
+    }
+
     pub(crate) fn stage(&mut self, destination: &wgpu::Buffer, offset: u64, bytes: &[u8]) -> u64 {
         if bytes.is_empty() {
             return 0;
         }
-        let at = self.bytes.len() as u64;
-        self.bytes.extend_from_slice(bytes);
+        let at = self.staged();
+        if self.open.capacity() - self.open.len() < bytes.len() {
+            self.open_block(bytes.len());
+        }
+        self.open.extend_from_slice(bytes);
         match self.copies.last_mut() {
             Some(last)
                 if last.destination == *destination
@@ -69,24 +107,31 @@ impl QueuedWrites {
         if self.copies.is_empty() {
             return;
         }
-        let len = self.bytes.len() as u64;
-        let fits = self.buffer.as_ref().is_some_and(|buffer| {
-            buffer.size() >= len && len.saturating_mul(SHRINK_FACTOR) >= self.retained_workload
-        });
+        let len = self.staged();
+        self.recent.reach(len);
+        self.recent.end_frame();
+        let recent = align_up(self.recent.value(), STAGING_CHUNK_BYTES);
+        let most = recent * 2;
+        let fits = self
+            .buffer
+            .as_ref()
+            .is_some_and(|buffer| (len..=most).contains(&buffer.size()));
         if !fits {
-            self.retained_workload = len;
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Frame Queued Writes"),
-                size: align_up(len, STAGING_CHUNK_BYTES),
+                size: recent,
                 usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
         }
-        self.retained_workload = self.retained_workload.max(len);
         let Some(buffer) = self.buffer.as_ref() else {
             return;
         };
-        queue.write_buffer(buffer, 0, &self.bytes);
+        let mut at = 0;
+        for block in self.full.iter().chain([&self.open]) {
+            queue.write_buffer(buffer, at, block);
+            at += block.len() as u64;
+        }
         for copy in self.copies.drain(..) {
             encoder.copy_buffer_to_buffer(
                 buffer,
@@ -96,7 +141,10 @@ impl QueuedWrites {
                 copy.len,
             );
         }
-        self.bytes.clear();
+        if !self.full.is_empty() || self.open.capacity() as u64 > most {
+            self.open = Vec::new();
+        }
+        self.clear();
     }
 }
 
@@ -209,10 +257,7 @@ impl BufferUploads {
     pub(crate) fn reset(&mut self) {
         self.before_passes = None;
         #[cfg(any(target_arch = "wasm32", test))]
-        {
-            self.queued.bytes.clear();
-            self.queued.copies.clear();
-        }
+        self.queued.clear();
         self.finish();
         self.recall();
         self.window_peak = self.window_peak.max(self.frame_bytes);

@@ -52,6 +52,26 @@ console.log('PERF first_frame');
 </script></body></html>"""
 
 
+# The same page in a browser that gives it no frame while the file `held` says
+# yes: a GPU process that stands still would stop the page's timers too, on a
+# busy host. The script comes before the harness's one, which is first in the
+# head.
+HELD_LOOP_PAGE = LOOP_PAGE.replace('<html>', """<html><script>
+(function () {
+  var own = window.requestAnimationFrame, held = false, waiting = [];
+  window.requestAnimationFrame = function (callback) {
+    return held ? waiting.push(callback) : own.call(window, callback);
+  };
+  setInterval(function () {
+    fetch('held', {cache: 'no-store'}).then(function (file) { return file.text(); }).then(function (text) {
+      held = text === 'yes';
+      if (!held) waiting.splice(0).forEach(function (callback) { own.call(window, callback); });
+    });
+  }, 100);
+})();
+</script>""")
+
+
 # Detached probe canvas deliberately loses its context while the connected
 # presenting canvas stays alive.
 PROBE_ONLY_PAGE = """<!doctype html>
@@ -102,11 +122,14 @@ ready.then(function () {
 </script></body></html>"""
 # Each case's near miss shows nothing of the app, so its picture is the first.
 PICTURE_CASES = {
-    'a WebGL draw to the canvas, after a clear': """
+    'a WebGL draw to the canvas, after a clear and a draw that a clear covers': """
       var gl = canvas.getContext('webgl');
       program(gl);
       gl.drawArrays(gl.POINTS, 0, 1);  // A placeholder, before the line.
-      almost = function () { gl.clear(gl.COLOR_BUFFER_BIT); };
+      almost = function () {
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        setTimeout(function () { picture(); gl.clear(gl.COLOR_BUFFER_BIT); }, 50);
+      };
       picture = function () { gl.drawArrays(gl.POINTS, 0, 1); };""",
     'a WebGL draw to the whole canvas, after one to a canvas smaller than its box': """
       canvas.style.width = canvas.style.height = '100px';
@@ -114,23 +137,27 @@ PICTURE_CASES = {
       program(gl);
       almost = function () { gl.drawArrays(gl.POINTS, 0, 1); };
       picture = function () { canvas.width = canvas.height = 100; almost(); };""",
-    'a WebGL2 copy to the canvas, after a draw to a target of its own': """
+    'a WebGL2 copy to the canvas, after a draw to a target of its own and a copy of the cleared target': """
       var gl = canvas.getContext('webgl2');
       program(gl);
       var aside = gl.createFramebuffer(), color = gl.createRenderbuffer();
       gl.bindRenderbuffer(gl.RENDERBUFFER, color);
       gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 64, 64);
-      almost = function () {
+      var draw = function () {
         gl.bindFramebuffer(gl.FRAMEBUFFER, aside);
         gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
         gl.drawArrays(gl.POINTS, 0, 1);
       };
-      picture = function () {
-        almost();
+      var copy = function () {
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
         gl.blitFramebuffer(0, 0, 64, 64, 0, 0, 64, 64, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-      };""",
-    'a WebGPU draw to the canvas, after a clear of it and a draw to a target of its own': """
+      };
+      almost = function () {
+        draw();
+        setTimeout(function () { draw(); gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 1]); copy(); }, 50);
+      };
+      picture = function () { draw(); copy(); };""",
+    'a WebGPU draw to the canvas, after a clear, a draw to another target and a draw that a submit clears': """
       var context = canvas.getContext('webgpu'), device, pipeline;
       var pass = function (texture, draws) {
         var encoder = device.createCommandEncoder();
@@ -156,6 +183,11 @@ PICTURE_CASES = {
         setTimeout(function () {
           pass(device.createTexture({size: [64, 64], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT}), true);
         }, 50);
+        setTimeout(function () {
+          var texture = context.getCurrentTexture();
+          pass(texture, true);
+          pass(texture, false);
+        }, 100);
       };
       picture = function () { pass(context.getCurrentTexture(), true); };""",
     'a WebGL draw in a frame after the resize that logs the line, as egui draws': """
@@ -293,7 +325,9 @@ class PageRecordInChromeTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         (Path(folder.name) / 'app').mkdir()
-        (Path(folder.name) / 'app' / 'index.html').write_text(LOOP_PAGE)
+        (Path(folder.name) / 'app' / 'index.html').write_text(HELD_LOOP_PAGE)
+        held = Path(folder.name) / 'app' / 'held'
+        held.write_text('no')
         server = BrowserServer(Path(folder.name))
         self.addCleanup(server.server.server_close)
         self.addCleanup(server.server.shutdown)
@@ -302,23 +336,28 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.addCleanup(stop_chrome, browser, pipe)
         beat = lambda: server.wait_for('PERF page beat', 30, server.mark())  # noqa: E731
         record = lambda: server.page_record(since, started, time.monotonic())  # noqa: E731
+
+        # The page's beats measure each wait, as they come late on a busy host.
+        def until(what, holds):
+            for _ in range(30):
+                if holds(found := record()):
+                    return
+                beat()
+            self.fail(f'{what}: {found}')
+
         beat()
-        [gpu] = processes(browser, 'gpu-process')
-        self.addCleanup(os.kill, gpu, signal.SIGCONT)
-        # The GPU is busy for 3 s: no frame comes, and the page's timers run.
-        os.kill(gpu, signal.SIGSTOP)
-        time.sleep(3.0)
+        # No frame comes, and the page's timers run.
+        held.write_text('yes')
+        until('the page waits for a frame', lambda found: found['waits_for_frame_since_s'] is not None
+              and found['last_beat_s'] - found['waits_for_frame_since_s'] > 1.0)
         before = record()['frame_requests']
-        self.assertGreater(record()['last_beat_s'] - record()['waits_for_frame_since_s'], 1.0)
-        os.kill(gpu, signal.SIGCONT)
-        beat()
-        beat()
-        self.assertGreater(record()['frame_requests'], before + 5, 'the frames came back')
+        held.write_text('no')
+        until('the frames come back', lambda found: found['frame_requests'] > before + 5)
         self.assertEqual((record()['stalled'], record()['hidden']), (False, False))
         # Now they stay away until the leg's end.
-        os.kill(gpu, signal.SIGSTOP)
-        time.sleep(4.0)
-        self.assertEqual((record()['stalled'], record()['hidden']), (True, False), record())
+        held.write_text('yes')
+        until('the page is stalled', lambda found: found['stalled'])
+        self.assertFalse(record()['hidden'], record())
 
     def test_the_first_frame_is_the_first_picture_from_the_line_on(self):
         for case, script in PICTURE_CASES.items():

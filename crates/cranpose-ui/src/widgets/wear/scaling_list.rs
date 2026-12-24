@@ -96,8 +96,8 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{MutableState, NodeId, remember};
-use cranpose_foundation::{LayoutReaders, lazy::LazyItems};
+use cranpose_core::{NodeId, remember};
+use cranpose_foundation::lazy::LazyItems;
 use cranpose_ui_graphics::{CompositingStrategy, Point, Rect, Size};
 use cranpose_ui_layout::{
     Constraints, Measurables, MeasurePolicy, MeasureResult, MeasureScope, Placement, round_to_px,
@@ -113,6 +113,7 @@ use indicator::IndicatorState;
 use input::wear_scaling_list_input;
 use item_heights::ItemHeights;
 use placed_rows::PlacedRows;
+use state::WearScalingListInner;
 pub use state::{WearScalingListState, WearScalingListSummary, rememberWearScalingListState};
 #[cfg(test)]
 use state::{re_anchor, signed_span};
@@ -625,30 +626,18 @@ pub fn WearScalingLazyColumnNode(
         changed
     };
 
-    let policy: Rc<SubcomposeMeasurePolicy> = remember({
-        let inner = state.inner();
-        let layout = Rc::clone(&inner.layout);
-        let items = Rc::clone(&inner.items);
-        let heights = Rc::clone(&inner.heights);
-        let indicator = Rc::clone(&inner.indicator);
+    let policy: Rc<SubcomposeMeasurePolicy> = remember(move || {
         let outputs = WearScalingMeasureOutputs {
             transforms,
-            layout,
-            items,
-            heights,
-            indicator,
-            summary: inner.summary,
-            readers: Rc::clone(&inner.readers),
+            list: state.inner(),
             window: Cell::default(),
         };
-        move || {
-            let policy: Rc<SubcomposeMeasurePolicy> = Rc::new(
-                move |scope: &mut SubcomposeMeasureScopeImpl<'_>, constraints: Constraints| {
-                    measure_wear_scaling_list(scope, constraints, &inputs.borrow(), &outputs)
-                },
-            );
-            policy
-        }
+        let policy: Rc<SubcomposeMeasurePolicy> = Rc::new(
+            move |scope: &mut SubcomposeMeasureScopeImpl<'_>, constraints: Constraints| {
+                measure_wear_scaling_list(scope, constraints, &inputs.borrow(), &outputs)
+            },
+        );
+        policy
     })
     .with(|policy| Rc::clone(policy));
 
@@ -686,12 +675,7 @@ pub fn WearScalingLazyColumnNode(
 
 struct WearScalingMeasureOutputs {
     transforms: Rc<RefCell<Vec<WearItemTransform>>>,
-    layout: Rc<RefCell<WearScalingLayoutInfo>>,
-    items: Rc<RefCell<Vec<WearScalingItemInfo>>>,
-    heights: Rc<RefCell<ItemHeights>>,
-    indicator: Rc<RefCell<IndicatorState>>,
-    summary: MutableState<WearScalingListSummary>,
-    readers: Rc<LayoutReaders>,
+    list: Rc<WearScalingListInner>,
     // The rows of the last measure, kept for the next one.
     window: Cell<Window>,
 }
@@ -700,7 +684,8 @@ impl WearScalingMeasureOutputs {
     // `rows_changed` says whether a placed row differs from the one that the
     // last measure left in its place.
     fn publish(&self, info: WearScalingLayoutInfo, rows_changed: bool) {
-        let before = self.layout.replace(info);
+        let list = &self.list;
+        let before = list.layout.replace(info);
         let travel = info.travel();
         let scrolled = info.scrolled();
         let summary = WearScalingListSummary {
@@ -709,19 +694,26 @@ impl WearScalingMeasureOutputs {
             can_scroll_forward: travel - scrolled > SCROLL_EPSILON,
             can_scroll_backward: scrolled > SCROLL_EPSILON,
         };
-        if self.summary.get_non_reactive() != summary {
-            self.summary.set(summary);
+        if list.summary.get_non_reactive() != summary {
+            list.summary.set(summary);
         }
         if (rows_changed || before != info)
-            && let Some(change) = self.readers.take_change()
+            && let Some(change) = list.readers.take_change()
         {
             change.set(());
         }
     }
 
+    // The density of a measure, which the list's short scrolls go by.
+    fn density_of(&self, scope: &SubcomposeMeasureScopeImpl<'_>) -> f32 {
+        let density = scope.density();
+        self.list.held_scroll.set_density(density);
+        density
+    }
+
     fn publish_empty(&self, viewport: f32) {
-        self.items.borrow_mut().clear();
-        self.indicator.borrow_mut().clear();
+        self.list.items.borrow_mut().clear();
+        self.list.indicator.borrow_mut().clear();
         let info = WearScalingLayoutInfo {
             viewport,
             ..WearScalingLayoutInfo::default()
@@ -741,16 +733,16 @@ fn measure_wear_scaling_list(
     inputs: &WearScalingListInputs,
     outputs: &WearScalingMeasureOutputs,
 ) -> MeasureResult {
-    let WearScalingMeasureOutputs {
-        transforms,
+    let transforms = &outputs.transforms;
+    let WearScalingListInner {
         items,
         heights,
         indicator,
         ..
-    } = outputs;
+    } = &*outputs.list;
     let spec = inputs.spec;
     let top_aligned = spec.auto_centering.is_none();
-    let scale = scope.density();
+    let scale = outputs.density_of(scope);
     let density = Density::new(scale, 1.0);
     let width = if constraints.max_width.is_finite() {
         constraints.max_width

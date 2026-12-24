@@ -11,6 +11,7 @@ use super::{text_style, Palette, PerfProtocol, PerfRun, DATA_TREE_URL, SOURCE_UR
 const VALIDATED_UPDATE_READER: u32 = 2;
 const PRESENTED_FIRST_FRAME_READER: u32 = 2;
 const PICTURED_PAGE_READER: u32 = 3;
+const SHOWN_PAGE_READER: u32 = 4;
 // `PRESENT_CLOCK_VERSION` of the benchmark's `measure.py`.
 const EXACT_PRESENT_CLOCK: u32 = 2;
 
@@ -85,10 +86,16 @@ fn linux_first_frame(run: &PerfRun) -> &'static str {
 
 // The harness reads every page the same way, on each machine.
 fn page_first_frame(run: &PerfRun) -> &'static str {
-    if run.protocol.first_frame_reader.unwrap_or(1) >= PICTURED_PAGE_READER {
+    let reader = run.protocol.first_frame_reader.unwrap_or(1);
+    if reader >= SHOWN_PAGE_READER {
         "First frame of a page: the first present with a picture of the app, which is its first \
          draw to a GPU canvas or, on a page of elements, its first paint after the app logged its \
          first frame. Loading texts, clears and blank frames do not count."
+    } else if reader >= PICTURED_PAGE_READER {
+        "First frame of a page: Cranpose's is read too early in this run (before \
+         protocol.first_frame_reader 4). A frame that Cranpose cleared again, because a shader \
+         was not ready, counted as its first picture. Do not compare it with a newer run. The \
+         first frames of the other apps are right."
     } else {
         "First frame of a page: read too early in this run (before protocol.first_frame_reader 3). \
          A blank frame after the app logged its first frame could count, on a phone up to 1.2 s \

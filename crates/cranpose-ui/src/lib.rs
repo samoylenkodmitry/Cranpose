@@ -53,6 +53,7 @@ mod draw;
 mod draw_block;
 mod environment_locals;
 mod eye;
+mod finger_taps;
 pub mod fling_animation;
 mod focus_dispatch;
 /// Moving focus between focus targets, as `LocalFocusManager` does in Compose.
@@ -63,6 +64,7 @@ pub mod focus_order;
 mod focus_within;
 pub mod font_scale;
 mod gesture_velocity;
+mod held_scroll;
 mod indication;
 mod interaction;
 mod key_event;
@@ -275,9 +277,9 @@ pub use primitives::{
     BasicTextFieldDecorationScope, BasicTextFieldOptions, BasicTextFieldWithOptions,
     BasicTextWithOptions, BitmapPainter, BitmapRegionPainter, Box, BoxScope, BoxSpec,
     BoxWithConstraints, BoxWithConstraintsScope, BoxWithConstraintsScopeImpl, Button, ButtonSpec,
-    Canvas, Column, ColumnSpec, ContentScale, ContentSeek, ContentTransform, Crossfade,
-    DEFAULT_ALPHA, EnterTransition, ExitTransition, ForEach, HorizontalPager, Image, Layout,
-    LayoutNode, PageSize, PagerFling, PagerSpec, PagerState, Painter, Row, RowSpec,
+    Canvas, CaretHandle, Column, ColumnSpec, ContentScale, ContentSeek, ContentTransform,
+    Crossfade, DEFAULT_ALPHA, EnterTransition, ExitTransition, ForEach, HorizontalPager, Image,
+    Layout, LayoutNode, PageSize, PagerFling, PagerSpec, PagerState, Painter, Row, RowSpec,
     SecureTextFieldOptions, SeekableAnimatedContent, SeekableCrossfade, SharedBounds,
     SharedElement, SharedTransitionLayout, SizeTransform, SlideDirection, SnapPosition, Spacer,
     SubcomposeLayout, SvgPainter, SvgPainterError, Text, TextObfuscationMode, TextWithOptions,
@@ -342,6 +344,7 @@ pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors
 pub use unhandled_keys::{UnhandledKeyEvents, dispatch_unhandled_key_event};
 pub use widgets::{
     clickable_text::ClickableText,
+    inline_text_content::{BasicTextWithInlineContent, InlineTextContent},
     lazy_list::{
         GridCells, LazyColumn, LazyColumnSpec, LazyGridState, LazyHorizontalGrid,
         LazyHorizontalGridSpec, LazyHorizontalStaggeredGrid, LazyHorizontalStaggeredGridSpec,

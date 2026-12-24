@@ -24,6 +24,7 @@ mod movable_lifetime;
 mod nested_context;
 mod node_marks;
 mod node_sources;
+mod ordered_nodes;
 #[path = "support/ordered_parent.rs"]
 mod ordered_parent;
 mod parked_gap_cursor;
@@ -45,6 +46,7 @@ mod snapshot_runtime_thread_isolation;
 mod stage_times;
 mod state_hooks;
 mod static_locals;
+mod subcomposition_commands;
 mod subtree_inserts;
 mod task_wakes;
 #[path = "support/tracked_parent.rs"]

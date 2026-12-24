@@ -96,6 +96,12 @@ impl SurfacePlacement {
             to_device: Some(to_device),
         })
     }
+
+    /// Maps the surface's pixels to the pixels it lands in.
+    pub(crate) fn to_outer(&self) -> ProjectiveTransform {
+        self.to_device
+            .unwrap_or_else(|| ProjectiveTransform::translation(self.rect.x, self.rect.y))
+    }
 }
 
 fn surface_extent(pixels: f32) -> Option<u32> {

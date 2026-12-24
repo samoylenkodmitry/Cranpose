@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::{Rect, Size};
-use cranpose_ui_layout::{Constraints, ConstraintsHold, Placement};
+use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold, Placement};
 
 use super::{LayoutCells, NodeCache};
 use crate::{
@@ -85,11 +85,10 @@ impl LayoutParts {
         parts: &Rc<Self>,
         policy: StoredMeasurePolicy,
     ) -> Result<(), StoredMeasurePolicy> {
-        let mut runtime_state = parts.runtime_state.borrow_mut();
-        if Rc::weak_count(parts) != runtime_state.own_parts_handles() {
+        if Rc::weak_count(parts) != 0 {
             return Err(policy);
         }
-        runtime_state.refill(policy)?;
+        parts.runtime_state.borrow_mut().refill(policy);
         parts.cache.start_over();
         parts.layout_state.start_over();
         Ok(())
@@ -112,6 +111,10 @@ impl LayoutParts {
     #[inline]
     pub(crate) fn held_measurement(&self) -> Option<MeasuredNode> {
         self.cache.held_measurement(self.layout_state.size())
+    }
+
+    pub(crate) fn hold_all_lines(&self, lines: AlignmentLines) {
+        self.cache.hold_all_lines(lines, self.layout_state.size());
     }
 
     #[inline]

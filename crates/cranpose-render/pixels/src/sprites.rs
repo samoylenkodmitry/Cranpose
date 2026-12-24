@@ -45,8 +45,8 @@ pub mod field {
     /// The quad: x, y, width, height.
     pub const FRAME: usize = 0;
     /// What the quad holds ([`super::SpriteKind`]), the texture it shows
-    /// (0 for none), how it blends (0 source over, 1 destination out) and its
-    /// brush (0 solid, 1 linear, 2 radial, 3 sweep).
+    /// (0 for none), how it blends (0 source over, 1 destination out, 2 plus)
+    /// and its brush (0 solid, 1 linear, 2 radial, 3 sweep).
     pub const KIND: usize = 4;
     /// The geometry, by kind. A texture: the rect the whole texture covers.
     /// A fill or a stroke: the rect. An arc: centre x and y, inner and outer
@@ -345,6 +345,7 @@ fn tile_code(tile_mode: TileMode) -> f32 {
 fn shape_sprite(draw: &DrawShape, screen: ClipBounds) -> Option<[f32; SPRITE_FLOATS]> {
     let blend = match draw.blend_mode {
         BlendMode::DstOut => 1.0,
+        BlendMode::Plus => 2.0,
         _ => 0.0,
     };
     let placed = place_shape(draw)?;
@@ -701,6 +702,7 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
                         umbra_inset,
                         distance_correction,
                         hole,
+                        turn,
                     },
                 ramp,
                 part,
@@ -714,7 +716,10 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
     hasher.write_u8(b's');
     hash_rect(hasher, *bounds);
     hash_floats(hasher, radii);
-    hash_floats(hasher, &[*umbra_inset, *distance_correction]);
+    hash_floats(
+        hasher,
+        &[*umbra_inset, *distance_correction, turn.cos, turn.sin],
+    );
     match hole {
         Some(ShadowHole { inset, radius }) => {
             hasher.write_u8(1);

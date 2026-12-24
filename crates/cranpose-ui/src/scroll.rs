@@ -23,6 +23,8 @@ use cranpose_foundation::{
 use cranpose_ui_graphics::Size;
 use cranpose_ui_layout::{Axis, LayoutModifierMeasureResult};
 
+use crate::held_scroll::{HeldScroll, ScrollGoal};
+
 mod overscroll;
 pub(crate) use overscroll::OverscrollEffect;
 
@@ -96,6 +98,7 @@ pub(crate) struct ScrollStateInner {
     // Whether a drag, a fling or a settle of the scroll modifier moves the
     // content. An animation that the app started counts as a running scroll.
     gesture_scrolling: Cell<bool>,
+    held_scroll: HeldScroll,
 }
 
 /// A scroll position and the extents it is measured against, read together.
@@ -170,6 +173,7 @@ impl ScrollState {
                     settle_policy: RefCell::new(None),
                     running_scroll: RefCell::new(RunningScroll::default()),
                     gesture_scrolling: Cell::new(false),
+                    held_scroll: HeldScroll::default(),
                 },
                 runtime,
             ),
@@ -276,21 +280,26 @@ impl ScrollState {
     }
 
     /// Scrolls by the given delta, clamping to valid range [0, max_value].
-    /// Returns the actual amount scrolled.
+    /// Returns the actual amount scrolled. As in Compose, the content moves
+    /// once the deltas add up to half a device pixel or reach an end.
     pub fn dispatch_raw_delta(&self, delta: f32) -> f32 {
-        let Some(current) = self.value.try_get_non_reactive() else {
+        let (Some(current), Some(inner)) =
+            (self.value.try_get_non_reactive(), self.inner.try_get())
+        else {
             return 0.0;
         };
-        let new_value = (current + delta).clamp(0.0, self.max_value_non_reactive());
-        let actual_delta = new_value - current;
+        let max_value = self.max_value_non_reactive();
+        let from = current + inner.held_scroll.delta();
+        let new_value = (from + delta).clamp(0.0, max_value);
+        let goal = ScrollGoal::of(new_value, (0.0, max_value));
 
-        if actual_delta.abs() > 0.001 {
+        if inner.held_scroll.moves(new_value - current, goal) {
             self.value.set(new_value);
 
             self.invalidate();
         }
 
-        actual_delta
+        new_value - from
     }
 
     /// The main-axis extent of the scroll viewport, as the last measure pass
@@ -320,6 +329,26 @@ impl ScrollState {
         }
     }
 
+    // How far the content stands before `value`, or `None` once the slot that
+    // held this state was released.
+    pub(crate) fn way_to(&self, value: f32) -> Option<f32> {
+        let current = self.value.try_get_non_reactive()?;
+        let held = self.inner.try_with(|inner| inner.held_scroll.delta())?;
+        Some(value - current - held)
+    }
+
+    pub(crate) fn half_pixel(&self) -> f32 {
+        self.inner
+            .try_with(|inner| inner.held_scroll.half_pixel())
+            .unwrap_or(0.0)
+    }
+
+    fn set_density(&self, density: f32) {
+        if let Some(inner) = self.inner.try_get() {
+            inner.held_scroll.set_density(density);
+        }
+    }
+
     // A write tells every reader, and most measures find the extents of the
     // one before.
     fn set_extents(&self, extents: ScrollExtents) {
@@ -338,6 +367,9 @@ impl ScrollState {
         self.stop_scroll_animation();
         let clamped = position.clamp(0.0, self.max_value_non_reactive());
 
+        if let Some(inner) = self.inner.try_get() {
+            inner.held_scroll.clear();
+        }
         self.value.set(clamped);
 
         self.invalidate();
@@ -373,9 +405,14 @@ impl ScrollState {
     }
 
     // Forgets the running scroll `id` once it ended, while the state lives.
+    // The content then goes the rest of its way, however short.
     pub(crate) fn end_scroll_animation(&self, id: ScrollId) {
         if let Some(inner) = self.inner.try_get() {
             inner.running_scroll.borrow_mut().end(id);
+            if let Some(rest) = inner.held_scroll.take_rest() {
+                self.value.set(self.value_non_reactive() + rest);
+                self.invalidate();
+            }
         }
         self.refresh_scroll_in_progress();
     }
@@ -806,10 +843,11 @@ impl ModifierNode for ScrollNode {
 impl LayoutModifierNode for ScrollNode {
     fn measure(
         &self,
-        _context: &mut dyn ModifierNodeContext,
+        context: &mut dyn ModifierNodeContext,
         measurable: &dyn Measurable,
         constraints: Constraints,
     ) -> LayoutModifierMeasureResult {
+        self.state.set_density(context.density());
         // The content keeps the incoming minimum and loses only the maximum
         // along the scroll, as Compose's `ScrollingLayoutNode` measures it
         // with `constraints.copy(maxHeight = Infinity)`: under

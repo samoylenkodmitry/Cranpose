@@ -3,7 +3,7 @@
 
 use cranpose_core::{MemoryApplier, NodeId};
 use cranpose_render_common::{
-    RenderScene,
+    NodeUpdate, RenderScene,
     graph::ProjectiveTransform,
     graph_scene::Scene,
     scene_store::{ItemRef, LayerRef},
@@ -81,6 +81,18 @@ pub(crate) fn update_scene(
     viewport: Size,
     scene: &mut Scene,
 ) -> Vec<NodeId> {
+    update_scene_in_order(composition, root, viewport, scene, |_| {})
+}
+
+// Updates `scene` as `update_scene` does, with the updates in the order that
+// `arrange` gives them.
+pub(crate) fn update_scene_in_order(
+    composition: &mut TestComposition,
+    root: NodeId,
+    viewport: Size,
+    scene: &mut Scene,
+    arrange: impl FnOnce(&mut [(NodeId, NodeUpdate)]),
+) -> Vec<NodeId> {
     relayout(composition, root, viewport);
     with_applier(composition, |applier| {
         let geometry = cranpose_ui::take_geometry_scene_nodes();
@@ -95,25 +107,15 @@ pub(crate) fn update_scene(
         let moved: Vec<NodeId> = geometry.moved.iter().map(|moved| moved.node).collect();
         let mut layers = Vec::new();
         cranpose_ui::take_layer_property_repass_nodes_into(&mut layers);
+        let named = |nodes: &[NodeId], update| -> Vec<_> {
+            nodes.iter().map(|&node| (node, update)).collect()
+        };
+        let mut updates = named(&content, NodeUpdate::Content);
+        updates.extend(named(&layers, NodeUpdate::Layer));
+        updates.extend(named(&moved, NodeUpdate::Moved));
+        arrange(&mut updates);
         assert!(
-            scene.update_from_applier(
-                applier,
-                root,
-                &content
-                    .iter()
-                    .map(|&id| (id, cranpose_render_common::NodeUpdate::Content))
-                    .chain(
-                        layers
-                            .iter()
-                            .map(|&id| (id, cranpose_render_common::NodeUpdate::Layer))
-                    )
-                    .chain(
-                        moved
-                            .iter()
-                            .map(|&id| (id, cranpose_render_common::NodeUpdate::Moved))
-                    )
-                    .collect::<Vec<_>>(),
-            ),
+            scene.update_from_applier(applier, root, &updates),
             "the scoped update applies"
         );
         moved

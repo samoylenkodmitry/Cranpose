@@ -508,26 +508,22 @@ fn recover_lost_device<F>(
         RecoveryStep::Recover => {}
     }
     // Without a window the next one opens a device of its own.
-    let Some(lost) = gpu_resources.as_mut() else {
+    let Some(mut lost) = gpu_resources.take() else {
         return;
     };
-    let lost_device = Arc::clone(&lost.gpu.device);
-    let window = lost.native_window.clone();
-    let (width, height) = (lost.config.width, lost.config.height);
-    drop_android_surface(gpu_resources, app_shell, inputs.present_thread);
+    lost.surface = None;
     if let Some(shell) = app_shell.as_mut() {
         shell.renderer().drain_present_returns();
     }
-    super::device::invalidate_shared_gpu(&lost_device);
-    *gpu_resources = None;
-    let Some(window) = window else {
+    super::device::invalidate_shared_gpu(&lost.gpu.device);
+    let Some(window) = lost.native_window.clone() else {
         return;
     };
     let density = get_display_density(app);
     let window = WindowTarget {
         window,
-        width,
-        height,
+        width: lost.config.width,
+        height: lost.config.height,
         density,
     };
     match initialize_android_rendering(
@@ -541,7 +537,15 @@ fn recover_lost_device<F>(
             log::warn!("[gpu-device] opened a new device after the last one was lost");
             *gpu_resources = Some(resources);
         }
-        Err(error) => log::error!("[gpu-device] no new device after a loss: {error}"),
+        Err(error) => {
+            log::error!("[gpu-device] no new device after a loss: {error}");
+            if matches!(error, AndroidSurfaceError::WindowHeld(_)) {
+                // The next pass of the loop tries again; each try counts.
+                *gpu_resources = Some(lost);
+                device_loss.report_loss();
+                super::services::wake_native_loop();
+            }
+        }
     }
 }
 
@@ -594,8 +598,14 @@ where
     let (frame_driver, present_thread) = (inputs.frame_driver, inputs.present_thread);
     let configured = inputs.settings.android_gpu_backend;
     let (width, height, density) = (window.width, window.height, window.density);
-    let mut setup =
-        create_android_gpu_resources(configured, existing_resources, window.window, width, height)?;
+    let renderer = app_shell.as_mut().map(AppShell::renderer);
+    let mut setup = create_android_gpu_resources(
+        configured,
+        existing_resources,
+        renderer,
+        window.window,
+        (width, height),
+    )?;
     share_gpu_context(inputs.gpu, &setup.resources.gpu, app_shell.as_mut());
 
     let mut surface_handed = false;

@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use cranpose_render_wgpu::WgpuRenderer;
 use ndk::native_window::NativeWindow;
 
 use super::{GpuResources, create_android_surface_config};
@@ -17,14 +20,19 @@ pub(super) struct AndroidGpuSetup {
     pub(super) renderer_needs_init: bool,
 }
 
+// How long the open of a new device waits for the surface of the last one. A
+// present thread that draws a frame drops it after that frame; one that hangs
+// in a lost driver never does.
+const WINDOW_RELEASE_LIMIT: Duration = Duration::from_millis(500);
+
 // Sets `native_window` up to be drawn into: on the device of `existing` while that is valid, or
 // else on the process's device.
 pub(super) fn create_android_gpu_resources(
     configured: AndroidGpuBackend,
     existing: Option<GpuResources>,
+    renderer: Option<&mut WgpuRenderer>,
     native_window: NativeWindow,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
 ) -> Result<AndroidGpuSetup, AndroidSurfaceError> {
     let existing = match existing {
         Some(lost) if !lost.gpu.device.is_valid() => {
@@ -45,7 +53,14 @@ pub(super) fn create_android_gpu_resources(
     // The format for which the renderer is set up on `gpu`.
     let (gpu, known_format) = match existing {
         Some(resources) => (resources.gpu, Some(resources.surface_format)),
-        None => (device::shared_gpu(configured)?, None),
+        None => {
+            // A window takes one surface at a time, and the present thread of
+            // the last device may still hold the one on this window.
+            if let Some(thread) = renderer.and_then(WgpuRenderer::present_thread) {
+                thread.free_window(WINDOW_RELEASE_LIMIT)?;
+            }
+            (device::shared_gpu(configured)?, None)
+        }
     };
     let (gpu, known_format, (surface, config)) =
         match window_surface(&gpu, &native_window, width, height) {

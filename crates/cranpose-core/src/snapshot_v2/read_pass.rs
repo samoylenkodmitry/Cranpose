@@ -3,23 +3,27 @@ use std::{cell::RefCell, rc::Rc};
 use smallvec::SmallVec;
 
 use super::{
-    AnySnapshot, ReadObserver, TransparentObserverMutableSnapshot, current_snapshot,
-    current_snapshot_reads_into, enter_snapshot_scope, notify_apply_observers,
+    AnySnapshot, ReadObserver, SnapshotAround, SnapshotId, TransparentObserverMutableSnapshot,
+    current_snapshot, notify_apply_observers, replace_current_snapshot, snapshot_around_pass,
     take_transparent_observer_mutable_snapshot_reusing,
 };
 use crate::state::StateObject;
 
-// Keeps the snapshot of a pass when the pass ends, and also when it panics:
+// Holds the snapshot around a pass while the snapshot of the pass is the
+// current one. Keeps the latter when the pass ends, and also when it panics:
 // the states keep what it wrote, so their observers have to hear it.
-struct EndedPass<'a> {
+struct RunningPass<'a> {
     passes: &'a ReadPasses,
-    snapshot: Rc<TransparentObserverMutableSnapshot>,
+    around: Option<AnySnapshot>,
 }
 
-impl Drop for EndedPass<'_> {
+impl Drop for RunningPass<'_> {
     fn drop(&mut self) {
-        self.snapshot.dispose();
-        self.passes.last.replace(Some(Rc::clone(&self.snapshot)));
+        let ended = replace_current_snapshot(self.around.take());
+        if let Some(AnySnapshot::TransparentMutable(snapshot)) = ended {
+            snapshot.close();
+            self.passes.last.replace(Some(snapshot));
+        }
     }
 }
 
@@ -33,26 +37,53 @@ pub(crate) struct ReadPasses {
 impl ReadPasses {
     /// Runs `pass` and tells its reads to `observer`. Its writes wait for
     /// [`Self::tell_writes`], or for the next pass when this one panics.
+    #[inline]
     pub(crate) fn run<R>(&self, observer: &ReadObserver, pass: impl FnOnce() -> R) -> R {
-        if current_snapshot_reads_into(observer) {
-            return pass();
-        }
-        // The last pass panicked if its writes still wait.
+        let _running = self.start(observer);
+        pass()
+    }
+
+    // Makes the snapshot of a pass the current one until the result drops.
+    // `None` inside an earlier pass, whose snapshot serves this one too. Out of
+    // line: each type of closure has a copy of `run`.
+    #[inline(never)]
+    fn start(&self, observer: &ReadObserver) -> Option<RunningPass<'_>> {
+        // The last pass panicked if its writes still wait. Told here, they can
+        // move the global snapshot.
         self.tell_writes();
-        let snapshot = take_transparent_observer_mutable_snapshot_reusing(
-            Some(Rc::clone(observer)),
-            None,
-            self.last.take(),
-        );
-        let ended = EndedPass {
-            passes: self,
-            snapshot,
+        let reopened = match snapshot_around_pass(observer) {
+            SnapshotAround::ThisPass => return None,
+            SnapshotAround::Global(id) => self.reopen_last(id, observer),
+            SnapshotAround::Other => None,
         };
-        // The observer reads nothing yet, so this snapshot is not the current one.
-        enter_snapshot_scope(
-            AnySnapshot::TransparentMutable(Rc::clone(&ended.snapshot)),
-            pass,
-        )
+        let snapshot = reopened.unwrap_or_else(|| {
+            take_transparent_observer_mutable_snapshot_reusing(
+                Some(Rc::clone(observer)),
+                None,
+                self.last.take(),
+            )
+        });
+        let around = replace_current_snapshot(Some(AnySnapshot::TransparentMutable(snapshot)));
+        Some(RunningPass {
+            passes: self,
+            around,
+        })
+    }
+
+    // The snapshot of the last pass, if it still shows what the global snapshot
+    // at `global` does.
+    fn reopen_last(
+        &self,
+        global: SnapshotId,
+        observer: &ReadObserver,
+    ) -> Option<Rc<TransparentObserverMutableSnapshot>> {
+        let mut last = self.last.borrow_mut();
+        let ended = last.as_mut().and_then(Rc::get_mut)?;
+        if ended.reopen(global, observer) {
+            last.take()
+        } else {
+            None
+        }
     }
 
     /// Tells the observers of the states that the last pass wrote. A snapshot

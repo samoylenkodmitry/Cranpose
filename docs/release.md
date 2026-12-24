@@ -59,7 +59,8 @@ The `cranpose` features an app chooses:
 - Renderers: `renderer-wgpu`, `renderer-wgpu-gles` and `renderer-pixels`.
 - Text: `embedded-default-font` (default), `installed-fonts`, `color-glyphs`,
   `localization`, `localization-formatting`, `localized-arabic`,
-  `localized-devanagari`, `localized-cjk` and `southeast-asian-line-breaks`.
+  `localized-devanagari`, `localized-cjk`, `southeast-asian-line-breaks`,
+  `japanese-phrase-line-breaks` and `text-hyphenation`.
 - Services: `audio`, `audio-desktop`, `camera-desktop`, `media`, `media-wav`,
   `video`, `image-loading`, `webview`, `storekit`, `playbilling`, `heart-rate`,
   `device-auth`, `device-motion`, `wearable` and `meta-entitlement`.

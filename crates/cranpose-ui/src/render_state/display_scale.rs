@@ -151,7 +151,7 @@ impl AppContext {
     }
 
     // Every text lays out again.
-    pub(super) fn text_changed(&self) {
+    pub(crate) fn text_changed(&self) {
         restamp_text(self);
         self.invalidate_layout_caches();
         self.state.layout_invalidated.set(true);

@@ -830,6 +830,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "celesta-budoux"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75f73bdad531939335d609f1d3fc73d0518eff7204ea36a2893a19f186a7eb66"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "cesu8"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1837,11 +1846,14 @@ version = "0.32.0"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
+ "bincode",
+ "celesta-budoux",
  "compact_str",
  "cranpose-ui-graphics",
  "foldhash",
  "harfrust",
  "hyphenation",
+ "icu_locale_core",
  "icu_properties",
  "icu_segmenter",
  "read-fonts",

@@ -362,6 +362,11 @@ impl SegmentTransform {
         self == Self::IDENTITY
     }
 
+    // Whether the map turns or skews the edges of an upright rect.
+    pub(crate) fn slants(self) -> bool {
+        self.linear[1] != 0.0 || self.linear[2] != 0.0
+    }
+
     pub(crate) fn bits(self) -> [u32; 6] {
         [
             self.linear[0].to_bits(),

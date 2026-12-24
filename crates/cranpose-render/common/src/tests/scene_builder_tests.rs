@@ -1,5 +1,6 @@
 use std::{any::Any, cell::RefCell, rc::Rc};
 
+use cranpose_core::collections::map::HashMap;
 use cranpose_foundation::{
     PointerEvent, PointerEventKind,
     lazy::{LazyListScope, LazyListState, rememberLazyListState},

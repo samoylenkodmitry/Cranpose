@@ -574,8 +574,8 @@ fn a_grid_tells_a_screen_reader_its_lines_and_columns() {
     assert_eq!(
         collection(&mut vertical),
         Some(cranpose_ui::CollectionInfo {
-            rows: 5,
-            columns: 3
+            rows: Some(5),
+            columns: Some(3)
         }),
         "a header line and four lines of cells"
     );
@@ -587,8 +587,8 @@ fn a_grid_tells_a_screen_reader_its_lines_and_columns() {
     assert_eq!(
         collection(&mut horizontal),
         Some(cranpose_ui::CollectionInfo {
-            rows: 2,
-            columns: 3
+            rows: Some(2),
+            columns: Some(3)
         })
     );
 }
