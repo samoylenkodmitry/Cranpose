@@ -1214,6 +1214,12 @@ public class CranposeActivity extends NativeActivity {
                 AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(host);
                 info.setClassName(CranposeActivity.class.getName());
                 info.setPackageName(host.getContext().getPackageName());
+                int[] corner = new int[2];
+                host.getLocationOnScreen(corner);
+                info.setBoundsInScreen(new Rect(corner[0], corner[1],
+                        corner[0] + host.getWidth(), corner[1] + host.getHeight()));
+                info.setEnabled(host.isEnabled());
+                info.setVisibleToUser(host.isShown());
                 for (CranposeAccessibilityElement element : elements) {
                     if (element.scrollParent < 0) info.addChild(host, element.id);
                 }
