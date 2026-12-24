@@ -29,6 +29,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
     // Paints a fill: every pixel of each row's run whole, as a fill is
     // convex, and the pixels that its corners cut by their share.
     pub(super) fn fill(mut self, rows: &FillRows) {
+        self.clip_bounds = rows.bounds;
         match self.opaque {
             Some(bytes) => {
                 let pixel = P::opaque(bytes);
@@ -56,10 +57,14 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                     && brush.is_opaque()
                     && self.draw.blend_mode == BlendMode::SrcOver
                 {
-                    self.blend_cuts(rows);
+                    if rows.has_corners() {
+                        self.blend_cuts(rows);
+                    }
                     self.fill_uniform_columns(rows);
                 } else {
-                    self.blend_cuts(rows);
+                    if rows.has_corners() {
+                        self.blend_cuts(rows);
+                    }
                     self.paint(
                         |y, _, _| {
                             let row = rows.row(whole::to_i32(whole::floor(y)));
@@ -80,6 +85,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
             BrushSampler::new(&self.draw.brush, self.rect),
             self.dither_origin,
             self.draw.blend_mode,
+            self.diagnostics,
         );
         for py in rows.cut() {
             let center_y = py as f32 + 0.5;
@@ -98,21 +104,22 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
         if color[3] <= 0.0 {
             return;
         }
-        let paint = P::paint(color, self.draw.blend_mode);
-        let edge = EdgePaint::<P>::new(color, self.draw.blend_mode);
+        let paint = P::paint(color, self.draw.blend_mode, self.diagnostics);
         let mut table = None;
         let (whole, (start, end)) = rows.whole();
         for py in whole {
             let pixels = self.target.row(py, start, end);
             P::blend_run(pixels, paint, &mut table);
         }
+        if !rows.has_corners() {
+            return;
+        }
+        let edge = EdgePaint::<P>::new(color, self.draw.blend_mode, self.diagnostics);
         for py in rows.cut() {
             let row = rows.row(py);
             let pixels = self.target.row(py, row.start, row.end);
-            P::blend_run(pixels, paint, &mut table, self.diagnostics);
-            row.paint_cuts(self.target, py, |_, dst, share| {
-                edge.blend(dst, share, self.diagnostics);
-            });
+            P::blend_run(pixels, paint, &mut table);
+            row.paint_cuts(self.target, py, |_, dst, share| edge.blend(dst, share));
         }
     }
 
@@ -153,18 +160,18 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
                     }
                     None => {
                         blend_row(target, py, (start, end), color, mode, diagnostics);
-                        EdgePaint::new(color, mode)
+                        EdgePaint::new(color, mode, diagnostics)
                     }
                 };
                 if let Some(row) = &cut {
-                    blend_row_cuts(target, py, row, &[edge], |_| 0, diagnostics);
+                    blend_row_cuts(target, py, row, &[edge], |_| 0);
                 }
                 continue;
             }
             let colors = *DitheredLine::row(&brush, x, center_y, dither_origin).colors();
             if let Some(row) = &cut {
-                let edges = colors.map(|color| EdgePaint::new(color, draw.blend_mode));
-                blend_row_cuts(target, py, row, &edges, |px| columns.cell(px), diagnostics);
+                let edges = colors.map(|color| EdgePaint::new(color, draw.blend_mode, diagnostics));
+                blend_row_cuts(target, py, row, &edges, |px| columns.cell(px));
             }
             let run = DitheredRun {
                 colors,
@@ -357,13 +364,13 @@ impl<P: Pixel> DitheredRun<'_, P> {
             P::fill_pattern(run, [0, 1, 2, 3].map(|step| pattern[(first + step) & 3]));
             return;
         }
-        let paints = colors.map(|color| P::paint(color, blend_mode));
+        let paints = colors.map(|color| P::paint(color, blend_mode, diagnostics));
         for (px, dst) in (start..).zip(run) {
             let cell = columns.cell(px);
             match pixels[cell] {
                 Some(pixel) => *dst = pixel,
                 None if colors[cell][3] > 0.0 => {
-                    dst.blend_paint(&paints[cell], 1.0, diagnostics);
+                    dst.blend_paint(&paints[cell], 1.0);
                 }
                 None => {}
             }
@@ -379,16 +386,16 @@ enum EdgePaint<P: Pixel> {
 }
 
 impl<P: Pixel> EdgePaint<P> {
-    fn new(color: [f32; 4], blend_mode: BlendMode) -> Self {
+    fn new(color: [f32; 4], blend_mode: BlendMode, diagnostics: &RenderDiagnostics) -> Self {
         if blend_mode == BlendMode::SrcOver {
             let [red, green, blue, _] = opaque_bytes(color);
             return Self::Bytes([red, green, blue, unit_byte(color[3])]);
         }
-        Self::Paint(P::paint(color, blend_mode))
+        Self::Paint(P::paint(color, blend_mode, diagnostics))
     }
 
     #[inline]
-    fn blend(&self, dst: &mut P, share: u8, diagnostics: &RenderDiagnostics) {
+    fn blend(&self, dst: &mut P, share: u8) {
         match self {
             Self::Bytes([red, green, blue, alpha]) => {
                 // The product of two bytes over 255, rounded.
@@ -396,9 +403,7 @@ impl<P: Pixel> EdgePaint<P> {
                 let alpha = ((product + (product >> 8)) >> 8) as u8;
                 dst.blend_bytes([*red, *green, *blue, alpha]);
             }
-            Self::Paint(paint) => {
-                dst.blend_paint(paint, UNIT[usize::from(share)], diagnostics);
-            }
+            Self::Paint(paint) => dst.blend_paint(paint, UNIT[usize::from(share)]),
         }
     }
 }
@@ -413,10 +418,9 @@ fn blend_row_cuts<P: Pixel, const N: usize>(
     row: &FillRow<'_>,
     edges: &[EdgePaint<P>; N],
     cell: impl Fn(i32) -> usize,
-    diagnostics: &RenderDiagnostics,
 ) {
     row.paint_cuts(target, py, |px, dst, share| {
-        edges[cell(px)].blend(dst, share, diagnostics);
+        edges[cell(px)].blend(dst, share);
     });
 }
 

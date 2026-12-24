@@ -4,8 +4,9 @@
 use cranpose_ui_graphics::{Rect, whole};
 
 use super::{
-    ClipBounds, PlacedShape, RenderItem, ShapeCoverage, clip_rect_to_window, corners_hold,
-    image_rect, paints_opaque, place_shape, placed_shadow, snap_delta_for_anchor, text_raster_rect,
+    ClipBounds, PlacedShape, RenderItem, ShapeCoverage, clip_rect_to_window, image_rect,
+    paints_opaque, place_shape, placed_shadow, rounded_holds, snap_delta_for_anchor,
+    text_raster_rect,
 };
 use crate::{
     scene::{RasterScene, TextDraw},
@@ -51,7 +52,7 @@ impl RasterScene {
             return false;
         };
         clip_rect_to_window(rect, draw.clip, window) == Some(window)
-            && radii.is_none_or(|radii| corners_hold(rect, &radii, window))
+            && radii.is_none_or(|radii| rounded_holds(rect, &radii, window))
     }
 
     /// Puts into `reach` where each item of the order can draw in `window`,

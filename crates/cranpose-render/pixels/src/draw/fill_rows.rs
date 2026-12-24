@@ -99,9 +99,6 @@ struct Corner {
     // the centre of the arc.
     columns: i32,
     rows: i32,
-    // The first whole pixel of the row asked last, and how far its centre lies
-    // before the centre of the arc. The next row starts there.
-    last: Cell<(i32, f32)>,
 }
 
 impl Corner {
@@ -109,18 +106,16 @@ impl Corner {
     fn new(left: i32, top: i32, round: Round) -> Self {
         let centre = (left + round.steps, top + round.steps);
         let past = |line: i32| (line + STEPS / 2).div_euclid(STEPS);
-        let columns = past(centre.0);
         Self {
             centre,
             round,
-            columns,
+            columns: past(centre.0),
             // No row reaches a corner without an arc.
             rows: if round.steps > 0 {
                 past(centre.1)
             } else {
                 i32::MIN
             },
-            last: Cell::new((columns, before(centre.0, columns))),
         }
     }
 
@@ -137,26 +132,52 @@ impl Corner {
             || row >= self.rows
             || across * across + self.row_place(row) <= self.round.whole
     }
+}
+
+// A corner whose arc the rows of a drawing meet in turn.
+struct Edge {
+    corner: Corner,
+    // The columns of the drawing in the mirror of the corner. The first whole
+    // pixel of a row is sought among them.
+    seen: (i32, i32),
+    // The first whole pixel of the row asked last, and how far its centre lies
+    // before the centre of the arc. The next row starts there.
+    last: Cell<(i32, f32)>,
+}
+
+impl Edge {
+    // `first` is the column where the first row starts to look.
+    fn new(corner: Corner, seen: (i32, i32), first: i32) -> Self {
+        let first = first.min(seen.1).max(seen.0);
+        let across = before(corner.centre.0, first);
+        Self {
+            corner,
+            seen,
+            last: Cell::new((first, across)),
+        }
+    }
 
     #[inline]
     fn arc(&self, row: i32) -> Option<Arc<'_>> {
-        if row >= self.rows {
+        let corner = &self.corner;
+        if row >= corner.rows {
             return None;
         }
-        let place = self.row_place(row);
-        let holds = |across: f32| across * across + place <= self.round.whole;
+        let place = corner.row_place(row);
+        let holds = |across: f32| across * across + place <= corner.round.whole;
         let (mut whole, mut across) = self.last.get();
-        while whole < self.columns && !holds(across) {
+        let end = corner.columns.min(self.seen.1);
+        while whole < end && !holds(across) {
             whole += 1;
             across -= 1.0;
         }
-        while holds(across + 1.0) {
+        while whole > self.seen.0 && holds(across + 1.0) {
             whole -= 1;
             across += 1.0;
         }
         self.last.set((whole, across));
         Some(Arc {
-            corner: self,
+            round: &corner.round,
             place,
             whole,
             across,
@@ -164,22 +185,20 @@ impl Corner {
     }
 }
 
-// The straight edges of a rounded rect in steps, the right and the lower one
-// in a mirror, and its corners: the upper left, the upper right, the lower
-// left and the lower right one.
+// A rounded rect on the steps.
 struct PlacedRect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
+    // The pixels whose centres its straight edges hold. The left and the upper
+    // edge hold a centre that lies on them, the right and the lower one do not:
+    // two fills that meet share no pixel.
+    straight: ClipBounds,
+    // The upper left, the upper right, the lower left and the lower right one.
     corners: [Corner; 4],
 }
 
 impl PlacedRect {
     fn new(rect: Rect, radii: &CornerRadii) -> Self {
         let (left, top) = (steps(rect.x), steps(rect.y));
-        let right = -steps(rect.x + rect.width);
-        let bottom = -steps(rect.y + rect.height);
+        let (right, bottom) = (steps(rect.x + rect.width), steps(rect.y + rect.height));
         let first = Round::new(radii.top_left);
         let corner = |left: i32, top: i32, radius: f32| {
             let round = if radius == radii.top_left {
@@ -190,31 +209,34 @@ impl PlacedRect {
             Corner::new(left, top, round)
         };
         Self {
-            left,
-            top,
-            right,
-            bottom,
+            straight: ClipBounds {
+                min_x: first_pixel(left),
+                min_y: first_pixel(top),
+                max_x: first_pixel(right),
+                max_y: first_pixel(bottom),
+            },
             corners: [
                 corner(left, top, radii.top_left),
-                corner(right, top, radii.top_right),
-                corner(left, bottom, radii.bottom_left),
-                corner(right, bottom, radii.bottom_right),
+                corner(-right, top, radii.top_right),
+                corner(left, -bottom, radii.bottom_left),
+                corner(-right, -bottom, radii.bottom_right),
             ],
         }
     }
 }
 
-// Whether the corners of a rounded rect leave every pixel of `window` whole.
-pub(super) fn corners_hold(rect: Rect, radii: &CornerRadii, window: ClipBounds) -> bool {
+// Whether a rounded rect covers every pixel of `window` whole.
+pub(super) fn rounded_holds(rect: Rect, radii: &CornerRadii, window: ClipBounds) -> bool {
+    let PlacedRect { straight, corners } = PlacedRect::new(rect, radii);
     let columns = [window.min_x, -window.max_x];
     let rows = [window.min_y, -window.max_y];
-    let corners = PlacedRect::new(rect, radii).corners;
-    (0..4).all(|place| corners[place].holds(columns[place % 2], rows[place / 2]))
+    straight.holds(window)
+        && (0..4).all(|place| corners[place].holds(columns[place % 2], rows[place / 2]))
 }
 
 // The arc of a corner in a row.
 struct Arc<'a> {
-    corner: &'a Corner,
+    round: &'a Round,
     // The part of a pixel's place that the row gives.
     place: f32,
     // The first whole pixel in the mirror, and how far its centre lies before
@@ -250,7 +272,7 @@ impl FillRow<'_> {
         let sides = [(min_x, max_x, 0), (-max_x, -self.start, -1)];
         for (arc, (start, end, mirror)) in self.arcs.iter().zip(sides) {
             let Some(Arc {
-                corner,
+                round,
                 place,
                 whole,
                 across,
@@ -265,12 +287,12 @@ impl FillRow<'_> {
                 column -= 1;
                 across += 1.0;
                 let place = across * across + place;
-                if place >= corner.round.clear {
+                if place >= round.clear {
                     break;
                 }
                 let x = column ^ mirror;
                 if let Some(pixel) = pixels.get_mut((x - min_x) as usize) {
-                    paint(x, pixel, corner.round.share(place));
+                    paint(x, pixel, round.share(place));
                 }
             }
         }
@@ -279,8 +301,10 @@ impl FillRow<'_> {
 
 // The rows of a fill within the bounds of its drawing.
 pub(super) struct FillRows {
-    bounds: ClipBounds,
-    corners: Option<[Corner; 4]>,
+    // The pixels of the drawing that the straight edges hold.
+    pub(super) bounds: ClipBounds,
+    // The left and the right corner above, and those below.
+    corners: Option<[Edge; 4]>,
     // The first row past the upper corners and the first row of the lower
     // ones. The rows between them share one run.
     middle: (i32, i32),
@@ -298,21 +322,45 @@ impl FillRows {
 
     // The rows of a rounded rect.
     pub(super) fn of_rounded(rect: Rect, radii: &CornerRadii, bounds: ClipBounds) -> Self {
-        let placed = PlacedRect::new(rect, radii);
-        let [upper_left, upper_right, lower_left, lower_right] = &placed.corners;
-        Self {
-            bounds: ClipBounds {
-                min_x: bounds.min_x.max(first_pixel(placed.left)),
-                min_y: bounds.min_y.max(first_pixel(placed.top)),
-                max_x: bounds.max_x.min(-first_pixel(placed.right)),
-                max_y: bounds.max_y.min(-first_pixel(placed.bottom)),
-            },
-            middle: (
-                upper_left.rows.max(upper_right.rows),
-                lower_left.rows.max(lower_right.rows).saturating_neg(),
-            ),
-            corners: Some(placed.corners),
+        let PlacedRect { straight, corners } = PlacedRect::new(rect, radii);
+        let bounds = ClipBounds {
+            min_x: bounds.min_x.max(straight.min_x),
+            min_y: bounds.min_y.max(straight.min_y),
+            max_x: bounds.max_x.min(straight.max_x),
+            max_y: bounds.max_y.min(straight.max_y),
+        };
+        let [upper_left, upper_right, lower_left, lower_right] = &corners;
+        let middle = (
+            upper_left.rows.max(upper_right.rows),
+            lower_left.rows.max(lower_right.rows).saturating_neg(),
+        );
+        if middle.0 <= bounds.min_y && middle.1 >= bounds.max_y {
+            return Self::of_rect(bounds);
         }
+        let (left, right) = ((bounds.min_x, bounds.max_x), (-bounds.max_x, -bounds.min_x));
+        let [upper_left, upper_right, lower_left, lower_right] = corners;
+        // The arc of an upper corner starts at its centre and that of a lower
+        // one ends there.
+        let upper = |corner: Corner, seen| {
+            let first = corner.columns;
+            Edge::new(corner, seen, first)
+        };
+        let lower = |corner, seen: (i32, i32)| Edge::new(corner, seen, seen.0);
+        Self {
+            bounds,
+            middle,
+            corners: Some([
+                upper(upper_left, left),
+                upper(upper_right, right),
+                lower(lower_left, left),
+                lower(lower_right, right),
+            ]),
+        }
+    }
+
+    // Whether a corner reaches any of the rows.
+    pub(super) const fn has_corners(&self) -> bool {
+        self.corners.is_some()
     }
 
     // The rows that the fill reaches.
@@ -350,7 +398,7 @@ impl FillRows {
     // Out of line, so the row loop around a fill stays small enough to keep
     // inline.
     #[inline(never)]
-    fn corner_row<'a>(&self, corners: &'a [Corner; 4], py: i32) -> FillRow<'a> {
+    fn corner_row<'a>(&self, corners: &'a [Edge; 4], py: i32) -> FillRow<'a> {
         let side = |upper: usize| {
             corners[upper]
                 .arc(py)

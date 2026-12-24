@@ -26,7 +26,7 @@ mod shadow;
 mod shape_rows;
 mod text;
 
-use fill_rows::{FillRow, FillRows, corners_hold};
+use fill_rows::{FillRow, FillRows, rounded_holds};
 use image::{blit_image_between_pixels, draw_image, image_rect};
 use reach::text_bounds;
 use row_runs::{INK_REACH, LineRows, NO_RUN, RowRuns, arc_row_runs, stroke_row_runs};
