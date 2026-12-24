@@ -166,7 +166,7 @@ fn stroke(at: (f32, f32), hand: bool) -> Vec<RobotTimelineStep> {
         .map(|at_frame| {
             let step = at_frame / MOVE;
             let swing = (step as f32 / (STROKE_MOVES / 2) as f32 - 1.0).abs();
-            let moves = (hand && at_frame % MOVE == 0).then(|| RobotTimelineAction::MoveTo {
+            let moves = (hand && at_frame % MOVE == 0).then_some(RobotTimelineAction::MoveTo {
                 x: at.0 + PATCH * (0.5 - swing),
                 y: at.1 + 8.0 * (step % 2) as f32,
             });
