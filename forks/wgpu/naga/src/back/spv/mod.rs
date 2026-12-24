@@ -578,6 +578,15 @@ impl From<LocalType> for LookupType {
     }
 }
 
+/// Identifies a built-in among the varyings of the entry points of one stage.
+#[derive(Debug, PartialEq, Clone, Copy, Hash, Eq)]
+struct BuiltInVarying {
+    stage: crate::ShaderStage,
+    class: spirv::StorageClass,
+    built_in: crate::BuiltIn,
+    ty: Handle<crate::Type>,
+}
+
 #[derive(Debug, PartialEq, Clone, Hash, Eq)]
 struct LookupFunctionType {
     parameter_type_ids: Vec<Word>,
@@ -990,6 +999,13 @@ pub struct Writer {
     /// The module-scope `HitObjectAttributeEXT` variable used to retrieve
     /// triangle barycentrics from a hit object, created lazily.
     hit_object_attribute_var: Option<Word>,
+
+    /// The varying of each built-in, which the entry points of one stage share.
+    ///
+    /// The driver of the Adreno 650 links no stage of a module that holds two
+    /// `Input` variables of one built-in, also where another entry point owns
+    /// the second one.
+    built_in_varyings: crate::FastHashMap<BuiltInVarying, Word>,
 
     /// F16 I/O polyfill manager for handling `f16` input/output variables
     /// when `StorageInputOutput16` capability is not available.

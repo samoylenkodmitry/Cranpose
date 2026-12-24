@@ -7,11 +7,11 @@ use spirv::Word;
 use super::{
     block::DebugInfoInner,
     helpers::{contains_builtin, global_needs_wrapper, map_storage_class},
-    Block, BlockContext, CachedConstant, CachedExpressions, CooperativeType, DebugInfo,
-    EntryPointContext, Error, Function, FunctionArgument, GlobalVariable, IdGenerator, Instruction,
-    LocalImageType, LocalType, LocalVariable, LogicalLayout, LookupFunctionType, LookupType,
-    NumericType, Options, PhysicalLayout, PipelineOptions, ResultMember, Writer, WriterFlags,
-    BITS_PER_BYTE,
+    Block, BlockContext, BuiltInVarying, CachedConstant, CachedExpressions, CooperativeType,
+    DebugInfo, EntryPointContext, Error, Function, FunctionArgument, GlobalVariable, IdGenerator,
+    Instruction, LocalImageType, LocalType, LocalVariable, LogicalLayout, LookupFunctionType,
+    LookupType, NumericType, Options, PhysicalLayout, PipelineOptions, ResultMember, Writer,
+    WriterFlags, BITS_PER_BYTE,
 };
 use crate::{
     arena::{Handle, HandleVec, UniqueArena},
@@ -116,6 +116,7 @@ impl Writer {
             ray_tracing_functions: crate::FastHashMap::default(),
             has_ray_tracing_pipeline: false,
             hit_object_attribute_var: None,
+            built_in_varyings: crate::FastHashMap::default(),
             io_f16_polyfills: super::f16_polyfill::F16IoPolyfill::new(
                 options.use_storage_input_output_16,
             ),
@@ -213,6 +214,7 @@ impl Writer {
             ray_tracing_functions: take(&mut self.ray_tracing_functions).reclaim(),
             has_ray_tracing_pipeline: false,
             hit_object_attribute_var: None,
+            built_in_varyings: take(&mut self.built_in_varyings).reclaim(),
             io_f16_polyfills: take(&mut self.io_f16_polyfills).reclaim(),
             debug_printf: None,
         };
@@ -3100,7 +3102,20 @@ impl Writer {
             _ => class,
         };
 
+        let built_in = binding.to_built_in().map(|built_in| BuiltInVarying {
+            stage,
+            class,
+            built_in,
+            ty,
+        });
+        if let Some(id) = built_in.and_then(|key| self.built_in_varyings.get(&key)) {
+            return Ok(*id);
+        }
+
         let id = self.id_gen.next();
+        if let Some(key) = built_in {
+            self.built_in_varyings.insert(key, id);
+        }
         let ty_inner = &ir_module.types[ty].inner;
         let needs_polyfill = self.needs_f16_polyfill(ty_inner);
 
