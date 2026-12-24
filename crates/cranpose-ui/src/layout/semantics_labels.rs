@@ -9,7 +9,7 @@ impl SemanticsNode {
     pub fn merges_accessibility_descendants(&self) -> bool {
         let details = self.details();
         self.merge_descendants
-            || !self.actions.is_empty()
+            || self.clickable
             || details.editable_text
             || details.password
             || self.focusable
@@ -109,7 +109,7 @@ impl SemanticsNode {
                 self.description
                     .as_deref()
                     .filter(|label| {
-                        !label.trim().is_empty() && Some(*label) != self.text.as_deref()
+                        !label.trim().is_empty() && Some(*label) != self.details().text.as_deref()
                     })
                     .unwrap_or("password"),
             );

@@ -100,7 +100,8 @@ def leg(fps):
             'fps_by_second': [fps] * 10, 'first_poll_full': False, 'janky_pct': 0.0, 'interval_p99_ms': 20.0,
             'cpu_ms_per_frame': 30.0, 'cpu_cores': 1.5, 'samples': {'t_ms': [500]},
             'desired_to_present_p50_ms': 26.0, 'memory': {'total_pss_kb': 102400},
-            'throttled': False, 'temperature_before': {}, 'temperature_after': {}}
+            'throttled': False, 'temperature_before': {}, 'temperature_after': {},
+            'accessibility_before': False, 'accessibility_after': False}
 
 
 class StartsApartTest(unittest.TestCase):

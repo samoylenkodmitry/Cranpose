@@ -725,6 +725,10 @@ the launch command. The report reads:
   clusters, the phone shell and the battery, plus cooling-device levels,
   every 2 s. Temperature is a result in its own right, not a precondition.
   Runs never wait for the phone to cool.
+- **Accessibility:** whether a service was bound before and after the run, from
+  `dumpsys accessibility`. An app builds its accessibility tree for a bound
+  service, which costs memory and CPU. The Performance tab names the subjects
+  of a start that did not all run in the same state.
 - **Throttling:** the GPU and CPU-cluster clock caps every 0.5 s. A cap below
   the hardware maximum, or a nonzero cooling level, marks the run throttled.
 - **GPU cycles:** on a Mali GPU, `mali_cycles/` reads the GPU-wide active

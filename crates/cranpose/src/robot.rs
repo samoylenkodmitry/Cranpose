@@ -8,7 +8,7 @@ use cranpose_core::collections::map::HashMap;
 use cranpose_render_common::{RenderScene, Renderer};
 #[cfg(feature = "renderer-wgpu")]
 use cranpose_render_wgpu::{DebugCpuAllocationStats, RenderStatsSnapshot};
-use cranpose_ui::{PointerButton, SemanticsAction, SemanticsNode, SemanticsRole};
+use cranpose_ui::{PointerButton, SemanticsNode, SemanticsRole};
 
 pub(crate) mod key_name;
 #[cfg(feature = "renderer-wgpu")]
@@ -1464,10 +1464,7 @@ where
         _ => sem_node.description.clone(),
     };
 
-    let clickable = sem_node
-        .actions
-        .iter()
-        .any(|action| matches!(action, SemanticsAction::Click { .. }));
+    let clickable = sem_node.clickable;
     let bounds = bounds_for(sem_node.node_id);
     let mut children: Vec<SemanticElement> = details
         .canvas_children
@@ -1677,9 +1674,7 @@ fn find_button_in_semantics_tree(
         return Some(result);
     }
 
-    if semantics_node_clickable(sem_node)
-        && subtree_contains_matching_text(sem_node, query, match_kind)
-    {
+    if sem_node.clickable && subtree_contains_matching_text(sem_node, query, match_kind) {
         return Some(SemanticQueryResult {
             node_id: sem_node.node_id,
             bounds: owner,
@@ -1711,13 +1706,6 @@ fn semantics_node_text(sem_node: &SemanticsNode) -> Option<&str> {
         SemanticsRole::Text { value } => Some(value.as_str()),
         _ => sem_node.description.as_deref(),
     }
-}
-
-fn semantics_node_clickable(sem_node: &SemanticsNode) -> bool {
-    sem_node
-        .actions
-        .iter()
-        .any(|action| matches!(action, SemanticsAction::Click { .. }))
 }
 
 /// Where each node of `root`'s tree shows in the window: where the scene

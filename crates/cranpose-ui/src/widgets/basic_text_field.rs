@@ -16,7 +16,6 @@ use cranpose_ui_graphics::{Color, Point, ProjectiveTransform, Rect};
 
 use crate::{
     caret_reveal::{ask_caret_reveal, find_keyboard},
-    clipboard_session::{clipboard_can_paste, clipboard_paste_into_focus, clipboard_write_text},
     composable,
     keyboard_options::{KeyboardActionHandler, KeyboardOptions},
     layout::{
@@ -27,7 +26,6 @@ use crate::{
     safe_area::{local_ime_insets, local_safe_area_insets},
     text::TextStyle,
     text_field_decorator_node::TextFieldDecoratorElement,
-    text_field_focus::{dispatch_copy, dispatch_cut, dispatch_select_all},
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
     text_field_modifier_node::{TextFieldElement, TextFieldRefs},
     text_selection::{
@@ -35,8 +33,7 @@ use crate::{
     },
     widgets::{
         CaretHandle, Layout, LoupeTarget, MenuAnchor, SelectionHandle, SelectionLoupe,
-        TextSelectionMenu,
-        caret_handle::{ShowCaretMenu, WatchFinger, rememberCaretMenu},
+        field_menu::{FieldMenu, ShowFieldMenu, WatchPointer, rememberFieldMenu},
         laid_caret::{LaidCaret, followed_tip},
         loupe_target_for_drag,
     },
@@ -382,25 +379,8 @@ fn SelectionHandles(
     let selection = state.selection();
     let current_range = (selection.min(), selection.max());
 
-    let menu_open = remember(|| mutableStateOf(true)).with(|state| *state);
-    let caret_menu = rememberCaretMenu(state);
-    let previous_range: Rc<Cell<(usize, usize)>> =
-        remember(|| Rc::new(Cell::new(current_range))).with(Rc::clone);
-    {
-        let previous_range = Rc::clone(&previous_range);
-        SideEffect(move || {
-            if previous_range.get() != current_range {
-                previous_range.set(current_range);
-                menu_open.set(true);
-            }
-        });
-    }
-    WatchFinger(
-        controller.clone(),
-        caret_handle,
-        menu_open,
-        caret_menu.clone(),
-    );
+    let menu = rememberFieldMenu(controller.clone(), state);
+    WatchPointer(caret_handle, menu.clone());
 
     let Some(metrics) = controller.metrics() else {
         return;
@@ -444,7 +424,7 @@ fn SelectionHandles(
     let start_tip_y: Rc<Cell<f32>> = remember(|| Rc::new(Cell::new(0.0f32))).with(Rc::clone);
     let end_tip_y: Rc<Cell<f32>> = remember(|| Rc::new(Cell::new(0.0f32))).with(Rc::clone);
 
-    if selection.collapsed() {
+    let menu_anchor = if selection.collapsed() {
         let caret = caret_window_geometry(
             text,
             &style,
@@ -456,12 +436,8 @@ fn SelectionHandles(
             let to_window = field_to_window(&controller, metrics.local_to_window);
             let tip = followed_tip(caret.laid, &presentation, &style, &controller, metrics);
             let in_sight = handle_in_sight(&controller, top_inset);
-            let on_drag = drag_caret_closure(
-                state,
-                style.clone(),
-                controller.clone(),
-                Rc::clone(&drag_bias),
-            );
+            let on_drag =
+                drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
             let grab_bias = Rc::clone(&drag_bias);
             let end_bias = Rc::clone(&drag_bias);
             cursor_tip_y.set(caret.tip.y);
@@ -484,27 +460,11 @@ fn SelectionHandles(
                     end_bias.set(None);
                     crate::cursor_animation::reset_cursor_blink();
                 },
-                {
-                    let caret_menu = caret_menu.clone();
-                    move || caret_menu.open()
-                },
-                {
-                    let caret_menu = caret_menu.clone();
-                    move || caret_menu.open()
-                },
+                opener(&menu),
+                opener(&menu),
             );
         }
-
-        ShowCaretMenu(
-            controller,
-            caret_menu,
-            MenuAnchor {
-                center_x: caret.tip.x,
-                line_top: caret.rect.y,
-                line_bottom: caret.rect.y + caret.rect.height,
-            },
-            finger.is_none(),
-        );
+        (caret.tip.x, caret.rect)
     } else {
         let (start, end) = presentation.range_to_shown(selection);
         let start = caret_window_geometry(text, &style, &metrics, start, LineAffinity::Downstream);
@@ -546,8 +506,8 @@ fn SelectionHandles(
                 drag_pos.set(None);
                 end_bias.set(None);
             },
-            move || menu_open.set(true),
-            move || menu_open.set(true),
+            opener(&menu),
+            opener(&menu),
         );
 
         let on_drag_end = drag_edge_closure(
@@ -584,46 +544,36 @@ fn SelectionHandles(
                 drag_pos.set(None);
                 end_bias.set(None);
             },
-            move || menu_open.set(true),
-            move || menu_open.set(true),
+            opener(&menu),
+            opener(&menu),
         );
 
-        if menu_open.value() {
-            let can_paste = clipboard_can_paste();
-            let (center_x, caret_rect) = match last_dragged.get() {
-                Some(HandleKind::SelectionStart) => (start.tip.x, start.rect),
-                Some(HandleKind::SelectionEnd | HandleKind::Cursor) => (end.tip.x, end.rect),
-                None => ((start.tip.x + end.tip.x) * 0.5, start.rect),
-            };
-            TextSelectionMenu(
-                MenuAnchor {
-                    center_x,
-                    line_top: caret_rect.y,
-                    line_bottom: caret_rect.y + caret_rect.height,
-                },
-                finger.is_none(),
-                !secure,
-                can_paste,
-                controller.menu_action(menu_open, || {
-                    if let Some(text) = dispatch_copy() {
-                        clipboard_write_text(&text);
-                    }
-                }),
-                controller.menu_action(menu_open, || {
-                    if let Some(text) = dispatch_cut() {
-                        clipboard_write_text(&text);
-                    }
-                }),
-                controller.menu_action(menu_open, clipboard_paste_into_focus),
-                controller.menu_action(menu_open, || {
-                    dispatch_select_all();
-                }),
-            );
+        match last_dragged.get() {
+            Some(HandleKind::SelectionStart) => (start.tip.x, start.rect),
+            Some(HandleKind::SelectionEnd | HandleKind::Cursor) => (end.tip.x, end.rect),
+            None => ((start.tip.x + end.tip.x) * 0.5, start.rect),
         }
-    }
+    };
+    let (center_x, line) = menu_anchor;
+    ShowFieldMenu(
+        menu,
+        MenuAnchor {
+            center_x,
+            line_top: line.y,
+            line_bottom: line.y + line.height,
+        },
+        finger.is_none(),
+        secure,
+    );
 
     let loupe = drag_loupe(finger, drag_bias.get(), text, &style, &metrics);
     SelectionLoupe(loupe);
+}
+
+// Opens `menu` over the text for the handle of its own.
+fn opener(menu: &FieldMenu) -> impl Fn() + 'static {
+    let menu = menu.clone();
+    move || menu.open()
 }
 
 // Where the loupe of a drag with the finger at `finger` looks: at the

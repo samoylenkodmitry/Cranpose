@@ -7,7 +7,7 @@ use cranpose_ui_layout::Axis;
 
 use crate::{
     modifier::ScrollTarget,
-    text::{AnnotatedString, TextStyle, measure_text},
+    text::{AnnotatedString, TextAlign, TextStyle, measure_text},
     text_field_lines::FieldLines,
     text_field_modifier_node::TextFieldRefs,
     text_selection::LineAffinity,
@@ -16,11 +16,12 @@ use crate::{
 pub(crate) const CURSOR_WIDTH: f32 = 2.0;
 
 /// Tells how far a text field moves its text to the left and up in a box of a size, so that
-/// the caret stays in the box. `None` stands for a text of several lines that fits.
+/// the caret stays in the box. A text that its alignment moves to the right has a negative
+/// offset. `None` stands for a text of several lines that fits.
 pub type TextPanResolver = Rc<dyn Fn(Size) -> Option<Point>>;
 
-// How far the text of a field is moved: a single line to the left, several lines
-// up.
+// How far the text of a field is moved: a single line to the left, less than zero
+// where its alignment moves it to the right, several lines up.
 pub(crate) struct FieldPan {
     axis: Cell<Axis>,
     offset: Cell<f32>,
@@ -121,10 +122,13 @@ impl FieldPan {
         self.offset()
     }
 
-    fn rest_at_start(&self) {
-        self.offset.set(0.0);
+    // Leaves the line at `offset`, which shows all of the text.
+    fn rest_at(&self, offset: f32) -> Point {
+        self.axis.set(Axis::Horizontal);
+        self.offset.set(offset);
         self.reach.set(0.0);
         self.followed.set(None);
+        self.offset()
     }
 
     // The end of `selection` that moved last, which the text follows as in
@@ -146,6 +150,9 @@ impl FieldPan {
     // Moves the text on by `delta`, as far as it goes, and returns by how much it
     // moved.
     fn move_by(&self, delta: f32) -> f32 {
+        if !self.can_scroll() {
+            return 0.0;
+        }
         let offset = self.offset.get();
         let moved = (offset + delta).clamp(0.0, self.reach.get());
         self.offset.set(moved);
@@ -185,7 +192,7 @@ impl ScrollTarget for PanTarget {
 
     fn can_consume(&self, gesture_delta: f32) -> bool {
         if gesture_delta < 0.0 {
-            self.pan.offset.get() < self.pan.reach.get()
+            self.can_scroll() && self.pan.offset.get() < self.pan.reach.get()
         } else {
             self.pan.offset.get() > 0.0
         }
@@ -202,7 +209,7 @@ pub(crate) fn text_pan(
         let pan = &refs.pan;
         let single_line = line_limits.is_single_line();
         if !single_line && pan.text_height.get() <= field.height {
-            pan.rest_at_start();
+            pan.rest_at(0.0);
             return None;
         }
         if !single_line && !*refs.is_focused.borrow() {
@@ -212,13 +219,18 @@ pub(crate) fn text_pan(
         let presentation = refs.presentation.get(state);
         let caret = presentation.to_shown(pan.moved_end(state.selection()));
         Some(if single_line {
+            let width = measure_text(&presentation.shown, &style).width;
+            let start = aligned_start(style.paragraph_style.text_align, width, field.width);
+            if start > 0.0 {
+                return Some(pan.rest_at(-start));
+            }
             let before = AnnotatedString::from(&presentation.text()[..caret]);
             pan.follow(
                 Axis::Horizontal,
                 Followed {
                     caret: measure_text(&before, &style).width,
                     caret_length: CURSOR_WIDTH,
-                    text: measure_text(&presentation.shown, &style).width + CURSOR_WIDTH,
+                    text: width + CURSOR_WIDTH,
                     field: field.width,
                 },
             )
@@ -236,4 +248,16 @@ pub(crate) fn text_pan(
             )
         })
     })
+}
+
+// How far right of the left edge `align` places a line of `text_width`. The
+// caret behind the line's last letter stays inside the field.
+fn aligned_start(align: TextAlign, text_width: f32, field_width: f32) -> f32 {
+    let share = match align {
+        TextAlign::Center => 0.5,
+        TextAlign::Right | TextAlign::End => 1.0,
+        TextAlign::Left | TextAlign::Start | TextAlign::Justify | TextAlign::Unspecified => 0.0,
+    };
+    let free = field_width - text_width;
+    (free * share).min(free - CURSOR_WIDTH).max(0.0)
 }

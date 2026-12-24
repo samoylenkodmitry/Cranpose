@@ -17,7 +17,7 @@ fn refreshing_popup_content_does_not_invalidate_the_popup_list() {
                     id,
                     PopupPosition::At(Point::default()),
                     Rc::new(|| {}),
-                    Some(Rc::new(|| {})),
+                    Dismissal::Modal(Rc::new(|| {})),
                     CapturedCompositionContext::default(),
                 );
                 let revision = registry.inner.revision.as_ref().expect("hosted revision");
@@ -29,7 +29,7 @@ fn refreshing_popup_content_does_not_invalidate_the_popup_list() {
                     id,
                     PopupPosition::At(Point::new(10.0, 20.0)),
                     Rc::new(move || content_calls.set(content_calls.get() + 1)),
-                    Some(Rc::new(move || dismiss_calls.set(dismiss_calls.get() + 10))),
+                    Dismissal::Modal(Rc::new(move || dismiss_calls.set(dismiss_calls.get() + 10))),
                     CapturedCompositionContext::default(),
                 );
                 assert_eq!(
@@ -43,13 +43,16 @@ fn refreshing_popup_content_does_not_invalidate_the_popup_list() {
                 assert!(updated.position == PopupPosition::At(Point::new(10.0, 20.0)));
                 (updated.content)();
                 assert_eq!(calls.get(), 1);
-                (updated.on_dismiss.expect("updated dismiss callback"))();
+                (updated
+                    .dismissal
+                    .on_dismiss()
+                    .expect("updated dismiss callback"))();
                 assert_eq!(calls.get(), 11);
                 registry.upsert(
                     id,
                     PopupPosition::At(Point::default()),
                     Rc::new(|| {}),
-                    None,
+                    Dismissal::Never,
                     CapturedCompositionContext::default(),
                 );
                 assert_eq!(revision.get_non_reactive(), before + 1);
@@ -58,13 +61,6 @@ fn refreshing_popup_content_does_not_invalidate_the_popup_list() {
             },
         )
         .expect("composition");
-}
-
-#[test]
-fn non_dismissable_exit_frame_has_no_modal_scrim_callback() {
-    let callback: Rc<dyn Fn()> = Rc::new(|| {});
-    assert!(popup_dismiss_callback(false, Rc::clone(&callback)).is_none());
-    assert!(popup_dismiss_callback(true, callback).is_some());
 }
 
 #[test]

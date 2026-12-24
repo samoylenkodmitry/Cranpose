@@ -23,8 +23,8 @@ use std::{
 };
 
 use cranpose_animation::{Animatable, AnimationSpec, AnimationType, Easing};
-use cranpose_core::{remember, with_current_composer};
-use cranpose_foundation::PointerEventKind;
+use cranpose_core::{MutableState, mutableStateOf, remember, with_current_composer};
+use cranpose_foundation::{PointerEventKind, SemanticsCustomAction, SemanticsWidgetRole};
 use cranpose_ui_graphics::{
     GraphicsLayer, LayerShape, Point, Rect, RoundedCornerShape, Size, liquid_menu_glass_effect,
 };
@@ -36,7 +36,7 @@ use crate::{
     widgets::{
         Row, RowSpec, Text,
         box_widget::{Box, BoxSpec},
-        popup::{Popup, local_popup_viewport},
+        popup::{Popup, PopupBesideFocus, local_popup_viewport},
         popup_placement::{
             AnchorPlacement, PopupArea, PopupCandidate, PopupClamp, PopupCrossAlign,
             place_beside_anchor,
@@ -197,54 +197,40 @@ pub(crate) fn menu_item_pointer_input(label: &str, action: Rc<dyn Fn()>) -> Modi
     })
 }
 
-/// The chevron disc's press-flash + page gesture: flashes the disc white
-/// while held (the reference press feedback) and advances the page on lift.
-fn disc_pointer_input(
-    pressed: Rc<Cell<bool>>,
-    on_tap: Rc<dyn Fn()>,
-    invalidate: Rc<dyn Fn()>,
-) -> Modifier {
-    Modifier::empty().pointer_input("menu-overflow-disc", move |scope: PointerInputScope| {
-        let pressed = Rc::clone(&pressed);
-        let on_tap = Rc::clone(&on_tap);
-        let invalidate = Rc::clone(&invalidate);
-        async move {
-            scope
-                .await_pointer_event_scope(|await_scope| async move {
-                    let mut down = false;
-                    loop {
-                        let event = await_scope.await_pointer_event().await;
-                        match event.kind {
-                            PointerEventKind::Down => {
-                                down = true;
-                                pressed.set(true);
-                                invalidate();
-                                event.consume();
+// Announces a button that a reader runs by `action`.
+fn read_as_button(action: Rc<dyn Fn()>) -> Modifier {
+    let action = SemanticsCustomAction::new("", move || action());
+    Modifier::empty().stable_semantics(move |config| {
+        config.role = Some(SemanticsWidgetRole::Button);
+        config.is_clickable = true;
+        config.on_click = Some(action.clone());
+    })
+}
+
+// The disc is white while it is held, and turns a menu of `pages` pages as the
+// pointer lifts.
+fn disc_pointer_input(disc: MoreDisc, pages: usize) -> Modifier {
+    Modifier::empty().pointer_input(pages, move |scope: PointerInputScope| async move {
+        scope
+            .await_pointer_event_scope(|await_scope| async move {
+                loop {
+                    let event = await_scope.await_pointer_event().await;
+                    match event.kind {
+                        PointerEventKind::Down => disc.pressed.set(true),
+                        PointerEventKind::Up => {
+                            if disc.pressed.get() {
+                                disc.turn(pages);
                             }
-                            PointerEventKind::Move => {
-                                event.consume();
-                            }
-                            PointerEventKind::Up => {
-                                if down {
-                                    on_tap();
-                                }
-                                down = false;
-                                pressed.set(false);
-                                invalidate();
-                                event.consume();
-                            }
-                            PointerEventKind::Cancel => {
-                                down = false;
-                                pressed.set(false);
-                                invalidate();
-                                event.consume();
-                            }
-                            _ => {}
+                            disc.pressed.set(false);
                         }
+                        PointerEventKind::Cancel => disc.pressed.set(false),
+                        PointerEventKind::Move => {}
+                        _ => continue,
                     }
-                })
-                .await;
-        }
+                    event.consume();
+                }
+            })
+            .await;
     })
 }
 
@@ -295,13 +281,84 @@ fn paginate(items: &[TextMenuItem], style: &TextStyle, max_width: f32) -> Vec<Ve
     pages
 }
 
-/// Animated visibility state for the menu (dissolve fast, rematerialize
-/// after the measured delay).
+// How far a menu shows. It goes fast and comes back after a delay.
 struct MenuMotion {
     progress: RefCell<Animatable<f32>>,
     was_visible: Cell<bool>,
-    page: Cell<usize>,
-    disc_pressed: Rc<Cell<bool>>,
+}
+
+impl MenuMotion {
+    // Fades toward `visible`, in after `delay_ms`, and returns how far the menu
+    // shows now.
+    fn toward(&self, visible: bool, delay_ms: u64) -> f32 {
+        let mut progress = self.progress.borrow_mut();
+        if self.was_visible.replace(visible) != visible {
+            let (target, spec) = if visible {
+                let fade = AnimationSpec::tween(MENU_MATERIALIZE_MS, Easing::EaseOut);
+                (1.0, fade.with_delay(delay_ms))
+            } else {
+                let fade = AnimationSpec::tween(MENU_DISSOLVE_MS, Easing::LinearEasing);
+                (0.0, fade)
+            };
+            progress.animateTo(target, AnimationType::Tween(spec));
+        }
+        let shown = progress.state();
+        drop(progress);
+        shown.value().clamp(0.0, 1.0)
+    }
+}
+
+// The disc at the end of a menu that is wider than its window: the page that it
+// has turned to, and whether it is pressed.
+#[derive(Clone, Copy)]
+struct MoreDisc {
+    page: MutableState<usize>,
+    pressed: MutableState<bool>,
+}
+
+impl MoreDisc {
+    // Turns to the next of `pages` pages, or from the last one to the first.
+    fn turn(self, pages: usize) {
+        self.page
+            .update(|page| *page = ((*page).min(pages - 1) + 1) % pages);
+    }
+}
+
+// One of the `count` pages of a menu, `width` wide.
+#[derive(Clone)]
+struct MenuPage {
+    items: Vec<TextMenuItem>,
+    width: f32,
+    count: usize,
+    on_light: bool,
+}
+
+impl MenuPage {
+    // The page `index` of `items`, or the last one, in a window `viewport_width` wide.
+    fn of(items: &[TextMenuItem], index: usize, viewport_width: f32, on_light: bool) -> Self {
+        let style = menu_text_style(on_light);
+        let max_width = if viewport_width > 0.0 {
+            viewport_width - 2.0 * MENU_SCREEN_MARGIN
+        } else {
+            f32::INFINITY
+        };
+        let pages = paginate(items, &style, max_width);
+        let page = &pages[index.min(pages.len() - 1)];
+        let mut width: f32 = page
+            .iter()
+            .map(|&item| item_width(&items[item].label, &style))
+            .sum();
+        width += SEPARATOR_WIDTH * page.len().saturating_sub(1) as f32;
+        if pages.len() > 1 {
+            width += MENU_HEIGHT;
+        }
+        Self {
+            items: page.iter().map(|&item| items[item].clone()).collect(),
+            width,
+            count: pages.len(),
+            on_light,
+        }
+    }
 }
 
 /// Where a text edit menu belongs, in window coordinates: centred on
@@ -363,6 +420,15 @@ impl MenuAnchor {
     }
 }
 
+// Where the menu of a selection or a caret shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MenuPlace {
+    // Over the text it acts on.
+    Text,
+    // At the point of the window of a secondary click.
+    Click(Point),
+}
+
 /// The liquid-glass text edit menu.
 ///
 /// * `anchor` — the line it belongs over; the capsule is centred on it,
@@ -374,264 +440,174 @@ impl MenuAnchor {
 /// * `items` — the actions.
 #[composable]
 pub fn LiquidTextMenu(anchor: MenuAnchor, visible: bool, items: Vec<TextMenuItem>) {
+    TextMenu(anchor, visible, MENU_RETURN_DELAY_MS, None, items);
+}
+
+// The menu of a secondary click at `at`. It opens at once, and a press beside it
+// calls `on_dismiss`.
+#[composable(no_skip)]
+pub(crate) fn ClickedTextMenu(
+    at: Point,
+    items: Vec<TextMenuItem>,
+    on_dismiss: impl Fn() + 'static,
+) {
+    let anchor = MenuAnchor {
+        center_x: at.x,
+        line_top: at.y,
+        line_bottom: at.y,
+    };
+    TextMenu(anchor, true, 0, Some(Rc::new(on_dismiss)), items);
+}
+
+#[composable(no_skip)]
+fn TextMenu(
+    anchor: MenuAnchor,
+    visible: bool,
+    delay_ms: u64,
+    on_dismiss: Option<Rc<dyn Fn()>>,
+    items: Vec<TextMenuItem>,
+) {
+    if items.is_empty() {
+        return;
+    }
     let motion = remember(|| {
         let runtime = with_current_composer(|composer| composer.runtime_handle());
         Rc::new(MenuMotion {
             progress: RefCell::new(Animatable::new(0.0, runtime)),
             was_visible: Cell::new(false),
-            page: Cell::new(0),
-            disc_pressed: Rc::new(Cell::new(false)),
         })
     })
     .with(Rc::clone);
+    let disc = remember(|| MoreDisc {
+        page: mutableStateOf(0),
+        pressed: mutableStateOf(false),
+    })
+    .with(|disc| *disc);
 
-    if visible != motion.was_visible.get() {
-        motion.was_visible.set(visible);
-        let mut progress = motion.progress.borrow_mut();
-        if visible {
-            progress.animateTo(
-                1.0,
-                AnimationType::Tween(
-                    AnimationSpec::tween(MENU_MATERIALIZE_MS, Easing::EaseOut)
-                        .with_delay(MENU_RETURN_DELAY_MS),
-                ),
-            );
-        } else {
-            progress.animateTo(
-                0.0,
-                AnimationType::Tween(AnimationSpec::tween(MENU_DISSOLVE_MS, Easing::LinearEasing)),
-            );
-        }
-    }
-    let progress_state = motion.progress.borrow().state();
-    let p = progress_state.value().clamp(0.0, 1.0);
-    if !visible && p <= 0.01 {
+    let shown = motion.toward(visible, delay_ms);
+    if !visible && shown <= 0.01 {
         return;
     }
 
     let on_light = local_on_light_surface().current();
-    let style = menu_text_style(on_light);
     let viewport = local_popup_viewport().current().get();
-    let max_width = if viewport.width > 0.0 {
-        viewport.width - 2.0 * MENU_SCREEN_MARGIN
-    } else {
-        f32::INFINITY
-    };
-    let pages = paginate(&items, &style, max_width);
-    let page_index = motion.page.get().min(pages.len() - 1);
-    let page = &pages[page_index];
-    let has_disc = pages.len() > 1;
-
-    let mut width: f32 = page
-        .iter()
-        .map(|&i| item_width(&items[i].label, &style))
-        .sum();
-    width += SEPARATOR_WIDTH * page.len().saturating_sub(1) as f32;
-    if has_disc {
-        width += MENU_HEIGHT;
+    let page = MenuPage::of(&items, disc.page.value(), viewport.width, on_light);
+    let place = anchor.place_in(page.width, viewport.width);
+    let capsule = move || MenuCapsule(page.clone(), disc, shown);
+    let at = Point::new(place.x, place.y);
+    match on_dismiss {
+        Some(on_dismiss) => PopupBesideFocus(at, on_dismiss, capsule),
+        None => Popup(Rect::default(), at, capsule),
     }
+}
 
-    let placed = anchor.place_in(width, viewport.width);
-    let x = placed.x;
-    let y = placed.y;
-
-    let anchor = Rect {
-        x,
-        y,
-        width: 0.0,
-        height: 0.0,
-    };
+// The glass of a menu with `page` on it. `shown` runs from 0 to 1 as it fades in.
+#[composable(no_skip)]
+fn MenuCapsule(page: MenuPage, disc: MoreDisc, shown: f32) {
+    let width = page.width;
     let density = crate::current_density();
-    let page_items: Vec<TextMenuItem> = page.iter().map(|&i| items[i].clone()).collect();
-
-    let disc_pressed = Rc::clone(&motion.disc_pressed);
-    let page_count = pages.len();
-    let motion_for_disc = Rc::clone(&motion);
-    Popup(anchor, Point { x: 0.0, y: 0.0 }, move || {
-        let page_items = page_items.clone();
-        let disc_pressed = Rc::clone(&disc_pressed);
-        let motion = Rc::clone(&motion_for_disc);
-        Box(
-            Modifier::empty()
-                .size(Size {
+    Box(
+        Modifier::empty()
+            .size(Size {
+                width,
+                height: MENU_HEIGHT,
+            })
+            .drop_shadow(
+                LayerShape::Rounded(RoundedCornerShape::uniform(1.0e6)),
+                move |scope| {
+                    scope.radius = 16.0;
+                    scope.spread = -2.0;
+                    scope.offset.y = 0.0;
+                    scope.color = Color(1.0, 1.0, 1.0, 0.12 * shown * (1.0 - shown));
+                    scope.cutout = true;
+                },
+            )
+            .graphics_layer(move || GraphicsLayer {
+                alpha: shown,
+                backdrop_effect: (shown > 0.001).then(|| {
+                    liquid_menu_glass_effect((width, MENU_HEIGHT), MENU_BLUR_DP * density, shown)
+                }),
+                shape: LayerShape::Rounded(RoundedCornerShape::uniform(1.0e6)),
+                clip: true,
+                ..Default::default()
+            }),
+        BoxSpec::default(),
+        move || {
+            let page = page.clone();
+            Row(
+                Modifier::empty().size(Size {
                     width,
                     height: MENU_HEIGHT,
-                })
-                .drop_shadow(
-                    LayerShape::Rounded(RoundedCornerShape::uniform(1.0e6)),
-                    move |scope| {
-                        scope.radius = 16.0;
-                        scope.spread = -2.0;
-                        scope.offset.y = 0.0;
-                        scope.color = Color(1.0, 1.0, 1.0, 0.12 * p * (1.0 - p));
-                        scope.cutout = true;
-                    },
-                )
-                .graphics_layer(move || GraphicsLayer {
-                    alpha: p,
-                    backdrop_effect: (p > 0.001).then(|| {
-                        liquid_menu_glass_effect((width, MENU_HEIGHT), MENU_BLUR_DP * density, p)
-                    }),
-                    shape: LayerShape::Rounded(RoundedCornerShape::uniform(1.0e6)),
-                    clip: true,
-                    ..Default::default()
                 }),
-            BoxSpec::default(),
-            move || {
-                let page_items = page_items.clone();
-                let disc_pressed = Rc::clone(&disc_pressed);
-                let motion = Rc::clone(&motion);
-                Row(
-                    Modifier::empty().size(Size {
-                        width,
-                        height: MENU_HEIGHT,
-                    }),
-                    RowSpec::default().vertical_alignment(
-                        cranpose_ui_layout::VerticalAlignment::CenterVertically,
-                    ),
-                    move || {
-                        for (index, item) in page_items.iter().enumerate() {
-                            if index > 0 {
-                                Box(
-                                    Modifier::empty()
-                                        .size(Size {
-                                            width: SEPARATOR_WIDTH,
-                                            height: SEPARATOR_HEIGHT,
-                                        })
-                                        .background(separator_color(on_light)),
-                                    BoxSpec::default(),
-                                    || {},
-                                );
-                            }
-                            Text(
-                                item.label.clone(),
-                                Modifier::empty()
-                                    .padding_each(ITEM_PADDING, 0.0, ITEM_PADDING, 2.0)
-                                    .then(menu_item_pointer_input(
-                                        &item.label,
-                                        Rc::clone(&item.action),
-                                    )),
-                                menu_text_style(on_light),
-                            );
-                        }
-                        if page_count > 1 {
-                            let pressed_now = disc_pressed.get();
-                            let motion = Rc::clone(&motion);
-                            let advance: Rc<dyn Fn()> = Rc::new(move || {
-                                motion.page.set((motion.page.get() + 1) % page_count);
-                                crate::request_render_invalidation();
-                            });
-                            let invalidate: Rc<dyn Fn()> =
-                                Rc::new(crate::request_render_invalidation);
-                            Box(
-                                Modifier::empty()
-                                    .size(Size {
-                                        width: MENU_HEIGHT,
-                                        height: MENU_HEIGHT,
-                                    })
-                                    .background(if pressed_now {
-                                        disc_pressed_color(on_light)
-                                    } else {
-                                        disc_color(on_light)
-                                    })
-                                    .rounded_corners(MENU_HEIGHT * 0.5)
-                                    .then(disc_pointer_input(
-                                        Rc::clone(&disc_pressed),
-                                        advance,
-                                        invalidate,
-                                    )),
-                                BoxSpec::default()
-                                    .content_alignment(cranpose_ui_layout::Alignment::CENTER),
-                                move || {
-                                    Text(
-                                        "\u{203A}".to_string(),
-                                        Modifier::empty(),
-                                        menu_text_style(on_light),
-                                    );
-                                },
-                            );
-                        }
-                    },
-                );
-            },
+                RowSpec::default()
+                    .vertical_alignment(cranpose_ui_layout::VerticalAlignment::CenterVertically),
+                move || MenuItems(page.clone(), disc),
+            );
+        },
+    );
+}
+
+// The labels of `page` with hairlines between them, then the disc of the pages
+// that do not fit.
+#[composable(no_skip)]
+fn MenuItems(page: MenuPage, disc: MoreDisc) {
+    for (index, item) in page.items.iter().enumerate() {
+        if index > 0 {
+            Box(
+                Modifier::empty()
+                    .size(Size {
+                        width: SEPARATOR_WIDTH,
+                        height: SEPARATOR_HEIGHT,
+                    })
+                    .background(separator_color(page.on_light)),
+                BoxSpec::default(),
+                || {},
+            );
+        }
+        Text(
+            item.label.clone(),
+            Modifier::empty()
+                .padding_each(ITEM_PADDING, 0.0, ITEM_PADDING, 2.0)
+                .then(menu_item_pointer_input(
+                    &item.label,
+                    Rc::clone(&item.action),
+                ))
+                .then(read_as_button(Rc::clone(&item.action))),
+            menu_text_style(page.on_light),
         );
-    });
+    }
+    if page.count > 1 {
+        TurnPage(disc, page.count, page.on_light);
+    }
 }
 
-/// A floating Copy / Cut / Paste / Select-all menu shown just above the text
-/// selection. `anchor` places it over the selection;
-/// `visible` is false while a handle drag is in flight. `can_copy` hides Copy
-/// and Cut, as a secret's field does. `can_paste` hides the
-/// Paste item when the clipboard is empty. Each action runs against the
-/// focused field; the caller is expected to dismiss the menu.
-#[expect(clippy::too_many_arguments, reason = "Compose's parameters")]
-#[composable]
-pub fn TextSelectionMenu(
-    anchor: MenuAnchor,
-    visible: bool,
-    can_copy: bool,
-    can_paste: bool,
-    on_copy: impl Fn() + 'static,
-    on_cut: impl Fn() + 'static,
-    on_paste: impl Fn() + 'static,
-    on_select_all: impl Fn() + 'static,
-) {
-    let mut items = Vec::new();
-    if can_copy {
-        items.push(TextMenuItem::new(crate::UiString::Copy.resolve(), on_copy));
-        items.push(TextMenuItem::new(crate::UiString::Cut.resolve(), on_cut));
-    }
-    append_edit_actions(&mut items, can_paste, on_paste, on_select_all);
-    LiquidTextMenu(anchor, visible, items);
-}
-
-#[track_caller]
-fn append_edit_actions(
-    items: &mut Vec<TextMenuItem>,
-    can_paste: bool,
-    on_paste: impl Fn() + 'static,
-    on_select_all: impl Fn() + 'static,
-) {
-    if can_paste {
-        items.push(TextMenuItem::new(
-            crate::UiString::Paste.resolve(),
-            on_paste,
-        ));
-    }
-    items.push(TextMenuItem::new(
-        crate::UiString::SelectAll.resolve(),
-        on_select_all,
-    ));
-}
-
-/// A floating Paste / Select all / Undo / Redo menu shown near the collapsed
-/// caret. Opened by tapping the cursor handle (there is no selection to
-/// Copy/Cut, so this offers the caret-relevant actions instead).
-///
-/// `can_paste` hides Paste when the clipboard is empty; `can_undo`/`can_redo`
-/// hide those items when the field's history has nothing to undo/redo.
-#[expect(clippy::too_many_arguments, reason = "Compose's parameters")]
-#[composable]
-pub fn CaretActionMenu(
-    anchor: MenuAnchor,
-    visible: bool,
-    can_paste: bool,
-    can_undo: bool,
-    can_redo: bool,
-    on_paste: impl Fn() + 'static,
-    on_select_all: impl Fn() + 'static,
-    on_undo: impl Fn() + 'static,
-    on_redo: impl Fn() + 'static,
-) {
-    let mut items = Vec::new();
-    append_edit_actions(&mut items, can_paste, on_paste, on_select_all);
-    if can_undo {
-        items.push(TextMenuItem::new(crate::UiString::Undo.resolve(), on_undo));
-    }
-    if can_redo {
-        items.push(TextMenuItem::new(crate::UiString::Redo.resolve(), on_redo));
-    }
-    LiquidTextMenu(anchor, visible, items);
+// The disc at the end of a menu of `pages` pages, which turns to the next one.
+#[composable(no_skip)]
+fn TurnPage(disc: MoreDisc, pages: usize, on_light: bool) {
+    let color = if disc.pressed.value() {
+        disc_pressed_color(on_light)
+    } else {
+        disc_color(on_light)
+    };
+    Box(
+        Modifier::empty()
+            .size(Size {
+                width: MENU_HEIGHT,
+                height: MENU_HEIGHT,
+            })
+            .background(color)
+            .rounded_corners(MENU_HEIGHT * 0.5)
+            .then(disc_pointer_input(disc, pages))
+            .then(read_as_button(Rc::new(move || disc.turn(pages)))),
+        BoxSpec::default().content_alignment(cranpose_ui_layout::Alignment::CENTER),
+        move || {
+            Text(
+                "\u{203A}".to_string(),
+                Modifier::empty(),
+                menu_text_style(on_light),
+            );
+        },
+    );
 }
 
 #[cfg(test)]

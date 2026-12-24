@@ -123,7 +123,7 @@ fn accessible_labels_hide_secrets_and_preserve_an_empty_field() {
     assert_eq!(node.accessibility_label().as_deref(), Some(""));
     node.update_details(|details| details.password = true);
     node.description = Some("secret".into());
-    node.text = node.description.clone();
+    node.update_details(|details| details.text = Some("secret".into()));
     assert_eq!(node.accessibility_label().as_deref(), Some("password"));
     node.description = Some("Passphrase".into());
     assert_eq!(node.accessibility_label().as_deref(), Some("Passphrase"));

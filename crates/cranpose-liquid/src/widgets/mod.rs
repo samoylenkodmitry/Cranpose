@@ -10,6 +10,11 @@ mod card_motion;
 mod checkbox;
 mod chevron;
 mod chip;
+mod color_field;
+mod color_picker;
+mod color_plane;
+mod color_slider;
+mod color_space;
 mod color_well;
 mod confirmation_dialog;
 mod content_scope;
@@ -21,6 +26,7 @@ mod control_material;
 mod control_motion;
 mod date_picker;
 mod disclosure_group;
+mod finger;
 mod floating_button;
 mod gauge;
 mod glass_icon_button_group;
@@ -83,6 +89,10 @@ pub use button::{
 pub use card::{Card, LiquidCard, LiquidListRow, LiquidListRowSpec, LiquidListSection, Surface};
 pub use checkbox::{LiquidCheckbox, LiquidRadioButton, LiquidTriStateCheckbox};
 pub use chip::{LiquidActionChip, LiquidChip};
+pub use color_picker::{
+    LiquidColorPickerSheet, LiquidColorPickerSpec, LiquidColorPickerState,
+    rememberLiquidColorPickerState,
+};
 pub use color_well::LiquidColorWell;
 pub use confirmation_dialog::LiquidConfirmationDialog;
 pub use content_unavailable_view::LiquidContentUnavailableView;

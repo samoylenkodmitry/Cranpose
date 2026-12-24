@@ -95,6 +95,21 @@ def disturbed_subjects(scenario, start):
     return [name for name in disturbed if name not in undisturbed]
 
 
+def accessibility_differences(scenario, start):
+    """Per subject, whether its undisturbed legs of `start` ran with an
+    accessibility service `bound`, `unbound` or `both`. Empty where all legs
+    had one state, and for a run that did not read it."""
+    seen = {}
+    for leg in scenario.get('legs', []):
+        if leg.get('start') == start and not leg.get('disturbed'):
+            states = {leg.get('accessibility_before'), leg.get('accessibility_after')} - {None}
+            seen.setdefault(leg['subject'], set()).update(states)
+    if len(set().union(*seen.values())) < 2:
+        return {}
+    return {name: 'both' if len(states) == 2 else 'bound' if True in states else 'unbound'
+            for name, states in sorted(seen.items()) if states}
+
+
 def retried_attempts(scenario, start, judged):
     """Per subject with an undisturbed leg of `start`, the highest recorded
     launch attempt number needed in any round."""
@@ -184,6 +199,10 @@ def index_entry(run, file):
                                      if failure['start'] == start},
                         # Subjects whose legs of the start all stayed disturbed.
                         'disturbed': disturbed_subjects(scenario, start),
+                        # An app builds its accessibility tree for a bound service, so subjects
+                        # that ran in different states do not compare in memory and CPU.
+                        **({'accessibility': states}
+                           if (states := accessibility_differences(scenario, start)) else {}),
                         # Attempt counts for subjects that succeeded after a disturbed retry,
                         # and top busy processes for subjects that stayed disturbed.
                         **({'attempts': attempts} if (attempts := retried_attempts(scenario, start, judged)) else {}),

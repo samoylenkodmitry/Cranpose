@@ -35,8 +35,8 @@ in the cache.
 ## Memory
 
 - ESP32-S3: IRAM and the heap share the same internal RAM, so the section
-  (125 KB of functions, 132 KB with their literals) is that much less internal heap:
-  the demo has 102 KB of it free with the section and 230 KB without. With
+  (129 KB of functions, 134 KB with their literals) is that much less internal heap:
+  the demo starts with 165 KB of it free with the section. With
   PSRAM, the heap takes larger blocks from PSRAM.
 - Classic ESP32: the section takes 68 KB of IRAM, which the heap otherwise
   only lends to 32-bit allocations.
@@ -89,6 +89,12 @@ dashboard 25.06 against 25.24 and the busier screen 7.90 against 8.00; the
 E32R35T ran the demo 1.02 against 1.21 ms, the drawn line 3.51 against
 3.83, the composed line 6.15 against 6.40 and the busier screen 9.58
 against 9.62.
+
+The still wall (`--features still-wall`), tiles that hold still under a
+clock whose text changes every frame, joined the ES3C35P's profiles on
+2026-12-24, when the framework's crates went back to level 2. The other
+screens change a text beside nothing that holds still, so their lists left
+the walk over kept children in flash.
 
 A list of 125 KB takes about 2 ms longer to load at reset than one of 89 KB
 (the bootloader copies it from flash), and the screens whose first frame
@@ -148,15 +154,16 @@ per-frame work:
 
 ```sh
 scripts/esp32/cache/setup.sh    # once: QEMU with plugins, and the cache plugin
-just esp32-sim-profiles   # the five screens, their QEMUs at once
-python3 scripts/esp32/hot_code.py 124.6 crates/cranpose-platform/esp-idf/components/cranpose_hot_code/esp32s3.ld \
+just esp32-sim-profiles   # the six screens, their QEMUs at once
+python3 scripts/esp32/hot_code.py 129.3 crates/cranpose-platform/esp-idf/components/cranpose_hot_code/esp32s3.ld \
   --board "apps/esp32-demo in QEMU's ESP32-S3, by cache misses" \
   --profile target/esp32/sim-demo.elf target/esp32/sim-demo.log \
   --profile target/esp32/sim-drawn.elf target/esp32/sim-drawn.log \
   --profile target/esp32/sim-composed.elf target/esp32/sim-composed.log \
   --profile target/esp32/sim-workload.elf target/esp32/sim-workload.log \
-  --profile target/esp32/sim-dashboard.elf target/esp32/sim-dashboard.log
-for mode in demo drawn composed workload dashboard; do just esp32-profile es3c35p $mode 30; done
+  --profile target/esp32/sim-dashboard.elf target/esp32/sim-dashboard.log \
+  --profile target/esp32/sim-wall.elf target/esp32/sim-wall.log
+for mode in demo drawn composed workload dashboard wall; do just esp32-profile es3c35p $mode 30; done
 python3 scripts/esp32/hot_code.py 0 /dev/null \
   --flash-order crates/cranpose-platform/esp-idf/components/cranpose_hot_code/esp32s3.order \
   --board "apps/esp32-demo on the ES3C35P" \
@@ -164,7 +171,8 @@ python3 scripts/esp32/hot_code.py 0 /dev/null \
   --profile target/esp32/profile-es3c35p-drawn.elf target/esp32/profile-es3c35p-drawn.log \
   --profile target/esp32/profile-es3c35p-composed.elf target/esp32/profile-es3c35p-composed.log \
   --profile target/esp32/profile-es3c35p-workload.elf target/esp32/profile-es3c35p-workload.log \
-  --profile target/esp32/profile-es3c35p-dashboard.elf target/esp32/profile-es3c35p-dashboard.log
+  --profile target/esp32/profile-es3c35p-dashboard.elf target/esp32/profile-es3c35p-dashboard.log \
+  --profile target/esp32/profile-es3c35p-wall.elf target/esp32/profile-es3c35p-wall.log
 
 for mode in demo drawn composed workload; do just esp32-profile e32r35t $mode; done
 python3 scripts/esp32/hot_code.py 64 crates/cranpose-platform/esp-idf/components/cranpose_hot_code/esp32.ld \
@@ -182,9 +190,9 @@ python3 scripts/esp32/hot_code.py 0 /dev/null \
 ```
 
 The budgets count the functions' code without their literals. On the
-ES3C35P a list whose literals take more room than the last list's takes
-internal heap, so its budget shrinks until the section is no larger than it
-was: 124.6 KB. The classic ESP32 lends the IRAM the section leaves only to
+ES3C35P the section takes internal heap, so its budget is what leaves the
+heap that the last release has at the start (`heap_init` in the log of the
+start, 165 KB in v0.32.0): 129.3 KB. The classic ESP32 lends the IRAM the section leaves only to
 32-bit allocations, which Cranpose never makes, so its budget stays 64 KB.
 
 A budget of 0 leaves every sampled function to the order file, the ones of
@@ -196,6 +204,11 @@ listed function leaves its code in flash. `hot_code.py --check BASE_ELF ELF
 LIST...` names the patterns of the given list and order files that matched
 a function of the base image and match none of the other image, and exits
 with an error when it finds one.
+
+Each change loses few patterns, so the lists wear out over many of them. The
+nightly runs `just esp32-hot-code-check` after its two QEMU checks. It fails
+when more than 5% of the patterns of a file match no function of either
+image, and names them. The lists then want to be made again as above.
 
 The budget counts the functions' code; their literals take a few KB more in
 the section, 7 KB on the ES3C35P. The board profiles run without the IRAM

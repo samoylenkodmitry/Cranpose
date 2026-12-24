@@ -30,6 +30,7 @@ use crate::{
     text_selection::{
         SelectionAnchor, SelectionGranularity, granularity_boundaries, tap_selection_granularity,
     },
+    widgets::text_selection_menu::MenuPlace,
 };
 
 /// Hold before a resting touch selects the word under it.
@@ -480,23 +481,42 @@ impl SelectionRegistrar {
 
     /// Selects every registered text from the first to the last.
     pub(crate) fn select_all(&self) {
+        if let Some(everything) = self.everything() {
+            self.set_selection(Some(everything));
+        }
+    }
+
+    // The selection of every registered text.
+    fn everything(&self) -> Option<TextSelection> {
         let order = self.reading_order();
-        let (Some(first), Some(last)) = (order.first(), order.last()) else {
-            return;
-        };
-        let Some(len) = self.with_selectable(*last, Selectable::len) else {
-            return;
-        };
-        self.set_selection(Some(TextSelection {
+        let (first, last) = (*order.first()?, *order.last()?);
+        Some(TextSelection {
             anchor: SelectionEdge {
-                selectable: *first,
+                selectable: first,
                 offset: 0,
             },
             focus: SelectionEdge {
-                selectable: *last,
-                offset: len,
+                selectable: last,
+                offset: self.with_selectable(last, Selectable::len)?,
             },
-        }));
+        })
+    }
+
+    // Whether the selection leaves out a part of the texts.
+    pub(crate) fn leaves_out(&self) -> bool {
+        let selected = self
+            .selection()
+            .and_then(|selection| self.ordered(selection));
+        self.everything().and_then(|all| self.ordered(all)) != selected
+    }
+
+    // Whether the selection holds `edge`.
+    fn holds(&self, edge: SelectionEdge) -> bool {
+        self.inner
+            .selection
+            .get_non_reactive()
+            .and_then(|selection| self.covered(selection, edge.selectable))
+            .is_some_and(|range| range.start <= edge.offset && edge.offset <= range.end)
     }
 
     /// The unit under `edge` that `granularity` selects.
@@ -605,7 +625,8 @@ pub(crate) struct SelectionGesture {
     frame_clock: cranpose_core::internal::FrameClock,
     long_press: RefCell<Option<cranpose_core::internal::FrameCallbackRegistration>>,
     long_press_start: Cell<Option<u64>>,
-    menu_open: MutableState<bool>,
+    // Where the menu is open.
+    menu: MutableState<Option<MenuPlace>>,
     // The container's own frame in the window, the frame the texts'
     // geometry is in.
     window: Rc<Cell<WindowCoordinates>>,
@@ -615,7 +636,7 @@ impl SelectionGesture {
     pub(crate) fn new(
         registrar: SelectionRegistrar,
         frame_clock: cranpose_core::internal::FrameClock,
-        menu_open: MutableState<bool>,
+        menu: MutableState<Option<MenuPlace>>,
     ) -> Self {
         Self {
             registrar,
@@ -624,7 +645,7 @@ impl SelectionGesture {
             frame_clock,
             long_press: RefCell::new(None),
             long_press_start: Cell::new(None),
-            menu_open,
+            menu,
             window: Rc::default(),
         }
     }
@@ -656,7 +677,7 @@ impl SelectionGesture {
     fn begin(&self) {
         self.registrar.activate();
         crate::text_field_focus::clear_focus();
-        self.menu_open.set(false);
+        self.menu.set(None);
     }
 
     pub(crate) fn on_down(self: &Rc<Self>, event: &crate::PointerEvent) {
@@ -738,13 +759,27 @@ impl SelectionGesture {
             .selection()
             .is_some_and(|selection| selection.anchor != selection.focus);
         if press.touch && selected {
-            self.menu_open.set(true);
+            self.menu.set(Some(MenuPlace::Text));
         }
     }
 
     pub(crate) fn on_cancel(&self) {
         self.cancel_long_press();
         self.press.set(None);
+    }
+
+    // Opens the menu where `event` clicked. On macOS the click selects the word
+    // under it, unless the selection holds it.
+    pub(crate) fn on_secondary_click(&self, event: &crate::PointerEvent) {
+        self.begin();
+        if cfg!(target_os = "macos")
+            && let Some(edge) = self.registrar.edge_at(self.window_point(event))
+            && !self.registrar.holds(edge)
+        {
+            let word = self.registrar.unit_at(edge, SelectionGranularity::Word);
+            self.registrar.set_selection(word.map(Unit::selection));
+        }
+        self.menu.set(Some(MenuPlace::Click(event.global_position)));
     }
 
     fn arm_long_press(self: &Rc<Self>) {
@@ -822,7 +857,11 @@ impl SelectionGesture {
     /// Clears the selection and closes its menu.
     pub(crate) fn dismiss(&self) {
         self.registrar.set_selection(None);
-        self.menu_open.set(false);
+        self.close_menu();
+    }
+
+    pub(crate) fn close_menu(&self) {
+        self.menu.set(None);
     }
 }
 

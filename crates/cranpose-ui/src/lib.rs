@@ -95,6 +95,7 @@ pub mod round_scaling_list;
 pub mod round_scroll_indicator;
 pub mod safe_area;
 pub mod scroll;
+mod scroll_reveal;
 mod scroll_semantics;
 pub mod scrollbar;
 pub mod selection_container;
@@ -134,7 +135,7 @@ pub use announce::{Announcement, Announcer, announce, drain_announcements, local
 pub use arrow_focus::arrow_focus_target;
 pub use background_draw::BackgroundDraw;
 pub use bring_into_view_spec::local_bring_into_view_spec;
-pub use caret_reveal::{CaretReveal, KeyboardRoom};
+pub use caret_reveal::RevealCaret;
 pub use configuration::{Configuration, UiModeType, local_configuration};
 pub use cranpose_foundation::{
     BringIntoViewSpec, CanvasSemanticsNode, CollectionInfo, DelegatableNode, LiveRegionMode,
@@ -211,9 +212,9 @@ pub use keyboard_options::{
 };
 pub use layout::{
     LayoutAllocationDebugStats, LayoutBox, LayoutEngine, LayoutMeasurements, LayoutNodeData,
-    LayoutNodeKind, LayoutTree, MeasureLayoutOptions, SemanticsAction, SemanticsCallback,
-    SemanticsDetails, SemanticsNode, SemanticsPlacement, SemanticsRole, SemanticsText,
-    SemanticsTree, build_layout_tree_from_applier, build_semantics_tree_from_applier,
+    LayoutNodeKind, LayoutTree, MeasureLayoutOptions, SemanticsDetails, SemanticsNode,
+    SemanticsPlacement, SemanticsRole, SemanticsText, SemanticsTree,
+    build_layout_tree_from_applier, build_semantics_tree_from_applier,
     build_semantics_tree_from_layout_tree,
     core::{
         Alignment, Arrangement, HorizontalAlignment, LayoutData, LinearArrangement, Measurable,
@@ -318,6 +319,7 @@ pub use render_state::{
 pub use renderer::{HeadlessRenderer, PaintLayer, RecordedRenderScene, RenderOp};
 pub use safe_area::{WindowInsets, local_ime_insets, local_safe_area_insets, window_insets};
 pub use scroll::{ScrollElement, ScrollMetrics, ScrollNode, ScrollState};
+pub use scroll_reveal::{RevealHost, ScrollRequest, axis_delta, scroll_while_nearer};
 pub use scrollbar::{ThumbBounds, ThumbGeometry, content_delta_for_thumb_drag, thumb_geometry};
 #[doc(hidden)]
 pub use semantics_dispatch::{

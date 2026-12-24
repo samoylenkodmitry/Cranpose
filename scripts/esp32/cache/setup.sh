@@ -19,7 +19,7 @@ if [ ! -x "$install_dir/bin/qemu-system-xtensa" ]; then
     (cd "$source_dir/build-plugins" && ../configure --target-list=xtensa-softmmu \
         --enable-plugins --enable-gcrypt --enable-slirp --disable-gnutls --disable-docs \
         --disable-werror --disable-sdl --disable-cocoa --disable-gtk --disable-capstone \
-        --disable-vnc --prefix="$install_dir")
+        --disable-vnc -Ddtc:werror=false --prefix="$install_dir")
     # The install puts the chips' ROMs where the binary looks for them.
     ninja -C "$source_dir/build-plugins" install
 fi

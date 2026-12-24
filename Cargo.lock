@@ -1406,9 +1406,11 @@ dependencies = [
 name = "cranpose-first-screen-code"
 version = "0.32.0"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "tempfile",
  "thiserror 2.0.21",
  "tinywasm",
+ "wasm-encoder",
  "wasmparser",
  "wat",
 ]

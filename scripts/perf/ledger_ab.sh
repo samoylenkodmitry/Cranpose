@@ -6,9 +6,11 @@
 #                                   code of each binary. ROWs limit the A/B
 #                                   to them, as --rows of steady_ledger.sh does.
 #
-# Both commits must be on GitHub. Runs do not wait for each other. The tools are
-# those of main, whose caches all runs share; LEDGER_AB_REF names another branch,
-# for a head that adds a row.
+# Both commits must be on GitHub. A run waits while $CRANPOSE_HOSTED_MAX (4)
+# others work or wait: GitHub gives its machines in the order of the requests, so
+# more of them make the checks of main wait. The tools are those of main, whose
+# caches all runs share; LEDGER_AB_REF names another branch, for a head that adds
+# a row.
 set -euo pipefail
 
 die() {
@@ -25,6 +27,15 @@ for sha in "$base" "$head"; do
     gh api --silent "repos/{owner}/{repo}/commits/$sha" || die "$sha is not on GitHub; push it first"
 done
 
+retry_secs="${LEDGER_AB_RETRY_SECS:-90}"
+most="${CRANPOSE_HOSTED_MAX:-4}"
+# A refused question is no answer, so it is asked again.
+until at_work="$(gh run list --workflow ledger-ab.yml --limit 60 --json status \
+    --jq '[.[] | select(.status != "completed")] | length')" && [ "$at_work" -lt "$most" ]; do
+    echo "ledger_ab: ${at_work:-?} runs at work, waits for less than $most" >&2
+    sleep "$retry_secs"
+done
+
 started="$(gh workflow run ledger-ab.yml --ref "${LEDGER_AB_REF:-main}" \
     -f base="$base" -f head="$head" -f rows="$*")"
 run="$(grep -oE 'actions/runs/[0-9]+' <<< "$started" | grep -oE '[0-9]+$')" ||
@@ -33,7 +44,7 @@ echo "ledger_ab: run $run, $base to $head" >&2
 # The watch also ends with an error when its connection does, so the run itself
 # tells how it ended.
 until verdict="$(gh run view "$run" --json conclusion --jq .conclusion)" && [ -n "$verdict" ]; do
-    gh run watch "$run" --interval 90 > /dev/null || sleep "${LEDGER_AB_RETRY_SECS:-90}"
+    gh run watch "$run" --interval 90 > /dev/null || sleep "$retry_secs"
 done
 if [ "$verdict" != success ]; then
     gh run view "$run" --log-failed | tail -40 >&2

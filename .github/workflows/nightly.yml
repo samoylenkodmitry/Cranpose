@@ -505,6 +505,10 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: just esp32-size-budget
 
+      - name: Check the hot code lists against both images
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
+        run: just esp32-hot-code-check
+
       - name: Upload the panel picture
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -603,7 +603,6 @@ impl GlyphMaskCache {
 
     // Borrows the placement table once across a run, so per-glyph hits skip
     // its lazy initialization.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn placer(&mut self) -> GlyphPlacer<'_> {
         let Self {
             masks,
@@ -623,40 +622,6 @@ impl GlyphMaskCache {
         }
     }
 
-    // The placement of the mask under `key`, a glyph of `typeface`, from this
-    // frame's table.
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn placement(
-        &mut self,
-        key: GlyphMaskKey,
-        typeface: &Typeface,
-    ) -> Option<MaskPlacement> {
-        let Self {
-            masks,
-            recent,
-            rasterizer,
-            lookups,
-            misses,
-            ..
-        } = self;
-        let recent = recent.get_or_insert_with(|| Box::new(RecentSlots::new()));
-        *lookups += 1;
-        if let Some(placement) = recent.get(key.glyph_id, &key) {
-            return placement;
-        }
-        let placement = masks
-            .mask(key, typeface, (rasterizer, misses))
-            .map(|mask| MaskPlacement {
-                left: mask.left,
-                top: mask.top,
-                width: mask.width,
-                height: mask.height,
-                ink: mask.ink,
-            });
-        recent.put(key.glyph_id, key, placement);
-        placement
-    }
-
     /// The mask under `key`, drawn again when it has left the cache. `None`
     /// for a glyph that covers no pixel or that comes from none of
     /// `typefaces`.
@@ -668,7 +633,6 @@ impl GlyphMaskCache {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct GlyphPlacer<'a> {
     masks: &'a mut KeptGlyphs<GlyphMaskKey, GlyphMask>,
     recent: &'a mut RecentPlacements,
@@ -677,7 +641,6 @@ pub(crate) struct GlyphPlacer<'a> {
     misses: &'a mut u64,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl GlyphPlacer<'_> {
     // The placement of the mask under `key`, a glyph of `typeface`.
     #[inline]
