@@ -7,7 +7,9 @@ use cranpose_ui::{
     widgets::{Box, BoxSpec},
 };
 
-use super::wheel::{PICKER_HEIGHT, Wheel, WheelAlign, WheelRows, WheelStyle, draw_band};
+use super::wheel::{
+    PICKER_HEIGHT, Wheel, WheelAlign, WheelRows, WheelStyle, WheelTurns, draw_band,
+};
 use crate::theme::liquid_colors;
 
 /// A wheel of `options` that rests with `selected` in the band at its
@@ -26,7 +28,10 @@ pub fn LiquidWheelPicker(
     selected: usize,
     on_selected_change: impl Fn(usize) + 'static,
 ) {
-    let options = WheelRows::once(options.iter().map(|option| (*option).to_owned()).collect());
+    let options = WheelRows {
+        labels: options.iter().map(|option| (*option).to_owned()).collect(),
+        turns: WheelTurns::once(options.len()),
+    };
     let on_selected_change: Rc<dyn Fn(usize)> = Rc::new(on_selected_change);
     let band = liquid_colors().quaternary_fill;
     let label = label.to_owned();
@@ -62,23 +67,17 @@ pub(super) fn SelectionWheel(
     style: WheelStyle,
     align: WheelAlign,
 ) {
-    let first = options.row(selected);
-    let selected = options.value(first);
-    let list = rememberLazyListStateWithPosition(first, 0.0);
+    let turns = options.turns;
+    let selected = selected.min(turns.values().saturating_sub(1));
+    let list = rememberLazyListStateWithPosition(turns.row(selected), 0.0);
     // The caller's last selection, to tell its changes from the wheel's.
     let known = remember(|| Rc::new(Cell::new(selected))).with(Rc::clone);
-    let resting = {
-        let options = options.clone();
-        derivedStateOf(move || {
-            (!list.is_scroll_in_progress()).then(|| options.value(options.middle(list, style)))
-        })
-        .get()
-    };
-    let rows = options.clone();
+    let resting =
+        derivedStateOf(move || (!list.is_scroll_in_progress()).then(|| turns.value(list, style)))
+            .get();
     SideEffect(move || {
         if known.replace(selected) != selected {
-            let row = rows.row_beside(rows.middle(list, style), selected);
-            list.scroll_to_item(row, 0.0);
+            turns.turn_to(list, style, selected);
         } else if let Some(value) = resting.filter(|value| *value != selected) {
             on_selected_change(value);
         }

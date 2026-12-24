@@ -267,6 +267,22 @@ class NativeGestureMotionTests: ReferenceUITests {
         app.terminate()
     }
 
+    // Drags of the hours and the minutes past the ends of the day and the hour.
+    func testTimeWheelEnds() throws {
+        let app = launch("time", scheme: "light", recording: false)
+        try touch([Step(x: 172, y: 451, at: 0), Step(x: 172, y: 800, at: 0.7)], hold: 0.4, settle: 2)
+        capture("time-wheel-hours", app: app)
+        for _ in 0..<2 {
+            try touch([Step(x: 233, y: 451, at: 0), Step(x: 233, y: 100, at: 0.7)], hold: 0.4, settle: 2)
+        }
+        capture("time-wheel-minutes", app: app)
+        app.terminate()
+        let twelve = launch("time-12", scheme: "light", recording: false)
+        try touch([Step(x: 143, y: 451, at: 0), Step(x: 143, y: 345, at: 0.5)], hold: 0.4, settle: 2)
+        capture("time-wheel-noon", app: twelve)
+        twelve.terminate()
+    }
+
     func testColorPanel() throws {
         for scheme in ["light", "dark"] {
             let app = launch("color-well", scheme: scheme, recording: false)

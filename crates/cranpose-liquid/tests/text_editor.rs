@@ -127,8 +127,8 @@ fn a_focused_field_shows_a_caret_in_the_accent_color() {
 
 // The targets under `(x, y)` that are smaller than a field, topmost first.
 fn small_targets(robot: &mut Robot, x: f32, y: f32) -> Vec<Rect> {
-    let scene = robot.shell_mut().scene();
-    let rects = scene.hit_targets().iter().rev().map(|target| target.rect);
+    let targets = robot.shell_mut().scene().hit_targets();
+    let rects = targets.iter().rev().map(|target| target.rect);
     rects
         .filter(|rect| rect.contains(x, y) && rect.width < 100.0)
         .collect()
