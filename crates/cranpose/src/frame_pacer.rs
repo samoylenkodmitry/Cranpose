@@ -450,7 +450,9 @@ impl FramePacer {
     // a queue meant to hold two held fewer. A launch goes ahead only while its
     // window holds a missed vsync: a late frame took one out of the queue, and
     // the next late frame needs it there. A launch that missed none shows its
-    // frames sooner without.
+    // frames sooner without. The renderer takes two frames at a time, so none
+    // starts three vsyncs ahead: it would wait for the renderer and start late
+    // now and then.
     fn hold_depth(&mut self, shown_ns: i64, vsync_period_ns: i64) {
         let Some((stage, depth)) = self
             .stage
