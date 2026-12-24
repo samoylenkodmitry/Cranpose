@@ -10,7 +10,7 @@ use std::mem::size_of;
 use crate::{
     NodeId, RecycleOrigin,
     collections::id_pages::{IdPages, PAGE_LEN, Vacant},
-    memory_applier::DenseSlot,
+    memory_applier::{DenseSlot, NodeVirtuality},
 };
 
 // Bit 31 of `meta`: node is virtual (subcompose slot wrapper).
@@ -72,6 +72,48 @@ impl Entry {
             RecycleOrigin::Cold => self.meta &= !WARM_ORIGIN,
         }
     }
+
+    #[inline]
+    fn take_slot(
+        &mut self,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> u32 {
+        let generation = self.generation();
+        self.slot = slot;
+        self.meta = generation
+            | if virtuality == NodeVirtuality::Virtual {
+                VIRTUAL
+            } else {
+                0
+            }
+            | if origin == RecycleOrigin::Warm {
+                WARM_ORIGIN
+            } else {
+                0
+            };
+        generation
+    }
+
+    #[inline]
+    fn try_reuse(
+        &mut self,
+        id: NodeId,
+        next_stable_id: NodeId,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> Result<u32, SlotReuseError> {
+        if self.has_slot() {
+            return Err(SlotReuseError::Reserved);
+        }
+        let generation = self.generation();
+        if id < next_stable_id && (generation == 0 || generation >= GEN_MASK) {
+            return Err(SlotReuseError::Expired);
+        }
+        Ok(self.take_slot(slot, origin, virtuality))
+    }
 }
 
 impl Vacant for Entry {
@@ -112,6 +154,12 @@ impl Default for StableIndex {
 pub(crate) enum WindowRebase {
     Allowed,
     Deferred,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotReuseError {
+    Reserved,
+    Expired,
 }
 
 #[derive(Clone, Copy)]
@@ -217,6 +265,35 @@ impl StableIndex {
     }
 
     #[inline]
+    pub(crate) fn is_reserved(&self, id: NodeId) -> bool {
+        self.entry(id).has_slot()
+    }
+
+    #[inline]
+    pub(crate) fn is_lent(&self, id: NodeId) -> bool {
+        self.entry(id).slot.is_lent()
+    }
+
+    #[inline]
+    pub(crate) fn can_reuse_retired(&self, id: NodeId) -> bool {
+        let entry = self.entry(id);
+        let generation = entry.generation();
+        entry.slot.is_empty() && generation > 0 && generation < GEN_MASK
+    }
+
+    pub(crate) fn reserve_retired_generation(&mut self, id: NodeId) {
+        self.update(id, |entry| {
+            debug_assert!(
+                entry.slot.is_empty(),
+                "warm recycled id must not overwrite a live or lent slot"
+            );
+            if entry.generation() == 0 {
+                entry.meta = 1;
+            }
+        });
+    }
+
+    #[inline]
     pub(crate) fn slot(&self, id: NodeId) -> Option<DenseSlot> {
         let slot = self.entry(id).slot;
         slot.is_live().then_some(slot)
@@ -245,14 +322,61 @@ impl StableIndex {
         self.entry(id).generation()
     }
 
-    pub(crate) fn set_slot(&mut self, id: NodeId, slot: DenseSlot, origin: RecycleOrigin) -> u32 {
+    // Reuses `id` for `slot` in one lookup when `id` is empty and either
+    // never-allocated (`id >= next_stable_id`) or retired (`0 < gen < GEN_MASK`).
+    #[inline]
+    pub(crate) fn try_reuse_slot(
+        &mut self,
+        id: NodeId,
+        next_stable_id: NodeId,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> Result<u32, SlotReuseError> {
+        debug_assert!(slot.is_live(), "try_reuse_slot requires a live DenseSlot");
+        let rel = id.0.wrapping_sub(self.low_base);
+        if let Some(entry) = self.low.get_mut(rel) {
+            let was_vacant = entry.is_vacant();
+            let generation = entry.try_reuse(id, next_stable_id, slot, origin, virtuality)?;
+            if was_vacant {
+                self.low_occupied += 1;
+            }
+            self.live += 1;
+            return Ok(generation);
+        }
+        self.try_reuse_slot_slow(id, next_stable_id, slot, origin, virtuality)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_reuse_slot_slow(
+        &mut self,
+        id: NodeId,
+        next_stable_id: NodeId,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> Result<u32, SlotReuseError> {
+        let mut check = self.entry(id);
+        check.try_reuse(id, next_stable_id, slot, origin, virtuality)?;
+        let mut out = 0;
+        self.update(id, |entry| {
+            out = entry.take_slot(slot, origin, virtuality);
+        });
+        Ok(out)
+    }
+
+    pub(crate) fn set_slot(
+        &mut self,
+        id: NodeId,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> u32 {
         debug_assert!(slot.is_live(), "set_slot requires a live DenseSlot");
         let mut generation = 0;
         self.update(id, |entry| {
-            entry.slot = slot;
-            entry.meta &= GEN_MASK;
-            entry.set_origin(origin);
-            generation = entry.generation();
+            generation = entry.take_slot(slot, origin, virtuality);
         });
         generation
     }
@@ -353,17 +477,18 @@ impl StableIndex {
     }
 
     // Removes a live node, returning its slot and origin while advancing its
-    // generation.
+    // generation. Saturates at `GEN_MASK` so an exhausted id never wraps to 0.
     pub(crate) fn release(&mut self, id: NodeId) -> Option<(DenseSlot, RecycleOrigin)> {
         let mut removed = None;
         self.update(id, |entry| {
             let slot = entry.slot;
-            let origin = entry.origin();
             if slot.is_live() {
-                removed = Some((slot, origin));
+                removed = Some((slot, entry.origin()));
+            } else if slot.is_lent() {
+                return;
             }
             entry.slot = DenseSlot::EMPTY;
-            entry.meta = entry.generation().wrapping_add(1) & GEN_MASK;
+            entry.meta = (entry.generation() + 1).min(GEN_MASK);
         });
         removed
     }

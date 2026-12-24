@@ -23,6 +23,7 @@ mod memory_applier_slab;
 mod movable_lifetime;
 mod nested_context;
 mod node_marks;
+mod node_slab_invariants;
 mod node_sources;
 mod ordered_nodes;
 #[path = "support/ordered_parent.rs"]
