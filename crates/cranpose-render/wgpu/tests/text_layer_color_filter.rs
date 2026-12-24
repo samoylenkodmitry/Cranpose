@@ -10,12 +10,10 @@ use cranpose_render_wgpu::WgpuRenderer;
 
 use crate::support;
 
-#[expect(
-    dead_code,
-    reason = "wgpu leaves out the parent layer check: it drops a parent's filter on children drawn in place"
-)]
 #[path = "../../common/tests/support/filtered_word.rs"]
 mod filtered_word;
+#[path = "../../common/tests/support/painted_subtree.rs"]
+mod painted_subtree;
 
 use filtered_word::{FilteredFrames, HEIGHT, WIDTH};
 
@@ -67,6 +65,21 @@ fn a_layer_color_filter_reaches_stroked_text_that_has_its_own_color() {
 }
 
 #[test]
+fn a_parent_layer_color_filter_reaches_text_that_has_its_own_color() {
+    filtered_word::a_parent_filter_reaches_text_that_has_its_own_color::<WgpuFrames>();
+}
+
+#[test]
 fn a_changed_layer_color_filter_repaints_the_color_of_a_span() {
     filtered_word::repaints_the_color_of_a_span::<WgpuFrames>();
+}
+
+#[test]
+fn a_layers_paint_falls_on_all_it_draws() {
+    painted_subtree::a_layers_paint_falls_on_all_it_draws::<WgpuFrames>();
+}
+
+#[test]
+fn the_filter_of_a_child_layer_comes_before_its_parents() {
+    painted_subtree::the_filter_of_a_child_comes_first::<WgpuFrames>();
 }

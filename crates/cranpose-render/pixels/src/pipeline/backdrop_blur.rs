@@ -58,7 +58,7 @@ pub(super) fn push_backdrop_blur_of(
     let Some(effect) = graphics_layer.backdrop_effect.as_ref() else {
         return;
     };
-    if mapping.content_style.alpha <= 0.0 {
+    if mapping.paint.alpha() <= 0.0 {
         return;
     }
     let Some((radius_x, radius_y)) = extract_backdrop_blur(effect) else {
