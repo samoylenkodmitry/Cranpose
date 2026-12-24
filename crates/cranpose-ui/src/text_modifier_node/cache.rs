@@ -57,27 +57,28 @@ fn compact_size(body: &TextLayoutBody, (min_width, max_width): (f32, f32)) -> Si
 }
 
 #[inline]
-fn compact_kept_widths(
+fn compact_kept_size_and_widths(
     body: &TextLayoutBody,
     (min_width, max_width): (f32, f32),
     bounds: TextBounds,
-) -> Option<cranpose_ui_layout::BoundRange> {
+) -> Option<(Size, cranpose_ui_layout::BoundRange)> {
     if bounds.widths.0.to_bits() != min_width.to_bits()
         || bounds.max_height.to_bits() != f32::INFINITY.to_bits()
     {
         return None;
     }
-    let width = body.width_between(min_width, max_width);
+    let (width, (low, high)) = body.kept_width_range((min_width, max_width));
     let max_widths = if max_width < width {
         cranpose_ui_layout::BoundRange::exactly(max_width)
     } else {
-        let (low, high) = body.max_widths_kept((min_width, max_width));
         cranpose_ui_layout::BoundRange {
             low: low.max(width),
             high,
         }
     };
-    max_widths.contains(bounds.widths.1).then_some(max_widths)
+    max_widths
+        .contains(bounds.widths.1)
+        .then_some((Size::new(width.min(max_width), body.height()), max_widths))
 }
 
 #[inline]
@@ -295,13 +296,6 @@ pub(super) enum TextLayoutCache {
         max_width: f32,
         body: TextLayoutBody,
     },
-    One {
-        stamp: LayoutStamp,
-        fixed_width: bool,
-        // Whether the node takes the size of this layout.
-        measured: bool,
-        layout: Rc<PreparedTextLayout>,
-    },
     Many(Box<KeptLayouts>),
     // The options that few texts set, beside the layouts.
     WithRare(Box<RareTextCache>),
@@ -318,12 +312,6 @@ const _: () = assert!(
 fn inline_kind((min_width, max_width): (f32, f32)) -> Option<bool> {
     let bare = min_width.to_bits() == 0;
     (bare || min_width.to_bits() == max_width.to_bits()).then_some(!bare)
-}
-
-// The min width of the one layout a cache holds inline.
-#[inline]
-fn inline_min_width(fixed_width: bool, layout: &PreparedTextLayout) -> f32 {
-    if fixed_width { layout.max_width() } else { 0.0 }
 }
 
 impl TextLayoutCache {
@@ -410,12 +398,6 @@ impl TextLayoutCache {
                     body,
                 })
             }
-            Self::One {
-                stamp,
-                measured: true,
-                layout,
-                ..
-            } if *stamp == now => Some(MeasuredEntry::Prepared(layout)),
             Self::Many(kept) => kept
                 .measured()
                 .filter(|kept| kept.stamp == now)
@@ -433,15 +415,6 @@ impl TextLayoutCache {
             } if (*flags & BODY_FLAG_MEASURED) != 0 => {
                 Some(TextBounds::between(compact_widths(*flags, *max_width)))
             }
-            Self::One {
-                fixed_width,
-                measured: true,
-                layout,
-                ..
-            } => Some(TextBounds::of(
-                layout,
-                inline_min_width(*fixed_width, layout),
-            )),
             Self::Many(kept) => kept.measured_bounds(),
             _ => None,
         }
@@ -452,9 +425,6 @@ impl TextLayoutCache {
         match self.cache_part() {
             Self::OneBody { stamp, body, .. } => {
                 (u32::from(*stamp) == now.0).then_some(ShapedGlyphSource::Body(body))
-            }
-            Self::One { stamp, layout, .. } => {
-                (*stamp == now).then_some(ShapedGlyphSource::Layout(&layout.layout))
             }
             Self::Many(kept) => kept
                 .layouts
@@ -475,7 +445,6 @@ impl TextLayoutCache {
                 body,
             } => (u32::from(*stamp) == now.0)
                 .then(|| compact_size(body, compact_widths(*flags, *max_width))),
-            Self::One { stamp, layout, .. } => (*stamp == now).then(|| layout.size()),
             Self::Many(kept) => kept
                 .layouts
                 .first()
@@ -502,9 +471,6 @@ impl TextLayoutCache {
                 && body.holds(compact_widths(*flags, *max_width), bounds.widths) =>
             {
                 Some(LatestHeld::Compact(body))
-            }
-            Self::One { stamp, layout, .. } if *stamp == now && bounds.held_by(layout) => {
-                Some(LatestHeld::Prepared(layout))
             }
             Self::Many(kept) => kept
                 .layouts
@@ -545,20 +511,7 @@ impl TextLayoutCache {
                 max_width,
                 body,
             } if u32::from(*stamp) == now.0 => {
-                let current = compact_widths(*flags, *max_width);
-                Some((
-                    compact_size(body, current),
-                    compact_kept_widths(body, current, bounds)?,
-                ))
-            }
-            Self::One {
-                stamp,
-                fixed_width,
-                layout,
-                ..
-            } if *stamp == now => {
-                let min_width = inline_min_width(*fixed_width, layout);
-                Some((layout.size(), kept_widths(layout, min_width, bounds)?))
+                compact_kept_size_and_widths(body, compact_widths(*flags, *max_width), bounds)
             }
             Self::Many(kept) => kept
                 .layouts
@@ -602,7 +555,7 @@ impl TextLayoutCache {
                         }
                         true
                     }
-                    _ => compact_kept_widths(body, current, bounds).is_some(),
+                    _ => compact_kept_size_and_widths(body, current, bounds).is_some(),
                 };
                 if held {
                     *flags |= BODY_FLAG_MEASURED;
@@ -613,28 +566,6 @@ impl TextLayoutCache {
                 } else {
                     None
                 }
-            }
-            Self::One {
-                stamp,
-                fixed_width,
-                measured,
-                layout,
-            } => {
-                if *stamp != now {
-                    return None;
-                }
-                let held = match inline_kind(bounds.widths) {
-                    Some(fixed) if realign(layout, bounds) => {
-                        *fixed_width = fixed;
-                        true
-                    }
-                    _ => {
-                        let min_width = inline_min_width(*fixed_width, layout);
-                        kept_widths(layout, min_width, bounds).is_some()
-                    }
-                };
-                *measured |= held;
-                held.then_some(MeasuredEntry::Prepared(layout))
             }
             Self::Many(kept) => kept.measure_in(bounds, now).map(MeasuredEntry::Prepared),
             _ => None,
@@ -668,11 +599,6 @@ impl TextLayoutCache {
                     context.text.retire_body(replaced, body);
                 }
             }
-            Self::One { layout, .. } => {
-                if let Some(context) = context {
-                    context.text.retire(replaced, Some(layout));
-                }
-            }
             _ => {
                 if let Some(context) = context {
                     context.text.retire(replaced, None);
@@ -690,16 +616,16 @@ impl TextLayoutCache {
         }
     }
 
-    // Holds a compact `body` first, laid out between `widths`: stays inline
-    // in `OneBody` with zero `Rc<PreparedTextLayout>` allocation for the
-    // dominant single-layout case, promoting to `Many`/`One` only when needed.
-    pub(super) fn push_front_compact(
+    // Attempts to hold a compact `body` inline in `OneBody` with zero
+    // `Rc<PreparedTextLayout>` allocation. Returns `Err(body)` when the cache
+    // already holds a layout or `widths`/`now` cannot sit inline.
+    #[inline]
+    pub(super) fn try_push_front_compact(
         &mut self,
         widths: (f32, f32),
         now: LayoutStamp,
         body: TextLayoutBody,
-        materialize: impl Fn(&TextLayoutBody, (f32, f32)) -> Rc<PreparedTextLayout>,
-    ) {
+    ) -> Result<(), TextLayoutBody> {
         let target = self.cache_part_mut();
         if matches!(target, Self::Empty | Self::Unlaid { .. })
             && let Some(fixed_width) = inline_kind(widths)
@@ -715,99 +641,110 @@ impl TextLayoutCache {
                 max_width: widths.1,
                 body,
             };
-            return;
+            return Ok(());
         }
-        let layout = materialize(&body, widths);
-        self.push_front(widths.0, now, layout, materialize);
+        Err(body)
+    }
+
+    // Extracts an existing `OneBody` before promoting to `Many` so the caller
+    // can materialize it into a `PreparedTextLayout` without generic closures.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn take_one_body(
+        &mut self,
+    ) -> Option<(bool, LayoutStamp, (f32, f32), TextLayoutBody)> {
+        let target = self.cache_part_mut();
+        if !matches!(target, Self::OneBody { .. }) {
+            return None;
+        }
+        let Self::OneBody {
+            flags,
+            stamp,
+            max_width,
+            body,
+        } = std::mem::take(target)
+        else {
+            unreachable!("just matched OneBody");
+        };
+        Some((
+            (flags & BODY_FLAG_MEASURED) != 0,
+            LayoutStamp(u32::from(stamp)),
+            compact_widths(flags, max_width),
+            body,
+        ))
     }
 
     // Holds `layout` first, laid out from `min_width`, beside the others.
+    #[cold]
+    #[inline(never)]
     pub(super) fn push_front(
         &mut self,
         min_width: f32,
         now: LayoutStamp,
         layout: Rc<PreparedTextLayout>,
-        materialize: impl Fn(&TextLayoutBody, (f32, f32)) -> Rc<PreparedTextLayout>,
+        promoted_prev: Option<(bool, LayoutStamp, f32, Rc<PreparedTextLayout>)>,
     ) {
         let target = self.cache_part_mut();
-        let newest = |layout| KeptLayout {
+        let newest = KeptLayout {
             min_width,
             stamp: now,
             layout,
         };
+        if let Some((prev_measured, prev_stamp, prev_min_width, prev_layout)) = promoted_prev {
+            let previous = KeptLayout {
+                min_width: prev_min_width,
+                stamp: prev_stamp,
+                layout: prev_layout,
+            };
+            *target = Self::Many(Box::new(KeptLayouts {
+                layouts: smallvec![newest, previous],
+                measured: if prev_measured {
+                    Measured::Kept(1)
+                } else {
+                    Measured::Nothing
+                },
+            }));
+            return;
+        }
         *target = match std::mem::take(target) {
             Self::Many(mut kept) => {
-                kept.push(newest(layout));
+                kept.push(newest);
                 Self::Many(kept)
             }
-            Self::OneBody {
-                flags,
-                stamp,
-                max_width,
-                body,
-            } => {
-                let prev_widths = compact_widths(flags, max_width);
-                let previous = KeptLayout {
-                    min_width: prev_widths.0,
-                    stamp: LayoutStamp(u32::from(stamp)),
-                    layout: materialize(&body, prev_widths),
-                };
-                Self::Many(Box::new(KeptLayouts {
-                    layouts: smallvec![newest(layout), previous],
-                    measured: if (flags & BODY_FLAG_MEASURED) != 0 {
-                        Measured::Kept(1)
-                    } else {
-                        Measured::Nothing
-                    },
-                }))
-            }
-            Self::One {
-                stamp,
-                fixed_width,
-                measured,
-                layout: previous,
-            } => {
-                let previous = KeptLayout {
-                    min_width: inline_min_width(fixed_width, &previous),
-                    stamp,
-                    layout: previous,
-                };
-                Self::Many(Box::new(KeptLayouts {
-                    layouts: smallvec![newest(layout), previous],
-                    measured: if measured {
-                        Measured::Kept(1)
-                    } else {
-                        Measured::Nothing
-                    },
-                }))
-            }
-            _ => match inline_kind((min_width, layout.max_width())) {
-                Some(fixed_width) => Self::One {
-                    stamp: now,
-                    fixed_width,
-                    measured: false,
-                    layout,
-                },
-                None => Self::Many(Box::new(KeptLayouts {
-                    layouts: smallvec![newest(layout)],
-                    measured: Measured::Nothing,
-                })),
-            },
+            _ => Self::Many(Box::new(KeptLayouts {
+                layouts: smallvec![newest],
+                measured: Measured::Nothing,
+            })),
         };
     }
 
-    // Promotes a `OneBody` entry to `One` once a cold caller requests an
+    // Promotes a `OneBody` entry to `Many` once a cold caller requests an
     // owned `Rc<PreparedTextLayout>`, preserving pointer identity across
     // repeated `measured_layout()` reads.
+    #[cold]
+    #[inline(never)]
     pub(super) fn promote_measured_body(&mut self, layout: Rc<PreparedTextLayout>) {
         let target = self.cache_part_mut();
-        if let Self::OneBody { flags, stamp, .. } = *target {
-            *target = Self::One {
-                stamp: LayoutStamp(u32::from(stamp)),
-                fixed_width: (flags & BODY_FLAG_FIXED_WIDTH) != 0,
-                measured: (flags & BODY_FLAG_MEASURED) != 0,
-                layout,
-            };
+        if let Self::OneBody {
+            flags,
+            stamp,
+            max_width,
+            ..
+        } = *target
+        {
+            let widths = compact_widths(flags, max_width);
+            *target = Self::Many(Box::new(KeptLayouts {
+                layouts: smallvec![KeptLayout {
+                    min_width: widths.0,
+                    stamp: LayoutStamp(u32::from(stamp)),
+                    layout,
+                }],
+                measured: if (flags & BODY_FLAG_MEASURED) != 0 {
+                    Measured::Kept(0)
+                } else {
+                    Measured::Nothing
+                },
+            }));
         }
     }
 
@@ -815,7 +752,6 @@ impl TextLayoutCache {
     pub(super) fn mark_latest_measured(&mut self) {
         match self.cache_part_mut() {
             Self::OneBody { flags, .. } => *flags |= BODY_FLAG_MEASURED,
-            Self::One { measured, .. } => *measured = true,
             Self::Many(kept) => {
                 let _ = kept.measure_newest();
             }
@@ -837,12 +773,6 @@ impl TextLayoutCache {
                     widths: compact_widths(*flags, *max_width),
                     body,
                 }
-            }
-            Self::One {
-                measured, layout, ..
-            } => {
-                *measured = true;
-                MeasuredEntry::Prepared(layout)
             }
             Self::Many(kept) => MeasuredEntry::Prepared(kept.measure_newest()),
             _ => unreachable!("a layout is held before the node takes it"),

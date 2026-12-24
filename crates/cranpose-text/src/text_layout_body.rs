@@ -4,7 +4,7 @@ use crate::{
     layout_body::LayoutBody,
     paragraph::TextAlign,
     synthesized_style::SynthesizedStyle,
-    text_layout::{TextLayout, next_id, update_glyph_reach},
+    text_layout::{TextLayout, align_body_in_place},
 };
 
 /// The shared lines, glyphs, and identity of a laid-out paragraph in a single
@@ -56,84 +56,51 @@ impl TextLayoutBody {
     /// The first and last line baselines.
     #[inline]
     pub fn baselines(&self) -> (f32, f32) {
-        let count = self.0.lines.len();
-        let first = self.0.line(0).baseline;
-        let last = if count <= 1 {
-            first
-        } else {
-            self.0.line(count - 1).baseline
-        };
-        (first, last)
+        self.0.lines.baselines()
     }
 
     /// Whether the paragraph laid out between `current` breaks into the same
     /// lines between `target`.
     #[inline]
     pub fn holds(&self, current: (f32, f32), target: (f32, f32)) -> bool {
-        let wrap = self.0.wrap_width(target.0, target.1);
-        match self.0.hold() {
-            Some(hold) => hold.min <= wrap && wrap < hold.max,
-            None => wrap.to_bits() == self.0.wrap_width(current.0, current.1).to_bits(),
-        }
+        let target_wrap = self.0.wrap_width(target.0, target.1);
+        let current_wrap = self.0.wrap_width(current.0, current.1);
+        self.0.holds_wrap(current_wrap, target_wrap)
     }
 
-    /// The max widths at which a paragraph laid out between `widths` keeps its
-    /// width and its lines.
+    /// Computes `(width, low, high)` in one pass for the max widths at which a
+    /// paragraph laid out between `(min_width, max_width)` keeps its width and
+    /// its lines.
     #[inline]
-    pub fn max_widths_kept(&self, (min_width, max_width): (f32, f32)) -> (f32, f32) {
-        let body = &self.0;
-        let wrap = body.wrap_width(min_width, max_width);
-        let width = body.width_at(wrap, min_width);
-        if !body.follows_max() {
-            (f32::NEG_INFINITY, f32::INFINITY)
-        } else if width >= body.content_width.max(min_width) {
-            (width, f32::INFINITY)
-        } else if let Some(hold) = body
-            .hold()
-            .filter(|_| body.line_width().max(min_width) <= wrap)
-        {
-            let low = hold.min.max(width);
-            let high = hold.max.min(body.content_width).next_down();
-            if low <= high {
-                (low, high)
-            } else {
-                (wrap, wrap)
-            }
-        } else {
-            (wrap, wrap)
-        }
+    pub fn kept_width_range(&self, (min_width, max_width): (f32, f32)) -> (f32, (f32, f32)) {
+        let wrap = self.0.wrap_width(min_width, max_width);
+        let width = self.0.width_at(wrap, min_width);
+        let kept = self.0.max_widths_kept_at(min_width, wrap, width);
+        (width, kept)
     }
 
     /// Aligns the lines from `current` to `target` in place when this body
     /// holds `target` and either no line moves or no other handle shares the
     /// body. Returns `false`, leaving the body unchanged, otherwise.
-    #[inline]
     pub fn try_align_in_place(
         &mut self,
         current: (f32, f32),
         target: (f32, f32),
         align: TextAlign,
     ) -> bool {
-        let wrap = self.0.wrap_width(target.0, target.1);
-        let held = match self.0.hold() {
-            Some(hold) => hold.min <= wrap && wrap < hold.max,
-            None => wrap.to_bits() == self.0.wrap_width(current.0, current.1).to_bits(),
-        };
-        if !held {
+        let target_wrap = self.0.wrap_width(target.0, target.1);
+        let current_wrap = self.0.wrap_width(current.0, current.1);
+        if !self.0.holds_wrap(current_wrap, target_wrap) {
             return false;
         }
-        let width = self.0.width_at(wrap, target.0);
+        let width = self.0.width_at(target_wrap, target.0);
         if !self.0.lines_move(width, align) {
             return true;
         }
         let Some(body) = Arc::get_mut(&mut self.0) else {
             return false;
         };
-        if body.align_lines(width, align) {
-            let ink_reach = body.ink_reach();
-            update_glyph_reach(body, ink_reach);
-            body.id = next_id();
-        }
+        align_body_in_place(body, width, align);
         true
     }
 
@@ -146,11 +113,7 @@ impl TextLayoutBody {
             return self.clone();
         }
         let mut aligned = (*self.0).clone();
-        if aligned.align_lines(width, align) {
-            let ink_reach = aligned.ink_reach();
-            update_glyph_reach(&mut aligned, ink_reach);
-            aligned.id = next_id();
-        }
+        align_body_in_place(&mut aligned, width, align);
         if let Some(mut spare) = spare
             && let Some(slot) = Arc::get_mut(&mut spare.0)
         {
@@ -158,13 +121,6 @@ impl TextLayoutBody {
             return spare;
         }
         Self(Arc::new(aligned))
-    }
-
-    /// Reconstructs the [`TextLayout`] laid out between `widths` from this
-    /// body with no heap allocation.
-    #[inline]
-    pub fn into_layout(self, (min_width, max_width): (f32, f32)) -> TextLayout {
-        TextLayout::from_arc_and_widths(self.0, (min_width, max_width))
     }
 
     /// Clones this body into a [`TextLayout`] laid out between `widths` with
@@ -221,17 +177,11 @@ impl TextLayout {
         }
     }
 
-    /// Borrows this layout's shared body as a [`TextLayoutBody`] when its
-    /// width-dependent fields match `widths` bit-for-bit.
+    /// Moves the underlying shared body out as a [`TextLayoutBody`] for
+    /// retirement/reuse.
     #[inline]
-    pub fn as_compact_body(&self, (min_width, max_width): (f32, f32)) -> Option<TextLayoutBody> {
-        let wrap = self.body.wrap_width(min_width, max_width);
-        let width = self.body.width_at(wrap, min_width);
-        let did_overflow_width = self.body.widest > width || width > max_width;
-        (wrap.to_bits() == self.wrap.to_bits()
-            && width.to_bits() == self.width.to_bits()
-            && did_overflow_width == self.did_overflow_width)
-            .then(|| TextLayoutBody(Arc::clone(&self.body)))
+    pub fn into_body(self) -> TextLayoutBody {
+        TextLayoutBody(self.body)
     }
 
     /// Wraps an owned [`TextLayoutBody`] so [`crate::TextLayouter::layout_into`]

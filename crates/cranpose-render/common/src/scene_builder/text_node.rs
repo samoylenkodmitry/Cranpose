@@ -73,7 +73,7 @@ pub(super) fn translate_leaf_text(
     };
     let before_own = translated.own_draws(store.layer(container), || true);
     let parts = TextNodeParts::of(translated.node_id, slices, layout_state.size());
-    if !refresh_text_node(drawn_text(store, container)?, &parts) {
+    if !refresh_text_node(drawn_text(store, container)?, parts) {
         return None;
     }
     // A label holds no records beneath it, so only its own slices publish.
@@ -138,25 +138,27 @@ pub(super) fn drawn_text(
     (item.kind() == ItemKind::Text).then(|| store.text_mut(record, item))
 }
 
-pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiveNode> {
-    let drawn = parts.drawn.as_ref()?;
-    let placement = TextPlacement::of(drawn);
-    let visual_style = &drawn.visual_style;
-    let font_size = visual_style.resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
+pub(super) fn text_node_from_parts(parts: TextNodeParts) -> Option<TextPrimitiveNode> {
+    let drawn = parts.drawn?;
+    let placement = TextPlacement::of(&drawn);
+    let font_size = drawn
+        .visual_style
+        .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
+    let paint = TextPaintCache::of_text(
+        &drawn.visual_style,
+        drawn.text.span_styles(),
+        (font_size, &drawn.layout),
+    );
     Some(TextPrimitiveNode::new(crate::graph::TextPrimitiveSpec {
         node_id: parts.node_id,
         rect: placement.rect,
-        render_text: Arc::clone(&drawn.text),
-        layout: drawn.layout.clone(),
-        text_style: visual_style.clone(),
+        render_text: drawn.text,
+        layout: drawn.layout,
+        text_style: drawn.visual_style,
         font_size,
         overflow: placement.overflow,
         clip: placement.clip,
-        paint: TextPaintCache::of_text(
-            visual_style,
-            drawn.text.span_styles(),
-            (font_size, &drawn.layout),
-        ),
+        paint,
     }))
 }
 
@@ -164,8 +166,8 @@ pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiv
 // style that stays keeps its paint, for the same text and for another without
 // spans, as a ticker shows each frame. False, leaving `drawn` as it was, when
 // the node draws no text now.
-pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &TextNodeParts) -> bool {
-    let Some(text) = parts.drawn.as_ref() else {
+pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: TextNodeParts) -> bool {
+    let Some(text) = parts.drawn else {
         return false;
     };
     let same_text = Arc::ptr_eq(&drawn.render_text, &text.text);
@@ -174,20 +176,23 @@ pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &TextNodeP
             || (drawn.render_text.span_styles().is_empty() && text.text.span_styles().is_empty()))
         && drawn.paint.suits(&text.layout);
     if !keeps_paint {
-        let Some(text) = text_node_from_parts(parts) else {
+        let Some(text) = text_node_from_parts(TextNodeParts {
+            node_id: parts.node_id,
+            drawn: Some(text),
+        }) else {
             return false;
         };
         *drawn = text;
         return true;
     }
+    let placement = TextPlacement::of(&text);
     if !same_text {
-        drawn.render_text = Arc::clone(&text.text);
+        drawn.render_text = text.text;
     }
-    let placement = TextPlacement::of(text);
     drawn.rect = placement.rect;
     drawn.set_clip(placement.clip);
     drawn.set_overflow(placement.overflow);
-    drawn.layout = text.layout.clone();
+    drawn.layout = text.layout;
     true
 }
 

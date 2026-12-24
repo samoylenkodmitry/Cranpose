@@ -21,6 +21,7 @@ pub(crate) enum PreparedLayout {
 }
 
 impl PreparedLayout {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn into_prepared(
         self,
         source: &LayoutSource<'_>,

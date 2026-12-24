@@ -36,6 +36,8 @@ pub(crate) struct LayoutBody {
     pub(crate) glyphs: LaidGlyphs,
     // Holds lines/runs and any cold `LayoutBodyExtras` inline in its boxed variants.
     pub(crate) lines: BodyLines,
+    // How far the glyphs reach, as `TextLayout::glyph_reach` gives it.
+    pub(crate) glyph_reach: Rect,
     // The widest line with its indent.
     pub(crate) widest: f32,
     pub(crate) height: f32,
@@ -47,15 +49,15 @@ pub(crate) struct LayoutBody {
 }
 
 const _: () = assert!(
-    size_of::<LayoutBody>() <= 80,
-    "LayoutBody stays at most 80 B"
+    size_of::<LayoutBody>() <= 96,
+    "LayoutBody stays at most 96 B"
 );
 
 impl PartialEq for LayoutBody {
     fn eq(&self, other: &Self) -> bool {
         self.faces() == other.faces()
             && self.glyphs == other.glyphs
-            && self.glyph_reach() == other.glyph_reach()
+            && self.glyph_reach == other.glyph_reach
             && self.widest == other.widest
             && self.height == other.height
             && self.advance() == other.advance()
@@ -78,6 +80,7 @@ impl Default for LayoutBody {
             first_face: None,
             glyphs: LaidGlyphs::default(),
             lines: BodyLines::default(),
+            glyph_reach: Rect::default(),
             widest: 0.0,
             height: 0.0,
             content_width: 0.0,
@@ -236,36 +239,32 @@ impl LayoutBody {
     }
 
     #[inline]
-    pub(crate) fn glyph_reach(&self) -> Rect {
-        if let Some(reach) = self.lines.extras().and_then(|extras| extras.glyph_reach) {
-            return reach;
-        }
-        let (left, right) = self.lines_reach();
-        Rect {
-            x: left,
-            y: 0.0,
-            width: right - left,
-            height: 0.0,
+    pub(crate) fn max_widths_kept_at(&self, min_width: f32, wrap: f32, width: f32) -> (f32, f32) {
+        if !self.follows_max() {
+            (f32::NEG_INFINITY, f32::INFINITY)
+        } else if width >= self.content_width.max(min_width) {
+            (width, f32::INFINITY)
+        } else if let Some(hold) = self
+            .hold()
+            .filter(|_| self.line_width().max(min_width) <= wrap)
+        {
+            let low = hold.min.max(width);
+            let high = hold.max.min(self.content_width).next_down();
+            if low <= high {
+                (low, high)
+            } else {
+                (wrap, wrap)
+            }
+        } else {
+            (wrap, wrap)
         }
     }
 
     #[inline]
-    pub(crate) fn clear_glyph_reach(&mut self) {
-        if let Some(extras) = self.lines.extras_mut_if_present() {
-            extras.glyph_reach = None;
-        }
-    }
-
-    pub(crate) fn set_glyph_reach(&mut self, reach: Rect) {
-        let (left, right) = self.lines_reach();
-        if reach.x.to_bits() == left.to_bits()
-            && reach.y.to_bits() == 0
-            && reach.width.to_bits() == (right - left).to_bits()
-            && reach.height.to_bits() == 0
-        {
-            self.clear_glyph_reach();
-        } else {
-            self.lines.extras_mut().glyph_reach = Some(reach);
+    pub(crate) fn holds_wrap(&self, current_wrap: f32, target_wrap: f32) -> bool {
+        match self.hold() {
+            Some(hold) => hold.min <= target_wrap && target_wrap < hold.max,
+            None => target_wrap.to_bits() == current_wrap.to_bits(),
         }
     }
 
@@ -526,6 +525,7 @@ impl LayoutBody {
         self.first_face = None;
         self.glyphs = LaidGlyphs::default();
         self.lines.clear();
+        self.glyph_reach = Rect::default();
         self.widest = 0.0;
         self.height = 0.0;
         self.content_width = 0.0;

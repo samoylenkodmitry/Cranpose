@@ -70,14 +70,8 @@ pub(crate) fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-// Updates `body`'s cached glyph reach when ink may extend past its lines;
-// clears any stale extra otherwise so common layouts stay inline.
-#[inline]
+// Updates `body.glyph_reach` in place from its lines and any ink past them.
 pub(crate) fn update_glyph_reach(body: &mut LayoutBody, reach: InkReach) {
-    if !may_ink_past_lines(body, reach) {
-        body.clear_glyph_reach();
-        return;
-    }
     let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
@@ -85,9 +79,21 @@ pub(crate) fn update_glyph_reach(body: &mut LayoutBody, reach: InkReach) {
         width: right - left,
         height: 0.0,
     };
-    match find_ink_past_lines(body, (left, right), reach) {
-        Some(past) => body.set_glyph_reach(lines.union(past)),
-        None => body.clear_glyph_reach(),
+    body.glyph_reach = if may_ink_past_lines(body, reach) {
+        find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
+    } else {
+        lines
+    };
+}
+
+// Aligns `body`'s lines for `width` and `align`, refreshing its glyph reach
+// and id when any line actually moved.
+#[inline(never)]
+pub(crate) fn align_body_in_place(body: &mut LayoutBody, width: f32, align: TextAlign) {
+    if body.align_lines(width, align) {
+        let ink_reach = body.ink_reach();
+        update_glyph_reach(body, ink_reach);
+        body.id = next_id();
     }
 }
 
@@ -478,10 +484,7 @@ impl TextLayout {
     // the comparisons of a fresh layout change, and a layout without one
     // stands only for the width it wraps at.
     fn holds_wrap(&self, wrap: f32) -> bool {
-        match self.body.hold() {
-            Some(hold) => hold.min <= wrap && wrap < hold.max,
-            None => wrap.to_bits() == self.wrap.to_bits(),
-        }
+        self.body.holds_wrap(self.wrap, wrap)
     }
 
     /// The width the paragraph takes laid out between `min_width` and
@@ -500,25 +503,8 @@ impl TextLayout {
     /// widest line is wider than that one: its width is then the one it
     /// wraps at, and moves with it.
     pub fn max_widths_kept(&self, min_width: f32) -> (f32, f32) {
-        let body = &self.body;
-        if !body.follows_max() {
-            (f32::NEG_INFINITY, f32::INFINITY)
-        } else if self.width >= body.content_width.max(min_width) {
-            (self.width, f32::INFINITY)
-        } else if let Some(hold) = body
-            .hold()
-            .filter(|_| body.line_width().max(min_width) <= self.wrap)
-        {
-            let low = hold.min.max(self.width);
-            let high = hold.max.min(body.content_width).next_down();
-            if low <= high {
-                (low, high)
-            } else {
-                (self.wrap, self.wrap)
-            }
-        } else {
-            (self.wrap, self.wrap)
-        }
+        self.body
+            .max_widths_kept_at(min_width, self.wrap, self.width)
     }
 
     /// Places the lines across the width the paragraph takes between
@@ -562,13 +548,7 @@ impl TextLayout {
     // that moves none then saves no registers.
     #[inline(never)]
     fn move_lines(&mut self, align: TextAlign) {
-        let body = Arc::make_mut(&mut self.body);
-        if body.align_lines(self.width, align) {
-            // Moved across, the glyphs and the lines' heights stay.
-            let ink_reach = body.ink_reach();
-            update_glyph_reach(body, ink_reach);
-            body.id = next_id();
-        }
+        align_body_in_place(Arc::make_mut(&mut self.body), self.width, align);
     }
 
     /// The paragraph's width: its max intrinsic width rounded up to whole
@@ -628,7 +608,7 @@ impl TextLayout {
     /// glyphs ink no lower than the box. A renderer joins it with the box it
     /// draws the text in.
     pub fn glyph_reach(&self) -> Rect {
-        self.body.glyph_reach()
+        self.body.glyph_reach
     }
 
     /// The box around the outlines of the glyphs, in pixels from the

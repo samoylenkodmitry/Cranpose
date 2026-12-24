@@ -375,6 +375,8 @@ impl TextModifierNode {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn materialize_compact(
         &self,
         body: &cranpose_text::TextLayoutBody,
@@ -390,9 +392,27 @@ impl TextModifierNode {
         ))
     }
 
+    #[cold]
+    #[inline(never)]
+    fn push_prepared_into_cache(
+        &self,
+        cache: &mut TextLayoutCache,
+        min_width: f32,
+        now: LayoutStamp,
+        prepared: Rc<PreparedTextLayout>,
+    ) {
+        let promoted_prev = cache
+            .take_one_body()
+            .map(|(measured, stamp, widths, body)| {
+                let layout = self.materialize_compact(&body, widths, cache.rare());
+                (measured, stamp, widths.0, layout)
+            });
+        cache.push_front(min_width, now, prepared, promoted_prev);
+    }
+
     fn drawn_from_entry(
         &self,
-        entry: MeasuredEntry<'_>,
+        entry: &MeasuredEntry<'_>,
         rare: Option<&RareTextOptions>,
         rect: cranpose_ui_graphics::Rect,
     ) -> crate::DrawnText {
@@ -402,7 +422,7 @@ impl TextModifierNode {
                 pan: None,
                 text: Arc::clone(&self.text),
                 visual_style: self.style.clone(),
-                layout: body.to_layout(widths),
+                layout: body.to_layout(*widths),
                 overflow: self.overflow_with_rare(rare),
             },
             MeasuredEntry::Prepared(prepared) => crate::DrawnText {
@@ -448,22 +468,15 @@ impl TextModifierNode {
                 )
             }
         };
-        let options = self.options_with_rare(cache.rare());
-        let materialize = |body: &cranpose_text::TextLayoutBody, widths: (f32, f32)| {
-            Rc::new(PreparedTextLayout::from_compact(
-                Arc::clone(&self.text),
-                self.style.clone(),
-                body,
-                widths,
-                options,
-            ))
-        };
         match result {
             crate::text::measure::PreparedLayout::Compact(body) => {
-                cache.push_front_compact(bounds.widths, now, body, materialize);
+                if let Err(body) = cache.try_push_front_compact(bounds.widths, now, body) {
+                    let prepared = self.materialize_compact(&body, bounds.widths, cache.rare());
+                    self.push_prepared_into_cache(cache, bounds.widths.0, now, prepared);
+                }
             }
             crate::text::measure::PreparedLayout::Prepared(prepared) => {
-                cache.push_front(bounds.widths.0, now, prepared, materialize);
+                self.push_prepared_into_cache(cache, bounds.widths.0, now, prepared);
             }
         }
     }
@@ -500,7 +513,7 @@ impl TextModifierNode {
         let now = LayoutStamp::now();
         self.with_cache(|cache| {
             let entry = cache.measured_entry(now)?;
-            Some(self.drawn_from_entry(entry, cache.rare(), rect))
+            Some(self.drawn_from_entry(&entry, cache.rare(), rect))
         })
         .or_else(|| self.drawn_anew(now, rect))
     }
@@ -519,7 +532,7 @@ impl TextModifierNode {
                 cache.mark_latest_measured();
             }
             let entry = cache.measured_entry(now)?;
-            Some(self.drawn_from_entry(entry, cache.rare(), rect))
+            Some(self.drawn_from_entry(&entry, cache.rare(), rect))
         })
     }
 

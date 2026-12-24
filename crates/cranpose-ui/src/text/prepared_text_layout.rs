@@ -96,6 +96,8 @@ impl PreparedTextLayout {
 
     // Materializes a `PreparedTextLayout` from a compact `TextLayoutBody` on
     // demand (for callers that ask for `Rc<PreparedTextLayout>` directly).
+    #[cold]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(crate) fn from_compact(
         text: Arc<RenderString>,
         visual_style: SharedTextStyle,
@@ -128,24 +130,6 @@ impl PreparedTextLayout {
     pub(super) fn factor(&self) -> f32 {
         let rare = self.rare.get();
         rare.and_then(|rare| rare.factor).unwrap_or(1.0)
-    }
-
-    // Takes `text` in `style`, which its layout holds laid out already, in
-    // place of what it held.
-    pub(super) fn retext(
-        &mut self,
-        text: &AnnotatedString,
-        style: SharedTextStyle,
-        frame: TextFrame,
-    ) {
-        let options = frame.options.normalized();
-        let (overflow_kind, rare) = pack_overflow(options.overflow, frame.max_height);
-        self.max_width = frame.max_width;
-        self.min_lines = u16::try_from(options.min_lines).unwrap_or(u16::MAX);
-        self.overflow_kind = overflow_kind;
-        self.rare = rare;
-        self.text = Arc::clone(text.render_string());
-        self.visual_style = style;
     }
 
     // Lets go of what a layout keeps of the text it shows, as it waits for

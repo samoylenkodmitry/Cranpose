@@ -75,11 +75,9 @@ pub(crate) struct TextService {
     layouter: RefCell<TextLayouter>,
     layouts: RefCell<LayoutCache>,
     intrinsics: RefCell<PassAgedCache<TextKey, ParagraphIntrinsics>>,
-    // The prepared layouts of texts that changed: a layout whose lines no
-    // scene or packet holds any more takes a new text in its allocation and
-    // in its lines' storage.
-    retired: RefCell<Retired<Rc<PreparedTextLayout>>>,
-    retired_bodies: RefCell<Retired<TextLayoutBody>>,
+    // The layout bodies of texts that changed: a body whose lines no scene or
+    // packet holds any more takes a new text in its storage.
+    retired: RefCell<Retired<TextLayoutBody>>,
     retired_strings: RefCell<Retired<Arc<RenderString>>>,
     // Short plain strings seen during initial node creation, shared across
     // repeated sibling texts without pinning steady-state dynamic updates.
@@ -98,7 +96,6 @@ impl TextService {
                 TEXT_INTRINSICS_CACHE_CAPACITY,
             )),
             retired: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
-            retired_bodies: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
             retired_strings: RefCell::new(Retired::new(RETIRED_STRINGS)),
             plain_strings: RefCell::new(ShortPlainInterner::new()),
         }
@@ -196,23 +193,37 @@ impl TextService {
         missed: Option<(TextKey, Miss)>,
         allow_compact: bool,
     ) -> PreparedLayout {
-        let can_compact = allow_compact
-            && admission != CacheAdmission::Drawn
-            && frame.max_height.to_bits() == f32::INFINITY.to_bits()
-            && frame
-                .options
-                .overflow
-                .scale_down_min_font_size_sp()
-                .is_none();
-        if can_compact {
-            let layout = self
-                .lay_out_retired_body(&source, frame, units)
+        let scales = frame.options.overflow.scale_down_min_font_size_sp();
+        let layout = if let Some(min_font_size_sp) = scales {
+            let style = source.shared_style();
+            let prepared = source.with_annotated(|text| {
+                Rc::new(self.lay_out_scaled_down(
+                    text,
+                    style,
+                    frame,
+                    (units, source.shaped()),
+                    min_font_size_sp,
+                ))
+            });
+            self.keep_missed_entry(
+                missed,
+                &CachedEntry::Prepared(Rc::clone(&prepared)),
+                admission,
+            );
+            return PreparedLayout::Prepared(prepared);
+        } else {
+            self.lay_out_retired_body(&source, frame, units)
                 .unwrap_or_else(|| {
                     let style = source.style();
                     source.with_annotated(|text| {
                         self.layout(text, style, frame, (units, source.shaped()))
                     })
-                });
+                })
+        };
+        let can_compact = allow_compact
+            && admission != CacheAdmission::Drawn
+            && frame.max_height.to_bits() == f32::INFINITY.to_bits();
+        let layout = if can_compact {
             match layout.into_compact_body((frame.min_width, frame.max_width)) {
                 Ok(body) => {
                     if let Some((key, miss)) = missed {
@@ -221,50 +232,37 @@ impl TextService {
                             max_width: frame.max_width,
                             body: body.clone(),
                         };
-                        let let_go = self
-                            .layouts
-                            .borrow_mut()
-                            .keep(key, &entry, (miss, admission));
-                        if let Some(evicted) = let_go {
-                            self.retire_evicted(evicted);
-                        }
+                        self.keep_missed_entry(Some((key, miss)), &entry, admission);
                     }
                     return PreparedLayout::Compact(body);
                 }
-                Err(layout) => {
-                    let style = source.shared_style();
-                    let prepared = source.with_annotated(|text| {
-                        Rc::new(PreparedTextLayout::new(text, style, layout, frame))
-                    });
-                    self.keep_missed_prepared(missed, &prepared, admission);
-                    return PreparedLayout::Prepared(prepared);
-                }
+                Err(layout) => layout,
             }
-        }
-        let prepared = self
-            .lay_out_retired(&source, frame, units)
-            .unwrap_or_else(|| {
-                let style = source.shared_style();
-                source.with_annotated(|text| {
-                    Rc::new(self.lay_out(text, style, frame, (units, source.shaped())))
-                })
-            });
-        self.keep_missed_prepared(missed, &prepared, admission);
+        } else {
+            layout
+        };
+        let style = source.shared_style();
+        let prepared = source
+            .with_annotated(|text| Rc::new(PreparedTextLayout::new(text, style, layout, frame)));
+        self.keep_missed_entry(
+            missed,
+            &CachedEntry::Prepared(Rc::clone(&prepared)),
+            admission,
+        );
         PreparedLayout::Prepared(prepared)
     }
 
-    fn keep_missed_prepared(
+    fn keep_missed_entry(
         &self,
         missed: Option<(TextKey, Miss)>,
-        prepared: &Rc<PreparedTextLayout>,
+        entry: &CachedEntry,
         admission: CacheAdmission,
     ) {
         if let Some((key, miss)) = missed {
-            let entry = CachedEntry::Prepared(Rc::clone(prepared));
             let let_go = self
                 .layouts
                 .borrow_mut()
-                .keep(key, &entry, (miss, admission));
+                .keep(key, entry, (miss, admission));
             if let Some(evicted) = let_go {
                 self.retire_evicted(evicted);
             }
@@ -272,9 +270,10 @@ impl TextService {
     }
 
     // Retires a compact `TextLayoutBody` and its replaced string for the next
-    // changed text.
+    // changed text. The scene still holds the body until the next frame draws,
+    // so `lay_out_retired_body` checks `!shares_lines()` when reusing it.
     pub(crate) fn retire_body(&self, text: AnnotatedString, body: TextLayoutBody) {
-        self.retired_bodies.borrow_mut().retire(body);
+        self.retired.borrow_mut().retire(body);
         self.retired_strings.borrow_mut().retire_text(text);
     }
 
@@ -285,20 +284,16 @@ impl TextService {
         text: AnnotatedString,
         layouts: impl IntoIterator<Item = Rc<PreparedTextLayout>>,
     ) {
-        // A layout something else holds, as the shared cache does, stays
-        // with it and with the string it was laid out from: no changed text
-        // could take that string while it does. A layout the text alone held
-        // lets go of its string, which the text gives up below.
         let mut kept_string = false;
         {
             let mut retired = self.retired.borrow_mut();
-            for mut layout in layouts {
-                match Rc::get_mut(&mut layout) {
-                    Some(free) => {
+            for layout in layouts {
+                match Rc::try_unwrap(layout) {
+                    Ok(mut free) => {
                         free.take_text();
-                        retired.retire(layout);
+                        retired.retire(free.layout.into_body());
                     }
-                    None => kept_string |= Arc::ptr_eq(&layout.text, text.render_string()),
+                    Err(shared) => kept_string |= Arc::ptr_eq(&shared.text, text.render_string()),
                 }
             }
         }
@@ -307,7 +302,7 @@ impl TextService {
         }
     }
 
-    // Keeps `layout`, which the shared cache let go, for the next changed
+    // Keeps `entry`, which the shared cache let go, for the next changed
     // texts when nothing else holds it, and its string when nothing else
     // holds that. Out of line: few misses make the cache let go a layout
     // that nothing else holds.
@@ -316,11 +311,11 @@ impl TextService {
         match entry {
             CachedEntry::Compact { body, .. } => {
                 if !body.shares_lines() {
-                    self.retired_bodies.borrow_mut().retire(body);
+                    self.retired.borrow_mut().retire(body);
                 }
             }
-            CachedEntry::Prepared(mut layout) => {
-                let Some(free) = Rc::get_mut(&mut layout) else {
+            CachedEntry::Prepared(layout) => {
+                let Ok(mut free) = Rc::try_unwrap(layout) else {
                     return;
                 };
                 let mut text = free.take_text();
@@ -329,7 +324,9 @@ impl TextService {
                         .borrow_mut()
                         .retire_text(AnnotatedString::from(text));
                 }
-                self.retired.borrow_mut().retire(layout);
+                if !free.layout.shares_lines() {
+                    self.retired.borrow_mut().retire(free.layout.into_body());
+                }
             }
         }
     }
@@ -364,7 +361,7 @@ impl TextService {
     }
 
     // Reuses a retired unshared `TextLayoutBody` in place for a changed text,
-    // matching `lay_out_retired` with zero `Rc<PreparedTextLayout>` allocation.
+    // with zero `Rc<PreparedTextLayout>` or line/glyph buffer allocation.
     fn lay_out_retired_body(
         &self,
         source: &LayoutSource<'_>,
@@ -375,7 +372,7 @@ impl TextService {
             return None;
         }
         let spare = self
-            .retired_bodies
+            .retired
             .borrow_mut()
             .take(|body| !body.shares_lines())?;
         let mut layout = TextLayout::from_owned_body(spare);
@@ -390,55 +387,6 @@ impl TextService {
             }
         });
         Some(layout)
-    }
-
-    // `source` laid out in the allocation of a retired layout nothing holds
-    // and in its lines' storage; `None` when no retired layout is free, or
-    // `source` takes glyphs shaped before or sizes itself down.
-    fn lay_out_retired(
-        &self,
-        source: &LayoutSource<'_>,
-        frame: TextFrame,
-        units: TextUnits,
-    ) -> Option<Rc<PreparedTextLayout>> {
-        let scales = frame.options.overflow.scale_down_min_font_size_sp();
-        if source.shaped().is_some() || scales.is_some() {
-            return None;
-        }
-        let mut spare = self
-            .retired
-            .borrow_mut()
-            .take(|layout| Rc::get_mut(layout).is_some_and(|free| !free.layout.shares_lines()))?;
-        let slot = Rc::get_mut(&mut spare)?;
-        let style = source.shared_style();
-        source.with_annotated(|text| {
-            if text.multi_paragraph().is_some() {
-                slot.layout = self.layout(text, &style, frame, (units, None));
-            } else {
-                self.with_input(text, &style, frame, units, |layouter, input, fonts| {
-                    layouter.layout_into(input, fonts, &mut slot.layout);
-                });
-            }
-            slot.retext(text, style, frame);
-        });
-        Some(spare)
-    }
-
-    // Lays `text` out in `style`, auto-sizing it when its options ask, with
-    // the glyphs of `shaped` when given.
-    fn lay_out(
-        &self,
-        text: &AnnotatedString,
-        style: SharedTextStyle,
-        frame: TextFrame,
-        (units, shaped): (TextUnits, Option<ShapedGlyphSource<'_>>),
-    ) -> PreparedTextLayout {
-        let options = frame.options.normalized();
-        let Some(min_font_size_sp) = options.overflow.scale_down_min_font_size_sp() else {
-            let layout = self.layout(text, &style, frame, (units, shaped));
-            return PreparedTextLayout::new(text, style, layout, frame);
-        };
-        self.lay_out_scaled_down(text, style, frame, (units, shaped), min_font_size_sp)
     }
 
     // Lays `text` out in `style` at the largest size from `min_font_size_sp`
@@ -696,7 +644,6 @@ impl TextService {
         self.layouts.borrow_mut().give_back(aged);
         self.intrinsics.borrow_mut().begin_pass(idle_passes, drop);
         self.retired.borrow_mut().begin_pass(idle_passes);
-        self.retired_bodies.borrow_mut().begin_pass(idle_passes);
         self.retired_strings.borrow_mut().begin_pass(idle_passes);
         self.plain_strings.borrow_mut().begin_pass();
         self.layouter.borrow_mut().begin_pass(headroom);
@@ -707,7 +654,6 @@ impl TextService {
     // rest.
     pub(crate) fn trim(&self) {
         self.retired.borrow_mut().clear();
-        self.retired_bodies.borrow_mut().clear();
         self.retired_strings.borrow_mut().clear();
         self.plain_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
