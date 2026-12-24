@@ -59,7 +59,7 @@ impl ShortNames {
         }
         for text in kept {
             names.count(text);
-            others.extend(words(text).map(|(_, word)| word));
+            others.extend(words(text).map(|word| word.text));
         }
         names.declared.retain(|name| !others.contains(name));
         names.shorten(|word| {
@@ -70,21 +70,19 @@ impl ShortNames {
     /// `text` with its short names.
     pub fn shorten(&self, text: &str) -> String {
         let mut short = String::with_capacity(text.len());
-        let mut end = 0;
-        // Where the words of the language end that an attribute takes.
-        let mut attribute = 0;
-        for (start, word) in words(text) {
-            short.push_str(&text[end..start]);
-            end = start + word.len();
-            if text[..start].ends_with('@') {
-                let takes = matches!(word, "builtin" | "interpolate");
-                let length = takes.then(|| text[end..].find(')')).flatten();
-                attribute = end + length.unwrap_or(0);
-            }
-            let name = self.0.get(word).filter(|_| start >= attribute);
-            short.push_str(name.map_or(word, String::as_str));
+        let mut rest = text;
+        // Whether the words of the language follow that an attribute takes.
+        let mut takes = false;
+        for word in words(text) {
+            let attribute = word.between.ends_with('@');
+            takes &= !word.between.contains(')');
+            let name = self.0.get(word.text).filter(|_| !attribute && !takes);
+            takes |= attribute && matches!(word.text, "builtin" | "interpolate");
+            short.push_str(word.between);
+            short.push_str(name.map_or(word.text, String::as_str));
+            rest = word.after;
         }
-        short.push_str(&text[end..]);
+        short.push_str(rest);
         short
     }
 
@@ -92,7 +90,7 @@ impl ShortNames {
     // short names, or `None` where the text does not name it.
     pub(crate) fn found(&self, resource: &str, text: &str) -> Option<String> {
         let short = self.shorten(resource);
-        words(text).any(|(_, word)| word == short).then_some(short)
+        words(text).any(|word| word.text == short).then_some(short)
     }
 
     /// A line `short name` for each name, by which a person reads the error
@@ -117,8 +115,8 @@ struct Names<'t> {
 
 impl<'t> Names<'t> {
     fn count(&mut self, text: &'t str) {
-        for (_, word) in words(text) {
-            *self.uses.entry(word).or_default() += 1;
+        for word in words(text) {
+            *self.uses.entry(word.text).or_default() += 1;
         }
     }
 
@@ -149,21 +147,18 @@ impl<'t> Names<'t> {
 fn glsl_declarations(line: &str) -> impl Iterator<Item = &str> {
     let directive = line.trim_start().starts_with('#');
     let mut before = "";
-    let mut end = 0;
-    words(line).filter_map(move |(start, word)| {
-        let between = &line[end..start];
+    words(line).filter_map(move |word| {
         let types = !matches!(before, "" | "return" | "case" | "else")
             && !before.starts_with(|at: char| at.is_ascii_digit());
         let declares = !directive
-            && between.ends_with(' ')
-            && match between.trim() {
+            && word.between.ends_with(' ')
+            && match word.between.trim() {
                 "" => types,
                 "}" => true,
                 other => other.ends_with(']'),
             };
-        before = word;
-        end = start + word.len();
-        declares.then_some(word)
+        before = word.text;
+        declares.then_some(word.text)
     })
 }
 
@@ -180,21 +175,21 @@ enum Reader {
 fn wgsl_declarations(text: &str) -> impl Iterator<Item = (&str, Reader)> {
     let mut before = "";
     let mut entry_point = false;
-    words(text).filter_map(move |(start, word)| {
-        let stage = matches!(word, "vertex" | "fragment" | "compute");
-        entry_point |= stage && text[..start].ends_with('@');
-        let after = &text[start + word.len()..];
+    words(text).filter_map(move |word| {
+        let stage = matches!(word.text, "vertex" | "fragment" | "compute");
+        entry_point |= stage && word.between.ends_with('@');
         let reader = match before {
             "override" => Some(Reader::Pipeline),
             "fn" if std::mem::take(&mut entry_point) => Some(Reader::Pipeline),
             "fn" | "let" | "var" | "const" | "struct" | "alias" => Some(Reader::Module),
-            _ => after
+            _ => word
+                .after
                 .trim_start()
                 .starts_with(':')
                 .then_some(Reader::Module),
         };
-        before = word;
-        reader.map(|reader| (word, reader))
+        before = word.text;
+        reader.map(|reader| (word.text, reader))
     })
 }
 

@@ -14,7 +14,7 @@ pub fn storage_shape_wgsl() -> String {
 }
 /// [`storage_shape_wgsl`] with the compute stage that fills the arcs' table.
 pub fn filling_shape_wgsl() -> String {
-    storage_shape_wgsl() + ARC_TRIG_FILL_WGSL
+    [storage_shape_wgsl().as_str(), ARC_TRIG_FILL_WGSL].concat()
 }
 /// The image shader, with the rounded-rect distance its rounded clip takes.
 pub static IMAGE_WGSL: &str = fixed_module_wgsl!("sdf_rounded_rect_fn.wgsl", "image.wgsl");
