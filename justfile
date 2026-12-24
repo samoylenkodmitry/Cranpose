@@ -1476,6 +1476,7 @@ web-backends: web
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"
     just web-effects-check "$run/effects"
+    just web-isolated-check "$run/isolated"
     just web-chrome-lifeline
 
 test-web-ime-webdriver endpoint browser url output *args:
