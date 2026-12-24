@@ -944,6 +944,7 @@ fn spaced_outside_a_scene(layer: LayerRef<'_>) -> bool {
     clippy::inline_always,
     reason = "the push walk and the frame step call it: out of line, the dashboard frame took 0.2% more instructions"
 )]
+#[inline(always)]
 fn layer_snap_anchors(
     layer: LayerRef<'_>,
     context: &RasterTraversalContext<'_>,
