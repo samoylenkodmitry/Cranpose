@@ -173,13 +173,14 @@ pub(crate) fn point_in_resolved_rounded_rect(
     rect: Rect,
     radii: &CornerRadii,
 ) -> bool {
-    if !rect.contains(x, y) {
-        return false;
-    }
     let left = rect.x;
     let right = rect.x + rect.width;
     let top = rect.y;
     let bottom = rect.y + rect.height;
+    // A fill takes the pixels whose centers lie on any of its edges.
+    if !((left..=right).contains(&x) && (top..=bottom).contains(&y)) {
+        return false;
+    }
 
     if radii.top_left > 0.0 && x < left + radii.top_left && y < top + radii.top_left {
         let cx = left + radii.top_left;
