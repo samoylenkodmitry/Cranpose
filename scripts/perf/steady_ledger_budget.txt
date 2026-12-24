@@ -244,7 +244,7 @@
 # The plain_fills rows come from one hosted A/B (run 51556884004) on
 # main cadd325f0, with the same spreads.
 # The disc_edges rows and the lowered instructions of dashboard, falling_rings
-# and plain_fills come from the hosted A/B (run 51553382467) of the antialiased
+# and plain_fills come from the hosted A/B (run 51558348676) of the antialiased
 # corners.
 # The lowered copied budgets of subcompose-modifiers,
 # subcompose-wear-scaling-scroll and subcompose-kept-children come from the
@@ -462,15 +462,15 @@ dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
 dashboard        copied                      16465          0
 dashboard        realloc_bytes                 337          0
-dashboard        instructions           1067794.00       9.65
-dashboard-rgba   instructions           1320726.00       9.65
+dashboard        instructions           1062355.00       9.65
+dashboard-rgba   instructions           1315288.00       9.65
 falling_rings    malloc                       1.00       0.00
 falling_rings    realloc                      0.00       0.00
 falling_rings    live                         0.00       0.00
 falling_rings    copied                       3568          0
 falling_rings    realloc_bytes                   0          0
-falling_rings    instructions          29488725.00       9.65
-falling_rings-rgba instructions        27842074.00       9.65
+falling_rings    instructions          29488701.00       9.65
+falling_rings-rgba instructions        27842050.00       9.65
 plain_fills      malloc                     240.00       0.00
 plain_fills      realloc                      0.00       0.00
 plain_fills      live                         0.00       0.00
