@@ -56,17 +56,20 @@
 //! lost 0.46 refreshes a second with a start half a period sooner and 0.05
 //! without.
 //!
-//! Frames that keep next to no time with one frame queued are the other case:
-//! a sooner start gives them more of it for the same refresh. They start
-//! before their vsync ([`Level::Early`]). The gauntlet on the Mi TV Stick
-//! ends its GPU work after the compositor's latch there. It lost 5 refreshes
-//! in 14 seconds on the vsync and 0.5 with the sooner start. Frames that would
-//! keep their time that way in a queue shorter by one start early, too, and
-//! the queue drains: after its launch the same gauntlet had 15 ms to spare and
-//! was 12 ms behind. A frame that misses its vsync there leaves every later one
-//! a period longer in the queue. So the loop starts frames on the vsync again
-//! and holds that, as it holds two frames queued. The frame clock ticks with it, so such a frame holds the
-//! content of its vsync ([`EarlyTick`]).
+//! Frames that keep next to no time with one frame queued are the other case: a
+//! sooner start gives them more of it for the same refresh. They start before
+//! their vsync ([`Level::Early`]). The gauntlet on the Mi TV Stick ends its GPU
+//! work after the compositor's latch there. It lost 5 refreshes in 14 seconds
+//! on the vsync and 0.5 with the sooner start. The frame clock ticks with that
+//! start, so such a frame holds the content of its vsync ([`EarlyTick`]).
+//!
+//! Frames that keep almost a period there start early, too, when that leaves
+//! them their room in a queue shorter by one. The same gauntlet keeps 15 ms on
+//! the vsync in some starts. Its frames reach the screen 12 ms sooner that way.
+//!
+//! An early frame that misses its vsync leaves every later one a period longer
+//! in the queue. So the loop starts frames on the vsync again and holds that,
+//! as it holds two frames queued.
 //!
 //! An unpaced frame that is due starts as soon as the renderer takes it:
 //! holding it back to build it closer to when the GPU starts it brings it to
