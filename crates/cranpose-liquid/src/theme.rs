@@ -11,7 +11,7 @@ use cranpose_ui_graphics::Color;
 
 use crate::{
     appearance::GlassTintAmount,
-    palette::{LIGHT_ACCENT, LiquidPalette},
+    palette::{self, LIGHT_ACCENT, LiquidPalette},
 };
 
 /// Whether the theme follows the OS appearance or is pinned.
@@ -144,8 +144,11 @@ impl LiquidColors {
 
     /// The palette for a person who asked the system for more contrast: the
     /// secondary and tertiary labels, the separator, the fills and the glass
-    /// edge move toward the label color, and the off toggle darkens.
+    /// edge move toward the label color, and the off toggle darkens. The
+    /// system's blue, red, green and orange take their darker shade in light
+    /// and their lighter one in dark; a color of the app's own stays.
     pub fn with_more_contrast(mut self) -> Self {
+        palette::strengthen(&mut self);
         self.secondary_label = self
             .secondary_label
             .with_alpha(self.secondary_label.a().max(0.9));
@@ -319,7 +322,8 @@ pub struct LiquidThemeSpec {
     pub palette: LiquidPalette,
     /// The text styles of the theme.
     pub typography: LiquidTypography,
-    /// Tint amount used by the floating navigation surfaces.
+    /// How much tint every glass surface has, 50 percent by default as in iOS 27.
+    /// iOS gives apps no access to the amount set in its Settings.
     pub glass_tint_amount: GlassTintAmount,
 }
 
@@ -408,7 +412,7 @@ pub fn ProvideLiquidSegmentedStyle(style: LiquidSegmentedStyle, content: impl Fn
     );
 }
 
-/// The active navigation surface tint amount, defaulting to 25 percent.
+/// The active tint amount of glass surfaces, 50 percent outside a [`LiquidTheme`].
 #[composable]
 pub fn liquid_glass_tint_amount() -> GlassTintAmount {
     local_liquid_glass_tint_amount().current()

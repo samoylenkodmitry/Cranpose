@@ -27,7 +27,7 @@ impl GlassTintAmount {
 
 impl Default for GlassTintAmount {
     fn default() -> Self {
-        Self(25.0)
+        Self(50.0)
     }
 }
 

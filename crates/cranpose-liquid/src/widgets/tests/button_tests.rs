@@ -17,23 +17,20 @@ fn icon_backplate_colors_only_the_compact_foreground_core() {
     let material = GlassButtonSpec::glass()
         .resolve_material(&colors, colors.label, 44.0)
         .expect("glass button material");
-    assert_eq!(material.resolve(&colors).tint, Color::WHITE.with_alpha(0.2));
+    assert_eq!(material.resolve(&colors).tint, Color::TRANSPARENT);
 }
 
 #[test]
 fn neutral_button_surface_has_no_foreground_color_wash() {
     let accent = Color::from_rgb_u8(0, 122, 255);
-    for (colors, tint_alpha) in [
-        (crate::theme::LiquidColors::light(accent), 0.2),
-        (crate::theme::LiquidColors::dark(accent), 0.0),
+    for colors in [
+        crate::theme::LiquidColors::light(accent),
+        crate::theme::LiquidColors::dark(accent),
     ] {
         let material = GlassButtonSpec::glass()
             .resolve_material(&colors, accent, 34.0)
             .expect("glass button material");
-        assert_eq!(
-            material.resolve(&colors).tint,
-            Color::WHITE.with_alpha(tint_alpha)
-        );
+        assert_eq!(material.resolve(&colors).tint, Color::TRANSPARENT);
         assert_eq!(material.foreground, Some(colors.label));
     }
 }

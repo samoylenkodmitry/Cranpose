@@ -255,6 +255,8 @@ private struct ReferenceControl: View {
             // Value 1 shows the alert after a tap on the middle of the screen.
             Color.clear.frame(width: 300, height: 44).contentShape(.rect).onTapGesture { presented = true }
                 .alert("Delete Photo?", isPresented: selection == 1 ? $presented : .constant(true)) {
+                    // Value 2 stacks three actions.
+                    if selection == 2 { Button("Archive") {} }
                     Button("Delete", role: .destructive) {}
                     Button("Cancel", role: .cancel) {}
                 } message: {

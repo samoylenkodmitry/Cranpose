@@ -6,10 +6,13 @@ use cranpose_ui::{
 use cranpose_ui_graphics::Color;
 use cranpose_ui_layout::Alignment;
 
-use crate::material::{
-    Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone, GlassKeyFill,
-    GlassRefraction, GlassShadow, GlassSpecularHighlight, LiquidModifierExt, LiquidShape,
-    foreground_is_dark,
+use crate::{
+    appearance::GlassTintAmount,
+    material::{
+        Glass, GlassContourHighlight, GlassDynamics, GlassFaceResponse, GlassFaceTone,
+        GlassKeyFill, GlassRefraction, GlassShadow, GlassSpecularHighlight, LiquidModifierExt,
+        LiquidShape, foreground_is_dark,
+    },
 };
 
 pub(crate) fn surface_material(foreground: Color) -> Glass {
@@ -49,8 +52,12 @@ pub(crate) fn surface_material(foreground: Color) -> Glass {
         ))
 }
 
-pub(crate) fn control_surface_material(foreground: Color) -> Glass {
-    control_material(foreground, false)
+// A pane that hides `percent` of its sharp share at the default tint amount and
+// follows the amount of the theme.
+fn themed_pane(mut glass: Glass, percent: f32) -> Glass {
+    glass.tint_amount = GlassTintAmount::from_percent(percent).ok();
+    glass.follows_tint = true;
+    glass
 }
 
 // The glass of a menu with corners of `radius`, fitted to the pull-down menu
@@ -64,11 +71,8 @@ pub(crate) fn menu_material(foreground: Color, radius: f32) -> Glass {
         saturation: if dark { 1.228 } else { 1.111 },
         max_luminance: if dark { 0.486 } else { 0.840 },
     };
-    panel_material(foreground, radius, tone, if dark { 0.63 } else { 0.47 })
-        .tint_amount(
-            crate::appearance::GlassTintAmount::from_percent(60.0).expect("valid glass fill"),
-        )
-        .pane_blur_radius(72.0)
+    let panel = panel_material(foreground, radius, tone, if dark { 0.63 } else { 0.47 });
+    themed_pane(panel, 60.0).pane_blur_radius(72.0)
 }
 
 // The glass of an alert and of a popover: a menu's with a wider shadow, which
@@ -97,14 +101,15 @@ pub(crate) fn sheet_material(foreground: Color, radius: f32) -> Glass {
 
 // A panel over the screen. The pane mixes the backdrop blurred by a sigma of
 // 6 points with one blurred by a wide sigma, 28 points in a sheet and 36 in a
-// menu. A black line of the opacity `outline` stands around it, faint at the
-// top and the bottom, where a light lies inside the edge.
+// menu. Its lens moves the backdrop by up to 60 points within 19 of the edge, as
+// measured on the stripes under native's menu, card and sheet. A black line of
+// the opacity `outline` stands around it, faint at the top and the bottom, where
+// a light lies inside the edge.
 fn panel_material(foreground: Color, radius: f32, tone: GlassFaceTone, outline: f32) -> Glass {
     let dark = !foreground_is_dark(foreground);
-    let mut glass = surface_material(foreground)
-        .tint_amount(
-            crate::appearance::GlassTintAmount::from_percent(50.0).expect("valid glass fill"),
-        )
+    let mut glass = themed_pane(surface_material(foreground), 50.0)
+        .surface_refraction(60.0)
+        .refraction_depth_dp(19.0)
         .pane_blur_radius(56.0)
         .pane_image_blur_radius(12.0)
         .highlight(0.0)
@@ -141,31 +146,58 @@ fn panel_material(foreground: Color, radius: f32, tone: GlassFaceTone, outline: 
     glass
 }
 
-pub(crate) fn card_surface_material(foreground: Color) -> Glass {
-    control_material(foreground, true)
+// The glass of a card with corners of `radius`, fitted to `glassEffect` in a
+// rounded rectangle on iOS 27.2 over flat colors and a checkerboard. The line
+// around native's lies outside the edge. This one lies inside, so that the
+// glass of a card in a list stays within its frame.
+pub(crate) fn card_surface_material(foreground: Color, radius: f32) -> Glass {
+    let dark = !foreground_is_dark(foreground);
+    let tone = GlassFaceTone {
+        black: if dark { 0.1255 } else { 0.533 },
+        white: if dark { 1.028 } else { 1.11 },
+        saturation: 0.97,
+        max_luminance: if dark { 0.45 } else { 0.886 },
+    };
+    let mut glass = panel_material(foreground, radius, tone, if dark { 0.75 } else { 0.53 })
+        .pane_blur_radius(40.0)
+        .pane_image_blur_radius(14.0)
+        .shadow_style(GlassShadow::new(
+            Color::BLACK.with_alpha(0.12),
+            32.0,
+            8.0,
+            0.0,
+        ));
+    glass.clip = true;
+    if let Some(line) = &mut glass.contour_highlight {
+        line.offset_dp = 0.0;
+    }
+    glass
 }
 
+// The glass of a button, a toolbar or a field of `height`, fitted to iOS 27.2
+// over flat colors.
 pub(crate) fn floating_material(foreground: Color, height: f32) -> Glass {
     let dark = !foreground_is_dark(foreground);
-    let mut glass = control_surface_material(foreground)
-        .blur_radius(0.0)
-        .tint_amount(
-            crate::appearance::GlassTintAmount::from_percent(50.0).expect("valid glass fill"),
-        )
+    let mut glass = themed_pane(control_material(foreground), 50.0)
         .pane_blur_radius(32.0)
         .refraction_depth_dp(16.0)
         .face_tone(GlassFaceTone {
-            black: if dark { 0.125 } else { 0.4 },
-            white: if dark { 1.125 } else { 1.03 },
-            saturation: if dark { 1.3 } else { 1.2 },
-            max_luminance: if dark { 0.6 } else { 0.94 },
-        });
+            black: if dark { 0.1255 } else { 0.519 },
+            white: if dark { 1.1135 } else { 1.02 },
+            saturation: if dark { 1.1 } else { 0.94 },
+            max_luminance: if dark { 0.61 } else { 0.971 },
+        })
+        .shadow_style(GlassShadow::new(
+            Color::BLACK.with_alpha(0.012),
+            5.333_333_5,
+            8.0,
+            0.0,
+        ));
     glass.refraction = GlassRefraction::LayeredSurface {
         reach_dp: 0.0,
         return_reach_dp: height * 0.5,
         return_depth_dp: height * 0.25,
     };
-    glass.face_response = None;
     glass.specular_highlight = Some(GlassSpecularHighlight {
         height_dp: 1.0,
         angle_radians: std::f32::consts::FRAC_PI_2,
@@ -221,9 +253,8 @@ pub(crate) fn floating_dynamics(
     }
 }
 
-fn control_material(foreground: Color, card: bool) -> Glass {
-    let dark = !foreground_is_dark(foreground);
-    surface_material(foreground)
+fn control_material(foreground: Color) -> Glass {
+    let mut glass = surface_material(foreground)
         .key_fill(GlassKeyFill {
             height_dp: 0.533_333_36,
             curvature: 1.0,
@@ -234,51 +265,9 @@ fn control_material(foreground: Color, card: bool) -> Glass {
             scale_with_surface: false,
         })
         .highlight(0.4)
-        .face_tone(GlassFaceTone {
-            black: if dark {
-                0.125
-            } else if card {
-                0.434
-            } else {
-                0.41
-            },
-            white: if dark {
-                1.125
-            } else if card {
-                1.162
-            } else {
-                1.055
-            },
-            saturation: if dark {
-                1.3
-            } else if card {
-                0.6
-            } else {
-                1.0
-            },
-            max_luminance: if dark {
-                if card { 0.35 } else { 0.6 }
-            } else if card {
-                0.838
-            } else {
-                0.96
-            },
-        })
-        .face_response(GlassFaceResponse {
-            // The native light card face on white keeps 254.
-            gain: if card && !dark { 0.996 } else { 0.97 },
-            start_dp: 1.0 / 3.0,
-            end_dp: 2.0 / 3.0,
-            illumination: 0.0,
-        })
-        .tint(Color::WHITE.with_alpha(if dark { 0.0 } else { 0.2 }))
-        .blur_radius(10.0)
-        .shadow_style(GlassShadow::new(
-            Color::BLACK.with_alpha(if card { 0.12 } else { 0.012 }),
-            if card { 32.0 } else { 5.333_333_5 },
-            8.0,
-            0.0,
-        ))
+        .blur_radius(0.0);
+    glass.face_response = None;
+    glass
 }
 
 /// A container rendered on the Liquid Glass material: its backdrop is

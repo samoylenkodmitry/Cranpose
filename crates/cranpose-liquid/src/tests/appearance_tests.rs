@@ -8,7 +8,7 @@ fn tint_accepts_calibration_levels_and_intermediate_values() {
             percent
         );
     }
-    assert_eq!(GlassTintAmount::default().percent(), 25.0);
+    assert_eq!(GlassTintAmount::default().percent(), 50.0);
 }
 
 #[test]

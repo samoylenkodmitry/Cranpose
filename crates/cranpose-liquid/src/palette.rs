@@ -7,6 +7,61 @@ use crate::theme::{LiquidColors, SchemeMode};
 pub(crate) const LIGHT_ACCENT: Color = Color::from_rgb_u8(0, 136, 255);
 const DARK_ACCENT: Color = Color::from_rgb_u8(0, 145, 255);
 
+// A system color of iOS 27.2 and what it is with more contrast.
+type Contrast = (Color, Color);
+
+const LIGHT_CONTRAST: [Contrast; 4] = [
+    (LIGHT_ACCENT, Color::from_rgb_u8(30, 110, 244)),
+    (
+        Color::from_rgb_u8(255, 56, 60),
+        Color::from_rgb_u8(233, 21, 45),
+    ),
+    (
+        Color::from_rgb_u8(52, 199, 89),
+        Color::from_rgb_u8(0, 137, 50),
+    ),
+    (
+        Color::from_rgb_u8(255, 141, 40),
+        Color::from_rgb_u8(197, 83, 0),
+    ),
+];
+const DARK_CONTRAST: [Contrast; 4] = [
+    (DARK_ACCENT, Color::from_rgb_u8(92, 184, 255)),
+    (
+        Color::from_rgb_u8(255, 66, 69),
+        Color::from_rgb_u8(255, 97, 101),
+    ),
+    (
+        Color::from_rgb_u8(48, 209, 88),
+        Color::from_rgb_u8(74, 217, 104),
+    ),
+    (
+        Color::from_rgb_u8(255, 146, 48),
+        Color::from_rgb_u8(255, 160, 86),
+    ),
+];
+
+// Gives the system colors of a palette more contrast. As on iOS, a color of the
+// app's own stays.
+pub(crate) fn strengthen(colors: &mut LiquidColors) {
+    let pairs = if colors.is_dark {
+        &DARK_CONTRAST
+    } else {
+        &LIGHT_CONTRAST
+    };
+    for color in [
+        &mut colors.accent,
+        &mut colors.toggle_on,
+        &mut colors.destructive,
+        &mut colors.success,
+        &mut colors.warning,
+    ] {
+        if let Some(&(_, strong)) = pairs.iter().find(|(plain, _)| plain == color) {
+            *color = strong;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
     clippy::large_enum_variant,
