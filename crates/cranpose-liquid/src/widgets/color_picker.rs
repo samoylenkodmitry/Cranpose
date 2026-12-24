@@ -84,16 +84,21 @@ impl LiquidColorPickerState {
         self.swatches.get().to_vec()
     }
 
-    /// Shows `swatches` in the row at the bottom.
+    /// Shows `swatches` in the row at the bottom. Colors with the same hex code
+    /// and opacity are one swatch, the first of them.
     pub fn set_swatches(&self, swatches: impl IntoIterator<Item = Color>) {
-        self.swatches.set(swatches.into_iter().collect());
+        let mut row: Vec<Color> = Vec::new();
+        for color in swatches {
+            if !row.iter().any(|&swatch| levels(swatch) == levels(color)) {
+                row.push(color);
+            }
+        }
+        self.swatches.set(row.into());
     }
 
     fn add(&self, color: Color) {
         let swatches = self.swatches.get_non_reactive();
-        if !swatches.contains(&color) {
-            self.set_swatches(swatches.iter().copied().chain([color]));
-        }
+        self.set_swatches(swatches.iter().copied().chain([color]));
     }
 
     fn remove(&self, color: Color) {

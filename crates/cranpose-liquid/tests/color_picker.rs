@@ -307,6 +307,28 @@ fn swatches_add_pick_and_delete_a_color() {
     );
 }
 
+// The spectrum gives many colors for one hex code.
+#[test]
+fn colors_with_one_hex_code_are_one_swatch() {
+    let (mut robot, screen) = screen(Color::BLACK, LiquidColorPickerSpec::default());
+    tap_node(&mut robot, "Spectrum");
+    let spectrum = plane(&mut robot);
+    let mut picked = Vec::new();
+    for x in [0.5, 0.5002] {
+        let at = place(&spectrum, x, 0.4);
+        tap(&mut robot, at.x, at.y);
+        picked.push(screen.color.get());
+        tap_node(&mut robot, "Add color to swatches");
+    }
+    assert_ne!(picked[0], picked[1]);
+    assert_eq!(levels(picked[0]), levels(picked[1]));
+    assert_eq!(screen.picker.swatches().len(), 6);
+
+    screen.picker.set_swatches(picked.iter().copied());
+    robot.wait_for_idle();
+    assert_eq!(screen.picker.swatches(), picked[..1]);
+}
+
 #[test]
 fn close_slides_the_sheet_out_and_dismisses_it() {
     let (mut robot, screen) = screen(Color::BLACK, LiquidColorPickerSpec::default());
