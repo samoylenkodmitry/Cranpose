@@ -17,6 +17,7 @@ mod pointer_event_time;
 mod requested_mouse_moves;
 #[cfg(debug_assertions)]
 mod semantics_check;
+mod shell_app;
 mod shell_debug;
 #[expect(clippy::multiple_inherent_impl, reason = "one file per shell concern")]
 mod shell_frame;
@@ -28,14 +29,13 @@ mod touch_router;
 mod wheel;
 mod window_focus;
 use std::{
-    cell::RefCell,
     fmt::{Debug, Write},
     rc::Rc,
 };
 
 use cranpose_core::{
-    Applier, ApplierHandle, Composition, MemoryApplier, NodeError, NodeId,
-    collections::map::HashSet, enter_event_handler_scope, location_key, run_in_mutable_snapshot,
+    Applier, ApplierHandle, MemoryApplier, NodeError, NodeId, collections::map::HashSet,
+    enter_event_handler_scope, location_key, run_in_mutable_snapshot,
 };
 #[cfg(any(test, feature = "test-support"))]
 use cranpose_core::{
@@ -51,12 +51,11 @@ pub use cranpose_foundation::{
 };
 use cranpose_foundation::{PointerButton, PointerButtons, PointerEvent, PointerEventKind};
 use cranpose_render_common::{HitTestTarget, NodeUpdate, RenderScene, Renderer};
-use cranpose_runtime_std::StdRuntime;
 use cranpose_ui::{
     AppContext, HeadlessRenderer, LayoutBox, LayoutNode, LayoutTree, SemanticsTree,
     SubcomposeLayoutNode, WindowRootEntry, format_layout_tree, format_render_scene,
     format_screen_summary, process_focus_invalidations, process_pointer_repasses,
-    process_semantics_invalidations, request_render_invalidation,
+    request_render_invalidation,
 };
 pub use cranpose_ui::{
     ImeEditorState, Key, KeyEvent, KeyEventType, NativeKeyEvent, PlatformTextInputHandler,
@@ -68,13 +67,13 @@ pub use frame_rate_boost::FrameRateBoost;
 pub use frame_rate_preference::FrameRatePreference;
 pub use frame_scheduler::FrameScheduler;
 pub use pointer_event_time::PointerEventTime;
+use shell_app::ShellApp;
 #[cfg(any(test, feature = "test-support"))]
 pub use shell_debug::RuntimeLeakDebugStats;
 use shell_frame::Composed;
 #[cfg(test)]
 use shell_frame::build_draw_refresh_scope;
 pub use surface::{RootId, RootSurface, SurfaceMut};
-use surface::{TextInputRouter, TextInputRoutes};
 pub use touch_router::{TouchRouter, TouchSample};
 use web_time::Instant;
 pub use wheel::WheelScroll;
@@ -85,36 +84,6 @@ const PAUSABLE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4)
 pub mod accessibility_audit;
 #[cfg(any(test, feature = "test-support"))]
 pub mod placed_semantics;
-
-pub(crate) struct ShellApp {
-    pub(crate) app_context: Rc<AppContext>,
-    pub(crate) runtime: StdRuntime,
-    pub(crate) composition: Composition<MemoryApplier>,
-    pub(crate) content: Box<dyn FnMut()>,
-    pub(crate) start_time: Instant,
-    pub(crate) last_frame_time_nanos: u64,
-    pub(crate) semantics_enabled: bool,
-    pub(crate) semantics_snapshot_revision: u64,
-    pub(crate) revealed_focus: Option<NodeId>,
-    pub(crate) layout_requested: bool,
-    pub(crate) content_moved: bool,
-    pub(crate) force_layout_pass: bool,
-    pub(crate) modifiers: Option<Modifiers>,
-    pub(crate) rotary_scroll_factor: f32,
-    #[cfg(all(feature = "clipboard-native", target_os = "linux"))]
-    pub(crate) clipboard: Option<arboard::Clipboard>,
-    pub(crate) dev_options: DevOptions,
-    pub(crate) inspector_projector: Option<inspector::InspectorProjector>,
-    pub(crate) fps_monitor: fps_monitor::FpsMonitor,
-    pub(crate) text_input_routes: Rc<RefCell<TextInputRoutes>>,
-    pub(crate) text_input_router_installed: bool,
-    pub(crate) window_roots_seen: Option<u64>,
-    // Room for the nodes whose records the scenes dropped in a frame.
-    pub(crate) left_nodes: Vec<NodeId>,
-    /// The installed-font generation the renderers last took in.
-    #[cfg(feature = "installed-fonts")]
-    pub(crate) installed_fonts: usize,
-}
 
 /// The application: one runtime, one composition, and a surface per window
 /// it shows.
@@ -260,89 +229,6 @@ impl FrameSchedule {
         } else {
             driver.clear_wake();
         }
-    }
-}
-
-impl ShellApp {
-    pub(crate) fn flush_semantics_invalidations(&mut self) {
-        if self.app_context.has_pending_semantics_invalidations() {
-            self.bubble_semantics_invalidations();
-        }
-    }
-
-    /// Marks the semantics of the queued nodes and their ancestors dirty.
-    /// Out of line, as a frame seldom has any.
-    #[inline(never)]
-    fn bubble_semantics_invalidations(&mut self) {
-        let mut applier = self.composition.applier_mut();
-        process_semantics_invalidations(|node_id| {
-            cranpose_core::bubble_semantics_dirty(&mut *applier, node_id);
-        });
-    }
-
-    pub(crate) fn request_layout_pass(&mut self) {
-        self.layout_requested = true;
-    }
-
-    pub(crate) fn request_forced_layout_pass(&mut self) {
-        self.layout_requested = true;
-        self.force_layout_pass = true;
-    }
-
-    pub(crate) fn composition_tree_needs_layout(&mut self) -> bool {
-        let Some(root) = self.composition.root() else {
-            return true;
-        };
-        let mut applier = self.composition.applier_mut();
-        cranpose_ui::tree_needs_layout(&mut *applier, root).unwrap_or_else(|err| {
-            log::warn!("Cannot check layout dirty status for root #{root}: {err}");
-            true
-        })
-    }
-
-    pub(crate) fn has_stale_work_in_context(&self) -> bool {
-        self.layout_requested || self.app_context.has_stale_work()
-    }
-
-    pub(crate) fn wants_frame_in_context(&self) -> bool {
-        self.layout_requested
-            || self.app_context.has_pending_frame_work()
-            || self.composition.should_render()
-    }
-
-    pub(crate) fn needs_ui_update_in_context(&self, surfaces_dirty: bool) -> bool {
-        surfaces_dirty
-            || self.has_stale_work_in_context()
-            || self.composition.runtime().has_pending_ui()
-            || self.app_context.has_pending_semantics_invalidations()
-            || self.composition.should_render()
-    }
-
-    pub(crate) fn next_event_time(&self) -> Option<Instant> {
-        let blink = self.app_context.enter(cranpose_ui::next_cursor_blink_time);
-        match (blink, cranpose_core::concurrency::next_alarm_deadline()) {
-            (Some(blink), Some(alarm)) => Some(blink.min(alarm)),
-            (blink, alarm) => blink.or(alarm),
-        }
-    }
-
-    pub(crate) fn frame_time_nanos_at(&self, now: Instant) -> u64 {
-        now.checked_duration_since(self.start_time)
-            .unwrap_or_default()
-            .as_nanos()
-            .min(u128::from(u64::MAX)) as u64
-    }
-
-    pub(crate) fn install_text_input_router(&mut self) {
-        if self.text_input_router_installed {
-            return;
-        }
-        let router = Rc::new(TextInputRouter {
-            routes: Rc::clone(&self.text_input_routes),
-        });
-        self.app_context
-            .enter(|| cranpose_ui::text_input_session::set_platform_text_input_handler(router));
-        self.text_input_router_installed = true;
     }
 }
 
