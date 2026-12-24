@@ -2,7 +2,8 @@
 // Each test's lines were found by scoring every way to break its words.
 
 use cranpose_text::{
-    FontFamilyResolver, LineBreak, ParagraphStyle, TextAlign, TextLayout, TextLayoutOptions,
+    FontFamilyResolver, Hyphens, LineBreak, ParagraphStyle, TextAlign, TextLayout,
+    TextLayoutOptions,
 };
 
 use crate::fonts::{TEST_MONO, lay_out, line_texts, typeface};
@@ -86,4 +87,20 @@ fn a_word_wider_than_the_line_breaks_inside_and_leaves_the_other_lines_even() {
     assert_eq!(lines.concat(), text);
     assert_eq!(lines[0], "aaa bbb ");
     assert_eq!(lines.last(), Some(&"ddd eee"));
+}
+
+#[test]
+fn a_last_line_starts_between_words_after_a_hyphen_it_could_start_at() {
+    let text = "aaaa under-standing xx yy";
+    let paragraph = ParagraphStyle {
+        hyphens: Hyphens::Auto,
+        ..style(LineBreak::PARAGRAPH, TextAlign::Start)
+    };
+
+    let laid = layout(text, &paragraph, 16.0);
+
+    assert_eq!(
+        line_texts(&laid, text),
+        ["aaaa under-", "standing xx ", "yy"]
+    );
 }

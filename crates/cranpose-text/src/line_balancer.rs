@@ -220,8 +220,8 @@ impl LineBalancer {
             let (before, rest) = self.candidates.split_at_mut(index);
             let end = &mut rest[0];
             let mut best = f32::MAX;
-            // The width a line from a later candidate leaves free is at least
-            // that of the one before.
+            // The square of the width that a line leaves free, which grows from
+            // one candidate to the next.
             let mut hope = 0.0;
             for (from, start) in before.iter().enumerate().skip(active) {
                 if start.score + hope >= best {
@@ -239,10 +239,11 @@ impl LineBalancer {
                     if end.end == LineEnd::Plain {
                         active = from + 1;
                     }
+                } else if index == last && scoring.last_line_may_stay_short {
+                    // No floor for the later candidates: one between words has
+                    // no penalty.
+                    score = LAST_LINE * start.penalty;
                 } else {
-                    if index == last && scoring.last_line_may_stay_short {
-                        score = LAST_LINE * start.penalty;
-                    }
                     hope = score;
                 }
                 score += start.score;
