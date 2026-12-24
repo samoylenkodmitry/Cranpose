@@ -243,6 +243,7 @@ class NativeControlTests: ReferenceUITests {
     func testGauge() { captureStates("gauge", values: ["0", "0.5", "1"]) }
     func testDisclosure() { captureStates("disclosure", values: ["0", "1"]) }
     func testTextField() { captureStates("text-field", values: ["0", "1"]) }
+    func testTextEditor() { captureStates("text-editor", values: ["0", "1"]) }
     func testPageControl() { captureStates("page-control", values: ["0", "2"]) }
     func testWheel() { captureStates("wheel", values: ["0", "3"]) }
     func testWheelSame() { captureStates("wheel-same", values: ["0"]) }

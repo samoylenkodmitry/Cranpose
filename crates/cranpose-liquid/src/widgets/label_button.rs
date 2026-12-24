@@ -1,6 +1,6 @@
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Modifier, SemanticsConfiguration, SemanticsWidgetRole,
+    Indication, Modifier, SemanticsConfiguration, SemanticsWidgetRole,
     text::TextStyle,
     widgets::{Box, BoxSpec, Text},
 };
@@ -17,12 +17,12 @@ pub(super) fn LabelButton(
 ) {
     let (label, reader_label) = (label.to_owned(), label.to_owned());
     Box(
-        modifier.clickable(move |_| on_click()).semantics(
-            move |config: &mut SemanticsConfiguration| {
+        modifier
+            .clickable_with_indication(Indication::NONE, move |_| on_click())
+            .semantics(move |config: &mut SemanticsConfiguration| {
                 config.role = Some(SemanticsWidgetRole::Button);
                 config.content_description = Some(reader_label.clone());
-            },
-        ),
+            }),
         BoxSpec::default().content_alignment(Alignment::CENTER),
         move || {
             Text(

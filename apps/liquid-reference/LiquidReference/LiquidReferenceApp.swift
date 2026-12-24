@@ -200,6 +200,10 @@ private struct ReferenceControl: View {
                     Button("Delete", role: .destructive) {}
                 }
             }.buttonStyle(.glass)
+        case "text-editor":
+            TextEditor(text: $text).frame(width: 300, height: 120)
+                .accessibilityIdentifier("reference-text-editor")
+                .onAppear { if value == 1 { text = "Ada Lovelace wrote the first program for a machine.\nIt was never built." } }
         case "stepper":
             Stepper("Quantity", value: $value, in: 0...1, step: 0.1).labelsHidden()
                 .accessibilityIdentifier("reference-stepper")

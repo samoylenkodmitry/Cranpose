@@ -16,8 +16,9 @@ use cranpose_foundation::LiveRegionMode;
 use cranpose_macros::composable;
 use cranpose_services::local_accessibility_state;
 use cranpose_ui::{
-    Alignment, AnimatedVisibility, Modifier, Row, RowSpec, SemanticsWidgetRole, SpanStyle, Text,
-    TextStyle, VerticalAlignment, fade_in, fade_out, slide_in_vertically, slide_out_vertically,
+    Alignment, AnimatedVisibility, Indication, Modifier, Row, RowSpec, SemanticsWidgetRole,
+    SpanStyle, Text, TextStyle, VerticalAlignment, fade_in, fade_out, slide_in_vertically,
+    slide_out_vertically,
     widgets::{Box, BoxSpec},
 };
 use cranpose_ui_graphics::{Brush, Color, CornerRadii};
@@ -344,7 +345,7 @@ fn SnackbarButton(label: String, style: TextStyle, on_click: impl Fn() + 'static
     Box(
         Modifier::empty()
             .minimum_interactive_component_size()
-            .clickable(move |_| on_click())
+            .clickable_with_indication(Indication::NONE, move |_| on_click())
             .semantics(|config| config.role = Some(SemanticsWidgetRole::Button)),
         BoxSpec::default().content_alignment(Alignment::CENTER),
         move || {

@@ -46,6 +46,7 @@ pub fn LiquidTextField(modifier: Modifier, state: TextFieldState, placeholder: &
             .content_description(placeholder.clone()),
         BasicTextFieldOptions {
             text_style: field_style,
+            cursor_color: colors.accent,
             line_limits: cranpose_foundation::text::TextFieldLineLimits::SingleLine,
             ..BasicTextFieldOptions::default()
         },

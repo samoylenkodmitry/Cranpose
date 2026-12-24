@@ -13,7 +13,7 @@ use cranpose_ui::{
     LayoutBox, Point, SemanticsCustomAction, SemanticsLongClick, SemanticsNode,
     execute_draw_commands,
 };
-use cranpose_ui_graphics::{DrawPrimitive, ProjectiveTransform, Rect};
+use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, ProjectiveTransform, Rect};
 
 pub(crate) type Robot = RobotTestRule<TestRenderer>;
 
@@ -142,6 +142,27 @@ pub(crate) fn boxes<T>(robot: &mut Robot, mut found: impl FnMut(&LayoutBox) -> V
             &mut all,
         );
         all
+    })
+}
+
+// The filled round rectangles over `at` in the window with their colors, from
+// the bottom to the top.
+pub(crate) fn capsules_at(robot: &mut Robot, at: Point) -> Vec<(Rect, Color)> {
+    boxes(robot, |node| {
+        let commands = node.node_data.modifier_slices().draw_commands();
+        execute_draw_commands(commands, node.rect.size())
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                DrawPrimitive::RoundRect {
+                    rect,
+                    brush: Brush::Solid(color),
+                    stroke: None,
+                    ..
+                } => Some((rect.translate(node.rect.x, node.rect.y), color)),
+                _ => None,
+            })
+            .filter(|(rect, _)| rect.contains(at.x, at.y))
+            .collect()
     })
 }
 

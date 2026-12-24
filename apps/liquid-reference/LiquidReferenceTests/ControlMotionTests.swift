@@ -166,6 +166,16 @@ class NativeSliderMotionTests: ReferenceUITests {
     override var positions: [CGFloat] { [122, 122, 122, 122] }
 }
 
+// A tap of 100 ms on the thumb, and one on the track 79 points from it.
+@MainActor class NativeSliderTapMotionTests: NativeSliderMotionTests {
+    override var positions: [CGFloat] { [201, 201, 201, 201] }
+    override var offsets: [NSNumber] { [0, 0.02, 0.04, 0.06, 0.08, 0.1] }
+}
+
+@MainActor final class NativeSliderTrackTapMotionTests: NativeSliderTapMotionTests {
+    override var positions: [CGFloat] { [280, 280, 280, 280] }
+}
+
 @MainActor final class NativeSliderTrackDragMotionTests: NativeSliderMotionTests {
     override var positions: [CGFloat] { [122, 201, 280, 201] }
 }

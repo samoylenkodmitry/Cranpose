@@ -7,7 +7,7 @@ use cranpose_ui::{
     widgets::{Box, BoxSpec},
 };
 
-use super::wheel::{PICKER_HEIGHT, Wheel, WheelAlign, draw_band, wheel_value};
+use super::wheel::{PICKER_HEIGHT, Wheel, WheelAlign, WheelStyle, draw_band, wheel_value};
 use crate::theme::liquid_colors;
 
 /// A wheel of `options` that rests with `selected` in the band at its
@@ -26,15 +26,51 @@ pub fn LiquidWheelPicker(
     selected: usize,
     on_selected_change: impl Fn(usize) + 'static,
 ) {
+    let options: Rc<[String]> = options.iter().map(|option| (*option).to_owned()).collect();
+    let on_selected_change: Rc<dyn Fn(usize)> = Rc::new(on_selected_change);
+    let band = liquid_colors().quaternary_fill;
+    let label = label.to_owned();
+    Box(
+        modifier
+            .height(PICKER_HEIGHT)
+            .draw_behind(move |scope| draw_band(scope, WheelStyle::Picker, band)),
+        BoxSpec::default().content_alignment(Alignment::CENTER),
+        move || {
+            let on_selected_change = Rc::clone(&on_selected_change);
+            SelectionWheel(
+                Modifier::empty().fill_max_width(),
+                label.clone(),
+                Rc::clone(&options),
+                selected,
+                move |index| on_selected_change(index),
+                WheelStyle::Picker,
+                WheelAlign::Center,
+            );
+        },
+    );
+}
+
+// A wheel that turns to `selected` and tells `on_selected_change` the option on
+// which a finger leaves it.
+#[composable]
+pub(super) fn SelectionWheel(
+    modifier: Modifier,
+    label: String,
+    options: Rc<[String]>,
+    selected: usize,
+    on_selected_change: impl Fn(usize) + 'static,
+    style: WheelStyle,
+    align: WheelAlign,
+) {
     let count = options.len();
     let selected = selected.min(count.saturating_sub(1));
-    let labels: Rc<[String]> = options.iter().map(|option| (*option).to_owned()).collect();
     let list = rememberLazyListStateWithPosition(selected, 0.0);
     // The caller's last selection, to tell its changes from the wheel's.
     let known = remember(|| Rc::new(Cell::new(selected))).with(Rc::clone);
-    let resting =
-        derivedStateOf(move || (!list.is_scroll_in_progress()).then(|| wheel_value(list, count)))
-            .get();
+    let resting = derivedStateOf(move || {
+        (!list.is_scroll_in_progress()).then(|| wheel_value(list, style, count))
+    })
+    .get();
     SideEffect(move || {
         if known.replace(selected) != selected {
             list.scroll_to_item(selected, 0.0);
@@ -42,21 +78,5 @@ pub fn LiquidWheelPicker(
             on_selected_change(value);
         }
     });
-    let band = liquid_colors().quaternary_fill;
-    let label = label.to_owned();
-    Box(
-        modifier
-            .height(PICKER_HEIGHT)
-            .draw_behind(move |scope| draw_band(scope, band)),
-        BoxSpec::default().content_alignment(Alignment::CENTER),
-        move || {
-            Wheel(
-                Modifier::empty().fill_max_width(),
-                list,
-                Rc::clone(&labels),
-                Some(label.clone()),
-                WheelAlign::Center,
-            );
-        },
-    );
+    Wheel(modifier, list, options, Some(label), style, align);
 }
