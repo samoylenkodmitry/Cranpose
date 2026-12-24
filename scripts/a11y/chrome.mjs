@@ -318,7 +318,7 @@ export function createOwnedTempDir(prefix, options = {}) {
 
 // The Chrome to start, as scripts/a11y/web_robot.py finds it: CHROME, else
 // Chromium or Chrome on the PATH, else Chrome's place on a Mac.
-function chromePath() {
+export function chromePath() {
     if (process.env.CHROME) return process.env.CHROME;
     const directories = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
     for (const name of ["chromium", "google-chrome"]) {
