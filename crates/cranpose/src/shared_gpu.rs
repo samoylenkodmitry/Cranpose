@@ -68,17 +68,17 @@ impl<K: Copy + Eq + Send + 'static> ProcessGpuOwner<K> {
     }
 
     /// Returns the live shared context for `key`, or runs `create` once for concurrent callers.
-    pub fn acquire<S, E>(
+    pub fn acquire<E>(
         &'static self,
         key: K,
-        create: impl FnOnce() -> Result<(GpuContext, S), E>,
-    ) -> Result<(GpuContext, Option<S>), E> {
+        create: impl FnOnce() -> Result<GpuContext, E>,
+    ) -> Result<GpuContext, E> {
         let waiter = loop {
             let mut stale = None;
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             match &*state {
                 SlotState::Ready(owned) if owned.key == key && owned.context.device.is_valid() => {
-                    return Ok((owned.context.clone(), None));
+                    return Ok(owned.context.clone());
                 }
                 SlotState::Initializing(active) => {
                     let active = Arc::clone(active);
@@ -111,7 +111,7 @@ impl<K: Copy + Eq + Send + 'static> ProcessGpuOwner<K> {
             waiter,
             completed: false,
         };
-        let (context, extra) = create()?;
+        let context = create()?;
         let weak_device = Arc::downgrade(&context.device);
         let cache = retain_device_cache(&context.device, move || {
             self.invalidate_weak(&weak_device);
@@ -130,7 +130,7 @@ impl<K: Copy + Eq + Send + 'static> ProcessGpuOwner<K> {
         guard.completed = true;
         drop(state);
         drop(guard);
-        Ok((context, Some(extra)))
+        Ok(context)
     }
 
     /// Drops the stored context when it still holds `lost`.

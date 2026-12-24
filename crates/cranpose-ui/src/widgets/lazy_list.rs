@@ -22,7 +22,9 @@ use web_time::Instant;
 
 use super::PaddingValues;
 use crate::{
-    MemoryHeadroom, composable,
+    MemoryHeadroom,
+    caret_reveal::{KeyboardRoom, SharedKeyboardRoom},
+    composable,
     layout::MeasuredNode,
     layout_direction::LayoutDirection,
     modifier::Modifier,
@@ -564,44 +566,77 @@ impl LazyListPolicyInputs {
     fn policies(self) -> (Rc<MeasurePolicy>, Rc<RetainedMeasurePolicy>) {
         let inputs = Rc::new(self);
         let retained_inputs = Rc::clone(&inputs);
+        let keyboard = SharedKeyboardRoom::current();
+        let retained_keyboard = keyboard.clone();
         (
             Rc::new(
                 move |scope: &mut SubcomposeMeasureScopeImpl<'_>, constraints: Constraints| {
                     let content = inputs.content.borrow();
-                    let config = inputs.config.borrow();
-                    measure_lazy_list_internal(
-                        scope,
-                        constraints,
-                        inputs.axis,
-                        content.content(),
-                        inputs.context(&config),
-                        inputs.measure_viewport,
-                    )
+                    inputs.with_context(&keyboard, |context| {
+                        measure_lazy_list_internal(
+                            scope,
+                            constraints,
+                            inputs.axis,
+                            content.content(),
+                            context,
+                            inputs.measure_viewport,
+                        )
+                    })
                 },
             ),
             Rc::new(
                 move |scope: &mut RetainedMeasureScope<'_>, constraints: Constraints| {
                     let content = retained_inputs.content.borrow();
-                    let config = retained_inputs.config.borrow();
-                    retained::measure_lazy_list_retained(
-                        scope,
-                        constraints,
-                        retained_inputs.axis,
-                        content.content(),
-                        &retained_inputs.context(&config),
-                    )
+                    retained_inputs.with_context(&retained_keyboard, |context| {
+                        retained::measure_lazy_list_retained(
+                            scope,
+                            constraints,
+                            retained_inputs.axis,
+                            content.content(),
+                            &context,
+                        )
+                    })
                 },
             ),
         )
     }
 
-    fn context<'a>(&'a self, config: &'a LazyListLayoutConfig) -> LazyListMeasureContext<'a> {
-        LazyListMeasureContext {
+    fn with_context<R>(
+        &self,
+        keyboard: &SharedKeyboardRoom,
+        measure: impl FnOnce(LazyListMeasureContext<'_>) -> R,
+    ) -> R {
+        let config = self.config.borrow();
+        let wider = keyboard
+            .get()
+            .and_then(|room| self.config_with_room(&config, room));
+        measure(LazyListMeasureContext {
             state: &self.state,
-            config,
+            config: wider.as_deref().unwrap_or(&config),
             measured_item_cache: &self.measured_item_cache,
             overscroll: &self.overscroll,
+        })
+    }
+
+    // The configuration with room at the bottom, if the keyboard covers this
+    // list. Boxed and out of line, since few measures come here.
+    #[cold]
+    fn config_with_room(
+        &self,
+        config: &LazyListLayoutConfig,
+        room: KeyboardRoom,
+    ) -> Option<Box<LazyListLayoutConfig>> {
+        if room.content != self.state.inner_ptr() as usize {
+            return None;
         }
+        let mut config = Box::new(config.clone());
+        let measure = &mut config.measure;
+        if measure.reverse_layout {
+            measure.before_content_padding += room.extent;
+        } else {
+            measure.after_content_padding += room.extent;
+        }
+        Some(config)
     }
 }
 
@@ -1184,7 +1219,7 @@ fn emit_lazy_list_node(
     node_id
 }
 
-fn LazyColumnImpl(
+fn LazyColumnNode(
     modifier: Modifier,
     state: LazyListState,
     spec: LazyColumnSpec,
@@ -1293,53 +1328,6 @@ fn LazyRowImpl(
             wrap_scroll_modifier: plan.wrap_scroll_modifier,
         },
     )
-}
-
-#[composable]
-fn LazyColumnNode(
-    modifier: Modifier,
-    state: LazyListState,
-    spec: LazyColumnSpec,
-    plan: LazyViewportPlan,
-    content: LazyListContentHandle,
-) -> NodeId {
-    cranpose_core::debug_label_current_scope("LazyColumnNode");
-
-    let viewport = cranpose_core::remember(|| {
-        Rc::new(Cell::new(cranpose_ui_graphics::WindowCoordinates::default()))
-    })
-    .with(Rc::clone);
-    let responder = {
-        let viewport = Rc::clone(&viewport);
-        cranpose_core::remember(move || {
-            let viewport = Rc::clone(&viewport);
-            crate::bring_into_view::BringIntoViewResponder::new(move |caret, ime_bottom| {
-                let vp = viewport.get();
-                if vp.size.width <= 0.0 || vp.size.height <= 0.0 {
-                    return;
-                }
-                let delta =
-                    crate::bring_into_view::local_scroll_delta_to_reveal(caret, vp, ime_bottom);
-                if delta.abs() > 0.5 {
-                    state.dispatch_scroll_delta(-delta);
-                }
-            })
-        })
-        .with(|r| r.clone())
-    };
-    let modifier = modifier.report_window_coordinates(Rc::clone(&viewport));
-
-    let mut node: Option<NodeId> = None;
-    {
-        let node_slot = &mut node;
-        cranpose_core::CompositionLocalProvider(
-            [crate::bring_into_view::local_bring_into_view_responder().provides(Some(responder))],
-            move || {
-                *node_slot = Some(LazyColumnImpl(modifier, state, spec, plan, content));
-            },
-        );
-    }
-    node.expect("LazyColumnImpl emits a node")
 }
 
 #[composable]

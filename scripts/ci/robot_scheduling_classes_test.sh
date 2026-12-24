@@ -186,6 +186,29 @@ for class in parallel serial all; do
             && ! grep -qx -- "--examples" <<< "$1"' _ "$build"
 done
 
+# What a robot printed counts beside its exit code: one that did not see what
+# it looked for says so in a marked line, and several then left with 0.
+robot_bin="$fixture/target/robot/examples/robot"
+mkdir -p "$(dirname "$robot_bin")"
+cat > "$robot_bin" <<'ROBOT'
+#!/usr/bin/env bash
+cat "$(dirname "$0")/robot.says"
+ROBOT
+chmod +x "$robot_bin"
+passes_with() {
+    printf '%s\n' "$1" > "$robot_bin.says"
+    (cd "$fixture" && env -u CARGO_BUILD_TARGET CARGO_TARGET_DIR="$fixture/target" \
+        "$RUNNER" --skip-build --example robot_plain) > "$fixture/verdict" 2>&1
+}
+fails_with() {
+    ! passes_with "$1" && grep -q "fail_in_log" "$fixture/verdict"
+}
+check "a robot that saw everything passes" passes_with '  ✓ the button is there'
+check "a robot that reports no failed test passes" passes_with 'test result: ok. 3 passed; 0 failed'
+check "a robot that marks a line with a cross fails" fails_with '  ✗ no button'
+check "a robot that marks a line with a warning fails" fails_with '  ⚠️  no button, skipping'
+check "a robot that prints FAIL fails" fails_with 'FAIL: no button'
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures robot scheduling-class check(s) failed" >&2
     exit 1

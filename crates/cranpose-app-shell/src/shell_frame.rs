@@ -294,6 +294,7 @@ where
         self.run_dispatch_queues();
         self.update_modal_focus();
         self.reveal_new_focus();
+        self.reveal_caret();
 
         stages.reached();
 
