@@ -24,7 +24,7 @@ MARKED="$RECORDED_DIR/marked.wasm"
 MARKS="$RECORDED_DIR/first_screen_code.bin"
 
 first_screen_code() {
-    cargo run -q --manifest-path "$REPO_ROOT/Cargo.toml" -p cranpose-first-screen-code \
+    cargo run -q --release --manifest-path "$REPO_ROOT/Cargo.toml" -p cranpose-first-screen-code \
         --bin cranpose-first-screen-code -- "$@"
 }
 
