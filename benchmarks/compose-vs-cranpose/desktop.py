@@ -673,6 +673,23 @@ def _run_framecount(arguments, out, timeout):
         run_cleanup.unregister(token)
 
 
+@contextlib.contextmanager
+def covered_display():
+    """Keeps one still window of `FrameCount.app` over every window open on
+    the main display, so that nothing drawn by the owner's apps moves there.
+    The apps under test open above it. It ends with this process too."""
+    arguments = ['--cover', str(os.getpid())]
+    pattern = f'{FRAMECOUNT}/Contents/MacOS/FrameCount {" ".join(arguments)}'
+    process = subprocess.Popen(['open', '-g', '-W', '-n', str(FRAMECOUNT), '--args', *arguments],
+                               start_new_session=True)
+    token = run_cleanup.register(lambda: run_cleanup.kill_process_group(process, match_patterns=(pattern,)))
+    try:
+        yield
+    finally:
+        run_cleanup.kill_process_group(process, match_patterns=(pattern,))
+        run_cleanup.unregister(token)
+
+
 def display_state(stage, label):
     """The window server's displays and the ticks of the main display's link,
     asked of `FrameCount.app` through `open`, the way a capture is."""
@@ -1223,14 +1240,15 @@ def main():
             try:
                 shutil.copytree(FONTS, stage / 'fonts')
                 shutil.copytree(CHAT_ASSETS, stage / 'chat-assets')
-                # No measuring on a display that is not as the run is calibrated for.
-                with host_lock(args.host_lock):
-                    began, problems = observe_display(stage, 'start')
-                if problems:
-                    sys.exit(refusal(problems))
-                report = run(args, apps, server, stage)
-                with host_lock(args.host_lock):
-                    ended, problems = observe_display(stage, 'end')
+                with covered_display():
+                    # No measuring on a display that is not as the run is calibrated for.
+                    with host_lock(args.host_lock):
+                        began, problems = observe_display(stage, 'start')
+                    if problems:
+                        sys.exit(refusal(problems))
+                    report = run(args, apps, server, stage)
+                    with host_lock(args.host_lock):
+                        ended, problems = observe_display(stage, 'end')
             finally:
                 if hasattr(server, 'close'):
                     server.close()

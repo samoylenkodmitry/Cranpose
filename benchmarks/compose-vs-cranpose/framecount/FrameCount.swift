@@ -24,6 +24,9 @@
 // a window that never changes on it, which is how often something other than an
 // app moves on the display (see `Frames`):
 //        open -W -n FrameCount.app --args --ambient FILE.json [--seconds S]
+// or, to keep the windows of other apps off the display while the process PID
+// runs, one still window that covers them (see `coverDisplay`):
+//        open -W -n FrameCount.app --args --cover PID
 // Launched through `open`, macOS attributes the capture to FrameCount.app
 // itself, so one Screen Recording grant covers every caller.
 
@@ -46,6 +49,7 @@ struct Options {
     var display = ""
     var linkSeconds = 2.0
     var ambient = ""
+    var cover: pid_t = 0
 
     init(_ arguments: [String]) throws {
         var rest = arguments.dropFirst()[...]
@@ -60,9 +64,11 @@ struct Options {
             case "--display": display = value
             case "--link-seconds": linkSeconds = Double(value) ?? 0
             case "--ambient": ambient = value
+            case "--cover": cover = pid_t(value) ?? 0
             default: throw Failure.usage
             }
         }
+        if cover > 0 { return }
         if !display.isEmpty {
             if linkSeconds <= 0 { throw Failure.usage }
             return
@@ -102,6 +108,7 @@ enum Failure: Error, CustomStringConvertible {
                 + " | --screenshot FILE.png)"
                 + " | FrameCount --display FILE.json [--link-seconds S]"
                 + " | FrameCount --ambient FILE.json [--seconds S]"
+                + " | FrameCount --cover PID"
         case .noPermission: return "FrameCount has no Screen Recording permission"
         case .noWindow(let pid): return "process \(pid) shows no window"
         case .unwritable(let path): return "cannot write \(path)"
@@ -417,17 +424,39 @@ func awaitedWindow(of pid: pid_t, until: Double) async throws -> SCWindow {
     }
 }
 
+@MainActor
+func screen(of display: CGDirectDisplayID) -> NSScreen {
+    NSScreen.screens.first(where: {
+        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display
+    }) ?? NSScreen.screens[0]
+}
+
 /// A plain window the size of the gauntlet's, in the middle of `display`, shown
 /// to the window server.
 @MainActor
-func showBlankWindow(on display: CGDirectDisplayID) -> NSWindow {
-    let screen = NSScreen.screens.first(where: {
-        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display
-    }) ?? NSScreen.screens[0]
+func showProbe(on display: CGDirectDisplayID) -> NSWindow {
+    let frame = screen(of: display).frame
     let size = NSSize(width: 1280, height: 820)
-    let origin = NSPoint(x: screen.frame.midX - size.width / 2, y: screen.frame.midY - size.height / 2)
-    let blank = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: [.titled], backing: .buffered,
-                         defer: false)
+    let origin = NSPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+    return showBlankWindow(NSRect(origin: origin, size: size), styled: [.titled])
+}
+
+/// Covers the main display with one still window until the process `pid`
+/// ends. The windows open below it stop drawing: the window server composites
+/// no window that an opaque one covers. An app started later opens above it.
+@MainActor
+func coverDisplay(whileRuns pid: pid_t) async {
+    let cover = showBlankWindow(screen(of: CGMainDisplayID()).frame, styled: [.borderless])
+    while kill(pid, 0) == 0 {
+        try? await Task.sleep(nanoseconds: 500_000_000)
+    }
+    cover.close()
+}
+
+/// A plain window that never changes, shown to the window server.
+@MainActor
+func showBlankWindow(_ content: NSRect, styled style: NSWindow.StyleMask) -> NSWindow {
+    let blank = NSWindow(contentRect: content, styleMask: style, backing: .buffered, defer: false)
     blank.isReleasedWhenClosed = false
     // Mouse events can make the window server redraw the probe under a stationary pointer.
     blank.ignoresMouseEvents = true
@@ -444,7 +473,7 @@ func showBlankWindow(on display: CGDirectDisplayID) -> NSWindow {
 /// app's window does. Without it the window is composited once.
 func ambient(_ options: Options) async throws -> [String: Any] {
     let main = CGMainDisplayID()
-    let blank = await showBlankWindow(on: main)
+    let blank = await showProbe(on: main)
     defer { Task { @MainActor in blank.close() } }
     let window = try await awaitedWindow(of: ProcessInfo.processInfo.processIdentifier,
                                          until: CACurrentMediaTime() + ownWindowSeconds)
@@ -547,6 +576,10 @@ do {
 } catch {
     FileHandle.standardError.write("\(error)\n".data(using: .utf8) ?? Data())
     exit(2)
+}
+if options.cover > 0 {
+    await coverDisplay(whileRuns: options.cover)
+    exit(0)
 }
 let limit = options.work + overrunSeconds
 DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
