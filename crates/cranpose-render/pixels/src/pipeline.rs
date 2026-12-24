@@ -5,7 +5,7 @@ use cranpose_render_common::{
     glyph_reach::InkSpread,
     graph::{ProjectiveTransform, TextPrimitiveNode},
     graph_scene::RenderDiagnostics,
-    layer_composition::folded_layer_alpha,
+    layer_paint::LayerPaint,
     layer_shadow::{ShadowLight, turned_layer_shadow},
     layer_transform::{apply_layer_affine_to_rect, apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::resolve_clip,
@@ -17,7 +17,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui::text::{SharedTextStyle, TextStyle};
 use cranpose_ui_graphics::{
-    BlendMode, Color, ColorFilter, GraphicsLayer, Point, Rect, RenderEffect, TransformOrigin,
+    BlendMode, Color, GraphicsLayer, Point, Rect, RenderEffect, TransformOrigin,
 };
 
 use crate::{
@@ -25,10 +25,7 @@ use crate::{
     draw::TextRaster,
     rewrite::Met,
     scene::{Inherited, ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
-    style::{
-        apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color,
-        compose_color_filters,
-    },
+    style::{apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color},
     surface::{SurfacePlacement, scales_and_moves},
 };
 
@@ -59,32 +56,9 @@ struct PrimitiveRenderContext<'a> {
     layer_snap_anchor: Option<Point>,
 }
 
-#[derive(Clone)]
-struct ContentStyle {
-    alpha: f32,
-    color_filter: Option<ColorFilter>,
-}
-
-impl ContentStyle {
-    const PLAIN: Self = Self {
-        alpha: 1.0,
-        color_filter: None,
-    };
-
-    fn under(&self, layer: &GraphicsLayer) -> Self {
-        Self {
-            alpha: (self.alpha * folded_layer_alpha(layer)).clamp(0.0, 1.0),
-            color_filter: compose_color_filters(
-                self.color_filter.as_ref(),
-                layer.color_filter.as_ref(),
-            ),
-        }
-    }
-}
-
 struct RasterTraversalContext<'a> {
     parent_transform: &'a ProjectiveTransform,
-    parent_content_style: &'a ContentStyle,
+    parent_paint: &'a LayerPaint,
     parent_visual_clip: Option<Rect>,
     inherited_translated_snap_anchor: Option<Point>,
     inherited_translated_content_context: bool,
@@ -432,7 +406,7 @@ pub(crate) fn fill_raster_scene(
         scene,
         &RasterTraversalContext {
             parent_transform: &ProjectiveTransform::uniform_scale(scale),
-            parent_content_style: &ContentStyle::PLAIN,
+            parent_paint: &LayerPaint::NONE,
             parent_visual_clip: None,
             inherited_translated_snap_anchor: None,
             inherited_translated_content_context: false,
@@ -480,7 +454,7 @@ struct RasterLayerMapping<'a> {
     layer_bounds: RasterLayerBounds,
     content_bounds: RasterLayerBounds,
     transformed_bounds: Rect,
-    content_style: Cow<'a, ContentStyle>,
+    paint: Cow<'a, LayerPaint>,
     scale_x: f32,
     scale_y: f32,
 }
@@ -492,10 +466,7 @@ const PLAIN_CONTENT_LAYER: GraphicsLayer = GraphicsLayer {
 
 impl RasterLayerMapping<'_> {
     fn draws_plain(&self) -> bool {
-        self.content_style.alpha == 1.0
-            && self.content_style.color_filter.is_none()
-            && self.scale_x == 1.0
-            && self.scale_y == 1.0
+        !self.paint.paints() && self.scale_x == 1.0 && self.scale_y == 1.0
     }
 
     // The layer a node's draws take under this mapping: the plain one when
@@ -505,12 +476,10 @@ impl RasterLayerMapping<'_> {
             return Cow::Borrowed(&PLAIN_CONTENT_LAYER);
         }
         Cow::Owned(GraphicsLayer {
-            alpha: self.content_style.alpha,
-            color_filter: self.content_style.color_filter.clone(),
             scale_x: self.scale_x,
             scale_y: self.scale_y,
             transform_origin: TransformOrigin::new(0.0, 0.0),
-            ..GraphicsLayer::default()
+            ..self.paint.layer()
         })
     }
 }
@@ -541,13 +510,7 @@ fn layer_raster_mapping<'a>(
     transform: &ProjectiveTransform,
     context: &RasterTraversalContext<'a>,
 ) -> RasterLayerMapping<'a> {
-    // A draw group's layer copies the paint of the node whose draws it
-    // holds, which reaches it here already.
-    let content_style = if layer.draw_phase().is_some() {
-        Cow::Borrowed(context.parent_content_style)
-    } else {
-        Cow::Owned(context.parent_content_style.under(graphics_layer))
-    };
+    let paint = Cow::Owned(context.parent_paint.within(graphics_layer));
     let bounds = layer.local_bounds();
     // A node's rect that differs from its layer's bounds in some bit maps on
     // its own: a zero of another sign maps to other bits.
@@ -560,7 +523,7 @@ fn layer_raster_mapping<'a>(
     .then(|| {
         RasterLayerBounds::from_transformed_bounds(transform.bounds_for_rect(node_rect), node_rect)
     });
-    raster_layer_mapping(bounds, content_bounds, transform, content_style)
+    raster_layer_mapping(bounds, content_bounds, transform, paint)
 }
 
 // `content_bounds` is `None` where the node's draws map as its layer does,
@@ -569,7 +532,7 @@ fn raster_layer_mapping<'a>(
     local_bounds: Rect,
     content_bounds: Option<RasterLayerBounds>,
     transform: &ProjectiveTransform,
-    content_style: Cow<'a, ContentStyle>,
+    paint: Cow<'a, LayerPaint>,
 ) -> RasterLayerMapping<'a> {
     let transformed_bounds = transform.bounds_for_rect(local_bounds);
     let (scale_x, scale_y) = raster_layer_scale(transformed_bounds, local_bounds);
@@ -579,7 +542,7 @@ fn raster_layer_mapping<'a>(
         layer_bounds,
         content_bounds: content_bounds.unwrap_or(layer_bounds),
         transformed_bounds,
-        content_style,
+        paint,
         scale_x,
         scale_y,
     }
@@ -598,8 +561,7 @@ fn push_layer_underlays(
     visual_clip: Option<Rect>,
     context: &RasterTraversalContext<'_>,
 ) {
-    let (clip, light) = (context.parent_visual_clip, context.light);
-    push_layer_shadow_of(scene, layer, mapping, transform, clip, light);
+    push_layer_shadow_of(scene, layer, mapping, transform, context);
     push_backdrop_blur_of(scene, layer, mapping, visual_clip);
 }
 
@@ -608,24 +570,23 @@ fn push_layer_shadow_of(
     layer: LayerRef<'_>,
     mapping: &RasterLayerMapping<'_>,
     transform: &ProjectiveTransform,
-    parent_visual_clip: Option<Rect>,
-    light: &WalkLight<'_>,
+    context: &RasterTraversalContext<'_>,
 ) {
     let graphics_layer = layer.graphics_layer();
     if graphics_layer.shadow_elevation <= 0.0 {
         return;
     }
     let shadow_clip = resolve_clip(
-        parent_visual_clip,
+        context.parent_visual_clip,
         layer
             .shadow_clip()
             .map(|clip| transform.bounds_for_rect(clip)),
     );
-    let light = light.seen();
+    let light = context.light.seen();
     if let Some(turned) =
         turned_layer_shadow(graphics_layer, layer.local_bounds(), *transform, light)
     {
-        push_shadow_passes(scene, turned, shadow_clip);
+        push_shadow_passes(scene, turned, shadow_clip, context.parent_paint);
         return;
     }
     let shadow_layer = GraphicsLayer {
@@ -645,7 +606,7 @@ fn push_layer_shadow_of(
         mapping.layer_bounds,
         mapping.transformed_bounds,
         shadow_clip,
-        light,
+        (light, context.parent_paint),
     );
 }
 
@@ -733,8 +694,6 @@ fn push_layer_items(
             .visual_clip_rect()
             .map(|clip| transform.bounds_for_rect(clip)),
     );
-    let effective_translated_content_context =
-        context.inherited_translated_content_context || layer.translated_content_context();
     let (translated_snap_anchor, layer_snap_anchor) =
         layer_snap_anchors(layer, context, &transform, &mapping, &raster_content_layer);
 
@@ -752,18 +711,60 @@ fn push_layer_items(
         }
     }
 
+    let placed = PlacedLayer {
+        transform: &transform,
+        mapping: &mapping,
+        content_layer: &raster_content_layer,
+        visual_clip,
+        snap_anchor: layer_snap_anchor,
+        translated_snap_anchor,
+    };
     let is_round = is_round_clip(graphics_layer);
-    let corners = (visual_clip, layer_snap_anchor);
     if is_round {
-        push_round_corners(scene, layer, &mapping, corners, BackdropWork::KeepOutside);
+        push_round_corners(scene, layer, &placed, BackdropWork::KeepOutside);
     }
+    let records = (record, passed_down_before);
+    push_layer_entries(layer, scene, context, &placed, records, reuse);
+    if is_round {
+        flush_copies(reuse, scene);
+        push_round_corners(scene, layer, &placed, BackdropWork::PutBackOutside);
+    }
+}
+
+// Where a layer lies whose own draws and children a walk pushes.
+struct PlacedLayer<'a> {
+    transform: &'a ProjectiveTransform,
+    mapping: &'a RasterLayerMapping<'a>,
+    content_layer: &'a GraphicsLayer,
+    visual_clip: Option<Rect>,
+    snap_anchor: Option<Point>,
+    translated_snap_anchor: Option<Point>,
+}
+
+fn push_layer_entries(
+    layer: LayerRef<'_>,
+    scene: &mut RasterScene,
+    context: &RasterTraversalContext<'_>,
+    placed: &PlacedLayer<'_>,
+    (record, passed_down_before): (usize, Option<usize>),
+    reuse: &mut Option<Reuse<'_>>,
+) {
+    let PlacedLayer {
+        transform,
+        mapping,
+        visual_clip,
+        translated_snap_anchor,
+        ..
+    } = *placed;
+    let effective_translated_content_context =
+        context.inherited_translated_content_context || layer.translated_content_context();
     let primitive_context = PrimitiveRenderContext {
         layer_bounds: mapping.content_bounds,
-        node_layer: &raster_content_layer,
+        node_layer: placed.content_layer,
         visual_clip,
         motion_context_animated: layer.motion_context_animated(),
         content_offset_translation: effective_translated_content_context,
-        layer_snap_anchor,
+        layer_snap_anchor: placed.snap_anchor,
     };
     // A scene draws the surfaces its eye sees in its own space where its
     // first child in 3D comes, far ones first: this renderer keeps no depth
@@ -775,7 +776,7 @@ fn push_layer_items(
     // ends that.
     let frame_root = is_frame_root(layer, context, translated_snap_anchor);
     let culled = frame_root.then_some(scene.culled);
-    let entry_ctx = (layer, &transform, translated_snap_anchor, primitive_context);
+    let entry_ctx = (layer, transform, translated_snap_anchor, primitive_context);
     let mut for_children = None;
     for entry in layer.entries() {
         let Some(subtree) = dispatch_layer_entry(entry, entry_ctx, scene, reuse) else {
@@ -784,8 +785,8 @@ fn push_layer_items(
         if let Subtree::Layer(child_layer) = subtree {
             if surfaces_wait && child_layer.has_space() {
                 surfaces_wait = false;
-                let place = (&transform, visual_clip);
-                push_seen_surfaces(layer, scene, context, place, &mapping.content_style, reuse);
+                let place = (transform, visual_clip);
+                push_seen_surfaces(layer, scene, context, place, &mapping.paint, reuse);
             }
             if drawn_by_its_scene(child_layer, in_space) {
                 continue;
@@ -796,9 +797,8 @@ fn push_layer_items(
                 scene,
                 record,
                 PassedDown {
-                    transform,
-                    alpha: mapping.content_style.alpha,
-                    color_filter: mapping.content_style.color_filter.clone(),
+                    transform: *transform,
+                    paint: mapping.paint.clone().into_owned(),
                     clip: visual_clip,
                     snap_anchor: translated_snap_anchor,
                     translated: effective_translated_content_context,
@@ -814,29 +814,17 @@ fn push_layer_items(
             subtree,
             scene,
             &RasterTraversalContext {
-                parent_transform: &transform,
-                parent_content_style: &mapping.content_style,
+                parent_transform: transform,
+                parent_paint: &mapping.paint,
                 parent_visual_clip: visual_clip,
                 inherited_translated_snap_anchor: translated_snap_anchor,
                 inherited_translated_content_context: effective_translated_content_context,
-                diagnostics: context.diagnostics,
-                light: context.light,
                 inherited,
-                text: context.text,
                 surface_root: false,
                 in_space,
+                ..*context
             },
             reuse,
-        );
-    }
-    if is_round {
-        flush_copies(reuse, scene);
-        push_round_corners(
-            scene,
-            layer,
-            &mapping,
-            corners,
-            BackdropWork::PutBackOutside,
         );
     }
     scene.forget_frame_if_culled(record, culled);
@@ -904,8 +892,8 @@ fn push_inline_items(
 ) {
     let transform = inline.placement().then(*context.parent_transform);
     let node_rect = inline.node_rect();
-    let content_style = Cow::Borrowed(context.parent_content_style);
-    let mapping = raster_layer_mapping(node_rect, None, &transform, content_style);
+    let paint = Cow::Borrowed(context.parent_paint);
+    let mapping = raster_layer_mapping(node_rect, None, &transform, paint);
     if mapping.transformed_bounds.width <= 0.0 || mapping.transformed_bounds.height <= 0.0 {
         return;
     }

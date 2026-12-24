@@ -19,11 +19,12 @@ use super::{
     painter::Painter,
     plan::WallPlan,
     slab::SlabKind,
+    visit::{Hand, Visit},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Painting {
-    Tile(Motif),
+    Tile(Motif, Hand),
     CornerFlower,
     Vase,
     Harbour,
@@ -47,13 +48,16 @@ struct Kiln {
 
 impl Kiln {
     fn fire(&self, painting: Painting) -> Option<ImageBitmap> {
-        let painted = |size: (f32, f32), paint: &dyn Fn(&mut Painter)| {
-            let mut painter = Painter::new(size, self.plan.tile * self.density / TILE_UNITS);
+        let painted_by = |hand, size: (f32, f32), paint: &dyn Fn(&mut Painter)| {
+            let mut painter = Painter::new(size, self.plan.tile * self.density / TILE_UNITS, hand);
             paint(&mut painter);
             painter.fired()
         };
+        let painted = |size, paint: &dyn Fn(&mut Painter)| painted_by(Hand::Steady, size, paint);
         match painting {
-            Painting::Tile(motif) => painted((TILE_UNITS, TILE_UNITS), &|sheet| motif.paint(sheet)),
+            Painting::Tile(motif, hand) => {
+                painted_by(hand, (TILE_UNITS, TILE_UNITS), &|sheet| motif.paint(sheet))
+            }
             Painting::CornerFlower => painted((CORNER_UNITS, CORNER_UNITS), &corner_flower),
             Painting::Vase => painted((2.0 * TILE_UNITS, 3.0 * TILE_UNITS), &vase),
             Painting::Harbour => painted((2.0 * TILE_UNITS, 3.0 * TILE_UNITS), &harbour),
@@ -61,7 +65,8 @@ impl Kiln {
                 let rect = slab.place(&self.plan);
                 let units = slab.lines(&self.plan).units();
                 let size = (rect.width / rect.height * units, units);
-                let mut painter = Painter::new(size, rect.height * self.density / units);
+                let mut painter =
+                    Painter::new(size, rect.height * self.density / units, Hand::Steady);
                 cartouche(&mut painter, size);
                 painter.fired()
             }
@@ -96,22 +101,21 @@ fn ground() -> impl Iterator<Item = Painting> {
 }
 
 // Every other painting of the wall, the ones that show largest first.
-fn commissions() -> [Vec<Painting>; 3] {
+fn commissions() -> [Vec<Painting>; 4] {
     let frame = Side::ALL.map(Painting::Moulding);
     let slabs = SlabKind::ALL.map(Painting::Border);
+    let [steady, loose] = Hand::ALL.map(|hand| Motif::ALL.map(|motif| Painting::Tile(motif, hand)));
     [
-        vec![Painting::Vase, Painting::Harbour],
-        Motif::ALL
-            .into_iter()
-            .map(Painting::Tile)
-            .chain([Painting::CornerFlower])
-            .collect(),
+        vec![Painting::Vase, Painting::Harbour, Painting::CornerFlower],
+        steady.to_vec(),
+        loose.to_vec(),
         frame.into_iter().chain(slabs).collect(),
     ]
 }
 
 #[derive(Clone)]
 pub(super) struct Gallery {
+    pub visit: Visit,
     fired: Rc<RefCell<HashMap<Painting, ImageBitmap>>>,
     // How many batches are still in the kiln.
     awaited: Rc<Cell<usize>>,
@@ -122,10 +126,11 @@ pub(super) struct Gallery {
 
 // Glazes the wall at once and fires its paintings away from the frame.
 #[composable(no_skip)]
-pub(super) fn rememberGallery(plan: WallPlan, density: f32) -> Gallery {
+pub(super) fn rememberGallery(plan: WallPlan, density: f32, visit: Visit) -> Gallery {
     let complete = rememberMutableStateOf(|| false);
     let kiln = Kiln { plan, density };
     let gallery = remember(move || Gallery {
+        visit,
         fired: Rc::new(RefCell::new(
             ground()
                 .filter_map(|painting| Some((painting, kiln.fire(painting)?)))

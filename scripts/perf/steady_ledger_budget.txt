@@ -247,8 +247,8 @@
 # The disc_edges rows and the lowered instructions of dashboard, falling_rings
 # and plain_fills come from the hosted A/B (run 51558348676) of the antialiased
 # corners.
-# The wall rows come from one hosted A/B (run 51602720529) at the commit that
-# adds them on 096b3e5c8, with the same spreads.
+# The wall rows come from one hosted A/B (run 51609029911) at the commit that
+# adds them on 500b55a8a, with the same spreads.
 # The lowered copied budgets of subcompose-modifiers,
 # subcompose-wear-scaling-scroll and subcompose-kept-children come from the
 # hosted A/B of the measure scope built in place on main 8dc99d3bf.
@@ -496,8 +496,8 @@ wall             realloc                      1.00       0.00
 wall             live                         0.00       0.00
 wall             copied                        374          0
 wall             realloc_bytes                   8          0
-wall             instructions             86705.00       9.65
-wall-rgba        instructions             97219.00       9.65
+wall             instructions             86715.00       9.65
+wall-rgba        instructions             97228.00       9.65
 movable-lazy     malloc                      47.72       0.00
 movable-lazy     realloc                      1.14       0.00
 movable-lazy     live                         0.82       0.00

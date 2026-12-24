@@ -348,8 +348,7 @@ pub(crate) enum Inherited {
 #[derive(Clone)]
 pub(crate) struct PassedDown {
     pub transform: ProjectiveTransform,
-    pub alpha: f32,
-    pub color_filter: Option<ColorFilter>,
+    pub paint: LayerPaint,
     pub clip: Option<Rect>,
     pub snap_anchor: Option<Point>,
     pub translated: bool,
@@ -366,8 +365,8 @@ impl PassedDown {
     // either says of the container as a frame.
     fn same_for_children(&self, other: &Self) -> bool {
         self.transform == other.transform
-            && self.alpha.to_bits() == other.alpha.to_bits()
-            && self.color_filter == other.color_filter
+            && self.paint.alpha().to_bits() == other.paint.alpha().to_bits()
+            && self.paint.color_filter() == other.paint.color_filter()
             && self.clip == other.clip
             && self.snap_anchor == other.snap_anchor
             && self.translated == other.translated
