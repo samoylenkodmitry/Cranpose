@@ -1174,8 +1174,7 @@ impl Robot {
 
     /// Destroys the app's GPU device `times` times in a row, as driver
     /// resets or a removed GPU would lose it, so a test can check that the
-    /// app opens another. Each device after the first is lost before it
-    /// presents a frame, so more losses in a row than the app recovers from
+    /// app opens another. More losses in a row than the app recovers from
     /// end it with [`LaunchError::GpuDeviceLost`](crate::LaunchError::GpuDeviceLost).
     pub fn lose_gpu_device(&self, times: u32) -> Result<(), String> {
         self.tx

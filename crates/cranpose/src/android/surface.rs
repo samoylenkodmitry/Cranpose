@@ -24,6 +24,17 @@ pub(crate) enum AndroidSurfaceError {
     PresentRuntime(String),
 }
 
+impl AndroidSurfaceError {
+    // Whether a later try on the same window may open a device. The other
+    // errors come from the window, and the next window tries again.
+    pub(crate) fn may_open_later(&self) -> bool {
+        matches!(
+            self,
+            Self::RequestAdapter(_) | Self::RequestDevice(_) | Self::WindowHeld(_)
+        )
+    }
+}
+
 // The window a surface draws into, kept by the surface itself: wgpu drops
 // the swapchain before the handle source, so the window outlives its
 // swapchain on whichever thread lets the surface go.

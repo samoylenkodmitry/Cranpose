@@ -255,6 +255,7 @@ if [ "$LIST_CLASSES" = "0" ]; then
         echo "Cannot lock host capacity; refusing to run the robot suite." >&2
         exit 1
     fi
+    worker_takes_slot "$SCRIPT_DIR/scripts/ci" || exit 1
     take_shared_host_lock || exit 1
 fi
 
@@ -673,11 +674,16 @@ else
         echo "Host was not ready for robot build." | tee -a "$LOG_FILE"
         exit 1
     fi
-    # 8>&- 9>&-: never let the build inherit the host-capacity lock fds. If
+    WORKER_PREFIX=()
+    if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
+        worker_begins
+    fi
+    # 3>&- 8>&- 9>&-: never let the build inherit the host-capacity lock fds. If
     # sccache's server is not already running (enable_local_sccache above
     # failed to start it, or something else killed it), cargo spawning it
     # here must not hand it a copy of the lock to hold open forever.
-    "${CARGO_RUNNER[@]}" build "${BUILD_ARGS[@]}" 8>&- 9>&- 2>&1 | tee -a "$LOG_FILE"
+    ${WORKER_PREFIX[@]+"${WORKER_PREFIX[@]}"} "${CARGO_RUNNER[@]}" build "${BUILD_ARGS[@]}" \
+        3>&- 8>&- 9>&- 2>&1 | tee -a "$LOG_FILE"
 
     if [ ${PIPESTATUS[0]} -ne 0 ]; then
         echo "Build failed!" | tee -a "$LOG_FILE"
@@ -719,6 +725,7 @@ take_exclusive_host_lock() {
         return 1
     fi
     exec 8>&-
+    worker_leaves_slot
     # The suite only waits now. As a job that works it would hold the builds for
     # which it waits to a part of the CPU.
     ci_work_ends
