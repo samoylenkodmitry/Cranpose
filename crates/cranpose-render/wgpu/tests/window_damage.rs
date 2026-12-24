@@ -141,13 +141,10 @@ enum Scene {
     // from the first frame on: the window's first frames draw whole with
     // its placeholder.
     EarlyShader,
-    // Six window-wide boxes under a layer painted by a shader no other test
-    // draws: a page whose drawing costs more than a copy and its memory, whose
+    // Three window-wide boxes under a layer painted by a shader no other
+    // test draws: a page that costs more drawn whole than copied, whose
     // first frames draw whole with the placeholder.
     LayeredEarlyShader,
-    // The same with three boxes: a page that costs more drawn whole than
-    // copied, but too little to pay for the memory of a copy.
-    MediumEarlyShader,
     // A layer painted by a shader whose compile outlasts a few frames, at
     // the spot from the first frame on.
     SlowShader,
@@ -162,6 +159,9 @@ enum Scene {
     SparseGrid,
     // The same tiles on a ground that changes colour each step.
     FadingGrid,
+    // The same tiles under a layer painted by a shader no other test draws,
+    // at the spot from the first frame on.
+    GridEarlyShader,
     // Two lines on a ground of their own at the bottom of the window, shrunk
     // to fit, under a liquid glass capsule in the bottom corner that shows
     // at one step only, as a status shows over a translated paragraph.
@@ -504,6 +504,7 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::ReplacingLayer
         | Scene::LateShader
         | Scene::EarlyShader
+        | Scene::GridEarlyShader
         | Scene::SlowShader => {
             return empty_layer(scene, step);
         }
@@ -528,7 +529,6 @@ fn changing_box(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         | Scene::SwappedSiblings
         | Scene::SlowShaderAndSpot
         | Scene::LayeredEarlyShader
-        | Scene::MediumEarlyShader
         | Scene::NestedSiblings
         | Scene::FlatSiblings
         | Scene::StatusOverParagraph => return None,
@@ -633,9 +633,7 @@ fn Changing(scene: Scene, step: MutableState<u32>) {
         | Scene::GrazingCornerL
         | Scene::SwappedSiblings => Spots(scene, step),
         Scene::WallCursor => WallCursor(step),
-        Scene::SlowShaderAndSpot | Scene::LayeredEarlyShader | Scene::MediumEarlyShader => {
-            ShaderScene(scene, step);
-        }
+        Scene::SlowShaderAndSpot | Scene::LayeredEarlyShader => ShaderScene(scene, step),
         Scene::MovedCaster => {
             let [x, y, width, height] = SPOT;
             Box(
@@ -780,15 +778,11 @@ const SLOW_SHADER_BATCH_STRIDE: u32 = 1000;
 // The scenes with a layer painted by a shader no other test draws.
 #[composable]
 fn ShaderScene(scene: Scene, step: MutableState<u32>) {
-    let (layers, shader) = match scene {
-        Scene::LayeredEarlyShader => (6, "layered early"),
-        Scene::MediumEarlyShader => (3, "medium early"),
-        _ => {
-            SlowShaderAndSpot(step);
-            return;
-        }
-    };
-    for layer in 0..layers {
+    if matches!(scene, Scene::SlowShaderAndSpot) {
+        SlowShaderAndSpot(step);
+        return;
+    }
+    for layer in 0..3 {
         Box(
             rect_modifier([0.0, 0.0, WIDTH as f32, HEIGHT as f32]).background(shade(layer)),
             BoxSpec::default(),
@@ -796,8 +790,8 @@ fn ShaderScene(scene: Scene, step: MutableState<u32>) {
         );
     }
     Box(
-        spot().graphics_layer(move || GraphicsLayer {
-            render_effect: Some(unseen_shader(shader)),
+        spot().graphics_layer(|| GraphicsLayer {
+            render_effect: Some(unseen_shader("layered early")),
             ..Default::default()
         }),
         BoxSpec::default(),
@@ -914,6 +908,10 @@ fn empty_layer(scene: Scene, step: MutableState<u32>) -> Option<Modifier> {
         Scene::LateShader => None,
         Scene::EarlyShader => Some(spot().graphics_layer(|| GraphicsLayer {
             render_effect: Some(unseen_shader("early")),
+            ..Default::default()
+        })),
+        Scene::GridEarlyShader => Some(spot().graphics_layer(|| GraphicsLayer {
+            render_effect: Some(unseen_shader("grid early")),
             ..Default::default()
         })),
         Scene::SlowShader => Some(spot().graphics_layer(|| GraphicsLayer {
@@ -1135,7 +1133,10 @@ fn Page(scene: Scene, step: MutableState<u32>) {
         Modifier::empty().fill_max_size().background(ground),
         BoxSpec::default(),
         move || {
-            if matches!(scene, Scene::SparseGrid | Scene::FadingGrid) {
+            if matches!(
+                scene,
+                Scene::SparseGrid | Scene::FadingGrid | Scene::GridEarlyShader
+            ) {
                 SparseTiles();
             } else if scene != Scene::BareSpinner {
                 Cards(scene, step);
@@ -2830,12 +2831,8 @@ fn images_behind_a_landing_on_a_page_of_medium_weight_draw_it_whole() {
     .ok() else {
         return;
     };
-    let mut harness = Harness::new(
-        renderer,
-        Scene::MediumEarlyShader,
-        1.0,
-        Keeper::Swapchain(DIRECT),
-    );
+    let keeper = Keeper::Swapchain(DIRECT);
+    let mut harness = Harness::new(renderer, Scene::GridEarlyShader, 1.0, keeper);
     frames_until_the_shader_is_drawn(&mut harness, 0, |label, stats| {
         assert_eq!(
             (stats.copy_pixels, stats.offscreen_pool_bytes),
