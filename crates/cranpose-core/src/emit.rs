@@ -55,7 +55,6 @@ impl Composer {
         })
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn emit_node_with<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
@@ -93,7 +92,6 @@ impl Composer {
                 None
             };
             let Some(node) = node else {
-                drop(applier);
                 skip += 1;
                 continue;
             };
