@@ -72,13 +72,7 @@ fn compact_wgsl(source: &str) -> String {
 }
 
 fn emit_one_wgsl(shader: &AnalyzedShader, cache_dir: &Path) -> Result<WebWgslEntry, String> {
-    let key = fnv1a_bytes(
-        format!(
-            "wgsl2:{:016x}:{:016x}",
-            shader.source_hash, shader.overrides_hash
-        )
-        .as_bytes(),
-    );
+    let key = shader.file_key("wgsl2");
     let wgsl_path = cache_dir.join(format!("w_{key:016x}.wgsl"));
     if !wgsl_path.exists() {
         let written = wgsl::write_string(&shader.module, &shader.info, wgsl::WriterFlags::empty())
