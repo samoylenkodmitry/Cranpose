@@ -70,6 +70,9 @@ impl Drop for LentNode<'_> {
                 debug_assert!(restored, "checked lent entry before restoring");
                 self.applier.state.live_count += 1;
             }
+            if self.applier.state.deferred_compact && self.applier.state.active_dense_loans == 0 {
+                self.applier.finish_deferred_compact();
+            }
             return;
         }
         put_back_high(self.applier, self.place, node);
@@ -160,6 +163,9 @@ impl<N: Node + 'static> Drop for TypedRestore<'_, N> {
                 .restore_lent(self.id, self.slot);
             debug_assert!(restored, "checked lent entry before restoring");
             self.applier.state.live_count += 1;
+        }
+        if self.applier.state.deferred_compact && self.applier.state.active_dense_loans == 0 {
+            self.applier.finish_deferred_compact();
         }
     }
 }

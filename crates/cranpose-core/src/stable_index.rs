@@ -10,7 +10,7 @@ use std::mem::size_of;
 use crate::{
     NodeId, RecycleOrigin,
     collections::id_pages::{IdPages, PAGE_LEN, Vacant},
-    memory_applier::DenseSlot,
+    memory_applier::{DenseSlot, NodeVirtuality},
 };
 
 // Bit 31 of `meta`: node is virtual (subcompose slot wrapper).
@@ -112,6 +112,12 @@ impl Default for StableIndex {
 pub(crate) enum WindowRebase {
     Allowed,
     Deferred,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotReuseError {
+    Reserved,
+    Expired,
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +280,85 @@ impl StableIndex {
         self.entry(id).generation()
     }
 
+    // Reuses `id` for `slot` in one lookup when `id` is empty and either
+    // never-allocated (`id >= next_stable_id`) or retired (`0 < gen < GEN_MASK`).
+    #[inline]
+    pub(crate) fn try_reuse_slot(
+        &mut self,
+        id: NodeId,
+        next_stable_id: NodeId,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> Result<u32, SlotReuseError> {
+        debug_assert!(slot.is_live(), "try_reuse_slot requires a live DenseSlot");
+        let rel = id.0.wrapping_sub(self.low_base);
+        if let Some(entry) = self.low.get_mut(rel) {
+            if entry.has_slot() {
+                return Err(SlotReuseError::Reserved);
+            }
+            let generation = entry.generation();
+            if id < next_stable_id && (generation == 0 || generation >= GEN_MASK) {
+                return Err(SlotReuseError::Expired);
+            }
+            if generation == 0 {
+                self.low_occupied += 1;
+            }
+            entry.slot = slot;
+            entry.meta = generation
+                | if virtuality == NodeVirtuality::Virtual {
+                    VIRTUAL
+                } else {
+                    0
+                }
+                | if origin == RecycleOrigin::Warm {
+                    WARM_ORIGIN
+                } else {
+                    0
+                };
+            self.live += 1;
+            return Ok(generation);
+        }
+        self.try_reuse_slot_slow(id, next_stable_id, slot, origin, virtuality)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_reuse_slot_slow(
+        &mut self,
+        id: NodeId,
+        next_stable_id: NodeId,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> Result<u32, SlotReuseError> {
+        let entry = self.entry(id);
+        if entry.has_slot() {
+            return Err(SlotReuseError::Reserved);
+        }
+        let generation = entry.generation();
+        if id < next_stable_id && (generation == 0 || generation >= GEN_MASK) {
+            return Err(SlotReuseError::Expired);
+        }
+        let mut out = 0;
+        self.update(id, |entry| {
+            entry.slot = slot;
+            entry.meta = (entry.meta & GEN_MASK)
+                | if virtuality == NodeVirtuality::Virtual {
+                    VIRTUAL
+                } else {
+                    0
+                }
+                | if origin == RecycleOrigin::Warm {
+                    WARM_ORIGIN
+                } else {
+                    0
+                };
+            out = entry.generation();
+        });
+        Ok(out)
+    }
+
     pub(crate) fn set_slot(&mut self, id: NodeId, slot: DenseSlot, origin: RecycleOrigin) -> u32 {
         debug_assert!(slot.is_live(), "set_slot requires a live DenseSlot");
         let mut generation = 0;
@@ -386,16 +471,14 @@ impl StableIndex {
     pub(crate) fn release(&mut self, id: NodeId) -> Option<(DenseSlot, RecycleOrigin)> {
         let mut removed = None;
         self.update(id, |entry| {
-            if entry.slot.is_lent() {
+            let slot = entry.slot;
+            if slot.is_live() {
+                removed = Some((slot, entry.origin()));
+            } else if slot.is_lent() {
                 return;
             }
-            let slot = entry.slot;
-            let origin = entry.origin();
-            if slot.is_live() {
-                removed = Some((slot, origin));
-            }
             entry.slot = DenseSlot::EMPTY;
-            entry.meta = entry.generation().saturating_add(1).min(GEN_MASK);
+            entry.meta = (entry.generation() + 1).min(GEN_MASK);
         });
         removed
     }

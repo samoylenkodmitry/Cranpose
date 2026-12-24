@@ -111,20 +111,17 @@ fn boxed_lend_survives_compact_and_defers_physical_compaction() {
 
     {
         let mut held = applier.lend(a).expect("lend A before deferred compact");
-        held.parts().1.compact();
+        let (_, rest) = held.parts();
+        rest.compact();
+        assert!(
+            rest.tombstone_count() >= 2,
+            "physical compaction stays deferred while dense loan is active"
+        );
     }
-    assert_eq!(leaf_value(&applier, a), Some(1));
-    assert_eq!(leaf_value(&applier, b), Some(2));
-    assert!(
-        applier.tombstone_count() >= 2,
-        "physical compaction stays deferred while dense loan is active"
-    );
-
-    applier.end_recycle_frame();
     assert_eq!(
         applier.tombstone_count(),
         0,
-        "next safe maintenance point runs deferred compaction"
+        "deferred compaction completes once the last dense loan ends"
     );
     assert_eq!(leaf_value(&applier, a), Some(1));
     assert_eq!(leaf_value(&applier, b), Some(2));

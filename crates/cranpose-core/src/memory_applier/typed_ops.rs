@@ -27,7 +27,7 @@ impl<N: Node + 'static> Drop for PooledSlabSlotGuard<'_, N> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum NodeVirtuality {
+pub(crate) enum NodeVirtuality {
     Concrete,
     Virtual,
 }
@@ -208,29 +208,26 @@ impl MemoryApplier {
         let (stable_id, shell, origin) = pooled.into_parts();
         match shell {
             PooledShell::Slab { slab, index } => {
-                if let Some(typed_slab) = self.state.slabs.slab_mut::<N>(slab)
-                    && typed_slab.slot_ref(index).is_some()
-                {
+                if let Some(typed_slab) = self.state.slabs.slab_mut::<N>(slab) {
                     let guard = PooledSlabSlotGuard {
                         slab: typed_slab,
                         index,
                     };
-                    let typed = guard
-                        .slab
-                        .slot_mut(index)
-                        .expect("checked pooled slab slot");
-                    (reset.take().expect("pooled slab reset runs once"))(
-                        typed,
-                        RecyclableShell::Pooled,
-                    );
-                    let virtuality = NodeVirtuality::of(typed);
+                    if let Some(typed) = guard.slab.slot_mut(index) {
+                        (reset.take().expect("pooled slab reset runs once"))(
+                            typed,
+                            RecyclableShell::Pooled,
+                        );
+                        let virtuality = NodeVirtuality::of(typed);
+                        guard.commit();
+                        return Some(self.finish_pooled_slab(
+                            stable_id,
+                            DenseSlot::slab(slab, index),
+                            virtuality,
+                            origin,
+                        ));
+                    }
                     guard.commit();
-                    return Some(self.finish_pooled_slab(
-                        stable_id,
-                        DenseSlot::slab(slab, index),
-                        virtuality,
-                        origin,
-                    ));
                 }
                 self.discard_mismatched_pooled_shell(
                     key,
@@ -331,37 +328,65 @@ impl MemoryApplier {
         virtuality: NodeVirtuality,
         origin: RecycleOrigin,
     ) -> (NodeId, u32) {
-        let reserved = self.is_reserved_node_id(preferred_id);
-        if reserved
-            || preferred_id >= Self::HIGH_ID_THRESHOLD
-            || !self.can_reuse_preferred_id(preferred_id)
-        {
-            let fresh_id = self.state.alloc_fresh_stable_id();
-            if reserved {
-                log::warn!(
-                    target: "cranpose::compose::emit",
-                    "discarding stale recycled stable id #{preferred_id}: node already exists",
-                );
-            }
-            if fresh_id >= Self::HIGH_ID_THRESHOLD {
-                if let Some(boxed) = self.state.slabs.take_boxed_temporarily(slot) {
-                    self.state.slabs.free_slot(slot);
-                    self.insert_high_id_node(fresh_id, boxed, origin);
+        if preferred_id < Self::HIGH_ID_THRESHOLD {
+            match self.state.stable_index.try_reuse_slot(
+                preferred_id,
+                self.state.next_stable_id,
+                slot,
+                origin,
+                virtuality,
+            ) {
+                Ok(generation) => {
+                    self.state.live_count += 1;
+                    self.state.next_stable_id = self.state.next_stable_id.max(preferred_id.next());
+                    return (preferred_id, generation);
                 }
-                return (fresh_id, self.node_generation(fresh_id));
+                Err(reason) => {
+                    return self.insert_recycled_dense_slot_fallback(
+                        preferred_id,
+                        reason,
+                        slot,
+                        virtuality,
+                        origin,
+                    );
+                }
             }
-            self.attach_fresh_dense_slot(fresh_id, slot, virtuality);
-            self.set_recycled_node_origin(fresh_id, origin);
-            return (fresh_id, 0);
         }
+        let reason = if self.is_reserved_node_id(preferred_id) {
+            crate::stable_index::SlotReuseError::Reserved
+        } else {
+            crate::stable_index::SlotReuseError::Expired
+        };
+        self.insert_recycled_dense_slot_fallback(preferred_id, reason, slot, virtuality, origin)
+    }
 
-        self.state.live_count += 1;
-        self.state.next_stable_id = self.state.next_stable_id.max(preferred_id.next());
-        let generation = self.state.stable_index.set_slot(preferred_id, slot, origin);
-        if virtuality == NodeVirtuality::Virtual {
-            self.state.stable_index.mark_virtual(preferred_id);
+    #[cold]
+    #[inline(never)]
+    fn insert_recycled_dense_slot_fallback(
+        &mut self,
+        preferred_id: NodeId,
+        reason: crate::stable_index::SlotReuseError,
+        slot: DenseSlot,
+        virtuality: NodeVirtuality,
+        origin: RecycleOrigin,
+    ) -> (NodeId, u32) {
+        let fresh_id = self.state.alloc_fresh_stable_id();
+        if reason == crate::stable_index::SlotReuseError::Reserved {
+            log::warn!(
+                target: "cranpose::compose::emit",
+                "discarding stale recycled stable id #{preferred_id}: node already exists",
+            );
         }
-        (preferred_id, generation)
+        if fresh_id >= Self::HIGH_ID_THRESHOLD {
+            if let Some(boxed) = self.state.slabs.take_boxed_temporarily(slot) {
+                self.state.slabs.free_slot(slot);
+                self.insert_high_id_node(fresh_id, boxed, origin);
+            }
+            return (fresh_id, self.node_generation(fresh_id));
+        }
+        self.attach_fresh_dense_slot(fresh_id, slot, virtuality);
+        self.set_recycled_node_origin(fresh_id, origin);
+        (fresh_id, 0)
     }
 
     /// Borrows the live node `id` directly as `N`, skipping trait-object downcasting when `N` is

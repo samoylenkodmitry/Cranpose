@@ -24,7 +24,7 @@ pub use lent_node::LentNode;
 use lent_node::TypedRestore;
 pub(crate) use node_slab::{NodeSlabs, SlabTier};
 pub use typed_nodes::TypedNodes;
-pub(crate) use typed_ops::EmittedNode;
+pub(crate) use typed_ops::{EmittedNode, NodeVirtuality};
 
 /// The stock [`Applier`]: it keeps nodes in memory under ids that stay stable for the life of the
 /// node.
@@ -354,10 +354,19 @@ impl MemoryApplier {
             let state = &mut self.state;
             state.recycle_pools.end_frame(&mut state.slabs)
         };
-        if released || (self.state.deferred_compact && self.state.active_dense_loans == 0) {
+        if released {
             self.compact_after_recycle_drop();
         }
         crate::slot::SpareTails::end_frame();
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn finish_deferred_compact(&mut self) {
+        if self.state.deferred_compact && self.state.active_dense_loans == 0 {
+            self.state.deferred_compact = false;
+            self.compact();
+        }
     }
 
     #[cold]
