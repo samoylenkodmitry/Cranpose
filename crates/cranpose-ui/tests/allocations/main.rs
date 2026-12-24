@@ -42,11 +42,11 @@ const LONG_PARAGRAPH_ALLOCATIONS: usize = 10;
 const LAZY_ROW_ALLOCATIONS: f64 = 8.0;
 // The allocations of a pass of a lazy column of rows with one root and six
 // roots in turn, at a new width.
-const MIXED_LAZY_ROW_ALLOCATIONS: usize = 179;
+const MIXED_LAZY_ROW_ALLOCATIONS: usize = 135;
 // The allocations of a pass of a lazy column scrolled a little.
-const LAZY_SCROLL_ALLOCATIONS: usize = 19;
+const LAZY_SCROLL_ALLOCATIONS: usize = 16;
 // The allocations of a pass of a lazy column scrolled by a row.
-const LAZY_ROW_SCROLL_ALLOCATIONS: usize = 39;
+const LAZY_ROW_SCROLL_ALLOCATIONS: usize = 32;
 // The allocations of a measure pass of an empty lazy column at a new width.
 const EMPTY_LAZY_PASS_ALLOCATIONS: usize = 11;
 
@@ -915,7 +915,8 @@ fn a_frame_that_swaps_nodes_for_new_ones_allocates_nothing_for_them() {
 
 // The nodes that the first composition made fresh, which a frame then
 // removed, serve the nodes of the next frame as the others do:
-// twenty-four boxes that come back allocate what twelve do.
+// twenty-four boxes that come back allocate what twelve do. The map of their
+// keys may grow once in either frame, by where the random hash puts the keys.
 fn nodes_made_fresh_serve_the_nodes_of_a_later_frame() {
     let regrown =
         |count| keyed_items_allocations((count, an_empty_box), |frame| frame != 1, 0..2, 2..3);
@@ -925,7 +926,7 @@ fn nodes_made_fresh_serve_the_nodes_of_a_later_frame() {
         "allocations of a frame that brings boxes back: twelve {twelve}, twenty-four {twenty_four}"
     );
     assert!(
-        twenty_four <= twelve,
+        twenty_four <= twelve + 1,
         "{twenty_four} allocations for twenty-four boxes, {twelve} for twelve"
     );
 }

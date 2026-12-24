@@ -18,36 +18,27 @@ impl Cell {
     pub(super) fn seed(self) -> u32 {
         self.column.cast_unsigned().wrapping_mul(97) ^ self.row.cast_unsigned().wrapping_mul(8191)
     }
-
-    // The picture the wall was laid with here: no two neighbours show the
-    // same.
-    fn first_motif(self) -> usize {
-        let count = Motif::ALL.len();
-        let along = self.column.rem_euclid(1024) * 4 + self.row.rem_euclid(1024) * 7 + 10;
-        usize::try_from(along).unwrap_or(0) % count
-    }
 }
 
-// Which picture a painted tile shows.
+// Which picture a painted tile shows, as the number of taps that led to it.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Picture {
     // The one that a person picked last.
-    picked: MutableState<usize>,
+    picked: MutableState<u32>,
     // The one that the wall was fired with.
-    fired: MutableState<usize>,
+    fired: MutableState<u32>,
 }
 
 impl Picture {
-    fn of(cell: Cell) -> Self {
+    fn new() -> Self {
         Self {
-            picked: mutableStateOf(cell.first_motif()),
-            fired: mutableStateOf(cell.first_motif()),
+            picked: mutableStateOf(0),
+            fired: mutableStateOf(0),
         }
     }
 
     fn pick_next(self) {
-        self.picked
-            .set((self.picked.get_non_reactive() + 1) % Motif::ALL.len());
+        self.picked.set(self.picked.get_non_reactive() + 1);
     }
 
     // Paints the picked one on the wall.
@@ -88,8 +79,8 @@ pub(super) fn Tile(placed: PlacedTile, gallery: Gallery, on_tap: impl Fn(Picture
             );
         }
         Ground::Painted(corners) => {
-            let picture = remember(move || Picture::of(cell)).with(|picture| *picture);
-            let motif = Motif::ALL[picture.picked.get()];
+            let picture = remember(Picture::new).with(|picture| *picture);
+            let (motif, _) = gallery.visit.shown(cell, picture.picked.get());
             Box(
                 place(rect)
                     .draw_behind(move |scope| {
@@ -126,14 +117,14 @@ fn painted_face(
     scope: &mut dyn DrawScope,
     (cell, corners): (Cell, Corners),
     gallery: &Gallery,
-    shown: MutableState<usize>,
+    taps: MutableState<u32>,
 ) {
     bare_face(scope, cell, gallery);
     corner_flowers(scope, corners, gallery);
     let whole = Rect::from_size(scope.size());
     let ink = 0.80 + 0.20 * speck(4, 4, cell.seed());
-    let motif = Motif::ALL[shown.get()];
-    paint(scope, gallery, Painting::Tile(motif), whole, ink);
+    let (motif, hand) = gallery.visit.shown(cell, taps.get());
+    paint(scope, gallery, Painting::Tile(motif, hand), whole, ink);
 }
 
 // Lays `painting` over `rect` as strong as `ink`, from 0 to 1.

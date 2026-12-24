@@ -9,7 +9,7 @@ use std::{
 use cranpose_ui::Brush;
 use cranpose_ui_graphics::{Color, ColorFilter, GraphicsLayer, RenderHash};
 
-use crate::style_shared::apply_paint_to_color;
+use crate::{layer_composition::folded_layer_alpha, style_shared::apply_paint_to_color};
 
 /// The alpha and color filter of a layer drawn in place. Every color of the
 /// layer's content takes them, as [`apply_layer_to_color`] applies them. A
@@ -46,15 +46,58 @@ impl LayerPaint {
         }
     }
 
-    // Whether the paint changes a color.
-    pub(crate) fn paints(&self) -> bool {
+    /// The paint of the content of `layer`, which lies within a layer of this
+    /// paint: `layer`'s own first, then this one.
+    pub fn within(&self, layer: &GraphicsLayer) -> Self {
+        let color_filter = match &layer.color_filter {
+            None => self.color_filter.clone(),
+            Some(own) => Some(Arc::new(match &self.color_filter {
+                None => own.clone(),
+                Some(around) => own.compose(around),
+            })),
+        };
+        Self {
+            alpha: (self.alpha * folded_layer_alpha(layer)).clamp(0.0, 1.0),
+            color_filter,
+        }
+    }
+
+    /// The paint with no alpha of its own.
+    pub fn without_alpha(&self) -> Self {
+        Self {
+            alpha: 1.0,
+            color_filter: self.color_filter.clone(),
+        }
+    }
+
+    /// The alpha that each color takes.
+    pub fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
+    /// The color filter that each color takes after the alpha.
+    pub fn color_filter(&self) -> Option<&ColorFilter> {
+        self.color_filter.as_deref()
+    }
+
+    /// A layer that lays this paint over its content and does nothing else.
+    pub fn layer(&self) -> GraphicsLayer {
+        GraphicsLayer {
+            alpha: self.alpha,
+            color_filter: self.color_filter.as_deref().cloned(),
+            ..GraphicsLayer::default()
+        }
+    }
+
+    /// Whether the paint changes a color.
+    pub fn paints(&self) -> bool {
         self.alpha != 1.0 || self.color_filter.is_some()
     }
 
-    // `color` under the paint: snapped to eight bits, then multiplied by the
-    // alpha and filtered. A paint that changes nothing leaves `color` as it
-    // is.
-    pub(crate) fn color(&self, color: Color) -> Color {
+    /// `color` under the paint: snapped to eight bits, then multiplied by the
+    /// alpha and filtered. A paint that changes nothing leaves `color` as it
+    /// is.
+    pub fn color(&self, color: Color) -> Color {
         if self.paints() {
             apply_paint_to_color(color, self.alpha, self.color_filter.as_deref())
         } else {

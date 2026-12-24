@@ -4,6 +4,7 @@
 use cranpose_core::RecordId;
 use cranpose_render_common::{
     graph::ProjectiveTransform,
+    layer_paint::LayerPaint,
     scene_store::LayerRef,
     space::{eye_scene, layer_bounds, scene_of, visit_surface_layers},
 };
@@ -14,10 +15,7 @@ use cranpose_ui_graphics::{
     },
 };
 
-use super::{
-    ContentStyle, LayerPixels, RasterTraversalContext, Reuse, flush_copies,
-    populate_draws_from_graph,
-};
+use super::{LayerPixels, RasterTraversalContext, Reuse, flush_copies, populate_draws_from_graph};
 use crate::scene::{ImageDraw, ImagePlace, RasterScene, Subtree};
 
 // Draws the surfaces of the scene that `layer` shows, which `to_device` puts
@@ -32,7 +30,7 @@ pub(super) fn push_seen_surfaces(
     scene: &mut RasterScene,
     context: &RasterTraversalContext<'_>,
     (to_device, visual_clip): (&ProjectiveTransform, Option<Rect>),
-    content_style: &ContentStyle,
+    paint: &LayerPaint,
     reuse: &mut Option<Reuse<'_>>,
 ) {
     let (Some(painter), Some(shown)) = (MeshPainter::linked(), scene_of(layer)) else {
@@ -78,8 +76,8 @@ pub(super) fn push_seen_surfaces(
                 rect: bounds,
                 snap_anchor: None,
                 image: picture.image().clone(),
-                alpha: content_style.alpha,
-                color_filter: content_style.color_filter.clone(),
+                alpha: paint.alpha(),
+                color_filter: paint.color_filter().cloned(),
                 sampling: ImageSampling::Linear,
                 clip: Some(eye.clip()),
                 blend_mode: BlendMode::SrcOver,
@@ -95,7 +93,7 @@ pub(super) fn push_seen_surfaces(
                     scene,
                     &RasterTraversalContext {
                         parent_transform: &parent_transform,
-                        parent_content_style: content_style,
+                        parent_paint: paint,
                         parent_visual_clip: visual_clip,
                         inherited_translated_snap_anchor: None,
                         inherited_translated_content_context: false,
@@ -134,7 +132,7 @@ fn picture_of(
         to_pixels: &frame.to_pixels,
         width: frame.width,
         height: frame.height,
-        content_style: &ContentStyle::PLAIN,
+        paint: &LayerPaint::NONE,
         light: context.light,
         in_space: true,
     };

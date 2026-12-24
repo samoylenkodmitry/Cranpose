@@ -175,7 +175,9 @@ jobs:
           persist-credentials: false
       - name: Provision toolchain
         id: provision
-        run: scripts/ci/provision_toolchain.sh
+        run: |
+          scripts/ci/metal_toolchain.sh
+          scripts/ci/provision_toolchain.sh
       - name: Run the workspace tests beside the core and UI feature tests
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         # The tests of the core and UI features need no GPU. They fill the
@@ -207,6 +209,7 @@ jobs:
       - name: Provision toolchain
         id: provision
         run: |
+          scripts/ci/metal_toolchain.sh
           scripts/ci/provision_toolchain.sh
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
       - name: Run the feature permutations
@@ -257,7 +260,9 @@ jobs:
           persist-credentials: false
       - name: Provision toolchain
         id: provision
-        run: scripts/ci/provision_toolchain.sh
+        run: |
+          scripts/ci/metal_toolchain.sh
+          scripts/ci/provision_toolchain.sh
       - name: Run workspace clippy in the dev and the release profile
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' }}
         run: |
@@ -301,6 +306,7 @@ jobs:
       - name: Provision iOS Rust targets
         id: provision
         run: |
+          scripts/ci/metal_toolchain.sh
           scripts/ci/provision_toolchain.sh
           rustc --version
           scripts/ci/rustup_locked.sh target add \
@@ -664,7 +670,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Provision toolchain
-        run: scripts/ci/provision_toolchain.sh
+        run: |
+          scripts/ci/metal_toolchain.sh
+          scripts/ci/provision_toolchain.sh
       - name: Check each feature alone
         run: just features
 
@@ -713,7 +721,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Provision toolchain
-        run: scripts/ci/provision_toolchain.sh
+        run: |
+          scripts/ci/metal_toolchain.sh
+          scripts/ci/provision_toolchain.sh
       - name: Report the largest generic functions
         continue-on-error: true
         run: |
