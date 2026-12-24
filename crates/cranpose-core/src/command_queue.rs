@@ -3,12 +3,14 @@ use smallvec::SmallVec;
 mod apply_batch;
 mod disposal_batch;
 mod disposal_teardown;
+mod pass_commands;
 pub(crate) use apply_batch::ApplyBatchContext;
 pub(crate) use disposal_batch::{
     BatchSubtreeMark, DisposalBatch, StagedRetainGuard, StagedRetainScope, StagedRetainSubtree,
     same_weak_applier_host,
 };
 pub(crate) use disposal_teardown::TeardownAnchorTarget;
+pub(crate) use pass_commands::PassCommands;
 
 use crate::{
     Applier, Command, CommandCallback, DirtyBubble, NodeError, NodeId, sync_or_settle_children,
@@ -236,11 +238,6 @@ impl CommandQueue {
     #[inline]
     pub(crate) fn has_work(&self) -> bool {
         !self.tags.is_empty() || self.disposals.has_work()
-    }
-
-    #[inline]
-    pub(crate) fn has_spare_storage(&self) -> bool {
-        self.tags.capacity() > 0 || self.disposals.has_spare_storage()
     }
 
     #[inline]

@@ -127,6 +127,7 @@ impl ComposerCore {
         if !nodes.is_empty() {
             self.commands
                 .borrow_mut()
+                .queue_mut()
                 .disposals
                 .push_direct_nodes(&self.applier, nodes);
         }
@@ -142,6 +143,7 @@ impl ComposerCore {
         }
         self.commands
             .borrow_mut()
+            .queue_mut()
             .disposals
             .push_dispose_chunk_weak(
                 &self.applier,
@@ -155,6 +157,7 @@ impl ComposerCore {
         let weak = self.weak_slots_host(slots_host);
         self.commands
             .borrow_mut()
+            .queue_mut()
             .disposals
             .push_dispose_subtree_weak(&self.applier, weak, slots_host.storage_key(), subtree);
     }
@@ -179,6 +182,7 @@ impl ComposerCore {
             let weak = self.weak_slots_host(slots_host);
             self.commands
                 .borrow_mut()
+                .queue_mut()
                 .disposals
                 .push_dispose_chunk_weak(&self.applier, weak, slots_host.storage_key(), detached);
             return;
@@ -234,6 +238,7 @@ impl ComposerCore {
         let weak = self.weak_slots_host(slots_host);
         self.commands
             .borrow_mut()
+            .queue_mut()
             .disposals
             .push_retain_subtree_weak(
                 &self.applier,
@@ -259,13 +264,13 @@ impl ComposerCore {
         if !self.shared_state.stages_any() {
             return None;
         }
-        self.commands.borrow_mut().disposals.take_staged_retained(
-            host,
-            retain_key,
-            group_key,
-            scope,
-            || self.weak_slots_host(host),
-        )
+        self.commands
+            .borrow_mut()
+            .queue_mut()
+            .disposals
+            .take_staged_retained(host, retain_key, group_key, scope, || {
+                self.weak_slots_host(host)
+            })
     }
 }
 

@@ -3,8 +3,8 @@ use std::any::TypeId;
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, CHILD_LIST_INLINE, ChildList, Command, CommandQueue, Composer, DirtyBubble,
-    MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
+    Applier, CHILD_LIST_INLINE, ChildList, Command, Composer, DirtyBubble, MutableState, Node,
+    NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame, PassCommands,
     RecyclableEmit, RecyclableShell, debug_scope_label, join_made_children,
     memory_applier::EmittedNode, recompose::RecomposeChildCursor, slot::NodeSlotUpdate,
 };
@@ -163,7 +163,7 @@ impl Composer {
                 node.set_parent_for_bubbling(parent_id);
             }
             if matches!(attach_mode, ParentAttachMode::ImmediateAppend) {
-                self.commands_mut().push(Command::AttachChild {
+                self.queue_command(Command::AttachChild {
                     parent_id,
                     child_id: id,
                     insert_index: None,
@@ -215,7 +215,7 @@ impl Composer {
                 }
                 None => {
                     let insert_index = self.next_recompose_insert_index();
-                    self.commands_mut().push(Command::AttachChild {
+                    self.queue_command(Command::AttachChild {
                         parent_id: parent_hint,
                         child_id: id,
                         insert_index,
@@ -583,7 +583,7 @@ impl Composer {
                     }
                 }
                 if matches!(attach_mode, ParentAttachMode::ImmediateAppend) {
-                    self.commands_mut().push(Command::AttachChild {
+                    self.queue_command(Command::AttachChild {
                         parent_id,
                         child_id: id,
                         insert_index: None,
@@ -720,7 +720,7 @@ impl Composer {
                     // since, as a subcomposition's slot host may.
                     let kept = !previous.is_empty() && new_children == previous;
                     let expected_children = (!kept).then_some(new_children);
-                    self.commands_mut().push(Command::SyncChildren {
+                    self.queue_command(Command::SyncChildren {
                         parent_id: id,
                         expected_children,
                     });
@@ -730,13 +730,8 @@ impl Composer {
         }
     }
 
-    pub(crate) fn take_commands(&self) -> CommandQueue {
-        std::mem::take(&mut *self.commands_mut())
-    }
-
-    #[inline]
-    pub(crate) fn with_commands<R>(&self, f: impl FnOnce(&mut CommandQueue) -> R) -> R {
-        f(&mut self.commands_mut())
+    pub(crate) fn take_commands(&self) -> PassCommands {
+        self.core.commands.take()
     }
 
     /// Applies any pending applier commands and runtime updates.
@@ -763,7 +758,7 @@ impl Composer {
             outside_runtime: Some(&runtime_handle),
         });
         // The pass goes on queueing: hand it back the storage just applied.
-        let mut queued = self.commands_mut();
+        let mut queued = self.core.commands.borrow_mut();
         if !queued.has_work() {
             std::mem::swap(&mut *queued, &mut commands);
         }
