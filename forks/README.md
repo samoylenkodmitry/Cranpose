@@ -86,7 +86,8 @@ background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
 `cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes`, `PipelineCache::has_unsaved_data` and `TextureView::format`, which a frame checks before it draws straight into a caller's view.
 `cranpose-naga` carries `SOURCE_KEY`, which names its code in the caches of
-translated shaders, the SPIR-V opcode message, the `hit-objects` feature, the GLSL without temporaries read once, one SPIR-V variable for a built-in that several entry points of a stage take (the Adreno 650 links no stage of a module with two), and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
+translated shaders, the public list of the words that the GLSL writer reserves
+(`back::glsl::RESERVED_KEYWORDS`), the SPIR-V opcode message, the `hit-objects` feature, the GLSL without temporaries read once, one SPIR-V variable for a built-in that several entry points of a stage take (the Adreno 650 links no stage of a module with two), and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
 
 | fork | upstream |
 | --- | --- |

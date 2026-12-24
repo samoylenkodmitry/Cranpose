@@ -32,27 +32,11 @@ impl<'t> Line<'t> {
     // The names it takes, without members.
     pub(crate) fn names(self) -> impl Iterator<Item = &'t str> {
         let text = self.text;
-        let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-        let mut at = 0;
-        std::iter::from_fn(move || {
-            let bytes = text.as_bytes();
-            loop {
-                while at < bytes.len() && !word(bytes[at]) {
-                    at += 1;
-                }
-                let start = at;
-                while at < bytes.len() && word(bytes[at]) {
-                    at += 1;
-                }
-                if start == at {
-                    return None;
-                }
-                let member = start > 0 && bytes[start - 1] == b'.';
-                if !member && !bytes[start].is_ascii_digit() {
-                    return text.get(start..at);
-                }
-            }
-        })
+        words(text)
+            .filter(move |&(start, word)| {
+                !text[..start].ends_with('.') && !word.starts_with(|at: char| at.is_ascii_digit())
+            })
+            .map(|(_, word)| word)
     }
 
     // The local it declares: `type name = value;` or `type name;`.
@@ -103,4 +87,17 @@ impl<'t> Line<'t> {
     pub(crate) fn stored(self) -> Option<&'t str> {
         self.declared().or_else(|| self.assigned())
     }
+}
+
+// The names, the keywords and the numbers of `text`, each with its place.
+pub(crate) fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let word = |at: char| at.is_ascii_alphanumeric() || at == '_';
+    let mut end = 0;
+    std::iter::from_fn(move || {
+        let start = end + text[end..].find(word)?;
+        end = text[start..]
+            .find(|at| !word(at))
+            .map_or(text.len(), |length| start + length);
+        Some((start, &text[start..end]))
+    })
 }
