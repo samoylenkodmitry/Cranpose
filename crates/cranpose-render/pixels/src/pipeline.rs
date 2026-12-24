@@ -742,8 +742,8 @@ fn push_layer_items(
                 continue;
             }
         }
-        let inherited = *for_children.get_or_insert_with(|| {
-            note_passed_down(
+        let context = for_children.get_or_insert_with(|| {
+            let inherited = note_passed_down(
                 scene,
                 record,
                 PassedDown {
@@ -758,12 +758,8 @@ fn push_layer_items(
                 context,
                 passed_down_before,
                 reuse.as_ref(),
-            )
-        });
-        populate_draws_from_graph(
-            subtree,
-            scene,
-            &RasterTraversalContext {
+            );
+            RasterTraversalContext {
                 parent_transform: &transform,
                 parent_paint: &mapping.paint,
                 parent_visual_clip: visual_clip,
@@ -773,9 +769,9 @@ fn push_layer_items(
                 surface_root: false,
                 in_space,
                 ..*context
-            },
-            reuse,
-        );
+            }
+        });
+        populate_draws_from_graph(subtree, scene, context, reuse);
     }
     scene.forget_frame_if_culled(record, culled);
 }
