@@ -266,7 +266,7 @@ impl RecyclePool {
     fn replenish_warm(
         &mut self,
         target: usize,
-        next_stable_id: &mut NodeId,
+        alloc_warm_id: &mut impl FnMut() -> NodeId,
         slabs: &mut NodeSlabs,
     ) {
         let missing = target.saturating_sub(self.warm.len());
@@ -284,8 +284,7 @@ impl RecyclePool {
             if self.warm.len() >= self.limit.unwrap_or(usize::MAX) {
                 return;
             }
-            let stable_id = *next_stable_id;
-            *next_stable_id = next_stable_id.next();
+            let stable_id = alloc_warm_id();
             self.push_warm(
                 PooledNode::from_recycled(RecycledNode::from_shell(
                     stable_id,
@@ -378,7 +377,11 @@ impl RecyclePool {
     // shells and those of nodes made fresh join the warm ones, the warm pool
     // grows to its target, and the pool keeps as many shells as its recent
     // frames asked for.
-    pub(crate) fn end_pass(&mut self, next_stable_id: &mut NodeId, slabs: &mut NodeSlabs) {
+    pub(crate) fn end_pass(
+        &mut self,
+        alloc_warm_id: &mut impl FnMut() -> NodeId,
+        slabs: &mut NodeSlabs,
+    ) {
         // Shell by shell, as below: `VecDeque::append` and `split_off` bring
         // code of their own for a ring that wraps.
         let returning = std::mem::take(&mut self.returning);
@@ -402,7 +405,7 @@ impl RecyclePool {
         }
         let target = self.update_warm_target(needed);
         let kept = self.kept();
-        self.replenish_warm(target.min(kept), next_stable_id, slabs);
+        self.replenish_warm(target.min(kept), alloc_warm_id, slabs);
         self.settle(kept, slabs);
     }
 

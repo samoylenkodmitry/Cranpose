@@ -188,7 +188,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
         )
     }
 
-    fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
+    fn flex_parent_data(&self, index: usize) -> FlexParentData {
         self.children[index].record().flex_parent_data()
     }
 
