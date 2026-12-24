@@ -26,6 +26,8 @@ pub const SETTINGS: &str = "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-
 pub const MORE_VERT: &str = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
 /// Path data of three horizontal dots, for [`Icon`].
 pub const MORE_HORIZ: &str = "M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
+/// Path data of a framed picture of hills under a sun, for [`Icon`].
+pub const PHOTO: &str = "M4.86 4.29L19.14 4.29A2.71 2.71 0 0 1 21.86 7L21.86 17A2.71 2.71 0 0 1 19.14 19.71L4.86 19.71A2.71 2.71 0 0 1 2.14 17L2.14 7A2.71 2.71 0 0 1 4.86 4.29zM4.79 5.64A1.29 1.29 0 0 0 3.5 6.93L3.5 16.14L6.14 13.79A1.1 1.1 0 0 1 8 13.71L9.79 15.36L13.57 11.93A1.7 1.7 0 0 1 16.14 11.93L20.5 16L20.5 6.93A1.29 1.29 0 0 0 19.21 5.64zM6.29 10.14A2 2 0 0 1 10.29 10.14A2 2 0 0 1 6.29 10.14z";
 /// Path data of a plus sign, for [`Icon`].
 pub const PLUS: &str = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z";
 /// Path data of a plus sign with thin round lines, for [`Icon`].

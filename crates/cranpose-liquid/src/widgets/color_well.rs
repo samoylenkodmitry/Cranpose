@@ -1,6 +1,6 @@
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Modifier, SemanticsConfiguration, SemanticsWidgetRole, Size,
+    Indication, Modifier, SemanticsConfiguration, SemanticsWidgetRole, Size,
     widgets::{Box, BoxSpec},
 };
 use cranpose_ui_graphics::{Brush, Color, DrawScope, Point, Stroke};
@@ -43,7 +43,7 @@ pub fn LiquidColorWell(
     Box(
         modifier
             .size(Size::new(SIDE, SIDE))
-            .clickable(move |_| on_click())
+            .clickable_with_indication(Indication::NONE, move |_| on_click())
             .semantics(move |config: &mut SemanticsConfiguration| {
                 config.role = Some(SemanticsWidgetRole::Button);
                 config.content_description = Some(label.clone());

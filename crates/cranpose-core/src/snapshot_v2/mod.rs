@@ -399,20 +399,37 @@ pub fn current_snapshot() -> Option<AnySnapshot> {
     crate::thread_state::try_snapshots(|state| state.current.borrow().clone()).flatten()
 }
 
-pub(crate) fn current_snapshot_reads_into(observer: &ReadObserver) -> bool {
-    crate::thread_state::try_snapshots(|state| match &*state.current.borrow() {
-        Some(AnySnapshot::TransparentMutable(snapshot)) => {
-            snapshot.can_reuse() && snapshot.reads_into(observer)
-        }
-        _ => false,
-    })
-    .unwrap_or(false)
+// The snapshot in which a pass starts.
+pub(crate) enum SnapshotAround {
+    // The one of the pass itself, which runs inside an earlier run of it.
+    ThisPass,
+    // The global one, which stands at this id.
+    Global(SnapshotId),
+    Other,
 }
 
-pub(crate) fn set_current_snapshot(snapshot: Option<AnySnapshot>) {
-    crate::thread_state::try_snapshots(|state| {
-        *state.current.borrow_mut() = snapshot;
-    });
+pub(crate) fn snapshot_around_pass(observer: &ReadObserver) -> SnapshotAround {
+    crate::thread_state::try_snapshots(|state| match &*state.current.borrow() {
+        Some(AnySnapshot::TransparentMutable(snapshot))
+            if snapshot.can_reuse() && snapshot.reads_into(observer) =>
+        {
+            SnapshotAround::ThisPass
+        }
+        None | Some(AnySnapshot::Global(_)) => state
+            .global
+            .borrow()
+            .as_ref()
+            .map_or(SnapshotAround::Other, |global| {
+                SnapshotAround::Global(global.snapshot_id())
+            }),
+        _ => SnapshotAround::Other,
+    })
+    .unwrap_or(SnapshotAround::Other)
+}
+
+// Returns the snapshot that was current before.
+pub(crate) fn replace_current_snapshot(snapshot: Option<AnySnapshot>) -> Option<AnySnapshot> {
+    crate::thread_state::try_snapshots(|state| state.current.replace(snapshot)).flatten()
 }
 
 struct CurrentSnapshotGuard {
@@ -421,16 +438,15 @@ struct CurrentSnapshotGuard {
 
 impl CurrentSnapshotGuard {
     fn enter(snapshot: AnySnapshot) -> Self {
-        let previous =
-            crate::thread_state::try_snapshots(|state| state.current.replace(Some(snapshot)))
-                .flatten();
-        Self { previous }
+        Self {
+            previous: replace_current_snapshot(Some(snapshot)),
+        }
     }
 }
 
 impl Drop for CurrentSnapshotGuard {
     fn drop(&mut self) {
-        set_current_snapshot(self.previous.take());
+        replace_current_snapshot(self.previous.take());
     }
 }
 

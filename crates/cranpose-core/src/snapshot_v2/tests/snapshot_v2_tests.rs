@@ -83,7 +83,7 @@ fn test_merge_write_observers_one_some() {
 
 #[test]
 fn test_current_snapshot_none_initially() {
-    set_current_snapshot(None);
+    replace_current_snapshot(None);
     assert!(current_snapshot().is_none());
 }
 

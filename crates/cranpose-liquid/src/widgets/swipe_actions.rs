@@ -5,7 +5,7 @@ use cranpose_foundation::SemanticsCustomAction;
 use cranpose_macros::composable;
 use cranpose_services::{HapticFeedback, default_haptics};
 use cranpose_ui::{
-    LayoutDirection, Modifier, Point, Rect, SharedText, Size, local_layout_direction,
+    Indication, LayoutDirection, Modifier, Point, Rect, SharedText, Size, local_layout_direction,
     text::{AnnotatedString, TextStyle, measure_text},
     widgets::{Box, BoxSpec},
 };
@@ -206,7 +206,9 @@ fn CloseOverlay(drag: Rc<SwipeDrag>) {
         Box(
             Modifier::empty()
                 .fill_max_size()
-                .clickable(move |_| drag.state.animate_to(Place::Closed))
+                .clickable_with_indication(Indication::NONE, move |_| {
+                    drag.state.animate_to(Place::Closed);
+                })
                 .hide_from_accessibility(),
             BoxSpec::default(),
             || {},

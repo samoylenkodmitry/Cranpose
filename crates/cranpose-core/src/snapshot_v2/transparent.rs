@@ -12,7 +12,6 @@ use super::*;
 pub struct TransparentObserverMutableSnapshot {
     pub(super) state: SnapshotState,
     parent: Option<Weak<Self>>,
-    nested_count: Cell<usize>,
     applied: Cell<bool>,
     reusable: Cell<bool>,
 }
@@ -48,7 +47,6 @@ impl TransparentObserverMutableSnapshot {
                 .state
                 .restart_unpinned(id, invalid, read_observer, write_observer);
             target.parent = parent;
-            *target.nested_count.get_mut() = 0;
             *target.applied.get_mut() = false;
             *target.reusable.get_mut() = true;
             return recycled;
@@ -63,7 +61,6 @@ impl TransparentObserverMutableSnapshot {
                 Pinning::Unpinned,
             ),
             parent,
-            nested_count: Cell::new(0),
             applied: Cell::new(false),
             reusable: Cell::new(true),
         })
@@ -79,6 +76,28 @@ impl TransparentObserverMutableSnapshot {
             self.state.read_observer.borrow().clone(),
             self.state.write_observer.borrow().clone(),
         )
+    }
+
+    // Opens the snapshot of an ended pass again for the next pass of `observer`
+    // in the global snapshot, which stands at `global`. Returns `false` when
+    // that pass has to take a snapshot anew. Each change of what the global
+    // snapshot sees gives it a new id, so an equal id means an equal view.
+    pub(crate) fn reopen(&mut self, global: SnapshotId, observer: &ReadObserver) -> bool {
+        let same = self.state.id.get() == global
+            && self.parent.is_none()
+            && !self.applied.get()
+            && self.reads_into(observer)
+            && self.state.write_observer.get_mut().is_none();
+        if same {
+            self.state.disposed.set(false);
+        }
+        same
+    }
+
+    // Ends the pass that ran in this snapshot. A pass pins no records and the
+    // runtime does not count it as open, so nothing else is left to release.
+    pub(crate) fn close(&self) {
+        self.state.disposed.set(true);
     }
 
     pub(crate) fn reads_into(&self, observer: &ReadObserver) -> bool {
@@ -168,12 +187,9 @@ impl TransparentObserverMutableSnapshot {
         !self.state.modified.borrow().is_empty()
     }
 
-    /// Releases the snapshot. Does nothing if it was already disposed or if nested snapshots taken
-    /// from it are still open.
+    /// Releases the snapshot. Does nothing if it was already disposed.
     pub fn dispose(&self) {
-        if !self.state.disposed.get() && self.nested_count.get() == 0 {
-            self.state.dispose();
-        }
+        self.state.dispose();
     }
 
     /// Calls the read observer, if any, with `state`.

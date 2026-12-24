@@ -34,6 +34,8 @@ pub(crate) mod event_loop;
 pub(crate) mod file_picker;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod haptics;
+#[cfg(feature = "renderer-wgpu")]
+mod hardware_keys;
 pub(crate) mod host;
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) mod image_picker;

@@ -166,8 +166,8 @@ else
 fi
 
 if [ "$BUILD_VARIANT" != "cpu" ]; then
-    # The first-screen GLSL of an earlier build does not belong to this one.
-    rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt"
+    # The first screen of an earlier build does not belong to this one.
+    rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt" "$SCRIPT_DIR/pkg/first_screen_webgpu.json"
 
     # A release records the pipelines its first screen draws with in headless
     # Chrome and embeds them into the generated JS snippet, so the page builds

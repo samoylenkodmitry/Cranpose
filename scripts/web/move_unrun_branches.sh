@@ -2,7 +2,8 @@
 # Moves the branches that a web app's first screen does not run out of the
 # functions that it runs, so the browser compiles less before the first
 # picture (cranpose-first-screen-code). Records the code that runs in headless
-# Chrome. <module> is the app's wasm as <site-dir> serves it; its file is
+# Chrome, and with it the WebGPU objects that the page creates ahead of its wasm
+# (first_screen_webgpu.mjs). <module> is the app's wasm as <site-dir> serves it; its file is
 # rewritten. A recording that fails leaves it as it is. NODE names the node to
 # run when it is not on the PATH.
 set -euo pipefail

@@ -368,10 +368,10 @@ jobs:
         shell: bash --noprofile --norc -eo pipefail {0}
         run: just wasm-feature-floor apps/desktop-demo/pkg/desktop_app_bg.wasm
 
-      - name: Check the GPU web demo ships its first-screen GLSL
+      - name: Check the GPU web demo ships its first screen
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
         shell: bash --noprofile --norc -eo pipefail {0}
-        run: ls apps/desktop-demo/pkg/first_screen_glsl.txt
+        run: ls apps/desktop-demo/pkg/first_screen_glsl.txt apps/desktop-demo/pkg/first_screen_webgpu.json
 
       - name: Keep the GPU web bundle for `web checks`
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
@@ -556,7 +556,7 @@ jobs:
 
       - name: Check the web demo ships its first screen
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        run: ls "$RUNNER_TEMP"/web-demo/assets/*/first_screen_glsl.txt
+        run: ls "$RUNNER_TEMP"/web-demo/assets/*/first_screen_glsl.txt "$RUNNER_TEMP"/web-demo/assets/*/first_screen_webgpu.json
 
       - name: Keep the web demo three days
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}

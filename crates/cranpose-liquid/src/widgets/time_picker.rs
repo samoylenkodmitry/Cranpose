@@ -10,7 +10,7 @@ use cranpose_ui::{
 };
 use cranpose_ui_layout::{HorizontalAlignment, LinearArrangement};
 
-use super::wheel::{PICKER_HEIGHT, Wheel, WheelAlign, draw_band, wheel_value};
+use super::wheel::{PICKER_HEIGHT, Wheel, WheelAlign, WheelStyle, draw_band, wheel_value};
 use crate::theme::liquid_colors;
 
 // The iOS 27 time picker, read off the native accessibility frames and
@@ -19,6 +19,7 @@ use crate::theme::liquid_colors;
 // wheel 50 and the day-half wheel 65. Minutes and day halves sit centered in
 // their wheels. Hours end 26 points from the left of their wheel above and
 // below the lens and 28.6 points from it inside the lens.
+const STYLE: WheelStyle = WheelStyle::Time;
 const GAP: f32 = 5.0;
 const HOUR_WIDTH_24: f32 = 59.0;
 const HOUR_WIDTH_12: f32 = 55.0;
@@ -42,15 +43,15 @@ impl LiquidTimePickerState {
     /// The hour, 0 through 23.
     pub fn hour(&self) -> u8 {
         if self.twelve_hour {
-            (wheel_value(self.hours, 12) + 12 * wheel_value(self.periods, 2)) as u8
+            (wheel_value(self.hours, STYLE, 12) + 12 * wheel_value(self.periods, STYLE, 2)) as u8
         } else {
-            wheel_value(self.hours, 24) as u8
+            wheel_value(self.hours, STYLE, 24) as u8
         }
     }
 
     /// The minute, 0 through 59.
     pub fn minute(&self) -> u8 {
-        wheel_value(self.minutes, 60) as u8
+        wheel_value(self.minutes, STYLE, 60) as u8
     }
 
     /// Turns the wheels to `hour` (0 through 23) and `minute`.
@@ -136,7 +137,7 @@ pub fn LiquidTimePicker(state: LiquidTimePickerState, modifier: Modifier) {
     Row(
         modifier
             .height(PICKER_HEIGHT)
-            .draw_behind(move |scope| draw_band(scope, band)),
+            .draw_behind(move |scope| draw_band(scope, STYLE, band)),
         RowSpec::default()
             .vertical_alignment(VerticalAlignment::CenterVertically)
             .horizontal_arrangement(LinearArrangement::spaced_by_aligned(
@@ -149,6 +150,7 @@ pub fn LiquidTimePicker(state: LiquidTimePickerState, modifier: Modifier) {
                 state.hours,
                 Rc::clone(&hours),
                 Some(hour_name.clone()),
+                STYLE,
                 HOURS,
             );
             Wheel(
@@ -156,6 +158,7 @@ pub fn LiquidTimePicker(state: LiquidTimePickerState, modifier: Modifier) {
                 state.minutes,
                 Rc::clone(&minutes),
                 Some(minute_name.clone()),
+                STYLE,
                 WheelAlign::Center,
             );
             if state.twelve_hour {
@@ -164,6 +167,7 @@ pub fn LiquidTimePicker(state: LiquidTimePickerState, modifier: Modifier) {
                     state.periods,
                     Rc::clone(&periods),
                     None,
+                    STYLE,
                     WheelAlign::Center,
                 );
             }

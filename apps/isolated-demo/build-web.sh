@@ -62,8 +62,8 @@ if [ $BUILD_RESULT -ne 0 ]; then
     fi
 fi
 
-# Stale first-screen GLSL does not match a freshly built module.
-rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt"
+# The first screen of an earlier build does not match a freshly built module.
+rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt" "$SCRIPT_DIR/pkg/first_screen_webgpu.json"
 REPO_ROOT="$SCRIPT_DIR/../.."
 RECORD_HELPER="$REPO_ROOT/scripts/web/record_and_rebuild_first_screen.sh"
 if [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ] && [ -x "$RECORD_HELPER" ]; then

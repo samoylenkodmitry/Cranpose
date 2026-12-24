@@ -106,18 +106,24 @@ fi
 # `--shared` builds instead of the robot suite's own build step.
 enable_local_sccache
 
-flock_mode="-s"
-fail_on_timeout=0
-if [[ "$mode" == "exclusive" ]]; then
-  # A measurement that waits holds back every later build of the host. Outside
-  # CI it would stop the jobs of CI behind the one that works now.
+# A measurement that waits holds back every later build of the host. Outside
+# CI it would stop the jobs of CI behind the one that works now.
+leave_the_host_to_ci() {
   if [[ "${GITHUB_ACTIONS:-}" != "true" ]] && ci_works; then
     echo "with_host_lock: a job of CI works here, so no measurement outside CI starts; run it on a quiet host" >&2
     exit 75
   fi
+}
+
+flock_mode="-s"
+fail_on_timeout=0
+if [[ "$mode" == "exclusive" ]]; then
+  leave_the_host_to_ci
   flock_mode="-x"
   fail_on_timeout=1
   host_capacity_turnstile_hold
+  # A job of CI may have worked again before it opened the turnstile.
+  leave_the_host_to_ci
 else
   host_capacity_shared_admission
 fi

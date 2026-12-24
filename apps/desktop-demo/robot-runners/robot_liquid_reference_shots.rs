@@ -6,7 +6,8 @@
 //
 // `REFERENCE_TOUCH` holds a gesture as `ms:x:y` points in the order of their
 // time, joined by commas: the first presses, the last releases, and the
-// pointer moves evenly between two points. `REFERENCE_FRAMES` holds the times
+// pointer moves evenly between two points. A semicolon stands between two
+// gestures. `REFERENCE_FRAMES` holds the times
 // in milliseconds to picture, from the first press on.
 
 use std::{path::PathBuf, str::FromStr, time::Duration};
@@ -56,8 +57,9 @@ fn variable(name: &str, otherwise: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| otherwise.to_string())
 }
 
-fn position(touch: &[TouchPoint], ms: f32) -> Option<(f32, f32)> {
-    touch.windows(2).find_map(|pair| {
+fn position(gestures: &[Vec<TouchPoint>], ms: f32) -> Option<(f32, f32)> {
+    let mut pairs = gestures.iter().flat_map(|touch| touch.windows(2));
+    pairs.find_map(|pair| {
         let [from, to] = pair else { return None };
         (from.ms..=to.ms).contains(&ms).then(|| {
             let part = if to.ms > from.ms {
@@ -75,7 +77,7 @@ fn position(touch: &[TouchPoint], ms: f32) -> Option<(f32, f32)> {
 
 // One step a frame up to the last picture. A picture shows the first frame at
 // or after its time.
-fn timeline(touch: &[TouchPoint], frames: &[f32]) -> Vec<RobotTimelineStep> {
+fn timeline(gestures: &[Vec<TouchPoint>], frames: &[f32]) -> Vec<RobotTimelineStep> {
     let end = frames.iter().copied().fold(0.0, f32::max);
     let mut wanted = frames.iter().copied().peekable();
     let mut held = false;
@@ -84,7 +86,7 @@ fn timeline(touch: &[TouchPoint], frames: &[f32]) -> Vec<RobotTimelineStep> {
         .take_while(|ms| *ms < end + FRAME_MS)
         .map(|ms| {
             let mut actions = Vec::new();
-            if let Some((x, y)) = position(touch, ms) {
+            if let Some((x, y)) = position(gestures, ms) {
                 actions.push(RobotTimelineAction::MoveTo { x, y });
                 if !held {
                     actions.push(RobotTimelineAction::MouseDown);
@@ -118,10 +120,10 @@ pub(crate) fn main() -> anyhow::Result<()> {
     let control = Control::parse(&component)?;
     let backdrop = ReferenceBackdrop::parse(&backdrop_name)?;
     let initial = value.parse::<f32>()?;
-    let touch = variable("REFERENCE_TOUCH", "")
-        .split(',')
-        .filter(|point| !point.is_empty())
-        .map(TouchPoint::from_str)
+    let gestures = variable("REFERENCE_TOUCH", "")
+        .split(';')
+        .filter(|touch| !touch.is_empty())
+        .map(|touch| touch.split(',').map(TouchPoint::from_str).collect())
         .collect::<anyhow::Result<Vec<_>>>()?;
     let frames = numbers(&variable("REFERENCE_FRAMES", "1000"), ',')?;
     let output = PathBuf::from(variable("ROBOT_SHOT_DIR", "target/liquid-reference-shots"));
@@ -139,7 +141,7 @@ pub(crate) fn main() -> anyhow::Result<()> {
             robot_exit::arm_timeout(120);
             std::thread::sleep(Duration::from_millis(500));
             let shots = robot
-                .capture_interaction_keyframes(DENSITY, &timeline(&touch, &frames))
+                .capture_interaction_keyframes(DENSITY, &timeline(&gestures, &frames))
                 .expect("picture the reference control");
             assert!(!shots.iter().any(is_flat), "{name} draws nothing");
             for (index, shot) in shots.iter().enumerate() {
