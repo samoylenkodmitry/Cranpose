@@ -299,20 +299,19 @@ enum Emitted {
 
 // Emits and updates a layout node; returns it, the composition locals its
 // modifier provides and whether it holds children. The node keeps the policy
-// it holds while `policy` equals it. One out-of-line body for every policy
-// and modifier, with `emit_node_with` inlined inside so `(modifier, policy,
-// environment)` stays in registers across the reuse check with no stack spill.
-#[inline(never)]
+// it holds while `policy` equals it. One body for every policy and modifier,
+// inlined into its two callers, which are out of line themselves.
+#[inline]
 fn emit_layout_node(
     composer: &cranpose_core::Composer,
-    modifier: &mut dyn NodeModifier,
+    mut modifier: &mut dyn NodeModifier,
     policy: &dyn PolicyUpdate,
     environment: LayoutEnvironment,
 ) -> (NodeId, Vec<cranpose_core::ProvidedValue>, HeldChildren) {
     let provided = modifier.provided_locals();
     let (id, emitted) = composer.emit_recyclable_node_with(
-        (&mut *modifier, policy, environment),
-        |state| LayoutNode::fresh(state.1.held(), state.2),
+        (&mut modifier, &policy, &environment),
+        |state| LayoutNode::fresh(state.1.held(), *state.2),
         |(modifier, policy, environment), node: &mut LayoutNode, emit| match emit {
             cranpose_core::RecyclableEmit::Reused => {
                 modifier.set_on(node);
@@ -327,7 +326,7 @@ fn emit_layout_node(
             }
             cranpose_core::RecyclableEmit::New(shell) => {
                 if shell == cranpose_core::RecyclableShell::Pooled {
-                    node.fill_pooled(policy.held(), environment);
+                    node.fill_pooled(policy.held(), *environment);
                 }
                 modifier.fill_modifier(node);
                 if node

@@ -55,7 +55,6 @@ impl Composer {
         })
     }
 
-    #[inline]
     fn emit_node_with<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
@@ -474,7 +473,6 @@ impl Composer {
     /// borrow: [`RecyclableEmit::Reused`] updates an existing node in place without a second
     /// lookup, while [`RecyclableEmit::New`] initializes a fresh or pooled shell. `state` is
     /// shared between `init` and `configure` without duplicating captures on the reuse path.
-    #[inline]
     #[track_caller]
     pub fn emit_recyclable_node_with<N: Node + 'static, S, R>(
         &self,
@@ -497,7 +495,6 @@ impl Composer {
         self.create_virtual_node(Box::new(init()))
     }
 
-    #[inline]
     fn emit_recyclable_at<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
