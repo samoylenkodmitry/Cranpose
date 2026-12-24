@@ -271,15 +271,20 @@ or the GPU device reaches it (`gpu_context`, `RuntimeShader`, `Volume`,
 `Shaded`, `GuestView`). An app that takes `wgpu` without Cranpose calls it
 before its first WGSL module for WebGL.
 
+### A release build prints an error by its name and its text
+
+`Error` requires `Debug`, so the table of each boxed error kept the derived
+`Debug` of every type below it, down to the types of naga's IR. In a release
+build `{:?}` of an error prints the name of the variant, the text with its
+numbers and the same of the cause (`naga/src/error_debug.rs`, for naga and
+`wgpu-core`). A build with debug assertions derives `Debug` and prints each
+field.
+
 ### A WebGL build leaves out what WebGL lacks
 
 A page downloads all the code that its functions can reach. `wgpu-core`
-reached three parts that no WebGL page uses.
+reached two parts that no WebGL page uses.
 
-- `Error` requires `Debug`, so the table of each boxed error kept the
-  derived `Debug` of every type below it. With `webgl`, `{:?}` of an error
-  prints the name of the variant, the text with its numbers and the same of
-  the cause (`error_debug.rs`). Every other build derives `Debug`.
 - `Device::require_features` and `require_downlevel_flags` first ask a list
   of what no WebGL 2 device has (`device/webgl_lacks.rs`): compute shaders,
   indirect draws, timestamps, pipeline statistics, external textures and mesh

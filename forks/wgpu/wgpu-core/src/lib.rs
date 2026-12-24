@@ -67,8 +67,12 @@ extern crate std;
 extern crate wgpu_hal as hal;
 extern crate wgpu_types as wgt;
 
-#[macro_use]
-mod error_debug;
+macro_rules_attribute::attribute_alias! {
+    // The table of a boxed error holds its `Debug`. See `naga::error_debug`.
+    #[apply(error_debug!)] =
+        #[cfg_attr(debug_assertions, derive(Debug))]
+        #[cfg_attr(not(debug_assertions), macro_rules_attribute::macro_rules_derive(naga::error_name))];
+}
 
 mod as_hal;
 pub mod binding_model;

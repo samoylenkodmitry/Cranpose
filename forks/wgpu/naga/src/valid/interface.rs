@@ -11,7 +11,8 @@ use crate::span::{AddSpan as _, MapErrWithSpan as _, SpanProvider as _, WithSpan
 
 const MAX_WORKGROUP_SIZE: u32 = 0x4000;
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum GlobalVariableError {
     #[error("Usage isn't compatible with address space {0:?}")]
@@ -55,7 +56,8 @@ pub enum GlobalVariableError {
     VolatileNotSupported,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum VaryingError {
     #[error("The type {0:?} does not match the varying")]
@@ -125,7 +127,8 @@ pub enum VaryingError {
     InvalidPerVertexSampling,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum EntryPointError {
     #[error("Multiple conflicting entry points")]
