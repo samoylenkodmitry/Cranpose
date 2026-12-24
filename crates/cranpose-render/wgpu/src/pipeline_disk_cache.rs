@@ -460,15 +460,6 @@ pub use crate::{
 // The words before the first instruction of a SPIR-V module.
 pub(crate) const SPIRV_HEADER_WORDS: usize = 5;
 
-fn bytes_to_le_words(bytes: &[u8]) -> Vec<u32> {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&chunk| u32::from_le_bytes(chunk))
-        .collect()
-}
-
 pub(crate) fn create_passthrough_shader_module(
     device: &wgpu::Device,
     backend: wgpu::Backend,
@@ -599,7 +590,14 @@ pub(crate) fn create_vulkan_spirv_passthrough_module(
     }
     let desc = wgpu::ShaderModuleDescriptorPassthrough {
         label: Some("Cached Folded SPIR-V Stage"),
-        spirv: Some(std::borrow::Cow::Owned(bytes_to_le_words(bytes))),
+        spirv: Some(std::borrow::Cow::Owned(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&chunk| u32::from_le_bytes(chunk))
+                .collect(),
+        )),
         ..Default::default()
     };
     Some(create_validated_passthrough_module(device, desc))

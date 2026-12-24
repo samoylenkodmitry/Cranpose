@@ -404,14 +404,14 @@ class HostLockProcesses(unittest.TestCase):
         release.touch()
         self.assert_success(first)
         self.wait_file(built)
-        second, begun, release = self.holder_of(env)
+        second, _, release = self.holder_of(env)
         self.wait_line(second, "for one of 1, 0 ahead in line")
         build.touch()
         self.wait_line(second, "worker slot: took one")
+        # Either of them may get the host first.
         measured.touch()
-        self.assert_success(suite)
-        self.wait_file(begun)
         release.touch()
+        self.assert_success(suite)
         self.assert_success(second)
 
     def test_shared_commands_overlap(self):
@@ -450,6 +450,34 @@ class HostLockProcesses(unittest.TestCase):
                 self.assert_success(job)
                 self.assert_success(self.start("--exclusive", TOUCH, entered, env=dict(outside, PATH=self.env["PATH"])))
                 self.assertTrue(entered.exists())
+
+    def test_a_robot_suite_outside_ci_leaves_the_host_to_a_job_of_ci(self):
+        fixture = self.robot_fixture("settle()", "robot_lock_a")
+        (fixture / "apps/desktop-demo/robot-runners/robot_lock_b.rs").write_text(
+            "pub(crate) fn main() { Instant::now() }\n")
+        self.env.update(CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_KEEP_FAILURE_RESULTS="0")
+        for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET"):
+            self.env.pop(name, None)
+        robot, ran = fixture / "target/robot/examples/robot", self.root / "ran"
+        robot.parent.mkdir(parents=True)
+        robot.write_text(f"#!/bin/sh\necho \"$1\" >> '{ran}'\n")
+        robot.chmod(0o755)
+
+        def suite():
+            child = self.spawn([fixture / "run_robot_test.sh", "--skip-build"], cwd=fixture, env=self.worker_env(3))
+            output, _ = child.communicate(timeout=PATIENCE_SECS)
+            robots = ran.read_text().split()
+            ran.unlink()
+            return child.returncode, robots, output
+
+        job, release = self.holder("--shared")
+        status, robots, output = suite()
+        self.assertEqual((status, robots), (75, ["robot_lock_a"]), output)
+        self.assertIn("Passed: 1", output)
+        release.touch()
+        self.assert_success(job)
+        status, robots, output = suite()
+        self.assertEqual((status, robots), (0, ["robot_lock_a", "robot_lock_b"]), output)
 
     def test_builds_that_arrive_later_do_not_pass_a_waiting_measurement(self):
         for label, real_flock in self.available_backends():
