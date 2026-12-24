@@ -859,7 +859,8 @@ impl ExpressionKindTracker {
     }
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum ConstantEvaluatorError {
     #[error("Constants cannot access function arguments")]

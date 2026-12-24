@@ -38,7 +38,8 @@ impl<T> Range<T> {
 }
 
 // NOTE: Keep this diagnostic in sync with that of [`BadHandle`].
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 #[error("Handle range {range:?} of {kind} is either not present, or inaccessible yet")]
 pub struct BadRangeError {

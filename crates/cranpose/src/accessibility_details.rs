@@ -4,10 +4,15 @@ use cranpose_ui::{
     SemanticsNode, SemanticsWidgetRole,
 };
 
-use super::{reuse_string, reuse_text, reuse_texts};
+use super::{CollectionItem, reuse_string, reuse_text, reuse_texts};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AccessibilityDetails {
+    // Which of the controls drawn by its node the element is.
+    pub(crate) canvas_key: Option<u64>,
+    // What the control holds beside its label: the text of a field.
+    pub(crate) value: Option<String>,
+    pub(crate) collection_item: Option<CollectionItem>,
     pub(crate) state_description: Option<String>,
     pub(crate) click_label: Option<String>,
     /// What a long press on the control does, named for a reader. Present
@@ -79,6 +84,9 @@ impl Inherited {
 
 impl AccessibilityDetails {
     pub(super) const NONE: Self = Self {
+        canvas_key: None,
+        value: None,
+        collection_item: None,
         state_description: None,
         click_label: None,
         long_click_label: None,
@@ -141,9 +149,21 @@ pub(super) fn fill_node_details(
     held: &mut AccessibilityDetails,
     node: &SemanticsNode,
     inherited: Inherited,
+    label: &str,
 ) {
     let details = node.details();
     *held = AccessibilityDetails {
+        canvas_key: None,
+        value: reuse_text(
+            held.value.take(),
+            details
+                .text
+                .as_deref()
+                .or_else(|| details.editable_text.then_some(label))
+                .filter(|_| !details.password)
+                .filter(|value| details.editable_text || !value.is_empty()),
+        ),
+        collection_item: None,
         state_description: reuse_text(
             held.state_description.take(),
             details.state_description.as_deref(),

@@ -21,6 +21,7 @@ mod mesh_rows;
 mod obj;
 mod scene;
 mod sdf;
+pub mod shader_preludes;
 mod uv_search;
 
 pub use eye::{EyePlace, EyePose, EyeWorld, PITCH_LIMIT, WorldSink};

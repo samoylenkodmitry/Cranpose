@@ -133,6 +133,11 @@ _dylint-tools:
 # they do not share a cargo lock with `web`, which builds into the workspace's.
 wasm_checks_target := env("CARGO_TARGET_DIR", "target") / "wasm-checks"
 
+# The small pages build in their own folders, so these paths are whole ones.
+workspace_target := join(justfile_directory(), env("CARGO_TARGET_DIR", "target"))
+web_pages_target := workspace_target / "web-pages"
+web_isolated_target := web_pages_target / "isolated-demo"
+
 # Lint the exact package and feature sets the web demo ships, plus the
 # single-module web+wgpu configuration third-party web apps use.
 clippy-wasm:
@@ -204,6 +209,9 @@ clippy-no-atomic64:
 esp32_toolchain := "esp-1.100.0"
 esp32_demo := "apps/esp32-demo"
 esp32_elf := esp32_demo + "/target/xtensa-esp32s3-espidf/release/esp32-demo"
+# The demo's busy screen for the classic ESP32.
+esp32_busy_elf := "target/esp32-qemu-esp32/xtensa-esp32-espidf/release/esp32-demo"
+esp32_hot_code := "crates/cranpose-platform/esp-idf/components/cranpose_hot_code"
 # The fewest bytes of the main task's stack that the QEMU checks let a screen
 # leave unused. The stack sits above the heap's control block, so an overflow
 # shows as a heap fault in another function; this floor names it first.
@@ -258,12 +266,12 @@ esp32-bench board app="demo" port="": _disk-guard
 # crates/cranpose-platform/esp-idf/components/cranpose_hot_code/README.md.
 # `mode` drawn or composed shows a line of text that changes every frame
 # (the demo's text-drawn or text-composed feature), workload the work of a
-# busier screen (its workload feature), dashboard, paths and moves the
+# busier screen (its workload feature), dashboard, paths, moves and wall the
 # benchmarks' screens of those names.
 # Profiles the demo on a board with the sampler and prints the hottest functions.
 # `port` as for esp32-bench.
 esp32-profile board mode="demo" seconds="40" port="": _disk-guard
-    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/board_run.py --board {{board}} {{ if port == "" { "" } else { "--port " + port } }} {{ if mode == "demo" { "" } else if mode == "workload" { "--feature workload" } else if mode == "dashboard" { "--feature dashboard" } else if mode == "paths" { "--feature changing-paths" } else if mode == "moves" { "--feature deep-moves" } else { "--feature text-" + mode } }} --component scripts/esp32/sampler --sdkconfig scripts/esp32/sdkconfig.no_hot_code --seconds {{seconds}} --log target/esp32/profile-{{board}}-{{mode}}.log && python3 scripts/esp32/profile.py target/esp32/profile-{{board}}-{{mode}}.elf target/esp32/profile-{{board}}-{{mode}}.log --crates
+    . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/board_run.py --board {{board}} {{ if port == "" { "" } else { "--port " + port } }} {{ if mode == "demo" { "" } else if mode == "workload" { "--feature workload" } else if mode == "dashboard" { "--feature dashboard" } else if mode == "paths" { "--feature changing-paths" } else if mode == "moves" { "--feature deep-moves" } else if mode == "wall" { "--feature still-wall" } else { "--feature text-" + mode } }} --component scripts/esp32/sampler --sdkconfig scripts/esp32/sdkconfig.no_hot_code --seconds {{seconds}} --log target/esp32/profile-{{board}}-{{mode}}.log && python3 scripts/esp32/profile.py target/esp32/profile-{{board}}-{{mode}}.elf target/esp32/profile-{{board}}-{{mode}}.log --crates
 
 # For the ES3C35P's IRAM list (see crates/cranpose-platform/esp-idf/
 # components/cranpose_hot_code/README.md): builds the demo for QEMU's ESP32-S3
@@ -275,14 +283,14 @@ esp32-profile board mode="demo" seconds="40" port="": _disk-guard
 esp32-sim-profile mode="demo" cache="instructions": (_esp32-sim-build mode)
     . "$HOME/export-{{esp32_toolchain}}.sh" && python3 scripts/esp32/sim_profile.py target/esp32/sim-{{mode}}.elf target/esp32/sim-{{mode}}{{ if cache == "data" { "-data" } else { "" } }}.log --cache {{cache}} --bootloader target/esp32-sim/xtensa-esp32s3-espidf/release/build/bootloader.bin
 
-# Profiles the five screens of the ES3C35P's lists as esp32-sim-profile does:
+# Profiles the six screens of the ES3C35P's lists as esp32-sim-profile does:
 # builds them one after another, then runs their QEMUs at once, a core each,
 # so the set takes about as long as its slowest screen.
-esp32-sim-profiles cache="instructions": (_esp32-sim-build "demo") (_esp32-sim-build "drawn") (_esp32-sim-build "composed") (_esp32-sim-build "workload") (_esp32-sim-build "dashboard")
-    . "$HOME/export-{{esp32_toolchain}}.sh" && pids="" && for mode in demo drawn composed workload dashboard; do python3 scripts/esp32/sim_profile.py target/esp32/sim-$mode.elf target/esp32/sim-$mode{{ if cache == "data" { "-data" } else { "" } }}.log --cache {{cache}} --bootloader target/esp32-sim/xtensa-esp32s3-espidf/release/build/bootloader.bin > target/esp32/sim-$mode.out 2>&1 & pids="$pids $!"; done; status=0; for pid in $pids; do wait $pid || status=1; done; exit $status
+esp32-sim-profiles cache="instructions": (_esp32-sim-build "demo") (_esp32-sim-build "drawn") (_esp32-sim-build "composed") (_esp32-sim-build "workload") (_esp32-sim-build "dashboard") (_esp32-sim-build "wall")
+    . "$HOME/export-{{esp32_toolchain}}.sh" && pids="" && for mode in demo drawn composed workload dashboard wall; do python3 scripts/esp32/sim_profile.py target/esp32/sim-$mode.elf target/esp32/sim-$mode{{ if cache == "data" { "-data" } else { "" } }}.log --cache {{cache}} --bootloader target/esp32-sim/xtensa-esp32s3-espidf/release/build/bootloader.bin > target/esp32/sim-$mode.out 2>&1 & pids="$pids $!"; done; status=0; for pid in $pids; do wait $pid || status=1; done; exit $status
 
 _esp32-sim-build mode: _disk-guard
-    . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;{{justfile_directory()}}/scripts/esp32/sdkconfig.no_hot_code" CARGO_WORKSPACE_DIR={{justfile_directory()}}/{{esp32_demo}} CARGO_TARGET_DIR={{justfile_directory()}}/target/esp32-sim python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo build --release {{ if mode == "demo" { "" } else if mode == "workload" { "--features workload" } else if mode == "dashboard" { "--features dashboard" } else if mode == "paths" { "--features changing-paths" } else if mode == "moves" { "--features deep-moves" } else { "--features text-" + mode } }}
+    . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;{{justfile_directory()}}/scripts/esp32/sdkconfig.no_hot_code" CARGO_WORKSPACE_DIR={{justfile_directory()}}/{{esp32_demo}} CARGO_TARGET_DIR={{justfile_directory()}}/target/esp32-sim python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo build --release {{ if mode == "demo" { "" } else if mode == "workload" { "--features workload" } else if mode == "dashboard" { "--features dashboard" } else if mode == "paths" { "--features changing-paths" } else if mode == "moves" { "--features deep-moves" } else if mode == "wall" { "--features still-wall" } else { "--features text-" + mode } }}
     mkdir -p target/esp32 && cp target/esp32-sim/xtensa-esp32s3-espidf/release/esp32-demo target/esp32/sim-{{mode}}.elf
 
 # Lints the ESP-IDF platform crate and the demo for the ESP32-S3.
@@ -301,7 +309,14 @@ esp32-qemu-check: esp32-build
 # main task's stack unused.
 esp32-qemu-check-esp32: _disk-guard
     . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu_esp32" MCU=esp32 CARGO_WORKSPACE_DIR={{justfile_directory()}}/{{esp32_demo}} CARGO_TARGET_DIR={{justfile_directory()}}/target/esp32-qemu-esp32 python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo build --release --target xtensa-esp32-espidf --features workload
-    python3 scripts/esp32/qemu_run.py --chip esp32 --elf target/esp32-qemu-esp32/xtensa-esp32-espidf/release/esp32-demo --partitions {{esp32_demo}}/partitions_4mb.csv --flash-size 4mb --until "bytes never used" --until-count 3 --stack-floor {{esp32_stack_floor}} --timeout 240 --log target/esp32/qemu-esp32-workload.log
+    python3 scripts/esp32/qemu_run.py --chip esp32 --elf {{esp32_busy_elf}} --partitions {{esp32_demo}}/partitions_4mb.csv --flash-size 4mb --until "bytes never used" --until-count 3 --stack-floor {{esp32_stack_floor}} --timeout 240 --log target/esp32/qemu-esp32-workload.log
+
+# Fails when more than 5% of a hot code list's patterns name functions that
+# neither image of the two QEMU checks holds: that code runs from flash, and
+# the lists want to be made again (crates/cranpose-platform/esp-idf/
+# components/cranpose_hot_code/README.md). Run it after both checks.
+esp32-hot-code-check:
+    python3 scripts/esp32/hot_code.py --stale 5 --image {{esp32_elf}} --image {{esp32_busy_elf}} {{esp32_hot_code}}/esp32s3.ld {{esp32_hot_code}}/esp32s3.order {{esp32_hot_code}}/esp32.ld {{esp32_hot_code}}/esp32.order
 
 # Shows the demo on QEMU's virtual panel in a window.
 esp32-qemu: esp32-build
@@ -442,9 +457,10 @@ check-forks base="origin/main":
     done
 
 # The wgpu fork's own tests, the Metal backend's among them, which only a Mac
-# compiles, the GL backend's, and a device imported from wgpu-hal in builds
-# with and without `ray-tracing`: the workspace leaves the forks out, so `test`
-# runs none of them. Runs when the diff against `base` touches `forks/`.
+# compiles, the GL backend's, a device imported from wgpu-hal in builds with and
+# without `ray-tracing`, and the text of an error in both profiles: the
+# workspace leaves the forks out, so `test` runs none of them. Runs when the
+# diff against `base` touches `forks/`.
 test-forks base="origin/main":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -455,6 +471,9 @@ test-forks base="origin/main":
     cargo test --manifest-path forks/wgpu/wgpu-hal/Cargo.toml --features metal,gles --target-dir target/forks --lib
     for features in std,noop std,noop,ray-tracing; do
         cargo test --manifest-path forks/wgpu/wgpu/Cargo.toml --no-default-features --features "$features" --target-dir target/forks --test hal_import_ray_tracing --test hal_import_buffer_cleanup --test queue_submit_batch
+    done
+    for profile in dev release; do
+        cargo test --manifest-path forks/wgpu/wgpu/Cargo.toml --no-default-features --features std,noop,wgsl --target-dir target/forks --profile "$profile" --test error_text
     done
 
 # Copy-paste budget for a block the diff adds, at either end of the copy.
@@ -1138,6 +1157,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 benchmarks/compose-vs-cranpose/tests/test_browser_tiers.py
     python3 benchmarks/compose-vs-cranpose/tests/test_shared_apks.py
     python3 benchmarks/compose-vs-cranpose/tests/test_starts.py
+    python3 benchmarks/compose-vs-cranpose/tests/test_accessibility_state.py
     python3 benchmarks/compose-vs-cranpose/tests/test_present_clock.py
     python3 benchmarks/compose-vs-cranpose/tests/test_android_span.py
     python3 benchmarks/compose-vs-cranpose/tests/test_window_launch.py
@@ -1312,7 +1332,7 @@ web variant="all": _disk-guard
 
 # Build the starter template for web from the published crates.
 web-isolated:
-    apps/isolated-demo/build-web.sh
+    CARGO_TARGET_DIR={{quote(web_isolated_target)}} apps/isolated-demo/build-web.sh
 
 # Build the starter template for web and check in headless Chrome that it draws
 # its texts.
@@ -1383,23 +1403,47 @@ web-first-picture-code output site="":
     fi
     python3 scripts/a11y/web_robot.py --check first-picture-code --site "$site" --output {{quote(output)}}
 
-# Build a crate's page into `pkg` with the web demo's profile.
-_web-page crate pkg:
+# Build a crate's page into `pkg` with the web demo's profile. Pages differ in
+# the features of the framework, so each has a target of its own.
+_web-page crate pkg target=(web_pages_target / file_name(crate)):
+    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
+        just _in-web-page {{quote(crate)}} {{quote(target)}} \
+        wasm-pack --log-level error build --release --target web --out-dir {{quote(pkg)}}
+
+_compile-web-page crate:
+    just _in-web-page {{quote(crate)}} {{quote(web_pages_target / file_name(crate))}} \
+        cargo build --lib --release --target wasm32-unknown-unknown
+
+_in-web-page crate target +command:
+    cd {{quote(crate)}} && CARGO_TARGET_DIR={{quote(target)}} \
     CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
     CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
-    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
-        wasm-pack --log-level error build --release --target web \
-            --out-dir {{quote(pkg)}} {{quote(crate)}}
+        {{command}}
 
-# Build the page of one text, the least that a web application downloads, and
-# compare its size and its parts with scripts/perf/one_text_page_budget.txt.
+# Compile the pages of the checks below at once. wasm-pack starts cargo in the
+# same way, so each check finds its page compiled and only packs it.
+web-pages-build: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scripts/ci/in_parallel.py --jobs 5 <<COMMANDS
+    just _compile-web-page apps/coroflow-demo/web
+    just _compile-web-page crates/cranpose-render/wgpu/tests/shared-device-web
+    just _compile-web-page crates/cranpose-services/tests/services-web
+    just _compile-web-page crates/cranpose/tests/effects-web
+    cd apps/isolated-demo && CARGO_TARGET_DIR={{quote(web_isolated_target)}} cargo build --lib --release --target wasm32-unknown-unknown --no-default-features --features web,renderer-wgpu
+    COMMANDS
+
+# Build the page of one text, the least that a web application downloads, with
+# its functions in the order that `just web` gives them, and compare its size
+# and its parts with scripts/perf/one_text_page_budget.txt.
 web-one-text-page: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-one-text.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
-    just _web-page crates/cranpose/tests/one-text-web "$stage/pkg"
+    just _web-page crates/cranpose/tests/one-text-web "$stage/pkg" {{quote(workspace_target)}}
+    scripts/web/order_functions.sh . "$stage"/pkg/*_bg.wasm
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
 # Build a page of the framework's effects without a shader of its own and check
@@ -1476,6 +1520,7 @@ web-backends: web
     just web-music-check "$run/site" "$run/music"
     just web-touch-scroll-check "$run/site" "$run/touch-scroll"
     just web-boot-check "$run/site" "$run/boot"
+    just web-pages-build
     just web-combined-check "$run/combined"
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"

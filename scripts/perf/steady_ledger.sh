@@ -91,6 +91,7 @@ readonly PERIOD_WARMUP_FRAMES=189
 # line for that layout.
 readonly LAYOUTS=(
     "wall-t20 steady_frames steady_frames::steady_frames --scenario=wall --tier=20"
+    "wall-t20-a11y steady_frames steady_frames::steady_frames --scenario=wall --tier=20 --semantics-every=60"
     "patchwork-t17 steady_frames steady_frames::steady_frames --scenario=patchwork --tier=17 --chat=inline"
     "gauntlet-t16 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=16"
     "gauntlet-t12 steady_frames steady_frames::steady_frames --scenario=gauntlet --tier=12"
@@ -146,11 +147,11 @@ readonly LAYOUTS=(
 )
 # The screens of the framebuffer_frame bench that get a row.
 readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
-# The layout whose start gets a row of its own, a layout node.
-readonly START_ROW=wall-t20
+# The layouts whose start gets a row of its own, a layout node.
+readonly START_ROWS="wall-t20 wall-t20-a11y"
 # The layouts whose counted frames an A/B also runs under callgrind, beside
-# the start of START_ROW and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
+# the starts of START_ROWS and the framebuffer rows.
+readonly INSTRUCTION_ROWS=" wall-t20-a11y gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
@@ -168,7 +169,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=14
+readonly FORMAT=15
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
@@ -320,7 +321,7 @@ jobs_of() {
         fi
         echo "$row" >> "$dir/runs/$run/order"
         # The longest jobs first, so that they do not end the run alone.
-        if [ "$row" = "$START_ROW" ]; then
+        if [[ " $START_ROWS " == *" $row "* ]]; then
             echo "$run $side heap $layout"
             [ -z "$instructions" ] || echo "$run $side instr-start $layout"
         fi
@@ -357,7 +358,7 @@ ledger() {
 }
 
 rows_of() {
-    ledger rows "$dir/runs/$1" "$COUNTED_FRAMES" "$START_ROW" "$tools/steady_ledger_groups.txt" "$SOURCE_ROOT"
+    ledger rows "$dir/runs/$1" "$COUNTED_FRAMES" "$START_ROWS" "$tools/steady_ledger_groups.txt" "$SOURCE_ROOT"
 }
 
 # Runs a command under the lock FILE, one at a time on the host. Takes the host
@@ -564,10 +565,10 @@ ab_tars() {
 # functions behind each change of the instructions from the base's run in the
 # third argument and the head's.
 print_ab() {
-    echo "steady ledger A/B: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); $START_ROW-start a layout node"
+    echo "steady ledger A/B: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); the starts of $START_ROWS a layout node"
     ledger diff "$tools/steady_ledger_budget.txt" "$tools/steady_ledger_groups.txt" "$1" "$2"
     [ -z "$rows" ] || echo "left out by --rows: $(all_rows | while read -r row; do wanted "$row" || echo "$row"; done | xargs)"
-    ledger functions "$3" "$dir/runs/head" "$COUNTED_FRAMES" "$START_ROW"
+    ledger functions "$3" "$dir/runs/head" "$COUNTED_FRAMES" "$START_ROWS"
 }
 
 # Builds the tree of TAR as SIDE, in BUILD_TREE itself, on a machine that builds
@@ -801,10 +802,10 @@ else
         for shift in $HEAP_SHIFTS; do
             # The callgrind runs, and the start row's count for its nodes.
             jobs_of "shift.$shift" main instructions |
-                awk -v start="$START_ROW" '$3 ~ /^(instr|instr-start|fb-instr|fb-instr-rgba)$/ ||
-                    ($3 == "count" && $4 == start)' |
+                awk -v starts=" $START_ROWS " '$3 ~ /^(instr|instr-start|fb-instr|fb-instr-rgba)$/ ||
+                    ($3 == "count" && index(starts, " " $4 " "))' |
                 STEADY_LEDGER_HEAP_SHIFT=$shift run_jobs
-            ledger instructions "$dir/runs/shift.$shift" "$COUNTED_FRAMES" "$START_ROW" > "$dir/rows-shift-$shift.txt"
+            ledger instructions "$dir/runs/shift.$shift" "$COUNTED_FRAMES" "$START_ROWS" > "$dir/rows-shift-$shift.txt"
             files+=("$dir/rows-shift-$shift.txt")
         done
         echo "# row             metric                    budget     spread   (heap shifts $HEAP_SHIFTS)"
@@ -814,7 +815,7 @@ else
         build_alone main
         jobs_of main.1 main | run_jobs
         rows_of main.1 > "$dir/rows.txt"
-        echo "steady ledger: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); $START_ROW-start a layout node"
+        echo "steady ledger: a steady frame ($COUNTED_FRAMES after $WARMUP_FRAMES, after $PERIOD_WARMUP_FRAMES on the radius rows); the starts of $START_ROWS a layout node"
         ledger compare "$dir/rows.txt" "$tools/steady_ledger_budget.txt" "$tools/steady_ledger_groups.txt" \
             "$PHASED_ROWS"
         ;;

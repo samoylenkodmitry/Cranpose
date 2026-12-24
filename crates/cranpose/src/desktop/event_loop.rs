@@ -5086,7 +5086,7 @@ fn try_run_boxed(mut settings: AppSettings, content: Box<dyn FnMut()>) -> Result
     let surface_wake = event_proxy.clone();
     super::host_surface::install(move || surface_wake.wake_up());
 
-    super::platform_services::register();
+    super::platform_services::register(&settings.capabilities);
 
     cranpose_services::enable_default_github_app_updater();
 

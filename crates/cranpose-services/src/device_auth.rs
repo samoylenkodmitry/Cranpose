@@ -103,7 +103,8 @@ pub trait DeviceAuthenticator: Send + Sync {
     fn authenticate(&self, request: DeviceAuthRequest, reason: &str);
 }
 
-static PLATFORM: ServiceRegistry<dyn DeviceAuthenticator> = ServiceRegistry::new();
+static PLATFORM: ServiceRegistry<dyn DeviceAuthenticator> =
+    ServiceRegistry::declared("Use::device_auth(\"...\")");
 
 static NEXT_REQUEST: ProcessIds = ProcessIds::starting_at(1);
 

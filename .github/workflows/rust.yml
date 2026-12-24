@@ -559,6 +559,10 @@ jobs:
           scripts/ci/rustup_locked.sh target add wasm32-unknown-unknown
           cargo install wasm-pack --version 0.15.0 --locked
 
+      - name: Compile the pages
+        if: steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true'
+        run: just web-pages-build
+
       - name: Check combined-bundle CPU fallback in a floating window
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-combined-check "$RUNNER_TEMP/combined-check"

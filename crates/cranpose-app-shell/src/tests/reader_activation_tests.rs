@@ -94,7 +94,7 @@ fn collect_unique_semantic_nodes(
     if node
         .description
         .as_ref()
-        .is_some_and(|label| label.starts_with("Lens ") && !node.actions.is_empty())
+        .is_some_and(|label| label.starts_with("Lens ") && node.clickable)
     {
         labels.push(node.node_id);
     }

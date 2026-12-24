@@ -487,7 +487,8 @@ impl GuardedIndex {
     }
 }
 
-#[derive(Clone, Copy, Debug, thiserror::Error, PartialEq)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, thiserror::Error, PartialEq)]
 pub enum IndexableLengthError {
     #[error("Type is not indexable, and has no length (validation error)")]
     TypeNotIndexable,

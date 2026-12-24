@@ -79,7 +79,8 @@ bitflags::bitflags! {
     }
 }
 
-#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Copy, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum Disalignment {
     #[error("The array stride {stride} is not a multiple of the required alignment {alignment}")]
@@ -104,7 +105,8 @@ pub enum Disalignment {
     NonHostShareable,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum TypeError {
     #[error("Capability {0:?} is required")]
@@ -165,7 +167,8 @@ pub enum TypeError {
     InvalidArraySize(Handle<crate::Type>),
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum WidthError {
     #[error("The {0:?} scalar width {1} is not supported")]
@@ -180,7 +183,8 @@ pub enum WidthError {
     Abstract,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum ImmediateError {
     #[error("The scalar type {0:?} is not supported in immediates")]

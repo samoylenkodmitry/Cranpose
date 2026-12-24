@@ -171,7 +171,8 @@ impl Clone for TypeResolution {
     }
 }
 
-#[derive(Clone, Debug, Error, PartialEq)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, Error, PartialEq)]
 pub enum ResolveError {
     #[error("Index {index} is out of bounds for expression {expr:?}")]
     OutOfBoundsIndex {

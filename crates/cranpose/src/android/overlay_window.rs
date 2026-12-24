@@ -9,12 +9,12 @@ use jni::{
 use ndk::native_window::NativeWindow;
 
 use super::{
-    jni::{clear_pending_android_jni_exception, with_android_activity_env},
+    jni::{CachedClass, clear_pending_android_jni_exception, with_android_activity_env},
     pending::Pending,
 };
 use crate::{android_host_window, app_launcher::AndroidOverlayWindowOptions};
 
-const OVERLAY_CLASS: &str = "dev/cranpose/android/CranposeOverlayWindow";
+static OVERLAY_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeOverlayWindow");
 const RESULT_OK: i32 = 0;
 const RESULT_ALREADY_VISIBLE: i32 = -4;
 const RESULT_NOT_VISIBLE: i32 = -6;
@@ -192,8 +192,8 @@ pub(crate) fn hide_android_overlay_window(app: &android_activity::AndroidApp) {
 pub(crate) fn find_android_overlay_class<'local>(
     env: &mut Env<'local>,
     activity: &JObject<'local>,
-) -> Result<JClass<'local>, String> {
-    super::jni::load_cranpose_java_class(env, activity, OVERLAY_CLASS)
+) -> Result<&'static JClass<'static>, String> {
+    OVERLAY_CLASS.resolve(env, activity)
 }
 
 fn overlay_options_to_physical_bounds(

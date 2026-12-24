@@ -543,6 +543,9 @@ the settings of Cranpose's measured apps as recommendations:
 | R8 (`isMinifyEnabled = true`) in the Android release build type | Benchmark app | Not set |
 | `opt-level = 3` for `cranpose-wgpu` and `cranpose-naga` in `[profile.dev]` | Desktop demo | Not set |
 
+Cargo skips `lto` for a library that is `cdylib` and `rlib` at once, as the
+library of this guide is. Its Android library then links without `lto`.
+
 `release-log-info` compiles the debug and trace log calls out of release
 builds. The logger that Cranpose installs on Android prints Info and above, so
 those calls never print there. The library of the Android benchmark got 150 KB
@@ -1567,7 +1570,7 @@ fn FocusedCamera() {
 }
 ```
 
-Declare camera access in the platform manifest, as described in **Platform services**.
+Declare `Use::camera("...")` in the build script, as described in **Platform services**.
 Use `LifecycleStartEffect` with `on_stop_or_dispose` for work allowed while the UI
 remains visible.
 
@@ -2934,7 +2937,10 @@ work. It draws nothing where Android renders with OpenGL ES. No other platform h
 ### Use the camera
 
 Android and iOS supply camera backends. macOS needs `cranpose/camera-desktop` and a signed app bundle.
-Declare the camera permission or usage description in the app package.
+Declare `Use::camera("...")` in the build script and hand the generated `CAPABILITIES` to the
+launcher, as [Cranpose Capabilities](../crates/cranpose-capabilities/README.md) describes. The
+declaration writes the permission or the usage description. An app on Android, iOS or macOS
+carries the camera backend only with it.
 Check `camera_supported()`. Handle errors from `start_camera()`.
 
 - `DisposableEffect` starts and stops the camera with the screen.
@@ -3053,6 +3059,9 @@ This pattern plays two pulses with a 40-millisecond pause.
 - **System bar icons over the app:** `SystemBarAppearance`, `SystemBarIcons`. A `LiquidTheme` with a fixed scheme asks for matching icons. `SystemBarAppearance` wins over it.
 - **Purchases:** `purchases`, `rememberStoreState`, `rememberPurchaseEvents`.
 
+The camera, the microphone, the location and similar services need a line in the build script.
+[Cranpose Capabilities](../crates/cranpose-capabilities/README.md) lists them. On Android, iOS,
+watchOS and macOS the first call of an undeclared service logs the missing line.
 Check [target support](capability_parity.md). Handle support results and operation errors.
 See the [services API](https://docs.rs/cranpose-services/latest/cranpose_services/) for signatures.
 
@@ -3976,42 +3985,6 @@ LiquidTextMenu(
     true,
     vec![TextMenuItem::new("Mark", move || marked.set(true))],
 );
-```
-
-#### TextSelectionMenu
-
-Connect the standard selection actions to the editor. The editor owns clipboard access and the selected range.
-
-```rust
-#[composable]
-fn EditorSelectionMenu(
-    anchor: MenuAnchor,
-    copy: impl Fn() + 'static,
-    cut: impl Fn() + 'static,
-    paste: impl Fn() + 'static,
-    select_all: impl Fn() + 'static,
-) {
-    TextSelectionMenu(anchor, true, true, true, copy, cut, paste, select_all);
-}
-```
-
-#### CaretActionMenu
-
-Expose paste, select-all, undo and redo for a collapsed selection.
-
-```rust
-#[composable]
-fn EditorCaretMenu(
-    anchor: MenuAnchor,
-    paste: impl Fn() + 'static,
-    select_all: impl Fn() + 'static,
-    undo: impl Fn() + 'static,
-    redo: impl Fn() + 'static,
-) {
-    CaretActionMenu(
-        anchor, true, true, true, true, paste, select_all, undo, redo,
-    );
-}
 ```
 
 ## Liquid components

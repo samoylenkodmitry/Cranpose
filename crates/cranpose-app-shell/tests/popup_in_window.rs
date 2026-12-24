@@ -15,7 +15,7 @@ use cranpose_render_common::{RenderScene, Renderer, graph_scene::Scene};
 use cranpose_ui::{
     Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Point, Rect,
     WindowRootDescriptor,
-    widgets::{Popup, PopupAnchored, PopupDismissable},
+    widgets::{Popup, PopupAnchored, PopupDismissable, popup::PopupDismissableWhen},
 };
 use cranpose_ui_graphics::Size;
 
@@ -173,6 +173,40 @@ fn a_tap_outside_a_dismissable_popup_in_a_window_dismisses_it() {
     surface.pointer_pressed_at_position(150.0, 80.0);
     surface.pointer_released_at_position(150.0, 80.0);
     assert!(dismissed.get(), "the window's scrim took the tap");
+}
+
+// A popup that leaves draws for some frames more. A tap beside it in these
+// frames belongs to the page.
+#[test]
+fn a_popup_that_is_not_dismissable_leaves_the_tap_beside_it_to_the_page() {
+    for dismissable in [true, false] {
+        let (mut shell, window) = shell_with_window(move |window| {
+            Box(
+                Modifier::empty().window_root(window),
+                BoxSpec::default(),
+                move || {
+                    PopupDismissableWhen(
+                        dismissable,
+                        Rect {
+                            x: 10.0,
+                            y: 10.0,
+                            width: 40.0,
+                            height: 20.0,
+                        },
+                        Point { x: 0.0, y: 24.0 },
+                        || {},
+                        || target(50.0, 20.0),
+                    );
+                },
+            );
+        });
+        assert_eq!(
+            hits(&mut shell, RootId::Window(window), 150.0, 80.0),
+            dismissable,
+            "the scrim takes the tap of a popup that is dismissable: {dismissable}"
+        );
+        assert!(hits(&mut shell, RootId::Window(window), 20.0, 40.0));
+    }
 }
 
 #[test]

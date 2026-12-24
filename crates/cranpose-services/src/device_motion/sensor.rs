@@ -49,7 +49,8 @@ pub trait DeviceMotionSensor: Send + Sync {
 /// Shared handle to a [`DeviceMotionSensor`].
 pub type DeviceMotionSensorRef = Arc<dyn DeviceMotionSensor>;
 
-static PLATFORM: ServiceRegistry<dyn DeviceMotionSensor> = ServiceRegistry::new();
+static PLATFORM: ServiceRegistry<dyn DeviceMotionSensor> =
+    ServiceRegistry::declared("Use::device_motion()");
 static LATEST: LatestSample = LatestSample::new();
 static CLOCK: AtomicU8 = AtomicU8::new(0);
 

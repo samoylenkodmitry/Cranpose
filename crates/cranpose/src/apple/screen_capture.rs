@@ -23,9 +23,14 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
 };
 
+use crate::capabilities::Backend;
+
+#[doc(hidden)]
+pub const SCREEN_CAPTURE: Backend = Backend::new(|_| register());
+
 // Registers the backend where the system has `SCScreenshotManager`, which
 // came with macOS 14.
-pub(crate) fn register() {
+fn register() {
     if AnyClass::get(c"SCScreenshotManager").is_some() {
         set_platform_screen_capture(Arc::new(MacScreenCapture {
             busy: Arc::new(AtomicBool::new(false)),

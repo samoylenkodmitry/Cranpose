@@ -17,7 +17,10 @@ use crate::{
         SelectableGeometry, SelectionGesture, SelectionRegistrar, TextSelection,
     },
     text::{AnnotatedString, SharedTextStyle, TextLayoutOptions},
-    widgets::{Box, BoxSpec, LiquidTextMenu, MenuAnchor, TextMenuItem},
+    widgets::{
+        Box, BoxSpec, LiquidTextMenu, MenuAnchor, TextMenuItem,
+        text_selection_menu::{ClickedTextMenu, MenuPlace},
+    },
 };
 
 /// The container the `Text` composed here selects in: set by
@@ -69,12 +72,12 @@ pub(crate) fn current_selection_registrar() -> Option<SelectionRegistrar> {
 #[composable]
 pub fn SelectionContainer(modifier: Modifier, content: impl FnMut() + 'static) {
     let selection = rememberMutableStateOf(|| None::<TextSelection>);
-    let menu_open = rememberMutableStateOf(|| false);
+    let menu = rememberMutableStateOf(|| None);
     let registrar = remember(move || SelectionRegistrar::new(selection)).with(Clone::clone);
     let frame_clock = with_current_composer(|composer| composer.runtime_handle()).frame_clock();
     let gesture = {
         let registrar = registrar.clone();
-        remember(move || Rc::new(SelectionGesture::new(registrar, frame_clock, menu_open)))
+        remember(move || Rc::new(SelectionGesture::new(registrar, frame_clock, menu)))
             .with(Rc::clone)
     };
     {
@@ -98,8 +101,8 @@ pub fn SelectionContainer(modifier: Modifier, content: impl FnMut() + 'static) {
             );
         },
     );
-    if menu_open.get() {
-        selection_menu(&registrar, &gesture);
+    if let Some(place) = menu.get() {
+        selection_menu(&registrar, &gesture, place);
     }
 }
 
@@ -125,6 +128,10 @@ async fn select_with_pointer(scope: PointerInputScope, gesture: Rc<SelectionGest
                     }
                     PointerEventKind::Up => gesture.on_up(),
                     PointerEventKind::Cancel => gesture.on_cancel(),
+                    PointerEventKind::ButtonDown(_) if event.is_secondary_click() => {
+                        gesture.on_secondary_click(&event);
+                        event.consume();
+                    }
                     _ => {}
                 }
             }
@@ -132,28 +139,55 @@ async fn select_with_pointer(scope: PointerInputScope, gesture: Rc<SelectionGest
         .await;
 }
 
-/// The Copy / Select all menu over a selection a finger made.
-fn selection_menu(registrar: &SelectionRegistrar, gesture: &Rc<SelectionGesture>) {
-    let Some(line) = registrar.first_highlight_in_window() else {
-        return;
-    };
-    let copy = Rc::clone(gesture);
-    let everything = registrar.clone();
-    let items = vec![
-        TextMenuItem::new(crate::UiString::Copy.resolve(), move || {
-            copy.copy();
-            copy.dismiss();
-        }),
-        TextMenuItem::new(crate::UiString::SelectAll.resolve(), move || {
-            everything.select_all();
-        }),
-    ];
-    let anchor = MenuAnchor {
-        center_x: line.x + line.width * 0.5,
-        line_top: line.y,
-        line_bottom: line.y + line.height,
-    };
-    LiquidTextMenu(anchor, true, items);
+// The menu of the container at `place`: Copy and Select all, each of them only
+// where it can act.
+fn selection_menu(
+    registrar: &SelectionRegistrar,
+    gesture: &Rc<SelectionGesture>,
+    place: MenuPlace,
+) {
+    let line = registrar.first_highlight_in_window();
+    let mut items = Vec::new();
+    if line.is_some() {
+        let copy = Rc::clone(gesture);
+        items.push(TextMenuItem::new(
+            crate::UiString::Copy.resolve(),
+            move || {
+                copy.copy();
+                match place {
+                    MenuPlace::Text => copy.dismiss(),
+                    MenuPlace::Click(_) => copy.close_menu(),
+                }
+            },
+        ));
+    }
+    if registrar.leaves_out() {
+        let (everything, gesture) = (registrar.clone(), Rc::clone(gesture));
+        items.push(TextMenuItem::new(
+            crate::UiString::SelectAll.resolve(),
+            move || {
+                everything.select_all();
+                if let MenuPlace::Click(_) = place {
+                    gesture.close_menu();
+                }
+            },
+        ));
+    }
+    match (place, line) {
+        (MenuPlace::Click(at), _) => {
+            let gesture = Rc::clone(gesture);
+            ClickedTextMenu(at, items, move || gesture.close_menu());
+        }
+        (MenuPlace::Text, Some(line)) => {
+            let anchor = MenuAnchor {
+                center_x: line.x + line.width * 0.5,
+                line_top: line.y,
+                line_bottom: line.y + line.height,
+            };
+            LiquidTextMenu(anchor, true, items);
+        }
+        (MenuPlace::Text, None) => {}
+    }
 }
 
 /// Leaves the `Text` inside `content` out of the enclosing

@@ -77,7 +77,7 @@ case "${1:-}" in
             -framework UIKit -framework WebKit -framework Metal -framework QuartzCore \
             -framework CoreGraphics -framework CoreText -framework Security -framework SystemConfiguration \
             -framework CoreMedia -framework VideoToolbox \
-            -lc++ -o "$app/CranposeNativeDemo"
+            -Xlinker -dead_strip -lc++ -o "$app/CranposeNativeDemo"
         cp "$demo/ios/Info.plist" "$app/Info.plist"
         codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
         echo "$app"

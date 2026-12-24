@@ -211,8 +211,7 @@ pub(crate) fn run(settings: AppSettings) -> ! {
     super::app_info::register();
     super::device_info::register();
     super::haptics::register();
-    #[cfg(feature = "device-motion")]
-    crate::apple::device_motion::register();
+    settings.capabilities.start(crate::capabilities::LAUNCH);
     crate::process_info::install();
     settings.start_process();
     with_keyboard(|keyboard| keyboard.install(settings));
