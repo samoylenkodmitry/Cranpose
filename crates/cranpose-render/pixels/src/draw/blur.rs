@@ -5,8 +5,11 @@
 
 use cranpose_ui_graphics::whole;
 
-use super::{ClipBounds, Target, clip_rect_to_window, row_runs::RoundedFill};
-use crate::scene::BackdropBlurDraw;
+use super::{ClipBounds, Target, clip_rect_to_window, fill_rows::FillRows};
+use crate::{
+    backdrop::{BackdropDraw, BackdropWork},
+    pixel::Pixel,
+};
 
 // Bounds scratch memory and frame time for extreme caller-supplied radii.
 pub(crate) const MAX_BLUR_RADIUS: u32 = 64;
@@ -31,15 +34,19 @@ pub(crate) fn blur_support(radius: f32) -> i32 {
 }
 
 // The clipped write bounds and expanded source read bounds for `draw` within
-// `window`. Both `blur_backdrop` and damage expansion share this geometry so
-// partial-damage redraws always cover every pixel the blur reads.
+// `window`; `None` when it blurs nothing there. Both `blur_backdrop` and
+// damage expansion share this geometry so partial-damage redraws always cover
+// every pixel the blur reads.
 pub(crate) fn blur_sample_bounds(
-    draw: &BackdropBlurDraw,
+    draw: &BackdropDraw,
     window: ClipBounds,
 ) -> Option<(ClipBounds, ClipBounds)> {
+    let BackdropWork::Blur { radius_x, radius_y } = draw.work else {
+        return None;
+    };
     let write = clip_rect_to_window(draw.rect, draw.clip, window)?;
-    let pad_x = blur_support(draw.radius_x);
-    let pad_y = blur_support(draw.radius_y);
+    let pad_x = blur_support(radius_x);
+    let pad_y = blur_support(radius_y);
     if pad_x == 0 && pad_y == 0 {
         return None;
     }
@@ -58,12 +65,15 @@ fn span(end: i32, start: i32) -> usize {
 
 #[cold]
 #[inline(never)]
-pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropBlurDraw) {
+pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropDraw) {
+    let BackdropWork::Blur { radius_x, radius_y } = draw.work else {
+        return;
+    };
     let Some((write, src)) = blur_sample_bounds(draw, target.window()) else {
         return;
     };
-    let rx_passes = blur_box_radii(draw.radius_x);
-    let ry_passes = blur_box_radii(draw.radius_y);
+    let rx_passes = blur_box_radii(radius_x);
+    let ry_passes = blur_box_radii(radius_y);
     let w = span(src.max_x, src.min_x);
     let h = span(src.max_y, src.min_y);
     let run_h = w > 1 && rx_passes.iter().any(|&r| r > 0);
@@ -99,20 +109,22 @@ pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropBlu
         }
     }
 
-    let rounded = draw
-        .radii
-        .as_ref()
-        .map(|radii| RoundedFill::new(draw.rect, radii));
-    for py in write.min_y..write.max_y {
-        let (start, end) = match &rounded {
-            Some(fill) => fill.run(py as f32 + 0.5, write.min_x, write.max_x),
-            None => (write.min_x, write.max_x),
+    let fill = FillRows::of_rounded(draw.rect, &draw.radii.unwrap_or_default(), write);
+    let bounds = fill.bounds;
+    for py in bounds.min_y..bounds.max_y {
+        let row = target.row(py, bounds.min_x, bounds.max_x);
+        let first = span(py, src.min_y) * w + span(bounds.min_x, src.min_x);
+        let blurred = &buf_a[first..first + row.len()];
+        let Some(cut) = fill.cut_row(py) else {
+            row.copy_from_slice(blurred);
+            continue;
         };
-        if start < end {
-            let row_offset = span(py, src.min_y) * w;
-            let from = row_offset + span(start, src.min_x);
-            let to = row_offset + span(end, src.min_x);
-            target.row(py, start, end).copy_from_slice(&buf_a[from..to]);
+        cut.paint_cuts(row, |x, pixel, share| {
+            *pixel = blurred[span(x, bounds.min_x)].mix(*pixel, share);
+        });
+        if cut.start < cut.end {
+            let whole = span(cut.start, bounds.min_x)..span(cut.end, bounds.min_x);
+            row[whole.clone()].copy_from_slice(&blurred[whole]);
         }
     }
 }

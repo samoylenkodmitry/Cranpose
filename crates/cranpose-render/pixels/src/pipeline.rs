@@ -21,6 +21,7 @@ use cranpose_ui_graphics::{
 };
 
 use crate::{
+    backdrop::BackdropWork,
     draw::TextRaster,
     scene::{ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
     style::{
@@ -340,6 +341,7 @@ mod draw_child;
 mod in_place;
 mod layer_shadow;
 mod layer_surface;
+mod round_clip;
 mod shape_shadow;
 mod space;
 
@@ -352,6 +354,7 @@ use draw_child::{render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
 use layer_shadow::{push_layer_shadow, push_shadow_passes};
 use layer_surface::{LayerPixels, push_layer_surface};
+use round_clip::{is_round_clip, push_round_corners};
 use space::push_seen_surfaces;
 
 // What the window's shadow light comes from: the root's size in device
@@ -732,6 +735,11 @@ fn push_layer_items(
         }
     }
 
+    let is_round = is_round_clip(graphics_layer);
+    let corners = (visual_clip, layer_snap_anchor);
+    if is_round {
+        push_round_corners(scene, layer, &mapping, corners, BackdropWork::KeepOutside);
+    }
     let primitive_context = PrimitiveRenderContext {
         layer_bounds: mapping.content_bounds,
         node_layer: &raster_content_layer,
@@ -801,6 +809,16 @@ fn push_layer_items(
                 in_space,
             },
             reuse,
+        );
+    }
+    if is_round {
+        flush_copies(reuse, scene);
+        push_round_corners(
+            scene,
+            layer,
+            &mapping,
+            corners,
+            BackdropWork::PutBackOutside,
         );
     }
     scene.forget_frame_if_culled(record, culled);

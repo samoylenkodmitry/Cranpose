@@ -20,9 +20,9 @@ use cranpose_ui_graphics::{
 use super::{MAX_BLUR_RADIUS, blur_backdrop};
 use crate::{
     Picture, PixelRect, PixelsRenderer, Rgb565Order,
+    backdrop::{BackdropDraw, BackdropWork},
     draw::{ClearBackground, Target, TextRaster, draw_raster_scene},
     pipeline::build_raster_scene,
-    scene::BackdropBlurDraw,
 };
 
 fn pixel(frame: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
@@ -368,7 +368,7 @@ fn huge_and_degenerate_blur_radii_clamp_safely() {
         };
         blur_backdrop(
             &mut target,
-            &BackdropBlurDraw {
+            &BackdropDraw {
                 rect: Rect {
                     x: 8.0,
                     y: 4.0,
@@ -378,8 +378,10 @@ fn huge_and_degenerate_blur_radii_clamp_safely() {
                 snap_anchor: None,
                 radii,
                 clip: None,
-                radius_x: radius,
-                radius_y: radius,
+                work: BackdropWork::Blur {
+                    radius_x: radius,
+                    radius_y: radius,
+                },
             },
         );
         frame

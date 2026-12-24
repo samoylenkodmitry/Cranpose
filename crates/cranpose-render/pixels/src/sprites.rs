@@ -29,10 +29,12 @@ use cranpose_ui_graphics::{
 };
 
 use crate::{
+    backdrop::{BackdropDraw, BackdropWork},
     draw::{
-        ClipBounds, RenderItem, ShapeCoverage, Target, TextRaster, clip_rect_to_window, draw_item,
-        place_shape, snap_delta_for_anchor,
+        ClipBounds, RenderItem, ShapeCoverage, Target, TextRaster, clear_outside,
+        clip_rect_to_window, draw_item, place_shape, snap_delta_for_anchor,
     },
+    rounded_box::RoundedBox,
     scene::{DrawShape, ImageDraw, RasterScene, TextDraw},
     shadow::{ShadowDraw, ShadowPart, ShadowShape},
 };
@@ -116,6 +118,40 @@ pub struct SpriteFrame {
     max_texture_bytes: Option<u64>,
     next_texture: u32,
     generation: u64,
+    corners: SpriteCorners,
+}
+
+// The round corners of layers, as the compositor meets them in the draw order.
+#[derive(Default)]
+struct SpriteCorners {
+    // Those around the item.
+    around: Vec<RoundedBox>,
+    // Among them, those that cut the item.
+    cutting: Vec<RoundedBox>,
+}
+
+impl SpriteCorners {
+    // Takes the corners that `draw` opens or closes.
+    fn pass(&mut self, draw: &BackdropDraw) {
+        match draw.work {
+            BackdropWork::Blur { .. } => {}
+            BackdropWork::KeepOutside => self.around.push(draw.shape()),
+            BackdropWork::PutBackOutside => {
+                self.around.pop();
+            }
+        }
+    }
+
+    // Finds those that cut `item`.
+    fn meet(&mut self, scene: &RasterScene, item: RenderItem) {
+        self.cutting.clear();
+        if !self.around.is_empty()
+            && let Some(bounds) = scene.item_bounds(item, ClipBounds::EVERYWHERE)
+        {
+            let cutting = |shape: &&RoundedBox| !shape.holds_pixels(bounds);
+            self.cutting.extend(self.around.iter().filter(cutting));
+        }
+    }
 }
 
 struct CachedTexture {
@@ -188,7 +224,14 @@ impl SpriteFrame {
             max_y: height as i32,
         };
         for &item in &scene.order {
-            if let RenderItem::Shape(index) = item
+            if let RenderItem::Backdrop(index) = item {
+                self.corners.pass(&scene.backdrops[index]);
+                continue;
+            }
+            self.corners.meet(scene, item);
+            // The geometry of a sprite holds no corners of the layers around it.
+            if self.corners.cutting.is_empty()
+                && let RenderItem::Shape(index) = item
                 && let Some(sprite) = shape_sprite(&scene.shapes[index], screen)
             {
                 self.sprites.extend_from_slice(&sprite);
@@ -244,7 +287,10 @@ impl SpriteFrame {
         let Some((canonical, offset, clip)) = Canonical::of(scene, item) else {
             return;
         };
-        let key = canonical.key();
+        for shape in &mut self.corners.cutting {
+            *shape = shape.translated(-offset.x, -offset.y);
+        }
+        let key = canonical.key(&self.corners.cutting);
         let generation = self.generation;
         let (id, placement) = match self.textures.get_mut(&key) {
             Some(texture) => {
@@ -252,9 +298,10 @@ impl SpriteFrame {
                 (texture.id, texture.placement)
             }
             None => {
-                let Some((placement, pixels)) = canonical.rasterize(diagnostics, text) else {
+                let Some((placement, mut pixels)) = canonical.rasterize(diagnostics, text) else {
                     return;
                 };
+                cut_texture(placement, &mut pixels, &self.corners.cutting);
                 self.next_texture = self.next_texture.wrapping_add(1).max(1);
                 let id = self.next_texture;
                 let width = placement.width as u32;
@@ -532,7 +579,7 @@ impl Canonical {
                     draw.clip.map(|clip| clip.translate(snap.x, snap.y)),
                 )
             }
-            RenderItem::BackdropBlur(_) => return None,
+            RenderItem::Backdrop(_) => return None,
         };
         if !(origin.x.is_finite() && origin.y.is_finite()) {
             return None;
@@ -544,13 +591,14 @@ impl Canonical {
             RenderItem::Image(index) => Self::Image(scene.images[index].translated(dx, dy)),
             RenderItem::Text(index) => Self::Text(scene.texts[index].translated(dx, dy)),
             RenderItem::Shadow(index) => Self::Shadow(scene.shadows[index].translated(dx, dy)),
-            RenderItem::BackdropBlur(_) => return None,
+            RenderItem::Backdrop(_) => return None,
         };
         Some((canonical, shift, clip))
     }
 
-    /// A hash of everything that decides the canonical item's pixels.
-    fn key(&self) -> u64 {
+    /// A hash of everything that decides the canonical item's pixels, which
+    /// the corners of `cutting` cut.
+    fn key(&self, cutting: &[RoundedBox]) -> u64 {
         let mut hasher = HashWriter(FxHasher::default());
         // A text's and a shadow's fields are hashed as numbers. A shape's and
         // an image's `Debug` forms name every field, positions included; an
@@ -572,6 +620,9 @@ impl Canonical {
                 draw.place,
                 draw.clip,
             )),
+        }
+        for shape in cutting {
+            hash_rounded_box(&mut hasher.0, shape);
         }
         hasher.0.finish()
     }
@@ -602,16 +653,7 @@ impl Canonical {
         let reach = scene.item_reach(item)?;
         // The clip that an image on a mesh keeps in its canonical place.
         let clip = scene.images.first().and_then(|draw| draw.clip);
-        let window = clip_rect_to_window(
-            reach,
-            clip,
-            ClipBounds {
-                min_x: i32::MIN / 4,
-                min_y: i32::MIN / 4,
-                max_x: i32::MAX / 4,
-                max_y: i32::MAX / 4,
-            },
-        )?;
+        let window = clip_rect_to_window(reach, clip, ClipBounds::EVERYWHERE)?;
         let width = (window.max_x - window.min_x) as u32;
         let height = (window.max_y - window.min_y) as u32;
         let mut pixels = vec![0u8; width as usize * height as usize * 4];
@@ -633,6 +675,23 @@ impl Canonical {
             },
             pixels,
         ))
+    }
+}
+
+// Clears what the corners of `cutting` leave out of the texture that sits at
+// `placement`, a rect of whole pixels.
+fn cut_texture(placement: Rect, pixels: &mut [u8], cutting: &[RoundedBox]) {
+    let (width, height) = (placement.width as u32, placement.height as u32);
+    let mut target = Target {
+        pixels: pixels.as_chunks_mut::<4>().0,
+        left: placement.x as i32,
+        top: placement.y as i32,
+        width,
+        height,
+        stride: width,
+    };
+    for shape in cutting {
+        clear_outside(&mut target, shape, [0; 4]);
     }
 }
 
@@ -730,17 +789,7 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
     ramp.hash(hasher);
     std::mem::discriminant(part).hash(hasher);
     if let ShadowPart::Outside(shape) | ShadowPart::LeftOf(shape) = part {
-        hash_rect(hasher, shape.rect);
-        let radii = &shape.radii;
-        hash_floats(
-            hasher,
-            &[
-                radii.top_left,
-                radii.top_right,
-                radii.bottom_right,
-                radii.bottom_left,
-            ],
-        );
+        hash_rounded_box(hasher, shape);
     }
     blend_mode.hash(hasher);
     hash_point(hasher, *snap_anchor);
@@ -767,6 +816,20 @@ fn hash_clip(hasher: &mut FxHasher, clip: Option<Rect>) {
         }
         None => hasher.write_u8(0),
     }
+}
+
+fn hash_rounded_box(hasher: &mut FxHasher, shape: &RoundedBox) {
+    hash_rect(hasher, shape.rect);
+    let radii = &shape.radii;
+    hash_floats(
+        hasher,
+        &[
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ],
+    );
 }
 
 fn hash_rect(hasher: &mut FxHasher, rect: Rect) {

@@ -9,6 +9,7 @@ use super::{
     text_raster_rect,
 };
 use crate::{
+    backdrop::BackdropWork,
     scene::{RasterScene, TextDraw},
     scene_item::ItemRef,
 };
@@ -29,7 +30,7 @@ impl RasterScene {
                 Some(draw.shape.bounds().translate(snap.x, snap.y))
             }
             RenderItem::Text(_) => None,
-            RenderItem::BackdropBlur(index) => Some(self.backdrop_blurs[index].rect),
+            RenderItem::Backdrop(index) => Some(self.backdrops[index].rect),
         }
     }
 
@@ -53,6 +54,33 @@ impl RasterScene {
         };
         clip_rect_to_window(rect, draw.clip, window) == Some(window)
             && radii.is_none_or(|radii| rounded_holds(rect, &radii, window))
+    }
+
+    // The place in the order of the last item that covers `window` and that no
+    // round corners cut there. Out of line: most scenes have no round clip.
+    #[inline(never)]
+    pub(super) fn last_cover_past_corners(
+        &self,
+        reach: &[Option<ClipBounds>],
+        window: ClipBounds,
+    ) -> Option<usize> {
+        // How many corners that cut the window lie around the item.
+        let mut around = 0_usize;
+        self.order.iter().zip(reach).rposition(|(&item, bounds)| {
+            if let RenderItem::Backdrop(index) = item {
+                let draw = &self.backdrops[index];
+                match draw.work {
+                    BackdropWork::Blur { .. } => {}
+                    _ if bounds.is_none() || draw.bounds(window).is_none() => {}
+                    BackdropWork::KeepOutside => around -= 1,
+                    BackdropWork::PutBackOutside => around += 1,
+                }
+                return false;
+            }
+            around == 0
+                && bounds.is_some_and(|bounds| bounds.holds(window))
+                && self.covers_window(item, window)
+        })
     }
 
     /// Puts into `reach` where each item of the order can draw in `window`,
@@ -91,7 +119,7 @@ impl ItemRef<'_> {
                 clip_rect_to_window(shape.bounds(), clip, window)
             }
             ItemRef::Text(draw) => text_bounds(draw, window),
-            ItemRef::BackdropBlur(draw) => clip_rect_to_window(draw.rect, draw.clip, window),
+            ItemRef::Backdrop(draw) => draw.bounds(window),
         }
     }
 }

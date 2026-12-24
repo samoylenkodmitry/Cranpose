@@ -242,7 +242,7 @@ impl PlacedRect {
 }
 
 // Whether a rounded rect covers every pixel of `window` whole.
-pub(super) fn rounded_holds(rect: Rect, radii: &CornerRadii, window: ClipBounds) -> bool {
+pub(crate) fn rounded_holds(rect: Rect, radii: &CornerRadii, window: ClipBounds) -> bool {
     let PlacedRect { straight, corners } = PlacedRect::new(rect, radii);
     let columns = [window.min_x, -window.max_x];
     let rows = [window.min_y, -window.max_y];
@@ -359,13 +359,16 @@ impl FillRows {
 
     // The run of a row that the fill covers whole.
     pub(super) fn run(&self, py: i32) -> (i32, i32) {
-        match &self.corners {
-            Some(corners) if !self.whole.contains(&py) => {
-                let row = corners.row(py);
-                (row.start, row.end)
-            }
-            _ => (self.bounds.min_x, self.bounds.max_x),
+        match self.cut_row(py) {
+            Some(row) => (row.start, row.end),
+            None => (self.bounds.min_x, self.bounds.max_x),
         }
+    }
+
+    // The row of the drawing at `py`, where a corner reaches it.
+    pub(super) fn cut_row(&self, py: i32) -> Option<FillRow<'_>> {
+        let corners = self.corners.as_ref()?;
+        (!self.whole.contains(&py)).then(|| corners.row(py))
     }
 
     // The rows above those that no corner reaches, and the rows below them.
