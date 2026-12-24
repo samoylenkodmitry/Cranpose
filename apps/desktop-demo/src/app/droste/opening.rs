@@ -25,7 +25,7 @@ const WRITING: (f32, f32) = (1.2, 3.6);
 // When the selection starts and ends its run, in seconds, and the letters it
 // takes.
 const SELECTING: (f32, f32) = (4.25, 4.8);
-const SELECTED: usize = "Type over me.".len();
+const SELECTED: &str = "Type over me.";
 
 #[derive(Clone)]
 pub(super) struct Opening {
@@ -108,7 +108,7 @@ impl Opening {
     // Selects this share of the words that a letter is to replace. A field
     // shows its selection while it has the keys.
     fn select(&self, share: f32) {
-        let end = (share * SELECTED as f32) as usize;
+        let end = share_of_letters(SELECTED, share);
         if end > 0 && end != self.words.selection().end {
             self.words.set_selection(TextRange::new(0, end));
             take_focus(&self.legend);
@@ -118,24 +118,28 @@ impl Opening {
     // Whether the legend waits with its first words selected, so that the keys
     // which move the wall are of no use to it.
     pub(super) fn is_awaiting_words(&self) -> bool {
-        self.words.selection() == TextRange::new(0, SELECTED)
+        self.words.selection() == TextRange::new(0, SELECTED.len())
             && self.words.with_text(|words| words == FIRST_WORDS)
     }
 
     // Shows this share of the legend's first words.
     fn write(&self, share: f32) {
-        let count = FIRST_WORDS.len();
-        let shown = FIRST_WORDS
-            .char_indices()
-            .map(|(at, letter)| at + letter.len_utf8())
-            .take_while(|end| *end as f32 <= share * count as f32)
-            .last()
-            .unwrap_or(0);
+        let shown = share_of_letters(FIRST_WORDS, share);
         if self.words.with_text(str::len) != shown {
             self.words
                 .set_text(FIRST_WORDS.get(..shown).unwrap_or(FIRST_WORDS));
         }
     }
+}
+
+// Where the letters of `words` end that make up this share of it.
+fn share_of_letters(words: &str, share: f32) -> usize {
+    words
+        .char_indices()
+        .map(|(at, letter)| at + letter.len_utf8())
+        .take_while(|end| *end as f32 <= share * words.len() as f32)
+        .last()
+        .unwrap_or(0)
 }
 
 fn share_of((from, to): (f32, f32), age: f32) -> f32 {
