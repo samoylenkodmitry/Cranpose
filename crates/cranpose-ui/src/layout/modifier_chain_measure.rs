@@ -12,8 +12,11 @@ use super::{
     apparent_size::{AnsweredSizes, Centered},
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     direct_chain::{DirectMeasure, HeldLinks},
+    frame_layout_arena::VecPools,
     layout_child_measurable::ChildMeasurableList,
-    layout_child_measure_state::{ChildPlacements, DeferredParentDataDrop},
+    layout_child_measure_state::{
+        ChildPass, ChildPlacements, DeferredParentDataDrop, ReboundChildren,
+    },
     live_layout_node::live_layout_node,
 };
 use crate::{
@@ -139,10 +142,11 @@ impl LayoutBuilderState {
         LayoutNodeMeasure {
             parts,
             chain,
-            pools,
-        }: LayoutNodeMeasure<'_>,
+            children,
+        }: LayoutNodeMeasure,
     ) -> Result<MeasuredNode, NodeError> {
-        match self.run_layout_node_measure(applier, (node_id, &parts), chain, constraints, pools)? {
+        let node = (node_id, &parts);
+        match self.run_layout_node_measure(applier, node, (chain, children), constraints)? {
             Some(measured) => Ok(measured),
             None => self.retry_invalidated_layout_node(node_id, constraints, parts),
         }
@@ -182,27 +186,28 @@ impl LayoutBuilderState {
         self: &Rc<Self>,
         applier: ApplierGuard<'_, MemoryApplier>,
         (node_id, parts): (NodeId, &Rc<LayoutParts>),
-        chain: ModifierChainInputs,
+        (chain, children): (ModifierChainInputs, ReboundChildren),
         constraints: Constraints,
-        mut pools: Option<super::VecPools<'_>>,
     ) -> Result<Option<MeasuredNode>, NodeError> {
-        let _child_errors = if let Some(pools) = pools.as_ref() {
-            let child_errors = self.child_error.enter();
+        if let ReboundChildren::First(bound) = children {
             let mut dropped_parent_data = DeferredParentDataDrop::default();
-            self.bind_layout_children(
+            self.bind_changed_children(
                 &applier,
                 (node_id, parts),
-                &pools.child_ids,
-                super::ChildPass::Measure,
+                bound,
+                ChildPass::Measure,
                 &mut dropped_parent_data,
             );
             drop(applier);
             dropped_parent_data.finish();
-            Some(child_errors)
         } else {
             drop(applier);
-            None
+        }
+        let mut pools = match children {
+            ReboundChildren::None => None,
+            _ => Some(VecPools::acquire(&self.frame_arena)),
         };
+        let _child_errors = pools.is_some().then(|| self.child_error.enter());
 
         let start_revision = pools.is_some().then(|| parts.cache().revision());
         let mut empty_buffers = None;
@@ -292,7 +297,7 @@ impl LayoutBuilderState {
             prev_geometry,
             inner_size,
         );
-        for child in runtime_state.child_states().iter() {
+        for child in runtime_state.child_states() {
             child.record().set_measured_this_pass(false);
         }
         if runtime_state.take_moved_coordinators() {
@@ -318,7 +323,7 @@ impl LayoutBuilderState {
         let _reading = self.context.measure_reads.reading(node_id);
         let scope = crate::density::DensityMeasureScope::new(chain.density);
         let child_states = runtime_state.child_states();
-        let child_list = ChildMeasurableList::new(&child_states, self);
+        let child_list = ChildMeasurableList::new(child_states, self);
         let children = child_list.measurables(&chain);
 
         if !chain.uses_chain {

@@ -4,13 +4,11 @@ use cranpose_core::NodeId;
 use cranpose_ui_layout::Placement;
 
 use super::alignment_line_reads::OpenChains;
-use crate::widgets::nodes::PackedChildId;
 
 // The scratch lists of one measure, taken from the arena and given back
 // together: one pop and one push a measure instead of one for each list.
 #[derive(Default)]
 struct MeasureLists {
-    child_ids: Vec<PackedChildId>,
     placements: Vec<Placement>,
     placement_indices: Vec<usize>,
 }
@@ -42,7 +40,6 @@ impl FrameLayoutArena {
 
 pub(super) struct VecPools<'a> {
     arena: &'a RefCell<FrameLayoutArena>,
-    pub(super) child_ids: Vec<PackedChildId>,
     pub(super) placements: Vec<Placement>,
     pub(super) placement_indices: Vec<usize>,
 }
@@ -50,13 +47,11 @@ pub(super) struct VecPools<'a> {
 impl<'a> VecPools<'a> {
     pub(super) fn acquire(arena: &'a RefCell<FrameLayoutArena>) -> Self {
         let MeasureLists {
-            child_ids,
             placements,
             placement_indices,
         } = arena.borrow_mut().lists.pop().unwrap_or_default();
         Self {
             arena,
-            child_ids,
             placements,
             placement_indices,
         }
@@ -66,11 +61,9 @@ impl<'a> VecPools<'a> {
 impl Drop for VecPools<'_> {
     fn drop(&mut self) {
         let mut lists = MeasureLists {
-            child_ids: std::mem::take(&mut self.child_ids),
             placements: std::mem::take(&mut self.placements),
             placement_indices: std::mem::take(&mut self.placement_indices),
         };
-        lists.child_ids.clear();
         lists.placements.clear();
         lists.placement_indices.clear();
         self.arena.borrow_mut().lists.push(lists);

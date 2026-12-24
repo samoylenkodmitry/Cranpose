@@ -85,11 +85,10 @@ impl LayoutParts {
         parts: &Rc<Self>,
         policy: StoredMeasurePolicy,
     ) -> Result<(), StoredMeasurePolicy> {
-        let mut runtime_state = parts.runtime_state.borrow_mut();
-        if Rc::weak_count(parts) != runtime_state.own_parts_handles() {
+        if Rc::weak_count(parts) != 0 {
             return Err(policy);
         }
-        runtime_state.refill(policy)?;
+        parts.runtime_state.borrow_mut().refill(policy);
         parts.cache.start_over();
         parts.layout_state.start_over();
         Ok(())
