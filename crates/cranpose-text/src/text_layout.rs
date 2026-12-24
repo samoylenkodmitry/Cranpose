@@ -73,18 +73,8 @@ fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-pub(crate) struct FillReach {
-    pub(crate) ink: InkReach,
-    pub(crate) synthesized: SynthesizedStyle,
-    pub(crate) past: PendingInkPast,
-}
-
-// How far the glyphs of `body`, in the places its lines now take, reach, as
-// `TextLayout::glyph_reach` gives it; `reach` tells whether a glyph may put
-// ink past its advance or its typeface's lines, and `past` carries a band
-// already computed by `push_line` when it answers without rescanning runs.
 #[inline]
-fn glyph_reach_with(body: &LayoutBody, reach: InkReach, past: PendingInkPast) -> Rect {
+pub(crate) fn glyph_reach_with(body: &LayoutBody, reach: InkReach, past: PendingInkPast) -> Rect {
     let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
@@ -110,7 +100,7 @@ fn glyph_reach_with(body: &LayoutBody, reach: InkReach, past: PendingInkPast) ->
 }
 
 #[inline]
-fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
+pub(crate) fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
     glyph_reach_with(body, reach, PendingInkPast::Scan)
 }
 
@@ -467,21 +457,20 @@ impl TextLayout {
     pub(crate) fn refill(
         &mut self,
         widths: (f32, f32),
-        fill: impl FnOnce(&mut LayoutBody) -> (f32, FillReach),
+        fill: impl FnOnce(&mut LayoutBody) -> (f32, (InkReach, SynthesizedStyle)),
     ) {
         if Arc::get_mut(&mut self.body).is_none() {
             self.body = Arc::default();
         }
         let body = Arc::make_mut(&mut self.body);
-        let reach;
-        (self.wrap, reach) = fill(body);
-        body.set_ink_reach(reach.ink);
-        body.set_synthesized(reach.synthesized);
-        self.synthesizes = reach.synthesized != SynthesizedStyle::default();
+        let (ink_reach, synthesized);
+        (self.wrap, (ink_reach, synthesized)) = fill(body);
+        body.set_ink_reach(ink_reach);
+        body.set_synthesized(synthesized);
+        self.synthesizes = synthesized != SynthesizedStyle::default();
         self.has_glyphs = body.glyphs.len() > 0;
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
-        body.glyph_reach = glyph_reach_with(body, reach.ink, reach.past);
         self.id = next_id();
     }
 

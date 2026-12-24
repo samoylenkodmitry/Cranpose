@@ -182,10 +182,29 @@ pub(crate) enum PendingInkPast {
     },
 }
 
+#[cold]
+#[inline(never)]
+pub(crate) fn short_line_reach(
+    pieces: &[Piece],
+    faces: &[Typeface],
+    (baseline, top, bottom): (f32, f32, f32),
+    extent: FontExtent,
+    single_line_height: Option<f32>,
+) -> (InkReach, PendingInkPast) {
+    if let Some(body_height) = single_line_height {
+        return single_line_band_past(pieces, faces, baseline, body_height);
+    }
+    let band = || line_band(pieces, faces);
+    (
+        InkReach::of_line(baseline - top, bottom - top, (extent, band)),
+        PendingInkPast::Scan,
+    )
+}
+
 // How the ink of a single line's pieces reaches past `0.0..body_height`
 // when no glyph leaves its typeface's ASCII band and no glyph is moved off
 // its pen: matches `PastInk::add_run` without rebuilding runs or `GlyphRun`s.
-pub(crate) fn single_line_band_past(
+fn single_line_band_past(
     pieces: &[Piece],
     faces: &[Typeface],
     baseline: f32,
