@@ -5,7 +5,8 @@ use crate::draw::ClipBounds;
 
 const MAX_AREAS: usize = 8;
 
-// A list of so many areas is joined at once, before the frame adds more.
+// The most areas that the list holds. Each further one joins another at once,
+// so a frame of many small changes costs no more than their number times this.
 const FULL: usize = 96;
 
 fn union(a: ClipBounds, b: ClipBounds) -> ClipBounds {
@@ -36,13 +37,33 @@ pub(crate) fn add_area(areas: &mut Vec<ClipBounds>, mut area: ClipBounds) {
         area = union(areas.swap_remove(index), area);
     }
     areas.push(area);
-    if areas.len() >= FULL {
-        join_cheapest(areas);
+    if areas.len() > FULL {
+        join_last(areas);
+    }
+}
+
+// Joins the last area with the one whose join takes in the fewest still
+// pixels.
+#[cold]
+#[inline(never)]
+fn join_last(areas: &mut Vec<ClipBounds>) {
+    let Some(last) = areas.pop() else {
+        return;
+    };
+    let partner = (0..areas.len()).min_by_key(|&index| still_pixels(areas[index], last));
+    if let Some(partner) = partner {
+        let joined = union(areas.swap_remove(partner), last);
+        add_area(areas, joined);
     }
 }
 
 fn pixels(area: ClipBounds) -> i64 {
     i64::from(area.max_x - area.min_x) * i64::from(area.max_y - area.min_y)
+}
+
+// The pixels of the join of `a` and `b` that neither covers.
+fn still_pixels(a: ClipBounds, b: ClipBounds) -> i64 {
+    pixels(union(a, b)) - pixels(a) - pixels(b)
 }
 
 // Joins `areas` while they are too many to draw one by one, each time the
@@ -79,8 +100,7 @@ impl Pairs {
     // Takes the area at `second` for a partner of the one at `first` where it
     // is a better one.
     fn offer(&mut self, areas: &[ClipBounds], first: usize, second: usize) {
-        let (a, b) = (areas[first], areas[second]);
-        let still = pixels(union(a, b)) - pixels(a) - pixels(b);
+        let still = still_pixels(areas[first], areas[second]);
         let better = match self.partners[first] {
             Partner::At(slot) => (still, second) < (self.still[first], usize::from(slot)),
             Partner::Lost | Partner::Moved => true,
