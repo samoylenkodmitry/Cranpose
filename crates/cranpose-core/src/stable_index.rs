@@ -599,7 +599,18 @@ impl StableIndex {
         self.low.capacity() + self.far.capacity()
     }
 
+    #[inline]
     fn update(&mut self, id: NodeId, change: impl FnOnce(&mut Entry)) {
+        let mut change = Some(change);
+        self.update_entry(id, &mut |entry| {
+            if let Some(change) = change.take() {
+                change(entry);
+            }
+        });
+    }
+
+    #[inline(never)]
+    fn update_entry(&mut self, id: NodeId, change: &mut dyn FnMut(&mut Entry)) {
         if let Some(rel) = id.0.checked_sub(self.low_base) {
             if rel < self.low.len() {
                 self.update_low_entry(rel, change);
@@ -628,7 +639,7 @@ impl StableIndex {
         self.live = self.live + usize::from(has_live) - usize::from(had_live);
     }
 
-    fn update_low_entry(&mut self, index: usize, change: impl FnOnce(&mut Entry)) {
+    fn update_low_entry(&mut self, index: usize, change: &mut dyn FnMut(&mut Entry)) {
         let entry = &mut self.low[index];
         let held_before = usize::from(!entry.is_vacant());
         let had_live = entry.slot.is_live();

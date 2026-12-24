@@ -201,14 +201,34 @@ fn read_collected_with_applier<R>(
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>, &MemoryApplier) -> R,
 ) -> Option<R> {
+    let mut read = Some(read);
+    let mut out = None;
+    read_collected_with_applier_erased(applier, node_id, &mut |data, applier| {
+        if let Some(read) = read.take() {
+            out = Some(read(data, applier));
+        }
+    });
+    out
+}
+
+#[cold]
+#[inline(never)]
+fn read_collected_with_applier_erased(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    read: &mut dyn FnMut(SnapshotNodeData<'_>, &MemoryApplier),
+) {
     if let Some(node) = applier.typed_mut::<LayoutNode>(node_id) {
         node.update_modifier_slices();
-    } else {
-        let node = applier.typed_mut::<SubcomposeLayoutNode>(node_id)?;
+    } else if let Some(node) = applier.typed_mut::<SubcomposeLayoutNode>(node_id) {
         node.update_modifier_slices();
+    } else {
+        return;
     }
-    let node = ReadNode::in_applier(applier, node_id)?;
-    erased_node_data(node, &*applier, read)
+    let Some(node) = ReadNode::in_applier(applier, node_id) else {
+        return;
+    };
+    let _: Option<()> = node_data(node, &*applier, |data, applier| read(data, applier));
 }
 
 pub(super) fn read_node_data<R>(
@@ -280,12 +300,33 @@ fn read_fresh_subcompose_node_data<R>(
     node_id: NodeId,
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
-    let node = applier.typed_mut::<SubcomposeLayoutNode>(node_id)?;
+    let mut read = Some(read);
+    let mut out = None;
+    read_fresh_subcompose_node_data_erased(applier, node_id, &mut |data| {
+        if let Some(read) = read.take() {
+            out = Some(read(data));
+        }
+    });
+    out
+}
+
+#[cold]
+#[inline(never)]
+fn read_fresh_subcompose_node_data_erased(
+    applier: &mut MemoryApplier,
+    node_id: NodeId,
+    read: &mut dyn FnMut(SnapshotNodeData<'_>),
+) {
+    let Some(node) = applier.typed_mut::<SubcomposeLayoutNode>(node_id) else {
+        return;
+    };
     if node.modifier_slices_stale() {
         node.update_modifier_slices();
     }
-    let node = applier.typed_ref::<SubcomposeLayoutNode>(node_id)?;
-    erased_node_data(ReadNode::Subcompose(node), &*applier, |data, _| read(data))
+    let Some(node) = applier.typed_ref::<SubcomposeLayoutNode>(node_id) else {
+        return;
+    };
+    let _: Option<()> = node_data(ReadNode::Subcompose(node), &*applier, |data, _| read(data));
 }
 
 // A node the scene builder reads, by its kind.

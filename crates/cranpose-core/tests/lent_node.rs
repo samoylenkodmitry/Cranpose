@@ -3,7 +3,9 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 
-use cranpose_core::{Applier, MemoryApplier, Node, NodeError, NodeId};
+use cranpose_core::{
+    Applier, Composition, Key, MemoryApplier, Node, NodeError, NodeId, with_current_composer,
+};
 
 struct Labeled(u32);
 
@@ -83,4 +85,105 @@ fn an_id_that_names_no_live_node_lends_nothing() {
 
     assert!(applier.lend(removed).is_none());
     assert!(applier.lend(NodeId(2_000_000_001)).is_none());
+}
+
+#[test]
+fn typed_slab_lending_survives_small_chunk_growth_and_compaction() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let emit_count = |composition: &mut Composition<MemoryApplier>, count: usize| -> Vec<NodeId> {
+        let ids = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let out = std::rc::Rc::clone(&ids);
+        composition
+            .render(Key(1), move || {
+                let emitted = with_current_composer(|composer| {
+                    let mut list = Vec::with_capacity(count);
+                    for index in 0..count {
+                        let id = composer.with_group(Key(100 + index as u64), || {
+                            composer.emit_recyclable_node(
+                                || Labeled(0),
+                                |node, _| {
+                                    node.0 = u32::try_from(100 + index).expect("index fits u32");
+                                },
+                            )
+                        });
+                        list.push(id);
+                    }
+                    list
+                });
+                *out.borrow_mut() = emitted;
+            })
+            .expect("compose recyclable slab nodes");
+        ids.take()
+    };
+
+    let small = emit_count(&mut composition, 4);
+    {
+        let mut applier = composition.applier_mut();
+        let updated = applier.with_lent_typed::<Labeled, _>(small[0], |node, rest| {
+            assert_eq!(node.0, 100);
+            assert!(rest.typed_ref::<Labeled>(small[0]).is_none());
+            assert_eq!(rest.typed_ref::<Labeled>(small[3]).map(|n| n.0), Some(103));
+            node.0 = 42;
+            true
+        });
+        assert_eq!(updated, Some(true));
+        assert_eq!(
+            applier.typed_ref::<Labeled>(small[0]).map(|n| n.0),
+            Some(42)
+        );
+    }
+
+    // Grow across 8 -> 32 -> 128 -> 256 (and 8 -> 32 -> 64 on 32-bit) into multiple chunks.
+    let large = emit_count(&mut composition, 270);
+    {
+        let mut applier = composition.applier_mut();
+        assert_eq!(
+            applier.typed_ref::<Labeled>(large[0]).map(|n| n.0),
+            Some(42)
+        );
+        for (index, id) in large.iter().copied().enumerate().skip(1) {
+            assert_eq!(
+                applier.typed_ref::<Labeled>(id).map(|n| n.0),
+                Some(u32::try_from(100 + index).expect("index fits u32"))
+            );
+        }
+        let lent_tail = applier.with_lent_typed::<Labeled, _>(large[265], |node, rest| {
+            assert_eq!(node.0, 365);
+            assert_eq!(rest.typed_ref::<Labeled>(large[10]).map(|n| n.0), Some(110));
+            node.0 = 999;
+            true
+        });
+        assert_eq!(lent_tail, Some(true));
+        assert_eq!(
+            applier.typed_ref::<Labeled>(large[265]).map(|n| n.0),
+            Some(999)
+        );
+    }
+
+    // Shrink back to 10 nodes and compact back into a small first chunk.
+    let shrunk = emit_count(&mut composition, 10);
+    {
+        let mut applier = composition.applier_mut();
+        applier.clear_recycled_nodes();
+        applier.compact();
+        assert_eq!(
+            applier.typed_ref::<Labeled>(shrunk[0]).map(|n| n.0),
+            Some(42)
+        );
+        for (index, id) in shrunk.iter().copied().enumerate().skip(1) {
+            assert_eq!(
+                applier.typed_ref::<Labeled>(id).map(|n| n.0),
+                Some(u32::try_from(100 + index).expect("index fits u32"))
+            );
+        }
+        let lent_after_compact = applier.with_lent_typed::<Labeled, _>(shrunk[5], |node, _| {
+            node.0 = 555;
+            true
+        });
+        assert_eq!(lent_after_compact, Some(true));
+        assert_eq!(
+            applier.typed_ref::<Labeled>(shrunk[5]).map(|n| n.0),
+            Some(555)
+        );
+    }
 }

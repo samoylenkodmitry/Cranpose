@@ -306,6 +306,17 @@ impl Composer {
             let mut applier = self.borrow_applier();
             insert_node(&mut *applier, made_parent)
         };
+        let id = self.finish_emit_new_node(source, emitted, std::any::type_name::<N>());
+        (id, result)
+    }
+
+    #[inline(never)]
+    fn finish_emit_new_node(
+        &self,
+        source: crate::Key,
+        emitted: EmittedNode,
+        type_name: &'static str,
+    ) -> NodeId {
         let (id, generation) = (emitted.id, emitted.generation);
         let parent_id = if let Some(parent) = emitted.mounted_under {
             let mut parent_stack = self.parent_stack();
@@ -325,14 +336,14 @@ impl Composer {
                 self.planned_node_parent(id)
             }
         } else {
-            if trace_enabled {
+            if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
                 let (scope_id, scope_label) = self.trace_scope();
                 log::trace!(
                     target: "cranpose::compose::emit",
                     "creating node #{} (gen={}) as {} [scope_id={} scope_label={:?}]",
                     id,
                     generation,
-                    std::any::type_name::<N>(),
+                    type_name,
                     scope_id,
                     scope_label,
                 );
@@ -374,7 +385,7 @@ impl Composer {
                 );
             }
         }
-        (id, result)
+        id
     }
 
     // Mounts node `id`, which the pass just made, under the frame it is made
