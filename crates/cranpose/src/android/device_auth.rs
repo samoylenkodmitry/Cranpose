@@ -21,10 +21,10 @@ use jni::{
 
 use super::{
     device_auth_wire::{CONFIRM_CREDENTIAL_REQUEST, availability, confirmed, outcome},
-    jni::call_cranpose_class,
+    jni::{CachedClass, call_cranpose_class},
 };
 
-const DEVICE_AUTH_CLASS: &str = "dev/cranpose/android/CranposeDeviceAuth";
+static DEVICE_AUTH_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeDeviceAuth");
 
 // The request whose prompt is open, which the confirm-credential screen's
 // activity result does not name.
@@ -40,7 +40,7 @@ struct AndroidDeviceAuth {
 
 impl DeviceAuthenticator for AndroidDeviceAuth {
     fn availability(&self) -> DeviceAuthAvailability {
-        let code = call_cranpose_class(&self.app, DEVICE_AUTH_CLASS, |env, activity, class| {
+        let code = call_cranpose_class(&self.app, &DEVICE_AUTH_CLASS, |env, activity, class| {
             env.call_static_method(
                 class,
                 jni_str!("cranposeDeviceAuthAvailability"),
@@ -60,7 +60,7 @@ impl DeviceAuthenticator for AndroidDeviceAuth {
 
     fn authenticate(&self, request: DeviceAuthRequest, reason: &str) {
         *OPEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(request);
-        let shown = call_cranpose_class(&self.app, DEVICE_AUTH_CLASS, |env, activity, class| {
+        let shown = call_cranpose_class(&self.app, &DEVICE_AUTH_CLASS, |env, activity, class| {
             let reason = env.new_string(reason)?;
             let reason: &JObject = reason.as_ref();
             env.call_static_method(

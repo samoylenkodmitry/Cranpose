@@ -15,12 +15,13 @@ use jni::{
     objects::{JClass, JValue},
 };
 
-use super::jni::AndroidContext;
+use super::jni::{AndroidContext, CachedClass};
 
-const STANDBY_CLASS: &str = "dev/cranpose/android/CranposeMicrophoneStandby";
+static STANDBY_CLASS: CachedClass =
+    CachedClass::new("dev/cranpose/android/CranposeMicrophoneStandby");
 
 pub(crate) fn register(context: &'static AndroidContext) {
-    if context.call_class(STANDBY_CLASS, |_, _, _| Ok(())).is_ok() {
+    if context.call_class(&STANDBY_CLASS, |_, _, _| Ok(())).is_ok() {
         set_platform_microphone_standby(Some(Arc::new(AndroidMicrophoneStandby { context })));
     }
 }
@@ -38,7 +39,7 @@ impl MicrophoneStandby for AndroidMicrophoneStandby {
         };
         let result = self
             .context
-            .call_class(STANDBY_CLASS, |env, context, class| {
+            .call_class(&STANDBY_CLASS, |env, context, class| {
                 env.call_static_method(
                     class,
                     name,
@@ -55,7 +56,7 @@ impl MicrophoneStandby for AndroidMicrophoneStandby {
     fn set_notice(&self, notice: &StandbyNotice) {
         let result = self
             .context
-            .call_class(STANDBY_CLASS, |env, context, class| {
+            .call_class(&STANDBY_CLASS, |env, context, class| {
                 let text = env.new_string(&notice.text)?;
                 let stop = env.new_string(&notice.stop)?;
                 env.call_static_method(

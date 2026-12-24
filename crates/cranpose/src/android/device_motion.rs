@@ -29,10 +29,10 @@ use super::{
     },
 };
 
-const DEVICE_MOTION_CLASS: &str = "dev/cranpose/android/CranposeDeviceMotion";
-static DEVICE_MOTION_CACHED_CLASS: CachedClass = CachedClass::new(DEVICE_MOTION_CLASS);
+static DEVICE_MOTION_CLASS: CachedClass =
+    CachedClass::new("dev/cranpose/android/CranposeDeviceMotion");
 static DISPLAY_ROTATION: CachedStaticMethod = CachedStaticMethod::new(
-    &DEVICE_MOTION_CACHED_CLASS,
+    &DEVICE_MOTION_CLASS,
     jni_str!("cranposeDeviceMotionDisplayRotation"),
     jni_sig!("(Landroid/app/Activity;)I"),
 );
@@ -40,7 +40,7 @@ static DISPLAY_ROTATION: CachedStaticMethod = CachedStaticMethod::new(
 pub(crate) fn register(app: android_activity::AndroidApp) {
     // Asked once: the answer does not change while the process runs, and the
     // service asks `available` on every read of the clock.
-    let available = call_cranpose_class(&app, DEVICE_MOTION_CLASS, |env, activity, class| {
+    let available = call_cranpose_class(&app, &DEVICE_MOTION_CLASS, |env, activity, class| {
         env.call_static_method(
             class,
             jni_str!("cranposeDeviceMotionAvailable"),
@@ -96,7 +96,7 @@ impl DeviceMotionSensor for AndroidDeviceMotion {
 
     fn start(&self, config: MotionConfig) -> Result<(), DeviceMotionError> {
         let started =
-            call_cranpose_class(&self.app, DEVICE_MOTION_CLASS, |env, activity, class| {
+            call_cranpose_class(&self.app, &DEVICE_MOTION_CLASS, |env, activity, class| {
                 env.call_static_method(
                     class,
                     jni_str!("cranposeDeviceMotionStart"),
@@ -120,7 +120,7 @@ impl DeviceMotionSensor for AndroidDeviceMotion {
     fn stop(&self) {
         let _ = call_cranpose_activity_method(
             &self.app,
-            DEVICE_MOTION_CLASS,
+            &DEVICE_MOTION_CLASS,
             jni_str!("cranposeDeviceMotionStop"),
         );
     }

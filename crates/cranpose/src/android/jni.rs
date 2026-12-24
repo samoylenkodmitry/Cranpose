@@ -1,6 +1,6 @@
 #![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
 
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock};
 
 use jni::{
     Env, EnvUnowned, JavaVM, Outcome,
@@ -38,30 +38,18 @@ where
     .map_err(|error| format!("failed to access Android JNI environment: {error}"))?
 }
 
-/// Runs `run` with the activity and the Cranpose Java class `class_name`,
-/// clearing any Java exception it leaves.
+/// Runs `run` with the activity and a Cranpose Java class, clearing any Java
+/// exception it leaves.
 pub(crate) fn call_cranpose_class<T>(
     app: &android_activity::AndroidApp,
-    class_name: &str,
+    class: &'static CachedClass,
     run: impl for<'local> FnOnce(
         &mut Env<'local>,
         &JObject<'local>,
-        JClass<'local>,
+        &'static JClass<'static>,
     ) -> jni::errors::Result<T>,
 ) -> Result<T, String> {
-    with_android_activity_env(app, |env, activity| {
-        run_cranpose_class(env, &activity, class_name, run)
-    })
-}
-
-fn run_cranpose_class<'local, T>(
-    env: &mut Env<'local>,
-    owner: &JObject<'local>,
-    class_name: &str,
-    run: impl FnOnce(&mut Env<'local>, &JObject<'local>, JClass<'local>) -> jni::errors::Result<T>,
-) -> Result<T, String> {
-    let class = load_cranpose_java_class(env, owner, class_name)?;
-    run(env, owner, class).map_err(|error| map_jni_error(env, error))
+    with_android_activity_env(app, |env, activity| class.run(env, &activity, run))
 }
 
 struct CachedClassLoader {
@@ -70,14 +58,12 @@ struct CachedClassLoader {
 }
 
 static CLASS_LOADER: OnceLock<CachedClassLoader> = OnceLock::new();
-static CLASS_CACHE: RwLock<Vec<(Box<str>, Global<JClass<'static>>)>> = RwLock::new(Vec::new());
 
 const LOAD_CLASS_SIGNATURE: MethodSignature<'static, 'static> =
     jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;");
 
-// Process-wide cache for one Cranpose Android helper class loaded through
-// `load_cranpose_java_class`. Pinning the global reference keeps the class
-// loaded so `JStaticMethodID` values tied to it stay valid.
+// One Java class of the framework, loaded at its first use. The global
+// reference keeps the class loaded, so a `JStaticMethodID` of it stays valid.
 pub(crate) struct CachedClass {
     name: &'static str,
     global: OnceLock<Global<JClass<'static>>>,
@@ -91,19 +77,36 @@ impl CachedClass {
         }
     }
 
-    fn resolve<'a, 'local>(
-        &'a self,
-        env: &mut Env<'local>,
-        owner: &JObject<'local>,
-    ) -> Result<&'a JClass<'static>, String> {
+    /// The class, through the class loader of `owner`: `FindClass` on a
+    /// thread that Java did not start sees the classes of the system alone.
+    pub(crate) fn resolve(
+        &self,
+        env: &mut Env<'_>,
+        owner: &JObject<'_>,
+    ) -> Result<&JClass<'static>, String> {
         if let Some(class) = self.global.get() {
             return Ok(class.as_ref());
         }
-        let local = load_cranpose_java_class(env, owner, self.name)?;
+        let local = load_java_class(env, owner, self.name)?;
         let global = env
             .new_global_ref(local)
             .map_err(|error| jni_failure(env, "NewGlobalRef", error))?;
         Ok(self.global.get_or_init(|| global).as_ref())
+    }
+
+    /// Runs `run` with the class, clearing any Java exception it leaves.
+    fn run<'local, T>(
+        &'static self,
+        env: &mut Env<'local>,
+        owner: &JObject<'local>,
+        run: impl FnOnce(
+            &mut Env<'local>,
+            &JObject<'local>,
+            &'static JClass<'static>,
+        ) -> jni::errors::Result<T>,
+    ) -> Result<T, String> {
+        let class = self.resolve(env, owner)?;
+        run(env, owner, class).map_err(|error| map_jni_error(env, error))
     }
 }
 
@@ -230,29 +233,28 @@ impl AndroidContext {
             .map_err(|error| format!("failed to access Android JNI environment: {error}"))?
     }
 
-    /// Runs `run` with the context and the Cranpose Java class `class_name`,
-    /// clearing any Java exception it leaves.
+    /// Runs `run` with the context and a Cranpose Java class, clearing any
+    /// Java exception it leaves.
     pub(crate) fn call_class<T>(
         &self,
-        class_name: &str,
+        class: &'static CachedClass,
         run: impl for<'local> FnOnce(
             &mut Env<'local>,
             &JObject<'local>,
-            JClass<'local>,
+            &'static JClass<'static>,
         ) -> jni::errors::Result<T>,
     ) -> Result<T, String> {
-        self.with_env(|env, context| run_cranpose_class(env, context, class_name, run))
+        self.with_env(|env, context| class.run(env, context, run))
     }
 }
 
-/// Calls the static method `name(Activity)` of the Cranpose Java class
-/// `class_name`.
+/// Calls the static method `name(Activity)` of a Cranpose Java class.
 pub(crate) fn call_cranpose_activity_method(
     app: &android_activity::AndroidApp,
-    class_name: &str,
+    class: &'static CachedClass,
     name: &'static jni::strings::JNIStr,
 ) -> Result<(), String> {
-    call_cranpose_class(app, class_name, |env, activity, class| {
+    call_cranpose_class(app, class, |env, activity, class| {
         env.call_static_method(
             class,
             name,
@@ -338,29 +340,11 @@ fn cached_class_loader(
     Ok(CLASS_LOADER.get_or_init(|| CachedClassLoader { loader, load_class }))
 }
 
-fn cached_java_class<'local>(
+fn load_java_class<'local>(
     env: &mut Env<'local>,
-    class_name: &str,
-) -> Result<Option<JClass<'local>>, String> {
-    let cache = CLASS_CACHE.read().unwrap_or_else(PoisonError::into_inner);
-    let Some((_, global)) = cache.iter().find(|(name, _)| name.as_ref() == class_name) else {
-        return Ok(None);
-    };
-    let class: &JClass<'static> = global.as_ref();
-    env.new_local_ref(class)
-        .map(Some)
-        .map_err(|error| jni_failure(env, "NewLocalRef", error))
-}
-
-pub(crate) fn load_cranpose_java_class<'local>(
-    env: &mut Env<'local>,
-    activity: &JObject<'local>,
+    owner: &JObject<'_>,
     class_name: &str,
 ) -> Result<JClass<'local>, String> {
-    if let Some(cached) = cached_java_class(env, class_name)? {
-        return Ok(cached);
-    }
-
     let class_name_string = env
         .new_string(class_name.replace('/', "."))
         .map_err(|error| {
@@ -369,7 +353,7 @@ pub(crate) fn load_cranpose_java_class<'local>(
         })?;
     let class_name_string = JObject::from(class_name_string);
 
-    let class = cached_class_loader(env, activity)
+    let class = cached_class_loader(env, owner)
         .and_then(|cached| {
             let arg = JValue::Object(&class_name_string);
             // SAFETY: `cached.load_class` was resolved on `cached.loader`'s class
@@ -393,24 +377,10 @@ pub(crate) fn load_cranpose_java_class<'local>(
             )
         })?;
 
-    let class = env.cast_local::<JClass>(class).map_err(|error| {
+    env.cast_local::<JClass>(class).map_err(|error| {
         clear_pending_android_jni_exception(env);
         format!("Android helper {class_name} did not resolve to a Java class: {error}")
-    })?;
-    let global = env
-        .new_global_ref(&class)
-        .map_err(|error| jni_failure(env, "NewGlobalRef", error))?;
-    let duplicate = {
-        let mut cache = CLASS_CACHE.write().unwrap_or_else(PoisonError::into_inner);
-        if cache.iter().any(|(name, _)| name.as_ref() == class_name) {
-            Some(global)
-        } else {
-            cache.push((Box::from(class_name), global));
-            None
-        }
-    };
-    drop(duplicate);
-    Ok(class)
+    })
 }
 
 pub(crate) fn native_window_from_surface(

@@ -19,13 +19,16 @@ use jni::{
     sys::jbyte,
 };
 
-use super::jni::{AndroidContext, clear_pending_android_jni_exception};
+use super::jni::{AndroidContext, CachedClass, clear_pending_android_jni_exception};
 
-const WEARABLE_CLASS: &str = "dev/cranpose/android/CranposeWearable";
+static WEARABLE_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeWearable");
 const CHUNK: usize = 8192;
 
 pub(crate) fn register(context: &'static AndroidContext) {
-    if context.call_class(WEARABLE_CLASS, |_, _, _| Ok(())).is_ok() {
+    if context
+        .call_class(&WEARABLE_CLASS, |_, _, _| Ok(()))
+        .is_ok()
+    {
         set_platform_wearable_link(Some(Arc::new(AndroidWearableLink { context })));
     }
 }
@@ -40,11 +43,11 @@ impl AndroidWearableLink {
         run: impl for<'local> FnOnce(
             &mut Env<'local>,
             &JObject<'local>,
-            JClass<'local>,
+            &'static JClass<'static>,
         ) -> jni::errors::Result<T>,
     ) -> Result<T, WearableError> {
         self.context
-            .call_class(WEARABLE_CLASS, run)
+            .call_class(&WEARABLE_CLASS, run)
             .map_err(WearableError::Failed)
     }
 }

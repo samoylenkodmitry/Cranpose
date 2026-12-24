@@ -12,9 +12,9 @@ use jni::{
     objects::{JIntArray, JString, JValue},
 };
 
-use super::jni::AndroidContext;
+use super::jni::{AndroidContext, CachedClass};
 
-const CODECS_CLASS: &str = "dev/cranpose/android/CranposeVideoCodecs";
+static CODECS_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeVideoCodecs");
 
 pub(crate) fn register(context: &'static AndroidContext) {
     set_platform_decoder_capabilities(Some(Arc::new(AndroidDecoderCapabilities { context })));
@@ -26,7 +26,7 @@ struct AndroidDecoderCapabilities {
 
 impl DecoderCapabilitySource for AndroidDecoderCapabilities {
     fn capabilities(&self, codec: VideoCodec) -> Option<DecoderCapabilities> {
-        let answer = self.context.call_class(CODECS_CLASS, |env, _, class| {
+        let answer = self.context.call_class(&CODECS_CLASS, |env, _, class| {
             let mime = env.new_string(codec.mime())?;
             let name = env
                 .call_static_method(
@@ -78,7 +78,7 @@ impl DecoderCapabilitySource for AndroidDecoderCapabilities {
     }
 
     fn max_frame_rate(&self, codec: VideoCodec, width: u32, height: u32) -> Option<f32> {
-        let rate = self.context.call_class(CODECS_CLASS, |env, _, class| {
+        let rate = self.context.call_class(&CODECS_CLASS, |env, _, class| {
             let mime = env.new_string(codec.mime())?;
             env.call_static_method(
                 &class,

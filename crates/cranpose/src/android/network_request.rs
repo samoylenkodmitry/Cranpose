@@ -26,9 +26,10 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::jni::call_cranpose_class;
+use super::jni::{CachedClass, call_cranpose_class};
 
-const NETWORK_REQUEST_CLASS: &str = "dev/cranpose/android/CranposeNetworkRequest";
+static NETWORK_REQUEST_CLASS: CachedClass =
+    CachedClass::new("dev/cranpose/android/CranposeNetworkRequest");
 
 pub(crate) fn register(app: android_activity::AndroidApp) {
     set_platform_network_requester(Arc::new(AndroidNetworkRequester { app }));
@@ -52,7 +53,7 @@ fn transport_code(transport: NetworkTransport) -> jint {
 impl NetworkRequester for AndroidNetworkRequester {
     fn request(&self, id: NetworkRequestId, request: NetworkRequest) -> Result<(), String> {
         let taken =
-            call_cranpose_class(&self.app, NETWORK_REQUEST_CLASS, |env, activity, class| {
+            call_cranpose_class(&self.app, &NETWORK_REQUEST_CLASS, |env, activity, class| {
                 env.call_static_method(
                     class,
                     jni_str!("cranposeRequestNetwork"),
@@ -75,7 +76,7 @@ impl NetworkRequester for AndroidNetworkRequester {
 
     fn release(&self, id: NetworkRequestId) {
         let released =
-            call_cranpose_class(&self.app, NETWORK_REQUEST_CLASS, |env, activity, class| {
+            call_cranpose_class(&self.app, &NETWORK_REQUEST_CLASS, |env, activity, class| {
                 env.call_static_method(
                     class,
                     jni_str!("cranposeReleaseNetwork"),

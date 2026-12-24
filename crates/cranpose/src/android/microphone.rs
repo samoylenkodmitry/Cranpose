@@ -7,9 +7,9 @@ use std::sync::Arc;
 use cranpose_services::{MicrophoneAccess, MicrophonePermission, set_platform_microphone_access};
 use jni::{jni_sig, jni_str, objects::JValue};
 
-use super::jni::{call_cranpose_activity_method, call_cranpose_class};
+use super::jni::{CachedClass, call_cranpose_activity_method, call_cranpose_class};
 
-const MICROPHONE_CLASS: &str = "dev/cranpose/android/CranposeMicrophone";
+static MICROPHONE_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeMicrophone");
 
 /// The permission recording needs.
 pub(crate) const MICROPHONE_PERMISSION: &str = "android.permission.RECORD_AUDIO";
@@ -24,7 +24,7 @@ struct AndroidMicrophone {
 
 impl MicrophoneAccess for AndroidMicrophone {
     fn permission(&self) -> MicrophonePermission {
-        let answer = call_cranpose_class(&self.app, MICROPHONE_CLASS, |env, activity, class| {
+        let answer = call_cranpose_class(&self.app, &MICROPHONE_CLASS, |env, activity, class| {
             env.call_static_method(
                 class,
                 jni_str!("cranposeMicrophonePermission"),
@@ -48,7 +48,7 @@ impl MicrophoneAccess for AndroidMicrophone {
     fn request(&self) {
         if let Err(error) = call_cranpose_activity_method(
             &self.app,
-            MICROPHONE_CLASS,
+            &MICROPHONE_CLASS,
             jni_str!("cranposeMicrophoneRequestPermission"),
         ) {
             log::warn!("cranpose: the microphone permission was not requested: {error}");
@@ -58,7 +58,7 @@ impl MicrophoneAccess for AndroidMicrophone {
     fn open_settings(&self) {
         if let Err(error) = call_cranpose_activity_method(
             &self.app,
-            MICROPHONE_CLASS,
+            &MICROPHONE_CLASS,
             jni_str!("cranposeMicrophoneOpenSettings"),
         ) {
             log::warn!("cranpose: the application settings did not open: {error}");

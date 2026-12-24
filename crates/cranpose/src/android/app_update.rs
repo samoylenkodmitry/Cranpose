@@ -13,13 +13,11 @@ use jni::{
 };
 
 use super::{
-    jni::{
-        clear_pending_android_jni_exception, load_cranpose_java_class, with_android_activity_env,
-    },
+    jni::{CachedClass, clear_pending_android_jni_exception, with_android_activity_env},
     services::wake_native_loop,
 };
 
-const UPDATE_CLASS: &str = "dev/cranpose/android/CranposeAppUpdate";
+static UPDATE_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeAppUpdate");
 
 pub(crate) fn register(app: android_activity::AndroidApp) {
     set_platform_app_updater(Arc::new(AndroidAppUpdater { app }));
@@ -35,11 +33,11 @@ impl AndroidAppUpdater {
         run: impl for<'local> FnOnce(
             &mut Env<'local>,
             &JObject<'local>,
-            JClass<'local>,
+            &'static JClass<'static>,
         ) -> jni::errors::Result<()>,
     ) -> Result<(), AppUpdateError> {
         with_android_activity_env(&self.app, |env, activity| {
-            let class = load_cranpose_java_class(env, &activity, UPDATE_CLASS)?;
+            let class = UPDATE_CLASS.resolve(env, &activity)?;
             run(env, &activity, class).map_err(|error| {
                 clear_pending_android_jni_exception(env);
                 error.to_string()

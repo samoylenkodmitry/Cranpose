@@ -17,9 +17,9 @@ use jni::{
     sys::{jfloat, jint},
 };
 
-use super::jni::{call_cranpose_activity_method, call_cranpose_class};
+use super::jni::{CachedClass, call_cranpose_activity_method, call_cranpose_class};
 
-const HEART_RATE_CLASS: &str = "dev/cranpose/android/CranposeHeartRate";
+static HEART_RATE_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeHeartRate");
 
 /// The permissions the sensor is read under, the newer one first.
 pub(crate) const HEART_RATE_PERMISSIONS: [&str; 2] = [
@@ -37,13 +37,13 @@ struct AndroidHeartRate {
 
 impl AndroidHeartRate {
     fn call_void(&self, name: &'static jni::strings::JNIStr) -> Result<(), String> {
-        call_cranpose_activity_method(&self.app, HEART_RATE_CLASS, name)
+        call_cranpose_activity_method(&self.app, &HEART_RATE_CLASS, name)
     }
 }
 
 impl HeartRateMonitor for AndroidHeartRate {
     fn available(&self) -> bool {
-        call_cranpose_class(&self.app, HEART_RATE_CLASS, |env, activity, class| {
+        call_cranpose_class(&self.app, &HEART_RATE_CLASS, |env, activity, class| {
             env.call_static_method(
                 class,
                 jni_str!("cranposeHeartRateAvailable"),
@@ -56,7 +56,7 @@ impl HeartRateMonitor for AndroidHeartRate {
     }
 
     fn permission(&self) -> HeartRatePermission {
-        let answer = call_cranpose_class(&self.app, HEART_RATE_CLASS, |env, activity, class| {
+        let answer = call_cranpose_class(&self.app, &HEART_RATE_CLASS, |env, activity, class| {
             env.call_static_method(
                 class,
                 jni_str!("cranposeHeartRatePermission"),
