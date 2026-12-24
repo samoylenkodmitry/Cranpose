@@ -6,6 +6,9 @@ use cranpose_text::{
 
 use crate::fonts::{DEJAVU, ROBOTO, layouter, line_texts, span, typeface};
 
+// The file that an app would register for American English.
+const ENGLISH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/en-us.hyphenation"));
+
 // A hyphenator of every language.
 fn hyphenator() -> Hyphenator {
     let mut hyphenator = Hyphenator::default();
@@ -324,6 +327,40 @@ fn only_the_languages_an_app_names_hyphenate() {
         [false, true, false]
     );
     assert_eq!(breaks_in(hyphenation_dictionaries::ALL), [true, true, true]);
+}
+
+#[test]
+fn a_registered_dictionary_stays_when_an_app_names_its_languages() {
+    let mut hyphenator = Hyphenator::default();
+    hyphenator
+        .register_dictionary("en-US", &mut { ENGLISH })
+        .expect("the patterns of American English");
+    let mut breaks_in = |languages: &'static [HyphenationDictionary]| {
+        hyphenator.set_dictionaries(languages);
+        ["en-US", "de-AT"].map(|locale| {
+            let mut points = Vec::new();
+            hyphenator.break_points(Some(locale), "administration", &mut points);
+            !points.is_empty()
+        })
+    };
+
+    assert_eq!(
+        breaks_in(&[hyphenation_dictionaries::GERMAN_1996]),
+        [true, true]
+    );
+    assert_eq!(breaks_in(&[]), [true, false]);
+}
+
+#[test]
+fn the_same_languages_from_another_list_change_nothing() {
+    static HOME: [HyphenationDictionary; 1] = [hyphenation_dictionaries::GERMAN_1996];
+    static SETTINGS: [HyphenationDictionary; 1] = [hyphenation_dictionaries::GERMAN_1996];
+    let mut hyphenator = Hyphenator::default();
+
+    assert!(hyphenator.set_dictionaries(&HOME));
+    assert!(!hyphenator.set_dictionaries(&SETTINGS));
+    assert!(!hyphenator.set_dictionaries(&HOME));
+    assert!(hyphenator.set_dictionaries(&[hyphenation_dictionaries::ENGLISH_US]));
 }
 
 #[test]

@@ -32,8 +32,7 @@ pub struct HyphenationDictionary {
 #[derive(Default)]
 pub struct Hyphenator {
     compiled: &'static [HyphenationDictionary],
-    // `None` for a language with no dictionary, so it is looked for once.
-    dictionaries: Vec<(Language, Option<Standard>)>,
+    dictionaries: Vec<(Language, Dictionary)>,
     // The locale tags met and the index of the dictionary of each, `None` for
     // a tag of no language: every word of a text asks for its tag.
     tags: Vec<(String, Option<usize>)>,
@@ -42,14 +41,35 @@ pub struct Hyphenator {
 
 const KEPT_TAGS: usize = 16;
 
+// What a language hyphenates by.
+enum Dictionary {
+    Registered(Standard),
+    Compiled(Standard),
+    // Neither registered nor compiled in, so it is looked for once.
+    Missing,
+}
+
+impl Dictionary {
+    fn patterns(&self) -> Option<&Standard> {
+        match self {
+            Self::Registered(patterns) | Self::Compiled(patterns) => Some(patterns),
+            Self::Missing => None,
+        }
+    }
+}
+
 impl Hyphenator {
-    /// Hyphenates text in the languages of `dictionaries` and in no other
-    /// from now on. Returns whether that changed.
+    /// Hyphenates text in the languages of `dictionaries`, in those of the
+    /// registered dictionaries and in no other from now on. Returns whether
+    /// `dictionaries` names other languages than before.
     pub fn set_dictionaries(&mut self, dictionaries: &'static [HyphenationDictionary]) -> bool {
-        let changed = !std::ptr::eq(self.compiled, dictionaries);
+        // One constant list may have an address for each place that names it.
+        let changed = !std::ptr::eq(self.compiled, dictionaries)
+            && !languages(self.compiled).eq(languages(dictionaries));
         if changed {
             self.compiled = dictionaries;
-            self.dictionaries.clear();
+            self.dictionaries
+                .retain(|(_, dictionary)| matches!(dictionary, Dictionary::Registered(_)));
             self.tags.clear();
         }
         changed
@@ -70,8 +90,11 @@ impl Hyphenator {
                 message: error.to_string(),
             }
         })?;
-        let index = self.dictionary(language);
-        self.dictionaries[index].1 = Some(dictionary);
+        let dictionary = Dictionary::Registered(dictionary);
+        match self.known(language) {
+            Some(index) => self.dictionaries[index].1 = dictionary,
+            None => self.dictionaries.push((language, dictionary)),
+        }
         Ok(())
     }
 
@@ -99,8 +122,8 @@ impl Hyphenator {
             Some(&(_, index)) => index,
             None => self.look_up(locale),
         };
-        if let Some((_, Some(dictionary))) = index.map(|index| &self.dictionaries[index]) {
-            self.word.break_points(dictionary, word, points);
+        if let Some(patterns) = index.and_then(|index| self.dictionaries[index].1.patterns()) {
+            self.word.break_points(patterns, word, points);
         }
     }
 
@@ -115,22 +138,31 @@ impl Hyphenator {
         index
     }
 
+    fn known(&self, language: Language) -> Option<usize> {
+        self.dictionaries
+            .iter()
+            .position(|(known, _)| *known == language)
+    }
+
     // The index of the dictionary of `language`, the one compiled in when
     // none was registered.
     fn dictionary(&mut self, language: Language) -> usize {
-        let known = self
-            .dictionaries
-            .iter()
-            .position(|(known, _)| *known == language);
-        known.unwrap_or_else(|| {
+        self.known(language).unwrap_or_else(|| {
             let compiled = self.compiled.iter().find(|one| one.language == language);
             let read = |one: &HyphenationDictionary| {
                 Standard::from_reader(language, &mut { one.patterns }).ok()
             };
-            self.dictionaries.push((language, compiled.and_then(read)));
+            let dictionary = compiled
+                .and_then(read)
+                .map_or(Dictionary::Missing, Dictionary::Compiled);
+            self.dictionaries.push((language, dictionary));
             self.dictionaries.len() - 1
         })
     }
+}
+
+fn languages(dictionaries: &[HyphenationDictionary]) -> impl Iterator<Item = Language> {
+    dictionaries.iter().map(|dictionary| dictionary.language)
 }
 
 // A soft hyphen: a word that holds one breaks at its soft hyphens alone.
