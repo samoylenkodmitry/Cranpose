@@ -449,7 +449,7 @@ pub(crate) fn create_volume_shader_module(
     create_app_shader_module(
         device,
         (
-            cranpose_ui_graphics::framework_shaders::MESH_VOLUME_PRELUDE_WGSL,
+            cranpose_ui_graphics::space::shader_preludes::volume()?,
             source,
         ),
         (backend, AppShaderKind::Volume),
@@ -468,7 +468,7 @@ pub(crate) fn create_shaded_shader_module(
     create_app_shader_module(
         device,
         (
-            cranpose_ui_graphics::framework_shaders::MESH_SHADED_PRELUDE_WGSL,
+            cranpose_ui_graphics::space::shader_preludes::shaded()?,
             source,
         ),
         (backend, AppShaderKind::ShadedSurface),
