@@ -3,7 +3,7 @@ use std::{ops::Range, sync::Arc};
 use crate::{
     glyph_id::GlyphId,
     index_range::widen,
-    shaped_glyphs::{BreakBefore, GlyphOffset, ShapedGlyph, ShapedGlyphs},
+    shaped_glyphs::{GlyphOffset, ShapedGlyph, ShapedGlyphs},
 };
 
 // Inline capacity for short runs (short labels or numbers) so they stay
@@ -99,58 +99,59 @@ fn takes_room(room: usize, count: usize) -> bool {
     count <= room && room <= count.saturating_mul(2)
 }
 
-// A glyph's 16-bit id and 15-bit signed advance (+ 1-bit break-safety flag),
-// stored without a 32-bit cluster so up to 6 short-cluster glyphs fit in 32 B.
+// The bits of a shaped glyph's id with its signed advance in the 15 that an id
+// of 16 bits leaves free under the top one, stored without the cluster so up to
+// 6 short-cluster glyphs fit in 32 B.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CompactGlyph {
-    id: u16,
-    // The advance above the lowest bit, which is set when a line break
-    // before the glyph's cluster is unsafe.
-    advance: i16,
-}
+pub(crate) struct CompactGlyph(u32);
 
 impl CompactGlyph {
-    const ZERO: Self = Self { id: 0, advance: 0 };
+    const ZERO: Self = Self(0);
+    const ADVANCE_BITS: u32 = 0x7FFF << 16;
 
     #[inline]
     pub(crate) fn id(self) -> GlyphId {
-        GlyphId(u32::from(self.id))
+        GlyphId(self.0 & 0xFFFF)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub(crate) fn advance_units(self) -> i32 {
-        i32::from(self.advance >> 1)
+        (self.0 << 1).cast_signed() >> 17
     }
 
-    // Whether `glyph`'s id fits 16 bits and its advance 15. No branch, so a
-    // layout's glyphs are checked in one pass.
-    fn fits(glyph: &ShapedGlyph) -> bool {
-        let advance = glyph.advance.cast_unsigned();
-        (glyph.id().0 >> 16 == 0) & (advance.wrapping_add(1 << 14) >> 15 == 0)
-    }
-
+    #[inline]
     fn pack(glyph: &ShapedGlyph) -> Self {
-        let advance = glyph.advance.cast_unsigned();
-        Self {
-            id: u16::try_from(glyph.id().0 & 0xFFFF).unwrap_or(0),
-            advance: (u16::try_from(advance & 0x7FFF).unwrap_or(0) << 1).cast_signed()
-                | i16::from(glyph.unsafe_to_break()),
-        }
+        Self(glyph.id_bits() | (glyph.advance.cast_unsigned() << 16) & Self::ADVANCE_BITS)
     }
 
+    #[inline]
     fn unpack(self, cluster: u32) -> ShapedGlyph {
-        let before = if self.advance & 1 == 0 {
-            BreakBefore::Safe
-        } else {
-            BreakBefore::Unsafe
-        };
-        ShapedGlyph::new(
-            GlyphId(u32::from(self.id)),
-            cluster,
-            i32::from(self.advance >> 1),
-            before,
-        )
+        let id_bits = self.0 & !Self::ADVANCE_BITS;
+        ShapedGlyph::of_bits(id_bits, cluster, self.advance_units())
+    }
+}
+
+// The bits that glyphs set in their ids and in their advances, moved up so none
+// that fits is negative. One test after the last glyph tells whether all fit,
+// so the compiler packs several at once.
+#[derive(Clone, Copy, Default)]
+struct BitsInUse {
+    ids: u32,
+    advances: u32,
+}
+
+impl BitsInUse {
+    #[inline]
+    fn add(&mut self, glyph: &ShapedGlyph) {
+        self.ids |= glyph.id_bits();
+        self.advances |= glyph.advance.cast_unsigned().wrapping_add(1 << 14);
+    }
+
+    // Whether each glyph has an id of 16 bits and an advance of 15, as
+    // `CompactGlyph` holds them.
+    #[inline]
+    fn fit(self) -> bool {
+        self.ids & CompactGlyph::ADVANCE_BITS == 0 && self.advances >> 15 == 0
     }
 }
 
@@ -183,10 +184,7 @@ impl PackedGlyph {
         usize::try_from(self.cluster).unwrap_or(usize::MAX)
     }
 
-    fn fits(glyph: &ShapedGlyph) -> bool {
-        CompactGlyph::fits(glyph)
-    }
-
+    #[inline]
     fn pack(glyph: &ShapedGlyph) -> Self {
         Self {
             compact: CompactGlyph::pack(glyph),
@@ -274,7 +272,7 @@ impl LaidGlyphs {
         }
         let mut glyphs = [CompactGlyph::ZERO; INLINE_GLYPHS];
         let mut clusters = [0u8; INLINE_GLYPHS];
-        let mut fits = true;
+        let mut bits = BitsInUse::default();
         for ((slot, cluster_slot), glyph) in glyphs
             .iter_mut()
             .zip(clusters.iter_mut())
@@ -283,11 +281,11 @@ impl LaidGlyphs {
             let Ok(cluster) = u8::try_from(glyph.cluster) else {
                 return None;
             };
-            fits &= CompactGlyph::fits(glyph);
+            bits.add(glyph);
             *slot = CompactGlyph::pack(glyph);
             *cluster_slot = cluster;
         }
-        fits.then_some(Glyphs::Inline {
+        bits.fit().then_some(Glyphs::Inline {
             glyphs,
             clusters,
             len,
@@ -314,17 +312,17 @@ impl LaidGlyphs {
         if let Some(glyphs) = Self::try_inline(shaped) {
             return Self::from_glyphs(glyphs, offsets);
         }
-        let mut fits = true;
+        let mut bits = BitsInUse::default();
         // Collected from an iterator of known length, in one allocation.
         let room: Arc<[PackedGlyph]> = shaped
             .iter()
             .map(|glyph| {
-                fits &= PackedGlyph::fits(glyph);
+                bits.add(glyph);
                 PackedGlyph::pack(glyph)
             })
             .collect();
         let glyphs = match u32::try_from(shaped.len()) {
-            Ok(len) if fits => Glyphs::Packed { room, len },
+            Ok(len) if bits.fit() => Glyphs::Packed { room, len },
             _ => Glyphs::Full(Arc::from(&shaped[..])),
         };
         Self::from_glyphs(glyphs, offsets)
@@ -350,12 +348,12 @@ impl LaidGlyphs {
             // One pass packs the glyphs and checks them: glyphs that do not
             // all fit leave the room, which costs no allocation, for new
             // storage of their own.
-            let mut fits = true;
+            let mut bits = BitsInUse::default();
             for (slot, glyph) in slots[..shaped.len()].iter_mut().zip(shaped.iter()) {
-                fits &= PackedGlyph::fits(glyph);
+                bits.add(glyph);
                 *slot = PackedGlyph::pack(glyph);
             }
-            if fits {
+            if bits.fit() {
                 return Self::Plain(Glyphs::Packed { room, len });
             }
         }
