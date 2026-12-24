@@ -216,4 +216,5 @@ name = "wall_full_repaint"
 harness = false
 
 [build-dependencies]
+cranpose-capabilities = { path = "../../crates/cranpose-capabilities" }
 pulldown-cmark = { version = "0.13.6", default-features = false }

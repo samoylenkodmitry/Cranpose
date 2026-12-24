@@ -1,15 +1,17 @@
 //! The platform backends of `cranpose_services` the desktop shell registers
 //! before its event loop starts.
 
-pub(super) fn register() {
+use crate::capabilities::AppCapabilities;
+
+pub(super) fn register(capabilities: &AppCapabilities) {
+    // macOS takes the declared services; Linux and Windows go by the features.
+    if cfg!(target_os = "macos") {
+        capabilities.start(crate::capabilities::LAUNCH);
+    }
+
     #[cfg(feature = "media-backend")]
     super::media::register();
 
-    #[cfg(all(feature = "camera-desktop", target_os = "macos"))]
-    crate::apple::camera::register();
-
-    #[cfg(all(feature = "screen-capture-desktop", target_os = "macos"))]
-    crate::apple::screen_capture::register();
     #[cfg(all(feature = "screen-capture-desktop", target_os = "linux"))]
     super::linux_screen_capture::register();
     #[cfg(all(feature = "screen-capture-desktop", target_os = "windows"))]

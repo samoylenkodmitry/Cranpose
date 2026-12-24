@@ -1567,7 +1567,7 @@ fn FocusedCamera() {
 }
 ```
 
-Declare camera access in the platform manifest, as described in **Platform services**.
+Declare `Use::camera("...")` in the build script, as described in **Platform services**.
 Use `LifecycleStartEffect` with `on_stop_or_dispose` for work allowed while the UI
 remains visible.
 
@@ -2934,7 +2934,10 @@ work. It draws nothing where Android renders with OpenGL ES. No other platform h
 ### Use the camera
 
 Android and iOS supply camera backends. macOS needs `cranpose/camera-desktop` and a signed app bundle.
-Declare the camera permission or usage description in the app package.
+Declare `Use::camera("...")` in the build script and hand the generated `CAPABILITIES` to the
+launcher, as [Cranpose Capabilities](../crates/cranpose-capabilities/README.md) describes. The
+declaration writes the permission or the usage description. An app on Android, iOS or macOS
+carries the camera backend only with it.
 Check `camera_supported()`. Handle errors from `start_camera()`.
 
 - `DisposableEffect` starts and stops the camera with the screen.
@@ -3053,6 +3056,9 @@ This pattern plays two pulses with a 40-millisecond pause.
 - **System bar icons over the app:** `SystemBarAppearance`, `SystemBarIcons`. A `LiquidTheme` with a fixed scheme asks for matching icons. `SystemBarAppearance` wins over it.
 - **Purchases:** `purchases`, `rememberStoreState`, `rememberPurchaseEvents`.
 
+The camera, the microphone, the location and similar services need a line in the build script.
+[Cranpose Capabilities](../crates/cranpose-capabilities/README.md) lists them. On Android, iOS,
+watchOS and macOS the first call of an undeclared service logs the missing line.
 Check [target support](capability_parity.md). Handle support results and operation errors.
 See the [services API](https://docs.rs/cranpose-services/latest/cranpose_services/) for signatures.
 

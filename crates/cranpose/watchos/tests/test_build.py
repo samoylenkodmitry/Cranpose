@@ -74,6 +74,18 @@ name = "Metadata App"
         self.assertIn('density, application::ui::FONTS, application::ui::Root)', bridge)
         self.assertIn('org.cranpose.metadata', bridge)
 
+    def test_the_host_starts_the_services_that_the_build_script_declares(self):
+        call = 'cranpose::watchos::start_services(&application::CAPABILITIES);'
+        for dependency, starts in (
+                ('', False),
+                ('[build-dependencies]\nserde = "1"\n', False),
+                ('[build-dependencies]\ncranpose-capabilities = "0.32"\n', True),
+                ('[build-dependencies]\ndeclared = { package = "cranpose-capabilities", version = "0.32" }\n', True)):
+            self.manifest.write_text(self.original + dependency)
+            self.invoke()
+            bridge = (self.destination / 'runner/src/lib.rs').read_text()
+            self.assertEqual(call in bridge, starts, dependency)
+
     def test_configuration_upgrade_keeps_output_usable(self):
         self.test_preparation_recovers_after_interrupted_dependency_setup()
         self.args[self.args.index('--cranpose-version') + 1] = '0.9.1'

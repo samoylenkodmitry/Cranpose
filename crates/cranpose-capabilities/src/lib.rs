@@ -482,8 +482,9 @@ fn found_workspace(crate_dir: &Path, holds_workspace: &dyn Fn(&Path) -> bool) ->
 /// platform builds do.
 fn rust_source(capabilities: &Capabilities<'_>) -> String {
     let mut text = String::from(
-        "pub const CAPABILITIES: cranpose_capabilities::Capabilities =\n    \
-         cranpose_capabilities::Capabilities {\n        uses: &[\n",
+        "pub const CAPABILITIES: cranpose_capabilities::AppCapabilities =\n    \
+         cranpose_capabilities::AppCapabilities::new(cranpose_capabilities::Capabilities {\n        \
+         uses: &[\n",
     );
     for entry in capabilities.uses {
         let call = constructor(entry);
@@ -502,7 +503,12 @@ fn rust_source(capabilities: &Capabilities<'_>) -> String {
             let _ = writeln!(text, "            \"{}\",", escape(item));
         }
     }
-    text.push_str("        ],\n    };\n");
+    text.push_str("        ],\n    }, &[\n");
+    text.extend(capabilities.uses.iter().map(|entry| {
+        let backend = entry.service.name().replace('-', "_").to_uppercase();
+        format!("        cranpose_capabilities::backend::{backend},\n")
+    }));
+    text.push_str("    ]);\n");
     text
 }
 

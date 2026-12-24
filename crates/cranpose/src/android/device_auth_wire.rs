@@ -1,14 +1,8 @@
-//! The numbers `CranposeDeviceAuth` and `CranposeActivity` hand Rust about
-//! the unlock prompt, read as the service's values. Kept apart from the JNI
-//! so the host tests read them.
+//! The numbers `CranposeDeviceAuth` hands Rust about the unlock prompt, read
+//! as the service's values. Kept apart from the JNI so the host tests read
+//! them.
 
 use cranpose_services::{DeviceAuthAvailability, DeviceAuthOutcome};
-
-// The request code the confirm-credential screen starts with on Android 9
-// and older. It lies outside `CranposeActivity`'s `REQUEST_BASE`, which the
-// pickers own; `CranposeDeviceAuth.CONFIRM_CREDENTIAL_REQUEST` is the same
-// number.
-pub(crate) const CONFIRM_CREDENTIAL_REQUEST: i32 = 0x0C9B_0001;
 
 // `Activity.RESULT_OK`.
 const RESULT_OK: i32 = -1;
@@ -21,6 +15,9 @@ pub(crate) const KIND_ERROR: i32 = 1;
 pub(crate) const KIND_NOT_SHOWN: i32 = 2;
 // The device has no screen lock to ask for.
 pub(crate) const KIND_NO_SCREEN_LOCK: i32 = 3;
+// The confirm-credential screen of Android 9 and older closed. The code is its
+// activity result.
+pub(crate) const KIND_CONFIRM_CREDENTIAL: i32 = 4;
 
 // What `cranposeDeviceAuthAvailability` returned.
 pub(crate) fn availability(code: i32) -> DeviceAuthAvailability {
@@ -39,6 +36,8 @@ pub(crate) fn outcome(kind: i32, code: i32) -> DeviceAuthOutcome {
         KIND_SUCCEEDED => DeviceAuthOutcome::Unlocked,
         KIND_ERROR => prompt_error(code),
         KIND_NO_SCREEN_LOCK => DeviceAuthOutcome::Unavailable,
+        KIND_CONFIRM_CREDENTIAL if code == RESULT_OK => DeviceAuthOutcome::Unlocked,
+        KIND_CONFIRM_CREDENTIAL => DeviceAuthOutcome::Cancelled,
         KIND_NOT_SHOWN => DeviceAuthOutcome::Failed,
         _ => DeviceAuthOutcome::Failed,
     }
@@ -56,15 +55,6 @@ fn prompt_error(code: i32) -> DeviceAuthOutcome {
         11 | 12 | 14 => DeviceAuthOutcome::Unavailable,
         // LOCKOUT, LOCKOUT_PERMANENT, HW_UNAVAILABLE, VENDOR and the rest.
         _ => DeviceAuthOutcome::Failed,
-    }
-}
-
-// How the confirm-credential screen ended, from its activity result.
-pub(crate) fn confirmed(result_code: i32) -> DeviceAuthOutcome {
-    if result_code == RESULT_OK {
-        DeviceAuthOutcome::Unlocked
-    } else {
-        DeviceAuthOutcome::Cancelled
     }
 }
 

@@ -12,13 +12,11 @@ use jni::{
 };
 
 use super::{
-    jni::{
-        clear_pending_android_jni_exception, load_cranpose_java_class, with_android_activity_env,
-    },
+    jni::{CachedClass, clear_pending_android_jni_exception, with_android_activity_env},
     pending::Pending,
 };
 
-const TEXT_INPUT_CLASS: &str = "dev/cranpose/android/CranposeTextInput";
+static TEXT_INPUT_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeTextInput");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AndroidImeEvent {
@@ -271,7 +269,7 @@ pub(crate) fn show_android_text_input(
     let (input_type, ime_options) = android_editor_info(&state.keyboard_options, state.single_line);
 
     let result = with_android_activity_env(app, |env, activity| {
-        let class = load_cranpose_java_class(env, &activity, TEXT_INPUT_CLASS)?;
+        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
         let text = env.new_string(&state.text).map_err(|error| {
             clear_pending_android_jni_exception(env);
             format!("failed to create Android IME text string: {error}")
@@ -324,7 +322,7 @@ pub(crate) fn show_android_text_input(
 
 pub(crate) fn hide_android_text_input(app: &android_activity::AndroidApp) -> Result<(), String> {
     with_android_activity_env(app, |env, activity| {
-        let class = load_cranpose_java_class(env, &activity, TEXT_INPUT_CLASS)?;
+        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
         env.call_static_method(
             class,
             jni_str!("hide"),
@@ -347,7 +345,7 @@ pub(crate) fn place_android_text_input(
     [left, top, width, height]: [i32; 4],
 ) -> Result<(), String> {
     with_android_activity_env(app, |env, activity| {
-        let class = load_cranpose_java_class(env, &activity, TEXT_INPUT_CLASS)?;
+        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
         env.call_static_method(
             class,
             jni_str!("place"),
@@ -383,7 +381,7 @@ pub(crate) fn update_android_text_input_state(
     };
 
     with_android_activity_env(app, |env, activity| {
-        let class = load_cranpose_java_class(env, &activity, TEXT_INPUT_CLASS)?;
+        let class = TEXT_INPUT_CLASS.resolve(env, &activity)?;
         let text = env.new_string(&state.text).map_err(|error| {
             clear_pending_android_jni_exception(env);
             format!("failed to create Android IME text string: {error}")

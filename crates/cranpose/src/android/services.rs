@@ -31,6 +31,7 @@ use super::{
     launch_args::decode_launch_arguments,
     pending::Pending,
 };
+use crate::capabilities::AppCapabilities;
 
 /// What the connectivity callback last reported, in one value so a read
 /// never pairs one report's connectivity with another's metering.
@@ -74,10 +75,7 @@ pub(crate) fn register_all(
     crate::process_info::install();
 }
 
-pub(crate) fn register(
-    app: android_activity::AndroidApp,
-    capabilities: &cranpose_capabilities::Capabilities<'_>,
-) {
+pub(crate) fn register(app: android_activity::AndroidApp, capabilities: &AppCapabilities) {
     let mut waker = loop_waker().lock().unwrap_or_else(PoisonError::into_inner);
     *waker = Some(app.create_waker());
     drop(waker);
@@ -98,8 +96,7 @@ pub(crate) fn register(
     set_platform_power_monitor(Arc::new(AndroidPowerMonitor { app: app.clone() }));
     set_platform_background_activity(Arc::new(AndroidBackgroundActivity { app: app.clone() }));
     set_platform_bundled_assets(Arc::new(AndroidBundledAssets { app: app.clone() }));
-    super::camera::register(app.clone());
-    super::declared_services::register(&app, capabilities);
+    capabilities.start(super::process::Moment::Activity(&app));
     #[cfg(feature = "media-backend")]
     super::media::register(app.clone());
     set_platform_launch_args(Arc::new(read_launch_arguments(&app)));

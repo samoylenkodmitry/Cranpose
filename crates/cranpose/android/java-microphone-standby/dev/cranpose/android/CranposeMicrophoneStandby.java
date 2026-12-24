@@ -65,8 +65,12 @@ public final class CranposeMicrophoneStandby extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) {
+            // A stop that starts a new process finds no standby to end.
+            boolean held = running;
             stopSelf();
-            nativeOnStandbyStop();
+            if (held) {
+                nativeOnStandbyStop();
+            }
             return START_NOT_STICKY;
         }
         NotificationManager manager = getSystemService(NotificationManager.class);

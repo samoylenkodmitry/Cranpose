@@ -1,9 +1,11 @@
+mod declared_capabilities;
 #[cfg(feature = "framebuffer")]
 mod framebuffer;
 #[cfg(feature = "framebuffer")]
 mod glyph_ink;
 mod host_effects;
 mod ios_scene_static;
+mod java_natives;
 mod prelude_surface;
 #[cfg(feature = "preview")]
 mod recomposition_inspection;
