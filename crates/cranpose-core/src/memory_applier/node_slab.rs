@@ -116,16 +116,17 @@ impl<N: Node + 'static> Drop for ReservedSlabSlot<'_, N> {
 
 impl<N: Node + 'static> TypedSlab<N> {
     #[inline]
-    pub(crate) fn alloc_with(
+    pub(crate) fn alloc_with<S, R>(
         &mut self,
-        init: impl FnOnce() -> N,
-        after: impl FnOnce(&mut N),
-    ) -> u32 {
+        mut state: S,
+        init: impl FnOnce(&mut S) -> N,
+        after: impl FnOnce(S, &mut N) -> R,
+    ) -> (u32, R) {
         let index = self.reserve_slot_index();
         let mut guard = ReservedSlabSlot { slab: self, index };
-        let node = write_empty_slot(guard.slot_mut(), init);
-        after(node);
-        guard.commit()
+        let node = write_empty_slot(guard.slot_mut(), || init(&mut state));
+        let outcome = after(state, node);
+        (guard.commit(), outcome)
     }
 
     #[inline]
@@ -330,7 +331,7 @@ impl<N: Node + 'static> TypedSlab<N> {
             if matches!(kind, CompactionSlot::Live) {
                 node.shrink_for_live_compaction();
             }
-            Some(fresh.alloc_with(|| node, |_| {}))
+            Some(fresh.alloc_with((), |()| node, |(), _| {}).0)
         };
 
         stable_index.for_each_live_slot_mut(|slot| {

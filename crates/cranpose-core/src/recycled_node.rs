@@ -113,40 +113,111 @@ pub(crate) fn take_once<T>(slot: &mut Option<T>) -> T {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) trait RecyclableEmitDyn<N> {
+    fn init(&mut self) -> N;
+    fn on_new(&mut self, node: &mut N, shell: RecyclableShell);
+    fn on_reuse(&mut self, node: &mut N);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct RecyclableEmitOps<S, R, Init, OnNew, OnReuse> {
+    pub(crate) state: Option<S>,
+    pub(crate) init: Option<Init>,
+    pub(crate) on_new: Option<OnNew>,
+    pub(crate) on_reuse: Option<OnReuse>,
+    pub(crate) outcome: Option<R>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<N, S, R, Init, OnNew, OnReuse> RecyclableEmitDyn<N>
+    for RecyclableEmitOps<S, R, Init, OnNew, OnReuse>
+where
+    Init: FnOnce(&mut S) -> N,
+    OnNew: FnOnce(S, &mut N, RecyclableShell) -> R,
+    OnReuse: FnOnce(S, &mut N) -> R,
+{
+    fn init(&mut self) -> N {
+        let state = self
+            .state
+            .as_mut()
+            .expect("init runs before callback takes state");
+        take_once(&mut self.init)(state)
+    }
+
+    fn on_new(&mut self, node: &mut N, shell: RecyclableShell) {
+        let state = take_once(&mut self.state);
+        self.outcome = Some(take_once(&mut self.on_new)(state, node, shell));
+    }
+
+    fn on_reuse(&mut self, node: &mut N) {
+        let state = take_once(&mut self.state);
+        self.outcome = Some(take_once(&mut self.on_reuse)(state, node));
+    }
+}
+
+trait RecyclableNewDyn<N> {
+    fn init(&mut self) -> N;
+    fn on_new(&mut self, node: &mut N, shell: RecyclableShell);
+}
+
+struct RecyclableNewOps<S, R, Init, OnNew> {
+    state: Option<S>,
+    init: Option<Init>,
+    on_new: Option<OnNew>,
+    outcome: Option<R>,
+}
+
+impl<N, S, R, Init, OnNew> RecyclableNewDyn<N> for RecyclableNewOps<S, R, Init, OnNew>
+where
+    Init: FnOnce(&mut S) -> N,
+    OnNew: FnOnce(S, &mut N, RecyclableShell) -> R,
+{
+    fn init(&mut self) -> N {
+        let state = self
+            .state
+            .as_mut()
+            .expect("init runs before on_new takes state");
+        take_once(&mut self.init)(state)
+    }
+
+    fn on_new(&mut self, node: &mut N, shell: RecyclableShell) {
+        let state = take_once(&mut self.state);
+        self.outcome = Some(take_once(&mut self.on_new)(state, node, shell));
+    }
+}
+
 #[inline]
-pub(crate) fn emit_recyclable_into_applier<N: Node + 'static>(
+pub(crate) fn emit_recyclable_into_applier<N: Node + 'static, S, R>(
     applier: &mut dyn Applier,
     mount_parent: Option<NodeId>,
-    init: impl FnOnce() -> N,
-    reset: impl FnOnce(&mut N, RecyclableShell),
-) -> EmittedNode {
+    state: S,
+    init: impl FnOnce(&mut S) -> N,
+    on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
+) -> (EmittedNode, R) {
     if let Some(memory) = applier.as_memory_applier_mut() {
-        return memory.emit_recyclable_typed(init, reset, mount_parent);
+        return memory.emit_recyclable_typed(state, init, on_new, mount_parent);
     }
-    let mut init = Some(init);
-    let mut reset = Some(reset);
-    emit_recyclable_fallback(
-        applier,
-        &mut || take_once(&mut init)(),
-        &mut |node, shell| {
-            if let Some(f) = reset.take() {
-                f(node, shell);
-            }
-        },
-    )
+    let mut ops = RecyclableNewOps {
+        state: Some(state),
+        init: Some(init),
+        on_new: Some(on_new),
+        outcome: None,
+    };
+    let emitted = emit_recyclable_fallback::<N>(applier, &mut ops);
+    (emitted, take_once(&mut ops.outcome))
 }
 
 #[cold]
 #[inline(never)]
 fn emit_recyclable_fallback<N: Node + 'static>(
     applier: &mut dyn Applier,
-    init: &mut dyn FnMut() -> N,
-    reset: &mut dyn FnMut(&mut N, RecyclableShell),
+    ops: &mut dyn RecyclableNewDyn<N>,
 ) -> EmittedNode {
     let key = TypeId::of::<N>();
     if let Some(mut recycled) = applier.take_recycled_node(key) {
         if let Some(typed) = recycled.node_mut().as_any_mut().downcast_mut::<N>() {
-            reset(typed, RecyclableShell::Pooled);
+            ops.on_new(typed, RecyclableShell::Pooled);
             let (stable_id, node, origin) = recycled.into_parts();
             let insertion = applier.insert_recycled_node_or_create(stable_id, node);
             if let Some(error) = insertion.fallback_error.as_ref() {
@@ -170,9 +241,9 @@ fn emit_recyclable_fallback<N: Node + 'static>(
     }
 
     // The box comes first, so `init` can make the node in it.
-    let mut node = Box::write(Box::new_uninit(), init());
+    let mut node = Box::write(Box::new_uninit(), ops.init());
     applier.record_fresh_recyclable_creation(key);
-    reset(&mut node, RecyclableShell::Fresh);
+    ops.on_new(&mut node, RecyclableShell::Fresh);
     let id = applier.create(node);
     EmittedNode {
         id,

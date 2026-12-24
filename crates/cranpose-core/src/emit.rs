@@ -1,12 +1,12 @@
 use smallvec::SmallVec;
 
+#[cfg(target_arch = "wasm32")]
+use crate::recycled_node::{RecyclableEmitDyn, RecyclableEmitOps, take_once};
 use crate::{
     Applier, CHILD_LIST_INLINE, ChildList, ChildPlace, Command, Composer, DirtyBubble,
     MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
     PassCommands, RecyclableShell, debug_scope_label, join_made_children,
-    memory_applier::EmittedNode,
-    recycled_node::{emit_recyclable_into_applier, take_once},
-    slot::NodeSlotUpdate,
+    memory_applier::EmittedNode, recycled_node::emit_recyclable_into_applier, slot::NodeSlotUpdate,
 };
 
 #[derive(Clone, Copy)]
@@ -558,25 +558,7 @@ impl Composer {
             source,
             (state, init, on_new, on_reuse),
             |(state, init, on_new, _), applier, mount_parent| {
-                let mut outcome = None;
-                let mut state_slot = Some(state);
-                let mut init = Some(init);
-                let mut on_new = Some(on_new);
-                let emitted = emit_recyclable_into_applier::<N>(
-                    applier,
-                    mount_parent,
-                    || {
-                        let s = state_slot
-                            .as_mut()
-                            .expect("init runs before on_new takes state");
-                        take_once(&mut init)(s)
-                    },
-                    |node, shell| {
-                        let s = take_once(&mut state_slot);
-                        outcome = Some(take_once(&mut on_new)(s, node, shell));
-                    },
-                );
-                (emitted, take_once(&mut outcome))
+                emit_recyclable_into_applier::<N, S, R>(applier, mount_parent, state, init, on_new)
             },
             |(state, _, _, on_reuse), node| on_reuse(state, node),
         )
@@ -587,16 +569,14 @@ impl Composer {
     fn emit_recyclable_dyn<N: Node + 'static>(
         &self,
         source: crate::Key,
-        init: &mut dyn FnMut() -> N,
-        on_new: &mut dyn FnMut(&mut N, RecyclableShell),
-        on_reuse: &mut dyn FnMut(&mut N),
+        ops: &mut dyn RecyclableEmitDyn<N>,
     ) -> NodeId {
-        self.emit_recyclable_inner::<N, (), ()>(
+        self.emit_recyclable_inner::<N, _, ()>(
             source,
-            (),
-            |()| init(),
-            |(), node, shell| on_new(node, shell),
-            |(), node| on_reuse(node),
+            ops,
+            |ops| ops.init(),
+            |ops, node, shell| ops.on_new(node, shell),
+            |ops, node| ops.on_reuse(node),
         )
         .0
     }
@@ -616,29 +596,15 @@ impl Composer {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let mut state = Some(state);
-            let mut init = Some(init);
-            let mut on_new = Some(on_new);
-            let mut on_reuse = Some(on_reuse);
-            let mut outcome = None;
-            let id = self.emit_recyclable_dyn::<N>(
-                source,
-                &mut || {
-                    let s = state
-                        .as_mut()
-                        .expect("init runs before callback takes state");
-                    take_once(&mut init)(s)
-                },
-                &mut |node, shell| {
-                    let s = take_once(&mut state);
-                    outcome = Some(take_once(&mut on_new)(s, node, shell));
-                },
-                &mut |node| {
-                    let s = take_once(&mut state);
-                    outcome = Some(take_once(&mut on_reuse)(s, node));
-                },
-            );
-            (id, take_once(&mut outcome))
+            let mut ops = RecyclableEmitOps {
+                state: Some(state),
+                init: Some(init),
+                on_new: Some(on_new),
+                on_reuse: Some(on_reuse),
+                outcome: None,
+            };
+            let id = self.emit_recyclable_dyn::<N>(source, &mut ops);
+            (id, take_once(&mut ops.outcome))
         }
     }
 
