@@ -192,37 +192,93 @@ impl PresentSurface {
         }
     }
 
-    fn settle_pipelines(&mut self, shell: &mut AppShell<WgpuRenderer>) {
+    fn wait_background_pipelines(
+        &self,
+        shell: &mut AppShell<WgpuRenderer>,
+        deadline: std::time::Instant,
+    ) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "steady_frames pipelines did not settle before measurement: {:?}",
+            shell.renderer().last_frame_stats()
+        );
+        let idle = shell.renderer().wait_for_background_pipelines(remaining);
+        assert!(
+            idle || std::time::Instant::now() < deadline,
+            "steady_frames background pipelines timed out before measurement: {:?}",
+            shell.renderer().last_frame_stats()
+        );
+    }
+
+    fn drain_gpu(&mut self) {
+        drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
+        self.drawn.fill(None);
+    }
+
+    fn frame_settled(shell: &mut AppShell<WgpuRenderer>) -> bool {
+        let renderer = shell.renderer();
+        renderer
+            .last_frame_stats()
+            .is_some_and(|stats| stats.pipelines_settled())
+            && renderer.wait_for_background_pipelines(std::time::Duration::ZERO)
+    }
+
+    // Waits until every frame draws with its own pipelines and no background
+    // compile is queued or running, drains in-flight GPU work once so wgpu's
+    // resource-index free lists reach full swapchain depth before measurement,
+    // and starts cyclic animated card scenarios at a fixed phase of their cycle.
+    fn settle_pipelines(
+        &mut self,
+        shell: &mut AppShell<WgpuRenderer>,
+        warmup: usize,
+        cycle_period: usize,
+    ) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let needed = self.images.len();
-        let mut settled = usize::from(
-            shell
-                .renderer()
-                .last_frame_stats()
-                .is_some_and(|stats| stats.pipelines_settled()),
-        );
-        while settled < needed {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "steady_frames pipelines did not settle before measurement: {:?}",
-                shell.renderer().last_frame_stats()
-            );
-            if settled == 0 {
-                let idle = shell.renderer().wait_for_background_pipelines(remaining);
-                assert!(
-                    idle || std::time::Instant::now() < deadline,
-                    "steady_frames background pipelines timed out before measurement: {:?}",
-                    shell.renderer().last_frame_stats()
-                );
-            }
-            self.frame(shell);
-            let complete = shell
-                .renderer()
-                .last_frame_stats()
-                .is_some_and(|stats| stats.pipelines_settled());
-            settled = if complete { settled + 1 } else { 0 };
+        // `pipelines_settled()` can already be true while specialized shape
+        // pipelines finish compiling on background threads; wait unconditionally.
+        self.wait_background_pipelines(shell, deadline);
+        let mut drained = Self::frame_settled(shell);
+        if drained {
+            self.drain_gpu();
         }
+        let target_phase = if cycle_period > 1 {
+            (1 + warmup + needed) % cycle_period
+        } else {
+            0
+        };
+        let mut settled = 0;
+        while !drained
+            || settled < needed
+            || (cycle_period > 1 && self.presented % cycle_period != target_phase)
+        {
+            self.wait_background_pipelines(shell, deadline);
+            self.frame(shell);
+            if !Self::frame_settled(shell) {
+                drained = false;
+                settled = 0;
+                continue;
+            }
+            settled += 1;
+            if !drained && settled == needed {
+                self.drain_gpu();
+                drained = true;
+                settled = 0;
+            }
+        }
+    }
+}
+
+// Animated card grids (`AnimatedCardGrid`) step each card's phase by `0.7` rad
+// while `2t` advances by `1/30` rad a frame, repeating every `0.7 * 30 = 21`
+// frames.
+const CARD_GRID_CYCLE_FRAMES: usize = 21;
+
+fn scenario_cycle_period() -> usize {
+    match arg("scenario").as_deref() {
+        Some("blurs" | "blur_shader" | "backdrop_miss" | "shadows") => CARD_GRID_CYCLE_FRAMES,
+        _ => 1,
     }
 }
 
@@ -344,7 +400,7 @@ fn main() {
         read_semantics(&mut shell, frame, semantics_every);
     }
     if let Some(surface) = surface.as_mut() {
-        surface.settle_pipelines(&mut shell);
+        surface.settle_pipelines(&mut shell, warmup, scenario_cycle_period());
     }
     let region = LedgerRegion::new();
     let peak_malloc = steady_frames(

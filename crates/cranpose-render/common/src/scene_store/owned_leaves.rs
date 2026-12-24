@@ -192,8 +192,8 @@ pub(crate) enum NodeLocation {
 // What the store draws a layout node as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DrawnAs {
-    // With no node beneath it: a leaf record or an owned leaf.
-    Leaf,
+    // With no node beneath it: a leaf record or an owned leaf in `parent`.
+    Leaf { parent: RecordId },
     // A record that may hold others, in the record `parent`.
     Container { parent: RecordId },
 }
@@ -353,11 +353,11 @@ impl SceneStore {
     #[inline]
     pub(crate) fn drawn_as(&self, node: NodeId) -> Option<DrawnAs> {
         match self.node_records.slot(node)? {
-            LookupTarget::Owned { .. } => Some(DrawnAs::Leaf),
+            LookupTarget::Owned { parent, .. } => Some(DrawnAs::Leaf { parent }),
             LookupTarget::Record(record) => {
                 let row = &self.tree[record.index()];
                 if row.kind == RecordKind::Leaf {
-                    return Some(DrawnAs::Leaf);
+                    return row.parent.map(|parent| DrawnAs::Leaf { parent });
                 }
                 row.parent.map(|parent| DrawnAs::Container { parent })
             }

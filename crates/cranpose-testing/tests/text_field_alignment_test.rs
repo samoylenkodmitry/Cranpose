@@ -8,6 +8,7 @@ use crate::support_text_field::{FocusedField, text_width};
 // The width of the field of `FocusedField`.
 const FIELD: f32 = 300.0;
 const TEXT: &str = "hexcode";
+const FIRST_LETTER: &str = "h";
 
 // The caret after a tap behind the first letter, where the text begins `start`
 // from the left edge.
@@ -29,7 +30,7 @@ fn caret_after_first_letter(align: TextAlign, start: impl Fn(f32) -> f32) -> (us
     );
     let (text, letter) = (
         text_width(&field.shell, TEXT),
-        text_width(&field.shell, &TEXT[..1]),
+        text_width(&field.shell, FIRST_LETTER),
     );
     field.tap_at(start(text) + letter).selection()
 }
