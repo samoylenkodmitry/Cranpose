@@ -223,13 +223,7 @@ impl MemoryApplier {
         let mut current = node_id;
         for _ in 0..100_000 {
             let (place, is_virtual) = match self.state.stable_index.low_slot_and_virtual(current) {
-                Some((slot, is_virtual)) => (
-                    MarkPlace::Dense {
-                        index: current.0,
-                        slot,
-                    },
-                    is_virtual,
-                ),
+                Some((slot, index, is_virtual)) => (MarkPlace::Dense { index, slot }, is_virtual),
                 None => (
                     MarkPlace::Elsewhere(current),
                     self.state
@@ -552,7 +546,14 @@ impl MemoryApplier {
 
     fn prune_stable_generations(&mut self) {
         let retained_len = self.state.stable_index.live() + self.total_recycled_node_count();
-        if retained_len == self.state.stable_index.occupied() {
+        let rebase = if self.state.bubble_passes.is_idle() {
+            crate::stable_index::WindowRebase::Allowed
+        } else {
+            crate::stable_index::WindowRebase::Deferred
+        };
+        let needs_recenter = rebase == crate::stable_index::WindowRebase::Allowed
+            && self.state.stable_index.needs_window_recenter();
+        if retained_len == self.state.stable_index.occupied() && !needs_recenter {
             return;
         }
 
@@ -563,9 +564,13 @@ impl MemoryApplier {
             .flat_map(RecyclePool::nodes)
             .map(PooledNode::stable_id)
             .collect();
-        self.state
+        if self
+            .state
             .stable_index
-            .retain_retired(|stable_id| recycled.contains(&stable_id));
+            .retain_retired_with_window(|stable_id| recycled.contains(&stable_id), rebase)
+        {
+            self.state.bubble_passes.clear_dense();
+        }
     }
 
     /// Returns an indented text outline of the tree below `root` for debugging, or a `(no root)`

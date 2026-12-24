@@ -152,3 +152,101 @@ fn ids_far_apart_share_nothing_and_free_their_directories() {
     assert_eq!(index.generation(NodeId(far)), 0);
     assert!(index.capacity() <= PAGE_LEN);
 }
+
+#[test]
+fn window_recenters_over_active_ids_after_page_churn_while_root_lives() {
+    let mut index = StableIndex::default();
+    let root = DenseSlot::slab(0, 0);
+    index.insert_fresh(NodeId(0), root);
+
+    for id in 1..3601usize {
+        index.insert_fresh(
+            NodeId(id),
+            DenseSlot::slab(0, u32::try_from(id).expect("id fits u32")),
+        );
+    }
+    for id in 3601..4369usize {
+        index.insert_fresh(
+            NodeId(id),
+            DenseSlot::slab(0, u32::try_from(id).expect("id fits u32")),
+        );
+    }
+    for id in 1..3601usize {
+        index.release(NodeId(id));
+    }
+    index.retain_retired(|_| false);
+
+    assert_eq!(index.slot(NodeId(0)), Some(root), "root stays reachable");
+    assert_eq!(index.low_slot(NodeId(0)), None, "root moved out to far");
+    for id in 3601..4369usize {
+        let expected = DenseSlot::slab(0, u32::try_from(id).expect("id fits u32"));
+        assert_eq!(
+            index.low_slot(NodeId(id)),
+            Some(expected),
+            "active id {id} stays on the flat low fast path after spill"
+        );
+    }
+
+    // Touching the old root below `low_base` must not cap future upward growth.
+    let new_root = DenseSlot::slab(0, 9999);
+    index.set_slot(NodeId(0), new_root, RecycleOrigin::Warm);
+    assert_eq!(index.slot(NodeId(0)), Some(new_root));
+
+    for id in 4369..4500usize {
+        let slot = DenseSlot::slab(0, u32::try_from(id).expect("id fits u32"));
+        index.insert_fresh(NodeId(id), slot);
+        assert_eq!(
+            index.low_slot(NodeId(id)),
+            Some(slot),
+            "fresh sequential id {id} after spill lands in low"
+        );
+    }
+}
+
+#[test]
+fn window_promotes_far_cluster_when_new_page_opens_above_sparse_low() {
+    let mut index = StableIndex::default();
+    let root = DenseSlot::slab(0, 0);
+    index.insert_fresh(NodeId(0), root);
+    for id in 5000..5100usize {
+        index.insert_fresh(
+            NodeId(id),
+            DenseSlot::slab(0, u32::try_from(id).expect("id fits u32")),
+        );
+    }
+    assert!(index.far_dominates());
+    assert!(index.recenter_low_window());
+    assert_eq!(index.slot(NodeId(0)), Some(root));
+    for id in 5000..5100usize {
+        let expected = DenseSlot::slab(0, u32::try_from(id).expect("id fits u32"));
+        assert_eq!(index.low_slot(NodeId(id)), Some(expected));
+    }
+}
+
+#[test]
+fn sparse_far_entries_do_not_retrigger_recenter_and_leave_future_ids_unblocked() {
+    let mut index = StableIndex::default();
+    for step in 0..80usize {
+        let id = step * 1000;
+        index.insert_fresh(
+            NodeId(id),
+            DenseSlot::slab(0, u32::try_from(step).expect("step fits u32")),
+        );
+    }
+    assert!(index.far_dominates());
+    assert!(index.recenter_low_window());
+    assert!(!index.far_dominates());
+    // Sequential allocations after the highest sparse id land directly in `low`.
+    let fresh = DenseSlot::slab(0, 800);
+    index.insert_fresh(NodeId(79_001), fresh);
+    assert_eq!(index.low_slot(NodeId(79_001)), Some(fresh));
+    for step in 0..80usize {
+        assert_eq!(
+            index.slot(NodeId(step * 1000)),
+            Some(DenseSlot::slab(
+                0,
+                u32::try_from(step).expect("step fits u32")
+            ))
+        );
+    }
+}

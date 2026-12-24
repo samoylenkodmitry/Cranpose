@@ -65,6 +65,10 @@ impl Applier for MemoryApplier {
 
     fn end_bubble_batch(&mut self) {
         self.state.bubble_passes.end_batch();
+        if self.state.bubble_passes.is_idle() && self.state.stable_index.far_dominates() {
+            self.state.stable_index.recenter_low_window();
+            self.state.bubble_passes.clear_dense();
+        }
     }
 
     fn forget_bubble_passes(&mut self) {
@@ -72,8 +76,8 @@ impl Applier for MemoryApplier {
     }
 
     fn bubble_passes_of(&mut self, id: NodeId) -> Option<u8> {
-        if self.state.stable_index.is_live_in_low(id) {
-            return Some(self.state.bubble_passes.passed(id.0));
+        if let Some(index) = self.state.stable_index.low_live_index(id) {
+            return Some(self.state.bubble_passes.passed(index));
         }
         self.state
             .stable_index
@@ -82,8 +86,8 @@ impl Applier for MemoryApplier {
     }
 
     fn note_bubble_pass(&mut self, id: NodeId, flags: u8) -> bool {
-        if self.state.stable_index.is_live_in_low(id) {
-            return self.state.bubble_passes.note(id.0, flags);
+        if let Some(index) = self.state.stable_index.low_live_index(id) {
+            return self.state.bubble_passes.note(index, flags);
         }
         self.state
             .stable_index
@@ -92,10 +96,10 @@ impl Applier for MemoryApplier {
     }
 
     fn bubble_node(&mut self, id: NodeId, flags: u8, note: bool) -> Option<&mut dyn Node> {
-        if let Some(slot) = self.state.stable_index.low_slot(id)
+        if let Some((slot, index)) = self.state.stable_index.low_slot_and_index(id)
             && slot.is_live()
         {
-            if note && self.state.bubble_passes.note(id.0, flags) {
+            if note && self.state.bubble_passes.note(index, flags) {
                 return None;
             }
             return self.state.slabs.node_mut(slot);

@@ -24,6 +24,8 @@ const INITIAL_LOW_CAP: usize = 32;
 const LARGE_LOW_GROWTH_THRESHOLD: usize = 32 * 1024;
 const LARGE_LOW_GROWTH_DIVISOR: usize = 4;
 const MAX_LOW_LEN: usize = 524_288;
+const WINDOW_CLUSTER_GAP: usize = PAGE_LEN * 2;
+const FAR_PROMOTE_MIN: usize = 32;
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -84,9 +86,11 @@ impl Vacant for Entry {
 
 pub(crate) struct StableIndex {
     low: Vec<Entry>,
+    low_base: usize,
     far: IdPages<Entry>,
     low_occupied: usize,
     low_cap_limit: usize,
+    far_promote_at: usize,
     live: usize,
 }
 
@@ -94,11 +98,38 @@ impl Default for StableIndex {
     fn default() -> Self {
         Self {
             low: Vec::new(),
+            low_base: 0,
             far: IdPages::default(),
             low_occupied: 0,
             low_cap_limit: MAX_LOW_LEN,
+            far_promote_at: FAR_PROMOTE_MIN,
             live: 0,
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowRebase {
+    Allowed,
+    Deferred,
+}
+
+#[derive(Clone, Copy)]
+struct WindowCluster {
+    start: usize,
+    end: usize,
+    live: usize,
+    occupied: usize,
+}
+
+impl WindowCluster {
+    fn is_dense(self) -> bool {
+        let span = self.end - self.start + 1;
+        span <= MAX_LOW_LEN && (span < 512 || self.occupied * 4 >= span)
+    }
+
+    fn beats(self, other: Self) -> bool {
+        (self.live, self.occupied, self.start) > (other.live, other.occupied, other.start)
     }
 }
 
@@ -129,33 +160,51 @@ impl StableIndex {
 
     #[inline]
     pub(crate) fn low_slot(&self, id: NodeId) -> Option<DenseSlot> {
-        self.low.get(id.0).map(|entry| entry.slot)
+        self.low
+            .get(id.0.wrapping_sub(self.low_base))
+            .map(|entry| entry.slot)
+    }
+
+    #[inline]
+    pub(crate) fn low_slot_and_index(&self, id: NodeId) -> Option<(DenseSlot, usize)> {
+        let index = id.0.wrapping_sub(self.low_base);
+        self.low.get(index).map(|entry| (entry.slot, index))
+    }
+
+    #[inline]
+    pub(crate) fn low_live_index(&self, id: NodeId) -> Option<usize> {
+        let index = id.0.wrapping_sub(self.low_base);
+        self.low
+            .get(index)
+            .is_some_and(|entry| entry.slot.is_live())
+            .then_some(index)
     }
 
     #[inline]
     pub(crate) fn low_slot_and_generation(&self, id: NodeId) -> Option<(DenseSlot, u32)> {
-        let entry = *self.low.get(id.0)?;
+        let entry = *self.low.get(id.0.wrapping_sub(self.low_base))?;
         Some((entry.slot, entry.generation()))
     }
 
     #[inline]
-    pub(crate) fn low_slot_and_virtual(&self, id: NodeId) -> Option<(DenseSlot, bool)> {
-        let entry = *self.low.get(id.0)?;
+    pub(crate) fn low_slot_and_virtual(&self, id: NodeId) -> Option<(DenseSlot, usize, bool)> {
+        let index = id.0.wrapping_sub(self.low_base);
+        let entry = *self.low.get(index)?;
         entry
             .slot
             .is_live()
-            .then_some((entry.slot, entry.is_virtual()))
+            .then_some((entry.slot, index, entry.is_virtual()))
     }
 
     #[inline]
     pub(crate) fn low_live_generation(&self, id: NodeId) -> Option<u32> {
-        let entry = *self.low.get(id.0)?;
+        let entry = *self.low.get(id.0.wrapping_sub(self.low_base))?;
         entry.slot.is_live().then_some(entry.generation())
     }
 
     #[inline]
     fn entry(&self, id: NodeId) -> Entry {
-        if let Some(&entry) = self.low.get(id.0) {
+        if let Some(&entry) = self.low.get(id.0.wrapping_sub(self.low_base)) {
             return entry;
         }
         self.far_entry(id)
@@ -196,11 +245,6 @@ impl StableIndex {
         self.entry(id).generation()
     }
 
-    #[inline]
-    pub(crate) fn is_live_in_low(&self, id: NodeId) -> bool {
-        self.low.get(id.0).is_some_and(|entry| entry.slot.is_live())
-    }
-
     pub(crate) fn set_slot(&mut self, id: NodeId, slot: DenseSlot, origin: RecycleOrigin) -> u32 {
         debug_assert!(slot.is_live(), "set_slot requires a live DenseSlot");
         let mut generation = 0;
@@ -216,8 +260,9 @@ impl StableIndex {
     #[inline]
     pub(crate) fn insert_fresh(&mut self, id: NodeId, slot: DenseSlot) {
         debug_assert!(slot.is_live(), "insert_fresh requires a live DenseSlot");
-        if id.0 < self.low.len() {
-            let entry = &mut self.low[id.0];
+        let rel = id.0.wrapping_sub(self.low_base);
+        if rel < self.low.len() {
+            let entry = &mut self.low[rel];
             let was_vacant = entry.is_vacant();
             let had_live = entry.slot.is_live();
             *entry = Entry { slot, meta: 0 };
@@ -250,7 +295,7 @@ impl StableIndex {
 
     pub(crate) fn set_origin(&mut self, id: NodeId, origin: RecycleOrigin) -> bool {
         let mut updated = false;
-        if let Some(entry) = self.low.get_mut(id.0) {
+        if let Some(entry) = self.low.get_mut(id.0.wrapping_sub(self.low_base)) {
             if entry.slot.is_live() {
                 entry.set_origin(origin);
                 updated = true;
@@ -268,7 +313,7 @@ impl StableIndex {
 
     // Temporarily marks a live node as lent without advancing its generation.
     pub(crate) fn take_for_lend(&mut self, id: NodeId) -> Option<DenseSlot> {
-        if let Some(entry) = self.low.get_mut(id.0) {
+        if let Some(entry) = self.low.get_mut(id.0.wrapping_sub(self.low_base)) {
             let slot = entry.slot;
             if !slot.is_live() {
                 return None;
@@ -289,7 +334,7 @@ impl StableIndex {
 
     // Restores a lent node if its slot was not replaced while lent.
     pub(crate) fn restore_lent(&mut self, id: NodeId, slot: DenseSlot) -> bool {
-        if let Some(entry) = self.low.get_mut(id.0) {
+        if let Some(entry) = self.low.get_mut(id.0.wrapping_sub(self.low_base)) {
             if entry.slot.is_lent() {
                 entry.slot = slot;
                 self.live += 1;
@@ -323,9 +368,34 @@ impl StableIndex {
         removed
     }
 
+    #[inline]
+    pub(crate) fn far_dominates(&self) -> bool {
+        self.far.occupied() >= self.far_promote_at && self.far.occupied() > self.low_occupied
+    }
+
+    pub(crate) fn needs_window_recenter(&self) -> bool {
+        let low_sparse = !self.low.is_empty()
+            && (self.low_occupied == 0
+                || (self.low.len() >= PAGE_LEN
+                    && self.low[..PAGE_LEN].iter().all(Vacant::is_vacant))
+                || (self.low.len() >= 512 && self.low_occupied * 4 < self.low.len()));
+        low_sparse || self.far_dominates()
+    }
+
+    #[cfg(test)]
     pub(crate) fn retain_retired(&mut self, keep: impl Fn(NodeId) -> bool) {
+        let _ = self.retain_retired_with_window(keep, WindowRebase::Allowed);
+    }
+
+    pub(crate) fn retain_retired_with_window(
+        &mut self,
+        keep: impl Fn(NodeId) -> bool,
+        rebase: WindowRebase,
+    ) -> bool {
+        let base = self.low_base;
+        let occupied_before = self.occupied();
         for (index, entry) in self.low.iter_mut().enumerate() {
-            if entry.is_vacant() || entry.has_slot() || keep(NodeId(index)) {
+            if entry.is_vacant() || entry.has_slot() || keep(NodeId(base + index)) {
                 continue;
             }
             *entry = Entry::EMPTY;
@@ -336,29 +406,159 @@ impl StableIndex {
         }
         self.far
             .retain(|id, entry| entry.has_slot() || keep(NodeId(id)));
-
-        let should_spill = !self.low.is_empty()
-            && (self.low_occupied == 0
-                || (self.low.len() >= PAGE_LEN
-                    && self.low[..PAGE_LEN].iter().all(Vacant::is_vacant))
-                || (self.low.len() >= 512 && self.low_occupied * 4 < self.low.len()));
-        if should_spill {
-            for (index, entry) in self.low.drain(..).enumerate() {
-                if !entry.is_vacant() {
-                    self.far.insert_held(index, entry);
-                }
-            }
-            self.low.shrink_to_fit();
-            self.low_occupied = 0;
-            self.low_cap_limit = 0;
-        } else if self.low.is_empty() {
-            self.low.shrink_to_fit();
+        if self.occupied() < occupied_before {
+            self.far_promote_at = FAR_PROMOTE_MIN;
         }
 
         if self.low_occupied == 0 && self.far.occupied() == 0 {
+            let rebased = self.low_base != 0;
             self.low = Vec::new();
+            self.low_base = 0;
             self.low_cap_limit = MAX_LOW_LEN;
+            self.far_promote_at = FAR_PROMOTE_MIN;
+            return rebased;
         }
+
+        if rebase == WindowRebase::Allowed && self.needs_window_recenter() {
+            return self.recenter_low_window();
+        }
+        if self.low.is_empty() {
+            self.low.shrink_to_fit();
+        }
+        false
+    }
+
+    // Moves outliers out of `low` into `far` and slides the `low` window over
+    // the densest live id cluster so sequential ids stay on the flat fast path
+    // across arbitrary page churn while roots remain live at old ids.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn recenter_low_window(&mut self) -> bool {
+        let Some((best, max_id)) = self.best_window_cluster() else {
+            return false;
+        };
+        let old_base = self.low_base;
+        if !best.is_dense() {
+            let drained_any = !self.low.is_empty();
+            for (index, entry) in self.low.drain(..).enumerate() {
+                if !entry.is_vacant() {
+                    self.far.insert_held(old_base + index, entry);
+                }
+            }
+            self.low.shrink_to_fit();
+            let next_base = max_id.saturating_add(1);
+            self.low_base = next_base;
+            self.low_occupied = 0;
+            self.low_cap_limit = next_base.saturating_add(MAX_LOW_LEN);
+            self.far_promote_at = self.far.occupied().saturating_mul(2).max(FAR_PROMOTE_MIN);
+            return drained_any || self.low_base != old_base;
+        }
+
+        let new_base = best.start;
+        let new_end = best.end;
+        let new_len = new_end - new_base + 1;
+        if new_base == old_base && new_len == self.low.len() {
+            self.far_promote_at = self.far.occupied().saturating_mul(2).max(FAR_PROMOTE_MIN);
+            return false;
+        }
+        let mut new_low = vec![Entry::EMPTY; new_len];
+        let mut new_occupied = 0usize;
+
+        for (index, entry) in self.low.drain(..).enumerate() {
+            if entry.is_vacant() {
+                continue;
+            }
+            let abs_id = old_base + index;
+            if abs_id >= new_base && abs_id <= new_end {
+                new_low[abs_id - new_base] = entry;
+                new_occupied += 1;
+            } else {
+                self.far.insert_held(abs_id, entry);
+            }
+        }
+        self.far.retain(|id, entry| {
+            if id >= new_base && id <= new_end {
+                new_low[id - new_base] = *entry;
+                new_occupied += 1;
+                false
+            } else {
+                true
+            }
+        });
+
+        let mut next_far_above = usize::MAX;
+        self.far.for_each_held(|id, _| {
+            if id > new_end && id < next_far_above {
+                next_far_above = id;
+            }
+        });
+        self.low = new_low;
+        self.low_base = new_base;
+        self.low_occupied = new_occupied;
+        self.low_cap_limit = next_far_above.min(new_base.saturating_add(MAX_LOW_LEN));
+        self.far_promote_at = if self.far.occupied() > self.low_occupied {
+            self.far.occupied().saturating_mul(2).max(FAR_PROMOTE_MIN)
+        } else {
+            FAR_PROMOTE_MIN
+        };
+        true
+    }
+
+    fn best_window_cluster(&self) -> Option<(WindowCluster, usize)> {
+        let mut current: Option<WindowCluster> = None;
+        let mut best: Option<WindowCluster> = None;
+        let mut max_id = 0usize;
+        let mut visit = |id: usize, is_live: bool| {
+            max_id = max_id.max(id);
+            let live = usize::from(is_live);
+            match &mut current {
+                Some(cluster)
+                    if id.saturating_sub(cluster.end) <= WINDOW_CLUSTER_GAP
+                        && id.saturating_sub(cluster.start) < MAX_LOW_LEN =>
+                {
+                    cluster.end = id;
+                    cluster.live += live;
+                    cluster.occupied += 1;
+                }
+                slot => {
+                    if let Some(finished) = *slot
+                        && best.is_none_or(|prev| finished.beats(prev))
+                    {
+                        best = Some(finished);
+                    }
+                    *slot = Some(WindowCluster {
+                        start: id,
+                        end: id,
+                        live,
+                        occupied: 1,
+                    });
+                }
+            }
+        };
+
+        let low_base = self.low_base;
+        let low_end = low_base.saturating_add(self.low.len());
+        self.far.for_each_held(|id, entry| {
+            if id < low_base {
+                visit(id, entry.slot.is_live());
+            }
+        });
+        for (index, entry) in self.low.iter().enumerate() {
+            if !entry.is_vacant() {
+                visit(low_base + index, entry.slot.is_live());
+            }
+        }
+        self.far.for_each_held(|id, entry| {
+            if id >= low_end {
+                visit(id, entry.slot.is_live());
+            }
+        });
+        if let Some(finished) = current
+            && best.is_none_or(|prev| finished.beats(prev))
+        {
+            best = Some(finished);
+        }
+        best.map(|cluster| (cluster, max_id))
     }
 
     pub(crate) fn for_each_live_slot(&self, mut visit: impl FnMut(DenseSlot, RecycleOrigin)) {
@@ -400,22 +600,24 @@ impl StableIndex {
     }
 
     fn update(&mut self, id: NodeId, change: impl FnOnce(&mut Entry)) {
-        if id.0 < self.low.len() {
-            self.update_low_entry(id.0, change);
-            return;
-        }
-        if id.0 < self.low_cap_limit && id.0 < self.low.len().saturating_add(PAGE_LEN) {
-            let needed = id.0 + 1;
-            if needed > self.low.capacity() {
-                let target = Self::next_low_cap(self.low.len(), needed);
-                self.low
-                    .reserve_exact(target.saturating_sub(self.low.len()));
+        if let Some(rel) = id.0.checked_sub(self.low_base) {
+            if rel < self.low.len() {
+                self.update_low_entry(rel, change);
+                return;
             }
-            self.low.resize(needed, Entry::EMPTY);
-            self.update_low_entry(id.0, change);
-            return;
+            if id.0 < self.low_cap_limit && rel < self.low.len().saturating_add(PAGE_LEN) {
+                let needed = rel + 1;
+                if needed > self.low.capacity() {
+                    let target = Self::next_low_cap(self.low.len(), needed);
+                    self.low
+                        .reserve_exact(target.saturating_sub(self.low.len()));
+                }
+                self.low.resize(needed, Entry::EMPTY);
+                self.update_low_entry(rel, change);
+                return;
+            }
+            self.low_cap_limit = self.low_cap_limit.min(id.0);
         }
-        self.low_cap_limit = self.low_cap_limit.min(id.0);
         let mut had_live = false;
         let mut has_live = false;
         self.far.update(id.0, |entry| {

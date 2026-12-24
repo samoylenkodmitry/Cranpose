@@ -193,8 +193,8 @@ pub(crate) enum MarkPlace {
 impl MarkPlace {
     #[inline]
     pub(crate) fn of(applier: &MemoryApplier, id: NodeId) -> Self {
-        match applier.state.stable_index.low_slot(id) {
-            Some(slot) if slot.is_live() => Self::Dense { index: id.0, slot },
+        match applier.state.stable_index.low_slot_and_index(id) {
+            Some((slot, index)) if slot.is_live() => Self::Dense { index, slot },
             _ => Self::Elsewhere(id),
         }
     }

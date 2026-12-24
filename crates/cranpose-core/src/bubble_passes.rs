@@ -40,6 +40,16 @@ impl BubblePasses {
         self.open_batches = self.open_batches.saturating_sub(1);
     }
 
+    #[inline]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.open_batches == 0
+    }
+
+    pub(crate) fn clear_dense(&mut self) {
+        self.passes.clear();
+        self.elsewhere.clear();
+    }
+
     pub(crate) fn forget(&mut self) {
         if self.open_batches > 0 {
             self.next_round();
