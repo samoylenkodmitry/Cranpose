@@ -17,6 +17,7 @@ use cranpose_ui::{
 use super::{
     copies::Copies,
     fall::{rememberFall, Fall, RunFall},
+    focus::take_focus,
     gallery::rememberGallery,
     gold_seam::GoldSeam,
     hanging::Hanging,
@@ -70,16 +71,17 @@ pub(crate) fn DrosteTab() {
         let focus = focus.clone();
         LaunchedEffect((), async move |_| take_focus(&focus));
     }
-    let typed = fall.clone();
+    let (first_typed, typed) = (fall.clone(), fall.clone());
     BoxWithConstraints(
         Modifier::empty()
             .fill_max_size()
             .clip_to_bounds()
             .background(Color(0.11, 0.10, 0.10, 1.0))
-            .on_key_event(move |event| {
+            .on_preview_key_event(move |event| {
                 key_ends.end();
-                take_key(event, &typed)
+                key_ends.is_awaiting_words() && take_key(event, &first_typed)
             })
+            .on_key_event(move |event| take_key(event, &typed))
             .pointer_input((), move |scope: PointerInputScope| {
                 let opening = touch_ends.clone();
                 async move { end_at_touch(scope, opening).await }
@@ -147,12 +149,6 @@ struct Hands {
     visit: Visit,
 }
 
-fn take_focus(focus: &FocusRequester) {
-    if let Err(error) = focus.request_focus() {
-        log::warn!("the wall could not take the keys: {error:?}");
-    }
-}
-
 // The copies of the wall on a stage of `size`.
 #[composable(no_skip)]
 fn Endless(size: Size, view: View, words: TextFieldState, hands: Hands) {
@@ -213,9 +209,9 @@ fn Endless(size: Size, view: View, words: TextFieldState, hands: Hands) {
                         );
                     },
                 );
-                let slab = gallery.clone();
+                let (slab, keys) = (gallery.clone(), hands.opening.legend.clone());
                 Hanging(plan, Rc::clone(&copies), view, plan.legend, move || {
-                    Legend(plan, words, slab.clone());
+                    Legend(plan, words, &keys, slab.clone());
                 });
                 let (slab, hold) = (gallery.clone(), (Rc::clone(&copies), origin.clone()));
                 Hanging(plan, Rc::clone(&copies), view, plan.slider, move || {

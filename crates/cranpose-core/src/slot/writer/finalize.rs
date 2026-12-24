@@ -72,6 +72,7 @@ impl SlotWriteSession<'_> {
         } else {
             self.table.flush_stale_group_indexes();
         }
+        self.table.pack_after_pass();
         self.state.note_detached_subtrees(&root_detached);
         #[cfg(any(test, debug_assertions))]
         self.state
@@ -94,7 +95,6 @@ impl super::super::SlotTable {
         state.clear_insert_run();
         self.flush_stale_group_indexes();
         self.flush_pending_ancestor_spans(state);
-        self.join_all_late_nodes(state);
     }
 
     #[cold]
@@ -124,10 +124,8 @@ impl super::super::SlotTable {
         state.clear_insert_run();
         self.flush_stale_group_indexes();
         self.flush_pending_ancestor_spans(state);
-        self.join_all_late_nodes(state);
         state.flush_payload_location_refreshes(self);
         state.group_stack.clear();
-        state.late_nodes.clear();
         (dispose_subtrees, direct_nodes)
     }
 }

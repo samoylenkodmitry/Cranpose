@@ -265,6 +265,14 @@
 # The malloc, realloc and realloc_bytes budgets of gauntlet-t16, gauntlet-t12,
 # feed, movable-lazy and movable-heavy were lowered by what the kept stacks of
 # nested composers save in the hosted A/B (run 51598795146) on main e58da2c1a.
+# The lowered budgets of patchwork-t17, movable-heavy, movable-context-menu,
+# movable-unordered, parked-run-once, block-churn-2k, interleaved-keys,
+# single-insert-kept-tail, front-part, front-eight-parts, node-sources,
+# node-sources-wide, node-sources-after-spill, layout-growing-children and
+# subcompose-measure-toggle come from the hosted A/B (run 51591852904) of the
+# runs of values and nodes that keep their places, on main 380224cd8.
+# The realloc and realloc_bytes budgets of movable-context-menu come from the
+# same change on main 1833cffcf (run 51610805140).
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -299,10 +307,10 @@ wall-t20-start   held:app                        0          0
 wall-t20-start   held:other                      2          0
 wall-t20-start   instructions             11600.29       0.52
 patchwork-t17    malloc                    8180.25       0.00
-patchwork-t17    realloc                     16.70       0.00
+patchwork-t17    realloc                     16.57       0.00
 patchwork-t17    live                        11.82       0.00
-patchwork-t17    copied                     228390          0
-patchwork-t17    realloc_bytes                7145          0
+patchwork-t17    copied                     191401          0
+patchwork-t17    realloc_bytes                6465          0
 patchwork-t17    peak_malloc              13116.00       0.00
 patchwork-t17    instructions          62959488.37     760.53
 gauntlet-t16     malloc                    1362.42       0.55
@@ -493,31 +501,31 @@ movable-lazy     live                         0.82       0.00
 movable-lazy     copied                      11680          0
 movable-lazy     realloc_bytes                  28          0
 movable-heavy    malloc                    1953.02       2.00
-movable-heavy    realloc                    128.00       0.00
+movable-heavy    realloc                     64.00       0.00
 movable-heavy    live                         0.00       0.00
-movable-heavy    copied                     474605       1387
-movable-heavy    realloc_bytes               18432          0
-movable-heavy    instructions          18171916.99    4278.20
+movable-heavy    copied                     457717       1387
+movable-heavy    realloc_bytes                3072          0
+movable-heavy    instructions          18105532.99    4278.20
 movable-context-menu malloc                     139.05       0.00
-movable-context-menu realloc                  2.18       0.00
+movable-context-menu realloc                  0.32       0.00
 movable-context-menu live                         2.08       0.00
 movable-context-menu copied                      12325          0
-movable-context-menu realloc_bytes             434          0
+movable-context-menu realloc_bytes              46          0
 movable-flip     malloc                       3.00       0.00
 movable-flip     realloc                      0.00       0.00
 movable-flip     live                         0.00       0.00
 movable-flip     copied                        976          0
 movable-flip     realloc_bytes                   0          0
 movable-unordered malloc                   3872.00       0.00
-movable-unordered realloc                   128.00       0.00
+movable-unordered realloc                     0.00       0.00
 movable-unordered live                        0.00       0.00
-movable-unordered copied                    400628          0
-movable-unordered realloc_bytes              76800          0
-movable-unordered instructions           9985277.67       0.00
-parked-run-once  malloc                       0.87       0.00
+movable-unordered copied                    261143          0
+movable-unordered realloc_bytes                  0          0
+movable-unordered instructions           9907000.00       0.00
+parked-run-once  malloc                       0.85       0.00
 parked-run-once  realloc                      0.03       0.00
 parked-run-once  live                         0.82       0.00
-parked-run-once  copied                     133484          0
+parked-run-once  copied                      85482          0
 parked-run-once  realloc_bytes                 145          0
 idle-recycle-frames malloc                    0.00       0.00
 idle-recycle-frames realloc                   0.00       0.00
@@ -530,49 +538,49 @@ node-sources     realloc                    0.00       0.00
 node-sources     live                       0.00       0.00
 node-sources     copied                      144          0
 node-sources     realloc_bytes                 0          0
-node-sources     instructions         1170050.77       3.78
+node-sources     instructions         1164939.77       3.78
 node-sources-after-spill malloc               0.00       0.00
 node-sources-after-spill realloc              0.00       0.00
 node-sources-after-spill live                 0.00       0.00
 node-sources-after-spill copied                144          0
 node-sources-after-spill realloc_bytes           0          0
-node-sources-after-spill instructions    916000.00       3.78
+node-sources-after-spill instructions    911048.00       3.78
 block-churn-2k   malloc                       6.00       0.00
 block-churn-2k   realloc                      2.00       0.00
 block-churn-2k   live                         0.00       0.00
-block-churn-2k   copied                      59216          0
+block-churn-2k   copied                      45600          0
 block-churn-2k   realloc_bytes                4800          0
-block-churn-2k   instructions          1059000.00      50.00
+block-churn-2k   instructions          1047487.00      50.00
 node-sources-wide malloc                     0.00       0.00
 node-sources-wide realloc                    0.00       0.00
 node-sources-wide live                       0.00       0.00
 node-sources-wide copied                    18576          0
 node-sources-wide realloc_bytes                 0          0
-node-sources-wide instructions         4378049.87       3.78
+node-sources-wide instructions         4352906.87       3.78
 interleaved-keys malloc                       4.00       0.00
 interleaved-keys realloc                      3.34       0.00
 interleaved-keys live                         0.00       0.00
-interleaved-keys copied                     131390          0
+interleaved-keys copied                      87675          0
 interleaved-keys realloc_bytes               10240          0
-interleaved-keys instructions           2983648.69       3.79
+interleaved-keys instructions           2948000.00       3.79
 single-insert-kept-tail malloc                1.00       0.00
 single-insert-kept-tail realloc               0.00       0.00
 single-insert-kept-tail live                  0.00       0.00
 single-insert-kept-tail copied               65744          0
 single-insert-kept-tail realloc_bytes            0          0
-single-insert-kept-tail instructions    1235068.05       3.78
-front-part         malloc                    7.00       0.00
+single-insert-kept-tail instructions    1235000.00       3.78
+front-part         malloc                    6.50       0.00
 front-part         realloc                   0.00       0.00
 front-part         live                      0.00       0.00
-front-part         copied                 2100643          0
+front-part         copied                 1440573          0
 front-part         realloc_bytes                0          0
-front-part         instructions        1533880.00       3.78
-front-eight-parts  malloc                   32.00       0.00
+front-part         instructions        1143072.00       3.78
+front-eight-parts  malloc                   31.50       0.00
 front-eight-parts  realloc                   0.50       0.00
 front-eight-parts  live                      0.00       0.00
-front-eight-parts  copied                 5881350          0
+front-eight-parts  copied                 4801266          0
 front-eight-parts  realloc_bytes              240          0
-front-eight-parts  instructions        5973212.00       3.78
+front-eight-parts  instructions        4582927.00       3.78
 equal-closures   malloc                     512.00       0.00
 equal-closures   realloc                      0.00       0.00
 equal-closures   live                         0.00       0.00
@@ -612,9 +620,9 @@ layout-modifier-chain instructions           3835063.80      92.00
 layout-growing-children malloc                6.52       0.00
 layout-growing-children realloc               4.08       0.00
 layout-growing-children live                  0.88       0.00
-layout-growing-children copied              159366          0
+layout-growing-children copied               57769          0
 layout-growing-children realloc_bytes        26574          0
-layout-growing-children instructions     1166951.23    1673.50
+layout-growing-children instructions     1160747.23    1673.50
 subcompose-kept-children malloc             516.00       0.00
 subcompose-kept-children realloc              4.00       0.00
 subcompose-kept-children live                 0.00       0.00
@@ -632,7 +640,7 @@ subcompose-measure-toggle realloc            0.00       0.00
 subcompose-measure-toggle live               0.00       0.00
 subcompose-measure-toggle copied            37392          0
 subcompose-measure-toggle realloc_bytes         0          0
-subcompose-measure-toggle instructions   575942.42       0.01
+subcompose-measure-toggle instructions   566586.43       0.01
 scene-lower-fresh malloc                     53.00       0.00
 scene-lower-fresh realloc                    59.00       0.00
 scene-lower-fresh live                        0.00       0.00

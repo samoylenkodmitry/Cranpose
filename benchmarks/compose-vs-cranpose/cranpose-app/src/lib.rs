@@ -37,6 +37,7 @@ pub enum Scenario {
     Deep,
     DeepLayer,
     Charts,
+    Flings,
     Workspace,
     Gauntlet,
     Wall,
@@ -44,53 +45,48 @@ pub enum Scenario {
 }
 
 impl Scenario {
+    // Each scenario with the name that a launch gives and the title of its
+    // screen.
+    const ALL: [(Self, &'static str, &'static str); 20] = [
+        (Self::Feed, "feed", "Cranpose · feed"),
+        (Self::Ticker, "ticker", "Cranpose · ticker"),
+        (Self::Particles, "particles", "Cranpose · particles"),
+        (Self::Layers, "layers", "Cranpose · layers"),
+        (Self::Blurs, "blurs", "Cranpose · blurs"),
+        (Self::BlurShader, "blur_shader", "Cranpose · blur + shader"),
+        (Self::BackdropHit, "backdrop_hit", "Cranpose · backdrop hit"),
+        (
+            Self::BackdropMiss,
+            "backdrop_miss",
+            "Cranpose · backdrop miss",
+        ),
+        (Self::Shadows, "shadows", "Cranpose · shadows"),
+        (Self::Borders, "borders", "Cranpose · borders"),
+        (Self::Grid, "grid", "Cranpose · grid"),
+        (Self::GridLayer, "grid_layer", "Cranpose · grid + layers"),
+        (Self::Deep, "deep", "Cranpose · deep"),
+        (Self::DeepLayer, "deep_layer", "Cranpose · deep + layers"),
+        (Self::Charts, "charts", "Cranpose · charts"),
+        (Self::Flings, "flings", "Cranpose · flings"),
+        (Self::Workspace, "workspace", "Cranpose · trading workspace"),
+        // Both apps title it alike: the two pictures are compared.
+        (Self::Gauntlet, "gauntlet", "Gauntlet"),
+        (Self::Wall, "wall", "Still wall"),
+        (Self::Patchwork, "patchwork", "Patchwork"),
+    ];
+
     fn from_name(name: &str) -> Self {
-        match name {
-            "charts" => Self::Charts,
-            "ticker" => Self::Ticker,
-            "particles" => Self::Particles,
-            "layers" => Self::Layers,
-            "blurs" => Self::Blurs,
-            "blur_shader" => Self::BlurShader,
-            "backdrop_hit" => Self::BackdropHit,
-            "backdrop_miss" => Self::BackdropMiss,
-            "shadows" => Self::Shadows,
-            "borders" => Self::Borders,
-            "grid" => Self::Grid,
-            "grid_layer" => Self::GridLayer,
-            "deep" => Self::Deep,
-            "deep_layer" => Self::DeepLayer,
-            "workspace" => Self::Workspace,
-            "gauntlet" => Self::Gauntlet,
-            "wall" => Self::Wall,
-            "patchwork" => Self::Patchwork,
-            _ => Self::Feed,
-        }
+        Self::ALL
+            .iter()
+            .find(|(_, known, _)| *known == name)
+            .map_or(Self::Feed, |(scenario, ..)| *scenario)
     }
 
     fn title(self) -> &'static str {
-        match self {
-            Self::Feed => "Cranpose · feed",
-            Self::Ticker => "Cranpose · ticker",
-            Self::Particles => "Cranpose · particles",
-            Self::Layers => "Cranpose · layers",
-            Self::Blurs => "Cranpose · blurs",
-            Self::BlurShader => "Cranpose · blur + shader",
-            Self::BackdropHit => "Cranpose · backdrop hit",
-            Self::BackdropMiss => "Cranpose · backdrop miss",
-            Self::Shadows => "Cranpose · shadows",
-            Self::Borders => "Cranpose · borders",
-            Self::Grid => "Cranpose · grid",
-            Self::GridLayer => "Cranpose · grid + layers",
-            Self::Deep => "Cranpose · deep",
-            Self::DeepLayer => "Cranpose · deep + layers",
-            Self::Charts => "Cranpose · charts",
-            Self::Workspace => "Cranpose · trading workspace",
-            // Both apps title it alike: the two pictures are compared.
-            Self::Gauntlet => "Gauntlet",
-            Self::Wall => "Still wall",
-            Self::Patchwork => "Patchwork",
-        }
+        Self::ALL
+            .iter()
+            .find(|(scenario, ..)| *scenario == self)
+            .map_or("Cranpose", |(.., title)| *title)
     }
 }
 
@@ -190,6 +186,7 @@ struct Launch {
     depth: usize,
     chips: usize,
     charts: screens::charts::ChartsLoad,
+    flings: screens::flings::FlingLoad,
     workspace: screens::workspace::WorkspaceMode,
     gauntlet: screens::gauntlet::GauntletLoad,
     wall: screens::wall::WallLoad,
@@ -229,6 +226,12 @@ impl Launch {
             charts: screens::charts::ChartsLoad {
                 charts: count("charts", 12),
                 points: count("points", 100).max(2),
+            },
+            flings: screens::flings::FlingLoad {
+                kind: screens::flings::FlingKind::from_name(args.string("mode").unwrap_or("grid")),
+                speed: args.float("speed").unwrap_or(6000.0),
+                columns: count("fcols", 4).max(1),
+                rows: count("rows", 4),
             },
             workspace: screens::workspace::WorkspaceMode::from_name(
                 args.string("mode").unwrap_or("quotes"),
@@ -323,11 +326,16 @@ fn ScenarioScreen(launch: Launch) {
         Scenario::Borders => {
             screens::borders::BordersScreen(launch.tile_columns, launch.tile_rows, launch.depth);
         }
-        Scenario::Grid => screens::heavy::GridScreen(false, launch.rows, launch.columns),
-        Scenario::GridLayer => screens::heavy::GridScreen(true, launch.rows, launch.columns),
-        Scenario::Deep => screens::heavy::DeepScreen(false, launch.depth, launch.chips),
-        Scenario::DeepLayer => screens::heavy::DeepScreen(true, launch.depth, launch.chips),
+        Scenario::Grid | Scenario::GridLayer => {
+            let layered = launch.scenario == Scenario::GridLayer;
+            screens::heavy::GridScreen(layered, launch.rows, launch.columns);
+        }
+        Scenario::Deep | Scenario::DeepLayer => {
+            let layered = launch.scenario == Scenario::DeepLayer;
+            screens::heavy::DeepScreen(layered, launch.depth, launch.chips);
+        }
         Scenario::Charts => screens::charts::ChartsScreen(launch.charts),
+        Scenario::Flings => screens::flings::FlingsScreen(launch.flings),
         Scenario::Workspace => screens::workspace::WorkspaceFrame(launch.workspace, launch.still),
         Scenario::Gauntlet => screens::gauntlet::GauntletScreen(launch.gauntlet),
         Scenario::Wall => screens::wall::WallScreen(launch.wall),
