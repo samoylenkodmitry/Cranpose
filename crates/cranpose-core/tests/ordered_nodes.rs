@@ -10,16 +10,20 @@ fn named(count: usize) -> [Vec<NodeId>; 3] {
 }
 
 fn assert_holds(nodes: &mut OrderedNodes<usize>, ids: &[NodeId]) {
-    assert_eq!(nodes.nodes().collect::<Vec<_>>(), ids);
+    assert_eq!(
+        nodes.nodes().collect::<Vec<_>>(),
+        ids,
+        "the order they came in"
+    );
     for (value, &id) in ids.iter().enumerate() {
         assert_eq!(nodes.value(id), Some(&mut { value }), "{id:?}");
     }
-    assert_eq!(nodes.value(NodeId(usize::MAX)), None);
+    assert_eq!(nodes.value(NodeId(usize::MAX)), None, "a node never named");
 }
 
 fn name(nodes: &mut OrderedNodes<usize>, ids: &[NodeId]) {
     for (value, &id) in ids.iter().enumerate() {
-        assert_eq!(nodes.add(id, value), None);
+        assert_eq!(nodes.add(id, value), None, "{id:?} is new");
         let held = nodes.add(id, usize::MAX);
         assert_eq!(
             held,
