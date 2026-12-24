@@ -51,7 +51,7 @@ pub(crate) enum OwnReachState {
 // subtree reach. Bits 2..4 hold own-draw reach. Bit 4 marks whether the cached
 // own-draw reach is current. Bit 5 marks a row whose raster cache hashes an
 // update carried forward. Bit 6 marks a row whose side record holds a
-// transform.
+// transform. Bit 7 marks a row whose last stamp named an owned leaf alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
 pub(crate) struct RowStates(u8);
@@ -60,6 +60,7 @@ impl RowStates {
     pub(crate) const EMPTY: Self = Self(0);
     const HASHES_CARRIED: u8 = 1 << 5;
     const HAS_TRANSFORM: u8 = 1 << 6;
+    const LEAF_STAMPED: u8 = 1 << 7;
 
     #[inline]
     pub(crate) fn has_transform(self) -> bool {
@@ -77,6 +78,19 @@ impl RowStates {
         let had = self.has_transform();
         self.0 &= !Self::HAS_TRANSFORM;
         had
+    }
+
+    #[inline]
+    pub(crate) fn leaf_stamped(self) -> bool {
+        self.0 & Self::LEAF_STAMPED != 0
+    }
+
+    pub(crate) fn mark_leaf_stamped(&mut self) {
+        self.0 |= Self::LEAF_STAMPED;
+    }
+
+    pub(crate) fn forget_leaf_stamped(&mut self) {
+        self.0 &= !Self::LEAF_STAMPED;
     }
 
     #[inline]

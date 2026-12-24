@@ -13,8 +13,8 @@ use cranpose_render_common::{
 use cranpose_ui_graphics::{BlendMode, DrawPrimitive, GraphicsLayer, Point, Rect};
 
 use super::{
-    PrimitiveRenderContext, RasterLayerBounds, TextPlacement, push_text_style_draws,
-    rigid_snap_anchor, shape_shadow::push_shadow_primitive,
+    LayerDraws, PrimitiveRenderContext, PushRoot, RasterLayerBounds, TextPlacement,
+    push_text_style_draws, rigid_snap_anchor, shape_shadow::push_shadow_primitive,
 };
 use crate::scene::{ImageDraw, ImagePlace, RasterScene, TextDraw};
 
@@ -23,14 +23,31 @@ fn transform_bounds(transform: &ProjectiveTransform, rect: Rect) -> Rect {
     transform.bounds_for_rect(rect)
 }
 
+// Pushes the owned leaves of `layer` that `alone` names, each over the old
+// items that the scene notes for it in the layer's record at `record`.
+#[inline(never)]
+pub(super) fn push_leaves_alone(
+    alone: &[PushRoot],
+    record: usize,
+    layer: LayerDraws<'_, '_>,
+    scene: &mut RasterScene,
+) {
+    let owned = layer.0.owned_leaves();
+    for slot in alone.iter().filter_map(PushRoot::leaf) {
+        if let Some(&leaf) = owned.get(slot.index())
+            && scene.rewrite_leaf(record, slot)
+        {
+            render_owned_leaf(scene, leaf, layer);
+            scene.end_leaf();
+        }
+    }
+}
+
 #[inline(never)]
 pub(super) fn render_owned_leaf(
     scene: &mut RasterScene,
-    layer: LayerRef<'_>,
     leaf: OwnedLeaf,
-    transform: &ProjectiveTransform,
-    translated_snap_anchor: Option<Point>,
-    primitive_context: PrimitiveRenderContext<'_>,
+    (layer, transform, translated_snap_anchor, primitive_context): LayerDraws<'_, '_>,
 ) {
     let range = leaf.item_range();
     let size = leaf.size();

@@ -31,6 +31,7 @@ mod side_record;
 mod slab;
 #[cfg(feature = "layer-tree")]
 mod spec;
+mod stamps;
 mod store;
 mod translate_run;
 mod translated_write;
@@ -72,5 +73,6 @@ pub use shape_chunks::ShapeRun;
 pub use shape_ref::{RecordedShapes, ShapeRef};
 use side_record::SideRecord;
 pub(crate) use slab::{ChunkedSlab, Slab};
+pub use stamps::{LeafSlot, SceneStamp};
 pub use store::{SceneStore, SceneVersion};
 pub(crate) use translated_write::TranslatedWrite;

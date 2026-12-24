@@ -321,7 +321,7 @@ mod space;
 #[cfg(test)]
 use backdrop_blur::extract_backdrop_blur;
 use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of};
-use draw_child::{render_draw_child, render_owned_leaf};
+use draw_child::{push_leaves_alone, render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
 use layer_shadow::{push_layer_shadow, push_shadow_passes};
 use layer_surface::{LayerPixels, push_layer_surface};
@@ -638,10 +638,27 @@ fn populate_draws_from_graph(
         Some(Met::Pushes(passed_down)) => passed_down_before = passed_down,
         None => {}
     }
-    push_subtree(subtree, scene, context, passed_down_before, reuse);
+    push_subtree(
+        subtree,
+        scene,
+        context,
+        Pushed::All,
+        passed_down_before,
+        reuse,
+    );
     if let (Some(reuse), Some((end, _))) = (reuse.as_mut(), before) {
         reuse.cursor = end;
     }
+}
+
+// Which items of a layer a push of the layer pushes.
+#[derive(Clone, Copy)]
+enum Pushed<'a> {
+    All,
+    // All, and the scene notes where the items of each owned leaf lie.
+    AllNoted,
+    // Those of the owned leaves that the roots name, over their old items.
+    Leaves(&'a [PushRoot]),
 }
 
 // Pushes `subtree`, whose record passed down the entry `passed_down_before`
@@ -650,6 +667,7 @@ fn push_subtree(
     subtree: Subtree<'_>,
     scene: &mut RasterScene,
     context: &RasterTraversalContext<'_>,
+    pushed: Pushed<'_>,
     passed_down_before: Option<usize>,
     reuse: &mut Option<Reuse<'_>>,
 ) {
@@ -657,7 +675,8 @@ fn push_subtree(
     let record = scene.open_subtree(subtree);
     match subtree {
         Subtree::Layer(layer) => {
-            push_layer_items(layer, scene, context, record, passed_down_before, reuse);
+            let entry = (record, passed_down_before);
+            push_layer_items(layer, scene, context, pushed, entry, reuse);
         }
         Subtree::Inline(inline) => push_inline_items(inline, scene, context),
     }
@@ -669,8 +688,8 @@ fn push_layer_items(
     layer: LayerRef<'_>,
     scene: &mut RasterScene,
     context: &RasterTraversalContext<'_>,
-    record: usize,
-    passed_down_before: Option<usize>,
+    pushed: Pushed<'_>,
+    (record, passed_down_before): (usize, Option<usize>),
     reuse: &mut Option<Reuse<'_>>,
 ) {
     let transform = layer.placement().then(*context.parent_transform);
@@ -700,7 +719,7 @@ fn push_layer_items(
     }
 
     // A surface's layer casts its shadow and blurs its backdrop in the parent.
-    if !context.surface_root {
+    if !context.surface_root && !matches!(pushed, Pushed::Leaves(_)) {
         push_layer_underlays(scene, layer, &mapping, &transform, visual_clip, context);
         if layer.isolation().explicit_offscreen || !scales_and_moves(&transform) {
             push_layer_surface(layer, scene, context, &transform);
@@ -727,9 +746,22 @@ fn push_layer_items(
     let frame_root = is_frame_root(layer, context, translated_snap_anchor);
     let culled = frame_root.then_some(scene.culled);
     let entry_ctx = (layer, &transform, translated_snap_anchor, primitive_context);
+    let mut noted = None;
+    match pushed {
+        Pushed::All => {}
+        Pushed::AllNoted => {
+            scene.start_leaf_runs(record, layer.owned_leaves().len());
+            noted = Some(record);
+        }
+        Pushed::Leaves(alone) => {
+            push_leaves_alone(alone, record, entry_ctx, scene);
+            scene.forget_frame_if_culled(record, culled);
+            return;
+        }
+    }
     let mut for_children = None;
     for entry in layer.entries() {
-        let Some(subtree) = dispatch_layer_entry(entry, entry_ctx, scene, reuse) else {
+        let Some(subtree) = dispatch_layer_entry(entry, entry_ctx, scene, noted, reuse) else {
             continue;
         };
         if let Subtree::Layer(child_layer) = subtree {
@@ -776,35 +808,41 @@ fn push_layer_items(
     scene.forget_frame_if_culled(record, culled);
 }
 
+// A layer with what its own draws and those of its owned leaves take: its
+// transform, the snap anchor of its translated content and the context of its
+// primitives.
+type LayerDraws<'a, 'c> = (
+    LayerRef<'a>,
+    &'c ProjectiveTransform,
+    Option<Point>,
+    PrimitiveRenderContext<'c>,
+);
+
+// Pushes `entry` of a layer, unless it is the subtree returned. `noted` is
+// the place of the layer's record when the scene notes where its owned leaves
+// lie.
 fn dispatch_layer_entry<'a>(
     entry: LayerEntry<'a>,
-    (layer, transform, translated_snap_anchor, primitive_context): (
-        LayerRef<'a>,
-        &ProjectiveTransform,
-        Option<Point>,
-        PrimitiveRenderContext<'_>,
-    ),
+    layer: LayerDraws<'a, '_>,
     scene: &mut RasterScene,
+    noted: Option<usize>,
     reuse: &mut Option<Reuse<'_>>,
 ) -> Option<Subtree<'a>> {
     let child = match entry {
         LayerEntry::OwnedLeaf(leaf) => {
             flush_copies(reuse, scene);
-            render_owned_leaf(
-                scene,
-                layer,
-                leaf,
-                transform,
-                translated_snap_anchor,
-                primitive_context,
-            );
+            let start = noted.map(|record| (record, scene.counts().order));
+            render_owned_leaf(scene, leaf, layer);
+            if let Some((record, start)) = start {
+                scene.note_leaf_run(record, start);
+            }
             return None;
         }
         LayerEntry::Item(child) => child,
     };
     let Some(subtree) = Subtree::of_child(child) else {
         flush_copies(reuse, scene);
-        render_draw_child(scene, child, primitive_context);
+        render_draw_child(scene, child, layer.3);
         return None;
     };
     Some(subtree)

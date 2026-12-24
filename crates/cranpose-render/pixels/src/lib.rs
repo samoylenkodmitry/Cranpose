@@ -6,6 +6,7 @@ mod damage;
 mod draw;
 mod frame;
 mod growth_trim;
+mod leaf_runs;
 mod pipeline;
 mod pixel;
 mod rewrite;
@@ -327,7 +328,7 @@ impl PixelsRenderer {
         let synced = picture.synced?;
         let changed = pipeline::Changed {
             store,
-            records: store.stamps_since(Some(synced))?,
+            stamps: store.stamps_since(Some(synced))?,
             updates: store.update().since(synced.update()),
         };
         let window = draw::ClipBounds {

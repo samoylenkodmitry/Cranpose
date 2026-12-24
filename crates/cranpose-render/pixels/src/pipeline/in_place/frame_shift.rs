@@ -6,7 +6,7 @@
 //! subtree again.
 
 use cranpose_core::{RecordId, RecordRef};
-use cranpose_render_common::scene_store::{ItemKind, LayerRef, SceneStore};
+use cranpose_render_common::scene_store::{ItemKind, LayerRef, SceneStamp, SceneStore};
 use cranpose_ui_graphics::{Point, Rect};
 
 use super::{Repush, passed_down_by, session};
@@ -49,7 +49,7 @@ pub(super) fn can_shift(
     scene: &RasterScene,
     store: &SceneStore,
     (old, id): (&SubtreeItems, RecordId),
-    stamps: &[RecordRef],
+    stamps: &[SceneStamp],
 ) -> bool {
     store.layer(id).translated_content_context()
         && can_shift_container(scene, store, (old, id), stamps)
@@ -60,7 +60,7 @@ fn can_shift_container(
     scene: &RasterScene,
     store: &SceneStore,
     (old, id): (&SubtreeItems, RecordId),
-    stamps: &[RecordRef],
+    stamps: &[SceneStamp],
 ) -> bool {
     old.passed_down
         .and_then(|at| scene.passed_down.get(at))
@@ -69,13 +69,16 @@ fn can_shift_container(
         && !stamped_beneath(store, stamps, id)
 }
 
-// Whether any of `stamps` names a record beneath `container`.
-fn stamped_beneath(store: &SceneStore, stamps: &[RecordRef], container: RecordId) -> bool {
+// Whether any of `stamps` names a record or an owned leaf beneath
+// `container`.
+fn stamped_beneath(store: &SceneStore, stamps: &[SceneStamp], container: RecordId) -> bool {
     stamps
         .iter()
-        .filter_map(|&stamped| store.resolve(stamped))
-        .any(|stamped| {
-            let mut above = store.parent(stamped);
+        .filter_map(|stamp| match *stamp {
+            SceneStamp::Record(record) => store.resolve(record).map(|id| store.parent(id)),
+            SceneStamp::Leaf { parent, .. } => store.resolve(parent).map(Some),
+        })
+        .any(|mut above| {
             while let Some(record) = above {
                 if record == container {
                     return true;

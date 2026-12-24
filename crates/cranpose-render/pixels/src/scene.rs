@@ -19,6 +19,7 @@ use cranpose_ui_graphics::{
 use crate::{
     draw::RenderItem,
     frame::Frames,
+    leaf_runs::{FirstRun, LeafRun},
     pipeline::LightSource,
     rewrite::{Met, Rewrite},
     scene_item::{ItemRef, SceneItem},
@@ -454,6 +455,9 @@ pub(crate) struct SubtreeItems {
     /// Where [`RasterScene::passed_down`] holds what the layer passed to its
     /// child layers, when it has any.
     pub passed_down: Option<usize>,
+    /// Where [`RasterScene::leaf_runs`] holds the notes on the layer's owned
+    /// leaves, when it has any.
+    pub leaves: Option<FirstRun>,
     /// The index of the first record after the subtree's, its descendants'
     /// included.
     pub end: usize,
@@ -474,6 +478,8 @@ pub(crate) struct RasterScene {
     pub subtrees: Vec<SubtreeItems>,
     /// What the layers with child layers passed down to them.
     pub passed_down: Vec<PassedDown>,
+    // Where the items of the owned leaves lie, of each layer with notes.
+    pub(crate) leaf_runs: Vec<LeafRun>,
     // The subtrees whose items draw shifted from where they were pushed.
     pub(crate) frames: Frames,
     // How many times a push passed over a node whose clip left nothing of it
@@ -517,6 +523,7 @@ impl RasterScene {
             order: Vec::new(),
             subtrees: Vec::new(),
             passed_down: Vec::new(),
+            leaf_runs: Vec::new(),
             frames: Frames::default(),
             culled: 0,
             start: None,
@@ -539,6 +546,7 @@ impl RasterScene {
         self.order.clear();
         self.subtrees.clear();
         self.passed_down.clear();
+        self.leaf_runs.clear();
         self.frames.clear();
         self.start = None;
         self.kept.clear();
@@ -616,6 +624,7 @@ impl RasterScene {
             identity: subtree.identity(),
             changes: subtree.changes(),
             passed_down: None,
+            leaves: None,
             end: 0,
             start: counts,
             stop: counts,
@@ -771,6 +780,7 @@ impl RasterScene {
                 record.start = record.start.moved(from, to);
                 record.stop = record.stop.moved(from, to);
             }
+            record.leaves = None;
             record.passed_down = record
                 .passed_down
                 .and_then(|at| old.passed_down.get(at))

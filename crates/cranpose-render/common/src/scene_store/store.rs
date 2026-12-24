@@ -170,29 +170,6 @@ impl SceneStore {
         self.update
     }
 
-    /// Whether `id` changed itself or moved in the latest `updates` updates.
-    #[inline]
-    pub fn changed_within(&self, id: RecordId, updates: u32) -> bool {
-        let row = &self.tree[id.index()];
-        self.update.since(row.content_rev) < updates || self.update.since(row.place_rev) < updates
-    }
-
-    // Lists the record at `index` among those the update changed, unless a
-    // stamp of the update shows it listed.
-    #[inline]
-    fn touch(&mut self, index: usize) {
-        let tree = &self.tree[index];
-        if self.journal.follows_stamps()
-            && tree.content_rev != self.update
-            && tree.place_rev != self.update
-        {
-            self.journal.stamp(RecordRef {
-                id: RecordId::from_index(index).expect("a row is a record"),
-                generation: self.generations[index],
-            });
-        }
-    }
-
     /// Keeps the changes of the kinds in `events` for the store's readers
     /// from the next update on, in place of those it kept.
     pub fn follow(&mut self, events: RecordEvents) {
@@ -220,16 +197,6 @@ impl SceneStore {
             Some(read) if read.store == self.id => self.journal.since(read.update, self.update),
             _ => JournalRead::Lost,
         }
-    }
-
-    /// The records the updates after `read` made, changed or moved, while
-    /// the store follows [`RecordEvents::STAMPS`]; a record may come more
-    /// than once. `None` for no version, a version of another store or one
-    /// older than the store keeps, or when an update stamped more records
-    /// than the store keeps.
-    pub fn stamps_since(&self, read: Option<SceneVersion>) -> Option<&[RecordRef]> {
-        let read = read.filter(|read| read.store == self.id)?;
-        self.journal.stamps_since(read.update, self.update)
     }
 
     /// Whether an update after `read`, the version of the store a reader
@@ -877,11 +844,18 @@ impl SceneStore {
     /// draws, properties or children. Its ancestors take the update as their
     /// subtree's.
     pub fn note_content_change(&mut self, id: RecordId) {
+        self.touch(id.index());
+        self.change_content(id);
+    }
+
+    // Notes that the update in progress, which stamped the change, changed
+    // what `id` draws.
+    #[inline]
+    pub(super) fn change_content(&mut self, id: RecordId) {
         let index = id.index();
         self.redraw_pending(index);
         self.stale(index);
         super::facts::forget_own(self, index);
-        self.touch(index);
         self.note_content_run(index);
         self.raise_content_rev(index);
         self.note_subtree_change(Some(id));

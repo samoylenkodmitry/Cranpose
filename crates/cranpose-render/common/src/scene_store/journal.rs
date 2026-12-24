@@ -8,7 +8,7 @@ use std::ops::BitOr;
 use cranpose_core::{NodeId, RecordRef, SceneUpdate};
 
 use super::{
-    Reach,
+    Reach, SceneStamp,
     update_log::{UpdateLog, UpdatesKept},
 };
 
@@ -64,7 +64,11 @@ const ENTRIES_KEPT: usize = 256;
 // The updates whose stamps the journal keeps, and the most records it keeps
 // and an update stamps: a reader of stamps may lag by a few pictures.
 const STAMP_UPDATES: UpdatesKept = UpdatesKept { most: 32, kept: 8 };
-const MOST_STAMPS: usize = 256;
+const MOST_STAMPS: usize = 256 + MOST_BEFORE_A_LEAF;
+// The most stamps an update holds before it names an owned leaf alone: past
+// them its parent's stamp stands for all of the parent's leaves, so many
+// changed leaves lose no other stamp.
+const MOST_BEFORE_A_LEAF: usize = 64;
 
 // The bit of a set of changes that asks for the reach of each redraw.
 #[cfg(feature = "window-damage")]
@@ -84,7 +88,7 @@ impl RecordEvents {
     /// The changes that take a node's record away: [`RecordEvent::Removed`]
     /// and [`RecordEvent::Released`].
     pub const LEAVES: Self = Self(RecordEvent::Removed.bit() | RecordEvent::Released.bit());
-    /// The records each update made, changed or moved, as handles alone.
+    /// What each update made, changed or moved, as a [`SceneStamp`] each.
     pub const STAMPS: Self = Self(STAMPED);
 
     /// Whether the set holds `event`.
@@ -135,9 +139,9 @@ pub(super) struct Journal {
     // kept lazily as compact `u32` ids so frames where none leave allocate and
     // copy nothing.
     left_nodes: Vec<(SceneUpdate, u32)>,
-    // The records each update made, changed or moved, while the store
-    // follows the stamps.
-    stamps: UpdateLog<RecordRef>,
+    // What each update made, changed or moved, while the store follows the
+    // stamps.
+    stamps: UpdateLog<SceneStamp>,
     followed: RecordEvents,
     // The latest update that changed a record, whatever the store follows.
     changed: SceneUpdate,
@@ -242,11 +246,16 @@ impl Journal {
         self.followed.0 & STAMPED != 0
     }
 
-    // Lists `record` among those the update in progress stamped.
+    // Lists `stamp` among those of the update in progress.
     #[cold]
     #[inline(never)]
-    pub(super) fn stamp(&mut self, record: RecordRef) {
-        self.stamps.push(record, MOST_STAMPS);
+    pub(super) fn stamp(&mut self, stamp: SceneStamp) {
+        self.stamps.push(stamp, MOST_STAMPS);
+    }
+
+    // Whether the update in progress still names owned leaves alone.
+    pub(super) fn names_leaves(&self) -> bool {
+        self.stamps.latest_len() < MOST_BEFORE_A_LEAF
     }
 
     // Forgets every change: a reader of an earlier version finds its
@@ -296,9 +305,13 @@ impl Journal {
         &self.left_nodes[start..]
     }
 
-    // The records the updates after `read` stamped, when the store's update
-    // is `now`; `None` when the journal lost some of them.
-    pub(super) fn stamps_since(&self, read: SceneUpdate, now: SceneUpdate) -> Option<&[RecordRef]> {
+    // The stamps of the updates after `read`, when the store's update is
+    // `now`; `None` when the journal lost some of them.
+    pub(super) fn stamps_since(
+        &self,
+        read: SceneUpdate,
+        now: SceneUpdate,
+    ) -> Option<&[SceneStamp]> {
         self.stamps.since(read, now)
     }
 }

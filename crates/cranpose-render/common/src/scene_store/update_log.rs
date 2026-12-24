@@ -132,6 +132,15 @@ impl<T> UpdateLog<T> {
         }
     }
 
+    // How many items the update in progress logged, none for one that lost
+    // them.
+    pub(super) fn latest_len(&self) -> usize {
+        match self.updates.last() {
+            Some(&(_, Some(start))) => self.items.len() - start,
+            _ => 0,
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn lose_last(&mut self, start: usize) {

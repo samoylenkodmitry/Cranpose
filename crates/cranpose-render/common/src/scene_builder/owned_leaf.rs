@@ -404,7 +404,7 @@ pub(super) fn update_dirty_owned_leaf(
         (node_id, kind, ownership),
     )?;
     if outcome == OwnedLeafUpdate::Updated {
-        store.note_content_change(parent);
+        store.note_leaf_change(parent, slot);
     }
     Some(outcome != OwnedLeafUpdate::ReconcileParent)
 }

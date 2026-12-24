@@ -1,6 +1,6 @@
 use cranpose_core::{NodeId, RecordId};
 use cranpose_render_common::scene_store::{
-    RecordEvents, RecordKind, RecordSeed, SceneStore, SceneVersion,
+    RecordEvents, RecordKind, RecordSeed, SceneStamp, SceneStore, SceneVersion,
 };
 
 // Adds a layer for `node` under `parent` in the update in progress.
@@ -29,9 +29,12 @@ fn store_with_children(children: u32) -> (SceneStore, RecordId, Vec<RecordId>) {
 
 // The records `store` stamped since `read`, when it keeps them.
 fn stamped_since(store: &SceneStore, read: SceneVersion) -> Option<Vec<RecordId>> {
-    store
-        .stamps_since(Some(read))
-        .map(|records| records.iter().map(|record| record.id).collect())
+    let stamps = store.stamps_since(Some(read))?;
+    let record = |stamp: &SceneStamp| match stamp {
+        SceneStamp::Record(record) => record.id,
+        SceneStamp::Leaf { .. } => panic!("no record here owns a leaf"),
+    };
+    Some(stamps.iter().map(record).collect())
 }
 
 #[test]
@@ -79,7 +82,7 @@ fn an_update_that_changes_nothing_stamps_no_record() {
 
 #[test]
 fn an_update_that_stamps_more_records_than_the_journal_keeps_stamps_none() {
-    let (mut store, _, children) = store_with_children(300);
+    let (mut store, _, children) = store_with_children(400);
     let before = store.version();
 
     store.begin_update();

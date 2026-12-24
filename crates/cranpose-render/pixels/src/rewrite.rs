@@ -93,6 +93,9 @@ pub(crate) struct Rewrite {
     spilled_at: Option<Places>,
     // Empty between two subtrees: the splice that ends a subtree drains it.
     spill: RasterScene,
+    // How many of the owned leaves that push alone took the place of their
+    // old items.
+    leaves: usize,
     // Whether a record the subtree placed is another than the old one in
     // its place, or lies in the spill: the scene's routes to the subtree's
     // records no longer hold.
@@ -173,6 +176,52 @@ impl Rewrite {
         self.spilled_at = None;
         self.rerouted = false;
         true
+    }
+
+    // Starts the rewrite of owned leaves alone, each of which `start_leaf`
+    // puts over its old items.
+    pub(crate) fn start_leaves(&mut self) {
+        self.leaves = 0;
+        self.spilled_at = None;
+    }
+
+    // The owned leaf that pushes next takes the place of the items at
+    // `items` of the draw order `order`.
+    pub(crate) fn start_leaf(&mut self, order: &[RenderItem], items: Range<usize>) {
+        let mut first = ItemCounts {
+            order: items.start,
+            ..ItemCounts::default()
+        };
+        // The items of a kind follow each other in its list.
+        for &item in order[items.clone()].iter().rev() {
+            match item {
+                RenderItem::Shape(index) => first.shapes = index,
+                RenderItem::Image(index) => first.images = index,
+                RenderItem::Text(index) => first.texts = index,
+                RenderItem::Shadow(index) => first.shadows = index,
+                RenderItem::BackdropBlur(index) => first.backdrop_blurs = index,
+            }
+        }
+        self.next.items = first;
+        self.stop.items = ItemCounts {
+            order: items.end,
+            ..first
+        };
+    }
+
+    // The leaf pushed all its items.
+    pub(crate) fn end_leaf(&mut self) {
+        let filled = self.next.items.order == self.stop.items.order;
+        self.leaves += usize::from(filled && self.spilled_at.is_none());
+    }
+
+    // Ends the rewrite of owned leaves alone and says how many took the
+    // place of their old items. An item that no old one had a place for goes.
+    pub(crate) fn end_leaves(&mut self) -> usize {
+        if self.spilled_at.is_some() {
+            self.spill.clear();
+        }
+        self.leaves
     }
 
     // Moves the items `items` of `scene`'s draw order by `shift`, adding the
@@ -435,6 +484,7 @@ impl Rewrite {
             if holder.end > record {
                 holder.end = shift(holder.end, records);
                 holder.stop = holder.stop.shifted(removed, added);
+                holder.leaves = None;
             }
         }
         for later in &mut scene.subtrees[from.records + records.1..] {

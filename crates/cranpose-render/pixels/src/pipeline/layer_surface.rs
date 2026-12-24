@@ -6,7 +6,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{ImageBitmap, Rect};
 
-use super::{RasterTraversalContext, WalkLight, push_layer_items};
+use super::{Pushed, RasterTraversalContext, WalkLight, push_layer_items};
 use crate::{
     scene::{Inherited, RasterScene, Subtree},
     surface::{SurfacePlacement, rasterize_surface},
@@ -88,8 +88,8 @@ impl LayerPixels<'_> {
                 surface_root: true,
                 in_space: self.in_space,
             },
-            record,
-            None,
+            Pushed::All,
+            (record, None),
             &mut None,
         );
         items.close_subtree(record);

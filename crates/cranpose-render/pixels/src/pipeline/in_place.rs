@@ -7,15 +7,19 @@
 //! and what follows it moves. The update starts from the records the store
 //! changed and finds each in the scene by its route, once, so it reads the
 //! changed records and the records above them, and none beside them. All its
-//! subtrees push in one rewrite session.
+//! subtrees push in one rewrite session. An owned leaf that changed alone in
+//! its parent pushes its own items there, with the parent's other children
+//! left as they are.
 
-use cranpose_core::{RecordId, RecordRef};
+use cranpose_core::RecordId;
 use cranpose_render_common::{
-    graph::ProjectiveTransform, graph_scene::RenderDiagnostics, layer_paint::LayerPaint,
-    scene_store::SceneStore,
+    graph::ProjectiveTransform,
+    graph_scene::RenderDiagnostics,
+    layer_paint::LayerPaint,
+    scene_store::{LeafSlot, SceneStamp, SceneStore},
 };
 
-use super::{LightSource, RasterTraversalContext, WalkLight, push_subtree};
+use super::{LightSource, Pushed, RasterTraversalContext, WalkLight, push_subtree};
 use crate::{
     area_join::merge_areas,
     damage::expand_for_backdrop_blurs,
@@ -25,6 +29,7 @@ use crate::{
 };
 
 mod frame_shift;
+mod leaves_alone;
 
 // What the pushes of the changed subtrees share.
 struct Repush<'a> {
@@ -46,6 +51,12 @@ struct Rebuild;
 enum RootKind {
     // The subtree pushes again.
     Push,
+    // The subtree pushes again, and the scene notes where the owned leaves of
+    // its layer lie: one of them changed alone.
+    PushNoted,
+    // The owned leaf at the slot changed alone in the subtree's layer, whose
+    // notes hold where its items lie: it pushes over them.
+    Leaf(LeafSlot),
     // The subtree is a frame that only moved its content: it shifts.
     Shift,
 }
@@ -64,12 +75,27 @@ pub(crate) struct PushRoot {
     kind: RootKind,
 }
 
-// A store with the records it changed in its latest `updates` updates, the
-// ones a scene lags by.
+impl PushRoot {
+    // The owned leaf that pushes alone.
+    pub(crate) fn leaf(&self) -> Option<LeafSlot> {
+        match self.kind {
+            RootKind::Leaf(leaf) => Some(leaf),
+            RootKind::Push | RootKind::PushNoted | RootKind::Shift => None,
+        }
+    }
+
+    // Whether `other` is a leaf of the same layer that pushes alone too.
+    fn pushes_with(&self, other: &Self) -> bool {
+        self.record == other.record && self.leaf().is_some() && other.leaf().is_some()
+    }
+}
+
+// A store with what it changed in its latest `updates` updates, the ones a
+// scene lags by.
 #[derive(Clone, Copy)]
 pub(crate) struct Changed<'a> {
     pub store: &'a SceneStore,
-    pub records: &'a [RecordRef],
+    pub stamps: &'a [SceneStamp],
     pub updates: u32,
 }
 
@@ -95,8 +121,9 @@ pub(crate) struct InPlaceUpdate<'a> {
 }
 
 impl InPlaceUpdate<'_> {
-    // Pushes again the subtrees of the records `changed` names, the records
-    // its store changed since the scene was brought up to it.
+    // Pushes again the subtrees of the records and the owned leaves that
+    // `changed` names, those its store changed since the scene was brought up
+    // to it.
     pub(crate) fn run(
         self,
         changed: Changed<'_>,
@@ -122,10 +149,24 @@ impl InPlaceUpdate<'_> {
         scene.refresh_routes();
         roots.clear();
         let mut apart = true;
-        for &record in changed.records {
+        for &stamp in changed.stamps {
+            let (record, leaf) = match stamp {
+                SceneStamp::Record(record) => (record, None),
+                SceneStamp::Leaf { parent, leaf } => (parent, Some(leaf)),
+            };
             let Some(id) = store.resolve(record) else {
                 continue;
             };
+            // The leaves of a layer mostly change one after the other.
+            if let Some(leaf) = leaf
+                && let Some(&last) = roots.last()
+                && last.record == id
+                && last.leaf().is_some()
+            {
+                let kind = RootKind::Leaf(leaf);
+                roots.push(PushRoot { kind, ..last });
+                continue;
+            }
             // A parent that changed itself or moved in those updates pushes
             // its subtree, or leaves it to a record above: the store names
             // the parent too.
@@ -135,7 +176,7 @@ impl InPlaceUpdate<'_> {
             {
                 continue;
             }
-            match push_root(scene, store, id, (roots, changed.records)) {
+            match push_root(scene, store, (id, leaf), (roots, changed.stamps)) {
                 Ok(Some(root)) => {
                     apart &= roots.last().is_none_or(|last| last.end <= root.place);
                     roots.push(root);
@@ -169,8 +210,11 @@ impl InPlaceUpdate<'_> {
         // The subtrees push in the order they draw in, so the areas come in
         // that order.
         let pushed = roots
-            .iter()
-            .try_for_each(|root| repush.push_root(store, root));
+            .chunk_by(PushRoot::pushes_with)
+            .try_for_each(|roots| match roots {
+                [root] if root.leaf().is_none() => repush.push_root(store, root),
+                leaves => repush.push_leaves(store, leaves),
+            });
         let held = session(repush.rewrite).end_update(reach, areas);
         merge_areas(areas);
         expand_for_backdrop_blurs(repush.scene, window, areas);
@@ -205,12 +249,13 @@ fn set_apart(roots: &mut Vec<PushRoot>) {
 // The record whose subtree pushes again or shifts for the change of
 // `record`, when one does that is not beneath the last root of `found`: the
 // record itself, or the nearest one above it that the scene holds and that
-// can push. `stamps` are the records the store changed.
+// can push. For a change of its owned leaf at `leaf` alone, that leaf pushes
+// where the scene notes its items. `stamps` are what the store changed.
 fn push_root(
     scene: &RasterScene,
     store: &SceneStore,
-    record: RecordId,
-    (found, stamps): (&[PushRoot], &[RecordRef]),
+    (record, leaf): (RecordId, Option<LeafSlot>),
+    (found, stamps): (&[PushRoot], &[SceneStamp]),
 ) -> Result<Option<PushRoot>, Rebuild> {
     let mut id = record;
     // Whether a record beneath `id` leaves its push to it, whatever `id`
@@ -269,20 +314,32 @@ fn push_root(
                 continue;
             }
         };
-        let shifts = !asked
-            && moved
-            && matches!(subtree, Subtree::Layer(_))
-            && frame_shift::can_shift(scene, store, (old, id), stamps);
+        let kind = match leaf {
+            _ if asked => RootKind::Push,
+            _ if moved => {
+                let shifts = matches!(subtree, Subtree::Layer(_))
+                    && frame_shift::can_shift(scene, store, (old, id), stamps);
+                if shifts {
+                    RootKind::Shift
+                } else {
+                    RootKind::Push
+                }
+            }
+            Some(leaf) if old.leaves.is_some() => RootKind::Leaf(leaf),
+            Some(_) => RootKind::PushNoted,
+            None => RootKind::Push,
+        };
         return Ok(Some(PushRoot {
             place,
-            end: old.end,
+            // A leaf that pushes alone leaves the records beneath its layer
+            // to push for themselves.
+            end: match kind {
+                RootKind::Leaf(_) => place,
+                RootKind::Push | RootKind::PushNoted | RootKind::Shift => old.end,
+            },
             parent: passed,
             record: id,
-            kind: if shifts {
-                RootKind::Shift
-            } else {
-                RootKind::Push
-            },
+            kind,
         }));
     }
 }
@@ -367,12 +424,25 @@ impl<'a> Repush<'a> {
             self.forget_frames_within(place);
         }
         let culled = self.scene.culled;
-        self.push_again(Subtree::of_record(store.layer(record)), place, parent)?;
+        let pushed = if root.kind == RootKind::PushNoted {
+            Pushed::AllNoted
+        } else {
+            Pushed::All
+        };
+        let subtree = Subtree::of_record(store.layer(record));
+        self.push_again(subtree, pushed, place, parent)?;
+        self.note_cut(store, record, culled);
+        Ok(())
+    }
+
+    // Takes note of a node that the push of `record` passed over because its
+    // clip cut it away, `culled` being how many the scene knew of before.
+    #[inline]
+    fn note_cut(&mut self, store: &SceneStore, record: RecordId, culled: u32) {
         if self.scene.culled != culled {
             self.scene.refresh_routes();
             self.forget_frame_above(store, record);
         }
-        Ok(())
     }
 
     // Where the scene holds the record now and what its parent passed down,
@@ -446,6 +516,7 @@ impl<'a> Repush<'a> {
     fn push_again(
         &mut self,
         subtree: Subtree<'_>,
+        pushed: Pushed<'_>,
         record: usize,
         parent: Option<usize>,
     ) -> Result<(), Rebuild> {
@@ -459,7 +530,7 @@ impl<'a> Repush<'a> {
         }
         self.scene.rewrite = Some(rewrite);
         let before = self.scene.subtrees[record].passed_down;
-        push_subtree(subtree, self.scene, &context, before, &mut None);
+        push_subtree(subtree, self.scene, &context, pushed, before, &mut None);
         let mut rewrite = self
             .scene
             .rewrite

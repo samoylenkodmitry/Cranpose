@@ -22,5 +22,6 @@ pub(crate) fn trim(picture: &mut Picture) {
     scene.order.trim_growth_slack();
     scene.subtrees.trim_growth_slack();
     scene.passed_down.trim_growth_slack();
+    scene.leaf_runs.trim_growth_slack();
     picture.reach.trim_growth_slack();
 }
