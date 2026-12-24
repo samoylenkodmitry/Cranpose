@@ -482,6 +482,12 @@ node-sources-after-spill live                 0.00       0.00
 node-sources-after-spill copied                144          0
 node-sources-after-spill realloc_bytes           0          0
 node-sources-after-spill instructions    907525.00       3.78
+block-churn-2k   malloc                       0.00       0.00
+block-churn-2k   realloc                      0.00       0.00
+block-churn-2k   live                         0.00       0.00
+block-churn-2k   copied                       0          0
+block-churn-2k   realloc_bytes                0          0
+block-churn-2k   instructions          5000000.00      50.00
 node-sources-wide malloc                     0.00       0.00
 node-sources-wide realloc                    0.00       0.00
 node-sources-wide live                       0.00       0.00

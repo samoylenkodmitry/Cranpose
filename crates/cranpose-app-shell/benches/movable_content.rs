@@ -73,6 +73,10 @@ const INTERLEAVED_LEAVES: usize = 1024;
 // Individually visited unchanged leaves following one inserted/removed empty
 // group in the single-insert-kept-tail case.
 const KEPT_TAIL_LEAVES: usize = 1024;
+// 2,000 live nodes with one 200-node middle block removed and mounted again each commit.
+const BLOCK_CHURN_HEAD: usize = 300;
+const BLOCK_CHURN_MID: usize = 200;
+const BLOCK_CHURN_TAIL: usize = 1_500;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BenchCase {
@@ -86,6 +90,7 @@ enum BenchCase {
     NodeSources,
     NodeSourcesWide,
     NodeSourcesAfterSpill,
+    BlockChurn2k,
     InterleavedKeys,
     SingleInsertKeptTail,
     EqualClosures,
@@ -93,7 +98,7 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -104,6 +109,7 @@ impl BenchCase {
         Self::NodeSources,
         Self::NodeSourcesWide,
         Self::NodeSourcesAfterSpill,
+        Self::BlockChurn2k,
         Self::InterleavedKeys,
         Self::SingleInsertKeptTail,
         Self::EqualClosures,
@@ -122,6 +128,7 @@ impl BenchCase {
             Self::NodeSources => "node_sources",
             Self::NodeSourcesWide => "node_sources_wide",
             Self::NodeSourcesAfterSpill => "node_sources_after_spill",
+            Self::BlockChurn2k => "block_churn_2k",
             Self::InterleavedKeys => "interleaved_keys",
             Self::SingleInsertKeptTail => "single_insert_kept_tail",
             Self::EqualClosures => "equal_closures",
@@ -141,6 +148,7 @@ impl BenchCase {
             "node_sources" => Some(Self::NodeSources),
             "node_sources_wide" => Some(Self::NodeSourcesWide),
             "node_sources_after_spill" => Some(Self::NodeSourcesAfterSpill),
+            "block_churn_2k" => Some(Self::BlockChurn2k),
             "interleaved_keys" => Some(Self::InterleavedKeys),
             "single_insert_kept_tail" => Some(Self::SingleInsertKeptTail),
             "equal_closures" => Some(Self::EqualClosures),
@@ -618,6 +626,42 @@ fn SourceRowsAfterSpillRoot(
     );
 }
 
+#[composable]
+fn BlockChurnMid(step: MutableState<usize>) {
+    if step.get().is_multiple_of(2) {
+        ChurnPage(BLOCK_CHURN_MID);
+    }
+}
+
+// Holds 2,000 live nodes while each commit removes or remounts the 200-node
+// middle block, proving partial block churn does not rehouse kept nodes.
+#[composable]
+fn BlockChurn2kRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
+    let step = rememberMutableStateOf(|| 0usize);
+    handle.set(Some(step));
+    Box(
+        Modifier::empty().fill_max_size(),
+        BoxSpec::default(),
+        move || {
+            with_key(&"head", || {
+                Box(Modifier::empty(), BoxSpec::default(), || {
+                    ChurnPage(BLOCK_CHURN_HEAD);
+                });
+            });
+            with_key(&"mid", || {
+                Box(Modifier::empty(), BoxSpec::default(), move || {
+                    BlockChurnMid(step);
+                });
+            });
+            with_key(&"tail", || {
+                Box(Modifier::empty(), BoxSpec::default(), || {
+                    ChurnPage(BLOCK_CHURN_TAIL);
+                });
+            });
+        },
+    );
+}
+
 // Cycles 0 (empty) -> 1 (1,024 old keyed leaves) -> 2 (a new keyed leaf
 // prepended before each old leaf under the same parent) -> 0.
 #[composable]
@@ -658,21 +702,10 @@ fn SingleInsertKeptTailRoot(handle: Rc<Cell<Option<MutableState<usize>>>>) {
 
 #[inline(never)]
 fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
-    let (width, height) = match case {
-        BenchCase::LazyMovableHeavy => HEAVY_VIEWPORT,
-        BenchCase::LazyMovableScroll
-        | BenchCase::LazyContextMenuScroll
-        | BenchCase::MovableParentFlip
-        | BenchCase::MovableUnorderedDispose
-        | BenchCase::ParkedRunOnce
-        | BenchCase::IdleRecycleFrames
-        | BenchCase::NodeSources
-        | BenchCase::NodeSourcesWide
-        | BenchCase::NodeSourcesAfterSpill
-        | BenchCase::InterleavedKeys
-        | BenchCase::SingleInsertKeptTail
-        | BenchCase::EqualClosures
-        | BenchCase::ChangedClosures => VIEWPORT,
+    let (width, height) = if case == BenchCase::LazyMovableHeavy {
+        HEAVY_VIEWPORT
+    } else {
+        VIEWPORT
     };
     let key = location_key(file!(), line!(), column!());
     match case {
@@ -747,6 +780,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::NodeSources
         | BenchCase::NodeSourcesWide
         | BenchCase::NodeSourcesAfterSpill
+        | BenchCase::BlockChurn2k
         | BenchCase::InterleavedKeys
         | BenchCase::SingleInsertKeptTail
         | BenchCase::EqualClosures
@@ -781,6 +815,7 @@ fn start_stepped_shell(
             BenchCase::NodeSourcesAfterSpill => {
                 SourceRowsAfterSpillRoot(Rc::clone(&captured), Rc::clone(&nested_captured));
             }
+            BenchCase::BlockChurn2k => BlockChurn2kRoot(Rc::clone(&captured)),
             BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(&captured)),
             BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(&captured)),
             BenchCase::EqualClosures => ClosuresRoot(Rc::clone(&captured), Captures::Equal),

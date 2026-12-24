@@ -197,14 +197,15 @@ fn typed_slab_recycle_and_compact() {
 }
 
 fn assert_compacted_tail(applier: &MemoryApplier, tail_id: NodeId) {
-    assert_eq!(applier.len(), 2);
-    assert_eq!(applier.tombstone_count(), 0);
-    assert_eq!(applier.capacity(), 2);
+    assert_eq!(applier.len(), 2, "root and tail node stay live");
+    assert_eq!(applier.tombstone_count(), 0, "compaction clears tombstones");
+    assert_eq!(applier.capacity(), 2, "compaction drops excess slab slots");
     assert_eq!(
         applier
             .typed_ref::<SlabTestNode>(tail_id)
             .map(|n| n.label.as_str()),
-        Some("node-699")
+        Some("node-699"),
+        "tail node keeps its identity and payload"
     );
 }
 
@@ -247,4 +248,107 @@ fn typed_slab_compacts_after_idle_recycle_frames() {
     }
     assert_eq!(applier.debug_recycled_node_count(), 0);
     assert_compacted_tail(&applier, tail_id);
+}
+
+fn emit_block_under_container(
+    composer: &cranpose_core::Composer,
+    container_key: u64,
+    key_base: u64,
+    count: u64,
+    label: &str,
+    reused: &Rc<Cell<u32>>,
+) -> (NodeId, NodeId) {
+    let mut bounds = (NodeId::default(), NodeId::default());
+    composer.with_group(Key(container_key), |_| {
+        let container = with_current_composer(|c| {
+            c.emit_node(|| SlabTestNode {
+                label: label.to_string(),
+                ..Default::default()
+            })
+        });
+        with_current_composer(|c| {
+            c.push_parent(container);
+            let mut first = NodeId::default();
+            let mut last = NodeId::default();
+            for i in 0..count {
+                c.with_group(Key(key_base + i), |_| {
+                    let id = emit_test_node(label, reused);
+                    if i == 0 {
+                        first = id;
+                    }
+                    last = id;
+                });
+            }
+            c.pop_parent();
+            bounds = (first, last);
+        });
+    });
+    bounds
+}
+
+#[test]
+fn typed_slab_partial_block_churn_never_rehouses_kept_nodes() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let reused_hits = Rc::new(Cell::new(0u32));
+    let anchors = Rc::new(Cell::new((NodeId::default(), NodeId::default())));
+
+    let run_commit = |composition: &mut Composition<MemoryApplier>, show_mid: bool| {
+        let reused = Rc::clone(&reused_hits);
+        let out = Rc::clone(&anchors);
+        composition
+            .render(Key(2u64), move || {
+                let root = with_current_composer(|composer| {
+                    composer.emit_node(|| SlabTestNode {
+                        label: "root".to_string(),
+                        ..Default::default()
+                    })
+                });
+                with_current_composer(|composer| {
+                    composer.push_parent(root);
+                    let (first, _) =
+                        emit_block_under_container(composer, 10_001, 0, 300, "head", &reused);
+                    emit_block_under_container(
+                        composer,
+                        10_002,
+                        1_000,
+                        if show_mid { 200 } else { 0 },
+                        "mid",
+                        &reused,
+                    );
+                    let (_, last) =
+                        emit_block_under_container(composer, 10_003, 2_000, 1_500, "tail", &reused);
+                    composer.pop_parent();
+                    out.set((first, last));
+                });
+            })
+            .expect("compose 2k block churn");
+    };
+
+    run_commit(&mut composition, true);
+    let (head_id, tail_id) = anchors.get();
+    assert_eq!(composition.applier_mut().len(), 2_004);
+
+    for commit in 0..50usize {
+        let show_mid = !commit.is_multiple_of(2);
+        run_commit(&mut composition, show_mid);
+        let mut applier = composition.applier_mut();
+        if !show_mid && commit.is_multiple_of(10) {
+            applier.trim_recycled_nodes();
+        } else {
+            applier.end_recycle_frame();
+        }
+    }
+
+    let applier = composition.applier_mut();
+    assert_eq!(applier.len(), 2_004);
+    assert_eq!(
+        applier.typed_ref::<SlabTestNode>(head_id).map(|n| n.shrunk),
+        Some(0),
+        "partial 200-node block churn must not rehouse kept head nodes"
+    );
+    assert_eq!(
+        applier.typed_ref::<SlabTestNode>(tail_id).map(|n| n.shrunk),
+        Some(0),
+        "partial 200-node block churn must not rehouse kept tail nodes"
+    );
 }

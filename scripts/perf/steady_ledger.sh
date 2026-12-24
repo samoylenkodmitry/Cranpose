@@ -127,6 +127,7 @@ readonly LAYOUTS=(
     "node-sources movable_content movable_content::steady_frames --steady-ledger --case=node_sources"
     "node-sources-wide movable_content movable_content::steady_frames --steady-ledger --case=node_sources_wide"
     "node-sources-after-spill movable_content movable_content::steady_frames --steady-ledger --case=node_sources_after_spill"
+    "block-churn-2k movable_content movable_content::steady_frames --steady-ledger --case=block_churn_2k"
     "interleaved-keys movable_content movable_content::steady_frames --steady-ledger --case=interleaved_keys"
     "single-insert-kept-tail movable_content movable_content::steady_frames --steady-ledger --case=single_insert_kept_tail"
     "equal-closures movable_content movable_content::steady_frames --steady-ledger --case=equal_closures"
@@ -147,7 +148,7 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings)
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the start of START_ROW and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill interleaved-keys single-insert-kept-tail equal-closures changed-closures "
+readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail equal-closures changed-closures "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
