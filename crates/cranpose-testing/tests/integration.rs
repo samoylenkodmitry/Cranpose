@@ -61,6 +61,7 @@ mod secure_text_field_test;
 mod seekable_crossfade_test;
 mod selection_container_button_test;
 mod selection_container_select_test;
+mod shared_edge_test;
 mod shared_element_test;
 mod size_animation_test;
 mod snapshot_flow_test;
