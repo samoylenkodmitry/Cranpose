@@ -8,6 +8,7 @@ mod derived_state_closure;
 mod derived_state_owner;
 mod derived_state_return;
 mod disposal_batch;
+mod dispose_order;
 mod effect_cancellation;
 mod effects_and_frames;
 #[cfg(feature = "fixed-hash-seed")]

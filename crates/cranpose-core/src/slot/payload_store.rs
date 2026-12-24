@@ -268,13 +268,12 @@ impl PayloadStore {
         drops
     }
 
-    // Empties the store. `sink` gets the values of `runs`, whose last value
-    // comes first.
-    pub(in crate::slot) fn drain_rev_drops(
+    // Empties the store and returns the values of `runs`, in their order.
+    pub(in crate::slot) fn take_all_drops(
         &mut self,
-        runs: impl DoubleEndedIterator<Item = (u32, u32)>,
-        mut sink: impl FnMut(DeferredDrop),
-    ) {
+        runs: impl Iterator<Item = (u32, u32)>,
+    ) -> Vec<DeferredDrop> {
+        let mut drops = Vec::with_capacity(self.names.len());
         let Self {
             names,
             slots,
@@ -282,18 +281,17 @@ impl PayloadStore {
             slabs,
         } = self;
         for &slot in runs
-            .rev()
             .filter_map(|(start, len)| names.run(start, len))
-            .flat_map(|run| run.iter().rev())
+            .flatten()
         {
             let Some(payload) = slots.slot_mut(slot as usize).and_then(Option::take) else {
                 continue;
             };
             match payload.value {
-                PayloadValue::Boxed(value) => sink(DeferredDrop::payload(value)),
+                PayloadValue::Boxed(value) => drops.push(DeferredDrop::payload(value)),
                 PayloadValue::Owned(owned_slot) => {
                     if let Some(rc) = slabs.take_owned(owned_slot) {
-                        sink(DeferredDrop::owned(rc));
+                        drops.push(DeferredDrop::owned(rc));
                     }
                 }
             }
@@ -302,6 +300,7 @@ impl PayloadStore {
         slots.clear();
         free.clear();
         slabs.clear();
+        drops
     }
 
     #[inline]

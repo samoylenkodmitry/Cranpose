@@ -231,9 +231,12 @@ impl SlotsHost {
             (drops, nested, inner.runtime_state.clone())
         };
         let mut any = !forgotten.is_empty();
-        drop(forgotten);
-        for host in nested {
+        // The effects of the content inside go first, then the last effect.
+        for host in nested.into_iter().rev() {
             any |= host.forget_effects();
+        }
+        for effect in forgotten.into_iter().rev() {
+            effect.dispose();
         }
         if any {
             self.borrow()
