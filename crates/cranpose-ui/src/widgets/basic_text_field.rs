@@ -37,8 +37,9 @@ use crate::{
         HANDLE_RADIUS, HandleGrabOffset, HandleKind, LineAffinity, selection_after_handle_drag,
     },
     widgets::{
-        CaretActionMenu, Layout, LoupeTarget, MenuAnchor, SelectionHandle, SelectionLoupe,
+        CaretHandle, Layout, LoupeTarget, MenuAnchor, SelectionHandle, SelectionLoupe,
         TextSelectionMenu,
+        caret_handle::{ShowCaretMenu, WatchCaretTaps, rememberCaretMenu},
         laid_caret::{LaidCaret, followed_tip},
         loupe_target_for_drag,
     },
@@ -240,6 +241,8 @@ pub struct BasicTextFieldOptions {
     /// The caret's color. The selection's highlight and handles take
     /// [`crate::local_text_selection_colors`].
     pub cursor_color: Color,
+    /// Whether the caret has a handle once a pointer has put it there.
+    pub caret_handle: CaretHandle,
     /// Line limits: SingleLine or MultiLine with optional min/max
     pub line_limits: TextFieldLineLimits,
     /// Whether gaining focus opens the software keyboard. Defaults to `true`.
@@ -269,6 +272,7 @@ impl Default for BasicTextFieldOptions {
         Self {
             text_style: TextStyle::default(),
             cursor_color: Color(0.0, 0.478, 1.0, 1.0),
+            caret_handle: CaretHandle::default(),
             line_limits: TextFieldLineLimits::default(),
             show_keyboard_on_focus: true,
             keyboard_options: KeyboardOptions::default(),
@@ -409,6 +413,7 @@ pub(crate) fn TextFieldNode(
         state,
         options.text_style,
         controller,
+        options.caret_handle,
         selection_colors.handle_color,
         secure,
     );
@@ -498,6 +503,7 @@ fn SelectionHandles(
     state: TextFieldState,
     style: TextStyle,
     controller: TextFieldHandleController,
+    caret_handle: CaretHandle,
     handle_color: Color,
     secure: bool,
 ) {
@@ -506,9 +512,7 @@ fn SelectionHandles(
     let active_press = controller.press();
 
     let menu_open = remember(|| mutableStateOf(true)).with(|state| *state);
-    let caret_menu_open = remember(|| mutableStateOf(false)).with(|state| *state);
-    let caret_menu_offset: Rc<Cell<usize>> =
-        remember(|| Rc::new(Cell::new(0usize))).with(Rc::clone);
+    let caret_menu = rememberCaretMenu(state);
     let previous_range: Rc<Cell<(usize, usize)>> =
         remember(|| Rc::new(Cell::new(current_range))).with(Rc::clone);
     {
@@ -520,16 +524,8 @@ fn SelectionHandles(
             }
         });
     }
-    {
-        let caret_menu_offset = Rc::clone(&caret_menu_offset);
-        let caret_start = selection.start;
-        SideEffect(move || {
-            if caret_menu_open.value()
-                && (!selection.collapsed() || caret_start != caret_menu_offset.get())
-            {
-                caret_menu_open.set(false);
-            }
-        });
+    if caret_handle == CaretHandle::Hidden {
+        WatchCaretTaps(controller.clone(), caret_menu.clone());
     }
 
     let Some(metrics) = controller.metrics() else {
@@ -582,79 +578,54 @@ fn SelectionHandles(
             presentation.to_shown(selection.start),
             LineAffinity::Upstream,
         );
-        let to_window = field_to_window(&controller, metrics.local_to_window);
-        let tip = followed_tip(caret.laid, &presentation, &style, &controller, metrics);
-        let in_sight = handle_in_sight(&controller, top_inset);
-        let on_drag = drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
-        let open_caret_menu = {
-            let caret_menu_offset = Rc::clone(&caret_menu_offset);
-            move || {
-                caret_menu_offset.set(state.selection().start);
-                caret_menu_open.set(true);
-            }
-        };
-        let grab_bias = Rc::clone(&drag_bias);
-        let end_bias = Rc::clone(&drag_bias);
-        cursor_tip_y.set(caret.tip.y);
-        let tip_y = Rc::clone(&cursor_tip_y);
-        SelectionHandle(
-            HandleKind::Cursor,
-            tip,
-            to_window,
-            in_sight,
-            caret.rect.height,
-            HANDLE_RADIUS,
-            handle_color,
-            move |pos| {
-                track_handle_grab(&grab_bias, HandleKind::Cursor, tip_y.get(), pos.y);
-                drag_pos.set(Some(pos));
-                on_drag(pos);
-            },
-            move || {
-                drag_pos.set(None);
-                end_bias.set(None);
-                crate::cursor_animation::reset_cursor_blink();
-            },
-            open_caret_menu.clone(),
-            open_caret_menu,
-        );
-
-        if caret_menu_open.value() {
-            let can_paste = clipboard_can_paste();
-            let can_undo = state.can_undo();
-            let can_redo = state.can_redo();
-            let undo_state = state;
-            let redo_state = state;
-            CaretActionMenu(
-                MenuAnchor {
-                    center_x: caret.tip.x,
-                    line_top: caret.rect.y,
-                    line_bottom: caret.rect.y + caret.rect.height,
-                },
-                drag_pos.value().is_none(),
-                can_paste,
-                can_undo,
-                can_redo,
-                move || {
-                    clipboard_paste_into_focus();
-                    caret_menu_open.set(false);
+        if caret_handle == CaretHandle::Shown {
+            let to_window = field_to_window(&controller, metrics.local_to_window);
+            let tip = followed_tip(caret.laid, &presentation, &style, &controller, metrics);
+            let in_sight = handle_in_sight(&controller, top_inset);
+            let on_drag =
+                drag_caret_closure(state, style.clone(), controller, Rc::clone(&drag_bias));
+            let grab_bias = Rc::clone(&drag_bias);
+            let end_bias = Rc::clone(&drag_bias);
+            cursor_tip_y.set(caret.tip.y);
+            let tip_y = Rc::clone(&cursor_tip_y);
+            SelectionHandle(
+                HandleKind::Cursor,
+                tip,
+                to_window,
+                in_sight,
+                caret.rect.height,
+                HANDLE_RADIUS,
+                handle_color,
+                move |pos| {
+                    track_handle_grab(&grab_bias, HandleKind::Cursor, tip_y.get(), pos.y);
+                    drag_pos.set(Some(pos));
+                    on_drag(pos);
                 },
                 move || {
-                    dispatch_select_all();
-                    caret_menu_open.set(false);
+                    drag_pos.set(None);
+                    end_bias.set(None);
+                    crate::cursor_animation::reset_cursor_blink();
                 },
-                move || {
-                    undo_state.undo();
-                    crate::request_render_invalidation();
-                    caret_menu_open.set(false);
+                {
+                    let caret_menu = caret_menu.clone();
+                    move || caret_menu.open()
                 },
-                move || {
-                    redo_state.redo();
-                    crate::request_render_invalidation();
-                    caret_menu_open.set(false);
+                {
+                    let caret_menu = caret_menu.clone();
+                    move || caret_menu.open()
                 },
             );
         }
+
+        ShowCaretMenu(
+            caret_menu,
+            MenuAnchor {
+                center_x: caret.tip.x,
+                line_top: caret.rect.y,
+                line_bottom: caret.rect.y + caret.rect.height,
+            },
+            drag_pos.value().is_none(),
+        );
     } else {
         let (start, end) = presentation.range_to_shown(selection);
         let start = caret_window_geometry(text, &style, &metrics, start, LineAffinity::Downstream);

@@ -87,13 +87,6 @@ impl WheelStyle {
     }
 }
 
-// The value a wheel's list rests on: the row in its middle.
-pub(super) fn wheel_value(list: LazyListState, style: WheelStyle, count: usize) -> usize {
-    let index = list.first_visible_item_index();
-    let past_half = list.first_visible_item_scroll_offset() > style.row() / 2.0;
-    (index + usize::from(past_half)).min(count.saturating_sub(1))
-}
-
 // Where a row `offset` points below the middle of the flat list lands on the
 // cylinder: its middle, how much it shrinks across and down, and its alpha.
 #[derive(Clone, Copy)]
@@ -209,13 +202,79 @@ fn wheel_text(size: f32, align: TextAlign) -> DrawTextStyle {
     }
 }
 
-// The labels a wheel shows, compared by identity.
-#[derive(Clone)]
-struct Labels(Rc<[String]>);
+// The rows of a wheel. An endless wheel goes through its values again and again.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct WheelTurns {
+    values: usize,
+    turns: usize,
+}
 
-impl PartialEq for Labels {
+// A list cannot be endless. A finger needs many flings to the end of this one.
+const ENDLESS_TURNS: usize = 200;
+
+impl WheelTurns {
+    pub(super) const fn once(values: usize) -> Self {
+        Self { values, turns: 1 }
+    }
+
+    pub(super) const fn endless(values: usize) -> Self {
+        Self {
+            values,
+            turns: ENDLESS_TURNS,
+        }
+    }
+
+    pub(super) fn values(self) -> usize {
+        self.values
+    }
+
+    fn rows(self) -> usize {
+        self.values * self.turns
+    }
+
+    fn value_of(self, row: usize) -> usize {
+        row % self.values.max(1)
+    }
+
+    // The row where a wheel that shows `value` first rests, amid its turns.
+    pub(super) fn row(self, value: usize) -> usize {
+        self.turns / 2 * self.values + value.min(self.values.saturating_sub(1))
+    }
+
+    fn middle_row(self, list: LazyListState, style: WheelStyle) -> usize {
+        let index = list.first_visible_item_index();
+        let past_half = list.first_visible_item_scroll_offset() > style.row() / 2.0;
+        (index + usize::from(past_half)).min(self.rows().saturating_sub(1))
+    }
+
+    // How many whole turns lie before the row in the middle.
+    pub(super) fn turn(self, list: LazyListState, style: WheelStyle) -> usize {
+        self.middle_row(list, style) / self.values.max(1)
+    }
+
+    // The value on which the wheel rests: the one in its middle.
+    pub(super) fn value(self, list: LazyListState, style: WheelStyle) -> usize {
+        self.value_of(self.middle_row(list, style))
+    }
+
+    // Puts `value` in the middle of the wheel, within the turn that shows.
+    pub(super) fn turn_to(self, list: LazyListState, style: WheelStyle, value: usize) {
+        let middle = self.middle_row(list, style);
+        let row = middle - self.value_of(middle) + value.min(self.values.saturating_sub(1));
+        list.scroll_to_item(row, 0.0);
+    }
+}
+
+// The labels of a wheel, compared by identity, and how often they repeat.
+#[derive(Clone)]
+pub(super) struct WheelRows {
+    pub(super) labels: Rc<[String]>,
+    pub(super) turns: WheelTurns,
+}
+
+impl PartialEq for WheelRows {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.labels, &other.labels) && self.turns == other.turns
     }
 }
 
@@ -227,7 +286,7 @@ impl PartialEq for Labels {
 pub(super) fn Wheel(
     modifier: Modifier,
     list: LazyListState,
-    labels: Rc<[String]>,
+    rows: WheelRows,
     name: Option<String>,
     style: WheelStyle,
     align: WheelAlign,
@@ -239,10 +298,10 @@ pub(super) fn Wheel(
         })));
         scope.on_dispose(move || list.set_settle_policy(None))
     });
-    let count = labels.len();
+    let turns = rows.turns;
     // Composition reads the value only as it changes rows, never per frame.
-    let value = derivedStateOf(move || wheel_value(list, style, count)).get();
-    let current = labels.get(value).cloned().unwrap_or_default();
+    let value = derivedStateOf(move || turns.value(list, style)).get();
+    let current = rows.labels.get(value).cloned().unwrap_or_default();
     let color = liquid_colors().label;
     let semantics = move |config: &mut cranpose_ui::SemanticsConfiguration| {
         config.content_description.clone_from(&name);
@@ -250,16 +309,14 @@ pub(super) fn Wheel(
         config.progress = Some(ProgressBarRangeInfo::new(
             value as f32,
             0.0,
-            count.saturating_sub(1) as f32,
-            count.saturating_sub(2) as u32,
+            turns.values.saturating_sub(1) as f32,
+            turns.values.saturating_sub(2) as u32,
         ));
         config.set_progress = Some(SemanticsSetProgress::new(move |next: f32| {
-            let row = next.round().clamp(0.0, count.saturating_sub(1) as f32) as usize;
-            list.scroll_to_item(row, 0.0);
+            turns.turn_to(list, style, next.round().max(0.0) as usize);
             true
         }));
     };
-    let drawn = Labels(labels);
     let text = WheelText {
         outer: wheel_text(LABEL_SIZE, align.text_align()),
         lens: wheel_text(style.lens_label_size(), align.text_align()),
@@ -270,7 +327,7 @@ pub(super) fn Wheel(
         modifier
             .height(FRAME)
             .clip_to_bounds()
-            .draw_behind(move |scope| draw_wheel(scope, list, &drawn.0, color, &text))
+            .draw_behind(move |scope| draw_wheel(scope, list, &rows, color, &text))
             .value_picker()
             .semantics(semantics),
         BoxSpec::default(),
@@ -281,7 +338,7 @@ pub(super) fn Wheel(
                 LazyColumnSpec::default()
                     .content_padding(PaddingValues::symmetric(0.0, style.end_padding())),
                 move |scope| {
-                    scope.items(LazyItems::new(count), move |_| {
+                    scope.items(LazyItems::new(turns.rows()), move |_| {
                         Box(
                             Modifier::empty().fill_max_width().height(style.row()),
                             BoxSpec::default(),
@@ -310,7 +367,7 @@ struct WheelText {
 fn draw_wheel(
     scope: &mut dyn DrawScope,
     list: LazyListState,
-    labels: &[String],
+    rows: &WheelRows,
     color: Color,
     text: &WheelText,
 ) {
@@ -326,12 +383,9 @@ fn draw_wheel(
     // row resting in the middle is the list's first visible row.
     let offset = |row: usize| (row as f32 - first as f32) * text.style.row() - scrolled;
     let near = |reach: usize| {
-        let start = first.saturating_sub(reach);
-        labels
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(first + reach + 1 - start)
+        let WheelRows { labels, turns } = rows;
+        let end = (first + reach + 1).min(turns.rows());
+        (first.saturating_sub(reach)..end).map(|row| (row, &labels[turns.value_of(row)]))
     };
     let lens_half = text.style.lens_height() * 0.5;
     let lens_top = middle - lens_half;

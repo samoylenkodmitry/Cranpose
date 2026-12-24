@@ -16,7 +16,7 @@ use cranpose_ui::{
     widgets::{Box, BoxSpec, Text},
 };
 
-use crate::reader::{FRAME_NANOS, Robot, layers_over, node, nodes};
+use crate::reader::{FRAME_NANOS, Robot, layers_over, node, nodes, spring_share};
 
 const TITLE: &str = "Delete Photo?";
 const MESSAGE: &str = "This photo will be deleted from all your devices.";
@@ -239,15 +239,6 @@ fn a_popover_shows_its_content_only_while_presented() {
     assert!(!has_body(&mut robot), "the back gesture dismisses it");
 }
 
-// The share of its way that a spring with a response of 0.35 seconds has gone
-// after `seconds`.
-fn spring_share(damping: f32, seconds: f32) -> f32 {
-    let speed = std::f32::consts::TAU / 0.35;
-    let swing = speed * (1.0 - damping * damping).sqrt() * seconds;
-    let lag = damping / (1.0 - damping * damping).sqrt();
-    1.0 - (-damping * speed * seconds).exp() * (swing.cos() + lag * swing.sin())
-}
-
 #[test]
 fn a_popover_grows_from_its_tail_and_shrinks_back_into_it() {
     let (mut robot, presented) = popover();
@@ -265,7 +256,7 @@ fn a_popover_grows_from_its_tail_and_shrinks_back_into_it() {
         let shares = follow(open);
         for (index, over) in shares.into_iter().enumerate().skip(1) {
             // The first frame starts the spring.
-            let share = spring_share(damping, (index - 1) as f32 / 60.0);
+            let share = spring_share(damping, 0.35, (index - 1) as f32 / 60.0);
             let expected = if open { share } else { 1.0 - share };
             let Some(over) = over else {
                 assert!(expected < 0.1, "frame {index}: no card at {expected}");

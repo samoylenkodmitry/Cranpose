@@ -12,7 +12,7 @@ use cranpose_ui::{
 };
 use cranpose_ui_graphics::{Point, Rect};
 
-use super::menu::LiquidMenuEntry;
+use super::menu_item::LiquidMenuEntry;
 
 const LONG_PRESS_MS: u64 = 500;
 const SLOP: f32 = 12.0;

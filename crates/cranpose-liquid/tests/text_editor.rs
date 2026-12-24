@@ -124,3 +124,41 @@ fn a_focused_field_shows_a_caret_in_the_accent_color() {
         "{caret:?}"
     );
 }
+
+// The targets under `(x, y)` that are smaller than a field, topmost first.
+fn small_targets(robot: &mut Robot, x: f32, y: f32) -> Vec<Rect> {
+    let targets = robot.shell_mut().scene().hit_targets();
+    let rects = targets.iter().rev().map(|target| target.rect);
+    rects
+        .filter(|rect| rect.contains(x, y) && rect.width < 100.0)
+        .collect()
+}
+
+#[test]
+fn a_tap_shows_no_handle_and_a_tap_on_the_caret_opens_its_menu() {
+    // At the start of the text of the editor and of the field under it.
+    for (x, y, line_bottom) in [(6.0, 20.0, 31.0), (8.0, 137.0, 150.0)] {
+        let (mut robot, state, accent) = screen("Ada");
+        let menu = |robot: &mut Robot| robot.find_by_text("Select all").exists();
+        tap(&mut robot, x, y);
+        robot.wait_for_motion();
+        let caret = caret(&mut robot, accent).expect("a caret");
+        assert_eq!(
+            small_targets(&mut robot, caret.x, line_bottom + 10.0),
+            Vec::new(),
+            "a handle hangs under the caret at {caret:?}"
+        );
+        assert!(!menu(&mut robot), "the first tap only puts the caret there");
+
+        // Later than a double tap.
+        robot.advance_time(1_000_000_000);
+        tap(&mut robot, x, y);
+        robot.wait_for_motion();
+        assert!(menu(&mut robot), "a tap on the caret opens the menu");
+        robot.advance_time(1_000_000_000);
+        tap(&mut robot, x, y);
+        robot.wait_for_motion();
+        assert!(!menu(&mut robot), "the next tap closes it");
+        assert!(state.selection().collapsed());
+    }
+}

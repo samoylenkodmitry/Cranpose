@@ -88,14 +88,12 @@ fn the_wheels_show_the_time() {
     );
 }
 
-#[test]
-fn a_drag_turns_a_wheel_to_a_whole_row() {
-    let mut screen = screen(9, 41, true);
-    let bounds = screen.wheel("Minute").target_bounds();
+// Drags the wheel `name` up by three 32 point rows and a bit, slowly, with a
+// rest before the release.
+fn drag_three_rows_up(screen: &mut Screen, name: &str) {
+    let bounds = screen.wheel(name).target_bounds();
     let x = bounds.x + bounds.width / 2.0;
     let middle = bounds.y + bounds.height / 2.0;
-    // Up by three 32 point rows and a bit, slowly, with a rest before the
-    // release.
     let shell = screen.robot.shell_mut();
     shell.set_cursor_at_time(x, middle, Some(0));
     shell.pointer_pressed_at_time(Some(0));
@@ -105,7 +103,27 @@ fn a_drag_turns_a_wheel_to_a_whole_row() {
     }
     shell.pointer_released_at_time(Some(800));
     screen.robot.wait_for_motion();
+}
+
+#[test]
+fn a_drag_turns_a_wheel_to_a_whole_row() {
+    let mut screen = screen(9, 41, true);
+    drag_three_rows_up(&mut screen, "Minute");
     assert_eq!(screen.time(), (9, 44));
+}
+
+#[test]
+fn the_minutes_turn_on_past_the_hour() {
+    let mut screen = screen(9, 58, true);
+    drag_three_rows_up(&mut screen, "Minute");
+    assert_eq!(screen.time(), (9, 1));
+}
+
+#[test]
+fn the_hours_turn_on_past_midnight() {
+    let mut screen = screen(23, 41, true);
+    drag_three_rows_up(&mut screen, "Hour");
+    assert_eq!(screen.time(), (2, 41));
 }
 
 #[test]
@@ -124,6 +142,14 @@ fn a_twelve_hour_clock_picks_the_half_of_the_day() {
     let period = screen.period("PM");
     screen.adjust(period, 0.0);
     assert_eq!(screen.time(), (9, 5));
+}
+
+#[test]
+fn the_hours_of_a_twelve_hour_clock_turn_the_half_of_the_day() {
+    let mut screen = screen(10, 42, false);
+    drag_three_rows_up(&mut screen, "Hour");
+    assert_eq!(screen.time(), (13, 42));
+    screen.period("PM");
 }
 
 #[test]

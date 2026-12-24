@@ -252,6 +252,8 @@ class NativeGestureMotionTests: ReferenceUITests {
         let app = launch("date", recording: false)
         try press(116, 327, for: 0.06, settle: 1.5)
         capture("date-wheels", app: app)
+        try touch([Step(x: 140, y: 474, at: 0), Step(x: 140, y: 548, at: 0.4)], hold: 0.4, settle: 2)
+        capture("date-wheels-november", app: app)
         app.terminate()
     }
 
@@ -263,6 +265,22 @@ class NativeGestureMotionTests: ReferenceUITests {
         try touch([Step(x: 233, y: 431, at: 0), Step(x: 233, y: 466, at: 0.033), Step(x: 233, y: 501, at: 0.066)], hold: 0.01, settle: 3)
         try touch([Step(x: 233, y: 451, at: 0), Step(x: 233, y: 421, at: 0.5)], hold: 0.4, settle: 1.5)
         app.terminate()
+    }
+
+    // Drags of the hours and the minutes past the ends of the day and the hour.
+    func testTimeWheelEnds() throws {
+        let app = launch("time", scheme: "light", recording: false)
+        try touch([Step(x: 172, y: 451, at: 0), Step(x: 172, y: 800, at: 0.7)], hold: 0.4, settle: 2)
+        capture("time-wheel-hours", app: app)
+        for _ in 0..<2 {
+            try touch([Step(x: 233, y: 451, at: 0), Step(x: 233, y: 100, at: 0.7)], hold: 0.4, settle: 2)
+        }
+        capture("time-wheel-minutes", app: app)
+        app.terminate()
+        let twelve = launch("time-12", scheme: "light", recording: false)
+        try touch([Step(x: 143, y: 451, at: 0), Step(x: 143, y: 345, at: 0.5)], hold: 0.4, settle: 2)
+        capture("time-wheel-noon", app: twelve)
+        twelve.terminate()
     }
 
     func testColorPanel() throws {

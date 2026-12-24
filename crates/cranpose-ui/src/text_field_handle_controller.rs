@@ -11,6 +11,7 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_ui_graphics::{Point, ProjectiveTransform, Rect, WindowCoordinates};
 
 use crate::{
+    tap_counter::TapCounter,
     text_field_modifier_node::{PointerPressTrack, TextFieldRefs},
     text_field_presentation::{FieldPresentation, PresentationCache},
 };
@@ -49,6 +50,7 @@ struct TextFieldHandleControllerInner {
     presentation: RefCell<Option<Rc<PresentationCache>>>,
     window: RefCell<Option<Rc<Cell<WindowCoordinates>>>>,
     focused: RefCell<Option<Rc<RefCell<bool>>>>,
+    taps: RefCell<Option<Rc<TapCounter>>>,
 }
 
 impl TextFieldHandleController {
@@ -63,6 +65,7 @@ impl TextFieldHandleController {
                 presentation: RefCell::new(None),
                 window: RefCell::new(None),
                 focused: RefCell::new(None),
+                taps: RefCell::new(None),
             }),
         }
     }
@@ -133,10 +136,11 @@ impl TextFieldHandleController {
     }
 
     // Shares the field's text as shown, where the scene places the field in
-    // the window, and whether the field holds the focus.
+    // the window, whether the field holds the focus, and the presses on it.
     pub(crate) fn adopt_refs(&self, refs: &TextFieldRefs) {
         adopt(&self.inner.presentation, &refs.presentation);
         adopt(&self.inner.window, &refs.window);
+        adopt(&self.inner.taps, &refs.taps);
         adopt(&self.inner.focused, &refs.is_focused);
     }
 
@@ -184,6 +188,12 @@ impl TextFieldHandleController {
 
     pub fn press(&self) -> Option<PointerPressTrack> {
         self.inner.press_track.get().and_then(|state| state.get())
+    }
+
+    // How many presses the field has taken.
+    pub(crate) fn presses(&self) -> u32 {
+        let taps = self.inner.taps.borrow();
+        taps.as_ref().map_or(0, |taps| taps.presses())
     }
 
     pub fn claim_gesture(&self) {
