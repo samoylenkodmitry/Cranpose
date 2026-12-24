@@ -568,8 +568,8 @@ command for 10 s (`--run`), the same span for every app, and keeps the frames
 of every second from the launch; the dashboard charts those seconds for every
 framework, the first starts and the second starts apart. Clearing the data can
 make the Mi TV Stick's file system write a checkpoint. An app that creates its
-first folder meanwhile waits for it, whatever its framework: 386 and 412 ms in
-two of four traced starts. A slow app runs the
+first folder meanwhile waits for it, whatever its framework: 0.4 to 1.9 s in
+five of 32 traced starts, before the code of the app ran. A slow app runs the
 whole span too, on every harness: `ab.py` and `frameworks.py` on the phones,
 `desktop.py` on the Mac and `linux.py` measure every app for the same ten
 seconds, and an app that failed a start is tried again at the next. In Chrome a first start begins with
