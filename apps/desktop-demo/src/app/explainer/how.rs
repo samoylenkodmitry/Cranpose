@@ -15,7 +15,7 @@ use cranpose_core::{derivedStateOf, remember, rememberMutableStateOf};
 use cranpose_ui::{
     composable,
     space::{Light, Multisample, Scene3d, Vec3},
-    Box, BoxSpec, Color, Modifier, Point, ScrollState, Size,
+    Alignment, Box, BoxSpec, Color, Modifier, Point, ScrollState, Size,
 };
 
 use super::{
@@ -112,6 +112,8 @@ fn HowStage(size: Size, walk: Walk, moving: bool) {
     Box(
         Modifier::empty()
             .offset(middle.x - node.width * 0.5, middle.y - node.height * 0.5)
+            // Its offset counts from the corner of the stage, also where it is larger.
+            .wrap_content_size(Alignment::TOP_START, true)
             .required_size(node)
             .scene3d(move || Scene3d {
                 camera: pose().camera(node),
