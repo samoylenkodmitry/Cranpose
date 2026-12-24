@@ -478,7 +478,7 @@ fn a_sprite_of_an_image_holds_the_corners_that_cut_it() {
         .as_chunks::<SPRITE_FLOATS>()
         .0
         .iter()
-        .find(|sprite| sprite[field::KIND] == f32::from(SpriteKind::Texture as u8))
+        .find(|sprite| whole::to_i32(sprite[field::KIND]) == SpriteKind::Texture as i32)
         .expect("the image is a texture");
     let id = whole::to_i32(sprite[field::KIND + 1]).cast_unsigned();
     let texture = frame.uploads().iter().find(|upload| upload.id == id);
