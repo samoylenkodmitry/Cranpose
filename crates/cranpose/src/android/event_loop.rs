@@ -35,7 +35,7 @@ use super::{
         update_shell_frame,
     },
     surface::AndroidSurfaceError,
-    text_input,
+    surface_border, text_input,
 };
 use crate::{
     accessibility_publish_policy::AccessibilityPublishPolicy,
@@ -236,24 +236,6 @@ fn sync_ime_session(
     );
 }
 
-fn surface_inset_px(app: &android_activity::AndroidApp) -> (f64, f64) {
-    let Some(window) = app.native_window() else {
-        return (0.0, 0.0);
-    };
-    let buffer_w = window.width() as f64;
-    let buffer_h = window.height() as f64;
-    let content = app.content_rect();
-    let frame_w = content.right as f64;
-    let frame_h = content.bottom as f64;
-    if frame_w <= 0.0 || frame_h <= 0.0 || frame_w > buffer_w || frame_h > buffer_h {
-        return (0.0, 0.0);
-    }
-    (
-        ((buffer_w - frame_w) / 2.0).max(0.0),
-        ((buffer_h - frame_h) / 2.0).max(0.0),
-    )
-}
-
 fn update_android_platform_geometry(
     app: &android_activity::AndroidApp,
     android_platform: &mut AndroidPlatform,
@@ -261,7 +243,7 @@ fn update_android_platform_geometry(
     let density = get_display_density(app);
     android_platform.set_scale_factor(density as f64);
 
-    let (offset_x, offset_y) = surface_inset_px(app);
+    let (offset_x, offset_y) = surface_border::offset_px(app);
     android_platform.set_input_surface_offset_px(offset_x, offset_y);
 
     density

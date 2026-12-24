@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use cranpose_platform_android::SurfaceBorder;
 use cranpose_services::{
     DayOfWeek, HostController, PlatformDirectories, SystemBarIcons, set_application_id,
     set_host_controller,
@@ -13,7 +14,10 @@ use jni::{
     objects::{JObject, JString, JValue},
 };
 
-use super::jni::{AndroidContext, clear_pending_android_jni_exception, with_android_activity_env};
+use super::{
+    jni::{AndroidContext, clear_pending_android_jni_exception, with_android_activity_env},
+    surface_border,
+};
 
 #[derive(Clone)]
 struct AndroidHost {
@@ -456,4 +460,24 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     } else {
         false
     }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnSurfaceBorder(
+    _env: EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+    left: jni::sys::jint,
+    top: jni::sys::jint,
+) {
+    surface_border::set(SurfaceBorder::Exact { left, top });
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeOnSurfaceFrame(
+    _env: EnvUnowned<'_>,
+    _class: jni::objects::JClass<'_>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+) {
+    surface_border::set(SurfaceBorder::Frame { width, height });
 }
