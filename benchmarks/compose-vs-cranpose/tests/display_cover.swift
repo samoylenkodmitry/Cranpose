@@ -69,8 +69,11 @@ func checkCover(_ app: URL) throws {
     owner.arguments = ["60"]
     try owner.run()
     defer { owner.terminate() }
-    let open = try opened(app, ["--cover", String(owner.processIdentifier)])
-    try expect(comes(within: 10) { cover() != nil }, "a window covers the main display")
+    let report = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+    defer { try? FileManager.default.removeItem(at: report) }
+    let open = try opened(app, ["--cover", String(owner.processIdentifier), "--out", report.path])
+    try expect(comes(within: 10) { FileManager.default.fileExists(atPath: report.path) }, "the cover says it is up")
+    try expect(cover() != nil, "a window covers the main display")
     try expect(windows().first?.pid == cover(), "it lies above every other window")
     try expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == front, "the app in front stays in front")
     // A notification moves the display for a second or two: the harness reads

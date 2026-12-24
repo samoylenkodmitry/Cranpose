@@ -658,6 +658,10 @@ def display_problems(state):
     return problems
 
 
+# How long the cover may take to show above the owner's windows.
+COVER_TIMEOUT_S = 20.0
+
+
 def _open_framecount(arguments):
     """Starts `FrameCount.app` behind the app in front: one opened to the
     front right after the app under test can take the front from it."""
@@ -680,18 +684,25 @@ def _run_framecount(arguments, out, timeout):
 
 
 @contextlib.contextmanager
-def covered_display():
+def covered_display(stage):
     """Keeps one still window of `FrameCount.app` over every window open on
     the main display, so that nothing drawn by the owner's apps moves there.
-    The apps under test open above it. It ends with this process too."""
-    arguments = ['--cover', str(os.getpid())]
-    pattern = f'{FRAMECOUNT}/Contents/MacOS/FrameCount {" ".join(arguments)}'
-    _, process = _open_framecount(arguments)
-    token = run_cleanup.register(lambda: run_cleanup.kill_process_group(process, match_patterns=(pattern,)))
+    An app started inside opens above it. It ends with this process too."""
+    out = stage / 'cover.json'
+    out.unlink(missing_ok=True)
+    _, process = _open_framecount(['--cover', str(os.getpid()), '--out', str(out)])
+    token = run_cleanup.register(lambda: run_cleanup.kill_process_group(process, match_patterns=(str(out),)))
     try:
+        deadline = time.monotonic() + COVER_TIMEOUT_S
+        while not out.exists():
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError('FrameCount did not cover the display')
+            time.sleep(0.05)
+        if error := json.loads(out.read_text()).get('error'):
+            raise RuntimeError(f'FrameCount: {error}')
         yield
     finally:
-        run_cleanup.kill_process_group(process, match_patterns=(pattern,))
+        run_cleanup.kill_process_group(process, match_patterns=(str(out),))
         run_cleanup.unregister(token)
 
 
@@ -766,7 +777,8 @@ def observe_display(stage, label):
     the state a run is calibrated for."""
     state = display_state(stage, label)
     problems = display_problems(state)
-    state['ambient_fps'] = ambient_reads(stage, label)
+    with covered_display(stage):
+        state['ambient_fps'] = ambient_reads(stage, label)
     if problem := quiet_problem(min(state['ambient_fps'])):
         problems.append(problem)
     return state, problems
@@ -984,7 +996,8 @@ def measure(name, args, work, server, stage, label, earlier, profile, program, c
     work.mkdir(parents=True, exist_ok=True)
     kept = work / f'{label}-readings.json'
     try:
-        readings = read_leg(name, args, work, server, stage, label, earlier, profile, program)
+        with covered_display(stage):
+            readings = read_leg(name, args, work, server, stage, label, earlier, profile, program)
     except (RuntimeError, subprocess.SubprocessError) as failure:
         kept.write_text(json.dumps({'label': label, 'context': context, 'ended': time.monotonic(),
                                     'error': str(failure)}))
@@ -1247,15 +1260,14 @@ def main():
             try:
                 shutil.copytree(FONTS, stage / 'fonts')
                 shutil.copytree(CHAT_ASSETS, stage / 'chat-assets')
-                with covered_display():
-                    # No measuring on a display that is not as the run is calibrated for.
-                    with host_lock(args.host_lock):
-                        began, problems = observe_display(stage, 'start')
-                    if problems:
-                        sys.exit(refusal(problems))
-                    report = run(args, apps, server, stage)
-                    with host_lock(args.host_lock):
-                        ended, problems = observe_display(stage, 'end')
+                # No measuring on a display that is not as the run is calibrated for.
+                with host_lock(args.host_lock):
+                    began, problems = observe_display(stage, 'start')
+                if problems:
+                    sys.exit(refusal(problems))
+                report = run(args, apps, server, stage)
+                with host_lock(args.host_lock):
+                    ended, problems = observe_display(stage, 'end')
             finally:
                 if hasattr(server, 'close'):
                     server.close()

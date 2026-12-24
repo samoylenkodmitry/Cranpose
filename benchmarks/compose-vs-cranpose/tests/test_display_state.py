@@ -1,6 +1,7 @@
 import contextlib
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -60,6 +61,7 @@ class DisplayProblemsTest(unittest.TestCase):
 
     def observed(self, shown, ambient):
         with patch.object(desktop, 'display_state', return_value=shown), \
+                patch.object(desktop, 'covered_display', contextlib.nullcontext), \
                 patch.object(desktop, 'ambient_fps', return_value=ambient):
             return desktop.observe_display(Path("stage"), "start")
 
@@ -73,6 +75,7 @@ class DisplayProblemsTest(unittest.TestCase):
         # composites a second; every leg before it had seen a quiet display.
         reads = iter([10.7, 2.1])
         with patch.object(desktop, 'display_state', return_value=state()), \
+                patch.object(desktop, 'covered_display', contextlib.nullcontext), \
                 patch.object(desktop, 'ambient_fps', side_effect=lambda stage, label: next(reads)):
             observed, problems = desktop.observe_display(Path("stage"), "end")
         self.assertEqual(problems, [])
@@ -81,6 +84,7 @@ class DisplayProblemsTest(unittest.TestCase):
     def test_a_display_that_moves_in_every_read_is_refused_with_its_quietest_rate(self):
         reads = iter([59.8, 31.0, 44.0])
         with patch.object(desktop, 'display_state', return_value=state()), \
+                patch.object(desktop, 'covered_display', contextlib.nullcontext), \
                 patch.object(desktop, 'ambient_fps', side_effect=lambda stage, label: next(reads)):
             observed, problems = desktop.observe_display(Path("stage"), "start")
         self.assertEqual(observed['ambient_fps'], [59.8, 31.0, 44.0])
@@ -113,6 +117,51 @@ class DisplayProblemsTest(unittest.TestCase):
                          ['its display link ticked 0.0 times a second, not the 60 its mode asks for'])
 
 
+class CoveredDisplayTest(unittest.TestCase):
+    """`covered_display` with a stand-in for `open` first on the path, which
+    writes what FrameCount reports and runs until it is stopped."""
+
+    def covered(self, report, inside):
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            stand_in = stage / 'open'
+            stand_in.write_text(f'''#!{sys.executable}
+import json, os, sys, time
+from pathlib import Path
+stage = Path({folder!r})
+(stage / 'pid').write_text(str(os.getpid()))
+(stage / 'owner').write_text(sys.argv[sys.argv.index('--cover') + 1])
+Path(sys.argv[sys.argv.index('--out') + 1]).write_text(json.dumps({report!r}))
+time.sleep(60)
+''')
+            stand_in.chmod(0o755)
+            with patch.dict(os.environ, PATH=f'{folder}{os.pathsep}{os.environ["PATH"]}'):
+                try:
+                    with desktop.covered_display(stage):
+                        inside(int((stage / 'pid').read_text()))
+                finally:
+                    with self.assertRaises(ProcessLookupError, msg='the cover is gone'):
+                        os.kill(int((stage / 'pid').read_text()), 0)
+            return int((stage / 'owner').read_text())
+
+    def test_the_cover_lasts_as_long_as_the_leg_and_belongs_to_this_process(self):
+        owner = self.covered({'covered': True}, lambda pid: os.kill(pid, 0))
+        self.assertEqual(owner, os.getpid())
+
+    def test_the_cover_goes_with_a_leg_that_fails(self):
+        def fail(_pid):
+            raise RuntimeError('the leg failed')
+
+        with self.assertRaisesRegex(RuntimeError, 'the leg failed'):
+            self.covered({'covered': True}, fail)
+
+    def test_no_leg_runs_under_a_window_that_stays_above_the_cover(self):
+        ran = []
+        with self.assertRaisesRegex(RuntimeError, 'stays above the cover'):
+            self.covered({'error': "another app's window stays above the cover"}, ran.append)
+        self.assertEqual(ran, [])
+
+
 class DisplayLegTest(unittest.TestCase):
     def test_a_leg_on_a_display_that_stopped_ticking_is_marked_and_measured_again(self):
         def leg(problems):
@@ -140,25 +189,10 @@ class DisplayLegTest(unittest.TestCase):
 
 class DisplayRunTest(unittest.TestCase):
     """`main` on a run a stand-in for `run` returns, with the display the
-    stand-in for `observe_display` reports at its start and at its end. The
-    stand-in for `FrameCount.app` notes when its cover opens and closes."""
+    stand-in for `observe_display` reports at its start and at its end."""
 
     def main(self, observations):
-        ran, self.seen = [], []
-
-        @contextlib.contextmanager
-        def covered_display():
-            self.seen.append('covered')
-            try:
-                yield
-            finally:
-                self.seen.append('uncovered')
-
-        def observe_display(_stage, label):
-            self.seen.append(label)
-            return next(shown)
-
-        shown = iter(observations)
+        ran = []
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / 'out'
             arguments = ['desktop.py', '--no-host-lock', '--output', str(output), '--apps', 'fyne', '--tier', '16']
@@ -166,8 +200,7 @@ class DisplayRunTest(unittest.TestCase):
             with patch.object(sys, 'argv', arguments), patch.object(desktop, 'current_framecount'), \
                     patch.object(desktop, 'serve_page', return_value='page'), \
                     patch.object(desktop, 'run', lambda *args: ran.append(args) or report), \
-                    patch.object(desktop, 'covered_display', covered_display), \
-                    patch.object(desktop, 'observe_display', observe_display):
+                    patch.object(desktop, 'observe_display', side_effect=observations):
                 try:
                     desktop.main()
                     exit_message = None
@@ -184,14 +217,12 @@ class DisplayRunTest(unittest.TestCase):
         self.assertIsNone(exit_message)
         self.assertEqual((written['display']['start']['ambient_fps'], written['display']['end']['ambient_fps']),
                          (1.6, 2.3))
-        self.assertEqual(self.seen, ['covered', 'start', 'end', 'uncovered'])
 
     def test_a_display_that_something_moves_on_is_refused_before_the_first_leg(self):
         ran, written, exit_message = self.main([(state(), ['something moves on the display: 60 times a second'])])
         self.assertEqual(ran, [], 'nothing is measured')
         self.assertIsNone(written)
         self.assertIn('something moves on the display', exit_message)
-        self.assertEqual(self.seen, ['covered', 'start', 'uncovered'])
 
     def test_a_display_that_something_moved_on_by_the_end_is_kept_in_a_report_that_is_not_published(self):
         ran, written, exit_message = self.main([(state(), []), (state(), ['something moves on the display'])])

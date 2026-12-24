@@ -26,7 +26,7 @@
 //        open -W -n FrameCount.app --args --ambient FILE.json [--seconds S]
 // or, to keep the windows of other apps off the display while the process PID
 // runs, one still window that covers them (see `coverDisplay`):
-//        open -W -n FrameCount.app --args --cover PID
+//        open -W -n FrameCount.app --args --cover PID --out FILE.json
 // Launched through `open`, macOS attributes the capture to FrameCount.app
 // itself, so one Screen Recording grant covers every caller.
 
@@ -68,7 +68,10 @@ struct Options {
             default: throw Failure.usage
             }
         }
-        if cover > 0 { return }
+        if cover > 0 {
+            if out.isEmpty { throw Failure.usage }
+            return
+        }
         if !display.isEmpty {
             if linkSeconds <= 0 { throw Failure.usage }
             return
@@ -100,6 +103,7 @@ enum Failure: Error, CustomStringConvertible {
     case noWindow(pid_t)
     case unwritable(String)
     case overran(Double)
+    case notCovered
 
     var description: String {
         switch self {
@@ -108,10 +112,11 @@ enum Failure: Error, CustomStringConvertible {
                 + " | --screenshot FILE.png)"
                 + " | FrameCount --display FILE.json [--link-seconds S]"
                 + " | FrameCount --ambient FILE.json [--seconds S]"
-                + " | FrameCount --cover PID"
+                + " | FrameCount --cover PID --out FILE.json"
         case .noPermission: return "FrameCount has no Screen Recording permission"
         case .noWindow(let pid): return "process \(pid) shows no window"
         case .unwritable(let path): return "cannot write \(path)"
+        case .notCovered: return "another app's window stays above the cover"
         case .overran(let seconds):
             return "FrameCount stopped after \(Int(seconds)) s, \(Int(overrunSeconds)) s past its work: "
                 + "a capture call did not return"
@@ -441,26 +446,29 @@ func showProbe(on display: CGDirectDisplayID) -> NSWindow {
     return showBlankWindow(NSRect(origin: origin, size: size), styled: [.titled])
 }
 
-/// Covers the main display with one still window until the process `pid`
-/// ends. The windows open below it stop drawing: the window server composites
-/// no window that an opaque one covers. An app started later opens above it.
+/// Covers the main display with one still window until the process
+/// `options.cover` ends, and says in `options.out` when it does. The windows
+/// open below it stop drawing: the window server composites no window that an
+/// opaque one covers. An app started after that opens above it.
 @MainActor
-func coverDisplay(whileRuns pid: pid_t) -> Never {
-    let below = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
+func coverDisplay(_ options: Options) async throws {
     let cover = showBlankWindow(screen(of: CGMainDisplayID()).frame, styled: [.borderless])
-    // An app under test that ends gives the front back to the app that had
-    // it before, whose windows macOS raises over the cover.
-    NSWorkspace.shared.notificationCenter.addObserver(
-        forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-    ) { activation in
-        let app = activation.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-        if let app, below.contains(app.processIdentifier) { cover.orderFrontRegardless() }
+    let deadline = CACurrentMediaTime() + ownWindowSeconds
+    // An app that gets the front back as another one ends raises its windows.
+    while topmostAppWindow() != CGWindowID(cover.windowNumber) {
+        if CACurrentMediaTime() > deadline { throw Failure.notCovered }
+        cover.orderFrontRegardless()
+        try await Task.sleep(nanoseconds: 100_000_000)
     }
-    Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-        if kill(pid, 0) != 0 { exit(0) }
+    try Data("{\"covered\": true}".utf8).write(to: URL(fileURLWithPath: options.out), options: .atomic)
+    while kill(options.cover, 0) == 0 {
+        try await Task.sleep(nanoseconds: 500_000_000)
     }
-    NSApplication.shared.run()
-    exit(0)
+}
+
+func topmostAppWindow() -> CGWindowID? {
+    let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    return shown.first { $0[kCGWindowLayer as String] as? Int == 0 }?[kCGWindowNumber as String] as? CGWindowID
 }
 
 /// A plain window that never changes, shown to the window server.
@@ -602,7 +610,12 @@ do {
     exit(2)
 }
 if options.cover > 0 {
-    coverDisplay(whileRuns: options.cover)
+    do {
+        try await coverDisplay(options)
+        exit(0)
+    } catch {
+        fail(error, report: options.report)
+    }
 }
 let limit = options.work + overrunSeconds
 DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
