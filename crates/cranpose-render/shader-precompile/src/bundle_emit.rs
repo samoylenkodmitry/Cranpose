@@ -9,7 +9,32 @@ use crate::{
     spirv, wgsl,
 };
 
-pub(crate) fn emit_no_archive_consts(out: &mut String) {
+// The source that a build writes: its constants, then the lookups of its
+// entries.
+pub(crate) struct GeneratedBundle {
+    pub(crate) code: String,
+    pub(crate) entries: Vec<GeneratedEntry>,
+}
+
+impl GeneratedBundle {
+    pub(crate) fn without_archive(entries: Vec<GeneratedEntry>) -> Self {
+        let mut code = String::new();
+        emit_no_archive_consts(&mut code);
+        Self { code, entries }
+    }
+
+    pub(crate) fn finish(mut self, facts: &[AnalyzedShader]) -> String {
+        self.entries.extend(facts_entries(facts));
+        if self.entries.is_empty() {
+            emit_empty_lookup_fns(&mut self.code);
+        } else {
+            emit_lookup_fns(&mut self.code, &self.entries);
+        }
+        self.code
+    }
+}
+
+fn emit_no_archive_consts(out: &mut String) {
     out.push_str(
         "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
          pub const BINARY_ARCHIVE_FILE: Option<&str> = None;\n\
@@ -18,9 +43,7 @@ pub(crate) fn emit_no_archive_consts(out: &mut String) {
     );
 }
 
-pub(crate) fn emit_empty_rs() -> String {
-    let mut out = String::new();
-    emit_no_archive_consts(&mut out);
+fn emit_empty_lookup_fns(out: &mut String) {
     out.push_str(
         "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
          pub fn precompiled(_name: &str) -> Option<(u64, cranpose_ui_graphics::PrecompiledShader)> { None }\n\
@@ -29,7 +52,6 @@ pub(crate) fn emit_empty_rs() -> String {
          #[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\n\
          pub fn precompiled_variants() -> Vec<(u64, u64, cranpose_ui_graphics::PrecompiledShader)> { Vec::new() }\n",
     );
-    out
 }
 
 pub(crate) struct GeneratedEntry {
@@ -39,7 +61,7 @@ pub(crate) struct GeneratedEntry {
     expr: String,
 }
 
-pub(crate) fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
+fn emit_lookup_fns(out: &mut String, entries: &[GeneratedEntry]) {
     out.push_str(
         "const ENTRIES: &[(&str, u64, u64, cranpose_ui_graphics::PrecompiledShader)] = &[\n",
     );
@@ -125,10 +147,12 @@ pub(crate) fn generated_entry(
     }
 }
 
-pub(crate) fn emit_wgsl_only_rs(analyzed: &[AnalyzedShader]) -> String {
-    let mut out = String::new();
-    emit_no_archive_consts(&mut out);
-    let fields = PrecompiledExpr {
+pub(crate) fn emit_wgsl_only_rs(analyzed: &[AnalyzedShader]) -> GeneratedBundle {
+    GeneratedBundle::without_archive(facts_entries(analyzed).collect())
+}
+
+fn facts_entries(analyzed: &[AnalyzedShader]) -> impl Iterator<Item = GeneratedEntry> + use<'_> {
+    const FACTS: PrecompiledExpr<'_> = PrecompiledExpr {
         vertex_entry: "fullscreen_vs",
         fragment_entry: "effect_fs",
         metallib: "None",
@@ -137,12 +161,9 @@ pub(crate) fn emit_wgsl_only_rs(analyzed: &[AnalyzedShader]) -> String {
         library_hash: 0,
         metal_binary_archive: false,
     };
-    let entries: Vec<GeneratedEntry> = analyzed
+    analyzed
         .iter()
-        .map(|shader| generated_entry(shader, &fields))
-        .collect();
-    emit_lookup_fns(&mut out, &entries);
-    out
+        .map(|shader| generated_entry(shader, &FACTS))
 }
 
 pub(crate) fn emit_metallib_rs(
@@ -150,27 +171,27 @@ pub(crate) fn emit_metallib_rs(
     analyzed: &[AnalyzedShader],
     lib: &metal::MetalLibOutput,
     archive: Option<&BinaryArchiveOutput>,
-) -> String {
-    let mut out = String::new();
-    out.push_str(&format!(
+) -> GeneratedBundle {
+    let mut code = String::new();
+    code.push_str(&format!(
         "const METALLIB: &[u8] = include_bytes!({:?});\n",
         lib.path.to_string_lossy()
     ));
     match archive {
         Some(built) => {
             let filename = binary_archive_filename(bundle_name);
-            out.push_str(&format!(
+            code.push_str(&format!(
                 "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_FILE: Option<&str> = Some({filename:?});\n"
             ));
-            out.push_str(&format!(
+            code.push_str(&format!(
                 "#[allow(dead_code, unreachable_pub, reason = \"generated shader bundle helpers\")]\npub const BINARY_ARCHIVE_ARCHS: &[&str] = &{:?};\n",
                 built.archs
             ));
         }
-        None => emit_no_archive_consts(&mut out),
+        None => emit_no_archive_consts(&mut code),
     }
     let has_binary_archive = archive.is_some();
-    let entries: Vec<GeneratedEntry> = analyzed
+    let entries = analyzed
         .iter()
         .zip(&lib.fragment_entries)
         .map(|(shader, frag)| {
@@ -186,8 +207,7 @@ pub(crate) fn emit_metallib_rs(
             generated_entry(shader, &fields)
         })
         .collect();
-    emit_lookup_fns(&mut out, &entries);
-    out
+    GeneratedBundle { code, entries }
 }
 
 #[derive(Clone, Copy)]
@@ -200,14 +220,12 @@ fn emit_per_shader_rs(
     analyzed: &[AnalyzedShader],
     files: &[Option<(&Path, u64)>],
     payload: PayloadField,
-) -> String {
-    let mut out = String::new();
-    emit_no_archive_consts(&mut out);
+) -> GeneratedBundle {
     let include_macro = match payload {
         PayloadField::SpirV => "include_bytes!",
         PayloadField::WebWgsl => "include_str!",
     };
-    let generated: Vec<GeneratedEntry> = analyzed
+    let entries = analyzed
         .iter()
         .zip(files)
         .map(|(shader, file)| {
@@ -234,11 +252,13 @@ fn emit_per_shader_rs(
             generated_entry(shader, &fields)
         })
         .collect();
-    emit_lookup_fns(&mut out, &generated);
-    out
+    GeneratedBundle::without_archive(entries)
 }
 
-pub(crate) fn emit_spirv_rs(analyzed: &[AnalyzedShader], entries: &[spirv::SpirvEntry]) -> String {
+pub(crate) fn emit_spirv_rs(
+    analyzed: &[AnalyzedShader],
+    entries: &[spirv::SpirvEntry],
+) -> GeneratedBundle {
     let files: Vec<Option<(&Path, u64)>> = entries
         .iter()
         .map(|e| Some((e.path.as_path(), e.library_hash)))
@@ -249,7 +269,7 @@ pub(crate) fn emit_spirv_rs(analyzed: &[AnalyzedShader], entries: &[spirv::Spirv
 pub(crate) fn emit_web_wgsl_rs(
     analyzed: &[AnalyzedShader],
     entries: &[Option<wgsl::WebWgslEntry>],
-) -> String {
+) -> GeneratedBundle {
     let files: Vec<Option<(&Path, u64)>> = entries
         .iter()
         .map(|entry| entry.as_ref().map(|e| (e.path.as_path(), e.library_hash)))

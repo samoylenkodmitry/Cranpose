@@ -7,10 +7,7 @@ use cranpose_ui_graphics::{PrecompiledStage, PrecompiledStageKey, PrecompiledSta
 use crate::{
     CompiledBundle, CompiledStageKind, ModulePrecompileReport, PrecompileReport, PrecompileTarget,
     analyze::{AnalyzedShader, fnv1a_bytes},
-    bundle_emit::{
-        GeneratedEntry, PrecompiledExpr, emit_empty_rs, emit_lookup_fns, emit_no_archive_consts,
-        generated_entry,
-    },
+    bundle_emit::{GeneratedBundle, PrecompiledExpr, generated_entry},
     compiled_bundle_from_variants, module_emit,
 };
 
@@ -147,86 +144,79 @@ pub(crate) fn build_into(
     bundle_name: &str,
     out_dir: &Path,
     analyzed: &[AnalyzedShader],
+    facts: &[AnalyzedShader],
     compile: &mut dyn FnMut(&ExternalShaderInput<'_>) -> Result<ExternalShaderOutput, String>,
 ) -> Result<PrecompileReport, String> {
     fs::create_dir_all(out_dir)
         .map_err(|err| format!("create `{}` failed: {err}", out_dir.display()))?;
     let generated_rs = out_dir.join(format!("{bundle_name}.rs"));
-    let code = if analyzed.is_empty() {
-        emit_empty_rs()
-    } else {
-        let mut out = String::new();
-        emit_no_archive_consts(&mut out);
-        let mut entries: Vec<GeneratedEntry> = Vec::with_capacity(analyzed.len());
-        for (idx, shader) in analyzed.iter().enumerate() {
-            let output = compile(&as_input(shader))?;
-            let library_hash = validate_output(&shader.name, &output)?;
-            match &output {
-                ExternalShaderOutput::BinaryWords {
-                    vertex_entry,
-                    fragment_entry,
-                    bytes,
-                } => {
-                    let artifact = out_dir.join(format!("{bundle_name}_{idx}.bin"));
-                    fs::write(&artifact, bytes)
-                        .map_err(|err| format!("write `{}` failed: {err}", artifact.display()))?;
-                    let const_name = format!("EXT_BIN_{idx}");
-                    out.push_str(&format!(
-                        "const {const_name}: &[u8] = include_bytes!({:?});\n",
-                        artifact.to_string_lossy()
-                    ));
-                    let spirv_expr = format!("Some(std::borrow::Cow::Borrowed({const_name}))");
-                    entries.push(generated_entry(
-                        shader,
-                        &PrecompiledExpr {
-                            vertex_entry,
-                            fragment_entry,
-                            metallib: "None",
-                            spirv: &spirv_expr,
-                            wgsl: "None",
-                            library_hash,
-                            metal_binary_archive: false,
-                        },
-                    ));
-                }
-                ExternalShaderOutput::FoldedWgsl {
-                    vertex_entry,
-                    fragment_entry,
-                    source,
-                } => {
-                    let artifact = out_dir.join(format!("{bundle_name}_{idx}.wgsl"));
-                    fs::write(&artifact, source)
-                        .map_err(|err| format!("write `{}` failed: {err}", artifact.display()))?;
-                    let const_name = format!("EXT_WGSL_{idx}");
-                    out.push_str(&format!(
-                        "const {const_name}: &str = include_str!({:?});\n",
-                        artifact.to_string_lossy()
-                    ));
-                    let wgsl_expr = format!("Some(std::borrow::Cow::Borrowed({const_name}))");
-                    entries.push(generated_entry(
-                        shader,
-                        &PrecompiledExpr {
-                            vertex_entry,
-                            fragment_entry,
-                            metallib: "None",
-                            spirv: "None",
-                            wgsl: &wgsl_expr,
-                            library_hash,
-                            metal_binary_archive: false,
-                        },
-                    ));
-                }
+    let mut generated = GeneratedBundle::without_archive(Vec::with_capacity(analyzed.len()));
+    for (idx, shader) in analyzed.iter().enumerate() {
+        let output = compile(&as_input(shader))?;
+        let library_hash = validate_output(&shader.name, &output)?;
+        match &output {
+            ExternalShaderOutput::BinaryWords {
+                vertex_entry,
+                fragment_entry,
+                bytes,
+            } => {
+                let artifact = out_dir.join(format!("{bundle_name}_{idx}.bin"));
+                fs::write(&artifact, bytes)
+                    .map_err(|err| format!("write `{}` failed: {err}", artifact.display()))?;
+                let const_name = format!("EXT_BIN_{idx}");
+                generated.code.push_str(&format!(
+                    "const {const_name}: &[u8] = include_bytes!({:?});\n",
+                    artifact.to_string_lossy()
+                ));
+                let spirv_expr = format!("Some(std::borrow::Cow::Borrowed({const_name}))");
+                generated.entries.push(generated_entry(
+                    shader,
+                    &PrecompiledExpr {
+                        vertex_entry,
+                        fragment_entry,
+                        metallib: "None",
+                        spirv: &spirv_expr,
+                        wgsl: "None",
+                        library_hash,
+                        metal_binary_archive: false,
+                    },
+                ));
+            }
+            ExternalShaderOutput::FoldedWgsl {
+                vertex_entry,
+                fragment_entry,
+                source,
+            } => {
+                let artifact = out_dir.join(format!("{bundle_name}_{idx}.wgsl"));
+                fs::write(&artifact, source)
+                    .map_err(|err| format!("write `{}` failed: {err}", artifact.display()))?;
+                let const_name = format!("EXT_WGSL_{idx}");
+                generated.code.push_str(&format!(
+                    "const {const_name}: &str = include_str!({:?});\n",
+                    artifact.to_string_lossy()
+                ));
+                let wgsl_expr = format!("Some(std::borrow::Cow::Borrowed({const_name}))");
+                generated.entries.push(generated_entry(
+                    shader,
+                    &PrecompiledExpr {
+                        vertex_entry,
+                        fragment_entry,
+                        metallib: "None",
+                        spirv: "None",
+                        wgsl: &wgsl_expr,
+                        library_hash,
+                        metal_binary_archive: false,
+                    },
+                ));
             }
         }
-        emit_lookup_fns(&mut out, &entries);
-        out
-    };
-    fs::write(&generated_rs, code)
+    }
+    fs::write(&generated_rs, generated.finish(facts))
         .map_err(|err| format!("write `{}` failed: {err}", generated_rs.display()))?;
     Ok(PrecompileReport {
         generated_rs,
         target: PrecompileTarget::External,
-        shader_count: analyzed.len(),
+        shader_count: analyzed.len() + facts.len(),
         binary_archive: None,
         binary_archive_archs: Vec::new(),
     })

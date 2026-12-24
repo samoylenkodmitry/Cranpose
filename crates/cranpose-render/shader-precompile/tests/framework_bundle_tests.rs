@@ -16,13 +16,15 @@ fn framework_test_dir(tag: &str) -> PathBuf {
     dir
 }
 
-// The framework's shaders, and a glass without any feature of its own.
+// The framework's shaders, a glass without any feature of its own, and the
+// whole text of the glass.
 fn framework_with_a_glass(name: &str, target: PrecompileTarget) -> RuntimeShaderBundle {
     let mut glass = RuntimeShader::new(LIQUID_GLASS_WGSL);
     specialize_liquid_glass(&mut glass);
     let mut bundle = RuntimeShaderBundle::new(name).with_target(target);
     bundle.add_framework_runtime_shaders();
     bundle.add_runtime_shader("folded_glass", &glass);
+    bundle.add("whole_glass", LIQUID_GLASS_WGSL);
     bundle
 }
 
@@ -35,28 +37,49 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
         .compile_in_memory_bundle(&dir.join("spv"))
         .expect("framework runtime shaders must compile to SPIR-V");
     assert!(
-        spv.variants.len() >= 15,
-        "expected the built-in runtime shaders and a glass, got {}",
+        spv.variants.len() >= 16,
+        "expected the built-in runtime shaders and two glasses, got {}",
         spv.variants.len()
     );
 
-    let size_of = |name: &str| {
+    let variant = |name: &str| {
         spv.variants
             .iter()
             .find(|(n, _, _, _)| n == name)
-            .and_then(|(_, _, _, pre)| pre.spirv.as_deref())
-            .map_or_else(|| panic!("missing variant `{name}`"), <[u8]>::len)
+            .map_or_else(|| panic!("missing variant `{name}`"), |(_, _, _, pre)| pre)
     };
     for (name, _, _, pre) in &spv.variants {
-        let len = pre.spirv.as_deref().map_or(0, <[u8]>::len);
-        assert!(len >= 20 && len % 4 == 0, "valid SPIR-V for `{name}`");
+        let Some(spirv) = pre.spirv.as_deref() else {
+            continue;
+        };
+        assert!(
+            spirv.len() >= 20 && spirv.len() % 4 == 0,
+            "valid SPIR-V for `{name}`"
+        );
     }
-    let general_len = size_of("liquid_glass_general");
+    let size_of = |name: &str| variant(name).spirv.as_deref().map_or(0, <[u8]>::len);
+    let whole_len = size_of("whole_glass");
     let folded_len = size_of("folded_glass");
     assert!(
-        folded_len * 2 < general_len,
-        "the folded glass ({folded_len} B) must be under half of the general one ({general_len} B)"
+        folded_len > 0 && folded_len * 2 < whole_len,
+        "the folded glass ({folded_len} B) must be under half of the whole one ({whole_len} B)"
     );
+
+    // The texts whose draws all set constants.
+    for name in [
+        "liquid_vibrancy_default",
+        "liquid_control_content_default",
+        "liquid_glass_general",
+    ] {
+        assert_eq!(size_of(name), 0, "no draw asks for a module of `{name}`");
+    }
+    let facts = |name: &str| {
+        (
+            variant(name).position_independent,
+            variant(name).sizes_input,
+        )
+    };
+    assert_eq!(facts("liquid_glass_general"), facts("whole_glass"));
 
     let report = spv_bundle
         .build_into(&dir.join("codegen"))

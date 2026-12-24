@@ -27,9 +27,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use analyze::analyze_runtime_shader;
+use analyze::{analyze_facts, analyze_runtime_shader};
 use bundle_emit::{
-    emit_empty_rs, emit_metallib_rs, emit_spirv_rs, emit_web_wgsl_rs, emit_wgsl_only_rs,
+    GeneratedBundle, emit_metallib_rs, emit_spirv_rs, emit_web_wgsl_rs, emit_wgsl_only_rs,
 };
 pub use external::{
     ExternalShaderInput, ExternalShaderOutput, ExternalStageInput, ExternalStageOutput,
@@ -125,6 +125,25 @@ pub struct CompiledBundle {
     pub binary_archive_archs: Vec<String>,
 }
 
+impl CompiledBundle {
+    fn with_facts(mut self, facts: &[analyze::AnalyzedShader]) -> Self {
+        for (name, source_hash, overrides_hash, shader) in compile_in_memory_wgsl_only(facts) {
+            self.shaders
+                .push((name.clone(), source_hash, shader.clone()));
+            self.variants
+                .push((name, source_hash, overrides_hash, shader));
+        }
+        self
+    }
+}
+
+// The target that a bundle was compiled for, its source and its archive.
+type EmittedTarget = (
+    PrecompileTarget,
+    GeneratedBundle,
+    Option<BinaryArchiveOutput>,
+);
+
 struct ShaderInput {
     name: String,
     wgsl: String,
@@ -141,6 +160,8 @@ pub struct RuntimeShaderBundle {
     metal_pipeline_descriptors: Vec<MetalPipelineDescriptor>,
     binary_archive_out_dir: Option<PathBuf>,
     shaders: Vec<ShaderInput>,
+    // the name and the text of each shader without a module of its own
+    facts: Vec<(String, String)>,
 }
 
 impl RuntimeShaderBundle {
@@ -153,6 +174,7 @@ impl RuntimeShaderBundle {
             metal_pipeline_descriptors: Vec::new(),
             binary_archive_out_dir: None,
             shaders: Vec::new(),
+            facts: Vec::new(),
         }
     }
 
@@ -236,6 +258,18 @@ impl RuntimeShaderBundle {
         self
     }
 
+    /// Adds what the renderer reads of a WGSL text before it draws with it
+    /// ([`cranpose_ui_graphics::PrecompiledShader::position_independent`] and
+    /// `sizes_input`), without a compiled module.
+    ///
+    /// Use it in place of [`Self::add`] for a text whose draws all set its
+    /// constants: they take the modules of [`Self::add_specialized`], and a
+    /// module of the whole text is code that no draw asks for.
+    pub fn add_facts(&mut self, name: impl Into<String>, wgsl: impl Into<String>) -> &mut Self {
+        self.facts.push((name.into(), wgsl.into()));
+        self
+    }
+
     /// Adds a pre-configured [`cranpose_ui_graphics::RuntimeShader`] (its WGSL
     /// source and active override constants) to the bundle.
     pub fn add_runtime_shader(
@@ -268,6 +302,13 @@ impl RuntimeShaderBundle {
             .collect()
     }
 
+    fn analyze_facts(&self) -> Result<Vec<analyze::AnalyzedShader>, String> {
+        self.facts
+            .iter()
+            .map(|(name, wgsl)| analyze_facts(name, wgsl))
+            .collect()
+    }
+
     /// Validates, precompiles into `cache_dir`, and returns in-memory
     /// `(name, source_hash, PrecompiledShader)` tuples for runtime/test use.
     pub fn compile_in_memory(
@@ -280,6 +321,13 @@ impl RuntimeShaderBundle {
     /// Validates, precompiles into `cache_dir`, and returns both in-memory
     /// shaders and any offline native Apple GPU binary archive produced.
     pub fn compile_in_memory_bundle(&self, cache_dir: &Path) -> Result<CompiledBundle, String> {
+        let facts = self.analyze_facts()?;
+        Ok(self
+            .compile_modules_in_memory(cache_dir)?
+            .with_facts(&facts))
+    }
+
+    fn compile_modules_in_memory(&self, cache_dir: &Path) -> Result<CompiledBundle, String> {
         fs::create_dir_all(cache_dir)
             .map_err(|err| format!("create `{}` failed: {err}", cache_dir.display()))?;
         let analyzed = self.analyze_all()?;
@@ -321,7 +369,8 @@ impl RuntimeShaderBundle {
         mut compile: impl FnMut(&ExternalShaderInput<'_>) -> Result<ExternalShaderOutput, String>,
     ) -> Result<CompiledBundle, String> {
         let analyzed = self.analyze_all()?;
-        external::compile_in_memory(&analyzed, &mut compile)
+        let facts = self.analyze_facts()?;
+        Ok(external::compile_in_memory(&analyzed, &mut compile)?.with_facts(&facts))
     }
 
     /// Validates, specializes, compiles each shader with `compile`, and writes
@@ -332,7 +381,8 @@ impl RuntimeShaderBundle {
         mut compile: impl FnMut(&ExternalShaderInput<'_>) -> Result<ExternalShaderOutput, String>,
     ) -> Result<PrecompileReport, String> {
         let analyzed = self.analyze_all()?;
-        external::build_into(&self.name, out_dir, &analyzed, &mut compile)
+        let facts = self.analyze_facts()?;
+        external::build_into(&self.name, out_dir, &analyzed, &facts, &mut compile)
     }
 
     /// Validates, precompiles, and writes `$OUT_DIR/<name>.rs`.
@@ -347,9 +397,11 @@ impl RuntimeShaderBundle {
         fs::create_dir_all(out_dir)
             .map_err(|err| format!("create `{}` failed: {err}", out_dir.display()))?;
         let analyzed = self.analyze_all()?;
+        let facts = self.analyze_facts()?;
         let generated_rs = out_dir.join(format!("{}.rs", self.name));
-        let (effective, code, archive) = if analyzed.is_empty() {
-            (PrecompileTarget::WgslOnly, emit_empty_rs(), None)
+        let (effective, generated, archive) = if analyzed.is_empty() {
+            let empty = GeneratedBundle::without_archive(Vec::new());
+            (PrecompileTarget::WgslOnly, empty, None)
         } else {
             self.emit_target(resolve_target(self.target, &analyzed), out_dir, &analyzed)?
         };
@@ -364,12 +416,12 @@ impl RuntimeShaderBundle {
             }
             None => (None, Vec::new()),
         };
-        fs::write(&generated_rs, code)
+        fs::write(&generated_rs, generated.finish(&facts))
             .map_err(|err| format!("write `{}` failed: {err}", generated_rs.display()))?;
         Ok(PrecompileReport {
             generated_rs,
             target: effective,
-            shader_count: analyzed.len(),
+            shader_count: analyzed.len() + facts.len(),
             binary_archive,
             binary_archive_archs,
         })
@@ -380,7 +432,7 @@ impl RuntimeShaderBundle {
         resolved: PrecompileTarget,
         out_dir: &Path,
         analyzed: &[analyze::AnalyzedShader],
-    ) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
+    ) -> Result<EmittedTarget, String> {
         match resolved {
             PrecompileTarget::IosMetal
             | PrecompileTarget::IosSimulatorMetal
@@ -681,7 +733,7 @@ fn emit_apple(
     out_dir: &Path,
     analyzed: &[analyze::AnalyzedShader],
     archive_spec: &MetalArchiveSpec<'_>,
-) -> Result<(PrecompileTarget, String, Option<BinaryArchiveOutput>), String> {
+) -> Result<EmittedTarget, String> {
     ensure_apple_toolchain(sdk, target)?;
     let lib = metal::compile_metallib(sdk, bundle_name, out_dir, analyzed)?;
     let archive =
