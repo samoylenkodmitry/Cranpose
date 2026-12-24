@@ -22,7 +22,10 @@ pub(super) use bind::ReboundChildren;
 use layout_children::ListAddress;
 pub(super) use layout_children::{ChildPass, LayoutChildren};
 pub(super) use parent_data::DeferredParentDataDrop;
-use parent_data::{insert_parent_data_entry, remove_parent_data_entry, replace_parent_data_entry};
+use parent_data::{
+    flex_parent_data_entry, insert_parent_data_entry, remove_parent_data_entry,
+    replace_parent_data_entry,
+};
 pub(super) use placements::ChildPlacements;
 
 pub(super) struct LayoutChildBinding<'a> {
@@ -62,6 +65,8 @@ const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 6);
 const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 7);
 const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 9);
 const FLAG_HAS_PARENT_DATA: u32 = 1 << (FLAGS_SHIFT + 10);
+// A Row or Column reads something of the parent data.
+const FLAG_HAS_FLEX_DATA: u32 = 1 << (FLAGS_SHIFT + 11);
 
 // A parent's record of one child. It sits in the child's parts, as a node
 // has one parent: the parent lists the parts of its children, and reads
@@ -224,17 +229,11 @@ impl LayoutChildMeasureState {
     }
 
     #[inline]
-    pub(super) fn flex_parent_data(&self) -> Option<FlexParentData> {
-        if !self.flag(FLAG_HAS_PARENT_DATA) {
-            return None;
+    pub(super) fn flex_parent_data(&self) -> FlexParentData {
+        if !self.flag(FLAG_HAS_FLEX_DATA) {
+            return FlexParentData::default();
         }
-        let key = self.table_key();
-        crate::thread_state::with(|state| {
-            let map = state.child_parent_data.borrow();
-            let data = map.get(&key)?.as_ref()?;
-            data.has_weight()
-                .then(|| FlexParentData::new(data.weight, data.fill))
-        })
+        flex_parent_data_entry(self.table_key())
     }
 
     #[inline]
@@ -284,23 +283,24 @@ impl LayoutChildMeasureState {
 
     #[inline]
     fn set_parent_data(&self, data: SharedParentData) -> Option<SharedParentData> {
-        if data.is_some() {
-            let key = self.table_key();
-            if !self.flag(FLAG_HAS_PARENT_DATA) {
-                self.set_flag(FLAG_HAS_PARENT_DATA, true);
-                insert_parent_data_entry(key, data);
-                return None;
-            }
-            replace_parent_data_entry(key, data)
-        } else {
-            self.clear_parent_data()
+        let Some(parent_data) = data.as_ref() else {
+            return self.clear_parent_data();
+        };
+        let flex_data = FlexParentData::from(parent_data);
+        self.set_flag(FLAG_HAS_FLEX_DATA, flex_data != FlexParentData::default());
+        let key = self.table_key();
+        if !self.flag(FLAG_HAS_PARENT_DATA) {
+            self.set_flag(FLAG_HAS_PARENT_DATA, true);
+            insert_parent_data_entry(key, data);
+            return None;
         }
+        replace_parent_data_entry(key, data)
     }
 
     #[inline]
     fn clear_parent_data(&self) -> Option<SharedParentData> {
         if self.flag(FLAG_HAS_PARENT_DATA) {
-            self.set_flag(FLAG_HAS_PARENT_DATA, false);
+            self.set_flag(FLAG_HAS_PARENT_DATA | FLAG_HAS_FLEX_DATA, false);
             remove_parent_data_entry(self.table_key())
         } else {
             None
