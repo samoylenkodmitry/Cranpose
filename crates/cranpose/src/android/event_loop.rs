@@ -550,7 +550,7 @@ fn recover_lost_device<F>(
         }
         Err(error) => {
             log::error!("[gpu-device] no new device after a loss: {error}");
-            if matches!(error, AndroidSurfaceError::WindowHeld(_)) {
+            if error.may_open_later() {
                 // The next pass of the loop tries again; each try counts.
                 *gpu_resources = Some(lost);
                 device_loss.report_loss();

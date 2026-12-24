@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Locale;
 
 import static org.junit.Assert.assertTrue;
@@ -32,6 +33,9 @@ import static org.junit.Assert.assertTrue;
 public final class CranposeGpuDeviceLossTest {
     private static final long LOSS_TIMEOUT_MS = 20_000;
     private static final long PICTURE_TIMEOUT_MS = 10_000;
+    // A page that turns black, or shows one picture of the new device and
+    // stops, changes once or twice.
+    private static final int PICTURE_CHANGES = 5;
 
     private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
 
@@ -76,15 +80,17 @@ public final class CranposeGpuDeviceLossTest {
 
     private static boolean awaitMotion(UiAutomation automation) {
         long deadline = SystemClock.uptimeMillis() + PICTURE_TIMEOUT_MS;
-        int[] first = middle(automation);
-        while (SystemClock.uptimeMillis() < deadline) {
+        int[] shown = middle(automation);
+        int changes = 0;
+        while (changes < PICTURE_CHANGES && SystemClock.uptimeMillis() < deadline) {
             SystemClock.sleep(200);
             int[] next = middle(automation);
-            if (first != null && next != null && !java.util.Arrays.equals(first, next)) {
-                return true;
+            if (shown != null && next != null && !Arrays.equals(shown, next)) {
+                changes++;
             }
+            shown = next;
         }
-        return false;
+        return changes == PICTURE_CHANGES;
     }
 
     // The middle of the screen, so the clock in the status bar moves nothing.
