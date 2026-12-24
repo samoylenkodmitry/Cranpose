@@ -164,6 +164,11 @@ impl FocusedField {
     /// Taps the field just after `shown_prefix`, the start of what it shows.
     pub(crate) fn tap_after(&mut self, shown_prefix: &str) -> &mut Self {
         let x = text_width(&self.shell, shown_prefix);
+        self.tap_at(x)
+    }
+
+    // Taps the field `x` from its left edge.
+    pub(crate) fn tap_at(&mut self, x: f32) -> &mut Self {
         assert!(self.shell.set_cursor(x, 10.0));
         assert!(self.shell.pointer_pressed());
         assert!(self.shell.pointer_released());

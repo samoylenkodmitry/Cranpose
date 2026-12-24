@@ -1,6 +1,7 @@
 mod accessibility_actions;
 mod alert_dialog;
 mod bottom_sheet;
+mod color_picker;
 mod confirmation_dialog;
 mod containers;
 mod context_menu;

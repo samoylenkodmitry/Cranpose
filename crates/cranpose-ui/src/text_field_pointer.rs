@@ -30,13 +30,17 @@ use crate::{
     },
 };
 
-// What the composition of a field follows of the fingers on it.
+// What the composition of a field follows of the pointers on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FieldTouch {
     // The taps so far.
     pub(crate) taps: u32,
     // Where in the window the finger is that selects after its long press.
     pub(crate) selecting: Option<Point>,
+    // The clicks of a secondary button so far, each of which asks for the menu.
+    pub(crate) clicks: u32,
+    // Where in the window the last of them was.
+    pub(crate) clicked: Point,
 }
 
 // The gesture on a field, kept while the field builds its handler anew.
@@ -102,6 +106,12 @@ impl FieldPointer {
                 });
                 event.consume();
             }
+            PointerEventKind::ButtonDown(_)
+                if event.is_secondary_click() && !event.is_consumed() =>
+            {
+                pointer.click_secondary(event);
+                event.consume();
+            }
             // The long press that takes the press for the field cancels it for
             // all that follow it, the field too.
             PointerEventKind::Up | PointerEventKind::Cancel if !gesture.holds() => {
@@ -129,13 +139,10 @@ impl FieldPointer {
         let presses = &self.refs.gesture.presses;
         let uptime = event.uptime();
         let pos = self.offset_at(event.position);
-        let selection = self.state.selection();
-        let in_selection =
-            !selection.collapsed() && pos >= selection.min() && pos <= selection.max();
         let count = resolve_selection_tap_count(
             presses.count_at(uptime, event.position),
             presses.last_count(),
-            in_selection,
+            self.selection_holds(pos),
             presses.in_place(event.position),
         );
         presses.record(uptime, event.position, count);
@@ -164,6 +171,19 @@ impl FieldPointer {
             _ => buffer.select(TextRange::new(anchor.start, anchor.end)),
         });
         anchor
+    }
+
+    // Asks for the menu where `event` clicked. On macOS the click selects the
+    // word under it, unless the selection holds it.
+    fn click_secondary(&self, event: &PointerEvent) {
+        self.focus();
+        if cfg!(target_os = "macos") && !self.selection_holds(self.offset_at(event.position)) {
+            self.select_word_at(event.position);
+        }
+        self.refs.touch.update(|touch| {
+            touch.clicks = touch.clicks.wrapping_add(1);
+            touch.clicked = event.global_position;
+        });
     }
 
     // Extends the selection of `anchor` to the pointer at `position`. A finger
@@ -267,21 +287,30 @@ impl FieldPointer {
         })
     }
 
-    // Selects the word under the finger that rested, or places the caret at the
-    // end of its line where no text is under it.
     fn select_held(&self) {
         self.focus();
-        let down = self.refs.gesture.down.get();
-        let pos = self.offset_at(down);
-        let anchor = if self.has_text_at(down) {
-            self.select(pos, SelectionGranularity::Word)
+        let anchor = self.select_word_at(self.refs.gesture.down.get());
+        self.refs.gesture.anchor.set(Some(SelectionAnchor {
+            granularity: SelectionGranularity::Word,
+            ..anchor
+        }));
+    }
+
+    // Selects the word at `position`, or places the caret at the end of its line
+    // where no text is there.
+    fn select_word_at(&self, position: Point) -> SelectionAnchor {
+        let granularity = if self.has_text_at(position) {
+            SelectionGranularity::Word
         } else {
-            SelectionAnchor {
-                granularity: SelectionGranularity::Word,
-                ..self.select(pos, SelectionGranularity::Caret)
-            }
+            SelectionGranularity::Caret
         };
-        self.refs.gesture.anchor.set(Some(anchor));
+        self.select(self.offset_at(position), granularity)
+    }
+
+    // Whether the offset `pos` of the text is in a selection of more than a caret.
+    fn selection_holds(&self, pos: usize) -> bool {
+        let selection = self.state.selection();
+        !selection.collapsed() && pos >= selection.min() && pos <= selection.max()
     }
 
     fn has_text_at(&self, position: Point) -> bool {

@@ -60,8 +60,7 @@ use live_layout_node::{LiveLayoutNode, live_layout_node_cold as live_layout_node
 pub(crate) use measured_node::{MeasuredNode, OwnSize};
 use placed_children::{PlacedChildren, with_own_size};
 pub use semantics_tree::{
-    SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsPlacement, SemanticsRole,
-    SemanticsText, SemanticsTree,
+    SemanticsNode, SemanticsPlacement, SemanticsRole, SemanticsText, SemanticsTree,
 };
 use semantics_tree::{modal_takes_space, top_modal_path};
 use unplaced_nodes::record_unplaced_nodes;
@@ -195,10 +194,6 @@ pub struct LayoutAllocationDebugStats {
     pub modifier_graphics_layer_resolver_count: usize,
     /// Number of nodes in the semantics tree.
     pub semantics_node_count: usize,
-    /// Total number of actions across all semantics nodes.
-    pub semantics_action_count: usize,
-    /// Total allocated capacity of the action vectors across all semantics nodes.
-    pub semantics_action_capacity: usize,
     /// Total number of child entries across all semantics nodes.
     pub semantics_child_count: usize,
     /// Total allocated capacity of the child vectors across all semantics nodes.
@@ -1162,11 +1157,8 @@ fn clear_semantics_dirty_flags(
 
 fn record_semantics_allocation_stats(node: &SemanticsNode, stats: &mut LayoutAllocationDebugStats) {
     stats.semantics_node_count += 1;
-    stats.semantics_action_count += node.actions.len();
-    stats.semantics_action_capacity += node.actions.capacity();
     stats.semantics_child_count += node.children.len();
     stats.semantics_child_capacity += node.children.capacity();
-    stats.semantics_heap_bytes += node.actions.capacity() * size_of::<SemanticsAction>();
     stats.semantics_heap_bytes += node.children.capacity() * size_of::<SemanticsNode>();
     if node.details.is_some() {
         stats.semantics_heap_bytes += size_of::<SemanticsDetails>();

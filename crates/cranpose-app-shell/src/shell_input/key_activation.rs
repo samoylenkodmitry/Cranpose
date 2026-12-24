@@ -66,17 +66,14 @@ pub(super) fn activation_target(
         return (child.enabled && child.clickable)
             .then_some(ActivationTarget::Pointer(node_id, Some(child.bounds)));
     }
-    if let Some(action) = &node.on_click {
+    if let Some(action) = &node.details().on_click {
         return Some(ActivationTarget::Direct(action.clone()));
     }
     if node.details().editable_text && node.focusable {
         return Some(ActivationTarget::Edit(node_id));
     }
-    node.actions.first().map(|action| match action {
-        cranpose_ui::SemanticsAction::Click { handler } => {
-            ActivationTarget::Pointer(handler.node_id(), None)
-        }
-    })
+    node.clickable
+        .then_some(ActivationTarget::Pointer(node_id, None))
 }
 
 pub(super) fn activation_input(

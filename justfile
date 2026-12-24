@@ -133,6 +133,11 @@ _dylint-tools:
 # they do not share a cargo lock with `web`, which builds into the workspace's.
 wasm_checks_target := env("CARGO_TARGET_DIR", "target") / "wasm-checks"
 
+# The small pages build in their own folders, so these paths are whole ones.
+workspace_target := join(justfile_directory(), env("CARGO_TARGET_DIR", "target"))
+web_pages_target := workspace_target / "web-pages"
+web_isolated_target := web_pages_target / "isolated-demo"
+
 # Lint the exact package and feature sets the web demo ships, plus the
 # single-module web+wgpu configuration third-party web apps use.
 clippy-wasm:
@@ -1312,7 +1317,7 @@ web variant="all": _disk-guard
 
 # Build the starter template for web from the published crates.
 web-isolated:
-    apps/isolated-demo/build-web.sh
+    CARGO_TARGET_DIR={{quote(web_isolated_target)}} apps/isolated-demo/build-web.sh
 
 # Build the starter template for web and check in headless Chrome that it draws
 # its texts.
@@ -1383,14 +1388,36 @@ web-first-picture-code output site="":
     fi
     python3 scripts/a11y/web_robot.py --check first-picture-code --site "$site" --output {{quote(output)}}
 
-# Build a crate's page into `pkg` with the web demo's profile.
-_web-page crate pkg:
+# Build a crate's page into `pkg` with the web demo's profile. Pages differ in
+# the features of the framework, so each has a target of its own.
+_web-page crate pkg target=(web_pages_target / file_name(crate)):
+    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
+        just _in-web-page {{quote(crate)}} {{quote(target)}} \
+        wasm-pack --log-level error build --release --target web --out-dir {{quote(pkg)}}
+
+_compile-web-page crate:
+    just _in-web-page {{quote(crate)}} {{quote(web_pages_target / file_name(crate))}} \
+        cargo build --lib --release --target wasm32-unknown-unknown
+
+_in-web-page crate target +command:
+    cd {{quote(crate)}} && CARGO_TARGET_DIR={{quote(target)}} \
     CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}" \
     CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}" \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}" \
-    WASM_PACK_SKIP_UPDATE_CHECK=1 WASM_PACK_DISABLE_UPDATE_CHECK=1 \
-        wasm-pack --log-level error build --release --target web \
-            --out-dir {{quote(pkg)}} {{quote(crate)}}
+        {{command}}
+
+# Compile the pages of the checks below at once. wasm-pack starts cargo in the
+# same way, so each check finds its page compiled and only packs it.
+web-pages-build: _disk-guard
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scripts/ci/in_parallel.py --jobs 5 <<COMMANDS
+    just _compile-web-page apps/coroflow-demo/web
+    just _compile-web-page crates/cranpose-render/wgpu/tests/shared-device-web
+    just _compile-web-page crates/cranpose-services/tests/services-web
+    just _compile-web-page crates/cranpose/tests/effects-web
+    cd apps/isolated-demo && CARGO_TARGET_DIR={{quote(web_isolated_target)}} cargo build --lib --release --target wasm32-unknown-unknown --no-default-features --features web,renderer-wgpu
+    COMMANDS
 
 # Build the page of one text, the least that a web application downloads, with
 # its functions in the order that `just web` gives them, and compare its size
@@ -1400,7 +1427,7 @@ web-one-text-page: _disk-guard
     set -euo pipefail
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-one-text.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
-    just _web-page crates/cranpose/tests/one-text-web "$stage/pkg"
+    just _web-page crates/cranpose/tests/one-text-web "$stage/pkg" {{quote(workspace_target)}}
     scripts/web/order_functions.sh . "$stage"/pkg/*_bg.wasm
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
@@ -1478,6 +1505,7 @@ web-backends: web
     just web-music-check "$run/site" "$run/music"
     just web-touch-scroll-check "$run/site" "$run/touch-scroll"
     just web-boot-check "$run/site" "$run/boot"
+    just web-pages-build
     just web-combined-check "$run/combined"
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"
