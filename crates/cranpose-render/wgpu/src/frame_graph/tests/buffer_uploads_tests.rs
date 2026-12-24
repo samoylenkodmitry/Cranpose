@@ -103,6 +103,7 @@ fn queued_writes_land_in_order_across_frames_and_buffers() {
     let second = buffer(16, copy);
     let readback = [buffer(32, read), buffer(16, read)];
     let mut uploads = BufferUploads::default();
+    uploads.batch_queued(Some(device.clone()));
     let mut expected = ([0u8; 32], [0u8; 16]);
     for (frame, words) in (1..).zip([3_001, 90_000, 400_000, 70_000, 800_000, 4]) {
         let large: Vec<u8> = (0..=250_u8)
@@ -112,18 +113,18 @@ fn queued_writes_land_in_order_across_frames_and_buffers() {
             .collect();
         let scratch = buffer(large.len() as u64, copy);
         let scratch_read = buffer(large.len() as u64, read);
-        uploads.queued.stage(&first, 0, &[frame; 8]);
-        uploads.queued.stage(&first, 8, &[frame + 100; 4]);
-        uploads.queued.stage(&second, 4, &[frame; 8]);
+        queue.write_before_passes(&mut uploads, &first, 0, &[frame; 8]);
+        queue.write_before_passes(&mut uploads, &first, 8, &[frame + 100; 4]);
+        queue.write_before_passes(&mut uploads, &second, 4, &[frame; 8]);
         let half = large.len() / 8 * 4;
-        uploads.queued.stage(&scratch, 0, &large[..half]);
-        uploads.queued.stage(&first, 4, &[frame + 50; 8]);
-        uploads.queued.stage(&second, 0, &[]);
-        uploads.queued.stage(&scratch, half as u64, &large[half..]);
+        queue.write_before_passes(&mut uploads, &scratch, 0, &large[..half]);
+        queue.write_before_passes(&mut uploads, &first, 4, &[frame + 50; 8]);
+        queue.write_before_passes(&mut uploads, &second, 0, &[]);
+        queue.write_before_passes(&mut uploads, &scratch, half as u64, &large[half..]);
         expected.0[..4].fill(frame);
         expected.0[4..12].fill(frame + 50);
         expected.1[4..12].fill(frame);
-        uploads.flush_queued(&device, &queue);
+        uploads.flush_queued(&queue);
         let mut encoder = uploads
             .take_before_passes()
             .expect("queued writes copy ahead of the passes");
