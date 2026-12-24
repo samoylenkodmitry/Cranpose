@@ -10,7 +10,7 @@
 use crate::{
     PathFillRule, Point, Rect,
     float::{at_least, at_most},
-    path_chains::{ChainSlicing, Chains},
+    path_chains::{ChainSlicer, ChainSlicing},
 };
 
 /// One vertical slice of a filled path: the area between a top and a bottom
@@ -202,7 +202,7 @@ pub(crate) struct PathSlicer {
     events: Vec<f32>,
     active: Vec<Edge>,
     crossings: Vec<Crossing>,
-    chains: Chains,
+    chains: ChainSlicer,
     slices: Vec<Trapezoid>,
 }
 
@@ -213,7 +213,7 @@ impl PathSlicer {
             events: Vec::new(),
             active: Vec::new(),
             crossings: Vec::new(),
-            chains: Chains::new(),
+            chains: ChainSlicer::new(),
             slices: Vec::new(),
         }
     }
@@ -295,9 +295,8 @@ impl PathSlicer {
     // a contour. `None` when an upright line crosses the stroke more than
     // twice or it takes too many slices.
     pub(crate) fn slice_sides(&mut self, a: &[Point], b: &[Point]) -> Option<&[Trapezoid]> {
-        (self.chains.take_sides(a, b)
-            && matches!(self.chains.slice(&mut self.slices), ChainSlicing::Sliced))
-        .then_some(&self.slices)
+        let sliced = self.chains.slice_sides(a, b, &mut self.slices);
+        matches!(sliced, ChainSlicing::Sliced).then_some(&self.slices)
     }
 
     /// Slices a contour that each upright line crosses at most twice, as a
@@ -305,8 +304,8 @@ impl PathSlicer {
     fn slice_chains(&mut self, points: &[Point]) -> ChainSlicing {
         match horizontal_extremes(points) {
             Extremes::Found(leftmost, rightmost) => {
-                self.chains.take_contour(points, leftmost, rightmost);
-                self.chains.slice(&mut self.slices)
+                self.chains
+                    .slice_contour(points, leftmost, rightmost, &mut self.slices)
             }
             Extremes::NotFinite => ChainSlicing::Unsliceable,
             Extremes::Upright => ChainSlicing::NotChains,

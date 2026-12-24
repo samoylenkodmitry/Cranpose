@@ -20,15 +20,16 @@ pub(crate) enum ChainSlicing {
     NotChains,
 }
 
-// The two chains of one outline, each from its left end to its right. The
-// buffers keep their room from one outline to the next.
+// Slices outlines as two chains. The buffers hold the chains that the outline
+// does not hold from left to right in one piece, and keep their room from one
+// outline to the next.
 #[derive(Debug)]
-pub(crate) struct Chains {
+pub(crate) struct ChainSlicer {
     first: Vec<Point>,
     second: Vec<Point>,
 }
 
-impl Chains {
+impl ChainSlicer {
     pub(crate) const fn new() -> Self {
         Self {
             first: Vec::new(),
@@ -36,79 +37,139 @@ impl Chains {
         }
     }
 
-    // Takes the chains of the closed contour `points`, from its leftmost
-    // vertex to its rightmost, one each way round.
-    pub(crate) fn take_contour(&mut self, points: &[Point], leftmost: usize, rightmost: usize) {
+    // Cuts the closed contour `points` into `slices`, along its two ways from
+    // its leftmost vertex to its rightmost.
+    pub(crate) fn slice_contour(
+        &mut self,
+        points: &[Point],
+        leftmost: usize,
+        rightmost: usize,
+        slices: &mut Vec<Trapezoid>,
+    ) -> ChainSlicing {
         self.first.clear();
         self.second.clear();
-        if leftmost < rightmost {
-            self.first.extend_from_slice(&points[leftmost..=rightmost]);
+        let first = if leftmost < rightmost {
             self.second.extend(points[..=leftmost].iter().rev());
             self.second.extend(points[rightmost..].iter().rev());
+            &points[leftmost..=rightmost]
         } else {
             self.first.extend_from_slice(&points[leftmost..]);
             self.first.extend_from_slice(&points[..=rightmost]);
             self.second
                 .extend(points[rightmost..=leftmost].iter().rev());
-        }
+            &self.first
+        };
+        slice_chains(Chain::whole(first), Chain::whole(&self.second), slices)
     }
 
-    // Takes the two sides of an open stroke, which run the same way, each with
-    // the stroke's straight ends where they reach past its own. False when the
-    // sides do not run from one end to the other alike.
-    pub(crate) fn take_sides(&mut self, a: &[Point], b: &[Point]) -> bool {
+    // Cuts an open stroke into `slices`, whose two sides run the same way and
+    // whose ends are straight.
+    pub(crate) fn slice_sides(
+        &mut self,
+        a: &[Point],
+        b: &[Point],
+        slices: &mut Vec<Trapezoid>,
+    ) -> ChainSlicing {
         let (&[a_start, .., a_end], &[b_start, .., b_end]) = (a, b) else {
-            return false;
-        };
-        let to_right = a_start.x < a_end.x && b_start.x < b_end.x;
-        if !to_right && !(a_start.x > a_end.x && b_start.x > b_end.x) {
-            return false;
-        }
-        let (a_ends, b_ends) = if to_right {
-            ([a_start, a_end], [b_start, b_end])
-        } else {
-            ([a_end, a_start], [b_end, b_start])
-        };
-        take_side(&mut self.first, (a, to_right), a_ends, b_ends);
-        take_side(&mut self.second, (b, to_right), b_ends, a_ends);
-        all_finite(a) && all_finite(b)
-    }
-
-    // Cuts the fill between the chains into `slices`, from left to right.
-    pub(crate) fn slice(&self, slices: &mut Vec<Trapezoid>) -> ChainSlicing {
-        slices.clear();
-        let (Some(first), Some(second)) = (left_to_right(&self.first), left_to_right(&self.second))
-        else {
             return ChainSlicing::NotChains;
         };
-        if first.len() + second.len() - 2 > MAX_EDGES {
+        if !(all_finite(a) && all_finite(b)) {
             return ChainSlicing::Unsliceable;
         }
-        slice_between(first, second, slices);
-        if slices.len() > MAX_SLICES {
-            ChainSlicing::Unsliceable
+        if a_start.x < a_end.x && b_start.x < b_end.x {
+            slice_chains(
+                Chain::side(a, [a_start, a_end], [b_start, b_end]),
+                Chain::side(b, [b_start, b_end], [a_start, a_end]),
+                slices,
+            )
+        } else if a_start.x > a_end.x && b_start.x > b_end.x {
+            for (buffer, side) in [(&mut self.first, a), (&mut self.second, b)] {
+                buffer.clear();
+                buffer.extend(side.iter().rev());
+            }
+            slice_chains(
+                Chain::side(&self.first, [a_end, a_start], [b_end, b_start]),
+                Chain::side(&self.second, [b_end, b_start], [a_end, a_start]),
+                slices,
+            )
         } else {
-            ChainSlicing::Sliced
+            ChainSlicing::NotChains
         }
     }
 }
 
-// Puts `side`, whose ends are `own`, into `chain` from left to right, and
-// before and after it the ends of the other side that lie past its own.
-fn take_side(
-    chain: &mut Vec<Point>,
-    (side, to_right): (&[Point], bool),
-    own: [Point; 2],
-    other: [Point; 2],
-) {
-    chain.clear();
-    chain.extend((other[0].x < own[0].x).then_some(other[0]));
-    if to_right {
-        chain.extend_from_slice(side);
-    } else {
-        chain.extend(side.iter().rev());
+// One chain: `points` from left to right, after the edge `before` and in front
+// of the edge `after`.
+#[derive(Clone, Copy)]
+struct Chain<'a> {
+    before: Option<[Point; 2]>,
+    points: &'a [Point],
+    after: Option<[Point; 2]>,
+}
+
+impl<'a> Chain<'a> {
+    fn whole(points: &'a [Point]) -> Self {
+        Self {
+            before: None,
+            points,
+            after: None,
+        }
     }
-    chain.extend((own[1].x < other[1].x).then_some(other[1]));
+
+    // The side `points` of a stroke, whose ends are `own`, and the straight end
+    // of the stroke where the `other` side reaches past it.
+    fn side(points: &'a [Point], own: [Point; 2], other: [Point; 2]) -> Self {
+        Self {
+            before: (other[0].x < own[0].x).then_some([other[0], own[0]]),
+            points,
+            after: (own[1].x < other[1].x).then_some([own[1], other[1]]),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.points.len() + usize::from(self.before.is_some()) + usize::from(self.after.is_some())
+    }
+
+    // The chain without the upright edges at its ends, when the rest nowhere
+    // turns back left and holds no upright edge.
+    fn left_to_right(mut self) -> Option<Self> {
+        let upright = |pair: &&[Point]| pair[0].x == pair[1].x;
+        if self.before.is_none() {
+            let trimmed = self.points.windows(2).take_while(upright).count();
+            self.points = &self.points[trimmed..];
+        }
+        if self.after.is_none() {
+            let trimmed = self.points.windows(2).rev().take_while(upright).count();
+            self.points = &self.points[..self.points.len() - trimmed];
+        }
+        let rises = self
+            .points
+            .windows(2)
+            .fold(true, |rises, pair| rises & (pair[0].x < pair[1].x));
+        (rises || self.nowhere_back_or_upright()).then_some(self)
+    }
+
+    // Whether the chain nowhere turns back left, and nowhere leaves a point
+    // upright by more than the tolerance before it goes on.
+    #[cold]
+    fn nowhere_back_or_upright(&self) -> bool {
+        let mut foot = self.points.first().map_or(0.0, |point| point.y);
+        let mut stood = false;
+        for pair in self.points.windows(2) {
+            if pair[0].x > pair[1].x {
+                return false;
+            }
+            if pair[0].x < pair[1].x {
+                if stood {
+                    return false;
+                }
+                foot = pair[1].y;
+            } else if (pair[1].y - foot).abs() > TOLERANCE {
+                stood = true;
+            }
+        }
+        !(stood && self.after.is_some())
+    }
 }
 
 // Whether every coordinate is finite, with no branch for a point.
@@ -118,37 +179,23 @@ fn all_finite(points: &[Point]) -> bool {
     })
 }
 
-// `chain` without the upright edges at its ends, when the rest runs from left
-// to right with no upright edge inside.
-fn left_to_right(chain: &[Point]) -> Option<&[Point]> {
-    let upright = |pair: &&[Point]| pair[0].x == pair[1].x;
-    let start = chain.windows(2).take_while(upright).count();
-    let end = chain.len() - chain.windows(2).rev().take_while(upright).count();
-    let chain = chain.get(start..end)?;
-    let (mut turns_back, mut stands) = (false, false);
-    for pair in chain.windows(2) {
-        turns_back |= pair[0].x > pair[1].x;
-        stands |= pair[0].x == pair[1].x;
+// Cuts the fill between two chains into `slices`, from left to right.
+fn slice_chains(first: Chain<'_>, second: Chain<'_>, slices: &mut Vec<Trapezoid>) -> ChainSlicing {
+    slices.clear();
+    let (Some(first), Some(second)) = (first.left_to_right(), second.left_to_right()) else {
+        return ChainSlicing::NotChains;
+    };
+    let points = first.len() + second.len();
+    if points - 2 > MAX_EDGES {
+        return ChainSlicing::Unsliceable;
     }
-    (!turns_back && !(stands && stands_upright(chain))).then_some(chain)
-}
-
-// Whether `chain`, which nowhere turns back left, leaves a point upright by
-// more than the tolerance before it goes on.
-fn stands_upright(chain: &[Point]) -> bool {
-    let mut foot = chain.first().map_or(0.0, |point| point.y);
-    let mut stood = false;
-    for pair in chain.windows(2) {
-        if pair[0].x < pair[1].x {
-            if stood {
-                return true;
-            }
-            foot = pair[1].y;
-        } else if (pair[1].y - foot).abs() > TOLERANCE {
-            stood = true;
-        }
+    slices.reserve(points);
+    slice_between(&first, &second, slices);
+    if slices.len() > MAX_SLICES {
+        ChainSlicing::Unsliceable
+    } else {
+        ChainSlicing::Sliced
     }
-    false
 }
 
 // One chain as the walk goes along it.
@@ -156,18 +203,30 @@ struct Walk<'a> {
     // The edge that the walk is on, from left to right and not upright.
     edge: &'a [Point; 2],
     rest: ArrayWindows<'a, Point, 2>,
+    // The chain's edge past `rest`.
+    after: Option<&'a [Point; 2]>,
     // Its y where the next slice starts.
     y: f32,
 }
 
 impl<'a> Walk<'a> {
+    // Along `chain`, whose first edge is not upright.
     #[inline]
-    fn along(chain: &'a [Point]) -> Option<Self> {
-        let mut rest = chain.array_windows();
-        let edge = rest.next()?;
+    fn along(chain: &'a Chain<'a>) -> Option<Self> {
+        let mut rest = chain.points.array_windows();
+        let mut after = chain.after.as_ref();
+        let edge = chain
+            .before
+            .as_ref()
+            .or_else(|| rest.next())
+            .or_else(|| after.take())?;
         let y = edge[0].y;
-        let mut walk = Self { edge, rest, y };
-        (edge[0].x < edge[1].x || walk.advance()).then_some(walk)
+        Some(Self {
+            edge,
+            rest,
+            after,
+            y,
+        })
     }
 
     // Goes on to the next edge when a slice ended at `x`, where this one ends.
@@ -179,14 +238,13 @@ impl<'a> Walk<'a> {
 
     #[inline]
     fn advance(&mut self) -> bool {
-        for edge in self.rest.by_ref() {
-            if edge[0].x < edge[1].x {
-                self.edge = edge;
-                self.y = edge[0].y;
-                return true;
-            }
-        }
-        false
+        let next = self.rest.find(|edge| edge[0].x < edge[1].x);
+        let Some(edge) = next.or_else(|| self.after.take()) else {
+            return false;
+        };
+        self.edge = edge;
+        self.y = edge[0].y;
+        true
     }
 
     // Its y at the right side `x` of a slice, which lies on the edge: what
@@ -196,7 +254,7 @@ impl<'a> Walk<'a> {
         let [from, to] = self.edge;
         if to.x <= x {
             to.y
-        } else if from.y.to_bits() == to.y.to_bits() {
+        } else if from.y == to.y {
             from.y
         } else {
             from.y + (x - from.x) * (to.y - from.y) / (to.x - from.x)
@@ -210,8 +268,7 @@ impl<'a> Walk<'a> {
 
 // Cuts the fill between `first` and `second`, which start at one x and end at
 // one x, at every point of either and where they cross.
-fn slice_between(first: &[Point], second: &[Point], slices: &mut Vec<Trapezoid>) {
-    slices.reserve(first.len() + second.len());
+fn slice_between(first: &Chain<'_>, second: &Chain<'_>, slices: &mut Vec<Trapezoid>) {
     let (Some(mut upper), Some(mut lower)) = (Walk::along(first), Walk::along(second)) else {
         return;
     };
@@ -238,40 +295,43 @@ fn slice_between(first: &[Point], second: &[Point], slices: &mut Vec<Trapezoid>)
             });
             open = false;
             (left, upper.y, lower.y) = (right, upper_y, lower_y);
-        } else {
-            let (top, bottom, cut) = ordered_pair(
-                Crossing::new(upper.edge(), upper.y, upper_y),
-                Crossing::new(lower.edge(), lower.y, lower_y),
-                left,
-                right,
-            );
-            let (top, bottom, right) = (top.sides(), bottom.sides(), cut.unwrap_or(right));
-            if top == bottom {
-                close(slices, &mut open);
-            } else {
-                slices.push(Trapezoid {
-                    left,
-                    right,
-                    top,
-                    bottom,
-                    open_left: open,
-                    open_right: false,
-                });
-                open = false;
-            }
-            (left, upper.y, lower.y) = (right, upper_y, lower_y);
-            if cut.is_some() {
-                upper.y = upper.edge().y_at(right);
-                lower.y = lower.edge().y_at(right);
-                if slices.len() > MAX_SLICES {
-                    return;
-                }
+            if upper.pass(left) && lower.pass(left) {
                 continue;
             }
-            // The slices that follow most often keep the order of this end.
-            if lower_y < upper_y {
-                std::mem::swap(&mut upper, &mut lower);
+            break;
+        }
+        let (top, bottom, cut) = ordered_pair(
+            Crossing::new(upper.edge(), upper.y, upper_y),
+            Crossing::new(lower.edge(), lower.y, lower_y),
+            left,
+            right,
+        );
+        let (top, bottom, right) = (top.sides(), bottom.sides(), cut.unwrap_or(right));
+        if top == bottom {
+            close(slices, &mut open);
+        } else {
+            slices.push(Trapezoid {
+                left,
+                right,
+                top,
+                bottom,
+                open_left: open,
+                open_right: false,
+            });
+            open = false;
+        }
+        (left, upper.y, lower.y) = (right, upper_y, lower_y);
+        if cut.is_some() {
+            upper.y = upper.edge().y_at(right);
+            lower.y = lower.edge().y_at(right);
+            if slices.len() > MAX_SLICES {
+                return;
             }
+            continue;
+        }
+        // The slices that follow most often keep the order of this end.
+        if lower_y < upper_y {
+            std::mem::swap(&mut upper, &mut lower);
         }
         if !upper.pass(left) || !lower.pass(left) {
             break;
