@@ -28,6 +28,10 @@
 // request before the wasm made the first frame 29 ms later on a Mate 20 X,
 // whose Chrome has `navigator.gpu` and no adapter (`first_screen_glsl`): on
 // Android the page starts nothing until an earlier start found WebGPU.
+//
+// A page may hold a wrapper around the browser's WebGPU objects, so the page
+// asks the functions that they have, not those of the browser's prototypes, and
+// puts them back.
 
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -35,6 +39,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 let __cranposeFirstScreenWebGpu = null;
 const COMPILED_KEY = "cranpose_first_screen_webgpu";
 const CREATES = ["createShaderModule", "createBindGroupLayout", "createPipelineLayout", "createRenderPipelineAsync"];
+let requestAdapter = null;
+const deviceCreates = {};
 let device = null;
 let taken = false;
 let compiled = Promise.resolve();
@@ -54,8 +60,8 @@ function startsOnWebGpu() {
     return /Android/.test(navigator.userAgent) ? found === `${navigator.userAgent}\nok` : found !== `${navigator.userAgent}\nnull`;
 }
 function answerNoMore() {
-    delete navigator.gpu?.requestAdapter;
-    if (device) for (const create of CREATES) delete device[create];
+    if (requestAdapter) navigator.gpu.requestAdapter = requestAdapter;
+    Object.assign(device ?? {}, deviceCreates);
 }
 function has({ features, limits }, { requiredFeatures = [], requiredLimits = {} }) {
     return Array.from(requiredFeatures).every((name) => features.has(name))
@@ -63,7 +69,8 @@ function has({ features, limits }, { requiredFeatures = [], requiredLimits = {} 
 }
 function open() {
     const { features, limits } = __cranposeFirstScreenWebGpu;
-    const ask = (options) => GPU.prototype.requestAdapter.call(navigator.gpu, options);
+    requestAdapter = navigator.gpu.requestAdapter;
+    const ask = async (options) => requestAdapter.call(navigator.gpu, options);
     const options = { powerPreference: "high-performance" };
     let lost = false;
     const opened = ask(options).then(async (adapter) => {
@@ -74,8 +81,9 @@ function open() {
             requiredLimits: Object.fromEntries(limits.map((name) => [name, adapter.limits[name]])),
         });
         device.lost.then(() => { lost = true; });
+        const { requestDevice } = adapter;
         adapter.requestDevice = (asked) => {
-            delete adapter.requestDevice;
+            adapter.requestDevice = requestDevice;
             taken = true;
             if (!lost && has(device, asked)) return Promise.resolve(device);
             answerNoMore();
@@ -88,7 +96,8 @@ function open() {
     return opened;
 }
 function makes(create, name, key) {
-    const own = GPUDevice.prototype[create];
+    const own = device[create];
+    deviceCreates[create] = own;
     const made = new Map();
     device[create] = (asked) => {
         const early = made.get(key(asked));
