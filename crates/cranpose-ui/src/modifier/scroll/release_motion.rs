@@ -3,13 +3,13 @@
 use std::rc::Rc;
 
 use cranpose_core::current_runtime_handle;
-use cranpose_foundation::{MAX_FLING_VELOCITY, PointerEvent, ScrollId, ScrollStop};
+use cranpose_foundation::{MAX_FLING_VELOCITY, PointerEvent, ScrollId, ScrollStop, SettleSpring};
 
 use super::{
     FlingAnimation, MIN_FLING_VELOCITY, ScrollGestureDetector, ScrollMotionContext,
-    SettleAnimation, SpringParams, fling_rest_position, set_last_fling_velocity,
+    SettleAnimation, fling_rest_position, set_last_fling_velocity,
 };
-use crate::fling_animation::FlingCourse;
+use crate::fling_animation::{FlingCourse, OVERSCROLL_SPRING};
 
 impl ScrollGestureDetector {
     pub(super) fn on_up(&self, event: &PointerEvent) -> bool {
@@ -102,11 +102,11 @@ impl ScrollGestureDetector {
 
         if has_overscroll {
             self.start_overscroll_settle(-fling_velocity);
-        } else if let Some(target) = settle_target {
+        } else if let Some((target, spring)) = settle_target {
             let from = self.scroll_target.current_offset();
             match FlingCourse::to(target, from, fling_velocity).filter(|_| start_fling) {
                 Some(course) => self.start_fling_animation(fling_velocity, course),
-                None => self.start_settle_animation(target, fling_velocity),
+                None => self.start_settle_animation(target, fling_velocity, spring),
             }
         } else if start_fling {
             self.start_free_fling(fling_velocity);
@@ -115,9 +115,13 @@ impl ScrollGestureDetector {
         }
     }
 
-    /// Where the target's settle policy moves the rest of a release, if it
-    /// moves it at all.
-    fn settle_target(&self, start_fling: bool, fling_velocity: f32) -> Option<f32> {
+    // Where the target's settle policy moves the rest of a release, if it
+    // moves it at all, and with which spring.
+    pub(super) fn settle_target(
+        &self,
+        start_fling: bool,
+        fling_velocity: f32,
+    ) -> Option<(f32, SettleSpring)> {
         let policy = self.scroll_target.settle_policy()?;
         let current = self.scroll_target.current_offset();
         let proposed = if start_fling {
@@ -125,8 +129,8 @@ impl ScrollGestureDetector {
         } else {
             current
         };
-        let target = policy(proposed, fling_velocity);
-        ((target - proposed).abs() > 0.5).then_some(target)
+        let target = policy.rest(proposed, fling_velocity);
+        ((target - proposed).abs() > 0.5).then(|| (target, policy.spring()))
     }
 
     fn start_free_fling(&self, fling_velocity: f32) {
@@ -184,12 +188,17 @@ impl ScrollGestureDetector {
         gs.running_scroll = running_scroll;
     }
 
-    pub(super) fn start_settle_animation(&self, target: f32, initial_velocity: f32) {
+    pub(super) fn start_settle_animation(
+        &self,
+        target: f32,
+        initial_velocity: f32,
+        spring: SettleSpring,
+    ) {
         let Some(runtime) = current_runtime_handle() else {
             self.motion_context.set_active(false);
             return;
         };
-        let settle = SettleAnimation::new(runtime, SpringParams::SETTLE_POLICY);
+        let settle = SettleAnimation::new(&runtime, spring);
         let running_scroll = self.hold_running_scroll({
             let settle = settle.clone();
             move || settle.cancel()
@@ -251,7 +260,7 @@ impl ScrollGestureDetector {
             self.motion_context.set_active(false);
             return;
         };
-        let settle = SettleAnimation::new(runtime, SpringParams::OVERSCROLL_BOUNCE);
+        let settle = SettleAnimation::new(&runtime, OVERSCROLL_SPRING);
         let overscroll_for_settle = self.overscroll.clone();
         let overscroll_for_end = self.overscroll.clone();
         let detector_for_end = self.clone_for_watcher();

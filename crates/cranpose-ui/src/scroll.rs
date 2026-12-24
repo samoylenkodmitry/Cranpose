@@ -18,7 +18,7 @@ use cranpose_core::{MutableState, NodeId, RuntimeCell, collections::map::HashMap
 use cranpose_foundation::{
     Constraints, DelegatableNode, LayoutModifierNode, Measurable, ModifierNode,
     ModifierNodeContext, ModifierNodeElement, NodeCapabilities, NodeState, RunningScroll, ScrollId,
-    ScrollStop,
+    ScrollStop, SettlePolicy,
 };
 use cranpose_ui_graphics::Size;
 use cranpose_ui_layout::{Axis, LayoutModifierMeasureResult};
@@ -92,7 +92,7 @@ struct ScrollExtents {
 pub(crate) struct ScrollStateInner {
     invalidate_callbacks: InvalidationCallbacks,
     pending_invalidation: Cell<bool>,
-    settle_policy: RefCell<Option<ScrollSettlePolicy>>,
+    settle_policy: RefCell<Option<SettlePolicy>>,
     // The fling, settle or animation that moves the content now.
     running_scroll: RefCell<RunningScroll>,
     // Whether a drag, a fling or a settle of the scroll modifier moves the
@@ -142,15 +142,6 @@ impl ScrollMetrics {
     }
 }
 
-/// Remaps where a scroll comes to rest once the user's interaction ends — the
-/// `UIScrollView targetContentOffset` analog. Receives the naturally proposed
-/// rest offset (the fling's predicted end, or the current offset for a plain
-/// release/wheel idle) and the release velocity in offset units/sec; returns
-/// the offset the scroll should settle at. Used e.g. by the liquid nav bar to
-/// snap out of the large-title collapse band so the title never rests
-/// half-faded.
-pub type ScrollSettlePolicy = Rc<dyn Fn(f32, f32) -> f32>;
-
 impl PartialEq for ScrollState {
     fn eq(&self, other: &Self) -> bool {
         self.inner == other.inner
@@ -185,12 +176,12 @@ impl ScrollState {
     }
 
     /// Installs (or clears) the settle policy consulted when interactions end.
-    pub fn set_settle_policy(&self, policy: Option<ScrollSettlePolicy>) {
+    pub fn set_settle_policy(&self, policy: Option<SettlePolicy>) {
         *self.inner().settle_policy.borrow_mut() = policy;
     }
 
     /// The currently installed settle policy, if any.
-    pub fn settle_policy(&self) -> Option<ScrollSettlePolicy> {
+    pub fn settle_policy(&self) -> Option<SettlePolicy> {
         self.inner
             .try_with(|inner| inner.settle_policy.borrow().clone())
             .flatten()
