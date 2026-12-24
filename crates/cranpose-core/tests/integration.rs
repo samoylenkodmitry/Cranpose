@@ -24,6 +24,7 @@ mod movable_lifetime;
 mod nested_context;
 mod node_marks;
 mod node_sources;
+mod ordered_nodes;
 #[path = "support/ordered_parent.rs"]
 mod ordered_parent;
 mod parked_gap_cursor;

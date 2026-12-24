@@ -23,8 +23,9 @@ pub(super) fn update_nodes_without_record(
         return Ok(GraphChanges::default());
     }
     let changes = update_named_nodes(applier, store, dirty)?;
-    let unmatched = (0..dirty.named())
-        .filter_map(|index| dirty.waiting_at(index))
+    let unmatched = dirty
+        .places()
+        .filter_map(|place| dirty.waiting_at(place))
         .filter(|&node| store.has_node(node) || is_drawn(applier, root, node))
         .count();
     if unmatched == 0 {
@@ -44,8 +45,8 @@ fn name_drawn_ancestors(
     root: NodeId,
     dirty: &mut DirtyNodes,
 ) {
-    for index in 0..dirty.named() {
-        let Some(node) = dirty.waiting_at(index) else {
+    for place in dirty.places() {
+        let Some(node) = dirty.waiting_at(place) else {
             continue;
         };
         if store.has_node(node) {
