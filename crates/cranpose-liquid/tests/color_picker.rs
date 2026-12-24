@@ -7,7 +7,9 @@ use cranpose_testing::{
 };
 use cranpose_ui::{Color, Key, KeyEvent, Modifier, Point};
 
-use crate::reader::{Robot, long_press_action, middle, node, nodes, slide, tap, tap_node};
+use crate::reader::{
+    Robot, is_about, long_press_action, middle, node, nodes, slide, tap, tap_node,
+};
 
 #[derive(Clone, Copy)]
 struct Screen {
@@ -305,6 +307,59 @@ fn swatches_add_pick_and_delete_a_color() {
         levels(screen.picker.swatches()[0]),
         Color::from_rgba_u8(0, 0, 0, 255)
     );
+}
+
+// The spectrum gives many colors for one hex code.
+#[test]
+fn colors_with_one_hex_code_are_one_swatch() {
+    let (mut robot, screen) = screen(Color::BLACK, LiquidColorPickerSpec::default());
+    tap_node(&mut robot, "Spectrum");
+    let spectrum = plane(&mut robot);
+    let mut picked = Vec::new();
+    for x in [0.5, 0.5002] {
+        let at = place(&spectrum, x, 0.4);
+        tap(&mut robot, at.x, at.y);
+        picked.push(screen.color.get());
+        tap_node(&mut robot, "Add color to swatches");
+    }
+    assert_ne!(picked[0], picked[1]);
+    assert_eq!(levels(picked[0]), levels(picked[1]));
+    assert_eq!(screen.picker.swatches().len(), 6);
+
+    screen.picker.set_swatches(picked.iter().copied());
+    robot.wait_for_idle();
+    assert_eq!(screen.picker.swatches(), picked[..1]);
+}
+
+#[test]
+fn the_swatches_leave_a_margin_below_them() {
+    let (mut robot, _) = screen(Color::BLACK, LiquidColorPickerSpec::default());
+    let swatches = node(&mut robot, "#000000").layout_bounds;
+    // The sheet floats 8 points from the sides and the end of the window, so
+    // it is drawn that much smaller. The color beside the swatches is 78 points
+    // high.
+    let scale = (402.0 - 2.0 * 8.0) / 402.0;
+    assert!(
+        is_about((874.0 - 8.0 - swatches.y) / scale, 78.0 + 16.0),
+        "{swatches:?}"
+    );
+}
+
+#[test]
+fn the_controls_scroll_in_a_low_window() {
+    let (mut robot, screen) = screen(Color::rgb(0.0, 0.6, 0.0), LiquidColorPickerSpec::default());
+    robot.set_viewport(402, 400);
+    robot.wait_for_motion();
+    // The grid takes a finger for itself, so this one drags beside it.
+    let (low, high) = (Point::new(8.0, 380.0), Point::new(8.0, 40.0));
+    robot.mouse_move(low.x, low.y);
+    robot.mouse_down();
+    slide(&mut robot, low, high);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    tap_node(&mut robot, "Add color to swatches");
+    assert_eq!(screen.picker.swatches().len(), 6);
+    assert_eq!(levels(screen.color.get()), Color::from_rgb_u8(0, 153, 0));
 }
 
 #[test]
