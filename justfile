@@ -688,6 +688,7 @@ ci-contract-gates:
     scripts/ci/hosted_packages_test.sh
     scripts/ci/provision_hosted_test.sh
     scripts/ci/download_checked_test.sh
+    scripts/ci/drop_replaced_caches_test.sh
     scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
