@@ -11,8 +11,9 @@ use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawScope, Rect};
 use cranpose_ui_layout::VerticalAlignment;
 
 use super::{
-    menu::{LiquidMenuEntry, LiquidMenuItem},
     menu_gesture::LiquidMenuGesture,
+    menu_item::{LiquidMenuEntry, LiquidMenuItem},
+    vibrant_ink::destructive_ink,
 };
 use crate::theme::{LiquidColors, LiquidTypography};
 
@@ -135,19 +136,8 @@ fn item_ink(item: &LiquidMenuItem, colors: &LiquidColors) -> Color {
         colors.tertiary_label
     } else if !item.destructive {
         colors.label.with_alpha(0.96)
-    } else if colors.is_dark {
-        // Native adds 57% of the dark menu's face to the ink of a destructive
-        // label. This is its ink over the face that a black page gives.
-        let lift = 0.57 * 0.126;
-        let ink = colors.destructive;
-        Color(
-            (ink.r() + lift).min(1.0),
-            (ink.g() + lift).min(1.0),
-            (ink.b() + lift).min(1.0),
-            ink.a(),
-        )
     } else {
-        colors.destructive
+        destructive_ink(colors, if colors.is_dark { 0.126 } else { 1.0 })
     }
 }
 

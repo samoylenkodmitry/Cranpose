@@ -1760,7 +1760,7 @@ fn a_morphing_glass_declares_its_output_support_around_its_shapes_and_their_reac
         .expect("a morphing glass declares its support");
     let shape_reach = (230.0 + 20.0) - (140.0 + 60.0);
     let shadow_reach =
-        resolved.shadow_radius + resolved.shadow_offset_y.abs() + resolved.shadow_spread.max(0.0);
+        (resolved.shadow_radius + resolved.shadow_spread).max(0.0) + resolved.shadow_offset_y.abs();
     let field_reach = 3.0 * 2.0 + 8.0 + shape_reach + 40.0 + shadow_reach + 4.0;
     let smallest_strain = 0.8;
     let reach = field_reach / smallest_strain;

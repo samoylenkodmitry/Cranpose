@@ -3,20 +3,26 @@ use std::rc::Rc;
 use cranpose_core::rememberMutableStateOf;
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Modifier, SemanticsConfiguration, SemanticsWidgetRole, Size,
+    Indication, Modifier, SemanticsConfiguration, SemanticsWidgetRole, Size,
     widgets::{Box, BoxSpec, Row, RowSpec, Text},
 };
 use cranpose_ui_graphics::{Brush, Color, DrawScope, Point, Stroke, StrokeCap, StrokeJoin};
 use cranpose_ui_layout::VerticalAlignment;
 
-use super::menu::{LiquidDropdownMenu, LiquidDropdownMenuSpec, LiquidMenuItem};
+use super::{
+    menu::{LiquidDropdownMenu, LiquidDropdownMenuSpec, LiquidMenuSpec},
+    menu_item::LiquidMenuItem,
+    menu_placement::LiquidMenuOrder,
+};
 use crate::theme::{liquid_colors, liquid_typography};
 
 // The iOS 27 pop-up button, measured on the simulator at 3x: the option in
 // the accent body text, then 19/3 points on, an up chevron over a down
 // chevron in a box 26/3 points wide and 38/3 tall. Each chevron's ends sit 11/3
 // points either side of its middle and 1.75 points from the box's middle,
-// its tip 5.6 points from it, and its stroke is 4/3 points.
+// its tip 5.6 points from it, and its stroke is 4/3 points. The button reaches
+// 12 points past them on either side and is 103/3 points tall: its menu stands
+// on that frame.
 const GAP: f32 = 19.0 / 3.0;
 const CHEVRONS_WIDTH: f32 = 26.0 / 3.0;
 const CHEVRONS_HEIGHT: f32 = 38.0 / 3.0;
@@ -24,11 +30,14 @@ const HALF_SPAN: f32 = 11.0 / 3.0;
 const END_Y: f32 = 1.75;
 const TIP_Y: f32 = 5.6;
 const STROKE: f32 = 4.0 / 3.0;
+const PADDING_X: f32 = 12.0;
+const HEIGHT: f32 = 103.0 / 3.0;
 
 /// The selected option of `options` in the accent color beside an up and
 /// down chevron. A tap opens a menu of the options with a check at the
-/// selected one; choosing one passes its index to `on_selected_change` and
-/// closes the menu. Readers hear `label` as a dropdown list with the option.
+/// selected one, in their order from the top; choosing one passes its index to
+/// `on_selected_change` and closes the menu. Readers hear `label` as a dropdown
+/// list with the option.
 ///
 /// UIKit's `UIButton` with a menu and `showsMenuAsPrimaryAction`, and
 /// SwiftUI's `Picker` with `.menu`.
@@ -52,19 +61,22 @@ pub fn LiquidPopUpButton(
     LiquidDropdownMenu(
         modifier,
         expanded.get(),
-        LiquidDropdownMenuSpec::default(),
+        LiquidDropdownMenuSpec::default()
+            .menu(LiquidMenuSpec::default().order(LiquidMenuOrder::Fixed)),
         move || expanded.set(false),
         move || {
             let reader_state = current.clone();
             let reader_label = label.clone();
             Row(
                 Modifier::empty()
-                    .clickable(move |_| expanded.set(true))
+                    .clickable_with_indication(Indication::NONE, move |_| expanded.set(true))
                     .semantics(move |config: &mut SemanticsConfiguration| {
                         config.role = Some(SemanticsWidgetRole::DropdownList);
                         config.content_description = Some(reader_label.clone());
                         config.state_description = Some(reader_state.clone());
-                    }),
+                    })
+                    .height(HEIGHT)
+                    .padding_each(PADDING_X, 0.0, PADDING_X, 0.0),
                 RowSpec::default().vertical_alignment(VerticalAlignment::CenterVertically),
                 {
                     let current = current.clone();
