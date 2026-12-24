@@ -3,8 +3,8 @@
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::Size;
 use cranpose_ui_layout::{
-    Constraints, ConstraintsHold, FlexParentData, Measurable, MeasurableRef, Measurables,
-    MeasurePolicy, MeasureResult, MeasureScope, ParentData, Placeable, Placement,
+    Constraints, ConstraintsHold, Measurable, MeasurableRef, Measurables, MeasurePolicy,
+    MeasureResult, MeasureScope, ParentData, Placeable, Placement,
 };
 
 // A child of a fixed size that reports a weight and a hold of its last
@@ -55,8 +55,12 @@ impl Measurable for Fixed {
         self.min_intrinsic_height(width)
     }
 
-    fn flex_parent_data(&self) -> Option<FlexParentData> {
-        (self.weight > 0.0).then(|| FlexParentData::new(self.weight, true))
+    fn parent_data(&self) -> ParentData {
+        ParentData {
+            weight: self.weight,
+            fill: self.weight > 0.0,
+            ..ParentData::default()
+        }
     }
 }
 
@@ -149,7 +153,7 @@ fn a_list_of_references_reaches_each_child_whole() {
     let list: [&dyn Measurable; 2] = [&weighted, &square];
     let children = Measurables::new(&list);
     let first = children.at(0);
-    assert_eq!(first.flex_parent_data().map(|data| data.weight), Some(2.0));
+    assert_eq!(first.flex_parent_data().weight, 2.0);
     assert_eq!(first.parent_data().weight, 2.0);
     assert!(first.parent_data().fill);
     assert_eq!(

@@ -1,7 +1,7 @@
 // The commands that a pass queues. The queue comes with the first of them, so
 // a pass that changes no node takes none.
 
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use super::{ApplyBatchContext, BatchSubtreeMark, CommandQueue};
 use crate::{ApplierHost, NodeError};
@@ -49,6 +49,21 @@ impl PassCommands {
         self.queue_mut().apply_batch(ctx)
     }
 
+    // Takes the commands that the nodes queued while the ones of this queue
+    // ran. An apply leaves only disposals behind, which stay ahead.
+    #[cold]
+    #[inline(never)]
+    fn append_queued_during_apply(&mut self, mut during: Self) {
+        if during.has_work() {
+            std::mem::swap(self, &mut during);
+            let queued = self.queue_mut();
+            let mut disposals = std::mem::take(&mut during.queue_mut().disposals);
+            disposals.append_parked(std::mem::take(&mut queued.disposals));
+            queued.disposals = disposals;
+        }
+        during.recycle();
+    }
+
     // Keeps the queue, applied and empty, for the next pass on this thread.
     pub(crate) fn recycle(self) {
         if let Some(queue) = self.queued()
@@ -78,6 +93,34 @@ impl PassCommands {
             queue.disposals.bind_applier(applier);
         }
         std::mem::take(&mut queue.disposals).dispose_on_drop();
+    }
+}
+
+// The queue of a pass while its commands run. The pass takes it back at the
+// end, also from a command that panicked.
+pub(crate) struct ApplyingCommands<'a> {
+    pass: &'a RefCell<PassCommands>,
+    pub(crate) commands: PassCommands,
+}
+
+impl<'a> ApplyingCommands<'a> {
+    #[inline]
+    pub(crate) fn of(pass: &'a RefCell<PassCommands>) -> Self {
+        Self {
+            pass,
+            commands: pass.take(),
+        }
+    }
+}
+
+impl Drop for ApplyingCommands<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        let mut pass = self.pass.borrow_mut();
+        std::mem::swap(&mut *pass, &mut self.commands);
+        if self.commands.queue.is_some() {
+            pass.append_queued_during_apply(std::mem::take(&mut self.commands));
+        }
     }
 }
 

@@ -62,6 +62,9 @@ android {
         release {
             if (providers.gradleProperty("cranposeRobot").orNull == "true") {
                 applicationIdSuffix = ".robot"
+                // The robot loses the GPU device, which a debuggable app
+                // alone takes from its launch.
+                isDebuggable = true
             }
             isMinifyEnabled = false
             proguardFiles(
