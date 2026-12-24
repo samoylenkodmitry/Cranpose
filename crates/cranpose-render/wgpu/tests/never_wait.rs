@@ -9,7 +9,9 @@ use cranpose_render_common::{
     Renderer,
     graph::{LayerNode, ProjectiveTransform, RenderNode},
 };
-use cranpose_render_wgpu::{CapturedFrame, CompileHoldGuard, CompileHoldPoint};
+use cranpose_render_wgpu::{
+    CapturedFrame, CompileHoldGuard, CompileHoldPoint, background_compiles_in_flight,
+};
 use cranpose_ui_graphics::{
     Color, GraphicsLayer, PlaceholderShape, RUNTIME_SHADER_PRELUDE_WGSL, Rect, RenderEffect,
     RuntimeShader, ShaderPlaceholder,
@@ -461,10 +463,9 @@ fn a_built_pipeline_is_awaited_until_frames_may_draw_with_it() {
     drop(renderer);
 }
 
-/// A panic that ends a build leaves its pipeline empty for good. The page
-/// keeps the placeholder and asks for no more frames, and later builds land.
-#[test]
-fn a_page_rests_once_a_panic_ended_the_build_it_waits_for() {
+/// A shader whose build ends in a panic on a renderer of
+/// [`panicking_on_bad_pipelines`].
+fn unbuildable() -> RuntimeShader {
     let mut unbuildable = RuntimeShader::new(&format!(
         "{RUNTIME_SHADER_PRELUDE_WGSL}
          @group(3) @binding(7) var<uniform> unbound: vec4<f32>;
@@ -473,12 +474,24 @@ fn a_page_rests_once_a_panic_ended_the_build_it_waits_for() {
          }}"
     ));
     unbuildable.set_placeholder(Some(RED));
-    let graph = backdrop_page(unbuildable);
+    unbuildable
+}
+
+fn panicking_on_bad_pipelines() -> support::LockedRenderer {
     let mut renderer = primed_renderer();
     renderer
         .try_device()
         .expect("GPU required")
         .on_uncaptured_error(Arc::new(|error| panic!("{error}")));
+    renderer
+}
+
+/// A panic that ends a build leaves its pipeline empty for good. The page
+/// keeps the placeholder and asks for no more frames, and later builds land.
+#[test]
+fn a_page_rests_once_a_panic_ended_the_build_it_waits_for() {
+    let graph = backdrop_page(unbuildable());
+    let mut renderer = panicking_on_bad_pipelines();
     let builds = CompileHoldGuard::install();
     first_frame_on(&mut renderer, &graph);
     drop(builds);
@@ -494,6 +507,81 @@ fn a_page_rests_once_a_panic_ended_the_build_it_waits_for() {
     let next = backdrop_page(shader("after a panic", Some(RED)));
     first_frame_on(&mut renderer, &next);
     assert_lands(&mut renderer, &next);
+    drop(renderer);
+}
+
+/// One effect lands and a panic ends the build of another while the frame that
+/// stands in for both still ends. The first one appears without another event.
+#[test]
+fn an_effect_that_lands_beside_a_lost_one_within_the_frame_appears() {
+    let pane = |x, shader| {
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 8.0,
+            height: PANE.height,
+        };
+        let layer = GraphicsLayer {
+            backdrop_effect: Some(RenderEffect::runtime_shader(shader)),
+            ..GraphicsLayer::default()
+        };
+        RenderNode::Layer(Box::new(shared_test_support::layer_node(
+            bounds,
+            ProjectiveTransform::translation(x, PANE.y),
+            layer,
+            Vec::new(),
+        )))
+    };
+    let mut renderer = panicking_on_bad_pipelines();
+    // The first frame asks for one that fills the caches, the second for none.
+    for tag in ["beside a loss", "beside a loss again"] {
+        let good = shader(tag, Some(RED));
+        let page = support::page_graph(
+            SIZE,
+            SIZE,
+            vec![
+                support::solid_rect(
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: SIZE as f32,
+                        height: SIZE as f32,
+                    },
+                    Color::WHITE,
+                ),
+                pane(4.0, unbuildable()),
+                pane(20.0, good),
+            ],
+        );
+        let frame_end = CompileHoldGuard::install_at(CompileHoldPoint::FrameEnd, 1);
+        let builds = std::thread::spawn(move || {
+            wait_until("the frame never ended", || frame_end.held_builds() > 0);
+            wait_until("the builds never ended", || {
+                background_compiles_in_flight() == 0
+            });
+            drop(frame_end);
+        });
+        support::capture_graph(&mut renderer, &page, SIZE, SIZE);
+        builds.join().expect("the builds ended");
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        eprintln!(
+            "first {tag}: {} needs {}",
+            stats.placeholder_draws,
+            renderer.needs_frame_warmup()
+        );
+        for _ in 0..4 {
+            if !renderer.needs_frame_warmup() {
+                break;
+            }
+            support::capture_graph(&mut renderer, &page, SIZE, SIZE);
+        }
+        let stats = renderer.last_frame_stats().expect("frame statistics");
+        assert_eq!(
+            stats.placeholder_draws, 1,
+            "only the lost effect stays a placeholder: {stats:?}"
+        );
+        assert!(!renderer.needs_frame_warmup(), "the page rests");
+    }
     drop(renderer);
 }
 
