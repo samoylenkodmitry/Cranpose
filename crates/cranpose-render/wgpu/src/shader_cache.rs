@@ -149,7 +149,9 @@ pub(crate) struct ShaderPipelineCache {
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
     last_looks: LastLooks,
-    waiting: WaitingLooks,
+    // The looks this frame could not draw, whose pipelines no frame asked for
+    // before.
+    waiting: Vec<RuntimeShader>,
     /// The pipelines this build's launches drew, which the loaded driver
     /// cache holds: a draw builds one in its frame as a cache hit.
     #[cfg(not(target_arch = "wasm32"))]
@@ -206,7 +208,7 @@ impl ShaderPipelineCache {
             after_first_frame: Vec::new(),
             noted: FxHashSet::default(),
             last_looks: LastLooks::default(),
-            waiting: WaitingLooks::default(),
+            waiting: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             cached: FxHashSet::default(),
             #[cfg(target_arch = "wasm32")]
@@ -888,7 +890,6 @@ use validation::holds;
 pub(crate) use validation::{
     BuiltAppShader, create_shaded_shader_module, create_volume_shader_module,
 };
-use waiting_looks::WaitingLooks;
 
 #[cfg(test)]
 #[path = "tests/shader_cache_tests.rs"]

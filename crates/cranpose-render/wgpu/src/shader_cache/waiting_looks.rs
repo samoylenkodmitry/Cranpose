@@ -3,17 +3,10 @@
 // fold, so one program with every feature of the looks that wait draws them
 // all, and each look's own program comes after it.
 
-use cranpose_ui_graphics::{RuntimeShader, runtime_shader_overrides_hash};
+use cranpose_ui_graphics::RuntimeShader;
 
 use super::{ShaderPipelineCache, StandIn, holds, slot::PipelineKey};
 use crate::pipeline_compiler::CompileLane;
-
-type Constants = Vec<(&'static str, f64)>;
-
-// The looks that this frame could not draw, whose programs no frame asked for
-// before.
-#[derive(Default)]
-pub(super) struct WaitingLooks(Vec<(PipelineKey, Constants)>);
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -33,60 +26,55 @@ impl ShaderPipelineCache {
             && !self.pipelines.contains_key(&key)
             && self.compiler.builds_hold_page(&self.factory.device);
         if waits {
-            self.note_waiting(key, shader);
+            self.waiting.push(shader.clone());
         }
         waits
     }
 
-    fn note_waiting(&mut self, key: PipelineKey, shader: &RuntimeShader) {
-        if self.waiting.0.iter().all(|(other, _)| *other != key) {
-            self.ensure_source(key.source, shader.source(), shader.precompiled().cloned());
-            self.waiting.0.push((key, shader.overrides().to_vec()));
-        }
-    }
-
     // Asks for the programs of the looks that the frame could not draw.
     pub(crate) fn queue_waiting(&mut self) {
-        let mut waiting = std::mem::take(&mut self.waiting.0);
-        while let Some((first, _)) = waiting.first() {
-            let source = first.general();
-            let (looks, others): (Vec<_>, Vec<_>) =
-                (waiting.into_iter()).partition(|(key, _)| key.general() == source);
-            waiting = others;
-            let lane = if self.share(source, &looks) {
+        let waiting = std::mem::take(&mut self.waiting);
+        let same_text =
+            |one: &RuntimeShader, other: &RuntimeShader| one.source_hash() == other.source_hash();
+        for (index, look) in waiting.iter().enumerate() {
+            let (before, others) = waiting.split_at(index);
+            if !before.iter().any(|earlier| same_text(earlier, look)) {
+                self.share(look, others.iter().filter(|other| same_text(other, look)));
+            }
+            let key = self.key(look);
+            let lane = if self.stand_in_for(key, look).is_some() {
                 CompileLane::Covered
             } else {
                 CompileLane::Demanded
             };
-            for (key, constants) in looks {
-                if !self.pipelines.contains_key(&key) {
-                    self.queue_program(key, constants, lane);
-                }
+            self.request(look, key, lane);
+        }
+    }
+
+    // Asks for one program that draws `first` and the `others`, unless they are
+    // one look or have no constant in common.
+    fn share<'a>(
+        &mut self,
+        first: &RuntimeShader,
+        others: impl Iterator<Item = &'a RuntimeShader> + Clone,
+    ) {
+        let mut shared = first.clone();
+        for &constant in first.overrides() {
+            if !others
+                .clone()
+                .all(|other| holds(other.overrides(), constant))
+            {
+                shared.clear_override(constant.0);
             }
         }
-    }
-
-    // Whether one program draws all of `looks` until their own land.
-    fn share(&mut self, source: PipelineKey, looks: &[(PipelineKey, Constants)]) -> bool {
-        let [(_, first), others @ ..] = looks else {
-            return false;
-        };
-        let mut constants = first.clone();
-        constants.retain(|&shared| others.iter().all(|(_, look)| holds(look, shared)));
-        if others.is_empty() || constants.is_empty() {
-            return false;
+        let key = self.key(&shared);
+        if key.is_general() || others.clone().all(|other| self.key(other) == key) {
+            return;
         }
-        let key = PipelineKey {
-            overrides: runtime_shader_overrides_hash(constants.iter().copied()),
-            ..source
-        };
-        self.queue_program(key, constants.clone(), CompileLane::StandIn);
-        self.stand_ins.push(StandIn { key, constants });
-        true
-    }
-
-    fn queue_program(&mut self, key: PipelineKey, constants: Constants, lane: CompileLane) {
-        let job = self.source_job(key, constants);
-        self.queue_job(key, lane, move || job.build());
+        self.request(&shared, key, CompileLane::StandIn);
+        self.stand_ins.push(StandIn {
+            key,
+            constants: shared.overrides().to_vec(),
+        });
     }
 }
