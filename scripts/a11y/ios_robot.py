@@ -8,6 +8,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+from typing import NamedTuple
 
 
 # A simulator once left a launch unserviced for 30 seconds while it showed only its home screen
@@ -38,14 +39,32 @@ STEP_SECONDS = 300
 # macm3 a simulator process that opens a file on the external volume, where the runners work, can
 # stop at a privacy dialog of that host.
 SCRATCH_ROOT = '/Users/Shared'
-DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro'
+
+
+class Suite(NamedTuple):
+    """The tests of one class and the device that they run on."""
+
+    test_class: str
+    tests: int
+    device_type: str
+    loses_the_gpu: bool
+
+
+SUITES = {
+    'touch': Suite('AccessibilityRobotTests', 8,
+                   'com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro', loses_the_gpu=True),
+    # An iPhone has no pointer.
+    'pointer': Suite('PointerRobotTests', 1,
+                     'com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-16GB', loses_the_gpu=False),
+}
 
 
 class Simulator:
-    """A new iPhone on the newest iOS runtime, in a device set of its own under `folder`."""
+    """A new device for `suite` on the newest iOS runtime, in a device set of its own under `folder`."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, suite):
         self.folder = folder
+        self.suite = suite
         self.device_set = folder / 'devices'
         self.device = None
 
@@ -61,7 +80,7 @@ class Simulator:
         runtimes = json.loads(self.simctl('list', 'runtimes', 'available', '--json'))['runtimes']
         runtime = max((r for r in runtimes if r['platform'] == 'iOS'),
                       key=lambda r: [int(part) for part in r['version'].split('.')])
-        self.device = self.simctl('create', 'Cranpose robot', DEVICE_TYPE, runtime['identifier']).strip()
+        self.device = self.simctl('create', 'Cranpose robot', self.suite.device_type, runtime['identifier']).strip()
 
     def delete(self):
         if self.folder.exists():
@@ -70,9 +89,9 @@ class Simulator:
 
 
 @contextlib.contextmanager
-def own_simulator():
+def own_simulator(suite):
     simulator = Simulator(
-        Path(SCRATCH_ROOT) / f"cranpose-ios-robot-{os.environ.get('RUNNER_NAME', os.getpid())}")
+        Path(SCRATCH_ROOT) / f"cranpose-ios-robot-{os.environ.get('RUNNER_NAME', os.getpid())}", suite)
     # A killed job of this runner leaves its simulator running.
     simulator.delete()
     try:
@@ -120,7 +139,7 @@ def run_tests(simulator, output, attempt):
             '-destination', f'platform=iOS Simulator,id={simulator.device}',
             '-derivedDataPath', str(simulator.folder / 'build'),
             '-resultBundlePath', str(results), '-parallel-testing-enabled', 'NO',
-            '-only-testing:LiquidReferenceTests/AccessibilityRobotTests', 'test'],
+            f'-only-testing:LiquidReferenceTests/{simulator.suite.test_class}', 'test'],
             stdout=log, stderr=subprocess.STDOUT, check=False,
             timeout=FIRST_RUN_SECONDS if attempt == 1 else RERUN_SECONDS)
     summary = json.loads(command('xcrun', 'xcresulttool', 'get', 'test-results', 'summary',
@@ -128,19 +147,18 @@ def run_tests(simulator, output, attempt):
     return result, summary
 
 
-EXPECTED_TESTS = 8
 RECOVERY_LINE = '[gpu-device] opened a new device after the last one was lost'
 LIMIT_ABORT_LINE = 'iOS launch error: the GPU device was lost and could not be replaced'
 EXPECTED_LIMIT_TEST_RECOVERIES = 6
 PID_PATTERN = re.compile(r'\[(\d+):')
 
 
-def verify_summary(summary):
-    if (summary.get('passedTests') != EXPECTED_TESTS or summary.get('failedTests') != 0
+def verify_summary(summary, tests):
+    if (summary.get('passedTests') != tests or summary.get('failedTests') != 0
             or summary.get('skippedTests') != 0 or summary.get('expectedFailures') != 0
-            or summary.get('totalTestCount') != EXPECTED_TESTS or summary.get('result') != 'Passed'):
+            or summary.get('totalTestCount') != tests or summary.get('result') != 'Passed'):
         raise AssertionError(
-            f'{EXPECTED_TESTS} iOS accessibility, keyboard, lifecycle and GPU recovery tests must execute and pass: {summary}'
+            f'{tests} iOS robot tests must execute and pass: {summary}'
         )
 
 
@@ -182,8 +200,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--app', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--suite', choices=SUITES, default='touch')
     args = parser.parse_args()
-    with own_simulator() as simulator:
+    with own_simulator(SUITES[args.suite]) as simulator:
         run_robot(args, simulator)
 
 
@@ -203,9 +222,10 @@ def run_robot(args, simulator):
             report['summary'] = summary
             try:
                 result.check_returncode()
-                verify_summary(summary)
+                verify_summary(summary, simulator.suite.tests)
                 app_log = read_app_log(simulator, info['CFBundleIdentifier'])
-                verify_recovery_log(app_log)
+                if simulator.suite.loses_the_gpu:
+                    verify_recovery_log(app_log)
                 break
             except (subprocess.CalledProcessError, AssertionError):
                 failures = summary.get('testFailures', [])

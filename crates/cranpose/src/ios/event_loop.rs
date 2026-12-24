@@ -798,6 +798,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
                 if state == ElementState::Released {
                     self.touch_moved = false;
                 }
+                let button = super::touch_clock::heard(self.touch_clock.as_deref(), button);
                 if self.pointer_button(state, position, &button) {
                     window.request_redraw();
                 }
