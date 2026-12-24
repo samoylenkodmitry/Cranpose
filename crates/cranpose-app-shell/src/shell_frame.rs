@@ -255,6 +255,7 @@ where
             Ok(changed) => {
                 log::trace!(target: "cranpose::input", "reconcile changed={changed}");
                 if changed {
+                    self.app.semantics_changed = true;
                     self.app.fps_monitor.record_recomposition();
                     if self.app.composition_tree_needs_layout() {
                         self.app.request_layout_pass();

@@ -112,6 +112,7 @@ where
             last_frame_time_nanos: 0,
             semantics_enabled: false,
             semantics_snapshot_revision: 0,
+            semantics_changed: false,
             revealed_focus: None,
             layout_requested: true,
             content_moved: false,
