@@ -482,24 +482,38 @@ impl LayoutNode {
         crate::density::density_by_id(self.density_id)
     }
 
-    /// Records the grid the composition provided, re-measuring if it moved.
-    pub fn set_density(&mut self, density: crate::density::Density) {
-        let next = crate::density::intern_density(density);
-        if self.density_id != next {
-            self.density_id = next;
-            self.parts.clear_cache();
-            self.mark_modifier_slices_dirty();
-            self.mark_needs_measure();
+    // Takes the grid and the layout direction that the composition provides, and
+    // measures again if one of them changed. Only a scale outside the common
+    // ones makes a call, so a node of any other saves no register for one.
+    #[inline]
+    pub(crate) fn set_environment(&mut self, environment: &LayoutEnvironment) {
+        match crate::density::common_density_id(&environment.density) {
+            Some(density_id) => self.take_environment(density_id, environment.direction),
+            None => self.set_uncommon_environment(environment),
         }
     }
 
-    /// Updates relative modifier placement for this node's composition scope.
-    pub fn set_layout_direction(&mut self, direction: crate::LayoutDirection) {
-        if self.modifier_chain.set_layout_direction(direction) {
-            self.parts.clear_cache();
-            self.mark_modifier_slices_dirty();
-            self.mark_needs_measure();
+    #[inline(never)]
+    fn set_uncommon_environment(&mut self, environment: &LayoutEnvironment) {
+        let density_id = crate::density::intern_density(environment.density);
+        self.take_environment(density_id, environment.direction);
+    }
+
+    #[inline]
+    fn take_environment(&mut self, density_id: u16, direction: crate::LayoutDirection) {
+        if self.density_id != density_id || self.modifier_chain.layout_direction() != direction {
+            self.move_to_environment(density_id, direction);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn move_to_environment(&mut self, density_id: u16, direction: crate::LayoutDirection) {
+        self.density_id = density_id;
+        self.modifier_chain.set_layout_direction(direction);
+        self.parts.clear_cache();
+        self.mark_modifier_slices_dirty();
+        self.mark_needs_measure();
     }
 
     /// Replaces the measure policy and schedules a measure. Does nothing if `policy` is the same

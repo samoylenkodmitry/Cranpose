@@ -49,8 +49,8 @@ let marks;
 try {
     await recordFirstScreens({ site, page, profile, queries, served: body => body.equals(plain) ? copy : body, script }, async (cdp, run) => {
         await new Promise(resolve => setTimeout(resolve, AFTER_FIRST_PICTURE_MS));
-        await objects.add(cdp);
         const own = Buffer.from(await cdp.evaluate(`${EXPORT}Marks()`), "base64");
+        await objects.add(cdp);
         marks = marks ? marks.map((mark, at) => mark | own[at]) : own;
         console.log(`${run}: ${own.reduce((ran, mark) => ran + (mark === 1), 0)} blocks ran, ${marks.reduce((ran, mark) => ran + (mark === 1), 0)} in all runs`);
     });

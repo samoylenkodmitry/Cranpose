@@ -196,12 +196,18 @@ fn common_scale_id(bits: u32) -> Option<u16> {
 // TLS traffic; other scales or non-linear font curves intern per thread.
 #[inline]
 pub(crate) fn intern_density(density: Density) -> u16 {
-    if density.font_scale.is_default()
-        && let Some(id) = common_scale_id(density.density.to_bits())
-    {
-        return id;
+    match common_density_id(&density) {
+        Some(id) => id,
+        None => intern_other_density(density),
     }
-    intern_other_density(density)
+}
+
+#[inline]
+pub(crate) fn common_density_id(density: &Density) -> Option<u16> {
+    if !density.font_scale.is_default() {
+        return None;
+    }
+    common_scale_id(density.density.to_bits())
 }
 
 #[inline]

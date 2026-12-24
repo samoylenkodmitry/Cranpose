@@ -9,7 +9,7 @@ use cranpose_core::{MutableState, location_key, mutableStateOf, remember};
 use cranpose_macros::composable;
 use cranpose_render_wgpu::CapturedFrame;
 use cranpose_ui::{
-    Color, GraphicsLayer, Modifier, Size,
+    Alignment, Color, GraphicsLayer, Modifier, Size,
     space::{
         Camera, Glass, Light, Mat4, Material, Mesh, MeshSurface, Multisample, Scene3d, Shaded, Vec3,
     },
@@ -176,7 +176,9 @@ fn ScrolledSceneLayout(case: Case) {
                     let plane = Arc::clone(&plane);
                     let sphere = Arc::clone(&sphere);
                     Box(
+                        // A stage taller than its place starts at the top of it.
                         Modifier::empty()
+                            .wrap_content_size(Alignment::TOP_START, true)
                             .required_size(stage)
                             .graphics_layer(move || GraphicsLayer {
                                 translation_y: -case.scroll_y,

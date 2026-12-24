@@ -177,8 +177,8 @@ if [ "$BUILD_VARIANT" != "cpu" ]; then
     # with, which a page on WebGL fetches as it loads (cranpose-first-screen-glsl).
     # Then it moves the branches that the first screen does not run out of the
     # functions that it runs (scripts/web/move_unrun_branches.sh).
-    # CRANPOSE_WEB_RECORD_FIRST_SCREEN=0 skips it; a recording that fails leaves
-    # the first build.
+    # CRANPOSE_WEB_RECORD_FIRST_SCREEN=0 skips it. A recording that fails leaves
+    # the first build, or ends the build (scripts/web/recording_failed.sh).
     if [ "${RELEASE_GPU_BUILT:-0}" = "1" ] && [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ]; then
         REPO_ROOT="$SCRIPT_DIR/../.."
         RECORDED="$PLATFORM_DIR/target/first-screen"
@@ -202,7 +202,8 @@ if [ "$BUILD_VARIANT" != "cpu" ]; then
                 "$RECORDED" \
                 "$SCRIPT_DIR/pkg/desktop_app_bg.wasm"
         else
-            echo "Warning: recording the first screen failed; the page builds its pipelines in its first frame"
+            "$REPO_ROOT/scripts/web/recording_failed.sh" \
+                "packaging the page to record failed; it builds its pipelines in its first frame"
         fi
     fi
 fi
