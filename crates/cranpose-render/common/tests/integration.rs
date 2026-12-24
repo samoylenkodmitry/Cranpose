@@ -19,6 +19,7 @@ mod layer_property_updates;
 mod lazy_trim_scene;
 mod mesh_surface_hits;
 mod mesh_surfaces_owner;
+mod moved_children;
 mod moved_layers;
 mod multilingual_text;
 mod overlay_layers;

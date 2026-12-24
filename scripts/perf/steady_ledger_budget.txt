@@ -232,6 +232,9 @@
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
+# The equal-closures and changed-closures rows come from one hosted A/B (run
+# 51492711139) at the commit that adds them on 6b884185e; the spreads are
+# those of single-insert-kept-tail, a row of the same binary.
 # The node-sources-after-spill and subcompose-wide-children rows come from one
 # hosted A/B (run 51486651701) on 82adde120; their instruction spreads follow
 # node-sources and subcompose-kept-children.
@@ -497,6 +500,18 @@ single-insert-kept-tail live                  0.00       0.00
 single-insert-kept-tail copied               65744          0
 single-insert-kept-tail realloc_bytes            0          0
 single-insert-kept-tail instructions    1235068.05       3.78
+equal-closures   malloc                     512.00       0.00
+equal-closures   realloc                      0.00       0.00
+equal-closures   live                         0.00       0.00
+equal-closures   copied                        144          0
+equal-closures   realloc_bytes                   0          0
+equal-closures   instructions            621873.63       3.78
+changed-closures malloc                    1280.00       0.00
+changed-closures realloc                      0.00       0.00
+changed-closures live                         0.00       0.00
+changed-closures copied                      38552          0
+changed-closures realloc_bytes                   0          0
+changed-closures instructions           2975054.00       3.78
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
