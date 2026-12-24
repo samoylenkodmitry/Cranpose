@@ -13,7 +13,8 @@
 # allocator calls a node by group (scripts/perf/steady_ledger_groups.txt).
 # `dashboard` is the ESP32 dashboard of the framebuffer bench, `falling_rings`
 # its wall of tiles on six ring meshes that turn and grow every frame,
-# `plain_fills` 240 bars without round corners whose heights change every frame.
+# `plain_fills` 240 bars without round corners whose heights change every frame,
+# `wall` a clock above 96 tiles that hold still.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
 # of three runs of one build (`steady_ledger.sh --repeats 3`), the spread the
@@ -242,6 +243,8 @@
 # without its realloc and malloc ones.
 # The plain_fills rows come from one hosted A/B (run 51556884004) on
 # main cadd325f0, with the same spreads.
+# The wall rows come from one hosted A/B (run 51602720529) at the commit that
+# adds them on 096b3e5c8, with the same spreads.
 # The lowered copied budgets of subcompose-modifiers,
 # subcompose-wear-scaling-scroll and subcompose-kept-children come from the
 # hosted A/B of the measure scope built in place on main 8dc99d3bf.
@@ -474,6 +477,13 @@ plain_fills      copied                      57196          0
 plain_fills      realloc_bytes                   0          0
 plain_fills      instructions           3763052.00       9.65
 plain_fills-rgba instructions           4435164.00       9.65
+wall             malloc                       3.02       0.00
+wall             realloc                      1.00       0.00
+wall             live                         0.00       0.00
+wall             copied                        374          0
+wall             realloc_bytes                   8          0
+wall             instructions             86705.00       9.65
+wall-rgba        instructions             97219.00       9.65
 movable-lazy     malloc                      53.72       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.82       0.00
