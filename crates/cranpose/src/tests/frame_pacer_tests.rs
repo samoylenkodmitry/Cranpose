@@ -551,6 +551,9 @@ const TAKEN_BEFORE_NS: i64 = 14_600_000;
 const READY_BEFORE_NS: i64 = 4_000_000;
 const CALLBACK_AFTER_NS: i64 = 1_700_000;
 
+// What a pass of the loop takes.
+const PASS_NS: i64 = 100_000;
+
 // That display and the loop of an app that animates by the frame clock, from
 // its launch. The loop hears of a refresh `report` after it.
 struct AnimatedApp {
@@ -561,6 +564,11 @@ struct AnimatedApp {
     work: i64,
     gpu: i64,
     report: i64,
+    // The last vsync that a callback told of, whether the loop asked for the
+    // next one, and when the loop wakes by itself.
+    vsync: i64,
+    asked: bool,
+    wake: i64,
     last_tick: Option<i64>,
     due: bool,
     made: std::collections::VecDeque<Made>,
@@ -577,6 +585,9 @@ impl AnimatedApp {
             work: 45_000_000,
             gpu: 7_000_000,
             report,
+            vsync: 0,
+            asked: true,
+            wake: i64::MAX,
             last_tick: None,
             due: false,
             made: std::collections::VecDeque::new(),
@@ -612,18 +623,20 @@ impl AnimatedApp {
         }
     }
 
-    // One turn of the loop at `now`, after the vsync at `vsync`.
-    fn wakes(&mut self, now: i64, vsync: i64) {
+    // One pass of the loop at `now`, as the event loop of Android makes it.
+    fn passes(&mut self, now: i64) {
         let hears = |frame: &mut DisplayedFrame| now >= frame.shown_ns + self.report;
         while let Some(frame) = self.unheard.pop_front_if(hears) {
             self.pacer.record_displayed(&frame, VSYNC);
         }
-        if let Some(tick) = self.pacer.tick_ns(now, self.last_tick, vsync, VSYNC) {
+        if let Some(tick) = self.pacer.tick_ns(now, self.last_tick, self.vsync, VSYNC) {
             self.last_tick = Some(tick);
             self.due = true;
         }
-        let in_flight = self.made.iter().filter(|frame| frame.queued > now).count();
-        if self.due && in_flight < FRAMES_IN_FLIGHT && self.pacer.begin_frame(now, vsync, VSYNC) {
+        if self.due
+            && self.credit_back(now).is_none()
+            && self.pacer.begin_frame(now, self.vsync, VSYNC)
+        {
             self.due = false;
             let before = self.made.back().map_or(0, |frame| frame.queued);
             let queued = (now + self.work).max(before + 1_000_000);
@@ -633,24 +646,85 @@ impl AnimatedApp {
                 ready: queued + self.gpu,
             });
         }
+        self.wake = self.next_wake(now).max(now + PASS_NS);
     }
 
-    // A refresh while the loop wakes each millisecond.
+    // When the renderer takes another frame, if it takes none at `now`.
+    fn credit_back(&self, now: i64) -> Option<i64> {
+        let mut in_flight = self.made.iter().rev().filter(|frame| frame.queued > now);
+        in_flight
+            .nth(FRAMES_IN_FLIGHT - 1)
+            .map(|frame| frame.queued)
+    }
+
+    // When the loop wakes by itself after a pass at `now`: for the credit of a
+    // due frame, for its slot, or for the next tick. It asks for the callback
+    // of the next vsync where the pacer names no time.
+    fn next_wake(&mut self, now: i64) -> i64 {
+        let vsync = self.vsync;
+        let own = if !self.due {
+            let tick = self.pacer.early_tick(now, self.last_tick, vsync, VSYNC);
+            tick.map(|tick| match tick {
+                EarlyTick::Due(_) => now,
+                EarlyTick::At(at) => at,
+            })
+        } else if let Some(back) = self.credit_back(now) {
+            Some(back)
+        } else {
+            self.pacer.wake_ns(now, vsync, VSYNC)
+        };
+        let next = self
+            .pacer
+            .vsync_wake(now, vsync, VSYNC, FrameStartMode::Regular);
+        let timer = match next {
+            VsyncWake::Callback => {
+                self.asked = true;
+                None
+            }
+            VsyncWake::At(at) => Some(at),
+        };
+        own.into_iter().chain(timer).min().unwrap_or(i64::MAX)
+    }
+
+    // The callback of the vsync at `now`, which the loop hears if it asked.
+    fn calls_back(&mut self) {
+        if std::mem::take(&mut self.asked) {
+            self.vsync = self.now;
+            self.wake = self.now;
+        }
+    }
+
+    // A refresh while the loop runs.
     fn refresh(&mut self) -> Refresh {
         let refresh = self.shows();
-        let vsync = self.now;
-        for step in 0..VSYNC / 1_000_000 {
-            self.wakes(vsync + 100_000 + step * 1_000_000, vsync);
+        self.calls_back();
+        self.wake = self.wake.max(self.now + PASS_NS);
+        let end = self.now + VSYNC;
+        while self.wake < end {
+            self.passes(self.wake);
         }
+        self.now = end;
+        refresh
+    }
+
+    // A refresh while the loop is blocked.
+    fn refresh_blocked(&mut self) -> Refresh {
+        let refresh = self.shows();
+        self.calls_back();
         self.now += VSYNC;
         refresh
     }
 
-    // A refresh while the loop is blocked, or rests.
-    fn refresh_alone(&mut self) -> Refresh {
-        let refresh = self.shows();
-        self.now += VSYNC;
-        refresh
+    // `count` refreshes while nothing moves: the loop asks for no frame.
+    fn rests(&mut self, count: usize) {
+        for _ in 0..count {
+            self.shows();
+            self.now += VSYNC;
+        }
+        self.last_tick = Some(self.vsync);
+        self.due = false;
+        self.asked = false;
+        self.wake = self.now;
     }
 
     fn refreshes(&mut self, count: usize) -> Vec<Refresh> {
@@ -683,7 +757,7 @@ fn launch_that_slows_down(report: i64) -> AnimatedApp {
     app.work = 8_000_000;
     app.refreshes(6);
     for _ in 0..3 {
-        app.refresh_alone();
+        app.refresh_blocked();
     }
     let shown = app.refreshes(30);
     assert_eq!(behind(&shown[20..]), [2; 10], "{shown:?}");
@@ -718,6 +792,19 @@ fn a_launch_whose_frames_grew_longer_holds_two_queued_and_keeps_the_pace_of_its_
 }
 
 #[test]
+fn frames_that_started_a_vsync_ahead_go_on_early_at_one_queued_without_a_lost_refresh() {
+    for report in REPORTS {
+        let mut app = launch_that_slows_down(report);
+        app.work = 25_000_000;
+        let shown = app.refreshes(400);
+        assert_eq!(app.pacer.current_level(), Some(Level::Early));
+        let depths = behind(&shown);
+        assert_eq!(depths[380..], [1; 20], "{depths:?}");
+        assert_eq!(steps(&shown), [1; 399], "each refresh shows the next vsync");
+    }
+}
+
+#[test]
 fn a_launch_whose_frames_grew_shorter_again_holds_two_queued() {
     for report in REPORTS {
         let mut app = launch_that_slows_down(report);
@@ -740,7 +827,7 @@ fn a_launch_that_holds_two_queued_loses_no_refresh_to_a_blocked_loop() {
         let mut app = launch_that_slows_down(report);
         app.refreshes(16);
         for _ in 0..3 {
-            let mut shown = vec![app.refresh_alone()];
+            let mut shown = vec![app.refresh_blocked()];
             shown.extend(app.refreshes(8));
             assert_eq!(steps(&shown), [1; 8], "{shown:?}");
             assert_eq!(behind(&shown[3..]), [2; 6], "{shown:?}");
@@ -754,9 +841,8 @@ fn a_launch_that_holds_two_queued_loses_no_refresh_to_a_blocked_loop() {
 fn the_first_frame_after_a_rest_starts_on_its_vsync() {
     let mut app = launch_that_slows_down(REPORTS[1]);
     app.refreshes(16);
-    for _ in 0..20 {
-        app.refresh_alone();
-    }
+    app.rests(20);
+    app.refresh();
     let vsync = app.now;
     app.refresh();
     let times: Vec<i64> = app.made.iter().map(|frame| frame.time).collect();

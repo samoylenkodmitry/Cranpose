@@ -378,6 +378,7 @@ impl FramePacer {
     pub(crate) fn record_displayed(&mut self, frame: &DisplayedFrame, vsync_period_ns: i64) {
         let level_starts_ns = self
             .stage
+            .filter(|_| self.vsyncs_ahead == 0)
             .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns));
         let queued_behind = frame
             .present
