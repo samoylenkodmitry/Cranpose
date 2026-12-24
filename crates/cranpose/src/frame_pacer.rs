@@ -14,14 +14,19 @@
 //! and the display would have shown it had it come a period later. A count of
 //! the presents queued behind a shown frame says less: on a Galaxy Tab S7+ two
 //! were queued behind frames that kept 14 ms, and the next frame that took
-//! 24 ms longer missed. The compositor holds frames that it took, too, one or
-//! two of them for seconds after a launch. A frame with 9 ms less than it
-//! needs before the latch then reaches the screen in time on the Mi TV Stick,
-//! because it still has 25 ms before the refresh that shows it. When recent frames all waited behind more of them than
-//! the queue is meant to hold, the loop gives up one slot and the queue drains
-//! by a frame. That costs one frame's content once, not frame rate: the queue
-//! still holds a frame for the slot the skip leaves empty. Frames that start
-//! vsyncs ahead start a vsync later instead, which costs nothing.
+//! 24 ms longer missed.
+//!
+//! The compositor holds frames that it took, too: one or two of them for
+//! seconds after a launch. Each gives the frames behind it a period more. On
+//! the Mi TV Stick frames that end 9 ms after their latch keep 25 ms that way,
+//! as much as others do that end 25 ms before it. The time from a frame's
+//! present to the display tells how many the compositor holds.
+//!
+//! When recent frames all waited behind more of them than the queue is meant
+//! to hold, the loop gives up one slot and the queue drains by a frame. That
+//! costs one frame's content once, not frame rate: the queue still holds a
+//! frame for the slot the skip leaves empty. Frames that start vsyncs ahead
+//! start a vsync later instead, which costs nothing.
 //!
 //! How deep the queue is meant to be depends on the frames. A loop that
 //! cannot keep up with the display needs frames to overlap; such a loop runs
@@ -60,8 +65,8 @@
 //! ends its GPU work after the compositor's latch there. It lost 5 refreshes
 //! in 14 seconds on the vsync and 0.5 with the sooner start. That start never
 //! drains the queue: the time that a frame waits only because it started early
-//! does not count. The frame clock ticks with it, so such a
-//! frame holds the content of its vsync ([`EarlyTick`]).
+//! does not count. The frame clock ticks with it, so such a frame holds the
+//! content of its vsync ([`EarlyTick`]).
 //!
 //! An unpaced frame that is due starts as soon as the renderer takes it:
 //! holding it back to build it closer to when the GPU starts it brings it to
@@ -131,10 +136,10 @@ const STABLE_LEVEL_NS: i64 = 5_000_000_000;
 const ROOM_WINDOW: usize = 30;
 
 // The longest that the GPU after the present and the compositor after its latch
-// take without a frame held in between. They took 21 to 25 ms on the Mi TV
-// Stick and a Galaxy Tab S7+ and up to 30 on a Mate 20 X. With one frame held
-// they took 38 to 45 on the Stick and 59 to 60 with two.
-const GPU_AND_COMPOSITOR_NS: i64 = 33_000_000;
+// take together without a frame held in between. They took 12 to 30 ms on the
+// Mi TV Stick, 14 to 26 on a Galaxy Tab S7+ and 18 to 35 on a Mate 20 X. With
+// one frame held they took 38 to 49 ms on the Stick and 55 to 66 with two.
+const GPU_AND_COMPOSITOR_NS: i64 = 36_000_000;
 
 /// The margin a frame at one queued keeps to start on its vsync. On a Mate
 /// 20 X, grid kept 20.3-20.9 ms at two frames queued and 3.6-4.4 ms at one
