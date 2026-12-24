@@ -345,10 +345,9 @@ impl RoundedFill {
         }
     }
 
-    /// Whether a point of a row within the rect's height passes the left
-    /// half of [`point_in_resolved_rounded_rect`]: the left side and the
-    /// left corners, tested as that function tests them. Moving right, a
-    /// point that passes keeps passing.
+    /// Whether a point of a row within the rect's height lies right of the
+    /// left side and in the left corners. Moving right, a point that passes
+    /// keeps passing.
     fn clear_of_left(&self, x: f32, y: f32) -> bool {
         let (top_left, bottom_left) = (self.top_left, self.bottom_left);
         x >= self.rect.x

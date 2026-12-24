@@ -1,7 +1,7 @@
 //! Pixels of 16 bits, 5 of red, 6 of green and 5 of blue, as most small
 //! displays take them, stored in either byte order.
 
-use crate::byte_blend::{blend_byte_pixel, mix_byte};
+use crate::byte_blend::{blend_byte_pixel, mix_halves};
 
 /// A 16-bit pixel stored with its low byte first.
 #[repr(transparent)]
@@ -52,21 +52,21 @@ fn unpack(value: u16) -> [u8; 4] {
 
 impl Rgb565 for Rgb565Le {
     fn from_rgb(bytes: [u8; 4]) -> Self {
-        Self(pack(bytes).to_le())
+        Self::of_value(pack(bytes))
     }
 
     fn to_rgba(self) -> [u8; 4] {
-        unpack(u16::from_le(self.0))
+        unpack(self.value())
     }
 }
 
 impl Rgb565 for Rgb565Be {
     fn from_rgb(bytes: [u8; 4]) -> Self {
-        Self(pack(bytes).to_be())
+        Self::of_value(pack(bytes))
     }
 
     fn to_rgba(self) -> [u8; 4] {
-        unpack(u16::from_be(self.0))
+        unpack(self.value())
     }
 }
 
@@ -82,22 +82,54 @@ impl GlyphPixel for [u8; 4] {
     }
 }
 
+// The value of a pixel in the byte order of the CPU.
+trait Stored: Copy {
+    fn of_value(value: u16) -> Self;
+
+    fn value(self) -> u16;
+}
+
+impl Stored for Rgb565Le {
+    fn of_value(value: u16) -> Self {
+        Self(value.to_le())
+    }
+
+    fn value(self) -> u16 {
+        u16::from_le(self.0)
+    }
+}
+
+impl Stored for Rgb565Be {
+    fn of_value(value: u16) -> Self {
+        Self(value.to_be())
+    }
+
+    fn value(self) -> u16 {
+        u16::from_be(self.0)
+    }
+}
+
 // A 16-bit pixel blends as its bytes would, then keeps their high bits. It
 // has no alpha, so the blend leaves the alpha byte out.
 #[inline]
-fn blend_bytes_565<P: Rgb565>(pixel: &mut P, src: [u8; 4]) {
+fn blend_bytes_565(pixel: &mut impl Stored, src: [u8; 4]) {
     match src[3] {
         0 => {}
-        255 => *pixel = P::from_rgb(src),
+        255 => *pixel = Stored::of_value(pack(src)),
         alpha => {
-            let under = pixel.to_rgba();
             let alpha = u32::from(alpha);
-            *pixel = P::from_rgb([
-                mix_byte(src[0], under[0], alpha),
-                mix_byte(src[1], under[1], alpha),
-                mix_byte(src[2], under[2], alpha),
-                255,
-            ]);
+            let value = u32::from(pixel.value());
+            // The bytes of red and blue in the halves of a word, and green.
+            let high = ((value & 0xF800) << 8) | ((value & 0x1F) << 3);
+            let red_blue = high | ((high >> 5) & 0x0007_0007);
+            let high = (value >> 3) & 0xFC;
+            let green = high | (high >> 6);
+            let source = (u32::from(src[0]) << 16) | u32::from(src[2]);
+            let red_blue = mix_halves(source, red_blue, alpha);
+            let green = mix_halves(u32::from(src[1]), green, alpha);
+            let blended =
+                ((red_blue >> 8) & 0xF800) | ((green & 0xFC) << 3) | ((red_blue & 0xF8) >> 3);
+            *pixel = Stored::of_value(blended as u16);
         }
     }
 }
