@@ -40,7 +40,7 @@ use super::{
 use crate::{
     accessibility_publish_policy::AccessibilityPublishPolicy,
     android_host_window,
-    app_launcher::{AndroidGpuBackend, AppSettings},
+    app_launcher::AppSettings,
     frame_pacer::{FramePacer, FrameStartMode},
     wgpu_surface::{
         PresentStep, SurfaceFrame, SurfaceRenderAction, current_surface_texture,
@@ -52,11 +52,8 @@ use crate::{
 pub(super) struct GpuResources {
     surface: Option<wgpu::Surface<'static>>,
     native_window: Option<NativeWindow>,
-    pub(super) adapter: Arc<wgpu::Adapter>,
-    pub(super) device: Arc<wgpu::Device>,
-    pub(super) queue: Arc<wgpu::Queue>,
+    gpu: crate::GpuContext,
     surface_format: wgpu::TextureFormat,
-    backend: wgpu::Backend,
     config: wgpu::SurfaceConfiguration,
     pub(super) surface_dirty: bool,
 }
@@ -74,11 +71,11 @@ impl GpuResources {
 
     fn gpu_target(&self) -> cranpose_render_wgpu::GpuTarget {
         cranpose_render_wgpu::GpuTarget {
-            device: Arc::clone(&self.device),
-            queue: Arc::clone(&self.queue),
+            device: Arc::clone(&self.gpu.device),
+            queue: Arc::clone(&self.gpu.queue),
             surface_format: self.surface_format,
-            adapter_backend: self.backend,
-            adapter_downlevel: self.adapter.get_downlevel_capabilities().flags,
+            adapter_backend: self.gpu.adapter.get_info().backend,
+            adapter_downlevel: self.gpu.adapter.get_downlevel_capabilities().flags,
         }
     }
 }
@@ -320,7 +317,7 @@ fn resize_android_surface(
         }
         resources.surface_dirty = true;
     } else if let Some(surface) = resources.surface.as_ref() {
-        surface.configure(&resources.device, &resources.config);
+        surface.configure(&resources.gpu.device, &resources.config);
     }
 }
 
@@ -348,7 +345,7 @@ fn render_once(
         telemetry.note_idle_iteration();
         return AndroidPresentResult::Skipped;
     };
-    let device = Some(resources.device.as_ref());
+    let device = Some(resources.gpu.device.as_ref());
     match current_surface_texture(surface, "android") {
         SurfaceFrame::Ready(frame) => {
             timings.after_acquire_ns = super::frame_telemetry::monotonic_nanos();
@@ -373,7 +370,7 @@ fn render_once(
             let reconfigure = matches!(frame, SurfaceFrame::Reconfigure);
             if !device_loss.note_if_device_invalid(device) && reconfigure {
                 (resources.config.width, resources.config.height) = shell.buffer_size();
-                surface.configure(&resources.device, &resources.config);
+                surface.configure(&resources.gpu.device, &resources.config);
                 shell.mark_dirty();
             }
         }
@@ -425,7 +422,7 @@ fn drain_present_returns_into_loop(
     {
         resources.surface_dirty = refused;
         if refused {
-            device_loss.note_if_device_invalid(Some(&resources.device));
+            device_loss.note_if_device_invalid(Some(&resources.gpu.device));
         }
     }
     presented.then(|| {
@@ -455,12 +452,6 @@ fn report_presented_frame(
     }
 }
 
-struct AndroidGpuSetup {
-    resources: GpuResources,
-    surface: Option<wgpu::Surface<'static>>,
-    renderer_needs_init: bool,
-}
-
 fn init_gpu_threaded_for_android(
     renderer: &mut WgpuRenderer,
     resources: &GpuResources,
@@ -471,7 +462,7 @@ fn init_gpu_threaded_for_android(
             resources.gpu_target(),
             Arc::new(frame_driver.frame_waker()),
             Some(Arc::new(super::frame_telemetry::monotonic_nanos)),
-            frame_driver.display_timing_observer(&resources.device),
+            frame_driver.display_timing_observer(&resources.gpu.device),
         )
         .map_err(|error| AndroidSurfaceError::PresentRuntime(format!("{error:?}")))
 }
@@ -497,7 +488,6 @@ fn recover_lost_device<F>(
         &mut crate::gpu_loss::LossDrill,
         Option<&super::present_credit::PresentedFrame>,
     ),
-    wgpu_context: &mut AndroidWgpuContext,
     (gpu_resources, app_shell): (
         &mut Option<GpuResources>,
         &mut Option<AppShell<WgpuRenderer>>,
@@ -521,7 +511,7 @@ fn recover_lost_device<F>(
     let Some(lost) = gpu_resources.as_mut() else {
         return;
     };
-    let lost_device = Arc::clone(&lost.device);
+    let lost_device = Arc::clone(&lost.gpu.device);
     let window = lost.native_window.clone();
     let (width, height) = (lost.config.width, lost.config.height);
     drop_android_surface(gpu_resources, app_shell, inputs.present_thread);
@@ -540,8 +530,7 @@ fn recover_lost_device<F>(
         height,
         density,
     };
-    match initialize_android_rendering_with_backend_fallback(
-        wgpu_context,
+    match initialize_android_rendering(
         None,
         app_shell,
         inputs,
@@ -593,7 +582,6 @@ fn hand_surface_to_present_thread(renderer: &mut WgpuRenderer, setup: &mut Andro
 }
 
 fn initialize_android_rendering<F>(
-    ctx: &mut AndroidWgpuContext,
     existing_resources: Option<GpuResources>,
     app_shell: &mut Option<AppShell<WgpuRenderer>>,
     inputs: &ShellInputs<'_, F>,
@@ -604,11 +592,11 @@ where
     F: FnMut() + 'static,
 {
     let (frame_driver, present_thread) = (inputs.frame_driver, inputs.present_thread);
+    let configured = inputs.settings.android_gpu_backend;
     let (width, height, density) = (window.width, window.height, window.density);
     let mut setup =
-        create_android_gpu_resources(ctx, existing_resources, window.window, width, height)?;
-    let instance = ctx.instance();
-    share_gpu_context(inputs.gpu, instance, &setup.resources, app_shell.as_mut());
+        create_android_gpu_resources(configured, existing_resources, window.window, width, height)?;
+    share_gpu_context(inputs.gpu, &setup.resources.gpu, app_shell.as_mut());
 
     let mut surface_handed = false;
     if app_shell.is_none() {
@@ -660,11 +648,11 @@ where
     } else {
         match setup.surface.take() {
             Some(surface) => {
-                surface.configure(&setup.resources.device, &setup.resources.config);
+                surface.configure(&setup.resources.gpu.device, &setup.resources.config);
                 present_initial_placeholder_frame(
                     &surface,
-                    &setup.resources.device,
-                    &setup.resources.queue,
+                    &setup.resources.gpu.device,
+                    &setup.resources.gpu.queue,
                     setup.resources.surface_format,
                     "android initial present",
                 );
@@ -672,7 +660,7 @@ where
             }
             None => {
                 if let Some(surface) = setup.resources.surface.as_ref() {
-                    surface.configure(&setup.resources.device, &setup.resources.config);
+                    surface.configure(&setup.resources.gpu.device, &setup.resources.config);
                 }
             }
         }
@@ -696,45 +684,6 @@ where
     Ok((setup.resources, actual_size))
 }
 
-fn initialize_android_rendering_with_backend_fallback<F>(
-    wgpu_context: &mut AndroidWgpuContext,
-    existing_resources: Option<GpuResources>,
-    app_shell: &mut Option<AppShell<WgpuRenderer>>,
-    inputs: &ShellInputs<'_, F>,
-    window: WindowTarget,
-    device_lost: &DeviceLostHandler,
-) -> Result<(GpuResources, Option<Size>), AndroidSurfaceError>
-where
-    F: FnMut() + 'static,
-{
-    if existing_resources.is_some() || wgpu_context.backend == AndroidGpuBackend::OpenGlEs {
-        return initialize_android_rendering(
-            wgpu_context,
-            existing_resources,
-            app_shell,
-            inputs,
-            window,
-            device_lost,
-        );
-    }
-
-    match initialize_android_rendering(
-        wgpu_context,
-        None,
-        app_shell,
-        inputs,
-        window.clone(),
-        device_lost,
-    ) {
-        Err(AndroidSurfaceError::RequestAdapter(error)) => {
-            log::warn!("No compatible Vulkan adapter ({error}); retrying with a fresh GL instance");
-            wgpu_context.fall_back_to_gl();
-            initialize_android_rendering(wgpu_context, None, app_shell, inputs, window, device_lost)
-        }
-        result => result,
-    }
-}
-
 /// The telemetry's name for the level `pacer` runs frames at.
 fn frame_pacing(level: Option<crate::frame_pacer::Level>) -> super::frame_telemetry::FramePacing {
     use super::frame_telemetry::FramePacing;
@@ -754,8 +703,8 @@ fn android_frame_latency(requested: Option<&str>) -> u32 {
         .unwrap_or(3)
 }
 
-mod wgpu_context;
-use wgpu_context::{AndroidWgpuContext, create_android_gpu_resources};
+mod gpu_setup;
+use gpu_setup::{AndroidGpuSetup, create_android_gpu_resources};
 
 #[cfg(test)]
 #[path = "tests/event_loop_frame_latency_tests.rs"]
@@ -858,6 +807,7 @@ pub fn run(
     cranpose_render_wgpu::pin_current_thread_to_fast_cores("producer");
 
     keep_pipeline_cache(&app);
+    super::device::open_ahead(settings.android_gpu_backend);
 
     let present_thread = super::present_thread::presents_on_thread();
     if present_thread {
@@ -911,9 +861,6 @@ pub fn run(
     let ime_session = keyboard::AndroidImeSession::new(app.clone(), Arc::clone(&ime_event_queue));
 
     let should_exit = Arc::new(AtomicBool::new(false));
-
-    let mut wgpu_context =
-        AndroidWgpuContext::new(super::device::resolve_backend(settings.android_gpu_backend));
 
     let mut android_platform = AndroidPlatform::new();
     let mut current_host_window_size = Size::ZERO;
@@ -974,7 +921,6 @@ pub fn run(
                 &mut device_loss_drill,
                 drained_presented.as_ref(),
             ),
-            &mut wgpu_context,
             (&mut gpu_resources, &mut app_shell),
             &shell_inputs,
         );
@@ -1095,8 +1041,7 @@ pub fn run(
                                 );
 
                                 let shell_existed = app_shell.as_ref().map(|_| ());
-                                match initialize_android_rendering_with_backend_fallback(
-                                    &mut wgpu_context,
+                                match initialize_android_rendering(
                                     gpu_resources.take(),
                                     &mut app_shell,
                                     &shell_inputs,
@@ -1316,8 +1261,7 @@ pub fn run(
                         if width > 0 && height > 0 {
                             let density =
                                 update_android_platform_geometry(&app, &mut android_platform);
-                            match initialize_android_rendering_with_backend_fallback(
-                                &mut wgpu_context,
+                            match initialize_android_rendering(
                                 gpu_resources.take(),
                                 &mut app_shell,
                                 &shell_inputs,
@@ -1359,8 +1303,7 @@ pub fn run(
                             shell.set_density(density);
                         }
 
-                        match initialize_android_rendering_with_backend_fallback(
-                            &mut wgpu_context,
+                        match initialize_android_rendering(
                             gpu_resources.take(),
                             &mut app_shell,
                             &shell_inputs,

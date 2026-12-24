@@ -98,13 +98,13 @@ fn process_gpu_owner_shares_one_device_recreates_on_loss_and_compiles_once() {
             barrier.wait();
             OWNER.acquire(1, || {
                 created.fetch_add(1, Ordering::AcqRel);
-                open_context().ok_or(()).map(|ctx| (ctx, ()))
+                open_context().ok_or(())
             })
         })
     };
     let t1 = acquire_once(Arc::clone(&created), Arc::clone(&barrier));
     let t2 = acquire_once(Arc::clone(&created), barrier);
-    let (Ok((first, _)), Ok((second, _))) = (t1.join().unwrap(), t2.join().unwrap()) else {
+    let (Ok(first), Ok(second)) = (t1.join().unwrap(), t2.join().unwrap()) else {
         return;
     };
     assert_eq!(created.load(Ordering::Acquire), 1);
@@ -129,10 +129,10 @@ fn process_gpu_owner_shares_one_device_recreates_on_loss_and_compiles_once() {
     assert_eq!(after_second, after_first);
 
     OWNER.invalidate(&first.device);
-    let (replacement, _) = OWNER
+    let replacement = OWNER
         .acquire(1, || {
             created.fetch_add(1, Ordering::AcqRel);
-            open_context().ok_or(()).map(|ctx| (ctx, ()))
+            open_context().ok_or(())
         })
         .expect("replacement device");
     assert_eq!(created.load(Ordering::Acquire), 2);
@@ -140,8 +140,8 @@ fn process_gpu_owner_shares_one_device_recreates_on_loss_and_compiles_once() {
 
     // A second host reporting the earlier loss must keep the live replacement.
     OWNER.invalidate(&first.device);
-    let (still_live, _) = OWNER
-        .acquire(1, || -> Result<(GpuContext, ()), ()> {
+    let still_live = OWNER
+        .acquire(1, || -> Result<GpuContext, ()> {
             panic!("stale invalidation must not recreate a live device");
         })
         .expect("reuse live replacement");

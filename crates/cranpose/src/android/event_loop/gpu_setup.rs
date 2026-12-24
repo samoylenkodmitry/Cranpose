@@ -1,0 +1,83 @@
+use ndk::native_window::NativeWindow;
+
+use super::{GpuResources, create_android_surface_config};
+use crate::{
+    GpuContext,
+    android::{
+        device,
+        surface::{AndroidSurfaceError, create_android_wgpu_surface},
+    },
+    app_launcher::AndroidGpuBackend,
+    surface_format::display_surface_view_format,
+};
+
+pub(super) struct AndroidGpuSetup {
+    pub(super) resources: GpuResources,
+    pub(super) surface: Option<wgpu::Surface<'static>>,
+    pub(super) renderer_needs_init: bool,
+}
+
+// Sets `native_window` up to be drawn into: on the device of `existing` while that is valid, or
+// else on the process's device.
+pub(super) fn create_android_gpu_resources(
+    configured: AndroidGpuBackend,
+    existing: Option<GpuResources>,
+    native_window: NativeWindow,
+    width: u32,
+    height: u32,
+) -> Result<AndroidGpuSetup, AndroidSurfaceError> {
+    let existing = match existing {
+        Some(lost) if !lost.gpu.device.is_valid() => {
+            device::invalidate_shared_gpu(&lost.gpu.device);
+            None
+        }
+        Some(mut resources) if resources.draws_into(&native_window) => {
+            resources.config.width = width;
+            resources.config.height = height;
+            return Ok(AndroidGpuSetup {
+                resources,
+                surface: None,
+                renderer_needs_init: false,
+            });
+        }
+        existing => existing,
+    };
+    let known_format = existing.as_ref().map(|resources| resources.surface_format);
+    let gpu = match existing {
+        Some(resources) => resources.gpu,
+        None => device::shared_gpu(configured)?,
+    };
+    let (gpu, (surface, config)) = match window_surface(&gpu, &native_window, width, height) {
+        Err(AndroidSurfaceError::NoSurfaceFormat) => {
+            let gpu = device::shared_gpu_for_window(configured, &gpu, &native_window)?;
+            let surface = window_surface(&gpu, &native_window, width, height)?;
+            (gpu, surface)
+        }
+        surface => (gpu, surface?),
+    };
+    let surface_format = display_surface_view_format(config.format);
+
+    Ok(AndroidGpuSetup {
+        resources: GpuResources {
+            surface: None,
+            native_window: Some(native_window),
+            gpu,
+            surface_format,
+            config,
+            surface_dirty: true,
+        },
+        surface: Some(surface),
+        renderer_needs_init: known_format != Some(surface_format),
+    })
+}
+
+fn window_surface(
+    gpu: &GpuContext,
+    native_window: &NativeWindow,
+    width: u32,
+    height: u32,
+) -> Result<(wgpu::Surface<'static>, wgpu::SurfaceConfiguration), AndroidSurfaceError> {
+    let surface = create_android_wgpu_surface(&gpu.instance, native_window.clone())?;
+    let config = create_android_surface_config(&surface, &gpu.adapter, width, height)?;
+    Ok((surface, config))
+}
