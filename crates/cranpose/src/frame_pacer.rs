@@ -14,11 +14,10 @@
 //! and the display would have shown it had it come a period later. A count of
 //! the presents queued behind a shown frame says less: on a Galaxy Tab S7+ two
 //! were queued behind frames that kept 14 ms, and the next frame that took
-//! 24 ms longer missed. But the compositor can hold frames that it took, too.
-//! One launch in five there leaves two of them between it and the display.
-//! Only the count shows those: four presents were queued behind frames that
-//! kept 16 ms, which reached the screen 28 ms later than those of the other
-//! launches. When recent frames all waited behind more of them than
+//! 24 ms longer missed. The compositor holds frames that it took, too, one or
+//! two of them for seconds after a launch. A frame with 9 ms less than it
+//! needs before the latch then reaches the screen in time on the Mi TV Stick,
+//! because it still has 25 ms before the refresh that shows it. When recent frames all waited behind more of them than
 //! the queue is meant to hold, the loop gives up one slot and the queue drains
 //! by a frame. That costs one frame's content once, not frame rate: the queue
 //! still holds a frame for the slot the skip leaves empty. Frames that start
@@ -131,6 +130,12 @@ const STABLE_LEVEL_NS: i64 = 5_000_000_000;
 /// their vsync or before it.
 const ROOM_WINDOW: usize = 30;
 
+// The longest that the GPU after the present and the compositor after its latch
+// take without a frame held in between. They took 21 to 25 ms on the Mi TV
+// Stick and a Galaxy Tab S7+ and up to 30 on a Mate 20 X. With one frame held
+// they took 38 to 45 on the Stick and 59 to 60 with two.
+const GPU_AND_COMPOSITOR_NS: i64 = 33_000_000;
+
 /// The margin a frame at one queued keeps to start on its vsync. On a Mate
 /// 20 X, grid kept 20.3-20.9 ms at two frames queued and 3.6-4.4 ms at one
 /// without a missed vsync; the gauntlet at tier 12 kept 4.5-9.2 ms at two.
@@ -189,14 +194,6 @@ pub(crate) struct ShownPresent {
     pub(crate) present_returned_ns: i64,
 }
 
-impl ShownPresent {
-    // Frames that the queue held at least: the last of those behind the shown
-    // one may still be in the making.
-    fn least_depth(&self) -> u32 {
-        u32::try_from(self.queued_behind.saturating_sub(1)).unwrap_or(u32::MAX)
-    }
-}
-
 /// A frame that reached the screen at `shown_ns`, on the monotonic clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DisplayedFrame {
@@ -208,11 +205,27 @@ pub(crate) struct DisplayedFrame {
     pub(crate) margin_ns: i64,
 }
 
-// How many frames the queue held for a shown one that kept `margin_ns`: none
-// when it came late, one when it came in time, and another one for each period
-// that it waited.
-fn queue_depth(margin_ns: i64, vsync_period_ns: i64) -> u32 {
-    margin_ns
+impl DisplayedFrame {
+    // How much later the frame could have been without a refresh lost: its
+    // margin, and a period for each frame that the compositor holds between
+    // its latch and the display. The time from the present to the display less
+    // the margin tells those. The rest of the GPU's work and the compositor
+    // take most of it, up to [`GPU_AND_COMPOSITOR_NS`].
+    fn spare_ns(&self, vsync_period_ns: i64) -> i64 {
+        let passed_ns = self.shown_ns - self.present.present_returned_ns - self.margin_ns;
+        let over_ns = (passed_ns - GPU_AND_COMPOSITOR_NS).max(0);
+        let held = (over_ns + vsync_period_ns - 1)
+            .checked_div(vsync_period_ns)
+            .unwrap_or(0);
+        self.margin_ns + held * vsync_period_ns
+    }
+}
+
+// How many frames the queue held for a shown one with `spare_ns`: none when it
+// came late, one when it came in time, and another one for each period that it
+// waited.
+fn queue_depth(spare_ns: i64, vsync_period_ns: i64) -> u32 {
+    spare_ns
         .checked_div_euclid(vsync_period_ns)
         .map_or(1, |waited| u32::try_from(waited + 1).unwrap_or(0))
 }
@@ -385,10 +398,10 @@ impl FramePacer {
             .stage
             .filter(|_| self.vsyncs_ahead == 0)
             .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns));
-        let waited = queue_depth(frame.margin_ns - head_start_ns, vsync_period_ns);
-        let depth = waited.max(frame.present.least_depth());
+        let spare_ns = frame.spare_ns(vsync_period_ns);
+        let depth = queue_depth(spare_ns - head_start_ns, vsync_period_ns);
         self.record_shown(frame.shown_ns, depth, vsync_period_ns);
-        self.record_margin(frame, waited, vsync_period_ns);
+        self.record_spare(frame.shown_ns, spare_ns, depth, vsync_period_ns);
     }
 
     // How many vsyncs ahead frames start at `now_ns`. Those of a loop that
@@ -485,11 +498,11 @@ impl FramePacer {
     }
 
     // Records whether one frame queued, or a start before the vsync there,
-    // would have shown `frame` in time, which waited in a queue of `depth`. A
-    // queue that has held one since a rest is not at two yet, so its frames
-    // say what one leaves them.
-    fn record_margin(&mut self, frame: &DisplayedFrame, depth: u32, vsync_period_ns: i64) {
-        if self.settling(frame.shown_ns, vsync_period_ns) {
+    // would have shown in time a frame that kept `spare_ns` in a queue of
+    // `depth`. A queue that has held one since a rest is not at two yet, so its
+    // frames say what one leaves them.
+    fn record_spare(&mut self, shown_ns: i64, spare_ns: i64, depth: u32, vsync_period_ns: i64) {
+        if self.settling(shown_ns, vsync_period_ns) {
             return;
         }
         let held_two = self.vsyncs_ahead > 0 || self.depths.iter().any(|depth| *depth > 1);
@@ -501,15 +514,15 @@ impl FramePacer {
                 if self.margins.len() == ROOM_WINDOW {
                     self.margins.remove(0);
                 }
-                self.margins.push(frame.margin_ns);
+                self.margins.push(spare_ns);
             }
             Level::Buffered => {
                 let waited = i64::from(depth.saturating_sub(1)).max(i64::from(held_two));
-                let at_one_ns = frame.margin_ns - waited * vsync_period_ns;
+                let at_one_ns = spare_ns - waited * vsync_period_ns;
                 let early_ns = at_one_ns + Level::Early.head_start_ns(vsync_period_ns);
                 if early_ns < SHALLOW_ROOM_NS {
                     let hold_ns = self.holds_ns[0];
-                    stage.until_ns = stage.until_ns.map(|_| frame.shown_ns + hold_ns);
+                    stage.until_ns = stage.until_ns.map(|_| shown_ns + hold_ns);
                     self.below = Level::Shallow;
                 } else if at_one_ns < SHALLOW_ROOM_NS {
                     self.below = Level::Early;

@@ -954,29 +954,29 @@ fn frames_at_two_queued_go_to_one_once_none_came_late_for_a_hold() {
     }
 }
 
-// The compositor of a Galaxy Tab S7+ holds two frames after some launches: the
-// presents behind a shown frame say so and its margin does not. A frame less
-// from the app is one less there.
+// A compositor that took frames and holds them, as the Mi TV Stick's does after
+// a launch: the margin before its latch says nothing about those.
+fn held_by_the_compositor(shown_ns: i64, margin_ns: i64, held: i64) -> DisplayedFrame {
+    let mut frame = displayed(shown_ns, margin_ns);
+    frame.present.present_returned_ns -= 25_000_000 + held * VSYNC;
+    frame
+}
+
 #[test]
 fn frames_that_the_compositor_holds_count_as_queued() {
-    let mut pacer = buffered();
-    let start = margin_run(&mut pacer, STUFFED, 1, VSYNC * 3 / 2);
-    let mut vsync = start;
-    let mut queued_behind = 4;
-    let mut skipped = Vec::new();
-    while vsync < STUFFED + FIRST_HOLD_NS / 2 {
-        let mut frame = displayed(vsync, VSYNC - 1_000_000);
-        frame.present.queued_behind = queued_behind;
-        pacer.record_displayed(&frame, VSYNC);
-        assert_eq!(level(&mut pacer, vsync), Some(Level::Buffered));
-        if !begin_at(&mut pacer, vsync) {
-            skipped.push((vsync - start) / VSYNC);
-            queued_behind -= 1;
+    for (margin, held, below) in [
+        (-9_000_000, 2, Level::Shallow),
+        (9_000_000, 1, Level::Shallow),
+        (-9_000_000, 1, Level::Buffered),
+    ] {
+        let mut pacer = buffered();
+        for frame in 0..=FIRST_HOLD_NS / VSYNC + 1 {
+            let vsync = STUFFED + frame * VSYNC;
+            pacer.record_displayed(&held_by_the_compositor(vsync, margin, held), VSYNC);
+            level(&mut pacer, vsync);
         }
-        vsync += VSYNC;
+        assert_eq!(pacer.current_level(), Some(below), "{margin} {held}");
     }
-    assert_eq!(skipped, [15], "one of the two leaves the queue");
-    assert_eq!(slot_opens_before(&pacer, vsync), 1, "no frame starts early");
 }
 
 // Frames that wait about two periods behind the shown one are three queued now
