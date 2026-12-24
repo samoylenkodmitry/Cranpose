@@ -350,8 +350,7 @@ pub(crate) struct SubtreeExtent {
 #[derive(Clone, PartialEq)]
 pub(crate) struct PassedDown {
     pub transform: ProjectiveTransform,
-    pub alpha: f32,
-    pub color_filter: Option<ColorFilter>,
+    pub paint: LayerPaint,
     pub clip: Option<Rect>,
     pub snap_anchor: Option<Point>,
     pub translated: bool,

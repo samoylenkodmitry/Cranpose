@@ -20,8 +20,8 @@ mod draw_recording;
 #[cfg(feature = "layer-tree")]
 pub(crate) use draw_recording::draw_command_items;
 use draw_recording::{
-    DrawPass, DrawTarget, GroupPaint, NodeCommands, NodeDraws, OwnDraws, append_draw_nodes,
-    draw_nodes, layer_node_capacity, text_item,
+    DrawPass, DrawTarget, NodeCommands, NodeDraws, OwnDraws, append_draw_nodes, draw_nodes,
+    layer_node_capacity, text_item,
 };
 mod graph_changes;
 use graph_changes::GraphChanges;

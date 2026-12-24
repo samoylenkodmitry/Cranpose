@@ -2,11 +2,11 @@
 //! meshes, as one image.
 
 use cranpose_render_common::{
-    graph::ProjectiveTransform, scene_store::LayerRef, space::layer_bounds,
+    graph::ProjectiveTransform, layer_paint::LayerPaint, scene_store::LayerRef, space::layer_bounds,
 };
 use cranpose_ui_graphics::{ImageBitmap, Rect};
 
-use super::{ContentStyle, RasterTraversalContext, WalkLight, push_layer_items};
+use super::{RasterTraversalContext, WalkLight, push_layer_items};
 use crate::{
     scene::{RasterScene, Subtree},
     surface::{SurfacePlacement, rasterize_surface},
@@ -24,15 +24,12 @@ pub(super) fn push_layer_surface(
     };
     // The surface takes the alpha as it lands, so its items overlap as
     // they would in the layer's own buffer and a mask keeps its alpha.
-    let content_style = ContentStyle {
-        alpha: 1.0,
-        color_filter: context.parent_content_style.color_filter.clone(),
-    };
+    let paint = context.parent_paint.without_alpha();
     let drawn = LayerPixels {
         to_pixels: &placement.to_surface,
         width: placement.width,
         height: placement.height,
-        content_style: &content_style,
+        paint: &paint,
         light: &WalkLight::Surface(context.light, &placement),
         in_space: context.in_space,
     };
@@ -42,7 +39,7 @@ pub(super) fn push_layer_surface(
             placement.rect,
             placement.to_device,
             context.parent_visual_clip,
-            context.parent_content_style.alpha,
+            context.parent_paint.alpha(),
         );
     }
 }
@@ -53,7 +50,7 @@ pub(super) struct LayerPixels<'a> {
     pub to_pixels: &'a ProjectiveTransform,
     pub width: u32,
     pub height: u32,
-    pub content_style: &'a ContentStyle,
+    pub paint: &'a LayerPaint,
     pub light: &'a WalkLight<'a>,
     // Whether the layer lies in a scene's space.
     pub in_space: bool,
@@ -75,7 +72,7 @@ impl LayerPixels<'_> {
             &mut items,
             &RasterTraversalContext {
                 parent_transform: &parent_transform,
-                parent_content_style: self.content_style,
+                parent_paint: self.paint,
                 parent_visual_clip: Some(Rect {
                     x: 0.0,
                     y: 0.0,
