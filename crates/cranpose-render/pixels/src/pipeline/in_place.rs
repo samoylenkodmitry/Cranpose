@@ -430,7 +430,8 @@ impl<'a> Repush<'a> {
             inherited_translated_content_context: passed.is_some_and(|passed| passed.translated),
             diagnostics: self.diagnostics,
             light: self.light,
-            same_as_before: false,
+            // What the parent passed down is what the scene holds of it.
+            same_as_before: true,
             text: self.text,
             surface_root: false,
             // A scene draws its surfaces out of the graph's order, so the

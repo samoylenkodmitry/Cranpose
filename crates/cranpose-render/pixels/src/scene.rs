@@ -20,7 +20,7 @@ use crate::{
     draw::RenderItem,
     frame::Frames,
     pipeline::LightSource,
-    rewrite::Rewrite,
+    rewrite::{Met, Rewrite},
     scene_item::{ItemRef, SceneItem},
     shadow::ShadowDraw,
     shift::Shift,
@@ -358,6 +358,9 @@ pub(crate) struct PassedDown {
     // Whether the container's subtree can move as a frame when only the
     // offset it moves its children by changes.
     pub framed: bool,
+    // Whether the children lie in the space of a scene, which draws those of
+    // them that have a place of their own in it.
+    pub in_space: bool,
 }
 
 // A node of the graph a scene keeps a record of: a layer with its subtree,
@@ -593,6 +596,22 @@ impl RasterScene {
             ..record
         });
         index
+    }
+
+    // Meets `subtree` in the subtree being rewritten, if one is.
+    #[inline]
+    pub(crate) fn meet(&mut self, subtree: Subtree<'_>, same_as_before: bool) -> Option<Met> {
+        let rewrite = self.rewrite.as_deref_mut()?;
+        Some(rewrite.meet(&self.subtrees, subtree.changes(), same_as_before))
+    }
+
+    // Whether `now` is what the rewritten record passed down before, the
+    // entry at `before`.
+    pub(crate) fn passes_down_again(&self, before: Option<usize>, now: &PassedDown) -> bool {
+        before.is_some_and(|entry| {
+            (self.rewrite.as_deref()).is_some_and(|rewrite| rewrite.notes_over(entry))
+                && self.passed_down.get(entry) == Some(now)
+        })
     }
 
     // Notes that a push passed over a node whose clip left nothing of it.

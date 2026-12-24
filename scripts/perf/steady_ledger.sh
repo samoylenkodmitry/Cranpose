@@ -145,7 +145,7 @@ readonly LAYOUTS=(
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
 )
 # The screens of the framebuffer_frame bench that get a row.
-readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills)
+readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills wall)
 # The layout whose start gets a row of its own, a layout node.
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside

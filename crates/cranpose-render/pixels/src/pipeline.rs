@@ -22,6 +22,7 @@ use cranpose_ui_graphics::{
 
 use crate::{
     draw::TextRaster,
+    rewrite::Met,
     scene::{ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
     style::{
         apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color,
@@ -668,17 +669,18 @@ fn populate_draws_from_graph(
         reuse.cursor = index + 1;
         before = Some((record.end, record.passed_down));
     }
+    let mut passed_down_before = before.and_then(|(_, passed_down)| passed_down);
+    match scene.meet(subtree, context.same_as_before) {
+        Some(Met::Kept) => return,
+        Some(Met::Pushes(passed_down)) => passed_down_before = passed_down,
+        None => {}
+    }
     flush_copies(reuse, scene);
     let record = scene.open_subtree(subtree);
     match subtree {
-        Subtree::Layer(layer) => push_layer_items(
-            layer,
-            scene,
-            context,
-            record,
-            before.and_then(|(_, passed_down)| passed_down),
-            reuse,
-        ),
+        Subtree::Layer(layer) => {
+            push_layer_items(layer, scene, context, record, passed_down_before, reuse)
+        }
         Subtree::Inline(inline) => push_inline_items(inline, scene, context),
     }
     flush_copies(reuse, scene);
@@ -778,6 +780,7 @@ fn push_layer_items(
                     snap_anchor: translated_snap_anchor,
                     translated: effective_translated_content_context,
                     framed: frame_root && content_follows_offset(layer),
+                    in_space,
                 },
                 context,
                 passed_down_before,
@@ -965,7 +968,12 @@ fn note_passed_down(
     reuse: &Option<Reuse<'_>>,
 ) -> bool {
     let same = context.same_as_before
-        && before.and_then(|at| reuse.as_ref()?.old.passed_down.get(at)) == Some(&passed_down);
+        && match reuse {
+            Some(reuse) => {
+                before.and_then(|entry| reuse.old.passed_down.get(entry)) == Some(&passed_down)
+            }
+            None => scene.passes_down_again(before, &passed_down),
+        };
     scene.note_passed_down(record, passed_down);
     same
 }

@@ -9,6 +9,8 @@
 
 use std::ops::Range;
 
+use cranpose_render_common::scene_store::RecordChanges;
+
 use crate::{
     damage::{self, ItemReach, PairChange, add_changed_pair, add_changed_runs},
     draw::{ClipBounds, RenderItem},
@@ -68,6 +70,16 @@ fn reach_at(reach: &mut [Option<ClipBounds>], held: UpdatedReach, at: usize) -> 
         Some(slot) if held == UpdatedReach::Held => ItemReach::Replaced(slot),
         _ => ItemReach::Unknown,
     }
+}
+
+// What becomes of a subtree that a rewrite meets beneath its root.
+pub(crate) enum Met {
+    // Nothing changed in the subtree or its place: its old items, records and
+    // entries stay, and the rewrite goes on past them.
+    Kept,
+    // The subtree pushes again, its record having passed down the entry named
+    // when it pushed before.
+    Pushes(Option<usize>),
 }
 
 #[derive(Default)]
@@ -243,6 +255,54 @@ impl Rewrite {
     #[inline(never)]
     pub(crate) fn spill<T: SceneItem>(&mut self, item: T) {
         self.spill.append_item(item);
+    }
+
+    // Whether the subtree notes its next passed-down entry over the old one
+    // at `entry`, which holds what was passed down before.
+    pub(crate) fn notes_over(&self, entry: usize) -> bool {
+        self.spilled_at.is_none() && self.next.passed_down == entry
+    }
+
+    // Meets the record of `changes` where the subtree opens its next one,
+    // with `same_as_before` when its parent passed it down what it did.
+    pub(crate) fn meet(
+        &mut self,
+        records: &[SubtreeItems],
+        changes: RecordChanges,
+        same_as_before: bool,
+    ) -> Met {
+        if self.spilled_at.is_some() || self.next.records >= self.stop.records {
+            return Met::Pushes(None);
+        }
+        let old = &records[self.next.records];
+        if old.changes.record() != changes.record() {
+            return Met::Pushes(None);
+        }
+        if same_as_before
+            && old.changes.same_subtree(changes)
+            && old.changes.same_place(changes)
+            && old.start == self.next.items
+            && self.pass_entries(&records[self.next.records..old.end])
+        {
+            self.next.items = old.stop;
+            self.next.records = old.end;
+            return Met::Kept;
+        }
+        Met::Pushes(old.passed_down)
+    }
+
+    // Goes past the entries that the records `kept` passed down. `false`
+    // when they do not lie where the subtree notes its next one.
+    fn pass_entries(&mut self, kept: &[SubtreeItems]) -> bool {
+        let entry = |record: &SubtreeItems| record.passed_down;
+        let Some(first) = kept.iter().find_map(entry) else {
+            return true;
+        };
+        if first != self.next.passed_down {
+            return false;
+        }
+        self.next.passed_down = kept.iter().rev().find_map(entry).unwrap_or(first) + 1;
+        true
     }
 
     // Puts `record` in place of the old record where the subtree opens its
