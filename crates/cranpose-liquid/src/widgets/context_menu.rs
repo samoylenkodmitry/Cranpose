@@ -27,8 +27,7 @@ use super::{
     LiquidMenu, LiquidMenuGesture, LiquidMenuPlacement, LiquidMenuScope, LiquidMenuSpec,
     alert_dialog::modal_dim,
     menu_placement::MenuArea,
-    press_growth::{PressGrowth, grown_content, remember_press_growth},
-    rememberLiquidMenuGesture,
+    press_growth::{PressGrowth, grown},
 };
 use crate::material::LiquidShape;
 
@@ -151,20 +150,47 @@ enum Opened {
     At(Point),
 }
 
-// The states of one context menu: whether it is open, where it shows, which
-// outlasts the menu by its closing motion, and the pointer that opened it.
-#[derive(Clone)]
+// What a region composes beside its content.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    // Nothing: no press began on it yet.
+    Untouched,
+    // The growth of its content under a press.
+    Pressed,
+    // Its menu, which outlasts `MenuStates::open` by its closing motion.
+    Menu(Opened),
+}
+
+// One context menu, which its region and its popup share.
 struct MenuStates {
     open: MutableState<bool>,
-    shown: MutableState<Option<Opened>>,
+    stage: MutableState<Stage>,
     gesture: LiquidMenuGesture,
-    growth: Rc<PressGrowth>,
+    growth: PressGrowth,
+    // Where the region shows in the window. Only an opening menu reads it, so
+    // a scroll composes no region.
+    region: Rc<Cell<Rect>>,
 }
 
 impl MenuStates {
+    fn new() -> Self {
+        Self {
+            open: mutableStateOf(false),
+            stage: mutableStateOf(Stage::Untouched),
+            gesture: LiquidMenuGesture::new(),
+            growth: PressGrowth::default(),
+            region: Rc::new(Cell::new(Rect::EMPTY)),
+        }
+    }
+
+    // The place of the region, without the growth of its content.
+    fn place(&self) -> Rect {
+        self.growth.ungrown(self.region.get())
+    }
+
     fn open(&self, opened: Opened) {
         self.growth.keep();
-        self.shown.set(Some(opened));
+        self.stage.set(Stage::Menu(opened));
         self.open.set(true);
     }
 
@@ -173,12 +199,20 @@ impl MenuStates {
         self.open.set(false);
     }
 
+    // The stage with the menu closed.
+    fn idle_stage(&self) -> Stage {
+        match self.growth.state() {
+            Some(_) => Stage::Pressed,
+            None => Stage::Untouched,
+        }
+    }
+
     // Follows the press that opened the menu over its rows.
-    fn on_drag(&self, step: DragAfterLongPress, source: MutableState<Rect>) {
+    fn on_drag(&self, step: DragAfterLongPress) {
         match step {
             DragAfterLongPress::Start(at) => {
                 self.gesture.hold(at);
-                self.open(Opened::Lifted(source.get_non_reactive()));
+                self.open(Opened::Lifted(self.place()));
             }
             DragAfterLongPress::Drag(to) => self.gesture.move_to(to),
             DragAfterLongPress::End(at) => self.gesture.release(at),
@@ -196,29 +230,30 @@ fn starts_with_secondary_press(event: &PointerEvent) -> bool {
 }
 
 #[derive(Clone)]
-struct SecondaryPressElement {
-    states: MenuStates,
+struct PressElement {
+    states: Rc<MenuStates>,
 }
 
-impl fmt::Debug for SecondaryPressElement {
+impl fmt::Debug for PressElement {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecondaryPressElement")
+        f.write_str("PressElement")
     }
 }
 
-impl PartialEq for SecondaryPressElement {
+impl PartialEq for PressElement {
     fn eq(&self, other: &Self) -> bool {
-        self.states.open == other.states.open && self.states.shown == other.states.shown
+        Rc::ptr_eq(&self.states, &other.states)
     }
 }
 
-impl Hash for SecondaryPressElement {
+impl Hash for PressElement {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        "secondaryPress".hash(state);
+        "contextMenuPress".hash(state);
     }
 }
 
-fn secondary_press_dispatch(states: MenuStates) -> Rc<dyn Fn(PointerEvent)> {
+// Grows the content under a press, and opens the menu on a secondary one.
+fn press_dispatch(states: Rc<MenuStates>) -> Rc<dyn Fn(PointerEvent)> {
     let held = Cell::new(false);
     Rc::new(move |event: PointerEvent| {
         let at = event.global_position;
@@ -233,29 +268,35 @@ fn secondary_press_dispatch(states: MenuStates) -> Rc<dyn Fn(PointerEvent)> {
                 states.gesture.release(at);
             }
             PointerEventKind::Cancel if held.take() => states.gesture.cancel(),
-            _ => return,
+            _ => {
+                states.growth.watch(&event, states.region.get());
+                if states.stage.get_non_reactive() == Stage::Untouched {
+                    states.stage.set(states.idle_stage());
+                }
+                return;
+            }
         }
         event.consume();
     })
 }
 
-struct SecondaryPressNode {
+struct PressNode {
     dispatch: Rc<dyn Fn(PointerEvent)>,
     node_state: NodeState,
 }
 
-impl ModifierNodeElement for SecondaryPressElement {
-    type Node = SecondaryPressNode;
+impl ModifierNodeElement for PressElement {
+    type Node = PressNode;
 
     fn create(&self) -> Self::Node {
-        SecondaryPressNode {
-            dispatch: secondary_press_dispatch(self.states.clone()),
+        PressNode {
+            dispatch: press_dispatch(Rc::clone(&self.states)),
             node_state: NodeState::new(),
         }
     }
 
     fn update(&self, node: &mut Self::Node) {
-        node.dispatch = secondary_press_dispatch(self.states.clone());
+        node.dispatch = press_dispatch(Rc::clone(&self.states));
     }
 
     fn capabilities(&self) -> NodeCapabilities {
@@ -263,7 +304,7 @@ impl ModifierNodeElement for SecondaryPressElement {
     }
 }
 
-impl ModifierNode for SecondaryPressNode {
+impl ModifierNode for PressNode {
     fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
         context.invalidate(InvalidationKind::PointerInput);
     }
@@ -271,13 +312,13 @@ impl ModifierNode for SecondaryPressNode {
     impl_pointer_input_node!();
 }
 
-impl DelegatableNode for SecondaryPressNode {
+impl DelegatableNode for PressNode {
     fn node_state(&self) -> &NodeState {
         &self.node_state
     }
 }
 
-impl PointerInputNode for SecondaryPressNode {
+impl PointerInputNode for PressNode {
     fn pointer_input_handler(&self) -> Option<Rc<dyn Fn(PointerEvent)>> {
         Some(Rc::clone(&self.dispatch))
     }
@@ -287,11 +328,11 @@ impl PointerInputNode for SecondaryPressNode {
 // on the menu key or Shift+F10 while focus is inside it, as desktop systems
 // and browsers do, on every platform with a mouse or a keyboard. An inner
 // region's menu takes the click first.
-fn secondary_click_and_menu_key(states: MenuStates, source: MutableState<Rect>) -> Modifier {
-    let secondary_press = SecondaryPressElement {
-        states: states.clone(),
+fn press_and_menu_key(states: Rc<MenuStates>) -> Modifier {
+    let press = PressElement {
+        states: Rc::clone(&states),
     };
-    Modifier::with_element(secondary_press).on_key_event(move |event: &KeyEvent| {
+    Modifier::with_element(press).on_key_event(move |event: &KeyEvent| {
         let menu_key = match event.key() {
             Key::Menu => true,
             Key::F10 => event.is_shift_pressed(),
@@ -300,7 +341,7 @@ fn secondary_click_and_menu_key(states: MenuStates, source: MutableState<Rect>) 
         if event.type_() != KeyEventType::KeyDown || !menu_key {
             return false;
         }
-        states.open(Opened::Below(source.get_non_reactive()));
+        states.open(Opened::Below(states.place()));
         true
     })
 }
@@ -313,58 +354,48 @@ fn ContextMenuBody(
     lift: Lift,
     content: MovableContent,
 ) {
-    let gesture = rememberLiquidMenuGesture();
-    let growth = remember_press_growth();
-    let states = remember(|| MenuStates {
-        open: mutableStateOf(false),
-        shown: mutableStateOf(None),
-        gesture: gesture.clone(),
-        growth: Rc::clone(&growth),
-    })
-    .with(Clone::clone);
-    // Read only when the menu opens, so a scroll does not compose the region.
-    let source = rememberMutableStateOf(|| Rect::EMPTY);
-    let preview_size = rememberMutableStateOf(|| Size::ZERO);
-    let desktop_triggers =
-        remember(|| secondary_click_and_menu_key(states.clone(), source)).with(Clone::clone);
-    let shown = states.shown.get();
-    let growth_watch = remember(|| growth.modifier()).with(Clone::clone);
-    let growth = growth.state();
-    // The region round the content keeps its size, so the lift starts from the
-    // place of the content.
-    let grown = grown_content(growth);
-    let (pressed, read) = (states.clone(), states.clone());
-    let wrapper = modifier
-        .report_window_rect_state(source)
-        .drag_after_long_press(LONG_PRESS, move |step| pressed.on_drag(step, source))
+    let states = remember(|| Rc::new(MenuStates::new())).with(Rc::clone);
+    let triggers = remember(|| press_and_menu_key(Rc::clone(&states))).with(Clone::clone);
+    let stage = states.stage.get();
+    let growth = states.growth.state();
+    let (pressed, read) = (Rc::clone(&states), Rc::clone(&states));
+    let region = modifier
+        .report_window_rect(Rc::clone(&states.region))
+        .drag_after_long_press(LONG_PRESS, move |step| pressed.on_drag(step))
         .on_long_click(reader_label, move || {
-            read.open(Opened::Lifted(source.get_non_reactive()));
+            read.open(Opened::Lifted(read.place()));
             true
         })
-        .then(desktop_triggers)
-        .then(growth_watch);
+        .then(triggers);
     // While a lifted menu shows, the place the content leaves keeps its
     // size, and content that a preview stands in for hides.
-    let (wrapper, in_place) = match (&lift, shown) {
-        (Lift::Content(_), Some(Opened::Lifted(held))) => (wrapper.size(held.size()), None),
-        (Lift::Preview(_), Some(Opened::Lifted(_))) => (
-            wrapper.graphics_layer_value(GraphicsLayer {
+    let (region, in_place) = match (&lift, stage) {
+        (Lift::Content(_), Stage::Menu(Opened::Lifted(held))) => (region.size(held.size()), None),
+        (Lift::Preview(_), Stage::Menu(Opened::Lifted(_))) => (
+            region.graphics_layer_value(GraphicsLayer {
                 alpha: 0.0,
                 ..GraphicsLayer::default()
             }),
             Some(content.clone()),
         ),
-        _ => (wrapper, Some(content.clone())),
+        _ => {
+            let region = match growth {
+                Some(growth) => grown(region, growth),
+                None => region,
+            };
+            (region, Some(content.clone()))
+        }
     };
-    Box(wrapper, BoxSpec::default(), move || {
-        if let Some(in_place) = in_place.clone() {
-            Box(grown.clone(), BoxSpec::default(), move || in_place.show());
+    Box(region, BoxSpec::default(), move || {
+        if let Some(in_place) = &in_place {
+            in_place.show();
         }
     });
-    let Some(opened) = shown else {
+    let Stage::Menu(opened) = stage else {
         return;
     };
-    let open = states.open;
+    let preview_size = rememberMutableStateOf(|| Size::ZERO);
+    let (open, gesture) = (states.open, states.gesture.clone());
     let progress = rememberMenuMotion(&states);
     let (anchor, placement) = match opened {
         Opened::Lifted(held) => {
@@ -400,8 +431,8 @@ fn ContextMenuBody(
 // menu leaves the screen once its close, and a lifted preview's return,
 // ended.
 #[composable(no_skip)]
-fn rememberMenuMotion(states: &MenuStates) -> State<f32> {
-    let (open, shown) = (states.open, states.shown);
+fn rememberMenuMotion(states: &Rc<MenuStates>) -> State<f32> {
+    let open = states.open;
     let progress = animate_float_as_state_with_initial(
         0.0,
         if open.get() { 1.0 } else { 0.0 },
@@ -416,9 +447,10 @@ fn rememberMenuMotion(states: &MenuStates) -> State<f32> {
         "context-menu-lift",
     );
     let returned = derivedStateOf(move || !open.get() && progress.get() <= 0.0).get();
+    let states = Rc::clone(states);
     SideEffect(move || {
         if returned {
-            shown.set(None);
+            states.stage.set(states.idle_stage());
         }
     });
     progress
@@ -445,7 +477,7 @@ fn lift_target(lift: &Lift, held: Rect, preview: Size) -> Rect {
 // the opening itself, from 0 to 1.
 #[derive(Clone, Copy)]
 struct LiftMotion {
-    growth: State<f32>,
+    growth: Option<State<f32>>,
     progress: State<f32>,
 }
 
@@ -486,7 +518,8 @@ fn LiftOverlay(
         let preview = Modifier::empty()
             .absolute_offset_with(move || from.lerp(&to, progress.get()))
             .graphics_layer(move || {
-                let grown = (1.0 + growth.get()).lerp(&scale, progress.get());
+                let growth = growth.map_or(0.0, |growth| growth.get());
+                let grown = (1.0 + growth).lerp(&scale, progress.get());
                 GraphicsLayer {
                     scale_x: grown,
                     scale_y: grown,
