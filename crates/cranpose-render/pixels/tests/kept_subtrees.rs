@@ -258,44 +258,19 @@ fn Overlapping(captured: Step) {
     );
 }
 
-// A scrolled column that shows all it draws. A tile joins its last box later,
-// where the clip of the column cuts it away and nothing else changes.
+// A tile that clips: the scene holds no item of it while the clip of the
+// column above it cuts it away.
 #[composable]
-fn JoinedOutsideOfAScroll(captured: Step) {
-    let step = rememberMutableStateOf(|| 0u32);
-    *captured.borrow_mut() = Some(step);
-    let scroll = cranpose_core::remember(|| ScrollState::new(0.0)).with(|state| *state);
-    SCROLL.with(|slot| slot.set(Some(scroll)));
-    Column(
-        Modifier::empty()
-            .width(180.0)
-            .height(70.0)
-            .vertical_scroll(scroll, false),
-        ColumnSpec::default(),
-        move || {
-            StillRow(1);
-            Box(
-                Modifier::empty().width(120.0).height(160.0),
-                BoxSpec::default(),
-                move || {
-                    Tile(0);
-                    if step.value() > 0 {
-                        Box(
-                            Modifier::empty().offset(20.0, 70.0),
-                            BoxSpec::default(),
-                            || Tile(1),
-                        );
-                    }
-                },
-            );
-        },
+fn ClippedTile(index: usize) {
+    Box(
+        Modifier::empty().width(60.0).height(24.0).clip_to_bounds(),
+        BoxSpec::default(),
+        move || Tile(index),
     );
 }
 
-// Rows in a scrolled column whose clip cuts the last ones away. The last one
-// leaves, after which the column pushes again and keeps the other rows.
-#[composable]
-fn ShrinkingScroll(captured: Step) {
+// A column of `content` that scrolls behind a clip.
+fn scrolled(captured: &Step, content: impl Fn(u32) + 'static) {
     let step = rememberMutableStateOf(|| 0u32);
     *captured.borrow_mut() = Some(step);
     let scroll = cranpose_core::remember(|| ScrollState::new(0.0)).with(|state| *state);
@@ -306,15 +281,45 @@ fn ShrinkingScroll(captured: Step) {
             .height(70.0)
             .vertical_scroll(scroll, false),
         ColumnSpec::default(),
-        move || {
-            for _ in 0..5 {
-                StillRow(1);
-            }
-            if step.value() == 0 {
-                StillRow(1);
-            }
-        },
+        move || content(step.value()),
     );
+}
+
+// A column that shows all it draws. A tile joins its last box later, where
+// the clip cuts it away and nothing else changes.
+#[composable]
+fn JoinedOutsideOfAScroll(captured: Step) {
+    scrolled(&captured, |step| {
+        StillRow(1);
+        Box(
+            Modifier::empty().width(120.0).height(160.0),
+            BoxSpec::default(),
+            move || {
+                Tile(0);
+                if step > 0 {
+                    Box(
+                        Modifier::empty().offset(20.0, 70.0),
+                        BoxSpec::default(),
+                        || ClippedTile(1),
+                    );
+                }
+            },
+        );
+    });
+}
+
+// Tiles whose last ones the clip cuts away. The last one leaves, after which
+// the column pushes again and keeps the others.
+#[composable]
+fn ShrinkingScroll(captured: Step) {
+    scrolled(&captured, |step| {
+        for index in [0, 1, 2, 0, 1] {
+            ClippedTile(index);
+        }
+        if step == 0 {
+            ClippedTile(2);
+        }
+    });
 }
 
 fn shell(scale: f32, scene: fn(Step)) -> (AppShell<PixelsRenderer>, Step) {
@@ -403,6 +408,6 @@ fn a_tile_that_joined_outside_of_the_clip_shows_once_it_scrolls_into_view() {
 }
 
 #[test]
-fn rows_outside_of_the_clip_show_once_they_scroll_into_view_after_the_last_row_left() {
+fn tiles_outside_of_the_clip_show_once_they_scroll_into_view_after_the_last_one_left() {
     kept_frames_match_while_scrolling(ShrinkingScroll, |step| step == 1);
 }
