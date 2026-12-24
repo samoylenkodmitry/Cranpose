@@ -152,9 +152,10 @@ fn process_gpu_owner_shares_one_device_recreates_on_loss_and_compiles_once() {
 /// Opens the owner's device on a thread of its own, as an app does before its
 /// window comes, and returns once the opening began.
 fn open_ahead(
-    owner: &'static ProcessGpuOwner<u8>,
+    owner: &Arc<ProcessGpuOwner<u8>>,
     open: impl FnOnce() -> Option<GpuContext> + Send + 'static,
 ) -> std::thread::JoinHandle<Option<GpuContext>> {
+    let owner = Arc::clone(owner);
     let (began, begins) = std::sync::mpsc::channel();
     let opening = std::thread::spawn(move || {
         owner
@@ -170,14 +171,14 @@ fn open_ahead(
 
 #[test]
 fn a_window_takes_the_device_that_opens_ahead_of_it() {
-    static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
+    let owner = Arc::new(ProcessGpuOwner::new());
     let Some(gpu) = open_context() else {
         return;
     };
     let ahead = Arc::clone(&gpu.device);
-    let opening = open_ahead(&OWNER, move || Some(gpu));
+    let opening = open_ahead(&owner, move || Some(gpu));
 
-    let window = OWNER
+    let window = owner
         .acquire(1, || -> Result<GpuContext, ()> {
             panic!("a window that comes during the opening waits for its device");
         })
@@ -191,16 +192,16 @@ fn a_window_takes_the_device_that_opens_ahead_of_it() {
 
 #[test]
 fn a_device_that_no_window_took_serves_the_next_activity() {
-    static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
+    let owner = Arc::new(ProcessGpuOwner::new());
     // The activity finishes before its window comes: nobody waits.
-    let Some(ahead) = open_ahead(&OWNER, open_context)
+    let Some(ahead) = open_ahead(&owner, open_context)
         .join()
         .expect("the opening ends")
     else {
         return;
     };
 
-    let next = OWNER
+    let next = owner
         .acquire(1, || -> Result<GpuContext, ()> {
             panic!("the next activity of the process opens no second device");
         })
@@ -213,17 +214,18 @@ fn a_device_that_no_window_took_serves_the_next_activity() {
 
 #[test]
 fn a_window_opens_the_device_that_an_opening_ahead_could_not() {
-    static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
+    let owner = Arc::new(ProcessGpuOwner::new());
     let Some(gpu) = open_context() else {
         return;
     };
     let own = Arc::clone(&gpu.device);
     let (fail, fails) = std::sync::mpsc::channel::<()>();
-    let opening = open_ahead(&OWNER, move || {
+    let opening = open_ahead(&owner, move || {
         fails.recv().expect("the window comes");
         None
     });
-    let window = std::thread::spawn(move || OWNER.acquire(1, || Ok::<_, ()>(gpu)));
+    let windows = Arc::clone(&owner);
+    let window = std::thread::spawn(move || windows.acquire(1, || Ok::<_, ()>(gpu)));
     fail.send(()).expect("the opening waits to fail");
 
     let window = window
@@ -242,8 +244,8 @@ fn a_window_opens_the_device_that_an_opening_ahead_could_not() {
 
 #[test]
 fn a_window_gets_another_device_in_place_of_a_valid_one_that_does_not_fit_it() {
-    static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
-    let Some(ahead) = open_ahead(&OWNER, open_context)
+    let owner = Arc::new(ProcessGpuOwner::new());
+    let Some(ahead) = open_ahead(&owner, open_context)
         .join()
         .expect("the opening ends")
     else {
@@ -251,8 +253,8 @@ fn a_window_gets_another_device_in_place_of_a_valid_one_that_does_not_fit_it() {
     };
 
     // As on Android: the adapter of the open device has no format for the window.
-    OWNER.invalidate(&ahead.device);
-    let window = OWNER
+    owner.invalidate(&ahead.device);
+    let window = owner
         .acquire(1, || open_context().ok_or(()))
         .expect("a device for the window");
     assert!(ahead.device.is_valid(), "the first device is not lost");
@@ -261,7 +263,7 @@ fn a_window_gets_another_device_in_place_of_a_valid_one_that_does_not_fit_it() {
         "what was set up on the first device is set up again"
     );
 
-    let keyboard = OWNER
+    let keyboard = owner
         .acquire(1, || -> Result<GpuContext, ()> {
             panic!("the keyboard takes the device of the window");
         })
