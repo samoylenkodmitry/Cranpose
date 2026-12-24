@@ -8,36 +8,36 @@ use super::{
 };
 use crate::modifier::{Point, Rect};
 
-/// Where a node lies: its bounds as laid out, and what maps that layout to the
-/// window through the graphics layers round the node.
+// Where a node lies: its bounds as laid out, and what maps that layout to the
+// window through the graphics layers round the node.
 #[derive(Clone, Copy, Debug)]
-pub struct PlacedBounds {
-    /// The bounds in the coordinates of the layout, before any layer.
-    pub bounds: Rect,
-    /// Maps those coordinates to the window.
-    pub to_window: ProjectiveTransform,
+pub(crate) struct PlacedBounds {
+    // The bounds in the coordinates of the layout, before any layer.
+    pub(crate) bounds: Rect,
+    // Maps those coordinates to the window.
+    pub(crate) to_window: ProjectiveTransform,
 }
 
-/// A scroll container round a node.
-pub struct ScrollContainer {
-    /// The node of the container.
-    pub node: NodeId,
-    /// Tells the scrolled content from that of every other container.
-    pub content: usize,
-    /// Whether the content comes to rest on whole items, as a pager does.
-    pub rests_on_items: bool,
-    /// Where the container lies.
-    pub place: PlacedBounds,
-    /// The semantics of the container, which hold its ranges and its action.
-    pub semantics: SemanticsConfiguration,
+// A scroll container round a node.
+pub(crate) struct ScrollContainer {
+    // The node of the container.
+    pub(crate) node: NodeId,
+    // Tells the scrolled content from that of every other container.
+    pub(crate) content: usize,
+    // Whether the content comes to rest on whole items, as a pager does.
+    pub(crate) rests_on_items: bool,
+    // Where the container lies.
+    pub(crate) place: PlacedBounds,
+    // The semantics of the container, which hold its ranges and its action.
+    pub(crate) semantics: SemanticsConfiguration,
 }
 
-/// A node and the scroll containers round it.
-pub struct ScrollPath {
-    /// Where the node lies.
-    pub target: PlacedBounds,
-    /// The containers, the innermost first.
-    pub containers: Vec<ScrollContainer>,
+// A node and the scroll containers round it.
+pub(crate) struct ScrollPath {
+    // Where the node lies.
+    pub(crate) target: PlacedBounds,
+    // The containers, the innermost first.
+    pub(crate) containers: Vec<ScrollContainer>,
 }
 
 /// Proves that revealing `target` cannot scroll any ancestor in `root`'s surface.
@@ -102,12 +102,12 @@ fn placing_parent(
     }
 }
 
-/// The scroll containers between `target` and `root`, the root of its window,
-/// with the place of each in the last layout.
-///
-/// Answers `None` for a node that this window does not show, and for one on a
-/// mesh surface, which shows where the camera of its scene shows it.
-pub fn scroll_path_from_applier(
+// The scroll containers between `target` and `root`, the root of its window,
+// with the place of each in the last layout.
+//
+// Answers `None` for a node that this window does not show, and for one on a
+// mesh surface, which shows where the camera of its scene shows it.
+pub(crate) fn scroll_path_from_applier(
     applier: &ApplierHandle<MemoryApplier>,
     root: NodeId,
     target: NodeId,

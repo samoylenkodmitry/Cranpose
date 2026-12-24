@@ -69,6 +69,7 @@ use web_time::Instant;
 
 #[cfg(test)]
 use self::core::{HorizontalAlignment, VerticalAlignment};
+pub(crate) use self::reveal::{ScrollContainer, ScrollPath, scroll_path_from_applier};
 use self::{
     coordinator_chain::CoordinatorFrame,
     measure_telemetry::{
@@ -81,10 +82,7 @@ pub use self::{
     layout_node_data::{LayoutNodeData, LayoutNodeKind},
     layout_tree_build::build_layout_tree_from_applier,
     node_semantics::node_semantics_from_applier,
-    reveal::{
-        PlacedBounds, ScrollContainer, ScrollPath, can_skip_scroll_reveal_from_applier,
-        scroll_path_from_applier,
-    },
+    reveal::can_skip_scroll_reveal_from_applier,
     semantics_details::SemanticsDetails,
     semantics_update::{build_semantics_tree_from_applier, update_semantics_tree_from_applier},
 };
