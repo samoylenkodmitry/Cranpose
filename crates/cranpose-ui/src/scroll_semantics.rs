@@ -40,8 +40,8 @@ pub(crate) fn lazy_scroll_semantics(
             .with_bring_into_view_spec(spec);
         let count = state.total_items_count_non_reactive();
         config.collection = Some(cranpose_foundation::CollectionInfo {
-            rows: if axis.is_vertical() { count } else { 1 },
-            columns: if axis.is_vertical() { 1 } else { count },
+            rows: Some(if axis.is_vertical() { count } else { 1 }),
+            columns: Some(if axis.is_vertical() { 1 } else { count }),
         });
         config
             .role
@@ -60,9 +60,12 @@ pub(crate) fn lazy_scroll_semantics(
                 }
             },
         ));
-        config.scroll_to_index = Some(cranpose_foundation::SemanticsScrollToIndex::new(
-            move |index| jump_to_row(&state, index),
-        ));
+        config.scroll_to_index = Some(
+            cranpose_foundation::SemanticsScrollToIndex::new(move |index| {
+                jump_to_row(&state, index)
+            })
+            .with_count(count),
+        );
     }
 }
 

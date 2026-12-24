@@ -106,6 +106,11 @@ struct Fill {
 }
 
 impl StaggeredLanes {
+    /// How many lanes the latest measure pass filled, or 0 before the first.
+    pub fn count(&self) -> usize {
+        self.lanes
+    }
+
     /// Starts over when the lanes or the spacing between items change, and
     /// forgets the items past `items_count`.
     fn prepare(&mut self, lanes: usize, spacing: f32, items_count: usize) {
