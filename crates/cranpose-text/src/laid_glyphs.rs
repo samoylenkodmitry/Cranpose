@@ -168,13 +168,11 @@ impl PackedGlyph {
         self.compact.id()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub(crate) fn advance_units(self) -> i32 {
         self.compact.advance_units()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub(crate) fn cluster(self) -> u32 {
         self.cluster
