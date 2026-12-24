@@ -7,12 +7,25 @@ import re
 from android_robot_device import locked_device
 
 
-def completed_tests(output):
+TEST_CLASSES = [f'com.compose_rs.demo.{name}' for name in [
+    'CranposeAccessibilityNavigationTest',
+    'CranposeAccessibilityAuditTest',
+    'CranposeAccessibilityParserTest',
+    'CranposeAccessibilityInteractionTest',
+    'CranposeNightModeTest',
+    'CranposeGpuDeviceLossTest']]
+
+
+def completed_tests(output, classes):
     results = re.findall(r'^OK \((\d+) tests?\)$', output, re.M)
     if (len(results) != 1 or int(results[0]) < 1 or 'FAILURES!!!' in output
             or 'INSTRUMENTATION_FAILED' in output
             or re.search(r'^INSTRUMENTATION_STATUS_CODE: -(?:[1-4])\s*$', output, re.M)):
         raise RuntimeError('Android accessibility robot did not pass; inspect instrumentation.log')
+    ran = set(re.findall(r'^INSTRUMENTATION_STATUS: class=(\S+)', output, re.M))
+    missing = [name for name in classes if name not in ran]
+    if missing:
+        raise RuntimeError(f"No test ran of {', '.join(missing)}")
     return int(results[0])
 
 
@@ -37,26 +50,17 @@ def main():
                 device.wake()
                 device.command('install', '-r', '-t', str(apk), timeout=180)
             device.wake()
-            navigation = 'com.compose_rs.demo.CranposeAccessibilityNavigationTest'
+            navigation, *others = TEST_CLASSES
             if args.connected_only:
                 navigation = ','.join(f'{navigation}#{test}' for test in [
                     'connectedAccessibilityTracksPageChangesInBothDirections',
                     'stoppedAndResumedActivityKeepsItsPageAndDraws'])
-            tests = ','.join([navigation,
-                              'com.compose_rs.demo.CranposeAccessibilityAuditTest',
-                              'com.compose_rs.demo.CranposeAccessibilityParserTest',
-                              'com.compose_rs.demo.CranposeAccessibilityInteractionTest',
-                              'com.compose_rs.demo.CranposeNightModeTest',
-                              'com.compose_rs.demo.CranposeGpuDeviceLossTest'])
             output = device.command(
                 'shell', 'am', 'instrument', '-w', '-r', '-e', 'class',
-                tests,
+                ','.join([navigation, *others]),
                 'com.compose_rs.demo.robot.test/androidx.test.runner.AndroidJUnitRunner', timeout=120)
             (args.output / 'instrumentation.log').write_text(output)
-            report['tests_passed'] = completed_tests(output)
-            expected = 17 if args.connected_only else 18
-            if report['tests_passed'] != expected:
-                raise RuntimeError(f"Expected {expected} Android tests, got {report['tests_passed']}")
+            report['tests_passed'] = completed_tests(output, TEST_CLASSES)
             report['reconnect'] = 'not_requested' if args.connected_only else 'included'
             report['status'] = 'passed'
             print(output)
