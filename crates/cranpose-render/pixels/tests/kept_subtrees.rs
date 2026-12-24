@@ -28,6 +28,11 @@ use kept_frames::KeptFrames;
 const WIDTH: u32 = 220;
 const HEIGHT: u32 = 200;
 const STEPS: u32 = 16;
+const TILE_COLORS: [Color; 3] = [
+    Color::from_rgb_u8(40, 97, 238),
+    Color::from_rgb_u8(90, 97, 238),
+    Color::from_rgb_u8(140, 97, 238),
+];
 
 type Step = Rc<RefCell<Option<MutableState<u32>>>>;
 
@@ -42,7 +47,7 @@ fn Tile(index: usize) {
         Modifier::empty()
             .width(44.0)
             .height(28.0)
-            .background(Color::from_rgb_u8(40 + 50 * index as u8, 97, 238))
+            .background(TILE_COLORS[index])
             .rounded_corners(6.0),
         BoxSpec::default(),
         move || {
@@ -93,7 +98,7 @@ fn ChangingTile(step: MutableState<u32>) {
     Box(
         Modifier::empty()
             .width(20.0 + (n % 4) as f32 * 9.0)
-            .height(12.0)
+            .height(12.0 + (n % 2) as f32 * 7.0)
             .background(Color::from_rgb_u8(76, 201, (n * 40 % 255) as u8)),
         BoxSpec::default(),
         || {},
@@ -123,24 +128,34 @@ fn Tiles(captured: Step) {
     );
 }
 
-fn inherited(captured: &Step, at: impl Fn(u32) -> Modifier + 'static) {
+// Still tiles under a layer that `above` makes of the step. The tiles never
+// compose again, so what changes for them comes from the layer alone.
+fn inherited(captured: &Step, above: impl Fn(MutableState<u32>) -> Modifier + 'static) {
     let step = rememberMutableStateOf(|| 0u32);
     *captured.borrow_mut() = Some(step);
     Column(
-        Modifier::empty().padding(6.0).then(at(step.value())),
+        Modifier::empty().padding(6.0).then(above(step)),
         ColumnSpec::default(),
         move || {
             Clock(step);
-            Column(Modifier::empty(), ColumnSpec::default(), move || {
-                StillRow(3);
-            });
+            StillRow(3);
         },
     );
 }
 
+fn under_a_layer(captured: &Step, layer: impl Fn(u32) -> GraphicsLayer + Copy + 'static) {
+    inherited(captured, move |step| {
+        Modifier::empty()
+            .width(100.0)
+            .height(90.0)
+            .graphics_layer(move || layer(step.value()))
+    });
+}
+
 #[composable]
 fn UnderAClip(captured: Step) {
-    inherited(&captured, |n| {
+    inherited(&captured, |step| {
+        let n = step.value();
         Modifier::empty()
             .width(150.0 - (n % 4) as f32 * 23.0)
             .height(130.0 - (n % 3) as f32 * 31.0)
@@ -150,47 +165,36 @@ fn UnderAClip(captured: Step) {
 
 #[composable]
 fn UnderAClippingLayer(captured: Step) {
-    inherited(&captured, |n| {
-        Modifier::empty()
-            .width(100.0)
-            .height(90.0)
-            .graphics_layer(move || GraphicsLayer {
-                clip: n % 2 == 1,
-                ..GraphicsLayer::default()
-            })
+    under_a_layer(&captured, |n| GraphicsLayer {
+        clip: n % 2 == 1,
+        ..GraphicsLayer::default()
     });
 }
 
 #[composable]
 fn UnderATranslation(captured: Step) {
-    inherited(&captured, |n| {
-        Modifier::empty().graphics_layer(move || GraphicsLayer {
-            translation_x: (n % 5) as f32 * 4.75,
-            translation_y: (n % 3) as f32 * 2.0,
-            ..GraphicsLayer::default()
-        })
+    under_a_layer(&captured, |n| GraphicsLayer {
+        translation_x: (n % 5) as f32 * 4.75,
+        translation_y: (n % 3) as f32 * 2.0,
+        ..GraphicsLayer::default()
     });
 }
 
 #[composable]
 fn UnderAnAlpha(captured: Step) {
-    inherited(&captured, |n| {
-        Modifier::empty().graphics_layer(move || GraphicsLayer {
-            alpha: 1.0 - (n % 4) as f32 * 0.25,
-            compositing_strategy: CompositingStrategy::ModulateAlpha,
-            ..GraphicsLayer::default()
-        })
+    under_a_layer(&captured, |n| GraphicsLayer {
+        alpha: 1.0 - (n % 4) as f32 * 0.25,
+        compositing_strategy: CompositingStrategy::ModulateAlpha,
+        ..GraphicsLayer::default()
     });
 }
 
 #[composable]
 fn UnderAColorFilter(captured: Step) {
-    inherited(&captured, |n| {
-        Modifier::empty().graphics_layer(move || GraphicsLayer {
-            color_filter: (n % 3 > 0)
-                .then(|| ColorFilter::tint(Color::from_rgb_u8((n * 60 % 255) as u8, 160, 40))),
-            ..GraphicsLayer::default()
-        })
+    under_a_layer(&captured, |n| GraphicsLayer {
+        color_filter: (n % 3 > 0)
+            .then(|| ColorFilter::tint(Color::from_rgb_u8((n * 60 % 255) as u8, 160, 40))),
+        ..GraphicsLayer::default()
     });
 }
 
@@ -198,18 +202,16 @@ fn UnderAColorFilter(captured: Step) {
 // lets it go again.
 #[composable]
 fn UnderAChangingLayer(captured: Step) {
-    inherited(&captured, |n| {
-        Modifier::empty().graphics_layer(move || GraphicsLayer {
-            scale_x: if n % 4 == 1 { 0.8 } else { 1.0 },
-            scale_y: if n % 4 == 1 { 1.1 } else { 1.0 },
-            rotation_z: if n % 4 == 2 { 9.0 } else { 0.0 },
-            compositing_strategy: if n % 4 == 3 {
-                CompositingStrategy::Offscreen
-            } else {
-                CompositingStrategy::Auto
-            },
-            ..GraphicsLayer::default()
-        })
+    under_a_layer(&captured, |n| GraphicsLayer {
+        scale_x: if n % 4 == 1 { 0.8 } else { 1.0 },
+        scale_y: if n % 4 == 1 { 1.1 } else { 1.0 },
+        rotation_z: if n % 4 == 2 { 9.0 } else { 0.0 },
+        compositing_strategy: if n % 4 == 3 {
+            CompositingStrategy::Offscreen
+        } else {
+            CompositingStrategy::Auto
+        },
+        ..GraphicsLayer::default()
     });
 }
 
@@ -227,7 +229,8 @@ fn Patch(step: MutableState<u32>, x: f32, salt: u32) {
     );
 }
 
-// A still tile over a patch that changes and under another one.
+// Still tiles over a patch that changes and under another one. A mark beneath
+// them comes and goes, which moves no tile.
 #[composable]
 fn Overlapping(captured: Step) {
     let step = rememberMutableStateOf(|| 0u32);
@@ -238,6 +241,17 @@ fn Overlapping(captured: Step) {
         move || {
             Clock(step);
             Patch(step, 10.0, 0);
+            if step.value() % 4 == 1 {
+                Box(
+                    Modifier::empty()
+                        .offset(30.0, 20.0)
+                        .width(70.0)
+                        .height(26.0)
+                        .background(Color(0.1, 0.6, 0.3, 1.0)),
+                    BoxSpec::default(),
+                    || {},
+                );
+            }
             StillRow(2);
             Patch(step, 60.0, 3);
         },
@@ -265,7 +279,7 @@ fn JoinedOutsideOfAScroll(captured: Step) {
                 BoxSpec::default(),
                 move || {
                     Tile(0);
-                    if step.value() >= 2 {
+                    if step.value() > 0 {
                         Box(
                             Modifier::empty().offset(20.0, 70.0),
                             BoxSpec::default(),
@@ -382,7 +396,7 @@ fn kept_frames_match_while_scrolling(scene: fn(Step), changes: impl Fn(u32) -> b
 
 #[test]
 fn a_tile_that_joined_outside_of_the_clip_shows_once_it_scrolls_into_view() {
-    kept_frames_match_while_scrolling(JoinedOutsideOfAScroll, |step| step == 2);
+    kept_frames_match_while_scrolling(JoinedOutsideOfAScroll, |step| step == 1);
 }
 
 #[test]
