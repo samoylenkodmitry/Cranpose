@@ -95,9 +95,9 @@ impl Key {
 #[repr(u8)]
 enum MinForm {
     UpToSize,
+    AtKey,
     UpToValue,
     AtSize,
-    AtKey,
     AtValue,
 }
 
@@ -124,6 +124,8 @@ const MAX_FORM_SHIFT: u32 = 3;
 impl AxisForm {
     // Any constraints that keep the measured size within them.
     const SIZED: Self = Self::of(MinForm::UpToSize, MaxForm::FromSize);
+    // The same maximums under the minimum of the key alone.
+    const SIZED_AT_KEY: Self = Self::of(MinForm::AtKey, MaxForm::FromSize);
 
     const fn of(min: MinForm, max: MaxForm) -> Self {
         Self(min as u8 | (max as u8) << MAX_FORM_SHIFT)
@@ -133,9 +135,9 @@ impl AxisForm {
     fn min(self) -> MinForm {
         match self.0 & ((1 << MAX_FORM_SHIFT) - 1) {
             0 => MinForm::UpToSize,
-            1 => MinForm::UpToValue,
-            2 => MinForm::AtSize,
-            3 => MinForm::AtKey,
+            1 => MinForm::AtKey,
+            2 => MinForm::UpToValue,
+            3 => MinForm::AtSize,
             _ => MinForm::AtValue,
         }
     }
@@ -151,23 +153,68 @@ impl AxisForm {
             _ => MaxForm::AtValue,
         }
     }
+
+    // Whether both forms are `SIZED` or `SIZED_AT_KEY`, as nearly all are.
+    #[inline]
+    fn are_sized(width: Self, height: Self) -> bool {
+        (width.0 | height.0) & !Self::SIZED_AT_KEY.0 == 0
+    }
+
+    // The form of `hold` when it is one of the two sized ones.
+    #[inline]
+    fn sized(hold: AxisHold, key: AxisBounds, size: f32) -> Option<Self> {
+        if hold.max != BoundRange::from(size) {
+            None
+        } else if hold.min == BoundRange::up_to(size) {
+            Some(Self::SIZED)
+        } else if hold.min == BoundRange::exactly(key.min) {
+            Some(Self::SIZED_AT_KEY)
+        } else {
+            None
+        }
+    }
+
+    // The hold of a sized form.
+    #[inline]
+    fn sized_hold(self, key: AxisBounds, size: f32) -> AxisHold {
+        AxisHold {
+            min: if self == Self::SIZED {
+                BoundRange::up_to(size)
+            } else {
+                BoundRange::exactly(key.min)
+            },
+            max: BoundRange::from(size),
+        }
+    }
+
+    // Whether the hold of a sized form contains the constraints of an axis.
+    #[inline]
+    fn sized_contains(self, query: AxisBounds, key: AxisBounds, size: f32) -> bool {
+        query.max >= size
+            && if self == Self::SIZED {
+                query.min <= size
+            } else {
+                query.min == key.min
+            }
+    }
 }
 
 const VALUES: usize = 3;
 
 // The values that the forms of a hold name, in the order in which they name
-// them.
-#[derive(Clone, Copy, Default)]
+// them, in front of the baselines.
+#[derive(Clone, Copy)]
 struct Values {
     values: [f32; VALUES],
     len: usize,
+    room: usize,
 }
 
 impl Values {
     // `None` when no room is left.
     #[inline]
     fn push(&mut self, value: f32) -> Option<()> {
-        *self.values.get_mut(self.len)? = value;
+        *self.values[..self.room].get_mut(self.len)? = value;
         self.len += 1;
         Some(())
     }
@@ -179,7 +226,6 @@ impl Values {
         value
     }
 
-    #[inline]
     fn push_axis(&mut self, hold: AxisHold, key: AxisBounds, size: f32) -> Option<AxisForm> {
         let BoundRange { low, high } = hold.min;
         let min = if low == f32::NEG_INFINITY {
@@ -224,7 +270,6 @@ impl Values {
         Some(AxisForm::of(min, max))
     }
 
-    #[inline]
     fn next_axis(&mut self, form: AxisForm, key: AxisBounds, size: f32) -> AxisHold {
         let min = match form.min() {
             MinForm::UpToSize => BoundRange::up_to(size),
@@ -267,6 +312,8 @@ impl Contents {
     // offset and the baselines.
     pub(super) const COLD_SEEN: Self = Self(1 << 5);
     pub(super) const COLD_ASKED: Self = Self(Self::COLD_KEY.0 | Self::COLD_HOLD.0);
+    pub(super) const COLD: Self = Self(Self::COLD_ASKED.0 | Self::COLD_SEEN.0);
+    pub(super) const ANY_HOLD: Self = Self(Self::HOLD.0 | Self::COLD_HOLD.0);
 
     #[inline]
     pub(super) fn has(self, any: Self) -> bool {
@@ -387,23 +434,43 @@ impl MeasurementWords {
     // Whether the words have a form for `hold` beside the baselines.
     #[inline]
     fn hold_for(&mut self, key: Key, hold: &ConstraintsHold, size: Size) -> bool {
-        let mut values = Values::default();
+        let width = AxisForm::sized(hold.width, key.width(), size.width);
+        let height = AxisForm::sized(hold.height, key.height(), size.height);
+        let (Some(width), Some(height)) = (width, height) else {
+            return self.hold_with_values(key, hold, size);
+        };
+        self.set_hold(width, height);
+        true
+    }
+
+    #[inline]
+    fn set_hold(&mut self, width: AxisForm, height: AxisForm) {
+        self.width = width;
+        self.height = height;
+        self.contents.insert(Contents::HOLD);
+    }
+
+    #[inline(never)]
+    fn hold_with_values(&mut self, key: Key, hold: &ConstraintsHold, size: Size) -> bool {
+        let mut values = self.values();
         let Some(width) = values.push_axis(hold.width, key.width(), size.width) else {
             return false;
         };
         let Some(height) = values.push_axis(hold.height, key.height(), size.height) else {
             return false;
         };
-        if values.len > 0 {
-            if values.len + self.baselines() > VALUES {
-                return false;
-            }
-            self.values[..values.len].copy_from_slice(&values.values[..values.len]);
-        }
-        self.width = width;
-        self.height = height;
-        self.contents.insert(Contents::HOLD);
+        self.values = values.values;
+        self.set_hold(width, height);
         true
+    }
+
+    #[inline]
+    fn values(self) -> Values {
+        Values {
+            values: self.values,
+            len: 0,
+            room: VALUES - self.baselines(),
+        }
     }
 
     #[inline]
@@ -454,7 +521,7 @@ impl MeasurementWords {
 
     // The measurement for its key alone.
     pub(super) fn without_hold(mut self) -> Self {
-        self.contents.0 &= !(Contents::HOLD.0 | Contents::COLD_HOLD.0);
+        self.contents.0 &= !Contents::ANY_HOLD.0;
         self
     }
 
@@ -463,15 +530,24 @@ impl MeasurementWords {
         if !self.contents.has(Contents::HOLD) {
             return None;
         }
-        let mut values = Values {
-            values: self.values,
-            len: 0,
-        };
+        if !AxisForm::are_sized(self.width, self.height) {
+            return Some(self.hold_of_values(size));
+        }
         let key = self.key();
         Some(ConstraintsHold {
+            width: self.width.sized_hold(key.width(), size.width),
+            height: self.height.sized_hold(key.height(), size.height),
+        })
+    }
+
+    #[inline(never)]
+    fn hold_of_values(self, size: Size) -> ConstraintsHold {
+        let mut values = self.values();
+        let key = self.key();
+        ConstraintsHold {
             width: values.next_axis(self.width, key.width(), size.width),
             height: values.next_axis(self.height, key.height(), size.height),
-        })
+        }
     }
 
     // Whether the measurement of `size` holds for `query`.
@@ -480,16 +556,21 @@ impl MeasurementWords {
         if !self.contents.has(Contents::HOLD) {
             return false;
         }
-        let mut values = Values {
-            values: self.values,
-            len: 0,
-        };
+        if !AxisForm::are_sized(self.width, self.height) {
+            return self.hold_of_values(size).contains(query);
+        }
         let key = self.key();
-        values
-            .next_axis(self.width, key.width(), size.width)
-            .contains(query.min_width, query.max_width)
-            && values
-                .next_axis(self.height, key.height(), size.height)
-                .contains(query.min_height, query.max_height)
+        let width = AxisBounds {
+            min: query.min_width,
+            max: query.max_width,
+        };
+        let height = AxisBounds {
+            min: query.min_height,
+            max: query.max_height,
+        };
+        self.width.sized_contains(width, key.width(), size.width)
+            && self
+                .height
+                .sized_contains(height, key.height(), size.height)
     }
 }

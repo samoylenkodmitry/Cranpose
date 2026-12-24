@@ -142,7 +142,7 @@ impl LayoutParts {
     }
 
     pub(crate) fn forget_held_constraints(&self) -> bool {
-        self.cache.forget_held_constraints(self.layout_state.size())
+        self.cache.forget_held_constraints()
     }
 
     #[inline]
