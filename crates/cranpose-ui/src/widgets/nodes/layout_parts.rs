@@ -120,13 +120,20 @@ impl LayoutParts {
     #[inline]
     pub(crate) fn cached_measurement(&self, constraints: Constraints) -> Option<MeasuredNode> {
         self.cache
-            .get_measurement(constraints, self.layout_state.size())
+            .measurement_for(constraints, self.layout_state.size())
     }
 
+    // Whether the cache holds a measurement for `constraints`, which it is
+    // for from here on.
     #[inline]
-    pub(crate) fn reuse_measurement(&self, constraints: Constraints) -> Option<MeasuredNode> {
-        self.cache
-            .reuse_measurement(constraints, self.layout_state.size())
+    pub(crate) fn reuse_measurement(&self, constraints: Constraints) -> bool {
+        self.cache.reuse_for(constraints, self.layout_state.size())
+    }
+
+    // The size of the last measurement as the parent sees it.
+    #[inline]
+    pub(crate) fn seen_size(&self) -> Size {
+        self.cache.seen_size(self.layout_state.size())
     }
 
     #[inline]

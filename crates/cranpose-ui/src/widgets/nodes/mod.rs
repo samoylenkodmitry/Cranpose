@@ -1,6 +1,4 @@
-mod cached_measurement;
-mod compact_hold;
-mod compact_measured;
+mod cold_measurement;
 mod intrinsic_kind;
 mod layout_cells;
 mod layout_dirt;
@@ -9,6 +7,7 @@ pub(crate) mod layout_node;
 mod layout_node_registry;
 mod layout_parts;
 mod layout_state;
+mod measurement_words;
 mod node_cache;
 mod node_children;
 pub(crate) mod node_pool_limit;
