@@ -409,16 +409,17 @@ impl FramePacer {
     /// nanoseconds on the clock frames start on, how many frames the queue held
     /// for it, and the display's refresh period.
     fn record_shown(&mut self, shown_ns: i64, depth: u32, vsync_period_ns: i64) {
+        let gap = self.last_shown_ns.map(|previous| shown_ns - previous);
+        self.last_shown_ns = Some(shown_ns);
+        if gap.is_some_and(|gap| gap > vsync_period_ns * SHOWN_FRESH_VSYNCS) {
+            self.vsyncs_ahead = 0;
+            self.depths.clear();
+        }
         if !self.settling(shown_ns, vsync_period_ns) {
             if self.depths.len() == FULL_HISTORY {
                 self.depths.remove(0);
             }
             self.depths.push(depth);
-        }
-        let gap = self.last_shown_ns.map(|previous| shown_ns - previous);
-        self.last_shown_ns = Some(shown_ns);
-        if gap.is_some_and(|gap| gap > vsync_period_ns * SHOWN_FRESH_VSYNCS) {
-            self.vsyncs_ahead = 0;
         }
         let Some(stage) = self.stage else {
             self.enter(Level::Buffered, shown_ns, None);
@@ -471,8 +472,13 @@ impl FramePacer {
     }
 
     // Records whether one frame queued, or a start before the vsync there,
-    // would have shown `frame` in time.
+    // would have shown `frame` in time. A queue that has held one since a rest
+    // is not at two yet, so its frames say what one leaves them.
     fn record_margin(&mut self, frame: &DisplayedFrame, depth: u32, vsync_period_ns: i64) {
+        if self.settling(frame.shown_ns, vsync_period_ns) {
+            return;
+        }
+        let held_two = self.vsyncs_ahead > 0 || self.depths.iter().any(|depth| *depth > 1);
         let Some(stage) = self.stage.as_mut() else {
             return;
         };
@@ -484,7 +490,7 @@ impl FramePacer {
                 self.margins.push(frame.margin_ns);
             }
             Level::Buffered => {
-                let waited = i64::from(depth.saturating_sub(1).max(1));
+                let waited = i64::from(depth.saturating_sub(1)).max(i64::from(held_two));
                 let at_one_ns = frame.margin_ns - waited * vsync_period_ns;
                 let early_ns = at_one_ns + Level::Early.head_start_ns(vsync_period_ns);
                 if early_ns < SHALLOW_ROOM_NS {

@@ -954,6 +954,21 @@ fn frames_at_two_queued_go_to_one_once_none_came_late_for_a_hold() {
     }
 }
 
+// An app that animates for twelve frames twice a second. The first frames
+// after each rest find the queue empty.
+#[test]
+fn an_app_that_animates_now_and_then_goes_to_one_frame_queued() {
+    let mut pacer = buffered();
+    let mut vsync = STUFFED;
+    while vsync < STUFFED + FIRST_HOLD_NS {
+        vsync += 30 * VSYNC;
+        let filled = margin_run(&mut pacer, vsync, 8, VSYNC / 2);
+        let rest = margin_run(&mut pacer, filled, 4, VSYNC * 3 / 2);
+        level(&mut pacer, rest);
+    }
+    assert_eq!(pacer.current_level(), Some(Level::Shallow));
+}
+
 /// How long before the vsync at `vsync` the slot of a frame that waits opens,
 /// in whole milliseconds.
 fn slot_opens_before(pacer: &FramePacer, vsync: i64) -> i64 {
