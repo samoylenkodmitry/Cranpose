@@ -153,6 +153,12 @@ impl Builder {
                 range.clone(),
                 target_offset,
             );
+            append_clipped_ranges(
+                &mut paragraphs.placeholders,
+                &own.placeholders,
+                range.clone(),
+                target_offset,
+            );
         }
         append_clipped_ranges(
             &mut self.string_annotations,

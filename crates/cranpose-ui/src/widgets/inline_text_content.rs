@@ -11,7 +11,7 @@ use crate::{
     composable,
     modifier::Modifier,
     text::{
-        AnnotatedString, Placeholder, SharedTextStyle, TextLayoutOptions, TextStyle,
+        AnnotatedString, Placeholder, RangeStyle, SharedTextStyle, TextLayoutOptions, TextStyle,
         measure::placeholder_rects,
     },
     text_modifier_node::shared_text_style,
@@ -92,6 +92,7 @@ pub fn BasicTextWithInlineContent(
     inline_content: HashMap<String, InlineTextContent>,
 ) -> NodeId {
     let mut placed: Vec<(String, InlineTextContent)> = Vec::new();
+    let given = text.placeholders().to_vec();
     let text = text.with_placeholders(|id, alternate_text| {
         let content = inline_content.get(id)?;
         placed.push((alternate_text.to_owned(), content.clone()));
@@ -99,6 +100,7 @@ pub fn BasicTextWithInlineContent(
     });
     let policy = InlineContentPolicy {
         text: text.clone(),
+        given,
         style: shared_text_style(&style),
         options,
     };
@@ -118,6 +120,8 @@ pub fn BasicTextWithInlineContent(
 #[derive(Clone, PartialEq)]
 struct InlineContentPolicy {
     text: AnnotatedString,
+    // The placeholders the text came with, whose content the widget has not.
+    given: Vec<RangeStyle<Placeholder>>,
     style: SharedTextStyle,
     options: TextLayoutOptions,
 }
@@ -139,7 +143,9 @@ impl MeasurePolicy for InlineContentPolicy {
         let mut placements = vec![Placement::new(text.node_id(), 0.0, 0.0, 0.0)];
         let rects = placeholder_rects(&self.text, &self.style, self.options, size);
         let density = scope.density();
-        for (child, rect) in children.zip(rects) {
+        let own = self.text.placeholders().iter().zip(rects);
+        let own = own.filter(|(held, _)| !self.given.contains(held));
+        for (child, (_, rect)) in children.zip(own) {
             // Content the line limit or an ellipsis cuts off takes no place.
             let Some(rect) = rect else { continue };
             let placeable = child.measure(Constraints::tight(rect.width, rect.height));
