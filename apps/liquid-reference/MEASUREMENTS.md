@@ -731,7 +731,6 @@ The controls run these laws. The track of the toggle draws the off color under t
 
 - Native's lens stays wide and pale as it falls. It blurs the track that it covers. Ours shrinks with a sharp edge.
 - The first frame of an animation shows its start, so each motion begins one frame later than a native one.
-- The wheel of the months turns on past December in the date picker of iOS. Ours ends there.
 - The card of an alert keeps its size under a finger.
 - The capsule of the page control blurs and tints the backdrop without more saturation.
 - The caret is a rectangle that is on for half a second and off for half a second. A fade would draw eight more frames a second while the screen rests.

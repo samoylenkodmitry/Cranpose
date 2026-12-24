@@ -20,7 +20,7 @@ use cranpose_ui_graphics::{Brush, Color, DrawScope};
 use super::{
     calendar_text::{CalendarText, rememberCalendarText},
     chevron::{Chevron, ChevronTip},
-    wheel::{PICKER_HEIGHT, WheelAlign, WheelStyle, draw_band, lens_label_width},
+    wheel::{PICKER_HEIGHT, WheelAlign, WheelRows, WheelStyle, draw_band, lens_label_width},
     wheel_picker::SelectionWheel,
 };
 use crate::theme::{liquid_colors, liquid_typography};
@@ -448,7 +448,7 @@ fn MonthWheels(state: LiquidDatePickerState, months: Vec<String>) {
             SelectionWheel(
                 Modifier::empty().width(month_width),
                 month_name.clone(),
-                Rc::clone(&months),
+                WheelRows::endless(Rc::clone(&months)),
                 usize::from(month - 1),
                 move |index| {
                     if let Some(month) = (1..=12).nth(index) {
@@ -461,7 +461,7 @@ fn MonthWheels(state: LiquidDatePickerState, months: Vec<String>) {
             SelectionWheel(
                 Modifier::empty().width(YEAR_WIDTH),
                 year_name.clone(),
-                Rc::clone(&years),
+                WheelRows::once(Rc::clone(&years)),
                 (first_year..year).count(),
                 move |index| {
                     if let Some(year) = (first_year..).nth(index) {

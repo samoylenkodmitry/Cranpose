@@ -7,7 +7,7 @@ use cranpose_ui::{
     widgets::{Box, BoxSpec},
 };
 
-use super::wheel::{PICKER_HEIGHT, Wheel, WheelAlign, WheelStyle, draw_band, wheel_value};
+use super::wheel::{PICKER_HEIGHT, Wheel, WheelAlign, WheelRows, WheelStyle, draw_band};
 use crate::theme::liquid_colors;
 
 /// A wheel of `options` that rests with `selected` in the band at its
@@ -26,7 +26,7 @@ pub fn LiquidWheelPicker(
     selected: usize,
     on_selected_change: impl Fn(usize) + 'static,
 ) {
-    let options: Rc<[String]> = options.iter().map(|option| (*option).to_owned()).collect();
+    let options = WheelRows::once(options.iter().map(|option| (*option).to_owned()).collect());
     let on_selected_change: Rc<dyn Fn(usize)> = Rc::new(on_selected_change);
     let band = liquid_colors().quaternary_fill;
     let label = label.to_owned();
@@ -40,7 +40,7 @@ pub fn LiquidWheelPicker(
             SelectionWheel(
                 Modifier::empty().fill_max_width(),
                 label.clone(),
-                Rc::clone(&options),
+                options.clone(),
                 selected,
                 move |index| on_selected_change(index),
                 WheelStyle::Picker,
@@ -56,24 +56,29 @@ pub fn LiquidWheelPicker(
 pub(super) fn SelectionWheel(
     modifier: Modifier,
     label: String,
-    options: Rc<[String]>,
+    options: WheelRows,
     selected: usize,
     on_selected_change: impl Fn(usize) + 'static,
     style: WheelStyle,
     align: WheelAlign,
 ) {
-    let count = options.len();
-    let selected = selected.min(count.saturating_sub(1));
-    let list = rememberLazyListStateWithPosition(selected, 0.0);
+    let first = options.row(selected);
+    let selected = options.value(first);
+    let list = rememberLazyListStateWithPosition(first, 0.0);
     // The caller's last selection, to tell its changes from the wheel's.
     let known = remember(|| Rc::new(Cell::new(selected))).with(Rc::clone);
-    let resting = derivedStateOf(move || {
-        (!list.is_scroll_in_progress()).then(|| wheel_value(list, style, count))
-    })
-    .get();
+    let resting = {
+        let options = options.clone();
+        derivedStateOf(move || {
+            (!list.is_scroll_in_progress()).then(|| options.value(options.middle(list, style)))
+        })
+        .get()
+    };
+    let rows = options.clone();
     SideEffect(move || {
         if known.replace(selected) != selected {
-            list.scroll_to_item(selected, 0.0);
+            let row = rows.row_beside(rows.middle(list, style), selected);
+            list.scroll_to_item(row, 0.0);
         } else if let Some(value) = resting.filter(|value| *value != selected) {
             on_selected_change(value);
         }

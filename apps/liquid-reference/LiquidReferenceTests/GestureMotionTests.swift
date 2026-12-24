@@ -252,6 +252,8 @@ class NativeGestureMotionTests: ReferenceUITests {
         let app = launch("date", recording: false)
         try press(116, 327, for: 0.06, settle: 1.5)
         capture("date-wheels", app: app)
+        try touch([Step(x: 140, y: 474, at: 0), Step(x: 140, y: 548, at: 0.4)], hold: 0.4, settle: 2)
+        capture("date-wheels-november", app: app)
         app.terminate()
     }
 
