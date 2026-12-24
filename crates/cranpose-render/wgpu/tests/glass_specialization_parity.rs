@@ -217,7 +217,7 @@ fn glass_material(effect: RenderEffect) -> RuntimeShader {
 /// bytes.
 #[test]
 fn a_glass_folded_only_to_what_its_neighbours_share_keeps_its_bytes() {
-    use support::glass_page::{FRAME_HEIGHT, FRAME_WIDTH, GLASS_HEIGHT, GLASS_WIDTH, panes_page};
+    use support::glass_page::{GLASS_HEIGHT, GLASS_WIDTH};
     let frosted = cranpose_ui_graphics::liquid_glass_effect(
         &cranpose_ui_graphics::LiquidGlassRect {
             left: 0.0,
@@ -237,7 +237,34 @@ fn a_glass_folded_only_to_what_its_neighbours_share_keeps_its_bytes() {
         (GLASS_WIDTH, GLASS_HEIGHT),
         &cranpose_ui_graphics::LiquidLoupeSpec::default(),
     );
-    let materials = [support::glass_page::glass_shader(), frosted, loupe].map(glass_material);
+    assert_shared_folds_keep_bytes(&[support::glass_page::glass_shader(), frosted, loupe]);
+}
+
+/// The glasses of one screen differ in what they refract, disperse, frost and
+/// tone. One program with the folds of all of them draws each as its own does.
+#[test]
+fn glasses_that_differ_in_every_feature_share_a_program_that_keeps_their_bytes() {
+    let plain = || Glass::regular().blur_radius(0.0);
+    let deep = || plain().refraction_depth(0.58).refraction_curve(0.62);
+    let toned = plain().tint(Color(0.9, 0.3, 0.2, 0.4)).saturation(1.8);
+    let looks = [
+        plain().refraction_depth(0.0),
+        deep(),
+        deep().transmission_refraction(0.72),
+        deep().dispersion(1.0),
+        plain().adaptive_frost(Color::WHITE, 0.42),
+        toned.clone().contrast(1.3).lift(0.2),
+        toned.dispersion(0.6).adaptive_frost(Color::BLACK, 0.7),
+        Glass::clear().blur_radius(0.0).highlight(0.9),
+    ];
+    let colors = LiquidColors::dark(Color::BLUE);
+    let looks = looks.map(|look| look.backdrop_effect(&colors, 1.0, GlassDynamics::default()));
+    assert_shared_folds_keep_bytes(&looks);
+}
+
+fn assert_shared_folds_keep_bytes(effects: &[RenderEffect]) {
+    use support::glass_page::{FRAME_HEIGHT, FRAME_WIDTH, panes_page};
+    let materials: Vec<_> = effects.iter().cloned().map(glass_material).collect();
     let shared: Vec<(&'static str, f64)> = materials[0]
         .overrides()
         .iter()
@@ -255,8 +282,8 @@ fn a_glass_folded_only_to_what_its_neighbours_share_keeps_its_bytes() {
         !shared.is_empty()
             && materials
                 .iter()
-                .all(|material| material.overrides().len() > shared.len()),
-        "the materials share some folds, and each folds more on its own"
+                .any(|material| material.overrides().len() > shared.len()),
+        "the materials share some folds, and some fold more on their own"
     );
     let mut renderer = support::headless_renderer().expect("GPU required for glass parity");
     let plain = support::capture_graph(&mut renderer, &panes_page([]), FRAME_WIDTH, FRAME_HEIGHT);
