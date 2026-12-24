@@ -85,6 +85,55 @@ impl SettleState {
     }
 }
 
+// Follows the frames that change a settled picture. A launch settles on its
+// final picture, which the general shape pipeline may have drawn while the
+// specialized ones compile, so the first of these frames may draw with it too.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReuseState {
+    frames: u32,
+    settled: u32,
+    uncached: u32,
+}
+
+impl ReuseState {
+    // The frames in which the pipelines have to land: five seconds at 60 Hz.
+    pub const MAX_FRAMES: u32 = 300;
+    const SETTLED_FRAMES: u32 = 4;
+    const MAX_UNCACHED: u32 = 1;
+
+    // Whether enough settled frames were drawn.
+    pub fn is_done(&self) -> bool {
+        self.settled >= Self::SETTLED_FRAMES
+    }
+
+    // Advances over a frame. Every frame after a settled one has to be
+    // settled, and all but one of them have to read a kept layer.
+    pub fn advance(
+        &mut self,
+        outcome: StepOutcome,
+        stats: Option<&RenderStatsSnapshot>,
+    ) -> Result<(), &'static str> {
+        self.frames += 1;
+        if outcome == StepOutcome::Presented
+            && let Some(stats) = stats
+        {
+            if stats.pipelines_settled() {
+                self.settled += 1;
+                self.uncached += u32::from(stats.layer_cache_hits == 0);
+            } else if self.settled > 0 {
+                return Err("settled reuse frames lost pipeline readiness");
+            }
+        }
+        if self.uncached > Self::MAX_UNCACHED {
+            return Err("settled reuse frames read no kept layer");
+        }
+        if self.frames >= Self::MAX_FRAMES && !self.is_done() {
+            return Err("reuse frames did not settle");
+        }
+        Ok(())
+    }
+}
+
 pub fn step_outcome(present: PresentOutcome, stats: Option<&RenderStatsSnapshot>) -> StepOutcome {
     match present {
         // Sync rendering returns `Presented` with zeroed frame counters on a
