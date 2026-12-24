@@ -134,6 +134,7 @@ where
                 .unwrap_or(false)
         };
         if result {
+            self.surface_mut().reader_press = Some(node_id);
             self.mark_dirty();
         }
         result
