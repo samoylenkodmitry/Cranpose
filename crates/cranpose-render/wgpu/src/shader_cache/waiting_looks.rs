@@ -13,9 +13,11 @@ use super::{
 };
 use crate::pipeline_compiler::CompileLane;
 
-// A program with less code links in 60 ms at most on a Huawei Mate 20 X, so its
-// look waits for no other.
-const SMALL_PROGRAM: usize = 20 * 1024;
+// A glass drawn in two stages has a program for each, with 21 KB of code at
+// most. The program of a whole glass holds 31 KB or more. One for both kinds
+// links longer by a sixth on a Huawei Mate 20 X, so the look of a stage waits
+// for no other.
+const STAGE_PROGRAM: usize = 24 * 1024;
 // A frame that comes during a build waits for it. So a shared program holds a
 // twentieth more code at most than the largest program of the looks that wait,
 // which links in the same time.
@@ -58,10 +60,11 @@ impl LookProgram {
     }
 }
 
-// The programs that draw all the looks of `alone`: each look, the largest first,
-// joins the first program of its text that has room for it.
-fn shared_programs(mut alone: Vec<LookProgram>) -> Vec<LookProgram> {
-    let largest = |looks: &[LookProgram]| (0..looks.len()).max_by_key(|&at| looks[at].code);
+// The programs that draw all of `looks`: each look, the largest first, joins the
+// first program of its text that has room for it.
+fn shared_programs(looks: &[LookProgram]) -> Vec<LookProgram> {
+    let largest = |looks: &[&LookProgram]| (0..looks.len()).max_by_key(|&at| looks[at].code);
+    let mut alone: Vec<_> = looks.iter().collect();
     let most = largest(&alone).map_or(0, |at| alone[at].code + alone[at].code / SHARED_GROWTH);
     let mut shared: Vec<LookProgram> = Vec::new();
     while let Some(at) = largest(&alone) {
@@ -72,7 +75,7 @@ fn shared_programs(mut alone: Vec<LookProgram>) -> Vec<LookProgram> {
         });
         match joined {
             Some((program, joined)) => *program = joined,
-            None => shared.push(look),
+            None => shared.push(look.clone()),
         }
     }
     shared
@@ -84,7 +87,7 @@ fn shared_programs(mut alone: Vec<LookProgram>) -> Vec<LookProgram> {
 )]
 impl ShaderPipelineCache {
     // Whether `key` waits for a program with other looks, which `shader` does
-    // from now on when its own program would hold the page for long.
+    // from now on when its own program draws a whole glass.
     pub(super) fn waits_with_others(
         &mut self,
         shader: &RuntimeShader,
@@ -101,7 +104,7 @@ impl ShaderPipelineCache {
         {
             return false;
         }
-        let own = LookProgram::of(shader).filter(|own| own.code >= SMALL_PROGRAM);
+        let own = LookProgram::of(shader).filter(|own| own.code >= STAGE_PROGRAM);
         let waits = own.is_some();
         self.waiting.extend(own);
         waits
@@ -126,7 +129,7 @@ impl ShaderPipelineCache {
         }
         let mut looks = std::mem::take(&mut self.waiting);
         looks.retain(|look| !self.comes_next(self.key(&look.shader)));
-        for program in shared_programs(looks.clone()) {
+        for program in shared_programs(&looks) {
             if program.looks > 1 {
                 let key = self.key(&program.shader);
                 self.request(&program.shader, key, CompileLane::Demanded);

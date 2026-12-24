@@ -314,6 +314,7 @@ fn assert_shared_folds_keep_bytes(effects: &[RenderEffect]) {
             &standing_in.pixels,
         );
     }
+    drop(renderer);
 }
 
 /// The first frame of the card that draws its glass, not a placeholder
