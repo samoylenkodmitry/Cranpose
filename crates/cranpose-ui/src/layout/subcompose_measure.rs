@@ -467,6 +467,39 @@ impl LayoutBuilderState {
         placed_roots: &[Rc<LazyItemRoots>],
         composed_children: Option<&MeasuredChildren>,
     ) -> Result<AlignmentLines, NodeError> {
+        let lines =
+            self.place_listed_children(target, placements, placed_roots, composed_children)?;
+        if let Some(measured) = composed_children
+            && measured.borrow().has_entries()
+        {
+            self.unplace_left_out(measured);
+        }
+        Ok(lines)
+    }
+
+    // Unplaces the children that the policy measured and did not place: the
+    // scene drops what it drew for them.
+    #[inline(never)]
+    fn unplace_left_out(&self, measured_children: &MeasuredChildren) {
+        let Ok(applier) = self.applier.try_borrow() else {
+            return;
+        };
+        for (child, measured_generation) in measured_children.borrow().unplaced_children() {
+            if let Some((node, generation)) = live_layout_node_with_generation(&applier, child)
+                && generation == measured_generation
+            {
+                node.parts().clear_placed(node.id(), &self.context);
+            }
+        }
+    }
+
+    fn place_listed_children(
+        self: &Rc<Self>,
+        target: (NodeId, Point, Constraints),
+        placements: &[Placement],
+        placed_roots: &[Rc<LazyItemRoots>],
+        composed_children: Option<&MeasuredChildren>,
+    ) -> Result<AlignmentLines, NodeError> {
         if placements.is_empty() {
             if let Some(measured_children) = composed_children {
                 // No child was placed in this pass; every recorded slot stays unplaced.

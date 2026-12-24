@@ -4,7 +4,7 @@ use crate::{
     font_family_resolver::FontFamilyResolver,
     index_range::narrow,
     layout_body::LayoutBody,
-    layout_input::LayoutInput,
+    layout_input::{LayoutInput, ParagraphLengths},
     line_box::FontExtent,
     shaped_item::{Piece, scale},
     text_layout::LineRun,
@@ -15,6 +15,7 @@ use crate::{
 // text's left edge; returns the runs and the visible width.
 pub(crate) fn place_runs(
     pieces: &[Piece],
+    lengths: &ParagraphLengths,
     visible: usize,
     out: &mut Vec<LineRun>,
 ) -> (Range<usize>, f32) {
@@ -31,13 +32,13 @@ pub(crate) fn place_runs(
             text: piece.text.clone().into(),
             glyphs: piece.glyphs.clone().into(),
             face: narrow(piece.face),
-            size: piece.size,
+            size: piece.advances.size,
             spacing: piece.spacing,
             spaces: 0,
             word_spacing: 0.0,
             baseline_shift: piece.baseline_shift,
             level: piece.level,
-            x,
+            x: x - lengths.lead_short_of_half(piece.spacing),
             width: piece.width,
             shift: 0.0,
         });
@@ -88,7 +89,7 @@ pub(crate) fn line_extent(
     pieces
         .iter()
         .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
-            let face = extent(&layout.faces()[piece.face], piece.scale);
+            let face = extent(&layout.faces()[piece.face], piece.advances.of_line());
             let shift = piece.baseline_shift;
             FontExtent::new(
                 line.ascent.max(face.ascent + shift.max(0.0)),

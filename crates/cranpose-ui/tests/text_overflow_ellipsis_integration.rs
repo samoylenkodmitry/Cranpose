@@ -235,9 +235,9 @@ fn an_ellipsis_takes_the_style_of_the_text_it_replaces() {
     assert_eq!(painted_width(&after_wide), TWELVE_CHARS_WIDE);
     // No double character fits after the single ones, and the ellipsis in
     // their place is a double one.
-    assert_eq!(drawn_lines(&in_wide), ["aaaa bbbb\u{2026}"]);
-    assert_eq!(painted_width(&in_wide), 11.0 * CHAR_WIDTH);
-    assert_eq!(drawn_lines(&before_wide), ["aaaa bbbb\u{2026}"]);
+    assert_eq!(drawn_lines(&in_wide), ["aaaa bbbb \u{2026}"]);
+    assert_eq!(painted_width(&in_wide), TWELVE_CHARS_WIDE);
+    assert_eq!(drawn_lines(&before_wide), ["aaaa bbbb \u{2026}"]);
 }
 
 #[test]

@@ -27,7 +27,6 @@ use super::SnapAnchor;
 pub(crate) struct DrawnText {
     string: Arc<RenderString>,
     hash: u64,
-    empty: bool,
     gradient: bool,
     static_motion: bool,
     spread: InkSpread,
@@ -58,7 +57,6 @@ impl DrawnText {
                 .any(|span| paints_gradient(&span.item));
         Self {
             hash: string.render_hash(),
-            empty: string.is_empty(),
             gradient,
             static_motion: style
                 .paragraph_style
@@ -71,11 +69,10 @@ impl DrawnText {
     }
 }
 
-const TEXT_FLAG_EMPTY: u8 = 1 << 0;
-const TEXT_FLAG_GRADIENT: u8 = 1 << 1;
-const TEXT_FLAG_STATIC_MOTION: u8 = 1 << 2;
-const TEXT_FLAG_HAS_CLIP: u8 = 1 << 3;
-const TEXT_FLAG_HAS_SNAP_ANCHOR: u8 = 1 << 4;
+const TEXT_FLAG_GRADIENT: u8 = 1 << 0;
+const TEXT_FLAG_STATIC_MOTION: u8 = 1 << 1;
+const TEXT_FLAG_HAS_CLIP: u8 = 1 << 2;
+const TEXT_FLAG_HAS_SNAP_ANCHOR: u8 = 1 << 3;
 
 fn pack_srgb8_color(color: Color) -> Option<[u8; 4]> {
     let channel = |v: f32| -> Option<u8> {
@@ -191,9 +188,6 @@ impl TextDraw {
         let string = Arc::clone(&node.render_text);
         let text_hash = string.render_hash();
         let mut flags = 0;
-        if string.is_empty() {
-            flags |= TEXT_FLAG_EMPTY;
-        }
         if paint.static_motion {
             flags |= TEXT_FLAG_STATIC_MOTION;
         }
@@ -251,9 +245,6 @@ impl TextDraw {
     #[inline]
     pub(crate) fn new(init: TextDrawInit) -> Self {
         let mut flags = 0;
-        if init.text.empty {
-            flags |= TEXT_FLAG_EMPTY;
-        }
         if init.text.gradient {
             flags |= TEXT_FLAG_GRADIENT;
         }
@@ -340,8 +331,8 @@ impl TextDraw {
     }
 
     #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        (self.flags & TEXT_FLAG_EMPTY) != 0
+    pub(crate) fn has_glyphs(&self) -> bool {
+        self.layout.has_glyphs()
     }
 
     #[inline]
@@ -445,28 +436,6 @@ impl TextDraw {
             self.extra_mut().scale = scale;
         } else if let Some(extra) = self.extra.as_deref_mut() {
             extra.scale = 1.0;
-            self.prune_default_extra();
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_text(&mut self, text: DrawnText) {
-        self.string = text.string;
-        self.text_hash = text.hash;
-        self.flags &= !(TEXT_FLAG_EMPTY | TEXT_FLAG_GRADIENT | TEXT_FLAG_STATIC_MOTION);
-        if text.empty {
-            self.flags |= TEXT_FLAG_EMPTY;
-        }
-        if text.gradient {
-            self.flags |= TEXT_FLAG_GRADIENT;
-        }
-        if text.static_motion {
-            self.flags |= TEXT_FLAG_STATIC_MOTION;
-        }
-        if text.spread != InkSpread::default() {
-            self.extra_mut().spread = text.spread;
-        } else if let Some(extra) = self.extra.as_deref_mut() {
-            extra.spread = InkSpread::default();
             self.prune_default_extra();
         }
     }

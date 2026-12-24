@@ -506,6 +506,7 @@ wgpu = { workspace = true, optional = true, features = [
 libc = "0.2"
 
 [target.'cfg(target_os = "android")'.dependencies]
+cranpose-ui = { workspace = true, features = ["whole-advances"] }
 android-activity = { workspace = true }
 # `VK_GOOGLE_display_timing`'s loader, for `android_display_timing`: wgpu
 # enables the extension but does not read its records. The version is

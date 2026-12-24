@@ -16,25 +16,6 @@ fn layout(
     width: f32,
     letter_spacing: f32,
 ) -> TextLayout {
-    let options = TextLayoutOptions::default();
-    layout_with(
-        resolver,
-        text,
-        paragraph,
-        lengths,
-        (width, letter_spacing),
-        options,
-    )
-}
-
-fn layout_with(
-    resolver: &FontFamilyResolver,
-    text: &str,
-    paragraph: &ParagraphStyle,
-    lengths: ParagraphLengths,
-    (width, letter_spacing): (f32, f32),
-    options: TextLayoutOptions,
-) -> TextLayout {
     let family = FontFamily::Default;
     let spans = [ShapingSpan {
         letter_spacing: Some(letter_spacing),
@@ -48,7 +29,7 @@ fn layout_with(
             lengths,
             min_width: 0.0,
             max_width: width,
-            options,
+            options: TextLayoutOptions::default(),
         },
         resolver,
     )
@@ -124,22 +105,30 @@ fn trimming_takes_the_leading_off_the_first_top_and_the_last_bottom() {
 }
 
 #[test]
-fn min_lines_of_a_trimmed_text_add_whole_line_advances() {
+fn a_paragraph_is_at_least_as_tall_as_its_least_height_in_whole_pixels() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let style = line_height(LineHeightTrim::Both);
-    let three = layout(&resolver, "a\na\na", &style, tall(), 120.0, 0.0);
-
-    let options = TextLayoutOptions {
-        min_lines: 3,
-        ..TextLayoutOptions::default()
+    let height = |min_height| {
+        let lengths = ParagraphLengths {
+            min_height,
+            grid: 2.0,
+            ..ParagraphLengths::default()
+        };
+        let laid = layout(
+            &resolver,
+            "a\nb",
+            &ParagraphStyle::default(),
+            lengths,
+            120.0,
+            0.0,
+        );
+        assert_eq!(laid.line_count(), 2);
+        laid.height()
     };
-    let short = layout_with(&resolver, "a", &style, tall(), (120.0, 0.0), options);
 
-    let advance = three.line_baseline(1) - three.line_baseline(0);
-    assert!((advance - 40.0).abs() < 0.01, "advance {advance}");
-    assert!((short.line_advance() - advance).abs() < 0.01);
-    let (short, three) = (short.height(), three.height());
-    assert!((short - three).abs() < 0.01, "{short} against {three}");
+    let own = height(0.0);
+    assert_eq!(height(own - 1.0), own);
+    assert_eq!(height(own + 20.2), own + 20.0);
+    assert_eq!(height(own + 20.3), own + 20.5);
 }
 
 fn line_count(laid: &TextLayout) -> f32 {

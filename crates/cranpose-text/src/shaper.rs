@@ -149,6 +149,16 @@ impl Default for Shaper {
     }
 }
 
+// What moved the advances of a run away from those of its font.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MovedBy {
+    // The kerning of a glyph with the next, which then is unsafe to break
+    // before.
+    Kerning,
+    // Any lookup of the plan.
+    Shaping,
+}
+
 impl Shaper {
     /// Shapes `item` of `text` in `span` and appends its glyphs to `glyphs`,
     /// in the order they are drawn from left to right. The text of `context`
@@ -162,6 +172,18 @@ impl Shaper {
         context: Range<usize>,
         glyphs: &mut ShapedGlyphs,
     ) {
+        self.shape_run(text, item, span, context, glyphs);
+    }
+
+    // `shape`, which says what moved the advances of the glyphs.
+    pub(crate) fn shape_run(
+        &mut self,
+        text: &str,
+        item: &TextItem<'_>,
+        span: &ShapingSpan<'_>,
+        context: Range<usize>,
+        glyphs: &mut ShapedGlyphs,
+    ) -> MovedBy {
         let face = self.face(item.typeface, span.font.weight, span.font.style);
         self.note_synthesis(item, span);
         let asked = (span.language.is_none() && span.features.is_empty()).then_some(PlanAsk {
@@ -188,9 +210,9 @@ impl Shaper {
             if inks_out {
                 self.ink_reach = InkReach::Glyphs;
             }
-            return;
+            return MovedBy::Kerning;
         }
-        self.shape_with_harfrust((face, plan), text, (item, span, settings), context, glyphs);
+        self.shape_with_harfrust((face, plan), text, (item, span, settings), context, glyphs)
     }
 
     // Shapes `item` as `shape` does, with plan `plan` of face `face`. Out of
@@ -203,7 +225,7 @@ impl Shaper {
         (item, span, settings): (&TextItem<'_>, &ShapingSpan<'_>, Option<ShapingSettings>),
         context: Range<usize>,
         glyphs: &mut ShapedGlyphs,
-    ) {
+    ) -> MovedBy {
         let ShapingFace { font, plans, .. } = &mut self.faces[face];
         // Made here, the HarfRust plan does not take its stack under the
         // shaping font's.
@@ -220,6 +242,13 @@ impl Shaper {
         {
             self.ink_reach = InkReach::Glyphs;
         }
+        MovedBy::Shaping
+    }
+
+    // The font `shape` shapes text of `span` in `typeface` with.
+    pub(crate) fn font(&mut self, typeface: &Typeface, span: &ShapingSpan<'_>) -> &Font {
+        let face = self.face(typeface, span.font.weight, span.font.style);
+        &self.faces[face].font
     }
 
     // How the ink of the glyphs shaped or noted since the last call

@@ -1,6 +1,7 @@
 // How a layer's own primitives, draw runs and text become raster items.
 
 use cranpose_render_common::{
+    glyph_reach::InkSpread,
     graph::{DrawPrimitiveNode, ProjectiveTransform, TextPrimitiveNode},
     primitive_emit::{
         DrawPrimitiveSink, ImageDrawParams, PrimitiveClipSpace, ShapeDrawParams, TextDrawParams,
@@ -228,10 +229,12 @@ pub(crate) fn push_draw_primitive(
         }
 
         fn push_text(&mut self, params: TextDrawParams) {
+            let text = params.text.render_string();
             self.scene.push_text(TextDraw {
                 rect: params.rect,
                 snap_anchor: None,
-                text: std::sync::Arc::clone(params.text.render_string()),
+                text: std::sync::Arc::clone(text),
+                spread: InkSpread::of_text(&params.text_style, text.span_styles(), &params.layout),
                 layout: params.layout,
                 ink: GlyphInk::Painted,
                 color: params.color,

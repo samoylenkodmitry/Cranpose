@@ -244,10 +244,7 @@ impl AppContext {
     /// Lays this app's text out with `fonts` from now on.
     pub fn set_text_fonts(&self, fonts: cranpose_text::FontFamilyResolver) {
         self.text.set_fonts(fonts);
-        display_scale::restamp_text(self);
-        self.invalidate_layout_caches();
-        self.state.layout_invalidated.set(true);
-        self.state.render_invalidated.set(true);
+        self.text_changed();
     }
 
     fn invalidate_layout_caches(&self) {

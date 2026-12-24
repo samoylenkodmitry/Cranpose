@@ -5,11 +5,8 @@ use cranpose_ui_graphics::MemoryHeadroom;
 use smallvec::{SmallVec, smallvec};
 
 use super::{
-    TextAlign,
-    measure::{PreparedTextLayout, TextFrame},
-    returning_texts::ReturningTexts,
-    style::TextStyle,
-    text_key::TextKey,
+    TextAlign, measure::PreparedTextLayout, returning_texts::ReturningTexts, style::TextStyle,
+    text_frame::TextFrame, text_key::TextKey,
 };
 
 /// Prepared layouts kept across nodes. Each node keeps its own, so this
