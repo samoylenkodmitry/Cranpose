@@ -16,9 +16,7 @@ use super::{
     loss_drill::{FrameLoss, FrameLossObserver},
 };
 use crate::{
-    frame_pacer::{
-        DisplayedFrame, EarlyTick, FramePacer, FrameStartMode, SLOT_TOLERANCE_NS, VsyncWake,
-    },
+    frame_pacer::{DisplayedFrame, EarlyTick, FramePacer, FrameStartMode, VsyncWake, untaken_tick},
     gpu_loss::{LossDrill, LossSignal},
 };
 
@@ -229,21 +227,16 @@ impl AndroidFrameDriver {
     pub(super) fn dispatch_vsync(&self, shell: &mut AppShell<WgpuRenderer>, pacer: &FramePacer) {
         shell.run_pending_tasks();
         let now_ns = super::frame_telemetry::monotonic_nanos();
-        let timestamp = if !self.vsync_available.get() {
-            self.fallback_frame_timestamp(now_ns)
-        } else if let Some(EarlyTick::Due(vsync_ns)) = self.early_tick(pacer, now_ns) {
-            vsync_ns
+        let last_ns = self.last_frame_timestamp.get();
+        let tick = if self.vsync_available.get() {
+            let vsync_ns = super::vsync::last_vsync_ns();
+            pacer.tick_ns(now_ns, last_ns, vsync_ns, vsync_period_ns())
         } else {
-            super::vsync::last_vsync_ns()
+            untaken_tick(self.fallback_frame_timestamp(now_ns), last_ns)
         };
-        if timestamp <= 0
-            || self
-                .last_frame_timestamp
-                .get()
-                .is_some_and(|last| timestamp <= last + SLOT_TOLERANCE_NS)
-        {
+        let Some(timestamp) = tick else {
             return;
-        }
+        };
         let Some(delta) = timestamp.checked_sub(self.clock_anchor.0) else {
             return;
         };
