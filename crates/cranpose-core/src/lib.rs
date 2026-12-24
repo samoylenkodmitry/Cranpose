@@ -10,8 +10,10 @@ pub use applier::Applier;
 mod blocking;
 mod bubble_passes;
 mod callbacks;
+mod child_place;
 mod child_positions;
 mod child_sync;
+pub(crate) use child_place::ChildPlace;
 pub(crate) use child_positions::{
     build_child_positions, insert_child_into_diff_state, move_child_in_diff_state,
 };

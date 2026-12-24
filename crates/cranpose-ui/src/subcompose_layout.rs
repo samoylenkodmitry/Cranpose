@@ -1042,7 +1042,7 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
             .borrow()
             .children
             .iter()
-            .position(|&id| id == child)
+            .rposition(|&id| id == child)
     }
 
     fn set_node_id(&mut self, id: NodeId) {
