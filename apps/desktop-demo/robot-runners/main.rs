@@ -31,6 +31,7 @@ mod robot_exit;
 mod robot_handle_probe;
 mod robot_launch;
 mod robot_liquid_stage;
+mod robot_page;
 mod robot_pixels;
 mod robot_shot;
 mod robot_tab_fixture;
@@ -124,8 +125,8 @@ runners! {
     robot_lazy_complex_scroll,
     robot_lazy_duplication_bug,
     robot_lazy_expansion_reflow,
-    robot_lazy_extreme_nav,
     robot_lazy_fixes,
+    robot_lazy_huge_list,
     robot_lazy_infinite_scroll,
     robot_lazy_items_provider,
     robot_lazy_items_rc,
@@ -134,21 +135,17 @@ runners! {
     robot_lazy_list_after_modifiers,
     robot_lazy_list_end_alignment,
     robot_lazy_list_end_start_dup,
+    robot_lazy_list_jumps,
     robot_lazy_list_order_bug,
     robot_lazy_list_remove_dup,
     robot_lazy_list_state_reactivity,
-    robot_lazy_max_demo,
     robot_lazy_max_jump,
-    robot_lazy_perf,
-    robot_lazy_perf_validation,
     robot_lazy_recursive_composition,
     robot_lazy_scroll_edge_cases,
     robot_lazy_stats,
-    robot_lazy_tab_test,
     robot_lazy_varheight_lifecycle,
     robot_lazy_variable_height,
     robot_lazy_wheel_backtrack,
-    robot_lazylist_redraw_bug,
     robot_leetcodedaily_code_scroll_pixel_drift,
     robot_leetcodedaily_full_layout_scroll_stability,
     robot_light_menu,
@@ -213,7 +210,6 @@ runners! {
     robot_process_start,
     robot_progress_bar,
     robot_reactive_handle_copy,
-    robot_reactive_state,
     robot_recomposition_lab,
     robot_recursive_layout,
     robot_recursive_layout_depth_six,
