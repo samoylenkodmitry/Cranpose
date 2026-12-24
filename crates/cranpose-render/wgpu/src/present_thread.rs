@@ -1,11 +1,9 @@
 #[cfg(feature = "test-support")]
-use std::{
-    sync::{
-        atomic::Ordering,
-        mpsc::{Receiver, SyncSender},
-    },
-    time::Duration,
+use std::sync::{
+    atomic::Ordering,
+    mpsc::{Receiver, SyncSender},
 };
+use std::{sync::mpsc::RecvTimeoutError, time::Duration};
 
 #[cfg(feature = "test-support")]
 use crate::TestImages;
@@ -20,6 +18,13 @@ pub struct PresentThread<'a> {
     pub(crate) handle: &'a mut PresentHandle,
     pub(crate) surface_epoch: &'a mut u64,
 }
+
+/// The present thread did not drop the surface in the time that
+/// [`PresentThread::free_window`] gave it, so the surface still holds its
+/// window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the present thread still holds the surface after {0:?}")]
+pub struct SurfaceHeld(pub Duration);
 
 /// Where [`PresentThread::hold_next_frame_for_tests`] holds the thread.
 #[cfg(feature = "test-support")]
@@ -101,11 +106,35 @@ impl PresentThread<'_> {
         self.handle
             .status()
             .terminate_surfaces_before(surface_epoch);
-        let sent = self.handle.send_control(PresentControl::DropSurface);
+        let sent = self
+            .handle
+            .send_control(PresentControl::DropSurface { dropped: None });
         if !sent {
             log::error!("[present-runtime] drop surface: runtime is gone");
         }
         sent
+    }
+
+    /// Waits until the thread has dropped its surface, as before a surface of
+    /// another device opens on the same window: a window takes one surface at
+    /// a time. The thread ends the frame it draws first. The renderer stays
+    /// for the next surface. A thread that is gone holds no window.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceHeld`] when the thread has not dropped the surface within
+    /// `limit`. It still drops the surface once it is free, so the caller can
+    /// ask again.
+    pub fn free_window(mut self, limit: Duration) -> Result<(), SurfaceHeld> {
+        self.next_surface_epoch();
+        let (dropped, wait) = std::sync::mpsc::sync_channel(1);
+        self.handle.send_control(PresentControl::DropSurface {
+            dropped: Some(dropped),
+        });
+        match wait.recv_timeout(limit) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => Ok(()),
+            Err(RecvTimeoutError::Timeout) => Err(SurfaceHeld(limit)),
+        }
     }
 
     /// Takes back the thread's surface, configured as it is, and waits until

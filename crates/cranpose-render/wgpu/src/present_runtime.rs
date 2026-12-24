@@ -59,7 +59,10 @@ pub(crate) enum PresentControl {
         surface_epoch: u64,
         ack: Option<SyncSender<()>>,
     },
-    DropSurface,
+    DropSurface {
+        // Hears that the surface is gone.
+        dropped: Option<SyncSender<()>>,
+    },
     // Takes a surface another renderer presented to, configured as `config`
     // already: it keeps showing that renderer's last frame until this
     // thread presents the next one.
@@ -484,13 +487,16 @@ impl PresentState {
                     answer(ack, ());
                 }
             }
-            PresentControl::DropSurface => {
+            PresentControl::DropSurface { dropped } => {
                 self.cancel_waiting(CancelReason::SurfaceUnavailable);
                 self.surface = None;
                 self.config = None;
                 #[cfg(feature = "test-support")]
                 {
                     self.test_target = None;
+                }
+                if let Some(dropped) = &dropped {
+                    answer(dropped, ());
                 }
                 self.start_deferred_startup_workers();
             }
