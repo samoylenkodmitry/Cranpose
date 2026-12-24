@@ -232,6 +232,9 @@
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
+# The lowered copied budgets of subcompose-modifiers,
+# subcompose-wear-scaling-scroll and subcompose-kept-children come from the
+# hosted A/B of the measure scope built in place on main 8dc99d3bf.
 # The equal-closures and changed-closures rows come from one hosted A/B (run
 # 51492711139) at the commit that adds them on 6b884185e; the spreads are
 # those of single-insert-kept-tail, a row of the same binary.
@@ -521,7 +524,7 @@ changed-closures instructions           2975054.00       3.78
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
-subcompose-modifiers copied                     980144          0
+subcompose-modifiers copied                     923824          0
 subcompose-modifiers realloc_bytes               0          0
 subcompose-modifiers instructions           2916923.60      50.00
 subcompose-lazy-rows malloc                   9.00       0.00
@@ -533,7 +536,7 @@ subcompose-lazy-rows instructions            802603.50      12.45
 subcompose-wear-scaling-scroll malloc        1193.00       0.00
 subcompose-wear-scaling-scroll realloc          0.00       0.00
 subcompose-wear-scaling-scroll live             0.00       0.00
-subcompose-wear-scaling-scroll copied                     313920          0
+subcompose-wear-scaling-scroll copied                     310400          0
 subcompose-wear-scaling-scroll realloc_bytes       0          0
 subcompose-wear-scaling-scroll instructions           2841135.64      12.00
 layout-modifier-chain malloc                  1.00       0.00
@@ -551,7 +554,7 @@ layout-growing-children instructions     1166951.23    1673.50
 subcompose-kept-children malloc             516.00       0.00
 subcompose-kept-children realloc              4.00       0.00
 subcompose-kept-children live                 0.00       0.00
-subcompose-kept-children copied                     361152          0
+subcompose-kept-children copied                     332992          0
 subcompose-kept-children realloc_bytes         480          0
 subcompose-kept-children instructions           4947676.57      57.78
 subcompose-wide-children malloc              10.00       0.00
