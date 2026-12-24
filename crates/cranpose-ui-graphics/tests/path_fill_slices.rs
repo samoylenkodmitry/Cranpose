@@ -1,15 +1,15 @@
 //! A contour that each upright line crosses at most twice is cut into the
 //! same slices whether it stands alone in its path or beside another
-//! contour, which the sweep over all of a path's edges slices.
+//! contour, which the sweep over all of a path's edges slices. So is a stroke.
 
 use cranpose_ui_graphics::{
     Brush, Color, CommandRecording, DrawPrimitive, DrawScope, DrawScopeDefault, DrawStyle, Path,
-    Point, Size, Trapezoid,
+    Point, Size, Stroke, StrokeCap, StrokeJoin, Trapezoid,
 };
 
 const FRAME: f32 = 128.0;
 
-fn add_contour(path: &mut Path, points: &[(f32, f32)]) {
+fn add_line(path: &mut Path, points: &[(f32, f32)]) {
     for (index, &(x, y)) in points.iter().enumerate() {
         if index == 0 {
             path.move_to(Point::new(x, y));
@@ -17,14 +17,18 @@ fn add_contour(path: &mut Path, points: &[(f32, f32)]) {
             path.line_to(Point::new(x, y));
         }
     }
+}
+
+fn add_contour(path: &mut Path, points: &[(f32, f32)]) {
+    add_line(path, points);
     path.close();
 }
 
-fn slices_of(path: &Path) -> Vec<Trapezoid> {
+fn slices_of(path: &Path, style: DrawStyle) -> Vec<Trapezoid> {
     let mut recording = CommandRecording::default();
     let mut scope = DrawScopeDefault::new(Size::new(FRAME, FRAME), &mut recording);
     let paths: &mut dyn DrawScope = &mut scope;
-    paths.draw_path(path, Brush::solid(Color::WHITE), DrawStyle::Fill);
+    paths.draw_path(path, Brush::solid(Color::WHITE), style);
     scope
         .into_primitives()
         .into_iter()
@@ -121,12 +125,40 @@ fn a_contour_slices_alike_alone_and_beside_another() {
         let mut beside = Path::new();
         add_contour(&mut beside, &points);
         add_contour(&mut beside, &[(110.0, 10.0), (126.0, 10.0), (118.0, 30.0)]);
-        let right = points.iter().map(|&(x, _)| x).fold(f32::MIN, f32::max);
-        let expected: Vec<Trapezoid> = slices_of(&beside)
-            .into_iter()
-            .filter(|slice| slice.right <= right)
-            .collect();
-        assert!(!expected.is_empty(), "{name}: the sweep slices the contour");
-        assert_eq!(slices_of(&alone), expected, "{name}");
+        assert_alike(&name, (&alone, &beside), DrawStyle::Fill);
     }
+}
+
+#[test]
+fn a_stroke_slices_alike_alone_and_beside_another() {
+    let mut numbers = Numbers(11);
+    for case in 0..160 {
+        // One segment is a line, not a fill of an outline.
+        let step = 92.0 / (2 + case % 40) as f32;
+        let mut points: Vec<(f32, f32)> = (0..3 + case % 40)
+            .map(|index| (4.0 + index as f32 * step, 30.0 + numbers.next() * 60.0))
+            .collect();
+        if numbers.next() < 0.5 {
+            points.reverse();
+        }
+        let mut stroke = Stroke::new(0.5 + numbers.next() * 3.0);
+        stroke.join = [StrokeJoin::Miter, StrokeJoin::Bevel, StrokeJoin::Round][case % 3];
+        stroke.cap = [StrokeCap::Butt, StrokeCap::Square][case % 2];
+        let mut alone = Path::new();
+        add_line(&mut alone, &points);
+        let mut beside = Path::new();
+        add_line(&mut beside, &points);
+        add_line(&mut beside, &[(112.0, 10.0), (124.0, 12.0)]);
+        let name = format!("{stroke:?} of {points:?}");
+        assert_alike(&name, (&alone, &beside), DrawStyle::Stroke(stroke));
+    }
+}
+
+fn assert_alike(name: &str, (alone, beside): (&Path, &Path), style: DrawStyle) {
+    let expected: Vec<Trapezoid> = slices_of(beside, style)
+        .into_iter()
+        .filter(|slice| slice.right <= 106.0)
+        .collect();
+    assert!(!expected.is_empty(), "{name}: the sweep slices the contour");
+    assert_eq!(slices_of(alone, style), expected, "{name}");
 }
