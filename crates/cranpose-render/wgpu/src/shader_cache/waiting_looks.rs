@@ -5,7 +5,7 @@
 // look's own program comes after them.
 
 use cranpose_ui_graphics::{
-    GLASS_OPTICAL_STAGE_OVERRIDE, RuntimeShader,
+    GLASS_CONTENT_MASK_OVERRIDE, GLASS_OPTICAL_STAGE_OVERRIDE, RuntimeShader,
     look_program::{LookProgram, shared_programs},
 };
 
@@ -16,12 +16,14 @@ use super::{
 };
 use crate::pipeline_compiler::CompileLane;
 
-// A glass drawn in two stages has a smaller program for each. One program for a
-// stage and a whole glass links longer by a sixth on a Huawei Mate 20 X, so the
-// look of a stage waits for no other.
-fn draws_stage(shader: &RuntimeShader) -> bool {
+// The program of a stage of a glass and the one of the mask of its content are
+// smaller than the program of a whole glass. One program for a stage and a whole
+// glass links longer by a sixth on a Huawei Mate 20 X, so these looks wait for
+// no other.
+fn draws_part(shader: &RuntimeShader) -> bool {
+    let parts = [GLASS_OPTICAL_STAGE_OVERRIDE, GLASS_CONTENT_MASK_OVERRIDE];
     let mut overrides = shader.overrides().iter();
-    overrides.any(|&(name, stage)| name == GLASS_OPTICAL_STAGE_OVERRIDE && stage > 0.0)
+    overrides.any(|(name, value)| parts.contains(name) && *value > 0.0)
 }
 
 #[expect(
@@ -42,7 +44,7 @@ impl ShaderPipelineCache {
         }
         if lane != CompileLane::Demanded
             || !shader.specialization_exact()
-            || draws_stage(shader)
+            || draws_part(shader)
             || self.comes_next(key)
             || !self.compiler.builds_hold_page(&self.factory.device)
         {
