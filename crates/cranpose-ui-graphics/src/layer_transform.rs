@@ -176,9 +176,10 @@ pub fn layer_scale_y(layer: &GraphicsLayer) -> f32 {
     layer.scale * layer.scale_y
 }
 
-/// Returns the smaller of the layer's horizontal and vertical scales.
+/// Returns the smaller of the layer's horizontal and vertical scales, as a
+/// size: a mirrored axis has a negative scale, and its size stays positive.
 pub fn layer_uniform_scale(layer: &GraphicsLayer) -> f32 {
-    layer_scale_x(layer).min(layer_scale_y(layer))
+    layer_scale_x(layer).abs().min(layer_scale_y(layer).abs())
 }
 
 #[doc(hidden)]
