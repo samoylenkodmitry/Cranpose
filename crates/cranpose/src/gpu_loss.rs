@@ -226,7 +226,7 @@ pub(crate) fn poll_if_device_invalid(device: Option<&wgpu::Device>) -> bool {
     all(feature = "android", target_os = "android"),
     all(feature = "ios", target_os = "ios")
 ))]
-const DRILL_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+const DRILL_DELAY: Duration = Duration::from_secs(2);
 
 /// A debuggable build launched with `cranpose_lose_gpu_device` (an Android
 /// extra or a `--cranpose_lose_gpu_device` argument) reports its GPU device
