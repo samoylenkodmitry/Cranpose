@@ -799,6 +799,7 @@ dependencies = [
  "indexmap",
  "libm",
  "log",
+ "macro_rules_attribute",
  "naga-types",
  "num-traits",
  "once_cell",

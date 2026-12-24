@@ -13,7 +13,8 @@ use crate::proc::TypeResolution;
 use crate::span::WithSpan;
 use crate::span::{AddSpan as _, MapErrWithSpan as _};
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum CallError {
     #[error("Argument {index} expression is invalid")]
@@ -37,7 +38,8 @@ pub enum CallError {
     ExpressionMismatch(Option<Handle<crate::Expression>>),
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum AtomicError {
     #[error("Pointer {0:?} to atomic is invalid.")]
@@ -64,7 +66,8 @@ pub enum AtomicError {
     ResultAlreadyPopulated(Handle<crate::Expression>),
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum SubgroupError {
     #[error("Operand {0:?} has invalid type.")]
@@ -79,7 +82,8 @@ pub enum SubgroupError {
     InvalidInvocationIdExprType(Handle<crate::Expression>),
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum LocalVariableError {
     #[error("Local variable has a type {0:?} that can't be stored in a local variable.")]
@@ -94,7 +98,8 @@ pub enum LocalVariableError {
     HitObjectWithInitializeExpression,
 }
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum FunctionError {
     #[error("Expression {handle:?} is invalid")]

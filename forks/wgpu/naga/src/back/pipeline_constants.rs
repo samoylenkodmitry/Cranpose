@@ -24,7 +24,8 @@ use crate::{
 #[allow(unused_imports)]
 use num_traits::float::FloatCore as _;
 
-#[derive(Error, Debug, Clone)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Error, Clone)]
 #[cfg_attr(test, derive(PartialEq))]
 pub enum PipelineConstantError {
     #[error("Missing value for pipeline-overridable constant with identifier string: '{0}'")]

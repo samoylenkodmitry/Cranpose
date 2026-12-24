@@ -12,7 +12,8 @@ use super::ModuleState;
 use crate::error::ErrorWrite;
 use crate::{arena::Handle, error::replace_control_chars, front::atomic_upgrade};
 
-#[derive(Clone, Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(Clone, thiserror::Error)]
 pub enum Error {
     #[error("invalid header")]
     InvalidHeader,

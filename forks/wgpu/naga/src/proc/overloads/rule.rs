@@ -103,7 +103,8 @@ impl Conclusion {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[macro_rules_attribute::apply(error_debug!)]
+#[derive(thiserror::Error)]
 #[error("Special type is not registered within the module")]
 pub struct MissingSpecialType;
 

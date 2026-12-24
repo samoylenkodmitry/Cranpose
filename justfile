@@ -442,9 +442,10 @@ check-forks base="origin/main":
     done
 
 # The wgpu fork's own tests, the Metal backend's among them, which only a Mac
-# compiles, the GL backend's, and a device imported from wgpu-hal in builds
-# with and without `ray-tracing`: the workspace leaves the forks out, so `test`
-# runs none of them. Runs when the diff against `base` touches `forks/`.
+# compiles, the GL backend's, a device imported from wgpu-hal in builds with and
+# without `ray-tracing`, and the text of an error in both profiles: the
+# workspace leaves the forks out, so `test` runs none of them. Runs when the
+# diff against `base` touches `forks/`.
 test-forks base="origin/main":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -455,6 +456,9 @@ test-forks base="origin/main":
     cargo test --manifest-path forks/wgpu/wgpu-hal/Cargo.toml --features metal,gles --target-dir target/forks --lib
     for features in std,noop std,noop,ray-tracing; do
         cargo test --manifest-path forks/wgpu/wgpu/Cargo.toml --no-default-features --features "$features" --target-dir target/forks --test hal_import_ray_tracing --test hal_import_buffer_cleanup --test queue_submit_batch
+    done
+    for profile in dev release; do
+        cargo test --manifest-path forks/wgpu/wgpu/Cargo.toml --no-default-features --features std,noop,wgsl --target-dir target/forks --profile "$profile" --test error_text
     done
 
 # Copy-paste budget for a block the diff adds, at either end of the copy.
