@@ -1,4 +1,4 @@
-// The page's document that asks for its module early. `web-boot-check` opens
+// The page's document that asks for its module early. `web-isolated-check` opens
 // such a page in Chrome.
 
 use std::{fs, path::Path, process::Command};
@@ -32,16 +32,16 @@ fn a_page_asks_for_its_module_ahead_of_all_else_that_it_loads() {
         ] {
             let document = page(head, script);
             let early = request_early(&document, MODULE).expect("a page that loads one module");
-            let request = early
-                .find("<script data-cranpose-early>")
+            let (before, rest) = early
+                .split_once("<script data-cranpose-early>")
                 .expect("the request");
-            let end = request + early[request..].find("</script>\n").expect("its end") + 10;
-            assert_eq!([&early[..request], &early[end..]].concat(), document);
+            let (request, after) = rest.split_once("</script>\n").expect("its end");
+            assert_eq!([before, after].concat(), document);
             let shown = head.replace("<!-- <script> -->", "");
-            assert!(early[end..].starts_with(&shown), "{early}");
-            assert!(early[..request].contains("charset"));
-            assert!(early[request..end].contains("\"pkg/app_bg.wasm\""));
-            assert!(early[request..end].contains("\"pkg/app.js\""));
+            assert!(after.starts_with(&shown), "{early}");
+            assert!(before.contains("charset"));
+            assert!(request.contains("\"pkg/app_bg.wasm\""));
+            assert!(request.contains("\"pkg/app.js\""));
 
             assert_eq!(request_early(&early, MODULE).expect("a second run"), early);
         }

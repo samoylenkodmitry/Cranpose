@@ -36,11 +36,7 @@ pub fn request_early(document: &str, module: &str) -> Result<String, Error> {
         .ok_or(Error::Document("the module has no name of wasm-bindgen"))?;
     let document = without_request(document);
     let place = first_load(&document)?;
-    let names_module = |(at, end): (usize, &str)| {
-        let after = at + end.len();
-        document[..after].ends_with(module) && !document[after..].starts_with(['?', '#'])
-    };
-    if !document.match_indices(".wasm").all(names_module) {
+    if !names_one_module(&document, module) {
         return Err(Error::Document("it names another module"));
     }
     if !imports_one_script(&document, &script)? {
@@ -65,51 +61,59 @@ fn without_request(document: &str) -> String {
 // Where the first element stands that loads or shows something. The elements
 // ahead of it, such as the page's encoding, have to stay the first ones.
 fn first_load(document: &str) -> Result<usize, Error> {
+    const LOADS: [&str; 6] = ["title", "link", "style", "script", "/head", "body"];
     let lower = document.to_ascii_lowercase();
-    let mut at = 0;
+    let mut tags = lower.split('<');
+    let mut at = tags.next().map_or(0, str::len);
     let mut place = None;
-    while let Some(tag) = lower[at..].find('<') {
-        at += tag;
-        let rest = &lower[at..];
-        if rest.starts_with("<!--") {
-            let end = rest
-                .find("-->")
-                .ok_or(Error::Document("a comment in it has no end"))?;
-            at += end;
-            continue;
-        }
-        if rest.starts_with("<base") {
+    let mut in_comment = false;
+    for tag in tags {
+        if in_comment || tag.starts_with("!--") {
+            in_comment = !tag.contains("-->");
+        } else if tag.starts_with("base") {
             return Err(Error::Document("its links start from a base of its own"));
-        }
-        let loads = ["<title", "<link", "<style", "<script", "</head", "<body"];
-        if place.is_none() && loads.iter().any(|name| rest.starts_with(name)) {
+        } else if place.is_none() && LOADS.iter().any(|name| tag.starts_with(name)) {
             place = Some(at);
         }
-        at += 1;
+        at += 1 + tag.len();
+    }
+    if in_comment {
+        return Err(Error::Document("a comment in it has no end"));
     }
     place.ok_or(Error::Document("it has no head"))
+}
+
+// Whether each module that `document` names is `module`.
+fn names_one_module(document: &str, module: &str) -> bool {
+    let name = module.strip_suffix(".wasm").unwrap_or(module);
+    let mut rest = document;
+    while let Some((before, after)) = rest.split_once(".wasm") {
+        if !before.ends_with(name) || after.starts_with(['?', '#']) {
+            return false;
+        }
+        rest = after;
+    }
+    true
 }
 
 // Whether the scripts of `document` import `script`. An import whose name the
 // page works out as it runs may load any module.
 fn imports_one_script(document: &str, script: &str) -> Result<bool, Error> {
+    let in_name = |c: char| c.is_alphanumeric() || "_$.".contains(c);
     let mut found = false;
-    for (at, word) in document.match_indices("import") {
-        let in_name = |c: char| c.is_alphanumeric() || "_$.".contains(c);
-        let rest = &document[at + word.len()..];
-        if document[..at].ends_with(in_name) || rest.starts_with(in_name) {
+    let mut rest = document;
+    while let Some((before, after)) = rest.split_once("import") {
+        rest = after;
+        if before.ends_with(in_name) || after.starts_with(in_name) {
             continue;
         }
-        let argument = rest.trim_start().strip_prefix('(').map(str::trim_start);
+        let argument = after.trim_start().strip_prefix('(').map(str::trim_start);
         let name = match argument {
             Some(argument) => match quoted(argument) {
                 Some((name, after)) if after.trim_start().starts_with(')') => name,
                 _ => return Err(Error::Document("a script in it chooses what it imports")),
             },
-            None => match rest
-                .find(['"', '\''])
-                .and_then(|quote| quoted(&rest[quote..]))
-            {
+            None => match quoted(after.trim_start_matches(|c| !is_quote(c))) {
                 Some((name, _)) => name,
                 None => continue,
             },
@@ -125,6 +129,11 @@ fn imports_one_script(document: &str, script: &str) -> Result<bool, Error> {
 
 // The text between the quotes at the start of `text`, with what follows it.
 fn quoted(text: &str) -> Option<(&str, &str)> {
-    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    text[1..].split_once(quote)
+    let mut rest = text.chars();
+    let quote = rest.next().filter(|c| is_quote(*c))?;
+    rest.as_str().split_once(quote)
+}
+
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '\'')
 }
