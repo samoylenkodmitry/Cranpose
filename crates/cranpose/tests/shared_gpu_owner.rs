@@ -13,7 +13,8 @@ use cranpose_render_wgpu::pipeline_disk_cache::{
 use cranpose_ui_graphics::{Color, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader};
 
 static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
-// One for all tests, which run beside each other, as an app has one.
+// One for all tests, which run beside each other: Vulkan drivers can crash while two instances
+// load them at once.
 static INSTANCE: LazyLock<wgpu::Instance> =
     LazyLock::new(|| wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()));
 
