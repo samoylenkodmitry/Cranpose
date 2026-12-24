@@ -1,5 +1,5 @@
 use crate::{
-    Applier, ChildList, DisposalBatch, Node, NodeError, NodeId, apply_remove_child,
+    Applier, ChildList, ChildPlace, DisposalBatch, Node, NodeError, NodeId, apply_remove_child,
     attach_child_at, child_sync::note_structural_move, cleanup_detached_child,
     detach_child_from_parent, insert_child_with_reparenting, sync_or_settle_children,
 };
@@ -134,7 +134,7 @@ pub(crate) enum Command {
     AttachChild {
         parent_id: NodeId,
         child_id: NodeId,
-        insert_index: Option<usize>,
+        place: ChildPlace,
         bubble: DirtyBubble,
     },
     InsertChild {
@@ -311,10 +311,10 @@ impl Command {
             Self::AttachChild {
                 parent_id,
                 child_id,
-                insert_index,
+                place,
                 bubble,
             } => {
-                attach_child_at(applier, parent_id, child_id, insert_index, bubble);
+                attach_child_at(applier, parent_id, child_id, place, bubble);
                 Ok(())
             }
             Self::InsertChild {

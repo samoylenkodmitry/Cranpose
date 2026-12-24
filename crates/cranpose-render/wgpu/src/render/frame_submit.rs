@@ -58,7 +58,8 @@ impl FrameSubmit {
         #[cfg(target_arch = "wasm32")]
         let browser_webgpu = init.target.adapter_backend == wgpu::Backend::BrowserWebGpu;
         #[cfg(target_arch = "wasm32")]
-        executor.batch_queue_writes(browser_webgpu);
+        executor
+            .batch_queue_writes(browser_webgpu.then(|| wgpu::Device::clone(&init.target.device)));
         Self {
             device: Arc::clone(&init.target.device),
             queue: Arc::clone(&init.target.queue),
