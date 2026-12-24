@@ -1,9 +1,12 @@
 //! A shape that replaces or erases does so as fallback triangles too, while
 //! its own pipeline compiles.
 
-use cranpose_render_common::graph::LayerNode;
+use cranpose_render_common::graph::{LayerNode, RenderNode};
 use cranpose_render_wgpu::{CapturedFrame, CompileHoldGuard, RenderStatsSnapshot};
-use cranpose_ui_graphics::{BlendMode, Brush, Color, DrawPrimitive, Rect, ShadowPrimitive};
+use cranpose_ui_graphics::{
+    BlendMode, Brush, Color, CompositingStrategy, DrawPrimitive, GraphicsLayer, Rect,
+    ShadowPrimitive,
+};
 
 use crate::support;
 
@@ -28,6 +31,10 @@ fn middle(brush: Brush) -> Box<DrawPrimitive> {
 
 // A blue page under `primitive`.
 fn page_under(primitive: DrawPrimitive) -> LayerNode {
+    page_of(BLUE, primitive)
+}
+
+fn page_of(color: Color, primitive: DrawPrimitive) -> LayerNode {
     let whole = Rect {
         x: 0.0,
         y: 0.0,
@@ -35,7 +42,7 @@ fn page_under(primitive: DrawPrimitive) -> LayerNode {
         height: SIZE as f32,
     };
     let children = vec![
-        support::solid_rect(whole, BLUE),
+        support::solid_rect(whole, color),
         support::draw_node(primitive, None),
     ];
     support::page_graph(SIZE, SIZE, children)
@@ -131,6 +138,60 @@ fn the_first_shape_that_erases_paints_nothing_before_it_erases() {
 fn a_translucent_shape_that_replaces_never_mixes_with_the_page() {
     let replaced = assert_left_out(BlendMode::Src);
     assert_eq!(center(&replaced)[2], 0, "no blue stays");
+}
+
+// White triangles that paint over the page stand in until the pipeline that
+// adds lands. Over blue they give the same color.
+#[test]
+fn a_shape_adds_its_light_to_the_page() {
+    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    support::prime_mesh_fallback(&mut renderer, SIZE);
+    let light = Brush::solid(Color::from_rgba_u8(255, 255, 255, 28));
+    let graph = page(BlendMode::Plus, light);
+    let (first, _, last) = first_and_last(&mut renderer, &graph);
+    assert_eq!(center(&first), [28, 28, 255, 255], "triangles stand in");
+    assert_eq!(center(&last), [28, 28, 255, 255], "blue stays full");
+}
+
+// As in Compose, the light adds to the opacity of a page that shows through.
+#[test]
+fn a_shape_adds_its_opacity_to_a_translucent_page() {
+    assert_the_opacity_adds(wgpu::Backends::PRIMARY);
+}
+
+#[test]
+#[cfg(all(target_os = "linux", feature = "backend-gles"))]
+fn a_shape_adds_its_opacity_to_a_translucent_page_on_gl() {
+    assert_the_opacity_adds(wgpu::Backends::GL);
+}
+
+fn assert_the_opacity_adds(backends: wgpu::Backends) {
+    let mut renderer = support::headless_renderer_configured(
+        wgpu::Limits::default(),
+        backends,
+        support::device::Pipelines::Inline,
+    )
+    .expect("GPU required");
+    let light = DrawPrimitive::Blend {
+        primitive: middle(Brush::solid(Color::from_rgba_u8(255, 255, 255, 128))),
+        blend_mode: BlendMode::Plus,
+    };
+    // Two halves make the layer opaque under the shape: nothing of the window
+    // shows through there.
+    let mut layer = page_of(Color::from_rgba_u8(0, 0, 255, 128), light);
+    layer.graphics_layer = GraphicsLayer {
+        compositing_strategy: CompositingStrategy::Offscreen,
+        ..GraphicsLayer::default()
+    }
+    .into();
+    let whole = support::page_graph(SIZE, SIZE, vec![RenderNode::Layer(Box::new(layer))]);
+    let frame = support::capture_graph_settled(&mut renderer, &whole, SIZE, SIZE);
+    drop(renderer);
+    assert_eq!(
+        center(&frame),
+        [128, 128, 255, 255],
+        "two halves are opaque"
+    );
 }
 
 // A shadow drawn before the shape that cuts its hole would darken the page that

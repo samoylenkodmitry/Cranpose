@@ -174,7 +174,8 @@ void main() {
         }
         vec4 c = paint(p, a_kind.w, a_stroke.z, a_color, a_color_end, a_gradient, a_stops);
         float alpha = c.a * coverage;
-        color = a_kind.z == 1.0 ? vec4(1.0 - alpha) : vec4(c.rgb * alpha, alpha);
+        // A source without alpha hides nothing, so it adds.
+        color = a_kind.z == 1.0 ? vec4(1.0 - alpha) : vec4(c.rgb * alpha, a_kind.z == 2.0 ? 0.0 : alpha);
     }
     gl_FragColor = color;
 }
