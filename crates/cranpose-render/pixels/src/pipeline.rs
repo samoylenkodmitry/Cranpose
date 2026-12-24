@@ -503,6 +503,7 @@ fn axis_scale(transformed: f32, local: f32) -> f32 {
     clippy::inline_always,
     reason = "the push walk and the frame step call it: out of line, the dashboard frame took 0.2% more instructions"
 )]
+#[inline(always)]
 fn layer_raster_mapping<'a>(
     layer: LayerRef<'_>,
     graphics_layer: &GraphicsLayer,
@@ -742,6 +743,7 @@ struct PlacedLayer<'a> {
 
 // Inlined into its one caller, whose second half it is. A call of its own
 // hands over all that the first half worked out, once a layer.
+#[inline(always)]
 fn push_layer_entries(
     layer: LayerRef<'_>,
     scene: &mut RasterScene,
