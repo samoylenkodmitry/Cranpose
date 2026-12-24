@@ -104,15 +104,22 @@ fn queued_writes_land_in_order_across_frames_and_buffers() {
     let readback = [buffer(32, read), buffer(16, read)];
     let mut uploads = BufferUploads::default();
     let mut expected = ([0u8; 32], [0u8; 16]);
-    for frame in 1..=6u8 {
-        let large = vec![frame; 4 * (1 + usize::from(frame) * 3000)];
+    for (frame, words) in (1..).zip([3_001, 90_000, 400_000, 70_000, 800_000, 4]) {
+        let large: Vec<u8> = (0..=250_u8)
+            .cycle()
+            .map(|byte| byte ^ frame)
+            .take(4 * words)
+            .collect();
         let scratch = buffer(large.len() as u64, copy);
+        let scratch_read = buffer(large.len() as u64, read);
         uploads.queued.stage(&first, 0, &[frame; 8]);
         uploads.queued.stage(&first, 8, &[frame + 100; 4]);
         uploads.queued.stage(&second, 4, &[frame; 8]);
-        uploads.queued.stage(&scratch, 0, &large);
+        let half = large.len() / 8 * 4;
+        uploads.queued.stage(&scratch, 0, &large[..half]);
         uploads.queued.stage(&first, 4, &[frame + 50; 8]);
         uploads.queued.stage(&second, 0, &[]);
+        uploads.queued.stage(&scratch, half as u64, &large[half..]);
         expected.0[..4].fill(frame);
         expected.0[4..12].fill(frame + 50);
         expected.1[4..12].fill(frame);
@@ -122,7 +129,12 @@ fn queued_writes_land_in_order_across_frames_and_buffers() {
             .expect("queued writes copy ahead of the passes");
         encoder.copy_buffer_to_buffer(&first, 0, &readback[0], 0, 32);
         encoder.copy_buffer_to_buffer(&second, 0, &readback[1], 0, 16);
+        encoder.copy_buffer_to_buffer(&scratch, 0, &scratch_read, 0, large.len() as u64);
         let submission = queue.submit([encoder.finish()]);
+        assert!(
+            super::super::read_uploaded_bytes(&device, &scratch_read, submission.clone()) == large,
+            "frame {frame}: a large buffer's halves land at their places"
+        );
         assert_eq!(
             super::super::read_uploaded_bytes(&device, &readback[0], submission.clone()),
             expected.0
