@@ -781,11 +781,6 @@ impl SubcomposeLayoutNode {
         self.parts.set_size(self.id.get(), size, context);
     }
 
-    /// Clears the is_placed flag. Called at the start of a layout pass.
-    pub fn clear_placed(&self, context: &AppContext) {
-        self.parts.clear_placed(self.id.get(), context);
-    }
-
     // The modifier nodes that report this node's semantics, to ask once the
     // borrow of the tree has ended.
     pub(crate) fn semantics_sources(&self) -> SemanticsSources {

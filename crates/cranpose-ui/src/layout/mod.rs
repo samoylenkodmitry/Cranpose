@@ -52,7 +52,7 @@ pub(crate) use frame_layout_arena::FrameLayoutArena;
 use frame_layout_arena::VecPools;
 use keep_measurement::KeptNode;
 pub(crate) use layout_child_measure_state::LayoutChildMeasureState;
-use layout_child_measure_state::{ChildPass, DeferredParentDataDrop, inherited_alignment_lines};
+use layout_child_measure_state::{ChildPass, DeferredParentDataDrop};
 use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use layout_tree_build::build_layout_tree;
@@ -844,9 +844,6 @@ impl LayoutBuilderState {
             let visit = match applier.get_mut(node_id) {
                 Ok(node) => match node.as_any_mut().downcast_mut::<SubcomposeLayoutNode>() {
                     Some(node) => {
-                        if keep {
-                            node.clear_placed(&self.context);
-                        }
                         if keep
                             && !node.needs_measure()
                             && !Node::needs_layout(node)
@@ -1080,7 +1077,6 @@ impl LayoutBuilderState {
         constraints: Constraints,
         query: CacheQuery,
     ) -> LayoutNodeVisit<'_> {
-        node.clear_placed(&self.context);
         let parts = node.layout_parts();
         if parts.cache().is_plain_empty() {
             parts.cache().set_epoch(self.cache_epoch);

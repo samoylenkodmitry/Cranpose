@@ -377,7 +377,10 @@ fn unplaced_children_do_not_allocate_semantics_sibling_storage() -> Result<(), N
     scroller.relayout()?;
     for row in [first, second] {
         scroller.with_row(row, |row| {
-            row.clear_placed(&crate::render_state::require_current_app_context("a test"));
+            row.layout_parts().clear_placed(
+                row.node_id(),
+                &crate::render_state::require_current_app_context("a test"),
+            );
         });
     }
     scroller.update()?;
@@ -408,7 +411,10 @@ fn unplaced_siblings_do_not_inflate_the_initial_semantics_allocation() -> Result
     scroller.relayout()?;
     for &row in &rows[1..] {
         scroller.with_row(row, |row| {
-            row.clear_placed(&crate::render_state::require_current_app_context("a test"));
+            row.layout_parts().clear_placed(
+                row.node_id(),
+                &crate::render_state::require_current_app_context("a test"),
+            );
         });
     }
     scroller.update()?;
@@ -549,7 +555,10 @@ fn a_row_left_unplaced_leaves_the_tree_and_comes_back() -> Result<(), NodeError>
     scroller
         .applier
         .with_node::<LayoutNode, _>(rows[1], |row| {
-            row.clear_placed(&crate::render_state::require_current_app_context("a test"));
+            row.layout_parts().clear_placed(
+                row.node_id(),
+                &crate::render_state::require_current_app_context("a test"),
+            );
         })?;
     scroller.update()?;
     assert_eq!(
@@ -778,7 +787,10 @@ fn a_row_unplaced_deep_in_a_subtree_leaves_the_tree_and_comes_back() -> Result<(
             })
     };
     scroller.with_row(rows[0], |row| {
-        row.clear_placed(&crate::render_state::require_current_app_context("a test"));
+        row.layout_parts().clear_placed(
+            row.node_id(),
+            &crate::render_state::require_current_app_context("a test"),
+        );
     });
     scroller.update()?;
     assert_eq!(inner_rows(&scroller), Some(vec![rows[1]]));

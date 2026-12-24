@@ -315,10 +315,9 @@ impl LayoutCells {
         }
     }
 
-    // Clears the placed flag of node `node_id` at the start of a layout pass
-    // of `context`. Until its parent places it again the pass counts the
-    // node unplaced, and the pass names it to the scene phase if it ends
-    // that way.
+    // Clears the placed flag of node `node_id` in the running layout pass of
+    // `context`. Until its parent places it again the pass counts the node
+    // unplaced, and the pass names it to the scene phase if it ends that way.
     #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn clear_placed(&self, node_id: Option<NodeId>, context: &AppContext) {
         let current = self.state.get();
