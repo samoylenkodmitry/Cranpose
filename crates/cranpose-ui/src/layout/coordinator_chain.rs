@@ -395,7 +395,7 @@ impl CoordinatorChain {
             density: density.density(),
             direction: chain.layout_direction(),
         };
-        let revision = chain.revision();
+        let revision = chain.revision().map_or(0, std::num::NonZeroU32::get);
         if let Some(inputs) = self.try_sync_cached(density, chain, at, revision) {
             return inputs;
         }
@@ -416,7 +416,7 @@ impl CoordinatorChain {
             density: density.density(),
             direction: chain.layout_direction(),
         };
-        let revision = chain.revision();
+        let revision = chain.revision().map_or(0, std::num::NonZeroU32::get);
         if let Some(inputs) = self.try_sync_cached(density, chain, at, revision) {
             return inputs;
         }

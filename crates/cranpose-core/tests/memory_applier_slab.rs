@@ -352,3 +352,86 @@ fn typed_slab_partial_block_churn_never_rehouses_kept_nodes() {
         "partial 200-node block churn must not rehouse kept tail nodes"
     );
 }
+
+fn assert_child_labels(applier: &MemoryApplier, ids: &[NodeId]) {
+    assert_eq!(
+        applier.len(),
+        ids.len() + 1,
+        "applier must hold the root plus every emitted child"
+    );
+    for (i, &id) in ids.iter().enumerate() {
+        assert_eq!(
+            applier
+                .typed_ref::<SlabTestNode>(id)
+                .map(|n| n.label.as_str()),
+            Some(format!("node-{i}").as_str()),
+            "child {i} ({id:?}) must keep its expected label"
+        );
+    }
+}
+
+#[test]
+fn typed_slab_sequential_ids_after_same_frame_reuse_and_chunk_reclaim() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let reused_hits = Rc::new(Cell::new(0u32));
+
+    // 1. Same-frame removal and reuse of sequential ids: remove the tail nodes
+    //    and re-emit more nodes before `end_recycle_frame` runs.
+    let initial = compose_children(&mut composition, 320, &reused_hits);
+    assert_eq!(initial.len(), 320);
+    let removed_tail: Vec<NodeId> = initial[280..].to_vec();
+    let kept_head = initial[0];
+    let kept_mid = initial[279];
+
+    let same_frame_ids = {
+        let mut applier = composition.applier_mut();
+        for &id in &removed_tail {
+            applier.remove(id).expect("remove tail node in same frame");
+        }
+        assert!(applier.debug_recycled_node_count() >= removed_tail.len());
+        drop(applier);
+        compose_children(&mut composition, 360, &reused_hits)
+    };
+    assert_eq!(same_frame_ids.len(), 360);
+    assert!(
+        reused_hits.get() >= 40,
+        "same-frame emit should reuse removed sequential shells"
+    );
+    {
+        let applier = composition.applier_mut();
+        assert_eq!(
+            applier
+                .typed_ref::<SlabTestNode>(kept_head)
+                .map(|n| n.label.as_str()),
+            Some("node-0")
+        );
+        assert_eq!(
+            applier
+                .typed_ref::<SlabTestNode>(kept_mid)
+                .map(|n| n.label.as_str()),
+            Some("node-279")
+        );
+        assert_child_labels(&applier, &same_frame_ids);
+    }
+
+    // 2. Remove across multiple slab chunks, give the chunks back, then grow
+    //    sequentially again past the reclaimed chunk boundary.
+    let wide = compose_children(&mut composition, 700, &reused_hits);
+    assert_eq!(wide.len(), 700);
+    let _shrunk = compose_children(&mut composition, 16, &reused_hits);
+    let capacity_after_reclaim = {
+        let mut applier = composition.applier_mut();
+        applier.trim_recycled_nodes();
+        assert_eq!(applier.len(), 17);
+        assert_eq!(applier.tombstone_count(), 0);
+        applier.capacity()
+    };
+    assert!(
+        capacity_after_reclaim < 700,
+        "trim_recycled_nodes should give empty slab chunks back"
+    );
+
+    let regrown = compose_children(&mut composition, 340, &reused_hits);
+    assert_eq!(regrown.len(), 340);
+    assert_child_labels(&composition.applier_mut(), &regrown);
+}

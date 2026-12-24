@@ -7,7 +7,7 @@ use std::{
 
 use cranpose_core::{
     Applier, ApplierHost, Composition, ConcreteApplierHost, Key, MemoryApplier, Node, NodeDisposal,
-    NodeError, NodeId, RecyclableEmit, RecyclableShell, with_current_composer,
+    NodeError, NodeId, RecyclableShell, with_current_composer,
 };
 
 struct Leaf(u32);
@@ -129,12 +129,13 @@ fn boxed_lend_survives_compact_and_later_compact_reclaims_tombstones() {
 }
 
 // Point (a) follow-up: replacing the borrowed applier via &mut MemoryApplier must not underflow
-// active_dense_loans when LentNode drops.
+// active_dense_loans when LentNode drops, and the moved applier must still compact once its
+// orphaned loan guard has dropped.
 #[test]
 fn boxed_lend_drop_after_applier_swap_does_not_underflow() {
     let mut applier = MemoryApplier::new();
     let a = applier.create(Box::new(Leaf(1)));
-    let _taken = {
+    let mut taken = {
         let mut held = applier.lend(a).expect("lend A");
         let (_, rest) = held.parts();
         std::mem::take(rest)
@@ -145,6 +146,15 @@ fn boxed_lend_drop_after_applier_swap_does_not_underflow() {
     applier.compact();
     assert_eq!(applier.tombstone_count(), 0);
     assert_eq!(leaf_value(&applier, fresh), Some(2));
+
+    let moved_dead = taken.create(Box::new(Leaf(4)));
+    taken.remove(moved_dead).expect("remove moved dead leaf");
+    taken.compact();
+    assert_eq!(
+        taken.tombstone_count(),
+        0,
+        "moved applier retires its orphaned loan and compacts once the guard drops"
+    );
 }
 
 fn emit_two_typed_leaves() -> (Composition<MemoryApplier>, NodeId, NodeId) {
@@ -444,11 +454,16 @@ fn reused_recyclable_configure_panics_naming_non_reentrant_contract() {
         let pass = Rc::clone(pass);
         composition.render(Key(1), move || {
             with_current_composer(|composer| {
-                composer.emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
-                    if emit == RecyclableEmit::Reused && pass.get() > 0 {
-                        composer.emit_node(|| Leaf(42));
-                    }
-                });
+                composer.emit_recyclable_node_with(
+                    (),
+                    |()| RecyclableLeaf::default(),
+                    |(), _node, _shell| {},
+                    |(), _node| {
+                        if pass.get() > 0 {
+                            composer.emit_node(|| Leaf(42));
+                        }
+                    },
+                );
             });
         })
     };
@@ -480,10 +495,12 @@ fn recyclable_configure_returns_action_and_composes_again_after_borrow() {
         composition
             .render(Key(1), move || {
                 with_current_composer(|composer| {
-                    let (id, needs_follow_up) = composer
-                        .emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
-                            emit == RecyclableEmit::Reused
-                        });
+                    let (id, needs_follow_up) = composer.emit_recyclable_node_with(
+                        (),
+                        |()| RecyclableLeaf::default(),
+                        |(), _node, _shell| false,
+                        |(), _node| true,
+                    );
                     if needs_follow_up {
                         composer
                             .with_node_mut(id, |_node: &mut RecyclableLeaf| {
@@ -518,14 +535,16 @@ fn panic_in_fresh_configure_frees_slab_payload_on_unwind() {
             let drops = Rc::clone(&fresh_drops_in);
             with_current_composer(|composer| {
                 composer.emit_recyclable_node_with(
-                    move || RecyclableLeaf {
+                    (),
+                    move |()| RecyclableLeaf {
                         unmounts: None,
                         drops: Some(drops),
                     },
-                    |_node, emit| {
-                        assert_eq!(emit, RecyclableEmit::New(RecyclableShell::Fresh));
+                    |(), _node, shell| {
+                        assert_eq!(shell, RecyclableShell::Fresh);
                         panic!("fresh configure boom");
                     },
+                    |(), _node| unreachable!("fresh emit must not call on_reuse"),
                 );
             });
         }));
@@ -578,10 +597,15 @@ fn panic_in_pooled_configure_frees_slab_payload_on_unwind() {
     let pooled_unwound = catch_unwind(AssertUnwindSafe(|| {
         drop(composition.render(Key(3), move || {
             with_current_composer(|composer| {
-                composer.emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
-                    assert_eq!(emit, RecyclableEmit::New(RecyclableShell::Pooled));
-                    panic!("pooled configure boom");
-                });
+                composer.emit_recyclable_node_with(
+                    (),
+                    |()| RecyclableLeaf::default(),
+                    |(), _node, shell| {
+                        assert_eq!(shell, RecyclableShell::Pooled);
+                        panic!("pooled configure boom");
+                    },
+                    |(), _node| unreachable!("pooled emit must not call on_reuse"),
+                );
             });
         }));
     }));
@@ -619,12 +643,20 @@ fn pooled_slab_high_id_fallback_releases_old_slab_slot() {
                     // Keep a sibling live in the same slab chunk so freeing the
                     // pooled slot leaves it on the freelist instead of popping
                     // the entire trailing chunk.
-                    let (b, _) = composer
-                        .emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| emit);
-                    let (a, emit) = composer
-                        .emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| emit);
+                    let (b, _) = composer.emit_recyclable_node_with(
+                        (),
+                        |()| RecyclableLeaf::default(),
+                        |(), _node, shell| Some(shell),
+                        |(), _node| None,
+                    );
+                    let (a, shell) = composer.emit_recyclable_node_with(
+                        (),
+                        |()| RecyclableLeaf::default(),
+                        |(), _node, shell| Some(shell),
+                        |(), _node| None,
+                    );
                     if expect_second_pooled {
-                        assert_eq!(emit, RecyclableEmit::New(RecyclableShell::Pooled));
+                        assert_eq!(shell, Some(RecyclableShell::Pooled));
                     }
                     first_id_out.set(Some(b));
                     second_id_out.set(Some(a));

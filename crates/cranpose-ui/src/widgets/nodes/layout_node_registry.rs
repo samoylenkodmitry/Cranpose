@@ -80,7 +80,7 @@ impl LayoutNodeRegistryState {
         }
     }
 
-    fn register(&self, id: NodeId, node: &LayoutNode) {
+    pub(crate) fn register(&self, id: NodeId, node: &LayoutNode) {
         self.parents
             .borrow_mut()
             .insert_held(id.0, RegisteredParent::of(node.parent()));
@@ -184,11 +184,14 @@ impl LayoutNodeRegistryState {
     }
 }
 
+#[cfg(test)]
 pub(super) fn register_layout_node(
     id: NodeId,
     node: &LayoutNode,
 ) -> crate::render_state::AppContextId {
-    crate::render_state::with_current_layout_node_registry(|registry| registry.register(id, node))
+    let context = crate::render_state::require_current_app_context("layout node registry access");
+    context.layout_node_registry.register(id, node);
+    context.id()
 }
 
 pub(super) fn unregister_layout_node(

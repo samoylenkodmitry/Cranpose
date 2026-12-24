@@ -54,7 +54,7 @@ mod z_index;
 
 pub(crate) use chain::{
     InPlaceReach, InPlaceUpdate, ModifierChainHandle, ModifierChainInspectorNode,
-    ModifierLocalsHandle, SharedParentData,
+    ModifierLocalsHandle, MountInvalidations, SharedParentData,
 };
 pub use const_modifier::__ConstModifier;
 pub(crate) use coordinator_rect::CoordinatorRect;

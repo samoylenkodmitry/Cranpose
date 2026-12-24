@@ -307,7 +307,9 @@ fn fill_layout_node(
     policy: &dyn PolicyUpdate,
     environment: &LayoutEnvironment,
 ) -> Emitted {
-    node.fill(policy.held(), *environment, shell);
+    if shell == cranpose_core::RecyclableShell::Pooled {
+        node.fill_pooled(policy.held(), *environment);
+    }
     modifier.fill_modifier(node);
     if node
         .modifier_capabilities()
@@ -323,7 +325,8 @@ fn fill_layout_node(
 // modifier provides and whether it holds children. The node keeps the policy
 // it holds while `policy` equals it. One body for every policy and modifier,
 // inlined into its two callers, which are out of line themselves.
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn emit_layout_node(
     composer: &cranpose_core::Composer,
     modifier: &mut dyn NodeModifier,
@@ -331,21 +334,19 @@ fn emit_layout_node(
     environment: LayoutEnvironment,
 ) -> (NodeId, Vec<cranpose_core::ProvidedValue>, HeldChildren) {
     let provided = modifier.provided_locals();
+    let mut args = (&mut *modifier, policy, environment);
     let (id, emitted) = composer.emit_recyclable_node_with(
-        LayoutNode::bare_shell,
-        |node: &mut LayoutNode, emit| match emit {
-            cranpose_core::RecyclableEmit::Reused => {
-                modifier.set_on(node);
-                policy.update(node);
-                node.set_environment(&environment);
-                if node.children.is_empty() {
-                    Emitted::KeptEmpty
-                } else {
-                    Emitted::KeptWithChildren
-                }
-            }
-            cranpose_core::RecyclableEmit::New(shell) => {
-                fill_layout_node(node, shell, modifier, policy, &environment)
+        &mut args,
+        |args| LayoutNode::fresh(args.1.held(), args.2),
+        |args, node: &mut LayoutNode, shell| fill_layout_node(node, shell, args.0, args.1, &args.2),
+        |args, node: &mut LayoutNode| {
+            args.0.set_on(node);
+            args.1.update(node);
+            node.set_environment(&args.2);
+            if node.children.is_empty() {
+                Emitted::KeptEmpty
+            } else {
+                Emitted::KeptWithChildren
             }
         },
     );

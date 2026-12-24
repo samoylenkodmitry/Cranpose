@@ -263,6 +263,68 @@ fn sparse_far_entries_do_not_retrigger_recenter_and_leave_future_ids_unblocked()
         );
     }
 }
+#[test]
+fn sequential_fresh_append_respects_retired_tail_and_far_cap_limit() {
+    let mut index = StableIndex::default();
+    for id in 0..64usize {
+        index.insert_fresh(
+            NodeId(id),
+            DenseSlot::slab(0, u32::try_from(id).expect("id fits u32")),
+        );
+    }
+
+    // Same-frame removal leaves the retired generation in `low`; re-inserting
+    // that sequential id takes the in-bounds path and preserves counts.
+    assert!(index.release(NodeId(63)).is_some());
+    assert_eq!(index.generation(NodeId(63)), 1);
+    assert_eq!(
+        index.set_slot(
+            NodeId(63),
+            DenseSlot::slab(0, 163),
+            RecycleOrigin::Warm,
+            NodeVirtuality::Concrete,
+        ),
+        1
+    );
+    assert_eq!(index.live(), 64);
+    assert_eq!(index.occupied(), 64);
+
+    // Pruning the tail pops `low.len()` below `low.capacity()`; a fresh insert
+    // at that exact sequential id appends cleanly at generation 0.
+    for id in 32..64usize {
+        assert!(index.release(NodeId(id)).is_some());
+    }
+    index.retain_retired(|_| false);
+    assert_eq!(index.low_len(), 32);
+    assert!(index.low_capacity() >= 64);
+    let back = DenseSlot::slab(0, 200);
+    index.insert_fresh(NodeId(32), back);
+    assert_eq!(index.low_slot(NodeId(32)), Some(back));
+    assert_eq!(index.generation(NodeId(32)), 0);
+    assert_eq!(index.live(), 33);
+    assert_eq!(index.occupied(), 33);
+
+    // An outlier in `far` caps `low_cap_limit`; sequential growth reaching that
+    // id must update `far` instead of creating a duplicate slot in `low`.
+    let far_id = NodeId(4096);
+    let far_slot = DenseSlot::slab(0, 4096);
+    index.insert_fresh(far_id, far_slot);
+    assert_eq!(index.low_slot(far_id), None);
+    assert_eq!(index.slot(far_id), Some(far_slot));
+
+    for id in 33..4096usize {
+        index.insert_fresh(
+            NodeId(id),
+            DenseSlot::slab(0, u32::try_from(id).expect("id fits u32")),
+        );
+    }
+    let replaced_far = DenseSlot::slab(0, 5000);
+    index.insert_fresh(far_id, replaced_far);
+    assert_eq!(index.low_slot(far_id), None);
+    assert_eq!(index.slot(far_id), Some(replaced_far));
+    assert_eq!(index.live(), 4097);
+    assert_eq!(index.occupied(), 4097);
+}
 
 #[test]
 fn release_saturates_at_gen_mask_and_disallows_reuse_without_wrapping_to_zero() {

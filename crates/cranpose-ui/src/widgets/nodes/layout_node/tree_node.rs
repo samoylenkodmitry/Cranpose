@@ -1,10 +1,120 @@
 use std::any::TypeId;
 
 use cranpose_core::{Node, NodeId};
+use cranpose_foundation::{
+    InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
+};
 use smallvec::SmallVec;
 
 use super::{LayoutEnvironment, LayoutNode, ModifierChainHandle, unregister_layout_node};
-use crate::widgets::nodes::node_pool_limit::{KEPT_CHILD_ROOM, node_pool_limit};
+use crate::{
+    modifier::MountInvalidations,
+    render_state::AppContext,
+    widgets::nodes::node_pool_limit::{KEPT_CHILD_ROOM, node_pool_limit},
+};
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "node mount helpers live alongside the Node impl"
+)]
+impl LayoutNode {
+    // Applies `invalidations`, which the chain of a node made under a parent
+    // made with it asked for as the node took its id. Such a node needs
+    // measure, draw and semantics as it is made, and the attach of its new
+    // subtree's root carries layout dirt and a structural change above it:
+    // only pointer input and focus have passes of their own to tell, and the
+    // frame a draw to request.
+    #[cold]
+    #[inline(never)]
+    fn dispatch_made_node_invalidations(
+        &self,
+        context: &AppContext,
+        invalidations: &[ModifierInvalidation],
+    ) {
+        let caps = self.modifier_capabilities();
+        for invalidation in invalidations {
+            match invalidation.kind() {
+                InvalidationKind::Draw => {
+                    if caps.contains(NodeCapabilities::DRAW)
+                        || invalidation.capabilities().contains(NodeCapabilities::DRAW)
+                    {
+                        context.note_render_invalidation();
+                    }
+                }
+                InvalidationKind::PointerInput => {
+                    if caps.contains(NodeCapabilities::POINTER_INPUT) {
+                        self.request_pointer_pass();
+                    }
+                }
+                InvalidationKind::Focus => {
+                    if caps.contains(NodeCapabilities::FOCUS) {
+                        self.request_focus_sync();
+                    }
+                }
+                InvalidationKind::Layout | InvalidationKind::Semantics => {}
+            }
+        }
+    }
+
+    // Takes `id` and `parent` at once, as a node a pass made under a parent
+    // it made takes them: the registry entry holds the parent from the
+    // start, and the node joins the parent's children with no update of it.
+    fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
+        self.parent.set(Some(parent));
+        self.clear_bubbling_parent_only();
+        let context =
+            crate::render_state::require_current_app_context("layout node registry access");
+        let invalidations = self.take_node_id_with_context(id, &context, MountInvalidations::Made);
+        debug_assert!(
+            self.modifier_chain.chain().is_attached(),
+            "mount_under_made_parent leaves the modifier chain attached"
+        );
+        if !invalidations.is_empty() {
+            self.dispatch_made_node_invalidations(&context, &invalidations);
+        }
+        if self
+            .modifier_capabilities()
+            .contains(NodeCapabilities::SEMANTICS)
+        {
+            context.modal_nodes.note_mounted(id);
+        }
+    }
+
+    // Takes `id` as the node's id: the node registers under it and its chain
+    // moves to it. Returns what the chain asks to invalidate for the move.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(super) fn take_node_id_with_context(
+        &mut self,
+        id: NodeId,
+        context: &AppContext,
+        mode: MountInvalidations,
+    ) -> ModifierInvalidations {
+        let previous = self.id.replace(Some(id));
+        if let Some(existing) = previous
+            && let Some(owner_context_id) = self.owner_context_id.take()
+        {
+            unregister_layout_node(owner_context_id, existing);
+        }
+        // The new entry holds the node's parent, capabilities and modifier
+        // locals as they are now.
+        context.layout_node_registry.register(id, self);
+        self.owner_context_id.set(Some(context.id()));
+
+        // The slices carry the node's id; empty or pure non-draw packed chains
+        // produce empty slices on a fresh node, so only nodes with slice work
+        // or a previous id need collection.
+        if previous.is_some()
+            || self.modifier_chain.chain().has_node_entries()
+            || self
+                .modifier_capabilities()
+                .intersects(NodeCapabilities::DRAW)
+        {
+            self.set_flag(super::FLAG_SLICES_STALE, true);
+        }
+        self.modifier_chain
+            .move_to_node_on_mount(previous, id, mode)
+    }
+}
 
 impl Node for LayoutNode {
     fn mount(&mut self) {
@@ -22,7 +132,6 @@ impl Node for LayoutNode {
 
     fn mount_under(&mut self, parent: NodeId, id: NodeId) {
         self.mount_under_made_parent(parent, id);
-        Node::mount(self);
     }
 
     fn insert_child(&mut self, child: NodeId) -> bool {
@@ -184,7 +293,8 @@ impl Node for LayoutNode {
         } else {
             children.clear();
         }
-        *modifier_chain = ModifierChainHandle::detached(LayoutEnvironment::default().direction);
+        *modifier_chain =
+            ModifierChainHandle::detached_unrevised(LayoutEnvironment::default().direction);
         *modifier_slices = crate::modifier::SlicesStorage::default();
         parent.set(None);
         semantics_reach.set(super::PackedSemanticsReach::NONE);

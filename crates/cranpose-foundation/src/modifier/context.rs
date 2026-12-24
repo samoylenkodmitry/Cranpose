@@ -52,6 +52,18 @@ impl BasicModifierNodeContext {
         }
     }
 
+    /// A context for mounting a newly made node under a newly made parent,
+    /// recording only draw, pointer-input and focus invalidations.
+    pub fn for_made_mount(node_id: cranpose_core::NodeId) -> Self {
+        Self {
+            recorded_capabilities: NodeCapabilities::DRAW
+                | NodeCapabilities::POINTER_INPUT
+                | NodeCapabilities::FOCUS,
+            node_id: Some(node_id),
+            ..Self::default()
+        }
+    }
+
     /// A context for the modifier nodes of node `node_id`, holding
     /// `invalidations` an earlier operation left for this one to report.
     pub fn for_node(

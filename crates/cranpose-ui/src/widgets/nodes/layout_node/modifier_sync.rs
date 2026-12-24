@@ -195,12 +195,16 @@ impl LayoutNode {
         let mut resolver = move |token: &ModifierLocalToken| {
             resolve_modifier_local_from_parent_chain(start_parent, token)
         };
-        self.modifier_chain
-            .set_debug_logging(self.flag(super::FLAG_DEBUG_MODIFIERS));
         let is_unattached_fill = matches!(mode, ModifierApply::Fill) && self.id.get().is_none();
         let mut context = if is_unattached_fill {
+            debug_assert!(
+                !self.flag(super::FLAG_DEBUG_MODIFIERS),
+                "unattached fill starts without per-node modifier debug logging"
+            );
             self.modifier_chain.fill_context(None)
         } else {
+            self.modifier_chain
+                .set_debug_logging(self.flag(super::FLAG_DEBUG_MODIFIERS));
             self.modifier_chain.context(self.id.get())
         };
         let (in_place, modifier_local_invalidations) =

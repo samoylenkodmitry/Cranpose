@@ -28,6 +28,13 @@ pub(crate) struct ModalNodes {
 }
 
 impl ModalNodes {
+    #[inline]
+    pub(crate) fn note_mounted(&self, node: NodeId) {
+        if self.counting.get() {
+            self.changed.borrow_mut().push(node);
+        }
+    }
+
     /// [`crate::render_state::AppContext::modal_node_may_be_live`] of the
     /// context that holds these nodes.
     pub(crate) fn may_be_live(&self, applier: &ApplierHandle<MemoryApplier>, count: bool) -> bool {
