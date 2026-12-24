@@ -295,8 +295,9 @@ pub struct FrameStatsSnapshot {
     /// over the frame. A count that grows while a person is interacting names
     /// a backend shader compile they waited through.
     pub pipelines_created: u64,
-    /// Runtime shader draws using a shader's general pipeline while the
-    /// specialization they asked for compiles in the background.
+    /// Runtime shader draws using a shader's general pipeline, or the one of
+    /// a glass's last look, while the specialization they asked for compiles
+    /// in the background.
     pub shader_pipeline_fallback_draws: u32,
     /// Runtime shader draws using a completed specialized pipeline.
     pub shader_specialized_draws: u32,
@@ -388,8 +389,9 @@ pub struct FrameStatsSnapshot {
 impl FrameStatsSnapshot {
     /// Whether every draw of the frame took its own pipeline: no draw was
     /// left out, and none drew a placeholder, fallback triangles, a general
-    /// pipeline or the instant pipeline while its own compiled. No part of
-    /// the frame kept such a stand-in from an earlier frame either.
+    /// pipeline, a glass's last one or the instant pipeline while its own
+    /// compiled. No part of the frame kept such a stand-in from an earlier
+    /// frame either.
     pub fn pipelines_settled(&self) -> bool {
         self.shape_pipeline_fallback_draws == 0
             && self.shader_pipeline_fallback_draws == 0

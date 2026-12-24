@@ -77,7 +77,10 @@ fn page(panes: &[(usize, Rect, RenderEffect)]) -> LayerNode {
         width: SIZE as f32,
         height: SIZE as f32,
     };
-    let mut nodes = vec![support::solid_rect(full, Color::WHITE)];
+    page_over(vec![support::solid_rect(full, Color::WHITE)], panes)
+}
+
+fn page_over(mut nodes: Vec<RenderNode>, panes: &[(usize, Rect, RenderEffect)]) -> LayerNode {
     for (node, place, effect) in panes {
         let mut pane = shared_test_support::layer_node(
             Rect {
@@ -241,13 +244,22 @@ fn a_lens_that_meets_a_shape_draws_without_it_until_both_land() {
             ..GlassDynamics::default()
         };
         let colors = LiquidColors::dark(Color::BLUE);
-        page(&[(
-            1,
-            place,
-            Glass::regular()
-                .no_clip()
-                .backdrop_effect(&colors, 1.0, dynamics),
-        )])
+        let glass = Glass::regular()
+            .blur_radius(0.0)
+            .shadow(false)
+            .no_clip()
+            .backdrop_effect(&colors, 1.0, dynamics);
+        let stripes = (0..SIZE / 4).map(|index| {
+            let stripe = Rect {
+                x: index as f32 * 4.0,
+                y: 0.0,
+                width: 4.0,
+                height: SIZE as f32,
+            };
+            let color = [Color::WHITE, Color::RED, Color::BLACK][index as usize % 3];
+            support::solid_rect(stripe, color)
+        });
+        page_over(stripes.collect(), &[(1, place, glass)])
     };
     let alone = lens(Vec::new());
     let meeting = lens(vec![(30.0, 20.0, 14.0, 14.0, -1.0)]);
