@@ -199,6 +199,14 @@ impl MenuStates {
         self.open.set(false);
     }
 
+    // The stage with the menu closed.
+    fn idle_stage(&self) -> Stage {
+        match self.growth.state() {
+            Some(_) => Stage::Pressed,
+            None => Stage::Untouched,
+        }
+    }
+
     // Follows the press that opened the menu over its rows.
     fn on_drag(&self, step: DragAfterLongPress) {
         match step {
@@ -248,9 +256,6 @@ impl Hash for PressElement {
 fn press_dispatch(states: Rc<MenuStates>) -> Rc<dyn Fn(PointerEvent)> {
     let held = Cell::new(false);
     Rc::new(move |event: PointerEvent| {
-        if states.growth.watch(&event, states.region.get()) {
-            states.stage.set(Stage::Pressed);
-        }
         let at = event.global_position;
         match event.kind {
             _ if starts_with_secondary_press(&event) && !event.is_consumed() => {
@@ -263,7 +268,13 @@ fn press_dispatch(states: Rc<MenuStates>) -> Rc<dyn Fn(PointerEvent)> {
                 states.gesture.release(at);
             }
             PointerEventKind::Cancel if held.take() => states.gesture.cancel(),
-            _ => return,
+            _ => {
+                states.growth.watch(&event, states.region.get());
+                if states.stage.get_non_reactive() == Stage::Untouched {
+                    states.stage.set(states.idle_stage());
+                }
+                return;
+            }
         }
         event.consume();
     })
@@ -420,8 +431,8 @@ fn ContextMenuBody(
 // menu leaves the screen once its close, and a lifted preview's return,
 // ended.
 #[composable(no_skip)]
-fn rememberMenuMotion(states: &MenuStates) -> State<f32> {
-    let (open, stage) = (states.open, states.stage);
+fn rememberMenuMotion(states: &Rc<MenuStates>) -> State<f32> {
+    let open = states.open;
     let progress = animate_float_as_state_with_initial(
         0.0,
         if open.get() { 1.0 } else { 0.0 },
@@ -436,9 +447,10 @@ fn rememberMenuMotion(states: &MenuStates) -> State<f32> {
         "context-menu-lift",
     );
     let returned = derivedStateOf(move || !open.get() && progress.get() <= 0.0).get();
+    let states = Rc::clone(states);
     SideEffect(move || {
         if returned {
-            stage.set(Stage::Pressed);
+            states.stage.set(states.idle_stage());
         }
     });
     progress

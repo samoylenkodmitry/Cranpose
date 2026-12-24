@@ -74,15 +74,14 @@ impl PressGrowth {
     }
 
     // Watches a press on a region that shows at `region`, without taking it
-    // from the content. Returns whether it is the first one.
-    pub(super) fn watch(&self, event: &PointerEvent, region: Rect) -> bool {
+    // from the content.
+    pub(super) fn watch(&self, event: &PointerEvent, region: Rect) {
         match event.kind {
             PointerEventKind::Down if !event.is_consumed() => {
                 if self.is_at_rest() {
                     self.rest.set(region);
                 }
                 self.origin.set(Some(event.global_position));
-                let first = self.growth.borrow().is_none();
                 self.animate(
                     GROWTH,
                     AnimationType::Tween(
@@ -90,7 +89,6 @@ impl PressGrowth {
                     ),
                     event.animation_time_nanos,
                 );
-                return first;
             }
             PointerEventKind::Move => {
                 let to = event.global_position;
@@ -107,7 +105,6 @@ impl PressGrowth {
             }
             _ => {}
         }
-        false
     }
 
     fn fall_back(&self, time: Option<u64>) {
