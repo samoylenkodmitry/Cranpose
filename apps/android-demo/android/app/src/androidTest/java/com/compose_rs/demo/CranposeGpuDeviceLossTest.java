@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Locale;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -31,6 +32,7 @@ import static org.junit.Assert.assertTrue;
  */
 @RunWith(AndroidJUnit4.class)
 public final class CranposeGpuDeviceLossTest {
+    private static final String NEW_DEVICE = "[gpu-device] opened a new device";
     private static final long LOSS_TIMEOUT_MS = 20_000;
     private static final long PICTURE_TIMEOUT_MS = 10_000;
     // A page that turns black, or shows one picture of the new device and
@@ -54,9 +56,12 @@ public final class CranposeGpuDeviceLossTest {
             assertTrue("the drill lost no device within a frame", awaitLog(automation, sinceLaunch,
                     "[gpu-device] the drill lost the device within a frame"));
             assertTrue("the app opened no new device",
-                    awaitLog(automation, sinceLaunch, "[gpu-device] opened a new device"));
+                    awaitLog(automation, sinceLaunch, NEW_DEVICE));
             assertTrue("the page stands still after its device was lost",
                     awaitMotion(automation));
+            String log = shell(automation, sinceLaunch);
+            assertEquals("the new device was lost too",
+                    log.indexOf(NEW_DEVICE), log.lastIndexOf(NEW_DEVICE));
         }
     }
 
