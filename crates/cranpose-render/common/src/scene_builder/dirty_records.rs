@@ -87,20 +87,25 @@ impl DirtyTarget {
     }
 }
 
-fn dirty_parent(store: &SceneStore, node: NodeId) -> Option<RecordId> {
-    dirty_target(store, node).map(|target| target.parent())
+pub(super) fn dirty_target(store: &SceneStore, node: NodeId) -> Option<DirtyTarget> {
+    find_target(store, node)
 }
 
-pub(super) fn dirty_target(store: &SceneStore, node: NodeId) -> Option<DirtyTarget> {
+// The parent alone of the target of `node`: the order asks each dirty node
+// for it before the first update.
+fn dirty_parent(store: &SceneStore, node: NodeId) -> Option<RecordId> {
+    find_target(store, node).map(|target| target.parent())
+}
+
+#[inline]
+fn find_target(store: &SceneStore, node: NodeId) -> Option<DirtyTarget> {
     match store.locate(node)? {
         NodeLocation::Record(mut record) => {
-            while let Some(parent) = store.parent(record)
-                && store.kind(parent) == RecordKind::Wrapper
-                && store.node(parent) == Some(node)
-            {
+            let mut parent = store.parent(record)?;
+            while store.kind(parent) == RecordKind::Wrapper && store.node(parent) == Some(node) {
                 record = parent;
+                parent = store.parent(record)?;
             }
-            let parent = store.parent(record)?;
             Some(DirtyTarget::Record { parent, record })
         }
         NodeLocation::OwnedLeaf(leaf) => Some(DirtyTarget::OwnedLeaf { leaf }),

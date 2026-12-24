@@ -118,6 +118,20 @@ impl CompactSlot {
         self.0 == Self::OVERFLOW.0
     }
 
+    // Where the node of this slot is drawn, whatever its release waits for.
+    #[inline]
+    fn target(self) -> Option<LookupTarget> {
+        let value = self.0 & VALUE_MASK;
+        if self.0 & OWNED_LEAF_BIT == 0 {
+            let row = value.checked_sub(3)?;
+            RecordId::from_index(row as usize).map(LookupTarget::Record)
+        } else {
+            let parent = RecordId::from_index((value & OWNED_PARENT_MASK) as usize)?;
+            let slot = value >> OWNED_PARENT_BITS;
+            Some(LookupTarget::Owned { parent, slot })
+        }
+    }
+
     fn decode(self) -> Option<NodeSlot> {
         if (self.0 & OWNED_LEAF_BIT) != 0 {
             let queued_release = (self.0 & QUEUED_RELEASE_BIT) != 0;
@@ -196,27 +210,21 @@ impl NodeRecords {
         }
     }
 
+    #[inline]
     pub(super) fn slot(&self, node: NodeId) -> Option<LookupTarget> {
-        let slot = if node.0 < DENSE_NODE_LIMIT {
-            let compact = self
-                .dense
-                .get(node.0)
-                .copied()
-                .unwrap_or(CompactSlot::EMPTY);
-            if compact.is_overflow() {
-                self.overflow_slot(node)
-            } else {
-                compact.decode()
-            }
-        } else {
-            self.overflow_slot(node)
-        };
-        match slot {
-            Some(NodeSlot::Live { record, .. }) => Some(LookupTarget::Record(record)),
-            Some(NodeSlot::Owned { parent, slot, .. }) => {
-                Some(LookupTarget::Owned { parent, slot })
-            }
-            Some(NodeSlot::Released) | None => None,
+        match self.dense.get(node.0) {
+            Some(compact) if !compact.is_overflow() => compact.target(),
+            _ => self.overflow_target(node),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn overflow_target(&self, node: NodeId) -> Option<LookupTarget> {
+        match self.overflow_slot(node)? {
+            NodeSlot::Live { record, .. } => Some(LookupTarget::Record(record)),
+            NodeSlot::Owned { parent, slot, .. } => Some(LookupTarget::Owned { parent, slot }),
+            NodeSlot::Released => None,
         }
     }
 
