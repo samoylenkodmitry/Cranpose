@@ -3,8 +3,10 @@
 //! out of the card as meshes inside the wall's content, which join the
 //! room's scene: lit, casting their shadows and solid.
 
-use cranpose_core::{key, MutableState};
-use cranpose_ui::{composable, Box, BoxSpec, Modifier, Point, Size};
+use cranpose_core::key;
+use cranpose_ui::{
+    composable, Box, BoxSpec, BoxWithConstraints, BoxWithConstraintsScope, Modifier, Point, Size,
+};
 
 use crate::app::controls_ui::{
     rememberControl, ControlKind, ControlModel, STAGE_HEIGHT, WALL_CARD_WIDTH as CARD_WIDTH,
@@ -44,12 +46,11 @@ impl CardSpot {
 }
 
 /// The largest scale, at most one, at which `count` cards fit in rows on a
-/// wall of `size` under its text, `head` tall, and how many cards a row
-/// takes at that scale; `None` when they fit only below
-/// [`MIN_CARD_SCALE`].
-fn fit_cards(size: Size, head: f32, count: usize) -> Option<(f32, usize)> {
+/// part of a wall of `size`, and how many cards a row takes at that scale;
+/// `None` when they fit only below [`MIN_CARD_SCALE`].
+fn fit_cards(size: Size, count: usize) -> Option<(f32, usize)> {
     let width = size.width - 2.0 * WALL_MARGIN;
-    let height = size.height - head - WALL_MARGIN;
+    let height = size.height - WALL_MARGIN;
     (1..=count)
         .map(|per_row| {
             let rows = count.div_ceil(per_row);
@@ -61,12 +62,25 @@ fn fit_cards(size: Size, head: f32, count: usize) -> Option<(f32, usize)> {
         .filter(|(scale, _)| *scale >= MIN_CARD_SCALE)
 }
 
-/// The controls `kinds` on a wall of `size`, in rows under the wall's text,
-/// whose size `head` holds; none when the wall has no room for them.
+/// The controls `kinds` in rows on the part of a wall that lies under the
+/// wall's text; none when it has no room for them.
 #[composable(no_skip)]
-pub(super) fn WallControls(size: Size, head: MutableState<Size>, kinds: &'static [ControlKind]) {
-    let top = head.get().height;
-    let Some((scale, per_row)) = fit_cards(size, top, kinds.len()) else {
+pub(super) fn WallControls(modifier: Modifier, kinds: &'static [ControlKind]) {
+    BoxWithConstraints(modifier.fill_max_width(), move |scope| {
+        let room = scope.constraints();
+        ControlRows(
+            Size {
+                width: room.max_width,
+                height: room.max_height,
+            },
+            kinds,
+        );
+    });
+}
+
+#[composable]
+fn ControlRows(size: Size, kinds: &'static [ControlKind]) {
+    let Some((scale, per_row)) = fit_cards(size, kinds.len()) else {
         return;
     };
     let card = CardSpot {
@@ -83,7 +97,7 @@ pub(super) fn WallControls(size: Size, head: MutableState<Size>, kinds: &'static
                 let spot = CardSpot {
                     at: Point::new(
                         WALL_MARGIN + column as f32 * (card.width + CARD_GAP),
-                        top + row as f32 * (card.height + CARD_GAP),
+                        row as f32 * (card.height + CARD_GAP),
                     ),
                     scale,
                 };

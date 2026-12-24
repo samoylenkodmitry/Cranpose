@@ -234,7 +234,7 @@ fn WallSurface(room: RoomState, shape: RoomShape, wall: Wall, plane: Arc<Mesh>) 
             Wall::North => FarWall(room.clone(), shape),
             Wall::East => DemoWall(),
             Wall::West => Panel(Color(0.12, 0.10, 0.12, 1.0), TextShowcaseTab),
-            Wall::South => BackWall(shape),
+            Wall::South => BackWall(),
             Wall::Floor => Floor(),
             Wall::Ceiling => Ceiling(),
         },
@@ -462,13 +462,13 @@ fn TorusGrid(switch: TorusSwitch) {
     );
 }
 
-/// The far wall's text and buttons, which report their size to `head`.
+/// The far wall's text and buttons.
 #[composable(no_skip)]
-fn Controls(room: RoomState, shape: RoomShape, head: MutableState<Size>) {
+fn Controls(room: RoomState, shape: RoomShape) {
     let presses = rememberMutableStateOf(|| 0u32);
     let entered = room.is_entered();
     Column(
-        Modifier::empty().report_size_state(head).padding(40.0),
+        Modifier::empty().padding(40.0),
         ColumnSpec::default(),
         move || {
             Text(
@@ -595,26 +595,34 @@ fn DemoWall() {
 /// The far wall: the screen's text and buttons, and controls under them.
 #[composable(no_skip)]
 fn FarWall(room: RoomState, shape: RoomShape) {
-    let head = rememberMutableStateOf(Size::default);
     WallBackground(Color(0.09, 0.10, 0.14, 1.0));
-    Controls(room, shape, head);
-    wall_controls::WallControls(
-        shape.wall_size(Wall::North),
-        head,
-        wall_controls::NORTH_CONTROLS,
+    Column(
+        Modifier::empty().fill_max_size(),
+        ColumnSpec::default(),
+        move || {
+            Controls(room.clone(), shape);
+            wall_controls::WallControls(
+                Modifier::empty().weight(1.0),
+                wall_controls::NORTH_CONTROLS,
+            );
+        },
     );
 }
 
 /// The wall behind the screen's eye: a line of text, and controls under it.
-#[composable(no_skip)]
-fn BackWall(shape: RoomShape) {
-    let head = rememberMutableStateOf(Size::default);
+#[composable]
+fn BackWall() {
     WallBackground(Color(0.13, 0.12, 0.10, 1.0));
-    BackWallText(head);
-    wall_controls::WallControls(
-        shape.wall_size(Wall::South),
-        head,
-        wall_controls::SOUTH_CONTROLS,
+    Column(
+        Modifier::empty().fill_max_size(),
+        ColumnSpec::default(),
+        || {
+            BackWallText();
+            wall_controls::WallControls(
+                Modifier::empty().weight(1.0),
+                wall_controls::SOUTH_CONTROLS,
+            );
+        },
     );
 }
 
@@ -628,11 +636,10 @@ fn WallBackground(color: Color) {
     );
 }
 
-/// The back wall's text, which reports its size to `head`.
 #[composable]
-fn BackWallText(head: MutableState<Size>) {
+fn BackWallText() {
     Column(
-        Modifier::empty().report_size_state(head).padding(48.0),
+        Modifier::empty().padding(48.0),
         ColumnSpec::default(),
         || {
             Text(
@@ -702,3 +709,7 @@ fn Ceiling() {
         || {},
     );
 }
+
+#[cfg(test)]
+#[path = "tests/room_tests.rs"]
+mod tests;
