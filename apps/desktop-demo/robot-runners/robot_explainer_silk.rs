@@ -4,6 +4,8 @@
 // lays its words in gold leaf, and the grown curtain's button, pressed
 // where it shows on the moving folds, sends a gust that blows the cloth
 // farther than the breeze does.
+//
+// robot-class: parallel. It waits for frames and asserts no time.
 
 use std::time::Duration;
 

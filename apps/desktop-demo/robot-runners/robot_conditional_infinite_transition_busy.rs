@@ -1,3 +1,5 @@
+// robot-class: parallel. Its clock only ends a wait.
+
 use crate::{robot_exit, robot_launch};
 
 use std::time::{Duration, Instant};

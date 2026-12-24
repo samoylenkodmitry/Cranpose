@@ -44,8 +44,8 @@ classified=$(grep -c '' "$classes_file")
 check "every discovered example is classified ($discovered)" \
     [ "$discovered" -eq "$classified" ]
 
-check "an example that says it is measured is measured" \
-    [ "$(class_of robot_explainer_how)" = measured ]
+check "an example whose clock only ends a wait says so and is parallel" \
+    [ "$(class_of robot_gpu_device_loss)" = parallel ]
 check "an example that compares frame work is measured" \
     [ "$(class_of robot_text_handle_cycle_stability)" = measured ]
 
@@ -134,7 +134,7 @@ RS
 empty_class_output="$(
     cd "$REPO_ROOT" \
         && "$RUNNER" --classes parallel --skip-build \
-            --example robot_glass_tiles --example robot_lazy_perf 2>&1 || true
+            --example robot_glass_tiles --example robot_perf_harness 2>&1 || true
 )"
 check "a class filter that selects nothing says so" \
     grep -q "NOTHING RAN" <<< "$empty_class_output"
