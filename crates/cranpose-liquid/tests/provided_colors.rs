@@ -108,7 +108,7 @@ fn accessibility_options_apply_together_to_both_palette_sources() {
     for palette in [
         LiquidPalette::System {
             scheme: SchemeMode::Dark,
-            accent: Color::BLUE,
+            accent: Some(Color::BLUE),
         },
         LiquidPalette::Custom(custom()),
     ] {
@@ -152,6 +152,22 @@ fn accessibility_options_apply_together_to_both_palette_sources() {
 }
 
 #[test]
+fn a_theme_without_an_accent_has_the_blue_of_ios_27() {
+    for (scheme, blue) in [
+        (SchemeMode::Light, Color::from_rgb_u8(0, 136, 255)),
+        (SchemeMode::Dark, Color::from_rgb_u8(0, 145, 255)),
+    ] {
+        run_test_composition(move || {
+            LiquidTheme(LiquidThemeSpec::system(scheme), move || {
+                let colors = liquid_colors();
+                assert_eq!((colors.accent, colors.toggle_on), (blue, blue));
+            });
+            assert_eq!(liquid_colors().accent, Color::from_rgb_u8(0, 136, 255));
+        });
+    }
+}
+
+#[test]
 fn system_auto_uses_system_appearance_and_inverts_once() {
     for system in [SystemTheme::Light, SystemTheme::Dark] {
         run_test_composition(move || {
@@ -164,7 +180,6 @@ fn system_auto_uses_system_appearance_and_inverts_once() {
                     || {
                         LiquidTheme(LiquidThemeSpec::system(SchemeMode::Auto), || {
                             assert_eq!(liquid_colors().is_dark, system == SystemTheme::Light);
-                            assert_eq!(liquid_colors().accent, Color::from_rgb_u8(0, 122, 255));
                             assert_eq!(
                                 local_on_light_surface().current(),
                                 system == SystemTheme::Dark
