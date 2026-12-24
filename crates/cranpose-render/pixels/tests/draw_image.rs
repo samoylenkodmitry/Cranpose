@@ -362,7 +362,7 @@ fn a_scaled_image_shows_each_sample_of_its_source() {
         23,
         17,
         [19, 127, 239],
-        (0..23 * 17).map(|at| at as u8).collect(),
+        (0..=u8::MAX).cycle().take(23 * 17).collect(),
     )
     .expect("mask");
     let places = [
