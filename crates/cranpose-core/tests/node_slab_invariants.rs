@@ -401,14 +401,12 @@ fn reused_recyclable_configure_panics_naming_non_reentrant_contract() {
         let pass = Rc::clone(pass);
         composition.render(Key(1), move || {
             with_current_composer(|composer| {
-                let _ = composer.emit_recyclable_node_with(
-                    || RecyclableLeaf::default(),
-                    |_node, emit| {
+                let _ =
+                    composer.emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
                         if emit == RecyclableEmit::Reused && pass.get() > 0 {
                             let _ = composer.emit_node(|| Leaf(42));
                         }
-                    },
-                );
+                    });
             });
         })
     };

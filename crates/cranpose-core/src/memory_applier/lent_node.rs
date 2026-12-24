@@ -27,12 +27,15 @@ impl<'a> LentNode<'a> {
                     return None;
                 };
                 applier.state.live_count -= 1;
+                applier.state.active_dense_loans += 1;
                 (Place::Dense { id, slot }, node)
             }
-            None => (
-                Place::High(id),
-                applier.state.high_ids.get_mut(&id)?.node.take()?,
-            ),
+            None => {
+                let slot = applier.state.high_ids.get_mut(&id)?;
+                let node = slot.node.take()?;
+                slot.lent = true;
+                (Place::High(id), node)
+            }
         };
         Some(Self {
             applier,
@@ -59,27 +62,30 @@ impl Drop for LentNode<'_> {
             return;
         };
         if let Place::Dense { id, slot } = self.place {
-            if self.applier.state.stable_index.restore_lent(id, slot) {
-                self.applier.state.slabs.put_back_boxed(slot, node);
+            self.applier.state.active_dense_loans -= 1;
+            if self.applier.state.stable_index.is_lent(id)
+                && self.applier.state.slabs.put_back_boxed(slot, node)
+            {
+                let restored = self.applier.state.stable_index.restore_lent(id, slot);
+                debug_assert!(restored, "checked lent entry before restoring");
                 self.applier.state.live_count += 1;
-                return;
             }
-            self.applier.state.slabs.free_slot(slot);
             return;
         }
         put_back_high(self.applier, self.place, node);
     }
 }
 
-// Puts `node` back into the slot of its high id. A slot that the reader
-// filled meanwhile, dense or high, keeps what it holds, and `node` drops.
+// Puts `node` back into the slot of its high id when it is still marked lent.
 #[cold]
 #[inline(never)]
 fn put_back_high(applier: &mut MemoryApplier, place: Place, node: Box<dyn Node>) {
     if let Place::High(id) = place
         && let Some(slot) = applier.state.high_ids.get_mut(&id)
+        && slot.lent
         && slot.node.is_none()
     {
+        slot.lent = false;
         slot.node = Some(node);
     }
 }
@@ -111,6 +117,7 @@ impl<'a, N: Node + 'static> TypedRestore<'a, N> {
         let taken = applier.state.stable_index.take_for_lend(id);
         debug_assert_eq!(taken, Some(slot), "lent slot matched indexed slot");
         applier.state.live_count -= 1;
+        applier.state.active_dense_loans += 1;
         Some(Self {
             applier,
             id,
@@ -137,18 +144,22 @@ impl<N: Node + 'static> Drop for TypedRestore<'_, N> {
         let Some(node) = self.node.take() else {
             return;
         };
-        if self
-            .applier
-            .state
-            .stable_index
-            .restore_lent(self.id, self.slot)
+        self.applier.state.active_dense_loans -= 1;
+        if self.applier.state.stable_index.is_lent(self.id)
+            && self
+                .applier
+                .state
+                .slabs
+                .slab_mut::<N>(self.slab_id)
+                .is_some_and(|slab| slab.put_back_slot(self.slab_index, node))
         {
-            if let Some(slab) = self.applier.state.slabs.slab_mut::<N>(self.slab_id) {
-                slab.put_back_slot(self.slab_index, node);
-            }
+            let restored = self
+                .applier
+                .state
+                .stable_index
+                .restore_lent(self.id, self.slot);
+            debug_assert!(restored, "checked lent entry before restoring");
             self.applier.state.live_count += 1;
-            return;
         }
-        self.applier.state.slabs.free_slot(self.slot);
     }
 }

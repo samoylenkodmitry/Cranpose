@@ -250,3 +250,26 @@ fn sparse_far_entries_do_not_retrigger_recenter_and_leave_future_ids_unblocked()
         );
     }
 }
+
+#[test]
+fn release_saturates_at_gen_mask_and_disallows_reuse_without_wrapping_to_zero() {
+    let mut index = StableIndex::default();
+    let id = NodeId(4);
+    let slot = DenseSlot::slab(0, 0);
+    index.insert_fresh(id, slot);
+    // Advance to the last reusable generation (GEN_MASK - 1), then release to GEN_MASK.
+    index.update(id, |entry| {
+        entry.meta = GEN_MASK - 1;
+    });
+    assert!(index.release(id).is_some());
+    assert_eq!(index.generation(id), GEN_MASK);
+    assert!(
+        !index.can_reuse_retired(id),
+        "exhausted generation must not allow reuse"
+    );
+
+    // Releasing an exhausted id must saturate rather than wrap back to 0.
+    assert!(index.release(id).is_none());
+    assert_eq!(index.generation(id), GEN_MASK);
+    assert!(!index.can_reuse_retired(id));
+}

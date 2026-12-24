@@ -217,6 +217,35 @@ impl StableIndex {
     }
 
     #[inline]
+    pub(crate) fn is_reserved(&self, id: NodeId) -> bool {
+        self.entry(id).has_slot()
+    }
+
+    #[inline]
+    pub(crate) fn is_lent(&self, id: NodeId) -> bool {
+        self.entry(id).slot.is_lent()
+    }
+
+    #[inline]
+    pub(crate) fn can_reuse_retired(&self, id: NodeId) -> bool {
+        let entry = self.entry(id);
+        let generation = entry.generation();
+        entry.slot.is_empty() && generation > 0 && generation < GEN_MASK
+    }
+
+    pub(crate) fn reserve_retired_generation(&mut self, id: NodeId) {
+        self.update(id, |entry| {
+            debug_assert!(
+                entry.slot.is_empty(),
+                "warm recycled id must not overwrite a live or lent slot"
+            );
+            if entry.generation() == 0 {
+                entry.meta = 1;
+            }
+        });
+    }
+
+    #[inline]
     pub(crate) fn slot(&self, id: NodeId) -> Option<DenseSlot> {
         let slot = self.entry(id).slot;
         slot.is_live().then_some(slot)
@@ -353,17 +382,20 @@ impl StableIndex {
     }
 
     // Removes a live node, returning its slot and origin while advancing its
-    // generation.
+    // generation. Saturates at `GEN_MASK` so an exhausted id never wraps to 0.
     pub(crate) fn release(&mut self, id: NodeId) -> Option<(DenseSlot, RecycleOrigin)> {
         let mut removed = None;
         self.update(id, |entry| {
+            if entry.slot.is_lent() {
+                return;
+            }
             let slot = entry.slot;
             let origin = entry.origin();
             if slot.is_live() {
                 removed = Some((slot, origin));
             }
             entry.slot = DenseSlot::EMPTY;
-            entry.meta = entry.generation().wrapping_add(1) & GEN_MASK;
+            entry.meta = entry.generation().saturating_add(1).min(GEN_MASK);
         });
         removed
     }

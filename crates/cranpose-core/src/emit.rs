@@ -467,6 +467,10 @@ impl Composer {
     /// Emits a recyclable node of type `N` and runs `configure` on it under the same applier
     /// borrow: [`RecyclableEmit::Reused`] updates an existing node in place without a second
     /// lookup, while [`RecyclableEmit::New`] initializes a fresh or pooled shell.
+    ///
+    /// Because `configure` holds an active mutable reference directly into the applier's storage,
+    /// it cannot compose or reenter the applier (doing so panics); callers that need follow-up
+    /// composition or applier work should return an action `R` and run it after this call returns.
     #[track_caller]
     pub fn emit_recyclable_node_with<N: Node + 'static, R>(
         &self,
@@ -586,7 +590,8 @@ impl Composer {
     }
 
     /// Runs `f` on the node `id` as an `N`. Returns an error if the node does not exist or is not
-    /// an `N`.
+    /// an `N`. Because `f` holds an active applier borrow, it cannot compose or reenter the
+    /// applier (doing so panics).
     pub fn with_node_mut<N: Node + 'static, R>(
         &self,
         id: NodeId,

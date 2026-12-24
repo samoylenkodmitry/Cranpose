@@ -1,7 +1,30 @@
 use std::any::{Any, TypeId};
 
-use super::{DenseSlot, LentNode, MemoryApplier, PooledShell, SlabTier, TypedRestore};
+use super::{
+    DenseSlot, LentNode, MemoryApplier, PooledShell, SlabTier, TypedRestore, node_slab::TypedSlab,
+};
 use crate::{Applier, Node, NodeId, RecyclableShell, RecycleOrigin};
+
+// Frees a popped slab-backed recycled node if `reset` unwinds before reattachment.
+struct PooledSlabSlotGuard<'a, N: Node + 'static> {
+    slab: &'a mut TypedSlab<N>,
+    index: u32,
+}
+
+impl<N: Node + 'static> PooledSlabSlotGuard<'_, N> {
+    #[inline]
+    fn commit(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl<N: Node + 'static> Drop for PooledSlabSlotGuard<'_, N> {
+    #[cold]
+    #[inline(never)]
+    fn drop(&mut self) {
+        drop(self.slab.remove_slot(self.index));
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NodeVirtuality {
@@ -40,8 +63,7 @@ impl MemoryApplier {
         mount_parent: Option<NodeId>,
         tier: SlabTier,
     ) -> EmittedNode {
-        let stable_id = self.state.next_stable_id;
-        self.state.next_stable_id = self.state.next_stable_id.next();
+        let stable_id = self.state.alloc_fresh_stable_id();
         if stable_id >= Self::HIGH_ID_THRESHOLD {
             let mut node = Box::write(Box::new_uninit(), init());
             prepare(&mut node, stable_id);
@@ -186,17 +208,23 @@ impl MemoryApplier {
         let (stable_id, shell, origin) = pooled.into_parts();
         match shell {
             PooledShell::Slab { slab, index } => {
-                if let Some(typed) = self
-                    .state
-                    .slabs
-                    .slab_mut::<N>(slab)
-                    .and_then(|s| s.slot_mut(index))
+                if let Some(typed_slab) = self.state.slabs.slab_mut::<N>(slab)
+                    && typed_slab.slot_ref(index).is_some()
                 {
+                    let guard = PooledSlabSlotGuard {
+                        slab: typed_slab,
+                        index,
+                    };
+                    let typed = guard
+                        .slab
+                        .slot_mut(index)
+                        .expect("checked pooled slab slot");
                     (reset.take().expect("pooled slab reset runs once"))(
                         typed,
                         RecyclableShell::Pooled,
                     );
                     let virtuality = NodeVirtuality::of(typed);
+                    guard.commit();
                     return Some(self.finish_pooled_slab(
                         stable_id,
                         DenseSlot::slab(slab, index),
@@ -303,10 +331,13 @@ impl MemoryApplier {
         virtuality: NodeVirtuality,
         origin: RecycleOrigin,
     ) -> (NodeId, u32) {
-        if self.contains_node_id(preferred_id) || preferred_id >= Self::HIGH_ID_THRESHOLD {
-            let fresh_id = self.state.next_stable_id;
-            self.state.next_stable_id = self.state.next_stable_id.next();
-            if self.contains_node_id(preferred_id) {
+        let reserved = self.is_reserved_node_id(preferred_id);
+        if reserved
+            || preferred_id >= Self::HIGH_ID_THRESHOLD
+            || !self.can_reuse_preferred_id(preferred_id)
+        {
+            let fresh_id = self.state.alloc_fresh_stable_id();
+            if reserved {
                 log::warn!(
                     target: "cranpose::compose::emit",
                     "discarding stale recycled stable id #{preferred_id}: node already exists",
@@ -340,9 +371,7 @@ impl MemoryApplier {
         if let Some(slot) = self.state.stable_index.low_slot(id)
             && let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte())
         {
-            return slab
-                .downcast_ref::<super::node_slab::TypedSlab<N>>()?
-                .slot_ref(slot.index());
+            return slab.downcast_ref::<TypedSlab<N>>()?.slot_ref(slot.index());
         }
         self.typed_ref_slow::<N>(id)
     }
@@ -365,7 +394,7 @@ impl MemoryApplier {
             && let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte())
         {
             return slab
-                .downcast_ref::<super::node_slab::TypedSlab<N>>()?
+                .downcast_ref::<TypedSlab<N>>()?
                 .slot_ref(slot.index())
                 .map(|node| (node, generation));
         }
