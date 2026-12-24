@@ -178,8 +178,14 @@ fn placed_geometry(node: ReadNode<'_>) -> Option<PlacedGeometry> {
     match node {
         ReadNode::Layout(node) if node.is_window_root() => None,
         ReadNode::Layout(node) => node.with_layout_state(PlacedGeometry::of_placed),
-        ReadNode::Subcompose(node) => PlacedGeometry::of_placed(&node.layout_state()),
+        ReadNode::Subcompose(node) => placed_subcompose_geometry(node),
     }
+}
+
+// Out of line: few children of a container compose while it measures them.
+#[inline(never)]
+fn placed_subcompose_geometry(node: &SubcomposeLayoutNode) -> Option<PlacedGeometry> {
+    PlacedGeometry::of_placed(&node.layout_state())
 }
 
 pub(super) fn read_node_data_with_applier<R>(
