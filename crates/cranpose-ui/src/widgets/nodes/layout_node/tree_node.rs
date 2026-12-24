@@ -24,6 +24,8 @@ impl LayoutNode {
     // subtree's root carries layout dirt and a structural change above it:
     // only pointer input and focus have passes of their own to tell, and the
     // frame a draw to request.
+    #[cold]
+    #[inline(never)]
     fn dispatch_made_node_invalidations(
         &self,
         context: &AppContext,
@@ -80,6 +82,7 @@ impl LayoutNode {
 
     // Takes `id` as the node's id: the node registers under it and its chain
     // moves to it. Returns what the chain asks to invalidate for the move.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn take_node_id_with_context(
         &mut self,
         id: NodeId,

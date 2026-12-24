@@ -49,6 +49,21 @@ fn ComposedWhile(modal: MutableState<bool>) {
     }
 }
 
+#[composable]
+fn ComposedUnderMadeParentWhile(modal: MutableState<bool>) {
+    if modal.get() {
+        Box(Modifier::empty(), BoxSpec::default(), || {
+            Box(Modifier::empty(), BoxSpec::default(), || {
+                Box(
+                    Modifier::empty().semantics(|config| config.is_modal = true),
+                    BoxSpec::default(),
+                    || {},
+                );
+            });
+        });
+    }
+}
+
 /// A composition of `widget` driven by a remembered flag, starting unset.
 fn composition_with(widget: fn(MutableState<bool>)) -> (TestComposition, MutableState<bool>) {
     let slot = Rc::new(RefCell::new(None));
@@ -89,6 +104,11 @@ fn the_count_follows_a_subcompose_nodes_modal_modifier() {
 #[test]
 fn the_count_follows_a_modal_node_in_and_out_of_the_tree() {
     assert_count_follows(ComposedWhile);
+}
+
+#[test]
+fn the_count_follows_a_modal_node_under_a_made_parent() {
+    assert_count_follows(ComposedUnderMadeParentWhile);
 }
 
 fn plain_box(modifier: Modifier) -> NodeId {

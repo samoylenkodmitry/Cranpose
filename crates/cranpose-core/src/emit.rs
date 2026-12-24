@@ -55,19 +55,19 @@ impl Composer {
         })
     }
 
-    fn emit_node_with<N: Node + 'static, S, R>(
+    fn emit_node_with<N: Node + 'static, S>(
         &self,
         source: crate::Key,
         state: S,
-        insert_node: impl FnOnce(S, &mut dyn Applier, Option<NodeId>) -> (EmittedNode, R),
-        on_reuse: impl FnOnce(S, &mut N) -> R,
-    ) -> (NodeId, R) {
+        insert_node: impl FnOnce(S, &mut dyn Applier, Option<NodeId>) -> EmittedNode,
+        on_reuse: impl FnOnce(S, &mut N),
+    ) -> NodeId {
         let mut skip = 0;
         loop {
             let Some(found) =
                 self.with_slot_session_mut(|slots| slots.peek_node_record_by_source(source, skip))
             else {
-                return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
+                return self.emit_new_node::<N>(source, |applier, mount_parent| {
                     insert_node(state, applier, mount_parent)
                 });
             };
@@ -83,13 +83,8 @@ impl Composer {
                 memory
                     .typed_mut_with_generation::<N>(id)
                     .and_then(|(node, generation)| (generation == found.generation).then_some(node))
-            } else if applier.node_generation(id) == found.generation {
-                applier
-                    .get_mut(id)
-                    .ok()
-                    .and_then(|node| node.as_any_mut().downcast_mut::<N>())
             } else {
-                None
+                reuse_in_generic_applier::<N>(&mut *applier, id, found.generation)
             };
             let Some(node) = node else {
                 skip += 1;
@@ -99,19 +94,30 @@ impl Composer {
                 self.trace_reused_node::<N>(id);
             }
             let parent = self.attach_reused_node(id, node);
-            let result = on_reuse(state, node);
+            on_reuse(state, node);
             drop(applier);
-            let parent_id = match parent {
-                ReusedParent::Attached(parent_id) => parent_id,
-                ReusedParent::WithoutFrame(existing_parent) => {
-                    self.attach_reused_without_parent_frame(id, existing_parent)
-                }
-            };
-            let recorded = self
-                .with_slot_session_mut(|slots| slots.adopt_node_record(found, parent_id, source));
-            self.finish_adopted_slot_record(id, found.generation, recorded);
-            return (id, result);
+            self.finish_reused_node(found, parent, source);
+            return id;
         }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn finish_reused_node(
+        &self,
+        found: crate::slot::FoundNodeRecord,
+        parent: ReusedParent,
+        source: crate::Key,
+    ) {
+        let id = found.id;
+        let parent_id = match parent {
+            ReusedParent::Attached(parent_id) => parent_id,
+            ReusedParent::WithoutFrame(existing_parent) => {
+                self.attach_reused_without_parent_frame(id, existing_parent)
+            }
+        };
+        let recorded =
+            self.with_slot_session_mut(|slots| slots.adopt_node_record(found, parent_id, source));
+        self.finish_adopted_slot_record(id, found.generation, recorded);
     }
 
     #[inline]
@@ -128,8 +134,9 @@ impl Composer {
         self.set_root(None);
     }
 
-    #[inline]
-    fn attach_reused_node<N: Node + 'static>(&self, id: NodeId, node: &mut N) -> ReusedParent {
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn attach_reused_node(&self, id: NodeId, node: &mut dyn Node) -> ReusedParent {
         let mut parent_stack = self.parent_stack();
         if let Some(frame) = parent_stack.last_mut() {
             let parent_id = frame.id;
@@ -298,19 +305,18 @@ impl Composer {
     }
 
     #[inline(never)]
-    fn emit_new_node<N: Node + 'static, R>(
+    fn emit_new_node<N: Node + 'static>(
         &self,
         source: crate::Key,
-        insert_node: impl FnOnce(&mut dyn Applier, Option<NodeId>) -> (EmittedNode, R),
-    ) -> (NodeId, R) {
+        insert_node: impl FnOnce(&mut dyn Applier, Option<NodeId>) -> EmittedNode,
+    ) -> NodeId {
         let trace_enabled = log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace);
         let made_parent = (!trace_enabled).then(|| self.made_parent_hint()).flatten();
-        let (emitted, result) = {
+        let emitted = {
             let mut applier = self.borrow_applier();
             insert_node(&mut *applier, made_parent)
         };
-        let id = self.finish_emit_new_node(source, emitted, std::any::type_name::<N>());
-        (id, result)
+        self.finish_emit_new_node(source, emitted, std::any::type_name::<N>())
     }
 
     #[inline(never)]
@@ -425,12 +431,22 @@ impl Composer {
     #[track_caller]
     pub fn emit_node<N: Node + 'static>(&self, init: impl FnOnce() -> N) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_node_with::<N, _, ()>(
+        let mut init = Some(init);
+        self.emit_node_dyn::<N>(source, &mut || init.take().expect("node init runs once")())
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn emit_node_dyn<N: Node + 'static>(
+        &self,
+        source: crate::Key,
+        init: &mut dyn FnMut() -> N,
+    ) -> NodeId {
+        self.emit_node_with::<N, _>(
             source,
             init,
             |init, applier, mount_parent| {
-                let emitted = if let Some(memory) = applier.as_memory_applier_mut() {
-                    memory.create_typed(init, mount_parent)
+                if let Some(memory) = applier.as_memory_applier_mut() {
+                    memory.create_typed_dyn(init, mount_parent)
                 } else {
                     let id = applier.create(Box::new(init()));
                     EmittedNode {
@@ -438,12 +454,10 @@ impl Composer {
                         generation: applier.node_generation(id),
                         mounted_under: None,
                     }
-                };
-                (emitted, ())
+                }
             },
             |_, _| {},
         )
-        .0
     }
 
     /// Emits a node of type `N` as `emit_node` does, reusing a pooled node when one exists. With
@@ -456,12 +470,17 @@ impl Composer {
         reset: impl FnOnce(&mut N, RecyclableShell),
     ) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_recyclable_at(source, init, |node, emit| {
-            if let RecyclableEmit::New(shell) = emit {
-                reset(node, shell);
-            }
-        })
-        .0
+        let mut init = Some(init);
+        let mut reset = Some(reset);
+        self.emit_recyclable_dyn::<N>(
+            source,
+            &mut || init.take().expect("recyclable init runs once")(),
+            &mut |node, emit| {
+                if let RecyclableEmit::New(shell) = emit {
+                    (reset.take().expect("recyclable reset runs once"))(node, shell);
+                }
+            },
+        )
     }
 
     /// Emits a recyclable node of type `N` and runs `configure` on it under the same applier
@@ -478,7 +497,19 @@ impl Composer {
         configure: impl FnOnce(&mut N, RecyclableEmit) -> R,
     ) -> (NodeId, R) {
         let source = crate::caller_location_key();
-        self.emit_recyclable_at(source, init, configure)
+        let mut init = Some(init);
+        let mut configure = Some(configure);
+        let mut outcome = None;
+        let id = self.emit_recyclable_dyn::<N>(
+            source,
+            &mut || init.take().expect("recyclable init runs once")(),
+            &mut |node, emit| {
+                outcome = Some((configure.take().expect("recyclable configure runs once"))(
+                    node, emit,
+                ));
+            },
+        );
+        (id, outcome.expect("recyclable configure produced result"))
     }
 
     /// Stores a virtual node ([`Node::is_virtual`]) directly in the applier's typed storage when
@@ -492,24 +523,22 @@ impl Composer {
         self.create_virtual_node(Box::new(init()))
     }
 
-    fn emit_recyclable_at<N: Node + 'static, R>(
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn emit_recyclable_dyn<N: Node + 'static>(
         &self,
         source: crate::Key,
-        init: impl FnOnce() -> N,
-        configure: impl FnOnce(&mut N, RecyclableEmit) -> R,
-    ) -> (NodeId, R) {
-        self.emit_node_with::<N, _, R>(
+        init: &mut dyn FnMut() -> N,
+        configure: &mut dyn FnMut(&mut N, RecyclableEmit),
+    ) -> NodeId {
+        self.emit_node_with::<N, _>(
             source,
             (init, configure),
             |(init, configure), applier, mount_parent| {
-                let mut outcome = None;
-                let emitted =
-                    emit_recyclable_into_applier(applier, mount_parent, init, |node, shell| {
-                        outcome = Some(configure(node, RecyclableEmit::New(shell)));
-                    });
-                (
-                    emitted,
-                    outcome.expect("new node configure produced result"),
+                emit_recyclable_into_applier::<N>(
+                    applier,
+                    mount_parent,
+                    init,
+                    &mut |node, shell| configure(node, RecyclableEmit::New(shell)),
                 )
             },
             |(_, configure), node| configure(node, RecyclableEmit::Reused),
@@ -777,15 +806,42 @@ impl Composer {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn reuse_in_generic_applier<N: Node + 'static>(
+    applier: &mut dyn Applier,
+    id: NodeId,
+    generation: u32,
+) -> Option<&mut N> {
+    if applier.node_generation(id) != generation {
+        return None;
+    }
+    applier
+        .get_mut(id)
+        .ok()
+        .and_then(|node| node.as_any_mut().downcast_mut::<N>())
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn emit_recyclable_into_applier<N: Node + 'static>(
     applier: &mut dyn Applier,
     mount_parent: Option<NodeId>,
-    init: impl FnOnce() -> N,
-    reset: impl FnOnce(&mut N, RecyclableShell),
+    init: &mut dyn FnMut() -> N,
+    reset: &mut dyn FnMut(&mut N, RecyclableShell),
 ) -> EmittedNode {
     if let Some(memory) = applier.as_memory_applier_mut() {
-        return memory.emit_recyclable_typed(init, reset, mount_parent);
+        return memory.emit_recyclable_typed_dyn(init, reset, mount_parent);
     }
+    emit_recyclable_fallback(applier, init, reset)
+}
+
+#[cold]
+#[inline(never)]
+fn emit_recyclable_fallback<N: Node + 'static>(
+    applier: &mut dyn Applier,
+    init: &mut dyn FnMut() -> N,
+    reset: &mut dyn FnMut(&mut N, RecyclableShell),
+) -> EmittedNode {
     let key = TypeId::of::<N>();
     if let Some(mut recycled) = applier.take_recycled_node(key) {
         if let Some(typed) = recycled.node_mut().as_any_mut().downcast_mut::<N>() {

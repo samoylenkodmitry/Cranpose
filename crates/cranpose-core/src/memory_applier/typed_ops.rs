@@ -55,11 +55,11 @@ pub(crate) struct EmittedNode {
     reason = "typed slab ops in own module"
 )]
 impl MemoryApplier {
-    #[inline]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn alloc_fresh_typed<N: Node + 'static>(
         &mut self,
-        init: impl FnOnce() -> N,
-        prepare: impl FnOnce(&mut N, NodeId),
+        init: &mut dyn FnMut() -> N,
+        prepare: &mut dyn FnMut(&mut N, NodeId),
         mount_parent: Option<NodeId>,
         tier: SlabTier,
     ) -> EmittedNode {
@@ -127,12 +127,12 @@ impl MemoryApplier {
     // Creates a fresh node of concrete type `N` directly inside `TypedSlab<N>`
     // with no per-node `Box` allocation, optionally mounting it in place under
     // `mount_parent`.
-    pub(crate) fn create_typed<N: Node + 'static>(
+    pub(crate) fn create_typed_dyn<N: Node + 'static>(
         &mut self,
-        init: impl FnOnce() -> N,
+        init: &mut dyn FnMut() -> N,
         mount_parent: Option<NodeId>,
     ) -> EmittedNode {
-        self.alloc_fresh_typed(init, |_, _| {}, mount_parent, SlabTier::Secondary)
+        self.alloc_fresh_typed(init, &mut |_, _| {}, mount_parent, SlabTier::Secondary)
     }
 
     // Creates a fresh virtual node directly inside `TypedSlab<N>` and assigns
@@ -143,17 +143,9 @@ impl MemoryApplier {
         init: impl FnOnce() -> N,
     ) -> NodeId {
         let mut init = Some(init);
-        self.create_virtual_typed_dyn::<N>(&mut || init.take().expect("virtual init runs once")())
-    }
-
-    #[inline(never)]
-    fn create_virtual_typed_dyn<N: Node + 'static>(
-        &mut self,
-        init: &mut dyn FnMut() -> N,
-    ) -> NodeId {
-        self.alloc_fresh_typed(
-            init,
-            |node, id| {
+        self.alloc_fresh_typed::<N>(
+            &mut || init.take().expect("virtual init runs once")(),
+            &mut |node, id| {
                 debug_assert!(node.is_virtual(), "a virtual node reports `is_virtual`");
                 node.set_node_id(id);
             },
@@ -165,10 +157,11 @@ impl MemoryApplier {
 
     // Emits a recyclable node of concrete type `N`, reusing a pooled shell in
     // place when available or constructing directly inside `TypedSlab<N>`.
-    pub(crate) fn emit_recyclable_typed<N: Node + 'static>(
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(crate) fn emit_recyclable_typed_dyn<N: Node + 'static>(
         &mut self,
-        init: impl FnOnce() -> N,
-        reset: impl FnOnce(&mut N, RecyclableShell),
+        init: &mut dyn FnMut() -> N,
+        reset: &mut dyn FnMut(&mut N, RecyclableShell),
         mount_parent: Option<NodeId>,
     ) -> EmittedNode {
         let key = TypeId::of::<N>();
@@ -182,16 +175,14 @@ impl MemoryApplier {
                 }
             }
         };
-        let mut reset = Some(reset);
         if let Some(pooled) = taken
-            && let Some(emitted) = self.emit_pooled_typed(key, pooled, &mut reset)
+            && let Some(emitted) = self.emit_pooled_typed(key, pooled, reset)
         {
             return emitted;
         }
-        let reset = reset.expect("fresh recyclable reset runs once");
         self.alloc_fresh_typed(
             init,
-            |node, _| reset(node, RecyclableShell::Fresh),
+            &mut |node, _| reset(node, RecyclableShell::Fresh),
             mount_parent,
             SlabTier::Primary,
         )
@@ -199,11 +190,11 @@ impl MemoryApplier {
 
     #[cold]
     #[inline(never)]
-    fn emit_pooled_typed<N: Node + 'static, F: FnOnce(&mut N, RecyclableShell)>(
+    fn emit_pooled_typed<N: Node + 'static>(
         &mut self,
         key: TypeId,
         pooled: crate::PooledNode,
-        reset: &mut Option<F>,
+        reset: &mut dyn FnMut(&mut N, RecyclableShell),
     ) -> Option<EmittedNode> {
         let (stable_id, shell, origin) = pooled.into_parts();
         match shell {
@@ -214,10 +205,7 @@ impl MemoryApplier {
                         index,
                     };
                     if let Some(typed) = guard.slab.slot_mut(index) {
-                        (reset.take().expect("pooled slab reset runs once"))(
-                            typed,
-                            RecyclableShell::Pooled,
-                        );
+                        reset(typed, RecyclableShell::Pooled);
                         let virtuality = NodeVirtuality::of(typed);
                         guard.commit();
                         return Some(self.finish_pooled_slab(
@@ -238,10 +226,7 @@ impl MemoryApplier {
             }
             PooledShell::Boxed(mut boxed) => {
                 if let Some(typed) = boxed.as_any_mut().downcast_mut::<N>() {
-                    (reset.take().expect("pooled boxed reset runs once"))(
-                        typed,
-                        RecyclableShell::Pooled,
-                    );
+                    reset(typed, RecyclableShell::Pooled);
                     return Some(self.finish_pooled_boxed(stable_id, boxed, origin));
                 }
                 self.discard_mismatched_pooled_shell(key, None, std::any::type_name::<N>());

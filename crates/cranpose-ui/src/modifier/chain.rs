@@ -58,12 +58,9 @@ pub(crate) enum MountInvalidations {
 
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
-    // A number no other chain on this thread had, taken again on each
-    // change to the chain's nodes, their layout direction or their
-    // attachment: a reader that keeps what it derived from a chain knows
-    // when to derive it again, also after its node takes a new chain.
-    // Saturates at `u32::MAX`, which `ChainState` treats as overflow (never caching).
-    revision: u32,
+    // Taken again on each change to the chain's nodes, layout direction or
+    // attachment; `None` until the first update or mount, saturating at `MAX`.
+    revision: Option<NonZeroU32>,
     // Slot in `UiThreadState::rare_chain_states` holding pending invalidations,
     // modifier locals, parent data and per-handle debug logging; `None` for
     // almost all chains.
@@ -144,16 +141,16 @@ impl Default for ModifierChainHandle {
         Self::with_chain(
             ModifierNodeChain::new(),
             crate::LayoutDirection::Ltr,
-            next_revision(),
+            Some(next_revision()),
         )
     }
 }
 
-fn next_revision() -> u32 {
+fn next_revision() -> NonZeroU32 {
     crate::thread_state::cells(|cells| {
         let revision = cells.last_modifier_revision.get().saturating_add(1);
         cells.last_modifier_revision.set(revision);
-        revision
+        NonZeroU32::new(revision).expect("saturating_add(1) is non-zero")
     })
 }
 
@@ -166,7 +163,7 @@ impl ModifierChainHandle {
     fn with_chain(
         mut chain: ModifierNodeChain,
         layout_direction: crate::LayoutDirection,
-        revision: u32,
+        revision: Option<NonZeroU32>,
     ) -> Self {
         chain.set_layout_direction(layout_direction);
         Self {
@@ -179,18 +176,23 @@ impl ModifierChainHandle {
     }
 
     pub(crate) fn detached(dir: crate::LayoutDirection) -> Self {
-        Self::with_chain(ModifierNodeChain::detached(), dir, next_revision())
+        Self::with_chain(ModifierNodeChain::detached(), dir, Some(next_revision()))
     }
 
     #[inline]
     pub(crate) fn detached_unrevised(dir: crate::LayoutDirection) -> Self {
-        Self::with_chain(ModifierNodeChain::detached(), dir, 0)
+        Self::with_chain(ModifierNodeChain::detached(), dir, None)
     }
 
     #[inline]
     pub(crate) fn reset_for_fill(&mut self, dir: crate::LayoutDirection) {
         self.chain.set_layout_direction(dir);
-        self.revision = 0;
+        self.revision = None;
+    }
+
+    #[inline]
+    fn bump_revision(&mut self) {
+        self.revision = Some(next_revision());
     }
 
     #[inline]
@@ -199,7 +201,7 @@ impl ModifierChainHandle {
     }
 
     /// The chain's current revision; see the field.
-    pub(crate) fn revision(&self) -> u32 {
+    pub(crate) fn revision(&self) -> Option<NonZeroU32> {
         self.revision
     }
 
@@ -256,7 +258,7 @@ impl ModifierChainHandle {
             self.chain.mark_changed_in_place(bits);
         } else {
             self.chain.take_changed_in_place();
-            self.revision = next_revision();
+            self.bump_revision();
         }
     }
 
@@ -265,7 +267,7 @@ impl ModifierChainHandle {
             return false;
         }
         self.chain.take_changed_in_place();
-        self.revision = next_revision();
+        self.bump_revision();
         self.update_offset_direction();
         self.resolve();
         true
@@ -385,7 +387,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        self.revision = next_revision();
+        self.bump_revision();
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
                 .update_from_slice_with_tail(elements, text, context);
@@ -463,7 +465,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        self.revision = next_revision();
+        self.bump_revision();
         self.chain
             .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);
         #[cfg(feature = "inspection")]
@@ -523,7 +525,7 @@ impl ModifierChainHandle {
     ) -> ModifierInvalidations {
         if previous.is_none() && !self.chain.has_node_entries() && !self.has_pending_invalidations()
         {
-            self.revision = next_revision();
+            self.bump_revision();
             self.chain.mark_attached_without_nodes();
             return ModifierInvalidations::new();
         }
@@ -546,7 +548,7 @@ impl ModifierChainHandle {
         if previous == id {
             return;
         }
-        self.revision = next_revision();
+        self.bump_revision();
         if id.is_some() {
             self.chain.detach_nodes();
             self.chain.attach_nodes(context);
@@ -569,7 +571,7 @@ impl ModifierChainHandle {
         if self.chain.is_attached() {
             return;
         }
-        self.revision = next_revision();
+        self.bump_revision();
         let mut context = self.context(node_id);
         self.chain.attach_nodes(&mut context);
         self.keep_for_next(context);
@@ -582,7 +584,7 @@ impl ModifierChainHandle {
 
     /// Returns mutable access to the modifier node chain.
     pub fn chain_mut(&mut self) -> &mut ModifierNodeChain {
-        self.revision = next_revision();
+        self.bump_revision();
         &mut self.chain
     }
 
