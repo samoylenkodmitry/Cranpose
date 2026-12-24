@@ -2,70 +2,71 @@
 
 use std::any::Any;
 
-use cranpose_core::{MemoryApplier, NodeId, collections::map::HashMap};
+use cranpose_core::{MemoryApplier, NodeId};
 use cranpose_ui::SubcomposeLayoutNode;
 
-use super::{GraphChanges, GraphRebuildReason, dirty_order::DirtyOrder, update_named_nodes};
+use super::{GraphChanges, GraphRebuildReason, dirty_nodes::DirtyNodes, update_named_nodes};
 use crate::{NodeUpdate, scene_store::SceneStore};
 
-// Lowers each of `nodes`, which the store holds no record of, as of a node
-// placed again, with the nearest node above it that the store draws. Out of
-// line in a page: few updates name such a node.
+// Lowers each of the nodes in `dirty`, which the store holds no record of, as
+// of a node placed again, with the nearest node above it that the store
+// draws. Out of line in a page: few updates name such a node.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn update_nodes_without_record(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     root: NodeId,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
-    (order, ancestors): (&mut DirtyOrder, &mut Vec<NodeId>),
+    dirty: &mut DirtyNodes,
 ) -> Result<GraphChanges, GraphRebuildReason> {
-    name_drawn_ancestors(applier, store, root, nodes, ancestors);
-    if nodes.is_empty() {
+    name_drawn_ancestors(applier, store, root, dirty);
+    if dirty.all_taken() {
         return Ok(GraphChanges::default());
     }
-    order.refill(nodes.keys().copied());
-    let changes = update_named_nodes(applier, store, nodes, order)?;
-    nodes.retain(|&node, _| store.has_node(node) || is_drawn(applier, root, node));
-    if nodes.is_empty() {
+    let changes = update_named_nodes(applier, store, dirty)?;
+    let unmatched = (0..dirty.named())
+        .filter_map(|index| dirty.waiting_at(index))
+        .filter(|&node| store.has_node(node) || is_drawn(applier, root, node))
+        .count();
+    if unmatched == 0 {
         Ok(changes)
     } else {
-        Err(GraphRebuildReason::UnmatchedDirtyNodes(nodes.len()))
+        Err(GraphRebuildReason::UnmatchedDirtyNodes(unmatched))
     }
 }
 
-// Names in place of each node in `nodes` that the store holds no record of
+// Names in place of each node in `dirty` that the store holds no record of
 // the nearest node above it that the store draws, with new content, and
 // drops those that draw nothing: a subcompose node above keeps them inactive,
-// or they left the tree of `root` after they were named. `ancestors` is room
-// for the nodes named.
+// or they left the tree of `root` after they were named.
 fn name_drawn_ancestors(
     applier: &mut MemoryApplier,
     store: &SceneStore,
     root: NodeId,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
-    ancestors: &mut Vec<NodeId>,
+    dirty: &mut DirtyNodes,
 ) {
-    ancestors.clear();
-    nodes.retain(|&node, _| {
+    for index in 0..dirty.named() {
+        let Some(node) = dirty.waiting_at(index) else {
+            continue;
+        };
         if store.has_node(node) {
-            return true;
+            continue;
         }
-        match climb(applier, node, |above| {
+        let end = climb(applier, node, |above| {
             above == root || store.has_node(above)
-        }) {
-            ClimbEnd::Stop(ancestor) => {
-                let drawn = store.has_node(ancestor);
-                if drawn {
-                    ancestors.push(ancestor);
-                }
-                !drawn
+        });
+        match end {
+            ClimbEnd::Stop(ancestor) if store.has_node(ancestor) => {
+                dirty.take(node);
+                dirty.insert(ancestor, NodeUpdate::Content);
             }
-            ClimbEnd::Inactive => false,
-            ClimbEnd::Top => node == root,
+            ClimbEnd::Top if node != root => {
+                dirty.take(node);
+            }
+            ClimbEnd::Inactive => {
+                dirty.take(node);
+            }
+            ClimbEnd::Stop(_) | ClimbEnd::Top => {}
         }
-    });
-    for &ancestor in ancestors.iter() {
-        nodes.insert(ancestor, NodeUpdate::Content);
     }
 }
 

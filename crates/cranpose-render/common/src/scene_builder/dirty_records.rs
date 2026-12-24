@@ -2,11 +2,11 @@
 //! store's table of node records, with what each record's parent passes to
 //! its children worked out from the records above it.
 
-use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
+use cranpose_core::{MemoryApplier, NodeId, RecordId};
 
 use super::{
     AbsOrigin, GraphChanges, Inherited, Level, LowerContext, ParentOrigin,
-    TranslateAncestorContext, dirty_order::DirtyOrder, inline_leaf::fold_kept_leaf, layer_identity,
+    TranslateAncestorContext, dirty_nodes::DirtyNodes, inline_leaf::fold_kept_leaf, layer_identity,
     lend_placed_node_data, note_space_change, owned_leaf::update_dirty_owned_leaf,
     parent_origin::ChildrenOrigin, rebuild_tracking_hits, redraw_retained_layer,
     release_for_rebuild, try_update_retained_layer, update_dirty_inline, write_node_layer,
@@ -17,26 +17,21 @@ use crate::{
 };
 
 // Updates the records of the nodes in `dirty` that the store draws, each
-// with its update, and takes those nodes out of `dirty`: the nodes the store
-// holds no record of stay. `order` names every node of `dirty`. `None` when
-// the data of a node is gone. Out of line in a page: the update that adds the
-// first content names the root alone, and a browser compiles this at the
-// first record.
+// with its update, which it takes: the nodes the store holds no record of
+// wait on. `None` when the data of a node is gone. Out of line in a page: the
+// update that adds the first content names the root alone, and a browser
+// compiles this at the first record.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(super) fn update_dirty_records(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    dirty: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut DirtyOrder,
+    dirty: &mut DirtyNodes,
 ) -> Option<GraphChanges> {
     let mut changes = GraphChanges::default();
     let mut last: Option<Lineage> = None;
-    order.sort(store, |node| dirty_parent(store, node));
-    for node in order.nodes() {
-        // A step above took the update of many a child with its own.
-        let Some(kind) = dirty.remove(&node) else {
-            continue;
-        };
+    dirty.sort(store);
+    // A step above takes the update of many a child with its own.
+    while let Some((node, kind)) = dirty.take_next() {
         let Some(target) = dirty_target(store, node) else {
             dirty.insert(node, kind);
             continue;
@@ -88,17 +83,6 @@ impl DirtyTarget {
 }
 
 pub(super) fn dirty_target(store: &SceneStore, node: NodeId) -> Option<DirtyTarget> {
-    find_target(store, node)
-}
-
-// The parent alone of the target of `node`: the order asks each dirty node
-// for it before the first update.
-fn dirty_parent(store: &SceneStore, node: NodeId) -> Option<RecordId> {
-    find_target(store, node).map(|target| target.parent())
-}
-
-#[inline]
-fn find_target(store: &SceneStore, node: NodeId) -> Option<DirtyTarget> {
     match store.locate(node)? {
         NodeLocation::Record(mut record) => {
             let mut parent = store.parent(record)?;
@@ -117,7 +101,7 @@ fn update_dirty_record(
     store: &mut SceneStore,
     (record, node, kind): (RecordId, NodeId, NodeUpdate),
     lineage: &Lineage,
-    dirty: &mut HashMap<NodeId, NodeUpdate>,
+    dirty: &mut DirtyNodes,
 ) -> Option<GraphChanges> {
     let pass = ParentPass::of(store, lineage);
     // A dirty record in 3D, or one beneath a record in 3D, changes what lies
@@ -143,7 +127,7 @@ fn schedule_parent_reconcile(
     store: &SceneStore,
     parent: RecordId,
     child_node: NodeId,
-    dirty: &mut HashMap<NodeId, NodeUpdate>,
+    dirty: &mut DirtyNodes,
 ) -> Option<()> {
     let parent_node = store.layer(parent).node_id()?;
     dirty.insert(parent_node, NodeUpdate::Content);
@@ -215,7 +199,7 @@ fn update_dirty_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     (layer, node_id, kind): (RecordId, NodeId, NodeUpdate),
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     (pass, lineage): (ParentPass, &Lineage),
 ) -> Option<GraphChanges> {
     if kind == NodeUpdate::Draws
@@ -254,24 +238,16 @@ fn update_dirty_layer(
     Some(GraphChanges::hits(hit_graph_dirty))
 }
 
-fn forget_dirty_subtree(
-    store: &SceneStore,
-    record: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-) {
+fn forget_dirty_subtree(store: &SceneStore, record: RecordId, dirty_nodes: &mut DirtyNodes) {
     if let Some(node_id) = layer_identity(store.layer(record)) {
-        dirty_nodes.remove(&node_id);
+        dirty_nodes.take(node_id);
     }
     remove_dirty_descendants(store, record, dirty_nodes);
 }
 
 // Takes the node of `item`, an item of a record, and every node beneath it
 // out of `dirty_nodes`.
-pub(super) fn forget_dirty_node(
-    store: &SceneStore,
-    item: Item,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-) {
+pub(super) fn forget_dirty_node(store: &SceneStore, item: Item, dirty_nodes: &mut DirtyNodes) {
     if let Some(record) = item.as_child() {
         forget_dirty_subtree(store, record, dirty_nodes);
     }
@@ -280,14 +256,14 @@ pub(super) fn forget_dirty_node(
 pub(super) fn remove_dirty_descendants(
     store: &SceneStore,
     record: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
 ) {
     for leaf in store.owned_leaves(record) {
-        dirty_nodes.remove(&leaf.node_id());
+        dirty_nodes.take(leaf.node_id());
     }
     for child in store.layer(record).children() {
         if let Some(node_id) = child.node_id() {
-            dirty_nodes.remove(&node_id);
+            dirty_nodes.take(node_id);
         }
         remove_dirty_descendants(store, child.id(), dirty_nodes);
     }

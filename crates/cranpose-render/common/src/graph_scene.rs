@@ -809,7 +809,7 @@ impl RenderScene for Scene {
     }
 
     fn trim(&mut self) -> bool {
-        crate::scene_builder::trim_dirty_room();
+        crate::scene_builder::trim_dirty_nodes();
         self.hits.get_mut().walk.trim();
         let rebuild = self.store.trim();
         if rebuild {
