@@ -13,6 +13,7 @@ use crate::{
     },
     gpu_stats::FrameStats,
     offscreen::{OffscreenPool, OffscreenTarget},
+    pending_pipelines::{PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     pipeline_recorder::PipelineRecorder,
     render::PassDepth,
@@ -145,7 +146,7 @@ enum MeanOutput<'a> {
 struct SkippedDraws {
     count: Cell<u64>,
     seen: Cell<u64>,
-    pending: RefCell<Vec<crate::pending_pipelines::PendingPipeline>>,
+    pending: RefCell<Vec<PendingPipeline>>,
 }
 
 pub(crate) struct EffectRenderer {
@@ -926,19 +927,15 @@ impl EffectRenderer {
     fn note_skipped(&self, resource: &FixedPipeline) {
         let count = &self.skipped.count;
         count.set(count.get() + 1);
-        self.skipped
-            .pending
-            .borrow_mut()
-            .push(crate::pending_pipelines::PendingPipeline::fixed(
-                resource,
-                crate::pending_pipelines::PendingKind::Other,
-            ));
+        let dep = PendingPipeline::fixed(resource, PendingKind::Other);
+        self.compiler.note_missed(std::slice::from_ref(&dep));
+        self.skipped.pending.borrow_mut().push(dep);
     }
 
     pub(crate) fn extend_skipped_pending_since(
         &self,
         start: usize,
-        out: &mut smallvec::SmallVec<[crate::pending_pipelines::PendingPipeline; 2]>,
+        out: &mut smallvec::SmallVec<[PendingPipeline; 2]>,
     ) {
         let pending = self.skipped.pending.borrow();
         if let Some(slice) = pending.get(start..) {

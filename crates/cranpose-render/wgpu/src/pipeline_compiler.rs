@@ -41,7 +41,7 @@ pub(crate) enum QueueState {
     Enqueue,
 }
 
-use crate::frame_packet::SceneMotion;
+use crate::{frame_packet::SceneMotion, pending_pipelines::PendingPipeline};
 
 #[cfg(not(target_arch = "wasm32"))]
 static JOBS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -493,6 +493,16 @@ impl PipelineCompiler {
             let _ = slot_addr;
             false
         }
+    }
+
+    // Notes that the frame being drawn left a draw out for each of `deps`.
+    pub(crate) fn note_missed(&self, deps: &[PendingPipeline]) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(workers) = &self.workers {
+            workers.pool.landing.note_missed(deps);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = deps;
     }
 
     pub(crate) fn holding_effects(&self) -> bool {

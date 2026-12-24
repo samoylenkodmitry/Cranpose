@@ -88,34 +88,65 @@ fn a_stage_in_the_fold_is_folded_once_when_idle_memory_goes_meanwhile() {
     assert_eq!(released, undisturbed, "a stage was folded again");
 }
 
+// Six cards on a renderer that has every pipeline of them but those of their
+// own shaders, and their exact picture.
+struct SixMissingShaders {
+    renderer: support::LockedRenderer,
+    scene: LayerNode,
+    expected: Vec<u8>,
+}
+
+impl SixMissingShaders {
+    // Without a driver cache several threads compile the shaders of a scene.
+    fn on(device: &support::device::HeadlessDevice) -> Self {
+        let scene = six_shader_scene(10);
+        let expected = {
+            let mut reference = support::LockedRenderer::on_device(device);
+            support::capture_graph_settled(&mut reference, &scene, SCENE.0, SCENE.1).pixels
+        };
+        let mut renderer = support::LockedRenderer::on_device_compiling_in_background(device);
+        // Other shaders bring what the two scenes share.
+        support::capture_graph_settled(&mut renderer, &six_shader_scene(20), SCENE.0, SCENE.1);
+        assert!(
+            renderer.wait_for_background_pipelines(LANDING),
+            "the pipelines never landed"
+        );
+        Self {
+            renderer,
+            scene,
+            expected,
+        }
+    }
+
+    fn frame(&mut self) -> Vec<u8> {
+        support::capture_graph(&mut self.renderer, &self.scene, SCENE.0, SCENE.1).pixels
+    }
+
+    fn assert_settles_exactly(mut self) {
+        let settled =
+            support::capture_graph_settled(&mut self.renderer, &self.scene, SCENE.0, SCENE.1);
+        drop(self.renderer);
+        support::assert_same_bytes(
+            "the settled scene",
+            SCENE.0,
+            &settled.pixels,
+            &self.expected,
+        );
+    }
+}
+
 // One compile that takes long holds back the exact picture of the whole
 // scene, and no frame shows a part of it.
 #[test]
 fn a_first_frame_keeps_its_picture_while_one_compiler_thread_is_held() {
     let _lock = support::gpu_test_lock();
-    let scene = six_shader_scene(10);
-    // Without a driver cache several threads compile the shaders of a scene.
     let device = device_without_driver_cache("held-compiler-thread");
-    let expected = {
-        let mut reference = support::LockedRenderer::on_device(&device);
-        support::capture_graph_settled(&mut reference, &scene, SCENE.0, SCENE.1).pixels
-    };
-    let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
-    // Other shaders bring every pipeline of the scene but those of its own.
-    support::capture_graph_settled(&mut renderer, &six_shader_scene(20), SCENE.0, SCENE.1);
-    assert!(
-        renderer.wait_for_background_pipelines(LANDING),
-        "the pipelines never landed"
-    );
+    let mut cards = SixMissingShaders::on(&device);
     let hold = CompileHoldGuard::install_at(CompileHoldPoint::Build, 1);
     let (in_frame, off_frame) = (pipelines_created(), pipelines_created_off_frame());
-    // The first frame can still draw with a pipeline that lands while it is
-    // drawn. The ones after it wait for the whole scene.
-    support::capture_graph(&mut renderer, &scene, SCENE.0, SCENE.1);
-    let waiting = support::capture_graph(&mut renderer, &scene, SCENE.0, SCENE.1);
+    let first = cards.frame();
     wait_until("the other threads do not finish", || {
-        let frame = support::capture_graph(&mut renderer, &scene, SCENE.0, SCENE.1);
-        support::assert_same_bytes("a held frame", SCENE.0, &frame.pixels, &waiting.pixels);
+        support::assert_same_bytes("a held frame", SCENE.0, &cards.frame(), &first);
         hold.held_builds() == 1 && background_compiles_in_flight() == 1
     });
     assert!(
@@ -124,7 +155,40 @@ fn a_first_frame_keeps_its_picture_while_one_compiler_thread_is_held() {
     );
     assert_eq!(pipelines_created(), in_frame, "a frame built a pipeline");
     drop(hold);
-    let settled = support::capture_graph_settled(&mut renderer, &scene, SCENE.0, SCENE.1);
-    drop(renderer);
-    support::assert_same_bytes("the settled scene", SCENE.0, &settled.pixels, &expected);
+    cards.assert_settles_exactly();
+}
+
+// The shader of the first card lands while the frame that missed it is still
+// drawn, and the frame draws the card. The other shaders take long, and no
+// frame before they land takes the card away.
+#[test]
+fn a_card_whose_shader_lands_inside_a_frame_stays() {
+    let _lock = support::gpu_test_lock();
+    let device = device_without_driver_cache("landing-inside-a-frame");
+    let mut cards = SixMissingShaders::on(&device);
+    let first_build = CompileHoldGuard::install();
+    let left_out = CompileHoldGuard::install_at(CompileHoldPoint::LeftOut, 1);
+    let (first, others) = std::thread::scope(|scope| {
+        let landing = scope.spawn(move || {
+            wait_until("the frame leaves nothing out", || {
+                left_out.held_builds() == 1
+            });
+            drop(first_build);
+            wait_until("the first card's shader does not land", || {
+                background_compiles_in_flight() == 0
+            });
+            let others = CompileHoldGuard::install();
+            drop(left_out);
+            others
+        });
+        let first = cards.frame();
+        (first, landing.join().expect("the first shader lands"))
+    });
+    assert!(
+        background_compiles_in_flight() > 0,
+        "the other shaders do not compile"
+    );
+    support::assert_same_bytes("the second frame", SCENE.0, &cards.frame(), &first);
+    drop(others);
+    cards.assert_settles_exactly();
 }
