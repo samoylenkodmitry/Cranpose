@@ -2,8 +2,8 @@
 //
 // Chrome compiles nothing for a page that still loads and compiles its wasm.
 // A release leaves what its start creates on the device in
-// `first_screen_webgpu.json` beside its wasm, from the run that also records
-// its code (`scripts/web/first_screen_webgpu.mjs`). The snippet asks for the
+// `first_screen_webgpu.json` beside its wasm (`record_first_screen_webgpu.js`,
+// which cranpose-build reads from this crate). The snippet asks for the
 // adapter and the device as the browser loads the wasm-bindgen glue, and
 // creates the pipelines of the screen recorded at the size nearest the
 // canvas's. The app then asks for its own: `navigator.gpu`, the adapter and
