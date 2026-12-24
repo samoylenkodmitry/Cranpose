@@ -7,11 +7,11 @@ use crate::{draw_pass::op_draw_bounds, scene::DrawOpKind, scenes::SceneView};
 // The frames drawn into presentable images whose pixels the renderer does
 // not know: images that come cleared, and the images a swapchain hands out
 // while one may come holding no frame. From the first frame that changes a
-// small part of a page past `COPY_LIMIT`, and from the first frame of a
-// heavier one, the composition target keeps the frame, draws only what
-// changes, and is copied whole into each image; the first frame that changes
-// most of the window draws straight into its image again and lets the target
-// go.
+// small part of a page past `COPY_LIMIT`, the composition target keeps the
+// frame, draws only what changes, and is copied whole into each image. On a
+// swapchain it keeps the first frame of a page past `SWAPCHAIN_COPY_LIMIT` too,
+// for the images that hold none. The first frame that changes most of the
+// window draws straight into its image again and lets the target go.
 #[derive(Default)]
 pub(crate) struct ClearedImages {
     /// The frame drawn straight into an image last.
@@ -34,7 +34,10 @@ impl ClearedImages {
         pool: &mut DamageRectsPool,
     ) -> (Since, bool) {
         let since = self.copied_damage(damages, self.kept.as_ref(), frame, pool);
-        let keeping = keeps_copy(&since, frame);
+        // The first picture of a start waits for no copy, which a page that
+        // then holds still never reads. The next frame takes one if it needs it.
+        let first = since.own_sake == Some(OwnSake::NoFrame);
+        let keeping = !first && keeps_copy(&since, frame);
         (since, keeping)
     }
 
@@ -115,10 +118,8 @@ pub(crate) fn whole_when_lighter(
 // pixels the renderer does not know, the frame changing `since` against the
 // frame before, as `whole_when_lighter` has it: it changes a small part of
 // a page that costs more drawn whole than copied, or it draws such a page
-// whole for its target's sake: as the first frame, or over stand-ins once a
-// pipeline landed. A start draws its first frame whole once and copies it
-// into the images that follow, where each image would otherwise take the
-// whole window again.
+// whole for its target's sake, over stand-ins once a pipeline landed: each
+// image that follows would otherwise take the whole window again.
 pub(crate) fn keeps_copy(since: &Since, frame: &FrameWindow<'_>) -> bool {
     match &since.damage {
         Damage::Part(_) => true,
