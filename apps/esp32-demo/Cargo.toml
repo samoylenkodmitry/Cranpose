@@ -78,7 +78,7 @@ cranpose-tiny-skia = { path = "../../forks/tiny-skia/tiny-skia" }
 # while compiling std, cold setup/text/shaping crates and transitive deps
 # for size so the firmware stays small without slowing down frame work.
 [profile.release]
-opt-level = "s"
+opt-level = 2
 lto = "fat"
 codegen-units = 1
 
@@ -101,13 +101,13 @@ opt-level = 2
 
 # Cold one-shot shaping, font, Unicode, stroked-glyph and ESP-IDF init crates.
 [profile.release.package.cranpose-text]
-opt-level = "z"
+opt-level = 2
 [profile.release.package.cranpose-services]
 opt-level = "z"
 [profile.release.package.cranpose-app-shell]
-opt-level = "z"
+opt-level = 2
 [profile.release.package.cranpose]
-opt-level = "z"
+opt-level = 2
 [profile.release.package.harfrust]
 opt-level = "z"
 [profile.release.package.read-fonts]
