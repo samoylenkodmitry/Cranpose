@@ -117,14 +117,11 @@ pub(crate) fn LiquidControlReference(
 ) {
     let activations = rememberMutableStateOf(|| 0usize);
     LiquidTheme(
-        LiquidThemeSpec::system_with_accent(
-            if dark {
-                SchemeMode::Dark
-            } else {
-                SchemeMode::Light
-            },
-            Color::from_rgb_u8(0, if dark { 145 } else { 136 }, 255),
-        ),
+        LiquidThemeSpec::system(if dark {
+            SchemeMode::Dark
+        } else {
+            SchemeMode::Light
+        }),
         move || {
             let insets = local_safe_area_insets().current();
             Box(

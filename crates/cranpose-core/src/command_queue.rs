@@ -10,7 +10,7 @@ pub(crate) use disposal_batch::{
     same_weak_applier_host,
 };
 pub(crate) use disposal_teardown::TeardownAnchorTarget;
-pub(crate) use pass_commands::PassCommands;
+pub(crate) use pass_commands::{ApplyingCommands, PassCommands};
 
 use crate::{
     Applier, ChildPlace, Command, CommandCallback, DirtyBubble, NodeError, NodeId,
