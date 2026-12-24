@@ -11,7 +11,7 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_ui_graphics::{Point, ProjectiveTransform, Rect, WindowCoordinates};
 
 use crate::{
-    tap_counter::TapCounter,
+    finger_taps::FingerTaps,
     text_field_modifier_node::{PointerPressTrack, TextFieldRefs},
     text_field_presentation::{FieldPresentation, PresentationCache},
 };
@@ -50,7 +50,7 @@ struct TextFieldHandleControllerInner {
     presentation: RefCell<Option<Rc<PresentationCache>>>,
     window: RefCell<Option<Rc<Cell<WindowCoordinates>>>>,
     focused: RefCell<Option<Rc<RefCell<bool>>>>,
-    taps: RefCell<Option<Rc<TapCounter>>>,
+    finger_taps: RefCell<Option<Rc<FingerTaps>>>,
 }
 
 impl TextFieldHandleController {
@@ -65,7 +65,7 @@ impl TextFieldHandleController {
                 presentation: RefCell::new(None),
                 window: RefCell::new(None),
                 focused: RefCell::new(None),
-                taps: RefCell::new(None),
+                finger_taps: RefCell::new(None),
             }),
         }
     }
@@ -136,11 +136,11 @@ impl TextFieldHandleController {
     }
 
     // Shares the field's text as shown, where the scene places the field in
-    // the window, whether the field holds the focus, and the presses on it.
+    // the window, whether the field holds the focus, and the taps on it.
     pub(crate) fn adopt_refs(&self, refs: &TextFieldRefs) {
         adopt(&self.inner.presentation, &refs.presentation);
         adopt(&self.inner.window, &refs.window);
-        adopt(&self.inner.taps, &refs.taps);
+        adopt(&self.inner.finger_taps, &refs.finger_taps);
         adopt(&self.inner.focused, &refs.is_focused);
     }
 
@@ -190,10 +190,10 @@ impl TextFieldHandleController {
         self.inner.press_track.get().and_then(|state| state.get())
     }
 
-    // How many presses the field has taken.
-    pub(crate) fn presses(&self) -> u32 {
-        let taps = self.inner.taps.borrow();
-        taps.as_ref().map_or(0, |taps| taps.presses())
+    // How many taps of a finger the field has taken.
+    pub(crate) fn finger_taps(&self) -> u32 {
+        let taps = self.inner.finger_taps.borrow();
+        taps.as_ref().map_or(0, |taps| taps.count())
     }
 
     pub fn claim_gesture(&self) {
