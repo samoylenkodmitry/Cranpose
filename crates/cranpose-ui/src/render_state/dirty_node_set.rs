@@ -18,24 +18,32 @@ impl DirtyNodeSet {
         !self.nodes.is_empty()
     }
 
+    #[inline]
     pub(super) fn take_dirty_nodes(&mut self) -> Vec<NodeId> {
         let mut nodes = Vec::new();
         self.append_taken(&mut nodes);
         nodes
     }
 
+    #[inline]
     pub(super) fn take_dirty_nodes_into(&mut self, output: &mut Vec<NodeId>) {
         output.clear();
         self.append_taken(output);
     }
 
-    // Takes the nodes and appends them to `nodes`. A clear writes the whole
-    // table, and most frames take sets that are empty. The next pass is
-    // likely to name as many nodes.
+    // Takes the nodes and appends them to `nodes`. Most frames take sets that
+    // are empty.
+    #[inline]
     pub(super) fn append_taken(&mut self, nodes: &mut Vec<NodeId>) {
-        if self.nodes.is_empty() {
-            return;
+        if !self.nodes.is_empty() {
+            self.append_some(nodes);
         }
+    }
+
+    // The next pass is likely to name as many nodes: they have room to be
+    // found.
+    #[inline(never)]
+    fn append_some(&mut self, nodes: &mut Vec<NodeId>) {
         nodes.extend(self.nodes.nodes());
         self.nodes.clear_for(self.nodes.len());
     }
