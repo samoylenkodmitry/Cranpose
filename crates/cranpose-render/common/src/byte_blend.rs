@@ -1,3 +1,7 @@
+// The red and the blue byte of a pixel, or the green and the alpha byte, each
+// in a half of a word.
+pub(crate) const HALVES: u32 = 0x00FF_00FF;
+
 /// Draws a straight-alpha byte pixel over `dst`, source over, with the bytes
 /// a float blend would work out. Each channel is the rational
 /// `(s * a + d * (255 - a)) / 255` rounded: its fraction is a multiple of
@@ -9,17 +13,21 @@ pub fn blend_byte_pixel(dst: &mut [u8; 4], src: [u8; 4]) {
         0 => {}
         255 => *dst = src,
         _ => {
-            *dst = [
-                mix_byte(src[0], dst[0], alpha),
-                mix_byte(src[1], dst[1], alpha),
-                mix_byte(src[2], dst[2], alpha),
-                mix_byte(255, dst[3], alpha),
-            ];
+            let source = u32::from_le_bytes([src[0], src[1], src[2], 255]);
+            let under = u32::from_le_bytes(*dst);
+            let even = mix_halves(source & HALVES, under & HALVES, alpha);
+            let odd = mix_halves((source >> 8) & HALVES, (under >> 8) & HALVES, alpha);
+            *dst = (even | (odd << 8)).to_le_bytes();
         }
     }
 }
 
-// One channel of `blend_byte_pixel`: `source` at `alpha` over `under`.
-pub(crate) fn mix_byte(source: u8, under: u8, alpha: u32) -> u8 {
-    ((u32::from(source) * alpha + u32::from(under) * (255 - alpha) + 127) / 255) as u8
+// Two channels of `blend_byte_pixel`, each in a half of a word: `source` at
+// `alpha` over `under`.
+#[inline]
+pub(crate) const fn mix_halves(source: u32, under: u32, alpha: u32) -> u32 {
+    // A half stays at or below 255 * 255 + 127, so none reaches the other, and
+    // below 65535 `(v + 1 + (v >> 8)) >> 8` is `v / 255`.
+    let sum = source * alpha + under * (255 - alpha) + 0x007F_007F;
+    ((sum + 0x0001_0001 + ((sum >> 8) & HALVES)) >> 8) & HALVES
 }
