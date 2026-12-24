@@ -149,8 +149,8 @@ pub(crate) struct ShaderPipelineCache {
     /// The pipelines draws asked for, each noted once for the next launches.
     noted: FxHashSet<PipelineKey>,
     last_looks: LastLooks,
-    // The looks this frame could not draw, whose pipelines no frame asked for
-    // before.
+    // The looks that no frame could draw yet and no build was asked for.
+    #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
     waiting: Vec<RuntimeShader>,
     /// The pipelines this build's launches drew, which the loaded driver
     /// cache holds: a draw builds one in its frame as a cache hit.
@@ -208,6 +208,7 @@ impl ShaderPipelineCache {
             after_first_frame: Vec::new(),
             noted: FxHashSet::default(),
             last_looks: LastLooks::default(),
+            #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
             waiting: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             cached: FxHashSet::default(),
@@ -561,6 +562,10 @@ impl ShaderPipelineCache {
             return false;
         }
         let key = self.key(shader);
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        if self.waits(key) {
+            return true;
+        }
         if self.compiler.is_in_flight(self.queued_epoch(key)) {
             return true;
         }
@@ -646,9 +651,11 @@ impl ShaderPipelineCache {
             return (self.holds_key(stand_in) || !self.ready(stand_in))
                 .then(|| self.pending_for(stand_in));
         }
-        if !self.waits_with_others(shader, key, lane) {
-            self.demand(shader, key, lane);
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        if self.waits_with_others(shader, key, lane) {
+            return Some(self.pending_for(key));
         }
+        self.demand(shader, key, lane);
         Some(self.pending_for(key))
     }
 
@@ -717,18 +724,12 @@ impl ShaderPipelineCache {
         {
             return (key, own_fit, None);
         }
-        let stand_in = self.stand_in_for(key, shader);
-        let lane = if stand_in.is_some() {
-            CompileLane::Covered
-        } else {
-            CompileLane::Demanded
-        };
-        self.demand(shader, key, lane);
+        self.demand(shader, key, CompileLane::Demanded);
         // A shared stand-in, queued ahead of the recorded pipelines, draws a
         // first screen while its materials' own pipelines compile. A draw
         // that did not ask whether it is ready waits for it, already queued
         // and shared, rather than start a compile of its own.
-        match stand_in {
+        match self.stand_in_for(key, shader) {
             Some(index) => (
                 self.stand_ins[index].key,
                 ShaderPipelineFit::Fallback,
@@ -815,6 +816,10 @@ impl ShaderPipelineCache {
             #[cfg(not(target_arch = "wasm32"))]
             warm_recorder,
         );
+        #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
+        {
+            self.slot_mut(key).recorded = true;
+        }
     }
 
     fn queue_warm_up_with(
@@ -879,6 +884,7 @@ struct StandIn {
 mod last_looks;
 mod slot;
 mod validation;
+#[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
 mod waiting_looks;
 mod warm_up;
 pub(crate) use last_looks::LastLook;

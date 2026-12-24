@@ -9,10 +9,11 @@
 // links in the background, so no stand-in may stay. A layer that rests draws
 // from its kept copy after some frames, which moves a channel by 1 at most.
 //
-// A click on the first glass of the page shows many glasses at once. One program
-// draws them all until each has its own, so the screen comes to its whole picture
-// after few programs of glasses. The next start of the page knows all of them and
-// builds no program in their place.
+// A click on the first glass of the page shows a screen of glasses, some of them
+// some frames after the others. Few programs draw them all until each has its
+// own, so the screen comes to its whole picture after few programs of glasses.
+// The next start of the page knows all of them and builds no program in their
+// place.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,14 +32,17 @@ const LINKS_BEHIND_FIRST_FRAME = 10;
 const SLOW_COMPILE_MS = 400;
 const LATER_SCREEN = "index.html?glass-first";
 // The screen is whole after this many programs of glasses at most.
-const GLASSES_BEFORE_WHOLE_SCREEN = 4;
+const GLASSES_BEFORE_WHOLE_SCREEN = 3;
+// A program that draws several glasses holds this much code at most, against the
+// largest program of one glass.
+const SHARED_GROWTH = 1.125;
 const ANSWERS = [
     "getProgramParameter", "getShaderParameter", "getProgramInfoLog", "getUniformBlockIndex", "getUniformLocation",
     "getError", "readPixels", "getBufferSubData", "checkFramebufferStatus", "clientWaitSync",
 ];
 const PAGE_SETUP = `
     Object.defineProperty(Navigator.prototype, "gpu", { get() { return undefined; } });
-    window.links = { framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, glasses: 0, waits: [] };
+    window.links = { framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, glasses: 0, glassCode: 0, waits: [] };
     const ask = window.requestAnimationFrame;
     window.requestAnimationFrame = callback => ask.call(window, time => {
         callback(time);
@@ -50,7 +54,11 @@ const PAGE_SETUP = `
     gl.linkProgram = function (program) {
         links.sent++;
         const sources = this.getAttachedShaders(program).map(shader => this.getShaderSource(shader));
-        if (sources.some(source => source.includes("CP_GLASS"))) glasses.add(program);
+        const glass = sources.find(source => source.includes("CP_GLASS"));
+        if (glass) {
+            glasses.add(program);
+            links.glassCode = Math.max(links.glassCode, glass.length);
+        }
         return linkProgram.call(this, program);
     };
     gl.getProgramParameter = function (program, name) {
@@ -207,5 +215,7 @@ await open(LATER_SCREEN, compilesAt("link", SLOW_COMPILE_MS), async cdp => {
     await start(cdp, LATER_SCREEN);
     const second = await laterScreen(cdp, "second-start");
     assert.ok(second.glasses < first.glasses, `the second start builds ${second.glasses} programs of glasses, the first ${first.glasses}`);
-    console.log(`ok   (web-held-links) the second start: ${second.glasses} programs of glasses`);
+    // A frame waits as long as one program takes.
+    assert.ok(first.glassCode <= second.glassCode * SHARED_GROWTH, `a program of several glasses holds ${first.glassCode} bytes, the largest of one ${second.glassCode}`);
+    console.log(`ok   (web-held-links) the second start: ${second.glasses} programs of glasses, the largest of ${second.glassCode} bytes in place of ${first.glassCode}`);
 });

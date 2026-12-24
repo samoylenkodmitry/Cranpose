@@ -141,13 +141,16 @@ fn BrushedText() {
     Text("Gradient", Modifier::empty().height(60.0), style);
 }
 
+fn control_row() -> Modifier {
+    Modifier::empty().fill_max_width().height(80.0)
+}
+
 #[composable]
-fn Controls() {
-    let row = || Modifier::empty().fill_max_width().height(80.0);
-    Box(row(), BoxSpec::default(), || {
+fn Switches() {
+    Box(control_row(), BoxSpec::default(), || {
         LiquidToggle(Modifier::empty(), true, |_| {});
     });
-    Box(row(), BoxSpec::default(), || {
+    Box(control_row(), BoxSpec::default(), || {
         let width = Modifier::empty().width(300.0);
         LiquidSegmentedControl(
             width,
@@ -160,7 +163,11 @@ fn Controls() {
             },
         );
     });
-    Box(row(), BoxSpec::default(), || {
+}
+
+#[composable]
+fn Bars() {
+    Box(control_row(), BoxSpec::default(), || {
         LiquidTabBar(
             Modifier::empty(),
             LiquidTabBarSpec::default(),
@@ -172,7 +179,7 @@ fn Controls() {
             },
         );
     });
-    Box(row(), BoxSpec::default(), || {
+    Box(control_row(), BoxSpec::default(), || {
         GlassButton(
             Modifier::empty(),
             GlassButtonSpec::default(),
@@ -185,20 +192,37 @@ fn Controls() {
 }
 
 #[composable]
-fn AllEffects() {
-    LiquidTheme(LiquidThemeSpec::default(), || {
+fn AllEffects(with_bars: bool) {
+    LiquidTheme(LiquidThemeSpec::default(), move || {
         Column(
             Modifier::empty().fill_max_width(),
             ColumnSpec::default(),
-            || {
+            move || {
                 Glazed();
                 Effects();
                 Layers();
                 BrushedText();
-                Controls();
+                Switches();
+                if with_bars {
+                    Bars();
+                }
             },
         );
     });
+}
+
+// The effects, with the bars some frames later, as a list shows its items once
+// they are loaded.
+#[composable]
+fn EffectsThenBars() {
+    let loaded = rememberMutableStateOf(|| false);
+    LaunchedEffect((), async move |scope| {
+        for _ in 0..3 {
+            scope.with_frame_nanos(|_| {}).await;
+        }
+        loaded.set(true);
+    });
+    AllEffects(loaded.get());
 }
 
 // A glass alone. A click on it folds its edge and shows all the effects after it.
@@ -215,7 +239,7 @@ fn GlassFirst() {
             let place = place.clickable(move |_| clicked.set(true));
             GlassSurface(place, glass, || {});
             if clicked.get() {
-                AllEffects();
+                EffectsThenBars();
             }
         });
     });
@@ -233,14 +257,14 @@ fn FrameLoop() {
 
 #[wasm_bindgen]
 pub async fn run_app(canvas_id: &str) -> Result<(), JsValue> {
-    run(canvas_id, AllEffects).await
+    run(canvas_id, || AllEffects(true)).await
 }
 
 #[wasm_bindgen]
 pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, || {
         FrameLoop();
-        AllEffects();
+        AllEffects(true);
     })
     .await
 }

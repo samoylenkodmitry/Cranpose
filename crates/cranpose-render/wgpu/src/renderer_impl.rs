@@ -399,7 +399,9 @@ impl Renderer for WgpuRenderer {
         let PresentBackend::Sync(sync) = &mut self.backend else {
             return;
         };
-        let renderer = &sync.renderer;
+        let renderer = &mut sync.renderer;
+        #[cfg(feature = "gl-templates")]
+        renderer.effect_renderer.shader_cache.queue_waiting();
         renderer.pipelines.compiler.end_unchanged_frame(
             scene_motion,
             &renderer.device,
@@ -414,6 +416,8 @@ impl Renderer for WgpuRenderer {
             return false;
         };
         let renderer = &mut sync.renderer;
+        #[cfg(feature = "gl-templates")]
+        renderer.effect_renderer.shader_cache.queue_waiting();
         if renderer
             .pipelines
             .compiler

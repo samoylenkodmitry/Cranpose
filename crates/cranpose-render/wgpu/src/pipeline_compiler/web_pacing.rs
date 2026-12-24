@@ -266,7 +266,7 @@ impl PipelineCompiler {
     // How many builds run beside the page's frames at once. None where one
     // holds the browser's GPU process: a fence behind each paces those. Until
     // a WebGPU browser compiles in the background, each holds the page.
-    pub(super) fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
+    fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
         let holds_page = self.is_webgpu && !self.compiling_in_background.get();
         if holds_page || device.serializes_background_compiles() {
             Some(1)
@@ -275,6 +275,19 @@ impl PipelineCompiler {
         } else {
             None
         }
+    }
+
+    // Whether each build holds the browser's GPU process, so a screen that
+    // needs several shows whole after their sum.
+    #[cfg(feature = "gl-templates")]
+    pub(crate) fn builds_hold_page(&self, device: &wgpu::Device) -> bool {
+        self.builds == WebBuilds::Paced && self.builds_at_once(device).is_none()
+    }
+
+    // Whether a frame misses a program that no build was started for.
+    #[cfg(feature = "gl-templates")]
+    pub(crate) fn misses_programs(&self) -> bool {
+        self.paced.borrow().demanded.misses()
     }
 
     // Reads which of the builds beside the page's frames landed since the
