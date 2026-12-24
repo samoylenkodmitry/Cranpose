@@ -13,7 +13,8 @@
 # allocator calls a node by group (scripts/perf/steady_ledger_groups.txt).
 # `dashboard` is the ESP32 dashboard of the framebuffer bench, `falling_rings`
 # its wall of tiles on six ring meshes that turn and grow every frame,
-# `plain_fills` 240 bars without round corners whose heights change every frame.
+# `plain_fills` 240 bars without round corners whose heights change every frame,
+# `disc_edges` a piece of the edge of four discs 80,000 pixels wide.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
 # of three runs of one build (`steady_ledger.sh --repeats 3`), the spread the
@@ -239,6 +240,9 @@
 # without its realloc and malloc ones.
 # The plain_fills rows come from one hosted A/B (run 51551241668) at the
 # commit that adds them on e55b72364, with the same spreads.
+# The disc_edges rows and the lowered instructions of dashboard, falling_rings
+# and plain_fills come from the hosted A/B (run 51553382467) of the antialiased
+# corners.
 # The lowered copied budgets of subcompose-modifiers,
 # subcompose-wear-scaling-scroll and subcompose-kept-children come from the
 # hosted A/B of the measure scope built in place on main 8dc99d3bf.
@@ -438,22 +442,29 @@ dashboard        realloc                      0.30       0.20
 dashboard        live                         0.00       0.00
 dashboard        copied                      16465          0
 dashboard        realloc_bytes                 337          0
-dashboard        instructions           1132306.49       9.65
-dashboard-rgba   instructions           1525558.54       9.65
+dashboard        instructions           1067794.00       9.65
+dashboard-rgba   instructions           1320726.00       9.65
 falling_rings    malloc                       1.00       0.00
 falling_rings    realloc                      0.00       0.00
 falling_rings    live                         0.00       0.00
 falling_rings    copied                       3568          0
 falling_rings    realloc_bytes                   0          0
-falling_rings    instructions          29517360.20       9.65
-falling_rings-rgba instructions        27870240.95       9.65
+falling_rings    instructions          29488725.00       9.65
+falling_rings-rgba instructions        27842074.00       9.65
 plain_fills      malloc                     240.00       0.00
 plain_fills      realloc                      0.00       0.00
 plain_fills      live                         0.00       0.00
 plain_fills      copied                      57196          0
 plain_fills      realloc_bytes                   0          0
-plain_fills      instructions           4107095.00       9.65
-plain_fills-rgba instructions           4779208.00       9.65
+plain_fills      instructions           4033016.00       9.65
+plain_fills-rgba instructions           4515082.00       9.65
+disc_edges       malloc                       0.00       0.00
+disc_edges       realloc                      0.00       0.00
+disc_edges       live                         0.00       0.00
+disc_edges       copied                        616          0
+disc_edges       realloc_bytes                   0          0
+disc_edges       instructions            602885.00       9.65
+disc_edges-rgba  instructions            604016.00       9.65
 movable-lazy     malloc                      53.72       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.82       0.00
