@@ -175,11 +175,9 @@ impl LayoutParts {
     // `node_size`, as `CoordinatorRect` names it; `None` before layout placed
     // it.
     pub(crate) fn placed_coordinator_rect(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
-        self.runtime_state.borrow().placed_coordinator_rect(
-            ordinal,
-            node_size,
-            self.layout_state.content_offset(),
-        )
+        self.runtime_state
+            .borrow()
+            .placed_coordinator_rect(ordinal, node_size, || self.layout_state.content_offset())
     }
 }
 

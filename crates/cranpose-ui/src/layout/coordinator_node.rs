@@ -26,6 +26,9 @@ use crate::{
 
 pub(super) struct CoordinatorNode {
     pub(super) source: Source,
+    // What the last measure gave this coordinator. The outermost one of a
+    // chain measured to the size of the node, which the node keeps, so its
+    // cell holds the size of what the whole chain wraps.
     pub(super) measured_size: Cell<Size>,
     pub(super) accumulated_offset: Cell<Point>,
 }
@@ -65,22 +68,11 @@ impl DirectLayoutKind {
         }
     }
 
-    #[inline]
-    pub(super) fn direct_inner_constraints(
-        self,
-        words: &[u32; PLAIN_WORDS_MAX],
-        constraints: Constraints,
-        density: f32,
-    ) -> Constraints {
+    fn is_direct(self, words: &[u32; PLAIN_WORDS_MAX]) -> bool {
         match self {
-            Self::Padding => {
-                PaddingElement::from_words(words).inner_constraints_prepared(constraints)
-            }
-            Self::Fill => FillElement::from_words(words).inner_constraints(constraints, density),
-            Self::Size => SizeElement::from_words(words).inner_constraints_prepared(constraints),
-            Self::Offset | Self::FractionalOffset | Self::PassThrough | Self::Unsupported => {
-                constraints
-            }
+            Self::Unsupported => false,
+            Self::Size => SizeElement::from_words(words).enforce_incoming(),
+            _ => true,
         }
     }
 }
@@ -366,18 +358,6 @@ impl CoordinatorNode {
         }
     }
 
-    #[inline]
-    pub(super) fn direct_inner_constraints(
-        &self,
-        constraints: Constraints,
-        density: f32,
-    ) -> Constraints {
-        let Source::Direct { kind, words, .. } = &self.source else {
-            return constraints;
-        };
-        kind.direct_inner_constraints(words, constraints, density)
-    }
-
     // Takes the words of the coordinator's plain element again from `chain`,
     // whose entries stand where the last walk found them.
     pub(super) fn read_plain(
@@ -602,6 +582,18 @@ impl CoordinatorNodes {
         )
     }
 
+    // The place of the outermost link that fixes the size in a chain of
+    // several kinds of links.
+    pub(super) fn outermost_fixed_size(&self) -> Option<usize> {
+        let Self::Many(nodes) = self else {
+            return None;
+        };
+        nodes.iter().position(|node| {
+            matches!(&node.source, Source::Direct { kind: DirectLayoutKind::Size, words, .. }
+                if SizeElement::from_words(words).holds_alone())
+        })
+    }
+
     #[inline]
     pub(super) fn as_one_link(&self) -> Option<LinkSource<'_>> {
         match self {
@@ -615,22 +607,6 @@ impl CoordinatorNodes {
             }
             Self::OnePassThrough(_) => Some(LinkSource::PassThrough),
             Self::Empty | Self::TwoDirect(_) | Self::Many(_) => None,
-        }
-    }
-
-    #[inline]
-    pub(super) fn outer_direct_size_words(&self) -> Option<[u32; PLAIN_WORDS_MAX]> {
-        match self {
-            Self::OneDirect {
-                kind: DirectLayoutKind::Size,
-                words,
-                ..
-            } => Some(*words),
-            Self::TwoDirect(pair) => {
-                let (kind, words) = pair.unpack(0);
-                (kind == DirectLayoutKind::Size).then_some(words)
-            }
-            _ => None,
         }
     }
 
@@ -686,14 +662,17 @@ impl CoordinatorNodes {
         }
     }
 
+    // Whether `direct_chain` measures the chain: it knows each link, and none
+    // is a required size, which alone of them breaks its constraints.
     pub(super) fn all_direct(&self) -> bool {
         match self {
             Self::Empty | Self::TwoDirect(_) | Self::OnePassThrough(_) => true,
-            Self::OneDirect { kind, .. } => *kind != DirectLayoutKind::Unsupported,
+            Self::OneDirect { kind, words, .. } => kind.is_direct(words),
             Self::OneNode { .. } | Self::OnePlainSmall { .. } | Self::OnePlainLarge { .. } => false,
-            Self::Many(nodes) => nodes
-                .iter()
-                .all(|node| node.direct_kind() != DirectLayoutKind::Unsupported),
+            Self::Many(nodes) => nodes.iter().all(|node| match &node.source {
+                Source::Direct { kind, words, .. } => kind.is_direct(words),
+                _ => node.direct_kind() != DirectLayoutKind::Unsupported,
+            }),
         }
     }
 
@@ -848,9 +827,9 @@ impl CoordinatorNodes {
     pub(super) fn placed_rect(
         &self,
         ordinal: usize,
-        (node_size, inner_size): (Size, Size),
+        (node_size, offset): (Size, Point),
         trailing: usize,
-        (offset, content_offset): (Point, Point),
+        inner: impl Fn() -> (Point, Size),
     ) -> Option<crate::modifier::Rect> {
         if self.is_one() {
             let (origin, size) = match ordinal {
@@ -861,7 +840,7 @@ impl CoordinatorNodes {
                     },
                     node_size,
                 ),
-                _ if ordinal <= 1 + trailing => (content_offset, inner_size),
+                _ if ordinal <= 1 + trailing => inner(),
                 _ => return None,
             };
             return Some(crate::modifier::Rect {
@@ -884,11 +863,23 @@ impl CoordinatorNodes {
                         pair.accumulated_offset(1),
                         pair.inner_measured_size().get(),
                     ),
-                    _ if ordinal <= 2 + trailing => (content, Point::default(), inner_size),
+                    // The pair keeps no place of content that breaks its
+                    // constraints.
+                    _ if ordinal <= 2 + trailing => {
+                        let (origin, size) = inner();
+                        return Some(crate::modifier::Rect {
+                            x: origin.x,
+                            y: origin.y,
+                            width: size.width,
+                            height: size.height,
+                        });
+                    }
                     _ => return None,
                 }
             }
-            Self::Many(nodes) => placed_many_slot(nodes, ordinal, node_size, inner_size, trailing)?,
+            Self::Many(nodes) => {
+                placed_many_slot(nodes, ordinal, node_size, trailing, || inner().1)?
+            }
             _ => unreachable!("one-node variants handled above"),
         };
         Some(crate::modifier::Rect {
@@ -904,8 +895,8 @@ fn placed_many_slot(
     nodes: &[CoordinatorNode],
     ordinal: usize,
     node_size: Size,
-    inner_size: Size,
     trailing: usize,
+    inner_size: impl FnOnce() -> Size,
 ) -> Option<(Point, Point, Size)> {
     let content = nodes
         .first()
@@ -921,7 +912,7 @@ fn placed_many_slot(
             },
         )),
         None => {
-            (ordinal <= nodes.len() + trailing).then_some((content, Point::default(), inner_size))
+            (ordinal <= nodes.len() + trailing).then(|| (content, Point::default(), inner_size()))
         }
     }
 }

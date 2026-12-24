@@ -1,6 +1,6 @@
 # Layout and Behavioral Parity Benchmark
 
-This suite compares Jetpack Compose Desktop and Cranpose on a single-screen 20-zone layout atlas (462 tagged nodes) at `1.0x` and `1.75x` density. It also runs a behavioral no-panic stress suite (20 Cranpose scenarios and 8 Compose scenarios).
+This suite compares Jetpack Compose Desktop and Cranpose on a single-screen 20-zone layout atlas (468 tagged nodes) at `1.0x` and `1.75x` density. It also runs a behavioral no-panic stress suite (20 Cranpose scenarios and 8 Compose scenarios).
 
 ## Structure
 

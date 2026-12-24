@@ -104,6 +104,12 @@ private fun Zone1RowA(fontFamily: FontFamily, tracker: BoundsTracker) {
                 BasicText("Req62", style = atlasTextStyle(fontFamily, 7.5f, INK, bold = true))
             }
         }
+
+        // The sibling follows the width that the row allows.
+        Row(Modifier.track("z1_req_row", tracker).size(40.dp, 22.dp).background(RED_SOFT)) {
+            Box(Modifier.track("z1_req_row_c", tracker).requiredWidth(60.dp).height(10.dp).background(Color(0x66DC2626)))
+            Box(Modifier.track("z1_req_row_next", tracker).size(6.dp, 6.dp).background(RED))
+        }
     }
 }
 
@@ -218,6 +224,13 @@ private fun Zone1RowD(tracker: BoundsTracker) {
                 .background(EMERALD_SOFT).border(1.dp, EMERALD, RectangleShape),
         ) {
             Box(Modifier.track("z1_wh_in_c", tracker).size(24.dp, 38.dp).background(EMERALD))
+        }
+
+        // The content is centered on the room that the padding leaves.
+        Box(Modifier.track("z1_req_pad_p", tracker).size(40.dp, 20.dp).background(AMBER_SOFT)) {
+            Box(Modifier.track("z1_req_pad", tracker).padding(5.dp).requiredSize(47.dp, 26.dp).background(Color(0x66D97706))) {
+                Box(Modifier.track("z1_req_pad_c", tracker).size(8.dp, 8.dp).background(AMBER))
+            }
         }
     }
 }

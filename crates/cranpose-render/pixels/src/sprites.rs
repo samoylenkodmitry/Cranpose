@@ -653,11 +653,12 @@ fn rasterize_text(draw: &TextDraw, text: &TextRaster) -> Option<(Rect, Vec<u8>)>
     Some((rect, pixels))
 }
 
-// A text's draw: its numbers, and the render hashes of its string and style,
-// which hash every setting that changes how the text looks, as the
-// renderers' text caches key on them. Formatting the draw for its `Debug`
-// form took about half of a watch frame's instructions. Every field is named,
-// so a new one does not build until it is hashed here too.
+// A text's draw: its numbers, the id of its layout, which its glyphs go by, and
+// the render hashes of its string and style, which hash every setting that
+// changes how the text looks, as the renderers' text caches key on them.
+// Formatting the draw for its `Debug` form took about half of a watch frame's
+// instructions. Every field is named, so a new one does not build until it is
+// hashed here too.
 fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
     let TextDraw {
         rect,
@@ -674,6 +675,7 @@ fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
     hasher.write_u8(b't');
     hash_rect(hasher, *rect);
     hash_floats(hasher, &[layout.width(), layout.height()]);
+    hasher.write_u32(layout.id());
     hasher.write_u8(u8::from(
         *ink == cranpose_render_common::text_raster::GlyphInk::Hidden,
     ));

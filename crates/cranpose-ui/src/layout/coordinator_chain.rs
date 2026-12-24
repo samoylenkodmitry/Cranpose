@@ -7,28 +7,28 @@ use std::{
 };
 
 use cranpose_core::NodeId;
-use cranpose_foundation::{NodeCapabilities, PlainElement, PlainIntrinsic, PrepareAt};
+use cranpose_foundation::{NodeCapabilities, PlainIntrinsic, PrepareAt};
 use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy, Placement};
 use smallvec::SmallVec;
 
 use super::{
     LayoutNodeContext, ModifierChainInputs,
+    apparent_size::Centered,
     chain_state::{
         CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_PLACED_BIT,
         CHAIN_USES_CHAIN_BIT, ChainState, REVISION_OVERFLOW,
     },
     coordinator_node::{
-        CoordinatorNode, CoordinatorNodes, DirectLayoutKind, DirectPair, Found, LinkNodes,
-        LinkSource, collect_packed_layouts, try_build_packed_nodes,
+        CoordinatorNodes, Found, LinkNodes, LinkSource, collect_packed_layouts,
+        try_build_packed_nodes,
     },
     core::{Measurable, Placeable},
+    direct_chain::{DirectEntry, DirectMeasure, HeldLinks},
     inherited_alignment_lines, policy_intrinsic,
 };
 use crate::{
     modifier::{Point, Rect as GeometryRect, Size},
-    modifier_nodes::{
-        FillElement, FractionalOffsetElement, OffsetElement, PaddingElement, SizeElement,
-    },
+    modifier_nodes::OffsetElement,
     widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts, MeasuredHold},
 };
 
@@ -82,35 +82,48 @@ enum CoordinatorLeaf<'a> {
     Subcompose(&'a dyn SubcomposeCoordinatorLeaf),
 }
 
-// Constraints passed to each coordinator and the measure policy during one
-// measure pass. Kept on the stack for the duration of that measure.
+// What one measure of a chain gave its coordinators and its measure policy,
+// for the hold of the measure. Kept on the stack for the duration of that
+// measure.
 #[derive(Default)]
-pub(crate) struct ChainMeasureTrace {
-    node_constraints: SmallVec<[Constraints; 4]>,
-    inner_constraints: Option<Constraints>,
-    pub(super) inner_size: Option<Size>,
+pub(super) struct ChainMeasureTrace {
+    // Of the coordinators inside the outermost one, whose constraints are
+    // the node's own.
+    inside: RefCell<SmallVec<[Constraints; 2]>>,
+    // The constraints of the measure policy and the size it answered.
+    policy: Cell<Option<(Constraints, Size)>>,
 }
 
 impl ChainMeasureTrace {
-    fn set_node(&mut self, index: usize, constraints: Constraints) {
-        while self.node_constraints.len() <= index {
-            self.node_constraints.push(Constraints::tight(0.0, 0.0));
+    fn note(&self, index: usize, constraints: Constraints) {
+        let Some(index) = index.checked_sub(1) else {
+            return;
+        };
+        let mut inside = self.inside.borrow_mut();
+        if inside.len() <= index {
+            inside.resize(index + 1, Constraints::tight(0.0, 0.0));
         }
-        self.node_constraints[index] = constraints;
+        inside[index] = constraints;
     }
 
-    fn node(&self, index: usize) -> Constraints {
-        self.node_constraints
+    // The constraints of the coordinator `index` inside the outermost one.
+    fn inside(&self, index: usize) -> Constraints {
+        let inside = self.inside.borrow();
+        inside
             .get(index)
             .copied()
             .unwrap_or_else(|| Constraints::tight(0.0, 0.0))
+    }
+
+    pub(super) fn inner_size(&self) -> Option<Size> {
+        self.policy.get().map(|(_, size)| size)
     }
 }
 
 pub(super) struct CoordinatorFrame<'a> {
     density: f32,
     invalidations: Cell<u8>,
-    trace: Option<&'a RefCell<ChainMeasureTrace>>,
+    trace: Option<&'a ChainMeasureTrace>,
     leaf: CoordinatorLeaf<'a>,
 }
 
@@ -139,9 +152,8 @@ impl<'a> CoordinatorFrame<'a> {
         }
     }
 
-    pub(super) fn with_trace(mut self, trace: &'a RefCell<ChainMeasureTrace>) -> Self {
+    pub(super) fn trace_to(&mut self, trace: &'a ChainMeasureTrace) {
         self.trace = Some(trace);
-        self
     }
 
     pub(super) fn for_subcompose(density: f32, leaf: &'a dyn SubcomposeCoordinatorLeaf) -> Self {
@@ -165,7 +177,10 @@ struct CoordinatorLink<'chain, 'frame_ref, 'frame_data> {
     nodes: LinkNodes<'chain>,
     frame: &'frame_ref CoordinatorFrame<'frame_data>,
     index: usize,
+    // What the last measure of this link told the one around it: the lines,
+    // and where the content stands on the size that the other saw.
     alignment_lines: Cell<AlignmentLines>,
+    centering: Cell<Point>,
 }
 
 impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame_data> {
@@ -180,6 +195,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             frame,
             index: 0,
             alignment_lines: Cell::default(),
+            centering: Cell::default(),
         }
     }
 
@@ -191,6 +207,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             frame: self.frame,
             index: self.index + 1,
             alignment_lines: Cell::default(),
+            centering: Cell::default(),
         }
     }
 
@@ -209,9 +226,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                 let measurement =
                     measure_policy.measure_into(*scope, *measurables, constraints, &mut placements);
                 if let Some(trace) = self.frame.trace {
-                    let mut trace = trace.borrow_mut();
-                    trace.inner_constraints = Some(constraints);
-                    trace.inner_size = Some(measurement.size);
+                    trace.policy.set(Some((constraints, measurement.size)));
                 }
                 Placeable::value(
                     measurement.size.width,
@@ -244,7 +259,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
 
         let wrapped = self.wrapped();
         if let Some(trace) = frame.trace {
-            trace.borrow_mut().set_node(index, constraints);
+            trace.note(index, constraints);
         }
         let mut context = LayoutNodeContext::new(frame.density);
         let measured = match source {
@@ -264,7 +279,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         // A modifier that measures nothing itself passes its content's
         // measure through.
         let Some(result) = measured else {
-            let placeable = wrapped.measure(constraints);
+            let placeable = wrapped.measure_from(constraints);
             if let Some(cell) = measured_size {
                 state.place(
                     cell,
@@ -289,9 +304,10 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             y: result.placement_offset_y,
         };
         let child_accumulated = self.nodes.content_offset_from(index + 1);
+        let centering = wrapped.centering.get();
         let accumulated = Point {
-            x: local_offset.x + child_accumulated.x,
-            y: local_offset.y + child_accumulated.y,
+            x: local_offset.x + centering.x + child_accumulated.x,
+            y: local_offset.y + centering.y + child_accumulated.y,
         };
         if let Some(cell) = accumulated_offset {
             state.place(cell, accumulated);
@@ -344,7 +360,17 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
 
 impl Measurable for CoordinatorLink<'_, '_, '_> {
     fn measure(&self, constraints: Constraints) -> Placeable {
-        let placeable = self.measure_from(constraints);
+        let mut placeable = self.measure_from(constraints);
+        let size = Size {
+            width: placeable.width(),
+            height: placeable.height(),
+        };
+        let mut centering = Point::default();
+        if let Some(centered) = Centered::of(size, constraints, self.frame.density) {
+            centering = centered.offset;
+            placeable = centered.placeable(&placeable);
+        }
+        self.centering.set(centering);
         self.alignment_lines.set(placeable.alignment_lines());
         placeable
     }
@@ -590,93 +616,54 @@ impl CoordinatorChain {
         }
     }
 
-    // What the last measure through this chain holds for: the policy's own
-    // range, then each layout modifier from the innermost out turns its
-    // content's range into its own; any other node passes its constraints
-    // through.
+    // What the last measure through this chain, one with a coordinator that
+    // is not direct, holds for: the policy's own range, then each layout
+    // modifier from the innermost out turns its content's range into its own;
+    // any other node passes its constraints through. A link that fixes the
+    // size reads nothing of the hold inside it, which is then not asked.
     pub(super) fn measured_hold(
         &self,
         density: f32,
         policy: &dyn MeasurePolicy,
         measurables: Measurables<'_>,
-        trace: &ChainMeasureTrace,
+        (outer_constraints, trace): (Constraints, &ChainMeasureTrace),
         outer_size: Size,
         prev_geometry: (Size, Point),
     ) -> MeasuredHold {
-        if let Some(words) = self.nodes.outer_direct_size_words() {
-            let size_el = SizeElement::from_words(&words);
-            if size_el.fixes_both_axes() {
-                let hold = cranpose_foundation::PlainLayout::measure_hold(
-                    &size_el,
-                    density,
-                    trace.node(0),
-                    outer_size,
-                    cranpose_ui_layout::WrappedHold {
-                        size: outer_size,
-                        hold: None,
-                    },
-                );
-                return MeasuredHold { hold, alone: true };
-            }
-        }
-        let inner_size = trace
-            .inner_size
-            .unwrap_or_else(|| self.state.inner_size(prev_geometry.0, prev_geometry.1));
-        let mut wrapped = cranpose_ui_layout::WrappedHold {
-            size: inner_size,
-            hold: trace
-                .inner_constraints
-                .and_then(|constraints| policy.measure_hold(measurables, constraints, inner_size)),
+        let fixed = self.nodes.outermost_fixed_size();
+        let mut wrapped = match trace.policy.get().filter(|_| fixed.is_none()) {
+            Some((constraints, size)) => cranpose_ui_layout::WrappedHold {
+                size,
+                hold: policy.measure_hold(measurables, constraints, size),
+            },
+            None => cranpose_ui_layout::WrappedHold {
+                size: self.inner_size(prev_geometry.0, prev_geometry.1),
+                hold: None,
+            },
         };
         if let Some(source) = self.nodes.as_one_link() {
-            let hold = source.measure_hold(density, trace.node(0), outer_size, wrapped);
+            let hold = source.measure_hold(density, outer_constraints, outer_size, wrapped);
             wrapped = cranpose_ui_layout::WrappedHold {
                 size: outer_size,
                 hold,
             };
-        } else {
-            match &self.nodes {
-                CoordinatorNodes::TwoDirect(pair) => {
-                    for index in (0..2).rev() {
-                        let size = if index == 0 {
-                            outer_size
-                        } else {
-                            pair.inner_measured_size().get()
-                        };
-                        let constraints = trace.node(index);
-                        let (kind, words) = pair.unpack(index);
-                        let hold = DirectPair::layout_fns(kind).measure_hold(
-                            &words,
-                            density,
-                            constraints,
-                            size,
-                            wrapped,
-                        );
-                        wrapped = cranpose_ui_layout::WrappedHold { size, hold };
-                    }
-                }
-                CoordinatorNodes::Many(nodes) => {
-                    for (index, node) in nodes.iter().enumerate().rev() {
-                        let size = if index == 0 {
-                            outer_size
-                        } else {
-                            node.measured_size.get()
-                        };
-                        let hold = node.source.as_link().measure_hold(
-                            density,
-                            trace.node(index),
-                            size,
-                            wrapped,
-                        );
-                        wrapped = cranpose_ui_layout::WrappedHold { size, hold };
-                    }
-                }
-                _ => {}
+        } else if let CoordinatorNodes::Many(nodes) = &self.nodes {
+            let asked = fixed.map_or(nodes.len(), |index| index + 1);
+            for (index, node) in nodes[..asked].iter().enumerate().rev() {
+                let (constraints, size) = match index.checked_sub(1) {
+                    None => (outer_constraints, outer_size),
+                    Some(index) => (trace.inside(index), node.measured_size.get()),
+                };
+                let hold = node
+                    .source
+                    .as_link()
+                    .measure_hold(density, constraints, size, wrapped);
+                wrapped = cranpose_ui_layout::WrappedHold { size, hold };
             }
         }
         MeasuredHold {
             hold: wrapped.hold,
-            alone: false,
+            alone: fixed.is_some(),
         }
     }
 
@@ -690,8 +677,9 @@ impl CoordinatorChain {
         trace: &ChainMeasureTrace,
     ) -> bool {
         trace
-            .inner_constraints
-            .is_some_and(|constraints| policy.ignores_child_sizes(measurables, constraints))
+            .policy
+            .get()
+            .is_some_and(|(constraints, _)| policy.ignores_child_sizes(measurables, constraints))
     }
 
     #[inline]
@@ -699,107 +687,24 @@ impl CoordinatorChain {
         self.state.flag(CHAIN_ALL_DIRECT_BIT)
     }
 
+    // The constraints that a direct chain gives its measure policy. `held`
+    // tells which holds `exit_direct` is to make.
     pub(super) fn enter_direct(
         &self,
-        mut constraints: Constraints,
+        constraints: Constraints,
         density: f32,
-        trace: &mut ChainMeasureTrace,
-    ) -> Constraints {
-        match &self.nodes {
-            CoordinatorNodes::Empty => constraints,
-            CoordinatorNodes::OnePassThrough(_) => {
-                trace.set_node(0, constraints);
-                constraints
-            }
-            CoordinatorNodes::OneDirect { kind, words, .. } => {
-                trace.set_node(0, constraints);
-                kind.direct_inner_constraints(words, constraints, density)
-            }
-            CoordinatorNodes::TwoDirect(pair) => {
-                for index in 0..2 {
-                    trace.set_node(index, constraints);
-                    let (kind, words) = pair.unpack(index);
-                    constraints = kind.direct_inner_constraints(&words, constraints, density);
-                }
-                constraints
-            }
-            CoordinatorNodes::Many(nodes) => {
-                for (index, node) in nodes.iter().enumerate() {
-                    trace.set_node(index, constraints);
-                    if matches!(node.source, super::coordinator_node::Source::PassThrough(_)) {
-                        continue;
-                    }
-                    constraints = node.direct_inner_constraints(constraints, density);
-                }
-                constraints
-            }
-            _ => {
-                trace.set_node(0, constraints);
-                constraints
-            }
-        }
+        held: HeldLinks,
+    ) -> DirectEntry {
+        DirectEntry::through(&self.nodes, constraints, density, held)
     }
 
-    pub(super) fn exit_direct(
-        &self,
-        mut inner_constraints: Constraints,
-        mut size: Size,
-        mut alignment_lines: AlignmentLines,
-        trace: &mut ChainMeasureTrace,
-    ) -> (Size, Point, AlignmentLines) {
-        let mut moved = false;
-        trace.inner_constraints = Some(inner_constraints);
-        trace.inner_size = Some(size);
-        let mut accumulated = Point::default();
-        match &self.nodes {
-            CoordinatorNodes::Empty => {}
-            CoordinatorNodes::TwoDirect(pair) => {
-                for index in (0..2).rev() {
-                    let outer_constraints = trace.node(index);
-                    let (kind, words) = pair.unpack(index);
-                    apply_direct_step(
-                        kind,
-                        &words,
-                        outer_constraints,
-                        inner_constraints,
-                        &mut size,
-                        &mut accumulated,
-                        &mut alignment_lines,
-                    );
-                    if index == 1 {
-                        moved |= pair.inner_measured_size().replace(size) != size;
-                    }
-                    inner_constraints = outer_constraints;
-                }
-            }
-            CoordinatorNodes::OneDirect { kind, words, .. } => {
-                let outer_constraints = trace.node(0);
-                apply_direct_step(
-                    *kind,
-                    words,
-                    outer_constraints,
-                    inner_constraints,
-                    &mut size,
-                    &mut accumulated,
-                    &mut alignment_lines,
-                );
-            }
-            CoordinatorNodes::Many(nodes) => {
-                moved |= exit_direct_slice(
-                    nodes,
-                    &mut inner_constraints,
-                    &mut size,
-                    &mut accumulated,
-                    &mut alignment_lines,
-                    trace,
-                );
-            }
-            _ => {}
-        }
-        if moved {
+    // Lets what the measure policy measured out through the links of
+    // `entry`.
+    pub(super) fn exit_direct(&self, entry: &DirectEntry, measure: &mut DirectMeasure) {
+        measure.leave(&self.nodes, entry);
+        if measure.moved {
             self.state.enable_flag(CHAIN_MOVED_BIT);
         }
-        (size, accumulated, alignment_lines)
     }
 
     // Measures the chain under `constraints`, its coordinators from the
@@ -833,7 +738,13 @@ impl CoordinatorChain {
         if !self.state.flag(CHAIN_USES_CHAIN_BIT) {
             return;
         }
-        if self.nodes.is_one() && prev.1 != next.1 {
+        if let CoordinatorNodes::Many(nodes) = &self.nodes {
+            if let (Some(outermost), Some(inner)) = (nodes.first(), inner_size) {
+                self.state.place(&outermost.measured_size, inner);
+            }
+            return;
+        }
+        if prev.1 != next.1 {
             self.state.enable_flag(CHAIN_MOVED_BIT);
         }
         let prev_inner = self.state.inner_size(prev.0, prev.1);
@@ -846,6 +757,17 @@ impl CoordinatorChain {
             prev_inner
         };
         self.state.store_inner_size(next.0, next.1, next_inner);
+    }
+
+    // The size of what the chain wraps, as the last measure left it, for a
+    // node of size `outer`.
+    fn inner_size(&self, outer: Size, content_offset: Point) -> Size {
+        match &self.nodes {
+            CoordinatorNodes::Many(nodes) => nodes
+                .first()
+                .map_or_default(|outermost| outermost.measured_size.get()),
+            _ => self.state.inner_size(outer, content_offset),
+        }
     }
 
     pub(super) fn clear_rare_inner_size(&self) {
@@ -869,14 +791,13 @@ impl CoordinatorChain {
         &self,
         ordinal: usize,
         node_size: Size,
-        content_offset: Point,
+        content_offset: impl Fn() -> Point,
     ) -> Option<GeometryRect> {
-        let inputs = self
-            .state
-            .synced_inputs()
-            .filter(|_| self.state.flag(CHAIN_PLACED_BIT))?;
+        if self.state.revision == 0 || !self.state.flag(CHAIN_PLACED_BIT) {
+            return None;
+        }
         let trailing = usize::from(self.state.trailing_pass_through);
-        if !inputs.uses_chain {
+        if !self.state.flag(CHAIN_USES_CHAIN_BIT) {
             return (ordinal <= trailing).then(|| GeometryRect::from_size(node_size));
         }
         let offset = if self.state.flag(CHAIN_HAS_OFFSET_BIT) {
@@ -884,97 +805,10 @@ impl CoordinatorChain {
         } else {
             Point::default()
         };
-        self.nodes.placed_rect(
-            ordinal,
-            (node_size, self.state.inner_size(node_size, content_offset)),
-            trailing,
-            (offset, content_offset),
-        )
+        self.nodes
+            .placed_rect(ordinal, (node_size, offset), trailing, || {
+                let content_offset = content_offset();
+                (content_offset, self.inner_size(node_size, content_offset))
+            })
     }
-}
-
-fn apply_direct_step(
-    kind: DirectLayoutKind,
-    words: &[u32; cranpose_foundation::PLAIN_WORDS_MAX],
-    outer_constraints: Constraints,
-    inner_constraints: Constraints,
-    size: &mut Size,
-    accumulated: &mut Point,
-    alignment_lines: &mut AlignmentLines,
-) {
-    match kind {
-        DirectLayoutKind::Padding => {
-            let (outer_size, offset) =
-                PaddingElement::from_words(words).place_size_prepared(outer_constraints, *size);
-            *size = outer_size;
-            accumulated.x += offset.x;
-            accumulated.y += offset.y;
-            if offset.y != 0.0 {
-                *alignment_lines = alignment_lines.translated(offset.y);
-            }
-        }
-        DirectLayoutKind::Fill => {
-            *size = FillElement::from_words(words).place_size(
-                outer_constraints,
-                inner_constraints,
-                *size,
-            );
-        }
-        DirectLayoutKind::Size => {
-            *size = SizeElement::from_words(words).place_size_prepared(inner_constraints, *size);
-        }
-        DirectLayoutKind::Offset => {
-            let offset = OffsetElement::from_words(words).placed_prepared();
-            accumulated.x += offset.x;
-            accumulated.y += offset.y;
-            if offset.y != 0.0 {
-                *alignment_lines = alignment_lines.translated(offset.y);
-            }
-        }
-        DirectLayoutKind::FractionalOffset => {
-            let offset = FractionalOffsetElement::from_words(words).offset_for(*size);
-            accumulated.x += offset.x;
-            accumulated.y += offset.y;
-            if offset.y != 0.0 {
-                *alignment_lines = alignment_lines.translated(offset.y);
-            }
-        }
-        DirectLayoutKind::PassThrough | DirectLayoutKind::Unsupported => {}
-    }
-}
-
-fn exit_direct_slice(
-    nodes: &[CoordinatorNode],
-    inner_constraints: &mut Constraints,
-    size: &mut Size,
-    accumulated: &mut Point,
-    alignment_lines: &mut AlignmentLines,
-    trace: &ChainMeasureTrace,
-) -> bool {
-    let mut moved = false;
-    for (index, node) in nodes.iter().enumerate().rev() {
-        let super::coordinator_node::Source::Direct { kind, words, .. } = &node.source else {
-            if index > 0 {
-                moved |= node.measured_size.replace(*size) != *size;
-            }
-            moved |= node.accumulated_offset.replace(*accumulated) != *accumulated;
-            continue;
-        };
-        let outer_constraints = trace.node(index);
-        apply_direct_step(
-            *kind,
-            words,
-            outer_constraints,
-            *inner_constraints,
-            size,
-            accumulated,
-            alignment_lines,
-        );
-        if index > 0 {
-            moved |= node.measured_size.replace(*size) != *size;
-        }
-        moved |= node.accumulated_offset.replace(*accumulated) != *accumulated;
-        *inner_constraints = outer_constraints;
-    }
-    moved
 }

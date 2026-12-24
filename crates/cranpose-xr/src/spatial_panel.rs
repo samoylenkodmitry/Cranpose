@@ -76,6 +76,8 @@ pub(crate) fn PlacedPanel(
                 let [x, y] = panel.origin.get();
                 Point::new(x, y)
             })
+            // The origin counts from the corner of the atlas, also for a panel that is larger.
+            .wrap_content_size(Alignment::TOP_START, true)
             .required_size(Size::new(size[0], size[1]))
             .clip_to_bounds(),
         BoxSpec::default(),

@@ -100,11 +100,6 @@ fn add_liquid_glass_presets(bundle: &mut RuntimeShaderBundle, seen: &mut FxHashS
     add_folded_liquid_glass_presets(bundle, seen);
 }
 
-pub(crate) fn add_framework_webgpu_folded_shaders(bundle: &mut RuntimeShaderBundle) {
-    let mut seen = FxHashSet::default();
-    add_folded_liquid_glass_presets(bundle, &mut seen);
-}
-
 pub(crate) fn add_framework_runtime_shaders(bundle: &mut RuntimeShaderBundle) {
     let mut seen = FxHashSet::default();
 

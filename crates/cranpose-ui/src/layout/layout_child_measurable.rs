@@ -6,8 +6,7 @@
 use std::rc::Rc;
 
 use cranpose_ui_layout::{
-    AlignmentLines, Constraints, ConstraintsHold, FlexParentData, MeasurableList, Measurables,
-    ParentData,
+    Constraints, ConstraintsHold, FlexParentData, MeasurableList, Measurables, ParentData,
 };
 
 use super::{LayoutBuilderState, ModifierChainInputs, core::Placeable};
@@ -54,6 +53,18 @@ impl<'a> ChildMeasurableList<'a> {
             .then_some(self.children.len() - 1)
     }
 
+    // A child whose measure failed takes no room.
+    #[cold]
+    #[inline(never)]
+    fn unmeasured(&self, parts: &LayoutParts) -> Placeable {
+        let record = parts.record();
+        if let Some(layout_state) = parts.layout_node_state() {
+            layout_state.set_size(Some(record.child_id()), Size::default(), &self.pass.context);
+        }
+        record.set_measured_this_pass(false);
+        Placeable::value(0.0, 0.0, record.child_id())
+    }
+
     // How many state reads the pass has kept.
     fn reads_seen(&self) -> usize {
         self.pass.context.measure_reads.seen()
@@ -81,7 +92,7 @@ impl<'a> ChildMeasurableList<'a> {
             Some(value) => value,
             None => parts
                 .measure_cached(self.pass, constraints)
-                .map_or(0.0, |node| extent(node.size_for_parent())),
+                .map_or(0.0, |node| extent(node.size)),
         };
         // A value that read a state holds only while the state does: the
         // measure that asked for it keeps the read and asks again, as
@@ -102,35 +113,13 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
         let parts = &*self.children[index];
-        let measured = parts.measure_cached(self.pass, constraints);
-        let (measured_size, size_for_parent) = measured.as_ref().map_or(
-            (
-                Size {
-                    width: 0.0,
-                    height: 0.0,
-                },
-                Size {
-                    width: 0.0,
-                    height: 0.0,
-                },
-            ),
-            |measured| (measured.size, measured.size_for_parent()),
-        );
-        let child_id = parts.record().child_id();
-        if parts.layout_state().size() != measured_size
-            && let Some(layout_state) = parts.layout_node_state()
-        {
-            layout_state.set_size(Some(child_id), measured_size, &self.pass.context);
-        }
-        let alignment_lines = measured
-            .as_ref()
-            .map_or_else(AlignmentLines::default, |node| {
-                node.alignment_lines_for_parent()
-            });
-        parts.record().set_measured_this_pass(measured.is_some());
-
-        Placeable::value(size_for_parent.width, size_for_parent.height, child_id)
-            .with_alignment_lines(alignment_lines)
+        let Some(measured) = parts.measure_cached(self.pass, constraints) else {
+            return self.unmeasured(parts);
+        };
+        let record = parts.record();
+        record.set_measured_this_pass(true);
+        Placeable::value(measured.size.width, measured.size.height, record.child_id())
+            .with_alignment_lines(measured.alignment_lines)
     }
 
     fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use cranpose_core::{MemoryApplier, NodeError, NodeId};
 
 use super::{
-    MeasuredNode,
+    MeasuredNode, OwnSize,
     borrowed_tree::BorrowedTree,
     live_layout_node::{LiveLayoutNode, live_layout_node},
 };
@@ -105,11 +105,25 @@ impl PlacedChildren {
             };
             let held =
                 live_layout_node(tree, child).and_then(|node| node.parts().held_measurement());
-            match held {
-                Some(held) => visit(tree, child, offset, &held)?,
-                None => visit(tree, child, offset, &MeasuredNode::default())?,
-            }
+            let held = held.map(|held| with_own_size(tree, child, held));
+            visit(tree, child, offset, &held.unwrap_or_default())?;
         }
         Ok(())
+    }
+}
+
+// The measurement of `node` with the size of the node itself, which its bounds
+// show.
+pub(super) fn with_own_size(
+    applier: &MemoryApplier,
+    node: NodeId,
+    measured: MeasuredNode,
+) -> MeasuredNode {
+    match (measured.own_size, live_layout_node(applier, node)) {
+        (OwnSize::InLayoutState, Some(live)) => MeasuredNode {
+            size: live.parts().layout_state().size(),
+            ..measured
+        },
+        _ => measured,
     }
 }

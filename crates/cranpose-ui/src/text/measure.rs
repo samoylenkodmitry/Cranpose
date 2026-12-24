@@ -212,7 +212,6 @@ impl TextFrame {
 /// The app's fonts and the text engine its text lays out with, and the
 /// layouts and intrinsic widths recent passes used.
 pub(crate) struct TextService {
-    generation: Cell<u64>,
     /// Whether a frame started since the last pass began: the first use of
     /// the service outside a layout pass then begins one.
     pass_owed: Cell<bool>,
@@ -233,7 +232,6 @@ pub(crate) struct TextService {
 impl TextService {
     pub(crate) fn new() -> Self {
         Self {
-            generation: Cell::new(1),
             pass_owed: Cell::new(false),
             fonts: RefCell::new(default_fonts()),
             layouter: RefCell::new(TextLayouter::default()),
@@ -251,14 +249,8 @@ impl TextService {
     pub(crate) fn set_fonts(&self, fonts: FontFamilyResolver) {
         self.layouter.borrow_mut().forget_faces();
         *self.fonts.borrow_mut() = fonts;
-        self.generation
-            .set(self.generation.get().wrapping_add(1).max(1));
         self.layouts.borrow_mut().clear();
         self.intrinsics.borrow_mut().clear();
-    }
-
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation.get()
     }
 
     // The layout of `source` in `frame` with sizes in `units`: a cached one

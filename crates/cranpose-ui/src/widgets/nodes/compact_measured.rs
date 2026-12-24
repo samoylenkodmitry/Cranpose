@@ -79,30 +79,17 @@ pub(super) fn unpack_compact_constraints(
 }
 
 use crate::{
-    layout::MeasuredNode,
-    modifier::{Point, Size, coordinator_rect::decode_inset_q16},
+    layout::{MeasuredNode, OwnSize},
+    modifier::{Point, Size},
 };
 
 #[inline]
-pub(super) fn decode_offset_q16(x: u16, y: u16) -> Point {
-    Point {
-        x: decode_inset_q16(x),
-        y: decode_inset_q16(y),
-    }
-}
-
-#[inline]
-pub(super) fn measured_with(
-    size: Size,
-    content_offset: Point,
-    alignment_lines: AlignmentLines,
-) -> MeasuredNode {
+pub(super) fn measured_with(size: Size, alignment_lines: AlignmentLines) -> MeasuredNode {
     MeasuredNode {
         size,
         offset: Point::default(),
-        content_offset,
         alignment_lines,
-        window_root: false,
+        own_size: OwnSize::AsSeen,
     }
 }
 
@@ -112,8 +99,8 @@ use super::compact_hold::CompactHold;
 
 pub(super) const INLINE_HOLD_NONE: u8 = u8::MAX;
 
-// Cold heap payload for general measurements whose constraints, offset, window
-// root flag or hold cannot fit in the 32 B inline variants. Reused across
+// Cold heap payload for general measurements whose constraints, offset, own
+// size or hold cannot fit in the 32 B inline variants. Reused across
 // valid -> retired -> valid transitions without reallocating.
 pub(super) struct FullMeasurement {
     pub(super) constraints: Constraints,

@@ -1440,7 +1440,6 @@ dependencies = [
  "cranpose-macros",
  "cranpose-render-common",
  "cranpose-services",
- "cranpose-shader-precompile",
  "cranpose-testing",
  "cranpose-ui",
  "cranpose-ui-graphics",

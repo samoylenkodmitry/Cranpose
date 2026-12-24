@@ -3,15 +3,15 @@ use cranpose_ui_layout::{AlignmentLines, BoundRange, Constraints, ConstraintsHol
 use super::{
     compact_hold::{CompactHold, CompactMin},
     compact_measured::{
-        CompactConstraintsKind, EmptyFullState, FullMeasurement, decode_offset_q16, inline_hold,
-        measured_with, pack_compact_constraints, pack_inline_compact_hold, single_baseline_of,
+        CompactConstraintsKind, EmptyFullState, FullMeasurement, inline_hold, measured_with,
+        pack_compact_constraints, pack_inline_compact_hold, single_baseline_of,
         unpack_compact_constraints,
     },
     intrinsic_kind::IntrinsicKind,
 };
 use crate::{
-    layout::MeasuredNode,
-    modifier::{Point, Size, coordinator_rect::encode_inset_q16},
+    layout::{MeasuredNode, OwnSize},
+    modifier::{Point, Size},
 };
 
 // Cold heap payload for nodes whose parent queried intrinsic sizes; kept out
@@ -37,26 +37,10 @@ pub(super) enum CachedMeasurement {
         full_box: Option<Box<FullMeasurement>>,
     },
     EmptyFull(Box<EmptyFullState>),
-    ValidZeroOffset {
+    Valid {
         bounds: [f32; 2],
         kind: CompactConstraintsKind,
         hold: CompactHold,
-    },
-    ValidPadded {
-        bounds: [f32; 2],
-        kind: CompactConstraintsKind,
-        offset_x_q16: u16,
-        offset_y_q16: u16,
-        hold: CompactHold,
-    },
-    ValidPlain {
-        bounds: [f32; 2],
-        kind: CompactConstraintsKind,
-        content_offset: Point,
-        hold_width_val: f32,
-        hold_height_val: f32,
-        hold_width_kind: u8,
-        hold_height_kind: u8,
     },
     ValidSingleBaseline {
         bounds: [f32; 2],
@@ -81,27 +65,6 @@ pub(super) enum CachedMeasurement {
         height_val: f32,
         min: CompactMin,
         height_kind: u8,
-    },
-    ValidUniformPaddedBaselines {
-        bounds: [f32; 2],
-        kind: CompactConstraintsKind,
-        alignment_lines: AlignmentLines,
-        uniform_offset: f32,
-        hold_width_val: f32,
-        hold_height_val: f32,
-        hold_width_kind: u8,
-        hold_height_kind: u8,
-    },
-    ValidPaddedBaselines {
-        bounds: [f32; 2],
-        kind: CompactConstraintsKind,
-        alignment_lines: AlignmentLines,
-        hold_width_val: f32,
-        hold_height_val: f32,
-        offset_x_q16: u16,
-        offset_y_q16: u16,
-        hold_width_kind: u8,
-        hold_height_kind: u8,
     },
     ValidFull(Box<FullMeasurement>),
     WithIntrinsics(Box<IntrinsicsCacheState>),
@@ -238,55 +201,21 @@ impl CachedMeasurement {
         let Some((kind, bounds)) = pack_compact_constraints(constraints) else {
             return Self::pack_full(constraints, measured, hold, reuse);
         };
-        if !measured.window_root
-            && measured.offset.x.to_bits() == 0
-            && measured.offset.y.to_bits() == 0
+        if measured.own_size != OwnSize::AsSeen
+            || measured.offset.x.to_bits() != 0
+            || measured.offset.y.to_bits() != 0
         {
-            let no_baselines = measured.alignment_lines.first_baseline().is_none()
-                && measured.alignment_lines.last_baseline().is_none();
-            let zero_offset = measured.content_offset.x.to_bits() == 0
-                && measured.content_offset.y.to_bits() == 0;
-            if no_baselines {
-                if zero_offset {
-                    return Self::ValidZeroOffset { bounds, kind, hold };
-                }
-                if let (Some(offset_x_q16), Some(offset_y_q16)) = (
-                    encode_inset_q16(measured.content_offset.x),
-                    encode_inset_q16(measured.content_offset.y),
-                ) {
-                    return Self::ValidPadded {
-                        bounds,
-                        kind,
-                        offset_x_q16,
-                        offset_y_q16,
-                        hold,
-                    };
-                }
-                if let Some((wk, hk, wv, hv)) = pack_inline_compact_hold(&hold) {
-                    return Self::ValidPlain {
-                        bounds,
-                        kind,
-                        content_offset: measured.content_offset,
-                        hold_width_val: wv,
-                        hold_height_val: hv,
-                        hold_width_kind: wk,
-                        hold_height_kind: hk,
-                    };
-                }
-            } else if zero_offset {
-                match Self::pack_zero_offset_baselines((kind, bounds), &measured, hold) {
-                    Ok(packed) => return packed,
-                    Err(unpacked) => {
-                        return Self::pack_full(constraints, measured, unpacked, reuse);
-                    }
-                }
-            } else if let Some(packed) =
-                Self::pack_padded_baselines((kind, bounds), &measured, &hold)
-            {
-                return packed;
-            }
+            return Self::pack_full(constraints, measured, hold, reuse);
         }
-        Self::pack_full(constraints, measured, hold, reuse)
+        if measured.alignment_lines.first_baseline().is_none()
+            && measured.alignment_lines.last_baseline().is_none()
+        {
+            return Self::Valid { bounds, kind, hold };
+        }
+        match Self::pack_baselines((kind, bounds), measured.alignment_lines, hold) {
+            Ok(packed) => packed,
+            Err(hold) => Self::pack_full(constraints, measured, hold, reuse),
+        }
     }
 
     #[cold]
@@ -306,12 +235,12 @@ impl CachedMeasurement {
     }
 
     #[inline]
-    fn pack_zero_offset_baselines(
+    fn pack_baselines(
         (kind, bounds): (CompactConstraintsKind, [f32; 2]),
-        measured: &MeasuredNode,
+        alignment_lines: AlignmentLines,
         hold: CompactHold,
     ) -> Result<Self, CompactHold> {
-        if let Some(baseline) = single_baseline_of(measured.alignment_lines) {
+        if let Some(baseline) = single_baseline_of(alignment_lines) {
             return Ok(Self::ValidSingleBaseline {
                 bounds,
                 kind,
@@ -323,7 +252,7 @@ impl CachedMeasurement {
             return Ok(Self::ValidBaselines {
                 bounds,
                 kind,
-                alignment_lines: measured.alignment_lines,
+                alignment_lines,
                 hold_width_val: wv,
                 hold_height_val: hv,
                 hold_width_kind: wk,
@@ -340,7 +269,7 @@ impl CachedMeasurement {
             return Ok(Self::ValidBaselinesBoundedWidth {
                 bounds,
                 kind,
-                alignment_lines: measured.alignment_lines,
+                alignment_lines,
                 max,
                 height_val,
                 min,
@@ -348,42 +277,6 @@ impl CachedMeasurement {
             });
         }
         Err(hold)
-    }
-
-    #[inline]
-    fn pack_padded_baselines(
-        (kind, bounds): (CompactConstraintsKind, [f32; 2]),
-        measured: &MeasuredNode,
-        hold: &CompactHold,
-    ) -> Option<Self> {
-        let (wk, hk, wv, hv) = pack_inline_compact_hold(hold)?;
-        if measured.content_offset.x.to_bits() == measured.content_offset.y.to_bits() {
-            return Some(Self::ValidUniformPaddedBaselines {
-                bounds,
-                kind,
-                alignment_lines: measured.alignment_lines,
-                uniform_offset: measured.content_offset.x,
-                hold_width_val: wv,
-                hold_height_val: hv,
-                hold_width_kind: wk,
-                hold_height_kind: hk,
-            });
-        }
-        let (offset_x_q16, offset_y_q16) = (
-            encode_inset_q16(measured.content_offset.x)?,
-            encode_inset_q16(measured.content_offset.y)?,
-        );
-        Some(Self::ValidPaddedBaselines {
-            bounds,
-            kind,
-            alignment_lines: measured.alignment_lines,
-            hold_width_val: wv,
-            hold_height_val: hv,
-            offset_x_q16,
-            offset_y_q16,
-            hold_width_kind: wk,
-            hold_height_kind: hk,
-        })
     }
 
     #[inline]
@@ -401,10 +294,7 @@ impl CachedMeasurement {
     #[inline]
     pub(super) fn valid_size_and_hold(&self, size: Size) -> Option<(Size, ConstraintsHold)> {
         match self.inner() {
-            Self::ValidZeroOffset { bounds, kind, hold }
-            | Self::ValidPadded {
-                bounds, kind, hold, ..
-            }
+            Self::Valid { bounds, kind, hold }
             | Self::ValidSingleBaseline {
                 bounds, kind, hold, ..
             } => {
@@ -419,34 +309,7 @@ impl CachedMeasurement {
     #[inline(never)]
     fn valid_size_and_hold_cold(&self, size: Size) -> Option<(Size, ConstraintsHold)> {
         match self {
-            Self::ValidPlain {
-                bounds,
-                kind,
-                hold_width_val,
-                hold_height_val,
-                hold_width_kind,
-                hold_height_kind,
-                ..
-            }
-            | Self::ValidBaselines {
-                bounds,
-                kind,
-                hold_width_val,
-                hold_height_val,
-                hold_width_kind,
-                hold_height_kind,
-                ..
-            }
-            | Self::ValidUniformPaddedBaselines {
-                bounds,
-                kind,
-                hold_width_val,
-                hold_height_val,
-                hold_width_kind,
-                hold_height_kind,
-                ..
-            }
-            | Self::ValidPaddedBaselines {
+            Self::ValidBaselines {
                 bounds,
                 kind,
                 hold_width_val,
@@ -483,7 +346,7 @@ impl CachedMeasurement {
                 .unpack_for_size(unpack_compact_constraints(*kind, *bounds), size)?,
             )),
             Self::ValidFull(full) => Some((
-                full.measured.size_for_parent(),
+                full.measured.size,
                 full.hold
                     .unpack_for_size(full.constraints, full.measured.size())?,
             )),
@@ -494,23 +357,9 @@ impl CachedMeasurement {
     #[inline]
     pub(super) fn valid_measured(&self, size: Size) -> Option<MeasuredNode> {
         match self.inner() {
-            Self::ValidZeroOffset { .. } => Some(measured_with(
-                size,
-                Point::default(),
-                AlignmentLines::default(),
-            )),
-            Self::ValidPadded {
-                offset_x_q16,
-                offset_y_q16,
-                ..
-            } => Some(measured_with(
-                size,
-                decode_offset_q16(*offset_x_q16, *offset_y_q16),
-                AlignmentLines::default(),
-            )),
+            Self::Valid { .. } => Some(measured_with(size, AlignmentLines::default())),
             Self::ValidSingleBaseline { baseline, .. } => Some(measured_with(
                 size,
-                Point::default(),
                 AlignmentLines::new(Some(*baseline), Some(*baseline)),
             )),
             Self::Empty { .. } | Self::EmptyFull(_) => None,
@@ -521,39 +370,12 @@ impl CachedMeasurement {
     #[inline(never)]
     fn valid_measured_cold(&self, size: Size) -> Option<MeasuredNode> {
         match self {
-            Self::ValidPlain { content_offset, .. } => Some(measured_with(
-                size,
-                *content_offset,
-                AlignmentLines::default(),
-            )),
             Self::ValidBaselines {
                 alignment_lines, ..
             }
             | Self::ValidBaselinesBoundedWidth {
                 alignment_lines, ..
-            } => Some(measured_with(size, Point::default(), *alignment_lines)),
-            Self::ValidUniformPaddedBaselines {
-                uniform_offset,
-                alignment_lines,
-                ..
-            } => Some(measured_with(
-                size,
-                Point {
-                    x: *uniform_offset,
-                    y: *uniform_offset,
-                },
-                *alignment_lines,
-            )),
-            Self::ValidPaddedBaselines {
-                offset_x_q16,
-                offset_y_q16,
-                alignment_lines,
-                ..
-            } => Some(measured_with(
-                size,
-                decode_offset_q16(*offset_x_q16, *offset_y_q16),
-                *alignment_lines,
-            )),
+            } => Some(measured_with(size, *alignment_lines)),
             Self::ValidFull(full) => Some(full.measured),
             _ => None,
         }
@@ -568,33 +390,14 @@ impl CachedMeasurement {
         size: Size,
     ) -> Option<(MeasuredNode, KeyMatch)> {
         match self.inner() {
-            Self::ValidZeroOffset { bounds, kind, hold } => {
+            Self::Valid { bounds, kind, hold } => {
                 let key = Self::hold_key_match(
                     unpack_compact_constraints(*kind, *bounds),
                     size,
                     hold,
                     query,
                 )?;
-                Some((
-                    measured_with(size, Point::default(), AlignmentLines::default()),
-                    key,
-                ))
-            }
-            Self::ValidPadded {
-                bounds,
-                kind,
-                offset_x_q16,
-                offset_y_q16,
-                hold,
-            } => {
-                let key = Self::hold_key_match(
-                    unpack_compact_constraints(*kind, *bounds),
-                    size,
-                    hold,
-                    query,
-                )?;
-                let offset = decode_offset_q16(*offset_x_q16, *offset_y_q16);
-                Some((measured_with(size, offset, AlignmentLines::default()), key))
+                Some((measured_with(size, AlignmentLines::default()), key))
             }
             Self::ValidSingleBaseline {
                 bounds,
@@ -609,7 +412,7 @@ impl CachedMeasurement {
                     query,
                 )?;
                 let lines = AlignmentLines::new(Some(*baseline), Some(*baseline));
-                Some((measured_with(size, Point::default(), lines), key))
+                Some((measured_with(size, lines), key))
             }
             other => other.match_query_cold(query, size),
         }
@@ -622,34 +425,7 @@ impl CachedMeasurement {
     #[inline(never)]
     fn match_query_cold(&self, query: Constraints, size: Size) -> Option<(MeasuredNode, KeyMatch)> {
         let key = match self {
-            Self::ValidPlain {
-                bounds,
-                kind,
-                hold_width_val,
-                hold_height_val,
-                hold_width_kind,
-                hold_height_kind,
-                ..
-            }
-            | Self::ValidBaselines {
-                bounds,
-                kind,
-                hold_width_val,
-                hold_height_val,
-                hold_width_kind,
-                hold_height_kind,
-                ..
-            }
-            | Self::ValidUniformPaddedBaselines {
-                bounds,
-                kind,
-                hold_width_val,
-                hold_height_val,
-                hold_width_kind,
-                hold_height_kind,
-                ..
-            }
-            | Self::ValidPaddedBaselines {
+            Self::ValidBaselines {
                 bounds,
                 kind,
                 hold_width_val,
@@ -694,10 +470,9 @@ impl CachedMeasurement {
                     .contains(full.constraints, full.measured.size(), query)
             })?,
             Self::Empty { .. } | Self::EmptyFull(_) => return None,
-            Self::ValidZeroOffset { .. }
-            | Self::ValidPadded { .. }
-            | Self::ValidSingleBaseline { .. }
-            | Self::WithIntrinsics(_) => unreachable!("matched by match_query"),
+            Self::Valid { .. } | Self::ValidSingleBaseline { .. } | Self::WithIntrinsics(_) => {
+                unreachable!("matched by match_query")
+            }
         };
         Some((self.valid_measured_cold(size)?, key))
     }
@@ -749,14 +524,10 @@ impl CachedMeasurement {
                 full.constraints = next;
                 true
             }
-            Self::ValidZeroOffset { bounds, kind, .. }
-            | Self::ValidPadded { bounds, kind, .. }
-            | Self::ValidPlain { bounds, kind, .. }
+            Self::Valid { bounds, kind, .. }
             | Self::ValidSingleBaseline { bounds, kind, .. }
             | Self::ValidBaselines { bounds, kind, .. }
-            | Self::ValidBaselinesBoundedWidth { bounds, kind, .. }
-            | Self::ValidUniformPaddedBaselines { bounds, kind, .. }
-            | Self::ValidPaddedBaselines { bounds, kind, .. } => {
+            | Self::ValidBaselinesBoundedWidth { bounds, kind, .. } => {
                 let Some((next_kind, next_bounds)) = pack_compact_constraints(next) else {
                     return false;
                 };
@@ -780,19 +551,9 @@ impl CachedMeasurement {
             }
             | Self::ValidBaselinesBoundedWidth {
                 alignment_lines, ..
-            }
-            | Self::ValidUniformPaddedBaselines {
-                alignment_lines, ..
-            }
-            | Self::ValidPaddedBaselines {
-                alignment_lines, ..
             } => Some(*alignment_lines),
-            Self::ValidFull(full) => Some(full.measured.alignment_lines_for_parent()),
-            Self::ValidZeroOffset { .. }
-            | Self::ValidPadded { .. }
-            | Self::ValidPlain { .. }
-            | Self::Empty { .. }
-            | Self::EmptyFull(_) => None,
+            Self::ValidFull(full) => Some(full.measured.alignment_lines),
+            Self::Valid { .. } | Self::Empty { .. } | Self::EmptyFull(_) => None,
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner"),
         }
     }
@@ -800,14 +561,10 @@ impl CachedMeasurement {
     #[inline]
     pub(super) fn valid_constraints(&self) -> Option<Constraints> {
         match self.inner() {
-            Self::ValidZeroOffset { bounds, kind, .. }
-            | Self::ValidPadded { bounds, kind, .. }
-            | Self::ValidPlain { bounds, kind, .. }
+            Self::Valid { bounds, kind, .. }
             | Self::ValidSingleBaseline { bounds, kind, .. }
             | Self::ValidBaselines { bounds, kind, .. }
-            | Self::ValidBaselinesBoundedWidth { bounds, kind, .. }
-            | Self::ValidUniformPaddedBaselines { bounds, kind, .. }
-            | Self::ValidPaddedBaselines { bounds, kind, .. } => {
+            | Self::ValidBaselinesBoundedWidth { bounds, kind, .. } => {
                 Some(unpack_compact_constraints(*kind, *bounds))
             }
             Self::ValidFull(full) => Some(full.constraints),
@@ -863,10 +620,7 @@ impl CachedMeasurement {
         let Some((next_kind, next_bounds)) = pack_compact_constraints(next) else {
             return false;
         };
-        let (Self::ValidZeroOffset {
-            bounds, kind, hold, ..
-        }
-        | Self::ValidPadded {
+        let (Self::Valid {
             bounds, kind, hold, ..
         }
         | Self::ValidSingleBaseline {
@@ -935,22 +689,16 @@ impl CachedMeasurement {
                 full_box: None,
                 ..
             }
-            | Self::ValidPlain { .. }
             | Self::ValidBaselines { .. }
-            | Self::ValidBaselinesBoundedWidth { .. }
-            | Self::ValidUniformPaddedBaselines { .. }
-            | Self::ValidPaddedBaselines { .. } => (None, None),
-            Self::ValidZeroOffset { hold, .. }
-            | Self::ValidPadded { hold, .. }
-            | Self::ValidSingleBaseline { hold, .. }
+            | Self::ValidBaselinesBoundedWidth { .. } => (None, None),
+            Self::Valid { hold, .. } | Self::ValidSingleBaseline { hold, .. }
                 if !matches!(hold, CompactHold::General(_)) =>
             {
                 (None, None)
             }
             Self::Empty { .. }
             | Self::EmptyFull(_)
-            | Self::ValidZeroOffset { .. }
-            | Self::ValidPadded { .. }
+            | Self::Valid { .. }
             | Self::ValidSingleBaseline { .. }
             | Self::ValidFull(_)
             | Self::WithIntrinsics(_) => Self::take_boxes_slow(inner),
@@ -966,15 +714,11 @@ impl CachedMeasurement {
                 hold_box, full_box, ..
             } => (hold_box, full_box),
             Self::EmptyFull(empty) => (empty.hold_box, empty.full_box),
-            Self::ValidZeroOffset { mut hold, .. }
-            | Self::ValidPadded { mut hold, .. }
-            | Self::ValidSingleBaseline { mut hold, .. } => (hold.take_box(), None),
+            Self::Valid { mut hold, .. } | Self::ValidSingleBaseline { mut hold, .. } => {
+                (hold.take_box(), None)
+            }
             Self::ValidFull(mut full) => (full.hold.take_box(), Some(full)),
-            Self::ValidPlain { .. }
-            | Self::ValidBaselines { .. }
-            | Self::ValidBaselinesBoundedWidth { .. }
-            | Self::ValidUniformPaddedBaselines { .. }
-            | Self::ValidPaddedBaselines { .. } => (None, None),
+            Self::ValidBaselines { .. } | Self::ValidBaselinesBoundedWidth { .. } => (None, None),
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner_mut"),
         }
     }
@@ -984,14 +728,10 @@ impl CachedMeasurement {
         match self.inner() {
             Self::Empty { .. } | Self::EmptyFull(_) => None,
             Self::ValidFull(full) => Some(full.measured.offset),
-            Self::ValidZeroOffset { .. }
-            | Self::ValidPadded { .. }
-            | Self::ValidPlain { .. }
+            Self::Valid { .. }
             | Self::ValidSingleBaseline { .. }
             | Self::ValidBaselines { .. }
-            | Self::ValidBaselinesBoundedWidth { .. }
-            | Self::ValidUniformPaddedBaselines { .. }
-            | Self::ValidPaddedBaselines { .. } => Some(Point::default()),
+            | Self::ValidBaselinesBoundedWidth { .. } => Some(Point::default()),
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner"),
         }
     }
