@@ -1419,14 +1419,16 @@ web-pages-build: _disk-guard
     cd apps/isolated-demo && CARGO_TARGET_DIR={{quote(web_isolated_target)}} cargo build --lib --release --target wasm32-unknown-unknown --no-default-features --features web,renderer-wgpu
     COMMANDS
 
-# Build the page of one text, the least that a web application downloads, and
-# compare its size and its parts with scripts/perf/one_text_page_budget.txt.
+# Build the page of one text, the least that a web application downloads, with
+# its functions in the order that `just web` gives them, and compare its size
+# and its parts with scripts/perf/one_text_page_budget.txt.
 web-one-text-page: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-one-text.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
     just _web-page crates/cranpose/tests/one-text-web "$stage/pkg" {{quote(workspace_target)}}
+    scripts/web/order_functions.sh . "$stage"/pkg/*_bg.wasm
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
 # Build a page of the framework's effects without a shader of its own and check

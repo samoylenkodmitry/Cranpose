@@ -229,6 +229,13 @@ if [ "$BUILD_MODE" = "release" ] && [ "$BUILD_VARIANT" != "gpu" ]; then
     fi
 fi
 
+if [ "$BUILD_MODE" = "release" ]; then
+    MODULES=()
+    [ "$BUILD_VARIANT" = "cpu" ] || MODULES+=(pkg/desktop_app_bg.wasm)
+    [ "$BUILD_VARIANT" = "gpu" ] || MODULES+=(pkg/cpu/desktop_app_bg.wasm)
+    "$SCRIPT_DIR/../../scripts/web/order_functions.sh" "$SCRIPT_DIR/../.." "${MODULES[@]}"
+fi
+
 # Show resulting binary sizes
 if [ "$BUILD_VARIANT" != "cpu" ] && [ -f "pkg/desktop_app_bg.wasm" ]; then
     SIZE=$(du -h pkg/desktop_app_bg.wasm | cut -f1)
