@@ -1483,7 +1483,7 @@ robot-accessibility-macos binary output:
     target/a11y-python/bin/python scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
 
 robot-accessibility-linux binary output:
-    scripts/ci/with_host_lock.sh --exclusive dbus-run-session -- scripts/a11y/linux_a11y_bus.sh xvfb-run -a python3 scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
+    scripts/ci/with_host_lock.sh --exclusive dbus-run-session -- scripts/a11y/linux_a11y_bus.sh scripts/ci/with_private_display.sh 1280x1024x24 python3 scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
 
 # Runtime robots for the Linux desktop under Xvfb: the menu bar the shell
 # draws in the window and `WindowMenuBar`, windows that let go of their
@@ -1494,10 +1494,10 @@ robot-accessibility-linux binary output:
 robot-runtime-linux: _disk-guard
     cargo build --locked --profile ci -p desktop-app --features robot-app --example robot
     for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_focus_loss robot_press_during_slow_frame robot_secure_unicode_input robot_navigation_restoration; do \
-        dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" target/ci/examples/robot "$runner" || exit 1; \
+        dbus-run-session -- scripts/ci/with_private_display.sh 1280x800x24 target/ci/examples/robot "$runner" || exit 1; \
     done
     for runner in robot_window_opens_on_top robot_drag_over_new_window; do \
-        dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" scripts/ci/with_window_manager.sh target/ci/examples/robot "$runner" || exit 1; \
+        dbus-run-session -- scripts/ci/with_private_display.sh 1280x800x24 scripts/ci/with_window_manager.sh target/ci/examples/robot "$runner" || exit 1; \
     done
 
 # Runtime robots for the macOS desktop, from a prebuilt robot binary: the
@@ -1781,7 +1781,7 @@ test-android-surface-contract:
 # CI's GPU half of the robot suite.
 robot-gpu classes="all":
     ROBOT_PRIVATE_DISPLAY_SCREEN=1280x800x24 \
-      xvfb-run -a -s "-screen 0 1280x800x24" ./run_robot_test.sh \
+      scripts/ci/with_private_display.sh 1280x800x24 ./run_robot_test.sh \
       --classes {{classes}} \
       --skip robot_underline_screenshot \
       --skip robot_text_strikeout_presented \
@@ -1801,7 +1801,7 @@ robot-gpu-measured: (robot-gpu "serial")
 # CI's software-present half: exactly the four captures excluded above.
 robot-captures classes="all":
     WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1 ROBOT_PRIVATE_DISPLAY_SCREEN=1600x1200x24 \
-      xvfb-run -a -s "-screen 0 1600x1200x24" ./run_robot_test.sh \
+      scripts/ci/with_private_display.sh 1600x1200x24 ./run_robot_test.sh \
       --classes {{classes}} \
       --example robot_underline_screenshot \
       --example robot_text_strikeout_presented \
@@ -1845,11 +1845,11 @@ vulkan-sync:
 # where winit frees a cursor's server image when a window drops its copy, and
 # an app that draws on a server without DRI3.
 x11:
-    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
-    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
-    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
-    env -u WAYLAND_DISPLAY xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
-    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
+    env -u WAYLAND_DISPLAY scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present -- --include-ignored
 
 # Render the liquid-glass cheatsheet montages.
 cheatsheets:

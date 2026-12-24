@@ -90,7 +90,7 @@ jobs:
 
       - name: Firefox keyboard checks
         if: ${{ !cancelled() }}
-        run: xvfb-run -a just test-web-ime firefox "$RUNNER_TEMP/site" "$RUNNER_TEMP/web-results/firefox"
+        run: scripts/ci/with_private_display.sh 1280x1024x24 just test-web-ime firefox "$RUNNER_TEMP/site" "$RUNNER_TEMP/web-results/firefox"
 
       - name: Keep the browser reports
         if: always()
