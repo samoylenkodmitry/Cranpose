@@ -103,7 +103,8 @@ fn render_string_heap_bytes(content: &RenderString) -> usize {
     let ranges = content.span_styles().len()
         + content.paragraph_styles().len()
         + content.string_annotations().len()
-        + content.links().len();
+        + content.links().len()
+        + content.placeholders().len();
     content.len()
         + ranges * size_of::<usize>() * 2
         + content

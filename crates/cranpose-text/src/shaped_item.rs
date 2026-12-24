@@ -175,6 +175,7 @@ pub(crate) fn part_glyphs(
 }
 
 // The index of `face` in `faces`, added when missing.
+#[inline]
 pub(crate) fn face_index(
     faces: &mut crate::small_one::SmallOneWord<Typeface>,
     face: &Typeface,

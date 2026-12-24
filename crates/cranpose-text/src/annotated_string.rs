@@ -3,7 +3,9 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 use crate::{
     ParagraphStyle, SpanStyle,
     annotated_string_builder::clamp_subsequence_range,
-    render_body::{RenderBody, RenderExtras, StyledRenderString, render_hash_impl},
+    multi_paragraph::MultiParagraph,
+    placeholder::Placeholder,
+    render_body::{OwnParagraphs, RenderBody, RenderExtras, plain_render_hash, styled_render_hash},
 };
 
 /// Mirrors Jetpack Compose's `LinkAnnotation` sealed class.
@@ -139,37 +141,17 @@ const _: () = {
 };
 
 impl RenderString {
-    pub(crate) fn from_parts(
-        text: String,
-        span_styles: Vec<RangeStyle<SpanStyle>>,
-        paragraph_styles: Vec<RangeStyle<ParagraphStyle>>,
-        string_annotations: Vec<RangeStyle<StringAnnotation>>,
-        links: Vec<RangeStyle<LinkKey>>,
-    ) -> Self {
-        let hash = render_hash_impl(&text, &span_styles, &paragraph_styles);
-        let has_extras = !span_styles.is_empty()
-            || !paragraph_styles.is_empty()
-            || !string_annotations.is_empty()
-            || !links.is_empty();
-        let body = if has_extras {
-            RenderBody::Styled(Box::new(StyledRenderString {
-                text,
-                extras: RenderExtras {
-                    span_styles,
-                    paragraph_styles,
-                    string_annotations,
-                    links,
-                },
-            }))
-        } else {
-            RenderBody::Plain(text.into())
-        };
-        Self { body, hash }
+    pub(crate) fn from_parts(text: String, extras: RenderExtras) -> Self {
+        let hash = styled_render_hash(&text, &extras);
+        Self {
+            body: RenderBody::from_parts(text, extras),
+            hash,
+        }
     }
 
     // `text` with no styles, annotations or links.
     pub(crate) fn plain(text: String) -> Self {
-        let hash = render_hash_impl(&text, &[], &[]);
+        let hash = plain_render_hash(&text);
         Self {
             body: RenderBody::Plain(text.into()),
             hash,
@@ -178,7 +160,7 @@ impl RenderString {
 
     // Borrowed `text` with no styles, annotations or links, kept inline when short.
     pub(crate) fn plain_str(text: &str) -> Self {
-        let hash = render_hash_impl(text, &[], &[]);
+        let hash = plain_render_hash(text);
         Self {
             body: RenderBody::Plain(text.into()),
             hash,
@@ -206,12 +188,12 @@ impl RenderString {
                 self.body = RenderBody::Plain(text.into());
             }
         }
-        self.hash = render_hash_impl(text, &[], &[]);
+        self.hash = plain_render_hash(text);
     }
 
     // Makes a plain string hold `text`, keeping short text inline or moving `text`'s room.
     pub(crate) fn replace_plain(&mut self, text: String) {
-        self.hash = render_hash_impl(&text, &[], &[]);
+        self.hash = plain_render_hash(&text);
         self.body = RenderBody::Plain(text.into());
     }
 
@@ -228,9 +210,12 @@ impl RenderString {
 
     /// Paragraph styles with the byte ranges they cover.
     pub fn paragraph_styles(&self) -> &[RangeStyle<ParagraphStyle>] {
-        self.body
-            .extras()
-            .map_or(&[], |extras| &extras.paragraph_styles)
+        self.own_paragraphs().map_or(&[], |own| &own.styles)
+    }
+
+    // The paragraph styles and the placeholders, `None` without any.
+    pub(crate) fn own_paragraphs(&self) -> Option<&OwnParagraphs> {
+        self.body.extras()?.paragraphs.as_deref()
     }
 
     /// Tag and value annotations with the byte ranges they cover.
@@ -244,6 +229,12 @@ impl RenderString {
     /// never enough to invoke a link.
     pub fn links(&self) -> &[RangeStyle<LinkKey>] {
         self.body.extras().map_or(&[], |extras| &extras.links)
+    }
+
+    /// The room left in the text for content that is not text, with the
+    /// byte ranges it takes the place of, in text order.
+    pub fn placeholders(&self) -> &[RangeStyle<Placeholder>] {
+        self.own_paragraphs().map_or(&[], |own| &own.placeholders)
     }
 
     /// Whether this string carries plain `text` with no styles, annotations or links.
@@ -289,10 +280,21 @@ impl RenderString {
 
         Self::from_parts(
             slice.to_string(),
-            clip_range_styles(self.span_styles(), start, end),
-            clip_range_styles(self.paragraph_styles(), start, end),
-            clip_range_styles(self.string_annotations(), start, end),
-            clip_range_styles(self.links(), start, end),
+            RenderExtras {
+                span_styles: clip_range_styles(self.span_styles(), start, end),
+                string_annotations: clip_range_styles(self.string_annotations(), start, end),
+                links: clip_range_styles(self.links(), start, end),
+                paragraphs: self
+                    .own_paragraphs()
+                    .map(|own| {
+                        Box::new(OwnParagraphs {
+                            styles: clip_range_styles(&own.styles, start, end),
+                            placeholders: clip_range_styles(&own.placeholders, start, end),
+                            layout: own.layout,
+                        })
+                    })
+                    .filter(|own| !own.is_empty()),
+            },
         )
     }
 }
@@ -357,6 +359,10 @@ fn span_boundaries_impl(text: &str, span_styles: &[RangeStyle<SpanStyle>]) -> Sp
     boundaries.retain(|boundary| *boundary <= text.len() && text.is_char_boundary(*boundary));
     boundaries
 }
+
+// The tag of the annotation that marks inline content, whose value is the
+// content's id: Compose's `INLINE_CONTENT_TAG`.
+pub(crate) const INLINE_CONTENT_TAG: &str = "androidx.compose.foundation.text.inlineContent";
 
 // What a clickable link calls when it is clicked.
 type LinkHandler = Rc<dyn Fn()>;
@@ -495,9 +501,21 @@ impl AnnotatedString {
         self.content.paragraph_styles()
     }
 
+    /// What lays this text out when its paragraphs have styles of their own
+    /// or it holds placeholders; `None` for any other text.
+    pub fn multi_paragraph(&self) -> Option<MultiParagraph> {
+        self.content.own_paragraphs().map(|own| own.layout)
+    }
+
     /// Tag and value annotations with the byte ranges they cover.
     pub fn string_annotations(&self) -> &[RangeStyle<StringAnnotation>] {
         self.content.string_annotations()
+    }
+
+    /// The room left in the text for content that is not text, with the
+    /// byte ranges it takes the place of, in text order.
+    pub fn placeholders(&self) -> &[RangeStyle<Placeholder>] {
+        self.content.placeholders()
     }
 
     /// Whether a link annotation covers part of `[start, end)`.
@@ -508,6 +526,45 @@ impl AnnotatedString {
             .links()
             .iter()
             .any(|link| intersect(&link.range, &(start..end)))
+    }
+
+    /// This string with the room `place` gives inline content, by its id and
+    /// alternate text, left where the content stands, in place of its
+    /// annotation. Content that `place` gives none shows its alternate text.
+    pub fn with_placeholders(
+        &self,
+        mut place: impl FnMut(&str, &str) -> Option<Placeholder>,
+    ) -> Self {
+        let mut content = RenderString::clone(&self.content);
+        if let RenderBody::Styled(styled) = &mut content.body {
+            let text = styled.text.as_str();
+            let RenderExtras {
+                string_annotations,
+                paragraphs,
+                ..
+            } = &mut styled.extras;
+            string_annotations.retain(|annotation| {
+                if annotation.item.tag != INLINE_CONTENT_TAG {
+                    return true;
+                }
+                let alternate_text = text.get(annotation.range.clone()).unwrap_or_default();
+                let placeholder = place(&annotation.item.annotation, alternate_text);
+                if let Some(item) = placeholder {
+                    let own = paragraphs
+                        .get_or_insert_with(|| OwnParagraphs::laid_out_by(MultiParagraph::STACKED));
+                    own.placeholders.push(RangeStyle {
+                        item,
+                        range: annotation.range.clone(),
+                    });
+                }
+                placeholder.is_none()
+            });
+            content.hash = styled_render_hash(&styled.text, &styled.extras);
+        }
+        Self {
+            content: Arc::new(content),
+            handlers: self.handlers.clone(),
+        }
     }
 
     /// Length of the text in bytes.
@@ -573,12 +630,8 @@ impl AnnotatedString {
             for span in &mut styled.extras.span_styles {
                 map(&mut span.item);
             }
+            content.hash = styled_render_hash(&styled.text, &styled.extras);
         }
-        content.hash = render_hash_impl(
-            content.text(),
-            content.span_styles(),
-            content.paragraph_styles(),
-        );
         Self {
             content: Arc::new(content),
             handlers: self.handlers.clone(),

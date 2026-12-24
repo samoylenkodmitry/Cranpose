@@ -52,6 +52,16 @@ pub(crate) fn place_runs(
     (first..out.len(), width)
 }
 
+// The extent of `face` at `scale` pixels per design unit.
+pub(crate) fn font_extent(face: &Typeface, scale: f32) -> FontExtent {
+    let metrics = face.line_metrics();
+    FontExtent::new(
+        metrics.ascent * scale,
+        -metrics.descent * scale,
+        metrics.line_gap * scale,
+    )
+}
+
 // The tallest ascent and deepest descent of the typefaces of a line's
 // pieces, so a fallback font taller than the text's own font
 // makes room for itself, as Android's fallback line spacing does. A line
@@ -63,14 +73,6 @@ pub(crate) fn line_extent(
     layout: &LayoutBody,
     start: usize,
 ) -> FontExtent {
-    let extent = |face: &Typeface, scale: f32| {
-        let metrics = face.line_metrics();
-        FontExtent::new(
-            metrics.ascent * scale,
-            -metrics.descent * scale,
-            metrics.line_gap * scale,
-        )
-    };
     if pieces.is_empty() {
         let span = input
             .spans
@@ -80,21 +82,20 @@ pub(crate) fn line_extent(
         return span
             .and_then(|span| {
                 let face = resolver.resolve(span.font)?;
-                Some(extent(face, scale(span, face)))
+                Some(font_extent(face, scale(span, face)))
             })
-            .unwrap_or_else(|| FontExtent::new(0.0, 0.0, 0.0));
+            .unwrap_or(FontExtent::NONE);
     }
-    // A span shifted up reaches higher above the line's baseline, and one
-    // shifted down lower, as Android widens a run's metrics by its shift.
-    pieces
-        .iter()
-        .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
-            let face = extent(&layout.faces()[piece.face], piece.advances.of_line());
-            let shift = piece.baseline_shift;
-            FontExtent::new(
-                line.ascent.max(face.ascent + shift.max(0.0)),
-                line.descent.max(face.descent - shift.min(0.0)),
-                line.line_gap.max(face.line_gap),
-            )
-        })
+    if let Some(placeholders) = input.placeholders {
+        return placeholders.line_extent(input, pieces, layout);
+    }
+    pieces.iter().fold(FontExtent::NONE, |line, piece| {
+        line.holding(piece_extent(piece, layout), piece.baseline_shift)
+    })
+}
+
+// The extent of the typeface of `piece` at the size its text asks for.
+#[inline]
+pub(crate) fn piece_extent(piece: &Piece, layout: &LayoutBody) -> FontExtent {
+    font_extent(&layout.faces()[piece.face], piece.advances.of_line())
 }

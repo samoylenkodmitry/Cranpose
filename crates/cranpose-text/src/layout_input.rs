@@ -1,6 +1,9 @@
 use cranpose_ui_graphics::whole;
 
-use crate::{layout_options::TextLayoutOptions, shaping_span::ShapingSpan, style::ParagraphStyle};
+use crate::{
+    layout_options::TextLayoutOptions, paragraph_placeholders::ParagraphPlaceholders,
+    shaping_span::ShapingSpan, style::ParagraphStyle,
+};
 
 /// A paragraph to lay out and how.
 #[derive(Clone, Debug)]
@@ -9,6 +12,8 @@ pub struct LayoutInput<'a> {
     pub text: &'a str,
     /// The spans of the text, covering it in order with no gap.
     pub spans: &'a [ShapingSpan<'a>],
+    /// The room that spans leave in their lines in place of their text.
+    pub placeholders: Option<ParagraphPlaceholders<'a>>,
     /// The paragraph settings: direction, alignment and line height style.
     pub paragraph: &'a ParagraphStyle,
     /// The paragraph's lengths in pixels.

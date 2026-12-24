@@ -2,12 +2,12 @@ use std::ops::Range;
 
 use cranpose_text::{
     AdvanceRounding, FontFamily, FontFamilyResolver, FontFeatureSettings, FontRequest, FontStyle,
-    FontWeight, ParagraphLengths, ShapingSpan,
+    FontWeight, LayoutInput, ParagraphLengths, ShapingSpan,
 };
 use cranpose_ui_graphics::DEFAULT_FONT_SIZE;
 use smallvec::SmallVec;
 
-use super::{AnnotatedString, SpanStyle, TextStyle, TextUnit};
+use super::{AnnotatedString, SpanStyle, TextMotion, TextStyle, TextUnit, text_frame::TextFrame};
 use crate::density::Density;
 
 // How a text's sizes become pixels: the density and its font scale, and a
@@ -20,9 +20,19 @@ pub(crate) struct TextUnits {
 
 impl TextUnits {
     // A size in sp, in pixels.
-    fn sp(self, sp: f32) -> f32 {
+    pub(crate) fn sp(self, sp: f32) -> f32 {
         self.density.font_scale_curve().sp_to_dp(sp) * self.factor
     }
+}
+
+// The lengths by which the whole of a text lays out, whatever the styles of its
+// paragraphs say.
+#[derive(Clone, Copy)]
+pub(crate) struct SharedLengths {
+    // How the advances of still text round.
+    pub(crate) still: AdvanceRounding,
+    // The least height of the text.
+    pub(crate) min_height: f32,
 }
 
 // The paragraph of a text in a style as the engine takes it: its spans,
@@ -128,6 +138,34 @@ impl<'a> ParagraphSpans<'a> {
             stretches,
             units,
             lengths,
+        }
+    }
+
+    // The input that lays `text` out in its style in `frame`: `spans`, these
+    // with their typefaces, by the lengths that the whole text shares.
+    pub(crate) fn input<'b>(
+        &self,
+        (text, style): (&'b str, &'b TextStyle),
+        spans: &'b [ShapingSpan<'b>],
+        frame: TextFrame,
+        shared: SharedLengths,
+    ) -> LayoutInput<'b> {
+        LayoutInput {
+            text,
+            spans,
+            placeholders: None,
+            paragraph: &style.paragraph_style,
+            lengths: ParagraphLengths {
+                advances: match style.paragraph_style.text_motion {
+                    Some(TextMotion::Animated) => AdvanceRounding::None,
+                    Some(TextMotion::Static) | None => shared.still,
+                },
+                min_height: shared.min_height,
+                ..self.lengths
+            },
+            min_width: frame.min_width,
+            max_width: frame.max_width,
+            options: frame.options,
         }
     }
 

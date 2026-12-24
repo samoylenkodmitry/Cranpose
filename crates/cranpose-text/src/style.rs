@@ -311,7 +311,7 @@ pub struct ParagraphStyle {
     /// Distance between baselines, in `Sp` or as a multiple of the font size. `Unspecified` uses
     /// the natural line height of the font.
     pub line_height: TextUnit,
-    /// Indent of the first line and of the other lines. Text layout does not apply it yet.
+    /// Indent of the first line and of the other lines.
     pub text_indent: Option<TextIndent>,
     /// Platform-specific settings.
     pub platform_style: Option<PlatformParagraphStyle>,
@@ -579,8 +579,6 @@ fn merge_hyphens(current: Hyphens, incoming: Hyphens) -> Hyphens {
     }
 }
 
-/// The span attributes that change how text measures, without its colors,
-/// brush, background, decorations or shadow.
 pub(crate) fn hash_span_measurement<H: Hasher>(span: &SpanStyle, state: &mut H) {
     hash_text_unit(span.font_size, state);
     span.font_weight.hash(state);
@@ -629,7 +627,7 @@ fn hash_option_alpha<H: Hasher>(alpha: &Option<f32>, state: &mut H) {
     }
 }
 
-fn hash_text_unit<H: Hasher>(unit: TextUnit, state: &mut H) {
+pub(crate) fn hash_text_unit<H: Hasher>(unit: TextUnit, state: &mut H) {
     match unit {
         TextUnit::Unspecified => 0u8.hash(state),
         TextUnit::Sp(value) => {
