@@ -4,14 +4,23 @@
 // measures again for every new constraint. Each frame lays out as a fresh
 // composition of the same state does, for each form a kept measurement
 // takes: with no baseline, one baseline or two, inside no padding, a
-// uniform, uneven or fractional one, or an offset.
+// uniform, uneven or fractional one, or an offset. A parent that keeps its
+// measurement as a child changes at the same size measures again in other
+// room, for which the child before the change held and the new one does not.
 
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_ui::{AlignmentLines, Constraints, LayoutTree, Modifier, Row, RowSpec, Size};
+use cranpose_core::rememberMutableStateOf;
+use cranpose_ui::{
+    AlignmentLines, Box, BoxSpec, Constraints, LayoutTree, Modifier, Row, RowSpec, Size, Text,
+};
 use cranpose_ui_layout::{ConstraintsHold, Measurables, MeasurePolicy, MeasureScope};
 
-use crate::{directional_layout::tagged, text_measured_layout_integration::layout_composition};
+use crate::{
+    directional_layout::tagged,
+    text_contract::{CHAR_WIDTH, contract_style},
+    text_measured_layout_integration::layout_composition,
+};
 
 const VIEWPORT: Size = Size {
     width: 300.0,
@@ -203,7 +212,7 @@ fn measures_as_its_hold_says(
     let slot = Rc::clone(&state);
     let first = steps[0].0;
     let mut composition = cranpose_ui::run_test_composition(move || {
-        let width = cranpose_core::rememberMutableStateOf(|| first);
+        let width = rememberMutableStateOf(|| first);
         slot.set(Some(width));
         screen(glyph.clone(), outer, width.get());
     });
@@ -279,4 +288,136 @@ fn a_layout_without_a_hold_measures_again_for_every_new_constraint() {
         (100.0, 5),
     ];
     assert_eq!(differences(false, &steps), Vec::<String>::new());
+}
+
+// What gives the outermost of the kept parents its room.
+#[derive(Clone, Copy, Debug)]
+enum Room {
+    Viewport,
+    Box,
+}
+
+// The frames in which the child comes to fill its room and the room grows.
+#[derive(Clone, Copy, Debug)]
+enum Frames {
+    ChildThenRoom,
+    Together,
+}
+
+// What the innermost of the kept parents wraps, and how it changes at the same
+// size.
+#[derive(Clone, Copy, Debug)]
+enum Child {
+    // As wide as its room instead of 100 wide.
+    ComesToFill,
+    // Another text of two lines, which needs less room for one.
+    Ticks,
+}
+
+// The glyphs in the room of the text, before it grows and after.
+const TEXT_ROOMS: [f32; 2] = [5.5, 8.5];
+
+impl Child {
+    fn rooms(self) -> [f32; 2] {
+        match self {
+            Self::ComesToFill => [100.0, 200.0],
+            Self::Ticks => TEXT_ROOMS.map(|glyphs| glyphs * CHAR_WIDTH),
+        }
+    }
+
+    fn width_in_the_new_room(self) -> f32 {
+        match self {
+            Self::ComesToFill => 200.0,
+            Self::Ticks => 7.0 * CHAR_WIDTH,
+        }
+    }
+}
+
+// `parents` boxes, each as large as the one inside it, around the child.
+fn wrapped_child(parents: usize, child: Child, changed: bool) {
+    if parents > 0 {
+        Box(Modifier::empty(), BoxSpec::default(), move || {
+            wrapped_child(parents - 1, child, changed);
+        });
+        return;
+    }
+    let tagged = |modifier: Modifier| modifier.content_description("child");
+    match child {
+        Child::ComesToFill => {
+            let sized = if changed {
+                Modifier::empty().fill_max_width()
+            } else {
+                Modifier::empty().width(100.0)
+            };
+            Box(tagged(sized.height(20.0)), BoxSpec::default(), || {});
+        }
+        Child::Ticks => {
+            Text(
+                if changed { "aaaa bb" } else { "aaaa bbbb" },
+                tagged(Modifier::empty()),
+                contract_style(),
+            );
+        }
+    }
+}
+
+// The width of the child in a wider room, after it changed in the first one.
+fn width_in_the_new_room(parents: usize, child: Child, room: Room, frames: Frames) -> f32 {
+    let [first_room, second_room] = child.rooms();
+    let states = Rc::new(Cell::new(None));
+    let slot = Rc::clone(&states);
+    let mut composition = cranpose_ui::run_test_composition(move || {
+        let width = rememberMutableStateOf(move || first_room);
+        let changed = rememberMutableStateOf(|| false);
+        slot.set(Some((width, changed)));
+        let content = move || wrapped_child(parents, child, changed.get());
+        match room {
+            Room::Viewport => content(),
+            Room::Box => {
+                Box(
+                    Modifier::empty().width(width.get()),
+                    BoxSpec::default(),
+                    content,
+                );
+            }
+        }
+    });
+    let (width, changed) = states.get().expect("composed");
+    let mut lay_out = |room_width: f32| {
+        while composition.process_invalid_scopes().expect("recompose") {}
+        let viewport = match room {
+            Room::Viewport => Size::new(room_width, VIEWPORT.height),
+            Room::Box => VIEWPORT,
+        };
+        rect(&layout_composition(&mut composition, viewport), "child").2
+    };
+    let before = lay_out(first_room);
+    changed.set(true);
+    if let Frames::ChildThenRoom = frames {
+        let after = lay_out(first_room);
+        assert!(
+            (after - before).abs() < 0.01,
+            "{child:?} keeps its size as it changes: {before}, then {after}"
+        );
+    }
+    width.set(second_room);
+    lay_out(second_room)
+}
+
+#[test]
+fn a_changed_child_of_the_same_size_takes_the_new_room_of_its_kept_parents() {
+    let mut stale = Vec::new();
+    for child in [Child::ComesToFill, Child::Ticks] {
+        for parents in 1..=3 {
+            for room in [Room::Viewport, Room::Box] {
+                for frames in [Frames::ChildThenRoom, Frames::Together] {
+                    let width = width_in_the_new_room(parents, child, room, frames);
+                    if (width - child.width_in_the_new_room()).abs() > 0.01 {
+                        stale.push((child, parents, room, frames, width));
+                    }
+                }
+            }
+        }
+    }
+    assert!(stale.is_empty(), "stale widths: {stale:?}");
 }

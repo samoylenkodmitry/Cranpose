@@ -29,7 +29,7 @@ use crate::{
     modifier_nodes::{
         FillElement, FractionalOffsetElement, OffsetElement, PaddingElement, SizeElement,
     },
-    widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts},
+    widgets::nodes::{IntrinsicKind, LayoutNode, LayoutParts, MeasuredHold},
 };
 
 /// The intrinsic size `kind` names, of a measurable.
@@ -602,11 +602,11 @@ impl CoordinatorChain {
         trace: &ChainMeasureTrace,
         outer_size: Size,
         prev_geometry: (Size, Point),
-    ) -> Option<cranpose_ui_layout::ConstraintsHold> {
+    ) -> MeasuredHold {
         if let Some(words) = self.nodes.outer_direct_size_words() {
             let size_el = SizeElement::from_words(&words);
             if size_el.fixes_both_axes() {
-                return cranpose_foundation::PlainLayout::measure_hold(
+                let hold = cranpose_foundation::PlainLayout::measure_hold(
                     &size_el,
                     density,
                     trace.node(0),
@@ -616,6 +616,7 @@ impl CoordinatorChain {
                         hold: None,
                     },
                 );
+                return MeasuredHold { hold, alone: true };
             }
         }
         let inner_size = trace
@@ -673,7 +674,10 @@ impl CoordinatorChain {
                 _ => {}
             }
         }
-        wrapped.hold
+        MeasuredHold {
+            hold: wrapped.hold,
+            alone: false,
+        }
     }
 
     // Whether the policy's last measure through this chain ignored its
