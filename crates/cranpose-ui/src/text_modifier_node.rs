@@ -430,7 +430,7 @@ impl TextModifierNode {
 
     // The layout the node measured, whose size it takes; `None` before it
     // measures.
-    fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
+    pub(crate) fn measured_layout(&self) -> Option<Rc<PreparedTextLayout>> {
         let now = LayoutStamp::now();
         self.with_cache(|cache| cache.measured_layout(now).cloned())
             .or_else(|| self.measured_anew(now))

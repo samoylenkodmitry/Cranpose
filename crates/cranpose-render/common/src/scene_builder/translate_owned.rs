@@ -215,8 +215,7 @@ pub(super) fn prepare_mixed_branch(
     let held = HeldChildren::of(store, container);
     let old_range = held.range();
     let slices = inputs.modifier_slices;
-    let own_draws = !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
-        || slices.has_text();
+    let own_draws = slices.has_inner_draws() || slices.has_text();
     let before_own = translated.own_draws(store.layer(container), || {
         own_draws || old_range.len() != held.items.len()
     });

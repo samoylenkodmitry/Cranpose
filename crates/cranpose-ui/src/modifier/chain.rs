@@ -250,26 +250,17 @@ impl ModifierChainHandle {
         self.with_rare(None, |rare| rare.modifier_slices.clone())
     }
 
+    pub(crate) fn take_cached_modifier_slices_keeping_slot(
+        &mut self,
+    ) -> Option<Rc<super::ModifierNodeSlices>> {
+        self.with_rare_mut(None, |rare| rare.modifier_slices.take())
+    }
+
     #[inline]
-    pub(crate) fn take_cached_modifier_slices(&mut self) -> Option<Rc<super::ModifierNodeSlices>> {
-        let id = self.rare?;
-        let mut taken = None;
-        let mut freed = None;
-        crate::thread_state::with(|state| {
-            let mut states = state.rare_chain_states.borrow_mut();
-            let empty = if let Some(rare) = states.entry_mut(id) {
-                taken = rare.modifier_slices.take();
-                rare.is_empty()
-            } else {
-                false
-            };
-            if empty {
-                freed = states.free(id);
-                self.rare = None;
-            }
-        });
-        drop(freed);
-        taken
+    pub(crate) fn clear_cached_modifier_slices(&mut self) {
+        if let Some(id) = self.rare {
+            super::rare_chain_state::clear_cached_slices(&mut self.rare, id);
+        }
     }
 
     pub(crate) fn set_cached_modifier_slices(&mut self, slices: Rc<super::ModifierNodeSlices>) {

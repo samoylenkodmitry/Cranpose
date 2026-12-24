@@ -7,7 +7,7 @@ use cranpose_core::{MemoryApplier, NodeId, TypedNodes};
 use cranpose_ui::{LayoutNode, Point, Size, SubcomposeLayoutNode, widgets::LayoutState};
 use cranpose_ui_graphics::shared_sort;
 
-use super::{Level, SlicesView, SnapshotNodeData};
+use super::{Level, SnapshotNodeData};
 
 #[derive(Clone, Copy)]
 pub(super) enum SnapshotChildren<'a> {
@@ -101,22 +101,22 @@ fn read_fresh_placed_node_data<R>(
         if window_root {
             layout_state = layout_state.at_origin();
         }
-        if node.modifier_slices_stale() {
-            node.update_modifier_slices();
-        }
         let needs_z = node.children().len() >= 2
             && cranpose_ui::z_index_in_use()
             && (cranpose_ui::z_index_modifier_in_use()
                 || node.with_layout_state(LayoutState::places_children_with_z_index));
         if !needs_z {
-            let slices = node.modifier_slices();
+            let (slices, children) = node.refresh_scene_slices_and_children();
             let data = SnapshotNodeData {
                 layout_state,
-                modifier_slices: SlicesView::of(&slices),
-                children: SnapshotChildren::Packed(node.children()),
+                modifier_slices: slices.as_slices(),
+                children: SnapshotChildren::Packed(children),
                 window_root,
             };
             return Some(read(data));
+        }
+        if node.modifier_slices_stale() {
+            node.update_modifier_slices();
         }
         let node = applier.typed_ref::<LayoutNode>(node_id)?;
         return erased_node_data(ReadNode::Layout(node), &*applier, |data, _| {
@@ -270,22 +270,24 @@ fn read_fresh_node_data<R>(
     read: impl FnOnce(SnapshotNodeData<'_>) -> R,
 ) -> Option<R> {
     if let Some(node) = applier.typed_mut::<LayoutNode>(node_id) {
-        if node.modifier_slices_stale() {
-            node.update_modifier_slices();
-        }
         let needs_z = node.children().len() >= 2
             && cranpose_ui::z_index_in_use()
             && (cranpose_ui::z_index_modifier_in_use()
                 || node.with_layout_state(LayoutState::places_children_with_z_index));
         if !needs_z {
-            let slices = node.modifier_slices();
+            let layout_state = node.layout_state();
+            let window_root = node.is_window_root();
+            let (slices, children) = node.refresh_scene_slices_and_children();
             let data = SnapshotNodeData {
-                layout_state: node.layout_state(),
-                modifier_slices: SlicesView::of(&slices),
-                children: SnapshotChildren::Packed(node.children()),
-                window_root: node.is_window_root(),
+                layout_state,
+                modifier_slices: slices.as_slices(),
+                children: SnapshotChildren::Packed(children),
+                window_root,
             };
             return Some(read(data));
+        }
+        if node.modifier_slices_stale() {
+            node.update_modifier_slices();
         }
         let node = applier.typed_ref::<LayoutNode>(node_id)?;
         return erased_node_data(ReadNode::Layout(node), &*applier, |data, _| read(data));
@@ -457,10 +459,10 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
             let places_by_z = || node.with_layout_state(LayoutState::places_children_with_z_index);
             let packed = SnapshotChildren::Packed(node.children());
             let z_order = z_ordered_children(applier.borrow(), places_by_z, packed);
-            let slices = node.modifier_slices();
+            let slices = node.scene_slices();
             let data = SnapshotNodeData {
                 layout_state: node.layout_state(),
-                modifier_slices: SlicesView::of(&slices),
+                modifier_slices: slices.as_slices(),
                 children: z_order.as_deref().map_or(packed, SnapshotChildren::Slice),
                 window_root: node.is_window_root(),
             };
@@ -468,14 +470,14 @@ fn node_data<A: Borrow<MemoryApplier>, R>(
         }
         ReadNode::Subcompose(node) => {
             let layout_state = node.layout_state();
-            let slices = node.modifier_slices();
+            let slices = node.scene_slices();
             node.with_active_children(|children| {
                 let places_by_z = || layout_state.places_children_with_z_index();
                 let slice = SnapshotChildren::Slice(children);
                 let z_order = z_ordered_children(applier.borrow(), places_by_z, slice);
                 let data = SnapshotNodeData {
                     layout_state,
-                    modifier_slices: SlicesView::of(&slices),
+                    modifier_slices: slices.as_slices(),
                     children: SnapshotChildren::Slice(z_order.as_deref().unwrap_or(children)),
                     window_root: false,
                 };
@@ -528,10 +530,18 @@ fn z_sorted_children(
 fn node_z_index(applier: &MemoryApplier, node_id: NodeId) -> f32 {
     match ReadNode::in_applier(applier, node_id) {
         Some(ReadNode::Layout(node)) => {
-            node.modifier_slices().z_index() + node.with_layout_state(LayoutState::z_index)
+            node.scene_slices()
+                .as_slices()
+                .general()
+                .map_or(0.0, cranpose_ui::ModifierNodeSlices::z_index)
+                + node.with_layout_state(LayoutState::z_index)
         }
         Some(ReadNode::Subcompose(node)) => {
-            node.modifier_slices().z_index() + node.layout_state().z_index()
+            node.scene_slices()
+                .as_slices()
+                .general()
+                .map_or(0.0, cranpose_ui::ModifierNodeSlices::z_index)
+                + node.layout_state().z_index()
         }
         None => 0.0,
     }

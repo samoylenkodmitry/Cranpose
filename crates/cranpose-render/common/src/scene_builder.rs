@@ -1,7 +1,5 @@
-use std::rc::Rc;
-
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{ModifierNodeSlices, ModifierSlicesRef, Point, Rect};
+use cranpose_ui::{NodeSlices as SlicesView, Point, Rect};
 
 use crate::{
     NodeUpdate, SceneUpdates,
@@ -63,36 +61,6 @@ use translate_layer::{
     ItemParts, translate_tracking_hits, translated_container, write_own_content_around_children,
 };
 use undrawn_nodes::update_nodes_without_record;
-
-#[derive(Clone, Copy)]
-struct SlicesView<'a> {
-    slices: &'a ModifierNodeSlices,
-    shared: Option<&'a Rc<ModifierNodeSlices>>,
-}
-
-impl<'a> SlicesView<'a> {
-    #[inline]
-    fn of(slices: &'a ModifierSlicesRef<'_>) -> Self {
-        Self {
-            slices,
-            shared: slices.shared(),
-        }
-    }
-
-    #[inline]
-    fn shared(&self) -> Option<&'a Rc<ModifierNodeSlices>> {
-        self.shared
-    }
-}
-
-impl std::ops::Deref for SlicesView<'_> {
-    type Target = ModifierNodeSlices;
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        self.slices
-    }
-}
 
 struct SnapshotNodeData<'a> {
     layout_state: cranpose_ui::widgets::LayoutState,
@@ -311,8 +279,12 @@ fn update_window_followers(
     followers.each_kept(
         |node| {
             store.has_node(node)
-                && read_node_data(applier, node, |data| data.modifier_slices.follows_window())
-                    .unwrap_or(false)
+                && read_node_data(applier, node, |data| {
+                    data.modifier_slices
+                        .general()
+                        .is_some_and(cranpose_ui::ModifierNodeSlices::follows_window)
+                })
+                .unwrap_or(false)
         },
         |node| dirty.insert(node, NodeUpdate::Layer),
     );
@@ -472,7 +444,7 @@ fn redraw_retained_layer(
             store,
             container,
             &data.layout_state,
-            &data.modifier_slices,
+            data.modifier_slices.general(),
             inherited,
             Wrapping::Bare,
         ) else {
@@ -567,12 +539,17 @@ fn retained_layer_matches_layout(
     position: Position,
 ) -> bool {
     let state = &data.layout_state;
-    let slices = &data.modifier_slices;
+    let general = data.modifier_slices.general();
+    let layer_bounds = general.map_or_else(
+        || Rect::from_size(state.size()),
+        |slices| slices.layer_bounds(state.size()),
+    );
+    let has_outer_wrapper = general.is_some_and(cranpose_ui::ModifierNodeSlices::has_outer_wrapper);
     (position == Position::Moved || state.position() == placement)
         && Rect::from_size(state.size()) == layer.node_rect()
-        && slices.layer_bounds(state.size()) == layer.local_bounds()
+        && layer_bounds == layer.local_bounds()
         && state.content_offset() == layer.content_offset()
-        && slices.has_outer_wrapper() == (wrapping == Wrapping::Wrapped)
+        && has_outer_wrapper == (wrapping == Wrapping::Wrapped)
 }
 
 fn retained_wrapper_matches_layout(
@@ -778,12 +755,14 @@ fn publish_content_geometry(
         && let Some(node_id) = layer.node_id()
     {
         read_node_data(applier, node_id, |data| {
-            data.modifier_slices.publish_window_geometry(
-                Point::default(),
-                Some(to_window),
-                None,
-                data.layout_state.size(),
-            );
+            if let Some(general) = data.modifier_slices.general() {
+                general.publish_window_geometry(
+                    Point::default(),
+                    Some(to_window),
+                    None,
+                    data.layout_state.size(),
+                );
+            }
         });
     }
     for child in layer.children() {
@@ -807,15 +786,17 @@ fn publish_retained_window_geometry(
     {
         let origin = layer.origin_in_parent();
         read_node_data(applier, node_id, |data| {
-            data.modifier_slices.publish_window_geometry(
-                Point {
-                    x: parent_abs.content_origin.x + origin.x,
-                    y: parent_abs.content_origin.y + origin.y,
-                },
-                child_abs.window_transform,
-                parent_abs.clip,
-                data.layout_state.size(),
-            );
+            if let Some(general) = data.modifier_slices.general() {
+                general.publish_window_geometry(
+                    Point {
+                        x: parent_abs.content_origin.x + origin.x,
+                        y: parent_abs.content_origin.y + origin.y,
+                    },
+                    child_abs.window_transform,
+                    parent_abs.clip,
+                    data.layout_state.size(),
+                );
+            }
         });
     }
     for child in layer.children() {

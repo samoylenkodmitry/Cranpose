@@ -66,4 +66,32 @@ impl RareChainStates {
         self.free.push(slot);
         Some(removed)
     }
+
+    pub(super) fn clear_modifier_slices(
+        &mut self,
+        id: NonZeroU32,
+    ) -> (Option<Rc<ModifierNodeSlices>>, Option<RareChainState>) {
+        let mut removed = None;
+        let empty = self.entry_mut(id).is_some_and(|rare| {
+            removed = rare.modifier_slices.take();
+            rare.is_empty()
+        });
+        let freed = empty.then(|| self.free(id)).flatten();
+        (removed, freed)
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn clear_cached_slices(slot: &mut Option<NonZeroU32>, id: NonZeroU32) {
+    let (removed, freed) = crate::thread_state::with(|state| {
+        state
+            .rare_chain_states
+            .borrow_mut()
+            .clear_modifier_slices(id)
+    });
+    if freed.is_some() {
+        *slot = None;
+    }
+    drop((removed, freed));
 }

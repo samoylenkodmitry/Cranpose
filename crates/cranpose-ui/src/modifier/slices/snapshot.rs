@@ -57,10 +57,20 @@ fn collect_packed_modifier_slices(
     density: f32,
     has_layout: bool,
 ) {
-    if let Some((color, radius, ordinal)) = packed.try_single_srgb_background() {
-        slices.primary.set_single_draw(DrawCommand::Background(
-            crate::BackgroundDraw::from_srgb_placed(color, radius, parts, ordinal),
-        ));
+    if let Some((color, radius, ordinal)) = packed.try_single_background() {
+        let draw = match color {
+            crate::modifier::packed::PackedColor::Srgb8(srgb) => {
+                crate::BackgroundDraw::from_srgb_placed(srgb, radius, parts, ordinal as usize)
+            }
+            crate::modifier::packed::PackedColor::Full(full) => crate::BackgroundDraw::new(
+                full,
+                (!radius.is_nan()).then(|| RoundedCornerShape::uniform(radius)),
+                CoordinatorRect::new(parts, ordinal as usize, EdgeInsets::default()),
+            ),
+        };
+        slices
+            .primary
+            .set_single_draw(DrawCommand::Background(draw));
         return;
     }
     let mut backgrounds = Backgrounds::default();
@@ -238,20 +248,6 @@ pub(super) fn collect_modifier_slices_into(
     // many commands on rebuild so they fit without growing. Skip a 4 -> 3
     // shrink on spilled vectors so 3-draw nodes do not realloc on every build.
     slices.primary.shrink_draws();
-}
-
-pub(super) fn is_single_text_slice_chain(
-    chain: &ModifierNodeChain,
-    caps: NodeCapabilities,
-) -> bool {
-    if caps.contains(NodeCapabilities::POINTER_INPUT)
-        || !caps.contains(NodeCapabilities::DRAW | NodeCapabilities::LAYOUT)
-    {
-        return false;
-    }
-    chain
-        .with_single_node(|node| node.as_any().is::<TextModifierNode>())
-        .unwrap_or(false)
 }
 
 pub(super) fn try_collect_single_text_slice(

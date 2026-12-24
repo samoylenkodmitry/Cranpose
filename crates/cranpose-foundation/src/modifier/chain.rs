@@ -39,6 +39,19 @@ pub use plain::{
     PlainValue, PrepareAt, plain_element,
 };
 
+/// Borrowed reference to the sole modifier node in a single-node
+/// [`ModifierNodeChain`], deferring the `RefCell` borrow until visited.
+#[derive(Clone, Copy)]
+pub struct SingleNodeRef<'a>(&'a RefCell<dyn ModifierNode>);
+
+impl SingleNodeRef<'_> {
+    /// Borrows the modifier node for the duration of `f`.
+    #[inline]
+    pub fn with_node<R>(self, f: impl FnOnce(&dyn ModifierNode) -> R) -> R {
+        f(&*self.0.borrow())
+    }
+}
+
 /// Chain of modifier nodes attached to a layout node.
 ///
 /// The chain tracks ownership of modifier nodes and reuses them across
@@ -609,6 +622,32 @@ impl ModifierNodeChain {
     /// Whether the chain holds no nodes.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Returns a borrowed reference to the sole modifier node when the chain
+    /// holds a single `OneNode` entry whose node type matches `node_type`,
+    /// without borrowing the node itself.
+    #[inline]
+    pub fn single_node_of_type(&self, node_type: TypeId) -> Option<SingleNodeRef<'_>> {
+        match &self.entries {
+            ChainEntries::OneNode {
+                element: EntryElement::InNode(held),
+                node,
+                ..
+            } if held.node_type() == node_type => Some(SingleNodeRef(node)),
+            ChainEntries::OneNode {
+                element: EntryElement::Kept(element),
+                node,
+                ..
+            } if matches!(
+                element.maker(),
+                ElementMaker::Node(maker) if maker.node_type() == node_type
+            ) =>
+            {
+                Some(SingleNodeRef(node))
+            }
+            _ => None,
+        }
     }
 
     /// Visits the sole modifier node when the chain consists of a single

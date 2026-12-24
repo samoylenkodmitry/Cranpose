@@ -186,15 +186,7 @@ impl BackgroundDraw {
     /// [`Self::shape_in`] gives for the node's size: the shape [`Self::draw`]
     /// records into a draw scope.
     pub fn record(&self, shape: (Rect, Option<CornerRadii>), recorder: &mut ShapeRecorder) {
-        let brush = Brush::solid(self.color());
-        match shape {
-            (rect, Some(radii)) => {
-                recorder.push_round_rect(rect, &brush, radii, None, BlendMode::SrcOver);
-            }
-            (rect, None) => {
-                recorder.push_rect(rect, &brush, None, BlendMode::SrcOver);
-            }
-        }
+        record_background_shape(self.color(), shape, recorder);
     }
 
     // Whether `other` draws the same in every node.
@@ -214,6 +206,22 @@ impl BackgroundDraw {
             | (BackgroundFill::General(b), BackgroundFill::Srgb { coordinator: a, .. }) => {
                 a.same_as_full(&b.coordinator)
             }
+        }
+    }
+}
+
+pub(crate) fn record_background_shape(
+    color: Color,
+    shape: (Rect, Option<CornerRadii>),
+    recorder: &mut ShapeRecorder,
+) {
+    let brush = Brush::solid(color);
+    match shape {
+        (rect, Some(radii)) => {
+            recorder.push_round_rect(rect, &brush, radii, None, BlendMode::SrcOver);
+        }
+        (rect, None) => {
+            recorder.push_rect(rect, &brush, None, BlendMode::SrcOver);
         }
     }
 }

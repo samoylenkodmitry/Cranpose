@@ -1,7 +1,7 @@
 use std::{hash::Hasher, ops::Range, rc::Rc};
 
 use cranpose_core::{NodeId, RecordId};
-use cranpose_ui::{BackgroundDraw, Color, DrawCommand, Point, Rect, Size};
+use cranpose_ui::{BackgroundDraw, Color, DrawCommand, InlineBackground, Point, Rect, Size};
 use cranpose_ui_graphics::{
     CommandRecording, CornerRadii, DrawGroup, DrawPlacement, FxHasher, GraphicsLayer, RecordLane,
 };
@@ -592,6 +592,56 @@ fn update_reused_background(
     item
 }
 
+#[inline]
+fn update_reused_inline_background(
+    store: &mut SceneStore,
+    record: RecordId,
+    item: Item,
+    background: InlineBackground<'_>,
+    size: Size,
+) -> Item {
+    let shape = background.shape_in(size);
+    let color = background.color();
+    let print = background_print(shape, color);
+    if store.shapes_print(item) != print {
+        store.redraw_shapes(record, item, print, |recorder| {
+            background.record(shape, recorder);
+        });
+    }
+    item
+}
+
+pub(super) fn inline_background_item(
+    store: &mut SceneStore,
+    own: &mut OwnDraws<'_>,
+    background: InlineBackground<'_>,
+    size: Size,
+) -> Item {
+    match own.take(store, |_, item| item.kind() == ItemKind::Shape) {
+        Some((record, item)) => {
+            update_reused_inline_background(store, record, item, background, size)
+        }
+        None => add_inline_background_with_coverage(store, background, size).0,
+    }
+}
+
+pub(super) fn inline_background_item_with_coverage(
+    store: &mut SceneStore,
+    own: &mut OwnDraws<'_>,
+    background: InlineBackground<'_>,
+    size: Size,
+) -> (Item, Option<Rect>) {
+    let Some((record, item)) = own.take(store, |_, item| item.kind() == ItemKind::Shape) else {
+        return add_inline_background_with_coverage(store, background, size);
+    };
+    let item = update_reused_inline_background(store, record, item, background, size);
+    #[cfg(feature = "window-damage")]
+    let coverage = store.shapes_coverage(item);
+    #[cfg(not(feature = "window-damage"))]
+    let coverage = None;
+    (item, coverage)
+}
+
 pub(super) fn background_item(
     store: &mut SceneStore,
     own: &mut OwnDraws<'_>,
@@ -710,6 +760,17 @@ fn opens_group(recording: &CommandRecording, segments: &Range<u32>) -> bool {
 // The item of a background's shapes, recorded into the store's chunks
 // unless the item the node drew them in before gives them back.
 #[inline(never)]
+pub(super) fn add_inline_background_with_coverage(
+    store: &mut SceneStore,
+    background: InlineBackground<'_>,
+    size: Size,
+) -> (Item, Option<Rect>) {
+    let shape = background.shape_in(size);
+    let color = background.color();
+    let print = background_print(shape, color);
+    store.add_background_shapes(print, shape.0, shape.1, color)
+}
+
 pub(super) fn add_background_with_coverage(
     store: &mut SceneStore,
     background: &BackgroundDraw,

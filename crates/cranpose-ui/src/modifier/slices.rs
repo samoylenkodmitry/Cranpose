@@ -19,8 +19,7 @@ pub(crate) use primary::MultiSlice;
 use primary::{PrimarySlice, TextSlice, TextSliceRef};
 pub(crate) use snapshot::{TextFieldSliceCollector, collect_text_field_slice};
 pub use snapshot::{collect_modifier_slices, collect_slices_from_modifier};
-pub use storage::ModifierSlicesRef;
-pub(crate) use storage::{SlicesSnapshot, SlicesSource, collect_slices_aside};
+pub use storage::{InlineBackground, ModifierSlicesRef, NodeSlices, NodeSlicesGuard};
 
 use super::{ModifierChainHandle, Point, coordinator_rect::CoordinatorRect};
 use crate::{

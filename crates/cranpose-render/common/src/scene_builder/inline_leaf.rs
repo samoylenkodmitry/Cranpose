@@ -2,10 +2,10 @@
 // they lower, and how a scene update brings one to its node's state.
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{ModifierNodeSlices, Point, Rect, Size};
+use cranpose_ui::{Point, Rect, Size};
 
 use super::{
-    AbsOrigin, DrawTarget, Level, LowerContext, SnapshotNodeData, assign_layer,
+    AbsOrigin, DrawTarget, Level, LowerContext, SlicesView, SnapshotNodeData, assign_layer,
     dirty_nodes::DirtyNodes,
     draw_recording::OwnDraws,
     lend_placed_node_data, modifier_slices_have_origin_sinks,
@@ -25,15 +25,19 @@ use crate::{
 // parent's layer: it sets no graphics layer and no clip, chains no draws
 // before a layer, handles no pointer, publishes no window geometry, does
 // not translate content, and its layer would be its own rect.
-fn slices_lower_inline(slices: &ModifierNodeSlices, size: Size) -> bool {
-    !slices.has_outer_wrapper()
-        && !slices.clip_to_bounds()
-        && !slices.has_graphics_layer()
-        && !slices.translated_content_context()
+#[inline]
+fn slices_lower_inline(slices: &SlicesView<'_>, size: Size) -> bool {
+    let Some(general) = slices.general() else {
+        return true;
+    };
+    !general.has_outer_wrapper()
+        && !general.clip_to_bounds()
+        && !general.has_graphics_layer()
+        && !general.translated_content_context()
         && !slices_hit_something(slices)
-        && slices.pointer_input_size_sinks().is_empty()
+        && general.pointer_input_size_sinks().is_empty()
         && !modifier_slices_have_origin_sinks(slices)
-        && slices.layer_bounds(size) == Rect::from_size(size)
+        && general.layer_bounds(size) == Rect::from_size(size)
 }
 
 // Whether the child node of `data` draws in its parent's layer.
@@ -154,7 +158,10 @@ fn place_inline(
 // The flags of the leaf of the node of `data` under `context`: whether it
 // lies in a motion context and whether it starts one itself.
 fn leaf_flags(data: &SnapshotNodeData<'_>, context: LowerContext) -> RecordFlags {
-    let own = data.modifier_slices.motion_context_animated();
+    let own = data
+        .modifier_slices
+        .general()
+        .is_some_and(cranpose_ui::ModifierNodeSlices::motion_context_animated);
     let mut flags = RecordFlags::default();
     if own {
         flags = flags.with(RecordFlags::OWN_MOTION_ANIMATED);
@@ -250,7 +257,7 @@ fn retext_inline(
     context: LowerContext,
 ) -> bool {
     let slices = &data.modifier_slices;
-    if !slices.draw_commands().is_empty() || !slices.has_text() {
+    if slices.has_draws() || !slices.has_text() {
         return false;
     }
     let size = data.layout_state.size();
