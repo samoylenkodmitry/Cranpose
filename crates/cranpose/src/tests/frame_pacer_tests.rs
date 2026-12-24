@@ -904,7 +904,7 @@ const ROOM_FRAMES: i64 = ROOM_WINDOW as i64;
 #[test]
 fn frames_at_two_queued_go_to_one_once_none_came_late_for_a_hold() {
     let kept = |spare| VSYNC + spare;
-    let early = SHALLOW_ROOM_NS - VSYNC * EARLY_START_TENTHS / 10;
+    let early = -VSYNC * EARLY_START_TENTHS / 10;
     for (margin, below) in [
         (kept(SHALLOW_ROOM_NS), Level::Shallow),
         (kept(SHALLOW_ROOM_NS - 1), Level::Early),

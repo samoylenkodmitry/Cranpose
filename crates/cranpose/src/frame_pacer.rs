@@ -594,7 +594,7 @@ impl FramePacer {
                 let waited = i64::from(queued.most.saturating_sub(1)).max(i64::from(held_two));
                 let at_one_ns = frame.most_spare_ns(vsync_period_ns) - waited * vsync_period_ns;
                 let early_ns = at_one_ns + Level::Early.head_start_ns(vsync_period_ns);
-                if early_ns < SHALLOW_ROOM_NS {
+                if early_ns < 0 {
                     let hold_ns = self.holds_ns[0];
                     stage.until_ns = stage.until_ns.map(|_| frame.shown_ns + hold_ns);
                     self.below = Level::Shallow;
