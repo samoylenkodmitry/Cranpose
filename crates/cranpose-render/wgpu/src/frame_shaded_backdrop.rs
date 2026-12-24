@@ -504,8 +504,13 @@ fn take_cached_shader_or_input(
     else {
         return false;
     };
+    // A last look goes with the next landing, so nothing keeps it.
     if let Some((entry, keys)) = entry.zip(shaded_keys)
         && is_final
+        && !renderer
+            .effect_renderer
+            .shader_cache
+            .draws_in_last_look(entry.shader)
         && renderer.gates.observe_node(
             (entry.node_id, NodeGate::BackdropShader),
             keys.cache_key,

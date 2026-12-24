@@ -295,14 +295,13 @@ pub struct FrameStatsSnapshot {
     /// over the frame. A count that grows while a person is interacting names
     /// a backend shader compile they waited through.
     pub pipelines_created: u64,
-    /// Runtime shader draws using a shader's general pipeline, or the one of
-    /// a glass's last look, while the specialization they asked for compiles
-    /// in the background.
+    /// Runtime shader draws using a shader's general pipeline while the
+    /// specialization they asked for compiles in the background.
     pub shader_pipeline_fallback_draws: u32,
     /// Runtime shader draws using a completed specialized pipeline.
     pub shader_specialized_draws: u32,
-    /// Effects drawn as their placeholder, or left out, because no pipeline
-    /// they need had compiled yet.
+    /// Effects drawn as their placeholder or in the last look of their glass,
+    /// or left out, because a pipeline they need had not compiled yet.
     pub placeholder_draws: u32,
     /// Batches of image draws the frame recorded.
     pub image_passes: u32,

@@ -87,6 +87,11 @@ impl ShaderPipelineCache {
                 .is_none_or(|stand_in| stand_in == last)
     }
 
+    // Whether another program draws `shader` this frame.
+    pub(crate) fn draws_in_last_look(&self, shader: &RuntimeShader) -> bool {
+        self.last_looks.in_place_of(self.key(shader)).is_some()
+    }
+
     // Notes that `node` draws `effect` with the effect's own programs.
     pub(crate) fn note_drawn_by(&mut self, node: NodeId, effect: &RenderEffect) {
         let looks = &mut self.last_looks;

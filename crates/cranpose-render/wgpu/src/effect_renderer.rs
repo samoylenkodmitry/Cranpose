@@ -1055,11 +1055,9 @@ impl EffectRenderer {
 
     fn record_shader_pipeline_fit(&self, fit: ShaderPipelineFit) {
         let counter = match fit {
-            ShaderPipelineFit::Fallback | ShaderPipelineFit::LastLook => {
-                &self.debug_shader_fallback_draws
-            }
+            ShaderPipelineFit::Fallback => &self.debug_shader_fallback_draws,
             ShaderPipelineFit::Specialized => &self.debug_shader_specialized_draws,
-            ShaderPipelineFit::General => return,
+            ShaderPipelineFit::General | ShaderPipelineFit::LastLook => return,
         };
         counter.set(counter.get() + 1);
     }
