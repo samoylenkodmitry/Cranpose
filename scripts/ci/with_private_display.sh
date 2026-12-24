@@ -50,7 +50,11 @@ number_file="$work_dir/display"
 # server" -- a line that says nothing is wrong and contains the word the
 # detector looks for. That alone failed robot_tab_walk_text_visual_contract
 # on a green run.
-Xvfb -screen 0 "$screen" -nolisten tcp -displayfd 3 \
+#
+# -noreset: a server starts over when its last client leaves, and refuses a
+# client that connects meanwhile. with_window_manager.sh asks with one `xprop`
+# after another until xfwm4 is there, so xfwm4 met such a restart at times.
+Xvfb -screen 0 "$screen" -noreset -nolisten tcp -displayfd 3 \
     3>"$number_file" >"$work_dir/xvfb.log" 2>&1 &
 server_pid=$!
 
