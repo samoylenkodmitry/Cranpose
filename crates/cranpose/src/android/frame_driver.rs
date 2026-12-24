@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -8,11 +8,18 @@ use std::{
 };
 
 use cranpose_app_shell::{AppShell, PlatformFrameDriver};
-use cranpose_render_wgpu::WgpuRenderer;
+use cranpose_render_wgpu::{PresentObserver, WgpuRenderer};
 
-use super::{display_timing::DisplayTimingObserver, event_loop::earliest_android_poll_timeout};
-use crate::frame_pacer::{
-    DisplayedFrame, EarlyTick, FramePacer, FrameStartMode, SLOT_TOLERANCE_NS, VsyncWake,
+use super::{
+    display_timing::DisplayTimingObserver,
+    event_loop::earliest_android_poll_timeout,
+    loss_drill::{FrameLoss, FrameLossObserver},
+};
+use crate::{
+    frame_pacer::{
+        DisplayedFrame, EarlyTick, FramePacer, FrameStartMode, SLOT_TOLERANCE_NS, VsyncWake,
+    },
+    gpu_loss::{LossDrill, LossSignal},
 };
 
 pub(super) struct AndroidFrameDriver {
@@ -25,6 +32,7 @@ pub(super) struct AndroidFrameDriver {
     vsync_available: Cell<bool>,
     displayed_tx: std::sync::mpsc::Sender<DisplayedFrame>,
     displayed_rx: std::sync::mpsc::Receiver<DisplayedFrame>,
+    frame_loss: OnceCell<Arc<FrameLoss>>,
 }
 
 impl AndroidFrameDriver {
@@ -40,17 +48,35 @@ impl AndroidFrameDriver {
             vsync_available: Cell::new(true),
             displayed_tx,
             displayed_rx,
+            frame_loss: OnceCell::new(),
         }
+    }
+
+    // The device loss drill the launch asks for. It loses the device within a
+    // frame of every present thread that starts after this call.
+    pub(super) fn loss_drill(&self, signal: &LossSignal) -> LossDrill {
+        LossDrill::from_launch_args(|| {
+            let lose = signal.handler(super::services::wake_native_loop);
+            let loss = Arc::clone(
+                self.frame_loss
+                    .get_or_init(|| Arc::new(FrameLoss::new(lose))),
+            );
+            Arc::new(move || loss.lose_in_a_frame())
+        })
     }
 
     /// Watches the presents `device` makes and reports when frames reached
     /// the screen, if the device can say.
-    pub(super) fn display_timing_observer(
+    pub(super) fn present_observer(
         &self,
         device: &Arc<wgpu::Device>,
-    ) -> Option<Box<dyn cranpose_render_wgpu::PresentObserver>> {
-        let observer = DisplayTimingObserver::new(Arc::clone(device), self.displayed_tx.clone())?;
-        Some(Box::new(observer))
+    ) -> Option<Box<dyn PresentObserver>> {
+        let observer = DisplayTimingObserver::new(Arc::clone(device), self.displayed_tx.clone())
+            .map(|observer| -> Box<dyn PresentObserver> { Box::new(observer) });
+        let Some(loss) = self.frame_loss.get().cloned() else {
+            return observer;
+        };
+        Some(Box::new(FrameLossObserver { loss, observer }))
     }
 
     /// Hands every frame the display has reported since the last call to

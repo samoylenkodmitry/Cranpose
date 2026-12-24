@@ -1,7 +1,7 @@
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
 
 use cranpose_shader_precompile::{PrecompileTarget, RuntimeShaderBundle};
-use cranpose_ui_graphics::RUNTIME_SHADER_PRELUDE_WGSL;
+use cranpose_ui_graphics::{PrecompiledWords, RUNTIME_SHADER_PRELUDE_WGSL};
 
 fn temp_out_dir(tag: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
@@ -47,6 +47,50 @@ fn precompiles_vulkan_spirv_bundle_with_static_facts() {
     assert!(generated.contains("spirv: Some("));
     assert!(generated.contains("position_independent: true"));
     drop(std::fs::remove_dir_all(&out));
+}
+
+// The files that a generated source includes, in its order.
+fn included_files(generated: &str) -> Vec<PathBuf> {
+    generated
+        .split("include_bytes!(\"")
+        .skip(1)
+        .map(|rest| PathBuf::from(rest.split('"').next().unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn an_app_carries_the_words_of_each_module_in_half_the_space() {
+    let out = temp_out_dir("packed");
+    let mut bundle = RuntimeShaderBundle::new("packed").with_target(PrecompileTarget::VulkanSpirV);
+    bundle.add_framework_runtime_shaders();
+    let report = bundle.build_into(&out).expect("SPIR-V build");
+    let generated = std::fs::read_to_string(&report.generated_rs).expect("read generated rs");
+    let compiled = bundle
+        .compile_in_memory_bundle(&out)
+        .expect("the same shaders in memory");
+    let carried: Vec<Vec<u8>> = included_files(&generated)
+        .iter()
+        .map(|file| std::fs::read(file).expect("a file of the bundle"))
+        .collect();
+    drop(std::fs::remove_dir_all(&out));
+
+    let modules: Vec<Vec<u32>> = compiled
+        .variants
+        .iter()
+        .filter_map(|(_, _, _, shader)| shader.spirv.as_ref())
+        .map(PrecompiledWords::to_words)
+        .collect();
+    let carried_bytes: usize = carried.iter().map(Vec::len).sum();
+    let words: usize = modules.iter().map(Vec::len).sum();
+    assert!(
+        carried_bytes < words * 2,
+        "{words} words take {carried_bytes} bytes"
+    );
+    let unpacked: Vec<Vec<u32>> = carried
+        .into_iter()
+        .map(|bytes| PrecompiledWords::Packed(Cow::Owned(bytes)).to_words())
+        .collect();
+    assert_eq!(unpacked, modules);
 }
 
 #[cfg(target_os = "macos")]
