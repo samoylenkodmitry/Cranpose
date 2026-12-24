@@ -237,15 +237,13 @@ fn name_dirty_nodes(updates: SceneUpdates<'_>, dirty: &mut DirtyNodes) -> GraphC
     dirty.clear(updates.len());
     let mut changes = GraphChanges::default();
     for &(id, update) in updates {
-        let held = dirty.entry(id);
-        let mut merged = update;
-        if let Some(kind) = *held {
-            merged = kind.merge(update);
-            if merged == NodeUpdate::Content && (changes_layer(kind) || changes_layer(update)) {
+        if let Some(Some(held)) = dirty.name(id, update).map(Option::as_mut) {
+            let merged = held.merge(update);
+            if merged == NodeUpdate::Content && (changes_layer(*held) || changes_layer(update)) {
                 changes = GraphChanges::Moves;
             }
+            *held = merged;
         }
-        *held = Some(merged);
     }
     changes
 }

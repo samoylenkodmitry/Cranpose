@@ -37,12 +37,12 @@ impl NodePlace {
 /// ```
 /// use cranpose_core::{NodeId, collections::ordered_nodes::OrderedNodes};
 ///
-/// let mut nodes = OrderedNodes::<u32>::default();
-/// *nodes.or_default(NodeId(9)) += 1;
-/// *nodes.or_default(NodeId(4)) += 5;
-/// *nodes.or_default(NodeId(9)) += 1;
+/// let mut nodes = OrderedNodes::default();
+/// assert_eq!(nodes.add(NodeId(9), 1), None);
+/// assert_eq!(nodes.add(NodeId(4), 5), None);
+/// assert_eq!(nodes.add(NodeId(9), 7), Some(&mut 1));
 /// assert_eq!(nodes.nodes().collect::<Vec<_>>(), [NodeId(9), NodeId(4)]);
-/// assert_eq!(nodes.value(NodeId(9)), Some(&mut 2));
+/// assert_eq!(nodes.value(NodeId(4)), Some(&mut 5));
 /// assert_eq!(nodes.value(NodeId(5)), None);
 /// ```
 #[derive(Clone)]
@@ -51,6 +51,8 @@ pub struct OrderedNodes<V> {
     // The place of a node lies at the slot its id picks, or at the first
     // free one behind it.
     table: Vec<Option<NodePlace>>,
+    // How many nodes the table takes before it is laid again.
+    room: usize,
     // How far the product of an id and `SPREAD` moves down to a slot.
     shift: u32,
 }
@@ -60,6 +62,7 @@ impl<V> Default for OrderedNodes<V> {
         Self {
             entries: Vec::new(),
             table: Vec::new(),
+            room: 0,
             shift: 0,
         }
     }
@@ -90,6 +93,7 @@ impl<V> OrderedNodes<V> {
     // An empty table with room for the places of `nodes` nodes.
     fn lay_table(&mut self, nodes: usize) {
         let slots = (nodes + nodes / 2).next_power_of_two().max(MIN_SLOTS);
+        self.room = slots / 4 * 3;
         self.shift = u32::BITS - slots.trailing_zeros();
         self.table.clear();
         self.table.resize(slots, None);
@@ -116,28 +120,23 @@ impl<V> OrderedNodes<V> {
         Some(&mut self.entries[place.index()].1)
     }
 
-    /// The value of `node`, which it names with the default one if it was
-    /// not named.
+    /// Names `node` with `value`, unless it was named before: it returns the
+    /// value held then, and drops `value`.
     #[inline]
-    pub fn or_default(&mut self, node: NodeId) -> &mut V
-    where
-        V: Default,
-    {
-        let index = match self.find(node) {
-            Ok(place) => place.index(),
+    pub fn add(&mut self, node: NodeId, value: V) -> Option<&mut V> {
+        match self.find(node) {
+            Ok(place) => Some(&mut self.entries[place.index()].1),
             Err(slot) => {
-                let index = self.entries.len();
-                let place = NodePlace::of(index);
-                self.entries.push((node, V::default()));
-                if self.entries.len() * 4 > self.table.len() * 3 {
+                let place = NodePlace::of(self.entries.len());
+                self.entries.push((node, value));
+                if self.entries.len() > self.room {
                     self.link_all();
                 } else {
                     self.table[slot] = Some(place);
                 }
-                index
+                None
             }
-        };
-        &mut self.entries[index].1
+        }
     }
 
     // Lays the table again for the nodes held.
@@ -187,6 +186,7 @@ impl<V> GrowthSlack for OrderedNodes<V> {
     fn trim_growth_slack(&mut self) {
         if self.is_empty() {
             self.table.clear();
+            self.room = 0;
         } else {
             self.link_all();
         }

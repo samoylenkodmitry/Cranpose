@@ -25,12 +25,20 @@ pub(crate) struct DirtyNodes {
     next: Option<NodePlace>,
 }
 
-#[derive(Default)]
 struct Dirt {
     // `None` once the node took its update.
     update: Option<NodeUpdate>,
     // The node after this one in its chain.
     next: Option<NodePlace>,
+}
+
+impl Dirt {
+    fn of(update: NodeUpdate) -> Self {
+        Self {
+            update: Some(update),
+            next: None,
+        }
+    }
 }
 
 // The chain of the nodes that hold no records beneath them.
@@ -56,14 +64,24 @@ impl DirtyNodes {
         Some(&mut self.nodes.value(node)?.update)
     }
 
-    // The update that `node` waits for, to set: names the node if none did.
+    // Names `node` with `update`. A node named before keeps the update that
+    // it returns.
     #[inline]
-    pub(super) fn entry(&mut self, node: NodeId) -> &mut Option<NodeUpdate> {
-        &mut self.nodes.or_default(node).update
+    pub(super) fn name(
+        &mut self,
+        node: NodeId,
+        update: NodeUpdate,
+    ) -> Option<&mut Option<NodeUpdate>> {
+        let dirt = self.nodes.add(node, Dirt::of(update))?;
+        Some(&mut dirt.update)
     }
 
+    // Lets `node` wait for `update`, whatever it waited for before.
+    #[inline(never)]
     pub(super) fn insert(&mut self, node: NodeId, update: NodeUpdate) {
-        *self.entry(node) = Some(update);
+        if let Some(held) = self.name(node, update) {
+            *held = Some(update);
+        }
     }
 
     pub(super) fn take(&mut self, node: NodeId) -> Option<NodeUpdate> {

@@ -11,7 +11,7 @@ pub(super) struct DirtyNodeSet {
 
 impl DirtyNodeSet {
     pub(super) fn schedule_repass(&mut self, node_id: NodeId) {
-        self.nodes.or_default(node_id);
+        self.nodes.add(node_id, ());
     }
 
     pub(super) fn has_pending_repass(&self) -> bool {

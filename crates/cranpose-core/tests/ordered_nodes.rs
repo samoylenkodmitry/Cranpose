@@ -19,11 +19,12 @@ fn assert_holds(nodes: &mut OrderedNodes<usize>, ids: &[NodeId]) {
 
 fn name(nodes: &mut OrderedNodes<usize>, ids: &[NodeId]) {
     for (value, &id) in ids.iter().enumerate() {
-        *nodes.or_default(id) = value;
+        assert_eq!(nodes.add(id, value), None);
+        let held = nodes.add(id, usize::MAX);
         assert_eq!(
-            *nodes.or_default(id),
-            value,
-            "a node named again keeps its value"
+            held,
+            Some(&mut { value }),
+            "named again, it keeps its value"
         );
     }
 }
