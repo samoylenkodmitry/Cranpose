@@ -36,11 +36,8 @@
 //! window without a missed refresh. A queue is filled by starting frames a
 //! vsync ahead, or two: the first of them starts right after the frame before
 //! it, with the time of the next vsync, so an animation goes on at its pace. A
-//! launch that missed enough refreshes runs unpaced. When an unpaced loop that
-//! keeps up kept at least two frames behind the shown one, it is paced with
-//! two frames queued. When it left the queue shallow, it is paced with one at
-//! once: the display itself misses a refresh now and then, which leaves one
-//! more frame queued behind every later one, and only a paced loop drains it.
+//! launch that missed enough refreshes runs unpaced until it keeps up, and is
+//! paced with two frames queued from then on.
 //!
 //! Two frames queued hold until no frame came late for a while: none that one
 //! frame queued would have shown a refresh later. One gets frames to the
@@ -644,9 +641,8 @@ impl FramePacer {
     }
 
     // The level frames run at now, trying the level below once the hold is
-    // over. An unpaced loop that kept up for a window comes down to two
-    // frames queued from a full queue, and to one from a shallow one. A
-    // launch that kept up begins the hold of two.
+    // over. A launch or an unpaced loop that kept up for a window begins the
+    // hold of two.
     //
     // One frame queued starts its frames on the vsync while they keep
     // [`SHALLOW_ROOM_NS`] that way, and early while they do not. Early frames
@@ -667,13 +663,7 @@ impl FramePacer {
                 .then_some(Level::Buffered),
             (Level::Unpaced, until) => (until.is_none_or(|until| now_ns >= until)
                 && self.kept_up(now_ns, vsync_period_ns))
-            .then(|| {
-                if self.queue_deeper_than(1, FULL_HISTORY) {
-                    Level::Buffered
-                } else {
-                    Level::Shallow
-                }
-            }),
+            .then_some(Level::Buffered),
         };
         let Some(below) = below else {
             return Some(stage.level);
