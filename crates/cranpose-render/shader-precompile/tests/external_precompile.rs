@@ -1,9 +1,12 @@
+use std::borrow::Cow;
+
 use cranpose_shader_precompile::{
     ExternalShaderOutput, ExternalStageOutput, ExternalStageTarget, PrecompileTarget,
     RuntimeShaderBundle, ShaderModuleBundle,
 };
 use cranpose_ui_graphics::{
-    PrecompiledStagePayload, canonical_shader_overrides_hash, runtime_shader_source_hash,
+    PrecompiledStagePayload, PrecompiledWords, canonical_shader_overrides_hash,
+    runtime_shader_source_hash,
 };
 
 const SAMPLE_WGSL: &str = r"
@@ -70,8 +73,10 @@ fn external_precompile_emits_binary_words_and_folded_wgsl() {
     assert_eq!(compiled.shaders.len(), 2);
     let bin = &compiled.shaders[0].2;
     assert_eq!(
-        bin.spirv.as_deref(),
-        Some(&[0x75, 0x00, 0x53, 0x41, 0x01, 0x00, 0x00, 0x00][..])
+        bin.spirv,
+        Some(PrecompiledWords::Plain(Cow::Borrowed(&[
+            0x75, 0x00, 0x53, 0x41, 0x01, 0x00, 0x00, 0x00
+        ])))
     );
     assert!(bin.wgsl.is_none());
     assert_ne!(bin.library_hash, 0);
