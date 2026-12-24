@@ -34,6 +34,7 @@ mod tableau;
 mod tile;
 mod trace;
 mod view;
+mod visit;
 mod wall;
 mod wind_slider;
 
