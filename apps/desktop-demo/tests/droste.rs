@@ -164,7 +164,8 @@ impl Droste {
         assert_eq!(
             (stats.isolated_layer_renders, stats.effect_applies),
             (1, 0),
-            "{what} draws one slab"
+            "{what} draws one slab: {:?}",
+            stats.top_isolated_layers
         );
         let window = u64::from(WINDOW.0) * u64::from(WINDOW.1);
         assert!(
@@ -221,7 +222,7 @@ fn changed_by_ring(before: &[u8], after: &[u8]) -> [usize; COUNTED] {
         .zip(after.as_chunks::<4>().0);
     let places = (0..WINDOW.1).flat_map(|y| (0..WINDOW.0).map(move |x| (x as f32, y as f32)));
     for ((x, y), (old, new)) in places.zip(pixels) {
-        if !old.iter().zip(new).any(|(a, b)| a.abs_diff(*b) > 10) {
+        if !old.iter().zip(new).any(|(a, b)| a.abs_diff(*b) > 2) {
             continue;
         }
         let distance = (x - CENTRE.0).hypot(y - CENTRE.1);
@@ -378,6 +379,20 @@ fn a_closed_wall_leaves_no_texture_behind() {
         eprintln!("skipping the Droste memory test: no headless GPU");
     }
     assert_eq!(after_the_wall, after_another_page);
+}
+
+#[test]
+fn each_visit_lays_the_tiles_in_another_order() {
+    let Some(mut tab) = Droste::open_on(DemoTab::Droste) else {
+        eprintln!("skipping the Droste visit test: no headless GPU");
+        return;
+    };
+    let first = tab.told();
+    tab.show(DemoTab::Counter);
+    tab.show(DemoTab::Droste);
+    let second = tab.told();
+    assert_eq!(first.len(), second.len(), "a visit lost a part of the wall");
+    assert_ne!(first, second, "two visits showed the same wall");
 }
 
 // The light comes back after five copies, and only the numbers on the brass

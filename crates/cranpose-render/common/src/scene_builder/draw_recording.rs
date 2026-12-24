@@ -1,10 +1,9 @@
-use std::{borrow::Cow, hash::Hasher, ops::Range, rc::Rc};
+use std::{hash::Hasher, ops::Range, rc::Rc};
 
 use cranpose_core::{NodeId, RecordId};
 use cranpose_ui::{BackgroundDraw, Color, DrawCommand, Point, Rect, Size};
 use cranpose_ui_graphics::{
-    CommandRecording, CompositingStrategy, CornerRadii, DrawGroup, DrawPlacement, FxHasher,
-    GraphicsLayer, RecordLane,
+    CommandRecording, CornerRadii, DrawGroup, DrawPlacement, FxHasher, GraphicsLayer, RecordLane,
 };
 
 use super::{
@@ -77,18 +76,9 @@ fn behind_recording(store: &SceneStore, item: Item) -> Option<Rc<CommandRecordin
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct DrawTarget<'a> {
+pub(super) struct DrawTarget {
     pub(super) size: Size,
     pub(super) motion_context_animated: bool,
-    pub(super) paint: Option<GroupPaint<'a>>,
-}
-
-// Where the layers of a node's draw groups take their paint from: a graphics
-// layer the builder holds, or the one a record holds in the store.
-#[derive(Clone, Copy)]
-pub(super) enum GroupPaint<'a> {
-    Layer(&'a GraphicsLayer),
-    Record(RecordId),
 }
 
 // The items a record drew of its own before an update writes its node's
@@ -160,31 +150,20 @@ pub(super) struct GroupedDraws<'a> {
     phase: PrimitivePhase,
     recording: &'a Rc<CommandRecording>,
     motion_context_animated: bool,
-    paint: Option<GraphicsLayer>,
 }
 
 impl<'a> GroupedDraws<'a> {
     fn new(
-        store: &SceneStore,
         id: DrawCommandId,
         phase: PrimitivePhase,
         recording: &'a Rc<CommandRecording>,
-        draws: DrawTarget<'_>,
+        draws: DrawTarget,
     ) -> Self {
-        let layer = match draws.paint {
-            Some(GroupPaint::Layer(layer)) => Some(layer),
-            Some(GroupPaint::Record(record)) => store.graphics_layer(record),
-            None => None,
-        };
         Self {
             id,
             phase,
             recording,
             motion_context_animated: draws.motion_context_animated,
-            paint: layer
-                .map(crate::layer_composition::local_content_layer_for)
-                .filter(|paint| paint.alpha != 1.0 || paint.color_filter.is_some())
-                .map(Cow::into_owned),
         }
     }
 
@@ -379,24 +358,9 @@ impl<'a> GroupedDraws<'a> {
         }
     }
 
-    fn group_layer(&self, group: &DrawGroup) -> Option<GraphicsLayer> {
-        if self.paint.is_none() && !group.scales_or_turns() {
-            return None;
-        }
-        let mut layer = group.layer();
-        if let Some(paint) = &self.paint {
-            layer.alpha = paint.alpha;
-            layer.color_filter.clone_from(&paint.color_filter);
-            if !group.isolated {
-                layer.compositing_strategy = CompositingStrategy::ModulateAlpha;
-            }
-        }
-        Some(layer)
-    }
-
     // Writes the head of `group` into `record`.
     fn assign_head(&self, store: &mut SceneStore, record: RecordId, group: &DrawGroup) {
-        let layer = self.group_layer(group);
+        let layer = group.scales_or_turns().then(|| group.layer());
         assign_layer(store, record, &self.head(group, layer.as_ref()));
     }
 
@@ -431,8 +395,6 @@ impl<'a> GroupedDraws<'a> {
             has_origin_sinks: false,
             isolation: IsolationReasons {
                 explicit_offscreen: group.isolated,
-                group_opacity: group.isolated
-                    && self.paint.as_ref().is_some_and(|paint| paint.alpha < 1.0),
                 ..IsolationReasons::default()
             },
             cache_policy: CachePolicy::None,
@@ -460,7 +422,7 @@ pub(super) fn layer_node_capacity(
 pub(super) struct NodeDraws<'a> {
     pub(super) parent: RecordId,
     pub(super) commands: NodeCommands<'a>,
-    pub(super) target: DrawTarget<'a>,
+    pub(super) target: DrawTarget,
 }
 
 #[derive(Clone, Copy)]
@@ -814,7 +776,7 @@ fn grouped_item(
     let kept = own
         .take(store, |store, item| is_wrapper_of(store, item, id))
         .and_then(|(_, item)| item.as_child());
-    GroupedDraws::new(store, id, phase, recording, draws).wrapper(
+    GroupedDraws::new(id, phase, recording, draws).wrapper(
         store,
         node.parent,
         segments,
@@ -838,7 +800,6 @@ pub(crate) fn draw_command_items(
     let draws = DrawTarget {
         size,
         motion_context_animated: false,
-        paint: None,
     };
     let commands = NodeCommands {
         node_id,

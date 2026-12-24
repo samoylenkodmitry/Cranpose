@@ -5,6 +5,8 @@
 mod filtered_word;
 #[path = "support/kept_frames.rs"]
 mod kept_frames;
+#[path = "../../common/tests/support/painted_subtree.rs"]
+mod painted_subtree;
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
@@ -81,4 +83,14 @@ fn a_kept_frame_takes_each_new_layer_color_filter_of_a_text() {
         ),
         |step| filter.set(filters[step as usize].clone()),
     );
+}
+
+#[test]
+fn a_layers_paint_falls_on_all_it_draws() {
+    painted_subtree::a_layers_paint_falls_on_all_it_draws::<PixelsFrames>();
+}
+
+#[test]
+fn the_filter_of_a_child_layer_comes_before_its_parents() {
+    painted_subtree::the_filter_of_a_child_comes_first::<PixelsFrames>();
 }

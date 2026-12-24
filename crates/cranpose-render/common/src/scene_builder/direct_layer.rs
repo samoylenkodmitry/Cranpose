@@ -6,7 +6,7 @@ use cranpose_ui::DrawCommand;
 use cranpose_ui::Point;
 
 use super::{
-    DrawTarget, GroupPaint, Level, LowerContext, OwnDraws, SnapshotNodeData,
+    DrawTarget, Level, LowerContext, OwnDraws, SnapshotNodeData,
     draw_recording::add_background_with_coverage,
     layer_node_capacity, lend_placed_node_data,
     node_layer::{
@@ -312,7 +312,6 @@ pub(super) fn begin_direct_layer(
                 let draws = DrawTarget {
                     size,
                     motion_context_animated: head.motion_context_animated,
-                    paint: head.graphics_layer.map(GroupPaint::Layer),
                 };
                 let content = NodeContent::of(target, node_id, slices, draws);
                 scratch.list.reserve(layer_node_capacity(
@@ -368,7 +367,6 @@ fn finish_direct_layer(
                     let draws = DrawTarget {
                         size: layout_state.size(),
                         motion_context_animated: head.motion_context_animated,
-                        paint: head.graphics_layer.map(GroupPaint::Layer),
                     };
                     let content = NodeContent::of(target, node_id, &slices, draws);
                     content.write_over(store, (list, &mut OwnDraws::none()), finish.first_draw);
