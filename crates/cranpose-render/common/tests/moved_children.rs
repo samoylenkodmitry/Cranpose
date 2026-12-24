@@ -156,7 +156,7 @@ fn children_that_move_and_leave_in_one_frame_draw_in_the_order_of_a_fresh_scene(
 
 #[test]
 fn the_picture_does_not_follow_the_order_of_the_updates() {
-    draw_as_a_fresh_scene(|updates| updates.reverse());
+    draw_as_a_fresh_scene(<[_]>::reverse);
 }
 
 // Draws every frame with its updates in the order that `arrange` gives them.
