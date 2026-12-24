@@ -780,6 +780,9 @@ impl LayoutRuntimeState {
                 child.place_at(parent, child_id, position, placement.z_index, context);
                 record.mark_in_parent_placed();
             } else {
+                // The measure of a subcomposed child that its cache answers
+                // leaves the child placed.
+                child.unplace(context);
                 record.mark_in_parent_origin();
             }
         }
