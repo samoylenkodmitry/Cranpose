@@ -99,18 +99,7 @@ public class CranposeActivity extends NativeActivity {
     private static native void nativeOnBackGesture(int kind, float progress, int edge);
     private static native void nativeOnIncomingContent(String name, String mimeType, String uri);
     private static native void nativeOnTrimMemory(int level);
-    private static native void nativeOnCameraFrame(byte[] nv12, int width, int height,
-            int rotationDegrees, long sequence);
-    private static native void nativeOnCameraFrameDropped();
-    private static native void nativeOnCameraState(int kind, String detail);
-    private static native void nativeOnCameraStill(byte[] jpeg, String error);
-    private static native void nativeOnCameraLenses(String list, String active);
     private static native void nativeOnPermissionsResult(String results);
-    /**
-     * An activity result this activity did not ask for itself: a service's,
-     * such as the confirm-credential screen of the device unlock.
-     */
-    private static native void nativeOnActivityResult(int requestCode, int resultCode);
 
     /** Callback registered by an optional declared service that needs the result Intent. */
     public interface ServiceActivityResultHandler {
@@ -129,49 +118,6 @@ public class CranposeActivity extends NativeActivity {
             SERVICE_ACTIVITY_RESULTS.put(requestCode, handler);
         }
     }
-
-    /** One preview frame, in the format the sensor produced. */
-    static void onCameraFrame(
-            byte[] nv12, int width, int height, int rotationDegrees, long sequence) {
-        nativeOnCameraFrame(nv12, width, height, rotationDegrees, sequence);
-    }
-
-    /** A frame the device produced while the previous one was still in flight. */
-    static void onCameraFrameDropped() {
-        nativeOnCameraFrameDropped();
-    }
-
-    /** The session is producing frames from {@code device}. */
-    static void onCameraRunning(String device) {
-        nativeOnCameraState(CAMERA_RUNNING, device);
-    }
-
-    /** The session could not open, or ended on its own. */
-    static void onCameraFailed(String detail) {
-        nativeOnCameraState(CAMERA_FAILED, detail == null ? "" : detail);
-    }
-
-    /** The session stopped and the device was released. */
-    static void onCameraStopped() {
-        nativeOnCameraState(CAMERA_STOPPED, "");
-    }
-
-    /** A still, or the reason there is none. */
-    static void onCameraStill(byte[] jpeg, String error) {
-        nativeOnCameraStill(jpeg, error == null ? "" : error);
-    }
-
-    /**
-     * The devices the application may pick between, one {@code id|facing|name}
-     * per line, and the id of the one in use.
-     */
-    static void onCameraLenses(String list, String active) {
-        nativeOnCameraLenses(list == null ? "" : list, active == null ? "" : active);
-    }
-
-    private static final int CAMERA_RUNNING = 1;
-    private static final int CAMERA_STOPPED = 2;
-    private static final int CAMERA_FAILED = 3;
 
     private static native void nativeOnMediaAudioFocus(int focus);
     private static native void nativeOnMediaCommand(int command, long positionMs);
@@ -408,7 +354,7 @@ public class CranposeActivity extends NativeActivity {
         }
     }
 
-    /** Asks for a still; it arrives through {@link #onCameraStill}. */
+    /** Asks for a still; it arrives through {@link CranposeCamera#onCameraStill}. */
     public void cranposeCameraRequestStill() {
         runOnUiThread(() -> cranposeCamera().takeStill());
     }
@@ -2265,8 +2211,6 @@ public class CranposeActivity extends NativeActivity {
             return;
         }
         if ((requestCode & 0xFFFF0000) != REQUEST_BASE) {
-            // Rust routes it to the service that asked, if one did.
-            nativeOnActivityResult(requestCode, resultCode);
             return;
         }
         final long token = pendingToken;
@@ -2936,7 +2880,7 @@ public class CranposeActivity extends NativeActivity {
                 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             resumeCranposeCamera();
         } else {
-            onCameraFailed("Camera permission is denied. Allow Camera in this app's Android settings.");
+            CranposeCamera.onCameraFailed("Camera permission is denied. Allow Camera in this app's Android settings.");
         }
     }
 

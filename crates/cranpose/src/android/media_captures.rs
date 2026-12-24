@@ -14,6 +14,7 @@ use jni::{
 };
 
 use super::jni::{CachedClass, call_cranpose_activity_method, call_cranpose_class};
+use crate::capabilities::Backend;
 
 static MEDIA_CAPTURES_CLASS: CachedClass =
     CachedClass::new("dev/cranpose/android/CranposeMediaCaptures");
@@ -25,9 +26,12 @@ pub(crate) const MEDIA_CAPTURES_PERMISSIONS: [&str; 3] = [
     "android.permission.READ_EXTERNAL_STORAGE",
 ];
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    set_platform_media_captures(Arc::new(AndroidMediaCaptures { app }));
-}
+#[doc(hidden)]
+pub const MEDIA_CAPTURES: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_media_captures(Arc::new(AndroidMediaCaptures { app }));
+    }
+});
 
 struct AndroidMediaCaptures {
     app: android_activity::AndroidApp,

@@ -1,5 +1,3 @@
-#![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
-
 //! The microphone standby on Android, through `CranposeMicrophoneStandby`,
 //! which an application carries only when it declares the
 //! `microphone-standby` service in its Gradle build. The Stop action of its
@@ -15,16 +13,22 @@ use jni::{
     objects::{JClass, JValue},
 };
 
-use super::jni::{AndroidContext, CachedClass};
+use super::jni::{AndroidContext, CachedClass, natives};
+use crate::capabilities::Backend;
 
-static STANDBY_CLASS: CachedClass =
-    CachedClass::new("dev/cranpose/android/CranposeMicrophoneStandby");
+static STANDBY_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeMicrophoneStandby",
+    natives! {
+        fn native_on_standby_stop();
+    },
+);
 
-pub(crate) fn register(context: &'static AndroidContext) {
-    if context.call_class(&STANDBY_CLASS, |_, _, _| Ok(())).is_ok() {
+#[doc(hidden)]
+pub const MICROPHONE_STANDBY: Backend = Backend::new(|host| {
+    if let Some(context) = host.process() {
         set_platform_microphone_standby(Some(Arc::new(AndroidMicrophoneStandby { context })));
     }
-}
+});
 
 struct AndroidMicrophoneStandby {
     context: &'static AndroidContext,
@@ -77,11 +81,6 @@ impl MicrophoneStandby for AndroidMicrophoneStandby {
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeMicrophoneStandby_nativeOnStandbyStop(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-) {
+fn native_on_standby_stop(_env: EnvUnowned<'_>, _class: JClass<'_>) {
     microphone_standby_stopped();
 }

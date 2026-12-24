@@ -27,7 +27,8 @@ square PNG of 1024 pixels, relative to the
 manifest, which the watch shows in a circle. The reasons the app gives in its
 build script with
 `cranpose_capabilities::declare`, such as the microphone's, go into the watch
-app's `Info.plist`.
+app's `Info.plist`. Such an app calls `cranpose::app_capabilities!()` at the root
+of its crate. The host starts the declared services from its `CAPABILITIES`.
 
 Run `build.py` from the resolved `cranpose` crate directory. Cargo metadata identifies this directory for a published dependency. Metadata supplies `--entry`, `--bundle-id` and `--name`, so a simulator build can use:
 

@@ -17,7 +17,37 @@ use jni::{
 };
 
 use super::jni::AndroidContext;
-use crate::AppSettings;
+use crate::{AppSettings, capabilities::ServiceHost};
+
+// When the platform code of a declared service starts, and with what.
+#[derive(Clone, Copy)]
+pub(crate) enum Moment<'a> {
+    // The process started, with an activity or without one.
+    Process(&'static AndroidContext),
+    // The system started a service of the application, such as the listener
+    // for a paired watch. It comes after `Process`, and once in a process.
+    SystemService(&'static AndroidContext),
+    // An activity started.
+    Activity(&'a android_activity::AndroidApp),
+}
+
+impl ServiceHost<'_> {
+    // The activity, for a service that needs one.
+    pub(crate) fn activity(&self) -> Option<android_activity::AndroidApp> {
+        match self.0 {
+            Moment::Activity(app) => Some(app.clone()),
+            Moment::Process(_) | Moment::SystemService(_) => None,
+        }
+    }
+
+    // The application context, for a service that works without a window.
+    pub(crate) fn process(&self) -> Option<&'static AndroidContext> {
+        match self.0 {
+            Moment::Process(context) => Some(context),
+            Moment::SystemService(_) | Moment::Activity(_) => None,
+        }
+    }
+}
 
 static CONTEXT: OnceLock<AndroidContext> = OnceLock::new();
 
@@ -34,7 +64,12 @@ fn start(settings: &AppSettings, context: impl FnOnce() -> Result<AndroidContext
         );
         install_panic_log();
         match context() {
-            Ok(context) => register(CONTEXT.get_or_init(|| context)),
+            Ok(context) => {
+                let context = CONTEXT.get_or_init(|| context);
+                super::host::install_process(context);
+                super::decoder_capabilities::register(context);
+                settings.capabilities.start(Moment::Process(context));
+            }
             Err(error) => log::error!("the process started without its services: {error}"),
         }
     });
@@ -69,18 +104,12 @@ fn install_panic_log() {
     ));
 }
 
-fn register(context: &'static AndroidContext) {
-    super::host::install_process(context);
-    // Present only when the application declares the `wearable` service in
-    // its Gradle build; without it the link reports itself unavailable.
-    super::wearable::register(context);
-    // Present only when the application declares `microphone-standby`.
-    super::microphone_standby::register(context);
-    // The decoder limits are read when an app asks for them.
-    super::decoder_capabilities::register(context);
-}
-
 // The application context the process started with.
+//
+// Never inlined, so no function of a service names `CONTEXT` beside a static of
+// that service. LLVM joins statics that one function names into one, and the
+// linker then keeps the service in every app that was built without LTO.
+#[inline(never)]
 pub(crate) fn context() -> Option<&'static AndroidContext> {
     CONTEXT.get()
 }
@@ -88,6 +117,13 @@ pub(crate) fn context() -> Option<&'static AndroidContext> {
 /// Starts the process for the activity `app` runs, if no service started it.
 pub(crate) fn start_for_activity(app: &android_activity::AndroidApp, settings: &AppSettings) {
     start(settings, || AndroidContext::of_activity(app));
+}
+
+// Whether an activity ran when the system started a service.
+#[derive(Clone, Copy)]
+pub(crate) enum ServiceStart {
+    Alone,
+    BesideActivity,
 }
 
 // Starts the process for a service, from `CranposeProcess.nativeStart`, and
@@ -119,10 +155,18 @@ pub(crate) fn start_for_service(
     if let Outcome::Err(_) | Outcome::Panic(_) = started.into_outcome() {
         log::error!("the process start for a service failed");
     }
-    if share {
-        super::input_method::serve_platform_haptics(&settings);
+    let Some(context) = CONTEXT.get() else {
+        return;
+    };
+    settings.capabilities.start(Moment::SystemService(context));
+    if let Some(keyboard) = settings.input_method {
+        let start = if share {
+            ServiceStart::Alone
+        } else {
+            ServiceStart::BesideActivity
+        };
+        (keyboard.serve)(context, settings, start);
     }
-    super::input_method::install(settings);
 }
 
 fn share_with_ndk(context: &AndroidContext) -> Result<(), String> {

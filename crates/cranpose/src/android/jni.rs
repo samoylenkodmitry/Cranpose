@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use jni::{
-    Env, EnvUnowned, JavaVM, Outcome,
+    Env, EnvUnowned, JavaVM, NativeMethod, Outcome,
     ids::{JMethodID, JStaticMethodID},
     jni_sig, jni_str,
     objects::{Global, JClass, JObject, JString, JValue},
@@ -62,23 +62,48 @@ static CLASS_LOADER: OnceLock<CachedClassLoader> = OnceLock::new();
 const LOAD_CLASS_SIGNATURE: MethodSignature<'static, 'static> =
     jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;");
 
+// The `static native` methods of one Java class, each with the Rust function
+// of its name. `native_method!` compares the types of the function with the
+// signature that it writes for Java.
+macro_rules! natives {
+    ($(fn $name:ident($($argument:tt)*) $(-> $answer:ident)?;)+) => {
+        || const {
+            &[$(::jni::native_method! {
+                static raw fn $name($($argument)*) $(-> $answer)?
+            }),+]
+        }
+    };
+}
+pub(crate) use natives;
+
 // One Java class of the framework, loaded at its first use. The global
 // reference keeps the class loaded, so a `JStaticMethodID` of it stays valid.
 pub(crate) struct CachedClass {
     name: &'static str,
+    natives: fn() -> &'static [NativeMethod<'static>],
     global: OnceLock<Global<JClass<'static>>>,
 }
 
 impl CachedClass {
     pub(crate) const fn new(name: &'static str) -> Self {
+        Self::with_natives(name, || &[])
+    }
+
+    // A class whose Java code calls `natives` of this library. Its first use
+    // registers them, so an app links them with the service that they serve.
+    pub(crate) const fn with_natives(
+        name: &'static str,
+        natives: fn() -> &'static [NativeMethod<'static>],
+    ) -> Self {
         Self {
             name,
+            natives,
             global: OnceLock::new(),
         }
     }
 
-    /// The class, through the class loader of `owner`: `FindClass` on a
-    /// thread that Java did not start sees the classes of the system alone.
+    // The class, through the class loader of `owner`: `FindClass` on a
+    // thread that Java did not start sees the classes of the system alone.
     pub(crate) fn resolve(
         &self,
         env: &mut Env<'_>,
@@ -88,13 +113,15 @@ impl CachedClass {
             return Ok(class.as_ref());
         }
         let local = load_java_class(env, owner, self.name)?;
+        register_natives(env, &local, (self.natives)())
+            .map_err(|error| jni_failure(env, "RegisterNatives", error))?;
         let global = env
             .new_global_ref(local)
             .map_err(|error| jni_failure(env, "NewGlobalRef", error))?;
         Ok(self.global.get_or_init(|| global).as_ref())
     }
 
-    /// Runs `run` with the class, clearing any Java exception it leaves.
+    // Runs `run` with the class, clearing any Java exception it leaves.
     fn run<'local, T>(
         &'static self,
         env: &mut Env<'local>,
@@ -108,6 +135,19 @@ impl CachedClass {
         let class = self.resolve(env, owner)?;
         run(env, owner, class).map_err(|error| map_jni_error(env, error))
     }
+}
+
+fn register_natives(
+    env: &mut Env<'_>,
+    class: &JClass<'_>,
+    natives: &[NativeMethod<'static>],
+) -> jni::errors::Result<()> {
+    if natives.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: `natives!` alone writes these lists. `native_method!` in it
+    // checks the types of each function and that a static method calls it.
+    unsafe { env.register_native_methods(class, natives) }
 }
 
 // Process-wide cache for one static JNI method bound to a pinned `CachedClass`.
@@ -231,6 +271,14 @@ impl AndroidContext {
                 Ok(run(env, self.0.as_obj()))
             })
             .map_err(|error| format!("failed to access Android JNI environment: {error}"))?
+    }
+
+    // Loads a class that the system starts by itself, so its native methods
+    // are there before its first call.
+    pub(crate) fn prepare(&self, class: &'static CachedClass) {
+        if let Err(error) = self.call_class(class, |_, _, _| Ok(())) {
+            log::error!("{} has no native methods: {error}", class.name);
+        }
     }
 
     /// Runs `run` with the context and a Cranpose Java class, clearing any

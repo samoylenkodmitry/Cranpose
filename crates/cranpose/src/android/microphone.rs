@@ -8,15 +8,19 @@ use cranpose_services::{MicrophoneAccess, MicrophonePermission, set_platform_mic
 use jni::{jni_sig, jni_str, objects::JValue};
 
 use super::jni::{CachedClass, call_cranpose_activity_method, call_cranpose_class};
+use crate::capabilities::Backend;
 
 static MICROPHONE_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeMicrophone");
 
 /// The permission recording needs.
 pub(crate) const MICROPHONE_PERMISSION: &str = "android.permission.RECORD_AUDIO";
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    set_platform_microphone_access(Some(Arc::new(AndroidMicrophone { app })));
-}
+#[doc(hidden)]
+pub const MICROPHONE: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_microphone_access(Some(Arc::new(AndroidMicrophone { app })));
+    }
+});
 
 struct AndroidMicrophone {
     app: android_activity::AndroidApp,

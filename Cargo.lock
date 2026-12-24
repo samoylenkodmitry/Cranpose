@@ -2288,6 +2288,7 @@ dependencies = [
  "cranpose-animation",
  "cranpose-app-shell",
  "cranpose-audio",
+ "cranpose-capabilities",
  "cranpose-core",
  "cranpose-foundation",
  "cranpose-macros",

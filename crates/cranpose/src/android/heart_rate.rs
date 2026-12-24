@@ -1,5 +1,3 @@
-#![expect(unsafe_code, reason = "JNI and NDK calls into the Android system")]
-
 //! The heart-rate sensor on Android, through `CranposeHeartRate`, which an
 //! application carries only when its build script declares
 //! `Use::heart_rate`. The permission answer comes back through
@@ -17,9 +15,15 @@ use jni::{
     sys::{jfloat, jint},
 };
 
-use super::jni::{CachedClass, call_cranpose_activity_method, call_cranpose_class};
+use super::jni::{CachedClass, call_cranpose_activity_method, call_cranpose_class, natives};
+use crate::capabilities::Backend;
 
-static HEART_RATE_CLASS: CachedClass = CachedClass::new("dev/cranpose/android/CranposeHeartRate");
+static HEART_RATE_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeHeartRate",
+    natives! {
+        fn native_on_heart_rate(bpm: jfloat, status: jint);
+    },
+);
 
 /// The permissions the sensor is read under, the newer one first.
 pub(crate) const HEART_RATE_PERMISSIONS: [&str; 2] = [
@@ -27,9 +31,12 @@ pub(crate) const HEART_RATE_PERMISSIONS: [&str; 2] = [
     "android.permission.BODY_SENSORS",
 ];
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    set_platform_heart_rate(Arc::new(AndroidHeartRate { app }));
-}
+#[doc(hidden)]
+pub const HEART_RATE: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_heart_rate(Arc::new(AndroidHeartRate { app }));
+    }
+});
 
 struct AndroidHeartRate {
     app: android_activity::AndroidApp,
@@ -87,14 +94,7 @@ impl HeartRateMonitor for AndroidHeartRate {
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeHeartRate_nativeOnHeartRate(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    bpm: jfloat,
-    status: jint,
-) {
+fn native_on_heart_rate(_env: EnvUnowned<'_>, _class: JClass<'_>, bpm: jfloat, status: jint) {
     publish_heart_rate(reading(bpm, status));
 }
 

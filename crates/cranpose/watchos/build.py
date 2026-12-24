@@ -31,7 +31,17 @@ def write(path, content):
         path.write_text(content)
 
 
-def rust_bridge(entry, application_id):
+def declares_services(manifest):
+    """Whether the build script of the application declares its services."""
+    return any(name == 'cranpose-capabilities'
+               or isinstance(dependency, dict) and dependency.get('package') == 'cranpose-capabilities'
+               for name, dependency in manifest.get('build-dependencies', {}).items())
+
+
+def rust_bridge(entry, application_id, declares):
+    # An application without the macro stops the compiler at this line, which names it.
+    services = ('cranpose::watchos::start_services(&application::CAPABILITIES); '
+                '// from `cranpose::app_capabilities!()` at the root of the application') if declares else ''
     return '''pub struct Application(cranpose::watchos::Application);
 
 impl Application {
@@ -104,6 +114,7 @@ unsafe extern "C" {
 
 pub fn create_application(width: u32, height: u32, density: f32) -> Result<Box<Application>, Box<dyn std::error::Error>> {
     cranpose::host::set_application_id(''' + json.dumps(application_id) + ''')?;
+    ''' + services + '''
     let mut application = cranpose::watchos::Application::new(width, height, density, application::''' + entry + ''')?;
     // SAFETY: CPWakeHost takes no arguments and only posts to the main queue.
     application.set_frame_waker(|| unsafe { CPWakeHost() });
@@ -174,7 +185,8 @@ def main():
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     app_manifest = args.manifest.resolve()
-    app = tomllib.loads(app_manifest.read_text())['package']
+    app_toml = tomllib.loads(app_manifest.read_text())
+    app = app_toml['package']
     metadata = app.get('metadata', {}).get('cranpose', {}).get('watchos', {})
     for field in ('entry', 'bundle_id', 'name', 'companion', 'icon', 'features'):
         if getattr(args, field) is None:
@@ -261,7 +273,7 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 ''' + patches
-    write(runner / 'src/lib.rs', rust_bridge(args.entry, args.bundle_id))
+    write(runner / 'src/lib.rs', rust_bridge(args.entry, args.bundle_id, declares_services(app_toml)))
     app_lock = next((parent / 'Cargo.lock' for parent in app_manifest.parents
                      if (parent / 'Cargo.lock').is_file()), None)
     prepare_manifest(parser, runner, manifest, app_lock)
