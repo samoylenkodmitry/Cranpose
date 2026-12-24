@@ -633,8 +633,11 @@ fn assert_discs(discs: Vec<Round>) {
             let covers = |&(centre_x, centre_y, radius): &Round| {
                 let (across, down) = (across - f64::from(centre_x), down - f64::from(centre_y));
                 let radius = f64::from(radius);
-                // The straight edges take a pixel whole or leave it.
-                if across.abs() > radius || down.abs() > radius {
+                // The straight edges take a pixel whole or leave it. Of two
+                // edges across from each other, the first takes a pixel whose
+                // centre lies on it.
+                let held = |past: f64| (-radius..radius).contains(&past);
+                if !held(across) || !held(down) {
                     return 0.0;
                 }
                 let within = (radius + 0.5 - across.hypot(down)).clamp(0.0, 1.0);

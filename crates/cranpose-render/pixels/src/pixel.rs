@@ -281,6 +281,19 @@ fn blend_paint_565<P: Rgb565 + GlyphPixel>(pixel: &mut P, paint: &Paint565, cove
 // Two 16-bit pixels a 32-bit store: the first pixel alone when it starts
 // between words, and the last when one is left over.
 fn fill_565(pixels: &mut [u16], value: u16) {
+    // Finding the words costs more than they save in so few pixels.
+    if pixels.len() < 16 {
+        let (quads, rest) = pixels.as_chunks_mut::<4>();
+        for quad in quads {
+            *quad = [value; 4];
+        }
+        return rest.fill(value);
+    }
+    fill_long_565(pixels, value);
+}
+
+#[inline(never)]
+fn fill_long_565(pixels: &mut [u16], value: u16) {
     let (head, words, tail) = bytemuck::pod_align_to_mut::<u16, u32>(pixels);
     head.fill(value);
     fill_words(words, u32::from(value) * 0x0001_0001);

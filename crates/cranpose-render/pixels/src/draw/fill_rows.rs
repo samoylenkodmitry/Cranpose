@@ -5,7 +5,7 @@ use std::{cell::Cell, ops::Range};
 
 use cranpose_ui_graphics::{CornerRadii, Rect, whole};
 
-use super::{ClipBounds, Pixel, Target};
+use super::ClipBounds;
 
 // The steps of a pixel on which the edges and the radii of a fill lie. A kept
 // frame and a full redraw place one shape a float's rounding apart. The
@@ -82,11 +82,19 @@ impl Round {
         } else {
             (place + self.radius * self.radius).sqrt() - self.radius
         };
-        // The pixel is not whole and not clear, so this lies between 0 and 1.
-        let within = 0.5 - past;
-        let share = within * within * (3.0 - 2.0 * within);
-        whole::to_i32(share * 255.0 + 0.5) as u8
+        // The smooth step from half a pixel before the arc to half a pixel
+        // past it. The pixel is not whole and not clear, so this rounds to a
+        // byte.
+        nearest(127.5 + past * (510.0 * past * past - 382.5)) as u8
     }
+}
+
+// The whole number next to `value`, which lies between -1 and 2^22: the low
+// bits of a float whose steps are whole. Two instructions, and a cast that
+// saturates takes six.
+fn nearest(value: f32) -> u32 {
+    const WHOLE_STEPS: f32 = 12_582_912.0;
+    (value + WHOLE_STEPS).to_bits() & 0x003F_FFFF
 }
 
 // A corner of a rounded rect in the mirror that turns its arc to the upper
@@ -157,14 +165,22 @@ impl Edge {
         }
     }
 
+    // The arc in `row`. It cuts nothing from a row past the corner.
     #[inline]
-    fn arc(&self, row: i32) -> Option<Arc<'_>> {
+    fn arc(&self, row: i32) -> Arc<'_> {
         let corner = &self.corner;
+        let round = &corner.round;
         if row >= corner.rows {
-            return None;
+            return Arc {
+                round,
+                place: 0.0,
+                whole: self.seen.0,
+                across: 0.0,
+            };
         }
         let place = corner.row_place(row);
-        let holds = |across: f32| across * across + place <= corner.round.whole;
+        let reach = round.whole - place;
+        let holds = |across: f32| across * across <= reach;
         let (mut whole, mut across) = self.last.get();
         let end = corner.columns.min(self.seen.1);
         while whole < end && !holds(across) {
@@ -176,12 +192,12 @@ impl Edge {
             across += 1.0;
         }
         self.last.set((whole, across));
-        Some(Arc {
-            round: &corner.round,
+        Arc {
+            round,
             place,
             whole,
             across,
-        })
+        }
     }
 }
 
@@ -245,54 +261,51 @@ struct Arc<'a> {
     across: f32,
 }
 
-// A row of a fill within the bounds of its drawing.
+// A row of a fill that a corner reaches, within the bounds of its drawing.
 pub(super) struct FillRow<'a> {
+    // The first column of the drawing.
+    first: i32,
     // The run that the fill covers whole.
     pub(super) start: i32,
     pub(super) end: i32,
-    bounds: (i32, i32),
-    // The left arc, and the right one in its mirror.
-    arcs: [Option<Arc<'a>>; 2],
+    // The arc on the left, and the one on the right in its mirror.
+    arcs: [Arc<'a>; 2],
 }
 
 impl FillRow<'_> {
-    // Calls `paint` with the place of each pixel that a corner cuts, with the
-    // pixel and with the share of it that the fill covers.
+    // The run that the fill covers whole, of `pixels`, the row's pixels in the
+    // bounds of the drawing.
     #[inline]
-    pub(super) fn paint_cuts<P: Pixel>(
-        &self,
-        target: &mut Target<'_, P>,
-        py: i32,
-        mut paint: impl FnMut(i32, &mut P, u8),
-    ) {
-        let (min_x, max_x) = self.bounds;
-        let pixels = target.row(py, min_x, max_x);
+    pub(super) fn run<'p, P>(&self, pixels: &'p mut [P]) -> &'p mut [P] {
+        let place = |x: i32| (x - self.first) as usize;
+        pixels
+            .get_mut(place(self.start)..place(self.end))
+            .unwrap_or_default()
+    }
+
+    // Calls `paint` with the place of each of `pixels`, the row's pixels in
+    // the bounds of the drawing, that a corner cuts, with the pixel and with
+    // the share of it that the fill covers.
+    #[inline]
+    pub(super) fn paint_cuts<P>(&self, pixels: &mut [P], mut paint: impl FnMut(i32, &mut P, u8)) {
+        let past = self.first + pixels.len() as i32;
         // The centres of both arcs can lie on one pixel of the row. The left
         // arc paints it.
-        let sides = [(min_x, max_x, 0), (-max_x, -self.start, -1)];
+        let sides = [(self.first, past, 0), (-past, -self.start, -1)];
         for (arc, (start, end, mirror)) in self.arcs.iter().zip(sides) {
-            let Some(Arc {
-                round,
-                place,
-                whole,
-                across,
-            }) = arc
-            else {
-                continue;
-            };
             // From the whole pixels outwards.
-            let mut column = end.min(*whole);
-            let mut across = across + (whole - column) as f32;
+            let mut column = end.min(arc.whole);
+            let mut across = arc.across + (arc.whole - column) as f32;
             while column > start {
                 column -= 1;
                 across += 1.0;
-                let place = across * across + place;
-                if place >= round.clear {
+                let place = across * across + arc.place;
+                if place >= arc.round.clear {
                     break;
                 }
                 let x = column ^ mirror;
-                if let Some(pixel) = pixels.get_mut((x - min_x) as usize) {
-                    paint(x, pixel, round.share(place));
+                if let Some(pixel) = pixels.get_mut((x - self.first) as usize) {
+                    paint(x, pixel, arc.round.share(place));
                 }
             }
         }
@@ -303,11 +316,11 @@ impl FillRow<'_> {
 pub(super) struct FillRows {
     // The pixels of the drawing that the straight edges hold.
     pub(super) bounds: ClipBounds,
-    // The left and the right corner above, and those below.
-    corners: Option<[Edge; 4]>,
-    // The first row past the upper corners and the first row of the lower
-    // ones. The rows between them share one run.
-    middle: (i32, i32),
+    // The rows that no corner reaches. The fill covers each of them from side
+    // to side.
+    pub(super) whole: Range<i32>,
+    // The rows above and below them.
+    pub(super) corners: Option<CornerRows>,
 }
 
 impl FillRows {
@@ -315,8 +328,8 @@ impl FillRows {
     pub(super) const fn of_rect(bounds: ClipBounds) -> Self {
         Self {
             bounds,
+            whole: bounds.min_y..bounds.max_y,
             corners: None,
-            middle: (bounds.min_y, bounds.max_y),
         }
     }
 
@@ -330,13 +343,50 @@ impl FillRows {
             max_y: bounds.max_y.min(straight.max_y),
         };
         let [upper_left, upper_right, lower_left, lower_right] = &corners;
-        let middle = (
-            upper_left.rows.max(upper_right.rows),
-            lower_left.rows.max(lower_right.rows).saturating_neg(),
-        );
-        if middle.0 <= bounds.min_y && middle.1 >= bounds.max_y {
+        let upper = upper_left.rows.max(upper_right.rows);
+        let lower = lower_left.rows.max(lower_right.rows).saturating_neg();
+        if upper <= bounds.min_y && lower >= bounds.max_y {
             return Self::of_rect(bounds);
         }
+        let end = bounds.max_y.max(bounds.min_y);
+        let first = upper.clamp(bounds.min_y, end);
+        Self {
+            whole: first..lower.clamp(first, end),
+            corners: Some(CornerRows::new(corners, bounds)),
+            bounds,
+        }
+    }
+
+    // The run of a row that the fill covers whole.
+    pub(super) fn run(&self, py: i32) -> (i32, i32) {
+        match &self.corners {
+            Some(corners) if !self.whole.contains(&py) => {
+                let row = corners.row(py);
+                (row.start, row.end)
+            }
+            _ => (self.bounds.min_x, self.bounds.max_x),
+        }
+    }
+
+    // The rows above those that no corner reaches, and the rows below them.
+    pub(super) const fn beside(&self) -> [Range<i32>; 2] {
+        [
+            self.bounds.min_y..self.whole.start,
+            self.whole.end..self.bounds.max_y,
+        ]
+    }
+}
+
+// The rows of a fill that its corners reach.
+pub(super) struct CornerRows {
+    // The first column of the drawing.
+    first: i32,
+    // The upper left, the upper right, the lower left and the lower right one.
+    edges: [Edge; 4],
+}
+
+impl CornerRows {
+    fn new(corners: [Corner; 4], bounds: ClipBounds) -> Self {
         let (left, right) = ((bounds.min_x, bounds.max_x), (-bounds.max_x, -bounds.min_x));
         let [upper_left, upper_right, lower_left, lower_right] = corners;
         // The arc of an upper corner starts at its centre and that of a lower
@@ -347,81 +397,31 @@ impl FillRows {
         };
         let lower = |corner, seen: (i32, i32)| Edge::new(corner, seen, seen.0);
         Self {
-            bounds,
-            middle,
-            corners: Some([
+            first: bounds.min_x,
+            edges: [
                 upper(upper_left, left),
                 upper(upper_right, right),
                 lower(lower_left, left),
                 lower(lower_right, right),
-            ]),
+            ],
         }
-    }
-
-    // Whether a corner reaches any of the rows.
-    pub(super) const fn has_corners(&self) -> bool {
-        self.corners.is_some()
-    }
-
-    // The rows that the fill reaches.
-    pub(super) fn reached(&self) -> Range<i32> {
-        self.bounds.min_y..self.bounds.max_y
-    }
-
-    // The rows of them that no corner reaches, and the run that each covers.
-    pub(super) fn whole(&self) -> (Range<i32>, (i32, i32)) {
-        let Range { start, end } = self.reached();
-        let first = self.middle.0.clamp(start, end.max(start));
-        (
-            first..self.middle.1.clamp(first, end.max(first)),
-            (self.bounds.min_x, self.bounds.max_x),
-        )
-    }
-
-    // The rows of them that a corner reaches.
-    pub(super) fn cut(&self) -> impl Iterator<Item = i32> + use<> {
-        let Range { start, end } = self.reached();
-        let (whole, _) = self.whole();
-        (start..whole.start).chain(whole.end..end)
     }
 
     #[inline]
     pub(super) fn row(&self, py: i32) -> FillRow<'_> {
-        match &self.corners {
-            Some(corners) if py < self.middle.0 || py >= self.middle.1 => {
-                self.corner_row(corners, py)
-            }
-            _ => self.between([None, None]),
-        }
-    }
-
-    // Out of line, so the row loop around a fill stays small enough to keep
-    // inline.
-    #[inline(never)]
-    fn corner_row<'a>(&self, corners: &'a [Edge; 4], py: i32) -> FillRow<'a> {
         let side = |upper: usize| {
-            corners[upper]
-                .arc(py)
-                .or_else(|| corners[upper + 2].arc(!py))
+            let (upper, lower) = (&self.edges[upper], &self.edges[upper + 2]);
+            if py < upper.corner.rows {
+                upper.arc(py)
+            } else {
+                lower.arc(!py)
+            }
         };
-        self.between([side(0), side(1)])
-    }
-
-    // The row between two arcs, the right one in its mirror.
-    #[inline]
-    fn between<'a>(&self, arcs: [Option<Arc<'a>>; 2]) -> FillRow<'a> {
-        let bounds = (self.bounds.min_x, self.bounds.max_x);
-        let [left, right] = &arcs;
-        let start = left
-            .as_ref()
-            .map_or(bounds.0, |arc| arc.whole.max(bounds.0));
-        let end = right
-            .as_ref()
-            .map_or(bounds.1, |arc| bounds.1.min(-arc.whole));
+        let arcs = [side(0), side(1)];
         FillRow {
-            start,
-            end,
-            bounds,
+            first: self.first,
+            start: arcs[0].whole,
+            end: -arcs[1].whole,
             arcs,
         }
     }
