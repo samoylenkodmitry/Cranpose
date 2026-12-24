@@ -180,10 +180,7 @@ fn a_glass_tail_covers_its_point_and_leaves_the_backdrop_beside_and_past_it() {
 
 #[test]
 fn a_tail_changes_nothing_at_the_far_half_of_its_card() {
-    let page = |page| PageRun {
-        page,
-        toggle: None,
-    };
+    let page = |page| PageRun { page, toggle: None };
     let Some(((tailed, _), (plain, _))) = capture_page_pair(
         (FRAME_WIDTH, FRAME_HEIGHT),
         page(TailedPage),
