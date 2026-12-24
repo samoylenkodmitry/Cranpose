@@ -9,6 +9,7 @@ mod turned_card;
 
 use cranpose_app_shell::AppShell;
 use cranpose_render_pixels::PixelsRenderer;
+use turned_card::Content;
 
 fn picture(shell: &mut AppShell<PixelsRenderer>, width: u32, height: u32) -> Vec<u8> {
     let mut frame = vec![0u8; (width * height * 4) as usize];
@@ -34,12 +35,13 @@ fn a_card_in_a_mirrored_layer_casts_its_shadow_away_from_the_light() {
 }
 
 #[test]
-fn a_card_turned_by_its_own_layer_turns_its_shadow() {
-    turned_card::turned_card_looks_as_in_a_turned_layer(
-        PixelsRenderer::new(),
-        turned_card::Content::RoundFill,
-        |shell| picture(shell, turned_card::WIDTH, turned_card::HEIGHT),
-    );
+fn a_card_turned_by_its_own_layer_turns_its_corners_and_its_shadow() {
+    for content in [Content::RoundFill, Content::SquareFill] {
+        let renderer = PixelsRenderer::new();
+        turned_card::turned_card_looks_as_in_a_turned_layer(renderer, content, |shell| {
+            picture(shell, turned_card::WIDTH, turned_card::HEIGHT)
+        });
+    }
 }
 
 #[test]

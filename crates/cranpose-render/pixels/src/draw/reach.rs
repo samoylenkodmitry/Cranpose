@@ -8,9 +8,10 @@ use super::{
     paints_opaque, place_shape, placed_shadow, snap_delta_for_anchor, text_raster_rect,
 };
 use crate::{
+    backdrop::BackdropWork,
+    rounded_box::RoundedBox,
     scene::{RasterScene, TextDraw},
     scene_item::ItemRef,
-    style::point_in_resolved_rounded_rect,
 };
 
 impl RasterScene {
@@ -29,7 +30,7 @@ impl RasterScene {
                 Some(draw.shape.bounds().translate(snap.x, snap.y))
             }
             RenderItem::Text(_) => None,
-            RenderItem::BackdropBlur(index) => Some(self.backdrop_blurs[index].rect),
+            RenderItem::Backdrop(index) => Some(self.backdrops[index].rect),
         }
     }
 
@@ -55,20 +56,33 @@ impl RasterScene {
         if clip_rect_to_window(rect, draw.clip, window) != Some(window) {
             return false;
         }
-        radii.is_none_or(|radii| {
-            let (left, right) = (window.min_x as f32 + 0.5, window.max_x as f32 - 0.5);
-            let (top, bottom) = (window.min_y as f32 + 0.5, window.max_y as f32 - 0.5);
-            // Between the corners on either axis, every pixel the rect covers
-            // lies inside it: no corner needs a test.
-            let between_columns = left >= rect.x + radii.top_left.max(radii.bottom_left)
-                && right <= rect.x + rect.width - radii.top_right.max(radii.bottom_right);
-            let between_rows = top >= rect.y + radii.top_left.max(radii.top_right)
-                && bottom <= rect.y + rect.height - radii.bottom_left.max(radii.bottom_right);
-            between_columns
-                || between_rows
-                || [(left, top), (right, top), (left, bottom), (right, bottom)]
-                    .into_iter()
-                    .all(|(x, y)| point_in_resolved_rounded_rect(x, y, rect, &radii))
+        radii.is_none_or(|radii| RoundedBox { rect, radii }.holds_pixels(window))
+    }
+
+    // The place in the order of the last item that covers `window` and that no
+    // round corners cut there. Out of line: most scenes have no round clip.
+    #[inline(never)]
+    pub(super) fn last_cover_past_corners(
+        &self,
+        reach: &[Option<ClipBounds>],
+        window: ClipBounds,
+    ) -> Option<usize> {
+        // How many corners that cut the window lie around the item.
+        let mut around = 0_usize;
+        self.order.iter().zip(reach).rposition(|(&item, bounds)| {
+            if let RenderItem::Backdrop(index) = item {
+                let draw = &self.backdrops[index];
+                match draw.work {
+                    BackdropWork::Blur { .. } => {}
+                    _ if bounds.is_none() || draw.bounds(window).is_none() => {}
+                    BackdropWork::KeepOutside => around -= 1,
+                    BackdropWork::PutBackOutside => around += 1,
+                }
+                return false;
+            }
+            around == 0
+                && bounds.is_some_and(|bounds| bounds.holds(window))
+                && self.covers_window(item, window)
         })
     }
 
@@ -108,7 +122,7 @@ impl ItemRef<'_> {
                 clip_rect_to_window(shape.bounds(), clip, window)
             }
             ItemRef::Text(draw) => text_bounds(draw, window),
-            ItemRef::BackdropBlur(draw) => clip_rect_to_window(draw.rect, draw.clip, window),
+            ItemRef::Backdrop(draw) => draw.bounds(window),
         }
     }
 }

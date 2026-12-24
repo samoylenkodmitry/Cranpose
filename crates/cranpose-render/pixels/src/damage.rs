@@ -8,7 +8,7 @@ use crate::{
         place_shape,
     },
     frame::shift_item,
-    scene::{BackdropBlurDraw, DrawShape, ImageDraw, Outline, RasterScene, TextDraw},
+    scene::{DrawShape, ImageDraw, Outline, RasterScene, TextDraw},
     scene_item::ItemRef,
     shift::Shift,
 };
@@ -247,30 +247,13 @@ fn same_image(old: &ImageDraw, new: &ImageDraw) -> bool {
         && *src_rect == new.src_rect
 }
 
-fn same_backdrop_blur(old: &BackdropBlurDraw, new: &BackdropBlurDraw) -> bool {
-    let BackdropBlurDraw {
-        rect,
-        snap_anchor,
-        radii,
-        clip,
-        radius_x,
-        radius_y,
-    } = old;
-    *rect == new.rect
-        && *snap_anchor == new.snap_anchor
-        && *radii == new.radii
-        && *clip == new.clip
-        && radius_x.to_bits() == new.radius_x.to_bits()
-        && radius_y.to_bits() == new.radius_y.to_bits()
-}
-
 fn same_item(old: ItemRef<'_>, new: ItemRef<'_>) -> bool {
     match (old, new) {
         (ItemRef::Shape(old), ItemRef::Shape(new)) => same_shape(old, new),
         (ItemRef::Text(old), ItemRef::Text(new)) => same_text(old, new),
         (ItemRef::Image(old), ItemRef::Image(new)) => same_image(old, new),
         (ItemRef::Shadow(old), ItemRef::Shadow(new)) => old == new,
-        (ItemRef::BackdropBlur(old), ItemRef::BackdropBlur(new)) => same_backdrop_blur(old, new),
+        (ItemRef::Backdrop(old), ItemRef::Backdrop(new)) => old == new,
         _ => false,
     }
 }
@@ -526,7 +509,7 @@ pub(crate) fn expand_for_backdrop_blurs(
     window: ClipBounds,
     areas: &mut Vec<ClipBounds>,
 ) {
-    if !scene.backdrop_blurs.is_empty() && !areas.is_empty() {
+    if !scene.backdrops.is_empty() && !areas.is_empty() {
         expand_for_backdrop_blurs_slow(scene, window, areas);
     }
 }
@@ -540,7 +523,7 @@ fn expand_for_backdrop_blurs_slow(
 ) {
     loop {
         let mut expanded = false;
-        for draw in &scene.backdrop_blurs {
+        for draw in &scene.backdrops {
             let Some((_, src)) = blur_sample_bounds(draw, window) else {
                 continue;
             };

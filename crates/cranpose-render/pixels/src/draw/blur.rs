@@ -6,7 +6,7 @@
 use cranpose_ui_graphics::whole;
 
 use super::{ClipBounds, Target, clip_rect_to_window, row_runs::RoundedFill};
-use crate::scene::BackdropBlurDraw;
+use crate::backdrop::{BackdropDraw, BackdropWork};
 
 // Bounds scratch memory and frame time for extreme caller-supplied radii.
 pub(crate) const MAX_BLUR_RADIUS: u32 = 64;
@@ -31,15 +31,19 @@ pub(crate) fn blur_support(radius: f32) -> i32 {
 }
 
 // The clipped write bounds and expanded source read bounds for `draw` within
-// `window`. Both `blur_backdrop` and damage expansion share this geometry so
-// partial-damage redraws always cover every pixel the blur reads.
+// `window`; `None` when it blurs nothing there. Both `blur_backdrop` and
+// damage expansion share this geometry so partial-damage redraws always cover
+// every pixel the blur reads.
 pub(crate) fn blur_sample_bounds(
-    draw: &BackdropBlurDraw,
+    draw: &BackdropDraw,
     window: ClipBounds,
 ) -> Option<(ClipBounds, ClipBounds)> {
+    let BackdropWork::Blur { radius_x, radius_y } = draw.work else {
+        return None;
+    };
     let write = clip_rect_to_window(draw.rect, draw.clip, window)?;
-    let pad_x = blur_support(draw.radius_x);
-    let pad_y = blur_support(draw.radius_y);
+    let pad_x = blur_support(radius_x);
+    let pad_y = blur_support(radius_y);
     if pad_x == 0 && pad_y == 0 {
         return None;
     }
@@ -58,12 +62,15 @@ fn span(end: i32, start: i32) -> usize {
 
 #[cold]
 #[inline(never)]
-pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropBlurDraw) {
+pub(crate) fn blur_backdrop(target: &mut Target<'_, [u8; 4]>, draw: &BackdropDraw) {
+    let BackdropWork::Blur { radius_x, radius_y } = draw.work else {
+        return;
+    };
     let Some((write, src)) = blur_sample_bounds(draw, target.window()) else {
         return;
     };
-    let rx_passes = blur_box_radii(draw.radius_x);
-    let ry_passes = blur_box_radii(draw.radius_y);
+    let rx_passes = blur_box_radii(radius_x);
+    let ry_passes = blur_box_radii(radius_y);
     let w = span(src.max_x, src.min_x);
     let h = span(src.max_y, src.min_y);
     let run_h = w > 1 && rx_passes.iter().any(|&r| r > 0);

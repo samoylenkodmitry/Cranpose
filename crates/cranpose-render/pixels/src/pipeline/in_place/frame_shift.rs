@@ -5,6 +5,8 @@
 //! the subtree's items in place, in place of pushing every item of the
 //! subtree again.
 
+use std::ops::Range;
+
 use cranpose_core::{RecordId, RecordRef};
 use cranpose_render_common::scene_store::{ItemKind, LayerRef, SceneStore};
 use cranpose_ui_graphics::{Point, Rect};
@@ -12,7 +14,9 @@ use cranpose_ui_graphics::{Point, Rect};
 use super::{Repush, session};
 use crate::{
     frame::Frame,
-    pipeline::{RasterTraversalContext, layer_raster_mapping, layer_snap_anchors},
+    pipeline::{
+        RasterTraversalContext, layer_raster_mapping, layer_snap_anchors, round_clip::is_round_clip,
+    },
     scene::{ImagePlace, RasterScene, SubtreeItems},
     scene_item::ItemRef,
     shift::Shift,
@@ -155,7 +159,7 @@ impl Repush<'_> {
             None => return false,
         };
         if !shift.is_none() {
-            session(self.rewrite).move_items(self.scene, head.start.order..head.stop.order, shift);
+            session(self.rewrite).move_items(self.scene, content_items(&head, layer), shift);
             self.scene.frames.set_anchor(position, moved);
         }
         true
@@ -177,6 +181,20 @@ impl Repush<'_> {
     }
 }
 
+// How many items the round corners of the clip of `layer` take before its
+// content, and as many after it.
+fn corner_items(layer: LayerRef<'_>) -> usize {
+    usize::from(is_round_clip(layer.graphics_layer()))
+}
+
+// The places in the order of what the subtree of `layer`, whose record is
+// `head`, draws within its own corners, which stay where they are when the
+// content moves.
+fn content_items(head: &SubtreeItems, layer: LayerRef<'_>) -> Range<usize> {
+    let corners = corner_items(layer);
+    head.start.order + corners..head.stop.order.saturating_sub(corners)
+}
+
 // Whether the items of the subtree whose record is `head`, container
 // `layer`, move together as one frame: the container draws nothing of its
 // own, and each item takes the snap `anchor` and the `clip` the container
@@ -189,10 +207,11 @@ fn holds_only_content(
     layer: LayerRef<'_>,
     (anchor, clip): (Point, Option<Rect>),
 ) -> bool {
-    let items = head.start.order..head.stop.order;
+    let items = content_items(head, layer);
+    let content = head.stop.since(head.start);
     !items.is_empty()
-        && head.start.shadows == head.stop.shadows
-        && head.start.backdrop_blurs == head.stop.backdrop_blurs
+        && content.shadows == 0
+        && content.backdrops == corner_items(layer) * 2
         && layer.item_kinds().all(|kind| kind == ItemKind::Child)
         && scene.order[items]
             .iter()
@@ -209,7 +228,7 @@ fn follows_snap_and_clip(item: ItemRef<'_>, anchor: Point, clip: Option<Rect>) -
         ItemRef::Image(draw) if matches!(draw.place, ImagePlace::Flat) => {
             (draw.snap_anchor, draw.clip)
         }
-        ItemRef::Image(_) | ItemRef::Shadow(_) | ItemRef::BackdropBlur(_) => return false,
+        ItemRef::Image(_) | ItemRef::Shadow(_) | ItemRef::Backdrop(_) => return false,
     };
     held_anchor == Some(anchor) && held_clip == clip
 }

@@ -16,6 +16,7 @@ use crate::{
     scene::{Outline, RasterScene, Scene},
 };
 
+mod backdrop;
 pub(crate) mod blur;
 mod image;
 mod mesh;
@@ -25,6 +26,8 @@ mod shadow;
 mod shape_rows;
 mod text;
 
+pub(crate) use backdrop::clear_outside;
+use backdrop::draw_backdrop;
 use image::{blit_image_between_pixels, draw_image, image_rect};
 use reach::text_bounds;
 use row_runs::{INK_REACH, LineRows, NO_RUN, RoundedFill, RowRuns, arc_row_runs, stroke_row_runs};
@@ -141,6 +144,14 @@ pub(crate) struct ClipBounds {
 }
 
 impl ClipBounds {
+    // Farther than any item reaches.
+    pub(crate) const EVERYWHERE: Self = Self {
+        min_x: i32::MIN / 4,
+        min_y: i32::MIN / 4,
+        max_x: i32::MAX / 4,
+        max_y: i32::MAX / 4,
+    };
+
     fn within(self, limit: i32) -> bool {
         [self.min_x, self.min_y, self.max_x, self.max_y]
             .iter()
@@ -380,9 +391,12 @@ pub(crate) fn draw_raster_window<P: Pixel>(
     let window = target.window();
     // The topmost item that paints the whole window opaquely hides what
     // lies under it there: drawing starts with it.
-    let first = scene.order.iter().zip(reach).rposition(|(&item, bounds)| {
+    let mut first = scene.order.iter().zip(reach).rposition(|(&item, bounds)| {
         bounds.is_some_and(|bounds| bounds.holds(window)) && scene.covers_window(item, window)
     });
+    if first.is_some() && !scene.backdrops.is_empty() {
+        first = scene.last_cover_past_corners(reach, window);
+    }
     let cleared = first.is_none();
     if cleared {
         target.clear(clear);
@@ -436,7 +450,9 @@ pub(crate) fn draw_item<P: Pixel>(
                 draw_text(target, draw, diagnostics, text);
             }
         }
-        RenderItem::BackdropBlur(index) => P::blur_backdrop(target, &scene.backdrop_blurs[index]),
+        RenderItem::Backdrop(index) => {
+            draw_backdrop(target, &scene.backdrops[index], &scene.under_corners);
+        }
     }
 }
 
@@ -446,7 +462,7 @@ pub(crate) enum RenderItem {
     Image(usize),
     Text(usize),
     Shadow(usize),
-    BackdropBlur(usize),
+    Backdrop(usize),
 }
 
 // Blends one color over each pixel of the run `start..end` of row `py`. Out

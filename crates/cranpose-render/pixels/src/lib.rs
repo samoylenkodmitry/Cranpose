@@ -1,6 +1,7 @@
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 
+mod backdrop;
 mod damage;
 mod draw;
 mod frame;
@@ -8,6 +9,7 @@ mod growth_trim;
 mod pipeline;
 mod pixel;
 mod rewrite;
+mod rounded_box;
 /// The retained scene and hit regions of the pixel renderer.
 pub mod scene;
 mod scene_item;
