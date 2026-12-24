@@ -1,166 +1,121 @@
-use crate::{robot_exit, text_fixture_style};
+// A finger that rests on a tile opens its context menu, slides onto an item of
+// the open menu and runs the item by its lift, all in one press.
 
-use desktop_app::accent_field::AccentField;
-use std::{process::ExitCode, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    process::ExitCode,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use cranpose::{
     widgets::{Box as CBox, BoxSpec},
-    AppLauncher, Modifier, Size,
+    AppLauncher, Modifier, Rect, Size,
 };
-use cranpose_foundation::text::TextFieldState;
+use cranpose_liquid::prelude::*;
 use cranpose_testing::find_text_in_semantics;
-use cranpose_ui::text::AnnotatedString;
-use text_fixture_style::{
-    text_style, ACCENT, BACKDROP, FIELD_WIDTH, FIELD_X, FIELD_Y, WINDOW_HEIGHT, WINDOW_WIDTH,
-};
+use cranpose_ui::Text;
 
-const TEXT: &str = "Silence. Melody. Then beats.";
+use crate::robot_exit;
+
+const WINDOW: (u32, u32) = (460, 460);
+const TILE: Rect = Rect {
+    x: 40.0,
+    y: 60.0,
+    width: 120.0,
+    height: 80.0,
+};
+const ITEM: &str = "Grid";
 
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn main() -> ExitCode {
     let _ = env_logger::try_init();
+    let runs = Arc::new(AtomicU32::new(0));
+    let ran = Arc::clone(&runs);
 
     AppLauncher::new()
         .with_title("Menu Slide Contract")
-        .with_size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .with_size(WINDOW.0, WINDOW.1)
         .with_fonts(desktop_app::fonts::DEMO_FONTS)
         .with_headless(std::env::var("CRANPOSE_HEADLESS").as_deref() != Ok("0"))
         .with_test_driver(move |robot| {
+            let fail = |message: &str| robot_exit::fail_and_await_shutdown(&robot, &FAILED, message);
             std::thread::sleep(Duration::from_millis(700));
             let _ = robot.wait_for_idle();
 
-            let style = text_style();
-            let width_of = |s: &str| {
-                robot
-                    .measure_text(&AnnotatedString::from(s), &style)
-                    .expect("measure")
-                    .width
+            let from = (TILE.x + TILE.width * 0.5, TILE.y + TILE.height * 0.5);
+            robot.touch_down(from.0, from.1).expect("press down");
+            std::thread::sleep(Duration::from_millis(1_000));
+            let Some(item) = find_text_in_semantics(&robot, ITEM) else {
+                fail("the menu did not open under the held finger")
             };
-            let prefix = width_of("Silence. ");
-            let word = width_of("Melody");
-            let press_x = FIELD_X + prefix + word * 0.5;
-            let line_mid = FIELD_Y + 12.0;
-
-            robot.touch_down(press_x, line_mid).expect("press down");
-            std::thread::sleep(Duration::from_millis(250));
-            if find_text_in_semantics(&robot, "Copy").is_some() {
-                robot_exit::fail_and_await_shutdown(
-                    &robot,
-                    &FAILED,
-                    "menu appeared before the long-press threshold",
-                );
+            let to = (item.0 + item.2 * 0.5, item.1 + item.3 * 0.5);
+            for step in 1..=6_u8 {
+                let part = f32::from(step) / 6.0;
+                robot
+                    .touch_move(
+                        from.0 + (to.0 - from.0) * part,
+                        from.1 + (to.1 - from.1) * part,
+                    )
+                    .expect("slide onto the item");
+                std::thread::sleep(Duration::from_millis(30));
             }
-            std::thread::sleep(Duration::from_millis(600));
-
-            let menu_up_while_down = find_text_in_semantics(&robot, "Copy").is_some();
-            if !menu_up_while_down {
-                robot_exit::fail_and_await_shutdown(
-                    &robot,
-                    &FAILED,
-                    "menu did not materialize during the hold (finger still down)",
-                );
+            if runs.load(Ordering::SeqCst) != 0 {
+                fail("the slide ran the item before the lift");
             }
-            robot.touch_up(press_x, line_mid).expect("lift");
-            std::thread::sleep(Duration::from_millis(300));
+            robot.touch_up(to.0, to.1).expect("lift on the item");
+            std::thread::sleep(Duration::from_millis(700));
             let _ = robot.wait_for_idle();
-
-            let shot = robot.screenshot().expect("post-lift shot");
-            let accent_pixels = count_accentish(&shot, FIELD_X + prefix, FIELD_Y, word, 20.0);
-            println!("menu_up_while_down={menu_up_while_down} accent_pixels={accent_pixels}");
-            if accent_pixels < 60 {
-                robot_exit::fail_and_await_shutdown(
-                    &robot,
-                    &FAILED,
-                    &format!("no selection highlight after the long-press ({accent_pixels} px)"),
-                );
+            if runs.load(Ordering::SeqCst) != 1 {
+                fail("the lift on the item did not run it once");
             }
-
-            let beats_x = FIELD_X + width_of("Silence. Melody. Then ") + width_of("beats") * 0.5;
-            robot
-                .mouse_move(beats_x, line_mid)
-                .expect("move mouse to second word");
-            robot.mouse_down().expect("mouse long-press down");
-            std::thread::sleep(Duration::from_millis(750));
-            let copy = find_text_in_semantics(&robot, "Copy").unwrap_or_else(|| {
-                robot_exit::fail_and_await_shutdown(
-                    &robot,
-                    &FAILED,
-                    "menu absent during the second hold",
-                )
-            });
-            let (copy_cx, copy_cy) = (copy.0 + copy.2 * 0.5, copy.1 + copy.3 * 0.5);
-            robot
-                .mouse_move((press_x + copy_cx) * 0.5, (line_mid + copy_cy) * 0.5)
-                .expect("slide toward menu");
-            std::thread::sleep(Duration::from_millis(60));
-            robot.mouse_move(copy_cx, copy_cy).expect("slide onto Copy");
-            std::thread::sleep(Duration::from_millis(120));
-            robot.mouse_up().expect("release on Copy");
-            std::thread::sleep(Duration::from_millis(300));
-            let _ = robot.wait_for_idle();
-            if find_text_in_semantics(&robot, "Copy").is_some() {
-                robot_exit::fail_and_await_shutdown(
-                    &robot,
-                    &FAILED,
-                    "lifting on Copy did not fire it (menu still open after release)",
-                );
+            if find_text_in_semantics(&robot, ITEM).is_some() {
+                fail("the menu is still open after the lift");
             }
 
             println!("PASS: menu slide contract");
             robot.exit().expect("exit");
         })
         .try_run(move || {
-            let state = TextFieldState::new(TEXT);
-            CBox(
-                Modifier::empty()
-                    .size(Size {
-                        width: WINDOW_WIDTH as f32,
-                        height: WINDOW_HEIGHT as f32,
-                    })
-                    .background(BACKDROP),
-                BoxSpec::default(),
-                move || {
-                    let state = state;
-                    AccentField(
-                        state,
-                        Modifier::empty()
-                            .absolute_offset(FIELD_X, FIELD_Y)
-                            .size(Size {
-                                width: FIELD_WIDTH,
-                                height: 120.0,
-                            }), (text_style(), ACCENT));
-                },
-            );
+            let ran = Arc::clone(&ran);
+            LiquidTheme(LiquidThemeSpec::system(SchemeMode::Dark), move || {
+                screen(&ran);
+            });
         })
         .expect("launch menu slide runner");
 
     robot_exit::exit_code(&FAILED)
 }
 
-fn count_accentish(
-    shot: &cranpose::RobotScreenshot,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-) -> usize {
-    let sx = shot.width as f32 / shot.logical_width.max(1.0);
-    let sy = shot.height as f32 / shot.logical_height.max(1.0);
-    let (x0, y0) = ((x * sx) as usize, (y * sy) as usize);
-    let (x1, y1) = (
-        (((x + width) * sx) as usize).min(shot.width as usize),
-        (((y + height) * sy) as usize).min(shot.height as usize),
+fn screen(ran: &Arc<AtomicU32>) {
+    let ran = Arc::clone(ran);
+    CBox(
+        Modifier::empty()
+            .size(Size::new(WINDOW.0 as f32, WINDOW.1 as f32))
+            .background(liquid_colors().background),
+        BoxSpec::default(),
+        move || {
+            let ran = Arc::clone(&ran);
+            LiquidContextMenu(
+                Modifier::empty()
+                    .offset(TILE.x, TILE.y)
+                    .size(Size::new(TILE.width, TILE.height)),
+                LiquidShape::RoundedRect(16.0),
+                "Photo options",
+                move |scope| {
+                    scope.item(LiquidMenuItem::new("List"), || {});
+                    let ran = Arc::clone(&ran);
+                    scope.item(LiquidMenuItem::new(ITEM), move || {
+                        ran.fetch_add(1, Ordering::SeqCst);
+                    });
+                },
+                || {
+                    Text("Photo", Modifier::empty(), liquid_typography().body);
+                },
+            );
+        },
     );
-    let mut count = 0usize;
-    for py in y0..y1 {
-        for px in x0..x1 {
-            let i = (py * shot.width as usize + px) * 4;
-            let (r, g, b) = (shot.pixels[i], shot.pixels[i + 1], shot.pixels[i + 2]);
-            if r > 90 && r as i16 - g as i16 > 40 && b > g {
-                count += 1;
-            }
-        }
-    }
-    count
 }

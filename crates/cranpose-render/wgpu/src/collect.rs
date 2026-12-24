@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cranpose_core::{NodeId, SceneUpdate};
 use cranpose_render_common::{
     graph::{CachePolicy, ProjectiveTransform},
-    layer_composition::{layer_composite_params, local_content_layer_for},
+    layer_composition::{content_alpha, layer_composite_params, paints_content},
     layer_shadow::ShadowLight,
     layer_transform::layer_uniform_scale,
     primitive_emit::resolve_clip,
@@ -11,7 +11,7 @@ use cranpose_render_common::{
     space::SeenDoor,
 };
 use cranpose_ui_graphics::{
-    BlendMode, CompositingStrategy, GraphicsLayer, Point, Rect, opaque_resting_liquid_glass,
+    BlendMode, GraphicsLayer, Point, Rect, opaque_resting_liquid_glass,
     space::{Camera, Light, MeshSurface, Multisample},
 };
 use smallvec::SmallVec;
@@ -32,6 +32,7 @@ mod child_extras;
 mod isolated_rounding;
 mod layer_motion;
 mod owned_leaf;
+mod painted;
 mod push_content;
 mod raster_scale;
 mod retained;
@@ -46,6 +47,7 @@ use isolated_rounding::{isolated_rounding, rounded_content_key};
 use layer_motion::HeldRaster;
 pub(crate) use layer_motion::LayerMotion;
 use owned_leaf::{collect_inline, collect_owned_leaf};
+use painted::{collect_painted, paint_key, surface_paint};
 use push_content::{assign_shadow_anchor, push_content};
 pub(crate) use push_content::{assign_snap_anchor_since, snap_mark};
 use raster_scale::RasterScale;
@@ -183,6 +185,10 @@ struct WalkSettings<'s> {
     // each record in place: a window's walk of its root does, and so does
     // the walk of a surface's content the surface composites in place.
     shown: Option<ShownSpace>,
+    // The alpha and color filter that the layers above laid over all they draw
+    // in place.
+    paint: &'s GraphicsLayer,
+    // `None` under a paint: a kept block does not know what paints it.
     retained: Option<RetainedCollect<'s>>,
 }
 
@@ -406,6 +412,7 @@ pub(crate) fn collect_root(
         update,
         in_space: false,
         shown: shown_space,
+        paint: &GraphicsLayer::DEFAULT,
         retained,
     };
     let context = WalkContext {
@@ -455,7 +462,6 @@ fn push_backdrop_layer(
     let Some(effect) = layer.backdrop() else {
         return;
     };
-    let local_layer = local_content_layer_for(layer.graphics_layer());
     let rect = layer.local_bounds().translate(offset.x, offset.y);
     let clip = resolve_clip(
         context.visual_clip,
@@ -473,7 +479,7 @@ fn push_backdrop_layer(
         .unwrap_or_else(|| rigid_snap_anchor(rect));
     scene.push_backdrop_layer(BackdropLayer {
         node_id: layer.node_id(),
-        alpha: local_layer.alpha,
+        alpha: content_alpha(layer.graphics_layer()) * context.settings.paint.alpha,
         rect,
         clip,
         reach: context.visual_clip,
@@ -540,9 +546,12 @@ fn isolated_child(
     parent: &mut SceneWriter<'_>,
 ) -> bool {
     let (layer, graphics) = (visit.layer, visit.graphics);
-    let local_layer = local_content_layer_for(graphics);
+    let around = context.settings.paint;
+    let local_alpha = content_alpha(graphics) * around.alpha;
     let translated = context.translated || layer.translated_content_context();
-    let content_hash = content_key(layer, translated, context.settings.update);
+    let mut filter = None;
+    let (paint, alpha) = surface_paint(visit, around, &mut filter);
+    let content_hash = content_key(layer, translated, context.settings.update) ^ paint_key(paint);
     let cache_policy = surface_cache_policy(layer, &mesh);
     let nominal_scale = layer_uniform_scale(graphics);
     let held = motion.held_raster(
@@ -566,6 +575,7 @@ fn isolated_child(
         update: context.settings.update,
         in_space: context.settings.in_space || !mesh.is_empty(),
         shown,
+        paint,
         retained: None,
     };
     let content_place = (&content_settings, translated, rounding);
@@ -576,11 +586,6 @@ fn isolated_child(
     let snap_anchor = context
         .snap_anchor
         .or_else(|| rigid.then(|| rigid_snap_anchor(parent_bounds)));
-    let alpha = if graphics.compositing_strategy == CompositingStrategy::ModulateAlpha {
-        1.0
-    } else {
-        GraphicsLayer::composite_alpha_8bit(graphics.alpha)
-    };
     let cacheable = cache_policy.keeps_pixels() && !parent.contains_backdrop(content);
     let held = if cacheable {
         held
@@ -593,7 +598,7 @@ fn isolated_child(
         mesh.is_empty() && can_draw_in_place(visit, transform, drawn, || parent.view(content));
     let surface_scale = if in_place { own_scale } else { held.surface };
     motion.record(layer, (nominal_scale, held.drawn(in_place)), content_hash);
-    let effects = resting_glass_effects(graphics, alpha, local_layer.alpha, || {
+    let effects = resting_glass_effects(graphics, alpha, local_alpha, || {
         draws_nothing(parent.view(content))
     });
     let (z_index, node_id) = (parent.bank().next_z(), layer.node_id());
@@ -619,7 +624,7 @@ fn isolated_child(
     let extras = ChildExtras {
         effect: effects.effect,
         backdrop: effects.backdrop,
-        backdrop_alpha: local_layer.alpha,
+        backdrop_alpha: local_alpha,
         mesh,
     };
     if extras.backdrop.is_some() {
@@ -643,14 +648,28 @@ fn surface_cache_policy(layer: LayerRef<'_>, mesh: &MeshChildren) -> CachePolicy
     }
 }
 
+#[inline]
 fn collect_into(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
     context: &WalkContext<'_>,
     out: &mut SceneWriter<'_>,
 ) -> bool {
+    if paints_content(visit.graphics) {
+        return collect_painted(visit, motion, context, out);
+    }
+    collect_content(visit, motion, context, out)
+}
+
+// Collects what the layer of `visit` draws in place under the paint of
+// `context`, which holds the paint of the layer itself.
+fn collect_content(
+    visit: &Visit<'_>,
+    motion: &mut LayerMotion,
+    context: &WalkContext<'_>,
+    out: &mut SceneWriter<'_>,
+) -> bool {
     let layer = visit.layer;
-    let local_layer = local_content_layer_for(visit.graphics);
     let layer_bounds = visit.bounds.translate(context.offset.x, context.offset.y);
     let layer_clip = visit
         .visual_clip()
@@ -677,7 +696,7 @@ fn collect_into(
         layer_bounds: layer
             .node_rect()
             .translate(context.offset.x, context.offset.y),
-        local_layer: &local_layer,
+        local_layer: context.settings.paint,
         visual_clip,
         rounding,
         anchor: layer_anchor,
@@ -909,7 +928,7 @@ fn push_direct_layer_shadow(
         child_bounds,
         child_bounds,
         shadow_clip,
-        context.settings.light.seen(),
+        (context.settings.light.seen(), context.settings.paint),
     );
     assign_shadow_anchor(scene, shadows_before, child_anchor);
 }
@@ -947,7 +966,7 @@ fn collect_isolated_child(
             (visit.bounds, child_bounds),
             transform,
             shadow_clip,
-            context.settings.light.seen(),
+            (context.settings.light.seen(), context.settings.paint),
         );
     }
     let shown = surface_space(visit, transform, context);

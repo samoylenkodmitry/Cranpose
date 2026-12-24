@@ -3,10 +3,7 @@
 //! This module provides the `BasicTextField` composable following Jetpack Compose's
 //! `BasicTextField` pattern from `compose/foundation/foundation/src/commonMain/kotlin/androidx/compose/foundation/text/BasicTextField.kt`.
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::{Rc, Weak},
-};
+use std::{cell::Cell, rc::Rc};
 
 use cranpose_core::{MutableState, NodeId, SideEffect, mutableStateOf, remember};
 use cranpose_foundation::{
@@ -39,94 +36,11 @@ use crate::{
     widgets::{
         CaretHandle, Layout, LoupeTarget, MenuAnchor, SelectionHandle, SelectionLoupe,
         TextSelectionMenu,
-        caret_handle::{ShowCaretMenu, WatchCaretTaps, rememberCaretMenu},
+        caret_handle::{ShowCaretMenu, WatchFinger, rememberCaretMenu},
         laid_caret::{LaidCaret, followed_tip},
         loupe_target_for_drag,
     },
 };
-
-/// Hold duration before a stationary touch press on the text claims the
-/// gesture (word-select + menu while the finger is still down).
-const TEXT_LONG_PRESS_MS: u64 = 500;
-/// Travel beyond this (dp) before the hold elapses is a drag, not a
-/// long-press.
-const TEXT_LONG_PRESS_SLOP: f32 = 12.0;
-
-/// Frame-clock watcher for the long-press → slide-to-menu gesture: armed by
-/// the composition when the field node publishes a fresh touch press, it
-/// claims the gesture after the hold threshold (selecting the word under
-/// the press; the range-change side effect opens the menu). The composition
-/// slot holds the only strong reference — dropping it (press ended, field
-/// recomposed away) cancels the pending frame callback.
-struct LongPressWatcher {
-    controller: TextFieldHandleController,
-    state: TextFieldState,
-    style: TextStyle,
-    start: Point,
-    start_nanos: Cell<Option<u64>>,
-    registration: RefCell<Option<cranpose_core::internal::FrameCallbackRegistration>>,
-    frame_clock: cranpose_core::internal::FrameClock,
-}
-
-impl LongPressWatcher {
-    fn arm(self: &Rc<Self>) {
-        let weak: Weak<Self> = Rc::downgrade(self);
-        let registration = self.frame_clock.with_frame_nanos(move |now| {
-            let Some(watcher) = weak.upgrade() else {
-                return;
-            };
-            watcher.tick(now);
-        });
-        *self.registration.borrow_mut() = Some(registration);
-        crate::request_render_invalidation();
-    }
-
-    fn tick(self: Rc<Self>, now: u64) {
-        self.registration.borrow_mut().take();
-        let Some(press) = self.controller.press() else {
-            return;
-        };
-        let moved = (press.position.x - self.start.x)
-            .abs()
-            .max((press.position.y - self.start.y).abs());
-        if (press.start.x - self.start.x).abs() > 0.5
-            || (press.start.y - self.start.y).abs() > 0.5
-            || moved > TEXT_LONG_PRESS_SLOP
-        {
-            return;
-        }
-        let start = match self.start_nanos.get() {
-            Some(value) => value,
-            None => {
-                self.start_nanos.set(Some(now));
-                now
-            }
-        };
-        if now.saturating_sub(start) < TEXT_LONG_PRESS_MS * 1_000_000 {
-            self.arm();
-            return;
-        }
-        self.controller.claim_gesture();
-        let Some(metrics) = self.controller.metrics() else {
-            return;
-        };
-        let presentation = self.controller.presentation(self.state);
-        let offset = presentation.to_source(window_pos_to_offset(
-            presentation.text(),
-            &self.style,
-            &metrics,
-            self.start,
-            0.0,
-        ));
-        let (word_start, word_end) = self
-            .state
-            .with_text(|text| crate::word_boundaries::find_word_boundaries(text, offset));
-        self.state.edit(|buffer| {
-            buffer.select(TextRange::new(word_start, word_end));
-        });
-        crate::request_render_invalidation();
-    }
-}
 
 // Where a caret sits: the caret laid out, the tip of its handle at the
 // bottom of its line in the window, and the caret's window rect.
@@ -509,7 +423,6 @@ fn SelectionHandles(
 ) {
     let selection = state.selection();
     let current_range = (selection.min(), selection.max());
-    let active_press = controller.press();
 
     let menu_open = remember(|| mutableStateOf(true)).with(|state| *state);
     let caret_menu = rememberCaretMenu(state);
@@ -524,9 +437,12 @@ fn SelectionHandles(
             }
         });
     }
-    if caret_handle == CaretHandle::Hidden {
-        WatchCaretTaps(controller.clone(), caret_menu.clone());
-    }
+    WatchFinger(
+        controller.clone(),
+        caret_handle,
+        menu_open,
+        caret_menu.clone(),
+    );
 
     let Some(metrics) = controller.metrics() else {
         return;
@@ -544,10 +460,10 @@ fn SelectionHandles(
     let text = presentation.text();
     let top_inset = local_safe_area_insets().current().top;
 
-    WatchLongPress(controller.clone(), state, style.clone(), active_press);
-
     let drag_pos: MutableState<Option<Point>> =
         remember(|| mutableStateOf(None::<Point>)).with(|state| *state);
+    // The finger that drags a handle, or that selects after its long press.
+    let finger = drag_pos.value().or_else(|| controller.touch().selecting);
     let drag_bias: Rc<Cell<Option<HandleGrabOffset>>> =
         remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
     let last_dragged: Rc<Cell<Option<HandleKind>>> =
@@ -629,7 +545,7 @@ fn SelectionHandles(
                 line_top: caret.rect.y,
                 line_bottom: caret.rect.y + caret.rect.height,
             },
-            drag_pos.value().is_none(),
+            finger.is_none(),
         );
     } else {
         let (start, end) = presentation.range_to_shown(selection);
@@ -716,11 +632,6 @@ fn SelectionHandles(
 
         if menu_open.value() {
             let can_paste = clipboard_can_paste();
-            let slide_point = if controller.gesture_claimed() {
-                active_press.map(|press| press.position)
-            } else {
-                None
-            };
             let (center_x, caret_rect) = match last_dragged.get() {
                 Some(HandleKind::SelectionStart) => (start.tip.x, start.rect),
                 Some(HandleKind::SelectionEnd | HandleKind::Cursor) => (end.tip.x, end.rect),
@@ -732,8 +643,7 @@ fn SelectionHandles(
                     line_top: caret_rect.y,
                     line_bottom: caret_rect.y + caret_rect.height,
                 },
-                drag_pos.value().is_none(),
-                slide_point,
+                finger.is_none(),
                 !secure,
                 can_paste,
                 controller.menu_action(menu_open, || {
@@ -754,48 +664,11 @@ fn SelectionHandles(
         }
     }
 
-    let loupe = drag_loupe(drag_pos.value(), drag_bias.get(), text, &style, &metrics);
+    let loupe = drag_loupe(finger, drag_bias.get(), text, &style, &metrics);
     SelectionLoupe(loupe);
 }
 
-// Arms a long-press watch for each new press on the field and drops it when
-// the press ends.
-#[composable(no_skip)]
-fn WatchLongPress(
-    controller: TextFieldHandleController,
-    state: TextFieldState,
-    style: TextStyle,
-    active_press: Option<crate::text_field_modifier_node::PointerPressTrack>,
-) {
-    let press_watcher: Rc<Cell<Option<(u32, u32)>>> =
-        remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
-    let press_watcher_ref: Rc<RefCell<Option<Rc<LongPressWatcher>>>> =
-        remember(|| Rc::new(RefCell::new(None))).with(Rc::clone);
-    let Some(press) = active_press else {
-        press_watcher.set(None);
-        press_watcher_ref.borrow_mut().take();
-        return;
-    };
-    let key = (press.start.x.to_bits(), press.start.y.to_bits());
-    if press_watcher.get() == Some(key) {
-        return;
-    }
-    press_watcher.set(Some(key));
-    let watcher = Rc::new(LongPressWatcher {
-        controller,
-        state,
-        style,
-        start: press.start,
-        start_nanos: Cell::new(None),
-        registration: RefCell::new(None),
-        frame_clock: cranpose_core::with_current_composer(|composer| composer.runtime_handle())
-            .frame_clock(),
-    });
-    watcher.arm();
-    *press_watcher_ref.borrow_mut() = Some(watcher);
-}
-
-// Where the loupe of a handle drag with the finger at `finger` looks: at the
+// Where the loupe of a drag with the finger at `finger` looks: at the
 // line of the caret the drag puts there. None while no drag runs.
 fn drag_loupe(
     finger: Option<Point>,

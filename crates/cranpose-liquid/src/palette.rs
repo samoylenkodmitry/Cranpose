@@ -3,7 +3,9 @@ use cranpose_ui_graphics::Color;
 
 use crate::theme::{LiquidColors, SchemeMode};
 
-pub(crate) const DEFAULT_ACCENT: Color = Color::from_rgb_u8(0, 122, 255);
+// The blue of the controls of iOS 27.2 in its light and in its dark appearance.
+pub(crate) const LIGHT_ACCENT: Color = Color::from_rgb_u8(0, 136, 255);
+const DARK_ACCENT: Color = Color::from_rgb_u8(0, 145, 255);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
@@ -16,8 +18,9 @@ pub enum LiquidPalette {
     System {
         /// Whether to follow the system or use a fixed appearance.
         scheme: SchemeMode,
-        /// The interactive accent color.
-        accent: Color,
+        /// The accent color of controls. `None` is the blue of iOS 27, which is
+        /// lighter in the dark appearance.
+        accent: Option<Color>,
     },
     /// Supply all semantic colors, including their light or dark appearance.
     ///
@@ -30,7 +33,7 @@ impl Default for LiquidPalette {
     fn default() -> Self {
         Self::System {
             scheme: SchemeMode::Auto,
-            accent: DEFAULT_ACCENT,
+            accent: None,
         }
     }
 }
@@ -58,9 +61,9 @@ impl LiquidPalette {
                     SchemeMode::Dark => true,
                 } != options.invert_colors;
                 if dark {
-                    LiquidColors::dark(accent)
+                    LiquidColors::dark(accent.unwrap_or(DARK_ACCENT))
                 } else {
-                    LiquidColors::light(accent)
+                    LiquidColors::light(accent.unwrap_or(LIGHT_ACCENT))
                 }
             }
             Self::Custom(colors) if options.invert_colors => crate::inverted_colors::invert(colors),

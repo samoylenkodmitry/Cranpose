@@ -1,12 +1,8 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::cell::{Cell, RefCell};
 
 use cranpose_animation::{Animatable, AnimationSpec, AnimationType, Easing, spring};
-use cranpose_core::{RuntimeHandle, State, derivedStateOf, with_current_composer};
-use cranpose_macros::composable;
-use cranpose_ui::{Modifier, Point, PointerEvent, PointerEventKind, PointerInputScope};
+use cranpose_core::{State, current_runtime_handle, derivedStateOf};
+use cranpose_ui::{Modifier, Point, PointerEvent, PointerEventKind, Rect, Size};
 use cranpose_ui_graphics::GraphicsLayer;
 
 // The content under a finger grows before its menu opens. Measured on iOS 27
@@ -21,23 +17,20 @@ const RETURN_STIFFNESS: f32 = 400.0;
 const PRESS_SLOP: f32 = 10.0;
 
 // How much the content of a region has grown under a resting finger, as a
-// share of its size.
+// share of its size. It holds nothing until the first press.
+#[derive(Default)]
 pub(super) struct PressGrowth {
-    growth: RefCell<Animatable<f32>>,
+    growth: RefCell<Option<Animatable<f32>>>,
     // Where the press rests that has opened no menu yet.
     origin: Cell<Option<Point>>,
+    // The place of the region when a press found it at its own size.
+    rest: Cell<Rect>,
 }
 
 impl PressGrowth {
-    fn new(runtime: RuntimeHandle) -> Self {
-        Self {
-            growth: RefCell::new(Animatable::new(0.0, runtime)),
-            origin: Cell::new(None),
-        }
-    }
-
-    pub(super) fn state(&self) -> State<f32> {
-        self.growth.borrow().state()
+    // `None` until the first press.
+    pub(super) fn state(&self) -> Option<State<f32>> {
+        self.growth.borrow().as_ref().map(Animatable::state)
     }
 
     // The menu opened: the content keeps its growth when the finger lifts.
@@ -47,12 +40,47 @@ impl PressGrowth {
 
     // The menu closes: the content goes back to its size.
     pub(super) fn clear(&self) {
-        self.growth.borrow_mut().snapTo(0.0);
+        if let Some(growth) = self.growth.borrow_mut().as_mut() {
+            growth.snapTo(0.0);
+        }
     }
 
-    fn on_event(&self, event: &PointerEvent) {
+    fn is_at_rest(&self) -> bool {
+        self.state()
+            .is_none_or(|growth| growth.get_non_reactive() == 0.0)
+    }
+
+    // The place of a region at its own size, which shows at `shown` now. It
+    // grows round the centre of what its padding leaves, so its own centre
+    // moves by less than the growth. A centre that moved further moved with
+    // the region.
+    pub(super) fn ungrown(&self, shown: Rect) -> Rect {
+        if self.is_at_rest() {
+            return shown;
+        }
+        let rest = self.rest.get();
+        let growth = Size::new(
+            (shown.width - rest.width) * 0.5,
+            (shown.height - rest.height) * 0.5,
+        );
+        let moved = Point::new(
+            shown.x + growth.width - rest.x,
+            shown.y + growth.height - rest.y,
+        );
+        if moved.x.abs() <= growth.width && moved.y.abs() <= growth.height {
+            return rest;
+        }
+        rest.translate(moved.x, moved.y)
+    }
+
+    // Watches a press on a region that shows at `region`, without taking it
+    // from the content.
+    pub(super) fn watch(&self, event: &PointerEvent, region: Rect) {
         match event.kind {
             PointerEventKind::Down if !event.is_consumed() => {
+                if self.is_at_rest() {
+                    self.rest.set(region);
+                }
                 self.origin.set(Some(event.global_position));
                 self.animate(
                     GROWTH,
@@ -86,49 +114,28 @@ impl PressGrowth {
     }
 
     fn animate(&self, target: f32, animation: AnimationType, time: Option<u64>) {
-        crate::motion::retarget(&mut self.growth.borrow_mut(), target, animation, time);
-    }
-
-    // Watches the press without taking it from the content.
-    pub(super) fn modifier(self: &Rc<Self>) -> Modifier {
-        let growth = Rc::clone(self);
-        Modifier::empty().pointer_input((), move |scope: PointerInputScope| {
-            let growth = Rc::clone(&growth);
-            async move {
-                scope
-                    .await_pointer_event_scope(|events| async move {
-                        loop {
-                            growth.on_event(&events.await_pointer_event().await);
-                        }
-                    })
-                    .await;
-            }
-        })
+        let mut growth = self.growth.borrow_mut();
+        if growth.is_none() {
+            *growth = current_runtime_handle().map(|runtime| Animatable::new(0.0, runtime));
+        }
+        if let Some(growth) = growth.as_mut() {
+            crate::motion::retarget(growth, target, animation, time);
+        }
     }
 }
 
-// The content at its size plus `growth` of it. It has a layer of its own only
-// while it grows.
-pub(super) fn grown_content(growth: State<f32>) -> Modifier {
+// Shows a region at its size plus `growth` of it. The region has a layer for
+// it only while it grows.
+pub(super) fn grown(region: Modifier, growth: State<f32>) -> Modifier {
     if !derivedStateOf(move || growth.get() > 0.0).get() {
-        return Modifier::empty();
+        return region;
     }
-    Modifier::empty().graphics_layer(move || {
+    region.graphics_layer(move || {
         let grown = 1.0 + growth.get();
         GraphicsLayer {
             scale_x: grown,
             scale_y: grown,
             ..GraphicsLayer::default()
         }
-    })
-}
-
-#[composable]
-pub(super) fn remember_press_growth() -> Rc<PressGrowth> {
-    with_current_composer(|composer| {
-        let runtime = composer.runtime_handle();
-        composer
-            .remember(move || Rc::new(PressGrowth::new(runtime)))
-            .with(Rc::clone)
     })
 }

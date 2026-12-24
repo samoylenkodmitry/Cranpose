@@ -42,14 +42,14 @@ pub trait MeasurableList {
     /// See [`Measurable::max_intrinsic_height`].
     fn max_intrinsic_height(&self, index: usize, width: f32) -> f32;
 
-    /// See [`Measurable::flex_parent_data`].
-    fn flex_parent_data(&self, _index: usize) -> Option<FlexParentData> {
-        None
+    /// See [`Measurable::parent_data`].
+    fn parent_data(&self, _index: usize) -> ParentData {
+        ParentData::default()
     }
 
-    /// See [`Measurable::parent_data`].
-    fn parent_data(&self, index: usize) -> ParentData {
-        self.flex_parent_data(index).map_or_default(Into::into)
+    /// See [`Measurable::flex_parent_data`].
+    fn flex_parent_data(&self, index: usize) -> FlexParentData {
+        FlexParentData::from(&self.parent_data(index))
     }
 }
 
@@ -84,7 +84,7 @@ impl<M: Measurable> MeasurableList for [M] {
         self[index].max_intrinsic_height(width)
     }
 
-    fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
+    fn flex_parent_data(&self, index: usize) -> FlexParentData {
         self[index].flex_parent_data()
     }
 
@@ -125,7 +125,7 @@ macro_rules! slice_list {
                 <[M] as MeasurableList>::max_intrinsic_height(self.as_ref(), index, width)
             }
 
-            fn flex_parent_data(&self, index: usize) -> Option<FlexParentData> {
+            fn flex_parent_data(&self, index: usize) -> FlexParentData {
                 <[M] as MeasurableList>::flex_parent_data(self.as_ref(), index)
             }
 
@@ -223,7 +223,7 @@ impl MeasurableRef<'_> {
     }
 
     /// See [`Measurable::flex_parent_data`].
-    pub fn flex_parent_data(self) -> Option<FlexParentData> {
+    pub fn flex_parent_data(self) -> FlexParentData {
         self.list.flex_parent_data(self.index)
     }
 
@@ -258,7 +258,7 @@ impl Measurable for MeasurableRef<'_> {
         (*self).max_intrinsic_height(width)
     }
 
-    fn flex_parent_data(&self) -> Option<FlexParentData> {
+    fn flex_parent_data(&self) -> FlexParentData {
         (*self).flex_parent_data()
     }
 

@@ -664,12 +664,12 @@ impl NodeCache {
     }
 
     // Keeps the measurement the cache holds, with its hold, for
-    // `constraints`: a walk over its children found it the same.
+    // `constraints`, for which it holds: a walk over its children found it
+    // the same.
     pub(crate) fn store_kept_measurement(&self, constraints: Constraints, size: Size) {
         if self.flag(HAS_MEASUREMENT_BIT) {
-            if self.last_constraints() != constraints && !self.reuse_for(constraints, size) {
-                self.update_bits(0, CONSTRAINTS_MOVE_BIT);
-                self.write_key(constraints, size);
+            if self.last_constraints() != constraints {
+                self.move_key(constraints, size);
             }
         } else if self.flag(EMPTY_BIT) {
             self.write(constraints, &MeasuredNode::default(), None);

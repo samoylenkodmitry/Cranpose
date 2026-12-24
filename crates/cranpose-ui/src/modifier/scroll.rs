@@ -16,11 +16,12 @@ mod motion_context_node;
 mod release_motion;
 mod scroll_gesture_state;
 mod scroll_target;
+pub(crate) use drag_gesture::RunningDragGesture;
 use drag_gesture::{DragGesture, nested_drag_gesture_input};
 pub(crate) use motion_context_node::MotionContextAnimatedNode;
 use motion_context_node::{MotionContextAnimatedElement, ScrollGestures};
 use scroll_gesture_state::ScrollGestureState;
-use scroll_target::ScrollTarget;
+pub(crate) use scroll_target::ScrollTarget;
 
 use super::{Modifier, Point, PointerEvent, PointerEventKind, inspector_metadata};
 use crate::{

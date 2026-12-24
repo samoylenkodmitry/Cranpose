@@ -11,6 +11,7 @@ use crate::{
     composable,
     text_field_focus::dispatch_select_all,
     text_field_handle_controller::TextFieldHandleController,
+    text_field_pointer::FieldTouch,
 };
 
 /// What a text field shows under the caret that a pointer has put there.
@@ -101,24 +102,36 @@ pub(super) fn ShowCaretMenu(
     );
 }
 
-// Opens or closes `menu` after a tap of a finger on the focused field that left
-// its caret in place.
+// Opens the menus of the field that `controller` shows after what a finger did on
+// it. The end of its long press opens the menu of the range, `range_menu`, or
+// the one of the caret, `caret_menu`. A tap that left the caret in its place
+// opens or closes the menu of a caret without a handle.
 #[composable(no_skip)]
-pub(super) fn WatchCaretTaps(controller: TextFieldHandleController, menu: CaretMenu) {
+pub(super) fn WatchFinger(
+    controller: TextFieldHandleController,
+    caret_handle: CaretHandle,
+    range_menu: MutableState<bool>,
+    caret_menu: CaretMenu,
+) {
     let focused = controller.metrics().is_some_and(|metrics| metrics.focused);
-    let selection = menu.field.selection();
+    let selection = caret_menu.field.selection();
     let caret = (focused && selection.collapsed()).then_some(selection.start);
-    let pressed = controller.press().is_some();
-    // The taps and the caret when no finger was down last.
-    let rest = remember(|| Rc::new(Cell::new((0, None)))).with(Rc::clone);
+    let touch = controller.touch();
+    let before = remember(|| Rc::new(Cell::new((FieldTouch::default(), None)))).with(Rc::clone);
     SideEffect(move || {
-        if pressed {
-            return;
-        }
-        let taps = controller.finger_taps();
-        let (seen, resting) = rest.replace((taps, caret));
-        if taps != seen && caret.is_some() && caret == resting {
-            menu.toggle();
+        let (touched, resting) = before.replace((touch, caret));
+        if touched.selecting.is_some() && touch.selecting.is_none() {
+            if selection.collapsed() {
+                caret_menu.open();
+            } else {
+                range_menu.set(true);
+            }
+        } else if caret_handle == CaretHandle::Hidden
+            && touch.taps != touched.taps
+            && caret.is_some()
+            && caret == resting
+        {
+            caret_menu.toggle();
         }
     });
 }

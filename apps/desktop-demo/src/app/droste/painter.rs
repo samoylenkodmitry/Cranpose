@@ -5,10 +5,12 @@
 
 use cranpose_ui::{ImageBitmap, Point};
 
-use super::trace::Trace;
+use super::{trace::Trace, visit::Hand};
 
 // How far beyond a stroke's edge its softened rim reaches, in pixels.
 const RIM: f32 = 0.75;
+// How far the looser hand strays from the lines of the drawing, in units.
+const ASTRAY: f32 = 2.2;
 
 pub(super) struct Painter {
     // Pixels to a unit of the drawing.
@@ -21,6 +23,7 @@ pub(super) struct Painter {
     // pixels, and how far along it.
     reach: Vec<(f32, f32)>,
     strokes: u32,
+    hand: Hand,
 }
 
 // The pixels a stroke touches, from the first of each pair up to the second.
@@ -32,7 +35,7 @@ struct Patch {
 
 impl Painter {
     // A sheet `width` by `height` units big, `scale` pixels to a unit.
-    pub(super) fn new((width, height): (f32, f32), scale: f32) -> Self {
+    pub(super) fn new((width, height): (f32, f32), scale: f32, hand: Hand) -> Self {
         let (width, height) = (pixels(width * scale), pixels(height * scale));
         Self {
             scale,
@@ -40,7 +43,11 @@ impl Painter {
             height,
             pigment: vec![0.0; width * height],
             reach: vec![(f32::MAX, 0.0); width * height],
-            strokes: 0,
+            strokes: match hand {
+                Hand::Steady => 0,
+                Hand::Loose => 500,
+            },
+            hand,
         }
     }
 
@@ -167,14 +174,15 @@ impl Painter {
     fn patch(&self, points: &[Point], margin: f32) -> Patch {
         let mut low = Point::new(f32::MAX, f32::MAX);
         let mut high = Point::new(f32::MIN, f32::MIN);
-        for point in points {
+        for &point in points {
+            let point = self.in_pixels(point);
             low = Point::new(low.x.min(point.x), low.y.min(point.y));
             high = Point::new(high.x.max(point.x), high.y.max(point.y));
         }
         let span = |low: f32, high: f32, end: usize| {
             (
-                pixels(low * self.scale - margin).min(end),
-                pixels(high * self.scale + margin + 1.0).min(end),
+                pixels(low - margin).min(end),
+                pixels(high + margin + 1.0).min(end),
             )
         };
         Patch {
@@ -250,8 +258,18 @@ impl Painter {
         }
     }
 
+    // Where the brush sets `point` of the drawing.
     fn in_pixels(&self, point: Point) -> Point {
-        Point::new(point.x * self.scale, point.y * self.scale)
+        match self.hand {
+            Hand::Steady => Point::new(point.x * self.scale, point.y * self.scale),
+            Hand::Loose => {
+                let astray = |seed| ASTRAY * noise(point.x * 0.045, point.y * 0.045, seed);
+                Point::new(
+                    self.width as f32 - (point.x + astray(21)) * self.scale,
+                    (point.y + astray(22)) * self.scale,
+                )
+            }
+        }
     }
 }
 

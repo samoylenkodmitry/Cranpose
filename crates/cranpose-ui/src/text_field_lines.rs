@@ -3,7 +3,7 @@
 
 use std::{ops::Range, rc::Rc};
 
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Point, Rect};
 
 use crate::{
     text::{AnnotatedString, PreparedTextLayout, TextLayoutOptions, TextStyle},
@@ -73,6 +73,13 @@ impl FieldLines {
             width: 0.0,
             height,
         }
+    }
+
+    // Whether the line nearest to `at` has text there.
+    pub(crate) fn cover(&self, at: Point) -> bool {
+        let layout = &self.prepared.layout;
+        let line = layout.line_for_vertical_position(at.y);
+        at.x >= layout.line_left(line) && at.x < layout.line_right(line)
     }
 
     // The rectangles that highlight `range`, line by line.
