@@ -42,7 +42,7 @@ pub use plain::{
 /// Borrowed reference to the sole modifier node in a single-node
 /// [`ModifierNodeChain`], deferring the `RefCell` borrow until visited.
 #[derive(Clone, Copy)]
-pub struct SingleNodeRef<'a>(&'a RefCell<dyn ModifierNode>);
+pub struct SingleNodeRef<'a>(&'a Rc<RefCell<dyn ModifierNode>>);
 
 impl SingleNodeRef<'_> {
     /// Borrows the modifier node for the duration of `f`.

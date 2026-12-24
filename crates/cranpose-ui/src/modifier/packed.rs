@@ -972,7 +972,7 @@ impl Packed {
     }
 
     #[inline]
-    pub(crate) fn try_single_background(&self) -> Option<(PackedColor, f32, u32)> {
+    pub(crate) fn try_single_background(&self) -> Option<([u8; 4], f32, u32)> {
         slice_fast::try_single_background(self)
     }
 

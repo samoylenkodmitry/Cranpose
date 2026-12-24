@@ -18,11 +18,11 @@ impl SubcomposeLayoutNode {
     /// collection. A scene calls it, so that reads find current slices.
     pub fn update_modifier_slices(&mut self) {
         let freshness = self.slices_freshness();
-        let inner = &self.inner;
+        let density = self.inner.borrow().density.density();
         if slice_storage::update_node_slices(
             &mut self.modifier_chain,
             &self.parts,
-            || inner.borrow().density.density(),
+            slice_storage::DensitySource::Value(density),
             freshness,
         ) {
             self.slices_stale.set(false);
@@ -34,25 +34,28 @@ impl SubcomposeLayoutNode {
     #[inline]
     pub fn refresh_scene_slices(&mut self) -> NodeSlicesGuard<'_> {
         let freshness = self.slices_freshness();
-        let inner = &self.inner;
-        let stale_cell = &self.slices_stale;
-        slice_storage::refresh_node_slices(
+        let density = self.inner.borrow().density.density();
+        let slices = slice_storage::refresh_node_slices(
             &mut self.modifier_chain,
             &self.parts,
-            || inner.borrow().density.density(),
+            slice_storage::DensitySource::Value(density),
             freshness,
-            || stale_cell.set(false),
-        )
+        );
+        if freshness == slice_storage::SlicesFreshness::Stale {
+            self.slices_stale.set(false);
+        }
+        slices
     }
 
     /// Borrows a zero-refcount [`NodeSlicesGuard`] for scene lowering without
     /// mutating the cached slices.
     #[inline]
     pub fn scene_slices(&self) -> NodeSlicesGuard<'_> {
+        let density = self.inner.borrow().density.density();
         slice_storage::read_node_slices(
             &self.modifier_chain,
             &self.parts,
-            || self.inner.borrow().density.density(),
+            slice_storage::DensitySource::Value(density),
             self.slices_freshness(),
         )
     }

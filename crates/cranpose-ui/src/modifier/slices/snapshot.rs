@@ -57,17 +57,8 @@ fn collect_packed_modifier_slices(
     density: f32,
     has_layout: bool,
 ) {
-    if let Some((color, radius, ordinal)) = packed.try_single_background() {
-        let draw = match color {
-            crate::modifier::packed::PackedColor::Srgb8(srgb) => {
-                crate::BackgroundDraw::from_srgb_placed(srgb, radius, parts, ordinal as usize)
-            }
-            crate::modifier::packed::PackedColor::Full(full) => crate::BackgroundDraw::new(
-                full,
-                (!radius.is_nan()).then(|| RoundedCornerShape::uniform(radius)),
-                CoordinatorRect::new(parts, ordinal as usize, EdgeInsets::default()),
-            ),
-        };
+    if let Some((srgb, radius, ordinal)) = packed.try_single_background() {
+        let draw = crate::BackgroundDraw::from_srgb_placed(srgb, radius, parts, ordinal as usize);
         slices
             .primary
             .set_single_draw(DrawCommand::Background(draw));

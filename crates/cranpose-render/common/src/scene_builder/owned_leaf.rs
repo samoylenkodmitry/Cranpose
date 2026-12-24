@@ -10,9 +10,7 @@ use super::{
         DirectOutcome, DirectScratch, LowerChildren, RecordFreshness, begin_direct_layer,
         complete_direct_layer,
     },
-    draw_recording::{
-        background_item_with_coverage, inline_background_item_with_coverage, text_item,
-    },
+    draw_recording::{background_shape_item_with_coverage, text_item},
     inline_leaf::{lowers_inline, write_leaf_child},
     read_placed_node_data,
     text_node::{TextNodeParts, refresh_text_node},
@@ -167,13 +165,21 @@ pub(super) fn write_owned_leaf_items(
         list.push(item);
     };
     if let Some(background) = slices.single_background() {
-        push_background(inline_background_item_with_coverage(
-            store, own, background, size,
+        push_background(background_shape_item_with_coverage(
+            store,
+            own,
+            background.shape_in(size),
+            background.color(),
         ));
     } else {
         for command in slices.general_draw_commands() {
             if let DrawCommand::Background(background) = command {
-                push_background(background_item_with_coverage(store, own, background, size));
+                push_background(background_shape_item_with_coverage(
+                    store,
+                    own,
+                    background.shape_in(size),
+                    background.color(),
+                ));
             }
         }
     }

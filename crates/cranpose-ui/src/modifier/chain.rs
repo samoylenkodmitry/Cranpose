@@ -45,7 +45,7 @@ pub struct ModifierChainInspectorNode {
 
 pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 
-use super::rare_chain_state::RareChainState;
+use super::rare_chain_state::{RARE_HAS_OTHER_BIT, RareChainState, rare_with_bit};
 
 #[derive(Clone, Copy)]
 pub(crate) enum MountInvalidations {
@@ -206,7 +206,7 @@ impl ModifierChainHandle {
 
     #[inline]
     fn with_rare<R>(&self, default: R, read: impl FnOnce(&RareChainState) -> R) -> R {
-        let Some(id) = self.rare else {
+        let Some(id) = self.rare.filter(|id| (id.get() & RARE_HAS_OTHER_BIT) != 0) else {
             return default;
         };
         crate::thread_state::with(|state| {
@@ -217,7 +217,7 @@ impl ModifierChainHandle {
 
     #[inline]
     fn with_rare_mut<R>(&mut self, default: R, edit: impl FnOnce(&mut RareChainState) -> R) -> R {
-        let Some(id) = self.rare else {
+        let Some(id) = self.rare.filter(|id| (id.get() & RARE_HAS_OTHER_BIT) != 0) else {
             return default;
         };
         crate::thread_state::with(|state| {
@@ -230,13 +230,10 @@ impl ModifierChainHandle {
         crate::thread_state::with(|state| {
             let mut states = state.rare_chain_states.borrow_mut();
             let id = match self.rare {
-                Some(id) => id,
-                None => {
-                    let id = states.alloc();
-                    self.rare = Some(id);
-                    id
-                }
+                Some(existing) => rare_with_bit(existing, RARE_HAS_OTHER_BIT),
+                None => rare_with_bit(states.alloc(), RARE_HAS_OTHER_BIT),
             };
+            self.rare = Some(id);
             edit(
                 states
                     .entry_mut(id)
@@ -247,25 +244,24 @@ impl ModifierChainHandle {
 
     #[inline]
     pub(crate) fn cached_modifier_slices(&self) -> Option<Rc<super::ModifierNodeSlices>> {
-        self.with_rare(None, |rare| rare.modifier_slices.clone())
+        super::rare_chain_state::cached_slices(self.rare)
     }
 
+    #[inline]
     pub(crate) fn take_cached_modifier_slices_keeping_slot(
         &mut self,
     ) -> Option<Rc<super::ModifierNodeSlices>> {
-        self.with_rare_mut(None, |rare| rare.modifier_slices.take())
+        super::rare_chain_state::take_cached_slices(self.rare)
     }
 
     #[inline]
     pub(crate) fn clear_cached_modifier_slices(&mut self) {
-        if let Some(id) = self.rare {
-            super::rare_chain_state::clear_cached_slices(&mut self.rare, id);
-        }
+        super::rare_chain_state::clear_cached_slices(&mut self.rare);
     }
 
+    #[inline]
     pub(crate) fn set_cached_modifier_slices(&mut self, slices: Rc<super::ModifierNodeSlices>) {
-        let replaced = self.with_rare_or_insert(|rare| rare.modifier_slices.replace(slices));
-        drop(replaced);
+        super::rare_chain_state::set_cached_slices(&mut self.rare, slices);
     }
 
     // The entries an update in place changed since the last call, one bit
@@ -337,7 +333,10 @@ impl ModifierChainHandle {
     }
 
     pub(crate) fn fill_context(&mut self, node_id: Option<NodeId>) -> BasicModifierNodeContext {
-        if self.rare.is_none() {
+        if self
+            .rare
+            .is_none_or(|id| (id.get() & RARE_HAS_OTHER_BIT) == 0)
+        {
             return BasicModifierNodeContext::for_fill(node_id);
         }
         self.context(node_id)

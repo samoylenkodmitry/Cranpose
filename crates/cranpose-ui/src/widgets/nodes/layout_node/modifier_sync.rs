@@ -333,11 +333,10 @@ impl LayoutNode {
     #[inline]
     pub fn update_modifier_slices(&mut self) {
         let freshness = self.slices_freshness();
-        let density_id = self.density_id;
         if slice_storage::update_node_slices(
             &mut self.modifier_chain,
             &self.parts,
-            || crate::density::density_by_id(density_id).density(),
+            slice_storage::DensitySource::Id(self.density_id),
             freshness,
         ) {
             self.set_flag(super::FLAG_SLICES_STALE, false);
@@ -351,15 +350,15 @@ impl LayoutNode {
         &mut self,
     ) -> (NodeSlicesGuard<'_>, crate::widgets::ChildIds<'_>) {
         let freshness = self.slices_freshness();
-        let density_id = self.density_id;
-        let flags = &self.flags;
         let slices = slice_storage::refresh_node_slices(
             &mut self.modifier_chain,
             &self.parts,
-            || crate::density::density_by_id(density_id).density(),
+            slice_storage::DensitySource::Id(self.density_id),
             freshness,
-            || flags.set(flags.get() & !super::FLAG_SLICES_STALE),
         );
+        if freshness == slice_storage::SlicesFreshness::Stale {
+            self.flags.set(self.flags.get() & !super::FLAG_SLICES_STALE);
+        }
         (slices, self.children.ids())
     }
 
@@ -367,11 +366,10 @@ impl LayoutNode {
     /// mutating the cached slices.
     #[inline]
     pub fn scene_slices(&self) -> NodeSlicesGuard<'_> {
-        let density_id = self.density_id;
         slice_storage::read_node_slices(
             &self.modifier_chain,
             &self.parts,
-            || crate::density::density_by_id(density_id).density(),
+            slice_storage::DensitySource::Id(self.density_id),
             self.slices_freshness(),
         )
     }

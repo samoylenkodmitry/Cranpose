@@ -3,9 +3,7 @@
 use std::{any::TypeId, marker::PhantomData, ops::Deref, rc::Rc};
 
 use cranpose_foundation::{ModifierNodeChain, SingleNodeRef};
-use cranpose_ui_graphics::{
-    CornerRadii, EdgeInsets, Rect, RoundedCornerShape, ShapeRecorder, Size,
-};
+use cranpose_ui_graphics::{CornerRadii, Rect, RoundedCornerShape, Size};
 
 use super::{
     DrawnText, ModifierNodeSlices,
@@ -13,10 +11,7 @@ use super::{
 };
 use crate::{
     draw::DrawCommand,
-    modifier::{
-        Color, CoordinatorRect, ModifierChainHandle, packed::PackedColor,
-        packed_chain::packed_of_chain,
-    },
+    modifier::{Color, ModifierChainHandle, packed_chain::packed_of_chain},
     text_modifier_node::TextModifierNode,
     widgets::nodes::LayoutParts,
 };
@@ -96,7 +91,7 @@ impl ModifierSlicesRef<'_> {
 /// chain without heap allocation or weak-reference churn.
 #[derive(Clone, Copy)]
 pub struct InlineBackground<'a> {
-    color: PackedColor,
+    color: [u8; 4],
     corner_radius: f32,
     ordinal: u32,
     parts: &'a LayoutParts,
@@ -106,17 +101,13 @@ impl InlineBackground<'_> {
     /// The color the background fills with.
     #[inline]
     pub fn color(&self) -> Color {
-        match self.color {
-            PackedColor::Srgb8(color) => {
-                Color::from_rgba_u8(color[0], color[1], color[2], color[3])
-            }
-            PackedColor::Full(color) => color,
-        }
+        Color::from_rgba_u8(self.color[0], self.color[1], self.color[2], self.color[3])
     }
 
     /// The rect the background fills in a node of `size`, with the radii of
     /// its corners when a corner shape rounds it.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn shape_in(&self, size: Size) -> (Rect, Option<CornerRadii>) {
         let rect = self
             .parts
@@ -126,13 +117,6 @@ impl InlineBackground<'_> {
             RoundedCornerShape::uniform(self.corner_radius).resolve(rect.width, rect.height)
         });
         (rect, radii)
-    }
-
-    /// Records the background into `recorder` as `shape`, which
-    /// [`Self::shape_in`] gives for the node's size.
-    #[inline]
-    pub fn record(&self, shape: (Rect, Option<CornerRadii>), recorder: &mut ShapeRecorder) {
-        crate::background_draw::record_background_shape(self.color(), shape, recorder);
     }
 }
 
@@ -145,7 +129,12 @@ pub struct NodeSlices<'a>(NodeSlicesRepr<'a>);
 #[derive(Clone, Copy)]
 enum NodeSlicesRepr<'a> {
     Empty,
-    SingleBackground(InlineBackground<'a>),
+    SingleBackground {
+        color: [u8; 4],
+        corner_radius: f32,
+        ordinal: u32,
+        parts: &'a LayoutParts,
+    },
     SingleText {
         node: SingleNodeRef<'a>,
         parts: &'a LayoutParts,
@@ -171,7 +160,7 @@ impl<'a> NodeSlices<'a> {
         match self.0 {
             NodeSlicesRepr::Shared(shared) => Some(shared),
             NodeSlicesRepr::Empty
-            | NodeSlicesRepr::SingleBackground(_)
+            | NodeSlicesRepr::SingleBackground { .. }
             | NodeSlicesRepr::SingleText { .. } => None,
         }
     }
@@ -181,7 +170,17 @@ impl<'a> NodeSlices<'a> {
     #[inline]
     pub fn single_background(&self) -> Option<InlineBackground<'a>> {
         match self.0 {
-            NodeSlicesRepr::SingleBackground(background) => Some(background),
+            NodeSlicesRepr::SingleBackground {
+                color,
+                corner_radius,
+                ordinal,
+                parts,
+            } => Some(InlineBackground {
+                color,
+                corner_radius,
+                ordinal,
+                parts,
+            }),
             _ => None,
         }
     }
@@ -200,7 +199,7 @@ impl<'a> NodeSlices<'a> {
     #[inline]
     pub fn draw_count(&self) -> usize {
         match self.0 {
-            NodeSlicesRepr::SingleBackground(_) => 1,
+            NodeSlicesRepr::SingleBackground { .. } => 1,
             NodeSlicesRepr::Shared(shared) => shared.draw_commands().len(),
             NodeSlicesRepr::Empty | NodeSlicesRepr::SingleText { .. } => 0,
         }
@@ -216,7 +215,7 @@ impl<'a> NodeSlices<'a> {
     #[inline]
     pub fn has_inner_draws(&self) -> bool {
         match self.0 {
-            NodeSlicesRepr::SingleBackground(_) => true,
+            NodeSlicesRepr::SingleBackground { .. } => true,
             NodeSlicesRepr::Shared(shared) => {
                 !shared.draw_commands()[shared.outer_draw_command_count()..].is_empty()
             }
@@ -229,7 +228,7 @@ impl<'a> NodeSlices<'a> {
     pub fn all_draws_are_backgrounds(&self) -> bool {
         match self.0 {
             NodeSlicesRepr::Empty
-            | NodeSlicesRepr::SingleBackground(_)
+            | NodeSlicesRepr::SingleBackground { .. }
             | NodeSlicesRepr::SingleText { .. } => true,
             NodeSlicesRepr::Shared(shared) => shared
                 .draw_commands()
@@ -242,7 +241,7 @@ impl<'a> NodeSlices<'a> {
     #[inline]
     pub fn background_count(&self) -> usize {
         match self.0 {
-            NodeSlicesRepr::SingleBackground(_) => 1,
+            NodeSlicesRepr::SingleBackground { .. } => 1,
             NodeSlicesRepr::Shared(shared) => shared
                 .draw_commands()
                 .iter()
@@ -258,15 +257,16 @@ impl<'a> NodeSlices<'a> {
         match self.0 {
             NodeSlicesRepr::SingleText { .. } => true,
             NodeSlicesRepr::Shared(shared) => shared.has_text(),
-            NodeSlicesRepr::Empty | NodeSlicesRepr::SingleBackground(_) => false,
+            NodeSlicesRepr::Empty | NodeSlicesRepr::SingleBackground { .. } => false,
         }
     }
 
     /// The text this node draws at `node_size`, when it has a measured layout.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
         match self.0 {
-            NodeSlicesRepr::Empty | NodeSlicesRepr::SingleBackground(_) => None,
+            NodeSlicesRepr::Empty | NodeSlicesRepr::SingleBackground { .. } => None,
             NodeSlicesRepr::SingleText { node, parts } => {
                 drawn_text_from_single_node(node, parts, node_size)
             }
@@ -285,7 +285,8 @@ impl<'a> NodeSlices<'a> {
     }
 }
 
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn drawn_text_from_single_node(
     node: SingleNodeRef<'_>,
     parts: &LayoutParts,
@@ -306,69 +307,79 @@ fn drawn_text_from_single_node(
     })
 }
 
-#[derive(Clone, Copy)]
-enum GuardKind<'a> {
+enum GuardRepr<'a> {
     Empty,
-    SingleBackground(InlineBackground<'a>),
+    SingleBackground {
+        color: [u8; 4],
+        corner_radius: f32,
+        ordinal: u32,
+        parts: &'a LayoutParts,
+    },
     SingleText {
         node: SingleNodeRef<'a>,
         parts: &'a LayoutParts,
     },
-    Shared,
+    Shared(Rc<ModifierNodeSlices>),
 }
 
 /// Scope guard holding any owned shared [`ModifierNodeSlices`] required by a
-/// [`NodeSlices`] view. Simple inline chains leave `owned` as `None`, so
-/// dropping the guard does no reference-count work.
-pub struct NodeSlicesGuard<'a> {
-    kind: GuardKind<'a>,
-    owned: Option<Rc<ModifierNodeSlices>>,
-}
+/// [`NodeSlices`] view. Simple inline chains hold no `Rc`, so dropping the
+/// guard does no reference-count work.
+pub struct NodeSlicesGuard<'a>(GuardRepr<'a>);
+
+const _: () = assert!(
+    size_of::<NodeSlices<'_>>() <= 24,
+    "NodeSlices stays at most 24 B"
+);
+const _: () = assert!(
+    size_of::<NodeSlicesGuard<'_>>() <= 24,
+    "NodeSlicesGuard stays at most 24 B"
+);
 
 impl<'a> NodeSlicesGuard<'a> {
-    const EMPTY: Self = Self {
-        kind: GuardKind::Empty,
-        owned: None,
-    };
+    const EMPTY: Self = Self(GuardRepr::Empty);
 
     #[inline]
     const fn single_background(background: InlineBackground<'a>) -> Self {
-        Self {
-            kind: GuardKind::SingleBackground(background),
-            owned: None,
-        }
+        Self(GuardRepr::SingleBackground {
+            color: background.color,
+            corner_radius: background.corner_radius,
+            ordinal: background.ordinal,
+            parts: background.parts,
+        })
     }
 
     #[inline]
     const fn single_text(node: SingleNodeRef<'a>, parts: &'a LayoutParts) -> Self {
-        Self {
-            kind: GuardKind::SingleText { node, parts },
-            owned: None,
-        }
+        Self(GuardRepr::SingleText { node, parts })
     }
 
     #[inline]
     const fn shared(slices: Rc<ModifierNodeSlices>) -> Self {
-        Self {
-            kind: GuardKind::Shared,
-            owned: Some(slices),
-        }
+        Self(GuardRepr::Shared(slices))
     }
 
     /// Borrows the [`NodeSlices`] view guarded by `self`.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn as_slices(&self) -> NodeSlices<'_> {
-        match self.kind {
-            GuardKind::Empty => NodeSlices(NodeSlicesRepr::Empty),
-            GuardKind::SingleBackground(background) => {
-                NodeSlices(NodeSlicesRepr::SingleBackground(background))
+        match &self.0 {
+            GuardRepr::Empty => NodeSlices(NodeSlicesRepr::Empty),
+            GuardRepr::SingleBackground {
+                color,
+                corner_radius,
+                ordinal,
+                parts,
+            } => NodeSlices(NodeSlicesRepr::SingleBackground {
+                color: *color,
+                corner_radius: *corner_radius,
+                ordinal: *ordinal,
+                parts,
+            }),
+            GuardRepr::SingleText { node, parts } => {
+                NodeSlices(NodeSlicesRepr::SingleText { node: *node, parts })
             }
-            GuardKind::SingleText { node, parts } => {
-                NodeSlices(NodeSlicesRepr::SingleText { node, parts })
-            }
-            GuardKind::Shared => NodeSlices(NodeSlicesRepr::Shared(
-                self.owned.as_ref().expect("shared guard owns slices"),
-            )),
+            GuardRepr::Shared(shared) => NodeSlices(NodeSlicesRepr::Shared(shared)),
         }
     }
 }
@@ -379,7 +390,8 @@ pub(crate) fn shared_empty_slices() -> Rc<ModifierNodeSlices> {
 
 // Whether `chain` can serve its slices inline without keeping a cached
 // `Rc<ModifierNodeSlices>` in `RareChainState`.
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn can_synthesize_slices_inline(chain: &ModifierNodeChain) -> bool {
     if !chain_has_slice_work(chain) {
         return true;
@@ -400,17 +412,9 @@ fn try_collect_non_empty_inline_slices(
     parts: &Rc<LayoutParts>,
 ) -> Option<ModifierNodeSlices> {
     if let Some(packed) = packed_of_chain(chain) {
-        let (color, radius, ordinal) = packed.try_single_background()?;
-        let draw = match color {
-            PackedColor::Srgb8(srgb) => {
-                crate::BackgroundDraw::from_srgb_placed(srgb, radius, Some(parts), ordinal as usize)
-            }
-            PackedColor::Full(full) => crate::BackgroundDraw::new(
-                full,
-                (!radius.is_nan()).then(|| RoundedCornerShape::uniform(radius)),
-                CoordinatorRect::new(Some(parts), ordinal as usize, EdgeInsets::default()),
-            ),
-        };
+        let (srgb, radius, ordinal) = packed.try_single_background()?;
+        let draw =
+            crate::BackgroundDraw::from_srgb_placed(srgb, radius, Some(parts), ordinal as usize);
         let mut slices = ModifierNodeSlices::default();
         slices
             .primary
@@ -438,12 +442,49 @@ impl SlicesFreshness {
     }
 }
 
+// Where a node's density comes from when general slices need collection.
+#[derive(Clone, Copy)]
+pub(crate) enum DensitySource {
+    Id(u16),
+    Value(f32),
+}
+
+impl DensitySource {
+    #[inline]
+    fn resolve(self) -> f32 {
+        match self {
+            Self::Id(id) => crate::density::density_by_id(id).density(),
+            Self::Value(density) => density,
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn try_inline_non_empty_slices<'a>(
+    chain: &'a ModifierNodeChain,
+    parts: &'a LayoutParts,
+) -> Option<NodeSlicesGuard<'a>> {
+    if let Some(packed) = packed_of_chain(chain) {
+        let (color, corner_radius, ordinal) = packed.try_single_background()?;
+        return Some(NodeSlicesGuard::single_background(InlineBackground {
+            color,
+            corner_radius,
+            ordinal,
+            parts,
+        }));
+    }
+    let node = chain.single_node_of_type(TypeId::of::<TextModifierNode>())?;
+    Some(NodeSlicesGuard::single_text(node, parts))
+}
+
 // Refreshes a node's cached slices when `freshness` is stale.
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn update_node_slices(
     modifier_chain: &mut ModifierChainHandle,
     parts: &Rc<LayoutParts>,
-    density: impl FnOnce() -> f32,
+    density: DensitySource,
     freshness: SlicesFreshness,
 ) -> bool {
     if !freshness.is_stale() {
@@ -452,7 +493,7 @@ pub(crate) fn update_node_slices(
     if can_synthesize_slices_inline(modifier_chain.chain()) {
         modifier_chain.clear_cached_modifier_slices();
     } else {
-        update_shared_node_slices(modifier_chain, parts, density());
+        update_shared_node_slices(modifier_chain, parts, density.resolve());
     }
     true
 }
@@ -477,39 +518,36 @@ fn update_shared_node_slices(
 
 // Refreshes stale slices if needed and returns a zero-refcount `NodeSlicesGuard`
 // in a single pass.
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn refresh_node_slices<'a>(
     modifier_chain: &'a mut ModifierChainHandle,
     parts: &'a Rc<LayoutParts>,
-    density: impl FnOnce() -> f32,
+    density: DensitySource,
     freshness: SlicesFreshness,
-    clear_stale: impl FnOnce(),
 ) -> NodeSlicesGuard<'a> {
     if !chain_has_slice_work(modifier_chain.chain()) {
         if freshness.is_stale() {
             modifier_chain.clear_cached_modifier_slices();
-            clear_stale();
         }
         return NodeSlicesGuard::EMPTY;
     }
-    if freshness.is_stale() {
-        refresh_stale_non_empty_node_slices(modifier_chain, parts, density, clear_stale)
-    } else {
-        read_non_empty_node_slices(modifier_chain, parts, density, SlicesFreshness::Fresh)
-    }
+    refresh_non_empty_node_slices(modifier_chain, parts, density, freshness)
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn refresh_stale_non_empty_node_slices<'a>(
+fn refresh_non_empty_node_slices<'a>(
     modifier_chain: &'a mut ModifierChainHandle,
     parts: &'a Rc<LayoutParts>,
-    density: impl FnOnce() -> f32,
-    clear_stale: impl FnOnce(),
+    density: DensitySource,
+    freshness: SlicesFreshness,
 ) -> NodeSlicesGuard<'a> {
+    if !freshness.is_stale() {
+        return read_non_empty_node_slices(modifier_chain, parts, density, SlicesFreshness::Fresh);
+    }
     if let Some(packed) = packed_of_chain(modifier_chain.chain()) {
         if let Some((color, corner_radius, ordinal)) = packed.try_single_background() {
             modifier_chain.clear_cached_modifier_slices();
-            clear_stale();
             return NodeSlicesGuard::single_background(InlineBackground {
                 color,
                 corner_radius,
@@ -523,24 +561,26 @@ fn refresh_stale_non_empty_node_slices<'a>(
         .is_some()
     {
         modifier_chain.clear_cached_modifier_slices();
-        clear_stale();
         let node = modifier_chain
             .chain()
             .single_node_of_type(TypeId::of::<TextModifierNode>())
             .expect("single text node just matched");
         return NodeSlicesGuard::single_text(node, parts);
     }
-    let shared = update_shared_node_slices(modifier_chain, parts, density());
-    clear_stale();
-    NodeSlicesGuard::shared(shared)
+    NodeSlicesGuard::shared(update_shared_node_slices(
+        modifier_chain,
+        parts,
+        density.resolve(),
+    ))
 }
 
 // Reads a node's slices for scene lowering without mutating the cache.
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn read_node_slices<'a>(
     modifier_chain: &'a ModifierChainHandle,
     parts: &'a Rc<LayoutParts>,
-    density: impl FnOnce() -> f32,
+    density: DensitySource,
     freshness: SlicesFreshness,
 ) -> NodeSlicesGuard<'a> {
     if !chain_has_slice_work(modifier_chain.chain()) {
@@ -553,33 +593,22 @@ pub(crate) fn read_node_slices<'a>(
 fn read_non_empty_node_slices<'a>(
     modifier_chain: &'a ModifierChainHandle,
     parts: &'a Rc<LayoutParts>,
-    density: impl FnOnce() -> f32,
+    density: DensitySource,
     freshness: SlicesFreshness,
 ) -> NodeSlicesGuard<'a> {
-    let chain = modifier_chain.chain();
-    if let Some(packed) = packed_of_chain(chain) {
-        if let Some((color, corner_radius, ordinal)) = packed.try_single_background() {
-            return NodeSlicesGuard::single_background(InlineBackground {
-                color,
-                corner_radius,
-                ordinal,
-                parts,
-            });
-        }
-    } else if let Some(node) = chain.single_node_of_type(TypeId::of::<TextModifierNode>()) {
-        return NodeSlicesGuard::single_text(node, parts);
-    }
     if !freshness.is_stale()
         && let Some(shared) = modifier_chain.cached_modifier_slices()
     {
         return NodeSlicesGuard::shared(shared);
     }
-    let source = SlicesSource {
-        chain,
+    if let Some(inline) = try_inline_non_empty_slices(modifier_chain.chain(), parts) {
+        return inline;
+    }
+    NodeSlicesGuard::shared(collect_slices_aside(&SlicesSource {
+        chain: modifier_chain.chain(),
         parts,
-        density: density(),
-    };
-    NodeSlicesGuard::shared(collect_slices_aside(&source))
+        density: density.resolve(),
+    }))
 }
 
 // Public `modifier_slices()` read path.

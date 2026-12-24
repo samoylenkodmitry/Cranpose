@@ -1,52 +1,45 @@
 // Fast slice extraction directly from `Packed` words for common single-background chains.
 
-use super::{
-    BackgroundEncoding, Color, OP_BITS, OP_MASK, Packed, PackedColor, SUB_BITS, SUB_MASK,
-    TAG_TABLE, Tag, WORD_LEN,
-};
+use super::{BackgroundEncoding, OP_BITS, OP_MASK, Packed, SUB_BITS, TAG_TABLE, Tag, WORD_LEN};
 
-// Extracts `(color, uniform_radius_or_nan, bg_layout_ordinal)` when `packed`
-// contains exactly one background (either `Srgb8` or full `Color`) with zero
-// preceding padding, optional uniform non-NaN corner radius, and no
-// clip-to-bounds. Returns `None` for any general case.
-#[inline]
-pub(super) fn try_single_background(packed: &Packed) -> Option<(PackedColor, f32, u32)> {
+const BG_SRGB8_CODE: usize = Tag::Background.code(BackgroundEncoding::Srgb8 as u8) as usize;
+const CORNER_UNIFORM_CODE: usize = Tag::Corner.code(0) as usize;
+
+// Extracts `(srgb8_color, uniform_radius_or_nan, bg_layout_ordinal)` when
+// `packed` contains exactly one sRGB8 background with zero preceding padding,
+// optional uniform non-NaN corner radius, and no clip-to-bounds. Returns `None`
+// for any general or HDR case.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(super) fn try_single_background(packed: &Packed) -> Option<([u8; 4], f32, u32)> {
     let mut ops_bits = packed.meta();
+    if ops_bits == BG_SRGB8_CODE as u32 {
+        return Some((packed.words[0].to_le_bytes(), f32::NAN, 0));
+    }
     let mut word_offset = 0usize;
     let mut layout_ordinal = 0u32;
-    let mut bg: Option<(PackedColor, u32)> = None;
+    let mut bg_color: Option<[u8; 4]> = None;
+    let mut bg_ordinal = 0u32;
     let mut radius = f32::NAN;
 
     while ops_bits != 0 {
         let code = (ops_bits & OP_MASK) as usize;
         ops_bits >>= OP_BITS;
         let tag = TAG_TABLE[code >> SUB_BITS]?;
-        let sub = u8::try_from(code & usize::from(SUB_MASK)).unwrap_or(0);
-        let count = WORD_LEN[code] as usize;
-        let words = packed.words.get(word_offset..word_offset + count)?;
-        word_offset += count;
 
         match tag {
             Tag::Background => {
-                if bg.is_some() {
+                if bg_color.is_some() || code != BG_SRGB8_CODE {
                     return None;
                 }
-                let color = match BackgroundEncoding::from_sub(sub) {
-                    BackgroundEncoding::Srgb8 => PackedColor::Srgb8(words[0].to_le_bytes()),
-                    BackgroundEncoding::Full => PackedColor::Full(Color(
-                        f32::from_bits(words[0]),
-                        f32::from_bits(words[1]),
-                        f32::from_bits(words[2]),
-                        f32::from_bits(words[3]),
-                    )),
-                };
-                bg = Some((color, layout_ordinal));
+                bg_color = Some(packed.words.get(word_offset)?.to_le_bytes());
+                bg_ordinal = layout_ordinal;
             }
             Tag::Corner => {
-                if sub != 0 {
+                if code != CORNER_UNIFORM_CODE {
                     return None;
                 }
-                let r = f32::from_bits(words[0]);
+                let r = f32::from_bits(*packed.words.get(word_offset)?);
                 if r.is_nan() {
                     return None;
                 }
@@ -54,9 +47,10 @@ pub(super) fn try_single_background(packed: &Packed) -> Option<(PackedColor, f32
             }
             Tag::ClipToBounds => return None,
             Tag::Padding => {
-                bg?;
+                bg_color?;
                 layout_ordinal += 1;
             }
+            Tag::Weight | Tag::Alignment => {}
             Tag::Size
             | Tag::Offset
             | Tag::FractionalOffset
@@ -65,10 +59,9 @@ pub(super) fn try_single_background(packed: &Packed) -> Option<(PackedColor, f32
             | Tag::Intrinsic => {
                 layout_ordinal += 1;
             }
-            Tag::Weight | Tag::Alignment => {}
         }
+        word_offset += WORD_LEN[code] as usize;
     }
 
-    let (color, ordinal) = bg?;
-    Some((color, radius, ordinal))
+    Some((bg_color?, radius, bg_ordinal))
 }

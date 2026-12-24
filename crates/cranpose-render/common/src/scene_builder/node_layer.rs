@@ -14,7 +14,7 @@ use super::{
     SnapshotNodeData, TranslateAncestorContext, append_draw_nodes,
     direct_layer::{RecordFreshness, write_node_layer_by_id},
     draw_nodes,
-    draw_recording::inline_background_item,
+    draw_recording::background_shape_item,
     layer_node_capacity, note_space_change,
     owned_leaf::{ChildSink, LeafOwnership, lower_child_into},
     read_placed_node_data, shaped_graphics_layer, shaped_outer_graphics_layer, text_item,
@@ -212,16 +212,18 @@ fn placed_transform(
 // draws over it.
 pub(super) struct NodeContent<'a> {
     pub(super) draws: NodeDraws<'a>,
-    slices: SlicesView<'a>,
+    slices: &'a SlicesView<'a>,
 }
 
 impl<'a> NodeContent<'a> {
     // The content of the node `node_id`, whose slices are `slices`, in
     // `record`.
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn of(
         record: RecordId,
         node_id: NodeId,
-        slices: &SlicesView<'a>,
+        slices: &'a SlicesView<'a>,
         draws: DrawTarget,
     ) -> Self {
         let outer_count = slices
@@ -237,24 +239,25 @@ impl<'a> NodeContent<'a> {
                 },
                 target: draws,
             },
-            slices: *slices,
+            slices,
         }
     }
 
     // Writes the draws behind the content, then the text. Returns whether a
     // command draws over the content.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub(super) fn write_behind(
         &self,
         store: &mut SceneStore,
         (list, own): (&mut Vec<Item>, &mut OwnDraws<'_>),
     ) -> bool {
         if let Some(background) = self.slices.single_background() {
-            list.push(inline_background_item(
+            list.push(background_shape_item(
                 store,
                 own,
-                background,
-                self.draws.target.size,
+                background.shape_in(self.draws.target.size),
+                background.color(),
             ));
             return false;
         }
@@ -267,7 +270,7 @@ impl<'a> NodeContent<'a> {
         );
         if self.slices.has_text() {
             let node_id = self.draws.commands.node_id;
-            let text = TextNodeParts::of(node_id, &self.slices, self.draws.target.size);
+            let text = TextNodeParts::of(node_id, self.slices, self.draws.target.size);
             list.extend(text_item(store, own, &text));
         }
         over
