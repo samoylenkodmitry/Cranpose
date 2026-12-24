@@ -133,7 +133,7 @@ impl<'a> Chain<'a> {
     // The chain without the upright edges at its ends, when the rest nowhere
     // turns back left and holds no upright edge.
     fn left_to_right(mut self) -> Option<Self> {
-        let upright = |pair: &&[Point]| pair[0].x == pair[1].x;
+        let upright = |pair: &&[Point]| pair[1].x - pair[0].x == 0.0;
         if self.before.is_none() {
             let trimmed = self.points.windows(2).take_while(upright).count();
             self.points = &self.points[trimmed..];
@@ -254,7 +254,7 @@ impl<'a> Walk<'a> {
         let [from, to] = self.edge;
         if to.x <= x {
             to.y
-        } else if from.y == to.y {
+        } else if from.y.to_bits() == to.y.to_bits() {
             from.y
         } else {
             from.y + (x - from.x) * (to.y - from.y) / (to.x - from.x)
