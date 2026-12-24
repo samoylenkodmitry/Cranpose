@@ -242,9 +242,6 @@ impl LayoutNode {
             }
             return true;
         }
-        if !in_place {
-            self.modifier_chain.bump_revision();
-        }
         self.finish_chain_sync(
             prev_caps,
             prev_len,

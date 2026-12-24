@@ -279,7 +279,7 @@ impl LayoutNode {
         }
         *density_id = crate::density::intern_density(environment.density);
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
-        modifier_chain.set_layout_direction(environment.direction);
+        modifier_chain.reset_for_fill(environment.direction);
         #[cfg(feature = "inspection")]
         {
             *source_trace = cranpose_core::source_trace::current_source_trace();

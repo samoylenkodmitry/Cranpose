@@ -456,25 +456,32 @@ impl Composer {
         reset: impl FnOnce(&mut N, RecyclableShell),
     ) -> NodeId {
         let source = crate::caller_location_key();
-        self.emit_recyclable_at(source, init, |node, emit| {
-            if let RecyclableEmit::New(shell) = emit {
-                reset(node, shell);
-            }
-        })
+        self.emit_recyclable_at(
+            source,
+            (),
+            |()| init(),
+            |(), node, emit| {
+                if let RecyclableEmit::New(shell) = emit {
+                    reset(node, shell);
+                }
+            },
+        )
         .0
     }
 
     /// Emits a recyclable node of type `N` and runs `configure` on it under the same applier
     /// borrow: [`RecyclableEmit::Reused`] updates an existing node in place without a second
-    /// lookup, while [`RecyclableEmit::New`] initializes a fresh or pooled shell.
+    /// lookup, while [`RecyclableEmit::New`] initializes a fresh or pooled shell. `state` is
+    /// shared between `init` and `configure` without duplicating captures on the reuse path.
     #[track_caller]
-    pub fn emit_recyclable_node_with<N: Node + 'static, R>(
+    pub fn emit_recyclable_node_with<N: Node + 'static, S, R>(
         &self,
-        init: impl FnOnce() -> N,
-        configure: impl FnOnce(&mut N, RecyclableEmit) -> R,
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        configure: impl FnOnce(S, &mut N, RecyclableEmit) -> R,
     ) -> (NodeId, R) {
         let source = crate::caller_location_key();
-        self.emit_recyclable_at(source, init, configure)
+        self.emit_recyclable_at(source, state, init, configure)
     }
 
     /// Stores a virtual node ([`Node::is_virtual`]) directly in the applier's typed storage when
@@ -488,21 +495,26 @@ impl Composer {
         self.create_virtual_node(Box::new(init()))
     }
 
-    fn emit_recyclable_at<N: Node + 'static, R>(
+    fn emit_recyclable_at<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
-        init: impl FnOnce() -> N,
-        configure: impl FnOnce(&mut N, RecyclableEmit) -> R,
+        state: S,
+        init: impl FnOnce(&mut S) -> N,
+        configure: impl FnOnce(S, &mut N, RecyclableEmit) -> R,
     ) -> (NodeId, R) {
         self.emit_node_with::<N, _, R>(
             source,
-            (init, configure),
-            |(init, configure), applier, mount_parent| {
-                emit_recyclable_into_applier(applier, mount_parent, init, |node, shell| {
-                    configure(node, RecyclableEmit::New(shell))
-                })
+            (state, init, configure),
+            |(state, init, configure), applier, mount_parent| {
+                emit_recyclable_into_applier(
+                    applier,
+                    mount_parent,
+                    state,
+                    init,
+                    |state, node, shell| configure(state, node, RecyclableEmit::New(shell)),
+                )
             },
-            |(_, configure), node| configure(node, RecyclableEmit::Reused),
+            |(state, _, configure), node| configure(state, node, RecyclableEmit::Reused),
         )
     }
 
@@ -784,19 +796,20 @@ fn with_typed_matching_generation<N: Node + 'static, R>(
     Some(f(node))
 }
 
-fn emit_recyclable_into_applier<N: Node + 'static, R>(
+fn emit_recyclable_into_applier<N: Node + 'static, S, R>(
     applier: &mut dyn Applier,
     mount_parent: Option<NodeId>,
-    init: impl FnOnce() -> N,
-    reset: impl FnOnce(&mut N, RecyclableShell) -> R,
+    mut state: S,
+    init: impl FnOnce(&mut S) -> N,
+    reset: impl FnOnce(S, &mut N, RecyclableShell) -> R,
 ) -> (EmittedNode, R) {
     if let Some(memory) = applier.as_memory_applier_mut() {
-        return memory.emit_recyclable_typed(init, reset, mount_parent);
+        return memory.emit_recyclable_typed(state, init, reset, mount_parent);
     }
     let key = TypeId::of::<N>();
     if let Some(mut recycled) = applier.take_recycled_node(key) {
         if let Some(typed) = recycled.node_mut().as_any_mut().downcast_mut::<N>() {
-            let result = reset(typed, RecyclableShell::Pooled);
+            let result = reset(state, typed, RecyclableShell::Pooled);
             let (stable_id, node, origin) = recycled.into_parts();
             let insertion = applier.insert_recycled_node_or_create(stable_id, node);
             if let Some(error) = insertion.fallback_error.as_ref() {
@@ -823,9 +836,9 @@ fn emit_recyclable_into_applier<N: Node + 'static, R>(
     }
 
     // The box comes first, so `init` can make the node in it.
-    let mut node = Box::write(Box::new_uninit(), init());
+    let mut node = Box::write(Box::new_uninit(), init(&mut state));
     applier.record_fresh_recyclable_creation(key);
-    let result = reset(&mut node, RecyclableShell::Fresh);
+    let result = reset(state, &mut node, RecyclableShell::Fresh);
     let id = applier.create(node);
     (
         EmittedNode {

@@ -178,6 +178,16 @@ impl<N: Node + 'static> TypedSlab<N> {
         init: impl FnOnce() -> N,
         after: impl FnOnce(&mut N),
     ) -> u32 {
+        self.alloc_with_state((), |()| init(), |(), node| after(node))
+    }
+
+    #[inline]
+    pub(crate) fn alloc_with_state<S>(
+        &mut self,
+        mut state: S,
+        init: impl FnOnce(&mut S) -> N,
+        after: impl FnOnce(S, &mut N),
+    ) -> u32 {
         if let Some(index) = self.free_slots.pop() {
             let idx = index as usize;
             let chunk_index = idx / SLAB_CHUNK_LEN;
@@ -188,14 +198,14 @@ impl<N: Node + 'static> TypedSlab<N> {
             } else {
                 &mut self.first_small[offset]
             };
-            let node = write_empty_slot(slot, init);
-            after(node);
+            let node = write_empty_slot(slot, || init(&mut state));
+            after(state, node);
             return index;
         }
 
         let (index, slot) = self.alloc_fresh_slot();
-        let node = write_empty_slot(slot, init);
-        after(node);
+        let node = write_empty_slot(slot, || init(&mut state));
+        after(state, node);
         index
     }
 

@@ -141,7 +141,11 @@ impl InPlaceReach {
 
 impl Default for ModifierChainHandle {
     fn default() -> Self {
-        Self::with_chain(ModifierNodeChain::new(), crate::LayoutDirection::Ltr)
+        Self::with_chain(
+            ModifierNodeChain::new(),
+            crate::LayoutDirection::Ltr,
+            next_revision(),
+        )
     }
 }
 
@@ -158,41 +162,35 @@ impl ModifierChainHandle {
         Self::default()
     }
 
-    fn with_chain(mut chain: ModifierNodeChain, layout_direction: crate::LayoutDirection) -> Self {
+    #[inline]
+    fn with_chain(
+        mut chain: ModifierNodeChain,
+        layout_direction: crate::LayoutDirection,
+        revision: u32,
+    ) -> Self {
         chain.set_layout_direction(layout_direction);
         Self {
             chain,
             rare: None,
-            revision: next_revision(),
+            revision,
             #[cfg(feature = "inspection")]
             inspector: None,
         }
     }
 
-    /// The handle of a layout node's chain: the chain's nodes attach once
-    /// the node has its id, at [`Self::move_to_node`].
-    pub(crate) fn detached(layout_direction: crate::LayoutDirection) -> Self {
-        Self::with_chain(ModifierNodeChain::detached(), layout_direction)
-    }
-
-    // A detached chain for a newly created or recycled node whose mount assigns
-    // its first revision.
-    #[inline]
-    pub(crate) fn detached_unrevised(layout_direction: crate::LayoutDirection) -> Self {
-        let mut chain = ModifierNodeChain::detached();
-        chain.set_layout_direction(layout_direction);
-        Self {
-            chain,
-            rare: None,
-            revision: 0,
-            #[cfg(feature = "inspection")]
-            inspector: None,
-        }
+    pub(crate) fn detached(dir: crate::LayoutDirection) -> Self {
+        Self::with_chain(ModifierNodeChain::detached(), dir, next_revision())
     }
 
     #[inline]
-    pub(crate) fn bump_revision(&mut self) {
-        self.revision = next_revision();
+    pub(crate) fn detached_unrevised(dir: crate::LayoutDirection) -> Self {
+        Self::with_chain(ModifierNodeChain::detached(), dir, 0)
+    }
+
+    #[inline]
+    pub(crate) fn reset_for_fill(&mut self, dir: crate::LayoutDirection) {
+        self.chain.set_layout_direction(dir);
+        self.revision = 0;
     }
 
     #[inline]
@@ -387,6 +385,9 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
+        if self.revision != 0 {
+            self.revision = next_revision();
+        }
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
                 .update_from_slice_with_tail(elements, text, context);
@@ -464,6 +465,9 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
+        if self.revision != 0 {
+            self.revision = next_revision();
+        }
         self.chain
             .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);
         #[cfg(feature = "inspection")]
@@ -492,7 +496,6 @@ impl ModifierChainHandle {
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
-        self.bump_revision();
         if let Some(packed) = modifier.as_packed() {
             return self.update_packed(modifier, packed, resolver, context);
         }
