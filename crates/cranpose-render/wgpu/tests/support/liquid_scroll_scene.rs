@@ -37,11 +37,18 @@ pub(super) const KEYBOARD_BUDGET_BYTES: u64 = 14 * 1024 * 1024;
 const SECTION_COUNT: usize = 16;
 const ROWS_PER_SECTION: usize = 4;
 const SNIPPET_COUNT: usize = 40;
-const SCROLL_DELTA_PT: f32 = 17.3;
+const BANDS: [Color; 3] = [
+    Color(0.1, 0.4, 0.7, 1.0),
+    Color(0.9, 0.5, 0.2, 1.0),
+    Color(0.2, 0.2, 0.25, 1.0),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LiquidBackdrop {
     Solid,
+    // A band of color under each card, which scrolls with it.
+    #[allow(dead_code, reason = "the benchmark does not scroll over bands")]
+    Bands,
     AuroraWithEdge,
 }
 
@@ -122,7 +129,7 @@ fn liquid_cards_content(backdrop: LiquidBackdrop, control: RowControl, scroll: S
     let height = CARD_VIEWPORT_H as f32;
     let background =
         match backdrop {
-            LiquidBackdrop::Solid => Modifier::empty()
+            LiquidBackdrop::Solid | LiquidBackdrop::Bands => Modifier::empty()
                 .size_points(width, height)
                 .background(Color::rgba(0.95, 0.95, 0.97, 1.0)),
             LiquidBackdrop::AuroraWithEdge => Modifier::empty()
@@ -158,7 +165,15 @@ fn liquid_cards_content(backdrop: LiquidBackdrop, control: RowControl, scroll: S
                 ColumnSpec::default().vertical_arrangement(LinearArrangement::spaced_by(16.0)),
                 move || {
                     for section in 0..SECTION_COUNT {
-                        titled_glass_card(section, control);
+                        let page = match backdrop {
+                            LiquidBackdrop::Bands => {
+                                Modifier::empty().background(BANDS[section % BANDS.len()])
+                            }
+                            LiquidBackdrop::Solid | LiquidBackdrop::AuroraWithEdge => {
+                                Modifier::empty()
+                            }
+                        };
+                        titled_glass_card(section, control, page);
                     }
                 },
             );
@@ -174,35 +189,30 @@ fn liquid_cards_content(backdrop: LiquidBackdrop, control: RowControl, scroll: S
 }
 
 #[composable]
-fn titled_glass_card(section: usize, control: RowControl) {
-    Column(
-        Modifier::empty().fill_max_width(),
-        ColumnSpec::default(),
-        move || {
-            Text(
-                format!("SECTION {section}"),
-                Modifier::empty().padding_each(20.0, 0.0, 20.0, 6.0),
-                liquid_typography().footnote,
+fn titled_glass_card(section: usize, control: RowControl, page: Modifier) {
+    Column(page.fill_max_width(), ColumnSpec::default(), move || {
+        Text(
+            format!("SECTION {section}"),
+            Modifier::empty().padding_each(20.0, 0.0, 20.0, 6.0),
+            liquid_typography().footnote,
+        );
+        LiquidCard(Modifier::empty().fill_max_width(), move || {
+            Column(
+                Modifier::empty().fill_max_width(),
+                ColumnSpec::default(),
+                move || {
+                    for row in 0..ROWS_PER_SECTION {
+                        LiquidListRow(
+                            Modifier::empty(),
+                            LiquidListRowSpec::default().with_separator(row + 1 < ROWS_PER_SECTION),
+                            || {},
+                            move || liquid_list_row_body(section, row, control),
+                        );
+                    }
+                },
             );
-            LiquidCard(Modifier::empty().fill_max_width(), move || {
-                Column(
-                    Modifier::empty().fill_max_width(),
-                    ColumnSpec::default(),
-                    move || {
-                        for row in 0..ROWS_PER_SECTION {
-                            LiquidListRow(
-                                Modifier::empty(),
-                                LiquidListRowSpec::default()
-                                    .with_separator(row + 1 < ROWS_PER_SECTION),
-                                || {},
-                                move || liquid_list_row_body(section, row, control),
-                            );
-                        }
-                    },
-                );
-            });
-        },
-    );
+        });
+    });
 }
 
 #[composable]
@@ -653,6 +663,17 @@ fn scene_viewport(scene: ScrollScene) -> (u32, u32) {
     }
 }
 
+// The points of a scroll a frame. The bands move by whole pixels, as under a
+// finger, so the backdrop of each card stays the same.
+fn scroll_step(scene: ScrollScene) -> f32 {
+    match scene {
+        ScrollScene::LiquidCards(LiquidBackdrop::Bands, _) => 17.0,
+        ScrollScene::LiquidCards(_, _)
+        | ScrollScene::ReceiptHome(_)
+        | ScrollScene::Snippets { .. } => 17.3,
+    }
+}
+
 fn build_scroll_shell(
     renderer: WgpuRenderer,
     scene: ScrollScene,
@@ -764,7 +785,7 @@ pub(super) fn run_scroll_scene(
     for step in 0..count {
         shell.debug_enter_app_context(|| {
             if let Some(scroll) = scroll {
-                scroll.dispatch_raw_delta(SCROLL_DELTA_PT);
+                scroll.dispatch_raw_delta(scroll_step(scene));
             } else if let Some(lazy) = lazy {
                 lazy.dispatch_scroll_delta(-31.7);
             }

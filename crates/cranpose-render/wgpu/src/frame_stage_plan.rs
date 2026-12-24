@@ -310,13 +310,22 @@ pub(super) fn item_cache_signature(
     }
 }
 
+// Whether the pixels of `item` are the same at each place of the atlas.
 pub(super) fn atlas_independent(item: &PendingBackdrop<'_>) -> bool {
     item.batched.is_some_and(|effect| {
         effect
             .shader()
             .is_some_and(|shader| shader.position_independent())
-            && effect.substrates().is_empty()
+            && (effect.substrates().is_empty() || !puts_substrates_in_atlas(effect))
     })
+}
+
+// Whether the pictures that the shader of `effect` reads beside its capture get
+// places in the atlas of the captures. Those of an effect that blurs its capture
+// first stay in the texture of that blur, a wide blur too, since it starts from
+// the blurred capture there.
+fn puts_substrates_in_atlas(effect: BatchedEffect<'_>) -> bool {
+    effect.blur().is_none()
 }
 
 pub(super) fn is_target_blended_gradient_blur_candidate(item: &PendingBackdrop<'_>) -> bool {
@@ -454,11 +463,10 @@ impl StagePlanScratch {
                 continue;
             }
             let batched = item.batched.expect("a placed item is batched");
-            let before = batched.blur();
-            let in_atlas = before.is_none();
+            let in_atlas = puts_substrates_in_atlas(batched);
             let capture = item.capture_rect.pixel_size();
             for (spec, sizes) in
-                CaptureSubstrates::new(batched.substrates(), before, capture).iter()
+                CaptureSubstrates::new(batched.substrates(), batched.blur(), capture).iter()
             {
                 let size = sizes.picture;
                 let atlas_slot = if in_atlas {
