@@ -60,11 +60,11 @@ pub(crate) fn main() {
 // each frame measured is a screenshot's.
 fn lean_lamp(robot: &Robot, shots: &Path, rest: &RobotScreenshot) {
     let stage_pixels = u64::from(rest.width * rest.height);
-    // The renderer keeps the painting once it has held still for a frame
-    // or two.
-    for _ in 0..2 {
-        shot(robot);
-    }
+    // A stage at rest is kept as one lit picture, so the first move after a
+    // rest paints the strokes once more. The moves after it find them kept.
+    move_to(robot, WIDTH * 0.5, HEIGHT * 0.3);
+    render_frames(robot, 2);
+    shot(robot);
     // None of the places is over the button, which a pointer paints anew.
     // The last leans the lamp farthest from where it rests.
     for (x, y) in [(0.7, 0.3), (0.3, 0.85), (0.8, 0.2), (0.9, 0.6)] {
