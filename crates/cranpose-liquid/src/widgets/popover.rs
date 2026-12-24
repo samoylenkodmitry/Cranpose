@@ -23,14 +23,14 @@ use crate::{
 };
 
 // The iOS 27 popover, measured on the simulator at 3x: a card with corners
-// of 34 points and a tail 13 points high whose sides run at 45 degrees, its
-// tip rounded by 2 points and its base curved into the card over 2 points.
+// of 34 points and a tail 13 points high, its tip rounded by 8/3 points and its
+// base joined to the card by arcs of 25/3 points.
 // The card sits beside a control when it fits there, centred on it, else
 // above it, else below it.
 const CARD_RADIUS: f32 = 34.0;
 const TAIL_HEIGHT: f32 = 13.0;
-const TAIL_TIP_RADIUS: f32 = 2.0;
-const TAIL_GLUE: f32 = 2.0;
+const TAIL_TIP_RADIUS: f32 = 8.0 / 3.0;
+const TAIL_BASE_RADIUS: f32 = 25.0 / 3.0;
 // The space the card keeps from the window's safe edges.
 const EDGE: f32 = 8.0;
 // The card grows from the tip of its tail and shrinks back into it, as opaque
@@ -260,7 +260,7 @@ impl PopoverPlacement {
                 edge,
                 height: TAIL_HEIGHT,
                 tip_radius: TAIL_TIP_RADIUS,
-                glue: TAIL_GLUE,
+                base_radius: TAIL_BASE_RADIUS,
             },
         }
     }
