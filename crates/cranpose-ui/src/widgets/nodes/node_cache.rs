@@ -586,8 +586,9 @@ impl NodeCache {
     }
 
     // Makes the measurement the cache holds one for `constraints`, for which
-    // it holds.
-    #[inline]
+    // it holds. Out of line: in a caller's loop the key of `constraints` would
+    // be made ahead of it, for every ask.
+    #[inline(never)]
     fn move_key(&self, constraints: Constraints, size: Size) {
         self.update_bits(0, CONSTRAINTS_MOVE_BIT);
         let words = self.words.get();
