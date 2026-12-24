@@ -153,7 +153,13 @@ pub fn resolve_text_direction(
 }
 
 fn resolve_content_direction(text: &str, fallback: ResolvedTextDirection) -> ResolvedTextDirection {
-    for (index, byte) in text.bytes().enumerate() {
+    let bytes = text.as_bytes();
+    // Most text starts with a letter and needs no look at more.
+    let start = match bytes.first() {
+        Some(&first) if is_neutral(first) => neutral_blocks(bytes),
+        _ => 0,
+    };
+    for (index, &byte) in bytes.iter().enumerate().skip(start) {
         if byte.is_ascii_alphabetic() {
             return ResolvedTextDirection::Ltr;
         }
@@ -162,6 +168,22 @@ fn resolve_content_direction(text: &str, fallback: ResolvedTextDirection) -> Res
         }
     }
     fallback
+}
+
+// Whether `byte` is a character of no direction, such as a digit.
+fn is_neutral(byte: u8) -> bool {
+    byte.is_ascii() & !byte.is_ascii_alphabetic()
+}
+
+// How many of the first bytes of `text` stand in blocks of neutral characters.
+// No block ends early, so the compiler compares the bytes of one at once.
+fn neutral_blocks(text: &[u8]) -> usize {
+    const BLOCK: usize = 32;
+    let (blocks, _) = text.as_chunks::<BLOCK>();
+    let neutral = blocks
+        .iter()
+        .take_while(|block| block.iter().fold(true, |all, &byte| all & is_neutral(byte)));
+    neutral.count() * BLOCK
 }
 
 fn resolve_unicode_content_direction(

@@ -146,6 +146,28 @@ fn content_direction_keeps_neutral_fallback_and_explicit_direction() {
 }
 
 #[test]
+fn the_first_letter_behind_many_digits_gives_the_direction() {
+    for digits in 0..=70 {
+        for (letters, expected) in [
+            ("Latin שלום", ResolvedTextDirection::Ltr),
+            ("שלום Latin", ResolvedTextDirection::Rtl),
+        ] {
+            let text = format!("{}{letters}", "7".repeat(digits));
+            assert_eq!(
+                TextDirection::Content.resolve(&text),
+                expected,
+                "{digits} digits before {letters:?}"
+            );
+        }
+        assert_eq!(
+            TextDirection::ContentOrRtl.resolve(&"7".repeat(digits)),
+            ResolvedTextDirection::Rtl,
+            "{digits} digits"
+        );
+    }
+}
+
+#[test]
 fn every_ascii_byte_uses_only_letters_as_a_strong_direction() {
     for byte in 0u8..=127 {
         let bytes = [byte];
