@@ -324,10 +324,10 @@ jobs:
     timeout-minutes: 65
     env:
       CRANPOSE_CI_KEEP_TARGET: "1"
-      # Disable Mesa's persistent on-disk shader cache so background-compiler
-      # readiness tests observe cold pipeline compilation instead of instant
-      # disk cache hits across CI runs on the same runner.
-      MESA_SHADER_CACHE_DISABLE: "1"
+      # What the GPU driver compiled stays with the kept target. The filter of
+      # `cold-driver` in .config/nextest.toml names the tests that need a driver
+      # without it.
+      MESA_SHADER_CACHE_DIR: ${{ github.workspace }}/target/mesa-shader-cache
     defaults:
       run:
         shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}

@@ -2,6 +2,8 @@
 // passes per dependency level instead of encoding one render pass per layer,
 // preserving identical rendered pixels across every path.
 
+use std::time::{Duration, Instant};
+
 use cranpose_core::NodeId;
 use cranpose_render_common::{
     Renderer,
@@ -291,6 +293,11 @@ fn empty_page_passes() -> u32 {
 #[test]
 fn many_offscreen_shader_layers_fill_in_shared_passes_with_same_picture() {
     const KEYS: u32 = 45;
+    // Half of the 24 ms after which the budget takes a frame for a long one: its
+    // interval spans two captures, so one of them took at least this.
+    const CLEARLY_KEPT_PACE: Duration = Duration::from_millis(12);
+    // Enough for one fill a frame, as on a host where each frame runs long.
+    const FRAMES_TO_SETTLE: u32 = KEYS + 1;
     let _lock = support::gpu_test_lock();
     let baseline = empty_page_passes();
 
@@ -308,8 +315,12 @@ fn many_offscreen_shader_layers_fill_in_shared_passes_with_same_picture() {
     let mut renderer = support::LockedRenderer::beside_locked().expect("GPU required");
     let mut pass_counts = Vec::new();
     let mut settled_pixels = None;
-    for _ in 0..32 {
+    let mut slow_frames = 0;
+    let mut captured_at = Instant::now();
+    for _ in 0..FRAMES_TO_SETTLE {
         let frame = support::capture_graph(&mut renderer, &offscreen, WIDTH, HEIGHT);
+        let before = std::mem::replace(&mut captured_at, Instant::now());
+        slow_frames += u32::from(captured_at - before >= CLEARLY_KEPT_PACE);
         let stats = renderer.last_frame_stats().expect("frame statistics");
         pass_counts.push(stats.pass_count);
         settled_pixels = Some(frame.pixels);
@@ -327,9 +338,11 @@ fn many_offscreen_shader_layers_fill_in_shared_passes_with_same_picture() {
         .iter()
         .map(|&p| p.saturating_sub(baseline))
         .sum();
+    // A frame that ran long halves what the next one fills, so two more frames
+    // make up for it.
     assert!(
-        extra_passes < KEYS / 2,
-        "total extra fill passes across launch should scale logarithmically, not linearly with {KEYS}: extra={extra_passes}, per_frame={pass_counts:?}"
+        extra_passes < KEYS / 2 + 2 * slow_frames,
+        "total extra fill passes across launch should scale logarithmically, not linearly with {KEYS}: extra={extra_passes}, slow frames={slow_frames}, per_frame={pass_counts:?}"
     );
 
     support::capture_graph(&mut renderer, &offscreen, WIDTH, HEIGHT);

@@ -113,10 +113,25 @@ impl HeadlessDevice {
             adapter_downlevel: self.downlevel,
         };
         match pipelines {
-            Pipelines::Background => renderer.init_gpu(target),
+            Pipelines::Background => {
+                assert_cold_driver();
+                renderer.init_gpu(target);
+            }
             Pipelines::Inline => renderer.init_gpu_compiling_inline_for_tests(target),
         }
     }
+}
+
+// The driver keeps what it compiled where MESA_SHADER_CACHE_DIR points, from run
+// to run. A compile that starts in the background would then end at once, and
+// the test would not see the frames that wait for it.
+fn assert_cold_driver() {
+    let set = |name| std::env::var_os(name).is_some();
+    assert!(
+        !set("MESA_SHADER_CACHE_DIR") || set("MESA_SHADER_CACHE_DISABLE"),
+        "this test compiles in the background: name it in the filter of `cold-driver` in \
+         .config/nextest.toml"
+    );
 }
 
 pub(crate) fn fullscreen_rgba8_pipeline(

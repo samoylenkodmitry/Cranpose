@@ -1,3 +1,5 @@
+experimental = ["setup-scripts"]
+
 # Each nextest test has its own process, so the renderer's Rust mutexes cannot
 # serialize access to Metal's shared filesystem shader cache.
 [test-groups.macos-gpu]
@@ -7,3 +9,26 @@ max-threads = 1
 platform = 'cfg(target_os = "macos")'
 filter = 'package(cranpose-render-wgpu) | package(cranpose-native) | package(cranpose-native-demo) | package(effect-layers-bench) | (package(cranpose) & test(/^embedded_view::/)) | (package(desktop-app) & test(/^liquid_(pass_inventory|scroll_phase)::/))'
 test-group = 'macos-gpu'
+
+# `tests (linux)` keeps what the driver compiled from run to run. These tests
+# compile in the background and look at the frames that wait for it, so their
+# driver starts with nothing. The test support names a test that is missing here.
+[scripts.setup.cold-driver]
+command = ["sh", "-c", 'echo MESA_SHADER_CACHE_DISABLE=1 >> "$NEXTEST_ENV"']
+
+[[profile.default.scripts]]
+platform = 'cfg(target_os = "linux")'
+filter = '''
+package(cranpose-render-wgpu) & binary(integration) & (
+    test(/compiling|_compiles?(_|$)|background|pending|stand_in|_landing/)
+    | test(/^(arc_trig_fill|blur_family_warm_up|cancellation_contract|empty_launch_resources)::/)
+    | test(/^(every_screen_pipelines|held_compiler_threads|instant_draws|last_look|never_wait|next_backend)::/)
+    | test(/^(offscreen_shader_layers|pipeline_cache_lifecycle|retained_full_repaint_isolation)::/)
+    | test(/^(runtime_shader_modules|scene_depth|second_start_invariance|shader_warm_ups)::/)
+    | test(/^(shape_mesh_fallback|shape_pipeline_readiness|shared_device_shaders|spirv_stage_file)::/)
+    | test(/^(startup_worker_gating|whole_effect_texts)::/)
+    | test(/^glass_specialization_parity::a_new_glass_waits_for_its_own_pipelines_/)
+    | test(/^kept_frames::swapchain_catch_up_copy_frames_persist_/)
+    | test(/^precompiled_fixed_stages::a_first_start_takes_its_first_pipelines_/)
+)'''
+setup = "cold-driver"

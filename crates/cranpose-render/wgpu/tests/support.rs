@@ -961,14 +961,36 @@ pub(crate) fn pixels_differing_beyond(
     tolerance: u8,
 ) -> Vec<(usize, usize, [u8; 4], [u8; 4])> {
     assert_eq!(a.len(), b.len(), "frames of different sizes");
-    a.as_chunks::<4>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<4>().0)
+    let mut differing = Vec::new();
+    for (y, a, b) in unequal_rows(width, a, b) {
+        for (x, (a, b)) in a
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > tolerance) {
+                differing.push((x, y, *a, *b));
+            }
+        }
+    }
+    differing
+}
+
+// A build without optimisation takes longer to walk the bytes of two frames than
+// to draw them. The compare of two slices is one call of the C library.
+fn unequal_rows<'a>(
+    width: u32,
+    a: &'a [u8],
+    b: &'a [u8],
+) -> impl Iterator<Item = (usize, &'a [u8], &'a [u8])> {
+    let row = width as usize * 4;
+    a.chunks(row)
+        .zip(b.chunks(row))
         .enumerate()
-        .filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > tolerance))
-        .map(|(index, (a, b))| (index % width as usize, index / width as usize, *a, *b))
-        .collect()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(y, (a, b))| (y, a, b))
 }
 
 pub(crate) fn describe_differing(differing: &[(usize, usize, [u8; 4], [u8; 4])]) -> String {
@@ -1411,12 +1433,14 @@ pub(crate) fn assert_bytes_within(label: &str, width: u32, a: &[u8], b: &[u8], t
     let mut differing = 0usize;
     let mut worst = 0u8;
     let mut first = None;
-    for (index, (x, y)) in a.iter().zip(b).enumerate() {
-        let diff = x.abs_diff(*y);
-        if diff > tolerance {
-            differing += 1;
-            worst = worst.max(diff);
-            first.get_or_insert((index / 4 % width as usize, index / 4 / width as usize));
+    for (y, a, b) in unequal_rows(width, a, b) {
+        for (index, (a, b)) in a.iter().zip(b).enumerate() {
+            let diff = a.abs_diff(*b);
+            if diff > tolerance {
+                differing += 1;
+                worst = worst.max(diff);
+                first.get_or_insert((index / 4, y));
+            }
         }
     }
     assert_eq!(
