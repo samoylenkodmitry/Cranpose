@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use super::*;
 
@@ -116,4 +116,33 @@ fn robot_idle_pump_fails_loudly_when_the_shell_never_settles() {
     let mut robot = RobotTestRule::new(800, 600, NeverWarmRenderer::default(), || {});
 
     robot.wait_for_idle();
+}
+
+// An update by the time of the machine puts the frames ahead of the robot's.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the time of the machine has to pass, as on a slow one"
+)]
+fn a_robot_goes_on_from_a_frame_at_the_time_of_the_machine() {
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&frames);
+    let mut robot = create_headless_robot_test(100, 100, move || {
+        let seen = Rc::clone(&seen);
+        cranpose_core::LaunchedEffect((), async move |scope| {
+            let clock = scope.runtime().frame_clock();
+            while scope.is_active() {
+                let time = clock.next_frame().await;
+                seen.borrow_mut().push(time);
+            }
+        });
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    robot.shell_mut().update();
+    robot.advance_time(FRAME_NANOS);
+    robot.advance_time(FRAME_NANOS);
+    let frames = frames.borrow();
+    let steps: Vec<u64> = frames.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(steps.last(), Some(&FRAME_NANOS), "frames {frames:?}");
+    assert!(frames.last() >= Some(&100_000_000), "frames {frames:?}");
 }
