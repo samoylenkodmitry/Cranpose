@@ -1,8 +1,12 @@
 use std::rc::Rc;
 
 use cranpose_ui::{
-    AppContext, PreparedTextLayout, Size, TextLayoutOptions, TextOverflow, prepare_text_layout,
-    text::AnnotatedString,
+    AppContext, PreparedTextLayout, Size, TextLayoutOptions, TextOverflow, TextStyle,
+    prepare_text_layout,
+    text::{
+        AnnotatedString, LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim,
+        ParagraphStyle, SpanStyle, TextUnit,
+    },
 };
 
 use crate::text_contract::{CHAR_WIDTH, FONT_SIZE_SP, contract_style, layout_lines};
@@ -13,6 +17,19 @@ fn laid_out(text: &str, options: TextLayoutOptions, max_width: f32) -> Rc<Prepar
     let text = AnnotatedString::from(text);
     AppContext::new()
         .enter(|| prepare_text_layout(&text, &contract_style(), options, Some(max_width)))
+}
+
+// The height of `text` in `style` with at least `min_lines` lines.
+fn height_of(text: &AnnotatedString, style: &TextStyle, min_lines: usize) -> f32 {
+    let options = TextLayoutOptions {
+        min_lines,
+        ..TextLayoutOptions::default()
+    };
+    AppContext::new().enter(|| {
+        prepare_text_layout(text, style, options, None)
+            .size()
+            .height
+    })
 }
 
 #[test]
@@ -81,4 +98,51 @@ fn an_empty_text_takes_the_height_of_its_minimum_lines() {
     assert_eq!(of_lines("", 3), Size::new(0.0, 3.0 * FONT_SIZE_SP));
     assert_eq!(of_lines("", 3).height, of_lines("a\na\na", 1).height);
     assert_eq!(of_lines("\n", 3).height, of_lines("a\na\na", 1).height);
+}
+
+#[test]
+fn minimum_lines_are_lines_of_the_style_whatever_the_size_of_the_text() {
+    let style = contract_style();
+    let sized = |text: &str, size| {
+        let span = SpanStyle {
+            font_size: TextUnit::Sp(size),
+            ..SpanStyle::default()
+        };
+        AnnotatedString::builder()
+            .push_style(span)
+            .append(text)
+            .pop()
+            .to_annotated_string()
+    };
+
+    // A line of twice the size leaves room for one line of the style.
+    let tall = sized("aaaa", 2.0 * FONT_SIZE_SP);
+    assert_eq!(height_of(&tall, &style, 1), 2.0 * FONT_SIZE_SP);
+    assert_eq!(height_of(&tall, &style, 2), 2.0 * FONT_SIZE_SP);
+    assert_eq!(height_of(&tall, &style, 3), 3.0 * FONT_SIZE_SP);
+    // Two lines of half the size are as tall as one of the style.
+    let small = sized("aaaa\nbbbb", 0.5 * FONT_SIZE_SP);
+    assert_eq!(height_of(&small, &style, 1), FONT_SIZE_SP);
+    assert_eq!(height_of(&small, &style, 2), 2.0 * FONT_SIZE_SP);
+}
+
+#[test]
+fn minimum_lines_trim_the_first_and_the_last_line_alone() {
+    let style = TextStyle {
+        paragraph_style: ParagraphStyle {
+            line_height: TextUnit::Em(3.0),
+            line_height_style: Some(LineHeightStyle {
+                alignment: LineHeightAlignment::Center,
+                trim: LineHeightTrim::Both,
+                mode: LineHeightMode::Fixed,
+            }),
+            ..ParagraphStyle::default()
+        },
+        ..contract_style()
+    };
+
+    let three = height_of(&AnnotatedString::from("a\na\na"), &style, 1);
+
+    assert_eq!(three, 7.0 * FONT_SIZE_SP);
+    assert_eq!(height_of(&AnnotatedString::from("a"), &style, 3), three);
 }

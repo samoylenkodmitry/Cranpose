@@ -104,7 +104,8 @@ pub struct TextLayoutOptions {
     pub soft_wrap: bool,
     /// Largest number of lines to lay out. `usize::MAX` means no limit.
     pub max_lines: usize,
-    /// Number of lines the text's height covers at least, even when it has fewer lines.
+    /// Number of lines of its own style the text is at least as tall as, even when it has fewer
+    /// lines.
     pub min_lines: usize,
 }
 

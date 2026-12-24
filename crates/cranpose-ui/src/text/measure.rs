@@ -500,6 +500,7 @@ impl TextService {
             paragraph: &style.paragraph_style,
             lengths: ParagraphLengths {
                 advances: self.advances_of(style),
+                min_height: self.min_lines_height(style, frame.options.min_lines, units),
                 ..paragraph.lengths
             },
             min_width: frame.min_width,
@@ -574,6 +575,17 @@ impl TextService {
             asked,
             units.density.density(),
         ))
+    }
+
+    // The height of `min_lines` lines of `style`'s own font with sizes in
+    // `units`, under which Compose never lays a text out. 0 for one line,
+    // which every text has.
+    fn min_lines_height(&self, style: &TextStyle, min_lines: usize, units: TextUnits) -> f32 {
+        if min_lines <= 1 {
+            return 0.0;
+        }
+        self.line_box(style, units)
+            .map_or(0.0, |line| line.block_height(min_lines))
     }
 
     /// Starts a layout pass: the caches drop what recent passes did not use.

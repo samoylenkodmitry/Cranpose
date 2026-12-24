@@ -14,7 +14,7 @@ use crate::{
     itemizer::{Itemizer, TextItem},
     laid_glyphs::LaidGlyphs,
     layout_body::LayoutBody,
-    layout_input::LayoutInput,
+    layout_input::{LayoutInput, ParagraphLengths},
     layout_options::TextLayoutOptions,
     line_box::{LastLineBox, LineBoxInputs},
     line_breaker::{
@@ -214,7 +214,7 @@ impl TextLayouter {
                 hold.narrow(line, f32::INFINITY);
             }
             self.pending_hold = Some(hold);
-            self.lay_out_one_line(input, &options, resolver, piece, fitting, layout);
+            self.lay_out_one_line(input, resolver, piece, fitting, layout);
             return width;
         }
         if lone.is_some() {
@@ -356,31 +356,23 @@ impl TextLayouter {
             .measure(&self.items, input, faces, &self.glyphs);
     }
 
-    // Ends a layout whose lines reach down to `top`: the layout takes the
-    // glyphs, a text short of its minimum lines takes the height of that
-    // many of its first line, and its lines align across the paragraph's
-    // width.
-    fn finish_lines(
-        &mut self,
-        input: &LayoutInput<'_>,
-        options: &TextLayoutOptions,
-        bottom: LineDepth,
-        layout: &mut LayoutBody,
-    ) {
+    // Ends a layout whose lines reach down to `bottom`: the layout takes the
+    // glyphs and at least the paragraph's least height, and its lines align
+    // across the paragraph's width.
+    fn finish_lines(&mut self, input: &LayoutInput<'_>, bottom: f32, layout: &mut LayoutBody) {
         // A relayout that added no glyphs keeps those it took.
         if layout.glyphs.len() != self.glyphs.len() {
             layout.glyphs =
                 LaidGlyphs::new_in(&self.glyphs, std::mem::take(&mut self.spare_glyphs));
         }
         self.glyphs.end_text();
-        // Each missing line adds a line's advance, whole pixels, as Compose's
-        // `heightInLines` adds the distance between two lines' baselines.
-        let grid = input.lengths.grid;
-        layout.height = if self.built.lines.len() < options.min_lines {
-            let missing = options.min_lines - self.built.lines.len();
-            (bottom.pixels + whole::round(layout.advance * grid) * lines_f32(missing)) / grid
+        let ParagraphLengths {
+            grid, min_height, ..
+        } = input.lengths;
+        layout.height = if min_height > bottom {
+            whole::round(min_height * grid) / grid
         } else {
-            bottom.layout
+            bottom
         };
         let line_ctx = layout.line_context();
         self.built.store_into(&mut layout.lines, line_ctx);
@@ -548,7 +540,7 @@ impl TextLayouter {
             self.shaper.note_ink_reach(reach);
         }
         self.built.mark_paragraph_ends(input.text);
-        self.finish_lines(input, options, top, layout);
+        self.finish_lines(input, top.layout, layout);
     }
 
     // The piece of the one item of a text: the whole item.
@@ -573,7 +565,6 @@ impl TextLayouter {
     fn lay_out_one_line(
         &mut self,
         input: &LayoutInput<'_>,
-        options: &TextLayoutOptions,
         resolver: &FontFamilyResolver,
         piece: Piece,
         width: f32,
@@ -599,7 +590,7 @@ impl TextLayouter {
         };
         let (bottom, reach) = self.push_line(input, resolver, line, edges, layout);
         self.shaper.note_ink_reach(reach);
-        self.finish_lines(input, options, bottom, layout);
+        self.finish_lines(input, bottom.layout, layout);
     }
 
     // Places the pieces just collected for `line` as its runs, adds the line
@@ -733,17 +724,16 @@ impl TextLayouter {
             let Some(ellipsis) = self.ellipsis_piece(input, resolver, span, level, layout) else {
                 return false;
             };
-            let line = (input.text, line);
             let hold = &mut self.pending_hold;
             let cut = at.cut(line, ellipsis.width, &self.measures.widths, hold);
-            let replaced = span_at(cut.replaced);
+            let replaced = span_at(cut.head);
             if span != first || replaced == first {
                 break (ellipsis, cut);
             }
             self.glyphs.truncate(glyphs);
             span = replaced;
         };
-        let EllipsisCut { head, tail, .. } = cut;
+        let EllipsisCut { head, tail } = cut;
         let visible = line.visible;
         set_cluster(&mut self.glyphs.glyphs_mut()[ellipsis.glyphs.clone()], head);
         ellipsis.text = head..head;
@@ -893,9 +883,4 @@ impl TextLayouter {
                 |item| item.paragraph_level,
             )
     }
-}
-
-// A line count as a float; counts beyond `u16` saturate.
-fn lines_f32(count: usize) -> f32 {
-    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
