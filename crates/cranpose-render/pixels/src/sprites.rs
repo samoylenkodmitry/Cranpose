@@ -681,11 +681,15 @@ impl Canonical {
 // Clears what the corners of `cutting` leave out of the texture that sits at
 // `placement`, a rect of whole pixels.
 fn cut_texture(placement: Rect, pixels: &mut [u8], cutting: &[RoundedBox]) {
-    let (width, height) = (placement.width as u32, placement.height as u32);
+    let pixel = whole::to_i32;
+    let (width, height) = (
+        pixel(placement.width).cast_unsigned(),
+        pixel(placement.height).cast_unsigned(),
+    );
     let mut target = Target {
         pixels: pixels.as_chunks_mut::<4>().0,
-        left: placement.x as i32,
-        top: placement.y as i32,
+        left: pixel(placement.x),
+        top: pixel(placement.y),
         width,
         height,
         stride: width,

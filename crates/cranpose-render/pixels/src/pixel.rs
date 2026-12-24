@@ -131,7 +131,7 @@ impl Pixel for [u8; 4] {
         let share = u32::from(share);
         std::array::from_fn(|channel| {
             let sum = u32::from(self[channel]) * share + u32::from(other[channel]) * (255 - share);
-            ((sum + 127) / 255) as u8
+            ((sum + 127) / 255).to_le_bytes()[0]
         })
     }
 

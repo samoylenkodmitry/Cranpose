@@ -41,7 +41,7 @@ pub(super) fn draw_backdrop<P: Pixel>(
         // of these corners.
         for y in (bounds.min_y..bounds.max_y).rev() {
             let [left, right] = corners.beside(y);
-            let count = (left.1 - left.0 + right.1 - right.0) as usize;
+            let count = columns(left) + columns(right);
             let held = kept.len() - units * count;
             corners.put_back(target, y, bytemuck::cast_slice_mut(&mut kept[held..]));
             kept.truncate(held);
@@ -54,11 +54,16 @@ pub(super) fn draw_backdrop<P: Pixel>(
 pub(crate) fn clear_outside<P: Pixel>(target: &mut Target<'_, P>, shape: &RoundedBox, clear: P) {
     let bounds = target.window();
     let corners = Corners::new(shape, bounds);
-    let mut row = vec![clear; (bounds.max_x - bounds.min_x) as usize];
+    let mut row = vec![clear; columns((bounds.min_x, bounds.max_x))];
     for y in bounds.min_y..bounds.max_y {
         row.fill(clear);
         corners.put_back(target, y, &mut row);
     }
+}
+
+// How many pixels lie from the first column of a run to the one past its end.
+fn columns((start, end): (i32, i32)) -> usize {
+    (end - start).cast_unsigned() as usize
 }
 
 // The pixels of `bounds` that a round box does not cover whole.
@@ -96,7 +101,7 @@ impl Corners {
     // there. A pixel that an arc crosses keeps its share of what it shows.
     fn put_back<P: Pixel>(&self, target: &mut Target<'_, P>, y: i32, under: &mut [P]) {
         let [left, right] = self.beside(y);
-        let before = (left.1 - left.0) as usize;
+        let before = columns(left);
         let covered = self.fill.bounds;
         if y >= covered.min_y
             && y < covered.max_y
@@ -105,9 +110,9 @@ impl Corners {
             let shown = target.row(y, covered.min_x, covered.max_x);
             row.paint_cuts(shown, |x, shown, share| {
                 let place = if x < left.1 {
-                    (x - left.0) as usize
+                    columns((left.0, x))
                 } else {
-                    before + (x - right.0) as usize
+                    before + columns((right.0, x))
                 };
                 under[place] = shown.mix(under[place], share);
             });
@@ -115,7 +120,7 @@ impl Corners {
         target
             .row(y, left.0, left.1)
             .copy_from_slice(&under[..before]);
-        let after = &under[before..][..(right.1 - right.0) as usize];
+        let after = &under[before..][..columns(right)];
         target.row(y, right.0, right.1).copy_from_slice(after);
     }
 }

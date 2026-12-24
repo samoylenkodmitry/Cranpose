@@ -16,7 +16,9 @@ use cranpose_ui::{
     Box, BoxSpec, Column, ColumnSpec, GraphicsLayer, ImageBitmap, Modifier, ScrollState, Text,
     TextStyle,
 };
-use cranpose_ui_graphics::{Brush, Color, CornerRadii, LayerShape, Rect, RoundedCornerShape};
+use cranpose_ui_graphics::{
+    Brush, Color, CornerRadii, LayerShape, Rect, RoundedCornerShape, whole,
+};
 
 #[path = "support/kept_frames.rs"]
 mod kept_frames;
@@ -177,7 +179,7 @@ fn picture(shell: &mut AppShell<PixelsRenderer>, scale: f32) -> Vec<[u8; 4]> {
 // The window of `SIZE` points, in pixels at `scale`.
 fn window(scale: f32) -> (u32, u32) {
     let (width, height) = SIZE;
-    let pixels = |points: u32| (points as f32 * scale) as u32;
+    let pixels = |points: u32| whole::to_i32(points as f32 * scale).cast_unsigned();
     (pixels(width), pixels(height))
 }
 
@@ -187,7 +189,7 @@ fn picture_of(corners: Corners, scale: f32) -> Vec<[u8; 4]> {
 }
 
 // The share of the pixel (`x`, `y`) at `scale` that `rect` with the corners
-// `radii` covers.
+// `radii` covers: a smooth step across the pixel that an arc crosses.
 fn share(rect: Rect, radii: CornerRadii, scale: f32, (x, y): (u32, u32)) -> f32 {
     let (left, top) = (
         x as f32 + 0.5 - rect.x * scale,
@@ -205,7 +207,8 @@ fn share(rect: Rect, radii: CornerRadii, scale: f32, (x, y): (u32, u32)) -> f32 
         if across <= 0.0 || down <= 0.0 {
             return 1.0;
         }
-        (radius * scale - across.hypot(down) + 0.5).clamp(0.0, 1.0)
+        let inside = (radius * scale - across.hypot(down) + 0.5).clamp(0.0, 1.0);
+        inside * inside * (3.0 - 2.0 * inside)
     };
     corner(left, top, radii.top_left)
         .min(corner(right, top, radii.top_right))
@@ -224,10 +227,13 @@ fn round_corners_cut_the_image_the_text_and_the_cards_of_a_layer() {
         ]
         .map(|by| picture_of(by, scale));
         let inner = INNER.translate(CARD.x, CARD.y);
-        let (width, _) = window(scale);
+        let (width, height) = window(scale);
         let (mut cut, mut crossed) = (0, 0);
-        for (index, shown) in round.iter().enumerate() {
-            let place = (index as u32 % width, index as u32 / width);
+        for (index, place) in (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .enumerate()
+        {
+            let shown = round[index];
             let of_card = share(CARD, RADII, scale, place);
             let of_inner = share(inner, CornerRadii::uniform(INNER_RADIUS), scale, place);
             for channel in 0..3 {
@@ -370,8 +376,8 @@ fn check_small_areas(shell: &mut AppShell<PixelsRenderer>, side: u32) {
             };
             pixels.fill([9; 4]);
             renderer.draw_picture_area(&held, area, pixels.as_flattened_mut());
-            for (index, pixel) in pixels.iter().enumerate() {
-                let (x, y) = (x + index as u32 % side, y + index as u32 / side);
+            let places = (y..y + side).flat_map(|y| (x..x + side).map(move |x| (x, y)));
+            for (pixel, (x, y)) in pixels.iter().zip(places) {
                 assert_eq!(
                     *pixel,
                     whole[(y * width + x) as usize],
@@ -450,7 +456,8 @@ fn a_layer_turned_with_its_round_clip_keeps_its_corners() {
     let (round, plain) = (turned(Corners::Round), turned(Corners::Plain));
     // The corner with the largest radius lies at the top left now.
     let near_corner = |inside: f32| {
-        let (x, y) = ((CARD.x + inside) as u32, (CARD.y + inside) as u32);
+        let pixel = |place: f32| whole::to_i32(place).cast_unsigned();
+        let (x, y) = (pixel(CARD.x + inside), pixel(CARD.y + inside));
         (y * SIZE.0 + x) as usize
     };
     assert_eq!(plain[near_corner(6.0)], [0, 0, 0, 255], "a plain corner");
@@ -471,9 +478,9 @@ fn a_sprite_of_an_image_holds_the_corners_that_cut_it() {
         .as_chunks::<SPRITE_FLOATS>()
         .0
         .iter()
-        .find(|sprite| sprite[field::KIND] == SpriteKind::Texture as u8 as f32)
+        .find(|sprite| sprite[field::KIND] == f32::from(SpriteKind::Texture as u8))
         .expect("the image is a texture");
-    let id = sprite[field::KIND + 1] as u32;
+    let id = whole::to_i32(sprite[field::KIND + 1]).cast_unsigned();
     let texture = frame.uploads().iter().find(|upload| upload.id == id);
     let texture = texture.expect("its pixels came with the frame");
     let alpha = |x: u32, y: u32| texture.pixels[((y * texture.width + x) * 4 + 3) as usize];
