@@ -22,6 +22,10 @@ fn touch(a: ClipBounds, b: ClipBounds) -> bool {
     a.min_x <= b.max_x && b.min_x <= a.max_x && a.min_y <= b.max_y && b.min_y <= a.max_y
 }
 
+fn touching(areas: &[ClipBounds], area: ClipBounds) -> Option<usize> {
+    areas.iter().position(|&other| touch(other, area))
+}
+
 pub(crate) fn add_area(areas: &mut Vec<ClipBounds>, mut area: ClipBounds) {
     // No two areas the list holds touch, so an area inside the last one
     // touches no other: the loop would take the last one out and put it
@@ -29,7 +33,7 @@ pub(crate) fn add_area(areas: &mut Vec<ClipBounds>, mut area: ClipBounds) {
     if areas.last().is_some_and(|last| last.holds(area)) {
         return;
     }
-    while let Some(index) = areas.iter().position(|other| touch(*other, area)) {
+    while let Some(index) = touching(areas, area) {
         area = union(areas.swap_remove(index), area);
     }
     areas.push(area);
@@ -62,48 +66,6 @@ fn still_pixels(a: ClipBounds, b: ClipBounds) -> i64 {
     pixels(union(a, b)) - pixels(a) - pixels(b)
 }
 
-// An area, and the first of the ones after it in the list whose join with it
-// takes in the fewest still pixels.
-#[derive(Clone, Copy)]
-struct Pair {
-    area: ClipBounds,
-    partner: usize,
-    still: i64,
-}
-
-impl Pair {
-    const NONE: Self = Self {
-        area: ClipBounds {
-            min_x: 0,
-            min_y: 0,
-            max_x: 0,
-            max_y: 0,
-        },
-        partner: usize::MAX,
-        still: i64::MAX,
-    };
-
-    fn of(areas: &[ClipBounds], first: usize) -> Self {
-        let mut pair = Self {
-            area: areas[first],
-            ..Self::NONE
-        };
-        for (second, &other) in areas.iter().enumerate().skip(first + 1) {
-            pair.offer(second, other);
-        }
-        pair
-    }
-
-    // Takes the area `other` at `partner` where their join takes in fewer still
-    // pixels, or as few and it comes earlier in the list.
-    fn offer(&mut self, partner: usize, other: ClipBounds) {
-        let still = still_pixels(self.area, other);
-        if (still, partner) < (self.still, self.partner) {
-            (self.still, self.partner) = (still, partner);
-        }
-    }
-}
-
 // Joins `areas` while they are too many to draw one by one, each time the
 // two whose join takes in the fewest pixels that neither covers, so that
 // changes far apart do not draw the still pixels between them again.
@@ -114,47 +76,103 @@ pub(crate) fn merge_areas(areas: &mut Vec<ClipBounds>) {
     }
 }
 
-// A join moves a few areas in the list. The pair of every other area lasts,
-// unless its partner moved, so the work grows with the square of their number.
-#[inline(never)]
-fn join_cheapest(areas: &mut Vec<ClipBounds>) {
-    // Two lists put together may hold more.
-    while areas.len() > FULL {
-        join_last(areas);
-    }
-    let mut pairs = [Pair::NONE; FULL];
-    while areas.len() > MAX_AREAS {
-        let pairs = &mut pairs[..areas.len()];
-        for first in 0..pairs.len() {
-            let Pair { area, partner, .. } = pairs[first];
-            let lasts = area == areas[first]
-                && (pairs.get(partner)).is_some_and(|pair| pair.area == areas[partner]);
-            if !lasts {
-                pairs[first].partner = usize::MAX;
-            }
+// The one of the areas after another whose join with it takes in the fewest
+// still pixels, and the first of several such ones.
+#[derive(Clone, Copy)]
+enum Partner {
+    At(u8),
+    // It is another area now, or gone.
+    Lost,
+    // The area that seeks one is another one itself.
+    Moved,
+}
+
+// What the joins of a list know from one to the next. A join moves a few areas
+// in the list and the partners of the others last, so the work grows with the
+// square of the number of areas.
+struct Pairs {
+    partners: [Partner; FULL],
+    // The still pixels in the join of each area with its partner.
+    still: [i64; FULL],
+}
+
+impl Pairs {
+    // Takes the area at `second` for a partner of the one at `first` where it
+    // is a better one.
+    fn offer(&mut self, areas: &[ClipBounds], first: usize, second: usize) {
+        let still = still_pixels(areas[first], areas[second]);
+        let better = match self.partners[first] {
+            Partner::At(slot) => (still, second) < (self.still[first], usize::from(slot)),
+            Partner::Lost | Partner::Moved => true,
+        };
+        if better {
+            self.partners[first] = Partner::At(second as u8);
+            self.still[first] = still;
         }
-        for moved in 1..pairs.len() {
-            let area = areas[moved];
-            if pairs[moved].area != area {
-                for pair in pairs[..moved]
-                    .iter_mut()
-                    .filter(|pair| pair.partner != usize::MAX)
-                {
-                    pair.offer(moved, area);
+    }
+
+    // Brings the partners up to date and gives the first of the cheapest pairs.
+    fn cheapest(&mut self, areas: &[ClipBounds]) -> (usize, usize) {
+        let count = areas.len().min(FULL);
+        for first in 0..count {
+            if let Partner::At(slot) = self.partners[first] {
+                let slot = usize::from(slot);
+                if slot >= count || matches!(self.partners[slot], Partner::Moved) {
+                    self.partners[first] = Partner::Lost;
                 }
             }
         }
-        for (first, pair) in pairs.iter_mut().enumerate() {
-            if pair.partner == usize::MAX {
-                *pair = Pair::of(areas, first);
+        for moved in 1..count {
+            if matches!(self.partners[moved], Partner::Moved) {
+                for first in 0..moved {
+                    if matches!(self.partners[first], Partner::At(_)) {
+                        self.offer(areas, first, moved);
+                    }
+                }
             }
         }
-        let cheapest = (0..pairs.len()).min_by_key(|&first| pairs[first].still);
-        let Some(first) = cheapest else {
-            return;
-        };
-        let second = areas.swap_remove(pairs[first].partner);
-        let joined = union(second, areas.swap_remove(first));
-        add_area(areas, joined);
+        let mut cheapest = (0, 1);
+        for first in 0..count - 1 {
+            if !matches!(self.partners[first], Partner::At(_)) {
+                for second in first + 1..count {
+                    self.offer(areas, first, second);
+                }
+            }
+            if let Partner::At(slot) = self.partners[first]
+                && (first == 0 || self.still[first] < self.still[cheapest.0])
+            {
+                cheapest = (first, usize::from(slot));
+            }
+        }
+        cheapest
+    }
+
+    fn moved(&mut self, slot: usize) {
+        if let Some(partner) = self.partners.get_mut(slot) {
+            *partner = Partner::Moved;
+        }
+    }
+
+    fn take(&mut self, areas: &mut Vec<ClipBounds>, slot: usize) -> ClipBounds {
+        self.moved(slot);
+        areas.swap_remove(slot)
+    }
+}
+
+#[inline(never)]
+fn join_cheapest(areas: &mut Vec<ClipBounds>) {
+    let mut pairs = Pairs {
+        partners: [Partner::Moved; FULL],
+        still: [0; FULL],
+    };
+    while areas.len() > MAX_AREAS {
+        let (first, second) = pairs.cheapest(areas);
+        let second = pairs.take(areas, second);
+        let mut joined = union(second, pairs.take(areas, first));
+        while let Some(slot) = touching(areas, joined) {
+            joined = union(pairs.take(areas, slot), joined);
+        }
+        pairs.moved(areas.len());
+        areas.push(joined);
     }
 }

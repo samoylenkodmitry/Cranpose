@@ -94,7 +94,7 @@ impl<'a> ChildMeasurableList<'a> {
             Some(value) => value,
             None => parts
                 .measure_cached(self.pass, constraints)
-                .map_or(0.0, |node| extent(node.size)),
+                .map_or(0.0, extent),
         };
         // A value that read a state holds only while the state does: the
         // measure that asked for it keeps the read and asks again, as
@@ -115,12 +115,12 @@ impl MeasurableList for ChildMeasurableList<'_> {
 
     fn measure(&self, index: usize, constraints: Constraints) -> Placeable {
         let parts = &*self.children[index];
-        let Some(measured) = parts.measure_cached(self.pass, constraints) else {
+        let Some(size) = parts.measure_cached(self.pass, constraints) else {
             return self.unmeasured(parts);
         };
         let record = parts.record();
         record.set_measured_this_pass(true);
-        Placeable::value(measured.size.width, measured.size.height, record.child_id())
+        Placeable::value(size.width, size.height, record.child_id())
             .with_alignment_lines_from(lines_of_node)
     }
 

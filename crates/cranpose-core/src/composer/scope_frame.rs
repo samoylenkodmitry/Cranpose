@@ -1,7 +1,7 @@
 //! The frames of a composer's scope stack: a scope, or a group that makes
 //! its scope only when its body first needs one.
 
-use super::{GroupScopeEntry, reparent_restored_scopes};
+use super::{GroupScopeEntry, below_group::BelowGroup, reparent_restored_scopes};
 use crate::{
     AnchorId, Composer, LocalStackSnapshot, NodeId, RecomposeOptions, RecomposeScope,
     RetentionMode, ScopeRead, StateId,
@@ -180,14 +180,13 @@ impl Composer {
         scope
     }
 
-    // Enters `scope_ref`, the scope of a group opened with it; returns
-    // whether the group forces the groups below it to run their bodies, as
-    // reused content does.
+    // Enters `scope_ref`, the scope of a group opened with it; returns what
+    // the group changes for what composes in it.
     pub(super) fn enter_group_scope(
         &self,
         scope_ref: &RecomposeScope,
         entry: &GroupScopeEntry<'_>,
-    ) -> bool {
+    ) -> BelowGroup {
         let GroupScopeEntry {
             options,
             start_kind,
@@ -232,10 +231,11 @@ impl Composer {
         } else if options.force_reuse {
             scope_ref.force_reuse();
         }
+        let mut below = BelowGroup::of(start_kind);
         if forces_content {
-            let depth = &self.core.reused_depth;
-            depth.set(depth.get() + 1);
+            below.force_content();
         }
+        self.enter_below(below);
 
         scope_ref.set_slots_host(host);
 
@@ -251,7 +251,7 @@ impl Composer {
             reparent_restored_scopes(host, group, scope_ref.parent_hint(), parent_hint);
         }
         scope_ref.set_parent_hint(parent_hint);
-        forces_content
+        below
     }
 
     // The deferred frame of the group opened last, whose body has not run.
@@ -302,12 +302,6 @@ impl Composer {
                 .map(|scope| (deferred.group, scope.clone())),
             _ => None,
         }
-    }
-
-    // Leaves a group that forced the groups below it to run their bodies.
-    pub(super) fn leave_forced_content(&self) {
-        let depth = &self.core.reused_depth;
-        depth.set(depth.get().saturating_sub(1));
     }
 
     pub(crate) fn pop_closed_scope(&self) {

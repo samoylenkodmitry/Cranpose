@@ -257,6 +257,9 @@
 # movable-lazy, movable-context-menu, patchwork-t17, gauntlet-t12 and feed
 # come from the hosted A/B (run 51524027718) of the command queue behind a
 # pointer on main 0a8491c25.
+# The front-part and front-eight-parts rows come from one hosted A/B (run
+# 51533483038) at the commit that adds them on ab8b2edbc; the spreads are
+# those of single-insert-kept-tail, a row of the same binary.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -539,6 +542,18 @@ single-insert-kept-tail live                  0.00       0.00
 single-insert-kept-tail copied               65744          0
 single-insert-kept-tail realloc_bytes            0          0
 single-insert-kept-tail instructions    1235068.05       3.78
+front-part         malloc                    7.00       0.00
+front-part         realloc                   0.00       0.00
+front-part         live                      0.00       0.00
+front-part         copied                 2100643          0
+front-part         realloc_bytes                0          0
+front-part         instructions        1533880.00       3.78
+front-eight-parts  malloc                   32.00       0.00
+front-eight-parts  realloc                   0.50       0.00
+front-eight-parts  live                      0.00       0.00
+front-eight-parts  copied                 5881350          0
+front-eight-parts  realloc_bytes              240          0
+front-eight-parts  instructions        5973212.00       3.78
 equal-closures   malloc                     512.00       0.00
 equal-closures   realloc                      0.00       0.00
 equal-closures   live                         0.00       0.00
