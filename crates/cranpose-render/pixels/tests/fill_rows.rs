@@ -2,8 +2,9 @@
 // cuts a fill's rows leaves the pixels the fill paints inside it, a fill no
 // pixel wide paints nothing, one a pixel wide paints its one column, a fill
 // that reaches the last pixel of the buffer paints it, a rounded fill's rows
-// are the same in a picture drawn whole and drawn by columns, and the pixels
-// that a corner's arc cuts take a share of the fill.
+// are the same in a picture drawn whole and drawn by columns, the pixels that a
+// corner's arc cuts take a share of the fill, a gradient paints no pixel that a
+// solid leaves, and two fills that meet paint each pixel along their edge once.
 
 use cranpose_app_shell::AppShell;
 use cranpose_core::location_key;
@@ -242,13 +243,17 @@ const FORMATS: [Format; 3] = [
     Format::Rgb565(Rgb565Order::BigEndian),
 ];
 
+// What the buffers hold before a drawing. The background of each picture must
+// paint it over.
+const STALE: u8 = 0xa5;
+
 // The pixels of `area` of the picture in `format`, a value a pixel: the
 // RGBA bytes in native order, or the 16-bit pixel as stored.
 fn draw(renderer: &PixelsRenderer, picture: &Picture, format: Format, area: PixelRect) -> Vec<u32> {
     let len = area.width as usize * area.height as usize;
     match format {
         Format::Rgba => {
-            let mut bytes = vec![0u8; len * 4];
+            let mut bytes = vec![STALE; len * 4];
             renderer.draw_picture_area(picture, area, &mut bytes);
             bytes
                 .as_chunks::<4>()
@@ -258,7 +263,7 @@ fn draw(renderer: &PixelsRenderer, picture: &Picture, format: Format, area: Pixe
                 .collect()
         }
         Format::Rgb565(order) => {
-            let mut words = vec![0u16; len];
+            let mut words = vec![u16::from_ne_bytes([STALE; 2]); len];
             renderer.draw_picture_area_rgb565(picture, area, &mut words, order);
             words.into_iter().map(u32::from).collect()
         }
@@ -675,5 +680,130 @@ fn a_corner_at_any_part_of_a_pixel_cuts_the_pixels_on_its_arc() {
             (5.0 + column * 10.0 + part, 6.0 + row * 11.0 - part, radius)
         });
         assert_discs(discs.collect());
+    }
+}
+
+// Rounded fills of `brush`, each with its rect and its radii, over black.
+#[composable]
+fn Fills(fills: Vec<(Rect, CornerRadii)>, brush: Brush) {
+    Box(
+        Modifier::empty()
+            .fill_max_size()
+            .background(Color::BLACK)
+            .draw_behind(move |scope| {
+                for &(rect, radii) in &fills {
+                    scope.draw_round_rect_at(rect, brush.clone(), radii);
+                }
+            }),
+        BoxSpec::default(),
+        || {},
+    );
+}
+
+fn fills(fills: Vec<(Rect, CornerRadii)>, brush: Brush) -> AppShell<PixelsRenderer> {
+    shell(move || Fills(fills.clone(), brush.clone()))
+}
+
+const fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn a_gradient_paints_no_pixel_that_a_solid_fill_leaves() {
+    // The first two hold the centre of no row and of no column.
+    let shapes = vec![
+        (rect(2.0, 2.75, 10.0, 0.5), CornerRadii::uniform(0.25)),
+        (rect(20.75, 2.0, 0.5, 10.0), CornerRadii::uniform(0.25)),
+        (rect(30.7, 3.6, 20.7, 9.8), CornerRadii::uniform(3.0)),
+        (rect(3.3, 20.3, 30.3, 20.3), CornerRadii::uniform(10.0)),
+    ];
+    let half = |color: Color| Color(color.0, color.1, color.2, 0.5);
+    let colors = || vec![half(TOP), half(BOTTOM)];
+    let brushes = [
+        Brush::radial_gradient(vec![TOP, BOTTOM], Point::new(20.0, 20.0), 30.0),
+        Brush::radial_gradient(colors(), Point::new(20.0, 20.0), 30.0),
+        Brush::horizontal_gradient(vec![TOP, BOTTOM], 0.0, 60.0),
+        Brush::horizontal_gradient(colors(), 0.0, 60.0),
+        Brush::vertical_gradient(vec![TOP, BOTTOM], 0.0, 48.0),
+        Brush::vertical_gradient(colors(), 0.0, 48.0),
+    ];
+    let mut solid = fills(shapes.clone(), Brush::solid(Color::WHITE));
+    let mut gradients = brushes.map(|brush| fills(shapes.clone(), brush));
+    for format in FORMATS {
+        let (solid, _) = pictures(&mut solid, format);
+        let black = opaque([0; 3], format);
+        for (place, gradient) in gradients.iter_mut().enumerate() {
+            let (whole, by_pixel) = pictures(gradient, format);
+            assert_eq!(whole, by_pixel, "{format:?}: gradient {place}");
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    assert!(
+                        at(&solid, x, y) != black || at(&whole, x, y) == black,
+                        "{format:?}: gradient {place} paints ({x}, {y}), a solid leaves it"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pixel_drawn_alone_beside_a_fill_with_uneven_corners_takes_what_lies_below() {
+    let corners = |top_left, top_right, bottom_right, bottom_left| CornerRadii {
+        top_left,
+        top_right,
+        bottom_right,
+        bottom_left,
+    };
+    // One straight side of each fill passes the centre of a row or a column of
+    // pixels, first the left one, then the top, the right and the bottom one.
+    let shapes = vec![
+        (rect(4.75, 4.0, 10.0, 10.0), corners(1.0, 4.0, 1.0, 1.0)),
+        (rect(24.0, 4.75, 10.0, 10.0), corners(1.0, 1.0, 1.0, 4.0)),
+        (rect(44.0, 4.0, 10.25, 10.0), corners(4.0, 1.0, 1.0, 1.0)),
+        (rect(4.0, 24.0, 10.0, 10.25), corners(1.0, 4.0, 1.0, 1.0)),
+        (rect(24.75, 24.75, 10.5, 10.5), corners(4.0, 1.0, 4.0, 1.0)),
+    ];
+    let mut uneven = fills(shapes, Brush::solid(SOLID));
+    for format in FORMATS {
+        let (whole, by_pixel) = pictures(&mut uneven, format);
+        assert_eq!(whole, by_pixel, "{format:?}");
+    }
+}
+
+#[test]
+fn two_fills_that_meet_paint_each_pixel_along_their_edge_once() {
+    let white = Brush::solid(Color(1.0, 1.0, 1.0, 0.5));
+    let radii = CornerRadii::uniform(1.0);
+    // The centre of a pixel lies on the edge, and half of a step of the
+    // renderer's edges past and before it.
+    for edge in [10.5, 10.500_976_6, 10.499_023_4, 10.498_046_9] {
+        let shapes = vec![
+            (rect(0.0, 0.0, edge, 8.0), radii),
+            (rect(edge, 0.0, 21.0 - edge, 8.0), radii),
+            (rect(30.0, 0.0, 8.0, edge), radii),
+            (rect(30.0, edge, 8.0, 21.0 - edge), radii),
+        ];
+        let mut pair = fills(shapes, white.clone());
+        for format in FORMATS {
+            let (whole, by_pixel) = pictures(&mut pair, format);
+            assert_eq!(whole, by_pixel, "{format:?}: an edge at {edge}");
+            let once = at(&whole, 4, 4);
+            assert_ne!(once, opaque([0; 3], format));
+            for along in 1..20 {
+                for (x, y) in [(along, 4), (34, along)] {
+                    assert_eq!(
+                        at(&whole, x, y),
+                        once,
+                        "{format:?}: pixel ({x}, {y}) by an edge at {edge}"
+                    );
+                }
+            }
+        }
     }
 }
