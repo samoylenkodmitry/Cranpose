@@ -12,7 +12,8 @@
 # same values divided by the nodes that the applier holds after it, and its
 # allocator calls a node by group (scripts/perf/steady_ledger_groups.txt).
 # `dashboard` is the ESP32 dashboard of the framebuffer bench, `falling_rings`
-# its wall of tiles on six ring meshes that turn and grow every frame.
+# its wall of tiles on six ring meshes that turn and grow every frame,
+# `plain_fills` 240 bars without round corners whose heights change every frame.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
 # of three runs of one build (`steady_ledger.sh --repeats 3`), the spread the
@@ -108,6 +109,9 @@
 # effect/shadow rows, grid/deep/charts/dashboard) and ticker-present realloc
 # come from the steady-frame copy/realloc cuts on main 30593666d.
 # movable-heavy malloc spread widened to 2.00 for HashMap seed variance (2295.02..2296.65 across 11 runs on 47fcdca72).
+# The held rows of wall-t20-start, the bytes that a node keeps, come from the
+# hosted A/B (run 51556683061) on main 19fc69dee. The base runs on samarch-1
+# give the same bytes for the same code, so the rows have no spread.
 # The lowered copied rows of blurs-64-present, blur-shader-64-present and
 # backdrop-miss-64-present come from moving FgNodeKind::CachedComposite out of
 # line, shrinking ShaderWorkItem and sizing the blur kernel cache to 128 on
@@ -236,6 +240,8 @@
 # The falling_rings rows come from one hosted A/B (run 51416993471) at the
 # commit that adds them on 618b597f9; the spreads are those of dashboard,
 # without its realloc and malloc ones.
+# The plain_fills rows come from one hosted A/B (run 51556884004) on
+# main cadd325f0, with the same spreads.
 # The lowered copied budgets of subcompose-modifiers,
 # subcompose-wear-scaling-scroll and subcompose-kept-children come from the
 # hosted A/B of the measure scope built in place on main 8dc99d3bf.
@@ -250,6 +256,9 @@
 # movable-lazy, movable-context-menu, patchwork-t17, gauntlet-t12 and feed
 # come from the hosted A/B (run 51524027718) of the command queue behind a
 # pointer on main 0a8491c25.
+# The front-part and front-eight-parts rows come from one hosted A/B (run
+# 51533483038) at the commit that adds them on ab8b2edbc; the spreads are
+# those of single-insert-kept-tail, a row of the same binary.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -267,7 +276,21 @@ wall-t20-start   group:policies               0.00       0.00
 wall-t20-start   group:modifiers              0.60       0.00
 wall-t20-start   group:text                   0.84       0.01
 wall-t20-start   group:app                    0.40       0.00
-wall-t20-start   group:other                  0.22       0.00
+wall-t20-start   group:node-ids               0.01       0.00
+wall-t20-start   group:slots                  0.20       0.00
+wall-t20-start   group:scene                  0.01       0.00
+wall-t20-start   group:other                  0.00       0.00
+wall-t20-start   held                          603          0
+wall-t20-start   held:node                     264          0
+wall-t20-start   held:node-ids                  16          0
+wall-t20-start   held:parent-lists              11          0
+wall-t20-start   held:policies                   0          0
+wall-t20-start   held:modifiers                 29          0
+wall-t20-start   held:text                      49          0
+wall-t20-start   held:slots                     53          0
+wall-t20-start   held:scene                    179          0
+wall-t20-start   held:app                        0          0
+wall-t20-start   held:other                      2          0
 wall-t20-start   instructions             11600.29       0.52
 patchwork-t17    malloc                    8180.25       0.00
 patchwork-t17    realloc                     16.70       0.00
@@ -444,6 +467,13 @@ falling_rings    copied                       3568          0
 falling_rings    realloc_bytes                   0          0
 falling_rings    instructions          29517360.20       9.65
 falling_rings-rgba instructions        27870240.95       9.65
+plain_fills      malloc                     240.00       0.00
+plain_fills      realloc                      0.00       0.00
+plain_fills      live                         0.00       0.00
+plain_fills      copied                      57196          0
+plain_fills      realloc_bytes                   0          0
+plain_fills      instructions           3763052.00       9.65
+plain_fills-rgba instructions           4435164.00       9.65
 movable-lazy     malloc                      53.72       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.82       0.00
@@ -518,6 +548,18 @@ single-insert-kept-tail live                  0.00       0.00
 single-insert-kept-tail copied               65744          0
 single-insert-kept-tail realloc_bytes            0          0
 single-insert-kept-tail instructions    1235068.05       3.78
+front-part         malloc                    7.00       0.00
+front-part         realloc                   0.00       0.00
+front-part         live                      0.00       0.00
+front-part         copied                 2100643          0
+front-part         realloc_bytes                0          0
+front-part         instructions        1533880.00       3.78
+front-eight-parts  malloc                   32.00       0.00
+front-eight-parts  realloc                   0.50       0.00
+front-eight-parts  live                      0.00       0.00
+front-eight-parts  copied                 5881350          0
+front-eight-parts  realloc_bytes              240          0
+front-eight-parts  instructions        5973212.00       3.78
 equal-closures   malloc                     512.00       0.00
 equal-closures   realloc                      0.00       0.00
 equal-closures   live                         0.00       0.00

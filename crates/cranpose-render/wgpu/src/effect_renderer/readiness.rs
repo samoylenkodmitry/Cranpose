@@ -42,6 +42,7 @@ impl EffectRenderer {
         device: &wgpu::Device,
         composite: crate::render::scene_families::LayerComposite,
     ) {
+        use super::ProjectiveVariant;
         use crate::render::scene_families::LayerComposite;
 
         let (lane, depth) = (CompileLane::WarmUp, PassDepth::Off);
@@ -53,8 +54,11 @@ impl EffectRenderer {
                 let variant = CompositeVariant::new(sampling, depth);
                 self.prefetch_blit(lane, device, BlendMode::SrcOver, variant)
             }
-            LayerComposite::FlatProjective => {
-                let texels = CompositeVariant::new(true, depth);
+            LayerComposite::FlatProjective { masked } => {
+                let texels = ProjectiveVariant {
+                    composite: CompositeVariant::new(true, depth),
+                    mask: CompositeMask::rounded(masked),
+                };
                 self.prefetch_projective(lane, device, BlendMode::SrcOver, texels)
             }
         });

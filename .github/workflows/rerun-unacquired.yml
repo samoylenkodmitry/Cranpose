@@ -1,12 +1,13 @@
 name: Restart jobs that got no hosted machine
 
 # GitHub cancels a job that got no hosted machine for 15 minutes, so a night
-# without free Macs is red with nothing wrong in the tree. The end of a run
-# starts this workflow. So does the end of each restart, which bounds the
-# restarts by the number of the attempt and leaves no machine waiting.
+# without free Macs, or a push while GitHub has none, is red with nothing wrong
+# in the tree. The end of a run starts this workflow. So does the end of each
+# restart, which bounds the restarts by the number of the attempt and leaves no
+# machine waiting.
 on:
   workflow_run:
-    workflows: [Nightly, Runtime matrix]
+    workflows: [Nightly, Runtime matrix, Rust]
     types: [completed]
 
 permissions:
@@ -21,7 +22,8 @@ concurrency:
 jobs:
   rerun:
     name: restart the jobs that got no machine
-    if: github.event.workflow_run.conclusion != 'success'
+    # A run of a draft is `skipped`: it asked for no machine.
+    if: ${{ !contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

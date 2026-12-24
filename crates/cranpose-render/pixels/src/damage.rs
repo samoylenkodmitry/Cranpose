@@ -3,6 +3,7 @@ use std::sync::Arc;
 use cranpose_ui_graphics::{ArcGeometry, Brush, CornerRadii, Rect, TAU};
 
 use crate::{
+    area_join::{add_area, merge_areas},
     draw::{
         ClipBounds, RenderItem, ShapeCoverage, blur::blur_sample_bounds, clip_rect_to_window,
         place_shape,
@@ -12,8 +13,6 @@ use crate::{
     scene_item::ItemRef,
     shift::Shift,
 };
-
-const MAX_AREAS: usize = 8;
 
 fn same_shape(old: &DrawShape, new: &DrawShape) -> bool {
     let DrawShape {
@@ -423,32 +422,6 @@ pub(crate) fn move_item(
     }
 }
 
-fn union(a: ClipBounds, b: ClipBounds) -> ClipBounds {
-    ClipBounds {
-        min_x: a.min_x.min(b.min_x),
-        min_y: a.min_y.min(b.min_y),
-        max_x: a.max_x.max(b.max_x),
-        max_y: a.max_y.max(b.max_y),
-    }
-}
-
-fn touch(a: ClipBounds, b: ClipBounds) -> bool {
-    a.min_x <= b.max_x && b.min_x <= a.max_x && a.min_y <= b.max_y && b.min_y <= a.max_y
-}
-
-fn add_area(areas: &mut Vec<ClipBounds>, mut area: ClipBounds) {
-    // No two areas the list holds touch, so an area inside the last one
-    // touches no other: the loop would take the last one out and put it
-    // back as it was.
-    if areas.last().is_some_and(|last| last.holds(area)) {
-        return;
-    }
-    while let Some(index) = areas.iter().position(|other| touch(*other, area)) {
-        area = union(areas.swap_remove(index), area);
-    }
-    areas.push(area);
-}
-
 /// How many items `old` and `new` share at their start and at their end.
 /// The runs `new` copied in place from `old` are equal without a comparison.
 fn common_ends(old: &RasterScene, new: &RasterScene) -> (usize, usize) {
@@ -585,31 +558,5 @@ pub(crate) fn add_changed_runs(
         if let Some(area) = new.item_bounds(item, window) {
             add_area(areas, area);
         }
-    }
-}
-
-fn pixels(area: ClipBounds) -> i64 {
-    i64::from(area.max_x - area.min_x) * i64::from(area.max_y - area.min_y)
-}
-
-// Joins `areas` while they are too many to draw one by one, each time the
-// two whose join takes in the fewest pixels that neither covers, so that
-// changes far apart do not draw the still pixels between them again. Out
-// of line: it runs once an update.
-#[inline(never)]
-pub(crate) fn merge_areas(areas: &mut Vec<ClipBounds>) {
-    while areas.len() > MAX_AREAS {
-        let mut cheapest = (0, 1, i64::MAX);
-        for (first, &a) in areas.iter().enumerate() {
-            for (second, &b) in areas.iter().enumerate().skip(first + 1) {
-                let extra = pixels(union(a, b)) - pixels(a) - pixels(b);
-                if extra < cheapest.2 {
-                    cheapest = (first, second, extra);
-                }
-            }
-        }
-        let (first, second, _) = cheapest;
-        let joined = union(areas.swap_remove(second), areas.swap_remove(first));
-        add_area(areas, joined);
     }
 }

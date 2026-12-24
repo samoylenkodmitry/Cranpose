@@ -130,6 +130,8 @@ readonly LAYOUTS=(
     "block-churn-2k movable_content movable_content::steady_frames --steady-ledger --case=block_churn_2k"
     "interleaved-keys movable_content movable_content::steady_frames --steady-ledger --case=interleaved_keys"
     "single-insert-kept-tail movable_content movable_content::steady_frames --steady-ledger --case=single_insert_kept_tail"
+    "front-part movable_content movable_content::steady_frames --steady-ledger --case=front_part"
+    "front-eight-parts movable_content movable_content::steady_frames --steady-ledger --case=front_eight_parts"
     "equal-closures movable_content movable_content::steady_frames --steady-ledger --case=equal_closures"
     "changed-closures movable_content movable_content::steady_frames --steady-ledger --case=changed_closures"
     "subcompose-modifiers subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers"
@@ -143,12 +145,12 @@ readonly LAYOUTS=(
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
 )
 # The screens of the framebuffer_frame bench that get a row.
-readonly FRAMEBUFFER_ROWS=(dashboard falling_rings)
+readonly FRAMEBUFFER_ROWS=(dashboard falling_rings plain_fills)
 # The layout whose start gets a row of its own, a layout node.
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the start of START_ROW and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail equal-closures changed-closures "
+readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill block-churn-2k interleaved-keys single-insert-kept-tail front-part front-eight-parts equal-closures changed-closures "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at
@@ -166,7 +168,7 @@ readonly SHARED="${STEADY_LEDGER_SHARED:-$HOME/hotpath}"
 # The bytes --heap-spread moves the heap by: a page, a few pages, and past
 # the bits a hash of a small block's address mixes first.
 readonly HEAP_SHIFTS="0 4096 12288 65536 1048576"
-readonly FORMAT=13
+readonly FORMAT=14
 # BUILD names how this script builds a base; a kept base of another is
 # built again.
 readonly BUILD=3
