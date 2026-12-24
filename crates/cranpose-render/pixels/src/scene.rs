@@ -347,7 +347,7 @@ pub(crate) struct SubtreeExtent {
     pub passed_down: usize,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct PassedDown {
     pub transform: ProjectiveTransform,
     pub alpha: f32,
@@ -361,6 +361,32 @@ pub(crate) struct PassedDown {
     // Whether the children lie in the space of a scene, which draws those of
     // them that have a place of their own in it.
     pub in_space: bool,
+}
+
+impl PassedDown {
+    // Whether the children take the same from `self` and `other`, whatever
+    // either says of the container as a frame.
+    fn same_for_children(&self, other: &Self) -> bool {
+        self.transform == other.transform
+            && self.alpha.to_bits() == other.alpha.to_bits()
+            && self.color_filter == other.color_filter
+            && self.clip == other.clip
+            && self.snap_anchor == other.snap_anchor
+            && self.translated == other.translated
+            && self.in_space == other.in_space
+    }
+
+    // Whether the children take the same now as from `held`, what the
+    // container passed down before. Those that hold still then stay, and with
+    // them a node that the clip cut away when they pushed: a container that
+    // was no frame becomes none before all its children push again.
+    pub(crate) fn keeps_children_of(&mut self, held: Option<&Self>) -> bool {
+        let Some(held) = held.filter(|held| self.same_for_children(held)) else {
+            return false;
+        };
+        self.framed &= held.framed;
+        true
+    }
 }
 
 // A node of the graph a scene keeps a record of: a layer with its subtree,
@@ -605,13 +631,12 @@ impl RasterScene {
         Some(rewrite.meet(&self.subtrees, subtree.changes(), same_as_before))
     }
 
-    // Whether `now` is what the rewritten record passed down before, the
-    // entry at `before`.
-    pub(crate) fn passes_down_again(&self, before: Option<usize>, now: &PassedDown) -> bool {
-        before.is_some_and(|entry| {
-            (self.rewrite.as_deref()).is_some_and(|rewrite| rewrite.notes_over(entry))
-                && self.passed_down.get(entry) == Some(now)
-        })
+    // What the rewritten record passed down before, the entry at `entry`,
+    // when its next one takes that place.
+    pub(crate) fn passed_down_at(&self, entry: usize) -> Option<&PassedDown> {
+        (self.rewrite.as_deref())
+            .is_some_and(|rewrite| rewrite.notes_over(entry))
+            .then(|| self.passed_down.get(entry))?
     }
 
     // Notes that a push passed over a node whose clip left nothing of it.

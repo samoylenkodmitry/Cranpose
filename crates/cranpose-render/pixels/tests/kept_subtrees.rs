@@ -3,7 +3,7 @@
 // drawn from nothing: while a line beside still tiles changes, while a layer
 // above the tiles changes what they inherit, while a neighbour that overlaps
 // a tile changes, and when a scroll brings into view a row that joined the
-// column where its clip cuts it away.
+// column where its clip cuts it away or one that lay there from the start.
 
 use std::{
     cell::{Cell, RefCell},
@@ -270,6 +270,28 @@ fn GrowingScroll(captured: Step) {
     );
 }
 
+// A clock in a scrolled column, above rows that its clip cuts away.
+#[composable]
+fn ClockInAScroll(captured: Step) {
+    let step = rememberMutableStateOf(|| 0u32);
+    *captured.borrow_mut() = Some(step);
+    let scroll = cranpose_core::remember(|| ScrollState::new(0.0)).with(|state| *state);
+    SCROLL.with(|slot| slot.set(Some(scroll)));
+    Column(
+        Modifier::empty()
+            .width(180.0)
+            .height(70.0)
+            .vertical_scroll(scroll, false),
+        ColumnSpec::default(),
+        move || {
+            Clock(step);
+            for _ in 0..5 {
+                StillRow(1);
+            }
+        },
+    );
+}
+
 fn shell(scale: f32, scene: fn(Step)) -> (AppShell<PixelsRenderer>, Step) {
     let captured: Step = Rc::default();
     let content = Rc::clone(&captured);
@@ -331,20 +353,31 @@ fn a_still_tile_shows_the_changes_of_its_neighbours_under_and_over_it() {
     kept_frames_match_full_redraws(Overlapping);
 }
 
-#[test]
-fn a_row_that_joined_outside_of_the_clip_shows_once_it_scrolls_into_view() {
-    let (mut shell, captured) = shell(1.0, GrowingScroll);
+// Checks the kept frame after each step, which scrolls the column of `scene`
+// by 12 pixels or, when `changes` says so, changes the step alone.
+fn kept_frames_match_while_scrolling(scene: fn(Step), changes: impl Fn(u32) -> bool) {
+    let (mut shell, captured) = shell(1.0, scene);
     shell.update();
     let scroll = SCROLL
         .with(Cell::get)
         .expect("the column composed its scroll state");
-    KeptFrames::new((WIDTH, HEIGHT), 1.0).check(&mut shell, (8, 1), |step| {
-        if step == 2 {
+    KeptFrames::new((WIDTH, HEIGHT), 1.0).check(&mut shell, (10, 1), |step| {
+        if changes(step) {
             (*captured.borrow())
                 .expect("the composition remembered the step")
                 .set(step);
-        } else if step != 1 {
+        } else {
             scroll.dispatch_raw_delta(12.0);
         }
     });
+}
+
+#[test]
+fn a_row_that_joined_outside_of_the_clip_shows_once_it_scrolls_into_view() {
+    kept_frames_match_while_scrolling(GrowingScroll, |step| step == 2);
+}
+
+#[test]
+fn rows_outside_of_the_clip_show_once_they_scroll_into_view_after_the_clock_changed() {
+    kept_frames_match_while_scrolling(ClockInAScroll, |step| step < 4 || step % 3 == 0);
 }

@@ -962,18 +962,16 @@ fn layer_snap_anchors(
 fn note_passed_down(
     scene: &mut RasterScene,
     record: usize,
-    passed_down: PassedDown,
+    mut passed_down: PassedDown,
     context: &RasterTraversalContext<'_>,
     before: Option<usize>,
     reuse: &Option<Reuse<'_>>,
 ) -> bool {
-    let same = context.same_as_before
-        && match reuse {
-            Some(reuse) => {
-                before.and_then(|entry| reuse.old.passed_down.get(entry)) == Some(&passed_down)
-            }
-            None => scene.passes_down_again(before, &passed_down),
-        };
+    let held = before.and_then(|entry| match reuse {
+        Some(reuse) => reuse.old.passed_down.get(entry),
+        None => scene.passed_down_at(entry),
+    });
+    let same = context.same_as_before && passed_down.keeps_children_of(held);
     scene.note_passed_down(record, passed_down);
     same
 }

@@ -367,7 +367,13 @@ impl<'a> Repush<'a> {
         if !self.scene.frames.is_empty() {
             self.forget_frames_within(place);
         }
-        self.push_again(Subtree::of_record(store.layer(record)), place, parent)
+        let culled = self.scene.culled;
+        self.push_again(Subtree::of_record(store.layer(record)), place, parent)?;
+        if self.scene.culled != culled {
+            self.scene.refresh_routes();
+            self.forget_frame_above(store, record);
+        }
+        Ok(())
     }
 
     // Where the scene holds the record now and what its parent passed down,
