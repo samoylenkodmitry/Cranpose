@@ -92,12 +92,14 @@ fn turned_round(picture: &[u8], (scale_x, scale_y): (f32, f32)) -> Vec<u8> {
         .collect()
 }
 
-fn furthest_apart(one: &[u8], other: &[u8]) -> (u8, u32, u32) {
+// How far the channel of two pictures of this width that differs the most is
+// apart, and where it lies.
+pub(crate) fn furthest_apart(one: &[u8], other: &[u8], width: u32) -> (u8, u32, u32) {
     let apart = |index: usize| one[index].abs_diff(other[index]);
     let worst = (0..one.len()).max_by_key(|&index| apart(index));
     let index = worst.expect("a picture has pixels");
     let pixel = u32::try_from(index / 4).expect("a small picture");
-    (apart(index), pixel % WIDTH, pixel / WIDTH)
+    (apart(index), pixel % width, pixel / width)
 }
 
 fn tap<R: Renderer>(shell: &mut AppShell<R>, x: f32, y: f32)
@@ -144,7 +146,8 @@ pub(crate) fn mirrored_layer_draws_and_hits_the_other_way_round<R: Renderer>(
         scale.set(mirror);
         shell.update();
         shell.update();
-        let (apart, x, y) = furthest_apart(&picture(&mut shell), &turned_round(&plain, mirror));
+        let (apart, x, y) =
+            furthest_apart(&picture(&mut shell), &turned_round(&plain, mirror), WIDTH);
         assert!(
             apart <= TOLERANCE,
             "a layer scaled by {mirror:?} is {apart} off its turned picture at ({x}, {y})"
