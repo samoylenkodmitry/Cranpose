@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use cranpose_core::NodeId;
 use cranpose_render_common::{
     graph::{
@@ -7,7 +5,7 @@ use cranpose_render_common::{
     },
     text_fonts::TextFonts,
 };
-use cranpose_ui::text::{AnnotatedString, SpanStyle, TextStyle, TextUnit};
+use cranpose_ui::text::{AnnotatedString, SharedTextStyle, SpanStyle, TextStyle, TextUnit};
 use cranpose_ui_graphics::{Color, Rect};
 
 pub(crate) fn mixed_size_pairs() -> AnnotatedString {
@@ -62,7 +60,7 @@ pub(crate) fn text_graph(
                     render_text: prepared.render_text(),
                     layout: prepared.layout.clone(),
                     font_size: style.resolve_font_size(10.0),
-                    text_style: Arc::new(style),
+                    text_style: SharedTextStyle::new(style),
                     overflow: cranpose_ui::TextLayoutOptions::default().overflow,
                     clip: Some(viewport),
                     paint: Default::default(),

@@ -3,7 +3,8 @@ use std::{ops::Range, rc::Rc};
 use cranpose_macros::composable;
 use cranpose_services::HapticFeedback;
 use cranpose_ui::{
-    Modifier, SemanticsWidgetRole, SharedText, VerticalAlignment,
+    EdgeInsets, LayoutDirection, Modifier, SharedText, VerticalAlignment, local_layout_direction,
+    local_safe_area_insets,
     text::{FontWeight, TextStyle},
     widgets::{Box, BoxSpec, Row, RowSpec, Spacer, Text},
 };
@@ -12,12 +13,10 @@ use cranpose_ui_layout::{Alignment, LinearArrangement};
 use super::{
     button::{ButtonMetrics, GlassButtonSpec, GlassButtonWithFeedback},
     content_scope::ScopeContent,
+    floating_button::{FloatingSurface, floating_button_content, read_as_button},
     glass_surface::floating_material,
 };
-use crate::{
-    material::LiquidModifierExt,
-    theme::{liquid_colors, liquid_typography},
-};
+use crate::theme::{liquid_colors, liquid_typography};
 
 // The iOS 27 bottom toolbar, measured on the simulator at 3x. Every capsule
 // is 48 points tall and sits 28 points in from the window's sides and bottom,
@@ -26,6 +25,9 @@ use crate::{
 const HEIGHT: f32 = 48.0;
 const MARGIN: f32 = 28.0;
 const GAP: f32 = 12.0;
+// The capsules reach over a home indicator, whose inset is 34 points. A wider
+// inset is a bar or a cutout of the system, and the capsules keep clear of it.
+const HOME_INDICATOR: f32 = 34.0;
 const ICON_SLOT: f32 = 60.0;
 const ICON_GROUP_TRIM: f32 = 15.0;
 const ICON_SIZE: f32 = 30.0;
@@ -102,9 +104,10 @@ enum ToolbarEntry {
 }
 
 /// A row of glass capsules along the bottom of the window. Place it at the
-/// window's bottom edge: it keeps its capsules 28 points in from the sides
-/// and the bottom, over the home indicator's inset. Readers hear each item as
-/// a button with its label or description.
+/// window's bottom edge with no safe area padding of your own: it keeps its
+/// capsules 28 points in from the sides and the bottom, over the home
+/// indicator, and 12 points clear of a wider system bar or a display cutout.
+/// Readers hear each item as a button with its label or description.
 ///
 /// UIKit's `UIToolbar` and SwiftUI's `toolbar` in the bottom bar placement.
 #[composable]
@@ -119,10 +122,22 @@ pub fn LiquidToolbar(modifier: Modifier, content: impl FnOnce(&LiquidToolbarScop
 #[composable(no_skip)]
 fn ToolbarRow(modifier: Modifier, entries: Rc<[ToolbarEntry]>) {
     let body = liquid_typography().body;
+    let EdgeInsets {
+        left,
+        right,
+        bottom,
+        ..
+    } = local_safe_area_insets().current();
+    let clear_of = |inset: f32| MARGIN.max(inset + GAP);
+    let below = if bottom > HOME_INDICATOR {
+        clear_of(bottom)
+    } else {
+        MARGIN
+    };
     Row(
         modifier
             .fill_max_width()
-            .padding_each(MARGIN, 0.0, MARGIN, MARGIN),
+            .padding_each(clear_of(left), 0.0, clear_of(right), below),
         RowSpec::default()
             .horizontal_arrangement(LinearArrangement::spaced_by(GAP))
             .vertical_alignment(VerticalAlignment::CenterVertically),
@@ -179,39 +194,69 @@ fn TextItem(label: SharedText, kind: TextKind, mut style: TextStyle, on_click: R
     );
 }
 
-// The icons of `entries` in `run`, on one capsule.
+// The icons of `entries` in `run`, on one capsule. It lifts as a whole under a
+// finger, and its light follows the finger over all of them.
 #[composable(no_skip)]
 fn IconGroup(entries: Rc<[ToolbarEntry]>, run: Range<usize>) {
     let color = liquid_colors().label;
     let width = (ICON_SLOT * run.len() as f32 - ICON_GROUP_TRIM).max(HEIGHT);
-    Row(
-        Modifier::empty()
-            .width(width)
-            .height(HEIGHT)
-            .glass_effect(floating_material(color, HEIGHT)),
-        RowSpec::default().vertical_alignment(VerticalAlignment::CenterVertically),
-        move || {
-            for entry in &entries[run.clone()] {
-                let ToolbarEntry::Icon {
-                    path,
-                    description,
-                    on_click,
-                } = entry
-                else {
-                    continue;
-                };
-                let (path, on_click) = (*path, Rc::clone(on_click));
-                Box(
-                    Modifier::empty()
-                        .weight(1.0)
-                        .fill_max_height()
-                        .clickable(move |_| on_click())
-                        .role(SemanticsWidgetRole::Button)
-                        .content_description(description.as_str()),
-                    BoxSpec::default().content_alignment(Alignment::CENTER),
-                    move || crate::icons::Icon(path, None, ICON_SIZE, color),
-                );
+    let cell = width / run.len() as f32;
+    let icons: Rc<[_]> = entries[run]
+        .iter()
+        .filter_map(|entry| match entry {
+            ToolbarEntry::Icon {
+                path,
+                description,
+                on_click,
+            } => Some((*path, description.clone(), Rc::clone(on_click))),
+            ToolbarEntry::Text { .. } | ToolbarEntry::FlexibleSpace => None,
+        })
+        .collect();
+    let feedback = HapticFeedback::ImpactLight;
+    let tapped = Rc::clone(&icons);
+    let right_to_left = local_layout_direction().current() == LayoutDirection::Rtl;
+    let (lift, surface, gesture, light, _) = FloatingSurface(
+        Some(floating_material(color, HEIGHT)),
+        true,
+        0.0,
+        feedback,
+        None,
+        move |at| {
+            let start = if right_to_left { width - at.x } else { at.x };
+            let mut end = 0.0;
+            let under = tapped.iter().find(|_| {
+                end += cell;
+                start < end
+            });
+            if let Some((_, _, on_click)) = under {
+                on_click();
             }
+        },
+    );
+    floating_button_content(
+        gesture,
+        lift,
+        surface.width(width).height(HEIGHT),
+        light,
+        move || {
+            let icons = Rc::clone(&icons);
+            Row(
+                Modifier::empty().width(width).height(HEIGHT),
+                RowSpec::default().vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    for (path, description, on_click) in icons.iter() {
+                        let path = *path;
+                        Box(
+                            read_as_button(feedback, Rc::clone(on_click))
+                                .content_description(description.as_str())
+                                .weight(1.0)
+                                .fill_max_height(),
+                            BoxSpec::default().content_alignment(Alignment::CENTER),
+                            move || crate::icons::Icon(path, None, ICON_SIZE, color),
+                        );
+                    }
+                },
+            );
         },
     );
 }

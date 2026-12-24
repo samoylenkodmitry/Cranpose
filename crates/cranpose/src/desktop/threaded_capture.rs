@@ -61,9 +61,7 @@ impl ScreenCapture for ThreadedScreenCapture {
     }
 
     fn take_screenshot(&self, config: ScreenCaptureConfig) -> Result<(), ScreenCaptureError> {
-        let region = region(&config).ok_or_else(|| {
-            ScreenCaptureError::Failed("the desktop reports no display to capture".to_owned())
-        })?;
+        let region = region(&config).map_err(ScreenCaptureError::Failed)?;
         if self.busy.swap(true, Ordering::AcqRel) {
             return Err(ScreenCaptureError::Busy);
         }
@@ -104,21 +102,24 @@ impl ScreenCapture for ThreadedScreenCapture {
     }
 }
 
-// The display `config` names, else the one at the desktop's origin, in
-// physical pixels. Read on the calling thread, which holds the display list.
-fn region(config: &ScreenCaptureConfig) -> Option<Region> {
+// The display `config` names, or the one at the desktop's origin when it names
+// none, in physical pixels. Read on the calling thread, which holds the display
+// list.
+fn region(config: &ScreenCaptureConfig) -> Result<Region, String> {
     let screens = cranpose_services::screens();
-    let screen = config
-        .screen
-        .and_then(|id| screens.iter().find(|screen| screen.id == id))
-        .or_else(|| {
-            screens
-                .iter()
-                .find(|screen| screen.x == 0.0 && screen.y == 0.0)
-        })
-        .or_else(|| screens.first())?;
+    let screen = match config.screen {
+        Some(id) => screens
+            .iter()
+            .find(|screen| screen.id == id)
+            .ok_or_else(|| format!("no display {} to capture", id.get()))?,
+        None => screens
+            .iter()
+            .find(|screen| screen.x == 0.0 && screen.y == 0.0)
+            .or_else(|| screens.first())
+            .ok_or("the desktop reports no display to capture")?,
+    };
     let physical = |logical: f32| (logical * screen.scale).round();
-    Some(Region {
+    Ok(Region {
         x: physical(screen.x) as i32,
         y: physical(screen.y) as i32,
         width: physical(screen.width).max(1.0) as u32,

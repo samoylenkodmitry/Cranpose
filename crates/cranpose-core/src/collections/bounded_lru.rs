@@ -121,6 +121,7 @@ where
     /// after storing the value `value` makes under it when the cache has none,
     /// which pushes the least recently used entry out of a full cache. `value`
     /// gets the cache as it is before the new entry, to make more room in it.
+    /// It must not store anything under `key` itself.
     /// A hit takes one hash lookup.
     pub fn find_or_insert_with(&mut self, key: K, value: impl FnOnce(&mut Self) -> V) -> &V {
         let slot = match self.slots.find(&key) {

@@ -484,7 +484,7 @@ fn arena_wants(
         arena_key,
         &mut wanted,
     );
-    (taken, wanted.drain().collect())
+    (taken, wanted.keys().collect())
 }
 
 #[test]

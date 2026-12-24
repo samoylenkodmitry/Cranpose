@@ -113,24 +113,11 @@ impl ShortPlainInterner {
     }
 }
 
-// The bucket of `text`, which has 1 to `SHORT_PLAIN_MAX_BYTES` bytes: its
-// first and its last bytes, which overlap in most texts, are all of them.
 #[inline]
 fn bucket_index(text: &str) -> usize {
     use std::hash::Hasher;
 
-    let bytes = text.as_bytes();
     let mut hasher = cranpose_ui_graphics::FxHasher::default();
-    if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
-        hasher.write_u64(u64::from_le_bytes(*first));
-        hasher.write_u64(u64::from_le_bytes(*last));
-    } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
-        hasher.write_u32(u32::from_le_bytes(*first));
-        hasher.write_u32(u32::from_le_bytes(*last));
-    } else {
-        for &byte in bytes {
-            hasher.write_u8(byte);
-        }
-    }
+    hasher.write(text.as_bytes());
     usize::try_from(hasher.finish() & (SHORT_PLAIN_BUCKETS as u64 - 1)).unwrap_or(0)
 }

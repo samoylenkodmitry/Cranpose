@@ -8,7 +8,7 @@ use std::{
 };
 
 use cranpose_animation::{
-    ExponentialDecaySpec, FloatDecayAnimationSpec, IOS_DECELERATION_RATE_NORMAL,
+    ExponentialDecaySpec, FloatDecayAnimationSpec, IOS_DECELERATION_RATE_NORMAL, Spring,
 };
 use cranpose_core::{
     RuntimeHandle,
@@ -259,6 +259,13 @@ impl SpringParams {
     pub const SETTLE_POLICY: Self = Self {
         stiffness: 300.0,
         damping_ratio: 1.0,
+    };
+
+    // Compose's `spring()` without arguments, which `animateScrollBy`,
+    // `animateScrollToItem` and `animateScrollToPage` take.
+    pub(crate) const SCROLL_TO: Self = Self {
+        stiffness: Spring::StiffnessMedium,
+        damping_ratio: Spring::DampingRatioNoBouncy,
     };
 
     /// Overscroll bounce-back: the spring a scroll container's rubber-banded

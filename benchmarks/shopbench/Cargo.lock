@@ -584,6 +584,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "castaway"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "cc"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -661,6 +670,19 @@ checksum = "4356eba6976435498d05a311ee9fc486da3bc81c200d3f0d7dd9703b41913f92"
 dependencies = [
  "bytes",
  "memchr",
+]
+
+[[package]]
+name = "compact_str"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79fcda08c33bb58b97008b2cdada6622500e949e060f5913361763121abd2416"
+dependencies = [
+ "castaway",
+ "cfg-if",
+ "itoa",
+ "static_assertions",
+ "zmij",
 ]
 
 [[package]]
@@ -1122,6 +1144,7 @@ name = "cranpose-text"
 version = "0.32.0"
 dependencies = [
  "ab_glyph_rasterizer",
+ "compact_str",
  "cranpose-ui-graphics",
  "foldhash",
  "harfrust",
@@ -1130,7 +1153,6 @@ dependencies = [
  "read-fonts",
  "smallvec",
  "thiserror 2.0.21",
- "tinystr",
  "unicode-bidi",
 ]
 

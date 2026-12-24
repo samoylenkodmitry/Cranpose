@@ -2,7 +2,6 @@ use cranpose_ui_graphics::{
     BRUSH_KIND_LINEAR, BRUSH_KIND_RADIAL, BRUSH_KIND_SWEEP, BlendMode, BrushRecord,
     GradientStopRecord, Point, RECORD_KIND_RECT, RecordLane, RecordTables, ShapeRecord, TileMode,
 };
-use smallvec::SmallVec;
 
 use crate::{
     draw_pass::{
@@ -28,6 +27,18 @@ struct Rect4 {
 }
 
 impl Rect4 {
+    const ZERO: Self = Self {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 0.0,
+        y1: 0.0,
+    };
+
+    #[inline]
+    fn intersects(self, other: Self) -> bool {
+        self.x0 < other.x1 && other.x0 < self.x1 && self.y0 < other.y1 && other.y0 < self.y1
+    }
+
     fn intersect(self, other: Self) -> Option<Self> {
         let x0 = self.x0.max(other.x0);
         let y0 = self.y0.max(other.y0);
@@ -58,6 +69,8 @@ impl Rect4 {
 pub(super) struct PixelRect([u32; 4]);
 
 impl PixelRect {
+    const ZERO: Self = Self([0; 4]);
+
     fn area(self) -> u64 {
         u64::from(self.0[2] - self.0[0]) * u64::from(self.0[3] - self.0[1])
     }
@@ -109,27 +122,102 @@ impl PixelRect {
     }
 }
 
+struct BoundedList<T: Copy, const N: usize> {
+    items: [T; N],
+    len: usize,
+}
+
+impl<T: Copy, const N: usize> BoundedList<T, N> {
+    const fn new(fill: T) -> Self {
+        Self {
+            items: [fill; N],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[T] {
+        &self.items[..self.len]
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.items[..self.len]
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    #[inline]
+    fn push(&mut self, value: T) {
+        if self.len < N {
+            self.items[self.len] = value;
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    fn swap_remove(&mut self, index: usize) -> T {
+        let removed = self.items[index];
+        self.len -= 1;
+        self.items[index] = self.items[self.len];
+        removed
+    }
+}
+
+pub(super) struct PreClearRects(BoundedList<PixelRect, MAX_PRE_CLEAR_RECTS>);
+
+impl PreClearRects {
+    #[inline]
+    pub(super) fn as_slice(&self) -> &[PixelRect] {
+        self.0.as_slice()
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 struct RectCollector {
     target_size: (u32, u32),
-    covers: SmallVec<[Rect4; MAX_COVERS]>,
-    rects: SmallVec<[PixelRect; MAX_PRE_CLEAR_RECTS]>,
+    covers: BoundedList<Rect4, MAX_COVERS>,
+    rects: BoundedList<PixelRect, MAX_PRE_CLEAR_RECTS>,
 }
 
 impl RectCollector {
     fn new(target_size: (u32, u32)) -> Self {
         Self {
             target_size,
-            covers: SmallVec::new(),
-            rects: SmallVec::new(),
+            covers: BoundedList::new(Rect4::ZERO),
+            rects: BoundedList::new(PixelRect::ZERO),
         }
     }
 
     fn covers_all(&self, clip: Rect4) -> bool {
-        self.covers.iter().any(|cover| cover.contains(clip))
+        self.covers
+            .as_slice()
+            .iter()
+            .any(|cover| cover.contains(clip))
     }
 
     fn rects_cover_all(&self, clip: Rect4) -> bool {
-        self.rects.iter().any(|rect| rect.contains_rect4(clip))
+        self.rects
+            .as_slice()
+            .iter()
+            .any(|rect| rect.contains_rect4(clip))
     }
 
     fn push_cover(&mut self, incoming: Rect4) {
@@ -137,7 +225,12 @@ impl RectCollector {
     }
 
     fn record_blended(&mut self, raw: Rect4) {
-        record_blended(raw, &self.covers, &mut self.rects, self.target_size);
+        record_blended(
+            raw,
+            self.covers.as_slice(),
+            &mut self.rects,
+            self.target_size,
+        );
     }
 }
 
@@ -145,7 +238,7 @@ pub(super) fn collect_pre_clear_rects(
     segments: PassSegments<'_>,
     target_size: (u32, u32),
     layout: SegmentLayout,
-) -> SmallVec<[PixelRect; MAX_PRE_CLEAR_RECTS]> {
+) -> PreClearRects {
     let target_rect = Rect4 {
         x0: 0.0,
         y0: 0.0,
@@ -172,7 +265,7 @@ pub(super) fn collect_pre_clear_rects(
             break;
         }
     }
-    collector.rects
+    PreClearRects(collector.rects)
 }
 
 fn segment_clip(segment: &PassSegment<'_>, target_rect: Rect4) -> Option<Rect4> {
@@ -617,72 +710,120 @@ fn logical_to_target(logical: cranpose_ui_graphics::Rect, scale: f32, offset: [f
     }
 }
 
-fn push_cover(covers: &mut SmallVec<[Rect4; MAX_COVERS]>, incoming: Rect4) {
+fn push_cover(covers: &mut BoundedList<Rect4, MAX_COVERS>, incoming: Rect4) {
     if covers.len() < MAX_COVERS {
         covers.push(incoming);
         return;
     }
     let incoming_area = incoming.area();
     if let Some((min_idx, min_area)) = covers
+        .as_slice()
         .iter()
         .enumerate()
         .map(|(idx, cover)| (idx, cover.area()))
         .min_by(|a, b| a.1.total_cmp(&b.1))
         && incoming_area > min_area
     {
-        covers[min_idx] = incoming;
+        covers.as_mut_slice()[min_idx] = incoming;
     }
 }
 
-fn subtract_rect<const N: usize>(rect: Rect4, cover: Rect4, out: &mut SmallVec<[Rect4; N]>) {
+#[inline]
+fn push_subtract_piece(pieces: &mut [Rect4; MAX_SUBTRACT_PIECES], len: &mut usize, part: Rect4) {
+    if *len < MAX_SUBTRACT_PIECES {
+        pieces[*len] = part;
+        *len += 1;
+    } else {
+        let last = &mut pieces[MAX_SUBTRACT_PIECES - 1];
+        *last = last.union(part);
+    }
+}
+
+fn subtract_rect(
+    rect: Rect4,
+    cover: Rect4,
+    out: &mut [Rect4; MAX_SUBTRACT_PIECES],
+    len: &mut usize,
+) {
     let Some(cut) = rect.intersect(cover) else {
-        out.push(rect);
+        push_subtract_piece(out, len, rect);
         return;
     };
     if cut.y0 > rect.y0 {
-        out.push(Rect4 {
-            x0: rect.x0,
-            y0: rect.y0,
-            x1: rect.x1,
-            y1: cut.y0,
-        });
+        push_subtract_piece(
+            out,
+            len,
+            Rect4 {
+                x0: rect.x0,
+                y0: rect.y0,
+                x1: rect.x1,
+                y1: cut.y0,
+            },
+        );
     }
     if rect.y1 > cut.y1 {
-        out.push(Rect4 {
-            x0: rect.x0,
-            y0: cut.y1,
-            x1: rect.x1,
-            y1: rect.y1,
-        });
+        push_subtract_piece(
+            out,
+            len,
+            Rect4 {
+                x0: rect.x0,
+                y0: cut.y1,
+                x1: rect.x1,
+                y1: rect.y1,
+            },
+        );
     }
     if cut.x0 > rect.x0 {
-        out.push(Rect4 {
-            x0: rect.x0,
-            y0: cut.y0,
-            x1: cut.x0,
-            y1: cut.y1,
-        });
+        push_subtract_piece(
+            out,
+            len,
+            Rect4 {
+                x0: rect.x0,
+                y0: cut.y0,
+                x1: cut.x0,
+                y1: cut.y1,
+            },
+        );
     }
     if rect.x1 > cut.x1 {
-        out.push(Rect4 {
-            x0: cut.x1,
-            y0: cut.y0,
-            x1: rect.x1,
-            y1: cut.y1,
-        });
+        push_subtract_piece(
+            out,
+            len,
+            Rect4 {
+                x0: cut.x1,
+                y0: cut.y0,
+                x1: rect.x1,
+                y1: cut.y1,
+            },
+        );
     }
 }
 
 fn record_blended(
     raw: Rect4,
     covers: &[Rect4],
-    rects: &mut SmallVec<[PixelRect; MAX_PRE_CLEAR_RECTS]>,
+    rects: &mut BoundedList<PixelRect, MAX_PRE_CLEAR_RECTS>,
     target_size: (u32, u32),
 ) {
-    if rects.iter().any(|rect| rect.contains_rect4(raw)) {
+    if rects.as_slice().iter().any(|rect| rect.contains_rect4(raw)) {
         return;
     }
-    if covers.is_empty() {
+    // Single pass over covers: bail if any cover contains `raw`, skip
+    // subtraction if none intersects `raw`, else start at the first hit.
+    // Every subtracted piece stays inside `raw`, so a cover disjoint from
+    // `raw` cannot intersect any piece either.
+    let mut first_hit = None;
+    for (idx, &cover) in covers.iter().enumerate() {
+        if raw.intersects(cover) {
+            if cover.contains(raw) {
+                return;
+            }
+            if first_hit.is_none() {
+                first_hit = Some(idx);
+            }
+        }
+    }
+    let Some(first_hit) = first_hit else {
         if let Some(aligned) = align_ccs_rect(raw, target_size) {
             if rects.is_empty() {
                 rects.push(aligned);
@@ -691,32 +832,25 @@ fn record_blended(
             }
         }
         return;
-    }
-    if covers.iter().any(|cover| cover.contains(raw)) {
-        return;
-    }
-    let mut pieces: SmallVec<[Rect4; MAX_SUBTRACT_PIECES]> = SmallVec::new();
-    pieces.push(raw);
-    let mut next: SmallVec<[Rect4; MAX_SUBTRACT_PIECES]> = SmallVec::new();
-    for &cover in covers {
-        next.clear();
-        for piece in pieces.drain(..) {
-            let mut split: SmallVec<[Rect4; 4]> = SmallVec::new();
-            subtract_rect(piece, cover, &mut split);
-            for part in split {
-                if next.len() < MAX_SUBTRACT_PIECES {
-                    next.push(part);
-                } else if let Some(last) = next.last_mut() {
-                    *last = last.union(part);
-                }
-            }
+    };
+    let mut pieces = [raw; MAX_SUBTRACT_PIECES];
+    let mut pieces_len = 1usize;
+    let mut next = [raw; MAX_SUBTRACT_PIECES];
+    for &cover in &covers[first_hit..] {
+        if !raw.intersects(cover) {
+            continue;
         }
-        std::mem::swap(&mut pieces, &mut next);
-        if pieces.is_empty() {
+        let mut next_len = 0usize;
+        for &piece in &pieces[..pieces_len] {
+            subtract_rect(piece, cover, &mut next, &mut next_len);
+        }
+        if next_len == 0 {
             return;
         }
+        pieces[..next_len].copy_from_slice(&next[..next_len]);
+        pieces_len = next_len;
     }
-    for piece in pieces {
+    for &piece in &pieces[..pieces_len] {
         if let Some(aligned) = align_ccs_rect(piece, target_size) {
             push_coalesced_rect(rects, aligned, target_size);
         }
@@ -741,13 +875,14 @@ fn align_ccs_rect(rect: Rect4, (target_w, target_h): (u32, u32)) -> Option<Pixel
 }
 
 fn absorb_nearby(
-    rects: &mut SmallVec<[PixelRect; MAX_PRE_CLEAR_RECTS]>,
+    rects: &mut BoundedList<PixelRect, MAX_PRE_CLEAR_RECTS>,
     mut incoming: PixelRect,
 ) -> PixelRect {
     let mut idx = 0;
     while idx < rects.len() {
-        if incoming.near_or_overlapping(rects[idx])
-            && incoming.merge_waste(rects[idx]) <= MAX_COALESCE_WASTE_PX
+        let current = rects.as_slice()[idx];
+        if incoming.near_or_overlapping(current)
+            && incoming.merge_waste(current) <= MAX_COALESCE_WASTE_PX
         {
             incoming = incoming.union(rects.swap_remove(idx));
             idx = 0;
@@ -759,21 +894,22 @@ fn absorb_nearby(
 }
 
 fn collapse_overdraw(
-    rects: &mut SmallVec<[PixelRect; MAX_PRE_CLEAR_RECTS]>,
+    rects: &mut BoundedList<PixelRect, MAX_PRE_CLEAR_RECTS>,
     target_size: (u32, u32),
 ) {
     if rects.len() <= 1 {
         return;
     }
-    let total_area: u64 = rects.iter().map(|rect| rect.area()).sum();
+    let slice = rects.as_slice();
+    let total_area: u64 = slice.iter().map(|rect| rect.area()).sum();
     let target_area = u64::from(target_size.0) * u64::from(target_size.1);
     if total_area.saturating_mul(4) >= target_area.saturating_mul(3) {
         rects.clear();
         rects.push(PixelRect([0, 0, target_size.0, target_size.1]));
         return;
     }
-    let mut bounds = rects[0];
-    for &rect in &rects[1..] {
+    let mut bounds = slice[0];
+    for &rect in &slice[1..] {
         bounds = bounds.union(rect);
     }
     if bounds.area() <= total_area {
@@ -783,11 +919,11 @@ fn collapse_overdraw(
 }
 
 fn push_coalesced_rect(
-    rects: &mut SmallVec<[PixelRect; MAX_PRE_CLEAR_RECTS]>,
+    rects: &mut BoundedList<PixelRect, MAX_PRE_CLEAR_RECTS>,
     incoming: PixelRect,
     target_size: (u32, u32),
 ) {
-    if rects.iter().any(|rect| rect.contains(incoming)) {
+    if rects.as_slice().iter().any(|rect| rect.contains(incoming)) {
         return;
     }
     // Merge nearby rects only when their union adds little dead area, so
@@ -802,17 +938,22 @@ fn push_coalesced_rect(
     let mut best_a = 0usize;
     let mut best_b = rects.len();
     let mut best_waste = u64::MAX;
-    let count = rects.len();
-    for a in 0..count {
-        let ra = rects[a];
-        for b in (a + 1)..=count {
-            let rb = if b == count { incoming } else { rects[b] };
+    let slice = rects.as_slice();
+    let count = slice.len();
+    for (a, &ra) in slice.iter().enumerate() {
+        for (offset, &rb) in slice[a + 1..].iter().enumerate() {
             let waste = ra.merge_waste(rb);
             if waste < best_waste {
                 best_waste = waste;
                 best_a = a;
-                best_b = b;
+                best_b = a + 1 + offset;
             }
+        }
+        let waste = ra.merge_waste(incoming);
+        if waste < best_waste {
+            best_waste = waste;
+            best_a = a;
+            best_b = count;
         }
     }
     if best_b == count {

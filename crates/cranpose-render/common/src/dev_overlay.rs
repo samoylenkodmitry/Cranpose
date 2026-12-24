@@ -85,7 +85,7 @@ pub fn build_fps_overlay(
                     },
                     render_text: overlay.render_text(),
                     layout: overlay.layout.clone(),
-                    text_style: std::sync::Arc::clone(&overlay.visual_style),
+                    text_style: overlay.visual_style.clone(),
                     font_size: overlay
                         .visual_style
                         .resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE),

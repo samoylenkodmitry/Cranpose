@@ -11,6 +11,7 @@ use super::{
     CacheQuery, LayoutBuilderState, MeasuredNode,
     coordinator_chain::{CoordinatorFrame, SubcomposeCoordinatorLeaf},
     core::Placeable,
+    direct_chain::{DirectMeasure, HeldLinks},
     live_layout_node::{
         LiveLayoutNode, live_layout_node, live_layout_node_cold, live_layout_node_with_generation,
         live_subcompose_layout_node, live_subcompose_layout_node_with_generation,
@@ -30,6 +31,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) enum SubcomposeChainPlan {
     Bypass {
+        density: f32,
         offset: Point,
         moved_coordinators: bool,
     },
@@ -41,6 +43,16 @@ pub(crate) enum SubcomposeChainPlan {
         density: f32,
         offset: Point,
     },
+}
+
+impl SubcomposeChainPlan {
+    pub(super) fn density(&self) -> f32 {
+        match *self {
+            Self::Bypass { density, .. }
+            | Self::Direct { density, .. }
+            | Self::General { density, .. } => density,
+        }
+    }
 }
 
 pub(crate) struct SubcomposeMeasureStart {
@@ -162,6 +174,7 @@ impl LayoutBuilderState {
             SubcomposeChainPlan::Bypass {
                 offset,
                 moved_coordinators,
+                ..
             } => {
                 let (result, composed) = self.subcompose_policy_result(
                     node_handle,
@@ -186,50 +199,47 @@ impl LayoutBuilderState {
                 })
             }
             SubcomposeChainPlan::Direct { density, offset } => {
-                let mut trace = super::coordinator_chain::ChainMeasureTrace::default();
-                let inner_constraints = parts
+                let entry = parts
                     .runtime_state()
                     .borrow()
                     .coordinator_chain
-                    .enter_direct(constraints, density, &mut trace);
+                    .enter_direct(constraints, density, HeldLinks::Outer(0));
                 let (result, composed) = self.subcompose_policy_result(
                     node_handle,
                     node_id,
-                    inner_constraints,
+                    entry.inner,
                     measured_children,
                     &measure_error,
                 )?;
                 if let Some(err) = measure_error.borrow_mut().take() {
                     return Err(err);
                 }
-                let (size, content_offset, explicit_lines, moved_coordinators) = {
+                let mut measure =
+                    DirectMeasure::of_policy(result.size, result.alignment_lines, None);
+                measure.center_on(entry.inner, density);
+                let (content_offset, moved_coordinators) = {
                     let runtime_state = parts.runtime_state().borrow();
-                    let (size, accumulated, explicit_lines) =
-                        runtime_state.coordinator_chain.exit_direct(
-                            inner_constraints,
-                            result.size,
-                            result.alignment_lines,
-                            &mut trace,
-                        );
+                    runtime_state
+                        .coordinator_chain
+                        .exit_direct(&entry, &mut measure);
                     let content_offset = Point {
-                        x: accumulated.x - offset.x,
-                        y: accumulated.y - offset.y,
+                        x: measure.content_offset.x - offset.x,
+                        y: measure.content_offset.y - offset.y,
                     };
                     let state = parts.layout_state();
                     runtime_state.coordinator_chain.note_measured_geometry(
                         (state.size(), state.content_offset()),
-                        (size, content_offset),
+                        (measure.size, content_offset),
                         Some(result.size),
                     );
-                    let moved = runtime_state.take_moved_coordinators();
-                    (size, content_offset, explicit_lines, moved)
+                    (content_offset, runtime_state.take_moved_coordinators())
                 };
                 Ok(SubcomposeChainMeasurement {
-                    size,
+                    size: measure.size,
                     offset,
                     content_offset,
-                    explicit_lines,
-                    inner_constraints,
+                    explicit_lines: measure.alignment_lines,
+                    inner_constraints: entry.inner,
                     placements: result.placements,
                     moved_coordinators,
                     invalidations: 0,
@@ -356,9 +366,9 @@ impl LayoutBuilderState {
                         measured_children,
                     ) {
                         Ok(measured) => {
-                            let size = measured.size_for_parent();
+                            let size = measured.size;
                             Placeable::value(size.width, size.height, child_id)
-                                .with_alignment_lines(measured.alignment_lines_for_parent())
+                                .with_alignment_lines(measured.alignment_lines)
                         }
                         Err(err) => {
                             measured_children.borrow_mut().clear_last_measured();
@@ -451,6 +461,39 @@ impl LayoutBuilderState {
     }
 
     pub(super) fn place_subcompose_children(
+        self: &Rc<Self>,
+        target: (NodeId, Point, Constraints),
+        placements: &[Placement],
+        placed_roots: &[Rc<LazyItemRoots>],
+        composed_children: Option<&MeasuredChildren>,
+    ) -> Result<AlignmentLines, NodeError> {
+        let lines =
+            self.place_listed_children(target, placements, placed_roots, composed_children)?;
+        if let Some(measured) = composed_children
+            && measured.borrow().has_entries()
+        {
+            self.unplace_left_out(measured);
+        }
+        Ok(lines)
+    }
+
+    // Unplaces the children that the policy measured and did not place: the
+    // scene drops what it drew for them.
+    #[inline(never)]
+    fn unplace_left_out(&self, measured_children: &MeasuredChildren) {
+        let Ok(applier) = self.applier.try_borrow() else {
+            return;
+        };
+        for (child, measured_generation) in measured_children.borrow().unplaced_children() {
+            if let Some((node, generation)) = live_layout_node_with_generation(&applier, child)
+                && generation == measured_generation
+            {
+                node.parts().clear_placed(node.id(), &self.context);
+            }
+        }
+    }
+
+    fn place_listed_children(
         self: &Rc<Self>,
         target: (NodeId, Point, Constraints),
         placements: &[Placement],
@@ -901,9 +944,5 @@ fn merge_alignment_lines(
     child: &MeasuredNode,
     policy_position: Point,
 ) {
-    target.merge(
-        child
-            .alignment_lines_for_parent()
-            .translated(policy_position.y),
-    );
+    target.merge(child.alignment_lines.translated(policy_position.y));
 }

@@ -1,7 +1,4 @@
-use std::{
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
+use std::hash::{Hash, Hasher};
 
 use cranpose_foundation::{ModifierNodeElement, NodeCapabilities, WeakNodeHandle};
 
@@ -9,7 +6,7 @@ use super::TextModifierNode;
 use crate::{
     density::Density,
     text::{
-        AnnotatedString, FontWeight, TextLayoutOptions, TextStyle, TextUnit,
+        AnnotatedString, SharedTextStyle, SpanStyle, TextLayoutOptions, TextStyle, TextUnit,
         recent_values::RecentValues,
     },
 };
@@ -25,7 +22,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct TextModifierElement {
     text: AnnotatedString,
-    style: Arc<TextStyle>,
+    style: SharedTextStyle,
     options: TextLayoutOptions,
     density: Density,
 }
@@ -49,7 +46,7 @@ impl TextModifierElement {
     // `Self::new` for a style `shared_text_style` already shared.
     pub(crate) fn with_shared_style(
         text: AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         options: TextLayoutOptions,
         density: Density,
     ) -> Self {
@@ -65,12 +62,12 @@ impl TextModifierElement {
     fn shows(
         &self,
         text: &AnnotatedString,
-        style: &Arc<TextStyle>,
+        style: &SharedTextStyle,
         options: TextLayoutOptions,
         density: Density,
     ) -> bool {
         self.text == *text
-            && (Arc::ptr_eq(&self.style, style) || self.style == *style)
+            && self.style == *style
             && self.options == options
             && self.density == density
     }
@@ -85,28 +82,34 @@ impl PartialEq for TextModifierElement {
 // How many recent text styles `shared_text_style` keeps.
 const SHARED_TEXT_STYLES: usize = 16;
 
-// A text style recently composed, which [`shared_text_style`] shares, and
-// its render hash, which each text node of the style keys its layouts by.
-pub(crate) struct SharedTextStyle {
-    font_size: TextUnit,
-    color: Option<cranpose_ui_graphics::Color>,
-    font_weight: Option<FontWeight>,
-    style: Arc<TextStyle>,
-    render_hash: u64,
+// A text style recently composed, which [`shared_text_style`] shares, and the
+// settings that styles differ in most, folded in one word: styles compare in
+// full only where it is equal.
+pub(crate) struct RecentTextStyle {
+    settings: u32,
+    style: SharedTextStyle,
 }
 
-impl SharedTextStyle {
-    #[inline]
-    fn matches(&self, style: &TextStyle) -> bool {
-        self.font_size == style.span_style.font_size
-            && self.color == style.span_style.color
-            && self.font_weight == style.span_style.font_weight
-            && *self.style == *style
-    }
+// The size, color and weight of `style` folded in one word.
+#[inline]
+fn common_settings(style: &SpanStyle) -> u32 {
+    let size = match style.font_size {
+        TextUnit::Unspecified => 0,
+        TextUnit::Sp(size) => size.to_bits(),
+        TextUnit::Em(size) => !size.to_bits(),
+    };
+    let color = style.color.map_or(0, |color| {
+        color.0.to_bits()
+            ^ color.1.to_bits().rotate_left(8)
+            ^ color.2.to_bits().rotate_left(16)
+            ^ color.3.to_bits().rotate_left(24)
+    });
+    let weight = style.font_weight.map_or(0, |weight| u32::from(weight.0));
+    size ^ color.rotate_left(4) ^ weight
 }
 
 // The text styles recently composed, which [`shared_text_style`] shares.
-pub(crate) type RecentTextStyles = RecentValues<SharedTextStyle, SHARED_TEXT_STYLES>;
+pub(crate) type RecentTextStyles = RecentValues<RecentTextStyle, SHARED_TEXT_STYLES>;
 
 // `style` shared with the texts recently composed with an equal one, so a
 // screen of texts in a few styles keeps a few copies, not one a text, and
@@ -114,35 +117,19 @@ pub(crate) type RecentTextStyles = RecentValues<SharedTextStyle, SHARED_TEXT_STY
 // style none of the kept `SHARED_TEXT_STYLES` equals gets a copy of its
 // own, kept first; the last kept one goes. Read by reference: a style is
 // some 300 bytes, which a move would copy at each text composed.
-pub(crate) fn shared_text_style(style: &TextStyle) -> Arc<TextStyle> {
+pub(crate) fn shared_text_style(style: &TextStyle) -> SharedTextStyle {
+    let settings = common_settings(&style.span_style);
     crate::thread_state::with(|state| {
         let mut recent = state.recent_text_styles.borrow_mut();
-        if let Some(kept) = recent.find(|kept| kept.matches(style)) {
-            return Arc::clone(&kept.style);
+        if let Some(kept) = recent.find(|kept| kept.settings == settings && *kept.style == *style) {
+            return kept.style.clone();
         }
-        let kept = recent.keep(SharedTextStyle {
-            font_size: style.span_style.font_size,
-            color: style.span_style.color,
-            font_weight: style.span_style.font_weight,
-            style: Arc::new(style.clone()),
-            render_hash: style.render_hash(),
-        });
-        Arc::clone(&kept.style)
+        let style = SharedTextStyle::new(style.clone());
+        recent
+            .keep(RecentTextStyle { settings, style })
+            .style
+            .clone()
     })
-}
-
-// The render hash of `style`: the one kept with it while it is a shared
-// style, which every text of a screen in a few styles is, or its own.
-#[inline]
-pub(crate) fn style_render_hash(style: &Arc<TextStyle>) -> u64 {
-    let kept = crate::thread_state::with(|state| {
-        state
-            .recent_text_styles
-            .borrow()
-            .peek(|kept| Arc::ptr_eq(&kept.style, style))
-            .map(|kept| kept.render_hash)
-    });
-    kept.unwrap_or_else(|| style.render_hash())
 }
 
 impl Hash for TextModifierElement {
@@ -157,7 +144,7 @@ impl ModifierNodeElement for TextModifierElement {
     type Node = TextModifierNode;
     const FROM_NODE: Option<fn(&TextModifierNode) -> Self> = Some(|node| Self {
         text: node.annotated_text(),
-        style: Arc::clone(&node.style),
+        style: node.style.clone(),
         options: node.options(),
         density: node.density(),
     });
@@ -167,7 +154,7 @@ impl ModifierNodeElement for TextModifierElement {
     fn create(&self) -> Self::Node {
         TextModifierNode::new(
             self.text.clone(),
-            Arc::clone(&self.style),
+            self.style.clone(),
             self.options,
             self.density,
         )
@@ -176,7 +163,7 @@ impl ModifierNodeElement for TextModifierElement {
     fn create_with_handle(&self, handle: &WeakNodeHandle<Self::Node>) -> Self::Node {
         TextModifierNode::with_self_handle(
             self.text.clone(),
-            Arc::clone(&self.style),
+            self.style.clone(),
             self.options,
             self.density,
             handle.clone(),
@@ -189,7 +176,7 @@ impl ModifierNodeElement for TextModifierElement {
 
     fn equals_node(&self, node: &TextModifierNode) -> bool {
         node.equals_annotated(&self.text)
-            && (Arc::ptr_eq(&self.style, &node.style) || *self.style == *node.style)
+            && self.style == node.style
             && self.options == node.options()
             && self.density == node.density()
     }

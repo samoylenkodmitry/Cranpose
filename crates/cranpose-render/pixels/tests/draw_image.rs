@@ -311,3 +311,121 @@ fn non_default_blend_and_scaled_draws_keep_exact_general_behavior() {
     let ref_rgba = render_non_default_case(img, identity);
     assert_eq!(rgba, ref_rgba);
 }
+
+fn sampled(image: &ImageBitmap, x: f32, y: f32, sampling: ImageSampling) -> [f32; 4] {
+    let (last_x, last_y) = (image.width() as f32 - 1.0, image.height() as f32 - 1.0);
+    let texel = |x: f32, y: f32| {
+        let (x, y) = (x.clamp(0.0, last_x) as usize, y.clamp(0.0, last_y) as usize);
+        image
+            .rgba8_pixel(y * image.width() as usize + x)
+            .map(|channel| f32::from(channel) / 255.0)
+    };
+    if sampling == ImageSampling::Nearest {
+        return texel(x.floor(), y.floor());
+    }
+    let (x, y) = ((x - 0.5).clamp(0.0, last_x), (y - 0.5).clamp(0.0, last_y));
+    let (left, top) = (x.floor(), y.floor());
+    let mix = |first: [f32; 4], second: [f32; 4], share: f32| -> [f32; 4] {
+        std::array::from_fn(|channel| first[channel] + (second[channel] - first[channel]) * share)
+    };
+    mix(
+        mix(texel(left, top), texel(left + 1.0, top), x - left),
+        mix(
+            texel(left, top + 1.0),
+            texel(left + 1.0, top + 1.0),
+            x - left,
+        ),
+        y - top,
+    )
+}
+
+fn over(under: [u8; 4], ink: [f32; 4]) -> [u8; 4] {
+    let alpha = ink[3];
+    if alpha <= 0.0 {
+        return under;
+    }
+    let byte = |unit: f32| (unit.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let mut out = [0; 4];
+    for channel in 0..3 {
+        let below = f32::from(under[channel]) / 255.0;
+        out[channel] = byte(ink[channel] * alpha + below * (1.0 - alpha));
+    }
+    out[3] = byte(alpha + f32::from(under[3]) / 255.0 * (1.0 - alpha));
+    out
+}
+
+#[test]
+fn a_scaled_image_shows_each_sample_of_its_source() {
+    let opaque = build_opaque_pattern(23, 17);
+    let translucent = build_translucent_pattern(23, 17);
+    let mask = ImageBitmap::from_alpha8(
+        23,
+        17,
+        [19, 127, 239],
+        (0..23 * 17).map(|at| at as u8).collect(),
+    )
+    .expect("mask");
+    let places = [
+        rect(3.0, 2.0, 141.0, 77.0),
+        rect(-12.25, -7.5, 170.5, 121.75),
+        rect(9.4, 5.6, 11.3, 8.2),
+        rect(1.0, 1.0, 23.0, 60.0),
+        rect(64.5, 3.25, 23.0, 17.0),
+    ];
+    let sources = [
+        None,
+        Some(rect(3.5, 2.25, 14.0, 11.5)),
+        Some(rect(20.0, 1.0, -15.0, 13.0)),
+    ];
+    let (width, height) = (150, 90);
+    for image in [opaque, translucent, mask] {
+        for place in places {
+            for source in sources {
+                for sampling in [ImageSampling::Linear, ImageSampling::Nearest] {
+                    let drawn = image.clone();
+                    let (rgba, _, _) = render_scene(width, height, move || {
+                        DrawCase(drawn.clone(), place, source, sampling, None, None);
+                    });
+                    let read = source.unwrap_or_else(|| rect(0.0, 0.0, 23.0, 17.0));
+                    for y in 0..height {
+                        for x in 0..width {
+                            let covers = |at: u32, start: f32, len: f32| {
+                                at as f32 >= start.floor() && (at as f32) < (start + len).ceil()
+                            };
+                            let part = |at: u32, start: f32, len: f32| {
+                                ((at as f32 + 0.5 - start) / len).clamp(0.0, 1.0)
+                            };
+                            let background = [18, 28, 44, 255];
+                            let expected = if covers(x, place.x, place.width)
+                                && covers(y, place.y, place.height)
+                            {
+                                let u = part(x, place.x, place.width);
+                                let v = part(y, place.y, place.height);
+                                over(
+                                    background,
+                                    sampled(
+                                        &image,
+                                        read.x + u * read.width,
+                                        read.y + v * read.height,
+                                        sampling,
+                                    ),
+                                )
+                            } else {
+                                background
+                            };
+                            let at = ((y * width + x) * 4) as usize;
+                            let shown = &rgba[at..at + 4];
+                            assert!(
+                                shown
+                                    .iter()
+                                    .zip(expected)
+                                    .all(|(shown, expected)| shown.abs_diff(expected) <= 1),
+                                "{place:?} {source:?} {sampling:?} at {x},{y}: {shown:?} for {expected:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

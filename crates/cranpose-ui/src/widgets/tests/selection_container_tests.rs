@@ -1,7 +1,7 @@
 use cranpose_core::MutableState;
 
 use super::*;
-use crate::{run_test_composition, widgets::Text};
+use crate::{run_test_composition, text::TextStyle, widgets::Text};
 
 type Seen = Rc<RefCell<Option<SelectionRegistrar>>>;
 

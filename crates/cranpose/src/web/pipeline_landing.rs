@@ -42,9 +42,7 @@ use std::{
 
 use cranpose_render_wgpu::WgpuRenderer;
 
-use super::backend_preference::{
-    WebBackendPreference, is_core_webgpu_pipeline, request_webgpu_pipeline_fallback,
-};
+use super::backend_preference::{WebBackendPreference, is_core_webgpu_pipeline, leave_webgpu};
 
 // The pipelines the app's first screen drew with in a recording run of an
 // earlier build of the same app (`__cranposeRecordFirstScreen`). The build
@@ -605,8 +603,6 @@ fn trigger_core_pipeline_fallback(
         return false;
     };
     triggered.set(true);
-    if let Some(window) = super::frame_host::window() {
-        request_webgpu_pipeline_fallback(&window, label);
-    }
+    leave_webgpu(label);
     true
 }

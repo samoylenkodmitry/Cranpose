@@ -108,6 +108,7 @@ private struct ReferenceControl: View {
     @State private var selection = Int(ProcessInfo.processInfo.environment["REFERENCE_VALUE"] ?? "0") ?? 0
     @State private var checked = ProcessInfo.processInfo.environment["REFERENCE_VALUE"] == "1"
     @State private var activations = 0
+    @State private var presented = false
     @State private var text = ProcessInfo.processInfo.environment["REFERENCE_TEXT"] ?? ""
     private let environment = ProcessInfo.processInfo.environment
 
@@ -247,8 +248,9 @@ private struct ReferenceControl: View {
             ColorPicker("Color", selection: .constant(ReferenceChoices.colors[selection % ReferenceChoices.colors.count]))
                 .labelsHidden().accessibilityIdentifier("reference-color-well")
         case "alert":
-            Color.clear.frame(width: 300, height: 44)
-                .alert("Delete Photo?", isPresented: .constant(true)) {
+            // Value 1 shows the alert after a tap on the middle of the screen.
+            Color.clear.frame(width: 300, height: 44).contentShape(.rect).onTapGesture { presented = true }
+                .alert("Delete Photo?", isPresented: selection == 1 ? $presented : .constant(true)) {
                     Button("Delete", role: .destructive) {}
                     Button("Cancel", role: .cancel) {}
                 } message: {
@@ -256,20 +258,23 @@ private struct ReferenceControl: View {
                 }
         case "confirmation":
             // Value 0 centres a 300 by 44 source; 1 puts a 44 by 44 source near
-            // the top-left corner and 2 near the bottom-right one.
+            // the top-left corner and 2 near the bottom-right one. Value 3 shows
+            // the dialog of a centred 44 by 44 source after a tap on it.
             Color.clear.frame(width: selection == 0 ? 300 : 44, height: 44)
-                .confirmationDialog("Delete Photo?", isPresented: .constant(true), titleVisibility: .visible) {
+                .contentShape(.rect).onTapGesture { presented = true }
+                .confirmationDialog("Delete Photo?", isPresented: selection == 3 ? $presented : .constant(true), titleVisibility: .visible) {
                     Button("Delete", role: .destructive) {}
                     Button("Cancel", role: .cancel) {}
                 } message: {
                     Text("This photo will be deleted from all your devices.")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: [Alignment.center, .topLeading, .bottomTrailing][min(selection, 2)])
+                       alignment: [Alignment.center, .topLeading, .bottomTrailing, .center][min(selection, 3)])
                 .padding(.horizontal, selection == 0 ? 0 : 24).padding(.vertical, selection == 0 ? 0 : 100)
         case "unavailable":
+            // Value 1 has a symbol above its title.
             ContentUnavailableView {
-                Text("No Photos")
+                if selection == 1 { Label("No Photos", systemImage: "photo") } else { Text("No Photos") }
             } description: {
                 Text("Photos you take appear here.")
             } actions: {

@@ -109,7 +109,7 @@ fn an_operand_the_text_repeats_is_worked_out_once() {
 
 #[test]
 fn no_value_crosses_a_line_of_the_preprocessor() {
-    let body = shade("let bent = curve(a); if (HALVED) { return bent * 0.5; } return b;");
+    let body = shade("let bent = curve(a); if (HALVED) { return bent * 0.5; } return bent;");
     assert!(
         position(&body, "curve(") < position(&body, "#if"),
         "the call stands outside the constant's code:\n{body}"
@@ -189,4 +189,33 @@ fn long_chains_stay_within_the_nesting_a_browser_takes() {
         let body = shade(&format!("let v0 = a; {steps} return v599;"));
         assert!(depth(&body) < 256, "{link} nests {} deep", depth(&body));
     }
+}
+
+#[test]
+fn a_call_stands_in_the_side_that_a_constant_picks() {
+    let body = shade("let bent = curve(a); return select(bent, 0.5, HALVED) * b;");
+    assert!(body.contains("? 0.5 : curve(a))"), "{body}");
+    let body = shade("let bent = curve(a); return select(0.5, bent, HALVED) * b;");
+    assert!(body.contains("? curve(a) : 0.5)"), "{body}");
+}
+
+#[test]
+fn a_call_that_a_later_line_can_change_stays_before_it() {
+    let body = shade(
+        "let bent = curve(a); let next = counted(b);
+         return select(bent, 0.5, HALVED) + next;",
+    );
+    assert!(
+        position(&body, "curve(") < position(&body, "counted("),
+        "{body}"
+    );
+    let body = shade(
+        "let bent = curve(a); var sum = b;
+         loop { sum = sum + select(bent, 0.5, HALVED); if (sum > 9.0) { break; } }
+         return sum;",
+    );
+    assert!(
+        position(&body, "curve(") < position(&body, "while("),
+        "{body}"
+    );
 }

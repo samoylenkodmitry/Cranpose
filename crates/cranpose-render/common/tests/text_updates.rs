@@ -9,7 +9,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui::{
     Color, Column, ColumnSpec, Modifier, Size, Text, TextStyle, run_test_composition,
-    text::SpanStyle,
+    text::{AnnotatedString, SpanStyle},
 };
 
 use crate::scene_probe::{fresh_graph, initial_graph, painted_text, update_scene};
@@ -122,6 +122,52 @@ fn a_text_restyled_or_changed_in_place_paints_as_a_fresh_scene_does() {
         assert_eq!(painted.len(), 1);
         assert_eq!(painted[0].0, value);
         assert_eq!(painted[0].1.color, tint, "{value}");
+        assert_eq!(
+            painted,
+            painted_with_paint(&fresh_graph(&mut composition, root)),
+            "the updated scene paints what a fresh one does"
+        );
+    }
+}
+
+// A span paints its own range, so the node's paint follows the spans of the
+// string that it shows now.
+#[test]
+fn a_text_that_gains_a_span_and_loses_it_paints_as_a_fresh_scene_does() {
+    let marked = |text: &str| {
+        AnnotatedString::builder()
+            .push_style(SpanStyle {
+                background: Some(Color(0.9, 0.8, 0.1, 1.0)),
+                alpha: Some(0.5),
+                ..SpanStyle::default()
+            })
+            .append(text)
+            .pop()
+            .to_annotated_string()
+    };
+    let text = std::rc::Rc::new(std::cell::Cell::new(None::<MutableState<AnnotatedString>>));
+    let slot = std::rc::Rc::clone(&text);
+    let mut composition = run_test_composition(move || {
+        let shown = cranpose_core::rememberMutableStateOf(|| AnnotatedString::from("$100.00"));
+        slot.set(Some(shown));
+        Text(shown.get(), Modifier::empty(), TextStyle::default());
+    });
+    let root = composition.root().expect("root");
+    let mut graph = initial_graph(&mut composition, root, VIEWPORT);
+    let shown = text.get().expect("the text's state");
+    for (value, plain) in [
+        (AnnotatedString::from("$101.50"), true),
+        (marked("$101.50"), false),
+        (marked("$99.25"), false),
+        (AnnotatedString::from("$99.25"), true),
+        (AnnotatedString::from("$98.00"), true),
+    ] {
+        shown.set(value.clone());
+        update_scene(&mut composition, root, VIEWPORT, &mut graph);
+        let painted = painted_with_paint(&graph);
+        assert_eq!(painted.len(), 1);
+        assert_eq!(painted[0].0, value.text());
+        assert_eq!(painted[0].1.plain, plain, "{value:?}");
         assert_eq!(
             painted,
             painted_with_paint(&fresh_graph(&mut composition, root)),

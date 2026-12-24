@@ -8,7 +8,7 @@ use crate::{
     analysis::Analysis,
     condition::Condition,
     definitions::Definitions,
-    directives::{Directive, MARKER},
+    directives::{Directive, MARKER, marker_index},
     generate::MacroKind,
 };
 
@@ -193,11 +193,7 @@ impl Code<'_> {
             skip_function(rest);
             return Ok(());
         }
-        if let Some(index) = trimmed
-            .strip_prefix(MARKER.0)
-            .and_then(|tail| tail.strip_suffix(&format!("{}();", MARKER.1)))
-            .and_then(|digits| digits.parse::<usize>().ok())
-        {
+        if let Some(index) = marker_index(trimmed) {
             let (directive, _) = directives
                 .get(index)
                 .ok_or_else(|| format!("a marker {index} without a directive"))?;

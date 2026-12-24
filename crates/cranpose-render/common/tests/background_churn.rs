@@ -77,11 +77,10 @@ fn lease_shapes(layer: LayerRef<'_>, leases: &mut Vec<Arc<ShapeRecorder>>) {
     for item in layer.items() {
         match item {
             ItemRef::Shape(shape) => {
-                if !leases
-                    .iter()
-                    .any(|held| Arc::ptr_eq(held, shape.recorder()))
+                if let Some(shapes) = shape.recorded()
+                    && !leases.iter().any(|held| Arc::ptr_eq(held, shapes.recorder))
                 {
-                    leases.push(Arc::clone(shape.recorder()));
+                    leases.push(Arc::clone(shapes.recorder));
                 }
             }
             ItemRef::Layer(child) | ItemRef::Leaf(child) => lease_shapes(child, leases),

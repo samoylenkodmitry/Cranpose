@@ -8,6 +8,7 @@ use foldhash::fast::FixedState;
 use read_fonts::{
     FontRef, TableProvider,
     model::{Blob, Font, Source, Variation, attribute::Style, metrics::GlyphExtents, name::NameId},
+    tables::head::Flags,
     types::{Fixed, GlyphId as FontGlyphId, Tag},
 };
 use smallvec::SmallVec;
@@ -118,6 +119,7 @@ struct Loaded {
     // declaration instanced.
     style_axes: SmallVec<[StyleAxis; 3]>,
     is_color: bool,
+    takes_whole_sizes: bool,
     // The axis positions the typeface is instanced at, sorted by tag.
     variations: Box<[([u8; 4], f32)]>,
     content_hash: u64,
@@ -173,6 +175,7 @@ impl Typeface {
             italic_axis,
             style_axes,
             is_color: is_color(&font),
+            takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
             variations: Box::default(),
             content_hash,
             found: Found::default(),
@@ -235,6 +238,7 @@ impl Typeface {
             italic_axis: false,
             style_axes: SmallVec::new(),
             is_color: is_color(&font),
+            takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
             variations: applied.into_boxed_slice(),
             content_hash,
             found: Found::default(),
@@ -270,6 +274,11 @@ impl Typeface {
     /// `SVG` table), as emoji fonts do.
     pub fn is_color(&self) -> bool {
         self.0.is_color
+    }
+
+    // Whether the font asks for sizes of whole device pixels alone.
+    pub(crate) fn takes_whole_sizes(&self) -> bool {
+        self.0.takes_whole_sizes
     }
 
     /// What Compose synthesizes for text in `weight` and `style` drawn with
@@ -582,6 +591,15 @@ fn is_color(font: &Font) -> bool {
             .iter()
             .any(|tag| font.table_data(Tag::new(tag)).is_some())
     })
+}
+
+// Whether bit 3 of the flags of the `head` table is set. It counts for
+// TrueType outlines alone, as FreeType reads it.
+fn takes_whole_sizes(font: &Font) -> bool {
+    let tables = font.tables();
+    let head = (&tables).head();
+    (&tables).glyf().is_ok()
+        && head.is_ok_and(|head| head.flags().contains(Flags::FORCE_INTEGER_PPEM))
 }
 
 // The state every hash of this module starts from, the same each run, so a

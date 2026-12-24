@@ -10,19 +10,16 @@
 
 use std::cell::Cell;
 
-use cranpose_foundation::{PLAIN_WORDS_MAX, PlainLayoutFns, PrepareAt};
+use cranpose_foundation::{PLAIN_WORDS_MAX, PrepareAt};
 
 use super::{CoordinatorNode, DirectLayoutKind, Found, Source};
-use crate::{
-    modifier::{
-        Point, Size,
-        coordinator_rect::{decode_inset_q16, encode_inset_q16},
-    },
-    modifier_nodes::{FillElement, PaddingElement, SizeElement},
+use crate::modifier::{
+    Point, Size,
+    coordinator_rect::{decode_inset_q16, encode_inset_q16},
 };
 
-const SIZE_ENFORCE_INCOMING: u32 = 1 << 4;
-const SIZE_PREPARED: u32 = 1 << 5;
+// Enforces the incoming constraints and is prepared.
+const SIZE_PACKS: u32 = (1 << 4) | (1 << 5);
 const SIZE_FIXED_WIDTH: u32 = 1 << 6;
 const SIZE_FIXED_HEIGHT: u32 = 1 << 7;
 const SIZE_BOUNDS_MASK: u32 = 0b1111;
@@ -102,10 +99,11 @@ impl PackedHalf {
 
     fn pack_size(prepared: &[u32; PLAIN_WORDS_MAX]) -> Option<Self> {
         let [min_w, max_w, min_h, max_h, flags] = *prepared;
-        if flags & SIZE_PREPARED == 0 {
+        // A required size measures through the general walk, which needs the
+        // offset of each coordinator.
+        if flags & SIZE_PACKS != SIZE_PACKS {
             return None;
         }
-        let enforce = u8::from(flags & SIZE_ENFORCE_INCOMING != 0);
         let bounds = flags & SIZE_BOUNDS_MASK;
         let expected_fixed = (flags & (SIZE_FIXED_WIDTH | SIZE_FIXED_HEIGHT)) != 0;
         if !expected_fixed {
@@ -118,7 +116,7 @@ impl PackedHalf {
                 == (SIZE_FIXED_WIDTH | SIZE_FIXED_HEIGHT)
         {
             return Some(Self {
-                meta: KIND_FIXED_SIZE | (enforce << FLAG_SHIFT),
+                meta: KIND_FIXED_SIZE,
                 words: [min_w, min_h],
             });
         }
@@ -129,7 +127,7 @@ impl PackedHalf {
             && (flags & (SIZE_FIXED_WIDTH | SIZE_FIXED_HEIGHT)) == SIZE_FIXED_WIDTH
         {
             return Some(Self {
-                meta: KIND_FIXED_WIDTH | (enforce << FLAG_SHIFT),
+                meta: KIND_FIXED_WIDTH,
                 words: [min_w, 0],
             });
         }
@@ -140,7 +138,7 @@ impl PackedHalf {
             && (flags & (SIZE_FIXED_WIDTH | SIZE_FIXED_HEIGHT)) == SIZE_FIXED_HEIGHT
         {
             return Some(Self {
-                meta: KIND_FIXED_HEIGHT | (enforce << FLAG_SHIFT),
+                meta: KIND_FIXED_HEIGHT,
                 words: [min_h, 0],
             });
         }
@@ -235,16 +233,12 @@ impl PackedHalf {
         match self.meta & KIND_MASK {
             KIND_FIXED_SIZE => {
                 let [w, h] = self.words;
-                let flags = 0b1111
-                    | SIZE_PREPARED
-                    | SIZE_FIXED_WIDTH
-                    | SIZE_FIXED_HEIGHT
-                    | ((flag & 1) << 4);
+                let flags = 0b1111 | SIZE_PACKS | SIZE_FIXED_WIDTH | SIZE_FIXED_HEIGHT;
                 (DirectLayoutKind::Size, [w, w, h, h, flags])
             }
             KIND_FIXED_WIDTH => {
                 let w = self.words[0];
-                let flags = 0b0011 | SIZE_PREPARED | SIZE_FIXED_WIDTH | ((flag & 1) << 4);
+                let flags = 0b0011 | SIZE_PACKS | SIZE_FIXED_WIDTH;
                 (
                     DirectLayoutKind::Size,
                     [w, w, 0.0_f32.to_bits(), f32::INFINITY.to_bits(), flags],
@@ -252,7 +246,7 @@ impl PackedHalf {
             }
             KIND_FIXED_HEIGHT => {
                 let h = self.words[0];
-                let flags = 0b1100 | SIZE_PREPARED | SIZE_FIXED_HEIGHT | ((flag & 1) << 4);
+                let flags = 0b1100 | SIZE_PACKS | SIZE_FIXED_HEIGHT;
                 (
                     DirectLayoutKind::Size,
                     [0.0_f32.to_bits(), f32::INFINITY.to_bits(), h, h, flags],
@@ -500,17 +494,6 @@ impl DirectPair {
 
     pub(in crate::layout) fn sync_measured_from(&self, nodes: &[CoordinatorNode; 2]) {
         self.inner_measured_size.set(nodes[1].measured_size.get());
-    }
-
-    pub(in crate::layout) fn layout_fns(kind: DirectLayoutKind) -> &'static PlainLayoutFns {
-        static SIZE_FNS: PlainLayoutFns = PlainLayoutFns::of::<SizeElement>();
-        static PADDING_FNS: PlainLayoutFns = PlainLayoutFns::of::<PaddingElement>();
-        static FILL_FNS: PlainLayoutFns = PlainLayoutFns::of::<FillElement>();
-        match kind {
-            DirectLayoutKind::Size => &SIZE_FNS,
-            DirectLayoutKind::Padding => &PADDING_FNS,
-            _ => &FILL_FNS,
-        }
     }
 }
 

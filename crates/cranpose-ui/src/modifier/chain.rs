@@ -29,8 +29,8 @@ pub(crate) use shared_parent_data::SharedParentData;
 
 use crate::{
     modifier_nodes::{
-        AlignmentElement, FillDirection, FillElement, OffsetElement, PaddingElement, SizeElement,
-        WeightElement,
+        AlignmentElement, FillDirection, FillElement, GraphicsLayerNode, LayerContent,
+        OffsetElement, PaddingElement, SizeElement, WeightElement,
     },
     text_modifier_node::TextModifierElement,
 };
@@ -633,6 +633,19 @@ impl ModifierChainHandle {
 
     pub fn has_draw_nodes(&self) -> bool {
         self.capabilities().contains(NodeCapabilities::DRAW)
+    }
+
+    // Whether the node draws its content on meshes.
+    pub(crate) fn draws_on_mesh(&self) -> bool {
+        let mut on_mesh = false;
+        self.chain
+            .for_each_node_with_capability(NodeCapabilities::DRAW, |_, node| {
+                on_mesh |= node
+                    .as_any()
+                    .downcast_ref::<GraphicsLayerNode>()
+                    .is_some_and(|layer| layer.content() == LayerContent::OnMesh);
+            });
+        on_mesh
     }
 
     /// The padding, layout properties and offset of the chain, worked out

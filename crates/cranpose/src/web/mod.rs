@@ -20,6 +20,8 @@ pub(crate) mod canvas_watch;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod clipboard;
 #[cfg(target_arch = "wasm32")]
+mod context_click;
+#[cfg(target_arch = "wasm32")]
 pub(crate) mod cursor;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
 pub(crate) mod device_loss;

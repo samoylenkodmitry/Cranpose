@@ -41,6 +41,7 @@ pub struct TextLayout {
     // Kept beside the body, so the paint of a text that asks none does not
     // load the body.
     synthesizes: bool,
+    has_glyphs: bool,
     id: u32,
 }
 
@@ -98,6 +99,14 @@ impl WidthRange {
         min: f32::NEG_INFINITY,
         max: f32::INFINITY,
     };
+
+    // The range of the widths that are `width` less.
+    pub(crate) fn less(self, width: f32) -> Self {
+        Self {
+            min: self.min - width,
+            max: self.max - width,
+        }
+    }
 
     // Narrows the range to the widths from `min` up to `max`.
     pub(crate) fn narrow(&mut self, min: f32, max: f32) {
@@ -442,6 +451,7 @@ impl TextLayout {
         body.set_ink_reach(ink_reach);
         body.set_synthesized(synthesized);
         self.synthesizes = synthesized != SynthesizedStyle::default();
+        self.has_glyphs = body.glyphs.len() > 0;
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
         body.glyph_reach = glyph_reach(body, ink_reach);
@@ -605,6 +615,12 @@ impl TextLayout {
         self.body.faces()
     }
 
+    /// Whether the text has a glyph to draw. An empty text has none.
+    #[inline]
+    pub fn has_glyphs(&self) -> bool {
+        self.has_glyphs
+    }
+
     /// The bold and the italic the glyphs ask of faces that lack them, which
     /// a renderer synthesizes and which spread their ink.
     pub fn synthesized_style(&self) -> SynthesizedStyle {
@@ -680,9 +696,15 @@ impl TextLayout {
         self.body.line(line).bottom
     }
 
+    /// The baselines of the first and the last line.
+    #[inline]
+    pub fn baselines(&self) -> (f32, f32) {
+        self.body.lines.baselines()
+    }
+
     /// The baseline of `line`.
     pub fn line_baseline(&self, line: usize) -> f32 {
-        self.body.line(line).baseline
+        self.body.lines.baseline(line)
     }
 
     /// The left edge of the visible text of `line`.

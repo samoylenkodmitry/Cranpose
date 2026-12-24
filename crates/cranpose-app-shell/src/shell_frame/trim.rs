@@ -167,8 +167,6 @@ where
         self.app.left_nodes.trim_growth_slack();
         for surface in &mut self.surfaces {
             for list in [
-                &mut surface.scoped_layout_scene_nodes,
-                &mut surface.scoped_moved_scene_nodes,
                 &mut surface.scoped_draw_nodes,
                 &mut surface.scoped_layer_property_nodes,
                 &mut surface.structural_scene_nodes,

@@ -1006,6 +1006,9 @@ test-features-ui:
     cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation-embedded,cranpose-ui/text-hyphenation-embedded -- -D warnings
     cargo test --profile ci -p cranpose-ui --features southeast-asian-line-breaks --test integration thai_line_breaks
     cargo clippy -p cranpose-ui --all-targets --features southeast-asian-line-breaks -- -D warnings
+    cargo test --profile ci -p cranpose-text --features whole-advances --test text_engine advance_rounding
+    cargo test --profile ci -p cranpose-ui --features whole-advances --test integration static_text_advances
+    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/whole-advances,cranpose-ui/whole-advances -- -D warnings
 
 test-features-platform:
     # The pixel host alone builds the scene store without window damage.
@@ -1493,12 +1496,12 @@ robot-runtime-linux: _disk-guard
     done
 
 # Runtime robots for the macOS desktop, from a prebuilt robot binary: the
-# native menu bar and `WindowMenuBar`, windows that let go of their surfaces
-# when they leave the composition, a drag over which a new window takes the
-# focus, secure and Unicode text input, navigation that restores a covered
-# screen, and recovery from a lost GPU device.
+# native menu bar and `WindowMenuBar`, a click with Control held, windows that
+# let go of their surfaces when they leave the composition, a drag over which a
+# new window takes the focus, secure and Unicode text input, navigation that
+# restores a covered screen, and recovery from a lost GPU device.
 robot-runtime-macos binary:
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_new_window robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
+    for runner in robot_desktop_menus robot_control_click robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_new_window robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
         echo "robot: $runner"; \
         {{quote(binary)}} "$runner" || exit 1; \
     done

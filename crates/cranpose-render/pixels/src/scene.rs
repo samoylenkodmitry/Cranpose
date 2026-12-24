@@ -9,7 +9,7 @@ use cranpose_render_common::{
     primitive_emit::ShapeDrawParams,
     scene_store::{ItemRef as RecordItem, LayerRef, RecordChanges, RecordKind},
 };
-use cranpose_ui::TextStyle;
+use cranpose_ui::text::SharedTextStyle;
 use cranpose_ui_graphics::{
     ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, ImageBitmap, ImageSampling,
     LineGeometry, Point, Rect, RoundedCornerShape, Stroke, Trapezoid,
@@ -166,7 +166,9 @@ pub(crate) struct TextDraw {
     // The paint of the layer over every resolved color of the glyphs and
     // their shadows; `None` when the layer leaves every color unchanged.
     pub layer_paint: Option<Box<LayerPaint>>,
-    pub text_style: Arc<TextStyle>,
+    pub text_style: SharedTextStyle,
+    // How far past the outlines the glyphs in `text_style` put ink.
+    pub spread: InkSpread,
     pub scale: f32,
     pub clip: Option<Rect>,
 }
@@ -232,8 +234,7 @@ impl TextDraw {
     // The part of `rect`, where the text draws from its top left corner,
     // in which its glyphs and their shadows draw.
     pub(crate) fn glyph_reach(&self, rect: Rect) -> Rect {
-        let spread = InkSpread::of_text(&self.text_style, self.text.span_styles(), &self.layout);
-        glyph_part(rect, &self.layout, self.scale, spread)
+        glyph_part(rect, &self.layout, self.scale, self.spread)
     }
 
     pub(crate) fn translated(&self, dx: f32, dy: f32) -> Self {

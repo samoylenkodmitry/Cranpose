@@ -1,5 +1,8 @@
 use super::*;
-use crate::widgets::menu_morph::{MENU_GROW_DELAY, MENU_VERTICAL_REBOUND_END, menu_source_shape};
+use crate::widgets::{
+    menu_growth::{MORPH_STIFFNESS, REVEAL_STIFFNESS},
+    menu_morph::{MENU_GROW_DELAY, MENU_VERTICAL_REBOUND_END, menu_source_shape},
+};
 
 #[test]
 fn a_scope_keeps_actions_with_their_items() {
@@ -87,25 +90,25 @@ fn menu_geometry_keeps_the_source_cluster_horizontal_before_card_growth() {
     assert!((104.0..=106.0).contains(&overshoot.height));
     assert_eq!(MENU_RADIUS, 32.0);
     assert!((0.045..=0.055).contains(&MENU_GROW_DELAY));
-    assert!((55.0..=70.0).contains(&MENU_GROW_STIFFNESS));
+    assert!((55.0..=70.0).contains(&MORPH_STIFFNESS));
 }
 
 #[test]
 fn menu_open_spring_departs_early_then_settles_without_a_dead_interval() {
     let (source_phase, _) =
-        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MENU_GROW_STIFFNESS, 0.054);
+        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MORPH_STIFFNESS, 0.054);
     assert!(
         source_phase > MENU_GROW_DELAY,
         "the departing oval must be visible by the target's early frame: {source_phase}"
     );
     let (broad_phase, _) =
-        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MENU_GROW_STIFFNESS, 0.180);
+        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MORPH_STIFFNESS, 0.180);
     assert!(
         (0.35..=0.60).contains(&broad_phase),
         "the broad menu body must be established by 180ms: {broad_phase}"
     );
     let (settled_phase, _) =
-        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MENU_GROW_STIFFNESS, 0.600);
+        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MORPH_STIFFNESS, 0.600);
     assert!(settled_phase > 0.95);
 }
 
@@ -186,7 +189,7 @@ fn menu_content_materializes_early_and_is_sharp_by_settle() {
     assert!(menu_content_blur(birth) > 13.0);
     assert!((7.0..8.0).contains(&menu_content_blur(mid)));
     assert!(menu_content_blur(settle) < 0.5);
-    assert!((20.0..=32.0).contains(&MENU_REVEAL_STIFFNESS));
+    assert!((20.0..=32.0).contains(&REVEAL_STIFFNESS));
     assert!((0.34..=0.37).contains(&menu_content_alpha(0.10)));
     assert!((0.79..=0.82).contains(&menu_content_alpha(0.62)));
     assert_eq!(menu_content_alpha(1.0), 1.0);

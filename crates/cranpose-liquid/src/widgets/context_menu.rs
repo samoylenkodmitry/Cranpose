@@ -6,9 +6,7 @@ use std::{
     time::Duration,
 };
 
-use cranpose_animation::{
-    AnimationSpec, AnimationType, Easing, Lerp, animate_float_as_state_with_initial, spring,
-};
+use cranpose_animation::{Lerp, animate_float_as_state_with_initial, spring};
 use cranpose_core::{
     MovableContent, MutableState, SideEffect, State, derivedStateOf, mutableStateOf, remember,
     rememberMovableContentOf, rememberMutableStateOf,
@@ -27,7 +25,10 @@ use cranpose_ui_graphics::{Brush, Color, Dp, GraphicsLayer, Point, Shadow};
 
 use super::{
     LiquidMenu, LiquidMenuGesture, LiquidMenuPlacement, LiquidMenuScope, LiquidMenuSpec,
-    alert_dialog::modal_dim, menu_placement::MenuArea, rememberLiquidMenuGesture,
+    alert_dialog::modal_dim,
+    menu_placement::MenuArea,
+    press_growth::{PressGrowth, grown_content, remember_press_growth},
+    rememberLiquidMenuGesture,
 };
 use crate::material::LiquidShape;
 
@@ -48,9 +49,11 @@ const PREVIEW_RADIUS: f32 = 32.0;
 // 7 levels darker 27 points out: a Gaussian of a sigma of 22.4 points.
 const SHADOW_RADIUS: f32 = 41.0;
 const SHADOW_ALPHA: f32 = 0.3;
-const LIFT_STIFFNESS: f32 = 300.0;
-// The preview settles back within the menu's own close, which takes 205 ms.
-const CLOSE_MS: u64 = 260;
+// The dim and the lift of a menu that opens and of one that closes, both in
+// two recordings: a spring of 850 passes half of the opening in 58 ms and
+// 0.97 of it in 175 ms, a spring of 400 passes half of the return in 84 ms.
+const OPEN_STIFFNESS: f32 = 850.0;
+const CLOSE_STIFFNESS: f32 = 400.0;
 
 /// A region whose long press lifts `content` above the dimmed screen at
 /// 1.15 times its size and opens a menu of `actions` beside it. A tap on an
@@ -155,12 +158,19 @@ struct MenuStates {
     open: MutableState<bool>,
     shown: MutableState<Option<Opened>>,
     gesture: LiquidMenuGesture,
+    growth: Rc<PressGrowth>,
 }
 
 impl MenuStates {
     fn open(&self, opened: Opened) {
+        self.growth.keep();
         self.shown.set(Some(opened));
         self.open.set(true);
+    }
+
+    fn close(&self) {
+        self.growth.clear();
+        self.open.set(false);
     }
 
     // Follows the press that opened the menu over its rows.
@@ -304,10 +314,12 @@ fn ContextMenuBody(
     content: MovableContent,
 ) {
     let gesture = rememberLiquidMenuGesture();
+    let growth = remember_press_growth();
     let states = remember(|| MenuStates {
         open: mutableStateOf(false),
         shown: mutableStateOf(None),
         gesture: gesture.clone(),
+        growth: Rc::clone(&growth),
     })
     .with(Clone::clone);
     // Read only when the menu opens, so a scroll does not compose the region.
@@ -316,6 +328,11 @@ fn ContextMenuBody(
     let desktop_triggers =
         remember(|| secondary_click_and_menu_key(states.clone(), source)).with(Clone::clone);
     let shown = states.shown.get();
+    let growth_watch = remember(|| growth.modifier()).with(Clone::clone);
+    let growth = growth.state();
+    // The region round the content keeps its size, so the lift starts from the
+    // place of the content.
+    let grown = grown_content(growth);
     let (pressed, read) = (states.clone(), states.clone());
     let wrapper = modifier
         .report_window_rect_state(source)
@@ -324,7 +341,8 @@ fn ContextMenuBody(
             read.open(Opened::Lifted(source.get_non_reactive()));
             true
         })
-        .then(desktop_triggers);
+        .then(desktop_triggers)
+        .then(growth_watch);
     // While a lifted menu shows, the place the content leaves keeps its
     // size, and content that a preview stands in for hides.
     let (wrapper, in_place) = match (&lift, shown) {
@@ -339,8 +357,8 @@ fn ContextMenuBody(
         _ => (wrapper, Some(content.clone())),
     };
     Box(wrapper, BoxSpec::default(), move || {
-        if let Some(in_place) = &in_place {
-            in_place.show();
+        if let Some(in_place) = in_place.clone() {
+            Box(grown.clone(), BoxSpec::default(), move || in_place.show());
         }
     });
     let Some(opened) = shown else {
@@ -351,7 +369,8 @@ fn ContextMenuBody(
     let (anchor, placement) = match opened {
         Opened::Lifted(held) => {
             let target = lift_target(&lift, held, preview_size.get());
-            LiftOverlay(lift, content, held, target, preview_size, progress);
+            let motion = LiftMotion { growth, progress };
+            LiftOverlay(lift, content, held, target, preview_size, motion);
             (target, LiquidMenuPlacement::BesideAnchor { gap: MENU_GAP })
         }
         Opened::Below(region) => (region, LiquidMenuPlacement::BesideAnchor { gap: MENU_GAP }),
@@ -372,7 +391,7 @@ fn ContextMenuBody(
         spec,
         Vec::new(),
         gesture,
-        move || open.set(false),
+        move || states.close(),
         move |scope| actions(scope),
     );
 }
@@ -386,11 +405,14 @@ fn rememberMenuMotion(states: &MenuStates) -> State<f32> {
     let progress = animate_float_as_state_with_initial(
         0.0,
         if open.get() { 1.0 } else { 0.0 },
-        if open.get() {
-            spring(1.0, LIFT_STIFFNESS)
-        } else {
-            AnimationType::Tween(AnimationSpec::tween(CLOSE_MS, Easing::EaseOut))
-        },
+        spring(
+            1.0,
+            if open.get() {
+                OPEN_STIFFNESS
+            } else {
+                CLOSE_STIFFNESS
+            },
+        ),
         "context-menu-lift",
     );
     let returned = derivedStateOf(move || !open.get() && progress.get() <= 0.0).get();
@@ -419,8 +441,16 @@ fn lift_target(lift: &Lift, held: Rect, preview: Size) -> Rect {
     MenuArea::current().map_or(centred, |area| area.fit(centred))
 }
 
+// How far the content had grown under the finger when its menu opened, and
+// the opening itself, from 0 to 1.
+#[derive(Clone, Copy)]
+struct LiftMotion {
+    growth: State<f32>,
+    progress: State<f32>,
+}
+
 // The dimmed screen and the lifted preview, which rise from `source` to
-// `target` as `progress` goes from 0 to 1 and settle back as it returns.
+// `target` as the menu opens and settle back as it closes.
 #[composable(no_skip)]
 fn LiftOverlay(
     lift: Lift,
@@ -428,7 +458,7 @@ fn LiftOverlay(
     source: Rect,
     target: Rect,
     preview_size: MutableState<Size>,
-    progress: State<f32>,
+    LiftMotion { growth, progress }: LiftMotion,
 ) {
     let dim = Color::BLACK.with_alpha(modal_dim());
     Popup(Rect::EMPTY, Point::ZERO, move || {
@@ -456,7 +486,7 @@ fn LiftOverlay(
         let preview = Modifier::empty()
             .absolute_offset_with(move || from.lerp(&to, progress.get()))
             .graphics_layer(move || {
-                let grown = 1.0.lerp(&scale, progress.get());
+                let grown = (1.0 + growth.get()).lerp(&scale, progress.get());
                 GraphicsLayer {
                     scale_x: grown,
                     scale_y: grown,

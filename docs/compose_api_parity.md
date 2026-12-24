@@ -26,7 +26,7 @@ comparison below is not a claim of complete behavioral parity.
 
 Nightly CI runs [benchmarks/layout-parity](../benchmarks/layout-parity/README.md)
 against Jetpack Compose Desktop (`1.12.2`) on a single-screen 20-zone layout
-atlas (`1760x980` dp, 462 tagged nodes) at `1.0x` and `1.75x` density. The suite
+atlas (`1760x980` dp, 468 tagged nodes) at `1.0x` and `1.75x` density. The suite
 also runs 20 Cranpose and 8 Compose behavioral stress scenarios covering scroll
 detachment, modifier permutations, lazy container nesting, RTL/LTR flipping, and
 viewport resizing.
@@ -40,10 +40,10 @@ the entry is removed from `divergences.toml` and from the table below.
 
 Current counts (`0.5` dp tolerance):
 
-- `1.0x`: 431/462 common nodes pass (`93.3%`, all 431 exact within `0.01` dp),
+- `1.0x`: 437/468 common nodes pass (`93.4%`, all 437 exact within `0.01` dp),
   0 non-finite bounds, 0 nodes absent from Cranpose, 31 expected text-metric
   divergences, 0 unexpected divergences.
-- `1.75x`: 438/462 common nodes pass (`94.8%`, 406 exact), 0 non-finite bounds,
+- `1.75x`: 444/468 common nodes pass (`94.9%`, 412 exact), 0 non-finite bounds,
   0 nodes absent from Cranpose, 24 expected text-metric divergences, 0
   unexpected divergences.
 - Stress suite: Compose `8/8` pass. Cranpose `20/20` pass.

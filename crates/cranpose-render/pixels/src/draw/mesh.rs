@@ -46,8 +46,8 @@ pub(super) fn draw_on_mesh<P: Pixel>(
                 }
                 color[3] *= draw.alpha.min(1.0);
                 if color[3] > 0.0 {
-                    let ink = P::paint(color, draw.blend_mode);
-                    pixel.blend_paint(&ink, 1.0, diagnostics);
+                    let ink = P::paint(color, draw.blend_mode, diagnostics);
+                    pixel.blend_paint(&ink, 1.0);
                 }
             }
         },

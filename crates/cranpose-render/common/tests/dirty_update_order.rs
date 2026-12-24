@@ -2,7 +2,8 @@
 // one above first: a node the update of the one above takes out of the scene
 // has nothing left to update. That holds also when the record above was made
 // after the record of its parent, in a slot an earlier update freed, so the
-// records of the two nodes no longer sort by their depth.
+// records of the two nodes no longer sort by their depth. A dirty node that
+// left the tree before the update has nothing to update either.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -153,6 +154,49 @@ fn a_dirty_node_that_leaves_with_the_update_of_its_parent_updates_in_place() {
         root,
         &mut scene,
         &[(inner, NodeUpdate::Draws), (outer, NodeUpdate::Content)],
+    );
+    assert_eq!(
+        solid_rects(&scene),
+        solid_rects(&fresh_graph(&mut composition, root)),
+        "the update paints what a fresh scene paints"
+    );
+}
+
+#[test]
+fn a_dirty_node_that_left_the_tree_updates_in_place() {
+    let probe = Probe::default();
+    let composed = probe.clone();
+    let mut composition = run_test_composition(move || {
+        let probe = composed.clone();
+        Column(
+            Modifier::empty().size(VIEWPORT),
+            ColumnSpec::default(),
+            move || {
+                let show_second = cranpose_core::rememberMutableStateOf(|| true);
+                probe.show_second.set(Some(show_second));
+                SecondHolder(show_second, probe.clone());
+            },
+        );
+    });
+    let root = composition.root().expect("a root");
+    let mut scene = initial_graph(&mut composition, root, VIEWPORT);
+    let outer = probe.outer.get().expect("the outer box");
+    let holder = probe.second_holder.get().expect("the holder");
+
+    // The scene lets go of the outer box; a pass that ran before it left
+    // still names it.
+    probe.show_second.get().expect("composed").set(false);
+    update(
+        &mut composition,
+        root,
+        &mut scene,
+        &[(holder, NodeUpdate::Content)],
+    );
+    update(
+        &mut composition,
+        root,
+        &mut scene,
+        &[(outer, NodeUpdate::Content), (holder, NodeUpdate::Moved)],
     );
     assert_eq!(
         solid_rects(&scene),

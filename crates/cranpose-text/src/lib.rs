@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod advance_scale;
 /// Styled text: spans, links and string annotations.
 pub mod annotated_string;
 mod annotated_string_builder;
@@ -66,6 +67,8 @@ mod shaped_item;
 pub mod shaper;
 /// The stretches of a paragraph that shape alike.
 pub mod shaping_span;
+/// A text style shared by the texts that show it.
+pub mod shared_text_style;
 mod simple_glyf;
 mod small_one;
 /// Text styles: `SpanStyle`, `ParagraphStyle` and `TextStyle`.
@@ -102,7 +105,7 @@ pub use glyph_outline::{GlyphOutline, OutlineSegment, OutlineTransform};
 #[cfg(feature = "hyphenation")]
 pub use hyphenator::{HyphenationError, Hyphenator};
 pub use itemizer::{Itemizer, TextItem};
-pub use layout_input::{LayoutInput, ParagraphLengths};
+pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox, line_box, paragraph_line_box};
 pub use paragraph::{
@@ -115,6 +118,7 @@ pub use script::Script;
 pub use shaped_glyphs::{GlyphOffset, ShapedGlyph, ShapedGlyphs};
 pub use shaper::Shaper;
 pub use shaping_span::ShapingSpan;
+pub use shared_text_style::SharedTextStyle;
 pub use style::{
     BaselineShift, LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim,
     LocaleList, ParagraphStyle, PlatformParagraphStyle, PlatformSpanStyle, PlatformTextStyle,

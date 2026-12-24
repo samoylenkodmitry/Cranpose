@@ -123,6 +123,17 @@ impl Droste {
         self.step();
     }
 
+    fn move_to(&mut self, from: (f32, f32), to: (f32, f32)) {
+        for step in 1..=10 {
+            let part = step as f32 / 10.0;
+            self.shell.set_cursor(
+                from.0 + (to.0 - from.0) * part,
+                from.1 + (to.1 - from.1) * part,
+            );
+            self.step();
+        }
+    }
+
     fn tap(&mut self, at: (f32, f32)) {
         self.press(at);
         self.release();
@@ -161,6 +172,23 @@ impl Droste {
             "{what} draws {} pixels",
             stats.isolated_layer_pixels
         );
+    }
+
+    // How far the knob winds the wall, as a screen reader hears it.
+    fn wind(&mut self) -> f32 {
+        fn find(node: &SemanticsNode) -> Option<f32> {
+            node.details
+                .as_ref()
+                .and_then(|details| Some(details.progress.as_ref()?.current))
+                .or_else(|| node.children.iter().find_map(find))
+        }
+        self.shell.set_semantics_enabled(true);
+        self.step();
+        let tree = self
+            .shell
+            .semantics_tree()
+            .expect("the wall tells its parts");
+        find(tree.root()).expect("the wall has a knob")
     }
 
     // What the wall's parts tell a screen reader, in their order.
@@ -262,24 +290,41 @@ fn a_drag_of_the_knob_in_an_inner_copy_winds_the_wall() {
         return;
     };
     let wound = tab.settle();
+    let told = tab.wind();
     let (from, to) = INNER_KNOB;
     tab.press(from);
-    for step in 1..=10 {
-        let part = step as f32 / 10.0;
-        tab.shell.set_cursor(
-            from.0 + (to.0 - from.0) * part,
-            from.1 + (to.1 - from.1) * part,
-        );
-        tab.step();
-    }
+    tab.move_to(from, to);
     let unwound = tab.settle();
     assert_in_every_copy(&wound, &unwound, "the wind");
+    assert!(tab.wind() < told, "the reader still hears a wind of {told}");
     // The knob turned away under the pointer, which still holds it.
     tab.shell.set_cursor(from.0, from.1);
     let back = tab.settle();
     tab.release();
     let left = different(&wound, &back);
     assert!(left < 100, "the way back left {left} pixels different");
+    tab.tap((from.0 - 30.0, from.1));
+    assert!(tab.wind() < told, "a tap on the rail left the knob alone");
+}
+
+// The rail takes a tap and a drag along it. A finger that goes across it, as
+// one that swipes over the wall does, falls into the wall.
+#[test]
+fn a_drag_across_the_rail_falls_and_leaves_the_wind() {
+    let Some(mut tab) = Droste::open() else {
+        eprintln!("skipping the Droste rail test: no headless GPU");
+        return;
+    };
+    let ((x, y), _) = INNER_KNOB;
+    let on_the_rail = (x - 30.0, y);
+    let wind = tab.wind();
+    let wound = tab.settle();
+    tab.press(on_the_rail);
+    tab.move_to(on_the_rail, (on_the_rail.0, y - 150.0));
+    tab.release();
+    let fallen = tab.settle();
+    assert_eq!(tab.wind(), wind, "a drag across the rail moved the knob");
+    assert_in_every_copy(&wound, &fallen, "the fall");
 }
 
 // The words and the knob change with every key and every step of a drag, and
@@ -294,7 +339,7 @@ fn a_moved_knob_a_tapped_tile_and_a_typed_letter_draw_only_their_part() {
     let ((x, y), _) = INNER_KNOB;
     tab.press((x, y));
     tab.settle();
-    tab.shell.set_cursor(x - 8.0, y);
+    tab.shell.set_cursor(x - 10.0, y);
     tab.step();
     tab.assert_one_slab_drawn("a moved knob");
     // Back, so the wall's parts lie where they lay.

@@ -47,6 +47,7 @@ cranpose-coroflow = { path = "../cranpose-coroflow" }
 cranpose-macros = { path = "../cranpose-macros" }
 cranpose-ui-layout = { path = "../cranpose-ui-layout" }
 cranpose-foundation = { workspace = true }
+cranpose-animation = { path = "../cranpose-animation" }
 
  
 

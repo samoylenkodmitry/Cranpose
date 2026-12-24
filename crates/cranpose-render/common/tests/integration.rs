@@ -22,6 +22,7 @@ mod mesh_surfaces_owner;
 mod moved_layers;
 mod multilingual_text;
 mod overlay_layers;
+mod own_draw_changes;
 mod own_draw_facts;
 mod recording_reuse;
 mod scaling_list_scene;

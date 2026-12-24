@@ -507,8 +507,7 @@ impl IconGroupFrame {
             })
             .and_then(|material| material.tint)
             .map_or(Color(1.0, 1.0, 1.0, 0.035), |tint| tint.with_alpha(0.85));
-        Modifier::empty()
-            .required_size(Size::new(node_width, node_height))
+        super::control_lens::lens_node(Size::new(node_width, node_height))
             .offset(-pad, (spec.diameter - node_height) * 0.5)
             .glass_effect_with(
                 Glass::regular()

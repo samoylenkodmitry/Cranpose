@@ -26,12 +26,17 @@ mod directives;
 mod evaluation;
 mod exact;
 mod first_screen;
+mod fixed;
+mod function;
 mod generate;
+mod line;
 mod partial;
+mod reads;
 mod rust_source;
 mod simplify;
 mod template_code;
 mod transform;
+mod unread;
 mod written;
 
 pub use first_screen::first_screen_glsl;

@@ -2799,10 +2799,12 @@ fn translation_only_wrapper_with_plain_text_only_fixture(wrapper_translation: Po
                         height: 20.0,
                     },
                     render_text: cranpose_ui::text::shared_plain_render_string("Label"),
-                    text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
-                        color: Some(Color::WHITE),
-                        ..Default::default()
-                    })),
+                    text_style: cranpose_ui::text::SharedTextStyle::new(
+                        TextStyle::from_span_style(SpanStyle {
+                            color: Some(Color::WHITE),
+                            ..Default::default()
+                        }),
+                    ),
                     font_size: 16.0,
                     overflow: TextLayoutOptions::default().overflow,
                     clip: None,
@@ -3088,7 +3090,7 @@ fn translation_only_wrapper_with_text_style_fixture(
                             height: 14.0,
                         },
                         render_text: cranpose_ui::text::shared_plain_render_string("Text"),
-                        text_style: std::sync::Arc::new(text_style),
+                        text_style: cranpose_ui::text::SharedTextStyle::new(text_style),
                         font_size: 14.0,
                         overflow: TextLayoutOptions::default().overflow,
                         clip: None,
@@ -3162,9 +3164,9 @@ fn translation_only_wrapper_with_multispan_showcase_text_fixture(
                         height: 24.0,
                     },
                     render_text: std::sync::Arc::clone(showcase_multispan_text().render_string()),
-                    text_style: std::sync::Arc::new(TextStyle::from_span_style(
-                        SpanStyle::default(),
-                    )),
+                    text_style: cranpose_ui::text::SharedTextStyle::new(
+                        TextStyle::from_span_style(SpanStyle::default()),
+                    ),
                     font_size: 16.0,
                     overflow: TextLayoutOptions::default().overflow,
                     clip: None,
@@ -3245,9 +3247,9 @@ fn showcase_card_wrapper(wrapper_translation: Point) -> LayerNode {
                         render_text: std::sync::Arc::clone(
                             showcase_multispan_text().render_string(),
                         ),
-                        text_style: std::sync::Arc::new(TextStyle::from_span_style(
-                            SpanStyle::default(),
-                        )),
+                        text_style: cranpose_ui::text::SharedTextStyle::new(
+                            TextStyle::from_span_style(SpanStyle::default()),
+                        ),
                         font_size: 16.0,
                         overflow: TextLayoutOptions::default().overflow,
                         clip: None,
@@ -3315,9 +3317,9 @@ fn translation_only_wrapper_with_padded_multispan_showcase_text_fixture(
                         height: 24.0,
                     },
                     render_text: std::sync::Arc::clone(showcase_multispan_text().render_string()),
-                    text_style: std::sync::Arc::new(TextStyle::from_span_style(
-                        SpanStyle::default(),
-                    )),
+                    text_style: cranpose_ui::text::SharedTextStyle::new(
+                        TextStyle::from_span_style(SpanStyle::default()),
+                    ),
                     font_size: 16.0,
                     overflow: TextLayoutOptions::default().overflow,
                     clip: None,
@@ -3378,17 +3380,19 @@ fn gradient_stroke_text_fixture() -> LayerNode {
                         height: 28.0,
                     },
                     render_text: cranpose_ui::text::shared_plain_render_string("Gradient"),
-                    text_style: std::sync::Arc::new(TextStyle::from_span_style(SpanStyle {
-                        brush: Some(Brush::linear_gradient(vec![
-                            Color(0.42, 0.94, 1.0, 1.0),
-                            Color(0.75, 0.84, 1.0, 1.0),
-                            Color(1.0, 0.76, 0.54, 1.0),
-                        ])),
-                        alpha: Some(0.92),
-                        font_size: TextUnit::Sp(20.0),
-                        draw_style: Some(TextDrawStyle::Stroke { width: 3.8 }),
-                        ..Default::default()
-                    })),
+                    text_style: cranpose_ui::text::SharedTextStyle::new(
+                        TextStyle::from_span_style(SpanStyle {
+                            brush: Some(Brush::linear_gradient(vec![
+                                Color(0.42, 0.94, 1.0, 1.0),
+                                Color(0.75, 0.84, 1.0, 1.0),
+                                Color(1.0, 0.76, 0.54, 1.0),
+                            ])),
+                            alpha: Some(0.92),
+                            font_size: TextUnit::Sp(20.0),
+                            draw_style: Some(TextDrawStyle::Stroke { width: 3.8 }),
+                            ..Default::default()
+                        }),
+                    ),
                     font_size: 20.0,
                     overflow: TextLayoutOptions::default().overflow,
                     clip: None,

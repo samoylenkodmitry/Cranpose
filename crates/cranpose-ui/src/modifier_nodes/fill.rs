@@ -72,6 +72,15 @@ impl FillElement {
         }
     }
 
+    // Whether `measure_hold` under `constraints` reads nothing of what the
+    // content holds for.
+    #[inline]
+    pub(crate) fn holds_alone(&self, constraints: Constraints) -> bool {
+        self.direction == FillDirection::Both
+            && constraints.max_width != f32::INFINITY
+            && constraints.max_height != f32::INFINITY
+    }
+
     // The extent the content gets of a given `extent` across the axis that
     // `other` fills: the filled fraction, unless only `other` fills.
     fn filled(&self, extent: f32, other: FillDirection, density: f32) -> f32 {

@@ -7,20 +7,21 @@ use std::{
 
 use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 use cranpose_text::{
-    CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest, FontStyle, FontWeight,
-    LayoutInput, ParagraphIntrinsics, RenderString, Retired, TextLayout, TextLayouter,
-    paragraph_line_box,
+    AdvanceRounding, CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
+    FontStyle, FontWeight, LayoutInput, ParagraphIntrinsics, ParagraphLengths, RenderString,
+    Retired, TextLayout, TextLayouter, paragraph_line_box,
 };
 use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Size};
 
 pub use super::prepared_text_layout::PreparedTextLayout;
 use super::{
-    AnnotatedString, LineBox, SpanStyle, TextDrawStyle, TextUnit,
+    AnnotatedString, LineBox, SharedTextStyle, SpanStyle, TextDrawStyle, TextUnit,
     layout_cache::{CacheAdmission, Cached, LayoutCache, Miss},
     layout_input::{ParagraphSpans, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
-    style::TextStyle,
+    style::{TextMotion, TextStyle},
+    text_frame::TextFrame,
     text_key::TextKey,
 };
 use crate::{density::Density, font_scale::FontScaleCurve, text_layout_result::TextLayoutResult};
@@ -79,11 +80,10 @@ impl SharedTextContent<'_> {
     }
 }
 
-// A text and style a node holds, and the style's render hash.
+// A text and the style a node shows it in.
 pub(crate) struct SharedText<'a> {
     pub(crate) text: SharedTextContent<'a>,
-    pub(crate) style: &'a Arc<TextStyle>,
-    pub(crate) style_hash: u64,
+    pub(crate) style: &'a SharedTextStyle,
 }
 
 impl LayoutSource<'_> {
@@ -127,17 +127,17 @@ impl LayoutSource<'_> {
         }
     }
 
-    fn shared_style(&self) -> Arc<TextStyle> {
+    fn shared_style(&self) -> SharedTextStyle {
         match self {
-            Self::Borrowed { style, .. } => Arc::new((*style).clone()),
-            Self::Shared { text, .. } => Arc::clone(text.style),
+            Self::Borrowed { style, .. } => SharedTextStyle::new((*style).clone()),
+            Self::Shared { text, .. } => text.style.clone(),
         }
     }
 
     fn style_hash(&self) -> u64 {
         match self {
             Self::Borrowed { style, .. } => style.render_hash(),
-            Self::Shared { text, .. } => text.style_hash,
+            Self::Shared { text, .. } => text.style.render_hash(),
         }
     }
 
@@ -149,75 +149,15 @@ impl LayoutSource<'_> {
     }
 }
 
-// The widths a text lays out between, the height a text that scales down
-// fits in, and its options.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct TextFrame {
-    pub(crate) min_width: f32,
-    pub(crate) max_width: f32,
-    pub(crate) max_height: f32,
-    pub(crate) options: TextLayoutOptions,
-}
-
-impl TextFrame {
-    // No width limit, lines ending only at line breaks.
-    fn unbounded(options: TextLayoutOptions) -> Self {
-        Self {
-            min_width: 0.0,
-            max_width: f32::INFINITY,
-            max_height: f32::INFINITY,
-            options,
-        }
-    }
-
-    // The height a text under `options` fits in when `max_height` is the
-    // most it may take: that height for a text that scales down, and no
-    // limit for any other, whose layout does not depend on it.
-    pub(crate) fn fitted_height(options: TextLayoutOptions, max_height: f32) -> f32 {
-        let scales = options.overflow.scale_down_min_font_size_sp().is_some();
-        if scales && max_height.is_finite() && max_height > 0.0 {
-            max_height
-        } else {
-            f32::INFINITY
-        }
-    }
-
-    // From zero up to `max_width`; `None`, and a width that is not positive
-    // and finite, is no limit.
-    pub(crate) fn up_to(max_width: Option<f32>, options: TextLayoutOptions) -> Self {
-        Self {
-            max_width: max_width
-                .filter(|width| width.is_finite() && *width > 0.0)
-                .unwrap_or(f32::INFINITY),
-            ..Self::unbounded(options)
-        }
-    }
-
-    // Exactly the width of a node's content of `size`, which the renderer
-    // draws its text at, and its height for a text that scales down. A node
-    // not laid out yet has no width, and no limit.
-    pub(crate) fn drawn(size: Size, options: TextLayoutOptions) -> Self {
-        if size.width.is_finite() && size.width > 0.0 {
-            Self {
-                min_width: size.width,
-                max_width: size.width,
-                max_height: Self::fitted_height(options, size.height),
-                options,
-            }
-        } else {
-            Self::up_to(None, options)
-        }
-    }
-}
-
 /// The app's fonts and the text engine its text lays out with, and the
 /// layouts and intrinsic widths recent passes used.
 pub(crate) struct TextService {
-    generation: Cell<u64>,
     /// Whether a frame started since the last pass began: the first use of
     /// the service outside a layout pass then begins one.
     pass_owed: Cell<bool>,
     fonts: RefCell<FontFamilyResolver>,
+    // What rounds in a paragraph of `TextMotion::Static`.
+    static_advances: Cell<AdvanceRounding>,
     layouter: RefCell<TextLayouter>,
     layouts: RefCell<LayoutCache>,
     intrinsics: RefCell<PassAgedCache<TextKey, ParagraphIntrinsics>>,
@@ -234,9 +174,9 @@ pub(crate) struct TextService {
 impl TextService {
     pub(crate) fn new() -> Self {
         Self {
-            generation: Cell::new(1),
             pass_owed: Cell::new(false),
             fonts: RefCell::new(default_fonts()),
+            static_advances: Cell::default(),
             layouter: RefCell::new(TextLayouter::default()),
             layouts: RefCell::new(LayoutCache::new()),
             intrinsics: RefCell::new(PassAgedCache::with_capacity_at_least_one(
@@ -252,14 +192,22 @@ impl TextService {
     pub(crate) fn set_fonts(&self, fonts: FontFamilyResolver) {
         self.layouter.borrow_mut().forget_faces();
         *self.fonts.borrow_mut() = fonts;
-        self.generation
-            .set(self.generation.get().wrapping_add(1).max(1));
-        self.layouts.borrow_mut().clear();
-        self.intrinsics.borrow_mut().clear();
+        self.forget_layouts();
     }
 
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation.get()
+    // Rounds the advances of text that does not move as `advances` says
+    // from now on; whether that changed.
+    pub(crate) fn set_static_advances(&self, advances: AdvanceRounding) -> bool {
+        let changed = self.static_advances.replace(advances) != advances;
+        if changed {
+            self.forget_layouts();
+        }
+        changed
+    }
+
+    fn forget_layouts(&self) {
+        self.layouts.borrow_mut().clear();
+        self.intrinsics.borrow_mut().clear();
     }
 
     // The layout of `source` in `frame` with sizes in `units`: a cached one
@@ -433,7 +381,7 @@ impl TextService {
     fn lay_out(
         &self,
         text: &AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
     ) -> PreparedTextLayout {
@@ -452,7 +400,7 @@ impl TextService {
     fn lay_out_scaled_down(
         &self,
         text: &AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         frame: TextFrame,
         (units, shaped): (TextUnits, Option<&TextLayout>),
         min_font_size_sp: f32,
@@ -525,6 +473,14 @@ impl TextService {
         )
     }
 
+    // What rounds along the lines of a text in `style`.
+    fn advances_of(&self, style: &TextStyle) -> AdvanceRounding {
+        match style.paragraph_style.text_motion {
+            Some(TextMotion::Animated) => AdvanceRounding::None,
+            Some(TextMotion::Static) | None => self.static_advances.get(),
+        }
+    }
+
     // Runs `lay_out` on the layouter with the input of `text` in `style` in
     // `frame`, with sizes in `units`.
     fn with_input<R>(
@@ -542,7 +498,11 @@ impl TextService {
             text: text.text(),
             spans: &spans,
             paragraph: &style.paragraph_style,
-            lengths: paragraph.lengths,
+            lengths: ParagraphLengths {
+                advances: self.advances_of(style),
+                min_height: self.min_lines_height(style, frame.options.min_lines, units),
+                ..paragraph.lengths
+            },
             min_width: frame.min_width,
             max_width: frame.max_width,
             options: frame.options,
@@ -617,6 +577,17 @@ impl TextService {
         ))
     }
 
+    // The height of `min_lines` lines of `style`'s own font with sizes in
+    // `units`, under which Compose never lays a text out. 0 for one line,
+    // which every text has.
+    fn min_lines_height(&self, style: &TextStyle, min_lines: usize, units: TextUnits) -> f32 {
+        if min_lines <= 1 {
+            return 0.0;
+        }
+        self.line_box(style, units)
+            .map_or(0.0, |line| line.block_height(min_lines))
+    }
+
     /// Starts a layout pass: the caches drop what recent passes did not use.
     pub(crate) fn begin_layout_pass(&self) {
         self.pass_owed.set(false);
@@ -686,7 +657,7 @@ fn scaled_drawing(
     text: &AnnotatedString,
     style: &TextStyle,
     factor: f32,
-) -> (AnnotatedString, Arc<TextStyle>) {
+) -> (AnnotatedString, SharedTextStyle) {
     let mut scaled_style = style.clone();
     scaled_style.span_style.font_size =
         TextUnit::Sp(style.resolve_font_size(DEFAULT_FONT_SIZE) * factor);
@@ -701,7 +672,7 @@ fn scaled_drawing(
             scale_span_drawing(span, factor);
         })
     };
-    (text, Arc::new(scaled_style))
+    (text, scaled_style.into())
 }
 
 // Scales the letter spacing, shadow and stroke of `span` by `factor`.

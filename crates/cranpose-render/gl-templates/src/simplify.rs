@@ -277,7 +277,7 @@ fn count_ident(lines: &[String], ident: &str) -> usize {
         .sum()
 }
 
-fn ident_offsets(line: &str, ident: &str) -> Vec<usize> {
+pub(crate) fn ident_offsets(line: &str, ident: &str) -> Vec<usize> {
     let bytes = line.as_bytes();
     let mut offsets = Vec::new();
     let mut start = 0;

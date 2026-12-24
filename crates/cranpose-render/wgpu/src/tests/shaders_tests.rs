@@ -110,6 +110,7 @@ fn shape_vertices_receive_every_record_field_from_its_column() {
         "vs_record_dithered_fill",
         "vs_record_slice",
         "vs_record_gradient_slice",
+        "vs_record_rounded_slice",
         "vs_record_gradient_fill",
         "vs_record_interior",
     ] {
@@ -254,6 +255,7 @@ fn shape_fragment_inputs_fit_the_gles_varying_floor() {
         "fs_plain_fill",
         "fs_dithered_fill",
         "fs_gradient_fill",
+        "fs_rounded_slice",
     ] {
         let (locations, position) = fragment_inputs(SHADER, entry_point);
         // WebGL counts the fragment position a stage reads against the same

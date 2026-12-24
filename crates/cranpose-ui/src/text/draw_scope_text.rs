@@ -9,7 +9,7 @@
 //! and the same string rasterized by the renderer are described identically,
 //! down to the cache key.
 
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
 use cranpose_ui_graphics::{
     DrawTextMeasurer, DrawTextStyle, FontStyle as DrawFontStyle, MeasuredText, TextMeasurement,
@@ -17,6 +17,7 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
+    SharedTextStyle,
     font::{FontFamily, FontStyle, FontWeight},
     line_box::LineBox,
     recent_values::RecentValues,
@@ -67,29 +68,26 @@ pub fn text_style_for_draw_style(style: &DrawTextStyle) -> TextStyle {
 // How many draw-scope styles `drawn_text_style` keeps converted.
 const DRAWN_TEXT_STYLES: usize = 8;
 
-// A draw scope's style, the text style it converts to, and that style's
-// render hash.
+// A draw scope's style and the text style it converts to.
 pub(crate) struct DrawnStyle {
     draw: DrawTextStyle,
-    style: Arc<TextStyle>,
-    hash: u64,
+    style: SharedTextStyle,
 }
 
 // The draw-scope styles recently drawn in, which [`drawn_text_style`] keeps.
 pub(crate) type DrawnTextStyles = RecentValues<DrawnStyle, DRAWN_TEXT_STYLES>;
 
 /// The [`TextStyle`] that [`text_style_for_draw_style`] builds of `style`,
-/// and its render hash, converted once while draw scopes keep drawing in an
-/// equal style: a text measured and drawn every frame neither builds nor
-/// hashes its style again.
-pub fn drawn_text_style(style: &DrawTextStyle) -> (Arc<TextStyle>, u64) {
+/// converted once while draw scopes keep drawing in an equal style: a text
+/// measured and drawn every frame neither builds nor hashes its style again.
+pub fn drawn_text_style(style: &DrawTextStyle) -> SharedTextStyle {
     crate::thread_state::with(|state| {
         let mut drawn = state.drawn_text_styles.borrow_mut();
         let kept = match drawn.find(|kept| kept.draw == *style) {
             Some(kept) => kept,
             None => drawn.keep(drawn_style(style)),
         };
-        (Arc::clone(&kept.style), kept.hash)
+        kept.style.clone()
     })
 }
 
@@ -98,11 +96,9 @@ pub fn drawn_text_style(style: &DrawTextStyle) -> (Arc<TextStyle>, u64) {
 #[cold]
 #[inline(never)]
 fn drawn_style(style: &DrawTextStyle) -> DrawnStyle {
-    let text_style = text_style_for_draw_style(style);
     DrawnStyle {
         draw: style.clone(),
-        hash: text_style.render_hash(),
-        style: Arc::new(text_style),
+        style: text_style_for_draw_style(style).into(),
     }
 }
 
@@ -177,12 +173,11 @@ impl DrawTextMeasurer for AppContextTextMeasurer {
 // `text` in a draw scope's `style` laid out with the app's fonts, its sizes
 // taken as stated.
 fn prepare_draw_text(text: &str, style: &DrawTextStyle) -> Rc<super::PreparedTextLayout> {
-    let (style, style_hash) = drawn_text_style(style);
+    let style = drawn_text_style(style);
     let text = super::shared_plain_annotated_string(text);
     super::measure::prepare_resolved(&super::measure::SharedText {
         text: super::measure::SharedTextContent::Annotated(&text),
         style: &style,
-        style_hash,
     })
 }
 

@@ -180,18 +180,9 @@ impl SceneStore {
         // A head that stayed adds nothing to a change the update already
         // noted for the record, as a redraw of its draws notes.
         if changed || self.content_rev(record) != self.update() {
-            let keep_content_hash = !content_inputs_changed
-                && layer_write.preserves_local_content()
-                && prev_rev != self.update();
             self.note_property_change(record);
-            if keep_content_hash {
-                let effect = super::content_hash::hash_optional_render_effect(
-                    self.graphics_layer(record)
-                        .and_then(|layer| layer.render_effect.as_ref()),
-                );
-                let next_rev = self.update();
-                self.hashes
-                    .advance_composite_only(index, prev_rev, next_rev, || effect);
+            if !content_inputs_changed && layer_write.preserves_local_content() {
+                self.carry_hashes(index, prev_rev);
             }
         }
     }

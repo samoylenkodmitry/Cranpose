@@ -505,9 +505,19 @@ Adjacent image items share one capsule. One is a circle of 48 points, two take 1
 
 ## Liquid toolbar, 2026-11-18
 
-`LiquidToolbar` lays the capsules out by that rule; its icons split their capsule equally. A text item is a glass button with the toolbar's height and padding, so it presses like one. Against native over 4 variants, 2 schemes and 2 backdrops, the text and prominent variants differ by 0.46 to 2.60 and the icon variants by 3.06 to 5.67. Liquid's filled Material glyphs explain the icon variants; native draws outline SF Symbols. The light capsules also lack native's gray rim.
+`LiquidToolbar` lays the capsules out by that rule; its icons split their capsule equally. A text item is a glass button with the toolbar's height and padding, so it presses like one. Against native over 4 variants, 2 schemes and 2 backdrops, the text and prominent variants differ by 0.46 to 2.60 and the icon variants, then with filled Material glyphs, by 3.06 to 5.67. `icons::SHARE_OUTLINE`, `TRASH_OUTLINE`, `FOLDER_OUTLINE` and `PLUS_OUTLINE` now follow the outlines of the SF Symbols. Native spaces its icons by their widths, so our share icon stands 1.3 points to the right of native's and the trash icon 0.3 points to the left. The light capsules also lack native's gray rim.
 
 The dark prominent fill now keeps the accent at full strength over a dark backdrop. It was 65% of the accent, (0, 94, 166). The dark prominent button moves from 2.06 to 0.13 against native, and the dark prominent toolbar item reads 0.46. The filter chip, whose selected glass is the prominent one, differs by 0.12 to 0.34 over its eight states; the dark selected chip reads 0.12.
+
+## Toolbar under a finger, 2026-12-23
+
+`testToolbarPress` holds a finger on the first icon of a pair for 0.8 seconds, slides it to the second one and lifts it, then holds one on a text item, on iOS 27.2.
+
+- A capsule grows as a whole by 16 points in its width and by the same share in its height, the pair of icons as a text item: the pair from 105 by 48 to 121 by 55.7, Edit from 62.3 to 78.3. A press on one icon lifts the other with it.
+- A light of the finger lies over the whole capsule, over its glass and its ink. The black ink under the finger reads 106. The ink of the icon 54 points away reads 46. The light follows the finger along the capsule: after the slide the second icon reads 94 and the first 70.
+- The capsule is back at its size 0.12 seconds after the lift and swings by 1 point past it. The light fades in 0.5 seconds.
+
+The icons of a `LiquidToolbar` press so too, with the glass and the light of its text items. The action of the icon on which the finger went down runs at the lift, as long as the finger is within 70 points of the capsule. No capture shows which icon runs in native after a slide.
 
 ## Swipe actions, native, 2026-11-18
 
@@ -515,7 +525,24 @@ A plain `UITableView` row 300 by 44 points, its trailing actions Delete (destruc
 
 ## Liquid swipe actions, 2026-11-18
 
-`LiquidSwipeActions` lays the pills out by that rule and moves its content with `Modifier::anchored_draggable`, Compose's anchored drag: a release faster than 125 points a second goes to the next anchor in its direction, a slower one to the closest. The pills ride in from their edge with the content. Against native over the open trailing and leading states, 2 schemes and 2 backdrops, the eight states differ by 0.12 to 0.24, and every pill edge lands within a third of a point. The drag phase, the release thresholds, the full swipe and what closes an open row are not captured yet.
+`LiquidSwipeActions` lays the pills out by that rule and moves its content with `Modifier::anchored_draggable`, Compose's anchored drag: a release faster than 125 points a second goes to the next anchor in its direction, a slower one to the closest. Against native over the open trailing and leading states, 2 schemes and 2 backdrops, the eight states differ by 0.12 to 0.24, and every pill edge lands within a third of a point. What closes an open row besides a tap and a swipe is not captured yet.
+
+## Swipe actions in motion, native, 2026-12-23
+
+`testSwipeRow` and `testFullSwipe` drag the row on the iPhone 17 Pro simulator with iOS 27.2, at 60 frames a second. `testSwipeRow` runs with `performsFirstActionWithFullSwipe` off, `testFullSwipe` with it on. The offset below is the way of the content from its rest.
+
+- The content follows the finger one to one after a slop of about 25 points. A release moves it on a spring with a rate of 12.8 a second, a stiffness of 164, and a damping ratio of 1.0.
+- The pills stay in their places while the content uncovers them. A pill whose place the content uncovered by a share `s` has the opacity `(s - 0.48) / 0.51`. Its size goes to `(s - 0.4) / 0.6` on a spring with a rate of 22.7 and a damping ratio of 0.8.
+- A release takes all pills of the row in or out together: the size on a spring with a rate of 13 and a damping ratio of 0.70, the opacity with 13.5 and 1.05.
+- Without a full swipe the content moves by 0.27 of the finger past the open row. The pills grow about their middles, labels and all: with the content 179.7 points aside, where the open row has 156, a pill is 1.107 times its size. The gaps share the rest evenly.
+- With a full swipe the content follows the finger past the open row. The first pill grows by that way toward the content and keeps its label in its middle. The other pill moves with the content. Its opacity is 0.56 as the content passes the open row and 0.47 when it is 40 points further.
+- At a finger offset of 214 points of 300 the first action arms. The content goes 55 points ahead of the finger within 0.1 seconds, and the label moves to the end of the pill beside the content. The other pill fades to 0.3. From there the content moves by 0.3 of the finger.
+- A finger that comes back below that offset disarms the action. The content keeps the 55 points until the finger lifts.
+- A lift with the action armed runs the action and closes the row.
+
+## Liquid swipe actions in motion, 2026-12-23
+
+`LiquidSwipeActions` takes these numbers. A row runs its first action after a full swipe, as SwiftUI's `swipeActions` does, unless its scope calls `allows_full_swipe(false)`. The anchored drag moves on the spring of the row, `AnchoredDraggableState::with_snap_animation_spec`, and `Modifier::anchored_draggable_with_fling_behavior` hands the release to the row. The slop is Cranpose's touch slop and not the 25 points of UIKit.
 
 ## Context menu, native, 2026-11-18
 
@@ -534,7 +561,10 @@ A plain `UITableView` row 300 by 44 points, its trailing actions Delete (destruc
 These numbers come from recordings of the iPhone 17 Pro simulator on iOS 27.2, with the touch times of the app beside the video. The recordings, the touch traces and `menu_motion.py` lie in `/Users/s/Cranpose-evidence/liquid-ios27`.
 
 - The tile starts to grow 170 to 190 ms after the touch goes down. It is 160 points wide at rest, 163.7 at 300 ms, 169.5 at 500 ms and 173 at 700 ms.
-- The menu opens 735 to 757 ms after the touch goes down, in four recordings. The tile then reaches 184 points and the screen its full dim within 200 ms.
+- The menu opens 735 to 757 ms after the touch goes down, in four recordings. The tile then reaches 184 points and the screen its full dim within 200 ms. Both follow a critically damped spring with a stiffness of about 850: 53 % of the way after 61 ms, 88 % after 140 ms.
+- The menu grows out of the lower edge of the tile as a whole, its rows with it. It is at 0.79 of its size after about 33 ms, at 0.86 after 67, at 0.95 after 100 and at 0.99 after 133.
+- A touch outside closes the menu as it goes down. The dim is at half after 100 ms, at 0.19 after 167 and at 0.06 after 233. That is a spring with a stiffness of about 400. The tile shrinks with it.
+- The tile shows through for 100 ms as the menu opens and closes: native blends a picture of the tile into the tile. Ours moves the tile itself and stays opaque.
 - The finger that opened the menu moves over its rows. A gray capsule marks the row below the finger and moves from row to row.
 - A lift outside the menu, on a disabled row or without a slide leaves the menu open.
 - No capture shows the lift that runs an action. The synthesized touch of XCTest marks the row below it and leaves the menu open at its lift.
@@ -543,7 +573,7 @@ These numbers come from recordings of the iPhone 17 Pro simulator on iOS 27.2, w
 
 `LiquidContextMenu` lifts its content by that rule, and `LiquidContextMenuWithPreview` lifts a preview of its own. A long press moves the content into an overlay, so it keeps its state, and dims the screen. `LiquidMenu` opens beside it under `LiquidMenuPlacement::BesideAnchor`, 16 points away. In all five variants the twin's lifted tile and preview land on native's pixels, and every menu edge lands within a third of a point of native's.
 
-The menu opens after 750 ms, native's time. The press that opened it keeps the menu's rows below it: a slide of more than 12 points chooses a row, and the lift runs it.
+The tile grows under the finger by native's curve, from 180 ms after the touch to 1.095 times its size at 750 ms. A lift, a slide or a scroll before that takes it back. The menu opens after 750 ms, native's time. The tile and the dim go on from there by native's two springs. The menu grows out of the middle of the tile with them: at the share `p` of the way it has `0.27 + 0.73 p` of its size and the opacity `p`. The press that opened it keeps the menu's rows below it: a slide of more than 12 points chooses a row, and the lift runs it.
 
 The menu's glass mixes two blurs of the backdrop, as the sheet's does: one of a sigma of 6 points and, to 60%, one of 36. The wide blur stays in place under the refraction, so the blue of the lifted tile is strongest at the menu's edge. A blur that follows the refraction puts the blue 8 points below the edge. Blue minus red under the middle of the lifted tile, over the solid backdrop:
 

@@ -1,32 +1,43 @@
 // `LiquidToolbar` through the headless robot: each item reads as a button and
 // runs its own action; the capsules sit 28 points in from the window's sides
 // and bottom, 12 points apart; adjacent icons share one capsule and a text
-// item between them splits it; flexible spaces share the free room.
+// item between them splits it; flexible spaces share the free room. A capsule
+// of icons lifts as one under a finger, and the finger's icon runs.
 
 use std::rc::Rc;
 
+use cranpose_core::CompositionLocalProvider;
 use cranpose_liquid::prelude::*;
+use cranpose_render_common::scene_store::{ItemRef, LayerRef};
 use cranpose_testing::robot_assertions::assert_approx_eq;
 use cranpose_ui::{
-    Alignment, Modifier, SemanticsWidgetRole,
+    Alignment, EdgeInsets, Modifier, Point, SemanticsWidgetRole, local_safe_area_insets,
     widgets::{Box, BoxSpec},
 };
 
-use crate::reader::{Log, Robot, liquid_screen, node, tap_node};
+use crate::reader::{Log, Robot, hold, liquid_screen, middle, node, slide, tap_node};
 
 // A toolbar at the bottom of a 400 by 800 window, built by `items`, which
 // records each tap in the log.
 fn toolbar(items: fn(&LiquidToolbarScope, &Log)) -> (Robot, Log) {
+    toolbar_within(EdgeInsets::default(), items)
+}
+
+// The same toolbar in a window with the system bars `insets`.
+fn toolbar_within(insets: EdgeInsets, items: fn(&LiquidToolbarScope, &Log)) -> (Robot, Log) {
     liquid_screen(move |log| {
         let record = Rc::clone(log);
-        Box(
-            Modifier::empty().fill_max_size(),
-            BoxSpec::default().content_alignment(Alignment::BOTTOM_START),
-            move || {
-                let record = Rc::clone(&record);
-                LiquidToolbar(Modifier::empty(), move |scope| items(scope, &record));
-            },
-        );
+        CompositionLocalProvider([local_safe_area_insets().provides(insets)], move || {
+            let record = Rc::clone(&record);
+            Box(
+                Modifier::empty().fill_max_size(),
+                BoxSpec::default().content_alignment(Alignment::BOTTOM_START),
+                move || {
+                    let record = Rc::clone(&record);
+                    LiquidToolbar(Modifier::empty(), move |scope| items(scope, &record));
+                },
+            );
+        });
     })
 }
 
@@ -52,6 +63,22 @@ fn icons_text_icon(scope: &LiquidToolbarScope, log: &Log) {
 }
 
 const EXACT: f32 = 0.01;
+
+// How much the most enlarged layer of the screen grows what it holds.
+fn largest_lift(robot: &mut Robot) -> f32 {
+    fn within(layer: LayerRef<'_>) -> f32 {
+        let place = |x| layer.transform_to_parent().map_point(Point::new(x, 0.0)).x;
+        let inner = layer
+            .items()
+            .map(|item| match item {
+                ItemRef::Layer(inner) | ItemRef::Leaf(inner) => within(inner),
+                _ => 1.0,
+            })
+            .fold(1.0_f32, f32::max);
+        inner.max(place(1.0) - place(0.0))
+    }
+    within(robot.shell_mut().scene().root_layer().expect("a scene"))
+}
 
 #[test]
 fn each_item_reads_as_a_button_and_runs_its_own_action() {
@@ -142,4 +169,58 @@ fn flexible_spaces_share_the_free_room() {
     assert!(before > 100.0, "the spaces take the free room: {edit:?}");
     // Each space takes whole pixels, so the shares may differ by one.
     assert_approx_eq(before, after, 1.0, "equal shares");
+}
+
+#[test]
+fn a_capsule_of_icons_lifts_as_one_and_runs_the_icon_under_the_finger() {
+    for (label, name) in [("Share", "share"), ("Delete", "delete")] {
+        let (mut robot, log) = toolbar(icons_text_icon);
+        let at = middle(&mut robot, label);
+        hold(&mut robot, at.x, at.y, 1_000);
+        // The pair is 105 points wide and grows by 16, as native's.
+        let lift = largest_lift(&mut robot);
+        assert_approx_eq(lift, 121.0 / 105.0, 0.002, "the capsule under the finger");
+        robot.mouse_up();
+        robot.wait_for_motion();
+        assert_approx_eq(largest_lift(&mut robot), 1.0, EXACT, "it falls back");
+        assert_eq!(*log.borrow(), [name]);
+    }
+}
+
+#[test]
+fn a_finger_that_slides_along_a_capsule_runs_the_icon_it_went_down_on() {
+    let (mut robot, log) = toolbar(icons_text_icon);
+    let (share, delete) = (middle(&mut robot, "Share"), middle(&mut robot, "Delete"));
+    hold(&mut robot, share.x, share.y, 100);
+    slide(&mut robot, share, delete);
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert_eq!(*log.borrow(), ["share"]);
+}
+
+#[test]
+fn capsules_reach_over_a_home_indicator_and_stay_clear_of_wider_bars() {
+    for (left, right, bottom, edges) in [
+        (0.0, 0.0, 34.0, (28.0, 28.0, 28.0)),
+        (0.0, 0.0, 48.0, (28.0, 28.0, 60.0)),
+        (62.0, 0.0, 21.0, (74.0, 28.0, 28.0)),
+    ] {
+        let insets = EdgeInsets::from_components(left, 0.0, right, bottom);
+        let (mut robot, _) = toolbar_within(insets, edit_share_delete);
+        let edit = node(&mut robot, "Edit").layout_bounds;
+        let delete = node(&mut robot, "Delete").layout_bounds;
+        assert_approx_eq(edit.x, edges.0, EXACT, "from the leading side");
+        assert_approx_eq(
+            400.0 - delete.x - delete.width,
+            edges.1,
+            EXACT,
+            "from the trailing side",
+        );
+        assert_approx_eq(
+            800.0 - edit.y - edit.height,
+            edges.2,
+            EXACT,
+            "above the bottom",
+        );
+    }
 }

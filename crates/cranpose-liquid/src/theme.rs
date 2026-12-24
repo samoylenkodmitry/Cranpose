@@ -429,7 +429,7 @@ pub fn liquid_typography() -> LiquidTypography {
 /// app wins over the theme.
 #[composable]
 pub fn LiquidTheme(spec: LiquidThemeSpec, content: impl FnOnce()) {
-    crate::web_shaders::register_liquid_glass();
+    cranpose_ui_graphics::runtime_shader_registry::LIQUID_GLASS.register();
     let options = cranpose_services::local_accessibility_options().current();
     let colors = spec.palette.colors(options);
     if !local_liquid_themed().current() {

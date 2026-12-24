@@ -162,7 +162,7 @@ impl RenderString {
                 },
             }))
         } else {
-            RenderBody::from_owned_plain(text)
+            RenderBody::Plain(text.into())
         };
         Self { body, hash }
     }
@@ -171,7 +171,7 @@ impl RenderString {
     pub(crate) fn plain(text: String) -> Self {
         let hash = render_hash_impl(&text, &[], &[]);
         Self {
-            body: RenderBody::from_owned_plain(text),
+            body: RenderBody::Plain(text.into()),
             hash,
         }
     }
@@ -180,7 +180,7 @@ impl RenderString {
     pub(crate) fn plain_str(text: &str) -> Self {
         let hash = render_hash_impl(text, &[], &[]);
         Self {
-            body: RenderBody::from_str_plain(text),
+            body: RenderBody::Plain(text.into()),
             hash,
         }
     }
@@ -189,8 +189,8 @@ impl RenderString {
     // annotations; `None` otherwise.
     pub(crate) fn plain_capacity(&self) -> Option<usize> {
         match &self.body {
-            RenderBody::Inline(_) => Some(0),
-            RenderBody::Plain(text) => Some(text.capacity()),
+            RenderBody::Plain(text) if text.is_heap_allocated() => Some(text.capacity()),
+            RenderBody::Plain(_) => Some(0),
             RenderBody::Styled(_) => None,
         }
     }
@@ -198,12 +198,12 @@ impl RenderString {
     // Makes a plain string hold `text`, reusing existing heap room when present.
     pub(crate) fn refill_plain(&mut self, text: &str) {
         match &mut self.body {
-            RenderBody::Plain(buf) => {
+            RenderBody::Plain(buf) if buf.is_heap_allocated() => {
                 buf.clear();
                 buf.push_str(text);
             }
-            RenderBody::Inline(_) | RenderBody::Styled(_) => {
-                self.body = RenderBody::from_str_plain(text);
+            RenderBody::Plain(_) | RenderBody::Styled(_) => {
+                self.body = RenderBody::Plain(text.into());
             }
         }
         self.hash = render_hash_impl(text, &[], &[]);
@@ -212,7 +212,7 @@ impl RenderString {
     // Makes a plain string hold `text`, keeping short text inline or moving `text`'s room.
     pub(crate) fn replace_plain(&mut self, text: String) {
         self.hash = render_hash_impl(&text, &[], &[]);
-        self.body = RenderBody::from_owned_plain(text);
+        self.body = RenderBody::Plain(text.into());
     }
 
     /// The characters.

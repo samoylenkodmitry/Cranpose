@@ -28,11 +28,17 @@ pub const MORE_VERT: &str = "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0
 pub const MORE_HORIZ: &str = "M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z";
 /// Path data of a plus sign, for [`Icon`].
 pub const PLUS: &str = "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6z";
+/// Path data of a plus sign with thin round lines, for [`Icon`].
+pub const PLUS_OUTLINE: &str = "M5.65 11.23L18.35 11.23A0.77 0.77 0 0 1 18.35 12.77L5.65 12.77A0.77 0.77 0 0 1 5.65 11.23zM12.77 5.65L12.77 18.35A0.77 0.77 0 0 1 11.23 18.35L11.23 5.65A0.77 0.77 0 0 1 12.77 5.65z";
 /// Path data of an arrow that points up from a base line, for [`Icon`].
 pub const SHARE: &str = "M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z";
+/// Path data of an arrow that points up out of an outlined box, for [`Icon`].
+pub const SHARE_OUTLINE: &str = "M14.2 7.55L16.3 7.55A3.3 3.3 0 0 1 19.6 10.85L19.6 18A3.3 3.3 0 0 1 16.3 21.3L7.7 21.3A3.3 3.3 0 0 1 4.4 18L4.4 10.85A3.3 3.3 0 0 1 7.7 7.55L9.8 7.55L9.8 8.99L7.7 8.99A1.86 1.86 0 0 0 5.84 10.85L5.84 18A1.86 1.86 0 0 0 7.7 19.86L16.3 19.86A1.86 1.86 0 0 0 18.16 18L18.16 10.85A1.86 1.86 0 0 0 16.3 8.99L14.2 8.99zM12.72 2.6L12.72 14A0.72 0.72 0 0 1 11.28 14L11.28 2.6A0.72 0.72 0 0 1 12.72 2.6zM12.49 3.13L9.49 5.93A0.72 0.72 0 0 1 8.51 4.87L11.51 2.07A0.72 0.72 0 0 1 12.49 3.13zM12.49 2.07L15.49 4.87A0.72 0.72 0 0 1 14.51 5.93L11.51 3.13A0.72 0.72 0 0 1 12.49 2.07z";
 /// Path data of a waste bin, for [`Icon`].
 pub const TRASH: &str =
     "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z";
+/// Path data of an outlined waste bin, for [`Icon`].
+pub const TRASH_OUTLINE: &str = "M4.3 5.18L19.7 5.18A0.72 0.72 0 0 1 19.7 6.62L4.3 6.62A0.72 0.72 0 0 1 4.3 5.18zM8.3 5.9L8.3 3.9A1.7 1.7 0 0 1 10 2.2L14 2.2A1.7 1.7 0 0 1 15.7 3.9L15.7 5.9L14.26 5.9L14.26 4.04A0.5 0.5 0 0 0 13.76 3.54L10.24 3.54A0.5 0.5 0 0 0 9.74 4.04L9.74 5.9zM5.6 5.9L7.04 5.9L7.66 19.39A0.6 0.6 0 0 0 8.26 19.96L15.74 19.96A0.6 0.6 0 0 0 16.34 19.39L16.96 5.9L18.4 5.9L17.74 19.4A2 2 0 0 1 15.75 21.3L8.25 21.3A2 2 0 0 1 6.26 19.4zM9.7 8.79L9.9 17.99A0.5 0.5 0 0 1 8.9 18.01L8.7 8.81A0.5 0.5 0 0 1 9.7 8.79zM12.5 8.8L12.5 18A0.5 0.5 0 0 1 11.5 18L11.5 8.8A0.5 0.5 0 0 1 12.5 8.8zM15.3 8.81L15.1 18.01A0.5 0.5 0 0 1 14.1 17.99L14.3 8.79A0.5 0.5 0 0 1 15.3 8.81z";
 /// Path data of a page with text lines, for [`Icon`].
 pub const DOCUMENT: &str = "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z";
 /// Path data of a camera, for [`Icon`].
@@ -44,6 +50,8 @@ pub const GROUP: &str = "M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3c-.32 0-.63.05-.91.
 /// Path data of a folder, for [`Icon`].
 pub const FOLDER: &str =
     "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
+/// Path data of an outlined folder, for [`Icon`].
+pub const FOLDER_OUTLINE: &str = "M2.4 7.4A2.8 2.8 0 0 1 5.2 4.6L8.68 4.6A1.4 1.4 0 0 1 9.59 4.94L10.96 6.11A1.2 1.2 0 0 0 11.74 6.4L18.8 6.4A2.8 2.8 0 0 1 21.6 9.2L21.6 16.6A2.8 2.8 0 0 1 18.8 19.4L5.2 19.4A2.8 2.8 0 0 1 2.4 16.6zM5.2 6.04A1.36 1.36 0 0 0 3.84 7.4L3.84 16.6A1.36 1.36 0 0 0 5.2 17.96L18.8 17.96A1.36 1.36 0 0 0 20.16 16.6L20.16 9.2A1.36 1.36 0 0 0 18.8 7.84L11.29 7.84A1.2 1.2 0 0 1 10.51 7.55L9.03 6.28A1 1 0 0 0 8.38 6.04zM3.12 9.3L20.88 9.3L20.88 10.74L3.12 10.74z";
 /// Path data of a check mark, for [`Icon`].
 pub const CHECK: &str = "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
 /// Path data of a cross, for [`Icon`].

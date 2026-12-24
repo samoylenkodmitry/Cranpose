@@ -127,7 +127,7 @@ fn animate<S: SpringTarget>(state: S, distance: f32, land: Option<S::Landing>) {
         }
         return;
     };
-    let settle = SettleAnimation::new(runtime, SpringParams::SETTLE_POLICY);
+    let settle = SettleAnimation::new(runtime, SpringParams::SCROLL_TO);
     let stop = settle.clone();
     let id = state.start_run(move || stop.cancel());
     settle.start_settle(

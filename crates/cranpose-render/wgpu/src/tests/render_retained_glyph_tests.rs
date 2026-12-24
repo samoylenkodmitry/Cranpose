@@ -5,7 +5,7 @@ use cranpose_render_common::{
     text_atlas::{AtlasGlyph, RunInk},
     text_fonts::{TextFonts, default_typeface},
 };
-use cranpose_ui::text::{TextLayoutOptions, TextStyle};
+use cranpose_ui::text::{SharedTextStyle, TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Color, ImageSampling, Point};
 
 use super::*;
@@ -683,8 +683,7 @@ fn push_label(scene: &mut SceneBank, x: f32, color: Color, clip: Option<Rect>) {
         layout,
         color,
         layer_paint: cranpose_render_common::layer_paint::LayerPaint::NONE,
-        style_hash: style.render_hash(),
-        text_style: Arc::new(style),
+        text_style: SharedTextStyle::new(style),
         font_size: 18.0,
         scale: 1.0,
         clip,

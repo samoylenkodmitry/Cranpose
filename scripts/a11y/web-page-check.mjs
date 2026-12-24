@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { checkMarkdownImages } from "./tests/markdown-images.mjs";
 import { checkImeFocus } from "./tests/ime-focus.mjs";
 import { checkEditorWithoutMirror } from "./tests/editor-without-mirror.mjs";
+import { checkContextClick } from "./tests/context-click.mjs";
 import { ENABLE_MIRROR } from "./cdp.mjs";
 import { launchChrome } from "./chrome.mjs";
 
@@ -64,6 +65,7 @@ try {
   await key("Tab", "Tab", 9, 8);
   await until(`document.activeElement?.getAttribute('aria-label') === 'Increment'`);
   report.push("Shift+Tab returns to the previous control");
+  await checkContextClick({ send, until, evaluate, report, url: counterUrl.href, counter });
   await check("tab indices are valid integers", `[...document.querySelectorAll('[data-cranpose-node][tabindex]')].every(node => /^-?\\d+$/.test(node.getAttribute('tabindex')))`);
   await check("no invalid text role", `!document.querySelector('[data-cranpose-node][role="text"]')`);
   const fixtureUrl = new URL(url);

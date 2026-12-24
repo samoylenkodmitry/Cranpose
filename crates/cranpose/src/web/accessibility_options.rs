@@ -19,8 +19,8 @@ const QUERIES: [&str; 3] = [
 /// The browser's default root font size in CSS pixels.
 const DEFAULT_ROOT_FONT_PX: f32 = 16.0;
 
-/// Reads the options once and again on every change of a media query, and
-/// installs them on the shell with a root render and a frame.
+/// Reads the options now and on every change of a media query. Installs the
+/// changed ones on the shell with a root render and a frame.
 pub(crate) fn watch<R>(window: &Window, app: Rc<RefCell<AppShell<R>>>, request_frame: Rc<dyn Fn()>)
 where
     R: Renderer + 'static,
@@ -32,7 +32,9 @@ where
         .collect();
     let font_scale = root_font_scale(window);
     let queries = Rc::new(queries);
-    apply(&app, &queries, font_scale);
+    if apply(&app, &queries, font_scale) {
+        request_frame();
+    }
     for query in queries.iter() {
         let app = Rc::clone(&app);
         let queries = Rc::clone(&queries);

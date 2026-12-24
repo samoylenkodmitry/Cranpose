@@ -3,7 +3,8 @@
 //! joins the gesture the first finger started, as on Android and iOS, so a
 //! second finger never moves the first finger's gesture. The mouse's left
 //! button presses the primary pointer; its other buttons press as the
-//! shell's other mouse buttons.
+//! shell's other mouse buttons, and a click with Control held on a Mac as the
+//! right one.
 
 use std::{
     cell::{Cell, RefCell},
@@ -18,7 +19,7 @@ use cranpose_ui_graphics::Point;
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{HtmlCanvasElement, PointerEvent};
 
-use super::renderer::WebRenderer;
+use super::{context_click::ContextClick, renderer::WebRenderer};
 
 type App = Rc<RefCell<AppShell<WebRenderer>>>;
 type Handler = fn(&Pointers, &PointerEvent, &mut AppShell<WebRenderer>, Point);
@@ -34,6 +35,7 @@ struct Pointers {
     secondaries: Rc<RefCell<Vec<PointerId>>>,
     // The mouse buttons last reported held, as `MouseEvent.buttons` bits.
     mouse_buttons: Rc<Cell<u16>>,
+    context_click: Rc<ContextClick>,
 }
 
 /// The mouse buttons with their bits in `MouseEvent.buttons`.
@@ -59,6 +61,7 @@ pub(crate) fn listen(
         request_frame,
         secondaries: Rc::default(),
         mouse_buttons: Rc::default(),
+        context_click: Rc::new(ContextClick::new()),
     };
     pointers.on("pointermove", Pointers::moved)?;
     pointers.on("pointerdown", Pointers::pressed)?;
@@ -160,8 +163,9 @@ impl Pointers {
         app: &mut AppShell<WebRenderer>,
         at: Point,
     ) {
-        let held = event.buttons();
-        let before = self.mouse_buttons.replace(held);
+        let before = self.mouse_buttons.get();
+        let held = self.context_click.buttons_after(before, event);
+        self.mouse_buttons.set(held);
         for (bit, button) in MOUSE_BUTTONS {
             if (before ^ held) & bit == 0 {
                 continue;

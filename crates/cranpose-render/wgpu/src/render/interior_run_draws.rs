@@ -1,11 +1,12 @@
 #[cfg(test)]
 use smallvec::SmallVec;
 
-use super::{PlannedRunDraw, RunTier, ShapePipelineKey};
+use super::{PlannedRunDraw, RunTier, ShapeTurns};
 use crate::run_store::{ArcTrig, RunDrawCall};
 
+// Interiors of one tier differ in their pipelines by their turns alone.
 struct Stretch {
-    key: ShapePipelineKey,
+    turns: ShapeTurns,
     start: u32,
     span: Option<PlannedRunDraw>,
 }
@@ -35,14 +36,14 @@ impl Iterator for InteriorRunDraws<'_> {
             let emitted = if self
                 .stretch
                 .as_ref()
-                .is_some_and(|open| open.key != key || open.start != draw.records.end)
+                .is_some_and(|open| open.turns != key.turns || open.start != draw.records.end)
             {
                 self.stretch.take().and_then(|open| open.span)
             } else {
                 None
             };
             let open = self.stretch.get_or_insert(Stretch {
-                key,
+                turns: key.turns,
                 start: draw.records.end,
                 span: None,
             });
