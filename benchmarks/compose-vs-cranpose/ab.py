@@ -15,6 +15,11 @@ two ways:
   noise on the Huawei Mate 20 X is about 3% of a heavy scene's frame rate,
   so only a large difference settles early.
 
+The CPU a frame costs is judged in cycles where the phone tells them for both
+builds: at a lower clock the same work takes more milliseconds. A rise of the
+milliseconds is then a loss only where the phone did not raise its clock in
+time, so that every leg of B showed fewer frames than every leg of A.
+
 The scenario stops once every deciding metric is settled. After
 `--max-pairs` pairs, a metric whose medians differ by under half the
 threshold is the same whatever its spread; anything else still open is
@@ -43,6 +48,7 @@ from measure import (APPS, load_extras, PRESENT_CLOCK_VERSION, REMOTE_MALI_CYCLE
 # Metric: (threshold, whether the threshold is relative, whether more is better).
 DECIDING = {
     'fps': (0.03, True, True),
+    'cpu_mcycles_per_frame': (0.03, True, False),
     'cpu_ms_per_frame': (0.03, True, False),
     'desired_to_present_p50_ms': (2.0, False, False),
 }
@@ -99,6 +105,12 @@ def leg_record(run, subject, order, start, attempt=1):
         'janky_pct': run['janky_pct'],
         'interval_p99_ms': run['interval_p99_ms'],
         'cpu_ms_per_frame': run['cpu_ms_per_frame'],
+        # The same time in million cycles, in all and over the run by the cores
+        # that share a clock, and the share of the time whose clock the kernel
+        # told (`measure.cpu_cycles`).
+        'cpu_mcycles_per_frame': run.get('cpu_mcycles_per_frame'),
+        'cpu_mcycles_by_cores': run.get('cpu_mcycles_by_cores'),
+        'cpu_clock_told': run.get('cpu_clock_told'),
         # The cores the app's processes kept busy, on average over the run.
         'cpu_cores': run['cpu_cores'],
         'gpu_mcycles_per_frame': run.get('gpu_mcycles_per_frame'),
@@ -139,12 +151,19 @@ def summarize(legs, subjects, metrics, start):
 
 
 def verdicts(legs, subjects, start, last):
-    """Per deciding metric, B's verdict against A over the legs of `start`."""
-    return {
-        metric: verdict(metric_values(legs, subjects[0], metric, start),
-                        metric_values(legs, subjects[1], metric, start), *rule, last)
-        for metric, rule in DECIDING.items()
-    }
+    """Per deciding metric, B's verdict against A over the legs of `start`. The
+    CPU has one of its two metrics: cycles where every leg has them, else
+    milliseconds. Beside cycles, milliseconds count only as the loss that took
+    frames."""
+    a_values, b_values = ({metric: metric_values(legs, subject, metric, start) for metric in DECIDING}
+                          for subject in subjects)
+    judged = {metric: verdict(a_values[metric], b_values[metric], *rule, last) for metric, rule in DECIDING.items()}
+    if any(len(values['cpu_mcycles_per_frame']) < max(1, len(values['cpu_ms_per_frame']))
+           for values in (a_values, b_values)):
+        del judged['cpu_mcycles_per_frame']
+    elif judged['cpu_ms_per_frame'] != 'worse' or max(b_values['fps']) >= min(a_values['fps']):
+        del judged['cpu_ms_per_frame']
+    return judged
 
 
 def compare_scenario(device, scenario, subjects, args):
@@ -157,7 +176,8 @@ def compare_scenario(device, scenario, subjects, args):
                 run = measure_run(device, subject, scenario, args, args.output)
                 legs.append(leg_record(run, subject, len(legs), start))
                 print(f'{scenario:10} {subject:16} {start:6} fps {run["fps"]:5.1f} '
-                      f'cpu/f {figure(run["cpu_ms_per_frame"], "5.2f")} '
+                      f'cpu/f {figure(run["cpu_ms_per_frame"], "5.2f")} ms '
+                      f'{figure(run.get("cpu_mcycles_per_frame"), "5.2f")} Mcycles '
                       f'present {run.get("desired_to_present_p50_ms") or 0:5.1f}', flush=True)
         judged = {start: verdicts(legs, subjects, start, pair == args.max_pairs - 1) for start in STARTS}
         if all(value is not None for start in STARTS for value in judged[start].values()):

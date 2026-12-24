@@ -42,6 +42,7 @@ def run():
                                                      'gpu_ms_per_frame': 4.2, 'gpu_mhz': 139,
                                                      'interval_p99_ms': 41.0},
                                 'cranpose': {'fps': 52.8, 'shown_fps': 52.8, 'cpu_ms_per_frame': 32.0,
+                                             'cpu_mcycles_per_frame': 55.7,
                                              'gpu_ms_per_frame': 3.9, 'gpu_mhz': 139,
                                              'interval_p99_ms': 38.0}},
                     'verdicts': {'fps': 'better', 'cpu_ms_per_frame': 'same',
@@ -64,6 +65,7 @@ class IndexEntryTest(unittest.TestCase):
         self.assertEqual(second['summary']['cranpose']['shown_fps'], 52.8)
         self.assertEqual(second['summary']['cranpose']['gpu_ms_per_frame'], 3.9)
         self.assertEqual(second['summary']['cranpose']['gpu_mhz'], 139)
+        self.assertEqual(second['summary']['cranpose']['cpu_mcycles_per_frame'], 55.7)
         self.assertNotIn('interval_p99_ms', second['summary']['cranpose'], 'only the charted metrics')
         self.assertEqual(first['verdicts']['fps'], 'same')
         self.assertEqual(second['verdicts']['fps'], 'better')

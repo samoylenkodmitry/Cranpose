@@ -432,7 +432,8 @@ fn Trend(palette: Palette, nightly: Rc<Vec<PerfRun>>, scenario: MutableState<Str
                 .unwrap_or_default();
             render_scenario_chips(palette, names, scenario);
             render_start_chips(palette, start);
-            render_metric_chips(palette, metric, &Metric::ALL);
+            let offered = nightly.last().map_or_else(Vec::new, Metric::of);
+            render_metric_chips(palette, metric, offered);
             let (shown, measured, start) = (scenario.get(), metric.get(), start.get());
             let series = |subject: usize| -> Vec<f32> {
                 nightly
@@ -533,7 +534,7 @@ fn render_scenario_chips(palette: Palette, names: Vec<String>, scenario: Mutable
 }
 
 // The metrics, the one shown highlighted.
-fn render_metric_chips(palette: Palette, metric: MutableState<Metric>, choices: &'static [Metric]) {
+fn render_metric_chips(palette: Palette, metric: MutableState<Metric>, choices: Vec<Metric>) {
     let shown = metric.get();
     render_chips(
         palette,

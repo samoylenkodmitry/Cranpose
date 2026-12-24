@@ -330,6 +330,11 @@ pub(super) fn nightly_how_note(palette: Palette, run: &PerfRun) -> NoteContent {
             "Counters: on-device perf_window.sh polls dumpsys SurfaceFlinger --latency for present \
              times and reads /proc CPU ticks, dumpsys meminfo memory and sysfs clocks."
                 .to_string(),
+            "CPU: judged in cycles where the phone tells them for both builds, else in \
+             milliseconds. A phone that lowers its clock takes more milliseconds for the same work. \
+             Beside cycles, a rise of the milliseconds is a loss only where main also showed fewer \
+             frames in every launch."
+                .to_string(),
             phone_clock(run).to_string(),
             "Repeat: just perf-nightly SERIAL OUTPUT".to_string(),
         ],

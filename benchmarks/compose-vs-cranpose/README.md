@@ -555,6 +555,12 @@ desired → present are each settled for both starts:
 The thresholds are 3% of fps, 3% of CPU per frame and 2 ms. After four pairs
 anything still open is inconclusive.
 
+CPU per frame is judged in cycles where the phone tells them for every leg,
+else in milliseconds. A phone that lowers its clock takes more milliseconds for
+the same work. The milliseconds stay in the data. A rise of them is a loss only
+where every leg of B also showed fewer frames than every leg of A: the phone
+then did not raise its clock in time.
+
 ```bash
 python3 benchmarks/compose-vs-cranpose/ab.py --serial SERIAL --a cranpose-release --b cranpose \
   --scenarios gauntlet,feed,grid --output OUTPUT
@@ -742,6 +748,13 @@ the launch command. The report reads:
   read reports no cycles. On the Mate 20 X a pair of tier 10 browser legs ran 44.0 and 49.7
   fps with it, 44.2 and 45.7 without.
 - **CPU:** process and per-thread `utime + stime` from `/proc`.
+- **CPU cycles:** the same time at the clocks of `/proc/PID/task/TID/time_in_state`,
+  which holds a thread's ticks at each clock. Both are read at the run's end. A
+  thread that ended takes its clocks along, and its time stays in the process's.
+  It counts at the mean clock of the process's living threads. `cpu_clock_told`
+  is the share of the time whose clock the kernel told. A run below 0.8 has no
+  cycles, and milliseconds judge it. `cpu_mcycles_by_cores` splits the run's
+  cycles by the cores that share a clock.
 - **Clocks:** the GPU, DDR and three CPU-cluster clocks every 0.5 s. Mali-G76
   has no GPU timestamp queries, so the GPU clock that DVFS chooses is the proxy
   for GPU load. The clock files are the Kirin 980's. Elsewhere only the GPU

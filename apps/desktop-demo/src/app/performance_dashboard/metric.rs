@@ -33,6 +33,7 @@ pub(super) enum Metric {
     MangoHudFps,
     FirstFrame,
     CpuPerFrame,
+    CpuCyclesPerFrame,
     GpuPerFrame,
     CpuCores,
     Ram,
@@ -43,10 +44,11 @@ pub(super) enum Metric {
 }
 
 impl Metric {
-    pub(super) const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Fps,
         Self::FirstFrame,
         Self::CpuPerFrame,
+        Self::CpuCyclesPerFrame,
         Self::CpuCores,
         Self::Ram,
         Self::GpuRam,
@@ -71,15 +73,22 @@ impl Metric {
         Self::AppSize,
     ];
 
-    // The metrics a run's card offers.
-    pub(super) fn of(run: &PerfRun) -> &'static [Self] {
-        if run.kind == "esp32" {
+    // The metrics a run's card offers. The phones tell cycles and no other
+    // device does, so only a run that has them offers them.
+    pub(super) fn of(run: &PerfRun) -> Vec<Self> {
+        let offered: &[Self] = if run.kind == "esp32" {
             &[Self::Fps, Self::FirstFrame, Self::AppSize]
         } else if run.protocol.mangohud.is_some() {
             &Self::WITH_MANGOHUD
         } else {
             &Self::ALL
-        }
+        };
+        let cycles = Self::CpuCyclesPerFrame;
+        offered
+            .iter()
+            .copied()
+            .filter(|metric| *metric != cycles || run.has_metric(cycles.key()))
+            .collect()
     }
 
     /// The median's name in the run index.
@@ -89,6 +98,7 @@ impl Metric {
             Self::MangoHudFps => "mangohud_fps",
             Self::FirstFrame => "first_frame_s",
             Self::CpuPerFrame => "cpu_ms_per_frame",
+            Self::CpuCyclesPerFrame => "cpu_mcycles_per_frame",
             Self::GpuPerFrame => "gpu_ms_per_frame",
             Self::CpuCores => "cpu_cores",
             Self::Ram => "ram_mb",
@@ -105,6 +115,7 @@ impl Metric {
             Self::MangoHudFps => "MangoHud fps",
             Self::FirstFrame => "first frame ms",
             Self::CpuPerFrame => "CPU ms per frame",
+            Self::CpuCyclesPerFrame => "CPU M cycles per frame",
             Self::GpuPerFrame => "GPU ms per frame",
             Self::CpuCores => "CPU cores",
             Self::Ram => "RAM MB",
@@ -167,6 +178,12 @@ impl Metric {
                 "CPU time of the app and every process it started, per frame shown; on macOS \
                  the window server's too."
             }
+            Self::CpuCyclesPerFrame => {
+                "The same CPU time in million cycles. A phone lowers its clock when the work \
+                 allows it, and the same work then takes more milliseconds and as many cycles. The \
+                 kernel tells the clocks of each thread. A thread that ended counts at the mean \
+                 clock of the threads that live at the run's end."
+            }
             Self::GpuPerFrame => {
                 "GPU render-engine time of the app's processes per frame, from Linux DRM fdinfo \
                  (drm-engine-render). Omitted when the app drew on the CPU."
@@ -198,6 +215,7 @@ impl Metric {
         match self {
             Self::Fps | Self::MangoHudFps | Self::FirstFrame => "fps",
             Self::CpuPerFrame | Self::GpuPerFrame => "ms/frame",
+            Self::CpuCyclesPerFrame => "M cycles/frame",
             Self::CpuCores => "cores",
             Self::Ram | Self::GpuRam => "MB",
             Self::CpuClock | Self::GpuClock => "MHz",
@@ -214,9 +232,11 @@ impl Metric {
 
     pub(super) fn format(self, value: f64) -> String {
         match self {
-            Self::Fps | Self::MangoHudFps | Self::CpuPerFrame | Self::GpuPerFrame => {
-                format!("{value:.1}")
-            }
+            Self::Fps
+            | Self::MangoHudFps
+            | Self::CpuPerFrame
+            | Self::CpuCyclesPerFrame
+            | Self::GpuPerFrame => format!("{value:.1}"),
             Self::CpuCores | Self::AppSize => format!("{value:.2}"),
             // Medians in seconds, shown in milliseconds.
             Self::FirstFrame => format!("{:.0}", value * 1000.0),
@@ -231,6 +251,9 @@ impl Metric {
             Self::Fps | Self::FirstFrame => Curve::Frames,
             Self::MangoHudFps => Curve::Presents,
             Self::CpuPerFrame => Curve::Samples("cpu_ms_per_frame"),
+            Self::CpuCyclesPerFrame => {
+                Curve::None("No curve: the clocks are read once, at the run's end.")
+            }
             Self::GpuPerFrame => Curve::None(
                 "No curve: GPU render time is read once from Linux DRM fdinfo at the run's end.",
             ),

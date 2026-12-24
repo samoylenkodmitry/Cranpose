@@ -16,7 +16,10 @@
 # the first layer that matches is measured.
 # At the end, WHOLE lists every process of PACKAGE (named PACKAGE, or
 # PACKAGE:name for its other processes), with the CPU it spent since it
-# started: the app's whole run from its launch.
+# started: the app's whole run from its launch. After each process's STAT, a
+# SPEED line sums the time its living threads ran at each clock, where the
+# kernel keeps it (`time_in_state`): PID, then for each group of cores that share
+# a clock its name, the ticks and the sum of ticks times kHz.
 #
 # Two CLOCKS lines, read before the start command and after the run, tell how
 # far /proc/uptime is ahead of the clock on which SurfaceFlinger dates presents.
@@ -225,6 +228,10 @@ snap
 echo WHOLE
 for pid in $(ps -A -o PID,NAME | awk -v package="$PKG" '$2 == package || index($2, package ":") == 1 { print $1 }'); do
   echo "STAT $(cat /proc/$pid/stat 2>/dev/null)"
+  cat /proc/$pid/task/*/time_in_state 2>/dev/null | awk -v pid="$pid" '
+    /^cpu/ { cores = $1; next }
+    { ticks[cores] += $2; at_khz[cores] += $1 * $2 }
+    END { printf "SPEED %s", pid; for (cores in ticks) printf " %s %.0f %.0f", cores, ticks[cores], at_khz[cores]; print "" }'
   for task in /proc/$pid/task/*; do
     echo "TASK $(cat $task/stat 2>/dev/null)"
   done
