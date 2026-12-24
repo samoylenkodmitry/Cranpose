@@ -244,12 +244,11 @@ impl LayoutBuilderState {
                 None => Ok(None),
             };
         }
-        runtime_state.coordinator_chain.note_measured_geometry(
+        let moved_coordinators = runtime_state.coordinator_chain.finish_measured_geometry(
             prev_geometry,
             (measurement.size, measurement.content_offset),
             measurement.inner_size,
         );
-        let moved_coordinators = runtime_state.take_moved_coordinators();
         drop(runtime_state);
         if moved_coordinators && prev_geometry.0 == measurement.size {
             layout_state.note_geometry_change(node_id, &self.context);
@@ -292,7 +291,7 @@ impl LayoutBuilderState {
         prev_geometry: (Size, Point),
         inner_size: Option<Size>,
     ) {
-        runtime_state.coordinator_chain.note_measured_geometry(
+        let moved = runtime_state.coordinator_chain.finish_measured_geometry(
             prev_geometry,
             prev_geometry,
             inner_size,
@@ -300,7 +299,7 @@ impl LayoutBuilderState {
         for child in runtime_state.child_states() {
             child.record().set_measured_this_pass(false);
         }
-        if runtime_state.take_moved_coordinators() {
+        if moved {
             parts
                 .layout_state()
                 .note_geometry_change(node_id, &self.context);

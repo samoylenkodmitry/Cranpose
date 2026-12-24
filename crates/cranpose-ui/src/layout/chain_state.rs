@@ -151,7 +151,16 @@ impl ChainState {
 
     #[inline]
     pub(super) fn inner_size(&self, outer: Size, content_offset: Point) -> Size {
-        let flags = self.flags.get();
+        self.inner_size_with_flags(self.flags.get(), outer, content_offset)
+    }
+
+    #[inline]
+    pub(super) fn inner_size_with_flags(
+        &self,
+        flags: u8,
+        outer: Size,
+        content_offset: Point,
+    ) -> Size {
         if (flags & CHAIN_INNER_ZERO_BIT) != 0 {
             Size::default()
         } else if (flags & CHAIN_INNER_RARE_BIT) != 0 {
@@ -176,39 +185,52 @@ impl ChainState {
     }
 
     #[inline]
-    pub(super) fn store_inner_size(&self, outer: Size, content_offset: Point, inner: Size) {
+    pub(super) fn store_inner_size_flags(
+        &self,
+        mut flags: u8,
+        outer: Size,
+        content_offset: Point,
+        inner: Size,
+    ) -> u8 {
         if same_size_bits(inner, Size::default()) {
-            if self.flag(CHAIN_INNER_RARE_BIT) {
-                self.clear_rare_inner_size();
+            if (flags & CHAIN_INNER_RARE_BIT) != 0 {
+                self.remove_rare_inner_size();
+                flags &= !CHAIN_INNER_RARE_BIT;
             }
-            self.enable_flag(CHAIN_INNER_ZERO_BIT);
+            flags | CHAIN_INNER_ZERO_BIT
         } else if same_size_bits(symmetric_inner_size(outer, content_offset), inner) {
-            if self.flag(CHAIN_INNER_RARE_BIT) {
-                self.clear_rare_inner_size();
+            if (flags & CHAIN_INNER_RARE_BIT) != 0 {
+                self.remove_rare_inner_size();
+                flags &= !CHAIN_INNER_RARE_BIT;
             }
-            self.clear_flag(CHAIN_INNER_ZERO_BIT);
+            flags & !CHAIN_INNER_ZERO_BIT
         } else {
-            self.clear_flag(CHAIN_INNER_ZERO_BIT);
-            self.set_rare_inner_size(inner);
+            self.insert_rare_inner_size(inner);
+            (flags & !CHAIN_INNER_ZERO_BIT) | CHAIN_INNER_RARE_BIT
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn set_rare_inner_size(&self, inner: Size) {
+    fn insert_rare_inner_size(&self, inner: Size) {
         let key = self.table_key();
         crate::thread_state::with(|state| {
             state.rare_chain_inner_sizes.borrow_mut().insert(key, inner);
         });
-        self.enable_flag(CHAIN_INNER_RARE_BIT);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn remove_rare_inner_size(&self) {
+        let key = self.table_key();
+        crate::thread_state::with(|state| {
+            state.rare_chain_inner_sizes.borrow_mut().remove(&key);
+        });
     }
 
     pub(super) fn clear_rare_inner_size(&self) {
         if self.flag(CHAIN_INNER_RARE_BIT) {
-            let key = self.table_key();
-            crate::thread_state::with(|state| {
-                state.rare_chain_inner_sizes.borrow_mut().remove(&key);
-            });
+            self.remove_rare_inner_size();
             self.clear_flag(CHAIN_INNER_RARE_BIT);
         }
     }

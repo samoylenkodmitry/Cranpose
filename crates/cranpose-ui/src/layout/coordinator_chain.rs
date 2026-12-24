@@ -707,6 +707,46 @@ impl CoordinatorChain {
             .with_link(|nodes| CoordinatorLink::new(&self.state, nodes, frame).intrinsic_from(kind))
     }
 
+    #[inline]
+    fn update_measured_flags(
+        &self,
+        flags: u8,
+        prev: (Size, Point),
+        next: (Size, Point),
+        inner_size: Option<Size>,
+    ) -> (u8, bool) {
+        let mut moved = (flags & CHAIN_MOVED_BIT) != 0;
+        if (flags & CHAIN_USES_CHAIN_BIT) == 0 {
+            return (flags, moved);
+        }
+        if let CoordinatorNodes::Many(nodes) = &self.nodes {
+            if let (Some(outermost), Some(inner)) = (nodes.first(), inner_size)
+                && outermost.measured_size.replace(inner) != inner
+            {
+                moved = true;
+            }
+            return (flags, moved);
+        }
+        let next_inner = if let Some(inner) = inner_size {
+            if !moved
+                && (prev.1 != next.1
+                    || self.state.inner_size_with_flags(flags, prev.0, prev.1) != inner)
+            {
+                moved = true;
+            }
+            inner
+        } else {
+            if !moved && prev.1 != next.1 {
+                moved = true;
+            }
+            self.state.inner_size_with_flags(flags, prev.0, prev.1)
+        };
+        let next_flags = self
+            .state
+            .store_inner_size_flags(flags, next.0, next.1, next_inner);
+        (next_flags, moved)
+    }
+
     // Notes the outer size, content offset and measured leaf size of a pass,
     // flagging coordinator movement and spilling asymmetric inner sizes.
     #[inline]
@@ -716,28 +756,33 @@ impl CoordinatorChain {
         next: (Size, Point),
         inner_size: Option<Size>,
     ) {
-        if !self.state.flag(CHAIN_USES_CHAIN_BIT) {
-            return;
+        let flags = self.state.flags.get();
+        let (mut next_flags, moved) = self.update_measured_flags(flags, prev, next, inner_size);
+        if moved {
+            next_flags |= CHAIN_MOVED_BIT;
         }
-        if let CoordinatorNodes::Many(nodes) = &self.nodes {
-            if let (Some(outermost), Some(inner)) = (nodes.first(), inner_size) {
-                self.state.place(&outermost.measured_size, inner);
-            }
-            return;
+        if next_flags != flags {
+            self.state.flags.set(next_flags);
         }
-        if prev.1 != next.1 {
-            self.state.enable_flag(CHAIN_MOVED_BIT);
+    }
+
+    // Notes measured geometry and consumes the moved-coordinator flag in one
+    // flags load/store, skipping previous-geometry comparisons when movement
+    // was already flagged (such as on first measure).
+    #[inline]
+    pub(super) fn finish_measured_geometry(
+        &self,
+        prev: (Size, Point),
+        next: (Size, Point),
+        inner_size: Option<Size>,
+    ) -> bool {
+        let flags = self.state.flags.get();
+        let (next_flags, moved) = self.update_measured_flags(flags, prev, next, inner_size);
+        let final_flags = (next_flags | CHAIN_PLACED_BIT) & !CHAIN_MOVED_BIT;
+        if final_flags != flags {
+            self.state.flags.set(final_flags);
         }
-        let prev_inner = self.state.inner_size(prev.0, prev.1);
-        let next_inner = if let Some(inner) = inner_size {
-            if prev_inner != inner {
-                self.state.enable_flag(CHAIN_MOVED_BIT);
-            }
-            inner
-        } else {
-            prev_inner
-        };
-        self.state.store_inner_size(next.0, next.1, next_inner);
+        moved
     }
 
     // The size of what the chain wraps, as the last measure left it, for a
