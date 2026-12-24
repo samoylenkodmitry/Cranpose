@@ -38,7 +38,7 @@ pub(super) struct Window {
 pub(super) struct ItemMeasure<'a> {
     pub(super) inputs: &'a WearScalingListInputs,
     pub(super) transforms: &'a Rc<RefCell<Vec<WearItemTransform>>>,
-    pub(super) heights: &'a Rc<RefCell<ItemHeights>>,
+    pub(super) heights: &'a RefCell<ItemHeights>,
     pub(super) density: Density,
     pub(super) child_constraints: Constraints,
 }
