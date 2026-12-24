@@ -5,7 +5,7 @@ use cranpose_core::{MemoryApplier, Node, NodeId};
 use cranpose_foundation::{SemanticsReach, SemanticsSources};
 
 use crate::{
-    modifier::Point,
+    modifier::{ModifierChainHandle, Point},
     render_state::AppContext,
     subcompose_layout::{SubcomposeLayoutNode, SubcomposeSlot},
     widgets::nodes::{ChildPlacement, LayoutNode, LayoutParts, LayoutState, NodeCache},
@@ -35,6 +35,13 @@ impl LiveLayoutNode<'_> {
         match self {
             Self::Layout(node) => node.parent(),
             Self::Subcompose(node) => node.parent(),
+        }
+    }
+
+    pub(super) fn draws_on_mesh(&self) -> bool {
+        match self {
+            Self::Layout(node) => node.modifier_chain().draws_on_mesh(),
+            Self::Subcompose(node) => node.with_modifier_chain(ModifierChainHandle::draws_on_mesh),
         }
     }
 

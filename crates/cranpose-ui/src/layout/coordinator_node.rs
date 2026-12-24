@@ -67,6 +67,14 @@ impl DirectLayoutKind {
             Self::PassThrough | Self::Unsupported => None,
         }
     }
+
+    fn is_direct(self, words: &[u32; PLAIN_WORDS_MAX]) -> bool {
+        match self {
+            Self::Unsupported => false,
+            Self::Size => SizeElement::from_words(words).enforce_incoming(),
+            _ => true,
+        }
+    }
 }
 
 // What a coordinator measures with. A measure runs while the applier is
@@ -654,14 +662,17 @@ impl CoordinatorNodes {
         }
     }
 
+    // Whether `direct_chain` measures the chain: it knows each link, and none
+    // is a required size, which alone of them breaks its constraints.
     pub(super) fn all_direct(&self) -> bool {
         match self {
             Self::Empty | Self::TwoDirect(_) | Self::OnePassThrough(_) => true,
-            Self::OneDirect { kind, .. } => *kind != DirectLayoutKind::Unsupported,
+            Self::OneDirect { kind, words, .. } => kind.is_direct(words),
             Self::OneNode { .. } | Self::OnePlainSmall { .. } | Self::OnePlainLarge { .. } => false,
-            Self::Many(nodes) => nodes
-                .iter()
-                .all(|node| node.direct_kind() != DirectLayoutKind::Unsupported),
+            Self::Many(nodes) => nodes.iter().all(|node| match &node.source {
+                Source::Direct { kind, words, .. } => kind.is_direct(words),
+                _ => node.direct_kind() != DirectLayoutKind::Unsupported,
+            }),
         }
     }
 
@@ -852,7 +863,17 @@ impl CoordinatorNodes {
                         pair.accumulated_offset(1),
                         pair.inner_measured_size().get(),
                     ),
-                    _ if ordinal <= 2 + trailing => (content, Point::default(), inner().1),
+                    // The pair keeps no place of content that breaks its
+                    // constraints.
+                    _ if ordinal <= 2 + trailing => {
+                        let (origin, size) = inner();
+                        return Some(crate::modifier::Rect {
+                            x: origin.x,
+                            y: origin.y,
+                            width: size.width,
+                            height: size.height,
+                        });
+                    }
                     _ => return None,
                 }
             }

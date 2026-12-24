@@ -6,9 +6,12 @@ use std::{any::Any, cell::RefCell, rc::Rc};
 use cranpose_ui_layout::MeasurePolicy;
 
 use crate::{
-    layout::policies::{
-        BoxMeasurePolicy, EmptyMeasurePolicy, FlexMeasurePolicy, FlowMeasurePolicy,
-        LeafMeasurePolicy,
+    layout::{
+        AnsweredSizes,
+        policies::{
+            BoxMeasurePolicy, EmptyMeasurePolicy, FlexMeasurePolicy, FlowMeasurePolicy,
+            LeafMeasurePolicy,
+        },
     },
     text::recent_values::RecentValues,
     widgets::image::ImageMeasurePolicy,
@@ -58,6 +61,15 @@ impl StoredMeasurePolicy {
                 PolicySlot::Image(policy) => policy,
                 PolicySlot::Custom(policy) => &**policy,
             },
+        }
+    }
+
+    // The policies of this crate answer sizes that keep the constraints.
+    #[inline]
+    pub(crate) fn answered_sizes(&self) -> AnsweredSizes {
+        match self.0.as_deref() {
+            Some(PolicySlot::Custom(_)) => AnsweredSizes::MayBreakThem,
+            _ => AnsweredSizes::KeepConstraints,
         }
     }
 

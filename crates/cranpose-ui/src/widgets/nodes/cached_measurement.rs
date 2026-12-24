@@ -10,7 +10,7 @@ use super::{
     intrinsic_kind::IntrinsicKind,
 };
 use crate::{
-    layout::{MeasuredNode, ParentView},
+    layout::{MeasuredNode, OwnSize},
     modifier::{Point, Size},
 };
 
@@ -201,7 +201,7 @@ impl CachedMeasurement {
         let Some((kind, bounds)) = pack_compact_constraints(constraints) else {
             return Self::pack_full(constraints, measured, hold, reuse);
         };
-        if measured.parent_view != ParentView::Measured
+        if measured.own_size != OwnSize::AsSeen
             || measured.offset.x.to_bits() != 0
             || measured.offset.y.to_bits() != 0
         {
@@ -346,7 +346,7 @@ impl CachedMeasurement {
                 .unpack_for_size(unpack_compact_constraints(*kind, *bounds), size)?,
             )),
             Self::ValidFull(full) => Some((
-                full.measured.size_for_parent(),
+                full.measured.size,
                 full.hold
                     .unpack_for_size(full.constraints, full.measured.size())?,
             )),
@@ -552,7 +552,7 @@ impl CachedMeasurement {
             | Self::ValidBaselinesBoundedWidth {
                 alignment_lines, ..
             } => Some(*alignment_lines),
-            Self::ValidFull(full) => Some(full.measured.alignment_lines_for_parent()),
+            Self::ValidFull(full) => Some(full.measured.alignment_lines),
             Self::Valid { .. } | Self::Empty { .. } | Self::EmptyFull(_) => None,
             Self::WithIntrinsics(_) => unreachable!("unwrapped by inner"),
         }

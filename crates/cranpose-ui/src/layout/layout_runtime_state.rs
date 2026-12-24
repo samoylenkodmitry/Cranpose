@@ -10,8 +10,8 @@ use std::{
 use cranpose_ui_layout::{Constraints, MeasurePolicy, ParentData};
 
 use super::{
-    ModifierChainInputs, SubcomposeChainPlan, coordinator_chain::CoordinatorChain,
-    layout_child_measure_state::LayoutChildren,
+    ModifierChainInputs, SubcomposeChainPlan, apparent_size::AnsweredSizes,
+    coordinator_chain::CoordinatorChain, layout_child_measure_state::LayoutChildren,
 };
 use crate::{
     modifier::{Rect as GeometryRect, SharedParentData, Size},
@@ -242,6 +242,7 @@ impl LayoutRuntimeState {
         let inputs = self.coordinator_chain.sync_subcompose(density, chain);
         if !inputs.uses_chain {
             SubcomposeChainPlan::Bypass {
+                density: density.density(),
                 offset: inputs.offset,
                 moved_coordinators: self.coordinator_chain.take_moved(),
             }
@@ -261,6 +262,11 @@ impl LayoutRuntimeState {
     #[inline]
     pub(crate) fn measure_policy(&self) -> &dyn MeasurePolicy {
         self.measure_policy.as_dyn()
+    }
+
+    #[inline]
+    pub(super) fn answered_sizes(&self) -> AnsweredSizes {
+        self.measure_policy.answered_sizes()
     }
 
     // Gives the node `policy`; false when it holds that one already.

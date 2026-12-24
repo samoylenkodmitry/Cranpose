@@ -319,8 +319,9 @@ pub trait MeasurePolicy: Any {
 
     /// The incoming constraints the measure that sized the layout `size`
     /// under `constraints` holds for, when the policy can tell: see
-    /// [`crate::ConstraintsHold`]. `None`, the default, holds for
-    /// `constraints` alone.
+    /// [`crate::ConstraintsHold`]. Every constraints inside must keep `size`
+    /// within them, because content that breaks its constraints is placed by
+    /// what they allow. `None`, the default, holds for `constraints` alone.
     fn measure_hold(
         &self,
         _measurables: Measurables<'_>,

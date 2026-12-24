@@ -8,12 +8,14 @@ use cranpose_ui_layout::{Constraints, MeasurableList, Measurables, Placement};
 
 use super::{
     CacheQuery, LayoutBuilderState, LayoutNodeContext, LayoutNodeMeasure, LayoutNodeVisit,
-    LayoutRuntimeState, MeasuredNode, ModifierChainInputs,
+    LayoutRuntimeState, MeasuredNode, ModifierChainInputs, OwnSize,
+    apparent_size::{AnsweredSizes, Centered},
     coordinator_chain::{ChainMeasureTrace, CoordinatorFrame},
     direct_chain::{DirectMeasure, HeldLinks},
     inherited_alignment_lines,
     layout_child_measurable::ChildMeasurableList,
     layout_child_measure_state::{DeferredParentDataDrop, index_placements},
+    live_layout_node::live_layout_node,
 };
 use crate::{
     modifier::{Point, Size},
@@ -21,12 +23,14 @@ use crate::{
 };
 
 struct ModifierChainMeasurement {
+    // Of the node itself.
     size: Size,
+    seen_size: Size,
     inner_size: Option<Size>,
     alignment_lines: cranpose_ui_layout::AlignmentLines,
     content_offset: Point,
     offset: Point,
-    window_root: bool,
+    own_size: OwnSize,
     hold: MeasuredHold,
     ignores_child_sizes: bool,
     invalidations: u8,
@@ -35,9 +39,24 @@ struct ModifierChainMeasurement {
 impl ModifierChainMeasurement {
     #[inline]
     fn measured_node(&self) -> MeasuredNode {
-        MeasuredNode::new(self.size, self.offset)
-            .with_alignment_lines(self.alignment_lines)
-            .with_window_root(self.window_root)
+        MeasuredNode {
+            size: self.seen_size,
+            offset: self.offset,
+            alignment_lines: self.alignment_lines,
+            own_size: self.own_size,
+        }
+    }
+
+    // Puts the node on the size that its parent sees. Under other constraints
+    // it stands elsewhere, so it holds for none.
+    #[cold]
+    fn center(&mut self, centered: Centered) {
+        let node = self.measured_node().centered(centered);
+        self.seen_size = node.size;
+        self.offset = node.offset;
+        self.alignment_lines = node.alignment_lines;
+        self.own_size = node.own_size;
+        self.hold = MeasuredHold::default();
     }
 }
 
@@ -124,7 +143,12 @@ impl LayoutBuilderState {
             }
             Some(cells.retrying_invalidated_layout.replace(Some(node_id)))
         }) else {
-            return Ok(parts.held_measurement().unwrap_or_default());
+            return Ok(parts.held_measurement().unwrap_or_else(|| {
+                parts
+                    .layout_state()
+                    .set_size(Some(node_id), Size::default(), &self.context);
+                MeasuredNode::default()
+            }));
         };
         drop(parts);
         let _guard = RetryInvalidatedGuard { prev };
@@ -288,7 +312,7 @@ impl LayoutBuilderState {
         let children = child_list.measurables(&chain);
 
         if !chain.uses_chain {
-            return measure_without_modifier_chain(
+            let mut measurement = measure_without_modifier_chain(
                 runtime_state,
                 &scope,
                 children,
@@ -297,29 +321,39 @@ impl LayoutBuilderState {
                 chain,
                 (placements, placement_indices),
             );
+            if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem
+                && let Some(centered) = self.center_node(
+                    node_id,
+                    measurement.size,
+                    constraints,
+                    chain.density.density(),
+                )
+            {
+                measurement.center(centered);
+            }
+            return measurement;
         }
 
-        let buffers = (&mut *placements, &mut *placement_indices);
-        let measurement = if runtime_state.coordinator_chain.is_direct() {
-            measure_through_direct_chain(
+        if runtime_state.coordinator_chain.is_direct() {
+            return measure_through_direct_chain(
                 runtime_state,
                 (children, &child_states),
                 &scope,
                 (chain, constraints),
-                buffers,
-            )
-        } else {
-            measure_through_general_chain(
-                (parts, runtime_state),
-                (children, &child_states),
-                &scope,
-                (chain, constraints),
-                prev_geometry,
-                buffers,
-            )
-        };
-        // A window root measures through its chain: the window root node is
-        // a layout modifier.
+                (placements, placement_indices),
+            );
+        }
+
+        let mut measurement = measure_through_general_chain(
+            (parts, runtime_state),
+            (children, &child_states),
+            &scope,
+            (chain, constraints),
+            prev_geometry,
+            (&mut *placements, &mut *placement_indices),
+        );
+        // The window root node is a layout modifier that no direct chain
+        // holds, so a window root measures here.
         if chain.window_root {
             place_popup_layer(
                 (&child_list, &child_states),
@@ -327,8 +361,45 @@ impl LayoutBuilderState {
                 placements,
                 placement_indices,
             );
+            measurement.seen_size = Size::default();
+            measurement.own_size = OwnSize::InLayoutState;
+            measurement.alignment_lines = cranpose_ui_layout::AlignmentLines::default();
+        } else if let Some(centered) = self.center_node(
+            node_id,
+            measurement.size,
+            constraints,
+            chain.density.density(),
+        ) {
+            measurement.center(centered);
         }
         measurement
+    }
+
+    // Where a node of `size` that breaks its `constraints` stands on the size
+    // that its parent sees.
+    #[inline]
+    pub(super) fn center_node(
+        &self,
+        node_id: NodeId,
+        size: Size,
+        constraints: Constraints,
+        density: f32,
+    ) -> Option<Centered> {
+        let centered = Centered::of(size, constraints, density)?;
+        Some(self.center_broken_node(node_id, centered))
+    }
+
+    // Meshes stand in the frame of their node: a picture that is larger than
+    // its place must not move them.
+    #[cold]
+    #[inline(never)]
+    fn center_broken_node(&self, node_id: NodeId, mut centered: Centered) -> Centered {
+        if let Ok(applier) = self.applier.try_borrow()
+            && live_layout_node(&applier, node_id).is_some_and(|node| node.draws_on_mesh())
+        {
+            centered.offset = Point::default();
+        }
+        centered
     }
 
     // Marks the node `node_id` with what its modifier chain invalidated while
@@ -450,6 +521,7 @@ fn measure_through_general_chain(
     let density = cranpose_ui_layout::MeasureScope::density(scope);
     ModifierChainMeasurement {
         size,
+        seen_size: size,
         inner_size: trace.inner_size(),
         alignment_lines: placeable.alignment_lines(),
         content_offset: Point {
@@ -457,7 +529,7 @@ fn measure_through_general_chain(
             y: content_y - chain.offset.y,
         },
         offset: chain.offset,
-        window_root: chain.window_root,
+        own_size: OwnSize::AsSeen,
         hold: if chain.window_root {
             MeasuredHold::default()
         } else {
@@ -494,27 +566,28 @@ fn measure_through_direct_chain(
 ) -> ModifierChainMeasurement {
     let coordinators = &runtime_state.coordinator_chain;
     let policy = runtime_state.measure_policy();
-    let held = if chain.window_root {
-        HeldLinks::Outer(0)
-    } else {
-        HeldLinks::AllAndPolicy
-    };
     let density = cranpose_ui_layout::MeasureScope::density(scope);
-    let entry = coordinators.enter_direct(constraints, density, held);
+    let entry = coordinators.enter_direct(constraints, density, HeldLinks::AllAndPolicy);
     let inner = policy.measure_into(scope, children, entry.inner, placements);
     let mut measure = DirectMeasure::of_policy(
         inner.size,
         inherited_alignment_lines(child_states, placements, placement_indices)
             .with_overrides(inner.alignment_lines),
+        // Asked once: only the node of a text answers with no hold at first,
+        // and a direct chain has none.
         if entry.asks_policy_hold() {
             policy.measure_hold(children, entry.inner, inner.size)
         } else {
             None
         },
     );
+    if runtime_state.answered_sizes() == AnsweredSizes::MayBreakThem {
+        measure.center_on(entry.inner, density);
+    }
     coordinators.exit_direct(&entry, &mut measure);
     ModifierChainMeasurement {
         size: measure.size,
+        seen_size: measure.size,
         inner_size: Some(inner.size),
         alignment_lines: measure.alignment_lines,
         content_offset: Point {
@@ -522,13 +595,12 @@ fn measure_through_direct_chain(
             y: measure.content_offset.y - chain.offset.y,
         },
         offset: chain.offset,
-        window_root: chain.window_root,
+        own_size: OwnSize::AsSeen,
         hold: MeasuredHold {
             hold: measure.hold,
             alone: !entry.asks_policy_hold(),
         },
-        ignores_child_sizes: !chain.window_root
-            && policy.ignores_child_sizes(children, entry.inner),
+        ignores_child_sizes: policy.ignores_child_sizes(children, entry.inner),
         invalidations: 0,
     }
 }
@@ -546,22 +618,18 @@ fn measure_without_modifier_chain(
     let measurement = policy.measure_into(scope, children, constraints, placements);
     ModifierChainMeasurement {
         size: measurement.size,
+        seen_size: measurement.size,
         inner_size: None,
         alignment_lines: inherited_alignment_lines(child_states, placements, placement_indices)
             .with_overrides(measurement.alignment_lines),
         content_offset: Point::default(),
         offset: chain.offset,
-        window_root: chain.window_root,
+        own_size: OwnSize::AsSeen,
         hold: MeasuredHold {
-            hold: if chain.window_root {
-                None
-            } else {
-                policy.measure_hold(children, constraints, measurement.size)
-            },
+            hold: policy.measure_hold(children, constraints, measurement.size),
             alone: false,
         },
-        ignores_child_sizes: !chain.window_root
-            && policy.ignores_child_sizes(children, constraints),
+        ignores_child_sizes: policy.ignores_child_sizes(children, constraints),
         invalidations: 0,
     }
 }

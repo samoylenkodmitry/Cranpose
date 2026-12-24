@@ -13,6 +13,7 @@ use smallvec::SmallVec;
 
 use super::{
     LayoutNodeContext, ModifierChainInputs,
+    apparent_size::Centered,
     chain_state::{
         CHAIN_ALL_DIRECT_BIT, CHAIN_HAS_OFFSET_BIT, CHAIN_MOVED_BIT, CHAIN_PLACED_BIT,
         CHAIN_USES_CHAIN_BIT, ChainState, REVISION_OVERFLOW,
@@ -176,7 +177,10 @@ struct CoordinatorLink<'chain, 'frame_ref, 'frame_data> {
     nodes: LinkNodes<'chain>,
     frame: &'frame_ref CoordinatorFrame<'frame_data>,
     index: usize,
+    // What the last measure of this link told the one around it: the lines,
+    // and where the content stands on the size that the other saw.
     alignment_lines: Cell<AlignmentLines>,
+    centering: Cell<Point>,
 }
 
 impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame_data> {
@@ -191,6 +195,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             frame,
             index: 0,
             alignment_lines: Cell::default(),
+            centering: Cell::default(),
         }
     }
 
@@ -202,6 +207,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             frame: self.frame,
             index: self.index + 1,
             alignment_lines: Cell::default(),
+            centering: Cell::default(),
         }
     }
 
@@ -273,7 +279,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
         // A modifier that measures nothing itself passes its content's
         // measure through.
         let Some(result) = measured else {
-            let placeable = wrapped.measure(constraints);
+            let placeable = wrapped.measure_from(constraints);
             if let Some(cell) = measured_size {
                 state.place(
                     cell,
@@ -298,9 +304,10 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
             y: result.placement_offset_y,
         };
         let child_accumulated = self.nodes.content_offset_from(index + 1);
+        let centering = wrapped.centering.get();
         let accumulated = Point {
-            x: local_offset.x + child_accumulated.x,
-            y: local_offset.y + child_accumulated.y,
+            x: local_offset.x + centering.x + child_accumulated.x,
+            y: local_offset.y + centering.y + child_accumulated.y,
         };
         if let Some(cell) = accumulated_offset {
             state.place(cell, accumulated);
@@ -353,7 +360,17 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
 
 impl Measurable for CoordinatorLink<'_, '_, '_> {
     fn measure(&self, constraints: Constraints) -> Placeable {
-        let placeable = self.measure_from(constraints);
+        let mut placeable = self.measure_from(constraints);
+        let size = Size {
+            width: placeable.width(),
+            height: placeable.height(),
+        };
+        let mut centering = Point::default();
+        if let Some(centered) = Centered::of(size, constraints, self.frame.density) {
+            centering = centered.offset;
+            placeable = centered.placeable(&placeable);
+        }
+        self.centering.set(centering);
         self.alignment_lines.set(placeable.alignment_lines());
         placeable
     }
@@ -727,7 +744,7 @@ impl CoordinatorChain {
             }
             return;
         }
-        if self.nodes.is_one() && prev.1 != next.1 {
+        if prev.1 != next.1 {
             self.state.enable_flag(CHAIN_MOVED_BIT);
         }
         let prev_inner = self.state.inner_size(prev.0, prev.1);
