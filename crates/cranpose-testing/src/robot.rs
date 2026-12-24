@@ -92,8 +92,20 @@ where
     ///
     /// This is useful for testing animations and time-based behaviors.
     pub fn advance_time(&mut self, nanos: u64) {
-        self.frame_time_nanos = self.frame_time_nanos.saturating_add(nanos);
+        self.step_clock(nanos);
         self.shell.update_at_frame_time_nanos(self.frame_time_nanos);
+    }
+
+    // The robot's time, or that of the shell's last frame where it is later. A
+    // test may also update the shell by the time of the machine, which is far
+    // ahead on a slow one. A frame behind it would move nothing.
+    fn now_nanos(&self) -> u64 {
+        let frame = self.shell.exact_pointer_event_time(None);
+        self.frame_time_nanos.max(frame.animation_time_nanos)
+    }
+
+    fn step_clock(&mut self, nanos: u64) {
+        self.frame_time_nanos = self.now_nanos().saturating_add(nanos);
     }
 
     /// Current deterministic frame time used by this robot.
@@ -186,12 +198,12 @@ where
     // gesture's velocity and the animations that the input starts read the robot's time and never
     // the machine's, so a busy machine sees the same gesture as an idle one.
     fn sample_time(&self) -> PointerEventTime {
-        let time = self
-            .shell
-            .exact_pointer_event_time(i64::try_from(self.frame_time_nanos / 1_000_000).ok());
+        let now = self.now_nanos();
         PointerEventTime {
-            animation_time_nanos: time.animation_time_nanos.max(self.frame_time_nanos),
-            ..time
+            animation_time_nanos: now,
+            ..self
+                .shell
+                .exact_pointer_event_time(i64::try_from(now / 1_000_000).ok())
         }
     }
 
@@ -250,7 +262,7 @@ where
             let t = i as f32 / steps as f32;
             let x = from_x + (to_x - from_x) * t;
             let y = from_y + (to_y - from_y) * t;
-            self.frame_time_nanos = self.frame_time_nanos.saturating_add(DRAG_SAMPLE_NANOS);
+            self.step_clock(DRAG_SAMPLE_NANOS);
             self.move_pointer(x, y);
             self.update_now();
         }
