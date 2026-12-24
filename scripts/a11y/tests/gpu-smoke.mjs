@@ -24,7 +24,10 @@ import {
     waitForFirstFrameCommitStats,
 } from "../first-frame-commit.mjs";
 import { FIRST_SCREEN_LINKS_PROBE, firstScreenLinkErrors, firstScreenLinks } from "../first-screen-links.mjs";
-import { DEVICE_REFUSAL, FIRST_SCREEN_RECORDS_PROBE, FIRST_STARTS, firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe } from "../first-screen-objects.mjs";
+import {
+    DEVICE_REFUSAL, FIRST_SCREEN_RECORDS_PROBE, FIRST_STARTS, NO_DEVICE,
+    firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe,
+} from "../first-screen-objects.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -643,21 +646,22 @@ async function firstFrameCommitsBeforeFrameOne() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
-// Opens the page with `probe` in it and checks what `read` finds there.
-async function firstScreenAheadOfTheApp(page, probe, read) {
+// Opens the page with `probe` in it and checks what `read` finds there. The
+// console may hold what `expected` matches.
+async function firstScreenAheadOfTheApp(page, probe, read, { expected = /^$/, pageBackend = backend } = {}) {
     logStep(page);
     const start = cdp.logs.length;
     const errors = [];
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: probe });
     let found = {};
     try {
-        await open("", backend);
+        await open("", pageBackend);
         found = await read(errors);
         await leave();
     } finally {
         await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     }
-    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line) && !line.includes(DEVICE_REFUSAL)));
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line) && !expected.test(line)));
     results.push({ page, errors, console: cdp.logs.slice(start) });
     const summary = Object.entries(found).map(([name, value]) => `${name}=${Array.isArray(value) ? value.length : value}`).join(" ");
     console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} ${page} ${summary}`);
@@ -683,11 +687,29 @@ async function leaveRecordsOfAnotherScreen() {
 
 async function firstScreenObjectsAheadOfTheApp(firstStart) {
     if (firstStart === "updated") await leaveRecordsOfAnotherScreen();
+    const start = cdp.logs.length;
+    const late = firstStart === "lost-late";
     await firstScreenAheadOfTheApp(`(first-screen-objects${firstStart && `-${firstStart}`})`, firstScreenObjectsProbe(firstStart), async errors => {
+        if (late) {
+            await cdp.until("window.__firstScreenObjects.devices === 2");
+            await waitForSettledFrame(backend, { minQueues: 2 });
+            if (!cdp.logs.slice(start).some(line => line.includes(RECOVERED))) errors.push("the page does not tell of its lost device");
+        }
         const objects = await firstScreenObjects(cdp);
         errors.push(...firstScreenObjectErrors(objects, firstStart));
         return objects;
-    });
+    }, { expected: late ? EXPECTED_LOSS : new RegExp(DEVICE_REFUSAL) });
+}
+
+// An app that draws on WebGL, as no WebGPU device opens, leaves the browser's
+// functions as they were.
+async function firstScreenObjectsWithoutADevice() {
+    await firstScreenAheadOfTheApp(`(first-screen-objects-${NO_DEVICE})`, firstScreenObjectsProbe(NO_DEVICE), async errors => {
+        const objects = await firstScreenObjects(cdp);
+        errors.push(...objects.answered.map(name => `the page still answers ${name}`));
+        return objects;
+    }, { expected: new RegExp(DEVICE_REFUSAL), pageBackend: "auto" });
+    await cdp.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "local_storage" });
 }
 
 async function pressCounts() {
@@ -1738,6 +1760,7 @@ try {
     await explainerScrollInvariant();
     if (backend === "webgpu") {
         for (const firstStart of FIRST_STARTS) await firstScreenObjectsAheadOfTheApp(firstStart);
+        await firstScreenObjectsWithoutADevice();
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
         for (const storage of Object.keys(STORAGE)) await corePipelineFailureFallsBackToWebGl(storage);

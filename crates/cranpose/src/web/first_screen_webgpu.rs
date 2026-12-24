@@ -14,9 +14,11 @@
 // and no more. The snippet asks for the features and the limits that the app
 // asked for in the recording run, as far as this adapter has them.
 //
-// The calls answer until the app has asked for its first screen
-// (`asked_for_first_screen`). The app asks for the recorded one while they do
-// (`answers`): its own records outlast an update and can name another screen.
+// The calls answer until the app has started, on WebGPU or without it
+// (`app_started`). An app on WebGPU has asked for its first screen by then. It
+// asks for the recorded one while they answer (`answers`): its own records
+// outlast an update and can name another screen. The page then holds none of
+// its objects, and destroys a device that the app did not take.
 // The page drops a device that has less than the app asks for, or that was
 // lost before the app took it. The app then gets a fresh adapter, as one that
 // gave a device gives no other.
@@ -41,9 +43,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 let __cranposeFirstScreenWebGpu = null;
 const COMPILED_KEY = "cranpose_first_screen_webgpu";
 const CREATES = ["createShaderModule", "createBindGroupLayout", "createPipelineLayout", "createRenderPipelineAsync"];
-let requestAdapter = null;
-const deviceCreates = {};
-let device = null;
+// What gives the browser's functions back, or null once the page answers no more.
+let putBack = [];
 let taken = false;
 let answers = false;
 let compiled = Promise.resolve();
@@ -64,8 +65,13 @@ function startsOnWebGpu() {
 }
 function answerNoMore() {
     answers = false;
-    if (requestAdapter) navigator.gpu.requestAdapter = requestAdapter;
-    Object.assign(device ?? {}, deviceCreates);
+    putBack?.forEach((put) => put());
+    putBack = null;
+}
+function answer(object, name, reply) {
+    const own = Object.getOwnPropertyDescriptor(object, name);
+    putBack.push(() => (own ? Object.defineProperty(object, name, own) : delete object[name]));
+    object[name] = reply;
 }
 function has({ features, limits }, { requiredFeatures = [], requiredLimits = {} }) {
     return Array.from(requiredFeatures).every((name) => features.has(name))
@@ -73,21 +79,27 @@ function has({ features, limits }, { requiredFeatures = [], requiredLimits = {} 
 }
 function open() {
     const { features, limits } = __cranposeFirstScreenWebGpu;
-    requestAdapter = navigator.gpu.requestAdapter;
+    const { requestAdapter } = navigator.gpu;
     const ask = async (options) => requestAdapter.call(navigator.gpu, options);
     const options = { powerPreference: "high-performance" };
+    let device = null;
     let lost = false;
     const opened = ask(options).then(async (adapter) => {
-        if (!adapter) return null;
-        device = await adapter.requestDevice({
+        if (!adapter || !putBack) return adapter;
+        const made = await adapter.requestDevice({
             label: "Main Device",
             requiredFeatures: features.filter((name) => adapter.features.has(name)),
             requiredLimits: Object.fromEntries(limits.map((name) => [name, adapter.limits[name]])),
         });
+        if (!putBack) {
+            made.destroy();
+            return ask(options);
+        }
+        device = made;
         device.lost.then(() => { lost = true; });
-        const { requestDevice } = adapter;
+        putBack.push(() => { if (!taken) device.destroy(); });
         adapter.requestDevice = (asked) => {
-            adapter.requestDevice = requestDevice;
+            delete adapter.requestDevice;
             taken = true;
             if (!lost && has(device, asked)) return Promise.resolve(device);
             answerNoMore();
@@ -96,18 +108,18 @@ function open() {
         };
         return adapter;
     });
-    navigator.gpu.requestAdapter = (asked) => opened.then((adapter) => (taken || lost ? ask(asked) : adapter), () => ask(asked));
-    return opened;
+    const early = (asked) => opened.then((adapter) => (taken || lost ? ask(asked) : adapter), () => ask(asked));
+    answer(navigator.gpu, "requestAdapter", early);
+    return opened.then(() => device);
 }
-function makes(create, name, key) {
+function makes(device, create, name, key) {
     const own = device[create];
-    deviceCreates[create] = own;
     const made = new Map();
-    device[create] = (asked) => {
+    answer(device, create, (asked) => {
         const early = made.get(key(asked));
         if (!early) return own.call(device, asked);
         return early instanceof Promise ? early.catch(() => own.call(device, asked)) : early;
-    };
+    });
     return (asked) => {
         const written = key(asked);
         if (!made.has(written)) {
@@ -123,13 +135,13 @@ function nearest({ canvas: id, screens }) {
     const distance = ({ width, height }) => away(width, box.width) + away(height, box.height);
     return screens.reduce((best, screen) => (distance(screen) < distance(best) ? screen : best));
 }
-function compile(file) {
+function compile(device, file) {
     answers = true;
     const names = new WeakMap();
     const name = (made, text) => names.set(made, text);
     const written = (asked) => JSON.stringify(asked, (_, value) => names.get(value) ?? value);
-    const [module, group, layout, pipeline] = [makes(CREATES[0], name, ({ code }) => code), makes(CREATES[1], name, written),
-        makes(CREATES[2], name, written), makes(CREATES[3], null, written)];
+    const [module, group, layout, pipeline] = [makes(device, CREATES[0], name, ({ code }) => code), makes(device, CREATES[1], name, written),
+        makes(device, CREATES[2], name, written), makes(device, CREATES[3], null, written)];
     const stage = (asked) => ({ ...asked, module: module(file.modules[asked.module]) });
     const format = navigator.gpu.getPreferredCanvasFormat();
     compiled = Promise.allSettled(nearest(file).pipelines.map((index) => {
@@ -142,20 +154,20 @@ function compile(file) {
             vertex: stage(asked.vertex),
             fragment: { ...stage(asked.fragment), targets },
         });
-    }));
+    })).then(() => {});
 }
 if (startsOnWebGpu()) {
     const read = fetch(new URL("../../first_screen_webgpu.json", import.meta.url)).then((response) => response.json());
     Promise.all([read, open()])
-        .then(([file, adapter]) => { if (adapter && !taken) compile(file); })
+        .then(([file, device]) => { if (device && putBack && !taken) compile(device, file); })
         .catch((error) => console.warn("[first-screen-webgpu] " + error));
 }
 export function firstScreenAnswers() {
     return answers && taken;
 }
-export function firstScreenAsked() {
+export function appStarted(onWebGpu) {
     answerNoMore();
-    if (!__cranposeFirstScreenWebGpu) return;
+    if (!__cranposeFirstScreenWebGpu || !onWebGpu) return;
     compiled.then(() => {
         try { localStorage.setItem(COMPILED_KEY, __cranposeFirstScreenWebGpu.build); } catch (_) {}
     });
@@ -167,8 +179,9 @@ extern "C" {
     #[wasm_bindgen(js_name = firstScreenAnswers)]
     pub(super) fn answers() -> bool;
 
-    // Ends the page's answers, once the app asked for its first screen's
-    // pipelines.
-    #[wasm_bindgen(js_name = firstScreenAsked)]
-    pub(super) fn asked_for_first_screen();
+    // Ends the page's answers, as the app has its renderer or none. One that
+    // draws on WebGPU leaves the next start of this build to the browser's
+    // cache.
+    #[wasm_bindgen(js_name = appStarted)]
+    pub(super) fn app_started(on_webgpu: bool);
 }
