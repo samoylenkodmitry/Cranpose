@@ -205,8 +205,8 @@ impl WebDeviceLoss {
 
     /// Starts replacing a lost device, from the frame loop. The page draws
     /// again once the next device is open. After
-    /// [`crate::gpu_loss::MAX_RECOVERIES`] recoveries in a row without a
-    /// frame, it stops trying.
+    /// [`crate::gpu_loss::MAX_RECOVERIES`] recoveries in a row, it stops
+    /// trying.
     pub(crate) fn recover(self: &Rc<Self>, recovery: &Rc<Recovery>) {
         use crate::gpu_loss::{DrainedPresent, RecoveryStep};
         if self.recovering.get() {
@@ -220,9 +220,7 @@ impl WebDeviceLoss {
             RecoveryStep::Healthy => return,
             RecoveryStep::Exhausted => {
                 self.paused.set(true);
-                log::error!(
-                    "[gpu-device] the device keeps getting lost without a frame; giving up"
-                );
+                log::error!("[gpu-device] the device keeps getting lost; giving up");
                 return;
             }
             RecoveryStep::Recover => {
