@@ -109,6 +109,12 @@ enable_local_sccache
 flock_mode="-s"
 fail_on_timeout=0
 if [[ "$mode" == "exclusive" ]]; then
+  # A measurement that waits holds back every later build of the host. Outside
+  # CI it would stop the jobs of CI behind the one that works now.
+  if [[ "${GITHUB_ACTIONS:-}" != "true" ]] && ci_works; then
+    echo "with_host_lock: a job of CI works here, so no measurement outside CI starts; run it on a quiet host" >&2
+    exit 75
+  fi
   flock_mode="-x"
   fail_on_timeout=1
   host_capacity_turnstile_hold

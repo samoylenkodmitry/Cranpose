@@ -104,7 +104,7 @@ impl Reach {
     fn sampled(at: f32, len: u32, sampling: ImageSampling) -> Self {
         match sampling {
             ImageSampling::Nearest => {
-                let texel = (whole::floor(at) as i32).clamp(0, len as i32 - 1) as u32;
+                let texel = texel_at(whole::floor(at), len);
                 Self {
                     first: texel,
                     second: texel,
@@ -118,13 +118,18 @@ impl Reach {
     fn linear(at: f32, len: u32) -> Self {
         let at = at.clamp(0.0, len.saturating_sub(1) as f32);
         let floor = whole::floor(at);
-        let first = (floor as i32).clamp(0, len as i32 - 1) as u32;
+        let first = texel_at(floor, len);
         Self {
             first,
             second: (first + 1).min(len - 1),
             share: at - floor,
         }
     }
+}
+
+// The texel at the whole number `at` of `len` texels, the nearest one outside.
+fn texel_at(at: f32, len: u32) -> u32 {
+    u32::try_from(whole::to_i32(at)).map_or(0, |texel| texel.min(len - 1))
 }
 
 fn mix(first: f32, second: f32, share: f32) -> f32 {
@@ -198,7 +203,7 @@ fn draw_straight<P: Pixel>(
     let mut rows: [(Option<u32>, TileRow); 2] = [(None, [[0.0; 4]; TILE]); 2];
     for min_x in (clip_bounds.min_x..clip_bounds.max_x).step_by(TILE) {
         let max_x = clip_bounds.max_x.min(min_x + TILE as i32);
-        let columns = &mut columns[..(max_x - min_x) as usize];
+        let columns = &mut columns[..max_x.abs_diff(min_x) as usize];
         for (px, column) in (min_x..).zip(columns.iter_mut()) {
             *column = along_x(px);
         }
