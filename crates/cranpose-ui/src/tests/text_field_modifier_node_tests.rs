@@ -678,7 +678,7 @@ fn a_mouse_double_click_keeps_the_word_through_its_release_and_a_jitter() {
 
 /// The rects a focused field after `padding(12.0)` draws for its selection
 /// `0..5` or its caret at 5, drawn as the node's draw commands draw them.
-fn padded_field_rects(selection: TextRange) -> Vec<cranpose_ui_graphics::Rect> {
+fn padded_field_rects(selection: TextRange) -> Vec<Rect> {
     use cranpose_ui_graphics::{DrawPrimitive, DrawScope as _};
 
     let state = TextFieldState::new("hello world");

@@ -24,7 +24,7 @@ import {
     waitForFirstFrameCommitStats,
 } from "../first-frame-commit.mjs";
 import { FIRST_SCREEN_LINKS_PROBE, firstScreenLinkErrors, firstScreenLinks } from "../first-screen-links.mjs";
-import { DEVICE_FAULTS, DEVICE_REFUSAL, firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe } from "../first-screen-objects.mjs";
+import { DEVICE_REFUSAL, FIRST_SCREEN_RECORDS_PROBE, FIRST_STARTS, firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe } from "../first-screen-objects.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -672,10 +672,20 @@ async function firstScreenLinksAheadOfTheApp() {
     });
 }
 
-async function firstScreenObjectsAheadOfTheApp(fault) {
-    await firstScreenAheadOfTheApp(`(first-screen-objects${fault && `-${fault}`})`, firstScreenObjectsProbe(fault), async errors => {
+// Leaves the records of a first screen that is not the recorded one.
+async function leaveRecordsOfAnotherScreen() {
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST_SCREEN_RECORDS_PROBE });
+    await open("tab=counter", backend);
+    await cdp.until("window.__firstScreenRecorded");
+    await leave();
+    await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+}
+
+async function firstScreenObjectsAheadOfTheApp(firstStart) {
+    if (firstStart === "updated") await leaveRecordsOfAnotherScreen();
+    await firstScreenAheadOfTheApp(`(first-screen-objects${firstStart && `-${firstStart}`})`, firstScreenObjectsProbe(firstStart), async errors => {
         const objects = await firstScreenObjects(cdp);
-        errors.push(...firstScreenObjectErrors(objects, fault));
+        errors.push(...firstScreenObjectErrors(objects, firstStart));
         return objects;
     });
 }
@@ -1727,7 +1737,7 @@ try {
     await pressCounts();
     await explainerScrollInvariant();
     if (backend === "webgpu") {
-        for (const fault of DEVICE_FAULTS) await firstScreenObjectsAheadOfTheApp(fault);
+        for (const firstStart of FIRST_STARTS) await firstScreenObjectsAheadOfTheApp(firstStart);
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
         for (const storage of Object.keys(STORAGE)) await corePipelineFailureFallsBackToWebGl(storage);

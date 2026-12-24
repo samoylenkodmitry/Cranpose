@@ -11,10 +11,10 @@ use std::{
 };
 
 use cranpose::{
+    liquid::prelude::*,
     widgets::{Box as CBox, BoxSpec},
     AppLauncher, Modifier, Rect, Size,
 };
-use cranpose_liquid::prelude::*;
 use cranpose_testing::find_text_in_semantics;
 use cranpose_ui::Text;
 

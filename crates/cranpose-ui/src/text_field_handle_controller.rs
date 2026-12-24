@@ -24,7 +24,8 @@ pub struct TextFieldHandleMetrics {
     pub local_to_window: ProjectiveTransform,
     pub padding_left: f32,
     pub padding_top: f32,
-    pub scroll_offset: f32,
+    /// How far the text is scrolled: a single line to the left, several lines up.
+    pub scroll_offset: Point,
     pub line_height: f32,
     pub glyph_box: (f32, f32),
     pub wrap_width: Option<f32>,

@@ -22,8 +22,7 @@ mkdir -p "$kept/bin"
 fetch() {
     [[ -x "$kept/bin/$1" ]] && return
     local archive="$scratch/$1.archive"
-    curl -fsSL --retry 3 --max-time 60 -o "$archive" "https://github.com/$3"
-    echo "$2  $archive" | sha256sum --check --quiet
+    "$script_dir/download_checked.sh" "$2" "https://github.com/$3" "$archive"
     mkdir "$scratch/$1"
     case "$3" in
         *.zip) unzip -q "$archive" -d "$scratch/$1" ;;
@@ -35,7 +34,7 @@ fetch() {
 # build NAME VERSION OPTION...
 build() {
     [[ -x "$kept/bin/$1" ]] && return
-    CARGO_TARGET_DIR="$scratch/target" cargo install --locked --root "$kept" "$1" --version "$2" "${@:3}"
+    env -u GITHUB_TOKEN CARGO_TARGET_DIR="$scratch/target" cargo install --locked --root "$kept" "$1" --version "$2" "${@:3}"
 }
 
 packages=(
@@ -58,6 +57,8 @@ case "$check" in
             trailofbits/dylint/releases/download/v6.7.0/dylint-link-x86_64-unknown-linux-gnu-v6.7.0.tar.gz
         ;;
     lint)
+        fetch actionlint 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 \
+            rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
         fetch typos 48bd2d58e02ce713b8c0f1aa239e68ee4f7d8c551013135806e6aed3938d9e10 \
             crate-ci/typos/releases/download/v1.49.0/typos-v1.49.0-x86_64-unknown-linux-musl.tar.gz
         fetch ast-grep a7eead5552d3a8daad70f5d50d935da44bd0c138e946b5b0a96b1d38169fa639 \

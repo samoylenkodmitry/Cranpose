@@ -1657,6 +1657,9 @@ pub struct CommandEncoder {
     /// These are all in the Vulkan "initial" state.
     free: Vec<vk::CommandBuffer>,
 
+    /// The command buffers that `raw` holds, in use or not.
+    allocated: u32,
+
     /// A pool of discarded command buffers.
     ///
     /// These could be in any Vulkan state except "pending".

@@ -1,7 +1,7 @@
 //! Where the items of a raster scene reach: the pixels each can draw in a
 //! window, and whether one paints the whole window over.
 
-use cranpose_ui_graphics::{Rect, whole};
+use cranpose_ui_graphics::{CornerRadii, Rect, whole};
 
 use super::{
     ClipBounds, PlacedShape, RenderItem, ShapeCoverage, clip_rect_to_window, image_rect,
@@ -10,7 +10,6 @@ use super::{
 use crate::{
     scene::{RasterScene, TextDraw},
     scene_item::ItemRef,
-    style::point_in_resolved_rounded_rect,
 };
 
 impl RasterScene {
@@ -122,4 +121,51 @@ pub(super) fn text_bounds(draw: &TextDraw, window: ClipBounds) -> Option<ClipBou
         ..lines
     };
     clip_rect_to_window(reach, draw.clip, window)
+}
+
+pub(super) fn point_in_resolved_rounded_rect(
+    x: f32,
+    y: f32,
+    rect: Rect,
+    radii: &CornerRadii,
+) -> bool {
+    let left = rect.x;
+    let right = rect.x + rect.width;
+    let top = rect.y;
+    let bottom = rect.y + rect.height;
+    // A fill takes the pixels whose centers lie on any of its edges.
+    if !((left..=right).contains(&x) && (top..=bottom).contains(&y)) {
+        return false;
+    }
+
+    if radii.top_left > 0.0 && x < left + radii.top_left && y < top + radii.top_left {
+        let cx = left + radii.top_left;
+        let cy = top + radii.top_left;
+        if (x - cx).powi(2) + (y - cy).powi(2) > radii.top_left.powi(2) {
+            return false;
+        }
+    }
+    if radii.top_right > 0.0 && x > right - radii.top_right && y < top + radii.top_right {
+        let cx = right - radii.top_right;
+        let cy = top + radii.top_right;
+        if (x - cx).powi(2) + (y - cy).powi(2) > radii.top_right.powi(2) {
+            return false;
+        }
+    }
+    if radii.bottom_right > 0.0 && x > right - radii.bottom_right && y > bottom - radii.bottom_right
+    {
+        let cx = right - radii.bottom_right;
+        let cy = bottom - radii.bottom_right;
+        if (x - cx).powi(2) + (y - cy).powi(2) > radii.bottom_right.powi(2) {
+            return false;
+        }
+    }
+    if radii.bottom_left > 0.0 && x < left + radii.bottom_left && y > bottom - radii.bottom_left {
+        let cx = left + radii.bottom_left;
+        let cy = bottom - radii.bottom_left;
+        if (x - cx).powi(2) + (y - cy).powi(2) > radii.bottom_left.powi(2) {
+            return false;
+        }
+    }
+    true
 }

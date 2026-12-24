@@ -15,9 +15,11 @@
 // asked for in the recording run, as far as this adapter has them.
 //
 // The calls answer until the app has asked for its first screen
-// (`asked_for_first_screen`). The page drops a device that has less than the
-// app asks for, or that was lost before the app took it. The app then gets a
-// fresh adapter, as one that gave a device gives no other.
+// (`asked_for_first_screen`). The app asks for the recorded one while they do
+// (`answers`): its own records outlast an update and can name another screen.
+// The page drops a device that has less than the app asks for, or that was
+// lost before the app took it. The app then gets a fresh adapter, as one that
+// gave a device gives no other.
 //
 // Medians of the gauntlet's first picture in headless Chrome on an M3 Pro,
 // without and with this: 393 and 374 ms from a server on the same host, 477
@@ -43,6 +45,7 @@ let requestAdapter = null;
 const deviceCreates = {};
 let device = null;
 let taken = false;
+let answers = false;
 let compiled = Promise.resolve();
 function stored(key) {
     try { return localStorage.getItem(key); } catch (_) { return null; }
@@ -60,6 +63,7 @@ function startsOnWebGpu() {
     return /Android/.test(navigator.userAgent) ? found === `${navigator.userAgent}\nok` : found !== `${navigator.userAgent}\nnull`;
 }
 function answerNoMore() {
+    answers = false;
     if (requestAdapter) navigator.gpu.requestAdapter = requestAdapter;
     Object.assign(device ?? {}, deviceCreates);
 }
@@ -120,6 +124,7 @@ function nearest({ canvas: id, screens }) {
     return screens.reduce((best, screen) => (distance(screen) < distance(best) ? screen : best));
 }
 function compile(file) {
+    answers = true;
     const names = new WeakMap();
     const name = (made, text) => names.set(made, text);
     const written = (asked) => JSON.stringify(asked, (_, value) => names.get(value) ?? value);
@@ -145,6 +150,9 @@ if (startsOnWebGpu()) {
         .then(([file, adapter]) => { if (adapter && !taken) compile(file); })
         .catch((error) => console.warn("[first-screen-webgpu] " + error));
 }
+export function firstScreenAnswers() {
+    return answers && taken;
+}
 export function firstScreenAsked() {
     answerNoMore();
     if (!__cranposeFirstScreenWebGpu) return;
@@ -154,6 +162,11 @@ export function firstScreenAsked() {
 }
 "#)]
 extern "C" {
+    // Whether the app draws on the page's device and that one answers with the
+    // pipelines of the recorded screen.
+    #[wasm_bindgen(js_name = firstScreenAnswers)]
+    pub(super) fn answers() -> bool;
+
     // Ends the page's answers, once the app asked for its first screen's
     // pipelines.
     #[wasm_bindgen(js_name = firstScreenAsked)]

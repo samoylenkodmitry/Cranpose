@@ -1,3 +1,5 @@
+// robot-class: parallel. It asserts counts of frames and compositions.
+
 use crate::robot_launch;
 
 use std::{

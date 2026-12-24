@@ -280,8 +280,9 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
             return None;
         }
         let content = g.content_origin.borrow().origin();
-        let base_x = content.x - g.pan.offset();
-        let top = content.y;
+        let pan = g.pan.offset();
+        let base_x = content.x - pan.x;
+        let top = content.y - pan.y;
         let line_height = measure_text(&AnnotatedString::from("Ag"), &g.style).line_height;
 
         // One layout of the shown text answers every caret position.
