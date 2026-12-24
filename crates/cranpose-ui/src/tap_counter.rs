@@ -15,6 +15,7 @@ struct Tap {
 #[derive(Default)]
 pub(crate) struct TapCounter {
     last: Cell<Option<Tap>>,
+    presses: Cell<u32>,
 }
 
 impl TapCounter {
@@ -34,6 +35,11 @@ impl TapCounter {
         self.last.get().map_or(0, |last| last.count)
     }
 
+    // How many presses it recorded in all.
+    pub(crate) fn presses(&self) -> u32 {
+        self.presses.get()
+    }
+
     // Whether `position` lands within the multi-tap slop of the last press,
     // however long ago it was.
     pub(crate) fn in_place(&self, position: Point) -> bool {
@@ -43,6 +49,7 @@ impl TapCounter {
     }
 
     pub(crate) fn record(&self, uptime: PointerUptime, position: Point, count: u8) {
+        self.presses.set(self.presses.get().wrapping_add(1));
         self.last.set(Some(Tap {
             uptime,
             position,
