@@ -65,9 +65,10 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
-// Point (a): boxed lend survives compact() and defers physical compaction until a safe point.
+// Point (a): boxed lend survives compact(), defers physical slab compaction while active,
+// and lets a subsequent compact() after the loan ends reclaim tombstones.
 #[test]
-fn boxed_lend_survives_compact_and_defers_physical_compaction() {
+fn boxed_lend_survives_compact_and_later_compact_reclaims_tombstones() {
     let mut applier = MemoryApplier::new();
     let a = applier.create(Box::new(Leaf(1)));
     let b = applier.create(Box::new(Leaf(2)));
@@ -96,40 +97,57 @@ fn boxed_lend_survives_compact_and_defers_physical_compaction() {
         "B must keep its own value after compact during A's loan"
     );
 
-    // Add one more tombstone so tombstones >= live even after A returns, verify deferred compaction
-    // runs at the next safe maintenance point once no dense loan is active.
+    // Ensure tombstones >= live even after A returns, verify compact skips physical
+    // compaction while the dense loan is active and completes on the next compact().
     let d = applier.create(Box::new(Leaf(4)));
-    applier.remove(d).expect("remove D");
     let e = applier.create(Box::new(Leaf(5)));
+    applier.remove(d).expect("remove D");
     applier.remove(e).expect("remove E");
-    // Now 2 live (a, b) and 2 tombstones (c, d/e reused slot -> ensure >= 2 free slots):
-    let f = applier.create(Box::new(Leaf(6)));
-    let g = applier.create(Box::new(Leaf(7)));
-    applier.remove(f).expect("remove F");
-    applier.remove(g).expect("remove G");
     assert!(applier.tombstone_count() >= 2);
 
     {
-        let mut held = applier.lend(a).expect("lend A before deferred compact");
+        let mut held = applier.lend(a).expect("lend A before compact");
         let (_, rest) = held.parts();
         rest.compact();
         assert!(
             rest.tombstone_count() >= 2,
-            "physical compaction stays deferred while dense loan is active"
+            "physical compaction stays skipped while dense loan is active"
         );
     }
+    assert!(
+        applier.tombstone_count() >= 2,
+        "dropping LentNode must not run compaction inside Drop"
+    );
+    applier.compact();
     assert_eq!(
         applier.tombstone_count(),
         0,
-        "deferred compaction completes once the last dense loan ends"
+        "next compact() once no dense loan is active reclaims tombstones"
     );
     assert_eq!(leaf_value(&applier, a), Some(1));
     assert_eq!(leaf_value(&applier, b), Some(2));
 }
 
-// Point (a): typed slab lend survives compact() both normally and across panic unwind.
+// Point (a) follow-up: replacing the borrowed applier via &mut MemoryApplier must not underflow
+// active_dense_loans when LentNode drops.
 #[test]
-fn typed_slab_lend_survives_compact_normally_and_on_unwind() {
+fn boxed_lend_drop_after_applier_swap_does_not_underflow() {
+    let mut applier = MemoryApplier::new();
+    let a = applier.create(Box::new(Leaf(1)));
+    let _taken = {
+        let mut held = applier.lend(a).expect("lend A");
+        let (_, rest) = held.parts();
+        std::mem::take(rest)
+    };
+    let fresh = applier.create(Box::new(Leaf(2)));
+    let dead = applier.create(Box::new(Leaf(3)));
+    applier.remove(dead).expect("remove dead leaf");
+    applier.compact();
+    assert_eq!(applier.tombstone_count(), 0);
+    assert_eq!(leaf_value(&applier, fresh), Some(2));
+}
+
+fn emit_two_typed_leaves() -> (Composition<MemoryApplier>, NodeId, NodeId) {
     let mut composition = Composition::new(MemoryApplier::new());
     let ids = Rc::new(std::cell::RefCell::new(Vec::new()));
     let ids_out = Rc::clone(&ids);
@@ -144,8 +162,13 @@ fn typed_slab_lend_survives_compact_normally_and_on_unwind() {
         })
         .expect("emit two typed slab nodes");
     let ids = ids.take();
-    let (a, b) = (ids[0], ids[1]);
+    (composition, ids[0], ids[1])
+}
 
+// Point (a): typed slab lend survives compact() on normal return.
+#[test]
+fn typed_slab_lend_survives_compact_normally() {
+    let (mut composition, a, b) = emit_two_typed_leaves();
     let mut applier = composition.applier_mut();
     let c = applier.create(Box::new(Leaf(30)));
     applier.remove(c).expect("remove expendable boxed C");
@@ -162,6 +185,15 @@ fn typed_slab_lend_survives_compact_normally_and_on_unwind() {
         "typed slab A must not be overwritten by B when compact runs during loan"
     );
     assert_eq!(applier.typed_ref::<Leaf>(b).map(|node| node.0), Some(20));
+}
+
+// Point (a): typed slab lend survives compact() across panic unwind.
+#[test]
+fn typed_slab_lend_survives_compact_on_unwind() {
+    let (mut composition, a, b) = emit_two_typed_leaves();
+    let mut applier = composition.applier_mut();
+    let c = applier.create(Box::new(Leaf(30)));
+    applier.remove(c).expect("remove expendable boxed C");
 
     let unwound = catch_unwind(AssertUnwindSafe(|| {
         let _: Option<()> = applier.with_lent_typed::<Leaf, ()>(a, |node, rest| {
@@ -170,7 +202,8 @@ fn typed_slab_lend_survives_compact_normally_and_on_unwind() {
             panic!("unwind after compact while lent");
         });
     }));
-    assert!(unwound.is_err());
+    let payload = unwound.expect_err("closure panic must unwind");
+    assert_eq!(panic_message(payload), "unwind after compact while lent");
     assert_eq!(
         applier.typed_ref::<Leaf>(a).map(|node| node.0),
         Some(10),
@@ -293,9 +326,9 @@ fn recycled_shell_held_across_compaction_does_not_reuse_expired_id() {
     );
 }
 
-// Point (d): create and typed creation skip reserved high IDs when next_stable_id crosses 1e9.
+// Point (d): create skips reserved high IDs when next_stable_id crosses 1e9.
 #[test]
-fn fresh_allocation_skips_reserved_high_id_at_threshold_boundary() {
+fn create_skips_reserved_high_id_at_threshold_boundary() {
     let mut applier = MemoryApplier::new();
     let threshold = NodeId(1_000_000_000);
     let below = NodeId(999_999_999);
@@ -318,11 +351,19 @@ fn fresh_allocation_skips_reserved_high_id_at_threshold_boundary() {
     );
     assert_eq!(leaf_value(&applier, below), Some(99));
     assert_eq!(leaf_value(&applier, created), Some(101));
+}
 
-    // Also verify typed emission through Composition skips a pre-reserved next high id.
-    let next_high = NodeId(created.0 + 1);
-    let pre_reserved = applier.insert_recycled_node_or_create(next_high, Box::new(Leaf(200)));
-    assert!(pre_reserved.stable_id_reused);
+// Point (d): typed emission through Composition skips reserved high IDs at the threshold boundary.
+#[test]
+fn typed_emit_skips_reserved_high_id_at_threshold_boundary() {
+    let mut applier = MemoryApplier::new();
+    let threshold = NodeId(1_000_000_000);
+    let below = NodeId(999_999_999);
+
+    let first = applier.insert_recycled_node_or_create(threshold, Box::new(Leaf(200)));
+    assert!(first.stable_id_reused);
+    let second = applier.insert_recycled_node_or_create(below, Box::new(Leaf(199)));
+    assert!(second.stable_id_reused);
 
     let mut composition = Composition::new(applier);
     let emitted_id = Rc::new(Cell::new(None));
@@ -334,9 +375,11 @@ fn fresh_allocation_skips_reserved_high_id_at_threshold_boundary() {
         })
         .expect("emit typed node across reserved high id");
     let emitted = emitted_id.get().expect("emitted node id");
-    assert_ne!(emitted, next_high);
+    assert_ne!(emitted, threshold, "typed emit must skip reserved high id");
+    assert_ne!(emitted, below);
     let applier = composition.applier_mut();
-    assert_eq!(leaf_value(&applier, next_high), Some(200));
+    assert_eq!(leaf_value(&applier, threshold), Some(200));
+    assert_eq!(leaf_value(&applier, below), Some(199));
     assert_eq!(leaf_value(&applier, emitted), Some(201));
 }
 
@@ -422,15 +465,52 @@ fn reused_recyclable_configure_panics_naming_non_reentrant_contract() {
     );
 }
 
-// Point (g): a panic in New(Fresh) or New(Pooled) configure must drop the slab payload on unwind
-// instead of leaving an unowned node in the slab.
+// Point (f): callers that need follow-up applier/composition work return an action from
+// configure, execute it once emit_recyclable_node_with releases the borrow, and compose again.
 #[test]
-fn panic_in_fresh_or_pooled_configure_frees_slab_payload_on_unwind() {
+fn recyclable_configure_returns_action_and_composes_again_after_borrow() {
     let mut composition = Composition::new(MemoryApplier::new());
+    let follow_up_runs = Rc::new(Cell::new(0usize));
+    let follow_up_in = Rc::clone(&follow_up_runs);
 
-    // New(Fresh) panic:
+    let render_once = move |composition: &mut Composition<MemoryApplier>| {
+        let follow_up = Rc::clone(&follow_up_in);
+        composition
+            .render(Key(1), move || {
+                with_current_composer(|composer| {
+                    let (id, needs_follow_up) = composer
+                        .emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
+                            emit == RecyclableEmit::Reused
+                        });
+                    if needs_follow_up {
+                        composer
+                            .with_node_mut(id, |_node: &mut RecyclableLeaf| {
+                                follow_up.set(follow_up.get() + 1);
+                            })
+                            .expect("follow-up applier borrow succeeds after configure returns");
+                        let _ = composer.with_group(Key(2), |_| composer.emit_node(|| Leaf(7)));
+                    }
+                });
+            })
+            .expect("render with returned follow-up action");
+    };
+
+    render_once(&mut composition);
+    assert_eq!(follow_up_runs.get(), 0);
+    render_once(&mut composition);
+    assert_eq!(follow_up_runs.get(), 1);
+    render_once(&mut composition);
+    assert_eq!(follow_up_runs.get(), 2);
+}
+
+// Point (g): a panic in New(Fresh) configure must drop the slab payload on unwind instead of
+// leaving an unowned node in the slab.
+#[test]
+fn panic_in_fresh_configure_frees_slab_payload_on_unwind() {
+    let mut composition = Composition::new(MemoryApplier::new());
     let fresh_drops = Rc::new(Cell::new(0usize));
     let fresh_drops_in = Rc::clone(&fresh_drops);
+
     let fresh_unwound = catch_unwind(AssertUnwindSafe(|| {
         let _ = composition.render(Key(1), move || {
             let drops = Rc::clone(&fresh_drops_in);
@@ -448,19 +528,26 @@ fn panic_in_fresh_or_pooled_configure_frees_slab_payload_on_unwind() {
             });
         });
     }));
-    assert!(fresh_unwound.is_err());
+    let payload = fresh_unwound.expect_err("fresh configure panic must unwind");
+    assert_eq!(panic_message(payload), "fresh configure boom");
     assert_eq!(
         fresh_drops.get(),
         1,
         "fresh slab payload must drop immediately on unwind while applier stays alive"
     );
     assert_eq!(composition.applier_mut().len(), 0);
+}
 
-    // New(Pooled) panic: first create and recycle a tracked typed node into the slab pool.
+// Point (g): a panic in New(Pooled) configure must drop the slab payload on unwind instead of
+// leaking an occupied slot in the slab.
+#[test]
+fn panic_in_pooled_configure_frees_slab_payload_on_unwind() {
+    let mut composition = Composition::new(MemoryApplier::new());
     let pooled_drops = Rc::new(Cell::new(0usize));
     let pooled_drops_in = Rc::clone(&pooled_drops);
     let pooled_id = Rc::new(Cell::new(None));
     let pooled_id_out = Rc::clone(&pooled_id);
+
     composition
         .render(Key(2), move || {
             let drops = Rc::clone(&pooled_drops_in);
@@ -497,7 +584,8 @@ fn panic_in_fresh_or_pooled_configure_frees_slab_payload_on_unwind() {
             });
         });
     }));
-    assert!(pooled_unwound.is_err());
+    let payload = pooled_unwound.expect_err("pooled configure panic must unwind");
+    assert_eq!(panic_message(payload), "pooled configure boom");
     assert_eq!(
         pooled_drops.get(),
         1,
@@ -509,5 +597,75 @@ fn panic_in_fresh_or_pooled_configure_frees_slab_payload_on_unwind() {
             .applier_mut()
             .debug_recycled_node_count_for::<RecyclableLeaf>(),
         0
+    );
+}
+
+// High-ID fallback when reusing a pooled typed slab shell must release the old slab slot instead
+// of leaking it as occupied-but-empty.
+#[test]
+fn pooled_slab_high_id_fallback_releases_old_slab_slot() {
+    let mut composition = Composition::new(MemoryApplier::new());
+    let emit_pair = |composition: &mut Composition<MemoryApplier>,
+                     expect_second_pooled: bool|
+     -> (NodeId, NodeId) {
+        let first_id = Rc::new(Cell::new(None));
+        let first_id_out = Rc::clone(&first_id);
+        let second_id = Rc::new(Cell::new(None));
+        let second_id_out = Rc::clone(&second_id);
+        composition
+            .render(Key(1), move || {
+                with_current_composer(|composer| {
+                    // Keep a sibling live in the same slab chunk so freeing the
+                    // pooled slot leaves it on the freelist instead of popping
+                    // the entire trailing chunk.
+                    let (b, _) = composer
+                        .emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| emit);
+                    let (a, emit) = composer
+                        .emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| emit);
+                    if expect_second_pooled {
+                        assert_eq!(emit, RecyclableEmit::New(RecyclableShell::Pooled));
+                    }
+                    first_id_out.set(Some(b));
+                    second_id_out.set(Some(a));
+                });
+            })
+            .expect("render recyclable typed leaves");
+        (
+            first_id.get().expect("kept sibling id"),
+            second_id.get().expect("second recyclable id"),
+        )
+    };
+
+    let (b, a) = emit_pair(&mut composition, false);
+    assert_ne!(a, b);
+
+    {
+        let mut applier = composition.applier_mut();
+        applier.remove(a).expect("pool typed recyclable A");
+        assert_eq!(applier.tombstone_count(), 0);
+
+        let occupied = applier.insert_recycled_node_or_create(a, Box::new(Leaf(77)));
+        assert!(occupied.stable_id_reused);
+        assert_eq!(occupied.id, a);
+
+        let near_threshold =
+            applier.insert_recycled_node_or_create(NodeId(999_999_999), Box::new(Leaf(99)));
+        assert!(near_threshold.stable_id_reused);
+    }
+
+    let (kept, moved) = emit_pair(&mut composition, true);
+    assert_eq!(kept, b);
+    assert!(
+        moved >= NodeId(1_000_000_000),
+        "fallback id must cross HIGH_ID_THRESHOLD, got {moved:?}"
+    );
+    let applier = composition.applier_mut();
+    assert!(applier.get_ref(b).is_ok());
+    assert!(applier.get_ref(moved).is_ok());
+    assert_eq!(leaf_value(&applier, a), Some(77));
+    assert_eq!(
+        applier.tombstone_count(),
+        1,
+        "moving pooled slab node to high_ids must release its old slab slot to the freelist"
     );
 }

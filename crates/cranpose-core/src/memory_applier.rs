@@ -46,7 +46,6 @@ pub(crate) struct MemoryApplierState {
     pub(crate) bubble_passes: bubble_passes::BubblePasses,
     pub(crate) layout_dirt_roots: layout_dirt_roots::LayoutDirtRoots,
     pub(crate) active_dense_loans: u32,
-    pub(crate) deferred_compact: bool,
 }
 
 impl MemoryApplierState {
@@ -358,15 +357,6 @@ impl MemoryApplier {
             self.compact_after_recycle_drop();
         }
         crate::slot::SpareTails::end_frame();
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn finish_deferred_compact(&mut self) {
-        if self.state.deferred_compact && self.state.active_dense_loans == 0 {
-            self.state.deferred_compact = false;
-            self.compact();
-        }
     }
 
     #[cold]
@@ -709,16 +699,13 @@ impl MemoryApplier {
             return;
         }
 
-        let is_virtual = node.is_virtual();
+        let virtuality = NodeVirtuality::of(&*node);
         let slot = self.state.slabs.insert_boxed(node);
         self.state.live_count += 1;
         self.state.next_stable_id = self.state.next_stable_id.max(stable_id.next());
         self.state
             .stable_index
-            .set_slot(stable_id, slot, RecycleOrigin::Cold);
-        if is_virtual {
-            self.state.stable_index.mark_virtual(stable_id);
-        }
+            .set_slot(stable_id, slot, RecycleOrigin::Cold, virtuality);
     }
 
     /// Borrows a live node without requiring exclusive access to the tree.

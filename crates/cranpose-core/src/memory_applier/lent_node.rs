@@ -3,7 +3,9 @@ use crate::{Node, NodeId};
 
 /// A node taken out of its [`MemoryApplier`] while a reader works on it and on the rest of the
 /// tree at once: the applier serves every other node meanwhile, and the lent one reads as
-/// missing. Dropping it puts the node back, also when a panic unwinds through it.
+/// missing. Dropping it puts the node back, also when a panic unwinds through it. Leaking a
+/// `LentNode` (for example with [`std::mem::forget`]) leaves its dense slot reserved and defers
+/// physical slab compaction on that applier.
 pub struct LentNode<'a> {
     applier: &'a mut MemoryApplier,
     place: Place,
@@ -62,16 +64,13 @@ impl Drop for LentNode<'_> {
             return;
         };
         if let Place::Dense { id, slot } = self.place {
-            self.applier.state.active_dense_loans -= 1;
-            if self.applier.state.stable_index.is_lent(id)
-                && self.applier.state.slabs.put_back_boxed(slot, node)
-            {
-                let restored = self.applier.state.stable_index.restore_lent(id, slot);
-                debug_assert!(restored, "checked lent entry before restoring");
-                self.applier.state.live_count += 1;
-            }
-            if self.applier.state.deferred_compact && self.applier.state.active_dense_loans == 0 {
-                self.applier.finish_deferred_compact();
+            if self.applier.state.stable_index.is_lent(id) {
+                self.applier.state.active_dense_loans -= 1;
+                if self.applier.state.slabs.put_back_boxed(slot, node) {
+                    let restored = self.applier.state.stable_index.restore_lent(id, slot);
+                    debug_assert!(restored, "checked lent entry before restoring");
+                    self.applier.state.live_count += 1;
+                }
             }
             return;
         }
@@ -147,25 +146,23 @@ impl<N: Node + 'static> Drop for TypedRestore<'_, N> {
         let Some(node) = self.node.take() else {
             return;
         };
-        self.applier.state.active_dense_loans -= 1;
-        if self.applier.state.stable_index.is_lent(self.id)
-            && self
+        if self.applier.state.stable_index.is_lent(self.id) {
+            self.applier.state.active_dense_loans -= 1;
+            if self
                 .applier
                 .state
                 .slabs
                 .slab_mut::<N>(self.slab_id)
                 .is_some_and(|slab| slab.put_back_slot(self.slab_index, node))
-        {
-            let restored = self
-                .applier
-                .state
-                .stable_index
-                .restore_lent(self.id, self.slot);
-            debug_assert!(restored, "checked lent entry before restoring");
-            self.applier.state.live_count += 1;
-        }
-        if self.applier.state.deferred_compact && self.applier.state.active_dense_loans == 0 {
-            self.applier.finish_deferred_compact();
+            {
+                let restored = self
+                    .applier
+                    .state
+                    .stable_index
+                    .restore_lent(self.id, self.slot);
+                debug_assert!(restored, "checked lent entry before restoring");
+                self.applier.state.live_count += 1;
+            }
         }
     }
 }

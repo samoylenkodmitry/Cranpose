@@ -72,6 +72,48 @@ impl Entry {
             RecycleOrigin::Cold => self.meta &= !WARM_ORIGIN,
         }
     }
+
+    #[inline]
+    fn take_slot(
+        &mut self,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> u32 {
+        let generation = self.generation();
+        self.slot = slot;
+        self.meta = generation
+            | if virtuality == NodeVirtuality::Virtual {
+                VIRTUAL
+            } else {
+                0
+            }
+            | if origin == RecycleOrigin::Warm {
+                WARM_ORIGIN
+            } else {
+                0
+            };
+        generation
+    }
+
+    #[inline]
+    fn try_reuse(
+        &mut self,
+        id: NodeId,
+        next_stable_id: NodeId,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> Result<u32, SlotReuseError> {
+        if self.has_slot() {
+            return Err(SlotReuseError::Reserved);
+        }
+        let generation = self.generation();
+        if id < next_stable_id && (generation == 0 || generation >= GEN_MASK) {
+            return Err(SlotReuseError::Expired);
+        }
+        Ok(self.take_slot(slot, origin, virtuality))
+    }
 }
 
 impl Vacant for Entry {
@@ -294,28 +336,11 @@ impl StableIndex {
         debug_assert!(slot.is_live(), "try_reuse_slot requires a live DenseSlot");
         let rel = id.0.wrapping_sub(self.low_base);
         if let Some(entry) = self.low.get_mut(rel) {
-            if entry.has_slot() {
-                return Err(SlotReuseError::Reserved);
-            }
-            let generation = entry.generation();
-            if id < next_stable_id && (generation == 0 || generation >= GEN_MASK) {
-                return Err(SlotReuseError::Expired);
-            }
-            if generation == 0 {
+            let was_vacant = entry.is_vacant();
+            let generation = entry.try_reuse(id, next_stable_id, slot, origin, virtuality)?;
+            if was_vacant {
                 self.low_occupied += 1;
             }
-            entry.slot = slot;
-            entry.meta = generation
-                | if virtuality == NodeVirtuality::Virtual {
-                    VIRTUAL
-                } else {
-                    0
-                }
-                | if origin == RecycleOrigin::Warm {
-                    WARM_ORIGIN
-                } else {
-                    0
-                };
             self.live += 1;
             return Ok(generation);
         }
@@ -332,41 +357,26 @@ impl StableIndex {
         origin: RecycleOrigin,
         virtuality: NodeVirtuality,
     ) -> Result<u32, SlotReuseError> {
-        let entry = self.entry(id);
-        if entry.has_slot() {
-            return Err(SlotReuseError::Reserved);
-        }
-        let generation = entry.generation();
-        if id < next_stable_id && (generation == 0 || generation >= GEN_MASK) {
-            return Err(SlotReuseError::Expired);
-        }
+        let mut check = self.entry(id);
+        check.try_reuse(id, next_stable_id, slot, origin, virtuality)?;
         let mut out = 0;
         self.update(id, |entry| {
-            entry.slot = slot;
-            entry.meta = (entry.meta & GEN_MASK)
-                | if virtuality == NodeVirtuality::Virtual {
-                    VIRTUAL
-                } else {
-                    0
-                }
-                | if origin == RecycleOrigin::Warm {
-                    WARM_ORIGIN
-                } else {
-                    0
-                };
-            out = entry.generation();
+            out = entry.take_slot(slot, origin, virtuality);
         });
         Ok(out)
     }
 
-    pub(crate) fn set_slot(&mut self, id: NodeId, slot: DenseSlot, origin: RecycleOrigin) -> u32 {
+    pub(crate) fn set_slot(
+        &mut self,
+        id: NodeId,
+        slot: DenseSlot,
+        origin: RecycleOrigin,
+        virtuality: NodeVirtuality,
+    ) -> u32 {
         debug_assert!(slot.is_live(), "set_slot requires a live DenseSlot");
         let mut generation = 0;
         self.update(id, |entry| {
-            entry.slot = slot;
-            entry.meta &= GEN_MASK;
-            entry.set_origin(origin);
-            generation = entry.generation();
+            generation = entry.take_slot(slot, origin, virtuality);
         });
         generation
     }

@@ -378,8 +378,7 @@ impl MemoryApplier {
             );
         }
         if fresh_id >= Self::HIGH_ID_THRESHOLD {
-            if let Some(boxed) = self.state.slabs.take_boxed_temporarily(slot) {
-                self.state.slabs.free_slot(slot);
+            if let Some(boxed) = self.state.slabs.remove_into_boxed(slot) {
                 self.insert_high_id_node(fresh_id, boxed, origin);
             }
             return (fresh_id, self.node_generation(fresh_id));

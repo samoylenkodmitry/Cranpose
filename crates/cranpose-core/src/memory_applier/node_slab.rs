@@ -812,6 +812,19 @@ impl NodeSlabs {
         node.downcast_mut::<N>()
     }
 
+    pub(crate) fn remove_into_boxed(&mut self, slot: DenseSlot) -> Option<Box<dyn Node>> {
+        if !slot.is_live() {
+            return None;
+        }
+        if slot.is_boxed() {
+            let node = self.boxed.get_mut(slot.index() as usize)?.take()?;
+            self.boxed_free.push(slot.index());
+            return Some(node);
+        }
+        self.erased_mut(slot.slab_byte())?
+            .remove_into_boxed(slot.index())
+    }
+
     pub(crate) fn take_boxed_temporarily(&mut self, slot: DenseSlot) -> Option<Box<dyn Node>> {
         if !slot.is_live() {
             return None;

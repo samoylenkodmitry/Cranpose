@@ -54,7 +54,15 @@ fn releasing_counts_a_generation_and_setting_a_slot_keeps_it() {
         "a retired generation stays until pruned"
     );
 
-    assert_eq!(index.set_slot(NodeId(9), second, RecycleOrigin::Warm), 1);
+    assert_eq!(
+        index.set_slot(
+            NodeId(9),
+            second,
+            RecycleOrigin::Warm,
+            NodeVirtuality::Concrete,
+        ),
+        1
+    );
     assert_eq!(index.slot(NodeId(9)), Some(second));
     assert_eq!(index.generation(NodeId(9)), 1);
     assert_eq!(index.live(), 1);
@@ -189,7 +197,12 @@ fn window_recenters_over_active_ids_after_page_churn_while_root_lives() {
 
     // Touching the old root below `low_base` must not cap future upward growth.
     let new_root = DenseSlot::slab(0, 9999);
-    index.set_slot(NodeId(0), new_root, RecycleOrigin::Warm);
+    index.set_slot(
+        NodeId(0),
+        new_root,
+        RecycleOrigin::Warm,
+        NodeVirtuality::Concrete,
+    );
     assert_eq!(index.slot(NodeId(0)), Some(new_root));
 
     for id in 4369..4500usize {

@@ -140,7 +140,6 @@ impl Applier for MemoryApplier {
         let tombstone_count = self.tombstone_count();
         let capacity = live_count + tombstone_count;
         if tombstone_count == 0 {
-            self.state.deferred_compact = false;
             self.prune_stable_generations();
             return;
         }
@@ -149,16 +148,13 @@ impl Applier for MemoryApplier {
         }
         if tombstone_count >= live_count {
             if self.state.active_dense_loans > 0 {
-                self.state.deferred_compact = true;
+                self.prune_stable_generations();
                 return;
             }
-            self.state.deferred_compact = false;
             let state = &mut self.state;
             state
                 .slabs
                 .compact_all_slabs(&mut state.stable_index, &mut state.recycle_pools);
-        } else if self.state.active_dense_loans == 0 {
-            self.state.deferred_compact = false;
         }
         debug_assert_eq!(
             self.state.stable_index.live(),
