@@ -50,29 +50,13 @@ pub(crate) struct EmittedNode {
     pub(crate) mounted_under: Option<NodeId>,
 }
 
-#[cfg(target_arch = "wasm32")]
-#[cold]
-#[inline(never)]
-fn once_closure_reentered() -> ! {
-    unreachable!()
-}
-
-#[cfg(target_arch = "wasm32")]
-#[inline]
-fn take_once<T>(slot: &mut Option<T>) -> T {
-    match slot.take() {
-        Some(value) => value,
-        None => once_closure_reentered(),
-    }
-}
-
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "typed slab ops in own module"
 )]
 impl MemoryApplier {
     #[inline]
-    fn alloc_fresh_typed_inner<N: Node + 'static>(
+    fn alloc_fresh_typed<N: Node + 'static>(
         &mut self,
         init: impl FnOnce() -> N,
         prepare: impl FnOnce(&mut N, NodeId),
@@ -105,43 +89,6 @@ impl MemoryApplier {
             id: stable_id,
             generation: 0,
             mounted_under: mount,
-        }
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    #[inline(never)]
-    fn alloc_fresh_typed_dyn<N: Node + 'static>(
-        &mut self,
-        init: &mut dyn FnMut() -> N,
-        prepare: &mut dyn FnMut(&mut N, NodeId),
-        mount_parent: Option<NodeId>,
-        tier: SlabTier,
-    ) -> EmittedNode {
-        self.alloc_fresh_typed_inner(init, prepare, mount_parent, tier)
-    }
-
-    #[inline]
-    fn alloc_fresh_typed<N: Node + 'static>(
-        &mut self,
-        init: impl FnOnce() -> N,
-        prepare: impl FnOnce(&mut N, NodeId),
-        mount_parent: Option<NodeId>,
-        tier: SlabTier,
-    ) -> EmittedNode {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.alloc_fresh_typed_inner(init, prepare, mount_parent, tier)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut init = Some(init);
-            let mut prepare = Some(prepare);
-            self.alloc_fresh_typed_dyn(
-                &mut || take_once(&mut init)(),
-                &mut |node, id| take_once(&mut prepare)(node, id),
-                mount_parent,
-                tier,
-            )
         }
     }
 

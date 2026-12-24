@@ -116,6 +116,7 @@ impl Composer {
         }
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn finish_reused_node(
         &self,
@@ -319,7 +320,6 @@ impl Composer {
             .map(|frame| frame.id)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[inline(never)]
     fn emit_new_node<N: Node + 'static, R>(
         &self,
@@ -334,44 +334,6 @@ impl Composer {
         };
         let id = self.finish_emit_new_node(source, emitted, std::any::type_name::<N>());
         (id, result)
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    #[inline]
-    fn emit_new_node<N: Node + 'static, R>(
-        &self,
-        source: crate::Key,
-        insert_node: impl FnOnce(&mut dyn Applier, Option<NodeId>) -> (EmittedNode, R),
-    ) -> (NodeId, R) {
-        let mut insert_node = Some(insert_node);
-        let mut outcome = None;
-        let id = self.emit_new_node_dyn(
-            source,
-            std::any::type_name::<N>(),
-            &mut |applier, made_parent| {
-                let (emitted, result) = take_once(&mut insert_node)(applier, made_parent);
-                outcome = Some(result);
-                emitted
-            },
-        );
-        (id, take_once(&mut outcome))
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    #[inline(never)]
-    fn emit_new_node_dyn(
-        &self,
-        source: crate::Key,
-        type_name: &'static str,
-        insert_node: &mut dyn FnMut(&mut dyn Applier, Option<NodeId>) -> EmittedNode,
-    ) -> NodeId {
-        let trace_enabled = log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace);
-        let made_parent = (!trace_enabled).then(|| self.made_parent_hint()).flatten();
-        let emitted = {
-            let mut applier = self.borrow_applier();
-            insert_node(&mut *applier, made_parent)
-        };
-        self.finish_emit_new_node(source, emitted, type_name)
     }
 
     #[inline(never)]
