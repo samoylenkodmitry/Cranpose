@@ -2,7 +2,7 @@
 
 use std::{any::TypeId, marker::PhantomData, ops::Deref, rc::Rc};
 
-use cranpose_foundation::{ModifierNodeChain, SingleNodeRef};
+use cranpose_foundation::{ModifierNodeChain, NodeCapabilities, SingleNodeRef};
 use cranpose_ui_graphics::{CornerRadii, Rect, RoundedCornerShape, Size};
 
 use super::{
@@ -137,6 +137,7 @@ enum NodeSlicesRepr<'a> {
     },
     SingleText {
         node: SingleNodeRef<'a>,
+        ordinal: u32,
         parts: &'a LayoutParts,
     },
     Shared(&'a Rc<ModifierNodeSlices>),
@@ -267,9 +268,11 @@ impl<'a> NodeSlices<'a> {
     pub fn drawn_text(&self, node_size: Size) -> Option<DrawnText> {
         match self.0 {
             NodeSlicesRepr::Empty | NodeSlicesRepr::SingleBackground { .. } => None,
-            NodeSlicesRepr::SingleText { node, parts } => {
-                drawn_text_from_single_node(node, parts, node_size)
-            }
+            NodeSlicesRepr::SingleText {
+                node,
+                ordinal,
+                parts,
+            } => drawn_text_from_single_node(node, ordinal, parts, node_size),
             NodeSlicesRepr::Shared(shared) => shared.drawn_text(node_size),
         }
     }
@@ -289,6 +292,7 @@ impl<'a> NodeSlices<'a> {
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn drawn_text_from_single_node(
     node: SingleNodeRef<'_>,
+    ordinal: u32,
     parts: &LayoutParts,
     node_size: Size,
 ) -> Option<DrawnText> {
@@ -298,7 +302,7 @@ fn drawn_text_from_single_node(
             .measured_layout()
     })?;
     let rect = parts
-        .placed_coordinator_rect(0, node_size)
+        .placed_coordinator_rect(ordinal as usize, node_size)
         .unwrap_or_else(|| Rect::from_size(node_size));
     Some(DrawnText {
         rect,
@@ -317,6 +321,7 @@ enum GuardRepr<'a> {
     },
     SingleText {
         node: SingleNodeRef<'a>,
+        ordinal: u32,
         parts: &'a LayoutParts,
     },
     Shared(Rc<ModifierNodeSlices>),
@@ -350,8 +355,12 @@ impl<'a> NodeSlicesGuard<'a> {
     }
 
     #[inline]
-    const fn single_text(node: SingleNodeRef<'a>, parts: &'a LayoutParts) -> Self {
-        Self(GuardRepr::SingleText { node, parts })
+    const fn single_text(node: SingleNodeRef<'a>, ordinal: u32, parts: &'a LayoutParts) -> Self {
+        Self(GuardRepr::SingleText {
+            node,
+            ordinal,
+            parts,
+        })
     }
 
     #[inline]
@@ -376,9 +385,15 @@ impl<'a> NodeSlicesGuard<'a> {
                 ordinal: *ordinal,
                 parts,
             }),
-            GuardRepr::SingleText { node, parts } => {
-                NodeSlices(NodeSlicesRepr::SingleText { node: *node, parts })
-            }
+            GuardRepr::SingleText {
+                node,
+                ordinal,
+                parts,
+            } => NodeSlices(NodeSlicesRepr::SingleText {
+                node: *node,
+                ordinal: *ordinal,
+                parts,
+            }),
             GuardRepr::Shared(shared) => NodeSlices(NodeSlicesRepr::Shared(shared)),
         }
     }
@@ -386,6 +401,20 @@ impl<'a> NodeSlicesGuard<'a> {
 
 pub(crate) fn shared_empty_slices() -> Rc<ModifierNodeSlices> {
     crate::thread_state::with(|state| Rc::clone(state.empty_slices.get_or_init(Rc::default)))
+}
+
+#[inline]
+fn find_inline_text_node(chain: &ModifierNodeChain) -> Option<(SingleNodeRef<'_>, u32)> {
+    let caps = chain.capabilities();
+    if caps.contains(NodeCapabilities::POINTER_INPUT)
+        || !caps.contains(NodeCapabilities::DRAW | NodeCapabilities::LAYOUT)
+    {
+        return None;
+    }
+    chain.sole_node_with_plain_layout(
+        TypeId::of::<TextModifierNode>(),
+        TypeId::of::<crate::modifier_nodes::PaddingElement>(),
+    )
 }
 
 // Whether `chain` can serve its slices inline without keeping a cached
@@ -399,9 +428,7 @@ pub(crate) fn can_synthesize_slices_inline(chain: &ModifierNodeChain) -> bool {
     if let Some(packed) = packed_of_chain(chain) {
         return packed.try_single_background().is_some();
     }
-    chain
-        .single_node_of_type(TypeId::of::<TextModifierNode>())
-        .is_some()
+    find_inline_text_node(chain).is_some()
 }
 
 // Synthesizes a standalone `ModifierNodeSlices` for a single-background packed
@@ -474,8 +501,8 @@ fn try_inline_non_empty_slices<'a>(
             parts,
         }));
     }
-    let node = chain.single_node_of_type(TypeId::of::<TextModifierNode>())?;
-    Some(NodeSlicesGuard::single_text(node, parts))
+    let (node, ordinal) = find_inline_text_node(chain)?;
+    Some(NodeSlicesGuard::single_text(node, ordinal, parts))
 }
 
 // Refreshes a node's cached slices when `freshness` is stale.
@@ -555,17 +582,11 @@ fn refresh_non_empty_node_slices<'a>(
                 parts,
             });
         }
-    } else if modifier_chain
-        .chain()
-        .single_node_of_type(TypeId::of::<TextModifierNode>())
-        .is_some()
-    {
+    } else if find_inline_text_node(modifier_chain.chain()).is_some() {
         modifier_chain.clear_cached_modifier_slices();
-        let node = modifier_chain
-            .chain()
-            .single_node_of_type(TypeId::of::<TextModifierNode>())
-            .expect("single text node just matched");
-        return NodeSlicesGuard::single_text(node, parts);
+        let (node, ordinal) =
+            find_inline_text_node(modifier_chain.chain()).expect("inline text node just matched");
+        return NodeSlicesGuard::single_text(node, ordinal, parts);
     }
     NodeSlicesGuard::shared(update_shared_node_slices(
         modifier_chain,

@@ -624,30 +624,19 @@ impl ModifierNodeChain {
         self.entries.is_empty()
     }
 
-    /// Returns a borrowed reference to the sole modifier node when the chain
-    /// holds a single `OneNode` entry whose node type matches `node_type`,
+    /// Returns a borrowed reference to the sole modifier node of `node_type`
+    /// together with its preceding layout-coordinator ordinal when every other
+    /// entry in the chain is a plain non-draw, non-pointer element and no
+    /// entry before the node has element type `disallowed_plain_before`,
     /// without borrowing the node itself.
     #[inline]
-    pub fn single_node_of_type(&self, node_type: TypeId) -> Option<SingleNodeRef<'_>> {
-        match &self.entries {
-            ChainEntries::OneNode {
-                element: EntryElement::InNode(held),
-                node,
-                ..
-            } if held.node_type() == node_type => Some(SingleNodeRef(node)),
-            ChainEntries::OneNode {
-                element: EntryElement::Kept(element),
-                node,
-                ..
-            } if matches!(
-                element.maker(),
-                ElementMaker::Node(maker) if maker.node_type() == node_type
-            ) =>
-            {
-                Some(SingleNodeRef(node))
-            }
-            _ => None,
-        }
+    pub fn sole_node_with_plain_layout(
+        &self,
+        node_type: TypeId,
+        disallowed_plain_before: TypeId,
+    ) -> Option<(SingleNodeRef<'_>, u32)> {
+        self.entries
+            .sole_node_with_plain_layout(node_type, disallowed_plain_before)
     }
 
     /// Visits the sole modifier node when the chain consists of a single

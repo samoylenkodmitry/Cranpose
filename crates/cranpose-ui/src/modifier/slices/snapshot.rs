@@ -252,17 +252,28 @@ pub(super) fn try_collect_single_text_slice(
     {
         return false;
     }
-    chain
-        .with_single_node(|node| {
-            let Some(text_node) = node.as_any().downcast_ref::<TextModifierNode>() else {
-                return false;
-            };
-            if let Some(handle) = text_node.layout_handle() {
+    let Some((node, ordinal)) = chain.sole_node_with_plain_layout(
+        TypeId::of::<TextModifierNode>(),
+        TypeId::of::<PaddingElement>(),
+    ) else {
+        return false;
+    };
+    node.with_node(|node| {
+        let Some(text_node) = node.as_any().downcast_ref::<TextModifierNode>() else {
+            return false;
+        };
+        if let Some(handle) = text_node.layout_handle() {
+            if ordinal == 0 {
                 slices.primary.set_single_text_placed0(handle, parts);
+            } else {
+                slices.primary.set_text(TextSlice::text(
+                    handle,
+                    CoordinatorRect::new(parts, ordinal as usize, EdgeInsets::default()),
+                ));
             }
-            true
-        })
-        .unwrap_or(false)
+        }
+        true
+    })
 }
 
 #[cold]

@@ -1,11 +1,11 @@
 // Compact inline storage for single-entry and pure plain-element modifier
 // chains inside `ModifierNodeChain` (40 B) alongside `Many` and `Delegated`.
 
-use std::{cell::RefCell, ops::Deref, rc::Rc, sync::OnceLock};
+use std::{any::TypeId, cell::RefCell, ops::Deref, rc::Rc, sync::OnceLock};
 
 use super::{
     ChainHeader, EntryElement, HeldElement, InvalidationKind, ModifierNode, ModifierNodeEntry,
-    NodeCapabilities, NodePath, PLAIN_WORDS_MAX, PlainFns, PlainLayoutFns,
+    NodeCapabilities, NodePath, PLAIN_WORDS_MAX, PlainFns, PlainLayoutFns, SingleNodeRef,
 };
 
 /// Number of `u32` words held inline by a packed plain modifier chain (32 B).
@@ -806,6 +806,23 @@ impl ChainEntries {
             Self::Delegated { inner, .. } => detach_vec(inner.entries),
         }
     }
+
+    #[inline]
+    pub(super) fn sole_node_with_plain_layout(
+        &self,
+        node_type: TypeId,
+        disallowed_plain_before: TypeId,
+    ) -> Option<(SingleNodeRef<'_>, u32)> {
+        match self {
+            Self::OneNode { element, node, .. } if element.matches_node_type(node_type) => {
+                Some((SingleNodeRef(node), 0))
+            }
+            Self::Many { items, .. } => {
+                sole_node_in_entries(items, node_type, disallowed_plain_before)
+            }
+            _ => None,
+        }
+    }
 }
 
 fn detach_vec(items: Vec<ModifierNodeEntry>) {
@@ -867,4 +884,45 @@ pub(super) fn update_from_packed(
             super::request_auto_invalidations(context, old_caps | new_caps);
         }
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn sole_node_in_entries(
+    items: &[ModifierNodeEntry],
+    node_type: TypeId,
+    disallowed_plain_before: TypeId,
+) -> Option<(SingleNodeRef<'_>, u32)> {
+    let mut found: Option<(SingleNodeRef<'_>, u32)> = None;
+    let mut layout_ordinal = 0u32;
+    for entry in items {
+        match entry {
+            ModifierNodeEntry::Plain { fns, .. } => {
+                let caps = fns.capabilities();
+                if caps.intersects(NodeCapabilities::DRAW | NodeCapabilities::POINTER_INPUT) {
+                    return None;
+                }
+                if found.is_none() && fns.element_type() == disallowed_plain_before {
+                    return None;
+                }
+                if caps.contains(NodeCapabilities::LAYOUT) {
+                    layout_ordinal += 1;
+                }
+            }
+            ModifierNodeEntry::Node {
+                element,
+                node,
+                capabilities,
+                ..
+            } => {
+                if found.is_some() || !element.matches_node_type(node_type) {
+                    return None;
+                }
+                found = Some((SingleNodeRef(node), layout_ordinal));
+                if capabilities.contains(NodeCapabilities::LAYOUT) {
+                    layout_ordinal += 1;
+                }
+            }
+        }
+    }
+    found
 }
