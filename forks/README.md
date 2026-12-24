@@ -86,7 +86,8 @@ background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
 `cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes`, `PipelineCache::has_unsaved_data` and `TextureView::format`, which a frame checks before it draws straight into a caller's view.
 `cranpose-naga` carries `SOURCE_KEY`, which names its code in the caches of
-translated shaders, the SPIR-V opcode message, the `hit-objects` feature, the GLSL without temporaries read once, one SPIR-V variable for a built-in that several entry points of a stage take (the Adreno 650 links no stage of a module with two), and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
+translated shaders, the public list of the words that the GLSL writer reserves
+(`back::glsl::RESERVED_KEYWORDS`), the SPIR-V opcode message, the `hit-objects` feature, the GLSL without temporaries read once, one SPIR-V variable for a built-in that several entry points of a stage take (the Adreno 650 links no stage of a module with two), and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
 
 | fork | upstream |
 | --- | --- |
@@ -517,6 +518,17 @@ after scrolling 161 to 181 MiB. Over the same scroll the present thread's
 median render took 2.88 and 2.98 ms a frame against 3.13 and 3.28 ms
 before (two legs each). Giving the memory back at every reset reached
 142 MiB but cost the present thread 0.2 to 0.3 ms a frame.
+
+### Vulkan command pools start with one command buffer
+
+`wgpu-hal` allocated 16 command buffers whenever a pool had none left. A
+driver may take memory for each before it records anything: the Mali-G31
+of a Mi TV Stick allocates 25,064 bytes on its heap. `wgpu-core` keeps an
+encoder with a pool of its own for each command encoder that is open or in
+flight, so a Cranpose app with one canvas held nine pools and 144 command
+buffers, 3.6 MB, of which a frame records two to four a pool. The fork
+allocates one at first and as many as the pool holds each time it runs out,
+up to 16 in one call.
 
 ### WebGPU pipelines compile in the background
 

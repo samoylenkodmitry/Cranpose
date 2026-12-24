@@ -347,10 +347,11 @@ fn compose_random_parts(seed: u64, passes: usize) {
     drop(composition);
     let mut order = Vec::new();
     parts.in_order(ROOT, &mut order);
+    order.reverse();
     assert_eq!(
         *parts.screen.0.dropped.borrow(),
         order,
-        "the states go in the order of the parts: seed {seed:#x}"
+        "the state of the last part goes first: seed {seed:#x}"
     );
 }
 

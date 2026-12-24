@@ -4,6 +4,9 @@
 //! `framework_shaders::SOURCES_KEY`: FNV-1a over the name and stripped text
 //! of each file, in name order, so it changes when a shader's code does and
 //! with nothing else.
+//!
+//! A release build of a page gives the renderer's own modules short names
+//! (`page_names`).
 
 #![allow(
     clippy::disallowed_methods,
@@ -11,6 +14,13 @@
 )]
 
 use std::{env, ffi::OsStr, fs, io, path::Path};
+
+#[cfg(feature = "web-gpu-shaders")]
+#[path = "build_support/page_names.rs"]
+mod page_names;
+#[cfg(feature = "web-gpu-shaders")]
+#[path = "src/shape_tables.rs"]
+mod shape_tables;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -116,15 +126,17 @@ fn main() -> io::Result<()> {
     })?;
     fs::write(out.join("framework_shaders_key.rs"), format!("{key:#018x}"))?;
     #[cfg(feature = "web-gpu-shaders")]
-    write_wasm_gl_templates(out)?;
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        write_wasm_gl_templates(out)?;
+        if env::var("PROFILE").as_deref() == Ok("release") {
+            page_names::shorten(out).map_err(io::Error::other)?;
+        }
+    }
     Ok(())
 }
 
 #[cfg(feature = "web-gpu-shaders")]
 fn write_wasm_gl_templates(out: &Path) -> io::Result<()> {
-    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
-        return Ok(());
-    }
     let shaders_dir = out.join("shaders");
     let prelude = fs::read_to_string(shaders_dir.join("runtime_shader_prelude.wgsl"))?;
     let glass_files = ["glass_geometry.wgsl", "liquid_glass.wgsl"];

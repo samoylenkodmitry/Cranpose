@@ -12,7 +12,7 @@ use cranpose_foundation::{
     SemanticsNode, Size,
     text::{OutputTransformation, TextFieldLineLimits, TextFieldState, TextRange},
 };
-use cranpose_ui_graphics::{Brush, Color, WindowCoordinates};
+use cranpose_ui_graphics::{Brush, Color, Point, Rect, WindowCoordinates};
 use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
@@ -30,19 +30,23 @@ const DEFAULT_SELECTION_COLOR: Color =
 
 const DEFAULT_LINE_HEIGHT: f32 = 20.0;
 
+// The sizes that a field takes.
+#[derive(Clone, Copy)]
+struct SizeLimits {
+    min: Size,
+    max_height: f32,
+}
+
 /// What Compose's `textFieldMinSize` lays out to find a field's smallest
 /// box: one line of ten 'H's.
 const MIN_SIZE_TEXT: &str = "HHHHHHHHHH";
 
-pub(crate) fn intersect_rect(
-    rect: cranpose_ui_graphics::Rect,
-    bounds: cranpose_ui_graphics::Rect,
-) -> Option<cranpose_ui_graphics::Rect> {
+pub(crate) fn intersect_rect(rect: Rect, bounds: Rect) -> Option<Rect> {
     let x0 = rect.x.max(bounds.x);
     let y0 = rect.y.max(bounds.y);
     let x1 = (rect.x + rect.width).min(bounds.x + bounds.width);
     let y1 = (rect.y + rect.height).min(bounds.y + bounds.height);
-    (x1 > x0 && y1 > y0).then_some(cranpose_ui_graphics::Rect {
+    (x1 > x0 && y1 > y0).then_some(Rect {
         x: x0,
         y: y0,
         width: x1 - x0,
@@ -237,8 +241,8 @@ pub struct TextFieldModifierNode {
     cached_selection: TextRange,
     node_state: NodeState,
     measured_size: Rc<Cell<Size>>,
-    /// [`Self::min_size`] and the density it was taken at.
-    min_size: Cell<Option<(f32, Size)>>,
+    /// [`Self::size_limits`] and the density they were taken at.
+    size_limits: Cell<Option<(f32, SizeLimits)>>,
     measured_line_height: Rc<Cell<f32>>,
     measured_wrap_width: Rc<Cell<Option<f32>>>,
     cached_handler: Rc<dyn Fn(PointerEvent)>,
@@ -301,7 +305,7 @@ impl TextFieldModifierNode {
                 width: 0.0,
                 height: 0.0,
             })),
-            min_size: Cell::new(None),
+            size_limits: Cell::new(None),
             measured_line_height: refs_line_height,
             measured_wrap_width: refs_wrap_width,
             cached_handler,
@@ -344,18 +348,14 @@ impl TextFieldModifierNode {
         self
     }
 
-    /// Returns the pan resolver for single-line fields, `None` for multi-line.
-    ///
-    /// Exposed to the modifier slices so the render scene builder can pan the
-    /// text glyphs by the same offset used for the cursor and selection.
-    pub fn text_pan_resolver(&self) -> Option<TextPanResolver> {
-        self.line_limits
-            .is_single_line()
-            .then(|| Rc::clone(&self.cached_pan_resolver))
+    /// Returns the resolver of how far the field moves its text, by which a renderer moves
+    /// the glyphs as the field moves its cursor and its selection.
+    pub fn text_pan_resolver(&self) -> TextPanResolver {
+        Rc::clone(&self.cached_pan_resolver)
     }
 
-    /// Returns the current horizontal scroll (pan) offset in px.
-    pub fn scroll_offset(&self) -> f32 {
+    /// Returns how far the text is scrolled in px: a single line to the left, several lines up.
+    pub fn scroll_offset(&self) -> Point {
         self.refs.pan.offset()
     }
 
@@ -457,25 +457,46 @@ impl TextFieldModifierNode {
         )
     }
 
-    /// The smallest box the field takes, as Compose's `textFieldMinSize`
-    /// gives it: one line of ten 'H's in its style, so an empty field is as
-    /// tall as a line and wide enough to type into.
-    fn min_size(&self, density: f32) -> Size {
-        if let Some((taken_at, size)) = self.min_size.get()
+    // The sizes the field takes. Compose's `textFieldMinSize` gives the
+    // smallest: a line of ten 'H's in its style, so an empty field is as tall as
+    // a line and wide enough to type into. The limits of its lines count each
+    // further line as Compose's `heightInLines` does, by what a second line adds.
+    fn size_limits(&self, density: f32) -> SizeLimits {
+        if let Some((taken_at, limits)) = self.size_limits.get()
             && taken_at == density
         {
-            return size;
+            return limits;
         }
-        let metrics = crate::text::measure_text(
-            &crate::text::AnnotatedString::from(MIN_SIZE_TEXT),
-            &self.style,
-        );
-        let size = Size {
-            width: ceil_to_px(metrics.width, density),
-            height: ceil_to_px(metrics.height, density),
+        let measure = |text: &str| {
+            crate::text::measure_text(&crate::text::AnnotatedString::from(text), &self.style)
         };
-        self.min_size.set(Some((density, size)));
-        size
+        let first = measure(MIN_SIZE_TEXT);
+        let (min_lines, max_lines) = (self.line_limits.min_lines(), self.line_limits.max_lines());
+        let limited = !self.line_limits.is_single_line() && max_lines != usize::MAX;
+        let further = if min_lines > 1 || limited {
+            measure("H\nH").height - measure("H").height
+        } else {
+            0.0
+        };
+        let height = |lines: usize| {
+            ceil_to_px(
+                first.height + further * lines.saturating_sub(1) as f32,
+                density,
+            )
+        };
+        let limits = SizeLimits {
+            min: Size {
+                width: ceil_to_px(first.width, density),
+                height: height(min_lines),
+            },
+            max_height: if limited {
+                height(max_lines)
+            } else {
+                f32::INFINITY
+            },
+        };
+        self.size_limits.set(Some((density, limits)));
+        limits
     }
 
     fn update_cached_state(&mut self) -> bool {
@@ -488,10 +509,9 @@ impl TextFieldModifierNode {
     }
 
     fn intrinsic_height(&self, width: f32, density: f32) -> f32 {
-        self.text_size(self.wrap_width(width), density)
-            .0
-            .height
-            .max(self.min_size(density).height)
+        let limits = self.size_limits(density);
+        let text = self.text_size(self.wrap_width(width), density).0;
+        text.height.max(limits.min.height).min(limits.max_height)
     }
 }
 
@@ -569,7 +589,8 @@ impl LayoutModifierNode for TextFieldModifierNode {
         let wrap_width = self.wrap_width(constraints.max_width);
         self.measured_wrap_width.set(wrap_width);
         let (text, laid) = self.text_size(wrap_width, density);
-        let min = self.min_size(density);
+        self.refs.pan.set_text_height(text.height);
+        let SizeLimits { min, max_height } = self.size_limits(density);
         // The minimum joins the constraints' own, as a floor they bound.
         let fit = |length: f32, min: f32, low: f32, high: f32| {
             length.max(min.max(low).min(high)).min(high)
@@ -582,7 +603,7 @@ impl LayoutModifierNode for TextFieldModifierNode {
                 constraints.max_width,
             ),
             height: fit(
-                text.height,
+                text.height.min(max_height),
                 min.height,
                 constraints.min_height,
                 constraints.max_height,
@@ -590,7 +611,7 @@ impl LayoutModifierNode for TextFieldModifierNode {
         };
         self.measured_size.set(size);
 
-        let _ = (self.cached_pan_resolver)(size.width);
+        let _ = (self.cached_pan_resolver)(size);
 
         cranpose_ui_layout::LayoutModifierMeasureResult::with_size(size)
             .with_alignment_lines(laid.alignment_lines())
@@ -618,7 +639,7 @@ impl LayoutModifierNode for TextFieldModifierNode {
 /// The field's content viewport: its measured text area, or the draw
 /// scope's size before the first measure. The draw scope is the field's
 /// content rect, already inside the padding declared before the field.
-fn content_viewport(measured: Size, size: Size) -> (f32, f32) {
+fn content_viewport(measured: Size, size: Size) -> Size {
     let width = if measured.width > 0.0 {
         measured.width
     } else {
@@ -629,7 +650,7 @@ fn content_viewport(measured: Size, size: Size) -> (f32, f32) {
     } else {
         size.height
     };
-    (width, height)
+    Size { width, height }
 }
 
 impl DrawModifierNode for TextFieldModifierNode {
@@ -662,7 +683,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                         local_to_window: window.get().local_to_window,
                         padding_left: 0.0,
                         padding_top: 0.0,
-                        scroll_offset: 0.0,
+                        scroll_offset: Point::ZERO,
                         line_height: cached_line_height.get(),
                         glyph_box: crate::text::glyph_line_box(&style, cached_line_height.get()),
                         wrap_width: measured_wrap_width.get(),
@@ -678,8 +699,8 @@ impl DrawModifierNode for TextFieldModifierNode {
             let selection = state.selection();
             let line_height = cached_line_height.get();
 
-            let (viewport_width, viewport_height) = content_viewport(measured_size.get(), size);
-            let pan = pan_resolver(viewport_width);
+            let viewport = content_viewport(measured_size.get(), size);
+            let pan = pan_resolver(viewport).unwrap_or(Point::ZERO);
 
             if let Some(controller) = &handle_controller {
                 controller.publish(TextFieldHandleMetrics {
@@ -694,12 +715,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                     wrap_width: measured_wrap_width.get(),
                 });
             }
-            let clip_bounds = cranpose_ui_graphics::Rect {
-                x: 0.0,
-                y: 0.0,
-                width: viewport_width,
-                height: viewport_height,
-            };
+            let clip_bounds = Rect::from_size(viewport);
 
             if let Some(comp_range) = state.composition() {
                 let (comp_start, comp_end) = presentation.range_to_shown(comp_range);
@@ -711,9 +727,9 @@ impl DrawModifierNode for TextFieldModifierNode {
                     let lines =
                         FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
                     for line_rect in lines.range_rects(comp_start..comp_end) {
-                        let underline_rect = cranpose_ui_graphics::Rect {
-                            x: line_rect.x - pan,
-                            y: line_rect.y + line_rect.height - underline_height,
+                        let underline_rect = Rect {
+                            x: line_rect.x - pan.x,
+                            y: line_rect.y - pan.y + line_rect.height - underline_height,
                             width: line_rect.width,
                             height: underline_height,
                         };
@@ -732,8 +748,9 @@ impl DrawModifierNode for TextFieldModifierNode {
                 let pos = presentation.to_shown(selection.start);
                 let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
                 let caret = lines.caret(pos, crate::text_selection::LineAffinity::Upstream);
-                let cursor_rect = cranpose_ui_graphics::Rect {
-                    x: caret.x - pan,
+                let cursor_rect = Rect {
+                    x: caret.x - pan.x,
+                    y: caret.y - pan.y,
                     width: CURSOR_WIDTH,
                     ..caret
                 };
@@ -776,20 +793,16 @@ impl DrawModifierNode for TextFieldModifierNode {
             }
             let presentation = presentation_cache.get(state);
             let (selection_start, selection_end) = presentation.range_to_shown(selection);
-            let (viewport_width, viewport_height) = content_viewport(measured_size.get(), size);
-            let pan = pan_resolver(viewport_width);
-            let clip_bounds = cranpose_ui_graphics::Rect {
-                x: 0.0,
-                y: 0.0,
-                width: viewport_width,
-                height: viewport_height,
-            };
+            let viewport = content_viewport(measured_size.get(), size);
+            let pan = pan_resolver(viewport).unwrap_or(Point::ZERO);
+            let clip_bounds = Rect::from_size(viewport);
 
             let mut primitives = Vec::new();
             let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
             for sel_rect in lines.range_rects(selection_start..selection_end) {
-                let sel_rect = cranpose_ui_graphics::Rect {
-                    x: sel_rect.x - pan,
+                let sel_rect = Rect {
+                    x: sel_rect.x - pan.x,
+                    y: sel_rect.y - pan.y,
                     ..sel_rect
                 };
                 if let Some(clipped) = intersect_rect(sel_rect, clip_bounds) {
@@ -1117,12 +1130,15 @@ impl ModifierNodeElement for TextFieldElement {
     fn update(&self, node: &mut Self::Node) {
         node.state = self.state;
         if node.style != self.style {
-            node.min_size.set(None);
+            node.size_limits.set(None);
             node.style = self.style.clone();
         }
         node.cursor_brush = Brush::solid(self.cursor_color);
         node.selection_brush = Brush::solid(self.selection_color);
-        node.line_limits = self.line_limits;
+        if node.line_limits != self.line_limits {
+            node.size_limits.set(None);
+            node.line_limits = self.line_limits;
+        }
         node.handle_controller.clone_from(&self.handle_controller);
         node.modal_depth = self.modal_depth;
         let previous_focus_options = node.refs.focus_options.replace(TextFieldFocusOptions {
