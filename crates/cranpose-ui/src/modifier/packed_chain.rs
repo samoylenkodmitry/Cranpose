@@ -30,10 +30,15 @@ pub(crate) static PACKED_CHAIN_CODEC: PackedChainCodec = PackedChainCodec {
 };
 
 #[inline]
+pub(crate) fn packed_words_of_chain(
+    chain: &ModifierNodeChain,
+) -> Option<&[u32; PACKED_CHAIN_WORDS]> {
+    chain.packed_words(&PACKED_CHAIN_CODEC)
+}
+
+#[inline]
 pub(crate) fn packed_of_chain(chain: &ModifierNodeChain) -> Option<Packed> {
-    chain
-        .packed_words(&PACKED_CHAIN_CODEC)
-        .map(|words| Packed::from_chain_words(*words))
+    packed_words_of_chain(chain).map(|words| Packed::from_chain_words(*words))
 }
 
 fn packed_len(words: &[u32; PACKED_CHAIN_WORDS]) -> usize {
@@ -49,7 +54,7 @@ fn packed_entry_capabilities(words: &[u32; PACKED_CHAIN_WORDS], index: usize) ->
 }
 
 fn packed_aggregate_from(words: &[u32; PACKED_CHAIN_WORDS], index: usize) -> NodeCapabilities {
-    Packed::aggregate_from_meta(words[7], index)
+    Packed::aggregate_from_meta(words[7] & 0x00FF_FFFF, index)
 }
 
 fn packed_plain_entry(

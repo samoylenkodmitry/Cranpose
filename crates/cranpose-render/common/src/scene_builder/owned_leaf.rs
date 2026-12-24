@@ -95,6 +95,7 @@ pub(super) fn can_own_in_parent(
 
 // Whether an owned leaf of `data` fits compact item-index limits at
 // `item_start` in its parent's item span.
+#[inline]
 fn fits_owned_slot(data: &SnapshotNodeData<'_>, item_start: usize) -> bool {
     let max_items =
         data.modifier_slices.draw_count() + usize::from(data.modifier_slices.has_text());

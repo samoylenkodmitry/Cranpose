@@ -50,20 +50,43 @@ pub fn collect_modifier_slices(chain: &ModifierNodeChain) -> ModifierNodeSlices 
     slices
 }
 
+pub(super) fn background_draw_from_packed(
+    words: &[u32; cranpose_foundation::PACKED_CHAIN_WORDS],
+    meta: u32,
+    parts: Option<&Rc<LayoutParts>>,
+) -> crate::BackgroundDraw {
+    let ordinal = crate::modifier::packed::decode_bg_ordinal(meta);
+    let radius = crate::modifier::packed::decode_bg_radius(words, meta);
+    if !crate::modifier::packed::bg_is_full(meta) {
+        return crate::BackgroundDraw::from_srgb_placed(
+            crate::modifier::packed::decode_bg_srgb(words, meta),
+            radius.unwrap_or(f32::NAN),
+            parts,
+            ordinal,
+        );
+    }
+    crate::BackgroundDraw::new(
+        crate::modifier::packed::decode_bg_color(words, meta),
+        radius.map(RoundedCornerShape::uniform),
+        CoordinatorRect::new(parts, ordinal, EdgeInsets::default()),
+    )
+}
+
 fn collect_packed_modifier_slices(
-    packed: crate::modifier::packed::Packed,
+    words: &[u32; cranpose_foundation::PACKED_CHAIN_WORDS],
     slices: &mut ModifierNodeSlices,
     parts: Option<&Rc<LayoutParts>>,
     density: f32,
     has_layout: bool,
 ) {
-    if let Some((srgb, radius, ordinal)) = packed.try_single_background() {
-        let draw = crate::BackgroundDraw::from_srgb_placed(srgb, radius, parts, ordinal as usize);
+    if let Some(meta) = crate::modifier::packed::try_single_background_meta(words) {
+        let draw = background_draw_from_packed(words, meta, parts);
         slices
             .primary
             .set_single_draw(DrawCommand::Background(draw));
         return;
     }
+    let packed = crate::modifier::packed::Packed::from_chain_words(*words);
     let mut backgrounds = Backgrounds::default();
     let mut layers = LayerTrack::default();
     let mut padding = EdgeInsets::default();
@@ -130,7 +153,7 @@ pub(super) fn chain_has_slice_work(chain: &ModifierNodeChain) -> bool {
     caps.intersects(
         NodeCapabilities::POINTER_INPUT | NodeCapabilities::DRAW | NodeCapabilities::LAYOUT,
     ) && (caps.intersects(NodeCapabilities::DRAW)
-        || crate::modifier::packed_chain::packed_of_chain(chain).is_none())
+        || crate::modifier::packed_chain::packed_words_of_chain(chain).is_none())
 }
 
 pub(super) fn collect_modifier_slices_into(
@@ -150,9 +173,9 @@ pub(super) fn collect_modifier_slices_into(
         return;
     }
 
-    if let Some(packed) = crate::modifier::packed_chain::packed_of_chain(chain) {
+    if let Some(words) = crate::modifier::packed_chain::packed_words_of_chain(chain) {
         if has_draw {
-            collect_packed_modifier_slices(packed, slices, parts, density, has_layout);
+            collect_packed_modifier_slices(words, slices, parts, density, has_layout);
         }
         return;
     }

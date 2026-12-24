@@ -2,16 +2,25 @@
 
 use std::{any::TypeId, marker::PhantomData, ops::Deref, rc::Rc};
 
-use cranpose_foundation::{ModifierNodeChain, NodeCapabilities, SingleNodeRef};
+use cranpose_foundation::{ModifierNodeChain, NodeCapabilities, PACKED_CHAIN_WORDS, SingleNodeRef};
 use cranpose_ui_graphics::{CornerRadii, Rect, RoundedCornerShape, Size};
 
 use super::{
     DrawnText, ModifierNodeSlices,
-    snapshot::{chain_has_slice_work, collect_modifier_slices_into, try_collect_single_text_slice},
+    snapshot::{
+        background_draw_from_packed, chain_has_slice_work, collect_modifier_slices_into,
+        try_collect_single_text_slice,
+    },
 };
 use crate::{
     draw::DrawCommand,
-    modifier::{Color, ModifierChainHandle, packed_chain::packed_of_chain},
+    modifier::{
+        Color, ModifierChainHandle,
+        packed::{
+            decode_bg_color, decode_bg_ordinal, decode_bg_radius, try_single_background_meta,
+        },
+        packed_chain::packed_words_of_chain,
+    },
     text_modifier_node::TextModifierNode,
     widgets::nodes::LayoutParts,
 };
@@ -91,17 +100,17 @@ impl ModifierSlicesRef<'_> {
 /// chain without heap allocation or weak-reference churn.
 #[derive(Clone, Copy)]
 pub struct InlineBackground<'a> {
-    color: [u8; 4],
-    corner_radius: f32,
-    ordinal: u32,
+    words: &'a [u32; PACKED_CHAIN_WORDS],
+    meta: u32,
     parts: &'a LayoutParts,
 }
 
 impl InlineBackground<'_> {
     /// The color the background fills with.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn color(&self) -> Color {
-        Color::from_rgba_u8(self.color[0], self.color[1], self.color[2], self.color[3])
+        decode_bg_color(self.words, self.meta)
     }
 
     /// The rect the background fills in a node of `size`, with the radii of
@@ -111,11 +120,10 @@ impl InlineBackground<'_> {
     pub fn shape_in(&self, size: Size) -> (Rect, Option<CornerRadii>) {
         let rect = self
             .parts
-            .placed_coordinator_rect(self.ordinal as usize, size)
+            .placed_coordinator_rect(decode_bg_ordinal(self.meta), size)
             .unwrap_or_else(|| Rect::from_size(size));
-        let radii = (!self.corner_radius.is_nan()).then(|| {
-            RoundedCornerShape::uniform(self.corner_radius).resolve(rect.width, rect.height)
-        });
+        let radii = decode_bg_radius(self.words, self.meta)
+            .map(|radius| RoundedCornerShape::uniform(radius).resolve(rect.width, rect.height));
         (rect, radii)
     }
 }
@@ -130,9 +138,8 @@ pub struct NodeSlices<'a>(NodeSlicesRepr<'a>);
 enum NodeSlicesRepr<'a> {
     Empty,
     SingleBackground {
-        color: [u8; 4],
-        corner_radius: f32,
-        ordinal: u32,
+        words: &'a [u32; PACKED_CHAIN_WORDS],
+        meta: u32,
         parts: &'a LayoutParts,
     },
     SingleText {
@@ -171,17 +178,9 @@ impl<'a> NodeSlices<'a> {
     #[inline]
     pub fn single_background(&self) -> Option<InlineBackground<'a>> {
         match self.0 {
-            NodeSlicesRepr::SingleBackground {
-                color,
-                corner_radius,
-                ordinal,
-                parts,
-            } => Some(InlineBackground {
-                color,
-                corner_radius,
-                ordinal,
-                parts,
-            }),
+            NodeSlicesRepr::SingleBackground { words, meta, parts } => {
+                Some(InlineBackground { words, meta, parts })
+            }
             _ => None,
         }
     }
@@ -314,9 +313,8 @@ fn drawn_text_from_single_node(
 enum GuardRepr<'a> {
     Empty,
     SingleBackground {
-        color: [u8; 4],
-        corner_radius: f32,
-        ordinal: u32,
+        words: &'a [u32; PACKED_CHAIN_WORDS],
+        meta: u32,
         parts: &'a LayoutParts,
     },
     SingleText {
@@ -347,9 +345,8 @@ impl<'a> NodeSlicesGuard<'a> {
     #[inline]
     const fn single_background(background: InlineBackground<'a>) -> Self {
         Self(GuardRepr::SingleBackground {
-            color: background.color,
-            corner_radius: background.corner_radius,
-            ordinal: background.ordinal,
+            words: background.words,
+            meta: background.meta,
             parts: background.parts,
         })
     }
@@ -374,17 +371,13 @@ impl<'a> NodeSlicesGuard<'a> {
     pub fn as_slices(&self) -> NodeSlices<'_> {
         match &self.0 {
             GuardRepr::Empty => NodeSlices(NodeSlicesRepr::Empty),
-            GuardRepr::SingleBackground {
-                color,
-                corner_radius,
-                ordinal,
-                parts,
-            } => NodeSlices(NodeSlicesRepr::SingleBackground {
-                color: *color,
-                corner_radius: *corner_radius,
-                ordinal: *ordinal,
-                parts,
-            }),
+            GuardRepr::SingleBackground { words, meta, parts } => {
+                NodeSlices(NodeSlicesRepr::SingleBackground {
+                    words,
+                    meta: *meta,
+                    parts,
+                })
+            }
             GuardRepr::SingleText {
                 node,
                 ordinal,
@@ -425,8 +418,8 @@ pub(crate) fn can_synthesize_slices_inline(chain: &ModifierNodeChain) -> bool {
     if !chain_has_slice_work(chain) {
         return true;
     }
-    if let Some(packed) = packed_of_chain(chain) {
-        return packed.try_single_background().is_some();
+    if let Some(words) = packed_words_of_chain(chain) {
+        return try_single_background_meta(words).is_some();
     }
     find_inline_text_node(chain).is_some()
 }
@@ -438,10 +431,9 @@ fn try_collect_non_empty_inline_slices(
     chain: &ModifierNodeChain,
     parts: &Rc<LayoutParts>,
 ) -> Option<ModifierNodeSlices> {
-    if let Some(packed) = packed_of_chain(chain) {
-        let (srgb, radius, ordinal) = packed.try_single_background()?;
-        let draw =
-            crate::BackgroundDraw::from_srgb_placed(srgb, radius, Some(parts), ordinal as usize);
+    if let Some(words) = packed_words_of_chain(chain) {
+        let meta = try_single_background_meta(words)?;
+        let draw = background_draw_from_packed(words, meta, Some(parts));
         let mut slices = ModifierNodeSlices::default();
         slices
             .primary
@@ -492,12 +484,11 @@ fn try_inline_non_empty_slices<'a>(
     chain: &'a ModifierNodeChain,
     parts: &'a LayoutParts,
 ) -> Option<NodeSlicesGuard<'a>> {
-    if let Some(packed) = packed_of_chain(chain) {
-        let (color, corner_radius, ordinal) = packed.try_single_background()?;
+    if let Some(words) = packed_words_of_chain(chain) {
+        let meta = try_single_background_meta(words)?;
         return Some(NodeSlicesGuard::single_background(InlineBackground {
-            color,
-            corner_radius,
-            ordinal,
+            words,
+            meta,
             parts,
         }));
     }
@@ -553,46 +544,45 @@ pub(crate) fn refresh_node_slices<'a>(
     density: DensitySource,
     freshness: SlicesFreshness,
 ) -> NodeSlicesGuard<'a> {
-    if !chain_has_slice_work(modifier_chain.chain()) {
-        if freshness.is_stale() {
-            modifier_chain.clear_cached_modifier_slices();
-        }
-        return NodeSlicesGuard::EMPTY;
+    if !freshness.is_stale() {
+        read_fresh_node_slices(modifier_chain, parts, density)
+    } else {
+        refresh_stale_node_slices(modifier_chain, parts, density)
     }
-    refresh_non_empty_node_slices(modifier_chain, parts, density, freshness)
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn refresh_non_empty_node_slices<'a>(
+fn refresh_stale_node_slices<'a>(
     modifier_chain: &'a mut ModifierChainHandle,
     parts: &'a Rc<LayoutParts>,
     density: DensitySource,
-    freshness: SlicesFreshness,
 ) -> NodeSlicesGuard<'a> {
-    if !freshness.is_stale() {
-        return read_non_empty_node_slices(modifier_chain, parts, density, SlicesFreshness::Fresh);
-    }
-    if let Some(packed) = packed_of_chain(modifier_chain.chain()) {
-        if let Some((color, corner_radius, ordinal)) = packed.try_single_background() {
-            modifier_chain.clear_cached_modifier_slices();
-            return NodeSlicesGuard::single_background(InlineBackground {
-                color,
-                corner_radius,
-                ordinal,
-                parts,
-            });
+    if !chain_has_slice_work(modifier_chain.chain()) {
+        modifier_chain.clear_cached_modifier_slices();
+        NodeSlicesGuard::EMPTY
+    } else if let Some(meta) =
+        packed_words_of_chain(modifier_chain.chain()).and_then(try_single_background_meta)
+    {
+        modifier_chain.clear_cached_modifier_slices();
+        match packed_words_of_chain(modifier_chain.chain()) {
+            Some(words) => {
+                NodeSlicesGuard::single_background(InlineBackground { words, meta, parts })
+            }
+            None => NodeSlicesGuard::EMPTY,
         }
     } else if find_inline_text_node(modifier_chain.chain()).is_some() {
         modifier_chain.clear_cached_modifier_slices();
-        let (node, ordinal) =
-            find_inline_text_node(modifier_chain.chain()).expect("inline text node just matched");
-        return NodeSlicesGuard::single_text(node, ordinal, parts);
+        match find_inline_text_node(modifier_chain.chain()) {
+            Some((node, ordinal)) => NodeSlicesGuard::single_text(node, ordinal, parts),
+            None => NodeSlicesGuard::EMPTY,
+        }
+    } else {
+        NodeSlicesGuard::shared(update_shared_node_slices(
+            modifier_chain,
+            parts,
+            density.resolve(),
+        ))
     }
-    NodeSlicesGuard::shared(update_shared_node_slices(
-        modifier_chain,
-        parts,
-        density.resolve(),
-    ))
 }
 
 // Reads a node's slices for scene lowering without mutating the cache.
@@ -604,29 +594,51 @@ pub(crate) fn read_node_slices<'a>(
     density: DensitySource,
     freshness: SlicesFreshness,
 ) -> NodeSlicesGuard<'a> {
-    if !chain_has_slice_work(modifier_chain.chain()) {
+    if !freshness.is_stale() {
+        return read_fresh_node_slices(modifier_chain, parts, density);
+    }
+    let chain = modifier_chain.chain();
+    if !chain_has_slice_work(chain) {
         return NodeSlicesGuard::EMPTY;
     }
-    read_non_empty_node_slices(modifier_chain, parts, density, freshness)
+    if let Some(inline) = try_inline_non_empty_slices(chain, parts) {
+        return inline;
+    }
+    read_slices_aside(chain, parts, density)
 }
 
+// Fast path for fresh chains: every non-inlineable chain with slice work
+// already has `RARE_HAS_SLICES_BIT` cached, so an uncached fresh chain without
+// `DRAW` has empty slices.
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn read_non_empty_node_slices<'a>(
+fn read_fresh_node_slices<'a>(
     modifier_chain: &'a ModifierChainHandle,
     parts: &'a Rc<LayoutParts>,
     density: DensitySource,
-    freshness: SlicesFreshness,
 ) -> NodeSlicesGuard<'a> {
-    if !freshness.is_stale()
-        && let Some(shared) = modifier_chain.cached_modifier_slices()
-    {
+    if let Some(shared) = modifier_chain.cached_modifier_slices() {
         return NodeSlicesGuard::shared(shared);
     }
-    if let Some(inline) = try_inline_non_empty_slices(modifier_chain.chain(), parts) {
+    let chain = modifier_chain.chain();
+    if !chain.capabilities().intersects(NodeCapabilities::DRAW) {
+        return NodeSlicesGuard::EMPTY;
+    }
+    if let Some(inline) = try_inline_non_empty_slices(chain, parts) {
         return inline;
     }
+    read_slices_aside(chain, parts, density)
+}
+
+#[cold]
+#[inline(never)]
+fn read_slices_aside(
+    chain: &ModifierNodeChain,
+    parts: &Rc<LayoutParts>,
+    density: DensitySource,
+) -> NodeSlicesGuard<'static> {
     NodeSlicesGuard::shared(collect_slices_aside(&SlicesSource {
-        chain: modifier_chain.chain(),
+        chain,
         parts,
         density: density.resolve(),
     }))

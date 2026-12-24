@@ -37,6 +37,7 @@ impl RareChainState {
 pub(crate) struct RareChainStates {
     entries: Vec<Option<RareChainState>>,
     free: Vec<u32>,
+    spare_slice: Option<Rc<ModifierNodeSlices>>,
 }
 
 impl RareChainStates {
@@ -44,6 +45,7 @@ impl RareChainStates {
         Self {
             entries: Vec::new(),
             free: Vec::new(),
+            spare_slice: None,
         }
     }
 
@@ -91,6 +93,42 @@ impl RareChainStates {
 
 #[cold]
 #[inline(never)]
+pub(super) fn drop_rare_slot(id: NonZeroU32) {
+    let mut removed = None;
+    let _: Option<()> = crate::thread_state::try_with(|state| {
+        if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
+            removed = rare_states.free(id);
+        }
+    });
+    if let Some(mut rare) = removed {
+        recycle_cached_slices(rare.modifier_slices.take());
+        drop(rare);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn recycle_cached_slices(slices: Option<Rc<ModifierNodeSlices>>) {
+    let Some(mut rc) = slices else {
+        return;
+    };
+    let Some(target) = Rc::get_mut(&mut rc) else {
+        return;
+    };
+    *target = ModifierNodeSlices::default();
+    let mut leftover = Some(rc);
+    let _: Option<()> = crate::thread_state::try_with(|state| {
+        if let Ok(mut states) = state.rare_chain_states.try_borrow_mut()
+            && states.spare_slice.is_none()
+        {
+            states.spare_slice = leftover.take();
+        }
+    });
+    drop(leftover);
+}
+
+#[cold]
+#[inline(never)]
 fn clear_cached_slices_slow(slot: &mut Option<NonZeroU32>, raw: NonZeroU32) {
     let (removed, freed) = crate::thread_state::with(|state| {
         state
@@ -103,7 +141,8 @@ fn clear_cached_slices_slow(slot: &mut Option<NonZeroU32>, raw: NonZeroU32) {
     } else {
         *slot = NonZeroU32::new(raw.get() & !RARE_HAS_SLICES_BIT);
     }
-    drop((removed, freed));
+    recycle_cached_slices(removed);
+    drop(freed);
 }
 
 #[inline]
@@ -130,19 +169,13 @@ pub(super) fn cached_slices(slot: Option<NonZeroU32>) -> Option<Rc<ModifierNodeS
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn take_cached_slices_slow(raw: NonZeroU32) -> Option<Rc<ModifierNodeSlices>> {
-    crate::thread_state::with(|state| {
-        state
-            .rare_chain_states
-            .borrow_mut()
-            .entry_mut(raw)
-            .and_then(|rare| rare.modifier_slices.take())
-    })
-}
-
-#[inline]
 pub(super) fn take_cached_slices(slot: Option<NonZeroU32>) -> Option<Rc<ModifierNodeSlices>> {
-    take_cached_slices_slow(slot.filter(|id| (id.get() & RARE_HAS_SLICES_BIT) != 0)?)
+    let raw = slot.filter(|id| (id.get() & RARE_HAS_SLICES_BIT) != 0);
+    crate::thread_state::with(|state| {
+        let mut states = state.rare_chain_states.borrow_mut();
+        raw.and_then(|raw| states.entry_mut(raw)?.modifier_slices.take())
+            .or_else(|| states.spare_slice.take())
+    })
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]

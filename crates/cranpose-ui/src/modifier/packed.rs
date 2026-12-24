@@ -8,6 +8,10 @@ use cranpose_ui_layout::IntrinsicSize;
 
 use super::{Color, EdgeInsets, RoundedCornerShape, elements::ModifierElements};
 mod slice_fast;
+pub(crate) use slice_fast::{
+    bg_is_full, decode_bg_color, decode_bg_ordinal, decode_bg_radius, decode_bg_srgb,
+    try_single_background_meta,
+};
 
 use crate::modifier_nodes::{
     AlignmentElement, BackgroundElement, ClipToBoundsElement, CornerShapeElement, FillElement,
@@ -650,7 +654,9 @@ impl Packed {
     }
 
     #[inline]
-    pub(crate) const fn to_chain_words(self) -> [u32; 8] {
+    pub(crate) fn to_chain_words(self) -> [u32; 8] {
+        let ops_bits = u32::from_le_bytes([self.ops[0], self.ops[1], self.ops[2], 0]);
+        let bg_tag = slice_fast::single_bg_tag_for_packed(&self.words, ops_bits);
         [
             self.words[0],
             self.words[1],
@@ -659,7 +665,7 @@ impl Packed {
             self.words[4],
             self.words[5],
             self.words[6],
-            u32::from_le_bytes([self.ops[0], self.ops[1], self.ops[2], 0]),
+            ops_bits | (u32::from(bg_tag) << 24),
         ]
     }
 
@@ -969,11 +975,6 @@ impl Packed {
             index += 1;
         }
         None
-    }
-
-    #[inline]
-    pub(crate) fn try_single_background(&self) -> Option<([u8; 4], f32, u32)> {
-        slice_fast::try_single_background(self)
     }
 
     #[inline(never)]

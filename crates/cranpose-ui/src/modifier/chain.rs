@@ -75,15 +75,10 @@ const _: () = assert!(
 );
 
 impl Drop for ModifierChainHandle {
+    #[inline]
     fn drop(&mut self) {
         if let Some(id) = self.rare.take() {
-            let mut removed = None;
-            let _: Option<()> = crate::thread_state::try_with(|state| {
-                if let Ok(mut rare_states) = state.rare_chain_states.try_borrow_mut() {
-                    removed = rare_states.free(id);
-                }
-            });
-            drop(removed);
+            super::rare_chain_state::drop_rare_slot(id);
         }
     }
 }
