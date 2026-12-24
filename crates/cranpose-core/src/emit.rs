@@ -23,7 +23,10 @@ fn once_closure_reentered() -> ! {
 
 #[inline]
 fn take_once<T>(slot: &mut Option<T>) -> T {
-    slot.take().unwrap_or_else(once_closure_reentered)
+    match slot.take() {
+        Some(value) => value,
+        None => once_closure_reentered(),
+    }
 }
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per concern")]
