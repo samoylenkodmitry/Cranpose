@@ -278,7 +278,9 @@ impl SceneStore {
 
     // Changes the properties of `id` with `edit`, starting from defaults
     // when it has none, for the scene builder, which notes the change
-    // itself. Properties left at their defaults go.
+    // itself. Properties left at their defaults go. Out of line: most
+    // records have no properties, and none of their writes calls this.
+    #[inline(never)]
     pub(crate) fn edit_props(&mut self, id: RecordId, edit: impl FnOnce(&mut LayerProps)) {
         let index = id.index();
         let entry = self.props_id(index);

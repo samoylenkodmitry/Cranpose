@@ -641,6 +641,9 @@ async function liquidPlaceholdersWhileCompiling() {
     })()`);
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
         await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+        // A hand rests on a tab before it presses it. A press that comes while the
+        // hover still owes a frame hides a second frame of the opened tab.
+        if (type === "mouseMoved") await pause(100);
     }
     await pause(150);
     const stubPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;

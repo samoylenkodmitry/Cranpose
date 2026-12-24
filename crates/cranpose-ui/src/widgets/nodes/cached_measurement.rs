@@ -817,29 +817,27 @@ impl CachedMeasurement {
     }
 
     // Updates the stored constraints of a valid measurement to `next` while
-    // keeping its `ConstraintsHold` equivalent. Returns `true` when the entry
-    // was valid and matched `expected` (when `Some`).
+    // keeping its `ConstraintsHold` equivalent. Returns how `next` met the old
+    // ones when the entry was valid and matched `expected` (when `Some`).
     pub(super) fn rekey_valid(
         &mut self,
         next: Constraints,
         expected: Option<MeasuredNode>,
         size: Size,
-    ) -> bool {
+    ) -> Option<KeyMatch> {
         let inner = self.inner_mut();
-        let Some(measured) = inner.valid_measured(size) else {
-            return false;
-        };
+        let measured = inner.valid_measured(size)?;
         if expected.is_some_and(|expected| expected != measured) {
-            return false;
+            return None;
         }
         if inner.last_constraints() == next {
-            return true;
+            return Some(KeyMatch::Same);
         }
         match inner.match_query(next, size) {
             Some((_, KeyMatch::Held)) if inner.set_key(next) => {}
             _ => Self::repack_key(inner, next, measured, size),
         }
-        true
+        Some(KeyMatch::Held)
     }
 
     // Moves the key of a valid measurement to `next` and encodes its hold

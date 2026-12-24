@@ -1797,6 +1797,7 @@ name = "cranpose-testing"
 version = "0.32.0"
 dependencies = [
  "cranpose",
+ "cranpose-animation",
  "cranpose-app-shell",
  "cranpose-core",
  "cranpose-coroflow",
@@ -2273,6 +2274,7 @@ dependencies = [
  "log",
  "midly",
  "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "perf-compare-cranpose",
  "pollster",
  "portable-atomic",

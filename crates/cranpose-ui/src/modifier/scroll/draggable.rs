@@ -5,6 +5,7 @@ use cranpose_ui_layout::Axis;
 use super::{
     ScrollTarget,
     drag_gesture::{DragGesture, drag_gesture_input},
+    scroll_target::AnchoredDrag,
 };
 use crate::{
     anchored_draggable::AnchoredDraggableState,
@@ -62,9 +63,35 @@ impl Modifier {
         axis: Axis,
         state: AnchoredDraggableState<T>,
     ) -> Self {
-        let reverse = axis == Axis::Horizontal && composed_right_to_left();
-        self.then(draggable_impl(axis, state.identity(), state, reverse, None))
+        self.then(anchored_drag(axis, state, None))
     }
+
+    /// [`Modifier::anchored_draggable`] whose release calls `fling_behavior`
+    /// with the velocity of the drag, in logical pixels a second along the
+    /// anchors, in place of [`AnchoredDraggableState::settle`]. The gesture keeps
+    /// the closure of the first composition. Compose's `flingBehavior`.
+    pub fn anchored_draggable_with_fling_behavior<T: Copy + PartialEq + 'static>(
+        self,
+        axis: Axis,
+        state: AnchoredDraggableState<T>,
+        fling_behavior: impl Fn(f32) + 'static,
+    ) -> Self {
+        self.then(anchored_drag(axis, state, Some(Rc::new(fling_behavior))))
+    }
+}
+
+fn anchored_drag<T: Copy + PartialEq + 'static>(
+    axis: Axis,
+    state: AnchoredDraggableState<T>,
+    fling_behavior: Option<Rc<dyn Fn(f32)>>,
+) -> Modifier {
+    let reverse = axis == Axis::Horizontal && composed_right_to_left();
+    let identity = state.identity();
+    let drag = AnchoredDrag {
+        state,
+        fling_behavior,
+    };
+    draggable_impl(axis, identity, drag, reverse, None)
 }
 
 // Whether the composition building this modifier lays out right to left.
