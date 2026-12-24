@@ -261,7 +261,7 @@ struct SegmentGesture {
 impl SegmentGesture {
     fn modifier(self, size: Size) -> Modifier {
         Modifier::empty().size(size).pointer_input(
-            self.selected,
+            (self.selected, self.count, self.segment_width.to_bits()),
             move |scope: PointerInputScope| {
                 crate::motion::liquid_lens_gesture(scope, self.lens_gesture())
             },
