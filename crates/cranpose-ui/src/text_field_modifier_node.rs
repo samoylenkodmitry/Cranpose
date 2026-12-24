@@ -8,18 +8,19 @@ use cranpose_core::{MutableState, mutableStateOf};
 use cranpose_foundation::{
     Constraints, DelegatableNode, DrawModifierNode, FocusState, InvalidationKind,
     LayoutModifierNode, Measurable, ModifierNode, ModifierNodeContext, ModifierNodeElement,
-    NodeCapabilities, NodeState, PointerEvent, PointerEventKind, PointerInputNode,
-    SemanticsConfiguration, SemanticsNode, Size,
+    NodeCapabilities, NodeState, PointerEvent, PointerInputNode, SemanticsConfiguration,
+    SemanticsNode, Size,
     text::{OutputTransformation, TextFieldLineLimits, TextFieldState, TextRange},
 };
-use cranpose_ui_graphics::{Brush, Color, Point, WindowCoordinates};
+use cranpose_ui_graphics::{Brush, Color, WindowCoordinates};
 use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
-    finger_taps::FingerTaps,
+    text::TextStyle,
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
     text_field_lines::FieldLines,
-    text_field_pan::{CURSOR_WIDTH, TextPanResolver, text_pan},
+    text_field_pan::{CURSOR_WIDTH, FieldPan, TextPanResolver, text_pan},
+    text_field_pointer::{FieldGesture, FieldPointer, FieldTouch},
     text_field_presentation::{PresentationCache, TextFieldLayoutHandle},
 };
 
@@ -49,41 +50,6 @@ pub(crate) fn intersect_rect(
     })
 }
 
-/// The text offset under a point of the field's content: the hit on the
-/// shown text, mapped back to the text.
-fn hit_test_offset(
-    state: TextFieldState,
-    refs: &TextFieldRefs,
-    style: &TextStyle,
-    x: f32,
-    y: f32,
-) -> usize {
-    let presentation = refs.presentation.get(state);
-    presentation.to_source(crate::text::offset_for_position_wrapped(
-        presentation.text(),
-        style,
-        refs.wrap_width.get(),
-        x,
-        y,
-    ))
-}
-
-fn selection_anchor_at(
-    state: TextFieldState,
-    pos: usize,
-    granularity: crate::text_selection::SelectionGranularity,
-) -> crate::text_selection::SelectionAnchor {
-    state.with_text(|text| crate::text_selection::SelectionAnchor::at(text, pos, granularity))
-}
-
-fn dragged_selection(
-    state: TextFieldState,
-    anchor: crate::text_selection::SelectionAnchor,
-    pos: usize,
-) -> TextRange {
-    state.with_text(|text| anchor.dragged_to(text, pos))
-}
-
 fn build_focus_handler(
     state: TextFieldState,
     refs: &TextFieldRefs,
@@ -105,7 +71,7 @@ fn build_focus_handler(
         crate::text_field_handler::CaretGeometryRefs {
             window: Rc::clone(&refs.window),
             content_origin: Rc::clone(&refs.content_origin),
-            scroll_offset: Rc::clone(&refs.scroll_offset),
+            pan: Rc::clone(&refs.pan),
             wrap_width: Rc::clone(&refs.wrap_width),
             presentation: Rc::clone(&refs.presentation),
             style: style.clone(),
@@ -113,7 +79,7 @@ fn build_focus_handler(
     )
 }
 
-fn request_pointer_focus(
+pub(crate) fn request_pointer_focus(
     state: TextFieldState,
     refs: &TextFieldRefs,
     line_limits: TextFieldLineLimits,
@@ -191,21 +157,18 @@ pub(crate) struct TextFieldRefs {
     /// Where the field's content sits in its node: the rect its layout
     /// placed the field at, after every layout modifier before it.
     pub content_origin: Rc<RefCell<crate::modifier::CoordinatorRect>>,
-    pub drag_anchor: Rc<Cell<Option<crate::text_selection::SelectionAnchor>>>,
-    pub taps: Rc<crate::tap_counter::TapCounter>,
-    pub(crate) finger_taps: Rc<FingerTaps>,
+    pub(crate) gesture: Rc<FieldGesture>,
+    pub(crate) touch: MutableState<FieldTouch>,
     pub node_id: Rc<Cell<Option<cranpose_core::NodeId>>>,
     /// The node focus and semantics know the field by: the decoration box
     /// around a decorated field, else the field's own node.
     pub focus_node: Rc<Cell<Option<cranpose_core::NodeId>>>,
-    pub scroll_offset: Rc<Cell<f32>>,
+    pub(crate) pan: Rc<FieldPan>,
     pub direct_manipulation: Rc<Cell<bool>>,
     /// The field's size and window transform, written by layout.
     pub window: Rc<Cell<WindowCoordinates>>,
     pub line_height: Rc<Cell<f32>>,
     pub wrap_width: Rc<Cell<Option<f32>>>,
-    pub press_track: MutableState<Option<PointerPressTrack>>,
-    pub gesture_claimed: Rc<Cell<bool>>,
     focus_options: Rc<Cell<TextFieldFocusOptions>>,
     /// The keyboard the field asks for, read when it gains focus and when
     /// its action runs.
@@ -217,29 +180,20 @@ pub(crate) struct TextFieldRefs {
     pub(crate) presentation: Rc<PresentationCache>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointerPressTrack {
-    pub start: Point,
-    pub position: Point,
-}
-
 impl TextFieldRefs {
     pub(crate) fn new() -> Self {
         Self {
             is_focused: Rc::new(RefCell::new(false)),
             content_origin: Rc::default(),
-            drag_anchor: Rc::new(Cell::new(None)),
-            taps: Rc::default(),
-            finger_taps: Rc::default(),
+            gesture: Rc::default(),
+            touch: mutableStateOf(FieldTouch::default()),
             node_id: Rc::new(Cell::new(None::<cranpose_core::NodeId>)),
             focus_node: Rc::new(Cell::new(None::<cranpose_core::NodeId>)),
-            scroll_offset: Rc::new(Cell::new(0.0_f32)),
+            pan: Rc::default(),
             direct_manipulation: Rc::new(Cell::new(false)),
             window: Rc::new(Cell::new(WindowCoordinates::default())),
             line_height: Rc::new(Cell::new(DEFAULT_LINE_HEIGHT)),
             wrap_width: Rc::new(Cell::new(None::<f32>)),
-            press_track: mutableStateOf(None::<PointerPressTrack>),
-            gesture_claimed: Rc::new(Cell::new(false)),
             focus_options: Rc::new(Cell::new(TextFieldFocusOptions {
                 modal_depth: 0,
                 show_keyboard_on_focus: true,
@@ -323,8 +277,14 @@ impl TextFieldModifierNode {
         let refs_line_height = Rc::clone(&refs.line_height);
         let refs_wrap_width = Rc::clone(&refs.wrap_width);
         let line_limits = TextFieldLineLimits::default();
-        let cached_handler =
-            Self::create_handler(state, refs.clone(), line_limits, style.clone(), 0);
+        let cached_handler = FieldPointer {
+            state,
+            refs: refs.clone(),
+            line_limits,
+            style: style.clone(),
+            modal_depth: 0,
+        }
+        .handler();
         let cached_pan_resolver = text_pan(state, refs.clone(), line_limits, style.clone());
 
         Self {
@@ -362,13 +322,14 @@ impl TextFieldModifierNode {
     }
 
     fn rebuild_cached_closures(&mut self) {
-        self.cached_handler = Self::create_handler(
-            self.state,
-            self.refs.clone(),
-            self.line_limits,
-            self.style.clone(),
-            self.modal_depth,
-        );
+        self.cached_handler = FieldPointer {
+            state: self.state,
+            refs: self.refs.clone(),
+            line_limits: self.line_limits,
+            style: self.style.clone(),
+            modal_depth: self.modal_depth,
+        }
+        .handler();
         self.cached_pan_resolver = text_pan(
             self.state,
             self.refs.clone(),
@@ -395,102 +356,12 @@ impl TextFieldModifierNode {
 
     /// Returns the current horizontal scroll (pan) offset in px.
     pub fn scroll_offset(&self) -> f32 {
-        self.refs.scroll_offset.get()
+        self.refs.pan.offset()
     }
 
     /// Returns the current line limits configuration.
     pub fn line_limits(&self) -> TextFieldLineLimits {
         self.line_limits
-    }
-
-    pub(crate) fn create_handler(
-        state: TextFieldState,
-        refs: TextFieldRefs,
-        line_limits: TextFieldLineLimits,
-        style: TextStyle,
-        modal_depth: usize,
-    ) -> Rc<dyn Fn(PointerEvent)> {
-        use crate::text_selection::{
-            SelectionGranularity, resolve_selection_tap_count, tap_selection_granularity,
-        };
-
-        Rc::new(move |event: PointerEvent| {
-            let content = refs.content_origin.borrow().origin();
-            let click_x = (event.position.x - content.x + refs.scroll_offset.get()).max(0.0);
-            let click_y = (event.position.y - content.y).max(0.0);
-            let claimed = refs.gesture_claimed.get();
-            refs.finger_taps.handle_event(&event, claimed);
-
-            match event.kind {
-                PointerEventKind::Down => {
-                    refs.direct_manipulation.set(true);
-                    refs.press_track.set(Some(PointerPressTrack {
-                        start: event.global_position,
-                        position: event.global_position,
-                    }));
-                    refs.gesture_claimed.set(false);
-
-                    request_pointer_focus(state, &refs, line_limits, &style, modal_depth);
-
-                    let uptime = event.uptime();
-                    let pos = hit_test_offset(state, &refs, &style, click_x, click_y);
-                    let selection = state.selection();
-                    let tap_in_selection =
-                        !selection.collapsed() && pos >= selection.min() && pos <= selection.max();
-                    let effective_count = resolve_selection_tap_count(
-                        refs.taps.count_at(uptime, event.position),
-                        refs.taps.last_count(),
-                        tap_in_selection,
-                        refs.taps.in_place(event.position),
-                    );
-
-                    let granularity = tap_selection_granularity(effective_count);
-                    let anchor = selection_anchor_at(state, pos, granularity);
-                    refs.drag_anchor.set(Some(anchor));
-                    state.edit(|buffer| match granularity {
-                        SelectionGranularity::Caret => buffer.place_cursor_before_char(pos),
-                        _ => buffer.select(TextRange::new(anchor.start, anchor.end)),
-                    });
-
-                    refs.taps.record(uptime, event.position, effective_count);
-                    event.consume();
-                }
-                PointerEventKind::Move => {
-                    if let Some(mut track) = refs.press_track.get() {
-                        track.position = event.global_position;
-                        refs.press_track.set(Some(track));
-                        if let Some(node_id) = refs.node_id.get() {
-                            crate::schedule_draw_repass(node_id);
-                        }
-                        crate::request_render_invalidation();
-                    }
-                    if claimed {
-                        event.consume();
-                        return;
-                    }
-                    if let Some(anchor) = refs.drag_anchor.get()
-                        && *refs.is_focused.borrow()
-                    {
-                        let current_pos = hit_test_offset(state, &refs, &style, click_x, click_y);
-                        state.set_selection(dragged_selection(state, anchor, current_pos));
-
-                        crate::request_render_invalidation();
-
-                        event.consume();
-                    }
-                }
-                PointerEventKind::Up | PointerEventKind::Cancel => {
-                    refs.drag_anchor.set(None);
-                    refs.press_track.set(None);
-                    refs.gesture_claimed.set(false);
-                    if let Some(node_id) = refs.node_id.get() {
-                        crate::schedule_draw_repass(node_id);
-                    }
-                    crate::request_render_invalidation();
-                }
-                _ => {}
-            }
-        })
     }
 
     /// Sets the focus state.
@@ -500,8 +371,6 @@ impl TextFieldModifierNode {
             *self.refs.is_focused.borrow_mut() = focused;
             if !focused {
                 self.refs.direct_manipulation.set(false);
-                self.refs.press_track.set(None);
-                self.refs.gesture_claimed.set(false);
             }
         }
     }
@@ -781,8 +650,6 @@ impl DrawModifierNode for TextFieldModifierNode {
         let handle_controller = self.handle_controller.clone();
         let window = Rc::clone(&self.refs.window);
         let direct_manipulation = Rc::clone(&self.refs.direct_manipulation);
-        let press_track = self.refs.press_track;
-        let gesture_claimed = Rc::clone(&self.refs.gesture_claimed);
         let presentation_cache = Rc::clone(&self.refs.presentation);
 
         Some(Rc::new(move |scope| {
@@ -815,8 +682,6 @@ impl DrawModifierNode for TextFieldModifierNode {
             let pan = pan_resolver(viewport_width);
 
             if let Some(controller) = &handle_controller {
-                controller.adopt_gesture_claim(&gesture_claimed);
-                controller.adopt_press_track(press_track);
                 controller.publish(TextFieldHandleMetrics {
                     focused: true,
                     direct_manipulation: direct_manipulation.get(),
