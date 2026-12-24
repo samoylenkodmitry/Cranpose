@@ -14,7 +14,11 @@
 //! and the display would have shown it had it come a period later. A count of
 //! the presents queued behind a shown frame says less: on a Galaxy Tab S7+ two
 //! were queued behind frames that kept 14 ms, and the next frame that took
-//! 24 ms longer missed. When recent frames all waited behind more of them than
+//! 24 ms longer missed. But the compositor can hold frames that it took, too.
+//! One launch in five there leaves two of them between it and the display.
+//! Only the count shows those: four presents were queued behind frames that
+//! kept 16 ms, which reached the screen 28 ms later than those of the other
+//! launches. When recent frames all waited behind more of them than
 //! the queue is meant to hold, the loop gives up one slot and the queue drains
 //! by a frame. That costs one frame's content once, not frame rate: the queue
 //! still holds a frame for the slot the skip leaves empty. Frames that start
@@ -183,6 +187,14 @@ impl PresentLog {
 pub(crate) struct ShownPresent {
     pub(crate) queued_behind: usize,
     pub(crate) present_returned_ns: i64,
+}
+
+impl ShownPresent {
+    // Frames that the queue held at least: the last of those behind the shown
+    // one may still be in the making.
+    fn least_depth(&self) -> u32 {
+        u32::try_from(self.queued_behind.saturating_sub(1)).unwrap_or(u32::MAX)
+    }
 }
 
 /// A frame that reached the screen at `shown_ns`, on the monotonic clock.
@@ -373,9 +385,11 @@ impl FramePacer {
             .stage
             .filter(|_| self.vsyncs_ahead == 0)
             .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns));
-        let depth = queue_depth(frame.margin_ns - head_start_ns, vsync_period_ns);
+        let waited = queue_depth(frame.margin_ns - head_start_ns, vsync_period_ns);
+        let depth = waited.max(frame.present.least_depth());
         self.record_shown(frame.shown_ns, depth, vsync_period_ns);
-        self.record_margin(frame, depth, vsync_period_ns);
+        let margin_ns = frame.margin_ns + i64::from(depth - waited) * vsync_period_ns;
+        self.record_margin(frame.shown_ns, margin_ns, depth, vsync_period_ns);
     }
 
     // How many vsyncs ahead frames start at `now_ns`. Those of a loop that
@@ -472,10 +486,11 @@ impl FramePacer {
     }
 
     // Records whether one frame queued, or a start before the vsync there,
-    // would have shown `frame` in time. A queue that has held one since a rest
-    // is not at two yet, so its frames say what one leaves them.
-    fn record_margin(&mut self, frame: &DisplayedFrame, depth: u32, vsync_period_ns: i64) {
-        if self.settling(frame.shown_ns, vsync_period_ns) {
+    // would have shown in time a frame that kept `margin_ns`. A queue that has
+    // held one since a rest is not at two yet, so its frames say what one
+    // leaves them.
+    fn record_margin(&mut self, shown_ns: i64, margin_ns: i64, depth: u32, vsync_period_ns: i64) {
+        if self.settling(shown_ns, vsync_period_ns) {
             return;
         }
         let held_two = self.vsyncs_ahead > 0 || self.depths.iter().any(|depth| *depth > 1);
@@ -487,15 +502,15 @@ impl FramePacer {
                 if self.margins.len() == ROOM_WINDOW {
                     self.margins.remove(0);
                 }
-                self.margins.push(frame.margin_ns);
+                self.margins.push(margin_ns);
             }
             Level::Buffered => {
                 let waited = i64::from(depth.saturating_sub(1)).max(i64::from(held_two));
-                let at_one_ns = frame.margin_ns - waited * vsync_period_ns;
+                let at_one_ns = margin_ns - waited * vsync_period_ns;
                 let early_ns = at_one_ns + Level::Early.head_start_ns(vsync_period_ns);
                 if early_ns < SHALLOW_ROOM_NS {
                     let hold_ns = self.holds_ns[0];
-                    stage.until_ns = stage.until_ns.map(|_| frame.shown_ns + hold_ns);
+                    stage.until_ns = stage.until_ns.map(|_| shown_ns + hold_ns);
                     self.below = Level::Shallow;
                 } else if at_one_ns < SHALLOW_ROOM_NS {
                     self.below = Level::Early;

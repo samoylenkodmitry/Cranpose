@@ -729,8 +729,8 @@ fn launch_that_slows_down(report: i64) -> AnimatedApp {
 // In the trace the loop heard of a refresh 35 ms after it.
 const REPORTS: [i64; 2] = [2_000_000, 35_000_000];
 
-// The refreshes of a hold at two frames queued.
-const HOLD_REFRESHES: usize = (FIRST_HOLD_NS / VSYNC) as usize;
+// The refreshes of the first hold at two frames queued, [`FIRST_HOLD_NS`].
+const HOLD_REFRESHES: usize = 240;
 
 #[test]
 fn a_launch_whose_frames_grew_longer_holds_two_queued_and_keeps_the_pace_of_its_animation() {
@@ -952,6 +952,32 @@ fn frames_at_two_queued_go_to_one_once_none_came_late_for_a_hold() {
         );
         assert_eq!(level(&mut pacer, late + FIRST_HOLD_NS), Some(below));
     }
+}
+
+// The compositor of a Galaxy Tab S7+ holds two frames after some launches: the
+// presents behind a shown frame say so and its margin does not. A frame less
+// from the app is one less there.
+#[test]
+fn frames_that_the_compositor_holds_count_as_queued() {
+    let mut pacer = buffered();
+    let start = margin_run(&mut pacer, STUFFED, 1, VSYNC * 3 / 2);
+    let mut vsync = start;
+    let mut queued_behind = 4;
+    let mut skipped = Vec::new();
+    while vsync < STUFFED + FIRST_HOLD_NS {
+        let mut frame = displayed(vsync, VSYNC - 1_000_000);
+        frame.present.queued_behind = queued_behind;
+        pacer.record_displayed(&frame, VSYNC);
+        assert_eq!(level(&mut pacer, vsync), Some(Level::Buffered));
+        if !begin_at(&mut pacer, vsync) {
+            skipped.push((vsync - start) / VSYNC);
+            queued_behind -= 1;
+        }
+        vsync += VSYNC;
+    }
+    assert_eq!(skipped, [15], "one of the two leaves the queue");
+    assert_eq!(slot_opens_before(&pacer, vsync), 1, "no frame starts early");
+    assert_eq!(level(&mut pacer, vsync), Some(Level::Shallow));
 }
 
 // An app that animates for twelve frames twice a second. The first frames
