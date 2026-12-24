@@ -678,12 +678,12 @@ else
     if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
         worker_begins
     fi
-    # 3>&- 8>&- 9>&-: never let the build inherit the host-capacity lock fds. If
+    # 3>&- 4>&- 7>&- 8>&- 9>&-: never let the build inherit the host-capacity lock fds. If
     # sccache's server is not already running (enable_local_sccache above
     # failed to start it, or something else killed it), cargo spawning it
     # here must not hand it a copy of the lock to hold open forever.
     ${WORKER_PREFIX[@]+"${WORKER_PREFIX[@]}"} "${CARGO_RUNNER[@]}" build "${BUILD_ARGS[@]}" \
-        3>&- 8>&- 9>&- 2>&1 | tee -a "$LOG_FILE"
+        3>&- 4>&- 7>&- 8>&- 9>&- 2>&1 | tee -a "$LOG_FILE"
 
     if [ ${PIPESTATUS[0]} -ne 0 ]; then
         echo "Build failed!" | tee -a "$LOG_FILE"
