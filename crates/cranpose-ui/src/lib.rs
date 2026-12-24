@@ -143,7 +143,7 @@ pub use cranpose_foundation::{
     ProgressBarRangeInfo, ScrollAxisRange, SemanticsConfiguration, SemanticsCustomAction,
     SemanticsDismiss, SemanticsExpand, SemanticsLongClick, SemanticsMagicTap, SemanticsScrollBy,
     SemanticsScrollToIndex, SemanticsSetProgress, SemanticsSetSelection, SemanticsSetText,
-    SemanticsSpec, SemanticsWidgetRole, ToggleableState,
+    SemanticsSpec, SemanticsWidgetRole, SettlePolicy, SettleSpring, ToggleableState,
     lazy::{
         LazyItems, LazyListItemInfo, LazyListLayoutInfo, LazyListScope, LazyListState,
         rememberLazyListState, rememberLazyListStateWithPosition,
@@ -318,7 +318,7 @@ pub use render_state::{
 };
 pub use renderer::{HeadlessRenderer, PaintLayer, RecordedRenderScene, RenderOp};
 pub use safe_area::{WindowInsets, local_ime_insets, local_safe_area_insets, window_insets};
-pub use scroll::{ScrollElement, ScrollMetrics, ScrollNode, ScrollSettlePolicy, ScrollState};
+pub use scroll::{ScrollElement, ScrollMetrics, ScrollNode, ScrollState};
 pub use scrollbar::{ThumbBounds, ThumbGeometry, content_delta_for_thumb_drag, thumb_geometry};
 #[doc(hidden)]
 pub use semantics_dispatch::{

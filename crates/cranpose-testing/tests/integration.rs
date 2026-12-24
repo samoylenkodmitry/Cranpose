@@ -80,6 +80,7 @@ mod text_field_drag_test;
 mod text_field_graphemes_test;
 mod text_field_input_transformation_test;
 mod text_field_output_transformation_test;
+mod text_field_tall_text_test;
 mod text_field_window_bounds_test;
 mod text_handle_follows_field_test;
 mod text_handle_glide_test;

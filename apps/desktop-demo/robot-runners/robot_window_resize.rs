@@ -1,4 +1,6 @@
 // A window resized again and again takes each size asked of it.
+//
+// robot-class: parallel. Its clock only ends a wait.
 
 use std::time::{Duration, Instant};
 

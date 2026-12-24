@@ -31,10 +31,9 @@ use crate::{
 };
 
 mod shadows;
-mod style;
 mod text_effect;
 use cranpose_render_common::{
-    style_shared::resolve_layer_brush,
+    style_shared::{apply_layer_to_brush, apply_layer_to_color, resolve_layer_brush},
     text_decoration::{visit_text_backgrounds, visit_text_lines},
     text_paint::{
         resolve_text_color_without_gradient_fallback, spans_override_foreground,
@@ -43,7 +42,6 @@ use cranpose_render_common::{
 };
 use shadows::push_shadow_primitive;
 pub(crate) use shadows::{layer_casts_shadow, push_isolated_layer_shadow, push_layer_shadow};
-use style::{apply_layer_to_brush, apply_layer_to_color};
 use text_effect::{mask_style, push_text_effect};
 
 const GPU_TEXT_BRUSH_EFFECT_MAX_STOPS: usize = 16;

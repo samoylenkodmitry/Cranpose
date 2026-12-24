@@ -736,17 +736,15 @@ impl DetachedSubtree {
             .any(|group| group.group_key().is_movable())
     }
 
-    pub(crate) fn drain_payload_drops_rev(&mut self) -> impl Iterator<Item = DeferredDrop> + '_ {
+    pub(crate) fn drain_payload_drops(&mut self) -> impl Iterator<Item = DeferredDrop> + '_ {
         self.payloads
             .drain(..)
-            .rev()
             .map(PayloadRecord::into_deferred_drop)
     }
 
-    pub(crate) fn into_payload_drops_rev(self) -> impl Iterator<Item = DeferredDrop> {
+    pub(crate) fn into_payload_drops(self) -> impl Iterator<Item = DeferredDrop> {
         self.payloads
             .into_iter()
-            .rev()
             .map(PayloadRecord::into_deferred_drop)
     }
 }

@@ -4,11 +4,12 @@ use cranpose_render_common::{
     layer_paint::LayerPaint,
     layer_shadow::{LayerShadowGeometry, ShadowLight, layer_shadow_geometry},
     layer_transform::layer_uniform_scale,
+    style_shared::scale_corner_radii,
 };
 use cranpose_ui_graphics::{GraphicsLayer, LayerShape, Rect, RoundedCornerShape};
 
 use super::RasterLayerBounds;
-use crate::{scene::RasterScene, shadow::ShadowDraw, style::scale_corner_radii};
+use crate::{scene::RasterScene, shadow::ShadowDraw};
 
 pub(super) fn push_layer_shadow(
     scene: &mut RasterScene,

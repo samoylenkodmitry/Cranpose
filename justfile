@@ -124,7 +124,7 @@ dylint-lower: _dylint-tools
 
 _dylint-tools:
     @command -v cargo-dylint >/dev/null && command -v dylint-link >/dev/null || cargo install --locked cargo-dylint dylint-link
-    @rustup toolchain install {{nightly}} --profile minimal --component rustc-dev,llvm-tools-preview >/dev/null 2>&1
+    @scripts/ci/install_toolchains.sh rustc-dev llvm-tools
 
 # A plain build does not catch `Arc<dyn Trait>` values that pay for
 # synchronisation the single-threaded wasm target cannot use; only clippy does.
@@ -687,6 +687,8 @@ ci-contract-gates:
     scripts/ci/rerun_unacquired_test.sh
     scripts/ci/hosted_packages_test.sh
     scripts/ci/provision_hosted_test.sh
+    scripts/ci/download_checked_test.sh
+    scripts/ci/drop_replaced_caches_test.sh
     scripts/ci/install_toolchains_test.sh
     scripts/ci/tree_memo_test.sh
     scripts/ci/so_crate_sizes_test.sh
