@@ -1181,22 +1181,23 @@ fn frames_that_keep_their_time_early_in_a_shorter_queue_drain_it() {
 
 #[test]
 fn a_miss_of_early_frames_holds_the_vsync_before_they_start_early_again() {
-    let mut pacer = shallow();
-    let vsync = margin_run(&mut pacer, SETTLED + VSYNC, DRAIN_FRAMES, ROOM_FOR_EARLY_NS);
-    assert_eq!(level(&mut pacer, vsync), Some(Level::Early));
-
-    // The late frame leaves the later ones a period longer in the queue.
-    let mut missed = missed_run(&mut pacer, vsync, 1);
-    for hold in [FIRST_HOLD_NS, 4 * FIRST_HOLD_NS] {
-        assert_eq!(level(&mut pacer, missed), Some(Level::Shallow));
-        let frames = hold / VSYNC;
-        let vsync = margin_run(&mut pacer, missed + VSYNC, frames - 1, ROOM_FOR_EARLY_NS);
-        assert!(begin_at(&mut pacer, vsync), "the queue stays as it is");
-        assert_eq!(pacer.current_level(), Some(Level::Shallow));
-
-        let vsync = margin_run(&mut pacer, vsync, 2, ROOM_FOR_EARLY_NS);
+    // Both would start early: with a frame less in the queue, and as they are.
+    for kept in [ROOM_FOR_EARLY_NS, SHALLOW_ROOM_NS - 1] {
+        let mut pacer = shallow();
+        let vsync = margin_run(&mut pacer, SETTLED + VSYNC, ROOM_FRAMES, kept);
         assert_eq!(level(&mut pacer, vsync), Some(Level::Early));
-        missed = missed_run(&mut pacer, vsync, 1);
+
+        let mut missed = missed_run(&mut pacer, vsync, 1);
+        for hold in [FIRST_HOLD_NS, 4 * FIRST_HOLD_NS] {
+            assert_eq!(level(&mut pacer, missed), Some(Level::Shallow));
+            let vsync = margin_run(&mut pacer, missed + VSYNC, hold / VSYNC - 1, kept);
+            assert!(begin_at(&mut pacer, vsync), "the queue stays as it is");
+            assert_eq!(pacer.current_level(), Some(Level::Shallow));
+
+            let vsync = margin_run(&mut pacer, vsync, DRAIN_FRAMES + 1, kept);
+            assert_eq!(level(&mut pacer, vsync), Some(Level::Early));
+            missed = missed_run(&mut pacer, vsync, 1);
+        }
     }
 }
 
