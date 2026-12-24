@@ -25,15 +25,6 @@ pub(super) enum OldChild {
     Owned(u32),
 }
 
-impl OldChild {
-    fn key(self) -> (bool, usize) {
-        match self {
-            Self::Record(item) => (false, item.index()),
-            Self::Owned(leaf) => (true, leaf as usize),
-        }
-    }
-}
-
 // What a translated container does with the layer of a previous child it
 // places.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,8 +66,12 @@ pub(super) struct TranslateChildrenScratch {
     pub(super) moves: bool,
     // The children the container held that its node places no more.
     pub(super) leaving: Vec<OldChild>,
-    // The children that stay but lie elsewhere among the others.
-    out_of_order: Vec<OldChild>,
+    // The nodes of the children that stay but lie elsewhere among the others.
+    out_of_order: Vec<NodeId>,
+    // How many of `leaving` came back in the order they were passed.
+    returned: usize,
+    // Whether a child that stays did not lie ahead.
+    searched_in_vain: bool,
     pub(super) leaving_owned_nodes: Vec<NodeId>,
 }
 
@@ -101,6 +96,8 @@ impl TranslateChildrenScratch {
         self.placed_fresh.clear();
         self.leaving.clear();
         self.out_of_order.clear();
+        self.returned = 0;
+        self.searched_in_vain = false;
         for id in (0..fresh_children.len()).filter_map(|index| fresh_children.get(index)) {
             let Some(geometry) = placed_geometry_in(&mut layouts, applier, id) else {
                 continue;
@@ -146,7 +143,8 @@ impl TranslateChildrenScratch {
 
     // The child of the node `id`, which the container does not hold next;
     // `None` for one that enters. `walk` goes on behind the child when it
-    // lies ahead: those before it leave, unless the node places them later.
+    // lies ahead: those before it leave, unless the node places them later,
+    // mostly in the order they had.
     #[inline(never)]
     fn find(
         &mut self,
@@ -154,17 +152,26 @@ impl TranslateChildrenScratch {
         walk: &mut Peekable<OldChildren<'_>>,
         id: NodeId,
     ) -> Option<OldChild> {
+        if let Some(&child) = self.leaving.get(self.returned)
+            && held.node(child) == Some(id)
+        {
+            self.returned += 1;
+            self.out_of_order.push(id);
+            return Some(child);
+        }
         let child = held.child(id)?;
-        let ahead = if self.out_of_order.is_empty() {
-            walk.clone().position(|held| held == child)
-        } else {
+        // One search in vain walks all the children: it is the last.
+        let ahead = if self.searched_in_vain {
             None
+        } else {
+            walk.clone().position(|held| held == child)
         };
         if let Some(ahead) = ahead {
             self.leaving.extend(walk.by_ref().take(ahead));
             walk.next();
         } else {
-            self.out_of_order.push(child);
+            self.searched_in_vain = true;
+            self.out_of_order.push(id);
         }
         Some(child)
     }
@@ -180,14 +187,17 @@ impl TranslateChildrenScratch {
         } = self;
         if leaving.len() == out_of_order.len() {
             leaving.clear();
-        } else if !out_of_order.is_empty() {
-            out_of_order.sort_unstable_by_key(|child| child.key());
-            leaving.retain(|child| {
-                let place = out_of_order.binary_search_by_key(&child.key(), |child| child.key());
-                place.is_err()
-            });
+            return Some(());
         }
-        let named = leaving.iter().all(|&child| held.node(child).is_some());
+        out_of_order.sort_unstable();
+        let mut named = true;
+        leaving.retain(|&child| match held.node(child) {
+            Some(id) => out_of_order.binary_search(&id).is_err(),
+            None => {
+                named = false;
+                true
+            }
+        });
         named.then_some(())
     }
 }

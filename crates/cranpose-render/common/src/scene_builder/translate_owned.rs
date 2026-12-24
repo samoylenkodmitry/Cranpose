@@ -423,7 +423,7 @@ fn reconcile_mixed_children(
         };
         match old_child {
             OldChild::Record(item) => {
-                if demotes(applier, store, placed, ownership) {
+                if scratch.may_demote && demotes(applier, store, placed, ownership) {
                     parts.push_leaving_item(item);
                     lower_and_track_child(
                         applier,

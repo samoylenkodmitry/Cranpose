@@ -118,6 +118,15 @@ fn frames() -> Vec<Frame> {
             (0..60).collect(),
         ),
         frame(
+            "a row moves to the front, one to the end and one between them leaves",
+            30.0,
+            2,
+            [40].into_iter()
+                .chain((0..60).filter(|id| ![7, 20, 40].contains(id)))
+                .chain([7])
+                .collect(),
+        ),
+        frame(
             "many rows move, turn round and every fifth leaves",
             35.0,
             3,
