@@ -1002,8 +1002,9 @@ impl EffectRenderer {
         )
     }
 
-    /// The projective blit pipeline for a composite, or `None` while it
-    /// compiles.
+    // The projective blit pipeline for a composite. While it compiles, the
+    // plain one of a rounded clip draws the layer with square corners, and the
+    // composite is left out where that one is missing too.
     fn projective_blit_pipeline(
         &self,
         device: &wgpu::Device,
@@ -1011,14 +1012,14 @@ impl EffectRenderer {
         variant: ProjectiveVariant,
     ) -> Option<&wgpu::RenderPipeline> {
         let (resource, _, _) = self.projective_pipeline_target(blend_mode, variant);
-        let pipeline =
-            resource.when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
-                self.projective_pipeline_job(device, blend_mode, variant)
-            });
-        if pipeline.is_none() {
-            self.note_skipped(resource);
+        let own = resource.when_ready(&self.recorder, &self.compiler, self.adapter_backend, || {
+            self.projective_pipeline_job(device, blend_mode, variant)
+        });
+        if own.is_some() {
+            return own;
         }
-        pipeline
+        self.note_skipped(resource);
+        self.built_plain_projective(blend_mode, variant)
     }
 
     pub(crate) fn merge_and_reset_debug_counters(&mut self, stats: &FrameStats) {

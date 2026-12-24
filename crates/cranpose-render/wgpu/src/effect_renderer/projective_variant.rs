@@ -26,6 +26,18 @@ impl ProjectiveVariant {
         self.composite.index() + masked
     }
 
+    // The variant that draws the same layer with square corners; none for one
+    // that cuts no round corner.
+    pub(super) fn without_clip(self) -> Option<Self> {
+        match self.mask {
+            CompositeMask::None => None,
+            CompositeMask::Rounded => Some(Self {
+                mask: CompositeMask::None,
+                ..self
+            }),
+        }
+    }
+
     // The override constants of its fragment stage.
     pub(super) fn constants(self) -> [(&'static str, f64); 2] {
         let value = |set: bool| if set { 1.0 } else { 0.0 };

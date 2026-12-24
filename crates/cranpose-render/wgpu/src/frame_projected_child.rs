@@ -2,7 +2,7 @@
 //! transform, and the rounded mask of its clip.
 
 use cranpose_render_common::graph::ProjectiveTransform;
-use cranpose_ui_graphics::{Point, Rect, expand_rect};
+use cranpose_ui_graphics::{Point, Rect};
 
 use super::{CompositeSource, DeviceRect, SurfaceRender};
 use crate::{
@@ -11,6 +11,59 @@ use crate::{
     effect_renderer::{CompositeSampleMode, RoundedCompositeMask},
     scene::LayerRoundedClip,
 };
+
+// The pixels of a surface that one pixel of the target takes across each edge of
+// the surface, where that edge lies farthest from the eye.
+struct EdgeSteps {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl EdgeSteps {
+    fn of(surface: Rect, to_target: &ProjectiveTransform, inverse: &ProjectiveTransform) -> Self {
+        let [_, _, away] = to_target.matrix();
+        let [across, down, back] = inverse.matrix();
+        let (right, bottom) = (surface.width, surface.height);
+        let distance = |x: f32, y: f32| (away[0] * x + away[1] * y + away[2]).max(0.0);
+        let step = |row: [f32; 3], at: f32, ends: [f32; 2]| {
+            (row[0] - at * back[0]).hypot(row[1] - at * back[1]) * ends[0].max(ends[1])
+        };
+        let corners = [
+            distance(0.0, 0.0),
+            distance(right, 0.0),
+            distance(right, bottom),
+            distance(0.0, bottom),
+        ];
+        Self {
+            left: step(across, 0.0, [corners[0], corners[3]]),
+            top: step(down, 0.0, [corners[0], corners[1]]),
+            right: step(across, right, [corners[1], corners[2]]),
+            bottom: step(down, bottom, [corners[2], corners[3]]),
+        }
+    }
+
+    fn half_a_pixel_around(&self, surface: Rect) -> Rect {
+        Rect {
+            x: surface.x - 0.5 * self.left,
+            y: surface.y - 0.5 * self.top,
+            width: surface.width + 0.5 * (self.left + self.right),
+            height: surface.height + 0.5 * (self.top + self.bottom),
+        }
+    }
+
+    // The alpha of a clip of `width` by `height` that covers less than a pixel
+    // of the target across or down, where the blends of its two edges overlap:
+    // it shows as much ink as it has area.
+    fn thinned(&self, width: f32, height: f32) -> f32 {
+        let part = |size: f32, step: f32| {
+            let pixels = (size / step.max(f32::MIN_POSITIVE)).min(1.0);
+            4.0 * pixels / ((1.0 + pixels) * (1.0 + pixels))
+        };
+        part(width, self.left.max(self.right)) * part(height, self.top.max(self.bottom))
+    }
+}
 
 // A transformed child's surface projected through its transform; none
 // when the transform cannot be inverted.
@@ -37,12 +90,20 @@ pub(super) fn projected_child_composite(
         mask.rect[1] -= surface.rect.y;
         mask
     });
-    // The clip blends the straight edges too, over the pixels on both sides.
-    let dest = source_to_parent.front_polygon(if rounded_mask.is_some() {
-        expand_rect(whole, 1.0)
-    } else {
-        whole
-    });
+    // The clip blends the straight edges too, over half a pixel of the target
+    // on both sides.
+    let (drawn, thinned) = match &rounded_mask {
+        Some(mask) => {
+            let steps = EdgeSteps::of(whole, &source_to_parent, &inverse);
+            let [_, _, width, height] = mask.rect;
+            (
+                steps.half_a_pixel_around(whole),
+                steps.thinned(width, height),
+            )
+        }
+        None => (whole, 1.0),
+    };
+    let dest = source_to_parent.front_polygon(drawn);
     if dest.is_empty() {
         return None;
     }
@@ -56,7 +117,7 @@ pub(super) fn projected_child_composite(
         kind: ResolvedCompositeKind::Projective {
             dest,
             inverse: inverse.matrix(),
-            alpha: child.alpha,
+            alpha: child.alpha * thinned,
             blend_mode: child.blend_mode,
             rounded_mask,
             sample_mode: if surface.region.is_some() || surface.flat {

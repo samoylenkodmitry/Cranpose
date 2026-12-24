@@ -53,10 +53,10 @@ impl EffectRenderer {
                 let variant = CompositeVariant::new(sampling, depth);
                 self.prefetch_blit(lane, device, BlendMode::SrcOver, variant)
             }
-            LayerComposite::FlatProjective => {
+            LayerComposite::FlatProjective { masked } => {
                 let texels = ProjectiveVariant {
                     composite: CompositeVariant::new(true, depth),
-                    mask: CompositeMask::None,
+                    mask: CompositeMask::rounded(masked),
                 };
                 self.prefetch_projective(lane, device, BlendMode::SrcOver, texels)
             }

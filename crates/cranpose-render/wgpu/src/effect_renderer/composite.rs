@@ -188,6 +188,23 @@ impl EffectRenderer {
         self.layer_stand_in(draw.blend_mode, pipeline, || {
             self.projective_pipeline_job(device, draw.blend_mode, draw.variant)
         })
+        // Triangles lose the perspective, which the plain blit keeps.
+        .filter(|_| {
+            self.built_plain_projective(draw.blend_mode, draw.variant)
+                .is_none()
+        })
+    }
+
+    // The projective blit without the rounded clip of `variant`, where it is
+    // built.
+    pub(super) fn built_plain_projective(
+        &self,
+        blend_mode: BlendMode,
+        variant: ProjectiveVariant,
+    ) -> Option<&wgpu::RenderPipeline> {
+        let plain = variant.without_clip()?;
+        let (pipeline, _, _) = self.projective_pipeline_target(blend_mode, plain);
+        pipeline.built_if_unheld(&self.compiler)
     }
 
     pub(crate) fn draw_prepared_composite(
