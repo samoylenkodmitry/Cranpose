@@ -131,14 +131,24 @@ fn sdk_version(sdk: AppleSdk) -> Result<String, String> {
     Ok(version)
 }
 
-fn available_gpu_archs(sdk: AppleSdk, sdk_ver: &str) -> Vec<String> {
+// The first system version of the SDK's major one. A system loads the archives
+// of its own and of older minor versions, and none of a newer one: macOS 27.2.1
+// missed every pipeline of an archive for 27.3.
+fn oldest_system_version(sdk_ver: &str) -> String {
+    let major = sdk_ver
+        .split_once('.')
+        .map_or(sdk_ver, |(major, _minor)| major);
+    format!("{major}.0")
+}
+
+fn available_gpu_archs(sdk: AppleSdk, system_ver: &str) -> Vec<String> {
     let os_name = match sdk {
         AppleSdk::Ios => "ios",
         AppleSdk::MacOs => "macos",
         AppleSdk::IosSimulator => return Vec::new(),
     };
     let Ok(output) = xcrun_cmd(sdk)
-        .args(["applegpu-nt", "-available-archs", os_name, sdk_ver])
+        .args(["applegpu-nt", "-available-archs", os_name, system_ver])
         .output()
     else {
         return Vec::new();
@@ -265,8 +275,12 @@ fn build_pipeline_script(lib: &MetalLibOutput, descriptors: &[MetalPipelineDescr
     out
 }
 
-fn filter_supported_archs(sdk: AppleSdk, sdk_ver: &str, requested_archs: &[String]) -> Vec<String> {
-    let supported = available_gpu_archs(sdk, sdk_ver);
+fn filter_supported_archs(
+    sdk: AppleSdk,
+    system_ver: &str,
+    requested_archs: &[String],
+) -> Vec<String> {
+    let supported = available_gpu_archs(sdk, system_ver);
     let mut archs = Vec::new();
     for arch in requested_archs {
         let supported_arch = supported.is_empty() || supported.iter().any(|s| s == arch);
@@ -279,7 +293,7 @@ fn filter_supported_archs(sdk: AppleSdk, sdk_ver: &str, requested_archs: &[Strin
 
 fn run_metal_tt(
     sdk: AppleSdk,
-    sdk_ver: &str,
+    system_ver: &str,
     bundle_name: &str,
     archs: &[String],
     script_path: &Path,
@@ -297,7 +311,7 @@ fn run_metal_tt(
     }
     cmd.args([
         version_flag,
-        sdk_ver,
+        system_ver,
         "-pack-reflections",
         "-compress-resources",
     ])
@@ -329,12 +343,17 @@ pub(crate) fn compile_binary_archive(
     }
     let descriptors = resolved_descriptors(spec.descriptors)?;
     let sdk_ver = sdk_version(sdk)?;
-    let archs = filter_supported_archs(sdk, &sdk_ver, spec.archs);
+    let system_ver = oldest_system_version(&sdk_ver);
+    let archs = filter_supported_archs(sdk, &system_ver, spec.archs);
     if archs.is_empty() {
         return Ok(None);
     }
 
-    let mut key_buf = format!("{}:{}:{:016x}", sdk.sdk_name(), sdk_ver, lib.library_hash);
+    let mut key_buf = format!(
+        "{}:{sdk_ver}:{system_ver}:{:016x}",
+        sdk.sdk_name(),
+        lib.library_hash
+    );
     for arch in &archs {
         key_buf.push(':');
         key_buf.push_str(arch);
@@ -353,7 +372,7 @@ pub(crate) fn compile_binary_archive(
             .map_err(|err| format!("write `{}` failed: {err}", script_path.display()))?;
         let translated = run_metal_tt(
             sdk,
-            &sdk_ver,
+            &system_ver,
             bundle_name,
             &archs,
             &script_path,

@@ -29,6 +29,7 @@ use super::{
     ripples::{rememberRipples, Ripples, RunRipples},
     stage::{Stage, StageOrigin},
     view::{rememberView, View},
+    visit::{rememberVisit, Visit},
     wall::Wall,
     wind_slider::WindSlider,
 };
@@ -60,6 +61,7 @@ pub(crate) fn DrosteTab() {
     let ripples = rememberRipples(view);
     RunRipples(ripples.clone());
     let loose = rememberLoose();
+    let visit = rememberVisit();
     FireLoose(loose.clone(), !fall.is_moving() && !ripples.is_running());
     let focus = remember(FocusRequester::new).with(FocusRequester::clone);
     // The wall takes the keys from the start, without a click.
@@ -94,6 +96,7 @@ pub(crate) fn DrosteTab() {
                     loose: loose.clone(),
                     focus: focus.clone(),
                     fall: fall.clone(),
+                    visit,
                 };
                 key((size.width.to_bits(), size.height.to_bits()), move || {
                     Endless(size, view, words, hands);
@@ -141,6 +144,7 @@ struct Hands {
     loose: Loose,
     focus: FocusRequester,
     fall: Fall,
+    visit: Visit,
 }
 
 fn take_focus(focus: &FocusRequester) {
@@ -159,7 +163,7 @@ fn Endless(size: Size, view: View, words: TextFieldState, hands: Hands) {
     );
     let copies = remember(move || Rc::new(Copies::new(plan, size, view.wind.get_non_reactive())))
         .with(Rc::clone);
-    let gallery = rememberGallery(plan, density);
+    let gallery = rememberGallery(plan, density, hands.visit);
     PlayOpening(hands.opening.clone(), gallery.clone());
     let origin = remember(StageOrigin::default).with(Clone::clone);
     let numbering = {

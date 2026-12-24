@@ -8,7 +8,7 @@ use cranpose_core::{MemoryApplier, NodeId, RecordId};
 use cranpose_ui::{ModifierNodeSlices, Point, Size, widgets::LayoutState};
 
 use super::{
-    DrawTarget, GraphChanges, GroupPaint, Inherited, OwnDraws, ParentOrigin, SnapshotNodeData,
+    DrawTarget, GraphChanges, Inherited, OwnDraws, ParentOrigin, SnapshotNodeData,
     TranslateAncestorContext, TranslateGeometry, WrapperPlacement, Wrapping, clear_wrapper_draws,
     collect_wrapper_chain,
     dirty_nodes::DirtyNodes,
@@ -332,7 +332,6 @@ fn finish_translated_wrappers(
     let draws = DrawTarget {
         size: chain.size,
         motion_context_animated: store.layer(chain.inner).motion_context_animated(),
-        paint: None,
     };
     let before_wrappers: smallvec::SmallVec<[OwnDrawsStamp; 4]> = chain
         .wrappers
@@ -564,7 +563,6 @@ pub(super) fn write_own_content_around_children(
     let draws = DrawTarget {
         size,
         motion_context_animated: store.layer(container).motion_context_animated(),
-        paint: Some(GroupPaint::Record(container)),
     };
     let mut before_len = 0usize;
     write_node_content(
@@ -705,7 +703,6 @@ pub(super) fn finish_kept_children_layer(
         let draws = DrawTarget {
             size,
             motion_context_animated: store.layer(container).motion_context_animated(),
-            paint: Some(GroupPaint::Record(container)),
         };
         write_node_content(
             store,

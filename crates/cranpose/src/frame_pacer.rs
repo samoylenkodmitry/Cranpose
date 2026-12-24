@@ -13,29 +13,32 @@
 //! behind it. When recent frames all had more behind them than the queue is
 //! meant to hold, the loop gives up one slot and the queue drains by a frame.
 //! That costs one frame's content once, not frame rate: the queue still
-//! holds a frame for the slot the skip leaves empty.
+//! holds a frame for the slot the skip leaves empty. Frames that start vsyncs
+//! ahead start a vsync later instead, which costs nothing.
 //!
 //! How deep the queue is meant to be depends on the frames. A loop that
-//! cannot keep up with the display needs frames to overlap; such a loop
-//! runs unpaced, starting frames as soon as the renderer takes them. A loop that
-//! can keep up shows a full observation window without missing a refresh.
-//! A launch is paced with at most two frames queued until the display shows
-//! a full window without a missed refresh, and with two for a while after
-//! it. It fills the queue to two only while its window holds a missed
-//! refresh. It runs unpaced once enough refreshes were missed. When an
-//! unpaced loop that keeps up kept at least two frames behind the shown one,
-//! it is paced with two frames queued. When it left the queue shallow, it is paced with one
-//! at once: the display itself misses a refresh now and then, which leaves
-//! one more frame queued behind every later one, and only a paced loop
-//! drains it. A loop at two frames queued goes to one once the display shows
-//! that its frames keep more than a period to spare, or after a while. One
-//! gets frames to the screen soonest, but leaves nothing to show when a
-//! frame runs late, which the display reports as a vsync no new frame
-//! reached. Missed vsyncs move the loop up a level: a few of them from one
-//! frame queued, which Compose's own renderer holds through far more, and
-//! many from two, which only a loop that cannot keep up misses. After a
-//! while the loop tries the level below again, and waits four times as long
-//! before the next try when that try fails soon.
+//! cannot keep up with the display needs frames to overlap; such a loop runs
+//! unpaced, starting frames as soon as the renderer takes them. A loop that
+//! can keep up shows a full observation window without missing a refresh. A
+//! launch is paced with at most two frames queued until the display shows a
+//! full window without a missed refresh, and with two for a while after it.
+//! It fills the queue to two only while its window holds a missed refresh. A
+//! queue is filled by starting frames a vsync ahead, or two: the first of
+//! them starts right after the frame before it, with the time of the next
+//! vsync, so an animation goes on at its pace. A launch that missed enough
+//! refreshes runs unpaced. When an unpaced loop that keeps up kept at least
+//! two frames behind the shown one, it is paced with two frames queued. When
+//! it left the queue shallow, it is paced with one at once: the display
+//! itself misses a refresh now and then, which leaves one more frame queued
+//! behind every later one, and only a paced loop drains it. A loop at two
+//! frames queued goes to one once the display shows that its frames keep more
+//! than a period to spare, or after a while. One gets frames to the screen
+//! soonest, but leaves nothing to show when a frame runs late, which the
+//! display reports as a vsync no new frame reached. Missed vsyncs move the
+//! loop up a level: a few of them from one frame queued, which Compose's own
+//! renderer holds through far more, and many from two, which only a loop that
+//! cannot keep up misses. After a while the loop tries the level below again,
+//! and waits four times as long before the next try when that try fails soon.
 //!
 //! A paced frame starts on its slot's vsync. A sooner start can bring a frame
 //! to the screen a refresh sooner, but then it takes the time that the frame
@@ -73,12 +76,19 @@ const FULL_HISTORY: usize = 16;
 /// reports a frame a few presents after it.
 const PRESENT_LOG: usize = 16;
 
+// Frames queued behind the shown one so that a late frame leaves another.
+const BUFFERED_DEPTH: u32 = 2;
+
+// How long after one move of the frames' start the next one waits: the display
+// reports the frames of a new start a few vsyncs later.
+const SETTLE_VSYNCS: i64 = 6;
+
 /// The shortest gap between two skips. The display reports a frame a few
 /// vsyncs after it was shown, so a skip's effect shows only after that.
 const SKIP_SPACING_NS: i64 = 500_000_000;
 
 /// How early a wake may arrive and still start the slot it was for.
-pub(crate) const SLOT_TOLERANCE_NS: i64 = 1_000_000;
+const SLOT_TOLERANCE_NS: i64 = 1_000_000;
 
 /// Vsyncs after which what the display said about a frame no longer
 /// describes the queue: the display reports a frame a vsync or two after
@@ -225,7 +235,7 @@ impl Level {
     fn depth(self) -> Option<u32> {
         match self {
             Self::Shallow | Self::Early => Some(1),
-            Self::Buffered => Some(2),
+            Self::Buffered => Some(BUFFERED_DEPTH),
             Self::Unpaced => None,
         }
     }
@@ -328,7 +338,10 @@ pub(crate) struct FramePacer {
     depths: Vec<u32>,
     last_shown_ns: Option<i64>,
     last_skip_ns: Option<i64>,
-    last_extra_ns: Option<i64>,
+    // How many vsyncs ahead of their own frames start to hold two queued, and
+    // when that last changed.
+    vsyncs_ahead: i64,
+    moved_ns: Option<i64>,
     misses: Vec<bool>,
     /// Present margins of the last frames shown with as many queued as the
     /// level aims for, since it began.
@@ -348,7 +361,8 @@ impl Default for FramePacer {
             depths: Vec::with_capacity(FULL_HISTORY),
             last_shown_ns: None,
             last_skip_ns: None,
-            last_extra_ns: None,
+            vsyncs_ahead: 0,
+            moved_ns: None,
             misses: Vec::with_capacity(MISS_WINDOW),
             margins: Vec::with_capacity(ROOM_WINDOW),
             stage: None,
@@ -362,15 +376,33 @@ impl Default for FramePacer {
 impl FramePacer {
     /// Records what the display said about a frame.
     pub(crate) fn record_displayed(&mut self, frame: &DisplayedFrame, vsync_period_ns: i64) {
+        let level_starts_ns = self
+            .stage
+            .filter(|_| self.vsyncs_ahead == 0)
+            .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns));
         let queued_behind = frame
             .present
-            .queued_behind_on_vsync(frame.shown_ns, self.head_start_ns(vsync_period_ns));
+            .queued_behind_on_vsync(frame.shown_ns, level_starts_ns);
         self.record_shown(frame.shown_ns, queued_behind, vsync_period_ns);
         self.record_margin(queued_behind, frame.margin_ns);
     }
 
-    /// How long before their vsync frames start now.
-    fn head_start_ns(&self, vsync_period_ns: i64) -> i64 {
+    // How many vsyncs ahead frames start at `now_ns`. Those of a loop that
+    // rested find the queue empty and start on their vsync.
+    fn vsyncs_ahead(&self, now_ns: i64, vsync_period_ns: i64) -> i64 {
+        if self.shown_recently(now_ns, vsync_period_ns) {
+            self.vsyncs_ahead
+        } else {
+            0
+        }
+    }
+
+    // How long before their vsync frames start at `now_ns`.
+    fn head_start_ns(&self, now_ns: i64, vsync_period_ns: i64) -> i64 {
+        let ahead = self.vsyncs_ahead(now_ns, vsync_period_ns);
+        if ahead > 0 {
+            return ahead * vsync_period_ns;
+        }
         self.stage
             .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns))
     }
@@ -385,6 +417,9 @@ impl FramePacer {
         self.depths.push(queued_behind);
         let gap = self.last_shown_ns.map(|previous| shown_ns - previous);
         self.last_shown_ns = Some(shown_ns);
+        if gap.is_some_and(|gap| gap > vsync_period_ns * SHOWN_FRESH_VSYNCS) {
+            self.vsyncs_ahead = 0;
+        }
         let Some(stage) = self.stage else {
             self.enter(Level::Buffered, shown_ns, None);
             return;
@@ -407,6 +442,46 @@ impl FramePacer {
         }) {
             self.rise(stage, shown_ns);
         }
+        self.hold_depth(shown_ns, vsync_period_ns);
+    }
+
+    // Moves the start of the frames a vsync later once the last frames all had
+    // more queued behind them than the level aims for, and a vsync sooner once
+    // a queue meant to hold two held fewer. A launch goes ahead only while its
+    // window holds a missed vsync: a late frame took one out of the queue, and
+    // the next late frame needs it there. A launch that missed none shows its
+    // frames sooner without. The renderer takes two frames at a time, so none
+    // starts three vsyncs ahead: it would wait for the renderer and start late
+    // now and then.
+    fn hold_depth(&mut self, shown_ns: i64, vsync_period_ns: i64) {
+        let Some((stage, depth)) = self
+            .stage
+            .and_then(|stage| Some((stage, stage.level.depth()?)))
+        else {
+            return;
+        };
+        let settling = self
+            .moved_ns
+            .is_some_and(|moved| shown_ns - moved < SETTLE_VSYNCS * vsync_period_ns);
+        if settling {
+            return;
+        }
+        let fills = depth == BUFFERED_DEPTH
+            && (!stage.launching() || self.misses.iter().any(|missed| *missed));
+        if self.vsyncs_ahead > 0 && self.queue_deeper_than(depth, HISTORY) {
+            self.vsyncs_ahead -= 1;
+            // This takes a frame out of the queue, as giving up a slot does.
+            self.last_skip_ns = Some(shown_ns);
+        } else if fills
+            && self.vsyncs_ahead < i64::from(BUFFERED_DEPTH)
+            && self.queue_shorter_than(BUFFERED_DEPTH, HISTORY)
+        {
+            self.vsyncs_ahead += 1;
+        } else {
+            return;
+        }
+        self.moved_ns = Some(shown_ns);
+        self.depths.clear();
     }
 
     /// Records how early the display could have taken a frame shown with
@@ -482,6 +557,9 @@ impl FramePacer {
             since_ns: now_ns,
             until_ns,
         });
+        if level == Level::Unpaced {
+            self.vsyncs_ahead = 0;
+        }
         self.misses.clear();
         self.margins.clear();
         self.idle_until_ns = None;
@@ -514,7 +592,7 @@ impl FramePacer {
     // callback.
     pub(crate) fn wake_ns(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
         self.idle_wake_ns(now_ns).or_else(|| {
-            let head_start_ns = self.head_start_ns(vsync_period_ns);
+            let head_start_ns = self.head_start_ns(now_ns, vsync_period_ns);
             next_vsync_ns(now_ns + head_start_ns, vsync_ns, vsync_period_ns)
                 .filter(|_| head_start_ns > 0)
                 .map(|slot_ns| slot_ns - head_start_ns)
@@ -591,6 +669,13 @@ impl FramePacer {
                 .all(|queued| *queued > depth)
     }
 
+    fn queue_shorter_than(&self, depth: u32, frames: usize) -> bool {
+        self.depths.len() >= frames
+            && self.depths[self.depths.len() - frames..]
+                .iter()
+                .all(|queued| *queued < depth)
+    }
+
     /// The level frames run at, or `None` before the display has reported
     /// a frame.
     pub(crate) fn current_level(&self) -> Option<Level> {
@@ -602,9 +687,8 @@ impl FramePacer {
     // known) and `vsync_period_ns` the display's refresh period.
     //
     // Starting a frame takes the current slot; so does giving it up to drain
-    // the queue. Either way the next frame waits for the next vsync, unless
-    // the queue is meant to hold two and holds fewer. An unpaced loop starts
-    // every frame that is due and only notes the slot.
+    // the queue. Either way the next frame waits for the next slot. An unpaced
+    // loop starts every frame that is due and only notes the slot.
     pub(crate) fn begin_frame(&mut self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> bool {
         let depth = self.level(now_ns, vsync_period_ns).and_then(Level::depth);
         let slot_ns = self.open_slot(now_ns, vsync_ns, vsync_period_ns);
@@ -620,7 +704,7 @@ impl FramePacer {
             return true;
         }
         let Some(slot_ns) = slot_ns else {
-            return self.start_extra(depth, now_ns, vsync_period_ns);
+            return false;
         };
         self.started_slot_ns = Some(slot_ns);
         !self.give_up_slot(depth, now_ns, vsync_period_ns)
@@ -648,18 +732,37 @@ impl FramePacer {
         vsync_ns: i64,
         vsync_period_ns: i64,
     ) -> Option<EarlyTick> {
-        let head_start_ns = self.head_start_ns(vsync_period_ns);
+        let head_start_ns = self.head_start_ns(now_ns, vsync_period_ns);
         let slot_ns = self
             .slot_ns(now_ns, vsync_ns, vsync_period_ns)
             .filter(|slot_ns| {
-                head_start_ns > 0 && slot_ns - vsync_ns <= (FORESEEN_VSYNCS + 2) * vsync_period_ns
+                let start_ns = slot_ns - head_start_ns - vsync_ns;
+                head_start_ns > 0 && start_ns < (FORESEEN_VSYNCS + 2) * vsync_period_ns
             })?;
-        let ticked = last_tick_ns.is_some_and(|last| slot_ns - last <= SLOT_TOLERANCE_NS);
-        Some(if ticked {
-            EarlyTick::At(slot_ns + vsync_period_ns - head_start_ns)
-        } else {
-            EarlyTick::Due(slot_ns)
-        })
+        Some(
+            self.slot_after(last_tick_ns, now_ns, vsync_ns, vsync_period_ns)
+                .map_or(
+                    EarlyTick::At(slot_ns + vsync_period_ns - head_start_ns),
+                    EarlyTick::Due,
+                ),
+        )
+    }
+
+    // The time of the tick that the frame clock takes at `now_ns`: the vsync
+    // of the slot that opened early, else the last vsync. `None` once it took
+    // that one, at `last_tick_ns`.
+    pub(crate) fn tick_ns(
+        &self,
+        now_ns: i64,
+        last_tick_ns: Option<i64>,
+        vsync_ns: i64,
+        vsync_period_ns: i64,
+    ) -> Option<i64> {
+        let tick_ns = match self.early_tick(now_ns, last_tick_ns, vsync_ns, vsync_period_ns) {
+            Some(EarlyTick::Due(slot_ns)) => slot_ns,
+            Some(EarlyTick::At(_)) | None => vsync_ns,
+        };
+        untaken_tick(tick_ns, last_tick_ns)
     }
 
     /// What wakes the loop for the next vsync: a timer while frames start
@@ -673,7 +776,7 @@ impl FramePacer {
         mode: FrameStartMode,
     ) -> VsyncWake {
         let foreseen = mode == FrameStartMode::Regular
-            && self.head_start_ns(vsync_period_ns) > 0
+            && self.head_start_ns(now_ns, vsync_period_ns) > 0
             && now_ns - vsync_ns < FORESEEN_VSYNCS * vsync_period_ns;
         foreseen
             .then(|| self.wake_ns(now_ns, vsync_ns, vsync_period_ns))
@@ -686,44 +789,32 @@ impl FramePacer {
         if vsync_ns <= 0 || vsync_period_ns <= 0 {
             return None;
         }
-        let head_start_ns = self.head_start_ns(vsync_period_ns);
+        let head_start_ns = self.head_start_ns(now_ns, vsync_period_ns);
         let elapsed = (now_ns + SLOT_TOLERANCE_NS + head_start_ns - vsync_ns).max(0);
         Some(vsync_ns + elapsed / vsync_period_ns * vsync_period_ns)
     }
 
     /// The current slot's vsync, unless a frame already started in it.
     fn open_slot(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
-        let slot_ns = self.slot_ns(now_ns, vsync_ns, vsync_period_ns)?;
-        let taken = self
-            .started_slot_ns
-            .is_some_and(|started| slot_ns - started < vsync_period_ns / 2);
-        (!taken).then_some(slot_ns)
+        self.slot_after(self.started_slot_ns, now_ns, vsync_ns, vsync_period_ns)
     }
 
-    // Lets a second frame start in a taken slot when the queue is meant to
-    // hold more than one and the display last reported it holding fewer.
-    // One extra frame at a time: the display reports it only a few vsyncs
-    // later. A launch starts one only while its window holds a missed vsync:
-    // a late frame took one out of the queue, and the next late frame needs
-    // it there. A launch that missed none shows its frames sooner without.
-    fn start_extra(&mut self, depth: u32, now_ns: i64, vsync_period_ns: i64) -> bool {
-        let shallower = self.depths.last().is_some_and(|last| *last < depth);
-        let settled = self
-            .last_extra_ns
-            .is_none_or(|extra| now_ns - extra > vsync_period_ns * SHOWN_FRESH_VSYNCS);
-        let refills = self
-            .stage
-            .is_some_and(|stage| !stage.launching() || self.misses.iter().any(|missed| *missed));
-        if depth < 2
-            || !refills
-            || !shallower
-            || !settled
-            || !self.shown_recently(now_ns, vsync_period_ns)
-        {
-            return false;
-        }
-        self.last_extra_ns = Some(now_ns);
-        true
+    // The oldest slot open at `now_ns` after the one at `taken_ns`. While
+    // frames start vsyncs ahead, the slots from the last vsync on are open: a
+    // frame that a late loop still owes then starts right before the next one,
+    // so the queue keeps its depth and the frame clock skips no vsync.
+    fn slot_after(
+        &self,
+        taken_ns: Option<i64>,
+        now_ns: i64,
+        vsync_ns: i64,
+        vsync_period_ns: i64,
+    ) -> Option<i64> {
+        let newest_ns = self.slot_ns(now_ns, vsync_ns, vsync_period_ns)?;
+        (0..=self.vsyncs_ahead(now_ns, vsync_period_ns))
+            .rev()
+            .map(|older| newest_ns - older * vsync_period_ns)
+            .find(|slot_ns| taken_ns.is_none_or(|taken| slot_ns - taken >= vsync_period_ns / 2))
     }
 
     /// Gives up the current slot when recent frames all had more queued
@@ -733,6 +824,7 @@ impl FramePacer {
             .last_skip_ns
             .is_some_and(|skipped_at| now_ns - skipped_at < SKIP_SPACING_NS);
         if skipped_recently
+            || self.vsyncs_ahead > 0
             || !self.queue_deeper_than(depth, HISTORY)
             || !self.shown_recently(now_ns, vsync_period_ns)
         {
@@ -747,6 +839,12 @@ impl FramePacer {
         self.last_shown_ns
             .is_some_and(|shown| now_ns - shown <= vsync_period_ns * SHOWN_FRESH_VSYNCS)
     }
+}
+
+// `tick_ns`, unless the frame clock has ticked for it.
+pub(crate) fn untaken_tick(tick_ns: i64, last_tick_ns: Option<i64>) -> Option<i64> {
+    let taken = last_tick_ns.is_some_and(|last| tick_ns <= last + SLOT_TOLERANCE_NS);
+    (tick_ns > 0 && !taken).then_some(tick_ns)
 }
 
 #[cfg(test)]

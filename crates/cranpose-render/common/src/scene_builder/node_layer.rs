@@ -10,8 +10,8 @@ use cranpose_ui_graphics::{CompositingStrategy, DrawPlacement, GraphicsLayer, La
 use smallvec::SmallVec;
 
 use super::{
-    DrawPass, DrawTarget, GroupPaint, Inherited, Level, NodeCommands, NodeDraws, OwnDraws,
-    SlicesView, SnapshotNodeData, TranslateAncestorContext, append_draw_nodes,
+    DrawPass, DrawTarget, Inherited, Level, NodeCommands, NodeDraws, OwnDraws, SlicesView,
+    SnapshotNodeData, TranslateAncestorContext, append_draw_nodes,
     direct_layer::{RecordFreshness, write_node_layer_by_id},
     draw_nodes, layer_node_capacity, note_space_change,
     owned_leaf::{ChildSink, LeafOwnership, lower_child_into},
@@ -219,7 +219,7 @@ impl<'a> NodeContent<'a> {
         record: RecordId,
         node_id: NodeId,
         slices: &'a ModifierNodeSlices,
-        draws: DrawTarget<'a>,
+        draws: DrawTarget,
     ) -> Self {
         let outer_count = slices.outer_draw_command_count();
         Self {
@@ -318,20 +318,14 @@ fn write_layer_with_outer(
     head: &LayerHead<'_>,
     levels: &[WrapperLevel<'_>],
     place: WrapperPlacement,
-    draws: DrawTarget<'_>,
-    write_content: impl FnOnce(
-        &mut SceneStore,
-        RecordId,
-        &mut Vec<Item>,
-        &mut Vec<OwnedLeaf>,
-        Option<&GraphicsLayer>,
-    ),
+    draws: DrawTarget,
+    write_content: impl FnOnce(&mut SceneStore, RecordId, &mut Vec<Item>, &mut Vec<OwnedLeaf>),
 ) {
     if levels.is_empty() {
         begin_record(store, target, head.kind, head.content_offset);
         let mut list = store.lists.take();
         let mut owned = store.lists.take_leaves();
-        write_content(store, target, &mut list, &mut owned, head.graphics_layer);
+        write_content(store, target, &mut list, &mut owned);
         store.write_items(target, &list);
         store.write_owned_leaves(target, &owned);
         store.lists.give(list);
@@ -364,7 +358,7 @@ fn write_layer_with_outer(
     begin_record(store, layer, head.kind, head.content_offset);
     let mut list = store.lists.take();
     let mut owned = store.lists.take_leaves();
-    write_content(store, layer, &mut list, &mut owned, head.graphics_layer);
+    write_content(store, layer, &mut list, &mut owned);
     store.write_items(layer, &list);
     store.write_owned_leaves(layer, &owned);
     store.lists.give(list);
@@ -603,7 +597,6 @@ pub(super) fn write_node_layer(
             let draws = DrawTarget {
                 size,
                 motion_context_animated: head.motion_context_animated,
-                paint: None,
             };
             let levels = wrapper_levels(node_id, &slices);
             let place = WrapperPlacement {
@@ -618,11 +611,7 @@ pub(super) fn write_node_layer(
                 &levels,
                 place,
                 draws,
-                |store, record, list, owned, layer| {
-                    let draws = DrawTarget {
-                        paint: layer.map(GroupPaint::Layer),
-                        ..draws
-                    };
+                |store, record, list, owned| {
                     let written = (
                         0,
                         if ownership == LeafOwnership::Allowed {
@@ -839,14 +828,13 @@ pub(super) fn write_wrapper_chain(
     inner_layer: RecordId,
     levels: &[WrapperLevel<'_>],
     place: WrapperPlacement,
-    draws: DrawTarget<'_>,
+    draws: DrawTarget,
 ) {
     debug_assert_eq!(
         wrappers.len(),
         levels.len(),
         "each wrapper level needs a record"
     );
-    let size = store.layer(inner_layer).node_rect().size();
     let mut child = inner_layer;
     for index in (0..wrappers.len()).rev() {
         let wrapper = wrappers[index];
@@ -864,19 +852,11 @@ pub(super) fn write_wrapper_chain(
         );
         store.set_content_offset(wrapper, Point::default());
         store.set_placement(child, Point::default(), Some(child_transform));
-        let (local_bounds, _) = wrapper_bounds(level, size);
-        let shaped = level
-            .outer
-            .and_then(|outer| shaped_outer_graphics_layer(outer, local_bounds));
         if let Some(commands) = level.commands {
-            let level_draws = DrawTarget {
-                paint: shaped.as_deref().map(GroupPaint::Layer),
-                ..draws
-            };
             let OuterDraws {
                 mut behind,
                 overlay,
-            } = outer_draws(store, wrapper, commands, level_draws);
+            } = outer_draws(store, wrapper, commands, draws);
             behind.push(Item::child(child));
             behind.extend_from_slice(&overlay);
             store.write_items(wrapper, &behind);
