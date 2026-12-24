@@ -292,9 +292,10 @@ fn JoinedOutsideOfAScroll(captured: Step) {
     );
 }
 
-// A clock in a scrolled column, above rows that its clip cuts away.
+// Rows in a scrolled column whose clip cuts the last ones away. The last one
+// leaves, after which the column pushes again and keeps the other rows.
 #[composable]
-fn ClockInAScroll(captured: Step) {
+fn ShrinkingScroll(captured: Step) {
     let step = rememberMutableStateOf(|| 0u32);
     *captured.borrow_mut() = Some(step);
     let scroll = cranpose_core::remember(|| ScrollState::new(0.0)).with(|state| *state);
@@ -306,8 +307,10 @@ fn ClockInAScroll(captured: Step) {
             .vertical_scroll(scroll, false),
         ColumnSpec::default(),
         move || {
-            Clock(step);
             for _ in 0..5 {
+                StillRow(1);
+            }
+            if step.value() == 0 {
                 StillRow(1);
             }
         },
@@ -400,6 +403,6 @@ fn a_tile_that_joined_outside_of_the_clip_shows_once_it_scrolls_into_view() {
 }
 
 #[test]
-fn rows_outside_of_the_clip_show_once_they_scroll_into_view_after_the_clock_changed() {
-    kept_frames_match_while_scrolling(ClockInAScroll, |step| step < 4 || step % 3 == 0);
+fn rows_outside_of_the_clip_show_once_they_scroll_into_view_after_the_last_row_left() {
+    kept_frames_match_while_scrolling(ShrinkingScroll, |step| step == 1);
 }
