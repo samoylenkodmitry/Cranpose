@@ -110,6 +110,9 @@
 # effect/shadow rows, grid/deep/charts/dashboard) and ticker-present realloc
 # come from the steady-frame copy/realloc cuts on main 30593666d.
 # movable-heavy malloc spread widened to 2.00 for HashMap seed variance (2295.02..2296.65 across 11 runs on 47fcdca72).
+# The held rows of wall-t20-start, the bytes that a node keeps, come from the
+# hosted A/B (run 51556683061) on main 19fc69dee. The base runs on samarch-1
+# give the same bytes for the same code, so the rows have no spread.
 # The lowered copied rows of blurs-64-present, blur-shader-64-present and
 # backdrop-miss-64-present come from moving FgNodeKind::CachedComposite out of
 # line, shrinking ShaderWorkItem and sizing the blur kernel cache to 128 on
@@ -277,7 +280,21 @@ wall-t20-start   group:policies               0.00       0.00
 wall-t20-start   group:modifiers              0.60       0.00
 wall-t20-start   group:text                   0.84       0.01
 wall-t20-start   group:app                    0.40       0.00
-wall-t20-start   group:other                  0.22       0.00
+wall-t20-start   group:node-ids               0.01       0.00
+wall-t20-start   group:slots                  0.20       0.00
+wall-t20-start   group:scene                  0.01       0.00
+wall-t20-start   group:other                  0.00       0.00
+wall-t20-start   held                          603          0
+wall-t20-start   held:node                     264          0
+wall-t20-start   held:node-ids                  16          0
+wall-t20-start   held:parent-lists              11          0
+wall-t20-start   held:policies                   0          0
+wall-t20-start   held:modifiers                 29          0
+wall-t20-start   held:text                      49          0
+wall-t20-start   held:slots                     53          0
+wall-t20-start   held:scene                    179          0
+wall-t20-start   held:app                        0          0
+wall-t20-start   held:other                      2          0
 wall-t20-start   instructions             11600.29       0.52
 patchwork-t17    malloc                    8180.25       0.00
 patchwork-t17    realloc                     16.70       0.00

@@ -302,7 +302,7 @@ fn strip_and_projective_vertex_entries_reach_no_overrides_and_fragments_match() 
             "PROJECTIVE_BLIT",
             wgsl::PROJECTIVE_BLIT_WGSL,
             "projective_blit_fs",
-            &["PROJECTIVE_TEXELS"],
+            &["PROJECTIVE_TEXELS", "PROJECTIVE_ROUNDED"],
         ),
         ("OFFSET", wgsl::OFFSET_WGSL, "fullscreen_vs", &[]),
         ("OFFSET", wgsl::OFFSET_WGSL, "offset_fs", &[]),
