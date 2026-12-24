@@ -771,12 +771,10 @@ fn push_layer_items(
                 parent_visual_clip: visual_clip,
                 inherited_translated_snap_anchor: translated_snap_anchor,
                 inherited_translated_content_context: effective_translated_content_context,
-                diagnostics: context.diagnostics,
-                light: context.light,
                 inherited,
-                text: context.text,
                 surface_root: false,
                 in_space,
+                ..*context
             },
             reuse,
         );
