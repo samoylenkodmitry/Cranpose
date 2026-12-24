@@ -235,7 +235,8 @@ wasm_page() {
 # that its first screen does not run and moves them out of the functions that it
 # runs (scripts/web/move_unrun_branches.sh). At last functions that are alike move
 # next to each other (scripts/web/order_functions.sh) and the page asks for its
-# module while the browser reads the document (scripts/web/request_early.sh).
+# module and that GLSL while the browser reads the document
+# (scripts/web/request_early.sh).
 # Its app reads the whole workspace, which moves every night, so no earlier
 # build stands in for it.
 cranpose_page() {
@@ -243,13 +244,14 @@ cranpose_page() {
     rust_target cranpose-app
     wasm_page cranpose cranpose-app --no-default-features --features web,renderer-wgpu
     local recorded=$here/cranpose-app/target/first-screen
+    local links=$here/browser-dist/cranpose/pkg/first_screen_glsl.txt
     local node
     node=$(command -v node || echo /opt/homebrew/bin/node)
     if "$node" "$here/../../scripts/web/record_first_screen.mjs" "$here/browser-dist" cranpose/index.html "$recorded" tier=8 tier=16 tier=8; then
         "$node" "$here/../../scripts/web/embed_first_screen.mjs" "$here/browser-dist/cranpose/pkg" "$recorded/first_screen_pipelines.bin"
         cargo run -q --manifest-path "$here/../../Cargo.toml" -p cranpose-shader-precompile \
             --bin cranpose-first-screen-glsl -- \
-            "$recorded/first_screen_stages.txt" "$here/browser-dist/cranpose/pkg/first_screen_glsl.txt"
+            "$recorded/first_screen_stages.txt" "$links"
         NODE="$node" "$here/../../scripts/web/move_unrun_branches.sh" "$here/../.." "$here/browser-dist" cranpose/index.html \
             "$recorded" "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm" tier=8 tier=16 tier=8
     else
@@ -258,7 +260,7 @@ cranpose_page() {
     fi
     "$here/../../scripts/web/order_functions.sh" "$here/../.." "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm"
     "$here/../../scripts/web/request_early.sh" "$here/../.." "$here/browser-dist/cranpose/index.html" \
-        "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm"
+        "$here/browser-dist/cranpose/pkg/perf_compare_bg.wasm" "$links"
 }
 
 # Dioxus's page draws with the web page's CSS, which names Roboto beside it.

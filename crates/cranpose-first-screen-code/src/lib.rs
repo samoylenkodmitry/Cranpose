@@ -13,7 +13,8 @@
 //! to each other, so the module that the browser downloads is smaller.
 //!
 //! [`request_early`] works on the page's document. The browser asks for the
-//! module while it reads the document.
+//! module, and on WebGL for the programs of the first screen, while it reads
+//! the document.
 
 mod alike;
 mod blocks;

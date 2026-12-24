@@ -8,8 +8,8 @@
 // Without WebAssembly, or without both WebGPU and WebGL 2, the early script asks
 // for nothing.
 import assert from "node:assert/strict";
-import { ENABLE_MIRROR } from "../cdp.mjs";
 import { GPU_FLAGS, launchChrome } from "../chrome.mjs";
+import { NO_ANSWER, WRONG_ANSWER, pageRequests } from "../page-requests.mjs";
 
 const [url, output] = process.argv.slice(2);
 assert.ok(url && output, "pass the URL of the page and an output directory");
@@ -23,46 +23,16 @@ const VISIT_MS = 5_000;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const { cdp, close } = await launchChrome(["--window-size=1000,800", ...GPU_FLAGS], output);
-let requests = [];
+const { open, openWith } = pageRequests(cdp, url);
 let traced = [];
-let answer = null;
 let tracingEnded = null;
 cdp.ws.addEventListener("message", ({ data }) => {
     const { method, params } = JSON.parse(data);
-    if (method === "Network.requestWillBeSent") requests.push(new URL(params.request.url).pathname);
     if (method === "Tracing.dataCollected") traced.push(...params.value);
     if (method === "Tracing.tracingComplete") tracingEnded();
-    if (method === "Fetch.requestPaused") answer(params);
 });
 
-// Opens the page and gives the files that it asked for until its app shows a
-// text.
-async function open() {
-    await cdp.send("Page.navigate", { url: "about:blank" });
-    requests = [];
-    await cdp.send("Page.navigate", { url });
-    await cdp.until(ENABLE_MIRROR);
-    await cdp.until("!!document.querySelector('span[data-cranpose-node]')");
-    return requests;
-}
-
 const modulesIn = files => files.filter(file => file.endsWith(".wasm"));
-
-// Opens the page while `answers` get the requests for files that match
-// `pattern`, one each. A request beyond them goes to the server.
-async function openWith(pattern, answers) {
-    const left = [...answers];
-    answer = ({ requestId, request }) => {
-        const next = left.shift();
-        if (next) next(requestId, request);
-        else cdp.send("Fetch.continueRequest", { requestId });
-    };
-    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: pattern }] });
-    const files = await open();
-    await cdp.send("Fetch.disable");
-    assert.equal(left.length, 0, `the page asks for ${pattern}`);
-    return files;
-}
 
 try {
     await cdp.send("Network.enable");
@@ -91,24 +61,21 @@ try {
     assert.ok(used, `visit ${visits} uses the code compiled earlier; Chrome told ${[...new Set(traced.map(({ name }) => name).filter(name => name.includes("wasm")))]}`);
     console.log(`ok   (early-request) visit ${visits} starts from code compiled earlier`);
 
-    const fails = requestId => cdp.send("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" });
-    const missing = requestId => cdp.send("Fetch.fulfillRequest", { requestId, responseCode: 503 });
-    for (const [name, wrong] of [["no answer", fails], ["a wrong answer", missing]]) {
+    for (const [name, wrong] of [["no answer", NO_ANSWER], ["a wrong answer", WRONG_ANSWER]]) {
         const files = await openWith("*.wasm", [wrong]);
         assert.equal(modulesIn(files).length, 2, `${name}: the page asks again`);
         console.log(`ok   (early-request) the app starts after ${name}`);
     }
 
     const page = await (await fetch(url)).text();
-    const guarded = requestId => cdp.send("Fetch.fulfillRequest", {
-        requestId,
+    const guarded = ["Fetch.fulfillRequest", {
         responseCode: 200,
         responseHeaders: [
             { name: "Content-Type", value: "text/html; charset=utf-8" },
             { name: "Content-Security-Policy", value: "script-src 'self' 'nonce-app' 'wasm-unsafe-eval'" },
         ],
         body: Buffer.from(page.replaceAll('<script type="module"', '<script nonce="app" type="module"')).toString("base64"),
-    });
+    }];
     const files = await openWith(url, [guarded]);
     assert.equal(modulesIn(files).length, 1, "the page's own request");
     assert.ok(files.indexOf(script) < files.indexOf(modulesIn(files)[0]), `the policy forbids the early request: ${files}`);
@@ -119,13 +86,10 @@ try {
         ["WebGPU and WebGL 2", "delete Navigator.prototype.gpu; delete globalThis.WebGL2RenderingContext;"],
     ]) {
         const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source });
-        await cdp.send("Page.navigate", { url: "about:blank" });
-        requests = [];
-        await cdp.send("Page.navigate", { url });
-        await cdp.until("document.readyState === 'complete' && performance.now() > 1000");
+        const files = await open({ ready: "document.readyState === 'complete' && performance.now() > 1000" });
         await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
-        const asked = requests.find(file => file === script || file.endsWith(".wasm"));
-        assert.equal(asked, script, `a browser without ${missing} gets no early request`);
+        const first = files.find(file => file === script || file.endsWith(".wasm"));
+        assert.equal(first, script, `a browser without ${missing} gets no early request`);
         console.log(`ok   (early-request) no early request without ${missing}`);
     }
 } catch (error) {

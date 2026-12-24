@@ -11,9 +11,11 @@
 //! `cranpose-first-screen-code order MODULE` puts the functions of MODULE that
 //! are alike next to each other, so it compresses better.
 //!
-//! `cranpose-first-screen-code early DOCUMENT MODULE` makes the page DOCUMENT ask
-//! for MODULE, a file in its folder, while the browser still reads it. A document
-//! that may load another module stays as it is.
+//! `cranpose-first-screen-code early DOCUMENT MODULE [LINKS]` makes the page
+//! DOCUMENT ask for MODULE, a file in its folder, while the browser still reads
+//! it. On WebGL it asks for LINKS too, the programs of its first screen, where
+//! the build wrote that file. A document that may load another module stays as
+//! it is.
 
 #![allow(
     clippy::print_stderr,
@@ -33,10 +35,11 @@ fn main() -> ExitCode {
         ["mark", module, marked] => mark(module, marked),
         ["move", module, marks] => move_unrun(module, marks),
         ["order", module] => order(module),
-        ["early", document, module] => early(document, module),
+        ["early", document, module] => early(document, module, None),
+        ["early", document, module, links] => early(document, module, Some(links)),
         _ => {
             eprintln!(
-                "usage: cranpose-first-screen-code mark MODULE MARKED | move MODULE MARKS | order MODULE | early DOCUMENT MODULE"
+                "usage: cranpose-first-screen-code mark MODULE MARKED | move MODULE MARKS | order MODULE | early DOCUMENT MODULE [LINKS]"
             );
             return ExitCode::from(2);
         }
@@ -110,20 +113,28 @@ fn order(module: &str) -> Done {
     }
 }
 
-fn early(document: &str, module: &str) -> Done {
+fn early(document: &str, module: &str, links: Option<&str>) -> Done {
     let folder = Path::new(document)
         .parent()
         .unwrap_or_else(|| Path::new(""));
-    let from_page = Path::new(module)
-        .strip_prefix(folder)
-        .map_err(|_| format!("{module} is not in the folder of {document}"))?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let from_page = |file: &str| {
+        let path = Path::new(file)
+            .strip_prefix(folder)
+            .map_err(|_| format!("{file} is not in the folder of {document}"))?;
+        Ok::<_, String>(path.to_string_lossy().replace('\\', "/"))
+    };
+    let module = from_page(module)?;
+    let links = links
+        .filter(|file| Path::new(file).is_file())
+        .map(from_page)
+        .transpose()?;
     let page = named(document, fs::read_to_string(document))?;
-    match request_early(&page, &from_page) {
+    match request_early(&page, &module, links.as_deref()) {
         Ok(asks) => {
             named(document, fs::write(document, asks))?;
-            println!("{document}: asks for {from_page} while the browser reads it");
+            let files = [Some(module), links].into_iter().flatten();
+            let files = files.collect::<Vec<_>>().join(" and ");
+            println!("{document}: asks for {files} while the browser reads it");
             Ok(())
         }
         Err(error) => {

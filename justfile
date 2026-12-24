@@ -1378,9 +1378,19 @@ web-touch-scroll-check site output:
 # Open a packaged web demo in headless Chrome across boot-failure and CPU
 # fallback paths: Lockdown Mode (no WebAssembly), noscript, no-GPU CPU 2D
 # canvas fallback, forced GPU backend errors, and native-vs-browser CPU
-# frame-hash parity.
+# frame-hash parity. Then open the demo's GPU module from a document that asks
+# early for it and for the programs of its first screen, as a packaged app's does.
 web-boot-check site output:
+    #!/usr/bin/env bash
+    set -euo pipefail
     python3 scripts/a11y/web_robot.py --check boot --site {{quote(site)}} --output {{quote(output)}}
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/web-boot.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    cp scripts/a11y/tests/early-links.html "$stage/index.html"
+    links="$(ls {{quote(site)}}/assets/*/first_screen_glsl.txt)"
+    cp -R "$(dirname "$links")" "$stage/pkg"
+    scripts/web/request_early.sh . "$stage/index.html" "$stage/pkg/desktop_app_bg.wasm" "$stage/pkg/$(basename "$links")"
+    python3 scripts/a11y/web_robot.py --check early-links --site "$stage" --output {{quote(output / "early-links")}}
 
 # Open a built Cranpose gauntlet web page in headless Chrome on WebGL2 across
 # all 16 phone and desktop tiers and fail if any tier links an unrecorded

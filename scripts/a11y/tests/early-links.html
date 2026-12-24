@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The web demo's module on a page that always loads it</title>
+<style>
+html, body { margin: 0; height: 100%; }
+canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="cranpose-canvas"></canvas>
+<script type="module">
+import init, { run_app } from './pkg/desktop_app.js';
+await init();
+await run_app();
+</script>
+</body>
+</html>

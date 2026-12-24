@@ -18,9 +18,13 @@
 // out, two animation frames in, and fetches the file where no adapter
 // came. The page's own detection takes that answer, or asks then where no
 // frame came yet, so a page asks for one adapter as before
-// (`auto_instance`). The renderer waits for a fetch the page started
-// (`take`). The snippet sits in `snippets/<crate>/`, two folders below
-// the wasm's.
+// (`auto_instance`). A script in the page's document
+// (`cranpose_first_screen_code::request_early`) does both sooner in a first
+// start on Android before version 12, where Chrome has no adapter, and leaves
+// its answer in `__cranposeGpuProbePromise`. The snippet keeps that answer for
+// the next start, which goes by it as if the snippet had asked. The renderer
+// waits for a fetch the page started (`take`). The snippet sits in
+// `snippets/<crate>/`, two folders below the wasm's.
 //
 // Once the file is in, and the app has not started, the snippet makes the
 // canvas's WebGL2 context and links the programs of the first screen
@@ -142,7 +146,11 @@ function preloadedWebGpu() {
     if (pre && typeof pre.webgpu === "string") return Promise.resolve(pre.webgpu);
     const pending = globalThis.__cranposeGpuProbePromise;
     if (pending && typeof pending.then === "function") {
-        return pending.then((result) => (typeof result?.webgpu === "string" ? result.webgpu : "null"));
+        return pending.then((result) => {
+            const status = typeof result?.webgpu === "string" ? result.webgpu : "null";
+            if (result?.firstStart) writeCachedWebGpuVerdict(status);
+            return status;
+        });
     }
     return null;
 }
