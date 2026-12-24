@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use cranpose_ui_graphics::Rect;
 
 use crate::{
@@ -26,6 +28,95 @@ const HOLD_ALL: u8 = 1;
 const HOLD_FROM_WIDEST: u8 = 2;
 const HOLD_EXTRA: u8 = 3;
 
+// Sentinel `f32` quiet-NaN payload stored in `width` until `glyph_reach` is
+// first read. Real layout widths are finite (non-NaN), and any NaN width is
+// normalized to canonical `f32::NAN` (`0x7FC0_0000`) so it never collides.
+const UNCOMPUTED_REACH_BITS: u32 = 0x7FC0_0001;
+
+// Lock-free 16-byte cache for `TextLayout::glyph_reach` inside `Arc<LayoutBody>`,
+// keeping `LayoutBody` (`<= 96 B`) and `TextLayout` (`<= 24 B`) unchanged.
+pub(crate) struct CachedGlyphReach {
+    x: AtomicU32,
+    y: AtomicU32,
+    width: AtomicU32,
+    height: AtomicU32,
+}
+
+const _: () = assert!(
+    size_of::<CachedGlyphReach>() == size_of::<Rect>(),
+    "CachedGlyphReach stays the same size as Rect"
+);
+
+impl CachedGlyphReach {
+    #[inline]
+    pub(crate) const fn uncomputed() -> Self {
+        Self {
+            x: AtomicU32::new(0),
+            y: AtomicU32::new(0),
+            width: AtomicU32::new(UNCOMPUTED_REACH_BITS),
+            height: AtomicU32::new(0),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        *self.width.get_mut() = UNCOMPUTED_REACH_BITS;
+    }
+
+    #[inline]
+    pub(crate) fn load(&self) -> Option<Rect> {
+        let width_bits = self.width.load(Ordering::Acquire);
+        if width_bits == UNCOMPUTED_REACH_BITS {
+            return None;
+        }
+        Some(Rect {
+            x: f32::from_bits(self.x.load(Ordering::Relaxed)),
+            y: f32::from_bits(self.y.load(Ordering::Relaxed)),
+            width: f32::from_bits(width_bits),
+            height: f32::from_bits(self.height.load(Ordering::Relaxed)),
+        })
+    }
+
+    #[inline]
+    pub(crate) fn store(&self, rect: Rect) {
+        self.x.store(rect.x.to_bits(), Ordering::Relaxed);
+        self.y.store(rect.y.to_bits(), Ordering::Relaxed);
+        self.height.store(rect.height.to_bits(), Ordering::Relaxed);
+        let width_bits = rect.width.to_bits();
+        let width_bits = if width_bits == UNCOMPUTED_REACH_BITS {
+            f32::NAN.to_bits()
+        } else {
+            width_bits
+        };
+        self.width.store(width_bits, Ordering::Release);
+    }
+}
+
+impl Default for CachedGlyphReach {
+    fn default() -> Self {
+        Self::uncomputed()
+    }
+}
+
+impl Clone for CachedGlyphReach {
+    fn clone(&self) -> Self {
+        let copy = Self::uncomputed();
+        if let Some(rect) = self.load() {
+            copy.store(rect);
+        }
+        copy
+    }
+}
+
+impl std::fmt::Debug for CachedGlyphReach {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.load() {
+            Some(rect) => rect.fmt(f),
+            None => f.write_str("Uncomputed"),
+        }
+    }
+}
+
 // What a layout holds at every width it is aligned at.
 #[derive(Clone, Debug)]
 pub(crate) struct LayoutBody {
@@ -36,8 +127,8 @@ pub(crate) struct LayoutBody {
     pub(crate) glyphs: LaidGlyphs,
     // Holds lines/runs and any cold `LayoutBodyExtras` inline in its boxed variants.
     pub(crate) lines: BodyLines,
-    // How far the glyphs reach, as `TextLayout::glyph_reach` gives it.
-    pub(crate) glyph_reach: Rect,
+    // How far the glyphs reach, computed on first `TextLayout::glyph_reach` read.
+    pub(crate) glyph_reach: CachedGlyphReach,
     // The widest line with its indent.
     pub(crate) widest: f32,
     pub(crate) height: f32,
@@ -57,7 +148,6 @@ impl PartialEq for LayoutBody {
     fn eq(&self, other: &Self) -> bool {
         self.faces() == other.faces()
             && self.glyphs == other.glyphs
-            && self.glyph_reach == other.glyph_reach
             && self.widest == other.widest
             && self.height == other.height
             && self.advance == other.advance
@@ -80,7 +170,7 @@ impl Default for LayoutBody {
             first_face: None,
             glyphs: LaidGlyphs::default(),
             lines: BodyLines::default(),
-            glyph_reach: Rect::default(),
+            glyph_reach: CachedGlyphReach::uncomputed(),
             widest: 0.0,
             height: 0.0,
             advance: 0.0,
@@ -476,7 +566,7 @@ impl LayoutBody {
         self.first_face = None;
         self.glyphs = LaidGlyphs::default();
         self.lines.clear();
-        self.glyph_reach = Rect::default();
+        self.glyph_reach.clear();
         self.widest = 0.0;
         self.height = 0.0;
         self.advance = 0.0;

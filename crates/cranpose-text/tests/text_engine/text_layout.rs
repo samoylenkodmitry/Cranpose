@@ -775,3 +775,61 @@ fn short_and_long_glyph_runs_preserve_glyph_positions_and_ink_reach_across_reuse
         }
     }
 }
+
+#[test]
+fn lazy_glyph_reach_matches_across_equality_clone_realign_and_refill() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let family = FontFamily::SansSerif;
+    let mut layouter = TextLayouter::default();
+    let sample = "fjff 1234";
+    let spans = [span(0..sample.len(), &family, 400)];
+    let centered = ParagraphStyle {
+        text_align: TextAlign::Center,
+        ..ParagraphStyle::default()
+    };
+    let narrow = LayoutInput {
+        text: sample,
+        spans: &spans,
+        placeholders: None,
+        paragraph: &centered,
+        lengths: ParagraphLengths::default(),
+        min_width: 0.0,
+        max_width: 120.0,
+        options: TextLayoutOptions::default(),
+    };
+    let first = layouter.layout(&narrow, &resolver);
+    let mut second = layouter.layout(&narrow, &resolver);
+    // Reading glyph_reach on one layout must not break PartialEq with an unread copy.
+    let narrow_reach = first.glyph_reach();
+    assert_eq!(first, second);
+    assert_eq!(second.glyph_reach(), narrow_reach);
+    assert_eq!(first.clone().glyph_reach(), narrow_reach);
+
+    // Realigning to a wider width shifts lines and must invalidate the cached reach.
+    second.align(240.0, 240.0, TextAlign::End);
+    let wide = LayoutInput {
+        min_width: 240.0,
+        max_width: 240.0,
+        paragraph: &ParagraphStyle {
+            text_align: TextAlign::End,
+            ..ParagraphStyle::default()
+        },
+        ..narrow
+    };
+    let fresh_wide = layouter.layout(&wide, &resolver);
+    assert_eq!(second.glyph_reach(), fresh_wide.glyph_reach());
+    assert_ne!(second.glyph_reach(), narrow_reach);
+
+    // Refilling into the same layout must invalidate the previous cached reach.
+    let other_text = "W";
+    let other_spans = [span(0..other_text.len(), &family, 400)];
+    let other_input = LayoutInput {
+        text: other_text,
+        spans: &other_spans,
+        ..narrow
+    };
+    layouter.layout_into(&other_input, &resolver, &mut second);
+    let fresh_other = layouter.layout(&other_input, &resolver);
+    assert_eq!(second.glyph_reach(), fresh_other.glyph_reach());
+    assert_ne!(second.glyph_reach(), fresh_wide.glyph_reach());
+}

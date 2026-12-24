@@ -456,7 +456,7 @@ impl TextLayout {
         self.has_glyphs = body.glyphs.len() > 0;
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
-        body.glyph_reach = glyph_reach(body, ink_reach);
+        body.glyph_reach.clear();
         self.id = next_id();
     }
 
@@ -578,7 +578,7 @@ impl TextLayout {
         let body = Arc::make_mut(&mut self.body);
         if body.align_lines(self.width, align) {
             // Moved across, the glyphs and the lines' heights stay.
-            body.glyph_reach = glyph_reach(body, body.ink_reach());
+            body.glyph_reach.clear();
             self.id = next_id();
         }
     }
@@ -639,8 +639,19 @@ impl TextLayout {
     /// the top, or the ink above it, to the lowest ink, at the top when the
     /// glyphs ink no lower than the box. A renderer joins it with the box it
     /// draws the text in.
+    #[inline]
     pub fn glyph_reach(&self) -> Rect {
-        self.body.glyph_reach
+        if let Some(reach) = self.body.glyph_reach.load() {
+            return reach;
+        }
+        self.compute_glyph_reach()
+    }
+
+    #[inline(never)]
+    fn compute_glyph_reach(&self) -> Rect {
+        let reach = glyph_reach(&self.body, self.body.ink_reach());
+        self.body.glyph_reach.store(reach);
+        reach
     }
 
     /// The box around the outlines of the glyphs, in pixels from the
