@@ -113,6 +113,49 @@ pub(crate) fn take_once<T>(slot: &mut Option<T>) -> T {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) trait RecyclableEmitDyn<N> {
+    fn init(&mut self) -> N;
+    fn on_new(&mut self, node: &mut N, shell: RecyclableShell);
+    fn on_reuse(&mut self, node: &mut N);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct RecyclableEmitOps<S, R, Init, OnNew, OnReuse> {
+    pub(crate) state: Option<S>,
+    pub(crate) init: Option<Init>,
+    pub(crate) on_new: Option<OnNew>,
+    pub(crate) on_reuse: Option<OnReuse>,
+    pub(crate) outcome: Option<R>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<N, S, R, Init, OnNew, OnReuse> RecyclableEmitDyn<N>
+    for RecyclableEmitOps<S, R, Init, OnNew, OnReuse>
+where
+    Init: FnOnce(&mut S) -> N,
+    OnNew: FnOnce(S, &mut N, RecyclableShell) -> R,
+    OnReuse: FnOnce(S, &mut N) -> R,
+{
+    fn init(&mut self) -> N {
+        let state = self
+            .state
+            .as_mut()
+            .expect("init runs before callback takes state");
+        take_once(&mut self.init)(state)
+    }
+
+    fn on_new(&mut self, node: &mut N, shell: RecyclableShell) {
+        let state = take_once(&mut self.state);
+        self.outcome = Some(take_once(&mut self.on_new)(state, node, shell));
+    }
+
+    fn on_reuse(&mut self, node: &mut N) {
+        let state = take_once(&mut self.state);
+        self.outcome = Some(take_once(&mut self.on_reuse)(state, node));
+    }
+}
+
 trait RecyclableNewDyn<N> {
     fn init(&mut self) -> N;
     fn on_new(&mut self, node: &mut N, shell: RecyclableShell);

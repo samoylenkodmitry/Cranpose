@@ -334,16 +334,15 @@ fn emit_layout_node(
     environment: LayoutEnvironment,
 ) -> (NodeId, Vec<cranpose_core::ProvidedValue>, HeldChildren) {
     let provided = modifier.provided_locals();
+    let mut args = (&mut *modifier, policy, environment);
     let (id, emitted) = composer.emit_recyclable_node_with(
-        (&mut *modifier, policy, environment),
-        |(_, policy, environment)| LayoutNode::fresh(policy.held(), *environment),
-        |(modifier, policy, environment), node: &mut LayoutNode, shell| {
-            fill_layout_node(node, shell, modifier, policy, &environment)
-        },
-        |(modifier, policy, environment), node: &mut LayoutNode| {
-            modifier.set_on(node);
-            policy.update(node);
-            node.set_environment(&environment);
+        &mut args,
+        |args| LayoutNode::fresh(args.1.held(), args.2),
+        |args, node: &mut LayoutNode, shell| fill_layout_node(node, shell, args.0, args.1, &args.2),
+        |args, node: &mut LayoutNode| {
+            args.0.set_on(node);
+            args.1.update(node);
+            node.set_environment(&args.2);
             if node.children.is_empty() {
                 Emitted::KeptEmpty
             } else {
