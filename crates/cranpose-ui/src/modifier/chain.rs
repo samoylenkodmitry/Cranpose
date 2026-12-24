@@ -385,9 +385,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        if self.revision != 0 {
-            self.revision = next_revision();
-        }
+        self.revision = next_revision();
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
                 .update_from_slice_with_tail(elements, text, context);
@@ -465,9 +463,7 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        if self.revision != 0 {
-            self.revision = next_revision();
-        }
+        self.revision = next_revision();
         self.chain
             .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);
         #[cfg(feature = "inspection")]

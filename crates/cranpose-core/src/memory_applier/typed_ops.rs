@@ -32,7 +32,8 @@ pub(crate) struct EmittedNode {
     reason = "typed slab ops in own module"
 )]
 impl MemoryApplier {
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn alloc_fresh_typed<N: Node + 'static, S, R>(
         &mut self,
         mut state: S,

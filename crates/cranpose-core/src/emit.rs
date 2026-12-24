@@ -55,6 +55,7 @@ impl Composer {
         })
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn emit_node_with<N: Node + 'static, S, R>(
         &self,
         source: crate::Key,
@@ -63,13 +64,10 @@ impl Composer {
         on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
         let mut skip = 0;
-        let mut state = Some(state);
-        let mut on_reuse = Some(on_reuse);
         loop {
             let Some(found) =
                 self.with_slot_session_mut(|slots| slots.peek_node_record_by_source(source, skip))
             else {
-                let state = state.take().expect("emit state runs once");
                 return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
                     insert_node(state, applier, mount_parent)
                 });
@@ -82,35 +80,39 @@ impl Composer {
             {
                 self.pop_stale_root_parent();
             }
-            let reused = with_typed_matching_generation::<N, _>(
-                &mut *applier,
-                id,
-                found.generation,
-                |typed| {
-                    if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
-                        self.trace_reused_node::<N>(id);
-                    }
-                    let parent = self.attach_reused_node(id, typed);
-                    let state = state.take().expect("emit state runs once");
-                    let on_reuse = on_reuse.take().expect("emit reuse runs once");
-                    (on_reuse(state, typed), parent)
-                },
-            );
-            drop(applier);
-            if let Some((result, parent)) = reused {
-                let parent_id = match parent {
-                    ReusedParent::Attached(parent_id) => parent_id,
-                    ReusedParent::WithoutFrame(existing_parent) => {
-                        self.attach_reused_without_parent_frame(id, existing_parent)
-                    }
-                };
-                let recorded = self.with_slot_session_mut(|slots| {
-                    slots.adopt_node_record(found, parent_id, source)
-                });
-                self.finish_adopted_slot_record(id, found.generation, recorded);
-                return (id, result);
+            let node = if let Some(memory) = applier.as_memory_applier_mut() {
+                memory
+                    .typed_mut_with_generation::<N>(id)
+                    .and_then(|(node, generation)| (generation == found.generation).then_some(node))
+            } else if applier.node_generation(id) == found.generation {
+                applier
+                    .get_mut(id)
+                    .ok()
+                    .and_then(|node| node.as_any_mut().downcast_mut::<N>())
+            } else {
+                None
+            };
+            let Some(node) = node else {
+                drop(applier);
+                skip += 1;
+                continue;
+            };
+            if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
+                self.trace_reused_node::<N>(id);
             }
-            skip += 1;
+            let parent = self.attach_reused_node(id, node);
+            let result = on_reuse(state, node);
+            drop(applier);
+            let parent_id = match parent {
+                ReusedParent::Attached(parent_id) => parent_id,
+                ReusedParent::WithoutFrame(existing_parent) => {
+                    self.attach_reused_without_parent_frame(id, existing_parent)
+                }
+            };
+            let recorded = self
+                .with_slot_session_mut(|slots| slots.adopt_node_record(found, parent_id, source));
+            self.finish_adopted_slot_record(id, found.generation, recorded);
+            return (id, result);
         }
     }
 
@@ -776,24 +778,6 @@ impl Composer {
     pub(crate) fn set_root(&self, node: Option<NodeId>) {
         self.core.root.set(node);
     }
-}
-
-#[inline]
-fn with_typed_matching_generation<N: Node + 'static, R>(
-    applier: &mut dyn Applier,
-    id: NodeId,
-    expected_generation: u32,
-    f: impl FnOnce(&mut N) -> R,
-) -> Option<R> {
-    if let Some(memory) = applier.as_memory_applier_mut() {
-        let (node, generation) = memory.typed_mut_with_generation::<N>(id)?;
-        return (generation == expected_generation).then(|| f(node));
-    }
-    if applier.node_generation(id) != expected_generation {
-        return None;
-    }
-    let node = applier.get_mut(id).ok()?.as_any_mut().downcast_mut::<N>()?;
-    Some(f(node))
 }
 
 fn emit_recyclable_into_applier<N: Node + 'static, S, R>(
