@@ -119,13 +119,20 @@ fn contours() -> Vec<(String, Vec<(f32, f32)>)> {
 
 #[test]
 fn a_contour_slices_alike_alone_and_beside_another() {
-    for (name, points) in contours() {
-        let mut alone = Path::new();
-        add_contour(&mut alone, &points);
-        let mut beside = Path::new();
-        add_contour(&mut beside, &points);
-        add_contour(&mut beside, &[(110.0, 10.0), (126.0, 10.0), (118.0, 30.0)]);
-        assert_alike(&name, (&alone, &beside), DrawStyle::Fill);
+    for (name, mut points) in contours() {
+        for turned in [false, true] {
+            for start in 0..points.len() {
+                let mut alone = Path::new();
+                add_contour(&mut alone, &points);
+                let mut beside = Path::new();
+                add_contour(&mut beside, &points);
+                add_contour(&mut beside, &[(110.0, 10.0), (126.0, 10.0), (118.0, 30.0)]);
+                let name = format!("{name} from its point {start}, turned: {turned}");
+                assert_alike(&name, (&alone, &beside), DrawStyle::Fill);
+                points.rotate_left(1);
+            }
+            points.reverse();
+        }
     }
 }
 
