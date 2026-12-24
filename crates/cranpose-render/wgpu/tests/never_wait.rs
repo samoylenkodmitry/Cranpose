@@ -533,55 +533,43 @@ fn an_effect_that_lands_beside_a_lost_one_within_the_frame_appears() {
         )))
     };
     let mut renderer = panicking_on_bad_pipelines();
-    // The first frame asks for one that fills the caches, the second for none.
-    for tag in ["beside a loss", "beside a loss again"] {
-        let good = shader(tag, Some(RED));
-        let page = support::page_graph(
-            SIZE,
-            SIZE,
-            vec![
-                support::solid_rect(
-                    Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        width: SIZE as f32,
-                        height: SIZE as f32,
-                    },
-                    Color::WHITE,
-                ),
-                pane(4.0, unbuildable()),
-                pane(20.0, good),
-            ],
-        );
-        let frame_end = CompileHoldGuard::install_at(CompileHoldPoint::FrameEnd, 1);
-        let builds = std::thread::spawn(move || {
-            wait_until("the frame never ended", || frame_end.held_builds() > 0);
-            wait_until("the builds never ended", || {
-                background_compiles_in_flight() == 0
-            });
-            drop(frame_end);
+    let full = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: SIZE as f32,
+        height: SIZE as f32,
+    };
+    let page = support::page_graph(
+        SIZE,
+        SIZE,
+        vec![
+            support::solid_rect(full, Color::WHITE),
+            pane(4.0, unbuildable()),
+            pane(20.0, shader("beside a loss", Some(RED))),
+        ],
+    );
+    let frame_end = CompileHoldGuard::install_at(CompileHoldPoint::FrameEnd, 1);
+    let builds = std::thread::spawn(move || {
+        wait_until("the frame never ended", || frame_end.held_builds() > 0);
+        wait_until("the builds never ended", || {
+            background_compiles_in_flight() == 0
         });
-        support::capture_graph(&mut renderer, &page, SIZE, SIZE);
-        builds.join().expect("the builds ended");
-        let stats = renderer.last_frame_stats().expect("frame statistics");
-        eprintln!(
-            "first {tag}: {} needs {}",
-            stats.placeholder_draws,
-            renderer.needs_frame_warmup()
-        );
-        for _ in 0..4 {
-            if !renderer.needs_frame_warmup() {
-                break;
-            }
-            support::capture_graph(&mut renderer, &page, SIZE, SIZE);
-        }
-        let stats = renderer.last_frame_stats().expect("frame statistics");
-        assert_eq!(
-            stats.placeholder_draws, 1,
-            "only the lost effect stays a placeholder: {stats:?}"
-        );
-        assert!(!renderer.needs_frame_warmup(), "the page rests");
-    }
+        drop(frame_end);
+    });
+    support::capture_graph(&mut renderer, &page, SIZE, SIZE);
+    builds.join().expect("the builds ended");
+    let stats = renderer.last_frame_stats().expect("frame statistics");
+    assert_eq!(stats.placeholder_draws, 2, "{stats:?}");
+    assert!(
+        renderer.needs_frame_warmup(),
+        "the effect that landed asks for the frame that draws it"
+    );
+    support::capture_graph(&mut renderer, &page, SIZE, SIZE);
+    let stats = renderer.last_frame_stats().expect("frame statistics");
+    assert_eq!(
+        stats.placeholder_draws, 1,
+        "only the lost effect stays a placeholder: {stats:?}"
+    );
     drop(renderer);
 }
 
