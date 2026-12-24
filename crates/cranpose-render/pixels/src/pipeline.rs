@@ -679,6 +679,21 @@ fn populate_draws_from_graph(
         Some(Met::Pushes(passed_down)) => passed_down_before = passed_down,
         None => {}
     }
+    push_subtree(subtree, scene, context, passed_down_before, reuse);
+    if let (Some(reuse), Some((end, _))) = (reuse.as_mut(), before) {
+        reuse.cursor = end;
+    }
+}
+
+// Pushes `subtree`, whose record passed down the entry `passed_down_before`
+// when it pushed before.
+fn push_subtree(
+    subtree: Subtree<'_>,
+    scene: &mut RasterScene,
+    context: &RasterTraversalContext<'_>,
+    passed_down_before: Option<usize>,
+    reuse: &mut Option<Reuse<'_>>,
+) {
     flush_copies(reuse, scene);
     let record = scene.open_subtree(subtree);
     match subtree {
@@ -689,9 +704,6 @@ fn populate_draws_from_graph(
     }
     flush_copies(reuse, scene);
     scene.close_subtree(record);
-    if let (Some(reuse), Some((end, _))) = (reuse.as_mut(), before) {
-        reuse.cursor = end;
-    }
 }
 
 fn push_layer_items(

@@ -14,9 +14,7 @@ use cranpose_render_common::{
     graph::ProjectiveTransform, graph_scene::RenderDiagnostics, scene_store::SceneStore,
 };
 
-use super::{
-    ContentStyle, LightSource, RasterTraversalContext, WalkLight, populate_draws_from_graph,
-};
+use super::{ContentStyle, LightSource, RasterTraversalContext, WalkLight, push_subtree};
 use crate::{
     area_join::merge_areas,
     damage::expand_for_backdrop_blurs,
@@ -462,7 +460,8 @@ impl<'a> Repush<'a> {
             return Err(Rebuild);
         }
         self.scene.rewrite = Some(rewrite);
-        populate_draws_from_graph(subtree, self.scene, &context, &mut None);
+        let before = self.scene.subtrees[record].passed_down;
+        push_subtree(subtree, self.scene, &context, before, &mut None);
         let mut rewrite = self
             .scene
             .rewrite
