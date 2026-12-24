@@ -71,9 +71,10 @@ fn with_features_of(program: &RuntimeShader, look: &RuntimeShader) -> Option<Run
         return None;
     }
     let mut joined = program.clone();
-    for constant in program.overrides() {
-        if !look.overrides().contains(constant) {
-            joined.clear_override(constant.0);
+    for &(name, value) in program.overrides() {
+        let mut held = look.overrides().iter();
+        if !held.any(|held| held.0 == name && held.1.to_bits() == value.to_bits()) {
+            joined.clear_override(name);
         }
     }
     Some(joined)

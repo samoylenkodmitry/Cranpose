@@ -14,7 +14,8 @@
 // programs are built. Few programs draw them all until each has its
 // own, so the screen comes to its whole picture after few programs of glasses.
 // The next start of the page knows all of them and builds no program in their
-// place.
+// place. So does a start that opens on that screen at once, although it reads what
+// it knows after its first frame.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +34,7 @@ const LINKS_BEHIND_FIRST_FRAME = 10;
 const SLOW_COMPILE_MS = 400;
 const LATER_SCREEN = "index.html?glass-first";
 const LATER_SCREEN_IN_FRAME_LOOP = "index.html?glass-first-in-frame-loop";
+const LATER_SCREEN_AT_ONCE = "index.html?later-screen";
 // The screen is whole after this many programs of glasses at most.
 const GLASSES_BEFORE_WHOLE_SCREEN = 5;
 // A program that draws several glasses holds this much code at most, against the
@@ -44,7 +46,7 @@ const ANSWERS = [
 ];
 const PAGE_SETUP = `
     Object.defineProperty(Navigator.prototype, "gpu", { get() { return undefined; } });
-    window.links = { framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, glasses: 0, glassCode: 0, waits: [] };
+    window.links = { framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, glasses: 0, glassCodes: [], waits: [] };
     const ask = window.requestAnimationFrame;
     window.requestAnimationFrame = callback => ask.call(window, time => {
         callback(time);
@@ -59,7 +61,7 @@ const PAGE_SETUP = `
         const glass = sources.find(source => source.includes("CP_GLASS"));
         if (glass) {
             glasses.add(program);
-            links.glassCode = Math.max(links.glassCode, glass.length);
+            links.glassCodes.push(glass.length);
         }
         return linkProgram.call(this, program);
     };
@@ -231,8 +233,14 @@ const laterWhole = await open(LATER_SCREEN, compilesAt("link", SLOW_COMPILE_MS),
     const second = await laterScreen(cdp, "second-start");
     assert.ok(second.glasses < first.glasses, `the second start builds ${second.glasses} programs of glasses, the first ${first.glasses}`);
     // A frame waits as long as one program takes.
-    assert.ok(first.glassCode <= second.glassCode * SHARED_GROWTH, `a program of several glasses holds ${first.glassCode} bytes, the largest of one ${second.glassCode}`);
-    console.log(`ok   (web-held-links) the second start: ${second.glasses} programs of glasses, the largest of ${second.glassCode} bytes in place of ${first.glassCode}`);
+    const [shared, own] = [first, second].map(({ glassCodes }) => Math.max(...glassCodes));
+    assert.ok(shared <= own * SHARED_GROWTH, `a program of several glasses holds ${shared} bytes, the largest of one ${own}`);
+    console.log(`ok   (web-held-links) the second start: ${second.glasses} programs of glasses, the largest of ${own} bytes in place of ${shared}`);
+    await start(cdp, LATER_SCREEN_AT_ONCE);
+    const { glassCodes } = await settled(cdp), unknown = glassCodes.filter(code => !second.glassCodes.includes(code));
+    assert.ok(glassCodes.length > 1, "a start on the later screen builds programs of glasses");
+    assert.deepEqual(unknown, [], "a start on the later screen builds a program of several glasses that it knows");
+    console.log(`ok   (web-held-links) a start on the later screen: ${glassCodes.length} programs of glasses, each known`);
     return first.data;
 });
 await open(LATER_SCREEN_IN_FRAME_LOOP, compilesAt("link"), async cdp => {

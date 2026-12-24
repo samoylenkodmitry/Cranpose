@@ -13,6 +13,7 @@
             '?frame-loop': effects.run_app_in_frame_loop,
             '?glass-first': effects.run_app_glass_first,
             '?glass-first-in-frame-loop': effects.run_app_glass_first_in_frame_loop,
+            '?later-screen': effects.run_app_later_screen,
         };
         await (runs[location.search] ?? effects.run_app)('app');
     </script>

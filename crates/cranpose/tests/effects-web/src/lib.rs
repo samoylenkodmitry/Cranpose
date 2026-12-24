@@ -235,8 +235,8 @@ fn LoadingScreen() {
 
 // A glass alone. A click on it folds its edge and opens another screen under it.
 #[composable]
-fn GlassFirst() {
-    let clicked = rememberMutableStateOf(|| false);
+fn GlassFirst(opened: bool) {
+    let clicked = rememberMutableStateOf(|| opened);
     LiquidTheme(LiquidThemeSpec::default(), move || {
         Column(Modifier::empty(), ColumnSpec::default(), move || {
             let mut glass = Glass::regular();
@@ -279,14 +279,19 @@ pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
 
 #[wasm_bindgen]
 pub async fn run_app_glass_first(canvas_id: &str) -> Result<(), JsValue> {
-    run(canvas_id, GlassFirst).await
+    run(canvas_id, || GlassFirst(false)).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_later_screen(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, || GlassFirst(true)).await
 }
 
 #[wasm_bindgen]
 pub async fn run_app_glass_first_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, || {
         FrameLoop();
-        GlassFirst();
+        GlassFirst(false);
     })
     .await
 }

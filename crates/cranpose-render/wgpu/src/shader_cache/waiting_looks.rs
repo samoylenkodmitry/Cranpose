@@ -40,10 +40,7 @@ impl ShaderPipelineCache {
         }
         if lane != CompileLane::Demanded
             || !shader.specialization_exact()
-            || self
-                .pipelines
-                .get(&key)
-                .is_some_and(PipelineSlot::comes_next)
+            || self.comes_next(key)
             || !self.compiler.builds_hold_page(&self.factory.device)
         {
             return false;
@@ -54,6 +51,11 @@ impl ShaderPipelineCache {
         let shader = shader.clone();
         self.waiting.push(LookProgram { shader, code });
         true
+    }
+
+    fn comes_next(&self, key: PipelineKey) -> bool {
+        let slot = self.pipelines.get(&key);
+        slot.is_some_and(PipelineSlot::comes_next)
     }
 
     pub(super) fn waits(&self, key: PipelineKey) -> bool {
@@ -68,7 +70,9 @@ impl ShaderPipelineCache {
         if self.waiting.is_empty() || self.compiler.misses_programs() {
             return;
         }
-        let looks = std::mem::take(&mut self.waiting);
+        let mut looks = std::mem::take(&mut self.waiting);
+        // The records of an earlier start come after the first frame.
+        looks.retain(|look| !self.comes_next(self.key(&look.shader)));
         for program in shared_programs(&looks, program_code) {
             let key = self.key(&program);
             self.request(&program, key, CompileLane::Demanded);
