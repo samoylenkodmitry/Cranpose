@@ -136,6 +136,9 @@ impl Applier for MemoryApplier {
     }
 
     fn compact(&mut self) {
+        if self.state.active_dense_loans > 0 {
+            self.state.reconcile_orphaned_dense_loans();
+        }
         let live_count = self.state.live_count;
         let tombstone_count = self.tombstone_count();
         let capacity = live_count + tombstone_count;

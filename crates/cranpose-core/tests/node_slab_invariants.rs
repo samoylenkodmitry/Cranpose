@@ -129,12 +129,13 @@ fn boxed_lend_survives_compact_and_later_compact_reclaims_tombstones() {
 }
 
 // Point (a) follow-up: replacing the borrowed applier via &mut MemoryApplier must not underflow
-// active_dense_loans when LentNode drops.
+// active_dense_loans when LentNode drops, and the moved applier must still compact once its
+// orphaned loan guard has dropped.
 #[test]
 fn boxed_lend_drop_after_applier_swap_does_not_underflow() {
     let mut applier = MemoryApplier::new();
     let a = applier.create(Box::new(Leaf(1)));
-    let _taken = {
+    let mut taken = {
         let mut held = applier.lend(a).expect("lend A");
         let (_, rest) = held.parts();
         std::mem::take(rest)
@@ -145,6 +146,15 @@ fn boxed_lend_drop_after_applier_swap_does_not_underflow() {
     applier.compact();
     assert_eq!(applier.tombstone_count(), 0);
     assert_eq!(leaf_value(&applier, fresh), Some(2));
+
+    let moved_dead = taken.create(Box::new(Leaf(4)));
+    taken.remove(moved_dead).expect("remove moved dead leaf");
+    taken.compact();
+    assert_eq!(
+        taken.tombstone_count(),
+        0,
+        "moved applier retires its orphaned loan and compacts once the guard drops"
+    );
 }
 
 fn emit_two_typed_leaves() -> (Composition<MemoryApplier>, NodeId, NodeId) {

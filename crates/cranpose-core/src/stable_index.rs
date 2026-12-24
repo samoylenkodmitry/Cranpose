@@ -483,6 +483,19 @@ impl StableIndex {
         false
     }
 
+    pub(crate) fn release_all_lent(&mut self) {
+        let release = |entry: &mut Entry| {
+            if entry.slot.is_lent() {
+                entry.slot = DenseSlot::EMPTY;
+                entry.meta = (entry.generation() + 1).min(GEN_MASK);
+            }
+        };
+        for entry in &mut self.low {
+            release(entry);
+        }
+        self.far.for_each_held_mut(|_, entry| release(entry));
+    }
+
     // Removes a live node, returning its slot and origin while advancing its
     // generation. Saturates at `GEN_MASK` so an exhausted id never wraps to 0.
     pub(crate) fn release(&mut self, id: NodeId) -> Option<(DenseSlot, RecycleOrigin)> {
