@@ -868,6 +868,7 @@ mod last_looks;
 mod slot;
 mod validation;
 mod warm_up;
+pub(crate) use last_looks::LastLook;
 use last_looks::LastLooks;
 #[cfg(not(target_arch = "wasm32"))]
 use slot::PipelineIdentity;

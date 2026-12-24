@@ -104,8 +104,10 @@ struct Pass<'a, 'r> {
 }
 
 impl Pass<'_, '_> {
-    fn block(&mut self, block: &Block) -> Result<(), String> {
+    // Returns the constants that leave some text of the last `if` in `block`.
+    fn block(&mut self, block: &Block) -> Result<Condition, String> {
         let outer = self.guards.len();
+        let mut stays = Condition::ALWAYS;
         for (statement, span) in block.span_iter() {
             match *statement {
                 Statement::If {
@@ -114,7 +116,8 @@ impl Pass<'_, '_> {
                     ref reject,
                 } => match IfText::at(self.source, *span)? {
                     Some(text) if !is_operator(accept, reject) => {
-                        self.branch(&self.partials[condition.index()], (accept, reject), text)?;
+                        let decided = &self.partials[condition.index()];
+                        stays = self.branch(decided, (accept, reject), text)?;
                     }
                     _ => {
                         self.block(accept)?;
@@ -125,7 +128,9 @@ impl Pass<'_, '_> {
                     let when = Condition::all(self.guards.iter().cloned());
                     self.calls.push((function, when));
                 }
-                Statement::Block(ref inner) => self.block(inner)?,
+                Statement::Block(ref inner) => {
+                    self.block(inner)?;
+                }
                 Statement::Loop {
                     ref body,
                     ref continuing,
@@ -143,15 +148,16 @@ impl Pass<'_, '_> {
             }
         }
         self.guards.truncate(outer);
-        Ok(())
+        Ok(stays)
     }
 
+    // Returns the constants that leave some text of the `if`.
     fn branch(
         &mut self,
         decided: &Partial,
         (accept, reject): (&Block, &Block),
         text: IfText,
-    ) -> Result<(), String> {
+    ) -> Result<Condition, String> {
         let when_accept = decided.fails().inverse().given(&self.guards);
         let when_reject = decided.holds().inverse().given(&self.guards);
         let open = Condition::all([when_accept.clone(), when_reject.clone()]);
@@ -162,29 +168,40 @@ impl Pass<'_, '_> {
             _ => Condition::ALWAYS,
         };
         self.region(text.head, &open);
-        self.side(accept, text.accept, when_accept)?;
-        let end = match text.reject {
-            Some((or_else, side)) => {
-                let end = side.end;
-                self.region(or_else, &open);
-                self.side(reject, side, when_reject)?;
-                end
+        self.side(accept, text.accept, when_accept.clone())?;
+        let mut stays = when_accept;
+        let mut end = text.end;
+        if let Some((or_else, side)) = text.reject {
+            end = side.end;
+            let is_block = self.source[side.clone()].starts_with('{');
+            let mut side_stays = self.side(reject, side, when_reject.clone())?;
+            if is_block {
+                side_stays = Condition::ALWAYS;
             }
-            None => text.end,
-        };
+            // An `else` whose own `if` leaves no text would take the code
+            // after it.
+            self.region(or_else, &Condition::all([open, side_stays.clone()]));
+            let rejected = Condition::all([when_reject, side_stays]);
+            stays = Condition::any([stays, rejected]);
+        }
         if !when_rest.is_always() && !text.chained {
             self.region(end..enclosing_end(self.source, end)?, &when_rest);
             self.guards.push(when_rest);
         }
-        Ok(())
+        Ok(stays)
     }
 
-    fn side(&mut self, block: &Block, text: Range<usize>, when: Condition) -> Result<(), String> {
+    fn side(
+        &mut self,
+        block: &Block,
+        text: Range<usize>,
+        when: Condition,
+    ) -> Result<Condition, String> {
         self.region(text, &when);
         self.guards.push(when);
-        self.block(block)?;
+        let stays = self.block(block);
         self.guards.pop();
-        Ok(())
+        stays
     }
 
     fn region(&mut self, text: Range<usize>, when: &Condition) {

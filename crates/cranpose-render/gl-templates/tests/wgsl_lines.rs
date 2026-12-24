@@ -33,6 +33,8 @@ fn note(value: f32) {
         sum += 0.28125;
     } else if MODE == 1 {
         return;
+    } else if MODE == 3 {
+        sum += 0.59375;
     }
     sum += 0.34375;
 }
@@ -109,6 +111,15 @@ fn a_constant_takes_out_the_code_that_it_rules_out() {
 fn a_side_that_returns_leaves_the_code_after_the_other_sides() {
     let returns = kept(&[("MODE", 1.0)]);
     assert_holds(&returns, &["0.28125", "0.34375", "return;"], &[]);
+}
+
+/// The code after a chain runs whatever the constants leave of the chain.
+#[test]
+fn an_else_goes_with_the_test_behind_it() {
+    let both = ["0.28125", "0.34375"];
+    assert_holds(&kept(&[]), &both, &["0.59375"]);
+    assert_holds(&kept(&[("MODE", 3.0)]), &both, &[]);
+    assert_holds(&kept(&[("MODE", 3.0)]), &["0.59375"], &["return;"]);
 }
 
 #[test]

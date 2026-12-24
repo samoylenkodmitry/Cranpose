@@ -261,9 +261,11 @@ impl PipelineCompiler {
     }
 
     // How many builds run beside the page's frames at once. None where one
-    // holds the browser's GPU process: a fence behind each paces those.
+    // holds the browser's GPU process: a fence behind each paces those. Until
+    // a WebGPU browser compiles in the background, each holds the page.
     fn builds_at_once(&self, device: &wgpu::Device) -> Option<usize> {
-        if device.serializes_background_compiles() {
+        let holds_page = self.is_webgpu && !self.compiling_in_background.get();
+        if holds_page || device.serializes_background_compiles() {
             Some(1)
         } else if self.is_webgpu || device.has_parallel_shader_compile() {
             Some(MAX_PARALLEL_BUILDS)
@@ -314,20 +316,20 @@ impl PipelineCompiler {
         }
     }
 
-    // While the page draws no frames: advances the paced builds and the reads
-    // of their landings one step at a time. Returns whether one still waits.
+    // While the page draws no frames: reads which builds landed, or starts as
+    // many as may run at once. Returns whether one still waits.
     pub(crate) fn build_while_idle(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         if let Some(at_once) = self.builds_at_once(device) {
-            let builds = self.read_landed(device);
+            let mut builds = self.read_landed(device);
             if builds.read > 0 {
                 return builds.linking > 0 || !self.paced.borrow().is_empty();
             }
-            let role = self.idle_role();
-            if builds.linking < at_once
-                && let Some(job) = self.paced.borrow_mut().next(role, true)
+            let next = || self.paced.borrow_mut().next(self.idle_role(), true);
+            while builds.linking < at_once
+                && let Some(job) = next()
             {
                 self.build_beside_frames(job, device);
-                return true;
+                builds.linking += 1;
             }
             return builds.linking > 0;
         }

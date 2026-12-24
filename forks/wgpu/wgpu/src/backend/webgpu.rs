@@ -1518,11 +1518,11 @@ pub struct WebDevice {
     cached_properties: Rc<CachedProperties>,
     /// The default queue associated with this device.
     queue: WebQueue,
-    /// The pipelines compiling in the background that no taking has taken,
+    /// The pipelines compiling in the background, each until it settled,
     /// while background compiles are on, or `None` while they are off.
     background_pipelines: Rc<RefCell<Option<Vec<BackgroundPipeline>>>>,
-    /// The pipelines compiling in the background that have neither compiled
-    /// nor failed yet, taken or not.
+    /// How many pipelines compile in the background now, and how many
+    /// settled since the last read.
     background_compiles: Rc<Cell<crate::ProgramLinks>>,
     /// Labels of background render pipelines whose creation promise rejected,
     /// capped so repeated failures cannot grow without bound.

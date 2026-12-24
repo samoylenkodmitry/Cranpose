@@ -3,6 +3,7 @@
 //! comes later.
 
 use cranpose_core::NodeId;
+use cranpose_liquid::{Glass, GlassDynamics, GlassMorph, LiquidColors};
 use cranpose_render_common::{
     Renderer,
     graph::{LayerNode, ProjectiveTransform, RenderNode},
@@ -215,4 +216,47 @@ fn a_glass_takes_no_program_that_reads_other_substrates() {
     let (mut renderer, frame) = first_frame_after(&before, &after);
     assert_eq!(color_in(&frame, PANE), TINT);
     assert_lands_on(&mut renderer, &after, PANE, RAISED);
+}
+
+/// The lens of a tab bar meets the accessory beside the bar: the lens without
+/// the accessory's shape stands in until the program of both lands.
+#[test]
+fn a_lens_that_meets_a_shape_draws_without_it_until_both_land() {
+    let place = Rect {
+        x: 4.0,
+        y: 4.0,
+        width: 40.0,
+        height: 40.0,
+    };
+    let lens = |shapes: Vec<(f32, f32, f32, f32, f32)>| {
+        let dynamics = GlassDynamics {
+            activity: Some(1.0),
+            morph: Some(GlassMorph {
+                shapes,
+                glue: 4.0,
+                ..support::morphing_lens_dynamics(place, (12.0, 20.0, 16.0, 16.0, -1.0))
+                    .morph
+                    .expect("a lens has a morph")
+            }),
+            ..GlassDynamics::default()
+        };
+        let colors = LiquidColors::dark(Color::BLUE);
+        page(&[(
+            1,
+            place,
+            Glass::regular()
+                .no_clip()
+                .backdrop_effect(&colors, 1.0, dynamics),
+        )])
+    };
+    let alone = lens(Vec::new());
+    let meeting = lens(vec![(30.0, 20.0, 14.0, 14.0, -1.0)]);
+    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    let before = support::capture_graph_settled(&mut renderer, &alone, SIZE, SIZE).pixels;
+    support::wait_for_background_compiler_idle();
+    let first = support::capture_graph(&mut renderer, &meeting, SIZE, SIZE).pixels;
+    assert!(first == before, "the lens keeps its picture");
+    assert!(renderer.needs_frame_warmup());
+    let landed = support::capture_graph_settled(&mut renderer, &meeting, SIZE, SIZE).pixels;
+    assert!(landed != before, "the shape comes with its program");
 }

@@ -9,7 +9,7 @@ use crate::{
     effect_renderer::{CompositeSampleMode, ShaderPrograms},
     frame_graph::FrameCommandRecorder,
     pending_pipelines::{PendingPipeline, RetainedPixels},
-    shader_cache::ShaderPipelineCache,
+    shader_cache::{LastLook, ShaderPipelineCache},
 };
 
 #[expect(
@@ -73,26 +73,23 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
 
     pub(super) fn backdrop_draws_now(&mut self, item: &PendingBackdrop<'_>) -> bool {
         let size = item.capture_rect.pixel_size();
-        let drew_before = item
-            .node_id
-            .is_some_and(|node| self.shader_cache().has_last_look(node));
-        let own = if drew_before {
+        let last = item.node_id.map_or(LastLook::Unfit, |node| {
+            self.shader_cache().last_look(node, item.effect)
+        });
+        let own = if last == LastLook::Covers {
             ShaderPrograms::OwnAfterLastLook
         } else {
             ShaderPrograms::Own
         };
-        let draws = self.effect_draws_with((item.effect, own), size);
-        let draws = match item.node_id {
-            Some(node) if draws => {
+        let mut draws = self.effect_draws_with((item.effect, own), size);
+        if let Some(node) = item.node_id {
+            if draws && last != LastLook::Same {
                 self.shader_cache().note_drawn_by(node, item.effect);
-                true
+            } else if !draws && last == LastLook::Covers {
+                self.shader_cache().draw_in_last_look(node, item.effect);
+                draws = self.effect_draws_with((item.effect, ShaderPrograms::OfLastLook), size);
             }
-            Some(node) => {
-                self.shader_cache().draw_in_last_look(node, item.effect)
-                    && self.effect_draws_with((item.effect, ShaderPrograms::OfLastLook), size)
-            }
-            None => draws,
-        };
+        }
         if !draws && let Some(sample_mode) = result_blit_sampling(item) {
             let renderer = &*self.renderer;
             renderer.effect_renderer.await_result_blit(
