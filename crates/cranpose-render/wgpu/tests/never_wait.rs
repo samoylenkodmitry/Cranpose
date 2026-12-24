@@ -478,7 +478,7 @@ fn unbuildable() -> RuntimeShader {
 }
 
 fn panicking_on_bad_pipelines() -> support::LockedRenderer {
-    let mut renderer = primed_renderer();
+    let renderer = primed_renderer();
     renderer
         .try_device()
         .expect("GPU required")
