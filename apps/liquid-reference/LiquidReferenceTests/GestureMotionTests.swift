@@ -172,18 +172,106 @@ class NativeGestureMotionTests: ReferenceUITests {
         }
     }
 
-    func testStepperPress() throws {
-        let app = launch("stepper", value: "0.5")
-        try press(224, 451, for: 0.8, settle: 1)
-        try press(224, 451, for: 0.06, settle: 1)
+    // A finger that rests on an option of the open menu and chooses it.
+    func testPopUpRowPress() throws {
+        let app = launch("pop-up", value: "3", backdrop: "checkerboard")
+        try press(201, 451, for: 0.06)
+        try press(201, 353, for: 0.6)
+        capture("pop-up-row-chosen", app: app)
         app.terminate()
     }
 
+    // The value after a hold tells how often a held half steps.
+    func testStepperPress() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("stepper", value: "0", scheme: scheme, backdrop: "checkerboard")
+            try press(224, 451, for: 1.6, settle: 1)
+            print("SLIDE stepper \(scheme): \(String(describing: app.steppers.firstMatch.value))")
+            app.terminate()
+        }
+    }
+
     func testControlGroupPress() throws {
-        let app = launch("control-group", backdrop: "checkerboard")
-        try press(126, 451, for: 0.8, settle: 1)
-        try press(276, 451, for: 0.06, settle: 1)
+        for scheme in ["light", "dark"] {
+            let app = launch("control-group", scheme: scheme)
+            try press(126, 451, for: 0.8, settle: 1)
+            try press(276, 451, for: 0.06, settle: 1)
+            app.terminate()
+        }
+    }
+
+    // A tap beside the dots, a hold on them and a slow slide along them.
+    func testPageControl() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("page-control", value: "2", scheme: scheme)
+            try press(260, 451, for: 0.06)
+            try touch([Step(x: 201, y: 451, at: 0), Step(x: 201, y: 451, at: 0.8), Step(x: 260, y: 451, at: 2)], hold: 0.4)
+            app.terminate()
+        }
+    }
+
+    // The held page control and the pressed parts of a group over colors.
+    func testHeldOverCheckerboard() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("page-control", value: "2", scheme: scheme, backdrop: "checkerboard")
+            try press(201, 451, for: 0.8, settle: 0.8)
+            app.terminate()
+        }
+        let app = launch("control-group", scheme: "dark", backdrop: "checkerboard")
+        try press(126, 451, for: 0.8, settle: 0.8)
         app.terminate()
+    }
+
+    // Ten steps reach the bound, where the plus dims.
+    func testStepperRepeat() throws {
+        let app = launch("stepper", value: "0")
+        try press(224, 451, for: 4.7, settle: 0.5)
+        app.terminate()
+    }
+
+    func testTextEditorFocus() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("text-editor", value: "1", scheme: scheme)
+            try press(201, 420, for: 0.06, settle: 2)
+            capture("text-editor-focused-\(scheme)", app: app)
+            app.terminate()
+        }
+    }
+
+    // The wheel dragged by a row and a half, then flung.
+    func testWheel() throws {
+        let app = launch("wheel", value: "3")
+        try touch([Step(x: 201, y: 451, at: 0), Step(x: 201, y: 403, at: 0.8)], hold: 0.4, settle: 2)
+        try touch([Step(x: 201, y: 421, at: 0), Step(x: 201, y: 451, at: 0.03), Step(x: 201, y: 481, at: 0.06)], hold: 0.01, settle: 3)
+        capture("wheel-flung", app: app)
+        app.terminate()
+    }
+
+    // The wheels of the months and years, which a tap on the month opens.
+    func testDateWheels() throws {
+        let app = launch("date", recording: false)
+        try press(116, 327, for: 0.06, settle: 1.5)
+        capture("date-wheels", app: app)
+        app.terminate()
+    }
+
+    // Flings of the minutes, whose rows go on past both ends of the way: a slow
+    // one, a fast one, and a drag that stops between two rows.
+    func testWheelFling() throws {
+        let app = launch("time", scheme: "light")
+        try touch([Step(x: 233, y: 451, at: 0), Step(x: 233, y: 436, at: 0.033), Step(x: 233, y: 421, at: 0.066)], hold: 0.01, settle: 2)
+        try touch([Step(x: 233, y: 431, at: 0), Step(x: 233, y: 466, at: 0.033), Step(x: 233, y: 501, at: 0.066)], hold: 0.01, settle: 3)
+        try touch([Step(x: 233, y: 451, at: 0), Step(x: 233, y: 421, at: 0.5)], hold: 0.4, settle: 1.5)
+        app.terminate()
+    }
+
+    func testColorPanel() throws {
+        for scheme in ["light", "dark"] {
+            let app = launch("color-well", scheme: scheme, recording: false)
+            try press(201, 451, for: 0.06, settle: 2)
+            capture("color-panel-\(scheme)", app: app)
+            app.terminate()
+        }
     }
 
     func testUnavailableSymbol() throws {
