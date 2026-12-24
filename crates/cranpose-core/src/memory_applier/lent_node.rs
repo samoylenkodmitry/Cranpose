@@ -16,15 +16,15 @@ static ORPHANED_DENSE_LOANS: Mutex<OrphanedDenseLoans> = Mutex::new(OrphanedDens
 #[cold]
 #[inline(never)]
 pub(super) fn alloc_loan_id() -> NonZeroU64 {
-    let mut loans = ORPHANED_DENSE_LOANS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut id = loans.next_id;
-    if id == 0 {
-        id = 1;
-    }
-    loans.next_id = id.wrapping_add(1);
-    NonZeroU64::new(id).expect("dense loan id is non-zero")
+    let id = {
+        let mut loans = ORPHANED_DENSE_LOANS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = loans.next_id.max(1);
+        loans.next_id = id.wrapping_add(1);
+        id
+    };
+    NonZeroU64::new(id).unwrap_or(NonZeroU64::MIN)
 }
 
 #[cold]

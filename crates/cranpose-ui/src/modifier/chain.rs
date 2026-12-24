@@ -150,7 +150,7 @@ fn next_revision() -> NonZeroU32 {
     crate::thread_state::cells(|cells| {
         let revision = cells.last_modifier_revision.get().saturating_add(1);
         cells.last_modifier_revision.set(revision);
-        NonZeroU32::new(revision).expect("saturating_add(1) is non-zero")
+        NonZeroU32::new(revision).unwrap_or(NonZeroU32::MIN)
     })
 }
 

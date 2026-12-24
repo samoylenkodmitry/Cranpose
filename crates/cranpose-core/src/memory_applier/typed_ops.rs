@@ -50,16 +50,29 @@ pub(crate) struct EmittedNode {
     pub(crate) mounted_under: Option<NodeId>,
 }
 
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn once_closure_reentered() -> ! {
+    unreachable!()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn take_once<T>(slot: &mut Option<T>) -> T {
+    slot.take().unwrap_or_else(once_closure_reentered)
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "typed slab ops in own module"
 )]
 impl MemoryApplier {
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn alloc_fresh_typed<N: Node + 'static>(
+    #[inline]
+    fn alloc_fresh_typed_inner<N: Node + 'static>(
         &mut self,
-        init: &mut dyn FnMut() -> N,
-        prepare: &mut dyn FnMut(&mut N, NodeId),
+        init: impl FnOnce() -> N,
+        prepare: impl FnOnce(&mut N, NodeId),
         mount_parent: Option<NodeId>,
         tier: SlabTier,
     ) -> EmittedNode {
@@ -89,6 +102,43 @@ impl MemoryApplier {
             id: stable_id,
             generation: 0,
             mounted_under: mount,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[inline(never)]
+    fn alloc_fresh_typed_dyn<N: Node + 'static>(
+        &mut self,
+        init: &mut dyn FnMut() -> N,
+        prepare: &mut dyn FnMut(&mut N, NodeId),
+        mount_parent: Option<NodeId>,
+        tier: SlabTier,
+    ) -> EmittedNode {
+        self.alloc_fresh_typed_inner(init, prepare, mount_parent, tier)
+    }
+
+    #[inline]
+    fn alloc_fresh_typed<N: Node + 'static>(
+        &mut self,
+        init: impl FnOnce() -> N,
+        prepare: impl FnOnce(&mut N, NodeId),
+        mount_parent: Option<NodeId>,
+        tier: SlabTier,
+    ) -> EmittedNode {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.alloc_fresh_typed_inner(init, prepare, mount_parent, tier)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let mut init = Some(init);
+            let mut prepare = Some(prepare);
+            self.alloc_fresh_typed_dyn(
+                &mut || take_once(&mut init)(),
+                &mut |node, id| take_once(&mut prepare)(node, id),
+                mount_parent,
+                tier,
+            )
         }
     }
 
@@ -127,12 +177,13 @@ impl MemoryApplier {
     // Creates a fresh node of concrete type `N` directly inside `TypedSlab<N>`
     // with no per-node `Box` allocation, optionally mounting it in place under
     // `mount_parent`.
-    pub(crate) fn create_typed_dyn<N: Node + 'static>(
+    #[inline]
+    pub(crate) fn create_typed<N: Node + 'static>(
         &mut self,
-        init: &mut dyn FnMut() -> N,
+        init: impl FnOnce() -> N,
         mount_parent: Option<NodeId>,
     ) -> EmittedNode {
-        self.alloc_fresh_typed(init, &mut |_, _| {}, mount_parent, SlabTier::Secondary)
+        self.alloc_fresh_typed(init, |_, _| {}, mount_parent, SlabTier::Secondary)
     }
 
     // Creates a fresh virtual node directly inside `TypedSlab<N>` and assigns
@@ -142,10 +193,9 @@ impl MemoryApplier {
         &mut self,
         init: impl FnOnce() -> N,
     ) -> NodeId {
-        let mut init = Some(init);
         self.alloc_fresh_typed::<N>(
-            &mut || init.take().expect("virtual init runs once")(),
-            &mut |node, id| {
+            init,
+            |node, id| {
                 debug_assert!(node.is_virtual(), "a virtual node reports `is_virtual`");
                 node.set_node_id(id);
             },
@@ -157,11 +207,11 @@ impl MemoryApplier {
 
     // Emits a recyclable node of concrete type `N`, reusing a pooled shell in
     // place when available or constructing directly inside `TypedSlab<N>`.
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    pub(crate) fn emit_recyclable_typed_dyn<N: Node + 'static>(
+    #[inline]
+    pub(crate) fn emit_recyclable_typed<N: Node + 'static>(
         &mut self,
-        init: &mut dyn FnMut() -> N,
-        reset: &mut dyn FnMut(&mut N, RecyclableShell),
+        init: impl FnOnce() -> N,
+        reset: impl FnOnce(&mut N, RecyclableShell),
         mount_parent: Option<NodeId>,
     ) -> EmittedNode {
         let key = TypeId::of::<N>();
@@ -175,14 +225,29 @@ impl MemoryApplier {
                 }
             }
         };
-        if let Some(pooled) = taken
-            && let Some(emitted) = self.emit_pooled_typed(key, pooled, reset)
-        {
-            return emitted;
+        if let Some(pooled) = taken {
+            let mut reset = Some(reset);
+            if let Some(emitted) = self.emit_pooled_typed(key, pooled, &mut |node, shell| {
+                if let Some(f) = reset.take() {
+                    f(node, shell);
+                }
+            }) {
+                return emitted;
+            }
+            return self.alloc_fresh_typed(
+                init,
+                |node, _| {
+                    if let Some(f) = reset.take() {
+                        f(node, RecyclableShell::Fresh);
+                    }
+                },
+                mount_parent,
+                SlabTier::Primary,
+            );
         }
         self.alloc_fresh_typed(
             init,
-            &mut |node, _| reset(node, RecyclableShell::Fresh),
+            |node, _| reset(node, RecyclableShell::Fresh),
             mount_parent,
             SlabTier::Primary,
         )
