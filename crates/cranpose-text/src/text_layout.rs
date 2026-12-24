@@ -11,9 +11,7 @@ use cranpose_ui_graphics::{Rect, whole};
 use crate::{
     bidi_level::BidiLevel,
     glyph_id::GlyphId,
-    glyph_ink::{
-        InkReach, PendingInkPast, find_ink_past_lines, may_ink_past_lines, outline_box_cached,
-    },
+    glyph_ink::{InkReach, find_ink_past_lines, may_ink_past_lines, outline_box_cached},
     index_range::{IndexRange, widen},
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
@@ -73,8 +71,7 @@ fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-#[inline]
-pub(crate) fn glyph_reach_with(body: &LayoutBody, reach: InkReach, past: PendingInkPast) -> Rect {
+pub(crate) fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
     let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
@@ -82,26 +79,28 @@ pub(crate) fn glyph_reach_with(body: &LayoutBody, reach: InkReach, past: Pending
         width: right - left,
         height: 0.0,
     };
-    match past {
-        PendingInkPast::None => lines,
-        PendingInkPast::Band { y, height } => lines.union(Rect {
-            x: left,
-            y,
-            width: right - left,
-            height,
-        }),
-        PendingInkPast::Scan => {
-            if !may_ink_past_lines(body, reach) {
-                return lines;
-            }
-            find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
-        }
+    if !may_ink_past_lines(body, reach) {
+        return lines;
     }
+    find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
 }
 
-#[inline]
-pub(crate) fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
-    glyph_reach_with(body, reach, PendingInkPast::Scan)
+#[cold]
+#[inline(never)]
+pub(crate) fn glyph_reach_from_band(body: &LayoutBody, (y, height): (f32, f32)) -> Rect {
+    let (left, right) = body.lines_reach();
+    let lines = Rect {
+        x: left,
+        y: 0.0,
+        width: right - left,
+        height: 0.0,
+    };
+    lines.union(Rect {
+        x: left,
+        y,
+        width: right - left,
+        height,
+    })
 }
 
 // Widths from `min` up to but not including `max`.

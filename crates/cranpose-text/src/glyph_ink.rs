@@ -171,17 +171,6 @@ pub(crate) fn line_band(pieces: &[Piece], faces: &[Typeface]) -> FontExtent {
     })
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) enum PendingInkPast {
-    #[default]
-    Scan,
-    None,
-    Band {
-        y: f32,
-        height: f32,
-    },
-}
-
 #[cold]
 #[inline(never)]
 pub(crate) fn short_line_reach(
@@ -189,15 +178,20 @@ pub(crate) fn short_line_reach(
     faces: &[Typeface],
     (baseline, top, bottom): (f32, f32, f32),
     extent: FontExtent,
-    single_line_height: Option<f32>,
-) -> (InkReach, PendingInkPast) {
-    if let Some(body_height) = single_line_height {
+    single_line: Option<(f32, f32)>,
+) -> (InkReach, Option<(f32, f32)>) {
+    if let Some((min_height, grid)) = single_line {
+        let body_height = if min_height > bottom {
+            cranpose_ui_graphics::whole::round(min_height * grid) / grid
+        } else {
+            bottom
+        };
         return single_line_band_past(pieces, faces, baseline, body_height);
     }
     let band = || line_band(pieces, faces);
     (
         InkReach::of_line(baseline - top, bottom - top, (extent, band)),
-        PendingInkPast::Scan,
+        None,
     )
 }
 
@@ -209,7 +203,7 @@ fn single_line_band_past(
     faces: &[Typeface],
     baseline: f32,
     body_height: f32,
-) -> (InkReach, PendingInkPast) {
+) -> (InkReach, Option<(f32, f32)>) {
     let mut band: Option<(f32, f32)> = None;
     for piece in pieces {
         let inks = faces[piece.face].glyph_inks();
@@ -235,8 +229,8 @@ fn single_line_band_past(
         }
     }
     match band {
-        Some((y, height)) => (InkReach::Lines, PendingInkPast::Band { y, height }),
-        None => (InkReach::Within, PendingInkPast::None),
+        Some(band) => (InkReach::Lines, Some(band)),
+        None => (InkReach::Within, None),
     }
 }
 
