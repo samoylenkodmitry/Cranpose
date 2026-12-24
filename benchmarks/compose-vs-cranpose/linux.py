@@ -1664,35 +1664,39 @@ def take_picture(name, args, server, stage, home):
             watch.stop()
 
 
+def round_home(stage, name, round_index):
+    """The home folder of `name`'s starts in a round."""
+    return stage / f'home-{name}-{round_index + 1}'
+
+
 def measure_screens(screens, apps, server, stage, sizes=None):
     """Every app's rounds on every screen, `screens` holding each screen's
-    arguments: one app at a time under the host lock, on all its screens, so
-    CI jobs on the host take the lock between apps. An app's pictures and their
-    comparison run beside CI jobs. Each screen's report, and how long each app
-    held the lock at most."""
+    arguments: one app at a time, on all its screens, in turns of the host lock
+    (`desktop.in_host_turns`). The pictures and their comparison run beside CI
+    jobs after the last app. Each screen's report, and how long each app took
+    at most."""
     first = screens[0]
     found = {args.key: {'legs': [], 'failures': [], 'no_picture': {}} for args in screens}
     held = {}
     for round_index in range(first.rounds):
+        for name in desktop.in_host_turns(apps, first.host_lock):
+            taken = time.monotonic()
+            idle = quiet_idle(first.max_idle, first.max_idle_wait)
+            print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
+            home = round_home(stage, name, round_index)
+            for args in screens:
+                if desktop.shows(name, args.scenario):
+                    measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
+            held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
+    with desktop.builds_lock(first.host_lock and getattr(first, 'pictures', False)):
         for name in apps:
-            with desktop.host_lock(first.host_lock):
-                taken = time.monotonic()
-                idle = quiet_idle(first.max_idle, first.max_idle_wait)
-                print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
-                home = stage / f'home-{name}-{round_index + 1}'
-                for args in screens:
-                    if desktop.shows(name, args.scenario):
-                        measure_starts(name, args, server, stage, round_index, idle, home, found[args.key])
-                held[name] = max(held.get(name, 0.0), round(time.monotonic() - taken, 1))
-            pictured = [args for args in screens if round_index == 0 and getattr(args, 'pictures', False)
-                        and args.present == first.present and desktop.shows(name, args.scenario)]
-            with desktop.builds_lock(first.host_lock and pictured):
-                for args in pictured:
+            for args in screens:
+                if getattr(args, 'pictures', False) and args.present == first.present \
+                        and desktop.shows(name, args.scenario):
                     launched = any(leg['subject'] == name for leg in found[args.key]['legs'])
-                    if reason := take_picture(name, args, server, stage, home) if launched \
+                    if reason := take_picture(name, args, server, stage, round_home(stage, name, 0)) if launched \
                             else 'no launch of it was measured':
                         found[args.key]['no_picture'][name] = reason
-    with desktop.builds_lock(first.host_lock and getattr(first, 'pictures', False)):
         return [screen_report(args, apps, found[args.key], sizes=sizes) for args in screens], held
 
 
@@ -1872,7 +1876,7 @@ def main():
                      'mangohud_config': {present: mangohud_config('LEG_FOLDER', present) for present in args.presents}},
         'display': {'name': args.display, 'mode': mode, 'outputs': found, 'scanout': scans_out(found)},
         'scenarios': scenarios,
-        # The longest each app held the host lock, on all its screens.
+        # The longest each app took under the host lock, on all its screens.
         'lock_held_s': held,
         'duration_s': round(time.monotonic() - started),
     }
