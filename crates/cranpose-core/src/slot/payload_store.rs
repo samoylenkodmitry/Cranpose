@@ -1,70 +1,166 @@
 #[cfg(test)]
 use std::any::Any;
-use std::ops::Range;
 
 #[cfg(any(test, debug_assertions))]
 use super::SlotInvariantError;
 use super::{
-    DeferredDrop, DetachedOwned, PayloadRecord, PayloadSlabs, PayloadValue, checked_usize_to_u32,
-    chunked_slots::ChunkedSlots, segments::SegmentItems,
+    DeferredDrop, DetachedOwned, GroupRecord, PayloadRecord, PayloadSlabs, PayloadValue,
+    checked_usize_to_u32,
+    chunked_slots::ChunkedSlots,
+    runs::{RunEntry, RunList},
 };
 #[cfg(test)]
 use super::{PayloadAnchor, PayloadInit, PayloadKind, PayloadType};
 use crate::collections::growth_slack::GrowthSlack;
 
-const ORDER_ENTRY_BYTES: usize = size_of::<u32>();
+// A payload's name: where its record lies in the slots.
+impl RunEntry for u32 {
+    const VACANT: Self = Self::MAX;
+
+    #[inline]
+    fn is_vacant(self) -> bool {
+        self == Self::VACANT
+    }
+
+    #[inline]
+    fn word(&mut self) -> &mut u32 {
+        self
+    }
+}
 
 #[derive(Default)]
 pub(in crate::slot) struct PayloadStore {
-    order: Vec<u32>,
+    // What each group remembers: the slots of its records, in its order.
+    names: RunList<u32>,
     slots: ChunkedSlots<PayloadRecord>,
     free: Vec<u32>,
     slabs: PayloadSlabs,
-    #[cfg(any(test, feature = "leak-debug"))]
-    shift_bytes: usize,
 }
 
 impl PayloadStore {
     pub(in crate::slot) fn len(&self) -> usize {
-        self.order.len()
+        self.names.len()
     }
 
-    pub(in crate::slot) fn record_by_slot(&self, slot: u32) -> Option<&PayloadRecord> {
+    // Where the run of a new group starts.
+    #[inline]
+    pub(in crate::slot) fn end(&self) -> u32 {
+        self.names.end()
+    }
+
+    pub(in crate::slot) fn get(&self, place: usize) -> Option<&PayloadRecord> {
+        let slot = *self.names.get(place)?;
         self.slots.slot(slot as usize)?.as_ref()
     }
 
-    pub(in crate::slot) fn get(&self, index: usize) -> Option<&PayloadRecord> {
-        let slot = *self.order.get(index)?;
-        self.slots.slot(slot as usize)?.as_ref()
-    }
-
-    pub(in crate::slot) fn get_mut(&mut self, index: usize) -> Option<&mut PayloadRecord> {
-        let slot = *self.order.get(index)?;
+    pub(in crate::slot) fn get_mut(&mut self, place: usize) -> Option<&mut PayloadRecord> {
+        let slot = *self.names.get(place)?;
         self.slots.slot_mut(slot as usize)?.as_mut()
     }
 
-    pub(in crate::slot) fn range(
+    // The records of the run of `len` at `start`; `None` for one outside the
+    // list.
+    pub(in crate::slot) fn run(
         &self,
-        range: Range<usize>,
-    ) -> impl Iterator<Item = &PayloadRecord> + '_ {
-        self.order
-            .get(range)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|&slot| self.slots.slot(slot as usize)?.as_ref())
+        start: u32,
+        len: u32,
+    ) -> Option<impl Iterator<Item = &PayloadRecord> + '_> {
+        Some(self.records(self.names.run(start, len)?.iter().copied()))
     }
 
+    fn records<'a>(
+        &'a self,
+        names: impl Iterator<Item = u32> + 'a,
+    ) -> impl Iterator<Item = &'a PayloadRecord> + 'a {
+        names.filter_map(|slot| self.slots.slot(slot as usize)?.as_ref())
+    }
+
+    // Every record, in the order of their places.
     pub(in crate::slot) fn iter(&self) -> impl Iterator<Item = &PayloadRecord> + '_ {
-        self.range(0..self.order.len())
+        self.records(self.names.entries())
     }
 
-    #[cfg(test)]
-    pub(in crate::slot) fn for_each_mut(&mut self, mut visit: impl FnMut(&mut PayloadRecord)) {
-        for &slot in &self.order {
-            if let Some(Some(payload)) = self.slots.slot_mut(slot as usize) {
-                visit(payload);
-            }
+    // The record at each place of the list.
+    #[cfg(any(test, debug_assertions))]
+    pub(in crate::slot) fn places(&self) -> impl Iterator<Item = Option<&PayloadRecord>> + '_ {
+        (0..self.names.places().len()).map(|place| self.get(place))
+    }
+
+    // Puts `payload` at `offset` of the run and returns where the run starts
+    // then.
+    pub(in crate::slot) fn insert(
+        &mut self,
+        start: u32,
+        len: u32,
+        offset: u32,
+        payload: PayloadRecord,
+    ) -> u32 {
+        let slot = Self::occupy(&mut self.slots, &mut self.free, payload);
+        self.names.insert(start, len, offset, slot)
+    }
+
+    // Moves the record at `found` of the run to `cursor` before it.
+    pub(in crate::slot) fn rotate_to_cursor(
+        &mut self,
+        (start, len): (u32, u32),
+        found: usize,
+        cursor: usize,
+    ) {
+        if let Some(between) = self
+            .names
+            .run_mut(start, len)
+            .and_then(|run| run.get_mut(cursor..=found))
+        {
+            between.rotate_right(1);
         }
+    }
+
+    // Moves the records of the run from `offset` on into `out`.
+    pub(in crate::slot) fn take_from(
+        &mut self,
+        (start, len): (u32, u32),
+        offset: u32,
+        out: &mut Vec<PayloadRecord>,
+    ) {
+        let Self {
+            names,
+            slots,
+            free,
+            slabs,
+        } = self;
+        let Some(leaving) = names
+            .run(start, len)
+            .and_then(|run| run.get(offset as usize..))
+        else {
+            log::error!("payload store kept a run outside its list");
+            return;
+        };
+        out.extend(
+            leaving
+                .iter()
+                .filter_map(|&slot| Self::vacate(slots, free, slabs, slot)),
+        );
+        names.truncate(start, len, offset);
+    }
+
+    // Puts `payloads`, which come back, side by side into the list and
+    // returns where they start.
+    pub(in crate::slot) fn push_run(&mut self, payloads: Vec<PayloadRecord>) -> u32 {
+        let Self {
+            names,
+            slots,
+            free,
+            slabs,
+        } = self;
+        names.push_run(payloads.into_iter().map(|mut payload| {
+            if let PayloadValue::Boxed(boxed) = payload.value {
+                payload.value = match boxed.downcast::<DetachedOwned>() {
+                    Ok(detached) => slabs.insert_owned(detached.0),
+                    Err(boxed) => PayloadValue::Boxed(boxed),
+                };
+            }
+            Self::occupy(slots, free, payload)
+        }))
     }
 
     pub(in crate::slot) fn slabs_mut(&mut self) -> &mut PayloadSlabs {
@@ -118,7 +214,7 @@ impl PayloadStore {
         init: &mut PayloadInit<'_>,
     ) -> Box<dyn Any> {
         let slot = *self
-            .order
+            .names
             .get(index)
             .expect("test payload index should resolve");
         let new_value = init.make_value(&mut self.slabs);
@@ -138,15 +234,22 @@ impl PayloadStore {
         }
     }
 
-    pub(in crate::slot) fn take_effect_drops(&mut self) -> Vec<DeferredDrop> {
+    // The effects of `runs`, in their order.
+    pub(in crate::slot) fn take_effect_drops(
+        &mut self,
+        runs: impl Iterator<Item = (u32, u32)>,
+    ) -> Vec<DeferredDrop> {
         let mut drops = Vec::new();
         let Self {
-            order,
+            names,
             slots,
             slabs,
             ..
         } = self;
-        for &slot in order.iter() {
+        for &slot in runs
+            .filter_map(|(start, len)| names.run(start, len))
+            .flatten()
+        {
             if let Some(Some(payload)) = slots.slot_mut(slot as usize)
                 && let Some(fresh) = payload.payload_type.fresh
             {
@@ -165,42 +268,24 @@ impl PayloadStore {
         drops
     }
 
-    #[cfg(test)]
-    pub(in crate::slot) fn drain_rev(&mut self, sink: impl FnMut(PayloadRecord)) {
+    // Empties the store. `sink` gets the values of `runs`, whose last value
+    // comes first.
+    pub(in crate::slot) fn drain_rev_drops(
+        &mut self,
+        runs: impl DoubleEndedIterator<Item = (u32, u32)>,
+        mut sink: impl FnMut(DeferredDrop),
+    ) {
         let Self {
-            order,
+            names,
             slots,
             free,
             slabs,
-            ..
         } = self;
-        order
-            .drain(..)
+        for &slot in runs
             .rev()
-            .filter_map(|slot| {
-                let mut payload = slots.slot_mut(slot as usize)?.take()?;
-                if let PayloadValue::Owned(owned_slot) = payload.value
-                    && let Some(boxed) = slabs.take_detached(owned_slot)
-                {
-                    payload.value = PayloadValue::Boxed(boxed);
-                }
-                Some(payload)
-            })
-            .for_each(sink);
-        slots.clear();
-        free.clear();
-        slabs.clear();
-    }
-
-    pub(in crate::slot) fn drain_rev_drops(&mut self, mut sink: impl FnMut(DeferredDrop)) {
-        let Self {
-            order,
-            slots,
-            free,
-            slabs,
-            ..
-        } = self;
-        for slot in order.drain(..).rev() {
+            .filter_map(|(start, len)| names.run(start, len))
+            .flat_map(|run| run.iter().rev())
+        {
             let Some(payload) = slots.slot_mut(slot as usize).and_then(Option::take) else {
                 continue;
             };
@@ -213,57 +298,51 @@ impl PayloadStore {
                 }
             }
         }
+        names.clear();
         slots.clear();
         free.clear();
         slabs.clear();
     }
 
-    pub(in crate::slot) fn split_off_order_into(&mut self, index: usize, out: &mut Vec<u32>) {
-        debug_assert!(
-            out.is_empty(),
-            "split_off_order_into expects an empty buffer"
-        );
-        out.extend(self.order.drain(index..));
-        self.note_shift(out.len());
+    #[inline]
+    pub(in crate::slot) fn has_vacant_places(&self) -> bool {
+        self.names.has_vacant_places()
     }
 
-    pub(in crate::slot) fn extend_order_from_slice(&mut self, parked: &[u32]) {
-        self.note_shift(parked.len());
-        self.order.extend_from_slice(parked);
+    // Ends a pass and answers whether `pack` pays; see `RunList::ends_pass`.
+    pub(in crate::slot) fn ends_pass(&mut self, groups: usize) -> bool {
+        self.names.ends_pass(groups)
     }
 
-    pub(in crate::slot) fn vacate_parked_order(
-        &mut self,
-        parked_slots: &[u32],
-    ) -> Vec<PayloadRecord> {
+    // Moves the names of the records together.
+    pub(in crate::slot) fn pack(&mut self, groups: &mut [GroupRecord]) {
+        self.names.pack(groups, |group| {
+            (&mut group.payload_start, group.payload_len)
+        });
+    }
+
+    pub(in crate::slot) fn compact(&mut self, groups: &mut [GroupRecord]) {
+        self.pack(groups);
         let Self {
-            slots, free, slabs, ..
+            names,
+            slots,
+            free,
+            slabs,
         } = self;
-        parked_slots
-            .iter()
-            .filter_map(|&slot| Self::vacate(slots, free, slabs, slot))
-            .collect()
-    }
-
-    pub(in crate::slot) fn compact(&mut self) {
-        if !self.free.is_empty() {
-            let mut dense = ChunkedSlots::with_exact_capacity(self.order.len());
-            let Self { order, slots, .. } = self;
-            order.retain_mut(|slot| {
+        if !free.is_empty() {
+            let mut dense = ChunkedSlots::with_exact_capacity(names.len());
+            for slot in names.entries_mut() {
                 let Some(payload) = slots.slot_mut(*slot as usize).and_then(Option::take) else {
-                    log::error!("payload store dropped vacant slot {slot} during compaction");
-                    return false;
+                    log::error!("payload store found vacant slot {slot} during compaction");
+                    continue;
                 };
                 *slot = checked_usize_to_u32(dense.push(Some(payload)), "payload slot");
-                true
-            });
-            self.slots = dense;
-            self.free = Vec::new();
+            }
+            *slots = dense;
+            *free = Vec::new();
         }
-        self.order.shrink_to_fit();
-        self.slots.shrink_to_fit();
-        self.free.shrink_to_fit();
-        let Self { slots, slabs, .. } = self;
+        names.shrink_to_fit();
+        slots.shrink_to_fit();
         slabs.compact_with(|remap| {
             for payload in slots.iter_mut().flatten() {
                 remap(&mut payload.value);
@@ -276,25 +355,11 @@ impl PayloadStore {
     }
 
     pub(in crate::slot) fn heap_bytes(&self) -> usize {
-        (self.order.capacity() + self.free.capacity()) * ORDER_ENTRY_BYTES
+        self.names.heap_bytes()
+            + self.free.capacity() * size_of::<u32>()
             + self.slots.heap_bytes()
             + self.slabs.heap_bytes()
     }
-
-    #[cfg(any(test, feature = "leak-debug"))]
-    pub(in crate::slot) fn shift_bytes(&self) -> usize {
-        self.shift_bytes
-    }
-
-    #[cfg(any(test, feature = "leak-debug"))]
-    fn note_shift(&mut self, entries: usize) {
-        self.shift_bytes = self
-            .shift_bytes
-            .saturating_add(entries.saturating_mul(ORDER_ENTRY_BYTES));
-    }
-
-    #[cfg(not(any(test, feature = "leak-debug")))]
-    fn note_shift(&mut self, _entries: usize) {}
 
     fn occupy(
         slots: &mut ChunkedSlots<PayloadRecord>,
@@ -340,18 +405,25 @@ impl PayloadStore {
         use std::mem;
 
         let mut claimed = vec![false; self.slots.len()];
-        for (index, &slot) in self.order.iter().enumerate() {
+        if !self.names.counts_its_vacant_places() {
+            return Err(Self::mismatch(
+                "the list must count its vacant places",
+                self.names.places().len(),
+                self.names.len(),
+            ));
+        }
+        for (index, slot) in self.names.entries().enumerate() {
             let slot = slot as usize;
             let Some(Some(_)) = self.slots.slot(slot) else {
                 return Err(Self::mismatch(
-                    "payload order entry must name an occupied slot",
+                    "a payload's name must name an occupied slot",
                     index,
                     slot,
                 ));
             };
             if mem::replace(&mut claimed[slot], true) {
                 return Err(Self::mismatch(
-                    "payload slot must appear once in the order",
+                    "one name must name a payload slot",
                     index,
                     slot,
                 ));
@@ -374,10 +446,10 @@ impl PayloadStore {
                 ));
             }
         }
-        let claimed_len = self.order.len() + self.free.len();
+        let claimed_len = self.names.len() + self.free.len();
         if claimed_len != self.slots.len() {
             return Err(Self::mismatch(
-                "every payload slot must be ordered or free",
+                "every payload slot must be named or free",
                 self.slots.len(),
                 claimed_len,
             ));
@@ -397,81 +469,7 @@ impl PayloadStore {
 
 impl GrowthSlack for PayloadStore {
     fn trim_growth_slack(&mut self) {
-        self.order.trim_growth_slack();
+        self.names.trim_growth_slack();
         self.slots.trim_growth_slack();
     }
 }
-
-impl SegmentItems for PayloadStore {
-    type Item = PayloadRecord;
-
-    fn item_count(&self) -> usize {
-        self.order.len()
-    }
-
-    #[cfg(any(test, debug_assertions))]
-    fn item(&self, index: usize) -> Option<&PayloadRecord> {
-        self.get(index)
-    }
-
-    fn insert_item(&mut self, index: usize, payload: PayloadRecord) {
-        let slot = Self::occupy(&mut self.slots, &mut self.free, payload);
-        self.note_shift(self.order.len().saturating_sub(index));
-        self.order.insert(index, slot);
-    }
-
-    fn remove_items(&mut self, range: Range<usize>) -> Vec<PayloadRecord> {
-        self.note_shift(self.order.len().saturating_sub(range.end));
-        let Self {
-            order,
-            slots,
-            free,
-            slabs,
-            ..
-        } = self;
-        order
-            .drain(range)
-            .filter_map(|slot| Self::vacate(slots, free, slabs, slot))
-            .collect()
-    }
-
-    fn insert_items(&mut self, index: usize, payloads: Vec<PayloadRecord>) {
-        self.note_shift(self.order.len().saturating_sub(index));
-        let Self {
-            order,
-            slots,
-            free,
-            slabs,
-            ..
-        } = self;
-        order.splice(
-            index..index,
-            payloads.into_iter().map(|mut payload| {
-                if let PayloadValue::Boxed(boxed) = payload.value {
-                    payload.value = match boxed.downcast::<DetachedOwned>() {
-                        Ok(detached) => slabs.insert_owned(detached.0),
-                        Err(boxed) => PayloadValue::Boxed(boxed),
-                    };
-                }
-                Self::occupy(slots, free, payload)
-            }),
-        );
-    }
-
-    fn rotate_items_right(&mut self, range: Range<usize>, count: usize) {
-        let Some(entries) = self.order.get_mut(range) else {
-            log::error!(
-                "payload store ignored rotation outside {} entries",
-                self.order.len()
-            );
-            return;
-        };
-        let moved = entries.len();
-        entries.rotate_right(count);
-        self.note_shift(moved);
-    }
-}
-
-#[cfg(test)]
-#[path = "tests/payload_store_tests.rs"]
-mod tests;

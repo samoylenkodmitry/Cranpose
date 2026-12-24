@@ -182,7 +182,6 @@ impl SlotWriteSession<'_> {
             if self.state.pop_group_frame().is_none() {
                 return;
             }
-            self.table.drop_unowned_late_nodes(self.state);
         }
     }
 
@@ -430,7 +429,6 @@ impl SlotWriteSession<'_> {
             .debug_assert_no_pending_payload_location_refreshes("begin_recompose_at_scope");
         self.settle_insert_run();
         self.table.flush_pending_ancestor_spans(self.state);
-        self.table.join_all_late_nodes(self.state);
         let group = self.table.active_group_for_scope(scope)?;
         let anchor = self.table.try_active_group_anchor(group)?;
         self.table

@@ -8,6 +8,7 @@ use super::{
 };
 use crate::AnchorId;
 
+#[derive(Default)]
 struct GroupLeftovers {
     payloads: bool,
     nodes: bool,
@@ -47,6 +48,8 @@ impl SlotTable {
         }
     }
 
+    // What the body of the open group left of what the group held; `None`
+    // when it composed all of it.
     fn open_group_leftovers(
         &self,
         group_anchor: AnchorId,
@@ -54,26 +57,26 @@ impl SlotTable {
         payload_cursor: usize,
         node_cursor: usize,
         next_child_index: usize,
-    ) -> GroupLeftovers {
-        let Some(group) = self
+    ) -> Option<GroupLeftovers> {
+        let Some((index, group)) = self
             .open_group_index(group_anchor, group_index)
             .and_then(|index| self.groups.get(index).map(|group| (index, group)))
         else {
-            return GroupLeftovers {
+            return Some(GroupLeftovers {
                 payloads: true,
                 nodes: true,
                 children: true,
-            };
+            });
         };
-        let (index, group) = group;
         let children_end = index.saturating_add(group.subtree_len as usize);
-        GroupLeftovers {
-            payloads: payload_cursor < group.payload_len as usize,
-            // A cursor short of the records leaves a tail to drop; one past
-            // them counts the records that wait to join the group.
-            nodes: node_cursor != self.group_side.node_len(group) as usize,
-            children: index < next_child_index && next_child_index < children_end,
-        }
+        let payloads = payload_cursor < group.payload_len as usize;
+        let nodes = node_cursor < self.group_side.node_len(group) as usize;
+        let children = index < next_child_index && next_child_index < children_end;
+        (payloads | nodes | children).then_some(GroupLeftovers {
+            payloads,
+            nodes,
+            children,
+        })
     }
 
     /// Ends the open group's body. `None` when the body left nothing for the
@@ -117,19 +120,12 @@ impl SlotTable {
             node_cursor,
             next_child_index,
         );
-        if !(leftovers.payloads
-            | leftovers.nodes
-            | leftovers.children
-            | !matches!(body, FrameBody::Runs))
-        {
+        if leftovers.is_none() && matches!(body, FrameBody::Runs) {
             self.flush_payload_location_refreshes(state);
             self.debug_assert_root_valid_after_finish(state);
             return None;
         }
-        let tail_nodes = leftovers.nodes
-            && !self
-                .open_group_index(group_anchor, group_index)
-                .is_some_and(|index| self.join_late_nodes(state, index, node_cursor));
+        let leftovers = leftovers.unwrap_or_default();
         let was_skipped = matches!(body, FrameBody::Skipped { .. });
 
         if leftovers.payloads {
@@ -138,7 +134,7 @@ impl SlotTable {
         self.flush_payload_location_refreshes(state);
         #[cfg(any(test, debug_assertions))]
         state.debug_assert_no_pending_payload_location_refreshes("finish_group_body");
-        if !(tail_nodes | leftovers.children | was_skipped) {
+        if !(leftovers.nodes | leftovers.children | was_skipped) {
             // Nothing is left for the composer: the body dropped payloads
             // only, or it ended an insert run.
             self.debug_assert_root_valid_after_finish(state);
@@ -146,7 +142,7 @@ impl SlotTable {
         }
 
         let mut direct_nodes = Vec::new();
-        if tail_nodes {
+        if leftovers.nodes {
             self.flush_pending_ancestor_spans(state);
             let removed = self.remove_group_node_tail_at_cursor(group_anchor, node_cursor);
             direct_nodes.extend(

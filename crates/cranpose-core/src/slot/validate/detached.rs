@@ -59,7 +59,7 @@ impl DetachedSubtree {
                 tree: SlotTreeContext::Detached { root_key },
                 groups: &records,
                 group_side: &self.group_side,
-                payloads: &self.payloads,
+                payloads: self.payloads.iter().map(Some).collect(),
                 nodes: &self.nodes,
             },
             &mut checks,

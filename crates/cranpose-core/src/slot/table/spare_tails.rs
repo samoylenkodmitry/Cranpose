@@ -1,4 +1,4 @@
-// The buffers that insert runs park records in, and the spare ones a thread
+// The buffers that insert runs park groups in, and the spare ones a thread
 // keeps for its next runs: up to two small ones, and a long one only while
 // runs park long tails, earlier in the frame or in the frame before. Long
 // runs in one frame and in consecutive frames reuse one buffer, and a long
@@ -7,30 +7,23 @@
 use std::cell::Cell;
 
 use super::{
-    super::{GroupKey, GroupRecord, NodeRecord},
+    super::{GroupKey, GroupRecord},
     metadata::StaleGroupIndexes,
 };
 use crate::{AnchorId, collections::map::HashSet};
 
-// The most records a small spare buffer has room for. A tail with more
-// groups or remembered values takes the long spare, and a buffer that grew
-// past it waits as the long spare.
+// The most groups a small spare buffer has room for. A tail with more takes
+// the long spare, and a buffer that grew past it waits as the long spare.
 const SPARE_PARKED_TAIL_CAPACITY: usize = 1024;
 
 #[derive(Default)]
 pub(in crate::slot) struct ParkedTailStorage {
     pub(super) groups: Vec<GroupRecord>,
-    pub(super) nodes: Vec<NodeRecord>,
-    pub(super) payload_order: Vec<u32>,
     pub(super) sibling_keys: HashSet<GroupKey>,
     // Active run state (cleared on recycle); stored inside the boxed storage so
     // `SlotTable::insert_run` stays 16 bytes inline.
     pub(super) group_cursor: usize,
-    pub(super) node_cursor: usize,
-    pub(super) payload_cursor: usize,
     pub(super) group_start: usize,
-    pub(super) node_start: usize,
-    pub(super) payload_start: usize,
     pub(super) stale: StaleGroupIndexes,
     pub(super) sibling_keys_parent: Option<AnchorId>,
     // Up to two small spares chain here in a single Cell of `SpareTails`.
@@ -40,8 +33,6 @@ pub(in crate::slot) struct ParkedTailStorage {
 impl ParkedTailStorage {
     fn is_small_for_reuse(&self) -> bool {
         self.groups.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-            && self.nodes.capacity() <= SPARE_PARKED_TAIL_CAPACITY
-            && self.payload_order.capacity() <= SPARE_PARKED_TAIL_CAPACITY
             && self.sibling_keys.capacity() <= SPARE_PARKED_TAIL_CAPACITY * 2
     }
 }
@@ -98,8 +89,8 @@ impl SpareTails {
         }
     }
 
-    // A buffer for a tail whose groups or remembered values number
-    // `tail_len`: the long spare for a long tail, else a small one.
+    // A buffer for a tail of `tail_len` groups: the long spare for a long
+    // tail, else a small one.
     pub(super) fn take(&self, tail_len: usize) -> Option<Box<ParkedTailStorage>> {
         if tail_len > SPARE_PARKED_TAIL_CAPACITY
             && let Some(long) = self.long.take()

@@ -353,6 +353,27 @@ pub(super) use super::node_source_interner::{
     DetachedNodeSources, NODE_SOURCE_ROOT_ID, NODE_SOURCE_SPILL_ID, NodeSourceInterner,
 };
 
+// No node has the largest id: a parent's id packs it as the absence of one.
+impl super::runs::RunEntry for NodeRecord {
+    const VACANT: Self = Self {
+        id: u32::MAX,
+        parent_id: PackedNodeId::NONE,
+        generation: 0,
+        child_groups_and_lifecycle: 0,
+        source_id: NODE_SOURCE_ROOT_ID,
+    };
+
+    #[inline]
+    fn is_vacant(self) -> bool {
+        self.id == Self::VACANT.id
+    }
+
+    #[inline]
+    fn word(&mut self) -> &mut u32 {
+        &mut self.id
+    }
+}
+
 impl NodeRecord {
     pub(super) fn with_lifecycle(
         id: NodeId,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{collections::map::HashSet, slot::segments::SegmentItems};
+use crate::collections::map::HashSet;
 
 #[test]
 fn fast_integrity_rejects_active_anchor_count_mismatch() {
@@ -268,22 +268,6 @@ fn validate_reports_duplicate_payload_anchor_structurally() {
 }
 
 #[test]
-fn validate_reports_payload_start_mismatch_structurally() {
-    let mut table = composed_group_with_value_and_node_table(Key(481));
-    table.groups[0].payload_start = 1;
-
-    assert_eq!(
-        table.validate(),
-        Err(SlotInvariantError::PayloadStartMismatch {
-            tree: SlotTreeContext::Active,
-            group_index: 0,
-            expected: 0,
-            actual: 1,
-        })
-    );
-}
-
-#[test]
 fn validate_reports_payload_out_of_range_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(484));
     table.groups[0].payload_len = 2;
@@ -306,8 +290,10 @@ fn validate_reports_payload_count_mismatch_structurally() {
     let owner = table.groups[0].anchor;
     let extra_anchor = table.payload_anchors.allocate();
 
-    table.payloads.insert_item(
-        table.payloads.len(),
+    table.payloads.insert(
+        1,
+        0,
+        0,
         PayloadRecord::new(
             extra_anchor,
             crate::slot::PayloadType::of::<i32>(),
@@ -404,8 +390,7 @@ fn compact_storage_preserves_removed_payload_anchor_registry_integrity() {
         .expect("test payload should resolve")
         .anchor();
 
-    let payload_range = table.group_payload_subrange_at(0, 0, 1);
-    let removed = table.remove_payload_range(owner, payload_range);
+    let removed = table.remove_payload_tail_at_cursor(owner, 0);
     assert_eq!(removed.len(), 1);
     assert_eq!(table.payload_anchors.active_location(payload_anchor), None);
 
@@ -667,12 +652,12 @@ fn compact_anchor_registry_storage_preserves_retained_group_anchors() {
 }
 
 #[test]
-fn node_tail_range_past_group_end_removes_nothing() {
+fn node_tail_past_group_end_removes_nothing() {
     let mut table = composed_group_with_value_and_node_table(Key(602));
     let node_count = table.group_node_len_at(0);
-    let range = table.group_node_tail_range_at(0, node_count + 3);
+    let owner = table.groups[0].anchor;
 
-    let removed = table.remove_group_node_range(range);
+    let removed = table.remove_group_node_tail_at_cursor(owner, node_count + 3);
 
     assert!(removed.is_empty());
     assert_eq!(table.group_node_len_at(0), node_count);
@@ -1182,7 +1167,9 @@ fn disposed_identities_reuse_only_after_generation_bump() {
 fn validate_reports_duplicate_node_id_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(480));
     let node = table.group_node_record_at(0, 0).id();
-    table.nodes.push(NodeRecord::active(node, None, 2, 0));
+    table
+        .nodes
+        .insert(0, 1, 1, NodeRecord::active(node, None, 2, 0));
     table.group_side.set_node_len(&mut table.groups[0], 2);
     table.groups[0].subtree_node_count = 2;
 
@@ -1214,22 +1201,6 @@ fn validate_reports_node_lifecycle_mismatch_structurally() {
 }
 
 #[test]
-fn validate_reports_node_start_mismatch_structurally() {
-    let mut table = composed_group_with_value_and_node_table(Key(485));
-    table.groups[0].node_start = 1;
-
-    assert_eq!(
-        table.validate(),
-        Err(SlotInvariantError::NodeStartMismatch {
-            tree: SlotTreeContext::Active,
-            group_index: 0,
-            expected: 0,
-            actual: 1,
-        })
-    );
-}
-
-#[test]
 fn validate_reports_node_out_of_range_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(486));
     table.group_side.set_node_len(&mut table.groups[0], 2);
@@ -1251,7 +1222,7 @@ fn validate_reports_node_count_mismatch_structurally() {
     let mut table = composed_group_with_value_and_node_table(Key(487));
     table
         .nodes
-        .push(NodeRecord::active(NodeId(999), None, 1, 0));
+        .insert(1, 0, 0, NodeRecord::active(NodeId(999), None, 1, 0));
 
     assert_eq!(
         table.validate(),

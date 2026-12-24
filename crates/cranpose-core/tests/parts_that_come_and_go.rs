@@ -371,13 +371,14 @@ fn LaterCell(index: u32) {
     leaf(&format!("{kept} "));
 }
 
-// Three places with parts between runs of cells that never change.
+// Three places, each with a window of cells, between runs of cells that never
+// change.
 #[cranpose_macros::composable]
-fn Places(counts: [MutableState<u32>; 3]) {
+fn Places(windows: [MutableState<u32>; 3]) {
     push_parent(parent_node());
-    for (place, count) in (0..).zip(counts) {
-        key(place, move || Place(count));
-        for index in 0..400 {
+    for (place, window) in (0..).zip(windows) {
+        key(place, move || Window(window));
+        for index in 0..100 {
             key((place, index), move || LaterCell(index));
         }
     }
@@ -385,39 +386,37 @@ fn Places(counts: [MutableState<u32>; 3]) {
 }
 
 #[cranpose_macros::composable]
-fn Place(count: MutableState<u32>) {
-    for index in 0..count.get() {
+fn Window(first: MutableState<u32>) {
+    for index in first.get()..first.get() + 24 {
         key(index, move || LaterCell(index));
     }
 }
 
 #[test]
-fn a_table_whose_parts_come_and_go_reaches_a_steady_size() {
-    const PERIOD: u32 = 24;
+fn a_table_whose_parts_come_and_go_keeps_its_size() {
+    const ROUNDS: u32 = 400;
     let mut composition = Composition::new(MemoryApplier::new());
     let runtime = composition.runtime_handle();
-    let counts = [0, 0, 0].map(|count| MutableState::with_runtime(count, runtime.clone()));
+    let windows = [0, 0, 0].map(|first| MutableState::with_runtime(first, runtime.clone()));
     composition
         .render(location_key(file!(), line!(), column!()), move || {
-            Places(counts);
+            Places(windows);
         })
         .expect("the first pass");
-    let mut sizes = Vec::new();
-    for round in 1..=PERIOD * 20 {
-        for (step, count) in [2, 3, 4].into_iter().zip(counts) {
-            count.set((round / step % 2) * 3 * step);
-        }
-        composition.process_invalid_scopes().expect("a pass");
-        if round % PERIOD == 0 {
-            let stats = composition.debug_slot_table_stats();
-            sizes.push((
-                stats.group_capacity,
-                stats.payload_capacity,
-                stats.node_capacity,
-                composition.slot_table_heap_bytes(),
-            ));
-        }
-    }
-    // The first rounds fill the lists; the sizes of two late ones tell.
-    assert_eq!(sizes[9], sizes[19], "the table grows with each round");
+    // The windows move on at three speeds: new cells come after the kept ones
+    // while the oldest leave.
+    let mut largest_of = |rounds: std::ops::Range<u32>| {
+        rounds
+            .map(|round| {
+                for (step, first) in [1, 2, 3].into_iter().zip(windows) {
+                    first.set(round / step * 8);
+                }
+                composition.process_invalid_scopes().expect("a pass");
+                composition.slot_table_heap_bytes()
+            })
+            .max()
+    };
+    let earlier = largest_of(1..ROUNDS / 2);
+    let later = largest_of(ROUNDS / 2..ROUNDS);
+    assert!(later <= earlier, "the table grows: {earlier:?}, {later:?}");
 }
