@@ -687,25 +687,11 @@ readonly HOST_CAPACITY_TURNSTILE_FILE="${CRANPOSE_HOST_LOCK_TURNSTILE_FILE:-/tmp
 # that a measurement of many parts sees it and lets it in between two of them
 # (run_robot_test.sh).
 readonly HOST_CAPACITY_WAITERS_FILE="$HOST_CAPACITY_LOCK_FILE.waiters"
-# A measurement that has waited host_capacity_overdue_secs holds this file until
-# it has the lock. A step of CI works for 20 minutes at most, so a measurement
-# that no new job passes any more gets the lock within its 45 minutes.
+# A measurement that is overdue holds this file until it has the lock
+# (host_flock.py).
 readonly HOST_CAPACITY_OVERDUE_FILE="$HOST_CAPACITY_LOCK_FILE.overdue"
-
-# How long a job of a push goes ahead of a waiting measurement. The nightly names
-# a shorter time for the hours from 1 to 5 UTC: pushes kept samarch-1 busy all
-# through its night of 2026-12-23, so each of the robot suite's three waits took
-# the whole 20 minutes. The hour counts when a wait begins, so a nightly that
-# works into the day waits as long there as one that starts by day.
-host_capacity_overdue_secs() {
-    local hour
-    hour=$(date -u +%H)
-    if [ -n "${CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS:-}" ] && [ "$((10#$hour))" -ge 1 ] && [ "$((10#$hour))" -lt 5 ]; then
-        echo "$CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS"
-    else
-        echo "${CRANPOSE_HOST_LOCK_OVERDUE_SECS:-1200}"
-    fi
-}
+# A job that goes first holds this file shared while it has the lock.
+readonly HOST_CAPACITY_FIRST_FILE="$HOST_CAPACITY_LOCK_FILE.first"
 
 host_capacity_lock_available() {
     { command -v flock >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; } \
@@ -738,7 +724,7 @@ host_capacity_flock() (
 # waited 26 minutes for the nightly's measurements, 19 of them at the turnstile.
 host_capacity_shared_admission() {
     local gate="$HOST_CAPACITY_TURNSTILE_FILE"
-    if [ "${CRANPOSE_HOST_LOCK_FIRST:-}" = "1" ]; then
+    if host_capacity_goes_first; then
         gate="$HOST_CAPACITY_OVERDUE_FILE"
     fi
     host_capacity_gate_hold "$gate" || return
@@ -748,6 +734,13 @@ host_capacity_shared_admission() {
 
 host_capacity_shared_admitted() {
     exec 6>&-
+    if host_capacity_goes_first; then
+        exec 7>"$HOST_CAPACITY_FIRST_FILE" && host_capacity_flock -s 7
+    fi
+}
+
+host_capacity_goes_first() {
+    [ "${CRANPOSE_HOST_LOCK_FIRST:-}" = "1" ]
 }
 
 # Whether a shared acquirer waits for the lock.
@@ -786,6 +779,20 @@ host_capacity_turnstile_release() {
     exec 7>&-
 }
 
+# The wait of a measurement that holds the turnstile on fd 7, for the lock on fd
+# $1, $2 seconds at most. The child has both descriptors, so it must end with this
+# shell. Its pid goes along: `$$` is another one in a subshell, and a child that
+# starts late would ask for its parent when that one is gone.
+host_capacity_wait_alone() {
+    local this_shell
+    this_shell=$(exec bash -c 'echo "$PPID"')
+    (
+        exec 3>&- 4>&- 5>&- 6>&- 8>&-
+        exec python3 "${BASH_SOURCE[0]%/*}/ci/host_flock.py" -x -w "$2" \
+            --measurement 7 "$HOST_CAPACITY_LOCK_FILE" "$this_shell" "$1"
+    )
+}
+
 # Acquires flock mode $2 (-s or -x) on already-open fd $1: non-blocking
 # first, then blocking up to $3 seconds, narrating both attempts the same
 # way for every caller.
@@ -813,24 +820,14 @@ host_capacity_flock_wait() {
     fi
 
     echo "host lock: busy -- waiting for $label..."
-    local started_at overdue_secs
+    local started_at
     started_at=$(date +%s)
-    overdue_secs=$(host_capacity_overdue_secs)
-    status=1
-    if [ "$flock_mode" = "-x" ] && [ "$max_wait_secs" -gt "$overdue_secs" ]; then
-        status=0
-        host_capacity_flock -w "$overdue_secs" -x "$fd" || status=$?
-        max_wait_secs=$((max_wait_secs - overdue_secs))
-        if [ "$status" -eq 1 ]; then
-            exec 5>"$HOST_CAPACITY_OVERDUE_FILE" && host_capacity_flock -x 5
-            echo "host lock: $label is overdue; no other job goes ahead of it now"
-        fi
+    status=0
+    if [ "$flock_mode" = "-x" ]; then
+        host_capacity_wait_alone "$fd" "$max_wait_secs" || status=$?
+    else
+        host_capacity_flock -w "$max_wait_secs" -s "$fd" || status=$?
     fi
-    if [ "$status" -eq 1 ]; then
-        status=0
-        host_capacity_flock -w "$max_wait_secs" "$flock_mode" "$fd" || status=$?
-    fi
-    exec 5>&-
     if [ "$status" -eq 0 ]; then
         echo "host lock: took $label after $(( $(date +%s) - started_at ))s"
         return 0

@@ -128,7 +128,7 @@ class HostLockProcesses(unittest.TestCase):
             self.assertTrue(data, f"The command never printed `{text}`:\n{seen.decode()}")
             seen += data
 
-    def holder(self, mode):
+    def holder(self, mode, env=None):
         ready = self.root / f"ready-{len(self.children)}"
         release = self.root / f"release-{len(self.children)}"
         child = self.start(
@@ -138,6 +138,7 @@ class HostLockProcesses(unittest.TestCase):
             "exec('while not Path(sys.argv[2]).exists(): time.sleep(0.02)')",
             ready,
             release,
+            env=env,
         )
         self.wait_file(ready)
         return child, release
@@ -404,14 +405,14 @@ class HostLockProcesses(unittest.TestCase):
         release.touch()
         self.assert_success(first)
         self.wait_file(built)
-        second, begun, release = self.holder_of(env)
+        second, _, release = self.holder_of(env)
         self.wait_line(second, "for one of 1, 0 ahead in line")
         build.touch()
         self.wait_line(second, "worker slot: took one")
+        # Either of them may get the host first.
         measured.touch()
-        self.assert_success(suite)
-        self.wait_file(begun)
         release.touch()
+        self.assert_success(suite)
         self.assert_success(second)
 
     def test_shared_commands_overlap(self):
@@ -450,6 +451,34 @@ class HostLockProcesses(unittest.TestCase):
                 self.assert_success(job)
                 self.assert_success(self.start("--exclusive", TOUCH, entered, env=dict(outside, PATH=self.env["PATH"])))
                 self.assertTrue(entered.exists())
+
+    def test_a_robot_suite_outside_ci_leaves_the_host_to_a_job_of_ci(self):
+        fixture = self.robot_fixture("settle()", "robot_lock_a")
+        (fixture / "apps/desktop-demo/robot-runners/robot_lock_b.rs").write_text(
+            "pub(crate) fn main() { Instant::now() }\n")
+        self.env.update(CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_KEEP_FAILURE_RESULTS="0")
+        for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET"):
+            self.env.pop(name, None)
+        robot, ran = fixture / "target/robot/examples/robot", self.root / "ran"
+        robot.parent.mkdir(parents=True)
+        robot.write_text(f"#!/bin/sh\necho \"$1\" >> '{ran}'\n")
+        robot.chmod(0o755)
+
+        def suite():
+            child = self.spawn([fixture / "run_robot_test.sh", "--skip-build"], cwd=fixture, env=self.worker_env(3))
+            output, _ = child.communicate(timeout=PATIENCE_SECS)
+            robots = ran.read_text().split()
+            ran.unlink()
+            return child.returncode, robots, output
+
+        job, release = self.holder("--shared")
+        status, robots, output = suite()
+        self.assertEqual((status, robots), (75, ["robot_lock_a"]), output)
+        self.assertIn("Passed: 1", output)
+        release.touch()
+        self.assert_success(job)
+        status, robots, output = suite()
+        self.assertEqual((status, robots), (0, ["robot_lock_a", "robot_lock_b"]), output)
 
     def test_builds_that_arrive_later_do_not_pass_a_waiting_measurement(self):
         for label, real_flock in self.available_backends():
@@ -509,10 +538,10 @@ class HostLockProcesses(unittest.TestCase):
         self.wait_line(measurement, "waiting for the exclusive lock")
         ordinary = self.start("--shared", TOUCH, self.root / "ordinary")
         self.wait_line(ordinary, "waiting behind another measurement")
+        self.assertFalse((self.root / "ordinary").exists(), "A plain build passed a waiting measurement")
         first = self.start("--shared", TOUCH, self.root / "first", env=self.goes_first())
         self.assert_success(first)
         self.assertFalse(measured.exists(), "The measurement ran beside a build")
-        self.assertFalse((self.root / "ordinary").exists(), "A plain build passed a waiting measurement")
         build_release.touch()
         self.assert_success(build)
         self.assert_success(measurement)
@@ -528,28 +557,67 @@ class HostLockProcesses(unittest.TestCase):
         self.assert_success(measurement)
         self.assert_success(first)
 
-    def test_an_overdue_measurement_stops_a_job_that_goes_first(self):
-        self.env["CRANPOSE_HOST_LOCK_OVERDUE_SECS"] = "1"
-        build, build_release = self.holder("--shared")
+    def measurements(self, order):
+        """The two forms in which a measurement takes the host."""
+        note = f"import sys; sys.path.insert(0, {str(Path(HOST_FLOCK.__file__).parent)!r}); import host_flock\n"
+        note += "with host_flock.exclusive_lock(): open(sys.argv[1], 'a').write(sys.argv[2])"
+        for form in ("the wrapper", "host_flock.exclusive_lock"):
+            with self.subTest(form=form):
+                order.unlink(missing_ok=True)
+                if form == "the wrapper":
+                    measurement = self.start("--exclusive", NOTE, order, "measurement ")
+                    self.wait_line(measurement, "waiting for the exclusive lock")
+                else:
+                    measurement = self.spawn([sys.executable, "-c", note, order, "measurement "])
+                yield measurement
+
+    def turnstile_is_shut(self):
+        with open(self.env["CRANPOSE_HOST_LOCK_TURNSTILE_FILE"], "a") as turnstile:
+            return not HOST_FLOCK.acquire_fd(turnstile.fileno(), fcntl.LOCK_EX, nonblocking=True)
+
+    def test_builds_pass_a_measurement_while_a_job_that_goes_first_works(self):
         order = self.root / "order"
-        measurement = self.start("--exclusive", NOTE, order, "measurement ")
-        self.wait_line(measurement, "is overdue")
-        first = self.start("--shared", NOTE, order, "first", env=self.goes_first())
-        self.wait_line(first, "waiting behind another measurement")
-        build_release.touch()
-        for child in (build, measurement, first):
-            self.assert_success(child)
-        self.assertEqual(order.read_text(), "measurement first")
+        first, first_release = self.holder("--shared", env=self.goes_first())
+        for measurement in self.measurements(order):
+            beside, beside_release = self.holder("--shared")
+            first_release.touch()
+            self.assert_success(first)
+            self.wait_until(self.turnstile_is_shut, "The measurement left the turnstile open to a stream of builds")
+            behind = self.start("--shared", NOTE, order, "behind")
+            self.wait_line(behind, "waiting behind another measurement")
+            self.assertIsNone(measurement.poll(), "The measurement did not wait for the build")
+            beside_release.touch()
+            for child in (beside, measurement, behind):
+                self.assert_success(child)
+            self.assertEqual(order.read_text(), "measurement behind")
+            first, first_release = self.holder("--shared", env=self.goes_first())
+        first_release.touch()
+        self.assert_success(first)
+
+    def test_an_overdue_measurement_stops_every_job(self):
+        self.env["CRANPOSE_HOST_LOCK_OVERDUE_SECS"] = "1"
+        order = self.root / "order"
+        for goes_first in (True, False):
+            works, release = self.holder("--shared", env=self.goes_first())
+            for measurement in self.measurements(order):
+                self.wait_line(measurement, "is overdue")
+                later = self.start("--shared", NOTE, order, "later", env=self.goes_first() if goes_first else None)
+                self.wait_line(later, "waiting behind another measurement")
+                release.touch()
+                for child in (works, measurement, later):
+                    self.assert_success(child)
+                self.assertEqual(order.read_text(), "measurement later")
+                works, release = self.holder("--shared", env=self.goes_first())
+            release.touch()
+            self.assert_success(works)
 
     def test_a_measurement_of_the_nightly_is_overdue_sooner_from_one_to_five(self):
         self.env.update(CRANPOSE_HOST_LOCK_OVERDUE_SECS=str(NEVER_SECS // 2), CRANPOSE_HOST_LOCK_NIGHT_OVERDUE_SECS="1")
-        clock = self.bin / "date"
-        clock.unlink()
-        for hour, soon in (("00", False), ("01", True), ("04", True), ("05", False), ("14", False)):
+        for hour, soon in ((0, False), (1, True), (4, True), (5, False), (14, False)):
             with self.subTest(hour=hour):
-                clock.write_text(
-                    f"#!/bin/sh\ncase \"$*\" in '-u +%H') echo {hour} ;; *) exec {shutil.which('date')} \"$@\" ;; esac\n")
-                clock.chmod(0o755)
+                (self.root / "sitecustomize.py").write_text(
+                    f"import time; time.gmtime = lambda *_: time.struct_time((2026, 1, 1, {hour}, 0, 0, 0, 1, 0))\n")
+                self.env["PYTHONPATH"] = str(self.root)
                 build, build_release = self.holder("--shared")
                 measurement = self.start("--exclusive", "")
                 self.wait_line(measurement, "is overdue" if soon else "waiting for the exclusive lock")

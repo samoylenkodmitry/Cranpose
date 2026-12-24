@@ -89,6 +89,14 @@ ci_works() (
     ! host_capacity_flock -n -x 5
 )
 
+# Whether a measurement has to leave the host. One that waits holds back every
+# later build. Outside CI it would stop the jobs of CI behind the one that works
+# now. Ask again once the turnstile is closed: a job may have begun before.
+measurement_leaves_host() {
+    [ "${GITHUB_ACTIONS:-}" != "true" ] && ci_works || return 1
+    echo "host lock: a job of CI works here, so no measurement outside CI starts; run it on a quiet host" >&2
+}
+
 # Waits for a slot and holds it on fd 3. Call it before any wait for the host
 # lock: a worker in the line must not keep a measurement from the host. A command
 # inside a lock works in the slot of the command around it. One that first waits

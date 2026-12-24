@@ -698,7 +698,7 @@ fn push_subtree(
     let record = scene.open_subtree(subtree);
     match subtree {
         Subtree::Layer(layer) => {
-            push_layer_items(layer, scene, context, record, passed_down_before, reuse)
+            push_layer_items(layer, scene, context, record, passed_down_before, reuse);
         }
         Subtree::Inline(inline) => push_inline_items(inline, scene, context),
     }
@@ -799,7 +799,7 @@ fn push_layer_items(
                 },
                 context,
                 passed_down_before,
-                reuse,
+                reuse.as_ref(),
             )
         });
         populate_draws_from_graph(
@@ -980,7 +980,7 @@ fn note_passed_down(
     mut passed_down: PassedDown,
     context: &RasterTraversalContext<'_>,
     before: Option<usize>,
-    reuse: &Option<Reuse<'_>>,
+    reuse: Option<&Reuse<'_>>,
 ) -> Inherited {
     let held = before.and_then(|entry| match reuse {
         Some(reuse) => reuse.old.passed_down.get(entry),
