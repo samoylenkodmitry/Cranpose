@@ -197,10 +197,50 @@ fn push_text_style_draws(
     node: &TextPrimitiveNode,
     placement: TextPlacement<'_>,
 ) {
+    let paint = node.paint();
+    if paint.plain {
+        push_glyphs(
+            scene,
+            node,
+            placement,
+            (paint.color, node.text_style.clone()),
+        );
+    } else {
+        push_decorated_text(scene, node, placement);
+    }
+}
+
+// The glyphs of `node` in `color` and `style`. They take the layer's paint
+// where their colors resolve. The paint reaches the colors of the style and
+// the spans as well as this one.
+fn push_glyphs(
+    scene: &mut RasterScene,
+    node: &TextPrimitiveNode,
+    placement: TextPlacement<'_>,
+    (color, style): (Color, SharedTextStyle),
+) {
+    scene.push_text(TextDraw {
+        rect: apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
+        snap_anchor: None,
+        text: Arc::clone(&node.render_text),
+        layout: node.layout.clone(),
+        color: color.srgb_8bit(),
+        layer_paint: TextDraw::layer_paint_of(placement.layer),
+        text_style: style,
+        scale: layer_uniform_scale(placement.layer),
+        ink: GlyphInk::Painted,
+        clip: placement.clip,
+    });
+}
+
+fn push_decorated_text(
+    scene: &mut RasterScene,
+    node: &TextPrimitiveNode,
+    placement: TextPlacement<'_>,
+) {
     let (rect, node_layer, text_clip) = (placement.bounds, placement.layer, placement.clip);
     let (text, text_style, layout) = (&node.render_text, &node.text_style, &node.layout);
     let text_rect = placement.text_rect;
-    let transformed_text_rect = apply_layer_to_rect(text_rect, rect, node_layer);
     // A line or a box of the text, in layout pixels, where the node draws it.
     let placed = |part: Rect| {
         apply_layer_to_rect(part.translate(text_rect.x, text_rect.y), rect, node_layer)
@@ -218,10 +258,6 @@ fn push_text_style_draws(
 
     let text_color =
         resolve_text_color_without_gradient_fallback(text_style, Color(1.0, 1.0, 1.0, 1.0));
-    // The glyphs take the layer's paint where their colors resolve. The paint
-    // reaches the colors of the style and the spans as well as this one.
-    let layer_paint = TextDraw::layer_paint_of(node_layer);
-    let glyph_color = text_color.srgb_8bit();
     // The glyphs draw without the shadow and with the brush in the layer's
     // geometry; a style with neither is shared as it is.
     let transformed_text_style =
@@ -260,18 +296,7 @@ fn push_text_style_draws(
         });
     }
 
-    scene.push_text(TextDraw {
-        rect: transformed_text_rect,
-        snap_anchor: None,
-        text: Arc::clone(text),
-        layout: layout.clone(),
-        color: glyph_color,
-        layer_paint,
-        text_style: transformed_text_style,
-        scale: layer_uniform_scale(node_layer),
-        ink: GlyphInk::Painted,
-        clip: text_clip,
-    });
+    push_glyphs(scene, node, placement, (text_color, transformed_text_style));
 
     visit_text_lines(
         layout,
