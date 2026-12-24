@@ -2,7 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_macros::composable;
 use cranpose_ui::{
-    EdgeInsets, Modifier, ScrollState,
+    EdgeInsets, Modifier, ScrollState, SettlePolicy,
     text::{SpanStyle, TextStyle},
     widgets::{Box, BoxSpec, Row, RowSpec, Text},
 };
@@ -186,9 +186,9 @@ fn LargeTitle(title: String, progress: f32, slide: f32, insets: EdgeInsets) {
     );
 }
 
-pub(super) fn large_title_settle_policy(collapse_range: f32) -> cranpose_ui::ScrollSettlePolicy {
+pub(super) fn large_title_settle_policy(collapse_range: f32) -> SettlePolicy {
     let range = collapse_range.max(1.0);
-    Rc::new(move |proposed: f32, _velocity: f32| {
+    SettlePolicy::new(move |proposed: f32, _velocity: f32| {
         if proposed <= 0.0 || proposed >= range {
             proposed
         } else if proposed < range * 0.5 {

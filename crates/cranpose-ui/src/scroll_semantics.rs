@@ -1,7 +1,4 @@
-use cranpose_foundation::{
-    BringIntoViewSpec,
-    lazy::{LazyListState, LazySettlePolicy},
-};
+use cranpose_foundation::{BringIntoViewSpec, SettlePolicy, lazy::LazyListState};
 use cranpose_ui_layout::Axis;
 
 use crate::bring_into_view_spec::current_bring_into_view_spec;
@@ -75,7 +72,7 @@ pub(crate) fn lazy_scroll_semantics(
 // reader's page of a pager turns one page, and a reveal of a child half on
 // the next page turns to that page, as Compose's `PagerBringIntoViewSpec`
 // rounds a pager's reveal to whole pages.
-fn settle_reader_scroll(state: &LazyListState, policy: &LazySettlePolicy, delta: f32) -> bool {
+fn settle_reader_scroll(state: &LazyListState, policy: &SettlePolicy, delta: f32) -> bool {
     let can_move = if delta > 0.0 {
         state.can_scroll_forward_non_reactive()
     } else {
@@ -101,7 +98,7 @@ fn settle_reader_scroll(state: &LazyListState, policy: &LazySettlePolicy, delta:
     // The policy takes and gives offsets from the start of the first visible
     // item.
     let from_first = (index - first) * size;
-    let target = policy(from_first, 0.0) - from_first;
+    let target = policy.rest(from_first, 0.0) - from_first;
     crate::AnimateScroll::animate_scroll_to_item(state, index as usize, target);
     true
 }

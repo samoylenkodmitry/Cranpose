@@ -115,6 +115,7 @@ mod liquid_widget_shaders;
 mod memory_headroom;
 mod opaque_resting_glass;
 mod path;
+mod path_chains;
 mod path_drawing;
 mod path_fill;
 mod path_recording;
