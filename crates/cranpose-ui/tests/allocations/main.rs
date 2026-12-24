@@ -42,11 +42,11 @@ const LONG_PARAGRAPH_ALLOCATIONS: usize = 10;
 const LAZY_ROW_ALLOCATIONS: f64 = 8.0;
 // The allocations of a pass of a lazy column of rows with one root and six
 // roots in turn, at a new width.
-const MIXED_LAZY_ROW_ALLOCATIONS: usize = 179;
+const MIXED_LAZY_ROW_ALLOCATIONS: usize = 135;
 // The allocations of a pass of a lazy column scrolled a little.
-const LAZY_SCROLL_ALLOCATIONS: usize = 19;
+const LAZY_SCROLL_ALLOCATIONS: usize = 16;
 // The allocations of a pass of a lazy column scrolled by a row.
-const LAZY_ROW_SCROLL_ALLOCATIONS: usize = 39;
+const LAZY_ROW_SCROLL_ALLOCATIONS: usize = 32;
 // The allocations of a measure pass of an empty lazy column at a new width.
 const EMPTY_LAZY_PASS_ALLOCATIONS: usize = 11;
 
