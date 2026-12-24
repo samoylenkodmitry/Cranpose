@@ -447,6 +447,14 @@ impl SettleAnimation {
         );
     }
 
+    // Puts the target of a running settle `distance` from where it stands. The
+    // speed stays.
+    pub(crate) fn aim(&self, distance: f32) {
+        if let Some(run) = self.state.borrow().as_ref() {
+            run.displacement.set(-distance);
+        }
+    }
+
     /// Stops a running settle at once and drops its frame callback. The end callback does not run.
     pub fn cancel(&self) {
         if let Some(state) = self.state.borrow_mut().take() {

@@ -81,7 +81,8 @@ impl Node for LayoutNode {
     }
 
     fn owned_child_index(&self, child: NodeId) -> Option<usize> {
-        self.children.iter().position(|id| id == child)
+        // A child that just joined is the last one.
+        self.children.iter().rposition(|id| id == child)
     }
 
     fn on_attached_to_parent(&mut self, parent: NodeId) {

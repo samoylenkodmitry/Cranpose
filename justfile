@@ -1145,6 +1145,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
     python3 scripts/perf/nightly_test.py
+    python3 scripts/perf/adreno_start_test.py
     python3 scripts/perf/report_test.py
     python3 scripts/perf/propose_versions_test.py
     COMMANDS
@@ -1452,9 +1453,12 @@ web-services-check output: _disk-guard
     python3 scripts/a11y/web_robot.py --check web-services --site "$stage" --output {{quote(output)}}
 
 # Kill a script that started headless Chrome with SIGKILL, as a CI cancel does.
-# Check that its Chrome exits as well.
+# Check that its Chrome exits as well. Check too that the recording of a page's
+# first screen starts a Chrome that failed again, and what a build does without
+# a recording.
 web-chrome-lifeline:
     node scripts/a11y/tests/chrome-lifeline.mjs
+    node scripts/a11y/tests/first-screen-recording.mjs
 
 # Build and package the web demo, then open every page on WebGPU and on WebGL2,
 # play the Music tab and open the page without WebAssembly and without scripts.
@@ -1472,6 +1476,7 @@ web-backends: web
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"
     just web-effects-check "$run/effects"
+    just web-isolated-check "$run/isolated"
     just web-chrome-lifeline
 
 test-web-ime-webdriver endpoint browser url output *args:
@@ -2023,6 +2028,10 @@ perf-mi-tv output apks:
 # Compare the latest release with main on the attached Android device.
 perf-nightly serial output apks="":
     python3 scripts/perf/nightly.py --serial {{quote(serial)}} --output {{quote(output)}} {{if apks == "" { "" } else { "--apks " + quote(apks) }}}
+
+# One first start of `apk` on the Adreno tablet: red on a lost device or no frame.
+perf-adreno-start serial apk:
+    python3 scripts/perf/adreno_start.py --serial {{quote(serial)}} --apk {{quote(apk)}}
 
 # Every framework's app on the phone: the builds in `apks` (APP.apk, from
 # benchmarks/compose-vs-cranpose/build_apps.sh) beside Cranpose's latest

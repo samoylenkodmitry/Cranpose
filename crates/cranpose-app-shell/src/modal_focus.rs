@@ -1,4 +1,4 @@
-use cranpose_core::run_in_mutable_snapshot;
+use cranpose_core::{NodeId, run_in_mutable_snapshot};
 use cranpose_render_common::Renderer;
 
 use crate::AppShell;
@@ -29,7 +29,9 @@ where
     }
 
     /// Moves focus into the top modal of each surface whose top modal
-    /// changed, or back out of it. Out of line, as most frames have no modal.
+    /// changed, or back to the control that opened it. Nothing has focus when
+    /// no control had it or the control is gone. Out of line, as most frames
+    /// have no modal.
     #[inline(never)]
     fn refocus_modal_surfaces(&mut self, modal_may_be_live: bool) {
         for surface in &mut self.surfaces {
@@ -45,16 +47,21 @@ where
             let order = surface
                 .layout_tree_in_context(&mut self.app)
                 .map_or_default(cranpose_ui::collect_focus_order);
-            let previous = previous_modal_focus(&mut surface.modal_focus, modal, current);
-            let target = previous
-                .filter(|previous| order.iter().any(|entry| entry.node_id == *previous))
-                .or_else(|| {
-                    order
-                        .iter()
-                        .find(|entry| Some(entry.node_id) != modal)
-                        .map(|entry| entry.node_id)
-                })
-                .or_else(|| order.first().map(|entry| entry.node_id));
+            let in_order = |node: &NodeId| order.iter().any(|entry| entry.node_id == *node);
+            let opener = current.or_else(|| surface.reader_press.take());
+            let target = match modal_change(&mut surface.modal_focus, modal, opener) {
+                ModalChange::Opened => current
+                    .filter(in_order)
+                    .or_else(|| {
+                        order
+                            .iter()
+                            .find(|entry| Some(entry.node_id) != modal)
+                            .map(|entry| entry.node_id)
+                    })
+                    .or_else(|| order.first().map(|entry| entry.node_id)),
+                // Focus on any other control would scroll the content to it.
+                ModalChange::Closed { opener } => opener.filter(in_order),
+            };
             if let Some(target) = target {
                 let _ =
                     run_in_mutable_snapshot(|| cranpose_ui::request_focus_from_platform(target));
@@ -65,22 +72,28 @@ where
     }
 }
 
-fn previous_modal_focus(
-    history: &mut Vec<(cranpose_core::NodeId, Option<cranpose_core::NodeId>)>,
-    modal: Option<cranpose_core::NodeId>,
-    current: Option<cranpose_core::NodeId>,
-) -> Option<cranpose_core::NodeId> {
+enum ModalChange {
+    Opened,
+    // `opener` had focus when the modal opened, or a screen reader pressed it.
+    Closed { opener: Option<NodeId> },
+}
+
+fn modal_change(
+    history: &mut Vec<(NodeId, Option<NodeId>)>,
+    modal: Option<NodeId>,
+    opener: Option<NodeId>,
+) -> ModalChange {
     let Some(modal) = modal else {
-        let previous = history.first().and_then(|entry| entry.1);
+        let opener = history.first().and_then(|entry| entry.1);
         history.clear();
-        return previous;
+        return ModalChange::Closed { opener };
     };
     if let Some(index) = history.iter().position(|entry| entry.0 == modal) {
-        let previous = history.get(index + 1).and_then(|entry| entry.1);
+        let opener = history.get(index + 1).and_then(|entry| entry.1);
         history.truncate(index + 1);
-        previous
+        ModalChange::Closed { opener }
     } else {
-        history.push((modal, current));
-        current
+        history.push((modal, opener));
+        ModalChange::Opened
     }
 }

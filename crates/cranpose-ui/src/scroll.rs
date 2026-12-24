@@ -329,6 +329,14 @@ impl ScrollState {
         }
     }
 
+    // How far the content stands before `value`, or `None` once the slot that
+    // held this state was released.
+    pub(crate) fn way_to(&self, value: f32) -> Option<f32> {
+        let current = self.value.try_get_non_reactive()?;
+        let held = self.inner.try_with(|inner| inner.held_scroll.delta())?;
+        Some(value - current - held)
+    }
+
     pub(crate) fn half_pixel(&self) -> f32 {
         self.inner
             .try_with(|inner| inner.held_scroll.half_pixel())

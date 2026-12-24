@@ -1,8 +1,9 @@
-// A screen of small fills without round corners, whose heights change every
-// frame: opaque and translucent solids and gradients that run down and across.
-// Most of such a fill's cost is the work before its first pixel, so work that
-// a renderer does for corners in every fill shows here. The framebuffer bench
-// shows the screen with `SCREEN=plain_fills`.
+// A screen of 240 small fills without round corners, whose heights change
+// every frame: opaque and translucent solids and gradients that run down and
+// across. Most of such a fill's cost is the work before its first pixel. The
+// fills lie apart, so the screen also shows how a renderer's work grows with
+// the number of places that change. The framebuffer bench shows the screen
+// with `SCREEN=plain_fills`.
 
 use cranpose::prelude::*;
 

@@ -20,8 +20,9 @@ export class FirstScreenWebGpu {
     async add(cdp) {
         const record = await cdp.evaluate(`${RECORDER}.recorded()`);
         if (!record) return;
-        this.#records.push(record);
-        this.#written = await cdp.evaluate(`${RECORDER}.joined(${JSON.stringify(this.#records)})`);
+        const records = [...this.#records, record];
+        this.#written = await cdp.evaluate(`${RECORDER}.joined(${JSON.stringify(records)})`);
+        this.#records = records;
     }
 
     // Writes the records into `pkgDir` and has the page's script read them.

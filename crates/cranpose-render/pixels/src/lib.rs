@@ -1,6 +1,7 @@
 #![deny(missing_docs)]
 #![doc = include_str!("../README.md")]
 
+mod area_join;
 mod damage;
 mod draw;
 mod frame;
@@ -274,7 +275,7 @@ impl PixelsRenderer {
                 );
                 if let Some(mut updated) = updated {
                     picture.changed.append(&mut updated);
-                    damage::merge_areas(&mut picture.changed);
+                    area_join::merge_areas(&mut picture.changed);
                     damage::expand_for_backdrop_blurs(
                         &raster,
                         picture.frame(),
