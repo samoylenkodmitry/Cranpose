@@ -125,6 +125,7 @@ pub(crate) fn rasterize_surface(
         width,
         height,
         stride: width,
+        kept: Vec::new(),
     };
     for &item in &items.order {
         draw_item(&mut target, items, item, diagnostics, text);

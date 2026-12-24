@@ -10,8 +10,9 @@ use cranpose_ui_graphics::{
 };
 
 use crate::{
+    rounded_box::RoundedBox,
     scene::{DrawShape, RasterScene},
-    shadow::{RoundedBox, ShadowDraw, ShadowPart, ShadowShape},
+    shadow::{ShadowDraw, ShadowPart, ShadowShape},
 };
 
 // A blur of half a pixel ramps over the one pixel that an antialiased edge
@@ -62,7 +63,7 @@ fn push_blurred(
         brush_area: painted.rect,
         blend_mode: painted.blend_mode,
         snap_anchor: None,
-        clip,
+        clip: clip.into(),
     });
 }
 
@@ -95,7 +96,10 @@ pub(super) fn push_shadow_primitive(
                     None => return,
                 },
                 None if blur_pixels <= f32::EPSILON => {
-                    scene.push_draw_shape(DrawShape { clip, ..painted });
+                    scene.push_draw_shape(DrawShape {
+                        clip: clip.into(),
+                        ..painted
+                    });
                     return;
                 }
                 None => ShadowPart::Whole,

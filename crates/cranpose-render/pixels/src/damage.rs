@@ -120,11 +120,11 @@ fn add_moved_fill_areas(
 ) -> Option<Option<ClipBounds>> {
     let (a, b, radii, reach) = moved_fill(old, new)?;
     for strip in edge_strips(a, b, radii).into_iter().flatten() {
-        if let Some(area) = clip_rect_to_window(strip, old.clip, window) {
+        if let Some(area) = clip_rect_to_window(strip, old.clip.rect(), window) {
             add_area(areas, area);
         }
     }
-    Some(clip_rect_to_window(reach, new.clip, window))
+    Some(clip_rect_to_window(reach, new.clip.rect(), window))
 }
 
 // The sweeps of `old` and `new`, the shorter first, when both are one arc
@@ -189,7 +189,8 @@ fn add_swept_arc_areas(
             sweep_angle: longer - shorter,
             ..arc
         });
-        if let Some(area) = clip_rect_to_window(between.reach(placed.rect), old.clip, window) {
+        if let Some(area) = clip_rect_to_window(between.reach(placed.rect), old.clip.rect(), window)
+        {
             add_area(areas, area);
         }
     }
@@ -403,11 +404,11 @@ pub(crate) fn move_item(
                 };
                 let strips = edge_strips(a, b, radii.unwrap_or_default());
                 for strip in strips.into_iter().flatten() {
-                    if let Some(area) = clip_rect_to_window(strip, draw.clip, window) {
+                    if let Some(area) = clip_rect_to_window(strip, draw.clip.rect(), window) {
                         add_area(areas, area);
                     }
                 }
-                Some(clip_rect_to_window(placed.rect, draw.clip, window))
+                Some(clip_rect_to_window(placed.rect, draw.clip.rect(), window))
             })
         }
         _ => None,

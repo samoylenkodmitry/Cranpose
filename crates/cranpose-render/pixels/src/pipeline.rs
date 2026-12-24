@@ -17,11 +17,15 @@ use cranpose_render_common::{
 };
 use cranpose_ui::text::{SharedTextStyle, TextStyle};
 use cranpose_ui_graphics::{
-    BlendMode, Color, ColorFilter, GraphicsLayer, Point, Rect, RenderEffect, TransformOrigin,
+    BlendMode, Color, ColorFilter, GraphicsLayer, LayerShape, Point, Rect, RenderEffect,
+    TransformOrigin,
 };
 
 use crate::{
-    draw::TextRaster,
+    draw::{TextRaster, snap_delta_for_anchor},
+    item_clip::ItemClip,
+    round_clip::RoundClip,
+    rounded_box::RoundedBox,
     scene::{ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
     style::{
         apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color,
@@ -231,7 +235,7 @@ fn push_glyphs(
         spread,
         scale: layer_uniform_scale(placement.layer),
         ink: GlyphInk::Painted,
-        clip: placement.clip,
+        clip: placement.clip.into(),
     });
 }
 
@@ -295,7 +299,7 @@ fn push_decorated_text(
             text_style: SharedTextStyle::new(shadow_text_style),
             scale: layer_uniform_scale(node_layer),
             ink: GlyphInk::Hidden,
-            clip: text_clip,
+            clip: text_clip.into(),
         });
     }
 
@@ -345,7 +349,7 @@ mod space;
 
 #[cfg(test)]
 use backdrop_blur::extract_backdrop_blur;
-use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of};
+use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of, resolve_layer_radii};
 #[cfg(test)]
 pub(crate) use draw_child::push_draw_primitive;
 use draw_child::{render_draw_child, render_owned_leaf};
@@ -732,6 +736,9 @@ fn push_layer_items(
         }
     }
 
+    let is_round = graphics_layer.clip && matches!(graphics_layer.shape, LayerShape::Rounded(_));
+    let around = (is_round || scene.round_clip.is_some())
+        .then(|| cut_by_corners(scene, layer, &transform, visual_clip, layer_snap_anchor));
     let primitive_context = PrimitiveRenderContext {
         layer_bounds: mapping.content_bounds,
         node_layer: &raster_content_layer,
@@ -767,6 +774,8 @@ fn push_layer_items(
             }
         }
         let same_as_before = *children_same_as_before.get_or_insert_with(|| {
+            let corners = scene.round_clip.clone();
+            let clip = corners.map_or_else(|| visual_clip.into(), ItemClip::Round);
             note_passed_down(
                 scene,
                 record,
@@ -774,7 +783,7 @@ fn push_layer_items(
                     transform,
                     alpha: mapping.content_style.alpha,
                     color_filter: mapping.content_style.color_filter.clone(),
-                    clip: visual_clip,
+                    clip,
                     snap_anchor: translated_snap_anchor,
                     translated: effective_translated_content_context,
                     framed: frame_root && content_follows_offset(layer),
@@ -804,6 +813,44 @@ fn push_layer_items(
         );
     }
     scene.forget_frame_if_culled(record, culled);
+    if let Some(around) = around {
+        scene.round_clip = around;
+    }
+}
+
+// Cuts what `scene` takes from here on by the round corners of `layer`, whose
+// clip is `visual_clip`, and hands back the corners that cut it before. Out of
+// line: few layers have a round clip.
+#[inline(never)]
+fn cut_by_corners(
+    scene: &mut RasterScene,
+    layer: LayerRef<'_>,
+    transform: &ProjectiveTransform,
+    visual_clip: Option<Rect>,
+    snap_anchor: Option<Point>,
+) -> Option<Arc<RoundClip>> {
+    let around = scene.round_clip.take();
+    let graphics_layer = layer.graphics_layer();
+    let shape = graphics_layer.clip.then(|| {
+        let local_bounds = layer.local_bounds();
+        let rect = transform.bounds_for_rect(local_bounds);
+        let (scale_x, scale_y) = raster_layer_scale(rect, local_bounds);
+        // The content of a container that moves it snaps by its offset, which
+        // leaves the container's corners where they are.
+        let snap = snap_anchor
+            .filter(|_| !layer.translated_content_context())
+            .map_or_default(snap_delta_for_anchor);
+        resolve_layer_radii(graphics_layer, local_bounds, scale_x, scale_y).map(|radii| {
+            RoundedBox {
+                rect: rect.translate(snap.x, snap.y),
+                radii,
+            }
+        })
+    });
+    if let Some(rect) = visual_clip {
+        scene.round_clip = RoundClip::within(around.as_ref(), rect, shape.flatten());
+    }
+    around
 }
 
 fn dispatch_layer_entry<'a>(

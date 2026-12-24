@@ -45,7 +45,7 @@ pub(super) fn placed_shadow(draw: &ShadowDraw) -> (ShadowShape, Option<Rect>) {
     let snap = draw.snap_anchor.map_or_default(snap_delta_for_anchor);
     (
         draw.shape.translated(snap.x, snap.y),
-        draw.clip.map(|clip| clip.translate(snap.x, snap.y)),
+        draw.clip.rect().map(|clip| clip.translate(snap.x, snap.y)),
     )
 }
 

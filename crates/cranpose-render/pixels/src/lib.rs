@@ -5,9 +5,12 @@ mod damage;
 mod draw;
 mod frame;
 mod growth_trim;
+mod item_clip;
 mod pipeline;
 mod pixel;
 mod rewrite;
+mod round_clip;
+mod rounded_box;
 /// The retained scene and hit regions of the pixel renderer.
 pub mod scene;
 mod scene_item;
@@ -490,6 +493,7 @@ impl PixelsRenderer {
             width: area.width,
             height: area.height,
             stride,
+            kept: Vec::new(),
         };
         draw::draw_raster_window(
             &mut target,

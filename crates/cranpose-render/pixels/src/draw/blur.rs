@@ -37,7 +37,7 @@ pub(crate) fn blur_sample_bounds(
     draw: &BackdropBlurDraw,
     window: ClipBounds,
 ) -> Option<(ClipBounds, ClipBounds)> {
-    let write = clip_rect_to_window(draw.rect, draw.clip, window)?;
+    let write = clip_rect_to_window(draw.rect, draw.clip.rect(), window)?;
     let pad_x = blur_support(draw.radius_x);
     let pad_y = blur_support(draw.radius_y);
     if pad_x == 0 && pad_y == 0 {

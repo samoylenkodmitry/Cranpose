@@ -41,7 +41,7 @@ pub(super) fn draw_image<P: Pixel>(
     if draw.alpha <= 0.0 || rect.width <= 0.0 || rect.height <= 0.0 {
         return;
     }
-    let Some(clip_bounds) = clip_rect_to_bounds(rect, draw.clip, target) else {
+    let Some(clip_bounds) = clip_rect_to_bounds(rect, draw.clip.rect(), target) else {
         return;
     };
     let Some(sampler) = ImageSampler::of(draw) else {

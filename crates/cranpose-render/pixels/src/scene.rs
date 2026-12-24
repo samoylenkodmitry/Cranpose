@@ -17,10 +17,12 @@ use cranpose_ui_graphics::{
 };
 
 use crate::{
-    draw::RenderItem,
+    draw::{RenderItem, ShapeCoverage, place_shape},
     frame::Frames,
+    item_clip::ItemClip,
     pipeline::LightSource,
     rewrite::Rewrite,
+    round_clip::RoundClip,
     scene_item::{ItemRef, SceneItem},
     shadow::ShadowDraw,
     shift::Shift,
@@ -33,7 +35,7 @@ pub(crate) struct DrawShape {
     pub snap_to_pixel_grid: bool,
     pub brush: Brush,
     pub outline: Outline,
-    pub clip: Option<Rect>,
+    pub clip: ItemClip,
     pub blend_mode: BlendMode,
 }
 
@@ -96,6 +98,15 @@ impl Outline {
     }
 }
 
+// How far two rects worked out in two ways may lie apart, in pixels.
+const SAME_PLACE: f32 = 1.0e-2;
+
+fn same_place(a: Rect, b: Rect) -> bool {
+    [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height]
+        .into_iter()
+        .all(|apart| apart.abs() <= SAME_PLACE)
+}
+
 pub(crate) fn shifted(point: Point, dx: f32, dy: f32) -> Point {
     Point::new(point.x + dx, point.y + dy)
 }
@@ -106,7 +117,7 @@ impl DrawShape {
             rect: self.rect.translate(dx, dy),
             snap_anchor: self.snap_anchor.map(|anchor| shifted(anchor, dx, dy)),
             outline: self.outline.translated(dx, dy),
-            clip: None,
+            clip: ItemClip::None,
             ..self.clone()
         }
     }
@@ -118,10 +129,11 @@ impl DrawShape {
         self.outline = self.outline.shifted(shift);
     }
 
-    // Takes the place of `old`. A shape with a solid brush owns nothing, so
-    // the old one skips its drop: the brush's drop runs out of line, and a
-    // replace moves the whole old shape out for it. The pattern names every
-    // field, so a new field that owns memory has to be handled here.
+    // Takes the place of `old`. A shape with a solid brush and no round
+    // corner to cut it owns nothing, so the old one skips its drop: the
+    // brush's drop runs out of line, and a replace moves the whole old shape
+    // out for it. The pattern names every field, so a new field that owns
+    // memory has to be handled here.
     pub(crate) fn take_place(self, old: &mut Self) {
         let Self {
             rect: _,
@@ -129,14 +141,39 @@ impl DrawShape {
             snap_to_pixel_grid: _,
             brush,
             outline: _,
-            clip: _,
+            clip,
             blend_mode: _,
         } = &*old;
-        if matches!(brush, Brush::Solid(_)) {
+        if matches!(brush, Brush::Solid(_)) && clip.round().is_none() {
             std::mem::forget(std::mem::replace(old, self));
         } else {
             drop(std::mem::replace(old, self));
         }
+    }
+
+    // Cuts the shape by the corners `around` it: a fill of the one rounded box
+    // that cuts takes its corners, and any other shape keeps them in its clip.
+    pub(crate) fn cut_by(&mut self, around: &Arc<RoundClip>) {
+        match self.corners_within(around) {
+            Some(radii) => {
+                self.outline = Outline::Fill(Some(RoundedCornerShape::with_radii(radii)));
+            }
+            None => self.clip.cut_by(around),
+        }
+    }
+
+    fn corners_within(&self, around: &RoundClip) -> Option<CornerRadii> {
+        let corners = around.only_shape()?;
+        let ShapeCoverage::Fill { rect, radii } = place_shape(self)?.coverage else {
+            return None;
+        };
+        let own = radii.unwrap_or_default();
+        same_place(rect, corners.rect).then(|| CornerRadii {
+            top_left: own.top_left.max(corners.radii.top_left),
+            top_right: own.top_right.max(corners.radii.top_right),
+            bottom_right: own.bottom_right.max(corners.radii.bottom_right),
+            bottom_left: own.bottom_left.max(corners.radii.bottom_left),
+        })
     }
 
     pub(crate) fn of_params(params: ShapeDrawParams) -> Self {
@@ -146,7 +183,7 @@ impl DrawShape {
             snap_to_pixel_grid: false,
             outline: Outline::of_params(&params),
             brush: params.brush.into_brush(),
-            clip: params.clip,
+            clip: params.clip.into(),
             blend_mode: params.blend_mode,
         }
     }
@@ -170,7 +207,7 @@ pub(crate) struct TextDraw {
     // How far past the outlines the glyphs in `text_style` put ink.
     pub spread: InkSpread,
     pub scale: f32,
-    pub clip: Option<Rect>,
+    pub clip: ItemClip,
 }
 
 #[derive(Clone)]
@@ -181,7 +218,7 @@ pub(crate) struct ImageDraw {
     pub alpha: f32,
     pub color_filter: Option<ColorFilter>,
     pub sampling: ImageSampling,
-    pub clip: Option<Rect>,
+    pub clip: ItemClip,
     pub blend_mode: BlendMode,
     pub src_rect: Option<Rect>,
     pub place: ImagePlace,
@@ -198,12 +235,12 @@ pub(crate) enum ImagePlace {
     OnMesh(MeshPlace, MeshPicture),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct BackdropBlurDraw {
     pub rect: Rect,
     pub snap_anchor: Option<Point>,
     pub radii: Option<CornerRadii>,
-    pub clip: Option<Rect>,
+    pub clip: ItemClip,
     pub radius_x: f32,
     pub radius_y: f32,
 }
@@ -241,7 +278,7 @@ impl TextDraw {
         Self {
             rect: self.rect.translate(dx, dy),
             snap_anchor: self.snap_anchor.map(|anchor| shifted(anchor, dx, dy)),
-            clip: None,
+            clip: ItemClip::None,
             ..self.clone()
         }
     }
@@ -275,7 +312,7 @@ impl ImageDraw {
 
     pub(crate) fn translated(&self, dx: f32, dy: f32) -> Self {
         let mut moved = self.clone();
-        let clip = moved.clip.take();
+        let clip = std::mem::take(&mut moved.clip).rect();
         match &mut moved.place {
             ImagePlace::Turned(transform) => {
                 *transform = transform.then(ProjectiveTransform::translation(dx, dy));
@@ -283,7 +320,7 @@ impl ImageDraw {
             ImagePlace::OnMesh(place, _) => {
                 place.translate(dx, dy);
                 // A mesh near the eye reaches far past what shows of it.
-                moved.clip = clip.map(|clip| clip.translate(dx, dy));
+                moved.clip = clip.map(|clip| clip.translate(dx, dy)).into();
             }
             ImagePlace::Flat => moved.rect = moved.rect.translate(dx, dy),
         }
@@ -352,7 +389,7 @@ pub(crate) struct PassedDown {
     pub transform: ProjectiveTransform,
     pub alpha: f32,
     pub color_filter: Option<ColorFilter>,
-    pub clip: Option<Rect>,
+    pub clip: ItemClip,
     pub snap_anchor: Option<Point>,
     pub translated: bool,
     // Whether the container's subtree can move as a frame when only the
@@ -457,6 +494,9 @@ pub(crate) struct RasterScene {
     // The snap anchor of the layer whose draws push now, which their items
     // take.
     pub(crate) snap_anchor: Option<Point>,
+    // The round corners around the layer whose content pushes now, which cut
+    // its items.
+    pub(crate) round_clip: Option<Arc<RoundClip>>,
     // While a changed subtree pushes again over its old items: where.
     pub(crate) rewrite: Option<Box<Rewrite>>,
     // By record row, one past the place of the record's entry in `subtrees`
@@ -488,6 +528,7 @@ impl RasterScene {
             seen: Vec::new(),
             pictures: Vec::new(),
             snap_anchor: None,
+            round_clip: None,
             rewrite: None,
             routes: Vec::new(),
             routes_stale: true,
@@ -761,6 +802,9 @@ impl RasterScene {
         if let Some(anchor) = self.snap_anchor {
             item.snap_to(anchor);
         }
+        if let Some(around) = &self.round_clip {
+            item.cut_by(around);
+        }
         if let Some(mut rewrite) = self.rewrite.take() {
             // The old item in the place stays until the new one is compared
             // with it; an unchanged slot skips replacing it.
@@ -801,7 +845,7 @@ impl RasterScene {
             snap_to_pixel_grid: false,
             brush,
             outline: Outline::Fill(shape),
-            clip,
+            clip: clip.into(),
             blend_mode,
         });
     }
@@ -828,7 +872,7 @@ impl RasterScene {
             snap_to_pixel_grid: true,
             brush,
             outline: Outline::Fill(shape),
-            clip,
+            clip: clip.into(),
             blend_mode,
         });
     }
@@ -863,7 +907,7 @@ impl RasterScene {
             alpha,
             color_filter: None,
             sampling,
-            clip,
+            clip: clip.into(),
             blend_mode: BlendMode::SrcOver,
             src_rect: None,
             place,

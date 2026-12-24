@@ -10,6 +10,7 @@ use cranpose_ui_graphics::{Color, Size};
 
 use super::*;
 use crate::{
+    item_clip::ItemClip,
     pixel::BytePaint,
     scene::{ImageDraw, ImagePlace, TextDraw},
     style::point_in_resolved_rounded_rect,
@@ -41,7 +42,7 @@ fn alpha_masks_render_exactly_as_rgba_images() {
                         alpha: 0.7,
                         color_filter: color_filter.clone(),
                         sampling,
-                        clip: Some(Rect {
+                        clip: ItemClip::Rect(Rect {
                             x: 3.0,
                             y: 4.0,
                             width: 24.0,
@@ -64,6 +65,7 @@ fn alpha_masks_render_exactly_as_rgba_images() {
                         width: 32,
                         height: 32,
                         stride: 32,
+                        kept: Vec::new(),
                     };
                     draw_image(&mut target, &draw, &RenderDiagnostics::new());
                     frame
@@ -105,7 +107,7 @@ fn shape_snap_does_not_move_its_fixed_ancestor_clip() {
         snap_to_pixel_grid: false,
         brush: Brush::solid(Color::WHITE),
         outline: Outline::Fill(None),
-        clip: Some(Rect {
+        clip: ItemClip::Rect(Rect {
             x: 2.0,
             y: 2.0,
             width: 2.0,
@@ -121,6 +123,7 @@ fn shape_snap_does_not_move_its_fixed_ancestor_clip() {
         width: 8,
         height: 8,
         stride: 8,
+        kept: Vec::new(),
     };
     draw_shape(&mut target, &draw, &RenderDiagnostics::new());
 
@@ -324,7 +327,7 @@ fn draw_scene_renders_graph_backed_scene_without_flat_primitives() {
 fn text_clip_bounds_prevent_drawing_outside_scroll_window() {
     let mut raster_scene = RasterScene::new();
     raster_scene.push_text(TextDraw {
-        clip: Some(Rect {
+        clip: ItemClip::Rect(Rect {
             x: 0.0,
             y: 0.0,
             width: 220.0,
@@ -500,7 +503,7 @@ fn shape_template(rect: Rect) -> crate::scene::DrawShape {
         snap_to_pixel_grid: false,
         brush: Brush::solid(Color::WHITE),
         outline: Outline::Fill(None),
-        clip: None,
+        clip: ItemClip::None,
         blend_mode: BlendMode::SrcOver,
     }
 }

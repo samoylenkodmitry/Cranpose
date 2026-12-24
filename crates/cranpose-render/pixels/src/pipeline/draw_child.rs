@@ -211,7 +211,7 @@ pub(crate) fn push_draw_primitive(
                 alpha: params.alpha,
                 color_filter: params.color_filter,
                 sampling: params.sampling,
-                clip: params.clip,
+                clip: params.clip.into(),
                 blend_mode: params.blend_mode,
                 src_rect: params.src_rect,
                 place: ImagePlace::Flat,
@@ -242,7 +242,7 @@ pub(crate) fn push_draw_primitive(
                 layer_paint: None,
                 text_style: params.text_style,
                 scale: params.scale,
-                clip: params.clip,
+                clip: params.clip.into(),
             });
         }
     }

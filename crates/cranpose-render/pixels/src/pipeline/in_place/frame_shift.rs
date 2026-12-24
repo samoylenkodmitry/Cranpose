@@ -7,11 +7,12 @@
 
 use cranpose_core::{RecordId, RecordRef};
 use cranpose_render_common::scene_store::{ItemKind, LayerRef, SceneStore};
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::Point;
 
 use super::{Repush, session};
 use crate::{
     frame::Frame,
+    item_clip::ItemClip,
     pipeline::{RasterTraversalContext, layer_raster_mapping, layer_snap_anchors},
     scene::{ImagePlace, RasterScene, SubtreeItems},
     scene_item::ItemRef,
@@ -127,7 +128,7 @@ impl Repush<'_> {
         let Some(pushed) = passed.snap_anchor.filter(|_| passed.framed) else {
             return false;
         };
-        let (pushed_transform, clip) = (passed.transform, passed.clip);
+        let (pushed_transform, clip) = (passed.transform, &passed.clip);
         if layer.translated_content_offset() != layer.content_offset() {
             return false;
         }
@@ -187,7 +188,7 @@ fn holds_only_content(
     scene: &RasterScene,
     head: &SubtreeItems,
     layer: LayerRef<'_>,
-    (anchor, clip): (Point, Option<Rect>),
+    (anchor, clip): (Point, &ItemClip),
 ) -> bool {
     let items = head.start.order..head.stop.order;
     !items.is_empty()
@@ -202,12 +203,12 @@ fn holds_only_content(
 // Whether `item` takes the snap `anchor` and the `clip` and so moves with a
 // whole frame of such items: a shadow, whose clip follows the snap, and an
 // image placed by a transform do not.
-fn follows_snap_and_clip(item: ItemRef<'_>, anchor: Point, clip: Option<Rect>) -> bool {
+fn follows_snap_and_clip(item: ItemRef<'_>, anchor: Point, clip: &ItemClip) -> bool {
     let (held_anchor, held_clip) = match item {
-        ItemRef::Shape(draw) => (draw.snap_anchor, draw.clip),
-        ItemRef::Text(draw) => (draw.snap_anchor, draw.clip),
+        ItemRef::Shape(draw) => (draw.snap_anchor, &draw.clip),
+        ItemRef::Text(draw) => (draw.snap_anchor, &draw.clip),
         ItemRef::Image(draw) if matches!(draw.place, ImagePlace::Flat) => {
-            (draw.snap_anchor, draw.clip)
+            (draw.snap_anchor, &draw.clip)
         }
         ItemRef::Image(_) | ItemRef::Shadow(_) | ItemRef::BackdropBlur(_) => return false,
     };

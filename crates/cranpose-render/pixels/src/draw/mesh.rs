@@ -18,7 +18,7 @@ pub(super) fn draw_on_mesh<P: Pixel>(
 ) {
     let (Some(painter), Some(clip)) = (
         MeshPainter::linked(),
-        clip_rect_to_bounds(place.reach(), draw.clip, target),
+        clip_rect_to_bounds(place.reach(), draw.clip.rect(), target),
     ) else {
         return;
     };

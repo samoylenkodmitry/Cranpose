@@ -20,6 +20,7 @@ pub(crate) mod blur;
 mod image;
 mod mesh;
 mod reach;
+mod round_cut;
 mod row_runs;
 mod shadow;
 mod shape_rows;
@@ -27,6 +28,7 @@ mod text;
 
 use image::{blit_image_between_pixels, draw_image, image_rect};
 use reach::text_bounds;
+pub(crate) use round_cut::clear_outside;
 use row_runs::{INK_REACH, LineRows, NO_RUN, RoundedFill, RowRuns, arc_row_runs, stroke_row_runs};
 use shadow::{draw_shadow, placed_shadow};
 use shape_rows::{Coverage, ShapeRows};
@@ -78,6 +80,8 @@ pub(crate) struct Target<'a, P = [u8; 4]> {
     pub width: u32,
     pub height: u32,
     pub stride: u32,
+    // Room for the pixels that an item cut by round corners has to leave.
+    pub kept: Vec<P>,
 }
 
 impl<P> Target<'_, P> {
@@ -141,6 +145,19 @@ pub(crate) struct ClipBounds {
 }
 
 impl ClipBounds {
+    // Farther than any item reaches.
+    pub(crate) const EVERYWHERE: Self = Self {
+        min_x: i32::MIN / 4,
+        min_y: i32::MIN / 4,
+        max_x: i32::MAX / 4,
+        max_y: i32::MAX / 4,
+    };
+
+    // The whole pixels that `rect` touches; `None` when there is none.
+    pub(crate) fn around(rect: Rect) -> Option<Self> {
+        clip_rect_to_window(rect, None, Self::EVERYWHERE)
+    }
+
     fn within(self, limit: i32) -> bool {
         [self.min_x, self.min_y, self.max_x, self.max_y]
             .iter()
@@ -324,6 +341,7 @@ fn draw_raster_scene(
         width,
         height,
         stride: width,
+        kept: Vec::new(),
     };
     let mut reach = Vec::new();
     scene.reach_into(target.window(), &mut reach);
@@ -426,6 +444,8 @@ pub(crate) fn draw_item<P: Pixel>(
     diagnostics: &RenderDiagnostics,
     text: &TextRaster,
 ) {
+    let corners = scene.item(item).clip().round();
+    let cut = corners.and_then(|corners| round_cut::keep_outside(target, corners, scene, item));
     match item {
         RenderItem::Shape(index) => draw_shape(target, &scene.shapes[index], diagnostics),
         RenderItem::Image(index) => draw_image(target, &scene.images[index], diagnostics),
@@ -437,6 +457,9 @@ pub(crate) fn draw_item<P: Pixel>(
             }
         }
         RenderItem::BackdropBlur(index) => P::blur_backdrop(target, &scene.backdrop_blurs[index]),
+    }
+    if let Some(cut) = cut {
+        round_cut::put_back(target, cut);
     }
 }
 
@@ -537,7 +560,8 @@ fn draw_shape<P: Pixel>(
     else {
         return;
     };
-    let Some(clip_bounds) = clip_rect_to_bounds(coverage.reach(rect), draw.clip, target) else {
+    let Some(clip_bounds) = clip_rect_to_bounds(coverage.reach(rect), draw.clip.rect(), target)
+    else {
         return;
     };
 

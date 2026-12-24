@@ -24,15 +24,16 @@ use cranpose_render_common::{
     memory_budget::retained_texture_budget_bytes,
 };
 use cranpose_ui_graphics::{
-    BlendMode, Brush, Color, FxHashMap, FxHasher, Point, Rect, RenderHash, StrokeCap, StrokeJoin,
-    TileMode, whole,
+    BlendMode, Brush, Color, CornerRadii, FxHashMap, FxHasher, Point, Rect, RenderHash, StrokeCap,
+    StrokeJoin, TileMode, whole,
 };
 
 use crate::{
     draw::{
-        ClipBounds, RenderItem, ShapeCoverage, Target, TextRaster, clip_rect_to_window, draw_item,
-        place_shape, snap_delta_for_anchor,
+        ClipBounds, RenderItem, ShapeCoverage, Target, TextRaster, clear_outside,
+        clip_rect_to_window, draw_item, place_shape, snap_delta_for_anchor,
     },
+    item_clip::ItemClip,
     scene::{DrawShape, ImageDraw, RasterScene, TextDraw},
     shadow::{ShadowDraw, ShadowPart, ShadowShape},
 };
@@ -349,6 +350,11 @@ fn shape_sprite(draw: &DrawShape, screen: ClipBounds) -> Option<[f32; SPRITE_FLO
         _ => 0.0,
     };
     let placed = place_shape(draw)?;
+    let frame = clip_rect_to_window(placed.coverage.reach(placed.rect), draw.clip.rect(), screen)?;
+    // A sprite's own geometry holds no corners of the layers around it.
+    if draw.clip.round().is_some_and(|corners| corners.cuts(frame)) {
+        return None;
+    }
     let mut sprite = [0.0; SPRITE_FLOATS];
     match placed.coverage {
         ShapeCoverage::Fill { rect, radii } => {
@@ -411,7 +417,6 @@ fn shape_sprite(draw: &DrawShape, screen: ClipBounds) -> Option<[f32; SPRITE_FLO
     }
     put_brush(&mut sprite, &draw.brush, placed.rect)?;
     sprite[field::KIND + 2] = blend;
-    let frame = clip_rect_to_window(placed.coverage.reach(placed.rect), draw.clip, screen)?;
     put_frame(&mut sprite, frame);
     // The dither's origin, which the shader measures pixels from.
     sprite[field::STOPS + 2] = placed.dither_origin.x;
@@ -511,15 +516,15 @@ impl Canonical {
         let (origin, clip) = match item {
             RenderItem::Shape(index) => {
                 let draw = &scene.shapes[index];
-                (Point::new(draw.rect.x, draw.rect.y), draw.clip)
+                (Point::new(draw.rect.x, draw.rect.y), draw.clip.rect())
             }
             RenderItem::Image(index) => {
                 let draw = &scene.images[index];
-                (Point::new(draw.rect.x, draw.rect.y), draw.clip)
+                (Point::new(draw.rect.x, draw.rect.y), draw.clip.rect())
             }
             RenderItem::Text(index) => {
                 let draw = &scene.texts[index];
-                (Point::new(draw.rect.x, draw.rect.y), draw.clip)
+                (Point::new(draw.rect.x, draw.rect.y), draw.clip.rect())
             }
             RenderItem::Shadow(index) => {
                 let draw = &scene.shadows[index];
@@ -529,7 +534,7 @@ impl Canonical {
                         let bounds = draw.shape.bounds();
                         Point::new(bounds.x, bounds.y)
                     },
-                    draw.clip.map(|clip| clip.translate(snap.x, snap.y)),
+                    draw.clip.rect().map(|clip| clip.translate(snap.x, snap.y)),
                 )
             }
             RenderItem::BackdropBlur(_) => return None,
@@ -539,14 +544,41 @@ impl Canonical {
         }
         let shift = Point::new(whole::floor(origin.x), whole::floor(origin.y));
         let (dx, dy) = (-shift.x, -shift.y);
-        let canonical = match item {
+        let mut canonical = match item {
             RenderItem::Shape(index) => Self::Shape(scene.shapes[index].translated(dx, dy)),
             RenderItem::Image(index) => Self::Image(scene.images[index].translated(dx, dy)),
             RenderItem::Text(index) => Self::Text(scene.texts[index].translated(dx, dy)),
             RenderItem::Shadow(index) => Self::Shadow(scene.shadows[index].translated(dx, dy)),
             RenderItem::BackdropBlur(_) => return None,
         };
+        if let Some(corners) = scene.item(item).clip().round()
+            && let Some(bounds) = scene.item_bounds(item, ClipBounds::EVERYWHERE)
+            && corners.cuts(bounds)
+        {
+            *canonical.clip_mut() = ItemClip::Round(corners.translated(dx, dy));
+        }
         Some((canonical, shift, clip))
+    }
+
+    // What cuts the item in its canonical place: round corners, which the
+    // texture cannot leave to the quad that shows it, and the clip of an image
+    // on a mesh.
+    fn clip(&self) -> &ItemClip {
+        match self {
+            Self::Shape(draw) => &draw.clip,
+            Self::Image(draw) => &draw.clip,
+            Self::Text(draw) => &draw.clip,
+            Self::Shadow(draw) => &draw.clip,
+        }
+    }
+
+    fn clip_mut(&mut self) -> &mut ItemClip {
+        match self {
+            Self::Shape(draw) => &mut draw.clip,
+            Self::Image(draw) => &mut draw.clip,
+            Self::Text(draw) => &mut draw.clip,
+            Self::Shadow(draw) => &mut draw.clip,
+        }
     }
 
     /// A hash of everything that decides the canonical item's pixels.
@@ -584,6 +616,7 @@ impl Canonical {
         text: &TextRaster,
     ) -> Option<(Rect, Vec<u8>)> {
         let mut scene = RasterScene::new();
+        let clip = self.clip().rect();
         let item = match self {
             Self::Text(draw) => return rasterize_text(&draw, text),
             Self::Shape(draw) => {
@@ -600,18 +633,7 @@ impl Canonical {
             }
         };
         let reach = scene.item_reach(item)?;
-        // The clip that an image on a mesh keeps in its canonical place.
-        let clip = scene.images.first().and_then(|draw| draw.clip);
-        let window = clip_rect_to_window(
-            reach,
-            clip,
-            ClipBounds {
-                min_x: i32::MIN / 4,
-                min_y: i32::MIN / 4,
-                max_x: i32::MAX / 4,
-                max_y: i32::MAX / 4,
-            },
-        )?;
+        let window = clip_rect_to_window(reach, clip, ClipBounds::EVERYWHERE)?;
         let width = (window.max_x - window.min_x) as u32;
         let height = (window.max_y - window.min_y) as u32;
         let mut pixels = vec![0u8; width as usize * height as usize * 4];
@@ -622,6 +644,7 @@ impl Canonical {
             width,
             height,
             stride: width,
+            kept: Vec::new(),
         };
         draw_item(&mut target, &scene, item, diagnostics, text);
         Some((
@@ -650,6 +673,19 @@ fn rasterize_text(draw: &TextDraw, text: &TextRaster) -> Option<(Rect, Vec<u8>)>
             let x = u16::from(*channel) * alpha + 127;
             *channel = ((x + 1 + (x >> 8)) >> 8) as u8;
         }
+    }
+    if let Some(corners) = draw.clip.round() {
+        let (width, height) = (rect.width as u32, rect.height as u32);
+        let mut target = Target {
+            pixels: pixels.as_chunks_mut::<4>().0,
+            left: rect.x as i32,
+            top: rect.y as i32,
+            width,
+            height,
+            stride: width,
+            kept: Vec::new(),
+        };
+        clear_outside(&mut target, corners, [0; 4]);
     }
     Some((rect, pixels))
 }
@@ -687,7 +723,7 @@ fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
     draw.layer_paint().hash(hasher);
     hasher.write_u64(text_style.render_hash());
     hash_floats(hasher, &[*scale]);
-    hash_clip(hasher, *clip);
+    hash_clip(hasher, clip);
 }
 
 // A shadow's draw, every field of it as numbers.
@@ -731,20 +767,11 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
     std::mem::discriminant(part).hash(hasher);
     if let ShadowPart::Outside(shape) | ShadowPart::LeftOf(shape) = part {
         hash_rect(hasher, shape.rect);
-        let radii = &shape.radii;
-        hash_floats(
-            hasher,
-            &[
-                radii.top_left,
-                radii.top_right,
-                radii.bottom_right,
-                radii.bottom_left,
-            ],
-        );
+        hash_radii(hasher, &shape.radii);
     }
     blend_mode.hash(hasher);
     hash_point(hasher, *snap_anchor);
-    hash_clip(hasher, *clip);
+    hash_clip(hasher, clip);
     hash_rect(hasher, *brush_area);
     hasher.write_u64(brush.render_hash());
 }
@@ -759,14 +786,30 @@ fn hash_color(hasher: &mut FxHasher, color: Color) {
     hash_floats(hasher, &[color.0, color.1, color.2, color.3]);
 }
 
-fn hash_clip(hasher: &mut FxHasher, clip: Option<Rect>) {
-    match clip {
-        Some(clip) => {
+fn hash_clip(hasher: &mut FxHasher, clip: &ItemClip) {
+    match clip.rect() {
+        Some(rect) => {
             hasher.write_u8(1);
-            hash_rect(hasher, clip);
+            hash_rect(hasher, rect);
         }
         None => hasher.write_u8(0),
     }
+    for shape in clip.round().into_iter().flat_map(|round| round.shapes()) {
+        hash_rect(hasher, shape.rect);
+        hash_radii(hasher, &shape.radii);
+    }
+}
+
+fn hash_radii(hasher: &mut FxHasher, radii: &CornerRadii) {
+    hash_floats(
+        hasher,
+        &[
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ],
+    );
 }
 
 fn hash_rect(hasher: &mut FxHasher, rect: Rect) {

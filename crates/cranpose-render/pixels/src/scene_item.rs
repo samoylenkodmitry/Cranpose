@@ -1,10 +1,14 @@
 //! The items a raster scene keeps a list of, one list a kind: what pushing
 //! one takes, and the item borrowed whatever its kind.
 
+use std::sync::Arc;
+
 use cranpose_ui_graphics::Point;
 
 use crate::{
     draw::RenderItem,
+    item_clip::ItemClip,
+    round_clip::RoundClip,
     scene::{BackdropBlurDraw, DrawShape, ImageDraw, ItemCounts, RasterScene, TextDraw},
     shadow::ShadowDraw,
 };
@@ -17,6 +21,19 @@ pub(crate) enum ItemRef<'a> {
     Text(&'a TextDraw),
     Shadow(&'a ShadowDraw),
     BackdropBlur(&'a BackdropBlurDraw),
+}
+
+impl<'a> ItemRef<'a> {
+    // What cuts the item.
+    pub(crate) fn clip(self) -> &'a ItemClip {
+        match self {
+            Self::Shape(draw) => &draw.clip,
+            Self::Image(draw) => &draw.clip,
+            Self::Text(draw) => &draw.clip,
+            Self::Shadow(draw) => &draw.clip,
+            Self::BackdropBlur(draw) => &draw.clip,
+        }
+    }
 }
 
 pub(crate) trait SceneItem: Sized {
@@ -32,6 +49,8 @@ pub(crate) trait SceneItem: Sized {
     // Snaps the item to the pixel grid as its layer, whose snap anchor is
     // `anchor`, lands on it.
     fn snap_to(&mut self, anchor: Point);
+    // Cuts the item by the round corners `around` its layer.
+    fn cut_by(&mut self, around: &Arc<RoundClip>);
     fn as_ref(&self) -> ItemRef<'_>;
     // Puts the item in place of `old`, which drops.
     fn take_place(self, old: &mut Self);
@@ -45,9 +64,11 @@ fn replace<T>(item: T, old: &mut T) {
 
 macro_rules! scene_item {
     ($item:ident, $variant:ident, $list:ident) => {
-        scene_item!($item, $variant, $list, replace);
+        scene_item!($item, $variant, $list, replace, |item, around| {
+            item.clip.cut_by(around);
+        });
     };
-    ($item:ident, $variant:ident, $list:ident, $take_place:path) => {
+    ($item:ident, $variant:ident, $list:ident, $take_place:path, $cut_by:expr) => {
         impl SceneItem for $item {
             fn item(index: usize) -> RenderItem {
                 RenderItem::$variant(index)
@@ -72,6 +93,11 @@ macro_rules! scene_item {
                 self.snap_anchor = Some(anchor);
             }
 
+            fn cut_by(&mut self, around: &Arc<RoundClip>) {
+                let cut: fn(&mut Self, &Arc<RoundClip>) = $cut_by;
+                cut(self, around);
+            }
+
             fn as_ref(&self) -> ItemRef<'_> {
                 ItemRef::$variant(self)
             }
@@ -83,7 +109,13 @@ macro_rules! scene_item {
     };
 }
 
-scene_item!(DrawShape, Shape, shapes, DrawShape::take_place);
+scene_item!(
+    DrawShape,
+    Shape,
+    shapes,
+    DrawShape::take_place,
+    DrawShape::cut_by
+);
 scene_item!(ImageDraw, Image, images);
 scene_item!(TextDraw, Text, texts);
 scene_item!(ShadowDraw, Shadow, shadows);

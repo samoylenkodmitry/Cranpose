@@ -28,7 +28,7 @@ pub(super) fn extract_backdrop_blur(effect: &RenderEffect) -> Option<(f32, f32)>
     }
 }
 
-fn resolve_layer_radii(
+pub(super) fn resolve_layer_radii(
     layer: &GraphicsLayer,
     local_bounds: Rect,
     scale_x: f32,
@@ -74,7 +74,7 @@ pub(super) fn push_backdrop_blur_of(
         rect: mapping.transformed_bounds,
         snap_anchor: None,
         radii,
-        clip: visual_clip,
+        clip: visual_clip.into(),
         radius_x,
         radius_y,
     });

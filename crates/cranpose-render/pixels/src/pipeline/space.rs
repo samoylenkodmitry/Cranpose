@@ -18,7 +18,10 @@ use super::{
     ContentStyle, LayerPixels, RasterTraversalContext, Reuse, flush_copies,
     populate_draws_from_graph,
 };
-use crate::scene::{ImageDraw, ImagePlace, RasterScene, Subtree};
+use crate::{
+    item_clip::ItemClip,
+    scene::{ImageDraw, ImagePlace, RasterScene, Subtree},
+};
 
 // Draws the surfaces of the scene that `layer` shows, which `to_device` puts
 // on the device and `visual_clip` cuts there.
@@ -81,7 +84,7 @@ pub(super) fn push_seen_surfaces(
                 alpha: content_style.alpha,
                 color_filter: content_style.color_filter.clone(),
                 sampling: ImageSampling::Linear,
-                clip: Some(eye.clip()),
+                clip: ItemClip::Rect(eye.clip()),
                 blend_mode: BlendMode::SrcOver,
                 src_rect: None,
                 place: ImagePlace::OnMesh(place, picture),

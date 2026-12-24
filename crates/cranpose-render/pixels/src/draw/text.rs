@@ -58,7 +58,7 @@ fn draw_text_image<P: Pixel>(
     text: &TextRaster,
 ) {
     if let Some((pixels, rect)) = rasterize_text_part(draw, raster_rect, part, text) {
-        blit_rasterized_text(target, rect, draw.clip, pixels, diagnostics);
+        blit_rasterized_text(target, rect, draw.clip.rect(), pixels, diagnostics);
     }
 }
 
@@ -73,7 +73,7 @@ fn paint_text_over_target<P: Pixel>(
     target: &mut Target<'_, P>,
     text: &TextRaster,
 ) -> bool {
-    let Some(bounds) = clip_rect_to_bounds(reach, draw.clip, target) else {
+    let Some(bounds) = clip_rect_to_bounds(reach, draw.clip.rect(), target) else {
         return true;
     };
     let first = (bounds.min_y - target.top) as usize * target.stride as usize

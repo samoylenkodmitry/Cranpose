@@ -8,9 +8,9 @@ use super::{
     paints_opaque, place_shape, placed_shadow, snap_delta_for_anchor, text_raster_rect,
 };
 use crate::{
+    rounded_box::RoundedBox,
     scene::{RasterScene, TextDraw},
     scene_item::ItemRef,
-    style::point_in_resolved_rounded_rect,
 };
 
 impl RasterScene {
@@ -35,8 +35,8 @@ impl RasterScene {
 
     /// Whether `item` paints every pixel of `window` with opaque bytes: an
     /// opaque solid fill whose clipped bounds hold the window and, when
-    /// rounded, whose shape holds the window's corner pixels, and so every
-    /// pixel between them, the shape being convex.
+    /// rounded, whose shape holds the window's pixels, with no round corner
+    /// that cuts them.
     pub(super) fn covers_window(&self, item: RenderItem, window: ClipBounds) -> bool {
         let RenderItem::Shape(index) = item else {
             return false;
@@ -52,7 +52,12 @@ impl RasterScene {
         else {
             return false;
         };
-        if clip_rect_to_window(rect, draw.clip, window) != Some(window) {
+        if clip_rect_to_window(rect, draw.clip.rect(), window) != Some(window)
+            || draw
+                .clip
+                .round()
+                .is_some_and(|corners| corners.cuts(window))
+        {
             return false;
         }
         radii.is_none_or(|radii| {
@@ -64,11 +69,7 @@ impl RasterScene {
                 && right <= rect.x + rect.width - radii.top_right.max(radii.bottom_right);
             let between_rows = top >= rect.y + radii.top_left.max(radii.top_right)
                 && bottom <= rect.y + rect.height - radii.bottom_left.max(radii.bottom_right);
-            between_columns
-                || between_rows
-                || [(left, top), (right, top), (left, bottom), (right, bottom)]
-                    .into_iter()
-                    .all(|(x, y)| point_in_resolved_rounded_rect(x, y, rect, &radii))
+            between_columns || between_rows || RoundedBox { rect, radii }.holds_pixels(window)
         })
     }
 
@@ -95,20 +96,20 @@ impl ItemRef<'_> {
         match self {
             ItemRef::Shape(draw) => {
                 let placed = place_shape(draw)?;
-                clip_rect_to_window(placed.coverage.reach(placed.rect), draw.clip, window)
+                clip_rect_to_window(placed.coverage.reach(placed.rect), draw.clip.rect(), window)
             }
             ItemRef::Image(draw) => {
                 if draw.alpha <= 0.0 {
                     return None;
                 }
-                clip_rect_to_window(image_rect(draw), draw.clip, window)
+                clip_rect_to_window(image_rect(draw), draw.clip.rect(), window)
             }
             ItemRef::Shadow(draw) => {
                 let (shape, clip) = placed_shadow(draw);
                 clip_rect_to_window(shape.bounds(), clip, window)
             }
             ItemRef::Text(draw) => text_bounds(draw, window),
-            ItemRef::BackdropBlur(draw) => clip_rect_to_window(draw.rect, draw.clip, window),
+            ItemRef::BackdropBlur(draw) => clip_rect_to_window(draw.rect, draw.clip.rect(), window),
         }
     }
 }
@@ -121,5 +122,5 @@ pub(super) fn text_bounds(draw: &TextDraw, window: ClipBounds) -> Option<ClipBou
         height: whole::ceil(lines.height).max(1.0),
         ..lines
     };
-    clip_rect_to_window(reach, draw.clip, window)
+    clip_rect_to_window(reach, draw.clip.rect(), window)
 }

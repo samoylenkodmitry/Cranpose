@@ -45,6 +45,6 @@ pub(crate) fn text_draw(
         layer_paint: None,
         text_style: SharedTextStyle::new(style),
         scale: 1.0,
-        clip: None,
+        clip: crate::item_clip::ItemClip::None,
     }
 }

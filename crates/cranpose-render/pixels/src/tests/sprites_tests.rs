@@ -6,10 +6,7 @@ use cranpose_ui::text::{AnnotatedString, TextStyle, font::FontWeight};
 use cranpose_ui_graphics::{CornerRadii, Size};
 
 use super::*;
-use crate::{
-    scene::TextDraw,
-    shadow::{RoundedBox, ShadowDraw},
-};
+use crate::{rounded_box::RoundedBox, scene::TextDraw, shadow::ShadowDraw};
 
 fn text_draw() -> TextDraw {
     TextDraw {
@@ -117,7 +114,7 @@ fn a_text_sprite_key_changes_with_each_setting_of_its_draw() {
             ..draw.clone()
         }),
         text_key(TextDraw {
-            clip: Some(Rect {
+            clip: ItemClip::Rect(Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 40.0,
@@ -184,7 +181,7 @@ fn a_shadow_sprite_key_changes_with_each_setting_of_its_draw() {
         with_part(ShadowPart::Outside),
         with_part(ShadowPart::LeftOf),
         shadow_key(ShadowDraw {
-            clip: Some(Rect {
+            clip: ItemClip::Rect(Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 30.0,

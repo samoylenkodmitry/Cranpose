@@ -21,6 +21,7 @@ use super::{MAX_BLUR_RADIUS, blur_backdrop};
 use crate::{
     Picture, PixelRect, PixelsRenderer, Rgb565Order,
     draw::{ClearBackground, Target, TextRaster, draw_raster_scene},
+    item_clip::ItemClip,
     pipeline::build_raster_scene,
     scene::BackdropBlurDraw,
 };
@@ -365,6 +366,7 @@ fn huge_and_degenerate_blur_radii_clamp_safely() {
             width,
             height,
             stride: width,
+            kept: Vec::new(),
         };
         blur_backdrop(
             &mut target,
@@ -377,7 +379,7 @@ fn huge_and_degenerate_blur_radii_clamp_safely() {
                 },
                 snap_anchor: None,
                 radii,
-                clip: None,
+                clip: ItemClip::None,
                 radius_x: radius,
                 radius_y: radius,
             },

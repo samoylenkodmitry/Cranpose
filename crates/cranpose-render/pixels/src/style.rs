@@ -89,7 +89,7 @@ pub(crate) fn apply_draw_commands(
                     alpha: combined_alpha,
                     color_filter: combined_filter,
                     sampling,
-                    clip,
+                    clip: clip.into(),
                     blend_mode: blend_mode.unwrap_or(BlendMode::SrcOver),
                     src_rect,
                     place: ImagePlace::Flat,

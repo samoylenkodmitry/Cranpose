@@ -424,7 +424,7 @@ impl<'a> Repush<'a> {
         RasterTraversalContext {
             parent_transform: &inherited.0,
             parent_content_style: &inherited.1,
-            parent_visual_clip: passed.and_then(|passed| passed.clip),
+            parent_visual_clip: passed.and_then(|passed| passed.clip.rect()),
             inherited_translated_snap_anchor: passed.and_then(|passed| passed.snap_anchor),
             inherited_translated_content_context: passed.is_some_and(|passed| passed.translated),
             diagnostics: self.diagnostics,
@@ -448,13 +448,16 @@ impl<'a> Repush<'a> {
         let passed = parent.and_then(|at| self.scene.passed_down.get(at));
         let inherited = self.inherited(passed);
         let context = self.context(passed, &inherited);
+        let around = passed.and_then(|passed| passed.clip.round().cloned());
         let mut rewrite = self.rewrite.take().expect("the update holds its rewrite");
         if !rewrite.start(self.scene, record) {
             *self.rewrite = Some(rewrite);
             return Err(Rebuild);
         }
         self.scene.rewrite = Some(rewrite);
+        self.scene.round_clip = around;
         populate_draws_from_graph(subtree, self.scene, &context, &mut None);
+        self.scene.round_clip = None;
         let mut rewrite = self
             .scene
             .rewrite
