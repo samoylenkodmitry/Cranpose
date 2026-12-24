@@ -1592,7 +1592,8 @@ async function textSelectionMenuAndLoupe() {
     const beforeDot = (await cdp.send("Page.captureScreenshot", { format: "png", clip: dotClip })).data;
     const pressX = Math.round(rect.left + 28);
     const pressY = Math.round(rect.top + rect.height * 0.5);
-    const copyBtn = `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === 'Copy')`;
+    const item = label => `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === '${label}')`;
+    const copyBtn = item("Copy");
     // A long press on "Type here..." selects a word, and its end opens LiquidTextMenu.
     // Hold the touch until the field shows the selection, so slow frames cannot lift it too early.
     const selected = `(document.querySelector('${fieldSel}').getAttribute('data-cranpose-selection') || '0:0')
@@ -1691,13 +1692,34 @@ async function textSelectionMenuAndLoupe() {
             }
         }
     }
+    // A right click opens the menu of the field and not that of the browser. It
+    // goes past the text, clear of the handles of the touched selection.
+    const clickX = Math.round(rect.left + rect.width - 16);
+    const click = async (button, buttons) => {
+        for (const [type, held] of [["mousePressed", buttons], ["mouseReleased", 0]]) {
+            await cdp.send("Input.dispatchMouseEvent", { type, x: clickX, y: pressY, button, buttons: held, clickCount: 1 });
+        }
+    };
+    let clickMenu = false;
+    let step = "a left click did not collapse the selection";
+    try {
+        await click("left", 1);
+        await cdp.until(`!(${copyBtn})`, 4000);
+        step = "a right click did not open the menu alone";
+        await cdp.evaluate(`addEventListener("contextmenu", event => { globalThis.browserMenu = !event.defaultPrevented; })`);
+        await click("right", 2);
+        await cdp.until(`!!(${item("Select all")}) && globalThis.browserMenu === false`, 4000);
+        clickMenu = true;
+    } catch {
+        errors.push(`Basic text field: ${step}, browserMenu=${await cdp.evaluate("globalThis.browserMenu")}`);
+    }
     await waitForSettledFrame(backend);
     await leave();
     const lines = cdp.logs.slice(start);
     errors.push(...lines.filter(line => FAILURE.test(line)));
     results.push({ page: "(text-selection-menu-loupe)", errors, console: lines });
     const dotInfo = handleDot ? ` dot=(${handleDot.x},${handleDot.y},${handleDot.count}px)` : "";
-    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (text-selection-menu-loupe) menuOpened=${menuOpened} loupeDragged=${loupeDragged}${dotInfo}`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (text-selection-menu-loupe) menuOpened=${menuOpened} loupeDragged=${loupeDragged} clickMenu=${clickMenu}${dotInfo}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 

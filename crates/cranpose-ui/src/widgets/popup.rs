@@ -69,10 +69,42 @@ impl PartialEq for PopupEntry {
 struct PopupContent {
     position: PopupPosition,
     content: Rc<dyn Fn()>,
-    on_dismiss: Option<Rc<dyn Fn()>>,
+    dismissal: Dismissal,
     /// The composition locals at the popup's call site, which its content
     /// reads where the host composes it.
     locals: CapturedCompositionContext,
+}
+
+// How a popup closes by an outside tap, Escape or a reader.
+#[derive(Clone)]
+enum Dismissal {
+    // It does not.
+    Never,
+    // It closes. While it is open a reader stays inside, and on the web it
+    // holds the focus.
+    Modal(Rc<dyn Fn()>),
+    // It closes. The focus stays with what the popup serves.
+    BesideFocus(Rc<dyn Fn()>),
+}
+
+impl Dismissal {
+    fn on_dismiss(&self) -> Option<&Rc<dyn Fn()>> {
+        match self {
+            Self::Never => None,
+            Self::Modal(on_dismiss) | Self::BesideFocus(on_dismiss) => Some(on_dismiss),
+        }
+    }
+}
+
+impl PartialEq for Dismissal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Never, Self::Never) => true,
+            (Self::Modal(left), Self::Modal(right))
+            | (Self::BesideFocus(left), Self::BesideFocus(right)) => Rc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
 }
 
 // Where a popup sits in the window.
@@ -109,11 +141,7 @@ impl PartialEq for PopupContent {
     fn eq(&self, other: &Self) -> bool {
         self.position == other.position
             && Rc::ptr_eq(&self.content, &other.content)
-            && match (&self.on_dismiss, &other.on_dismiss) {
-                (Some(left), Some(right)) => Rc::ptr_eq(left, right),
-                (None, None) => true,
-                _ => false,
-            }
+            && self.dismissal == other.dismissal
     }
 }
 
@@ -152,10 +180,14 @@ pub fn dismiss_top_popup() -> bool {
         hosted.iter().rev().find_map(|registry| {
             let registry = registry.upgrade()?;
             let entries = registry.entries.borrow();
-            entries
-                .iter()
-                .rev()
-                .find_map(|entry| entry.data.get_non_reactive().on_dismiss)
+            entries.iter().rev().find_map(|entry| {
+                entry
+                    .data
+                    .get_non_reactive()
+                    .dismissal
+                    .on_dismiss()
+                    .cloned()
+            })
         })
     });
     match on_dismiss {
@@ -186,11 +218,14 @@ impl HostedPopupRegistries {
             if subscribe && let Some(revision) = registry.revision.as_ref() {
                 let _ = revision.value();
             }
-            registry
-                .entries
-                .borrow()
-                .iter()
-                .any(|entry| entry.data.get_non_reactive().on_dismiss.is_some())
+            registry.entries.borrow().iter().any(|entry| {
+                entry
+                    .data
+                    .get_non_reactive()
+                    .dismissal
+                    .on_dismiss()
+                    .is_some()
+            })
         })
     }
 }
@@ -237,20 +272,20 @@ impl PopupRegistry {
         id: u64,
         position: PopupPosition,
         content: Rc<dyn Fn()>,
-        on_dismiss: Option<Rc<dyn Fn()>>,
+        dismissal: Dismissal,
         locals: CapturedCompositionContext,
     ) {
         let next = PopupContent {
             position,
             content,
-            on_dismiss,
+            dismissal,
             locals,
         };
         let mut entries = self.inner.entries.borrow_mut();
         if let Some(existing) = entries.iter_mut().find(|entry| entry.id == id) {
             let state = existing.data.clone();
-            let dismiss_changed =
-                state.get_non_reactive().on_dismiss.is_some() != next.on_dismiss.is_some();
+            let dismissable = |content: &PopupContent| content.dismissal.on_dismiss().is_some();
+            let dismiss_changed = dismissable(&state.get_non_reactive()) != dismissable(&next);
             drop(entries);
             state.set(next);
             if dismiss_changed {
@@ -402,8 +437,9 @@ fn render_popup_entries(registry: &PopupRegistry) {
 #[composable]
 fn PopupLayer(entry: PopupEntry) {
     let data = entry.data.get();
-    let dismiss = data.on_dismiss.clone();
-    if let Some(on_dismiss) = data.on_dismiss {
+    let is_modal = matches!(data.dismissal, Dismissal::Modal(_));
+    let dismiss = data.dismissal.on_dismiss().cloned();
+    if let Some(on_dismiss) = dismiss.clone() {
         Box(
             Modifier::empty()
                 .fill_max_size()
@@ -415,7 +451,7 @@ fn PopupLayer(entry: PopupEntry) {
     let (content, locals) = (data.content, data.locals);
     Box(
         data.position.modifier().stable_semantics(move |config| {
-            config.is_modal = dismiss.is_some();
+            config.is_modal = is_modal;
             config.dismiss = dismiss.clone().map(|dismiss| {
                 cranpose_foundation::SemanticsDismiss::new(move || {
                     dismiss();
@@ -488,7 +524,7 @@ where
 {
     popup_impl(
         PopupPosition::At(placed(anchor, offset)),
-        None,
+        Dismissal::Never,
         Rc::new(content),
     );
 }
@@ -502,7 +538,21 @@ where
 {
     popup_impl(
         PopupPosition::Following(Rc::new(at)),
-        None,
+        Dismissal::Never,
+        Rc::new(content),
+    );
+}
+
+// A dismissable popup at the window position `at` that leaves the focus with
+// the field or the container it serves.
+#[composable(no_skip)]
+pub(crate) fn PopupBesideFocus<F>(at: Point, on_dismiss: Rc<dyn Fn()>, content: F)
+where
+    F: Fn() + 'static,
+{
+    popup_impl(
+        PopupPosition::At(at),
+        Dismissal::BesideFocus(on_dismiss),
         Rc::new(content),
     );
 }
@@ -576,19 +626,19 @@ pub fn PopupDismissableWhen<F>(
 ) where
     F: Fn() + 'static,
 {
-    let on_dismiss = popup_dismiss_callback(dismissable, Rc::new(on_dismiss));
+    let dismissal = if dismissable {
+        Dismissal::Modal(Rc::new(on_dismiss))
+    } else {
+        Dismissal::Never
+    };
     popup_impl(
         PopupPosition::At(placed(anchor, offset)),
-        on_dismiss,
+        dismissal,
         Rc::new(content),
     );
 }
 
-fn popup_dismiss_callback(dismissable: bool, on_dismiss: Rc<dyn Fn()>) -> Option<Rc<dyn Fn()>> {
-    dismissable.then_some(on_dismiss)
-}
-
-fn popup_impl(position: PopupPosition, on_dismiss: Option<Rc<dyn Fn()>>, content: Rc<dyn Fn()>) {
+fn popup_impl(position: PopupPosition, dismissal: Dismissal, content: Rc<dyn Fn()>) {
     // A popup whose node becomes a window root, or moves into a window or
     // out of one, changes host: it takes an id of the new host and leaves
     // the old one.
@@ -603,7 +653,7 @@ fn popup_impl(position: PopupPosition, on_dismiss: Option<Rc<dyn Fn()>>, content
             id,
             position,
             Rc::clone(&sync_content),
-            on_dismiss.clone(),
+            dismissal.clone(),
             locals.clone(),
         );
     });
