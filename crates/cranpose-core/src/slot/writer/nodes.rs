@@ -1,4 +1,4 @@
-use std::ops::ControlFlow;
+use std::{convert::Infallible, ops::ControlFlow};
 
 use super::super::{
     GroupRecord, NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession,
@@ -35,9 +35,9 @@ impl SlotTable {
             .get(group_index)
             .is_some_and(|whole| whole.subtree_node_count == group.subtree_node_count);
         let from = if holds_all { holder } else { group_index };
-        let _ = self.try_for_each_root_in(from, parent, &mut |id| {
+        let ControlFlow::Continue(()) = self.try_for_each_root_in(from, parent, &mut |id| {
             f(id);
-            ControlFlow::<()>::Continue(())
+            ControlFlow::<Infallible>::Continue(())
         });
     }
 
@@ -176,9 +176,9 @@ impl SlotTable {
             .flat_map(|group| self.own_node_records(group).iter().copied())
             .collect::<Vec<_>>();
         let mut emitted = Vec::new();
-        let _ = self.try_for_each_root_in(group_index, parent, &mut |id| {
+        let ControlFlow::Continue(()) = self.try_for_each_root_in(group_index, parent, &mut |id| {
             emitted.push(id);
-            ControlFlow::<()>::Continue(())
+            ControlFlow::<Infallible>::Continue(())
         });
         let mut stored: Vec<_> = super::super::types::root_node_ids(&records).collect();
         emitted.sort_unstable();

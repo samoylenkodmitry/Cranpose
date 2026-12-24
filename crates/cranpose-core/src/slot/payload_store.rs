@@ -163,15 +163,6 @@ impl PayloadStore {
         }))
     }
 
-    #[cfg(test)]
-    pub(in crate::slot) fn for_each_mut(&mut self, mut visit: impl FnMut(&mut PayloadRecord)) {
-        for slot in self.names.entries() {
-            if let Some(Some(payload)) = self.slots.slot_mut(slot as usize) {
-                visit(payload);
-            }
-        }
-    }
-
     pub(in crate::slot) fn slabs_mut(&mut self) -> &mut PayloadSlabs {
         &mut self.slabs
     }
