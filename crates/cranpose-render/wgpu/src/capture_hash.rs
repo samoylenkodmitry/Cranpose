@@ -626,6 +626,7 @@ fn hash_composite_kind<H: Hasher>(
             dest,
             alpha,
             blend_mode,
+            rounded_mask,
             source_region,
             ..
         } => {
@@ -636,6 +637,7 @@ fn hash_composite_kind<H: Hasher>(
             }
             hash_f32_for_cache(*alpha, state);
             blend_mode.hash(state);
+            hash_mask(*rounded_mask, SOURCE_SPACE, state);
             hash_optional_tuple(*source_region, SOURCE_SPACE, state);
         }
     }

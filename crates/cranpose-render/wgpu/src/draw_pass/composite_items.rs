@@ -148,6 +148,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                 inverse,
                 alpha,
                 blend_mode,
+                rounded_mask,
                 sample_mode,
                 source_region,
             } => {
@@ -161,6 +162,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     alpha: *alpha,
                     blend_mode: supported_layer_blend_mode(*blend_mode),
                     sample_mode: *sample_mode,
+                    rounded_mask: *rounded_mask,
                     scissor,
                     depth: place.map(crate::render::pass_order_depth),
                 };

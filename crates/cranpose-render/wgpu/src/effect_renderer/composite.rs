@@ -3,7 +3,8 @@ use cranpose_ui_graphics::BlendMode;
 use super::{
     CompositeBatchItem, CompositePassOptions, CompositeSampleMode, CompositeVariant,
     EffectRenderer, PreparedCompositeDraw, PreparedProjectiveComposite, ProjectiveBlitUniforms,
-    ProjectiveBlitVertex, ProjectiveCompositeItem, shader_specialization_enabled,
+    ProjectiveBlitVertex, ProjectiveCompositeItem, ProjectiveVariant,
+    shader_specialization_enabled,
     uniform_values::composite_sampling_mode_value,
     upload_specs::{blit_uniform_spec, projective_blit_uniform_spec, projective_blit_vertex_spec},
 };
@@ -16,7 +17,7 @@ use crate::{
     render::PassDepth,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CompositeMask {
     None,
     Rounded,
@@ -187,6 +188,23 @@ impl EffectRenderer {
         self.layer_stand_in(draw.blend_mode, pipeline, || {
             self.projective_pipeline_job(device, draw.blend_mode, draw.variant)
         })
+        // Triangles lose the perspective, which the plain blit keeps.
+        .filter(|_| {
+            self.built_plain_projective(draw.blend_mode, draw.variant)
+                .is_none()
+        })
+    }
+
+    // The projective blit without the rounded clip of `variant`, where it is
+    // built.
+    pub(super) fn built_plain_projective(
+        &self,
+        blend_mode: BlendMode,
+        variant: ProjectiveVariant,
+    ) -> Option<&wgpu::RenderPipeline> {
+        let plain = variant.without_clip()?;
+        let (pipeline, _, _) = self.projective_pipeline_target(blend_mode, plain);
+        pipeline.built_if_unheld(&self.compiler)
     }
 
     pub(crate) fn draw_prepared_composite(
@@ -214,10 +232,13 @@ impl EffectRenderer {
         device: &wgpu::Device,
         item: &ProjectiveCompositeItem<'_>,
     ) -> PreparedProjectiveComposite {
-        let variant = CompositeVariant::new(
-            item.sample_mode == CompositeSampleMode::Texels,
-            item.depth.map_or(PassDepth::Off, |_| PassDepth::On),
-        );
+        let variant = ProjectiveVariant {
+            composite: CompositeVariant::new(
+                item.sample_mode == CompositeSampleMode::Texels,
+                item.depth.map_or(PassDepth::Off, |_| PassDepth::On),
+            ),
+            mask: CompositeMask::rounded(item.rounded_mask.is_some()),
+        };
         self.prefetch_projective(CompileLane::WarmUp, device, item.blend_mode, variant);
         let vertices = item
             .dest_strip
@@ -254,6 +275,8 @@ impl EffectRenderer {
                 .source_region
                 .map_or([0.0; 4], |(x, y, width, height)| [x, y, width, height]),
             depth: [item.depth.unwrap_or(0.0), 0.0, 0.0, 0.0],
+            mask_rect: item.rounded_mask.map_or([0.0; 4], |mask| mask.rect),
+            mask_radii: item.rounded_mask.map_or([0.0; 4], |mask| mask.radii),
         };
         let sampler = &self.effect_linear_sampler;
         let _: &wgpu::BindGroup = item.source.get_or_create_bind_group(
@@ -293,8 +316,11 @@ impl EffectRenderer {
         (depth, lane): (PassDepth, CompileLane),
         awaited: &mut impl FnMut(Pending<wgpu::RenderPipeline>),
     ) {
-        let variant = CompositeVariant {
-            depth,
+        let variant = ProjectiveVariant {
+            composite: CompositeVariant {
+                depth,
+                ..draw.variant.composite
+            },
             ..draw.variant
         };
         if let Some(pending) = self.prefetch_projective(lane, device, draw.blend_mode, variant) {
@@ -307,7 +333,7 @@ impl EffectRenderer {
         lane: CompileLane,
         device: &wgpu::Device,
         blend_mode: BlendMode,
-        variant: CompositeVariant,
+        variant: ProjectiveVariant,
     ) -> Option<Pending<wgpu::RenderPipeline>> {
         let (projective, _, _) = self.projective_pipeline_target(blend_mode, variant);
         projective.prefetch(lane, &self.compiler, self.adapter_backend, || {

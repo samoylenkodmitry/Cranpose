@@ -183,6 +183,7 @@ mod text_span_backgrounds;
 mod transient_pool;
 mod translucent_replace;
 mod transparent_child;
+mod turned_round_clips;
 mod unpaced_frames;
 mod vertex_gradient_parity;
 mod viewport_crop;
