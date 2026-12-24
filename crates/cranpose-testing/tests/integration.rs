@@ -58,6 +58,7 @@ mod scene_facing;
 mod scope_reads_test;
 mod scroll_gesture_order_test;
 mod scroll_in_progress_test;
+mod scroll_under_half_a_pixel_test;
 mod secure_text_field_test;
 mod seekable_crossfade_test;
 mod selection_container_button_test;

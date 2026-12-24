@@ -18,6 +18,7 @@ use cranpose_macros::composable;
 use super::{
     diagnostics,
     lazy_list_layout_info::{LazyListItemInfo, LazyListLayoutInfo, continuous_snap_anchor_offset},
+    pending_scroll::PendingScroll,
 };
 use crate::{LayoutReaders, RunningScroll, ScrollId, ScrollStop};
 
@@ -25,7 +26,6 @@ mod scroll_position;
 
 pub use scroll_position::LazyListScrollPosition;
 
-const MAX_PENDING_SCROLL_DELTA: f32 = 2000.0;
 const ITEM_SIZE_CACHE_CAPACITY: usize = 8192;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,7 +118,7 @@ struct CachedItemSize {
 pub type LazySettlePolicy = Rc<dyn Fn(f32, f32) -> f32>;
 
 struct LazyListStateInner {
-    scroll_to_be_consumed: f32,
+    pending_scroll: PendingScroll,
     settle_policy: Option<LazySettlePolicy>,
     /// The scroll that moves the list now and how to stop it.
     running_scroll: RunningScroll,
@@ -219,7 +219,7 @@ impl LazyListState {
             scroll_in_progress_state: cranpose_core::mutableStateOf(false),
             dragged_state: cranpose_core::mutableStateOf(false),
             inner: RuntimeCell::new(RefCell::new(LazyListStateInner {
-                scroll_to_be_consumed: 0.0,
+                pending_scroll: PendingScroll::default(),
                 settle_policy: None,
                 running_scroll: RunningScroll::default(),
                 gesture_scrolling: false,
@@ -457,11 +457,15 @@ impl LazyListState {
         Some(id)
     }
 
-    /// Forgets the scroll `id` once it ended on its own.
+    /// Forgets the scroll `id` once it ended on its own. The list then goes
+    /// the rest of its way, however short.
     pub fn end_scroll_animation(&self, id: ScrollId) {
-        let _ = self
-            .inner
-            .try_with(|cell| cell.borrow_mut().running_scroll.end(id));
+        self.inner.try_with(|cell| {
+            cell.borrow_mut().running_scroll.end(id);
+            if cell.borrow().pending_scroll.waits() {
+                Self::run_invalidate_callbacks(cell);
+            }
+        });
         self.refresh_scroll_in_progress();
     }
 
@@ -560,7 +564,7 @@ impl LazyListState {
             let mut inner = cell.borrow_mut();
             inner.pending_scroll_to_index = Some((index, scroll_offset));
             // The jump replaces the scroll deltas that have not been applied.
-            inner.scroll_to_be_consumed = 0.0;
+            inner.pending_scroll.take();
         });
 
         self.scroll_position
@@ -594,61 +598,25 @@ impl LazyListState {
             && ((pushing_forward && !can_scroll_forward)
                 || (pushing_backward && !can_scroll_backward));
 
-        if blocked_by_bounds {
-            let should_invalidate = {
-                let mut inner = cell.borrow_mut();
-                let pending_before = inner.scroll_to_be_consumed;
-                if pending_before.abs() > 0.001 && pending_before.signum() == delta.signum() {
-                    inner.scroll_to_be_consumed = 0.0;
-                }
-                if diagnostics::telemetry_enabled() {
-                    log::warn!(
-                        "[lazy-measure-telemetry] dispatch_scroll_delta blocked_by_bounds delta={:.2} pending_before={:.2} pending_after={:.2}",
-                        delta,
-                        pending_before,
-                        inner.scroll_to_be_consumed
-                    );
-                }
-                (inner.scroll_to_be_consumed - pending_before).abs() > 0.001
-            };
-            if should_invalidate {
-                Self::run_invalidate_callbacks(&cell);
-            }
-            return 0.0;
-        }
-
-        let should_invalidate = {
-            let mut inner = cell.borrow_mut();
-            let pending_before = inner.scroll_to_be_consumed;
-            let pending = inner.scroll_to_be_consumed;
-            let reverse_input =
-                pending.abs() > 0.001 && delta.abs() > 0.001 && pending.signum() != delta.signum();
-            if reverse_input {
-                if diagnostics::telemetry_enabled() {
-                    log::warn!(
-                        "[lazy-measure-telemetry] dispatch_scroll_delta direction_change pending={pending:.2} new_delta={delta:.2}"
-                    );
-                }
-                inner.scroll_to_be_consumed = delta;
+        let (pending_before, pending, measures) = {
+            let pending_scroll = &mut cell.borrow_mut().pending_scroll;
+            let before = pending_scroll.delta();
+            let measures = if blocked_by_bounds {
+                pending_scroll.stop_at_edge(delta)
             } else {
-                inner.scroll_to_be_consumed += delta;
-            }
-            inner.scroll_to_be_consumed = inner
-                .scroll_to_be_consumed
-                .clamp(-MAX_PENDING_SCROLL_DELTA, MAX_PENDING_SCROLL_DELTA);
-            if diagnostics::telemetry_enabled() {
-                log::warn!(
-                    "[lazy-measure-telemetry] dispatch_scroll_delta delta={:.2} pending={:.2}",
-                    delta,
-                    inner.scroll_to_be_consumed
-                );
-            }
-            (inner.scroll_to_be_consumed - pending_before).abs() > 0.001
+                pending_scroll.add(delta)
+            };
+            (before, pending_scroll.delta(), measures)
         };
-        if should_invalidate {
+        if diagnostics::telemetry_enabled() {
+            log::warn!(
+                "[lazy-measure-telemetry] dispatch_scroll_delta delta={delta:.2} blocked_by_bounds={blocked_by_bounds} pending_before={pending_before:.2} pending_after={pending:.2}"
+            );
+        }
+        if measures {
             Self::run_invalidate_callbacks(&cell);
         }
-        delta
+        if blocked_by_bounds { 0.0 } else { delta }
     }
 
     /// Peeks at the pending scroll delta without consuming it.
@@ -659,7 +627,7 @@ impl LazyListState {
     /// - Variable height items where scroll offset changes without index change
     pub fn peek_scroll_delta(&self) -> f32 {
         self.inner
-            .try_with(|cell| cell.borrow().scroll_to_be_consumed)
+            .try_with(|cell| cell.borrow().pending_scroll.delta())
             .unwrap_or(0.0)
     }
 
@@ -676,7 +644,7 @@ impl LazyListState {
             self.inner
                 .try_with(|cell| {
                     let inner = cell.borrow();
-                    let pending_scroll_delta = inner.scroll_to_be_consumed;
+                    let pending_scroll_delta = inner.pending_scroll.delta();
                     let window_scroll_delta = if pending_scroll_delta.abs() > 0.001 {
                         pending_scroll_delta
                     } else if inner.hold_scroll_window {
@@ -712,11 +680,17 @@ impl LazyListState {
             let mut inner = cell.borrow_mut();
             inner.pending_scroll_to_index = None;
             inner.hold_scroll_window = false;
-            let pending_scroll_delta = std::mem::take(&mut inner.scroll_to_be_consumed);
+            let pending_scroll_delta = inner.pending_scroll.take();
             if pending_scroll_delta.abs() > 0.001 {
                 inner.last_scroll_delta = pending_scroll_delta;
             }
         });
+    }
+
+    // For the list's own pixels, below which a scroll moves nothing.
+    pub(crate) fn set_density(&self, density: f32) {
+        self.inner
+            .try_with(|cell| cell.borrow_mut().pending_scroll.set_density(density));
     }
 
     pub(crate) fn next_measure_cycle_id(&self) -> u64 {
@@ -815,6 +789,14 @@ impl LazyListState {
                 Some(item.size)
             })
             .flatten()
+    }
+
+    /// Half a device pixel in layout pixels, zero before the first measure.
+    /// Scrolls wait until they add up to more.
+    pub fn half_pixel(&self) -> f32 {
+        self.inner
+            .try_with(|cell| cell.borrow().pending_scroll.half_pixel())
+            .unwrap_or(0.0)
     }
 
     /// Returns the running average of measured item sizes. Observed as

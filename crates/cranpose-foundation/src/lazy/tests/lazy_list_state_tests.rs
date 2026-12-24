@@ -6,6 +6,7 @@ use super::{
     LazyListItemInfo, LazyListLayoutInfo, LazyListState,
     test_helpers::{new_lazy_list_state, new_lazy_list_state_with_position, with_test_runtime},
 };
+use crate::lazy::pending_scroll::MAX_DELTA;
 
 fn set_scroll_bounds(state: &LazyListState, can_forward: bool, can_backward: bool) {
     state.can_scroll_forward_state.set(can_forward);
@@ -193,10 +194,10 @@ fn dispatch_scroll_delta_clamps_pending_backlog() {
 
         state.dispatch_scroll_delta(-1_500.0);
         state.dispatch_scroll_delta(-1_500.0);
-        assert!((state.peek_scroll_delta() + super::MAX_PENDING_SCROLL_DELTA).abs() < 0.001);
+        assert!((state.peek_scroll_delta() + MAX_DELTA).abs() < 0.001);
 
         state.dispatch_scroll_delta(3_000.0);
-        assert!((state.peek_scroll_delta() - super::MAX_PENDING_SCROLL_DELTA).abs() < 0.001);
+        assert!((state.peek_scroll_delta() - MAX_DELTA).abs() < 0.001);
     });
 }
 
@@ -250,7 +251,7 @@ fn dispatch_scroll_delta_skips_invalidate_when_clamped_value_is_unchanged() {
 
         state.dispatch_scroll_delta(-3_000.0);
         assert_eq!(invalidations.get(), 1);
-        assert!((state.peek_scroll_delta() + super::MAX_PENDING_SCROLL_DELTA).abs() < 0.001);
+        assert!((state.peek_scroll_delta() + MAX_DELTA).abs() < 0.001);
 
         state.dispatch_scroll_delta(-100.0);
         assert_eq!(invalidations.get(), 1);

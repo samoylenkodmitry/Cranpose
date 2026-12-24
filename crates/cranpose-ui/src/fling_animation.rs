@@ -293,6 +293,7 @@ struct SettleAnimationState {
     displacement: Cell<f32>,
     velocity: Cell<f32>,
     params: SpringParams,
+    rest_within: f32,
     last_frame_time_nanos: Cell<Option<u64>>,
     registration: Option<FrameCallbackRegistration>,
     // The run's frame callback keeps a handle to it: a stop during the
@@ -320,8 +321,9 @@ impl SettleAnimationState {
                 dt.max(0.0),
             );
 
-        let is_finished = next_displacement.abs() < SETTLE_REST_DISTANCE
-            && next_velocity.abs() < SETTLE_REST_VELOCITY;
+        let distance = next_displacement.abs();
+        let is_finished = distance < self.rest_within
+            || (distance < SETTLE_REST_DISTANCE && next_velocity.abs() < SETTLE_REST_VELOCITY);
         if is_finished {
             next_displacement = 0.0;
             self.is_running.set(false);
@@ -346,6 +348,9 @@ pub struct SettleAnimation {
     state: Rc<RefCell<Option<SettleAnimationState>>>,
     frame_clock: FrameClock,
     params: SpringParams,
+    // The distance to the target from which a run ends, however fast it is.
+    // Zero for a spring that may pass its target.
+    rest_within: f32,
 }
 
 impl SettleAnimation {
@@ -356,6 +361,14 @@ impl SettleAnimation {
             state: Rc::new(RefCell::new(None)),
             frame_clock: runtime.frame_clock(),
             params,
+            rest_within: 0.0,
+        }
+    }
+
+    pub(crate) fn resting_within(self, distance: f32) -> Self {
+        Self {
+            rest_within: distance,
+            ..self
         }
     }
 
@@ -375,6 +388,7 @@ impl SettleAnimation {
             displacement: Cell::new(initial_value - target),
             velocity: Cell::new(initial_velocity),
             params: self.params,
+            rest_within: self.rest_within,
             last_frame_time_nanos: Cell::new(None),
             registration: None,
             is_running: Rc::new(Cell::new(true)),
@@ -409,7 +423,7 @@ impl Clone for SettleAnimation {
         Self {
             state: Rc::clone(&self.state),
             frame_clock: self.frame_clock.clone(),
-            params: self.params,
+            ..*self
         }
     }
 }
