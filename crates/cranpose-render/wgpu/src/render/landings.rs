@@ -274,6 +274,8 @@ impl super::RendererPipelines {
     ) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(landing) = &self.landing {
+            #[cfg(feature = "test-support")]
+            crate::pipeline_compiler::CompileHoldPoint::FrameEnd.wait();
             let mut deps = Vec::new();
             self.stand_ins.extend_frame_pending(&mut deps);
             effects.extend_all_skipped_pending(&mut deps);
