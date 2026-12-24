@@ -299,6 +299,34 @@ fn a_signed_distance_field_gives_its_surface_with_outward_normals() {
 }
 
 #[test]
+fn a_signed_distance_field_gives_a_closed_surface_on_a_grid_of_any_fineness() {
+    for resolution in [2, 62, 63, 64, 65, 127, 128] {
+        let mesh = Mesh::from_sdf(
+            |point| point.length() - SDF_RADIUS,
+            (Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0)),
+            resolution,
+        )
+        .expect("the sphere's surface lies in the box");
+        // The seam's vertices have copies, so a place names a corner.
+        let place = |index: u32| mesh.positions()[index as usize].map(f32::to_bits);
+        let mut open = std::collections::HashSet::new();
+        for triangle in mesh.indices().chunks_exact(3) {
+            for (from, to) in [(0, 1), (1, 2), (2, 0)] {
+                let (from, to) = (place(triangle[from]), place(triangle[to]));
+                if !open.remove(&(to, from)) {
+                    open.insert((from, to));
+                }
+            }
+        }
+        assert!(
+            open.is_empty(),
+            "{} sides have one triangle at resolution {resolution}",
+            open.len()
+        );
+    }
+}
+
+#[test]
 fn a_field_without_a_surface_in_its_box_gives_no_mesh() {
     let empty = Mesh::from_sdf(
         |point| point.length() + 1.0,
