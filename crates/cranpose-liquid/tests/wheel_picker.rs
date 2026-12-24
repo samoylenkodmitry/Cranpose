@@ -151,6 +151,7 @@ fn fling(screen: &mut Screen, steps: i64) {
     let bounds = screen.wheel().target_bounds();
     let x = bounds.x + bounds.width / 2.0;
     let middle = bounds.y + bounds.height / 2.0;
+    std::thread::sleep(std::time::Duration::from_millis(1500));
     let shell = screen.robot.shell_mut();
     shell.set_cursor_at_time(x, middle, Some(0));
     shell.pointer_pressed_at_time(Some(0));
