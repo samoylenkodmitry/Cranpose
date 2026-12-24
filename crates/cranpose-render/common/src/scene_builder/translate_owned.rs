@@ -220,7 +220,8 @@ pub(super) fn prepare_mixed_branch(
     });
     scratch.children.pair(
         applier,
-        (held, old_range.clone()),
+        held,
+        old_range.clone(),
         inputs.fresh_children,
         dirty_nodes,
     )?;
@@ -389,8 +390,7 @@ fn reconcile_mixed_children(
     scratch: &mut TranslateChildrenScratch,
     children: TranslateAncestorContext<'_>,
 ) -> bool {
-    let mut leaving_owned_nodes = std::mem::take(&mut scratch.leaving_owned_nodes);
-    leaving_owned_nodes.clear();
+    scratch.leaving_owned_nodes.clear();
     for &old_child in &scratch.leaving {
         match old_child {
             OldChild::Record(item) => {
@@ -400,12 +400,11 @@ fn reconcile_mixed_children(
             OldChild::Owned(leaf) => {
                 let leaf = parts.old_owned()[leaf as usize];
                 dirty_nodes.remove(&leaf.node_id());
-                leaving_owned_nodes.push(leaf.node_id());
+                scratch.leaving_owned_nodes.push(leaf.node_id());
                 parts.push_leaving_range(leaf.item_range());
             }
         }
     }
-    scratch.leaving_owned_nodes = leaving_owned_nodes;
     let mut owned_mutated = false;
     let child_lower = LowerContext::beneath(children, store);
     for placed in &scratch.placed_fresh {

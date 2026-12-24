@@ -82,7 +82,8 @@ impl TranslateChildrenScratch {
     pub(super) fn pair(
         &mut self,
         applier: &MemoryApplier,
-        (held, children_range): (HeldChildren<'_>, Range<usize>),
+        held: HeldChildren<'_>,
+        children_range: Range<usize>,
         fresh_children: SnapshotChildren<'_>,
         dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ) -> Option<()> {
@@ -109,7 +110,7 @@ impl TranslateChildrenScratch {
             }
             let mut kept = KeptChild::Left;
             if let Some(child) = old {
-                kept = held.kept(child, (id, geometry.size), dirty_nodes)?;
+                kept = held.kept(child, id, geometry.size, dirty_nodes)?;
                 moves |= kept == KeptChild::Retexted || !held.lies_at(child, geometry.position);
                 if kept != KeptChild::Moved {
                     fresh_slices |= kept == KeptChild::Retexted;
@@ -330,7 +331,8 @@ impl<'a> HeldChildren<'a> {
     fn kept(
         self,
         child: OldChild,
-        (id, size): (NodeId, Size),
+        id: NodeId,
+        size: Size,
         dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ) -> Option<KeptChild> {
         let fits = size == self.size(child)?;
