@@ -12,6 +12,9 @@ use crate::{
     text::{AnnotatedString, TextStyle, measure_text},
     text_field_focus::ImeCaretGeometry,
     text_field_input::{KeyInput, handle_key_event_impl},
+    text_field_lines::FieldLines,
+    text_field_pan::CURSOR_WIDTH,
+    text_selection::LineAffinity,
 };
 
 /// The field's keyboard and input filter, as its latest composition set
@@ -304,6 +307,22 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
             top,
             line_height,
             local_to_window: g.window.get().local_to_window,
+        })
+    }
+
+    fn caret_rect(&self) -> Option<Rect> {
+        let g = &self.geometry;
+        let presentation = g.presentation.get(self.state);
+        let at = presentation.to_shown(g.pan.moved_end(self.state.selection()));
+        let lines = FieldLines::of(&presentation.shown, &g.style, g.wrap_width.get());
+        let content = g.content_origin.borrow().origin();
+        let pan = g.pan.offset();
+        let caret = lines
+            .caret(at, LineAffinity::Upstream)
+            .translate(content.x - pan.x, content.y - pan.y);
+        Some(Rect {
+            width: CURSOR_WIDTH,
+            ..caret
         })
     }
 

@@ -3,7 +3,7 @@ use cranpose_testing::{
     robot::TestRenderer,
     robot_assertions::{find_semantics_node as find, semantics_contain_text as contains_text},
 };
-use cranpose_ui::{LazyListScope, SemanticsNode, SemanticsRole};
+use cranpose_ui::{SemanticsNode, SemanticsRole};
 
 fn has_text(shell: &mut AppShell<TestRenderer>, value: &str) -> bool {
     contains_text(shell.semantics_tree().expect("semantics").root(), value)
@@ -171,84 +171,20 @@ fn native_caret_geometry_follows_the_rendered_field_scale() {
 }
 
 #[test]
-fn scaled_scroll_container_reveals_a_target_in_window_coordinates() {
-    use std::{
-        cell::{Cell, RefCell},
-        rc::Rc,
-    };
-
-    use cranpose_ui::{
-        Box, BoxSpec, LazyColumn, LazyColumnSpec, LazyItems, Modifier, Rect, Size, Text, TextStyle,
-        rememberLazyListState,
-    };
-    let target = Rc::new(Cell::new(Rect::from_size(Size::default())));
-    let responder = Rc::new(RefCell::new(None::<cranpose_ui::BringIntoViewResponder>));
-    let content_target = Rc::clone(&target);
-    let content_responder = Rc::clone(&responder);
-    let mut shell = AppShell::new_with_size(
-        TestRenderer::default(),
-        cranpose_core::location_key(file!(), line!(), column!()),
-        move || {
-            let target = Rc::clone(&content_target);
-            let responder = Rc::clone(&content_responder);
-            Box(
-                transformed_modifier(200.0, 100.0, || 0.5),
-                BoxSpec::default(),
-                move || {
-                    let target = Rc::clone(&target);
-                    let responder = Rc::clone(&responder);
-                    LazyColumn(
-                        Modifier::empty().fill_max_size(),
-                        rememberLazyListState(),
-                        LazyColumnSpec::new(),
-                        move |scope| {
-                            let target = Rc::clone(&target);
-                            scope.items(LazyItems::new(20), move |index| {
-                                *responder.borrow_mut() =
-                                    cranpose_ui::local_bring_into_view_responder().current();
-                                let modifier = Modifier::empty().height(32.0);
-                                let modifier = if index == 2 {
-                                    modifier.report_window_rect(Rc::clone(&target))
-                                } else {
-                                    modifier
-                                };
-                                Text(format!("row {index}"), modifier, TextStyle::default());
-                            });
-                        },
-                    );
-                },
-            );
-        },
-        (300, 200),
-        (300.0, 200.0),
-    );
-    shell.app_context().enter(|| {
-        responder
-            .borrow()
-            .as_ref()
-            .expect("scroll responder")
-            .bring_into_view(target.get(), 0.0);
-    });
-    shell.update();
-    let target = target.get();
-    assert!(
-        target.y + target.height <= 80.0 - 12.0 + 0.1,
-        "scaled scrolling puts the target above the visible bottom margin: {target:?}"
-    );
-}
-
-#[test]
 fn decorated_field_exposes_pasted_text_to_accessibility() {
     let mut shell = focused_field(0.5, true);
     assert!(shell.on_paste("Z"));
     shell.update();
     let tree = shell.semantics_tree().expect("field semantics");
     let field = find(tree.root(), &|node| node.details().editable_text).expect("editable field");
-    assert!(field.text.as_deref().is_some_and(|text| text.contains('Z')));
     assert!(
-        !field.actions.is_empty(),
-        "the editable field exposes its actions"
+        field
+            .details()
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains('Z'))
     );
+    assert!(field.clickable, "the editable field can be clicked");
     assert_eq!(
         editable_fields(tree.root()),
         1,

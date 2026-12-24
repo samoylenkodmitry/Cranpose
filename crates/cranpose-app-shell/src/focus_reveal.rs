@@ -1,7 +1,9 @@
-use cranpose_core::{NodeId, run_in_mutable_snapshot};
-use cranpose_foundation::{ScrollAxisRange, SemanticsScrollBy};
+use cranpose_core::{ApplierHandle, MemoryApplier, NodeId};
 use cranpose_render_common::{RenderScene, Renderer};
-use cranpose_ui::{LayoutBox, SemanticsNode, layout::can_skip_scroll_reveal_from_applier};
+use cranpose_ui::{
+    LayoutBox, RevealHost, ScrollRequest, SemanticsNode, axis_delta,
+    layout::can_skip_scroll_reveal_from_applier, scroll_while_nearer,
+};
 use cranpose_ui_graphics::Rect;
 
 use crate::AppShell;
@@ -27,6 +29,14 @@ where
         self.app.revealed_focus = focused;
         let Some(focused) = focused else { return };
         self.reveal_node_with(focused, true);
+    }
+
+    // Runs what a focused text field asked for. The code comes from the field,
+    // so an app without a field does not carry it.
+    pub(crate) fn reveal_caret(&mut self) {
+        if let Some(reveal) = self.app.app_context.due_caret_reveal() {
+            reveal(self);
+        }
     }
 
     fn reveal_node_in_context(&mut self, focused: NodeId) -> bool {
@@ -84,38 +94,37 @@ where
     }
 
     fn reveal_within_container(&mut self, index: usize, focused: NodeId, ancestor: NodeId) -> bool {
-        let mut revealed = false;
-        let mut previous_distance = f32::INFINITY;
-        loop {
-            let surface = &mut self.surfaces[index];
-            let request = surface
-                .layout_tree_in_context(&mut self.app)
-                .and_then(|tree| {
-                    Some((
-                        bounds_of(tree.root(), focused)?,
-                        bounds_of(tree.root(), ancestor)?,
-                    ))
-                })
-                .and_then(|(target, viewport)| {
-                    let tree = surface.semantics_tree_for_input(&mut self.app)?;
-                    scroll_request(semantics_of(tree.root(), ancestor)?, target, viewport)
-                });
-            let Some((action, dx, dy)) = request else {
-                break;
-            };
-            let distance = dx.abs() + dy.abs();
-            if distance >= previous_distance {
-                break;
-            }
-            previous_distance = distance;
-            if !run_in_mutable_snapshot(|| action.invoke(dx, dy)).unwrap_or(false) {
-                break;
-            }
-            revealed = true;
-            self.app.request_layout_pass();
-            self.run_layout_phase_in_context();
-        }
-        revealed
+        scroll_while_nearer(self, |shell| {
+            let surface = &mut shell.surfaces[index];
+            let tree = surface.layout_tree_in_context(&mut shell.app)?;
+            let target = bounds_of(tree.root(), focused)?;
+            let viewport = bounds_of(tree.root(), ancestor)?;
+            let tree = surface.semantics_tree_for_input(&mut shell.app)?;
+            scroll_request(semantics_of(tree.root(), ancestor)?, target, viewport)
+        })
+    }
+}
+
+impl<R: Renderer> RevealHost for AppShell<R>
+where
+    R::Error: std::fmt::Debug,
+{
+    fn window_count(&self) -> usize {
+        self.surfaces.len()
+    }
+
+    fn window(&self, index: usize) -> Option<(NodeId, f32)> {
+        let surface = self.surfaces.get(index)?;
+        Some((surface.root_node(&self.app)?, surface.viewport.1))
+    }
+
+    fn applier(&self) -> ApplierHandle<MemoryApplier> {
+        self.app.composition.applier_handle()
+    }
+
+    fn lay_out(&mut self) {
+        self.app.request_layout_pass();
+        self.run_layout_phase_in_context();
     }
 }
 
@@ -154,11 +163,7 @@ pub(crate) fn bounds_of(node: &LayoutBox, target: NodeId) -> Option<Rect> {
         .find_map(|node| bounds_of(node, target))
 }
 
-fn scroll_request(
-    node: &SemanticsNode,
-    target: Rect,
-    viewport: Rect,
-) -> Option<(SemanticsScrollBy, f32, f32)> {
+fn scroll_request(node: &SemanticsNode, target: Rect, viewport: Rect) -> Option<ScrollRequest> {
     let details = node.details();
     let action = details.scroll_by.clone()?;
     let dx = axis_delta(
@@ -175,46 +180,7 @@ fn scroll_request(
         viewport.height,
         details.vertical_scroll,
     );
-    (dx != 0.0 || dy != 0.0).then_some((action, dx, dy))
-}
-
-fn axis_delta(
-    start: f32,
-    size: f32,
-    viewport_start: f32,
-    viewport_size: f32,
-    range: Option<ScrollAxisRange>,
-) -> f32 {
-    let Some(range) = range else { return 0.0 };
-    if ![start, size, viewport_start, viewport_size]
-        .iter()
-        .all(|value| value.is_finite())
-        || size <= 0.0
-        || viewport_size <= 0.0
-    {
-        return 0.0;
-    }
-    let inset_start = range.content_padding_start.max(0.0);
-    let inset_end = range.content_padding_end.max(0.0);
-    let (viewport_start, viewport_size) = if viewport_size - inset_start - inset_end >= size {
-        (
-            viewport_start + inset_start,
-            viewport_size - inset_start - inset_end,
-        )
-    } else {
-        (viewport_start, viewport_size)
-    };
-    let delta = range.bring_into_view_spec.calculate_scroll_distance(
-        start - viewport_start,
-        size,
-        viewport_size,
-    );
-    let delta = if range.reverse { -delta } else { delta };
-    if (delta > 0.0 && range.can_scroll_forward()) || (delta < 0.0 && range.can_scroll_backward()) {
-        delta
-    } else {
-        0.0
-    }
+    (dx != 0.0 || dy != 0.0).then_some(ScrollRequest { action, dx, dy })
 }
 
 #[cfg(test)]

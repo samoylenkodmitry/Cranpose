@@ -1,38 +1,10 @@
 use cranpose_core::NodeId;
-use cranpose_foundation::{SemanticsConfiguration, SemanticsCustomAction, SemanticsWidgetRole};
+use cranpose_foundation::{SemanticsConfiguration, SemanticsWidgetRole};
 
 use super::{
     GeometryRect, LayoutBox, LayoutNodeKind, LayoutState, Point, SemanticsDetails, Size,
     role_from_modifier_slices, semantics_update,
 };
-
-/// Discrete event callback reference produced during semantics extraction.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SemanticsCallback {
-    pub(super) node_id: NodeId,
-}
-
-impl SemanticsCallback {
-    /// Creates a callback that targets the node with `node_id`.
-    pub fn new(node_id: NodeId) -> Self {
-        Self { node_id }
-    }
-
-    /// Returns the id of the node whose action this callback triggers.
-    pub fn node_id(&self) -> NodeId {
-        self.node_id
-    }
-}
-
-/// Semantics action exposed to the input system.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SemanticsAction {
-    /// Activates the node, as a tap or a keyboard or assistive technology click does.
-    Click {
-        /// Callback that identifies the node to activate.
-        handler: SemanticsCallback,
-    },
-}
 
 /// A text node's text in the semantics tree, shared with the node's modifier
 /// slices rather than copied out of them.
@@ -106,14 +78,12 @@ pub struct SemanticsNode {
     /// Compose's `Role`. Separate from [`SemanticsNode::role`] because a
     /// clickable `Row` is structurally a layout node and semantically a button.
     pub widget_role: Option<SemanticsWidgetRole>,
-    /// Actions that the input system and assistive technology can invoke on this node.
-    pub actions: Vec<SemanticsAction>,
+    /// Whether a tap, the keyboard or assistive technology can click the node.
+    pub clickable: bool,
     /// Child semantics nodes, in layout order.
     pub children: Vec<Self>,
     /// Content description that a screen reader announces for the node, if one was set.
     pub description: Option<String>,
-    /// Direct activation callback for keyboard and assistive technology.
-    pub on_click: Option<SemanticsCustomAction>,
     /// Selection state, or `None` if the node is not selectable.
     pub selected: Option<bool>,
     /// Checked state, or `None` if the node is not a toggleable control.
@@ -127,8 +97,6 @@ pub struct SemanticsNode {
     pub merge_descendants: bool,
     /// Where a screen reader visits this node among the ones beside it.
     pub traversal_index: f32,
-    /// The text an editable field holds.
-    pub text: Option<String>,
     /// Whether this node registered a focus target, so focus can land on it.
     /// Compose's `SemanticsProperties.Focused` companion.
     pub focusable: bool,
@@ -149,17 +117,15 @@ impl Default for SemanticsNode {
             node_generation: 0,
             role: SemanticsRole::Unknown,
             widget_role: None,
-            actions: Vec::new(),
+            clickable: false,
             children: Vec::new(),
             description: None,
-            on_click: None,
             selected: None,
             toggled: None,
             enabled: true,
             hidden: false,
             merge_descendants: false,
             traversal_index: 0.0,
-            text: None,
             focusable: false,
             focused: false,
             details: None,

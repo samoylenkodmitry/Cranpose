@@ -1,4 +1,4 @@
-use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, num::NonZeroU32, rc::Rc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
@@ -107,17 +107,10 @@ fn static_text_advances(app: &android_activity::AndroidApp) -> AdvanceRounding {
 // exists draw its content again with it.
 pub(super) fn share_gpu_context(
     shared: &GpuContextSlot,
-    instance: &wgpu::Instance,
-    resources: &GpuResources,
+    gpu: &crate::GpuContext,
     shell: Option<&mut AppShell<WgpuRenderer>>,
 ) {
-    let gpu = crate::GpuContext {
-        instance: instance.clone(),
-        adapter: (*resources.adapter).clone(),
-        device: Arc::clone(&resources.device),
-        queue: Arc::clone(&resources.queue),
-    };
-    if shared.set(gpu)
+    if shared.set(gpu.clone())
         && let Some(shell) = shell
     {
         shell.request_root_render();

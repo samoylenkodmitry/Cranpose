@@ -99,7 +99,7 @@ fn record_stroke_outline(
         let sliced = crate::thread_state::with(|state| {
             let mut slicer = state.path_slicer.borrow_mut();
             slicer
-                .slice_monotone_sides(pos, neg)
+                .slice_sides(pos, neg)
                 .map(|slices| recording.push_trapezoids(brush_rect, slices, brush, blend_mode))
                 .is_some()
         });

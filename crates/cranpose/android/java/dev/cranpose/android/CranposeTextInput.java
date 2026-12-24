@@ -368,7 +368,12 @@ public final class CranposeTextInput {
             Rect frame = new Rect();
             root.getWindowVisibleDisplayFrame(frame);
             int windowHeight = root.getHeight();
-            int covered = windowHeight - frame.bottom;
+            // The visible frame counts from the top of the display, and a
+            // window below a status bar or in a split screen does not start
+            // there.
+            int[] windowOrigin = new int[2];
+            root.getLocationOnScreen(windowOrigin);
+            int covered = windowOrigin[1] + windowHeight - frame.bottom;
             // Ignore small margins (navigation bar / rounding) that are not the
             // keyboard, so a hidden keyboard reports zero.
             int keyboardHeight = covered > windowHeight / 6 ? covered : 0;
@@ -409,6 +414,17 @@ public final class CranposeTextInput {
             }
             // The field's own node in the semantics tree describes it.
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        /**
+         * No rectangle, so that Android does not pan the window to the view.
+         * The app scrolls its field above the keyboard itself. A pan moves the
+         * touches and not the native surface: a finger would then act far from
+         * the place it touches.
+         */
+        @Override
+        public void getFocusedRect(Rect rect) {
+            rect.setEmpty();
         }
 
         @TargetApi(Build.VERSION_CODES.O)
