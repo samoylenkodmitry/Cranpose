@@ -126,6 +126,7 @@ readonly LAYOUTS=(
     "idle-recycle-frames movable_content movable_content::steady_frames --steady-ledger --case=idle_recycle_frames"
     "node-sources movable_content movable_content::steady_frames --steady-ledger --case=node_sources"
     "node-sources-wide movable_content movable_content::steady_frames --steady-ledger --case=node_sources_wide"
+    "node-sources-after-spill movable_content movable_content::steady_frames --steady-ledger --case=node_sources_after_spill"
     "interleaved-keys movable_content movable_content::steady_frames --steady-ledger --case=interleaved_keys"
     "single-insert-kept-tail movable_content movable_content::steady_frames --steady-ledger --case=single_insert_kept_tail"
     "subcompose-modifiers subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_modifiers"
@@ -134,6 +135,7 @@ readonly LAYOUTS=(
     "layout-modifier-chain subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_modifier_chain"
     "layout-growing-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=layout_growing_children"
     "subcompose-kept-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_kept_children"
+    "subcompose-wide-children subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_wide_children"
     "subcompose-measure-toggle subcompose_chain subcompose_chain::steady_frames --steady-ledger --case=subcompose_measure_toggle"
     "scene-lower-fresh scene_lower scene_lower::steady_frames --steady-ledger"
 )
@@ -143,7 +145,7 @@ readonly FRAMEBUFFER_ROWS=(dashboard falling_rings)
 readonly START_ROW=wall-t20
 # The layouts whose counted frames an A/B also runs under callgrind, beside
 # the start of START_ROW and the framebuffer rows.
-readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide interleaved-keys single-insert-kept-tail "
+readonly INSTRUCTION_ROWS=" gauntlet-t12 gauntlet-t12-a11y patchwork-t17 feed charts movable-heavy movable-unordered subcompose-modifiers subcompose-lazy-rows subcompose-wear-scaling-scroll layout-modifier-chain layout-growing-children subcompose-kept-children subcompose-wide-children subcompose-measure-toggle scene-lower-fresh idle-recycle-frames node-sources node-sources-wide node-sources-after-spill interleaved-keys single-insert-kept-tail "
 # The layouts whose scene changes in the counted window: nodes come and go,
 # texts change and caches fill. The blocks that their window leaves live
 # follow the scene's phase (from -101 to +2 a frame on the gauntlet t16 at

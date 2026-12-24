@@ -2,7 +2,10 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use cranpose_core::{NodeId, collections::map::HashMap};
+use cranpose_core::{
+    NodeId,
+    collections::map::{Entry, HashMap},
+};
 use cranpose_foundation::lazy::LazyItemRoots;
 use cranpose_ui_layout::{MeasureResult, Placement};
 
@@ -19,8 +22,9 @@ struct MeasuredEntry {
 
 // The children a pass that composes measured, stored in insertion order in one
 // reused vector. Sequential placement reads `entries[next_place]` directly;
-// duplicate measures or out-of-order placements fall back to an inline scan or
-// a lazily populated index map, avoiding per-child TLS side tables.
+// duplicate measures or out-of-order placements fall back to an inline scan
+// below `INDEX_MAP_THRESHOLD` or an authoritative index map above it, avoiding
+// per-child TLS side tables.
 #[derive(Default)]
 pub(crate) struct MeasuredSlots {
     entries: Vec<MeasuredEntry>,
@@ -28,7 +32,8 @@ pub(crate) struct MeasuredSlots {
     next_place: usize,
     last_index: Option<usize>,
     seen_bits: u64,
-    by_node: Option<HashMap<NodeId, usize>>,
+    by_node: HashMap<NodeId, usize>,
+    by_node_active: bool,
 }
 
 impl MeasuredSlots {
@@ -39,8 +44,9 @@ impl MeasuredSlots {
         self.next_place = 0;
         self.last_index = None;
         self.seen_bits = 0;
-        if let Some(map) = &mut self.by_node {
-            map.clear();
+        if self.by_node_active {
+            self.by_node.clear();
+            self.by_node_active = false;
         }
     }
 
@@ -57,9 +63,25 @@ impl MeasuredSlots {
             measured: *measured,
             placed: false,
         });
-        if let Some(map) = &mut self.by_node {
-            map.insert(child_id, index);
+        if self.by_node_active {
+            self.by_node.insert(child_id, index);
         }
+        self.last_index = Some(index);
+    }
+
+    #[inline]
+    fn update_existing(&mut self, index: usize, node_generation: u32, measured: &MeasuredNode) {
+        let entry = &mut self.entries[index];
+        // A node id has at most one live generation, so recording a newer
+        // generation replaces the retired entry for that id in place.
+        if entry.node_generation != node_generation {
+            if entry.placed {
+                entry.placed = false;
+                self.placed_count -= 1;
+            }
+            entry.node_generation = node_generation;
+        }
+        entry.measured = *measured;
         self.last_index = Some(index);
     }
 
@@ -85,9 +107,32 @@ impl MeasuredSlots {
         (child_id, node_generation): (NodeId, u32),
         measured: &MeasuredNode,
     ) {
-        if let Some(index) = self.find_index(child_id, node_generation) {
-            self.entries[index].measured = *measured;
-            self.last_index = Some(index);
+        if self.ensure_index_map() {
+            match self.by_node.entry(child_id) {
+                Entry::Occupied(occupied) => {
+                    let index = *occupied.get();
+                    self.update_existing(index, node_generation, measured);
+                }
+                Entry::Vacant(vacant) => {
+                    let index = self.entries.len();
+                    vacant.insert(index);
+                    self.entries.push(MeasuredEntry {
+                        node_id: child_id,
+                        node_generation,
+                        measured: *measured,
+                        placed: false,
+                    });
+                    self.last_index = Some(index);
+                }
+            }
+            return;
+        }
+        if let Some(index) = self
+            .entries
+            .iter()
+            .rposition(|entry| entry.node_id == child_id)
+        {
+            self.update_existing(index, node_generation, measured);
             return;
         }
         self.push_entry((child_id, node_generation), measured);
@@ -147,30 +192,32 @@ impl MeasuredSlots {
         Some(&entry.measured)
     }
 
+    fn ensure_index_map(&mut self) -> bool {
+        if self.by_node_active {
+            return true;
+        }
+        if self.entries.len() < INDEX_MAP_THRESHOLD {
+            return false;
+        }
+        self.by_node.clear();
+        self.by_node.reserve(self.entries.len());
+        for (index, entry) in self.entries.iter().enumerate() {
+            self.by_node.insert(entry.node_id, index);
+        }
+        self.by_node_active = true;
+        true
+    }
+
     fn find_index(&mut self, child_id: NodeId, node_generation: u32) -> Option<usize> {
-        if self.by_node.is_none() && self.entries.len() >= INDEX_MAP_THRESHOLD {
-            let mut map = HashMap::default();
-            map.reserve(self.entries.len());
-            for (index, entry) in self.entries.iter().enumerate() {
-                map.insert(entry.node_id, index);
-            }
-            self.by_node = Some(map);
-        }
-        if let Some(map) = &self.by_node {
-            if let Some(&index) = map.get(&child_id)
-                && let Some(entry) = self.entries.get(index)
-                && entry.node_id == child_id
-                && entry.node_generation == node_generation
-            {
-                return Some(index);
-            }
-            return self.entries.iter().rposition(|entry| {
-                entry.node_id == child_id && entry.node_generation == node_generation
-            });
-        }
-        self.entries.iter().rposition(|entry| {
-            entry.node_id == child_id && entry.node_generation == node_generation
-        })
+        let index = if self.ensure_index_map() {
+            self.by_node.get(&child_id).copied()?
+        } else {
+            self.entries
+                .iter()
+                .rposition(|entry| entry.node_id == child_id)?
+        };
+        let entry = self.entries.get(index)?;
+        (entry.node_id == child_id && entry.node_generation == node_generation).then_some(index)
     }
 
     // Retains only children measured in this pass that were not placed.
@@ -179,8 +226,9 @@ impl MeasuredSlots {
         self.last_index = None;
         self.next_place = 0;
         self.seen_bits = 0;
-        if let Some(map) = &mut self.by_node {
-            map.clear();
+        if self.by_node_active {
+            self.by_node.clear();
+            self.by_node_active = false;
         }
         if self.placed_count == self.entries.len() {
             self.entries.clear();
@@ -189,6 +237,9 @@ impl MeasuredSlots {
         }
         self.entries.retain(|entry| !entry.placed);
         self.placed_count = 0;
+        for entry in &self.entries {
+            self.seen_bits |= 1u64 << (entry.node_id.0 & 63);
+        }
     }
 
     pub(crate) fn unplaced_children(&self) -> impl Iterator<Item = (NodeId, u32)> + '_ {

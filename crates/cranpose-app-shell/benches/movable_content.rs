@@ -63,6 +63,10 @@ const IDLE_UPDATES: usize = 256;
 // The rows of the node source cases, each recording its spacers again every
 // frame.
 const SOURCE_ROWS: usize = 64;
+// Pages of 600 nodes opened and closed before the post-spill node-sources
+// frames so the dense low index passes its spill threshold while the root lives.
+const SPILL_PAGES: usize = 6;
+const SPILL_PAGE_NODES: usize = 600;
 // Old keyed leaves under one parent before each of which a new keyed leaf is
 // prepended in the interleaved-keys case.
 const INTERLEAVED_LEAVES: usize = 1024;
@@ -81,6 +85,7 @@ enum BenchCase {
     IdleRecycleFrames,
     NodeSources,
     NodeSourcesWide,
+    NodeSourcesAfterSpill,
     InterleavedKeys,
     SingleInsertKeptTail,
     EqualClosures,
@@ -88,7 +93,7 @@ enum BenchCase {
 }
 
 impl BenchCase {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -98,6 +103,7 @@ impl BenchCase {
         Self::IdleRecycleFrames,
         Self::NodeSources,
         Self::NodeSourcesWide,
+        Self::NodeSourcesAfterSpill,
         Self::InterleavedKeys,
         Self::SingleInsertKeptTail,
         Self::EqualClosures,
@@ -115,6 +121,7 @@ impl BenchCase {
             Self::IdleRecycleFrames => "idle_recycle_frames",
             Self::NodeSources => "node_sources",
             Self::NodeSourcesWide => "node_sources_wide",
+            Self::NodeSourcesAfterSpill => "node_sources_after_spill",
             Self::InterleavedKeys => "interleaved_keys",
             Self::SingleInsertKeptTail => "single_insert_kept_tail",
             Self::EqualClosures => "equal_closures",
@@ -133,6 +140,7 @@ impl BenchCase {
             "idle_recycle_frames" => Some(Self::IdleRecycleFrames),
             "node_sources" => Some(Self::NodeSources),
             "node_sources_wide" => Some(Self::NodeSourcesWide),
+            "node_sources_after_spill" => Some(Self::NodeSourcesAfterSpill),
             "interleaved_keys" => Some(Self::InterleavedKeys),
             "single_insert_kept_tail" => Some(Self::SingleInsertKeptTail),
             "equal_closures" => Some(Self::EqualClosures),
@@ -343,18 +351,7 @@ fn LazyMovableList(handle: Rc<Cell<Option<LazyListState>>>, case: BenchCase) {
                         BenchCase::LazyMovableScroll => MovableRowBody(index),
                         BenchCase::LazyMovableHeavy => HeavyMovableRowBody(index),
                         BenchCase::LazyContextMenuScroll => ContextMenuRowBody(index),
-                        BenchCase::MovableParentFlip
-                        | BenchCase::MovableUnorderedDispose
-                        | BenchCase::ParkedRunOnce
-                        | BenchCase::IdleRecycleFrames
-                        | BenchCase::NodeSources
-                        | BenchCase::NodeSourcesWide
-                        | BenchCase::InterleavedKeys
-                        | BenchCase::SingleInsertKeptTail
-                        | BenchCase::EqualClosures
-                        | BenchCase::ChangedClosures => {
-                            unreachable!("non-lazy case uses its own root")
-                        }
+                        _ => unreachable!("non-lazy case uses its own root"),
                     });
                 },
             );
@@ -573,6 +570,54 @@ fn SourceRowsRoot(handle: Rc<Cell<Option<MutableState<usize>>>>, wide: bool) {
     );
 }
 
+#[composable]
+fn ChurnPage(nodes: usize) {
+    for _ in 0..nodes {
+        let spacer = Spacer(Modifier::empty());
+        black_box(spacer);
+    }
+}
+
+// Keeps the root live while opening `SPILL_PAGES` pages of `SPILL_PAGE_NODES`
+// spacers, mounts `SourceRow`s above those ids, then closes the churn pages so
+// compaction drops below a quarter occupancy before steady `node-sources` runs.
+#[composable]
+fn SourceRowsAfterSpillRoot(
+    step_handle: Rc<Cell<Option<MutableState<usize>>>>,
+    phase_handle: Rc<Cell<Option<MutableState<usize>>>>,
+) {
+    let phase = rememberMutableStateOf(|| 0usize);
+    let step = rememberMutableStateOf(|| 0usize);
+    phase_handle.set(Some(phase));
+    step_handle.set(Some(step));
+    Box(
+        Modifier::empty().fill_max_size(),
+        BoxSpec::default(),
+        move || {
+            let current_phase = phase.get();
+            if current_phase <= SPILL_PAGES {
+                let open_pages = (current_phase + 1).min(SPILL_PAGES);
+                for page in 0..open_pages {
+                    with_key(&("churn", page), || ChurnPage(SPILL_PAGE_NODES));
+                }
+            }
+            if current_phase >= SPILL_PAGES {
+                with_key(&"sources", || {
+                    Box(
+                        Modifier::empty().fill_max_size(),
+                        BoxSpec::default(),
+                        move || {
+                            for row in 0..SOURCE_ROWS {
+                                with_key(&row, || SourceRow(step, false));
+                            }
+                        },
+                    );
+                });
+            }
+        },
+    );
+}
+
 // Cycles 0 (empty) -> 1 (1,024 old keyed leaves) -> 2 (a new keyed leaf
 // prepended before each old leaf under the same parent) -> 0.
 #[composable]
@@ -623,6 +668,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::IdleRecycleFrames
         | BenchCase::NodeSources
         | BenchCase::NodeSourcesWide
+        | BenchCase::NodeSourcesAfterSpill
         | BenchCase::InterleavedKeys
         | BenchCase::SingleInsertKeptTail
         | BenchCase::EqualClosures
@@ -700,6 +746,7 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::IdleRecycleFrames
         | BenchCase::NodeSources
         | BenchCase::NodeSourcesWide
+        | BenchCase::NodeSourcesAfterSpill
         | BenchCase::InterleavedKeys
         | BenchCase::SingleInsertKeptTail
         | BenchCase::EqualClosures
@@ -731,6 +778,9 @@ fn start_stepped_shell(
             }
             BenchCase::NodeSources => SourceRowsRoot(Rc::clone(&captured), false),
             BenchCase::NodeSourcesWide => SourceRowsRoot(Rc::clone(&captured), true),
+            BenchCase::NodeSourcesAfterSpill => {
+                SourceRowsAfterSpillRoot(Rc::clone(&captured), Rc::clone(&nested_captured));
+            }
             BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(&captured)),
             BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(&captured)),
             BenchCase::EqualClosures => ClosuresRoot(Rc::clone(&captured), Captures::Equal),
@@ -741,6 +791,17 @@ fn start_stepped_shell(
         (width as f32, height as f32),
     );
     shell.update();
+    if case == BenchCase::NodeSourcesAfterSpill {
+        for next_phase in 1..=(SPILL_PAGES + 1) {
+            let phase = nested.get().expect("spill phase state captured");
+            shell.app_context().enter(|| phase.set(next_phase));
+            shell.update_after_frame_interval(WARMUP_FRAME_INTERVAL);
+        }
+        // Let the recycle pool trim and compact the churned ids before warmup.
+        for _ in 0..4 {
+            shell.update_after_frame_interval(WARMUP_FRAME_INTERVAL);
+        }
+    }
     let driver = if case == BenchCase::IdleRecycleFrames {
         Driver::IdleAfterSteps {
             step: handle,

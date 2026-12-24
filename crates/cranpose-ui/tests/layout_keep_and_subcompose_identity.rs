@@ -242,3 +242,95 @@ fn child_moved_from_p_to_q_while_p_keeps_measurement() {
 fn child_moved_from_p_to_q_during_p_remeasure() {
     run_move_child_from_p_to_q(false);
 }
+
+#[test]
+fn subcompose_wide_children_out_of_order_and_unplaced_across_passes() {
+    const COUNT: usize = 96;
+    let context = AppContext::new();
+    let mut composition = Composition::new(MemoryApplier::new());
+    let pass = Rc::new(Cell::new(0usize));
+    let pass_render = Rc::clone(&pass);
+    let ids = Rc::new(std::cell::RefCell::new(Vec::<NodeId>::new()));
+    let ids_render = Rc::clone(&ids);
+
+    context
+        .enter(|| {
+            composition.render(test_key(), move || {
+                let pass = Rc::clone(&pass_render);
+                let ids = Rc::clone(&ids_render);
+                SubcomposeLayout(Modifier::empty(), move |scope, constraints| {
+                    let step = pass.get();
+                    let row = scope.subcompose(SlotId::new(0), step, move || {
+                        for index in 0..COUNT {
+                            let width = 10.0 + (index + step) as f32;
+                            Box(
+                                Modifier::empty().size_points(width, 12.0),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        }
+                    });
+                    let mut measured_ids = Vec::with_capacity(row.len());
+                    let mut placements = Vec::with_capacity(row.len());
+                    for (index, child) in row.into_iter().enumerate() {
+                        let placeable = scope.measure(child, constraints);
+                        measured_ids.push(placeable.node_id());
+                        if step == 0 && index % 2 == 1 {
+                            continue;
+                        }
+                        placements.push(Placement::new(
+                            placeable.node_id(),
+                            index as f32 * 4.0,
+                            0.0,
+                            0.0,
+                        ));
+                    }
+                    placements.reverse();
+                    *ids.borrow_mut() = measured_ids;
+                    MeasureResult::new(Size::new(600.0, 24.0), placements)
+                });
+            })
+        })
+        .expect("render");
+
+    let tree0 = measure_tree(&context, &mut composition, Size::new(600.0, 100.0));
+    let recorded0 = ids.borrow().clone();
+    assert_eq!(recorded0.len(), COUNT, "pass 0 measures all 96 children");
+    for (index, &id) in recorded0.iter().enumerate() {
+        let found = find_box(tree0.root(), id);
+        if index % 2 == 0 {
+            let child = found.expect("even child placed in pass 0");
+            assert_eq!(
+                child.rect.size(),
+                Size::new(10.0 + index as f32, 12.0),
+                "pass 0 child {index} size"
+            );
+            assert_eq!(child.rect.x, index as f32 * 4.0, "pass 0 child {index} x");
+        } else {
+            assert!(
+                found.is_none(),
+                "odd child {index} stayed unplaced in pass 0"
+            );
+        }
+    }
+
+    pass.set(1);
+    let root = composition.root().expect("root");
+    {
+        let applier = composition.applier_handle();
+        let mut applier = applier.borrow();
+        cranpose_core::bubble_measure_dirty(&mut *applier as &mut dyn Applier, root);
+    }
+    let tree1 = measure_tree(&context, &mut composition, Size::new(600.0, 100.0));
+    let recorded1 = ids.borrow().clone();
+    assert_eq!(recorded1.len(), COUNT, "pass 1 measures all 96 children");
+    for (index, &id) in recorded1.iter().enumerate() {
+        let child = find_box(tree1.root(), id).expect("every child placed in pass 1");
+        assert_eq!(
+            child.rect.size(),
+            Size::new(11.0 + index as f32, 12.0),
+            "pass 1 child {index} updated size"
+        );
+        assert_eq!(child.rect.x, index as f32 * 4.0, "pass 1 child {index} x");
+    }
+}

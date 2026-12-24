@@ -23,7 +23,7 @@ use std::{
 use cranpose_core::{
     ApplierHost, Composer, Composition, ConcreteApplierHost, DefaultScheduler, MemoryApplier,
     MutableState, Phase, Runtime, SlotId, SlotTable, SlotsHost, SubcomposeState, location_key,
-    rememberMutableStateOf, scheduler_ref,
+    rememberMutableStateOf, scheduler_ref, with_key,
 };
 use cranpose_ui::{
     AppContext, Box, BoxSpec, BoxWithConstraints, Column, ColumnSpec, LazyItems, LazyListScope,
@@ -52,6 +52,7 @@ const GROWING_DEPTH: usize = 40;
 const GROWING_CHILDREN: usize = 512;
 const KEPT_PARENT_COUNT: usize = 64;
 const KEPT_CHILDREN: usize = 32;
+const WIDE_CHILDREN: usize = 256;
 const MEASURE_TOGGLE_ITEMS: usize = 64;
 const MEASURE_TOGGLE_PAYLOAD_BYTES: usize = 256;
 // The frame at which every growing column gains a child: inside the steady
@@ -71,17 +72,19 @@ enum Case {
     LayoutModifierChain,
     LayoutGrowingChildren,
     SubcomposeKeptChildren,
+    SubcomposeWideChildren,
     MeasureSubcomposeToggle,
 }
 
 impl Case {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::SubcomposeModifiers,
         Self::LazyRowsBounded,
         Self::WearScalingListScroll,
         Self::LayoutModifierChain,
         Self::LayoutGrowingChildren,
         Self::SubcomposeKeptChildren,
+        Self::SubcomposeWideChildren,
         Self::MeasureSubcomposeToggle,
     ];
 
@@ -93,6 +96,7 @@ impl Case {
             "layout_modifier_chain" => Some(Self::LayoutModifierChain),
             "layout_growing_children" => Some(Self::LayoutGrowingChildren),
             "subcompose_kept_children" => Some(Self::SubcomposeKeptChildren),
+            "subcompose_wide_children" => Some(Self::SubcomposeWideChildren),
             "subcompose_measure_toggle" => Some(Self::MeasureSubcomposeToggle),
             _ => None,
         }
@@ -106,6 +110,7 @@ impl Case {
             Self::LayoutModifierChain => "layout_modifier_chain",
             Self::LayoutGrowingChildren => "layout_growing_children",
             Self::SubcomposeKeptChildren => "subcompose_kept_children",
+            Self::SubcomposeWideChildren => "subcompose_wide_children",
             Self::MeasureSubcomposeToggle => "subcompose_measure_toggle",
         }
     }
@@ -192,6 +197,8 @@ struct Config {
     case: Option<Case>,
     warmup: usize,
     frames: usize,
+    children: Option<usize>,
+    fresh: bool,
     output: OutputFormat,
 }
 
@@ -200,11 +207,15 @@ impl Config {
         let mut case = None;
         let mut warmup = DEFAULT_WARMUP;
         let mut frames = DEFAULT_FRAMES;
+        let mut children = None;
+        let mut fresh = false;
         let mut output = OutputFormat::Json;
 
         for arg in std::env::args().skip(1) {
             if arg == "--steady-ledger" {
                 output = OutputFormat::SteadyLedger;
+            } else if arg == "--fresh" {
+                fresh = true;
             } else if let Some(value) = arg.strip_prefix("--case=") {
                 case = Some(Case::parse(value).unwrap_or_else(|| {
                     panic!("unknown subcompose_chain case: {value}");
@@ -213,12 +224,16 @@ impl Config {
                 warmup = value.parse().expect("valid --warmup=<usize>");
             } else if let Some(value) = arg.strip_prefix("--frames=") {
                 frames = value.parse().expect("valid --frames=<usize>");
+            } else if let Some(value) = arg.strip_prefix("--children=") {
+                children = Some(value.parse().expect("valid --children=<usize>"));
             }
         }
         Self {
             case,
             warmup,
             frames,
+            children,
+            fresh,
             output,
         }
     }
@@ -387,6 +402,48 @@ fn SubcomposeKeptChildrenScene(parents: usize, children: usize, tick: MutableSta
     );
 }
 
+// One subcompose layout measuring `children` boxes in a single pass (> 64 to
+// exercise the wide-pass index map). When `fresh` is set, tick 0 composes no
+// children and each later tick keys new children so one pass measures `children`
+// freshly constructed nodes.
+#[composable]
+fn SubcomposeWideChildrenScene(children: usize, fresh: bool, tick: MutableState<usize>) {
+    SubcomposeLayout(Modifier::empty(), move |scope, constraints| {
+        let step = tick.get();
+        let row = if fresh && step == 0 {
+            Vec::new()
+        } else {
+            scope.subcompose(SlotId::new(0), if fresh { step } else { 0 }, move || {
+                for index in 0..children {
+                    if fresh {
+                        with_key(&(step, index), || {
+                            Box(
+                                Modifier::empty().width(8.0).height(8.0),
+                                BoxSpec::default(),
+                                || {},
+                            );
+                        });
+                    } else {
+                        Box(
+                            Modifier::empty().width(8.0).height(8.0),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    }
+                }
+            })
+        };
+        let mut width = 0.0;
+        let mut placements = Vec::with_capacity(row.len());
+        for child in row {
+            let placeable = scope.measure(child, constraints);
+            placements.push(Placement::new(placeable.node_id(), width, 0.0, 0.0));
+            width += placeable.width();
+        }
+        scope.layout(width, 8.0, placements)
+    });
+}
+
 fn measure_once(composition: &mut Composition<MemoryApplier>, width: f32) {
     let root = composition.root().expect("composition root");
     let handle = composition.runtime_handle();
@@ -418,7 +475,7 @@ fn step_frame(composition: &mut Composition<MemoryApplier>, states: &ScrollState
         }
         ScrollStates::Tick(tick) => {
             width = 360.0;
-            tick.set(frame);
+            tick.set(frame + 1);
             true
         }
 
@@ -525,6 +582,7 @@ fn assert_wear_scaling_window(
 
 fn render_case_scene(
     case: Case,
+    config: &Config,
     lazy_sink: &Rc<RefCell<Vec<LazyListState>>>,
     wear_sink: &Rc<RefCell<Vec<WearScalingListState>>>,
     count_sink: &Rc<Cell<Option<MutableState<usize>>>>,
@@ -548,6 +606,15 @@ fn render_case_scene(
             count_sink.set(Some(tick));
             SubcomposeKeptChildrenScene(KEPT_PARENT_COUNT, KEPT_CHILDREN, tick);
         }
+        Case::SubcomposeWideChildren => {
+            let tick = rememberMutableStateOf(|| 0);
+            count_sink.set(Some(tick));
+            SubcomposeWideChildrenScene(
+                config.children.unwrap_or(WIDE_CHILDREN),
+                config.fresh,
+                tick,
+            );
+        }
         Case::MeasureSubcomposeToggle => {
             Box(Modifier::empty(), BoxSpec::default(), || {});
         }
@@ -568,7 +635,7 @@ fn run_case(case: Case, config: &Config) {
         let mut composition = Composition::new(MemoryApplier::new());
         composition
             .render(location_key(file!(), line!(), column!()), || {
-                render_case_scene(case, &lazy_sink, &wear_sink, &count_sink);
+                render_case_scene(case, config, &lazy_sink, &wear_sink, &count_sink);
             })
             .expect("initial composition");
         measure_once(&mut composition, 360.0);
@@ -654,7 +721,9 @@ fn frame_states(
         Case::LayoutGrowingChildren => {
             ScrollStates::Growing(count.get().expect("the scene's child count"))
         }
-        Case::SubcomposeKeptChildren => ScrollStates::Tick(count.get().expect("the scene's tick")),
+        Case::SubcomposeKeptChildren | Case::SubcomposeWideChildren => {
+            ScrollStates::Tick(count.get().expect("the scene's tick"))
+        }
         Case::MeasureSubcomposeToggle => {
             ScrollStates::MeasureToggle(Box::new(MeasureToggleDriver::new()))
         }
