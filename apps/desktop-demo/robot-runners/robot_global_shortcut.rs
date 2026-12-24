@@ -2,6 +2,8 @@
 // event handler. Once the composition drops the shortcut, a press runs no
 // callback, even in the turn of the event loop that dropped it, and the
 // system holds the shortcut no longer.
+//
+// robot-class: parallel. Its clock only ends a wait.
 
 use std::{
     cell::Cell,
