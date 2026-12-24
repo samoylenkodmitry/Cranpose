@@ -1,4 +1,4 @@
-use std::{any::TypeId, rc::Rc};
+use std::any::TypeId;
 
 use cranpose_core::{Node, NodeId};
 use cranpose_foundation::{
@@ -60,7 +60,9 @@ impl LayoutNode {
     fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
         self.parent.set(Some(parent));
         self.clear_bubbling_parent_only();
-        let (context, invalidations) = self.take_node_id_with_context(id, MountInvalidations::Made);
+        let context =
+            crate::render_state::require_current_app_context("layout node registry access");
+        let invalidations = self.take_node_id_with_context(id, &context, MountInvalidations::Made);
         debug_assert!(
             self.modifier_chain.chain().is_attached(),
             "mount_under_made_parent leaves the modifier chain attached"
@@ -77,13 +79,13 @@ impl LayoutNode {
     }
 
     // Takes `id` as the node's id: the node registers under it and its chain
-    // moves to it. Returns the active app context and what the chain asks to
-    // invalidate for the move.
+    // moves to it. Returns what the chain asks to invalidate for the move.
     pub(super) fn take_node_id_with_context(
         &mut self,
         id: NodeId,
+        context: &AppContext,
         mode: MountInvalidations,
-    ) -> (Rc<AppContext>, ModifierInvalidations) {
+    ) -> ModifierInvalidations {
         let previous = self.id.replace(Some(id));
         if let Some(existing) = previous
             && let Some(owner_context_id) = self.owner_context_id.take()
@@ -92,8 +94,6 @@ impl LayoutNode {
         }
         // The new entry holds the node's parent, capabilities and modifier
         // locals as they are now.
-        let context =
-            crate::render_state::require_current_app_context("layout node registry access");
         context.layout_node_registry.register(id, self);
         self.owner_context_id.set(Some(context.id()));
 
@@ -108,10 +108,8 @@ impl LayoutNode {
         {
             self.set_flag(super::FLAG_SLICES_STALE, true);
         }
-        let invalidations = self
-            .modifier_chain
-            .move_to_node_on_mount(previous, id, mode);
-        (context, invalidations)
+        self.modifier_chain
+            .move_to_node_on_mount(previous, id, mode)
     }
 }
 

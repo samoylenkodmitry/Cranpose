@@ -257,7 +257,7 @@ impl StableIndex {
         generation
     }
 
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn insert_fresh(&mut self, id: NodeId, slot: DenseSlot) {
         debug_assert!(slot.is_live(), "insert_fresh requires a live DenseSlot");
         if let Some(rel) = id.0.checked_sub(self.low_base) {

@@ -306,7 +306,8 @@ impl LayoutNode {
     }
 
     // A node with `parts` and `modifier_chain` that no modifier has reached yet.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn without_modifier_with_chain(
         parts: Rc<LayoutParts>,
         density_id: u16,
@@ -647,8 +648,10 @@ impl LayoutNode {
 
     /// Set this node's ID (called by applier after creation).
     pub fn set_node_id(&mut self, id: NodeId) {
-        let (_, invalidations) =
-            self.take_node_id_with_context(id, crate::modifier::MountInvalidations::Full);
+        let context =
+            crate::render_state::require_current_app_context("layout node registry access");
+        let invalidations =
+            self.take_node_id_with_context(id, &context, crate::modifier::MountInvalidations::Full);
         self.dispatch_modifier_invalidations_with_prev(
             &invalidations,
             NodeCapabilities::empty(),

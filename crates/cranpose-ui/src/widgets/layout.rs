@@ -325,7 +325,8 @@ fn fill_layout_node(
 // modifier provides and whether it holds children. The node keeps the policy
 // it holds while `policy` equals it. One body for every policy and modifier,
 // inlined into its two callers, which are out of line themselves.
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn emit_layout_node(
     composer: &cranpose_core::Composer,
     modifier: &mut dyn NodeModifier,
