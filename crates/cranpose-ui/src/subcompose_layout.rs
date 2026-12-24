@@ -23,12 +23,14 @@ use crate::{
     widgets::nodes::{LayoutNode, LayoutParts, LayoutState, NodeCache},
 };
 
+mod lent_state;
 mod measure_scratch;
 mod modifier_slices;
 mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
 
+use lent_state::LentState;
 pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots};
 pub(crate) use retained_measure_scope::RetainedMeasureScope;
 pub(crate) use retained_slot_children::RetainedSlotChildren;
@@ -1139,7 +1141,7 @@ impl SubcomposeLayoutNodeHandle {
         node_id: NodeId,
         constraints: Constraints,
     ) -> Option<MeasureResult> {
-        let (policy, state, mut scratch, density, owner_epoch) = {
+        let (policy, mut scratch, density, owner_epoch) = {
             let mut inner = self.inner.borrow_mut();
             let policy = Rc::clone(inner.retained_measure_policy.as_ref()?);
             let owner_epoch = inner.captured_context.as_ref().map_or(
@@ -1148,15 +1150,15 @@ impl SubcomposeLayoutNodeHandle {
             );
             (
                 policy,
-                std::mem::take(&mut inner.state),
                 std::mem::take(&mut inner.measure_scratch),
                 inner.density,
                 owner_epoch,
             )
         };
+        let lent = LentState::new(&self.inner);
         let result = policy(
             &mut RetainedMeasureScope::new(
-                &state,
+                &lent.state,
                 applier,
                 node_id,
                 (density, owner_epoch),
@@ -1164,8 +1166,8 @@ impl SubcomposeLayoutNodeHandle {
             ),
             constraints,
         );
+        drop(lent);
         let mut inner = self.inner.borrow_mut();
-        inner.state = state;
         inner.measure_scratch = scratch;
         if let Some(result) = &result {
             inner.replace_placed_children(
@@ -1193,24 +1195,17 @@ impl SubcomposeLayoutNodeHandle {
             retained_measure_lookup,
             error,
         } = callbacks;
-        let (policy, mut state, slots_host, mut scratch, captured_context, density) = {
+        let (policy, slots_host, mut scratch, captured_context, density) = {
             let mut inner = self.inner.borrow_mut();
             let policy = Rc::clone(&inner.measure_policy);
-            let state = std::mem::take(&mut inner.state);
             let slots_host = inner.slots.clone();
             let scratch = std::mem::take(&mut inner.measure_scratch);
             let captured_context = inner.captured_context.clone();
             let density = inner.density;
-            (
-                policy,
-                state,
-                slots_host,
-                scratch,
-                captured_context,
-                density,
-            )
+            (policy, slots_host, scratch, captured_context, density)
         };
-        state.begin_pass();
+        let mut lent = LentState::new(&self.inner);
+        lent.state.begin_pass();
 
         let fallback_context;
         let context = if let Some(context) = captured_context.as_ref() {
@@ -1229,7 +1224,7 @@ impl SubcomposeLayoutNodeHandle {
                 let mut scope = SubcomposeMeasureScopeImpl {
                     composer: inner_composer.clone(),
                     density_scope: crate::density::DensityMeasureScope::new(density),
-                    state: &mut state,
+                    state: &mut lent.state,
                     constraints,
                     measurer,
                     retained_measure_lookup,
@@ -1245,12 +1240,12 @@ impl SubcomposeLayoutNodeHandle {
             },
         )?;
 
-        let disposed = state.finish_pass();
+        let disposed = lent.state.finish_pass();
         let disposal = Composer::dispose_measure_subcomposed_nodes(applier, disposed);
+        drop(lent);
 
         {
             let mut inner = self.inner.borrow_mut();
-            inner.state = state;
             inner.measure_scratch = scratch;
 
             inner.replace_placed_children(
