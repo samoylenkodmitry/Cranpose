@@ -65,6 +65,16 @@ pub(crate) enum HoldUse {
     Answers,
 }
 
+// How the measurement of a cache serves the constraints it is asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    // It was made under them.
+    Same,
+    // It was made under others and holds for them.
+    Held,
+    Missed,
+}
+
 fn covers(hold: ConstraintsHold, other: ConstraintsHold) -> bool {
     hold == other || hold.intersect(other) == Some(other)
 }
@@ -515,10 +525,10 @@ impl NodeCache {
         constraints: Constraints,
         size: Size,
     ) -> Option<MeasuredNode> {
-        if !self.serves(constraints, size) {
-            return None;
+        match self.ask(constraints, size) {
+            Answer::Same | Answer::Held => self.held_measurement(size),
+            Answer::Missed => None,
         }
-        self.held_measurement(size)
     }
 
     // Whether the cache holds a measurement for `constraints`, as
@@ -526,29 +536,34 @@ impl NodeCache {
     // as `store_kept_measurement` makes it.
     #[inline]
     pub(crate) fn reuse_for(&self, constraints: Constraints, size: Size) -> bool {
-        let serves = self.serves(constraints, size);
-        if serves {
-            self.move_key(constraints, size);
+        match self.ask(constraints, size) {
+            Answer::Same => true,
+            Answer::Held => {
+                self.move_key(constraints, size);
+                true
+            }
+            Answer::Missed => false,
         }
-        serves
     }
 
-    // Whether the measurement the cache holds is one for `constraints`.
     #[inline]
-    fn serves(&self, constraints: Constraints, size: Size) -> bool {
+    fn ask(&self, constraints: Constraints, size: Size) -> Answer {
         if !self.flag(HAS_MEASUREMENT_BIT) {
-            return false;
+            return Answer::Missed;
         }
         let words = self.words.get();
         if words.contents().has(Contents::COLD) {
-            return self.serves_from_cold(constraints, size);
+            return self.ask_cold(constraints, size);
+        }
+        if words.key().is_of(constraints) {
+            return Answer::Same;
         }
         let holds = match words.hold_forms() {
             HoldForms::None => false,
             HoldForms::Sized => words.sized_hold_contains(constraints, size),
             HoldForms::WithValues => self.hold_contains(constraints, size),
         };
-        holds || words.key().constraints() == constraints
+        if holds { Answer::Held } else { Answer::Missed }
     }
 
     // Out of line and from the cache's own words, so an ask of the others
@@ -560,35 +575,27 @@ impl NodeCache {
 
     #[cold]
     #[inline(never)]
-    fn serves_from_cold(&self, constraints: Constraints, size: Size) -> bool {
-        self.last_constraints() == constraints
-            || self
-                .hold(size)
-                .is_some_and(|hold| hold.contains(constraints))
-    }
-
-    // Makes the measurement the cache holds one for `constraints`, which it
-    // serves.
-    #[inline]
-    fn move_key(&self, constraints: Constraints, size: Size) {
-        let words = self.words.get();
-        match Key::of(constraints) {
-            Some(key) if !words.contents().has(Contents::COLD_ASKED) => {
-                if words.key() != key {
-                    self.update_bits(0, CONSTRAINTS_MOVE_BIT);
-                    self.words.set(words.moved_to(key));
-                }
-            }
-            _ => self.move_cold_key(constraints, size),
+    fn ask_cold(&self, constraints: Constraints, size: Size) -> Answer {
+        if self.last_constraints() == constraints {
+            return Answer::Same;
+        }
+        match self.hold(size) {
+            Some(hold) if hold.contains(constraints) => Answer::Held,
+            _ => Answer::Missed,
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn move_cold_key(&self, constraints: Constraints, size: Size) {
-        if self.last_constraints() != constraints {
-            self.update_bits(0, CONSTRAINTS_MOVE_BIT);
-            self.write_key(constraints, size);
+    // Makes the measurement the cache holds one for `constraints`, for which
+    // it holds.
+    #[inline]
+    fn move_key(&self, constraints: Constraints, size: Size) {
+        self.update_bits(0, CONSTRAINTS_MOVE_BIT);
+        let words = self.words.get();
+        match Key::of(constraints) {
+            Some(key) if !words.contents().has(Contents::COLD_ASKED) => {
+                self.words.set(words.moved_to(key));
+            }
+            _ => self.write_key(constraints, size),
         }
     }
 
@@ -659,7 +666,7 @@ impl NodeCache {
     // `constraints`: a walk over its children found it the same.
     pub(crate) fn store_kept_measurement(&self, constraints: Constraints, size: Size) {
         if self.flag(HAS_MEASUREMENT_BIT) {
-            if !self.reuse_for(constraints, size) {
+            if self.last_constraints() != constraints && !self.reuse_for(constraints, size) {
                 self.update_bits(0, CONSTRAINTS_MOVE_BIT);
                 self.write_key(constraints, size);
             }

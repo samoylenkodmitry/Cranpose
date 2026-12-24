@@ -90,6 +90,16 @@ impl Key {
         self.axis(self.height, FIXED_HEIGHT)
     }
 
+    // Whether this is the key of `constraints`. A query under others differs
+    // by its maximum first.
+    #[inline]
+    pub(super) fn is_of(self, constraints: Constraints) -> bool {
+        self.width == constraints.max_width
+            && self.height == constraints.max_height
+            && self.width().min == constraints.min_width
+            && self.height().min == constraints.min_height
+    }
+
     #[inline]
     pub(super) fn constraints(self) -> Constraints {
         let (width, height) = (self.width(), self.height());
