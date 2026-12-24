@@ -502,8 +502,8 @@ impl LayoutBuilderState {
     }
 
     // Whether `parent` lays out as before now that `child` measured
-    // `measured`, and the parent's own parent. The child goes back where
-    // the parent placed it; a parent that has to measure again places it
+    // `measured`, and the parent's own parent. The child stays where the
+    // parent placed it; a parent that has to measure again places it
     // anew, and is marked as needing measure. A child that `changed_itself`
     // may give new parent data; a subcompose parent never sees one, as the
     // walk starts at it instead. A child of a subcompose parent stays
@@ -525,7 +525,6 @@ impl LayoutBuilderState {
             })?;
         let (parent_data, in_parent, hold) =
             live_layout_node(&applier, child).map_or_default(|child| {
-                child.stay_placed(parent, &self.context);
                 (
                     changed_itself.then(|| child.parent_data()),
                     child.has_in_parent(),

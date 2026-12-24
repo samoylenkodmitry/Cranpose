@@ -4,6 +4,7 @@
 use cranpose_core::{MemoryApplier, Node, NodeId};
 use cranpose_foundation::{SemanticsReach, SemanticsSources};
 
+use super::layout_child_measure_state::InParent;
 use crate::{
     modifier::{ModifierChainHandle, Point},
     render_state::AppContext,
@@ -133,7 +134,7 @@ impl LiveLayoutNode<'_> {
 
     // Notes that the parent's measure placed the node at its retained position.
     pub(super) fn keep_in_parent(&self) {
-        self.parts().record().mark_in_parent_placed();
+        self.parts().record().settle(InParent::Placed);
     }
 
     pub(super) fn subcompose_slot(&self) -> Option<SubcomposeSlot> {
@@ -162,13 +163,6 @@ impl LiveLayoutNode<'_> {
             None,
             context,
         );
-    }
-
-    // Places the node again where `placer` last placed it.
-    pub(super) fn stay_placed(&self, placer: NodeId, context: &AppContext) {
-        let state = self.parts().layout_state();
-        let position = state.position();
-        state.place(self.id(), position, Some(placer), context);
     }
 }
 

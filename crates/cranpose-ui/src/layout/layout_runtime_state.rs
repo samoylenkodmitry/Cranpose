@@ -321,6 +321,16 @@ impl ChildErrorSlot {
         self.0.take().map(|err| *err)
     }
 
+    #[inline]
+    pub(super) fn is_set(&self) -> bool {
+        let error = self.0.take();
+        let is_set = error.is_some();
+        if is_set {
+            self.0.set(error);
+        }
+        is_set
+    }
+
     // Starts a measure of a node's children: the error of an outer measure
     // waits until this one ends.
     pub(super) fn enter(&self) -> ChildErrorScope<'_> {

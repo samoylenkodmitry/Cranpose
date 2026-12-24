@@ -66,7 +66,6 @@ struct ChangedChild {
     // What the child gave the kept node before the change.
     previous: Option<ForParent>,
     constraints: Constraints,
-    placed: bool,
 }
 
 enum NextSubcomposeChild {
@@ -86,7 +85,6 @@ struct ChildView {
     previous: Option<ForParent>,
     cached_constraints: Option<Constraints>,
     read_intrinsics: bool,
-    placed: bool,
 }
 
 impl ChildView {
@@ -104,7 +102,6 @@ impl ChildView {
             previous: ForParent::watch(node.parts(), parent),
             cached_constraints: cache.measured_constraints(),
             read_intrinsics: cache.has_intrinsics(),
-            placed: node.is_placed(),
         })
     }
 }
@@ -120,14 +117,13 @@ impl LayoutBuilderState {
         Some(ChildView::of(&node, parent))
     }
 
-    // Measures again the children of `node_id` that changed, at their last
+    // Measures again the children of `node` that changed, at their last
     // constraints, and keeps the node's measurement when each measures the
     // same for its parent; `None` when the node has to measure again. Out of
     // line: few frames keep a measurement, and the measure stays small.
     #[inline(never)]
     pub(super) fn keep_measurement(
         self: &Rc<Self>,
-        node_id: NodeId,
         constraints: Constraints,
         node: KeptNode,
     ) -> Result<Option<MeasuredNode>, NodeError> {
@@ -173,10 +169,8 @@ impl LayoutBuilderState {
             let child = ChangedChild {
                 previous: view.previous,
                 constraints: child_constraints,
-                placed: view.placed,
             };
             kept_for = kept_for.min(self.remeasure_kept_child(
-                node_id,
                 child_id,
                 child,
                 from_children,
@@ -216,7 +210,6 @@ impl LayoutBuilderState {
                 NextSubcomposeChild::Dirty { child_id, child } => (child_id, child),
             };
             let kept_for = self.remeasure_kept_child(
-                node_id,
                 child_id,
                 child,
                 FromChildren::ALL,
@@ -262,7 +255,6 @@ impl LayoutBuilderState {
                     child: ChangedChild {
                         previous: view.previous,
                         constraints,
-                        placed: view.placed,
                     },
                 },
                 _ => NextSubcomposeChild::Refuse,
@@ -274,7 +266,6 @@ impl LayoutBuilderState {
     #[inline(never)]
     fn remeasure_kept_child(
         self: &Rc<Self>,
-        parent_id: NodeId,
         child_id: NodeId,
         child: ChangedChild,
         from_children: FromChildren,
@@ -288,19 +279,9 @@ impl LayoutBuilderState {
             self.mark_measured_without_policy(child_id);
         }
         self.with_applier_result(|applier| {
-            let node = live_layout_node(applier, child_id);
-            let hold = node
-                .as_ref()
+            let hold = live_layout_node(applier, child_id)
                 .map_or_default(|node| node.cache().watched_hold());
-            let kept_for = previous.keeps(&measured, hold, from_children);
-            if child.placed
-                && kept_for != KeptFor::Nothing
-                && let Some(node) = node
-            {
-                // The parent's policy would place it there again.
-                node.stay_placed(parent_id, &self.context);
-            }
-            Ok(kept_for)
+            Ok(previous.keeps(&measured, hold, from_children))
         })
     }
 

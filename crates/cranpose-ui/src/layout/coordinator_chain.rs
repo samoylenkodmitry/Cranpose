@@ -24,7 +24,8 @@ use super::{
     },
     core::{Measurable, Placeable},
     direct_chain::{DirectEntry, DirectMeasure, HeldLinks},
-    inherited_alignment_lines, policy_intrinsic,
+    layout_child_measure_state::{ChildPlacements, inherited_alignment_lines},
+    policy_intrinsic,
 };
 use crate::{
     modifier::{Point, Rect as GeometryRect, Size},
@@ -236,8 +237,7 @@ impl<'chain, 'frame_ref, 'frame_data> CoordinatorLink<'chain, 'frame_ref, 'frame
                 .with_alignment_lines(
                     inherited_alignment_lines(
                         child_states,
-                        &placements,
-                        &mut placement_indices.borrow_mut(),
+                        ChildPlacements::new(&placements, &mut placement_indices.borrow_mut()),
                     )
                     .with_overrides(measurement.alignment_lines),
                 )
