@@ -60,9 +60,12 @@
 //! a sooner start gives them more of it for the same refresh. They start
 //! before their vsync ([`Level::Early`]). The gauntlet on the Mi TV Stick
 //! ends its GPU work after the compositor's latch there. It lost 5 refreshes
-//! in 14 seconds on the vsync and 0.5 with the sooner start. That start never
-//! drains the queue: the time that a frame waits only because it started early
-//! does not count. The frame clock ticks with it, so such a frame holds the
+//! in 14 seconds on the vsync and 0.5 with the sooner start. Frames that would
+//! keep their time that way in a queue shorter by one start early, too, and
+//! the queue drains: after its launch the same gauntlet had 15 ms to spare and
+//! was 12 ms behind. A frame that misses its vsync there leaves every later one
+//! a period longer in the queue. So the loop starts frames on the vsync again
+//! and holds that, as it holds two frames queued. The frame clock ticks with it, so such a frame holds the
 //! content of its vsync ([`EarlyTick`]).
 //!
 //! An unpaced frame that is due starts as soon as the renderer takes it:
@@ -76,12 +79,12 @@
 
 use crate::vsync_period::next_vsync_ns;
 
-/// Frames whose queue depths are compared before draining a queue meant to hold
-/// one, or filling one meant to hold two.
+/// Frames whose queue depths are compared before filling a queue meant to hold
+/// two.
 const HISTORY: usize = 3;
 
-/// The same before draining a queue meant to hold two: frames that keep about
-/// two periods would drain and fill it in turn.
+/// The same before draining one: frames whose time to spare lies about the
+/// bound would drain and fill it in turn.
 const FULL_HISTORY: usize = 16;
 
 /// Presents remembered while their display times are awaited; the display
@@ -288,7 +291,8 @@ impl Level {
 
     fn above(self) -> Self {
         match self {
-            Self::Shallow | Self::Early => Self::Buffered,
+            Self::Early => Self::Shallow,
+            Self::Shallow => Self::Buffered,
             Self::Buffered | Self::Unpaced => Self::Unpaced,
         }
     }
@@ -297,7 +301,8 @@ impl Level {
 // The level frames run at, since when, and until when before the level
 // below is tried again. A launch, at two frames queued, and the unpaced
 // stage of one that could not keep up have no such time: a full window
-// without a missed vsync ends them.
+// without a missed vsync ends them. One queued frame has none either unless a
+// level below it missed a vsync.
 #[derive(Clone, Copy)]
 struct Stage {
     level: Level,
@@ -402,16 +407,31 @@ impl Default for FramePacer {
 impl FramePacer {
     /// Records what the display said about a frame.
     pub(crate) fn record_displayed(&mut self, frame: &DisplayedFrame, vsync_period_ns: i64) {
-        let head_start_ns = self
-            .stage
-            .filter(|_| self.vsyncs_ahead == 0)
-            .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns));
         let spare_ns = frame.spare_ns(vsync_period_ns);
-        let depth = queue_depth(spare_ns - head_start_ns, vsync_period_ns);
+        let depth = queue_depth(
+            spare_ns + self.sooner_ns(frame.shown_ns, vsync_period_ns),
+            vsync_period_ns,
+        );
         let long = frame.present.queued_behind > BUFFERED_DEPTH as usize;
         self.long_queues = if long { self.long_queues + 1 } else { 0 };
         self.record_shown(frame.shown_ns, depth, vsync_period_ns);
         self.record_spare(frame.shown_ns, spare_ns, depth, vsync_period_ns);
+    }
+
+    // What a start before the vsync adds to the time that a frame shown at
+    // `shown_ns` has to spare, beyond the room that it needs then. It counts
+    // where one frame queued is the aim, so frames that keep their time that
+    // way wait behind no other. While the vsync is held it adds nothing.
+    fn sooner_ns(&self, shown_ns: i64, vsync_period_ns: i64) -> i64 {
+        let Some(stage) = self.stage.filter(|stage| stage.level.depth() == Some(1)) else {
+            return 0;
+        };
+        if stage.until_ns.is_some_and(|until| shown_ns < until) {
+            return 0;
+        }
+        Level::Early.head_start_ns(vsync_period_ns)
+            - stage.level.head_start_ns(vsync_period_ns)
+            - SHALLOW_ROOM_NS
     }
 
     // How many vsyncs ahead frames start at `now_ns`. Those of a loop that
@@ -527,6 +547,9 @@ impl FramePacer {
                 }
                 self.margins.push(spare_ns);
             }
+            Level::Shallow if spare_ns - vsync_period_ns < SHALLOW_ROOM_NS => {
+                self.below = Level::Early;
+            }
             Level::Buffered => {
                 let waited = i64::from(depth.saturating_sub(1)).max(i64::from(held_two));
                 let at_one_ns = spare_ns - waited * vsync_period_ns;
@@ -577,8 +600,7 @@ impl FramePacer {
         }
         let above = stage.level.above();
         let hold = match above {
-            Level::Shallow | Level::Early => return,
-            Level::Buffered => &mut self.holds_ns[0],
+            Level::Shallow | Level::Early | Level::Buffered => &mut self.holds_ns[0],
             Level::Unpaced => &mut self.holds_ns[1],
         };
         if now_ns - stage.since_ns >= STABLE_LEVEL_NS {
@@ -645,14 +667,17 @@ impl FramePacer {
     // hold of two.
     //
     // One frame queued starts its frames on the vsync while they keep
-    // [`SHALLOW_ROOM_NS`] that way, and early while they do not. Early frames
-    // go back to the vsync once they would keep twice that there.
+    // [`SHALLOW_ROOM_NS`] that way, and early while they do not. It starts them
+    // early as well when they then keep it in a queue shorter by one. Early
+    // frames go back to the vsync once they would keep twice that there, and
+    // for a hold once they missed one.
     fn level(&mut self, now_ns: i64, vsync_period_ns: i64) -> Option<Level> {
         let stage = self.stage?;
         let below = match (stage.level, stage.until_ns) {
-            (Level::Shallow, _) => {
-                (self.frames_keep(SHALLOW_ROOM_NS) == Some(false)).then_some(Level::Early)
-            }
+            (Level::Shallow, until) => (until.is_none_or(|until| now_ns >= until)
+                && (self.frames_keep(SHALLOW_ROOM_NS) == Some(false)
+                    || (self.below == Level::Early && self.overfull(1))))
+            .then_some(Level::Early),
             (Level::Early, _) => {
                 let room_ns = Level::Early.head_start_ns(vsync_period_ns) + 2 * SHALLOW_ROOM_NS;
                 (self.frames_keep(room_ns) == Some(true)).then_some(Level::Shallow)
@@ -682,13 +707,9 @@ impl FramePacer {
             && !self.misses.iter().any(|missed| *missed)
     }
 
-    /// Whether the last `frames` frames all had more than `depth` queued
-    /// behind them.
-    fn queue_deeper_than(&self, depth: u32, frames: usize) -> bool {
-        self.depths.len() >= frames
-            && self.depths[self.depths.len() - frames..]
-                .iter()
-                .all(|queued| *queued > depth)
+    // Whether a full history of frames waited in a queue of more than `depth`.
+    fn queue_deeper_than(&self, depth: u32) -> bool {
+        self.depths.len() == FULL_HISTORY && self.depths.iter().all(|queued| *queued > depth)
     }
 
     // Whether the queue held more than the `depth` it is meant to hold for long
@@ -696,13 +717,9 @@ impl FramePacer {
     // may hold one that only waits for the GPU: a shorter one is tried once,
     // and filled again when it leaves the frames less time.
     fn overfull(&self, depth: u32) -> bool {
-        match depth {
-            BUFFERED_DEPTH => {
-                self.queue_deeper_than(depth, FULL_HISTORY)
-                    || (!self.tried_shorter && self.long_queues >= FULL_HISTORY)
-            }
-            _ => self.queue_deeper_than(depth, HISTORY),
-        }
+        let waits_for_the_gpu =
+            depth == BUFFERED_DEPTH && !self.tried_shorter && self.long_queues >= FULL_HISTORY;
+        waits_for_the_gpu || self.queue_deeper_than(depth)
     }
 
     fn queue_shorter_than(&self, depth: u32, frames: usize) -> bool {
