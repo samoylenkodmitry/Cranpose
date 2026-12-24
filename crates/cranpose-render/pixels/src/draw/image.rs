@@ -80,7 +80,7 @@ pub(super) fn draw_image<P: Pixel>(
             };
             let sample = sampler.sample(u, v);
             if sample[3] > 0.0 {
-                dst.blend_paint(&P::paint(sample, draw.blend_mode), 1.0, diagnostics);
+                dst.blend_paint(&P::paint(sample, draw.blend_mode, diagnostics), 1.0);
             }
         }
     }
@@ -202,7 +202,7 @@ fn blend_rgba_row<P: Pixel>(
             255 => *dst = P::opaque(rgba),
             _ => {
                 let sample = rgba.map(|channel| UNIT[usize::from(channel)]);
-                dst.blend_paint(&P::paint(sample, BlendMode::SrcOver), 1.0, diagnostics);
+                dst.blend_paint(&P::paint(sample, BlendMode::SrcOver, diagnostics), 1.0);
             }
         }
     }
@@ -348,7 +348,7 @@ pub(super) fn blit_image_between_pixels<P: Pixel>(
             if src[3] <= 0.0 {
                 continue;
             }
-            dst.blend_paint(&P::paint(src, BlendMode::SrcOver), 1.0, diagnostics);
+            dst.blend_paint(&P::paint(src, BlendMode::SrcOver, diagnostics), 1.0);
         }
     }
 }

@@ -10,6 +10,7 @@ use cranpose_ui_graphics::{Color, Size};
 
 use super::*;
 use crate::{
+    pixel::BytePaint,
     scene::{ImageDraw, ImagePlace, TextDraw},
     style::point_in_resolved_rounded_rect,
     text_draws::text_draw,
@@ -231,29 +232,14 @@ fn ink_y_range(frame: &[u8], width: u32, height: u32) -> Option<(u32, u32)> {
 }
 
 #[test]
-fn blend_mode_support_matrix_is_explicit() {
-    assert!(is_blend_mode_supported(BlendMode::SrcOver));
-    assert!(is_blend_mode_supported(BlendMode::Src));
-    assert!(is_blend_mode_supported(BlendMode::DstOut));
-    assert!(!is_blend_mode_supported(BlendMode::Clear));
-    assert!(!is_blend_mode_supported(BlendMode::Multiply));
-}
-
-#[test]
 fn unsupported_blend_mode_falls_back_without_abort() {
     let diagnostics = RenderDiagnostics::new();
     let src = [1.0, 0.0, 0.0, 0.5];
     let mut unsupported = [0, 0, 255, 255];
     let mut src_over = unsupported;
 
-    blend_pixel(
-        &mut unsupported,
-        src,
-        1.0,
-        BlendMode::Multiply,
-        &diagnostics,
-    );
-    blend_pixel(&mut src_over, src, 1.0, BlendMode::SrcOver, &diagnostics);
+    BytePaint::of(src, BlendMode::Multiply, &diagnostics).blend(&mut unsupported, 1.0);
+    BytePaint::of(src, BlendMode::SrcOver, &diagnostics).blend(&mut src_over, 1.0);
 
     assert_eq!(unsupported, src_over);
 }
@@ -903,15 +889,8 @@ fn byte_pixels_blend_to_the_bytes_float_blending_gives() {
                 let mut by_bytes = dst;
                 blend_byte_pixel(&mut by_bytes, src);
                 let mut by_floats = dst;
-                if alpha > 0 {
-                    blend_pixel(
-                        &mut by_floats,
-                        src.map(|channel| UNIT[usize::from(channel)]),
-                        1.0,
-                        BlendMode::SrcOver,
-                        &diagnostics,
-                    );
-                }
+                let color = src.map(|channel| UNIT[usize::from(channel)]);
+                BytePaint::of(color, BlendMode::SrcOver, &diagnostics).blend(&mut by_floats, 1.0);
                 assert_eq!(by_bytes, by_floats, "{src:?} over {dst:?}");
             }
         }

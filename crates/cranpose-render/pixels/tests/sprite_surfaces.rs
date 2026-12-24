@@ -1,11 +1,16 @@
 //! A layer the sprite compositor's shapes cannot follow, as a turned draw
 //! group, reaches it as a texture that holds the layer's pixels.
 
+use std::{cell::Cell, rc::Rc};
+
+use cranpose_app_shell::AppShell;
+use cranpose_core::{MutableState, location_key, rememberMutableStateOf};
 use cranpose_render_common::{Renderer, render_contract::SharedRenderCase};
 use cranpose_render_pixels::{
     PixelsRenderer,
     sprites::{SPRITE_FLOATS, SpriteFrame, SpriteKind, field},
 };
+use cranpose_ui::{Modifier, TextLayoutOptions, TextOverflow, TextStyle, TextWithOptions};
 
 /// The alpha the texture sprites of `frame` put at device pixel `x`, `y`.
 fn texture_alpha_at(frame: &SpriteFrame, x: f32, y: f32) -> Option<u8> {
@@ -184,4 +189,67 @@ fn tightening_budget_between_frames_reports_releases_on_next_compose() {
         second_bytes,
         "retained bytes match the current frame texture after deferred eviction"
     );
+}
+
+const LABEL: (u32, u32) = (120, 30);
+
+/// The pixels of the one texture that `shell` uploads into `frame` for its
+/// label.
+fn uploaded_label(shell: &mut AppShell<PixelsRenderer>, frame: &mut SpriteFrame) -> Vec<u8> {
+    shell.update();
+    shell.primary().with_renderer(|renderer| {
+        renderer.compose_sprites(frame, LABEL.0, LABEL.1, 1.0);
+    });
+    let [label] = frame.uploads() else {
+        panic!("{} textures for the new glyphs", frame.uploads().len());
+    };
+    label.pixels.clone()
+}
+
+type Shown = Rc<Cell<Option<MutableState<TextOverflow>>>>;
+
+/// A label wider than its room, cut as `overflow` says at first and as the
+/// state in `shown` says from then on.
+fn cut_label(overflow: TextOverflow, shown: &Shown) -> AppShell<PixelsRenderer> {
+    let shown = Rc::clone(shown);
+    AppShell::new_with_size(
+        PixelsRenderer::new(),
+        location_key(file!(), line!(), column!()),
+        move || {
+            let overflow = rememberMutableStateOf(|| overflow);
+            shown.set(Some(overflow));
+            TextWithOptions(
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                Modifier::empty().width(100.0),
+                TextStyle::default(),
+                TextLayoutOptions {
+                    overflow: overflow.value(),
+                    max_lines: 1,
+                    ..TextLayoutOptions::default()
+                }
+                .into(),
+            );
+        },
+        LABEL,
+        (LABEL.0 as f32, LABEL.1 as f32),
+    )
+}
+
+#[test]
+fn a_label_cut_at_its_other_end_reaches_the_sprite_compositor_with_the_glyphs_it_keeps() {
+    let shown = Shown::default();
+    let mut frame = SpriteFrame::default();
+    let mut label = cut_label(TextOverflow::Ellipsis, &shown);
+    let first = uploaded_label(&mut label, &mut frame);
+
+    let overflow = shown.get().expect("the label composed");
+    overflow.set(TextOverflow::StartEllipsis);
+    let second = uploaded_label(&mut label, &mut frame);
+
+    let mut composed = cut_label(TextOverflow::StartEllipsis, &Shown::default());
+    assert_eq!(
+        second,
+        uploaded_label(&mut composed, &mut SpriteFrame::default())
+    );
+    assert_ne!(second, first, "both ends of the alphabet look alike");
 }
