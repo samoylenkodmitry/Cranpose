@@ -33,6 +33,8 @@ pub(crate) mod drop;
 pub(crate) mod event_loop;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
 mod first_screen_glsl;
+#[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
+mod first_screen_webgpu;
 pub(crate) mod floating_window;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod frame_host;
