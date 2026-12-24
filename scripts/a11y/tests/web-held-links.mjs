@@ -9,8 +9,9 @@
 // links in the background, so no stand-in may stay. A layer that rests draws
 // from its kept copy after some frames, which moves a channel by 1 at most.
 //
-// A click on the first glass of the page shows a screen of glasses, some of them
-// some frames after the others. Few programs draw them all until each has its
+// A click on the first glass of the page opens a screen that loads: some of its
+// glasses come some frames after the others, and a row is gone before its
+// programs are built. Few programs draw them all until each has its
 // own, so the screen comes to its whole picture after few programs of glasses.
 // The next start of the page knows all of them and builds no program in their
 // place.
@@ -31,11 +32,12 @@ const LINKS_BEHIND_FIRST_FRAME = 10;
 // for a picture after each.
 const SLOW_COMPILE_MS = 400;
 const LATER_SCREEN = "index.html?glass-first";
+const LATER_SCREEN_IN_FRAME_LOOP = "index.html?glass-first-in-frame-loop";
 // The screen is whole after this many programs of glasses at most.
-const GLASSES_BEFORE_WHOLE_SCREEN = 3;
+const GLASSES_BEFORE_WHOLE_SCREEN = 5;
 // A program that draws several glasses holds this much code at most, against the
 // largest program of one glass.
-const SHARED_GROWTH = 1.125;
+const SHARED_GROWTH = 1.05;
 const ANSWERS = [
     "getProgramParameter", "getShaderParameter", "getProgramInfoLog", "getUniformBlockIndex", "getUniformLocation",
     "getError", "readPixels", "getBufferSubData", "checkFramebufferStatus", "clientWaitSync",
@@ -202,10 +204,10 @@ async function laterScreen(cdp, name) {
     while (first > 0 && await difference(cdp, shots[first - 1].data, shots.at(-1).data) <= 1) first--;
     writeFileSync(join(output, `${name}-first-whole.png`), Buffer.from(shots[first].data, "base64"));
     assert.deepEqual(noted.waits.filter(wait => wait.glasses > 0), [], `${name}: the page waits for a glass`);
-    return { ...noted, whole: shots[first].glasses };
+    return { ...noted, whole: shots[first].glasses, data: shots.at(-1).data };
 }
 
-await open(LATER_SCREEN, compilesAt("link", SLOW_COMPILE_MS), async cdp => {
+const laterWhole = await open(LATER_SCREEN, compilesAt("link", SLOW_COMPILE_MS), async cdp => {
     await settled(cdp);
     const first = await laterScreen(cdp, "later-screen");
     assert.ok(first.whole <= GLASSES_BEFORE_WHOLE_SCREEN, `the later screen is whole after ${first.whole} programs of glasses`);
@@ -218,4 +220,11 @@ await open(LATER_SCREEN, compilesAt("link", SLOW_COMPILE_MS), async cdp => {
     // A frame waits as long as one program takes.
     assert.ok(first.glassCode <= second.glassCode * SHARED_GROWTH, `a program of several glasses holds ${first.glassCode} bytes, the largest of one ${second.glassCode}`);
     console.log(`ok   (web-held-links) the second start: ${second.glasses} programs of glasses, the largest of ${second.glassCode} bytes in place of ${first.glassCode}`);
+    return first.data;
+});
+await open(LATER_SCREEN_IN_FRAME_LOOP, compilesAt("link"), async cdp => {
+    await settled(cdp);
+    const { data } = await laterScreen(cdp, "frame-loop-later-screen"), apart = await difference(cdp, data, laterWhole);
+    assert.ok(apart <= 1, `the later screen of a frame loop rests on another picture, ${apart} apart, see ${output}`);
+    console.log("ok   (web-held-links) a later screen in a frame loop: the same picture");
 });

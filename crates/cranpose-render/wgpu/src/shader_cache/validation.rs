@@ -113,12 +113,6 @@ fn webgl_builtin_runtime_templates(
     Some(entry)
 }
 
-// Whether the GLSL of `shader` was written ahead.
-#[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
-pub(super) fn has_templates(shader: &cranpose_ui_graphics::RuntimeShader) -> bool {
-    webgl_builtin_runtime_templates(shader.source_hash(), shader.source().len()).is_some()
-}
-
 // How much code the WebGL program of `shader` holds, where its GLSL was
 // written ahead.
 #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]

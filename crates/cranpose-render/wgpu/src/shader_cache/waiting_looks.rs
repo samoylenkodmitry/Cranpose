@@ -9,21 +9,27 @@ use cranpose_ui_graphics::RuntimeShader;
 use super::{
     ShaderPipelineCache, StandIn, holds,
     slot::{PipelineKey, PipelineSlot},
-    validation::{has_templates, program_code},
+    validation::program_code,
 };
 use crate::pipeline_compiler::CompileLane;
 
-// A frame waits as long as one build takes. So a shared program holds an eighth
-// more code at most than the largest program of the looks that wait.
-const SHARED_GROWTH: usize = 8;
+// A program with less code links in 60 ms at most on a Huawei Mate 20 X, so its
+// look waits for no other.
+const SMALL_PROGRAM: usize = 20 * 1024;
+// A frame that comes during a build waits for it. So a shared program holds a
+// twentieth more code at most than the largest program of the looks that wait,
+// which links in the same time.
+const SHARED_GROWTH: usize = 20;
 
-struct SharedProgram {
+// A program that draws `looks` looks.
+#[derive(Clone)]
+pub(super) struct LookProgram {
     shader: RuntimeShader,
     code: usize,
     looks: usize,
 }
 
-impl SharedProgram {
+impl LookProgram {
     fn of(look: &RuntimeShader) -> Option<Self> {
         Some(Self {
             shader: look.clone(),
@@ -52,13 +58,12 @@ impl SharedProgram {
     }
 }
 
-// The programs that draw the `looks`: each look, the largest first, joins the
-// first program of its text that has room for it.
-fn shared_programs(looks: &[RuntimeShader]) -> Vec<SharedProgram> {
-    let mut alone: Vec<_> = looks.iter().filter_map(SharedProgram::of).collect();
-    let largest = |looks: &[SharedProgram]| (0..looks.len()).max_by_key(|&at| looks[at].code);
+// The programs that draw all the looks of `alone`: each look, the largest first,
+// joins the first program of its text that has room for it.
+fn shared_programs(mut alone: Vec<LookProgram>) -> Vec<LookProgram> {
+    let largest = |looks: &[LookProgram]| (0..looks.len()).max_by_key(|&at| looks[at].code);
     let most = largest(&alone).map_or(0, |at| alone[at].code + alone[at].code / SHARED_GROWTH);
-    let mut shared: Vec<SharedProgram> = Vec::new();
+    let mut shared: Vec<LookProgram> = Vec::new();
     while let Some(at) = largest(&alone) {
         let look = alone.swap_remove(at);
         let joined = shared.iter_mut().find_map(|program| {
@@ -79,7 +84,7 @@ fn shared_programs(looks: &[RuntimeShader]) -> Vec<SharedProgram> {
 )]
 impl ShaderPipelineCache {
     // Whether `key` waits for a program with other looks, which `shader` does
-    // from now on when its own program would hold the page.
+    // from now on when its own program would hold the page for long.
     pub(super) fn waits_with_others(
         &mut self,
         shader: &RuntimeShader,
@@ -89,14 +94,16 @@ impl ShaderPipelineCache {
         if self.waits(key) {
             return true;
         }
-        let waits = lane == CompileLane::Demanded
-            && shader.specialization_exact()
-            && !self.comes_next(key)
-            && self.compiler.builds_hold_page(&self.factory.device)
-            && has_templates(shader);
-        if waits {
-            self.waiting.push(shader.clone());
+        if lane != CompileLane::Demanded
+            || !shader.specialization_exact()
+            || self.comes_next(key)
+            || !self.compiler.builds_hold_page(&self.factory.device)
+        {
+            return false;
         }
+        let own = LookProgram::of(shader).filter(|own| own.code >= SMALL_PROGRAM);
+        let waits = own.is_some();
+        self.waiting.extend(own);
         waits
     }
 
@@ -106,7 +113,9 @@ impl ShaderPipelineCache {
     }
 
     pub(super) fn waits(&self, key: PipelineKey) -> bool {
-        self.waiting.iter().any(|look| self.key(look) == key)
+        self.waiting
+            .iter()
+            .any(|look| self.key(&look.shader) == key)
     }
 
     // Asks for the programs of the looks that wait once every other program
@@ -116,8 +125,8 @@ impl ShaderPipelineCache {
             return;
         }
         let mut looks = std::mem::take(&mut self.waiting);
-        looks.retain(|look| !self.comes_next(self.key(look)));
-        for program in shared_programs(&looks) {
+        looks.retain(|look| !self.comes_next(self.key(&look.shader)));
+        for program in shared_programs(looks.clone()) {
             if program.looks > 1 {
                 let key = self.key(&program.shader);
                 self.request(&program.shader, key, CompileLane::Demanded);
@@ -127,14 +136,14 @@ impl ShaderPipelineCache {
                 });
             }
         }
-        for look in &looks {
-            let key = self.key(look);
-            let lane = if self.stand_in_for(key, look).is_some() {
+        for LookProgram { shader, .. } in &looks {
+            let key = self.key(shader);
+            let lane = if self.stand_in_for(key, shader).is_some() {
                 CompileLane::Covered
             } else {
                 CompileLane::Demanded
             };
-            self.request(look, key, lane);
+            self.request(shader, key, lane);
         }
     }
 }

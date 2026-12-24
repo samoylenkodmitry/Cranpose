@@ -25,6 +25,9 @@ static HEAP: cranpose::web::Heap = cranpose::web::Heap::new();
 const FONT: &[u8] = include_bytes!("../../../../cranpose-ui/assets/CranposeTestMono.ttf");
 const TILE: Size = Size::new(60.0, 40.0);
 
+const BARS_AT_STEP: i32 = 4;
+const LAST_LOADING_STEP: i32 = 8;
+
 #[composable]
 fn Tile(modifier: Modifier) {
     let modifier = Modifier::empty().padding(5.0).then(modifier);
@@ -192,40 +195,45 @@ fn Bars() {
 }
 
 #[composable]
-fn AllEffects(with_bars: bool) {
-    LiquidTheme(LiquidThemeSpec::default(), move || {
+fn AllEffects() {
+    LiquidTheme(LiquidThemeSpec::default(), || {
         Column(
             Modifier::empty().fill_max_width(),
             ColumnSpec::default(),
-            move || {
+            || {
                 Glazed();
                 Effects();
                 Layers();
                 BrushedText();
                 Switches();
-                if with_bars {
-                    Bars();
-                }
+                Bars();
             },
         );
     });
 }
 
-// The effects, with the bars some frames later, as a list shows its items once
-// they are loaded.
+// A screen that loads: the bars come some frames after the switches, and a row
+// under them is gone before its programs are built.
 #[composable]
-fn EffectsThenBars() {
-    let loaded = rememberMutableStateOf(|| false);
+fn LoadingScreen() {
+    let step = rememberMutableStateOf(|| 0);
     LaunchedEffect((), async move |scope| {
-        for _ in 0..3 {
+        for next in 1..=LAST_LOADING_STEP {
             scope.with_frame_nanos(|_| {}).await;
+            step.set(next);
         }
-        loaded.set(true);
     });
-    AllEffects(loaded.get());
+    Glazed();
+    Switches();
+    if step.get() >= BARS_AT_STEP {
+        Bars();
+    }
+    if step.get() < LAST_LOADING_STEP {
+        Effects();
+    }
 }
 
-// A glass alone. A click on it folds its edge and shows all the effects after it.
+// A glass alone. A click on it folds its edge and opens another screen under it.
 #[composable]
 fn GlassFirst() {
     let clicked = rememberMutableStateOf(|| false);
@@ -239,7 +247,7 @@ fn GlassFirst() {
             let place = place.clickable(move |_| clicked.set(true));
             GlassSurface(place, glass, || {});
             if clicked.get() {
-                EffectsThenBars();
+                LoadingScreen();
             }
         });
     });
@@ -257,14 +265,14 @@ fn FrameLoop() {
 
 #[wasm_bindgen]
 pub async fn run_app(canvas_id: &str) -> Result<(), JsValue> {
-    run(canvas_id, || AllEffects(true)).await
+    run(canvas_id, AllEffects).await
 }
 
 #[wasm_bindgen]
 pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, || {
         FrameLoop();
-        AllEffects(true);
+        AllEffects();
     })
     .await
 }
@@ -272,6 +280,15 @@ pub async fn run_app_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub async fn run_app_glass_first(canvas_id: &str) -> Result<(), JsValue> {
     run(canvas_id, GlassFirst).await
+}
+
+#[wasm_bindgen]
+pub async fn run_app_glass_first_in_frame_loop(canvas_id: &str) -> Result<(), JsValue> {
+    run(canvas_id, || {
+        FrameLoop();
+        GlassFirst();
+    })
+    .await
 }
 
 async fn run(canvas_id: &str, content: impl FnMut() + 'static) -> Result<(), JsValue> {

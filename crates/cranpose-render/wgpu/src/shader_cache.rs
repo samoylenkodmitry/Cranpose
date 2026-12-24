@@ -151,7 +151,7 @@ pub(crate) struct ShaderPipelineCache {
     last_looks: LastLooks,
     // The looks that no frame could draw yet and no build was asked for.
     #[cfg(all(target_arch = "wasm32", feature = "gl-templates"))]
-    waiting: Vec<RuntimeShader>,
+    waiting: Vec<waiting_looks::LookProgram>,
     /// The pipelines this build's launches drew, which the loaded driver
     /// cache holds: a draw builds one in its frame as a cache hit.
     #[cfg(not(target_arch = "wasm32"))]
