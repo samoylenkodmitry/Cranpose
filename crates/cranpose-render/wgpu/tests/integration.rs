@@ -80,6 +80,7 @@ mod kept_effect_output;
 mod kept_frames;
 mod layer_effect_cache;
 mod lazy_indirect_validation;
+mod lens_past_its_control;
 mod line_coverage;
 mod liquid_control_tone;
 mod liquid_modifier_order;
