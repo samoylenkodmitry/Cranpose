@@ -172,7 +172,7 @@ fn a_reader_runs_each_item_as_a_button() {
             node.widget_role == Some(SemanticsWidgetRole::Button)
                 && node.accessibility_label().as_deref() == Some(label)
         };
-        let run = read(&mut robot, is_item, |node| node.on_click.clone()).flatten();
+        let run = read(&mut robot, is_item, |node| node.details().on_click.clone()).flatten();
         let run = run.unwrap_or_else(|| panic!("a reader finds no button {label}"));
         if label == "Select all" {
             robot.shell_mut().debug_enter_app_context(|| run.invoke());
