@@ -29,7 +29,7 @@ mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
 
-pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots, SubcomposeSlot};
+pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots};
 pub(crate) use retained_measure_scope::RetainedMeasureScope;
 pub(crate) use retained_slot_children::RetainedSlotChildren;
 pub(crate) use subcompose_child::SubcomposeChild;
@@ -273,7 +273,7 @@ impl<'a> SubcomposeMeasureScopeImpl<'a> {
             } else {
                 let id = self
                     .composer
-                    .create_virtual_node(Box::new(LayoutNode::new_virtual()));
+                    .create_virtual_node_typed(LayoutNode::new_virtual);
                 self.parent_handle.inner.borrow_mut().children.push(id);
                 (id, false)
             };

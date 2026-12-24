@@ -38,7 +38,7 @@ use smallvec::SmallVec;
 use super::{
     CacheQuery, LayoutBuilderState, MeasuredNode,
     for_parent::{ForParent, FromChildren, KeptFor},
-    live_layout_node::{LiveLayoutNode, live_layout_node},
+    live_layout_node::{LiveLayoutNode, live_layout_node, live_layout_node_cold},
 };
 use crate::widgets::nodes::{LayoutDirt, LayoutNode, NodeCache, WatchedHold};
 
@@ -392,7 +392,7 @@ impl LayoutBuilderState {
             return;
         };
         for &(id, _) in cleared {
-            if let Some(node) = live_layout_node(&applier, id) {
+            if let Some(node) = live_layout_node_cold(&applier, id) {
                 node.cache().clear_layout_dirt();
             }
         }
@@ -405,7 +405,7 @@ impl LayoutBuilderState {
             return;
         };
         for &(id, dirt) in cleared.iter().rev() {
-            if let Some(node) = live_layout_node(&applier, id) {
+            if let Some(node) = live_layout_node_cold(&applier, id) {
                 node.cache().restore_dirt(dirt);
             }
         }

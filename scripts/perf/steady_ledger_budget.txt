@@ -235,6 +235,9 @@
 # The equal-closures and changed-closures rows come from one hosted A/B (run
 # 51492711139) at the commit that adds them on 6b884185e; the spreads are
 # those of single-insert-kept-tail, a row of the same binary.
+# The node-sources-after-spill and subcompose-wide-children rows come from one
+# hosted A/B (run 51495362409) on 4ad903285; their instruction spreads follow
+# node-sources and subcompose-kept-children.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -473,6 +476,18 @@ node-sources     live                       0.00       0.00
 node-sources     copied                      144          0
 node-sources     realloc_bytes                 0          0
 node-sources     instructions         1170050.77       3.78
+node-sources-after-spill malloc               0.00       0.00
+node-sources-after-spill realloc              0.00       0.00
+node-sources-after-spill live                 0.00       0.00
+node-sources-after-spill copied                144          0
+node-sources-after-spill realloc_bytes           0          0
+node-sources-after-spill instructions    916000.00       3.78
+block-churn-2k   malloc                       6.00       0.00
+block-churn-2k   realloc                      2.00       0.00
+block-churn-2k   live                         0.00       0.00
+block-churn-2k   copied                      59216          0
+block-churn-2k   realloc_bytes                4800          0
+block-churn-2k   instructions          1059000.00      50.00
 node-sources-wide malloc                     0.00       0.00
 node-sources-wide realloc                    0.00       0.00
 node-sources-wide live                       0.00       0.00
@@ -539,6 +554,12 @@ subcompose-kept-children live                 0.00       0.00
 subcompose-kept-children copied                     361152          0
 subcompose-kept-children realloc_bytes         480          0
 subcompose-kept-children instructions           4947676.57      57.78
+subcompose-wide-children malloc              10.00       0.00
+subcompose-wide-children realloc              0.00       0.00
+subcompose-wide-children live                 0.00       0.00
+subcompose-wide-children copied              11208          0
+subcompose-wide-children realloc_bytes           0          0
+subcompose-wide-children instructions    336300.00      57.78
 subcompose-measure-toggle malloc           320.00       0.00
 subcompose-measure-toggle realloc            0.00       0.00
 subcompose-measure-toggle live               0.00       0.00

@@ -11,7 +11,7 @@ use super::{
     CacheQuery, LayoutBuilderState, MeasuredNode,
     for_parent::{ForParent, FromChildren, KeptFor},
     layout_runtime_state::NextLayoutChild,
-    live_layout_node::{LiveLayoutNode, live_layout_node},
+    live_layout_node::{LiveLayoutNode, live_layout_node, live_subcompose_layout_node},
 };
 use crate::{
     subcompose_layout::SubcomposeLayoutNode,
@@ -239,10 +239,15 @@ impl LayoutBuilderState {
         else {
             return NextSubcomposeChild::End;
         };
+        let mut layout_nodes = applier.typed_nodes::<LayoutNode>();
         while *index < children.len() {
             let child_id = children[*index];
             *index += 1;
-            let Some(node) = live_layout_node(&applier, child_id) else {
+            let Some(node) = layout_nodes
+                .get(child_id)
+                .map(LiveLayoutNode::Layout)
+                .or_else(|| live_subcompose_layout_node(&applier, child_id))
+            else {
                 return NextSubcomposeChild::Refuse;
             };
             // The node's measurement holds for its own constraints alone.
@@ -263,7 +268,6 @@ impl LayoutBuilderState {
         NextSubcomposeChild::End
     }
 
-    #[inline(never)]
     fn remeasure_kept_child(
         self: &Rc<Self>,
         child_id: NodeId,

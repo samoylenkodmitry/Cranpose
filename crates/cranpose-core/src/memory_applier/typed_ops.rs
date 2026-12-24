@@ -1,3 +1,8 @@
+use std::any::{Any, TypeId};
+
+use super::{DenseSlot, LentNode, MemoryApplier, PooledShell, SlabTier, TypedRestore};
+use crate::{Applier, Node, NodeId, RecyclableShell, RecycleOrigin};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NodeVirtuality {
     Concrete,
@@ -15,14 +20,7 @@ impl NodeVirtuality {
     }
 }
 
-use std::{
-    any::{Any, TypeId},
-    cmp::Reverse,
-};
-
-use super::{DenseSlot, LentNode, MemoryApplier, PooledShell, TypedRestore};
-use crate::{Applier, Node, NodeId, RecyclableShell, RecycleOrigin};
-
+#[derive(Clone, Copy)]
 pub(crate) struct EmittedNode {
     pub(crate) id: NodeId,
     pub(crate) generation: u32,
@@ -38,32 +36,65 @@ impl MemoryApplier {
     fn alloc_fresh_typed<N: Node + 'static>(
         &mut self,
         init: impl FnOnce() -> N,
-        prepare: impl FnOnce(&mut N),
+        prepare: impl FnOnce(&mut N, NodeId),
         mount_parent: Option<NodeId>,
+        tier: SlabTier,
     ) -> EmittedNode {
         let stable_id = self.state.next_stable_id;
         self.state.next_stable_id = self.state.next_stable_id.next();
         if stable_id >= Self::HIGH_ID_THRESHOLD {
             let mut node = Box::write(Box::new_uninit(), init());
-            prepare(&mut node);
-            self.insert_high_id_node(stable_id, node, RecycleOrigin::Cold);
-            return EmittedNode {
-                id: stable_id,
-                generation: self.node_generation(stable_id),
-                mounted_under: None,
-            };
+            prepare(&mut node, stable_id);
+            return self.finish_fresh_high_id(stable_id, node);
         }
         let mount = mount_parent.filter(|&parent| parent != stable_id);
-        let (slab_id, slab) = self.state.slabs.slab_mut_or_create::<N>();
         let mut virtuality = NodeVirtuality::Concrete;
+        let Some((slab_id, slab)) = self.state.slabs.slab_mut_or_create::<N>(tier) else {
+            let mut node = Box::write(Box::new_uninit(), init());
+            prepare(&mut node, stable_id);
+            return self.finish_fresh_boxed(stable_id, node, mount);
+        };
         let index = slab.alloc_with(init, |node| {
-            prepare(node);
+            prepare(node, stable_id);
             virtuality = NodeVirtuality::of(node);
             if let Some(parent) = mount {
                 node.mount_under(parent, stable_id);
             }
         });
-        self.attach_fresh_dense_slot(stable_id, DenseSlot::slab(slab_id, index), virtuality);
+        let slot = DenseSlot::slab(slab_id, index);
+        self.attach_fresh_dense_slot(stable_id, slot, virtuality);
+        EmittedNode {
+            id: stable_id,
+            generation: 0,
+            mounted_under: mount,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_fresh_high_id(&mut self, stable_id: NodeId, node: Box<dyn Node>) -> EmittedNode {
+        self.insert_high_id_node(stable_id, node, RecycleOrigin::Cold);
+        EmittedNode {
+            id: stable_id,
+            generation: self.node_generation(stable_id),
+            mounted_under: None,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_fresh_boxed(
+        &mut self,
+        stable_id: NodeId,
+        mut node: Box<dyn Node>,
+        mount: Option<NodeId>,
+    ) -> EmittedNode {
+        let virtuality = NodeVirtuality::of(&*node);
+        if let Some(parent) = mount {
+            node.mount_under(parent, stable_id);
+        }
+        let slot = self.state.slabs.insert_boxed(node);
+        self.attach_fresh_dense_slot(stable_id, slot, virtuality);
         EmittedNode {
             id: stable_id,
             generation: 0,
@@ -79,7 +110,35 @@ impl MemoryApplier {
         init: impl FnOnce() -> N,
         mount_parent: Option<NodeId>,
     ) -> EmittedNode {
-        self.alloc_fresh_typed(init, |_| {}, mount_parent)
+        self.alloc_fresh_typed(init, |_, _| {}, mount_parent, SlabTier::Secondary)
+    }
+
+    // Creates a fresh virtual node directly inside `TypedSlab<N>` and assigns
+    // its `NodeId` in place with no per-node `Box` allocation.
+    #[inline]
+    pub(crate) fn create_virtual_typed<N: Node + 'static>(
+        &mut self,
+        init: impl FnOnce() -> N,
+    ) -> NodeId {
+        let mut init = Some(init);
+        self.create_virtual_typed_dyn::<N>(&mut || init.take().expect("virtual init runs once")())
+    }
+
+    #[inline(never)]
+    fn create_virtual_typed_dyn<N: Node + 'static>(
+        &mut self,
+        init: &mut dyn FnMut() -> N,
+    ) -> NodeId {
+        self.alloc_fresh_typed(
+            init,
+            |node, id| {
+                debug_assert!(node.is_virtual(), "a virtual node reports `is_virtual`");
+                node.set_node_id(id);
+            },
+            None,
+            SlabTier::Primary,
+        )
+        .id
     }
 
     // Emits a recyclable node of concrete type `N`, reusing a pooled shell in
@@ -110,8 +169,9 @@ impl MemoryApplier {
         let reset = reset.expect("fresh recyclable reset runs once");
         self.alloc_fresh_typed(
             init,
-            |node| reset(node, RecyclableShell::Fresh),
+            |node, _| reset(node, RecyclableShell::Fresh),
             mount_parent,
+            SlabTier::Primary,
         )
     }
 
@@ -137,25 +197,18 @@ impl MemoryApplier {
                         RecyclableShell::Pooled,
                     );
                     let virtuality = NodeVirtuality::of(typed);
-                    let (id, generation) = self.insert_recycled_dense_slot(
+                    return Some(self.finish_pooled_slab(
                         stable_id,
                         DenseSlot::slab(slab, index),
                         virtuality,
                         origin,
-                    );
-                    return Some(EmittedNode {
-                        id,
-                        generation,
-                        mounted_under: None,
-                    });
+                    ));
                 }
-                log::warn!(
-                    target: "cranpose::compose::emit",
-                    "discarding recycled node shell with mismatched type for {}",
+                self.discard_mismatched_pooled_shell(
+                    key,
+                    Some(DenseSlot::slab(slab, index)),
                     std::any::type_name::<N>(),
                 );
-                self.state.slabs.free_slot(DenseSlot::slab(slab, index));
-                self.state.recycle_pools.pool_mut(key).note_fresh_creation();
                 None
             }
             PooledShell::Boxed(mut boxed) => {
@@ -164,29 +217,70 @@ impl MemoryApplier {
                         typed,
                         RecyclableShell::Pooled,
                     );
-                    let insertion = self.insert_recycled_node_or_create(stable_id, boxed);
-                    if let Some(error) = insertion.fallback_error.as_ref() {
-                        log::warn!(
-                            target: "cranpose::compose::emit",
-                            "discarding stale recycled stable id #{stable_id}: {error}",
-                        );
-                    }
-                    self.set_recycled_node_origin(insertion.id, origin);
-                    return Some(EmittedNode {
-                        id: insertion.id,
-                        generation: self.node_generation(insertion.id),
-                        mounted_under: None,
-                    });
+                    return Some(self.finish_pooled_boxed(stable_id, boxed, origin));
                 }
-                log::warn!(
-                    target: "cranpose::compose::emit",
-                    "discarding recycled node shell with mismatched type for {}",
-                    std::any::type_name::<N>(),
-                );
-                self.state.recycle_pools.pool_mut(key).note_fresh_creation();
+                self.discard_mismatched_pooled_shell(key, None, std::any::type_name::<N>());
                 None
             }
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_pooled_slab(
+        &mut self,
+        stable_id: NodeId,
+        slot: DenseSlot,
+        virtuality: NodeVirtuality,
+        origin: RecycleOrigin,
+    ) -> EmittedNode {
+        let (id, generation) = self.insert_recycled_dense_slot(stable_id, slot, virtuality, origin);
+        EmittedNode {
+            id,
+            generation,
+            mounted_under: None,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_pooled_boxed(
+        &mut self,
+        stable_id: NodeId,
+        boxed: Box<dyn Node>,
+        origin: RecycleOrigin,
+    ) -> EmittedNode {
+        let insertion = self.insert_recycled_node_or_create(stable_id, boxed);
+        if let Some(error) = insertion.fallback_error.as_ref() {
+            log::warn!(
+                target: "cranpose::compose::emit",
+                "discarding stale recycled stable id #{stable_id}: {error}",
+            );
+        }
+        self.set_recycled_node_origin(insertion.id, origin);
+        EmittedNode {
+            id: insertion.id,
+            generation: self.node_generation(insertion.id),
+            mounted_under: None,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn discard_mismatched_pooled_shell(
+        &mut self,
+        key: TypeId,
+        slab_slot: Option<DenseSlot>,
+        type_name: &'static str,
+    ) {
+        log::warn!(
+            target: "cranpose::compose::emit",
+            "discarding recycled node shell with mismatched type for {type_name}",
+        );
+        if let Some(slot) = slab_slot {
+            self.state.slabs.free_slot(slot);
+        }
+        self.state.recycle_pools.pool_mut(key).note_fresh_creation();
     }
 
     pub(super) fn attach_fresh_dense_slot(
@@ -195,25 +289,8 @@ impl MemoryApplier {
         slot: DenseSlot,
         virtuality: NodeVirtuality,
     ) {
-        let physical_id = if let Some(Reverse(id)) = self.state.free_ids.pop() {
-            debug_assert!(
-                self.state.slots[id].is_empty(),
-                "freelist entry {id} is not empty"
-            );
-            self.state.slots[id] = slot;
-            self.state.physical_stable_ids[id] = Self::pack_stable_id(stable_id);
-            id
-        } else {
-            self.ensure_dense_node_storage_capacity();
-            let id = self.state.slots.len();
-            self.state.slots.push(slot);
-            self.state
-                .physical_stable_ids
-                .push(Self::pack_stable_id(stable_id));
-            id
-        };
         self.state.live_count += 1;
-        self.state.stable_index.insert_fresh(stable_id, physical_id);
+        self.state.stable_index.insert_fresh(stable_id, slot);
         if virtuality == NodeVirtuality::Virtual {
             self.state.stable_index.mark_virtual(stable_id);
         }
@@ -247,23 +324,9 @@ impl MemoryApplier {
             return (fresh_id, 0);
         }
 
-        let slot = slot.with_origin(origin);
-        let physical_id = if let Some(Reverse(free_physical_id)) = self.state.free_ids.pop() {
-            self.state.slots[free_physical_id] = slot;
-            self.state.physical_stable_ids[free_physical_id] = Self::pack_stable_id(preferred_id);
-            free_physical_id
-        } else {
-            self.ensure_dense_node_storage_capacity();
-            let physical_id = self.state.slots.len();
-            self.state.slots.push(slot);
-            self.state
-                .physical_stable_ids
-                .push(Self::pack_stable_id(preferred_id));
-            physical_id
-        };
         self.state.live_count += 1;
         self.state.next_stable_id = self.state.next_stable_id.max(preferred_id.next());
-        let generation = self.state.stable_index.set_slot(preferred_id, physical_id);
+        let generation = self.state.stable_index.set_slot(preferred_id, slot, origin);
         if virtuality == NodeVirtuality::Virtual {
             self.state.stable_index.mark_virtual(preferred_id);
         }
@@ -272,26 +335,57 @@ impl MemoryApplier {
 
     /// Borrows the live node `id` directly as `N`, skipping trait-object downcasting when `N` is
     /// stored in a typed slab.
-    #[inline]
+    #[inline(never)]
     pub fn typed_ref<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
-        self.typed_ref_with_generation::<N>(id)
+        if let Some(slot) = self.state.stable_index.low_slot(id)
+            && let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte())
+        {
+            return slab
+                .downcast_ref::<super::node_slab::TypedSlab<N>>()?
+                .slot_ref(slot.index());
+        }
+        self.typed_ref_slow::<N>(id)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn typed_ref_slow<N: Node + 'static>(&self, id: NodeId) -> Option<&N> {
+        if let Some(slot) = self.state.stable_index.slot(id) {
+            return self.state.slabs.typed_ref::<N>(slot);
+        }
+        self.high_id_typed_ref_with_generation::<N>(id)
             .map(|(node, _)| node)
     }
 
     /// Borrows the live node `id` directly as `N` together with its stable-id generation,
     /// skipping trait-object downcasting when `N` is stored in a typed slab.
-    #[inline]
+    #[inline(never)]
     pub fn typed_ref_with_generation<N: Node + 'static>(&self, id: NodeId) -> Option<(&N, u32)> {
-        match self.resolve_node_index_with_generation(id) {
-            Some((physical_id, generation)) => {
-                let slot = *self.state.slots.get(physical_id)?;
-                self.state
-                    .slabs
-                    .typed_ref::<N>(slot)
-                    .map(|node| (node, generation))
-            }
-            None => self.high_id_typed_ref_with_generation(id),
+        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id)
+            && let Some(slab) = self.state.slabs.erased_any_ref(slot.slab_byte())
+        {
+            return slab
+                .downcast_ref::<super::node_slab::TypedSlab<N>>()?
+                .slot_ref(slot.index())
+                .map(|node| (node, generation));
         }
+        self.typed_ref_with_generation_slow::<N>(id)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn typed_ref_with_generation_slow<N: Node + 'static>(
+        &self,
+        id: NodeId,
+    ) -> Option<(&N, u32)> {
+        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
+            return self
+                .state
+                .slabs
+                .typed_ref::<N>(slot)
+                .map(|node| (node, generation));
+        }
+        self.high_id_typed_ref_with_generation(id)
     }
 
     /// Reads live nodes of type `N` with the type check of their slab kept, for a run of reads
@@ -303,22 +397,72 @@ impl MemoryApplier {
 
     /// Mutably borrows the live node `id` directly as `N`, skipping trait-object downcasting when
     /// `N` is stored in a typed slab.
-    #[inline]
+    #[inline(never)]
     pub fn typed_mut<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
-        match self.resolve_node_index(id) {
-            Some(physical_id) => {
-                let slot = *self.state.slots.get(physical_id)?;
-                self.state.slabs.typed_mut::<N>(slot)
-            }
-            None => self.high_id_typed_mut(id),
+        if let Some(slot) = self.state.stable_index.low_slot(id)
+            && self.state.slabs.has_slab(slot.slab_byte())
+        {
+            return self
+                .state
+                .slabs
+                .slab_mut::<N>(slot.slab_byte())?
+                .slot_mut(slot.index());
         }
+        self.typed_mut_slow::<N>(id)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn typed_mut_slow<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
+        if let Some(slot) = self.state.stable_index.slot(id) {
+            return self.state.slabs.typed_mut::<N>(slot);
+        }
+        self.high_id_typed_mut(id)
+    }
+
+    /// Mutably borrows the live node `id` directly as `N` together with its stable-id generation.
+    #[inline(never)]
+    pub fn typed_mut_with_generation<N: Node + 'static>(
+        &mut self,
+        id: NodeId,
+    ) -> Option<(&mut N, u32)> {
+        if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id)
+            && self.state.slabs.has_slab(slot.slab_byte())
+        {
+            return self
+                .state
+                .slabs
+                .slab_mut::<N>(slot.slab_byte())?
+                .slot_mut(slot.index())
+                .map(|node| (node, generation));
+        }
+        self.typed_mut_with_generation_slow::<N>(id)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn typed_mut_with_generation_slow<N: Node + 'static>(
+        &mut self,
+        id: NodeId,
+    ) -> Option<(&mut N, u32)> {
+        if let Some((slot, generation)) = self.state.stable_index.slot_and_generation(id) {
+            return self
+                .state
+                .slabs
+                .typed_mut::<N>(slot)
+                .map(|node| (node, generation));
+        }
+        let slot = self.state.high_ids.get_mut(&id)?;
+        let generation = slot.generation;
+        let node: &mut dyn Any = slot.node.as_deref_mut()?;
+        node.downcast_mut::<N>().map(|typed| (typed, generation))
     }
 
     // `typed_ref_with_generation` of an id with no dense slot, out of line: ids
     // past `HIGH_ID_THRESHOLD` are rare.
     #[cold]
     #[inline(never)]
-    fn high_id_typed_ref_with_generation<N: Node + 'static>(
+    pub(super) fn high_id_typed_ref_with_generation<N: Node + 'static>(
         &self,
         id: NodeId,
     ) -> Option<(&N, u32)> {
@@ -341,15 +485,13 @@ impl MemoryApplier {
         id: NodeId,
         read: impl FnOnce(&mut N, &mut Self) -> R,
     ) -> Option<R> {
-        if let Some(physical) = self.resolve_node_index(id) {
-            let slot = *self.state.slots.get(physical)?;
-            if let Some(slab_id) = slot.slab_id()
-                && self.state.slabs.slab_ref::<N>(slab_id).is_some()
-            {
-                let mut restore = TypedRestore::<N>::take(self, physical, slot, slab_id)?;
-                let (node, applier) = restore.parts();
-                return Some(read(node, applier));
-            }
+        if let Some(slot) = self.state.stable_index.slot(id)
+            && let Some(slab_id) = slot.slab_id()
+            && self.state.slabs.slab_ref::<N>(slab_id).is_some()
+        {
+            let mut restore = TypedRestore::<N>::take(self, id, slot, slab_id)?;
+            let (node, applier) = restore.parts();
+            return Some(read(node, applier));
         }
         let mut lent = LentNode::take(self, id)?;
         let (node, applier) = lent.parts();
