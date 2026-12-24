@@ -175,11 +175,26 @@ impl TrackerIndexAllocator {
 
         let index = self.next_index;
         self.next_index.0 += 1;
+        // Once a resource type starts recycling indices, keep the free list's
+        // capacity at or above `next_index` so steady-state submission
+        // retirement never reallocates `unused` when several frames complete
+        // together.
+        if self.unused.capacity() > 0 && self.unused.capacity() < self.next_index.0 as usize {
+            let cap = (self.next_index.0 as usize).next_power_of_two().max(64);
+            self.unused.reserve_exact(cap);
+        }
 
         index
     }
 
     pub fn free(&mut self, index: TrackerIndex) {
+        if self.unused.len() == self.unused.capacity() {
+            let cap = (self.next_index.0 as usize)
+                .max(self.unused.len() + 1)
+                .next_power_of_two()
+                .max(64);
+            self.unused.reserve_exact(cap - self.unused.len());
+        }
         self.unused.push(index);
     }
 

@@ -74,7 +74,10 @@ unretained `Metal` command buffers
 (retaining HAL-created blit views and residency sets on `CommandBuffer`), lets
 render pipelines drop their shader modules on every `wgpu-core` backend (`Vulkan` / `Metal` / `Dx12` / `Gl` / `Noop`), hands presented images back as they presented (and
 forgets them on occlusion or request), encodes a buffer copy without a heap
-list, validates each submitted command buffer where it lies, exposes the GL
+list, validates each submitted command buffer where it lies, sizes an encoder's
+buffer or texture tracker to the device's high-water index on its first transfer
+or buffer clear, keeps a recycling `TrackerIndexAllocator` free list sized to
+its high-water index (minimum 64 once a resource type recycles), exposes the GL
 viewport limit and non-blocking GL link polling, hands each pipeline stage
 the shader module's IR without a copy and keeps ray tracing behind the
 `ray-tracing` feature.

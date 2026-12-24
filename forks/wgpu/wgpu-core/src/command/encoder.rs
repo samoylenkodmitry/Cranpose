@@ -57,3 +57,21 @@ pub(crate) struct EncodingState<'snatch_guard, 'cmd_enc, E: ?Sized = dyn hal::Dy
     pub(crate) query_set_writes: &'cmd_enc mut QuerySetWrites,
     pub(crate) deferred_query_set_resolves: &'cmd_enc mut Vec<DeferredQuerySetResolve>,
 }
+
+impl<E: ?Sized> EncodingState<'_, '_, E> {
+    pub(crate) fn ensure_buffer_tracker_sized(&mut self) {
+        if self.tracker.buffers.size() == 0 {
+            self.tracker
+                .buffers
+                .set_size(self.device.tracker_indices.buffers.size());
+        }
+    }
+
+    pub(crate) fn ensure_texture_tracker_sized(&mut self) {
+        if self.tracker.textures.size() == 0 {
+            self.tracker
+                .textures
+                .set_size(self.device.tracker_indices.textures.size());
+        }
+    }
+}

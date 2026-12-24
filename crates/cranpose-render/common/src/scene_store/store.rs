@@ -97,6 +97,10 @@ impl Default for SceneStore {
 impl SceneStore {
     /// An empty store.
     pub fn new() -> Self {
+        Self::new_following(RecordEvents::NONE)
+    }
+    #[inline]
+    pub(crate) fn new_following(events: RecordEvents) -> Self {
         Self {
             id: next_store_id(),
             tree: Vec::new(),
@@ -110,7 +114,7 @@ impl SceneStore {
             items: SpanPool::default(),
             owned_leaves: OwnedLeaves::default(),
             #[cfg(feature = "window-damage")]
-            marks: own_marks::Marks::default(),
+            marks: own_marks::Marks::tracking(Journal::events_want_redrawn_reach(events)),
             props: Slab::default(),
             graphics_layers: Slab::default(),
             space_layers: 0,
@@ -126,7 +130,7 @@ impl SceneStore {
             lists: ItemLists::default(),
             root: None,
             update: SceneUpdate::default(),
-            journal: Journal::default(),
+            journal: Journal::following(events),
             order: ChildOrder::default(),
             recordings: Recordings::default(),
             window_followers: Default::default(),
