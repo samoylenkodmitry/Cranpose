@@ -827,18 +827,19 @@ impl cranpose_ui::clipboard_session::PlatformClipboard for AndroidClipboard {
 
     fn read_text(&self) -> Option<String> {
         with_android_activity_env(&self.app, |env, activity| {
-            let value = env
-                .call_method(
+            let value = super::accessibility::while_app_waits(|| {
+                env.call_method(
                     &activity,
                     jni_str!("cranposeClipboardGet"),
                     jni_sig!("()Ljava/lang/String;"),
                     &[],
                 )
-                .and_then(jni::JValueOwned::l)
-                .map_err(|error| {
-                    clear_pending_android_jni_exception(env);
-                    error.to_string()
-                })?;
+            })
+            .and_then(jni::JValueOwned::l)
+            .map_err(|error| {
+                clear_pending_android_jni_exception(env);
+                error.to_string()
+            })?;
             let value = env
                 .cast_local::<JString>(value)
                 .map_err(|error| error.to_string())?;

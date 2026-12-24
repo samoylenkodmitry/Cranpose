@@ -74,6 +74,8 @@ fn Sized(shown: Screen) {
     );
 }
 
+type Change = fn(Screen);
+
 fn settled_page() -> (AppShell<CheckingRenderer>, Screen) {
     let screen = Rc::new(Cell::new(None));
     let content = Rc::clone(&screen);
@@ -107,7 +109,7 @@ fn a_frame_that_only_draws_leaves_the_revision_of_a_shell_without_a_tree_still()
 #[test]
 fn each_change_that_a_reader_could_find_moves_the_revision_of_a_shell_without_a_tree() {
     let (mut shell, screen) = settled_page();
-    let changes: [(&str, fn(Screen)); 3] = [
+    let changes: [(&str, Change); 3] = [
         ("another label", |screen| screen.label.set(1)),
         ("another width", |screen| screen.width.set(20.0)),
         ("a layer that moved", |screen| screen.shift.set(6.0)),

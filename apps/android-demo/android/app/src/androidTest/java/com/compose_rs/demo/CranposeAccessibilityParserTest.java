@@ -96,10 +96,14 @@ public final class CranposeAccessibilityParserTest {
 
     private static AccessibilityNodeProvider emptyProvider() throws Exception {
         Class<?> type = Class.forName(CranposeActivity.class.getName() + "$CranposeAccessibilityProvider");
-        Constructor<?> constructor = type.getDeclaredConstructor(View.class);
+        Class<?> updates = Class.forName("dev.cranpose.android.CranposeAccessibilityUpdates");
+        Constructor<?> queue = updates.getDeclaredConstructor();
+        queue.setAccessible(true);
+        Constructor<?> constructor = type.getDeclaredConstructor(View.class, updates);
         constructor.setAccessible(true);
         return (AccessibilityNodeProvider) constructor.newInstance(new View(
-                InstrumentationRegistry.getInstrumentation().getTargetContext()));
+                InstrumentationRegistry.getInstrumentation().getTargetContext()),
+                queue.newInstance());
     }
 
     /** The controls the provider holds, in tree order. */
@@ -242,9 +246,10 @@ public final class CranposeAccessibilityParserTest {
         message.putInt(moves.length);
         for (int number : moves) message.putInt(number);
         if (records != null) message.put(records);
-        Method method = provider.getClass().getDeclaredMethod("update", byte[].class, int.class);
+        Method method = provider.getClass().getDeclaredMethod(
+                "update", byte[].class, int.class, boolean.class);
         method.setAccessible(true);
-        return (Boolean) method.invoke(provider, message.array(), message.position());
+        return (Boolean) method.invoke(provider, message.array(), message.position(), true);
     }
 
     private static Rect bounds(AccessibilityNodeProvider provider, int id) {

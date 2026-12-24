@@ -14,15 +14,14 @@ use jni::{
 };
 
 use super::{
-    accessibility_wire::{AccessibilityUpdate, AccessibilityWire},
+    accessibility_wire::AccessibilityUpdate,
     jni::{clear_pending_android_jni_exception, with_android_activity_env},
     pending::Pending,
     reader_requests::ReaderRequests,
+    reader_tree::{HostNews, Reach, Reader, ReaderTree},
+    tree_request::TreeRequest,
 };
-use crate::{
-    accessibility::{self, AccessibilitySnapshot},
-    accessibility_publish_policy::AccessibilityPublishPolicy,
-};
+use crate::accessibility;
 
 static READER_REQUESTS: Pending<ReaderRequests> = Pending::new(ReaderRequests::new());
 static LOOP_WAKER: Mutex<Option<android_activity::AndroidAppWaker>> = Mutex::new(None);
@@ -31,6 +30,8 @@ static HOST_TREE_LOST: AtomicBool = AtomicBool::new(false);
 static PLATFORM_SCREEN_READER_ON: AtomicBool = AtomicBool::new(false);
 /// Set when the host reports that a reader read the published tree.
 static PLATFORM_TREE_READ: AtomicBool = AtomicBool::new(false);
+/// The wait of a reader's first read for the tree that the app builds.
+static TREE_REQUEST: TreeRequest = TreeRequest::new();
 static OPTION_BITS: AtomicU8 = AtomicU8::new(0);
 const REDUCE_MOTION_BIT: u8 = 1;
 const INCREASE_CONTRAST_BIT: u8 = 2;
@@ -69,8 +70,26 @@ fn screen_reader_running() -> bool {
         .unwrap_or_else(|| PLATFORM_SCREEN_READER_ON.load(Ordering::Relaxed))
 }
 
-pub(crate) fn set_waker(waker: android_activity::AndroidAppWaker) {
-    *LOOP_WAKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(waker);
+/// The app's loop, which answers readers while it runs.
+pub(crate) struct ReaderBridge;
+
+impl ReaderBridge {
+    pub(crate) fn open(waker: android_activity::AndroidAppWaker) -> Self {
+        *LOOP_WAKER.lock().unwrap_or_else(PoisonError::into_inner) = Some(waker);
+        TREE_REQUEST.set_answers(true);
+        Self
+    }
+}
+
+impl Drop for ReaderBridge {
+    fn drop(&mut self) {
+        TREE_REQUEST.set_answers(false);
+    }
+}
+
+/// Runs `call`, in which the app's thread waits for the host's UI thread.
+pub(crate) fn while_app_waits<R>(call: impl FnOnce() -> R) -> R {
+    TREE_REQUEST.while_app_waits(call)
 }
 
 fn wake_loop() {
@@ -125,74 +144,88 @@ fn speak(
     })
 }
 
+fn reader() -> Reader {
+    if !accessibility_bridge_enabled() {
+        Reader::None
+    } else if screen_reader_running() {
+        Reader::TouchExplorer
+    } else {
+        Reader::Service
+    }
+}
+
+/// Answers a reader that waits on the UI thread, before the next frame and
+/// also while the app has no surface to draw to.
+pub(crate) fn answer_waiting_reader(
+    app: &android_activity::AndroidApp,
+    shell: Option<&mut AppShell<WgpuRenderer>>,
+    density: f32,
+    tree: &mut ReaderTree,
+) {
+    if !TREE_REQUEST.is_pending() {
+        return;
+    }
+    match shell {
+        Some(shell) => sync(app, shell, density, tree),
+        None => TREE_REQUEST.answer(),
+    }
+}
+
+/// Hands the host what its readers have to learn.
 pub(crate) fn sync(
     app: &android_activity::AndroidApp,
     shell: &mut AppShell<WgpuRenderer>,
     density: f32,
-    previous: &mut AccessibilitySnapshot,
-    wire: &mut AccessibilityWire,
-    watch: &mut accessibility::TreeWatch,
-    policy: &mut AccessibilityPublishPolicy,
+    tree: &mut ReaderTree,
+) {
+    let news = HostNews {
+        read: PLATFORM_TREE_READ.swap(false, Ordering::Relaxed),
+        asked: TREE_REQUEST.is_pending(),
+        lost: HOST_TREE_LOST.swap(false, Ordering::Relaxed),
+    };
+    if let Err(error) = sync_news(app, shell, density, tree, news) {
+        log::warn!("{error}");
+    }
+    if news.asked {
+        TREE_REQUEST.answer();
+    }
+}
+
+fn sync_news(
+    app: &android_activity::AndroidApp,
+    shell: &mut AppShell<WgpuRenderer>,
+    density: f32,
+    tree: &mut ReaderTree,
+    news: HostNews,
 ) -> Result<(), String> {
-    let host_lost_tree = HOST_TREE_LOST.swap(false, Ordering::Relaxed);
-    if host_lost_tree {
-        wire.forget();
-    }
-    let enabled = accessibility_bridge_enabled();
-    if policy.update_enabled(enabled) || host_lost_tree {
-        watch.forget();
-    }
-    let reader_on = cranpose_services::AccessibilityState {
+    let state = cranpose_services::AccessibilityState {
         screen_reader_on: screen_reader_running(),
     };
-    let now = std::time::Instant::now();
-    if PLATFORM_TREE_READ.swap(false, Ordering::Relaxed) {
-        policy.note_read(now);
-    }
-    if cranpose_services::set_platform_accessibility_state(reader_on) {
+    if cranpose_services::set_platform_accessibility_state(state) {
         shell.request_root_render();
     }
     accessibility::apply_accessibility_options(shell, system_options());
-    let mut announcements = accessibility::drain_app_announcements();
-    let elements = if enabled {
-        watch.elements_due(shell, policy, now, host_lost_tree, previous)
-    } else {
-        None
-    };
-    let elements = elements.and_then(|elements| previous.changed(elements, host_lost_tree));
-    if let Some(elements) = &elements {
-        announcements.extend(accessibility::live_region_announcements(
-            &previous.elements,
-            elements,
-        ));
-        announcements.extend(accessibility::pane_title_announcements(
-            &previous.elements,
-            elements,
-        ));
-    }
-    speak(app, announcements)?;
-    let Some(elements) = elements else {
-        return Ok(());
-    };
-    let update = wire
-        .publish(previous, elements, density)
+    let due = tree
+        .due(shell, density, std::time::Instant::now(), reader(), news)
         .map_err(|error| error.to_string())?;
-    if update.is_empty() {
-        return Ok(());
+    let mut announcements = accessibility::drain_app_announcements();
+    announcements.extend(due.announcements);
+    speak(app, announcements)?;
+    match due.update {
+        Some((reach, update)) => publish(app, reach, &update),
+        None => Ok(()),
     }
-    publish(app, &update)?;
-    // A service other than a screen reader may never read the tree, as a
-    // phone automation service does not: its trees publish less often while
-    // they go unread, and at the publish interval again once it reads one.
-    policy.published(!reader_on.screen_reader_on);
-    Ok(())
 }
 
 /// Hands the host the virtual ids in order, the records of the controls it
 /// does not hold as they are now, and the new bounds of those that moved, as
 /// one message written into an array the host keeps for the next update: a
 /// fresh array for each update was garbage its Java heap kept resident.
-fn publish(app: &android_activity::AndroidApp, update: &AccessibilityUpdate) -> Result<(), String> {
+fn publish(
+    app: &android_activity::AndroidApp,
+    reach: Reach,
+    update: &AccessibilityUpdate,
+) -> Result<(), String> {
     let length = i32::try_from(update.message_len())
         .map_err(|_| format!("an accessibility update of {} bytes", update.message_len()))?;
     with_android_activity_env(app, |env, activity| {
@@ -217,8 +250,12 @@ fn publish(app: &android_activity::AndroidApp, update: &AccessibilityUpdate) -> 
         env.call_method(
             &activity,
             jni_str!("cranposeUpdateAccessibilityElements"),
-            jni_sig!("([BI)V"),
-            &[JValue::Object(buffer), JValue::Int(length)],
+            jni_sig!("([BIZ)V"),
+            &[
+                JValue::Object(buffer),
+                JValue::Int(length),
+                JValue::Bool(reach == Reach::Whole),
+            ],
         )
         .map_err(|error| {
             clear_pending_android_jni_exception(env);
@@ -280,6 +317,19 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeO
     if !PLATFORM_TREE_READ.swap(true, Ordering::Relaxed) {
         wake_loop();
     }
+}
+
+/// A service reads while the host holds the focused control alone: waits
+/// until the app queued its whole tree, for `bound_ms` at most.
+#[doc(hidden)]
+#[unsafe(no_mangle)]
+pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeActivity_nativeAwaitAccessibilityTree(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    bound_ms: jint,
+) {
+    let bound = std::time::Duration::from_millis(u64::try_from(bound_ms).unwrap_or(0));
+    TREE_REQUEST.wait(bound, wake_loop);
 }
 
 #[doc(hidden)]

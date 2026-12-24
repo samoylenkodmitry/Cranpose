@@ -38,7 +38,6 @@ use super::{
     text_input,
 };
 use crate::{
-    accessibility_publish_policy::AccessibilityPublishPolicy,
     android_host_window,
     app_launcher::AppSettings,
     frame_pacer::{FramePacer, FrameStartMode},
@@ -840,13 +839,10 @@ pub fn run(
     let mut frame_start_mode = FrameStartMode::Regular;
     #[cfg(feature = "webview")]
     let mut webviews = crate::webview_host::WebViews::default();
-    let mut accessibility_elements = crate::accessibility::AccessibilitySnapshot::default();
+    let mut reader_tree = super::reader_tree::ReaderTree::new();
     let mut reader_requests = super::reader_requests::ReaderRequests::new();
     let mut ime_events = Vec::new();
     let mut overlay_events = Vec::new();
-    let mut accessibility_wire = super::accessibility_wire::AccessibilityWire::default();
-    let mut accessibility_watch = crate::accessibility::TreeWatch::default();
-    let mut accessibility_policy = AccessibilityPublishPolicy::new();
 
     log::info!("Starting Compose Android Application");
 
@@ -855,7 +851,7 @@ pub fn run(
     let mut frame_work_hints = super::perf_hint::FrameWorkHints::default();
     let mut frame_rate_boost = cranpose_app_shell::FrameRateBoost::default();
     super::vsync::install_waker(android_frame_driver.vsync_waker());
-    super::accessibility::set_waker(app.create_waker());
+    let _reader_bridge = super::accessibility::ReaderBridge::open(app.create_waker());
     let host_window_registry = Rc::new(android_host_window::AndroidHostWindowRegistry::default());
     let shell_inputs = ShellInputs {
         app: &app,
@@ -955,7 +951,7 @@ pub fn run(
         let offscreen_pending_ui =
             offscreen && app_shell.as_ref().is_some_and(AppShell::has_pending_ui);
         let offscreen_timeout = next_offscreen_update.map(duration_until_frame_deadline);
-        let accessibility_flush_timeout = accessibility_policy
+        let accessibility_flush_timeout = reader_tree
             .wake_deadline()
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
         let idle_timeout = match no_surface {
@@ -1403,8 +1399,14 @@ pub fn run(
             }
         }
 
+        super::accessibility::answer_waiting_reader(
+            &app,
+            app_shell.as_mut(),
+            android_platform.scale_factor(),
+            &mut reader_tree,
+        );
         if let Some(shell) = &mut app_shell {
-            reader_requests.take_and_perform(shell, &accessibility_elements);
+            reader_requests.take_and_perform(shell, reader_tree.published());
             ime_event_queue.take_into(&mut ime_events);
             for event in ime_events.drain(..) {
                 dispatch_android_ime_event(shell, event);
@@ -1536,17 +1538,12 @@ pub fn run(
             } else {
                 frame_telemetry.note_idle_iteration();
             }
-            if let Err(error) = super::accessibility::sync(
+            super::accessibility::sync(
                 &app,
                 shell,
                 android_platform.scale_factor(),
-                &mut accessibility_elements,
-                &mut accessibility_wire,
-                &mut accessibility_watch,
-                &mut accessibility_policy,
-            ) {
-                log::warn!("{error}");
-            }
+                &mut reader_tree,
+            );
         } else {
             frame_telemetry.note_idle_iteration();
         }

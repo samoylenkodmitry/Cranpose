@@ -22,6 +22,21 @@ pub(crate) fn of_scene(scene: &impl RenderScene, nodes: usize) -> WindowBounds {
     bounds
 }
 
+// The window bounds of `node` alone.
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(test, all(feature = "android", target_os = "android"))
+))]
+pub(crate) fn of_node(scene: &impl RenderScene, node: NodeId) -> WindowBounds {
+    let mut bounds = WindowBounds::default();
+    scene.node_window_bounds(&mut |node_id, rect| {
+        if node_id == node {
+            bounds.insert(node_id, rect);
+        }
+    });
+    bounds
+}
+
 // `node`'s bounds in the window: where the scene draws it, else where layout
 // put it.
 pub(crate) fn rect_of(node: &SemanticsNode, bounds: &WindowBounds) -> AccessibilityRect {
