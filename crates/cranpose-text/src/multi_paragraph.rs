@@ -19,7 +19,7 @@ use crate::{
     shaped_glyphs::ShapedGlyphs,
     style::{ParagraphStyle, TextStyle},
     synthesized_style::SynthesizedStyle,
-    text_layout::{LayoutLine, LineRun, TextLayout, WidthRange, glyph_reach},
+    text_layout::{LayoutLine, LineRun, TextLayout, WidthRange},
     text_layouter::TextLayouter,
 };
 
@@ -244,9 +244,7 @@ fn stacked_layout(
                 }
             }
             let reach = (body.ink_reach(), stack.synthesized);
-            let width = stack.finish(&whole, layouter, body);
-            body.glyph_reach = glyph_reach(body, reach.0);
-            (width, reach)
+            (stack.finish(&whole, layouter, body), reach)
         });
     });
     layout
