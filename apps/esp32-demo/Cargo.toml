@@ -36,6 +36,9 @@ changing-paths = []
 # For profiles: in place of the demo's screen, the deep rows with shadows,
 # text and paths that scroll by themselves while each row holds still.
 deep-moves = []
+# For profiles: in place of the demo's screen, the wall of tiles that hold
+# still under a clock whose text changes every frame.
+still-wall = []
 # For board A/Bs: the demo's four screens, then the changing paths, the deep
 # moves and the still wall (not on the E32R35T, which runs out of memory on
 # the paths) one after another, six seconds each, with the dashboard last when `dashboard` is on too, and frame
@@ -74,39 +77,20 @@ cranpose-tiny-skia = { path = "../../forks/tiny-skia/tiny-skia" }
 # fetches 5.5% fewer instructions with 10% fewer instruction cache misses,
 # and the image has 160 KB less code and 57 KB less read-only data.
 # esp-idf-sys builds ESP-IDF's C code at -O2 to match.
-# Keep the per-frame crates at -O2 (their hottest functions live in IRAM)
-# while compiling std, cold setup/text/shaping crates and transitive deps
-# for size so the firmware stays small without slowing down frame work.
+# Every crate without an entry below takes it, std and the collections too: the
+# frame loop, composition, layout, the framebuffer and the drawing run their
+# code each frame.
 [profile.release]
-opt-level = "s"
+opt-level = 2
 lto = "fat"
 codegen-units = 1
 
-[profile.release.package.esp32-demo]
-opt-level = 2
-[profile.release.package.cranpose-platform-esp-idf]
-opt-level = 2
-[profile.release.package.cranpose-render-pixels]
-opt-level = 2
-[profile.release.package.cranpose-render-common]
-opt-level = 2
-[profile.release.package.cranpose-core]
-opt-level = 2
-[profile.release.package.cranpose-ui]
-opt-level = 2
-[profile.release.package.cranpose-ui-layout]
-opt-level = 2
-[profile.release.package.cranpose-animation]
-opt-level = 2
-
-# Cold one-shot shaping, font, Unicode, stroked-glyph and ESP-IDF init crates.
+# For size: the crates that shape and read fonts, and those that run at the
+# start. cranpose-text lays out a changed line each frame. At 2 it takes 88 KB
+# more, which the ESP32-S3 image has no room for under its limit.
 [profile.release.package.cranpose-text]
 opt-level = "z"
 [profile.release.package.cranpose-services]
-opt-level = "z"
-[profile.release.package.cranpose-app-shell]
-opt-level = "z"
-[profile.release.package.cranpose]
 opt-level = "z"
 [profile.release.package.harfrust]
 opt-level = "z"

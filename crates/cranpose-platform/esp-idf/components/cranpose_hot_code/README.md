@@ -148,15 +148,16 @@ per-frame work:
 
 ```sh
 scripts/esp32/cache/setup.sh    # once: QEMU with plugins, and the cache plugin
-just esp32-sim-profiles   # the five screens, their QEMUs at once
+just esp32-sim-profiles   # the six screens, their QEMUs at once
 python3 scripts/esp32/hot_code.py 124.6 crates/cranpose-platform/esp-idf/components/cranpose_hot_code/esp32s3.ld \
   --board "apps/esp32-demo in QEMU's ESP32-S3, by cache misses" \
   --profile target/esp32/sim-demo.elf target/esp32/sim-demo.log \
   --profile target/esp32/sim-drawn.elf target/esp32/sim-drawn.log \
   --profile target/esp32/sim-composed.elf target/esp32/sim-composed.log \
   --profile target/esp32/sim-workload.elf target/esp32/sim-workload.log \
-  --profile target/esp32/sim-dashboard.elf target/esp32/sim-dashboard.log
-for mode in demo drawn composed workload dashboard; do just esp32-profile es3c35p $mode 30; done
+  --profile target/esp32/sim-dashboard.elf target/esp32/sim-dashboard.log \
+  --profile target/esp32/sim-wall.elf target/esp32/sim-wall.log
+for mode in demo drawn composed workload dashboard wall; do just esp32-profile es3c35p $mode 30; done
 python3 scripts/esp32/hot_code.py 0 /dev/null \
   --flash-order crates/cranpose-platform/esp-idf/components/cranpose_hot_code/esp32s3.order \
   --board "apps/esp32-demo on the ES3C35P" \
@@ -164,7 +165,8 @@ python3 scripts/esp32/hot_code.py 0 /dev/null \
   --profile target/esp32/profile-es3c35p-drawn.elf target/esp32/profile-es3c35p-drawn.log \
   --profile target/esp32/profile-es3c35p-composed.elf target/esp32/profile-es3c35p-composed.log \
   --profile target/esp32/profile-es3c35p-workload.elf target/esp32/profile-es3c35p-workload.log \
-  --profile target/esp32/profile-es3c35p-dashboard.elf target/esp32/profile-es3c35p-dashboard.log
+  --profile target/esp32/profile-es3c35p-dashboard.elf target/esp32/profile-es3c35p-dashboard.log \
+  --profile target/esp32/profile-es3c35p-wall.elf target/esp32/profile-es3c35p-wall.log
 
 for mode in demo drawn composed workload; do just esp32-profile e32r35t $mode; done
 python3 scripts/esp32/hot_code.py 64 crates/cranpose-platform/esp-idf/components/cranpose_hot_code/esp32.ld \
