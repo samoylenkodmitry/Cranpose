@@ -391,11 +391,9 @@ fn current_contents(file: &[u8], expected_build_key: [u8; BUILD_KEY_LEN]) -> Opt
 #[inline(never)]
 pub(crate) fn file_header_bytes(
     build_key: [u8; BUILD_KEY_LEN],
-    (shapes, shaders, fixed): (
-        &[Recorded<u64>],
-        &[Recorded<&ShaderPipelineRecord>],
-        &[Recorded<&str>],
-    ),
+    shapes: &[Recorded<u64>],
+    shaders: &[Recorded<&ShaderPipelineRecord>],
+    fixed: &[Recorded<&str>],
     pace: Option<Pace>,
 ) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(4096);

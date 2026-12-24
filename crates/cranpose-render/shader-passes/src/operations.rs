@@ -370,6 +370,11 @@ fn rounds_over(span: f64, rises: bool, op: BinaryOperator) -> Option<u64> {
         (BinaryOperator::NotEqual, _) if span >= 0.0 => span.ceil(),
         _ => return None,
     };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a finite count of rounds from zero up, and the cast saturates"
+    )]
     rounds.is_finite().then(|| rounds.max(0.0) as u64)
 }
 

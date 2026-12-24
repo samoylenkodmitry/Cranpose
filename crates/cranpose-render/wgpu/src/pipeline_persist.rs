@@ -172,7 +172,7 @@ fn write_file(job: &mut WatcherJob) {
             let fixed = recent(&drawn.fixed, &prev_fixed);
             let count = shapes.len() + shaders.len() + fixed.len();
             (
-                file_header_bytes(job.build_key, (&shapes, &shaders, &fixed), pace),
+                file_header_bytes(job.build_key, &shapes, &shaders, &fixed, pace),
                 count,
             )
         } else {
@@ -183,11 +183,7 @@ fn write_file(job: &mut WatcherJob) {
             };
             let count = previous.shapes.len() + shaders.len() + prev_fixed.len();
             (
-                file_header_bytes(
-                    job.build_key,
-                    (&previous.shapes, &shaders, &prev_fixed),
-                    pace,
-                ),
+                file_header_bytes(job.build_key, &previous.shapes, &shaders, &prev_fixed, pace),
                 count,
             )
         }

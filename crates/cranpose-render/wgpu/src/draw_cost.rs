@@ -36,8 +36,8 @@ pub(crate) struct Pace(pub(crate) u64);
 
 impl Pace {
     fn over(operations: u64, time: Duration) -> Self {
-        let millis = time.as_secs_f64() * 1000.0;
-        Self(((operations as f64 / millis) as u64).max(1))
+        let pace = u128::from(operations) * 1_000_000 / time.as_nanos().max(1);
+        Self(u64::try_from(pace).unwrap_or(u64::MAX).max(1))
     }
 }
 
@@ -101,6 +101,7 @@ impl DrawCosts {
             logged: false,
         });
         self.weigh(&shaders);
+        drop(shaders);
     }
 
     // How the draw of `source` over `area` splits, or `None` where one submit
@@ -118,10 +119,13 @@ impl DrawCosts {
     #[cold]
     #[inline(never)]
     fn split_heavy(&self, source: u64, area: TargetRect, pixels: u64) -> Option<DrawSplit> {
-        let shaders = self.shaders();
-        let cost = shaders.get(&source)?;
-        let weight = cost.weight(self.0.recorder.pace()).saturating_mul(pixels);
-        let parts = weight.div_ceil(SUBMIT_OPERATIONS).min(u64::from(area.3));
+        let device = self.0.recorder.pace();
+        let (weight, operations) = self
+            .shaders()
+            .get(&source)
+            .map(|cost| (cost.weight(device), cost.operations))?;
+        let whole = weight.saturating_mul(pixels);
+        let parts = whole.div_ceil(SUBMIT_OPERATIONS).min(u64::from(area.3));
         let parts = u32::try_from(parts).ok().filter(|&parts| parts > 1)?;
         Some(DrawSplit {
             area,
@@ -129,7 +133,7 @@ impl DrawCosts {
             clock: Arc::new(DrawClock {
                 costs: self.clone(),
                 source,
-                operations: cost.operations.saturating_mul(pixels) / u64::from(parts),
+                operations: operations.saturating_mul(pixels) / u64::from(parts),
                 parts: parts as usize,
                 times: Mutex::default(),
             }),
@@ -192,7 +196,7 @@ pub(crate) struct DrawSplit {
 impl DrawSplit {
     pub(crate) fn rows(&self) -> impl Iterator<Item = TargetRect> + use<> {
         let ((x, y, width, height), parts) = (self.area, self.parts);
-        let edge = move |part: u32| (u64::from(height) * u64::from(part) / u64::from(parts)) as u32;
+        let edge = move |part: u32| height / parts * part + height % parts * part / parts;
         (0..parts).map(move |part| {
             let top = edge(part);
             (x, y + top, width, edge(part + 1) - top)

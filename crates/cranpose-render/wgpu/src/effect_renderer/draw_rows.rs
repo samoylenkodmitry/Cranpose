@@ -83,7 +83,7 @@ impl EffectRenderer {
             return;
         };
         encode_rows(recorder, device, pass, &split, |pass, rows| {
-            draw(pass, Some(rows))
+            draw(pass, Some(rows));
         });
         // The caller counts one.
         recorder.record_passes(split.parts - 1);
