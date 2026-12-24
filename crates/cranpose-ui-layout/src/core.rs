@@ -9,8 +9,9 @@ use crate::{
     Alignment, HorizontalAlignment, Measurables, VerticalAlignment, constraints::Constraints,
 };
 
-/// Parent data for flex layouts (Row/Column weights and alignment).
-#[derive(Clone, Copy, Debug, Default)]
+/// The part of a child's [`ParentData`] that a Row or Column reads. Compose's
+/// `RowColumnParentData`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FlexParentData {
     /// Weight for distributing remaining space in the main axis.
     /// If > 0.0, this child participates in weighted distribution.
@@ -19,17 +20,34 @@ pub struct FlexParentData {
     /// Whether to fill the allocated space when using weight.
     /// If true, child gets tight constraints; if false, child gets loose constraints.
     pub fill: bool,
+
+    /// Where the child sits across a Row, over the Row's own alignment.
+    pub row_alignment: Option<VerticalAlignment>,
+
+    /// Aligns the child's first baseline with those of the Row's other
+    /// children that ask for it.
+    pub row_baseline: bool,
+
+    /// Where the child sits across a Column, over the Column's own alignment.
+    pub column_alignment: Option<HorizontalAlignment>,
 }
 
 impl FlexParentData {
-    /// A child's share of the room left over, and whether it fills it.
-    pub fn new(weight: f32, fill: bool) -> Self {
-        Self { weight, fill }
-    }
-
     /// Whether the child takes a share of the room left over.
     pub fn has_weight(&self) -> bool {
         self.weight > 0.0
+    }
+}
+
+impl From<&ParentData> for FlexParentData {
+    fn from(data: &ParentData) -> Self {
+        Self {
+            weight: data.weight,
+            fill: data.fill,
+            row_alignment: data.row_alignment,
+            row_baseline: data.row_baseline,
+            column_alignment: data.column_alignment,
+        }
     }
 }
 
@@ -97,16 +115,6 @@ impl PartialEq for ParentData {
     }
 }
 
-impl From<FlexParentData> for ParentData {
-    fn from(value: FlexParentData) -> Self {
-        Self {
-            weight: value.weight,
-            fill: value.fill,
-            ..Self::default()
-        }
-    }
-}
-
 impl ParentData {
     /// Whether the child takes a share of the room left over.
     pub fn has_weight(&self) -> bool {
@@ -144,18 +152,16 @@ pub trait Measurable {
     /// Returns the maximum height achievable for the given width.
     fn max_intrinsic_height(&self, width: f32) -> f32;
 
-    /// Returns flex parent data if this measurable has weight/fill properties.
-    /// Default implementation returns None (no weight).
-    fn flex_parent_data(&self) -> Option<FlexParentData> {
-        None
+    /// What the child's modifier gives its direct parent: nothing by default.
+    fn parent_data(&self) -> ParentData {
+        ParentData::default()
     }
 
-    /// Returns all metadata consumed by the direct parent layout.
-    ///
-    /// The default preserves the older `flex_parent_data` customization
-    /// point so existing custom measurables continue to provide weights.
-    fn parent_data(&self) -> ParentData {
-        self.flex_parent_data().map_or_default(Into::into)
+    /// The part of [`Measurable::parent_data`] that a Row or Column reads. A
+    /// measurable that keeps its parent data elsewhere may answer without the
+    /// rest of it.
+    fn flex_parent_data(&self) -> FlexParentData {
+        FlexParentData::from(&self.parent_data())
     }
 }
 
@@ -186,7 +192,7 @@ impl<M: Measurable + ?Sized> Measurable for &M {
         (**self).max_intrinsic_height(width)
     }
 
-    fn flex_parent_data(&self) -> Option<FlexParentData> {
+    fn flex_parent_data(&self) -> FlexParentData {
         (**self).flex_parent_data()
     }
 

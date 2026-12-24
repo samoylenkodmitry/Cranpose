@@ -1,6 +1,8 @@
 // Out-of-line parent-data side-table updates and deferred drops that run after
 // the applier borrow used to bind layout children ends.
 
+use cranpose_ui_layout::FlexParentData;
+
 use crate::modifier::SharedParentData;
 
 #[derive(Default)]
@@ -42,6 +44,16 @@ pub(super) fn replace_parent_data_entry(
             return Some(std::mem::replace(existing, data));
         }
         map.insert(key, data)
+    })
+}
+
+#[inline(never)]
+pub(super) fn flex_parent_data_entry(key: usize) -> FlexParentData {
+    crate::thread_state::with(|s| {
+        let map = s.child_parent_data.borrow();
+        map.get(&key)
+            .and_then(SharedParentData::as_ref)
+            .map_or_default(FlexParentData::from)
     })
 }
 
