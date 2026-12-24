@@ -161,14 +161,19 @@ fn the_picture_does_not_follow_the_order_of_the_updates() {
 
 #[test]
 fn root_losing_its_only_child_and_changing_color_draws_new_color() {
+    #[derive(Clone, Copy)]
+    struct RootStates {
+        show_child: MutableState<bool>,
+        color: MutableState<Color>,
+    }
+
     for arrange in [|_: &mut [(NodeId, NodeUpdate)]| {}, <[_]>::reverse] {
-        let states: Rc<Cell<Option<(MutableState<bool>, MutableState<Color>)>>> =
-            Rc::new(Cell::new(None));
+        let states: Rc<Cell<Option<RootStates>>> = Rc::new(Cell::new(None));
         let slot = Rc::clone(&states);
         let mut composition = run_test_composition(move || {
             let show_child = cranpose_core::rememberMutableStateOf(|| true);
             let color = cranpose_core::rememberMutableStateOf(|| Color(0.2, 0.4, 0.6, 1.0));
-            slot.set(Some((show_child, color)));
+            slot.set(Some(RootStates { show_child, color }));
             Box(
                 Modifier::empty().size(VIEWPORT).background(color.get()),
                 BoxSpec::default(),
@@ -185,7 +190,7 @@ fn root_losing_its_only_child_and_changing_color_draws_new_color() {
         });
         let root = composition.root().expect("root");
         let mut graph = initial_graph(&mut composition, root, VIEWPORT);
-        let (show_child, color) = states.get().expect("states");
+        let RootStates { show_child, color } = states.get().expect("states");
         show_child.set(false);
         color.set(Color(0.9, 0.1, 0.2, 1.0));
         update_scene_in_order(&mut composition, root, VIEWPORT, &mut graph, arrange);

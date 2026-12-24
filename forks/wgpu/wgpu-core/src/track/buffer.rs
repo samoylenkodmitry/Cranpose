@@ -309,6 +309,10 @@ impl BufferTracker {
         self.metadata.tracker_assert_in_bounds(index);
     }
 
+    pub fn size(&self) -> usize {
+        self.start.len()
+    }
+
     /// Sets the size of all the vectors inside the tracker.
     ///
     /// Must be called with the highest possible Buffer ID before

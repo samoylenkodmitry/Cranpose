@@ -180,7 +180,7 @@ impl TrackerIndexAllocator {
         // retirement never reallocates `unused` when several frames complete
         // together.
         if self.unused.capacity() > 0 && self.unused.capacity() < self.next_index.0 as usize {
-            let cap = (self.next_index.0 as usize).next_power_of_two().max(4);
+            let cap = (self.next_index.0 as usize).next_power_of_two().max(64);
             self.unused.reserve_exact(cap);
         }
 
@@ -192,7 +192,7 @@ impl TrackerIndexAllocator {
             let cap = (self.next_index.0 as usize)
                 .max(self.unused.len() + 1)
                 .next_power_of_two()
-                .max(4);
+                .max(64);
             self.unused.reserve_exact(cap - self.unused.len());
         }
         self.unused.push(index);

@@ -484,6 +484,10 @@ impl TextureTracker {
         self.end_set.tracker_assert_in_bounds(index);
     }
 
+    pub fn size(&self) -> usize {
+        self.start_set.size()
+    }
+
     /// Sets the size of all the vectors inside the tracker.
     ///
     /// Must be called with the highest possible Texture ID before
