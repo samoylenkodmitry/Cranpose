@@ -3,8 +3,6 @@
 
 use cranpose_text::Typeface;
 use cranpose_ui::{Color, text::TextMotion};
-#[cfg(not(target_arch = "wasm32"))]
-use cranpose_ui_graphics::whole;
 
 use crate::{
     glyph_mask::{GlyphInk, GlyphMaskCache, GlyphMaskKey, MaskPlacement},
@@ -88,36 +86,6 @@ fn push_atlas_glyph(
     });
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn collect_single_span_atlas_run(
-    request: TextRasterRequest<'_>,
-    paint: &crate::text_glyphs::SpanPaint,
-    color: Color,
-    placer: &mut crate::glyph_mask::GlyphPlacer<'_>,
-    out: &mut Vec<AtlasGlyph>,
-) -> RunInk {
-    let mut ink = RunInk::EMPTY;
-    let scale = request.scale;
-    for line in 0..request.layout.line_count() {
-        for run in request.layout.glyph_runs(line) {
-            let size = run.size * scale;
-            let base = paint.mask_key(run.typeface, size, scale);
-            let fixed_y =
-                (!run.has_offsets()).then(|| whole::to_i32(whole::round(run.baseline() * scale)));
-            run.for_each_position(|glyph| {
-                let key = base.with_glyph(glyph.id);
-                let Some(mask) = placer.lookup(key, run.typeface) else {
-                    return;
-                };
-                let gx = whole::to_i32(whole::round(glyph.x * scale));
-                let gy = fixed_y.unwrap_or_else(|| whole::to_i32(whole::round(glyph.y * scale)));
-                push_atlas_glyph(&mut ink, out, key, (gx, gy), mask, color);
-            });
-        }
-    }
-    ink
-}
-
 /// Appends to `out` each glyph of `request` that puts pixels down, its mask
 /// in `glyph_cache`, placed from the text's top left corner, and returns the
 /// ink of those glyphs. Returns `None`, appending nothing, for a text that
@@ -143,42 +111,19 @@ pub fn collect_solid_text_atlas_run(
     {
         return None;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut total_glyphs = 0usize;
-        for line in 0..request.layout.line_count() {
-            for run in request.layout.glyph_runs(line) {
-                total_glyphs += run.glyph_len();
-            }
+    let mut total_glyphs = 0usize;
+    for line in 0..request.layout.line_count() {
+        for run in request.layout.glyph_runs(line) {
+            total_glyphs += run.glyph_len();
         }
-        out.reserve(total_glyphs);
-        let mut placer = glyph_cache.placer();
-        if let Some(paint) = paints.single() {
-            let Some(color) = paint.solid_color() else {
-                return Some(ink);
-            };
-            return Some(collect_single_span_atlas_run(
-                request,
-                paint,
-                color,
-                &mut placer,
-                out,
-            ));
-        }
-        visit_placed_glyphs(request.layout, &paints, request.scale, |glyph| {
-            let Some(color) = glyph.paint.solid_color() else {
-                return;
-            };
-            if let Some(mask) = placer.lookup(glyph.key, glyph.typeface) {
-                push_atlas_glyph(&mut ink, out, glyph.key, (glyph.x, glyph.y), mask, color);
-            }
-        });
     }
-    #[cfg(target_arch = "wasm32")]
+    out.reserve(total_glyphs);
+    let mut placer = glyph_cache.placer();
     visit_placed_glyphs(request.layout, &paints, request.scale, |glyph| {
-        if let Some(color) = glyph.paint.solid_color()
-            && let Some(mask) = glyph_cache.placement(glyph.key, glyph.typeface)
-        {
+        let Some(color) = glyph.paint.solid_color() else {
+            return;
+        };
+        if let Some(mask) = placer.lookup(glyph.key, glyph.typeface) {
             push_atlas_glyph(&mut ink, out, glyph.key, (glyph.x, glyph.y), mask, color);
         }
     });

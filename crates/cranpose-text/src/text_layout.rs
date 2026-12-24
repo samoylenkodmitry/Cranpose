@@ -321,85 +321,75 @@ impl GlyphRun<'_> {
 
     /// Visits each glyph with the position of its origin in the layout, left to
     /// right.
-    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[inline]
     pub fn for_each_position(&self, mut visit: impl FnMut(PositionedGlyph)) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            for glyph in self.positions() {
-                visit(glyph);
-            }
+        let run = &self.run;
+        if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
+            self.for_each_positioned_slow(visit);
+            return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let run = &self.run;
-            if self.offsets.is_some() || run.spacing != 0.0 || run.word_spacing != 0.0 {
-                self.for_each_positioned_slow(visit);
-                return;
-            }
-            let baseline = self.baseline - run.baseline_shift;
-            let scale = run.scale(self.typeface);
-            let mut emit = |pen: &mut f32,
-                            current: &mut Option<(u32, f32, f32)>,
-                            id,
-                            advance_units: i32,
-                            cluster: u32| {
-                let step = font_units(advance_units) * scale;
-                let x = match current {
-                    Some((prev, next_x, width)) if *prev == cluster => {
-                        let at = *next_x;
-                        *next_x = at + step;
-                        *width += step;
-                        at
+        let baseline = self.baseline - run.baseline_shift;
+        let scale = run.scale(self.typeface);
+        let mut emit = |pen: &mut f32,
+                        current: &mut Option<(u32, f32, f32)>,
+                        id,
+                        advance_units: i32,
+                        cluster: u32| {
+            let step = font_units(advance_units) * scale;
+            let x = match current {
+                Some((prev, next_x, width)) if *prev == cluster => {
+                    let at = *next_x;
+                    *next_x = at + step;
+                    *width += step;
+                    at
+                }
+                slot => {
+                    if let Some((_, _, width)) = *slot {
+                        *pen += width;
                     }
-                    slot => {
-                        if let Some((_, _, width)) = *slot {
-                            *pen += width;
-                        }
-                        let at = *pen;
-                        *slot = Some((cluster, at + step, step));
-                        at
-                    }
-                };
-                visit(PositionedGlyph {
-                    id,
-                    x,
-                    y: baseline,
-                    offset: usize::try_from(cluster).unwrap_or(usize::MAX),
-                });
+                    let at = *pen;
+                    *slot = Some((cluster, at + step, step));
+                    at
+                }
             };
-            match self.glyphs {
-                RunGlyphs::Inline { glyphs, clusters } => {
-                    let mut pen = self.pen;
-                    let mut current = None;
-                    for (glyph, &cluster) in glyphs.iter().zip(clusters.iter()) {
-                        emit(
-                            &mut pen,
-                            &mut current,
-                            glyph.id(),
-                            glyph.advance_units(),
-                            u32::from(cluster),
-                        );
-                    }
+            visit(PositionedGlyph {
+                id,
+                x,
+                y: baseline,
+                offset: usize::try_from(cluster).unwrap_or(usize::MAX),
+            });
+        };
+        match self.glyphs {
+            RunGlyphs::Inline { glyphs, clusters } => {
+                let mut pen = self.pen;
+                let mut current = None;
+                for (glyph, &cluster) in glyphs.iter().zip(clusters.iter()) {
+                    emit(
+                        &mut pen,
+                        &mut current,
+                        glyph.id(),
+                        glyph.advance_units(),
+                        u32::from(cluster),
+                    );
                 }
-                RunGlyphs::Packed(glyphs) => {
-                    let mut pen = self.pen;
-                    let mut current = None;
-                    for glyph in glyphs {
-                        emit(
-                            &mut pen,
-                            &mut current,
-                            glyph.id(),
-                            glyph.advance_units(),
-                            glyph.cluster(),
-                        );
-                    }
-                }
-                RunGlyphs::Full(_) => self.for_each_positioned_slow(visit),
             }
+            RunGlyphs::Packed(glyphs) => {
+                let mut pen = self.pen;
+                let mut current = None;
+                for glyph in glyphs {
+                    emit(
+                        &mut pen,
+                        &mut current,
+                        glyph.id(),
+                        glyph.advance_units(),
+                        glyph.cluster(),
+                    );
+                }
+            }
+            RunGlyphs::Full(_) => self.for_each_positioned_slow(visit),
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     #[cold]
     #[inline(never)]
     fn for_each_positioned_slow(&self, mut visit: impl FnMut(PositionedGlyph)) {
