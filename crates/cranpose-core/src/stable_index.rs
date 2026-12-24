@@ -384,7 +384,7 @@ impl StableIndex {
 
     #[cfg(test)]
     pub(crate) fn retain_retired(&mut self, keep: impl Fn(NodeId) -> bool) {
-        let _ = self.retain_retired_with_window(keep, WindowRebase::Allowed);
+        let _: bool = self.retain_retired_with_window(keep, WindowRebase::Allowed);
     }
 
     pub(crate) fn retain_retired_with_window(

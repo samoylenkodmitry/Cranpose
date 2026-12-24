@@ -236,7 +236,7 @@
 # 51492711139) at the commit that adds them on 6b884185e; the spreads are
 # those of single-insert-kept-tail, a row of the same binary.
 # The node-sources-after-spill and subcompose-wide-children rows come from one
-# hosted A/B (run 51486651701) on 82adde120; their instruction spreads follow
+# hosted A/B (run 51495362409) on 4ad903285; their instruction spreads follow
 # node-sources and subcompose-kept-children.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
@@ -481,7 +481,7 @@ node-sources-after-spill realloc              0.00       0.00
 node-sources-after-spill live                 0.00       0.00
 node-sources-after-spill copied                144          0
 node-sources-after-spill realloc_bytes           0          0
-node-sources-after-spill instructions    907551.00       3.78
+node-sources-after-spill instructions    907525.00       3.78
 node-sources-wide malloc                     0.00       0.00
 node-sources-wide realloc                    0.00       0.00
 node-sources-wide live                       0.00       0.00
@@ -551,9 +551,9 @@ subcompose-kept-children instructions           4947676.57      57.78
 subcompose-wide-children malloc              10.00       0.00
 subcompose-wide-children realloc              0.00       0.00
 subcompose-wide-children live                 0.00       0.00
-subcompose-wide-children copied              11192          0
+subcompose-wide-children copied              11208          0
 subcompose-wide-children realloc_bytes           0          0
-subcompose-wide-children instructions    361664.00      57.78
+subcompose-wide-children instructions    336245.00      57.78
 subcompose-measure-toggle malloc           320.00       0.00
 subcompose-measure-toggle realloc            0.00       0.00
 subcompose-measure-toggle live               0.00       0.00
