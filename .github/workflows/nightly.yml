@@ -354,7 +354,7 @@ jobs:
         run: scripts/ci/with_host_lock.sh --exclusive just effect-launch-watchos target/watchos/evidence/effect-launch
       - name: Keep bundles and simulator evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: watchos
           path: |
@@ -507,7 +507,7 @@ jobs:
 
       - name: Upload the panel picture
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: esp32-qemu-panel
           path: target/esp32/qemu.png
@@ -586,7 +586,7 @@ jobs:
         run: test -f target/layout-parity/summary.md && cat target/layout-parity/summary.md >> "$GITHUB_STEP_SUMMARY" || true
       - name: Upload layout parity report and screenshots
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: layout-parity
           path: target/layout-parity

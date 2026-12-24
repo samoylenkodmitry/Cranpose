@@ -458,7 +458,7 @@ jobs:
 
       - name: Keep the GPU web bundle for `web checks`
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: web-demo-gpu
           path: apps/desktop-demo/pkg
@@ -516,7 +516,7 @@ jobs:
 
       - name: Keep the CPU web bundle for `web checks`
         if: ${{ env.WITH_WEB_DEMO == 'true' && !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: web-demo-cpu
           path: apps/desktop-demo/pkg/cpu
@@ -647,7 +647,7 @@ jobs:
 
       - name: Keep the web demo three days
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: ./.github/actions/upload-artifact-retry
         with:
           name: web-demo
           path: ${{ runner.temp }}/web-demo
