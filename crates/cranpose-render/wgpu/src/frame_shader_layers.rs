@@ -186,7 +186,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
         let layer_pixel_rect = layer_pixel_rect(child, surface.rect, surface.scale);
         let source_size = surface.pixel_size();
-        if !self.effect_draws_now(effect, layer_pixel_rect, source_size) {
+        if !self.effect_draws_now(effect, source_size) {
             return Some(None);
         }
         let mut source = surface.source.clone();
@@ -359,7 +359,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         surface: &SurfaceRender,
         shader: &RuntimeShader,
-        layer_rect: [f32; 4],
         cache_key: Option<(NodeId, LayerRasterCacheKey)>,
     ) -> bool {
         let Some((node_id, key)) = cache_key else {
@@ -370,13 +369,11 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         {
             return false;
         }
-        let layer_pixels = crate::effect_renderer::layer_pixels(layer_rect);
-        let specialization = shader.draw_specialization(layer_pixels);
         if !self
             .renderer
             .effect_renderer
             .shader_cache
-            .is_ready_without_queueing(shader, specialization)
+            .is_ready_without_queueing(shader)
         {
             return false;
         }
@@ -447,7 +444,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             let size = surface.pixel_size();
             let cache_key = surface_effect_cache_key(child, surface, effect, layer_rect);
             if let Some((node_id, key)) = cache_key
-                && self.should_bake_foreground_shader(surface, shader, layer_rect, cache_key)
+                && self.should_bake_foreground_shader(surface, shader, cache_key)
             {
                 let dest_tex = Rc::new(self.renderer.acquire_retained_surface(size.0, size.1));
                 let mark = self.renderer.stand_in_mark();
@@ -518,7 +515,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         if !self.shader_tail_composites(child, shader) {
             return None;
         }
-        if !self.shader_draws_or_paces(effect, shader, layer_pixel_rect, place.size, 1) {
+        if !self.shader_draws_or_paces(effect, shader, place.size, 1) {
             return Some(self.shader_placeholder(child, shader, &place));
         }
         let ShaderPlacement::Grid(dest) = place.placement else {
@@ -551,25 +548,18 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         &mut self,
         effect: &RenderEffect,
         shader: &RuntimeShader,
-        layer_pixel_rect: [f32; 4],
         source_size: (u32, u32),
         budget_pixels: u64,
     ) -> bool {
-        let layer_pixels = crate::effect_renderer::layer_pixels(layer_pixel_rect);
-        let specialization = shader.draw_specialization(layer_pixels);
         if self
             .renderer
             .effect_renderer
             .shader_cache
-            .is_ready_without_queueing(shader, specialization)
+            .is_ready_without_queueing(shader)
         {
             return true;
         }
-        let already_queued = self
-            .renderer
-            .effect_renderer
-            .shader_cache
-            .is_queued(shader, specialization);
+        let already_queued = self.renderer.effect_renderer.shader_cache.is_queued(shader);
         if !already_queued
             && let Some(deferral) = self
                 .renderer
@@ -581,7 +571,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.renderer.pipelines.note_deferred_fill(stats, deferral);
             return false;
         }
-        if !self.effect_draws_now(effect, layer_pixel_rect, source_size) {
+        if !self.effect_draws_now(effect, source_size) {
             if !already_queued {
                 self.renderer
                     .layer_cache
@@ -703,7 +693,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             self.renderer.pipelines.note_deferred_fill(stats, deferral);
             return Some(self.shader_placeholder(child, shader, place));
         }
-        if !self.shader_draws_or_paces(effect, shader, place.layer_pixel_rect, place.size, pixels) {
+        if !self.shader_draws_or_paces(effect, shader, place.size, pixels) {
             return Some(self.shader_placeholder(child, shader, place));
         }
         self.renderer

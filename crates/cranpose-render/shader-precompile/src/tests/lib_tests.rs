@@ -23,7 +23,7 @@ fn web_wgsl_auto_mode_folds_specialized_variants_without_duplicating_plain_shade
     bundle.add("plain_glass", cranpose_ui_graphics::LIQUID_GLASS_WGSL);
     let mut glass =
         cranpose_ui_graphics::RuntimeShader::new(cranpose_ui_graphics::LIQUID_GLASS_WGSL);
-    cranpose_ui_graphics::specialize_liquid_glass_with_folds(&mut glass, true);
+    cranpose_ui_graphics::specialize_liquid_glass(&mut glass);
     bundle.add_specialized(
         "folded_glass",
         cranpose_ui_graphics::LIQUID_GLASS_WGSL,

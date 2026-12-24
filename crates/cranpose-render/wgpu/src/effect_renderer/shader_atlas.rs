@@ -7,7 +7,6 @@ use cranpose_ui_graphics::RuntimeShader;
 use super::{
     EffectRenderer, QuadPlacement, RoundedCompositeMask, SubstrateRegions,
     glass_interior::{MIN_INTERIOR_PIXELS, frame_strips_around},
-    layer_pixels,
     reserved_uniforms::ReservedShaderUniforms,
     shaded_pixels,
     upload_specs::effect_uniform_spec,
@@ -19,6 +18,7 @@ use crate::{
     offscreen::OffscreenTarget,
     render::TargetRect,
     scissor::intersect_target_rects,
+    shader_cache::ShaderPipelineFit,
 };
 
 // Runtime shader drawn into a pass over `dest_viewport`, placed in the pass
@@ -60,12 +60,7 @@ impl EffectRenderer {
         device: &wgpu::Device,
         item: &ShaderCompositeBatchItem<'_>,
     ) -> Option<PreparedShaderDraw> {
-        let specialization = item
-            .shader
-            .draw_specialization(layer_pixels(item.layer_pixel_rect));
-        let (pipeline, fit) = self
-            .shader_cache
-            .get_or_create(item.shader, specialization)?;
+        let (pipeline, fit) = self.shader_cache.get_or_create(item.shader)?;
         let pipeline = pipeline.clone();
         self.record_shader_pipeline_fit(fit);
         let (dest_x, dest_y, _, _) = item.dest_viewport;
@@ -103,13 +98,18 @@ impl EffectRenderer {
             &self.effect_texture_bind_group_layout,
             &self.effect_linear_sampler,
         );
-        let interior = self.glass_interior.prepare(
-            device,
-            item.shader,
-            &padded,
-            item.dest_viewport,
-            item.scissor,
-        );
+        // The interior program draws the new look.
+        let interior = if fit == ShaderPipelineFit::LastLook {
+            None
+        } else {
+            self.glass_interior.prepare(
+                device,
+                item.shader,
+                &padded,
+                item.dest_viewport,
+                item.scissor,
+            )
+        };
         Some(PreparedShaderDraw {
             uniform,
             scissor: item.scissor,

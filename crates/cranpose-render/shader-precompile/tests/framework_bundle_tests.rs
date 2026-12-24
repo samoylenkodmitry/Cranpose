@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use cranpose_shader_precompile::{PrecompileTarget, RuntimeShaderBundle};
+use cranpose_ui_graphics::{LIQUID_GLASS_WGSL, RuntimeShader, specialize_liquid_glass};
 
 fn framework_test_dir(tag: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now()
@@ -15,19 +16,27 @@ fn framework_test_dir(tag: &str) -> PathBuf {
     dir
 }
 
+// The framework's shaders, and a glass without any feature of its own.
+fn framework_with_a_glass(name: &str, target: PrecompileTarget) -> RuntimeShaderBundle {
+    let mut glass = RuntimeShader::new(LIQUID_GLASS_WGSL);
+    specialize_liquid_glass(&mut glass);
+    let mut bundle = RuntimeShaderBundle::new(name).with_target(target);
+    bundle.add_framework_runtime_shaders();
+    bundle.add_runtime_shader("folded_glass", &glass);
+    bundle
+}
+
 #[test]
 fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
     let dir = framework_test_dir("precompile_test");
 
-    let mut spv_bundle =
-        RuntimeShaderBundle::new("framework_spv").with_target(PrecompileTarget::VulkanSpirV);
-    spv_bundle.add_framework_runtime_shaders();
+    let spv_bundle = framework_with_a_glass("framework_spv", PrecompileTarget::VulkanSpirV);
     let spv = spv_bundle
         .compile_in_memory_bundle(&dir.join("spv"))
         .expect("framework runtime shaders must compile to SPIR-V");
     assert!(
         spv.variants.len() >= 15,
-        "expected built-in runtime shaders and Liquid Glass variants, got {}",
+        "expected the built-in runtime shaders and a glass, got {}",
         spv.variants.len()
     );
 
@@ -43,22 +52,11 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
         assert!(len >= 20 && len % 4 == 0, "valid SPIR-V for `{name}`");
     }
     let general_len = size_of("liquid_glass_general");
-    let content_mask_len = size_of("liquid_glass_content_mask_folded");
+    let folded_len = size_of("folded_glass");
     assert!(
-        content_mask_len * 3 < general_len,
-        "folded content-mask Liquid Glass ({content_mask_len} B) must be much smaller than general ({general_len} B)"
+        folded_len * 2 < general_len,
+        "the folded glass ({folded_len} B) must be under half of the general one ({general_len} B)"
     );
-    let has_spirv_opt = std::process::Command::new("spirv-opt")
-        .arg("--version")
-        .output()
-        .is_ok_and(|out| out.status.success());
-    if has_spirv_opt {
-        let default_folded_len = size_of("liquid_glass_default_folded");
-        assert!(
-            default_folded_len * 2 < general_len,
-            "spirv-opt folded Liquid Glass ({default_folded_len} B) must be under half of general ({general_len} B)"
-        );
-    }
 
     let report = spv_bundle
         .build_into(&dir.join("codegen"))
@@ -86,8 +84,7 @@ fn framework_runtime_shaders_compile_to_spirv_and_metallib() {
             {
                 continue;
             }
-            let mut metal_bundle = RuntimeShaderBundle::new(name).with_target(target);
-            metal_bundle.add_framework_runtime_shaders();
+            let metal_bundle = framework_with_a_glass(name, target);
             let metal = metal_bundle
                 .compile_in_memory_bundle(&dir.join(name))
                 .unwrap_or_else(|err| {

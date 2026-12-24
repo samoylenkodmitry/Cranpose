@@ -2,12 +2,10 @@ use cranpose_render_wgpu::{CapturedFrame, RenderStatsSnapshot};
 
 pub(crate) type FrameSample = (CapturedFrame, RenderStatsSnapshot);
 
-// How a page is drawn: `toggle` is a debug toggle that is on meanwhile, and
-// `folds` sets whether glass materials fold.
+// How a page is drawn: `toggle` is a debug toggle that is on meanwhile.
 pub(crate) struct PageRun {
     pub(crate) page: fn(),
     pub(crate) toggle: Option<&'static str>,
-    pub(crate) folds: Option<bool>,
 }
 
 // One frame of each page at one pixel a dp, or nothing where no GPU answers.
@@ -25,7 +23,6 @@ pub(crate) fn capture_page_pair(
             }
         };
     let run = |renderer, spec: PageRun| {
-        let _folds = spec.folds.map(super::glass_page::GlassFolds::set);
         if let Some(toggle) = spec.toggle {
             cranpose_core::debug_toggles::set_debug_toggle(toggle, Some("1"));
         }

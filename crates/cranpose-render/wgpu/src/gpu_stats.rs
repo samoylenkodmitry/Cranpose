@@ -300,8 +300,8 @@ pub struct FrameStatsSnapshot {
     pub shader_pipeline_fallback_draws: u32,
     /// Runtime shader draws using a completed specialized pipeline.
     pub shader_specialized_draws: u32,
-    /// Effects drawn as their placeholder, or left out, because no pipeline
-    /// they need had compiled yet.
+    /// Effects drawn as their placeholder or in the last look of their glass,
+    /// or left out, because a pipeline they need had not compiled yet.
     pub placeholder_draws: u32,
     /// Batches of image draws the frame recorded.
     pub image_passes: u32,
@@ -388,8 +388,9 @@ pub struct FrameStatsSnapshot {
 impl FrameStatsSnapshot {
     /// Whether every draw of the frame took its own pipeline: no draw was
     /// left out, and none drew a placeholder, fallback triangles, a general
-    /// pipeline or the instant pipeline while its own compiled. No part of
-    /// the frame kept such a stand-in from an earlier frame either.
+    /// pipeline, a glass's last one or the instant pipeline while its own
+    /// compiled. No part of the frame kept such a stand-in from an earlier
+    /// frame either.
     pub fn pipelines_settled(&self) -> bool {
         self.shape_pipeline_fallback_draws == 0
             && self.shader_pipeline_fallback_draws == 0
