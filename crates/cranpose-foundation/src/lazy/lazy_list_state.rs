@@ -20,7 +20,7 @@ use super::{
     lazy_list_layout_info::{LazyListItemInfo, LazyListLayoutInfo, continuous_snap_anchor_offset},
     pending_scroll::PendingScroll,
 };
-use crate::{LayoutReaders, RunningScroll, ScrollId, ScrollStop};
+use crate::{LayoutReaders, RunningScroll, ScrollId, ScrollStop, SettlePolicy};
 
 mod scroll_position;
 
@@ -111,15 +111,9 @@ struct CachedItemSize {
     last_used: u64,
 }
 
-/// Non-reactive internal state for LazyListState.
-/// Where a scroll that the user let go of comes to rest: given the rest
-/// offset the release would reach, within the first visible item, and the
-/// release velocity, the offset to settle at instead.
-pub type LazySettlePolicy = Rc<dyn Fn(f32, f32) -> f32>;
-
 struct LazyListStateInner {
     pending_scroll: PendingScroll,
-    settle_policy: Option<LazySettlePolicy>,
+    settle_policy: Option<SettlePolicy>,
     /// The scroll that moves the list now and how to stop it.
     running_scroll: RunningScroll,
     /// Whether the scroll modifier's drag, fling or settle moves the list.
@@ -428,13 +422,13 @@ impl LazyListState {
 
     /// Installs, or clears, where a drag or a fling the user let go of comes
     /// to rest: a pager settles on its pages.
-    pub fn set_settle_policy(&self, policy: Option<LazySettlePolicy>) {
+    pub fn set_settle_policy(&self, policy: Option<SettlePolicy>) {
         self.inner
             .try_with(|cell| cell.borrow_mut().settle_policy = policy);
     }
 
     /// The installed settle policy, if any.
-    pub fn settle_policy(&self) -> Option<LazySettlePolicy> {
+    pub fn settle_policy(&self) -> Option<SettlePolicy> {
         self.inner
             .try_with(|cell| cell.borrow().settle_policy.clone())
             .flatten()
