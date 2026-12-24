@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{any::Any, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_foundation::{
@@ -8,7 +8,9 @@ use cranpose_foundation::{
 use cranpose_ui_layout::Axis;
 
 use crate::{
-    modifier::Point, render_state::schedule_modifier_slices_repass, scroll::OverscrollEffect,
+    modifier::{ModifierChainHandle, Point},
+    render_state::schedule_modifier_slices_repass,
+    scroll::OverscrollEffect,
 };
 
 pub(crate) struct TranslatedContentContextNode {
@@ -36,12 +38,38 @@ impl TranslatedContentContextNode {
         }
     }
 
+    // Reads the node of this kind in `chain`, which a scroll container has.
+    pub(crate) fn read_from<R>(
+        chain: &ModifierChainHandle,
+        read: impl Fn(&Self) -> R,
+    ) -> Option<R> {
+        chain.chain().head_to_tail().find_map(|entry| {
+            entry
+                .with_node(|node| {
+                    let node: &dyn Any = node;
+                    node.downcast_ref::<Self>().map(&read)
+                })
+                .flatten()
+        })
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         true
     }
 
     pub(crate) fn identity(&self) -> usize {
         self.identity
+    }
+
+    // Whether the content is a list that comes to rest on whole items, as the
+    // pages of a pager do.
+    pub(crate) fn rests_on_items(&self) -> bool {
+        match &self.offset_source {
+            TranslatedContentOffsetSource::LayoutContentOffset => false,
+            TranslatedContentOffsetSource::LazyList { state, .. } => {
+                state.settle_policy().is_some()
+            }
+        }
     }
 
     pub(crate) fn content_offset_reader(&self) -> Option<Rc<dyn Fn() -> Point>> {
