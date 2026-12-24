@@ -16,6 +16,8 @@ use cranpose_ui::{
     text::{FontFamily, FontStyle, FontWeight},
 };
 
+use crate::capabilities::AppCapabilities;
+
 mod android_gpu_backend;
 mod android_overlay_window_options;
 mod application_presence;
@@ -68,7 +70,7 @@ pub struct AppSettings {
     ///
     /// The same declaration the platform builds read, so a service can answer
     /// on every platform without each one keeping its own list.
-    pub capabilities: cranpose_capabilities::Capabilities<'static>,
+    pub capabilities: AppCapabilities,
     /// Desktop only: the picture every window the application opens carries.
     ///
     /// Windows shows it in the title bar, the taskbar and the task switcher,
@@ -191,7 +193,7 @@ impl Default for AppSettings {
         Self {
             window_title: "Compose App".into(),
             application_id: None,
-            capabilities: cranpose_capabilities::Capabilities::NONE,
+            capabilities: AppCapabilities::NONE,
             window_icon: None,
             initial_width: 800,
             initial_height: 600,
@@ -476,17 +478,16 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
     ///
     /// The platform builds read the same declaration, so the permissions in the manifest and the
     /// answers a service gives at run time cannot drift apart.
+    /// On Android, iOS and macOS an undeclared service has no platform code in the application. Its
+    /// first call logs the line that the build script needs.
     #[must_use]
-    pub fn with_capabilities(
-        mut self,
-        capabilities: &cranpose_capabilities::Capabilities<'static>,
-    ) -> Self {
+    pub fn with_capabilities(mut self, capabilities: &AppCapabilities) -> Self {
         self.settings.capabilities = *capabilities;
         self
     }
 
     /// The capabilities that `with_capabilities` stated.
-    pub const fn capabilities(&self) -> &cranpose_capabilities::Capabilities<'static> {
+    pub const fn capabilities(&self) -> &AppCapabilities {
         &self.settings.capabilities
     }
 
@@ -891,7 +892,7 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
     /// keyboard settings. The board types through
     /// [`local_input_connection`](crate::input_method::local_input_connection).
     pub fn with_input_method(mut self, content: fn(), height: fn(Size) -> f32) -> Self {
-        self.settings.input_method = Some(crate::input_method::InputMethod { content, height });
+        self.settings.input_method = Some(crate::input_method::InputMethod::new(content, height));
         self
     }
 

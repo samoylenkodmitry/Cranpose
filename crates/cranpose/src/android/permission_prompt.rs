@@ -5,9 +5,10 @@
 
 use jni::{jni_sig, jni_str, objects::JValue};
 
-use super::jni::call_cranpose_class;
+use super::jni::{CachedClass, call_cranpose_class};
 
-const PERMISSIONS_CLASS: &str = "dev/cranpose/android/CranposePermissions";
+static PERMISSIONS_CLASS: CachedClass =
+    CachedClass::new("dev/cranpose/android/CranposePermissions");
 
 /// What the person has answered for a group of alternative Android permissions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +46,7 @@ pub fn android_permission(
     alternatives: &[&str],
 ) -> AndroidPermission {
     let names = alternatives.join("\n");
-    let state = call_cranpose_class(app, PERMISSIONS_CLASS, |env, activity, class| {
+    let state = call_cranpose_class(app, &PERMISSIONS_CLASS, |env, activity, class| {
         let names = env.new_string(&names)?;
         let names: &jni::objects::JObject = names.as_ref();
         env.call_static_method(
@@ -70,7 +71,7 @@ pub fn android_permission(
 /// permissions of several headsets. The answer reaches [`android_permission`].
 pub fn request_android_permissions(app: &android_activity::AndroidApp, permissions: &[&str]) {
     let names = permissions.join("\n");
-    let shown = call_cranpose_class(app, PERMISSIONS_CLASS, |env, activity, class| {
+    let shown = call_cranpose_class(app, &PERMISSIONS_CLASS, |env, activity, class| {
         let names = env.new_string(&names)?;
         let names: &jni::objects::JObject = names.as_ref();
         env.call_static_method(

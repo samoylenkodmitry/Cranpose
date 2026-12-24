@@ -4,7 +4,9 @@ use cranpose_core::with_key;
 use cranpose_services::local_uri_handler;
 use cranpose_ui::{text::FontWeight, Color, Column, ColumnSpec, LinearArrangement, Modifier, Text};
 
-use super::{text_style, Palette, PerfProtocol, PerfRun, DATA_TREE_URL, SOURCE_URL};
+use super::{
+    text_style, AccessibilityLegs, Palette, PerfProtocol, PerfRun, DATA_TREE_URL, SOURCE_URL,
+};
 
 // Version of `linux.py`'s update reader that validates split lines and pairs
 // with the atomic single-write update emitters.
@@ -127,6 +129,49 @@ pub(super) fn provisional_note(palette: Palette, run: &PerfRun) -> Option<NoteCo
             palette.open,
         )),
         lines: warnings.into_iter().map(|w| cat(&["• ", w])).collect(),
+        link: None,
+        framed: true,
+    })
+}
+
+// Which subjects of each of `scenarios` ran with an accessibility service
+// bound, where they did not all run alike.
+pub(super) fn accessibility_note<'a>(
+    palette: Palette,
+    run: &PerfRun,
+    scenarios: impl IntoIterator<Item = &'a String>,
+    start: &str,
+) -> Option<NoteContent> {
+    let mut lines: Vec<String> = Vec::new();
+    for scenario in scenarios {
+        let Some(states) = run.start(scenario, start).map(|entry| &entry.accessibility) else {
+            continue;
+        };
+        for subject in &run.subjects {
+            let legs = match states.get(&subject.name) {
+                None => continue,
+                Some(AccessibilityLegs::Bound) => "bound",
+                Some(AccessibilityLegs::Unbound) => "not bound",
+                Some(AccessibilityLegs::Both) => "bound for a part of its launches",
+            };
+            lines.push(cat(&["• ", scenario, ", ", &subject.label, ": ", legs]));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.insert(
+        0,
+        "An app builds its accessibility tree while a service is bound. The tree costs memory and \
+         CPU, so the numbers of these subjects do not compare."
+            .to_string(),
+    );
+    Some(NoteContent {
+        title: Some((
+            "An accessibility service was bound for some subjects only",
+            palette.open,
+        )),
+        lines,
         link: None,
         framed: true,
     })

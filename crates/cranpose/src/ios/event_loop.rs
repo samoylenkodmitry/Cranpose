@@ -956,13 +956,7 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
     super::image_picker::register();
     super::notifier::register();
     super::haptics::register();
-    crate::apple::microphone::register();
-    #[cfg(feature = "device-auth")]
-    crate::apple::device_auth::register();
-    #[cfg(feature = "device-motion")]
-    crate::apple::device_motion::register();
-    #[cfg(feature = "wearable")]
-    crate::apple::wearable::register();
+    settings.capabilities.start(crate::capabilities::LAUNCH);
     super::app_info::register();
     super::device_info::register();
     crate::apple::network::register();
@@ -972,7 +966,6 @@ pub fn try_run(settings: AppSettings, content: impl FnMut() + 'static) -> Result
     #[cfg(feature = "storage-space")]
     super::storage::register();
     super::writable_folder::register();
-    crate::apple::camera::register();
     super::media::register();
     super::host::register();
     super::bundled_assets::register();

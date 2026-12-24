@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * The Camera2 session behind Cranpose's camera service.
  *
  * <p>Frames go straight to native code as NV12 bytes — the format the sensor
- * already produces — through {@link CranposeActivity#onCameraFrame}. They used
+ * already produces — through {@link #onCameraFrame}. They used
  * to be JPEG-compressed, written to a file and read back, which cost an encode,
  * a file write, a rename, a read and a decode on every frame and capped the
  * preview at fifteen frames a second to afford it. Nothing here is polled and
@@ -38,6 +38,56 @@ import java.util.concurrent.atomic.AtomicLong;
  * with a marker file and a sleep loop.
  */
 final class CranposeCamera {
+    private static final int CAMERA_RUNNING = 1;
+    private static final int CAMERA_STOPPED = 2;
+    private static final int CAMERA_FAILED = 3;
+
+    private static native void nativeOnCameraFrame(byte[] nv12, int width, int height,
+            int rotationDegrees, long sequence);
+    private static native void nativeOnCameraFrameDropped();
+    private static native void nativeOnCameraState(int kind, String detail);
+    private static native void nativeOnCameraStill(byte[] jpeg, String error);
+    private static native void nativeOnCameraLenses(String list, String active);
+
+    /** One preview frame, in the format the sensor produced. */
+    private static void onCameraFrame(
+            byte[] nv12, int width, int height, int rotationDegrees, long sequence) {
+        nativeOnCameraFrame(nv12, width, height, rotationDegrees, sequence);
+    }
+
+    /** A frame the device produced while the previous one was still in flight. */
+    private static void onCameraFrameDropped() {
+        nativeOnCameraFrameDropped();
+    }
+
+    /** The session is producing frames from {@code device}. */
+    private static void onCameraRunning(String device) {
+        nativeOnCameraState(CAMERA_RUNNING, device);
+    }
+
+    /** The session could not open, or ended on its own. */
+    static void onCameraFailed(String detail) {
+        nativeOnCameraState(CAMERA_FAILED, detail == null ? "" : detail);
+    }
+
+    /** The session stopped and the device was released. */
+    private static void onCameraStopped() {
+        nativeOnCameraState(CAMERA_STOPPED, "");
+    }
+
+    /** A still, or the reason there is none. */
+    private static void onCameraStill(byte[] jpeg, String error) {
+        nativeOnCameraStill(jpeg, error == null ? "" : error);
+    }
+
+    /**
+     * The devices the application may pick between, one {@code id|facing|name}
+     * per line, and the id of the one in use.
+     */
+    private static void onCameraLenses(String list, String active) {
+        nativeOnCameraLenses(list == null ? "" : list, active == null ? "" : active);
+    }
+
     private final Activity activity;
     /**
      * Whether a frame is still being delivered to native code.
@@ -313,7 +363,7 @@ final class CranposeCamera {
             closeSession();
             start();
         } else {
-            CranposeActivity.onCameraLenses(lensList(), currentLens());
+            onCameraLenses(lensList(), currentLens());
         }
     }
 
@@ -411,7 +461,7 @@ final class CranposeCamera {
                 }
             }
             if (backId == null) {
-                CranposeActivity.onCameraFailed("this device exposes no usable camera");
+                onCameraFailed("this device exposes no usable camera");
                 stop();
                 return;
             }
@@ -452,12 +502,12 @@ final class CranposeCamera {
 
                 @Override
                 public void onError(CameraDevice device, int error) {
-                    CranposeActivity.onCameraFailed("the camera reported error " + error);
+                    onCameraFailed("the camera reported error " + error);
                     stop();
                 }
             }, cameraHandler);
         } catch (Exception error) {
-            CranposeActivity.onCameraFailed(String.valueOf(error.getMessage()));
+            onCameraFailed(String.valueOf(error.getMessage()));
             stop();
         }
     }
@@ -477,11 +527,11 @@ final class CranposeCamera {
                                 CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                         applyFlash(request, false);
                         s.setRepeatingRequest(request.build(), null, cameraHandler);
-                        CranposeActivity.onCameraRunning(openId == null ? "" : openId);
-                        CranposeActivity.onCameraLenses(
+                        onCameraRunning(openId == null ? "" : openId);
+                        onCameraLenses(
                                 lensList(), openId == null ? "" : openId);
                     } catch (Exception error) {
-                        CranposeActivity.onCameraFailed(String.valueOf(error.getMessage()));
+                        onCameraFailed(String.valueOf(error.getMessage()));
                         stop();
                     }
                 }
@@ -497,7 +547,7 @@ final class CranposeCamera {
                         createSession();
                         return;
                     }
-                    CranposeActivity.onCameraFailed("the camera session could not be configured");
+                    onCameraFailed("the camera session could not be configured");
                     stop();
                 }
             };
@@ -522,7 +572,7 @@ final class CranposeCamera {
                         cameraHandler);
             }
         } catch (Exception error) {
-            CranposeActivity.onCameraFailed(String.valueOf(error.getMessage()));
+            onCameraFailed(String.valueOf(error.getMessage()));
             stop();
         }
     }
@@ -533,12 +583,12 @@ final class CranposeCamera {
                 return;
             }
             if (!deliveringFrame.compareAndSet(false, true)) {
-                CranposeActivity.onCameraFrameDropped();
+                onCameraFrameDropped();
                 return;
             }
             try {
                 byte[] nv12 = yuv420ToNv12(image);
-                CranposeActivity.onCameraFrame(
+                onCameraFrame(
                         nv12,
                         image.getWidth(),
                         image.getHeight(),
@@ -555,21 +605,21 @@ final class CranposeCamera {
     private void onStill(ImageReader reader) {
         try (Image image = reader.acquireLatestImage()) {
             if (image == null) {
-                CranposeActivity.onCameraStill(null, "the still capture produced no image");
+                onCameraStill(null, "the still capture produced no image");
                 return;
             }
             ByteBuffer buffer = image.getPlanes()[0].getBuffer();
             byte[] bytes = new byte[buffer.remaining()];
             buffer.get(bytes);
-            CranposeActivity.onCameraStill(bytes, "");
+            onCameraStill(bytes, "");
         } catch (Exception error) {
-            CranposeActivity.onCameraStill(null, String.valueOf(error.getMessage()));
+            onCameraStill(null, String.valueOf(error.getMessage()));
         }
     }
 
     synchronized void takeStill() {
         if (session == null || camera == null) {
-            CranposeActivity.onCameraStill(null, "the camera is not running");
+            onCameraStill(null, "the camera is not running");
             return;
         }
         try {
@@ -580,13 +630,13 @@ final class CranposeCamera {
             applyFlash(request, true);
             session.capture(request.build(), null, cameraHandler);
         } catch (Exception error) {
-            CranposeActivity.onCameraStill(null, String.valueOf(error.getMessage()));
+            onCameraStill(null, String.valueOf(error.getMessage()));
         }
     }
 
     synchronized void stop() {
         closeSession();
-        CranposeActivity.onCameraStopped();
+        onCameraStopped();
     }
 
     private synchronized void closeSession() {

@@ -517,8 +517,9 @@ android-activity = { workspace = true }
 # enables the extension but does not read its records. The version is
 # wgpu-hal's own, so the two share one build.
 ash = { version = "0.38", optional = true }
-android_logger = "0.15"
-jni = "0.22.4"
+# Without `regex`: the filter of `init_logging` names modules and levels alone.
+android_logger = { version = "0.15", default-features = false }
+jni = "0.22.5"
 ndk = "0.9.0"
 # The context crates such as cpal read; android-activity sets it for an
 # activity, `android_process` for a process a service started.

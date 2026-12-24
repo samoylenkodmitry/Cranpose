@@ -23,9 +23,15 @@ another image, and exits with an error when there is one. A change that
 renames, inlines or removes a listed function shows there, before a board
 run reads its code from flash.
 
+With --stale first, it writes nothing either: it stops when more than
+PERCENT of the patterns of a list or order file match no function of any of
+the images given, and names them. Small changes each lose a few patterns,
+which no comparison of two builds shows: the count over the whole file does.
+
 Usage: hot_code.py BUDGET_KB OUT_LD --profile ELF LOG [--profile ELF LOG ...]
        [--board NAME] [--flash-order OUT_ORDER]
        hot_code.py --check BASE_ELF ELF LIST [LIST ...]
+       hot_code.py --stale PERCENT --image ELF [--image ELF ...] LIST [LIST ...]
 """
 
 import argparse
@@ -147,9 +153,40 @@ def check(arguments):
     print("every pattern that matched the base image still matches")
 
 
+def unmatched_patterns(patterns, images):
+    """The patterns that match no function of any image, each image given as
+    the names of its functions."""
+    blobs = ["\n".join(names) for names in images]
+    return [pattern for pattern in patterns if not any(matches_any(pattern, blob) for blob in blobs)]
+
+
+def stale(arguments):
+    """`--stale PERCENT --image ELF... LIST...`: stops when a file has a
+    larger share of patterns without a function."""
+    parser = argparse.ArgumentParser(prog="hot_code.py --stale")
+    parser.add_argument("percent", type=float)
+    parser.add_argument("lists", nargs="+", type=pathlib.Path)
+    parser.add_argument("--image", action="append", required=True, type=pathlib.Path)
+    args = parser.parse_args(arguments)
+    images = [functions(image, demangle=False)[2] for image in args.image]
+    old = []
+    for path in args.lists:
+        patterns = listed_patterns(path.read_text())
+        gone = unmatched_patterns(patterns, images)
+        print(f"{path}: {len(gone)} of {len(patterns)} patterns match no function")
+        if len(gone) * 100 > args.percent * len(patterns):
+            print("\n".join(f"  {pattern}" for pattern in gone))
+            old.append(path.name)
+    if old:
+        sys.exit(f"more than {args.percent:g}% of the patterns in {', '.join(old)} match no function: "
+                 "the code they named runs from flash. Write the lists again as "
+                 "crates/cranpose-platform/esp-idf/components/cranpose_hot_code/README.md says.")
+
+
 def main():
-    if sys.argv[1:2] == ["--check"]:
-        check(sys.argv[2:])
+    modes = {"--check": check, "--stale": stale}
+    if sys.argv[1:2] and sys.argv[1] in modes:
+        modes[sys.argv[1]](sys.argv[2:])
         return
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("budget_kb", type=float)
