@@ -169,9 +169,7 @@ impl SlotTable {
     }
 
     pub(crate) fn take_all_drops(&mut self) -> Vec<DeferredDrop> {
-        let mut drops = Vec::with_capacity(self.payloads.len());
-        self.payloads
-            .drain_rev_drops(payload_runs(&self.groups), |drop| drops.push(drop));
+        let drops = self.payloads.take_all_drops(payload_runs(&self.groups));
         self.groups.clear();
         self.explicit_keys.clear();
         self.group_side.clear();
@@ -187,7 +185,7 @@ impl SlotTable {
 
 // The runs of remembered values, in the order in which the composition made
 // them.
-fn payload_runs(groups: &[GroupRecord]) -> impl DoubleEndedIterator<Item = (u32, u32)> + '_ {
+fn payload_runs(groups: &[GroupRecord]) -> impl Iterator<Item = (u32, u32)> + '_ {
     groups
         .iter()
         .map(|group| (group.payload_start, group.payload_len))
