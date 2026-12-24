@@ -588,7 +588,9 @@ fn compile_in_memory_spirv(
                     vertex_entry: Cow::Borrowed("fullscreen_vs"),
                     fragment_entry: Cow::Borrowed("effect_fs"),
                     metallib: None,
-                    spirv: Some(Cow::Owned(bytes)),
+                    spirv: Some(cranpose_ui_graphics::PrecompiledWords::Plain(Cow::Owned(
+                        bytes,
+                    ))),
                     wgsl: None,
                     library_hash: entry.library_hash,
                     metal_binary_archive: false,

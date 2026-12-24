@@ -17,8 +17,8 @@ use crate::{
 };
 
 /// What the shell knows about the losses of its devices. After
-/// [`crate::gpu_loss::MAX_RECOVERIES`] recoveries without a frame, a lost
-/// device ends the app with [`LaunchError::GpuDeviceLost`].
+/// [`crate::gpu_loss::MAX_RECOVERIES`] recoveries in a row, a lost device
+/// ends the app with [`LaunchError::GpuDeviceLost`].
 #[derive(Default)]
 pub(super) struct DeviceLoss {
     signal: LossSignal,

@@ -6,10 +6,15 @@ use cranpose_ui_graphics::{
     PRECOMPILED_COMPILER_NAGA_MSL, PRECOMPILED_COMPILER_NAGA_SPV, PRECOMPILED_COMPILER_NAGA_WGSL,
     PRECOMPILED_TARGET_IOS_METAL, PRECOMPILED_TARGET_IOS_SIM_METAL, PRECOMPILED_TARGET_MACOS_METAL,
     PRECOMPILED_TARGET_VULKAN_SPIRV, PRECOMPILED_TARGET_WEB_WGSL, PrecompiledStage,
-    PrecompiledStageKey, PrecompiledStagePayload,
+    PrecompiledStageKey, PrecompiledStagePayload, PrecompiledWords,
 };
 
-use crate::{PrecompileTarget, analyze::AnalyzedShader, metal, spirv, wgsl};
+use crate::{
+    PrecompileTarget,
+    analyze::AnalyzedShader,
+    bundle_emit::{packed_words, plain_words},
+    metal, spirv, wgsl,
+};
 
 pub(crate) fn target_identity(target: PrecompileTarget) -> Option<(&'static str, &'static str)> {
     match target {
@@ -182,11 +187,12 @@ pub(crate) fn emit_spirv_stages_rs(
         writeln!(
             out,
             "const {const_name}: &[u8] = include_bytes!({:?});",
-            entry.path.to_string_lossy()
+            entry.packed_path.to_string_lossy()
         )
         .expect("writing to String cannot fail");
         let payload_expr = format!(
-            "cranpose_ui_graphics::PrecompiledStagePayload::BinaryWords(std::borrow::Cow::Borrowed({const_name}))"
+            "cranpose_ui_graphics::PrecompiledStagePayload::BinaryWords({})",
+            packed_words(&const_name)
         );
         for ep in &shader.module.entry_points {
             rows.push(StageRow {
@@ -259,9 +265,13 @@ pub(crate) fn emit_external_stages_rs(
     let mut rows = Vec::with_capacity(stages.len());
     for (idx, (key, stage)) in stages.iter().enumerate() {
         let payload_expr = match &stage.payload {
-            PrecompiledStagePayload::BinaryWords(bytes) => {
+            PrecompiledStagePayload::BinaryWords(words) => {
+                let (bytes, expr): (_, fn(&str) -> String) = match words {
+                    PrecompiledWords::Plain(bytes) => (bytes, plain_words),
+                    PrecompiledWords::Packed(bytes) => (bytes, packed_words),
+                };
                 let artifact = out_dir.join(format!("{bundle_name}_stage_{idx}.bin"));
-                fs::write(&artifact, bytes.as_ref())
+                fs::write(&artifact, bytes)
                     .map_err(|err| format!("write `{}` failed: {err}", artifact.display()))?;
                 let const_name = format!("EXT_STAGE_BIN_{idx}");
                 writeln!(
@@ -271,7 +281,8 @@ pub(crate) fn emit_external_stages_rs(
                 )
                 .expect("writing to String cannot fail");
                 format!(
-                    "cranpose_ui_graphics::PrecompiledStagePayload::BinaryWords(std::borrow::Cow::Borrowed({const_name}))"
+                    "cranpose_ui_graphics::PrecompiledStagePayload::BinaryWords({})",
+                    expr(&const_name)
                 )
             }
             PrecompiledStagePayload::Wgsl(source) => {

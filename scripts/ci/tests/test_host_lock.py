@@ -156,6 +156,7 @@ class HostLockProcesses(unittest.TestCase):
         repository = WRAPPER.parents[2]
         for relative in (
             "run_robot_test.sh", "scripts/dev_build_common.sh", "scripts/ci/host_flock.py", "scripts/ci/worker_share.sh",
+            "scripts/ci/worker_slot.py",
         ):
             shutil.copy2(repository / relative, fixture / relative)
         self.env["PATH"] += os.pathsep + os.environ["PATH"]
@@ -303,6 +304,115 @@ class HostLockProcesses(unittest.TestCase):
         job = self.start("--shared", spin, together, env=dict(self.env, GITHUB_ACTIONS="true"))
         used = [float(child.communicate(timeout=PATIENCE_SECS)[0].splitlines()[-1]) for child in (worker, job)]
         self.assertLess(used[0], used[1] / 2)
+
+    def worker_env(self, slots, **more):
+        env = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        return dict(env, CRANPOSE_WORKER_SLOTS=str(slots), CRANPOSE_WORKER_SLOT_SAY_SECS="0", **more)
+
+    def holder_of(self, env, mode="--shared", wrapped=(WRAPPER,)):
+        """A command under the lock that has not necessarily begun: it, the file it creates, the file that ends it."""
+        tag = len(self.children)
+        begun, release = self.root / f"begun-{tag}", self.root / f"end-{tag}"
+        child = self.spawn([
+            *wrapped, mode, sys.executable, "-c",
+            "import sys, time; from pathlib import Path; Path(sys.argv[1]).touch()\n"
+            "while not Path(sys.argv[2]).exists(): time.sleep(0.02)", begun, release,
+        ], env=env)
+        return child, begun, release
+
+    def kill_tree(self, child):
+        for pid in self.process_tree(child.pid):
+            os.kill(pid, signal.SIGKILL)
+        child.wait(timeout=PATIENCE_SECS)
+
+    def test_workers_get_a_slot_in_the_order_in_which_they_came(self):
+        env = self.worker_env(3)
+        working = [self.holder_of(env) for _ in range(3)]
+        for _, begun, _ in working:
+            self.wait_file(begun)
+        waiting = []
+        for ahead in range(4):
+            waiting.append(self.holder_of(env))
+            self.wait_line(waiting[-1][0], f"for one of 3, {ahead} ahead in line; at work: {os.getcwd()}")
+        self.assertFalse(any(begun.exists() for _, begun, _ in waiting))
+
+        # Neither a job of CI nor the holder of the lock for which other workers wait stands in the line.
+        for passes in (dict(env, GITHUB_ACTIONS="true"), dict(env, CRANPOSE_WORKER_FIRST="1")):
+            job, begun, release = self.holder_of(passes)
+            self.wait_file(begun)
+            release.touch()
+            self.assert_success(job)
+
+        # A command gives its slot back when it ends and when it is killed. One that is killed in the line
+        # leaves it.
+        waiting[1][0].kill()
+        self.kill_tree(working[0][0])
+        self.wait_file(waiting[0][1])
+        self.assertFalse(waiting[2][1].exists())
+        working[1][2].touch()
+        self.wait_file(waiting[2][1])
+        self.assertFalse(waiting[3][1].exists())
+        # A measurement passes the worker in the line, which holds no lock.
+        measurement, measures, _ = self.holder_of(env, "--exclusive")
+        for child, _, release in (working[1], working[2], waiting[0], waiting[2]):
+            release.touch()
+            self.assert_success(child)
+        self.wait_file(measures)
+        self.kill_tree(measurement)
+        self.wait_file(waiting[3][1])
+
+    def test_a_worker_in_a_slot_runs_locked_commands_and_daemons(self):
+        env = self.worker_env(1)
+        daemon, up = self.root / "daemon.py", self.root / "daemon-up"
+        daemon.write_text(
+            "import os, sys, time; from pathlib import Path\n"
+            "if os.fork() == 0:\n"
+            "    os.setsid()\n"
+            f"    Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep({NEVER_SECS})\n")
+        outer, begun, release = self.holder_of(env, wrapped=(WRAPPER, "--shared", WRAPPER))
+        self.wait_file(begun)
+        release.touch()
+        self.assert_success(outer)
+        starts_daemon = self.spawn([WRAPPER, "--shared", sys.executable, daemon, up], env=env)
+        self.wait_until(lambda: up.exists() and up.read_text())
+        self.addCleanup(os.kill, int(up.read_text()), signal.SIGKILL)
+        starts_daemon.wait(timeout=PATIENCE_SECS)
+        after, begun, release = self.holder_of(env)
+        self.wait_file(begun)
+        release.touch()
+        self.assert_success(after)
+
+    def test_a_robot_suite_outside_ci_holds_a_slot_until_it_measures(self):
+        fixture = self.robot_fixture("Instant::now()", "robot_lock_a")
+        self.env.update(CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_KEEP_FAILURE_RESULTS="0")
+        for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET"):
+            self.env.pop(name, None)
+        env = self.worker_env(1)
+        built, build, measured = self.root / "built", self.root / "build", self.root / "measured"
+        robot = fixture / "target/robot/examples/robot"
+        robot.parent.mkdir(parents=True)
+        robot.write_text(f"#!/bin/sh\nwhile [ ! -e '{measured}' ]; do sleep 0.02; done\n")
+        robot.chmod(0o755)
+        runner = fixture / "cargo-dev.sh"
+        runner.write_text(f"#!/bin/sh\ntouch '{built}'; while [ ! -e '{build}' ]; do sleep 0.02; done\n")
+        runner.chmod(0o755)
+        first, begun, release = self.holder_of(env)
+        self.wait_file(begun)
+        suite = self.spawn([fixture / "run_robot_test.sh"], cwd=fixture, env=env)
+        self.wait_line(suite, "for one of 1, 0 ahead in line")
+        self.assertFalse(built.exists())
+        release.touch()
+        self.assert_success(first)
+        self.wait_file(built)
+        second, begun, release = self.holder_of(env)
+        self.wait_line(second, "for one of 1, 0 ahead in line")
+        build.touch()
+        self.wait_line(second, "worker slot: took one")
+        measured.touch()
+        self.assert_success(suite)
+        self.wait_file(begun)
+        release.touch()
+        self.assert_success(second)
 
     def test_shared_commands_overlap(self):
         first, release = self.holder("--shared")
