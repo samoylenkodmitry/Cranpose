@@ -18,6 +18,9 @@ use cranpose_ui::{
     Box, BoxSpec, Color, LazyColumn, LazyColumnSpec, Modifier, Spacer, Text, TextStyle,
 };
 
+#[path = "support/front_parts.rs"]
+mod front_parts;
+use front_parts::FrontPartsRoot;
 #[path = "support/graph_renderer.rs"]
 mod graph_renderer;
 use graph_renderer::GraphRenderer;
@@ -93,12 +96,14 @@ enum BenchCase {
     BlockChurn2k,
     InterleavedKeys,
     SingleInsertKeptTail,
+    FrontPart,
+    FrontEightParts,
     EqualClosures,
     ChangedClosures,
 }
 
 impl BenchCase {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 17] = [
         Self::LazyMovableScroll,
         Self::LazyMovableHeavy,
         Self::LazyContextMenuScroll,
@@ -112,6 +117,8 @@ impl BenchCase {
         Self::BlockChurn2k,
         Self::InterleavedKeys,
         Self::SingleInsertKeptTail,
+        Self::FrontPart,
+        Self::FrontEightParts,
         Self::EqualClosures,
         Self::ChangedClosures,
     ];
@@ -131,6 +138,8 @@ impl BenchCase {
             Self::BlockChurn2k => "block_churn_2k",
             Self::InterleavedKeys => "interleaved_keys",
             Self::SingleInsertKeptTail => "single_insert_kept_tail",
+            Self::FrontPart => "front_part",
+            Self::FrontEightParts => "front_eight_parts",
             Self::EqualClosures => "equal_closures",
             Self::ChangedClosures => "changed_closures",
         }
@@ -151,6 +160,8 @@ impl BenchCase {
             "block_churn_2k" => Some(Self::BlockChurn2k),
             "interleaved_keys" => Some(Self::InterleavedKeys),
             "single_insert_kept_tail" => Some(Self::SingleInsertKeptTail),
+            "front_part" => Some(Self::FrontPart),
+            "front_eight_parts" => Some(Self::FrontEightParts),
             "equal_closures" => Some(Self::EqualClosures),
             "changed_closures" => Some(Self::ChangedClosures),
             _ => None,
@@ -783,6 +794,8 @@ fn start_shell(case: BenchCase) -> (AppShell<GraphRenderer>, Driver) {
         | BenchCase::BlockChurn2k
         | BenchCase::InterleavedKeys
         | BenchCase::SingleInsertKeptTail
+        | BenchCase::FrontPart
+        | BenchCase::FrontEightParts
         | BenchCase::EqualClosures
         | BenchCase::ChangedClosures => start_stepped_shell(case, key, (width, height)),
     }
@@ -818,6 +831,8 @@ fn start_stepped_shell(
             BenchCase::BlockChurn2k => BlockChurn2kRoot(Rc::clone(&captured)),
             BenchCase::InterleavedKeys => InterleavedKeysRoot(Rc::clone(&captured)),
             BenchCase::SingleInsertKeptTail => SingleInsertKeptTailRoot(Rc::clone(&captured)),
+            BenchCase::FrontPart => FrontPartsRoot(Rc::clone(&captured), 1),
+            BenchCase::FrontEightParts => FrontPartsRoot(Rc::clone(&captured), 8),
             BenchCase::EqualClosures => ClosuresRoot(Rc::clone(&captured), Captures::Equal),
             BenchCase::ChangedClosures => ClosuresRoot(Rc::clone(&captured), Captures::Changed),
             _ => MovableUnorderedRoot(Rc::clone(&captured)),
