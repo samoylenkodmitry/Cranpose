@@ -24,14 +24,9 @@ const FROZEN_FRAME_MS: f32 = 120.0;
 /// What touching this bar may compile: nothing.
 ///
 /// A settled bar has compiled every pipeline its picture needs, and a touch
-/// changes uniforms, not shaders. On this platform every liquid material
-/// shares one pipeline per blend mode, the way `controls.wgsl` always has,
-/// so there is no material a press could reach that is not already built.
-///
-/// This was eight: per-material folds gave each touched material -- and the
-/// lens that flies between tabs -- its own `override` set, compiled by the
-/// backend inside the frame that first drew it, 514 ms for the first touch
-/// and 408 ms for the next. `glass_material_folds_enabled` is the switch.
+/// changes uniforms, not shaders. The bar asks for the pipelines of its lens
+/// ahead of the first touch, so there is no material a press could reach that
+/// is not already built.
 const PIPELINES_ALLOWED_ON_TOUCH: u64 = 0;
 
 /// Recompositions one touch may cost across [`FRAMES_PER_TOUCH`] frames.

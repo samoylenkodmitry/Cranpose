@@ -1016,6 +1016,9 @@ test-features-platform:
     cargo test --profile ci -p cranpose-render-common --features color-glyphs --test integration color_glyphs
     cargo test --profile ci -p cranpose-render-wgpu --features color-glyphs --test integration text_images_in_a_list
     cargo clippy -p cranpose-render-common --all-targets --features color-glyphs -- -D warnings
+    cargo test --profile ci -p cranpose-render-common --features font-hinting --test integration font_hinting
+    cargo test --profile ci -p cranpose-render-wgpu --features font-hinting --test integration font_hinting
+    cargo clippy -p cranpose-text -p cranpose-render-common -p cranpose-render-wgpu --all-targets --features cranpose-text/font-hinting,cranpose-render-common/font-hinting,cranpose-render-wgpu/font-hinting -- -D warnings
     cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo clippy -p cranpose-render-pixels -p cranpose-render-wgpu --all-targets --features cranpose-render-pixels/installed-fonts,cranpose-render-wgpu/installed-fonts,cranpose-app-shell/installed-fonts -- -D warnings
@@ -1385,7 +1388,8 @@ web-one-text-page: _disk-guard
 
 # Build a page of the framework's effects without a shader of its own and check
 # in headless Chrome that WebGL draws each from the GLSL that the build wrote,
-# without a wait where a program holds the browser's GPU process as it compiles.
+# without a wait where a program holds the browser's GPU process as it compiles,
+# and that WebGPU compiles a few programs at once at most.
 web-effects-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1395,6 +1399,7 @@ web-effects-check output: _disk-guard
     just _web-page crates/cranpose/tests/effects-web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check web-effects --site "$stage" --output {{quote(output)}}
     python3 scripts/a11y/web_robot.py --check web-held-links --site "$stage" --output {{quote(output / "held-links")}}
+    python3 scripts/a11y/web_robot.py --check web-held-pipelines --site "$stage" --output {{quote(output / "held-pipelines")}}
 
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when

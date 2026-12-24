@@ -37,7 +37,7 @@ pub(super) fn update_native_element(
     mtm: MainThreadMarker,
 ) {
     let jumpable = accessibility::scroll_container_for(elements, element)
-        .is_some_and(|container| accessibility::row_count(container) > 0);
+        .is_some_and(|container| container.details().row_count() > 0);
     let details = element.details();
     native.set_actionable(element.clickable || element.role.is_text_field());
     native.set_dismissable(details.dismissable);

@@ -5,7 +5,15 @@ use cranpose_render_wgpu::{GpuMemoryBudget, WgpuRenderer, WgpuTextSystem};
     reason = "used by hosts constructing a renderer from a shared WgpuTextSystem"
 )]
 pub(crate) fn with_text(text_system: WgpuTextSystem) -> WgpuRenderer {
-    apply(WgpuRenderer::with_text_system(text_system))
+    let renderer = apply(WgpuRenderer::with_text_system(text_system));
+    // Text on Linux draws as Compose for desktop asks Skia to draw it there.
+    #[cfg(target_os = "linux")]
+    let renderer = {
+        let mut renderer = renderer;
+        renderer.set_font_hinting(cranpose_text::FontHinting::Slight);
+        renderer
+    };
+    renderer
 }
 
 #[allow(

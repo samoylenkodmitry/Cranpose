@@ -658,9 +658,19 @@ def display_problems(state):
     return problems
 
 
+# How long the cover may take to show above the owner's windows.
+COVER_TIMEOUT_S = 20.0
+
+
+def _open_framecount(arguments):
+    """Starts `FrameCount.app` behind the app in front: one opened to the
+    front right after the app under test can take the front from it."""
+    command = ['open', '-g', '-W', '-n', str(FRAMECOUNT), '--args', *arguments]
+    return command, subprocess.Popen(command, start_new_session=True)
+
+
 def _run_framecount(arguments, out, timeout):
-    command = ['open', '-W', '-n', str(FRAMECOUNT), '--args', *arguments]
-    process = subprocess.Popen(command, start_new_session=True)
+    command, process = _open_framecount(arguments)
     token = run_cleanup.register(lambda: run_cleanup.kill_process_group(process, match_patterns=(str(out),)))
     try:
         status = process.wait(timeout=timeout)
@@ -670,6 +680,29 @@ def _run_framecount(arguments, out, timeout):
         run_cleanup.kill_process_group(process, match_patterns=(str(out),))
         raise
     finally:
+        run_cleanup.unregister(token)
+
+
+@contextlib.contextmanager
+def covered_display(stage):
+    """Keeps one still window of `FrameCount.app` over every window open on
+    the main display, so that nothing drawn by the owner's apps moves there.
+    An app started inside opens above it. It ends with this process too."""
+    out = stage / 'cover.json'
+    out.unlink(missing_ok=True)
+    _, process = _open_framecount(['--cover', str(os.getpid()), '--out', str(out)])
+    token = run_cleanup.register(lambda: run_cleanup.kill_process_group(process, match_patterns=(str(out),)))
+    try:
+        deadline = time.monotonic() + COVER_TIMEOUT_S
+        while not out.exists():
+            if process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError('FrameCount did not cover the display')
+            time.sleep(0.05)
+        if error := json.loads(out.read_text()).get('error'):
+            raise RuntimeError(f'FrameCount: {error}')
+        yield
+    finally:
+        run_cleanup.kill_process_group(process, match_patterns=(str(out),))
         run_cleanup.unregister(token)
 
 
@@ -744,7 +777,8 @@ def observe_display(stage, label):
     the state a run is calibrated for."""
     state = display_state(stage, label)
     problems = display_problems(state)
-    state['ambient_fps'] = ambient_reads(stage, label)
+    with covered_display(stage):
+        state['ambient_fps'] = ambient_reads(stage, label)
     if problem := quiet_problem(min(state['ambient_fps'])):
         problems.append(problem)
     return state, problems
@@ -768,6 +802,8 @@ def framecount(pid, out, *arguments):
         if 'error' in result:
             failure = NoWindow if result['error'].endswith(' shows no window') else RuntimeError
             raise failure(f'FrameCount: {result["error"]}')
+        if hiding := result.get('hidden_by'):
+            raise RuntimeError(f'the window of process {pid} lay hidden under {", ".join(hiding)}')
         return result
     if not out.exists():
         raise RuntimeError(f'FrameCount wrote no {out.name}')
@@ -960,7 +996,8 @@ def measure(name, args, work, server, stage, label, earlier, profile, program, c
     work.mkdir(parents=True, exist_ok=True)
     kept = work / f'{label}-readings.json'
     try:
-        readings = read_leg(name, args, work, server, stage, label, earlier, profile, program)
+        with covered_display(stage):
+            readings = read_leg(name, args, work, server, stage, label, earlier, profile, program)
     except (RuntimeError, subprocess.SubprocessError) as failure:
         kept.write_text(json.dumps({'label': label, 'context': context, 'ended': time.monotonic(),
                                     'error': str(failure)}))
@@ -1170,8 +1207,8 @@ def main():
     parser.add_argument('--max-idle-wait', dest='max_idle_wait', type=float, default=MAX_IDLE_WAIT_S,
                         help='maximum seconds to wait for host idle load to drop to --max-idle-others')
     parser.add_argument('--host-lock', action=argparse.BooleanOptionalAction, default=True,
-                        help='take the exclusive host capacity lock around each subject on all its screens and '
-                             'release it between subjects so builds and measurements do not overlap')
+                        help='take the exclusive host capacity lock for a few subjects at a time, each on all its '
+                             'screens, so builds and measurements do not overlap')
     parser.add_argument('--parity', action='store_true')
     parser.add_argument('--freeze', type=int, default=120)
     parser.add_argument('--shift', type=int, default=8)
@@ -1253,9 +1290,11 @@ IDLE_SPAN_S = 5.0
 MAX_IDLE_OTHERS = 0.9
 # Bounded wait for the host to quiet down to MAX_IDLE_OTHERS before a leg runs.
 MAX_IDLE_WAIT_S = 60.0
-# Pause after releasing the exclusive host lock between subjects so a waiting
+# Pause after a turn of the exclusive host lock so a waiting
 # shared CI job polling in host_flock.py (50 ms) enters before the next take.
 HOST_LOCK_YIELD_S = 0.2
+# A turn of the exclusive host lock takes no further app after this long.
+HOST_LOCK_TURN_S = 420.0
 
 
 def _load_host_flock():
@@ -1271,9 +1310,8 @@ HOST_FLOCK = _load_host_flock()
 
 @contextlib.contextmanager
 def host_lock(enabled):
-    """Takes the shared/exclusive host capacity lock exclusively while measuring
-    one subject on all its screens, releasing it between subjects so CI jobs
-    pass (#2417)."""
+    """Takes the shared/exclusive host capacity lock exclusively, then leaves
+    waiting CI jobs a moment to take it (#2417)."""
     if not enabled:
         yield
         return
@@ -1281,6 +1319,19 @@ def host_lock(enabled):
         yield
     if HOST_LOCK_YIELD_S > 0:
         time.sleep(HOST_LOCK_YIELD_S)
+
+
+def in_host_turns(names, enabled):
+    """Yields each of `names` under the exclusive host lock. Every take of the
+    lock waits until the builds on the host end, so one turn measures apps
+    until `HOST_LOCK_TURN_S` is over and then lets the waiting builds pass."""
+    waiting = list(names)
+    while waiting:
+        with host_lock(enabled):
+            started = time.monotonic()
+            yield waiting.pop(0)
+            while waiting and time.monotonic() - started < HOST_LOCK_TURN_S:
+                yield waiting.pop(0)
 
 
 def builds_lock(enabled):
@@ -1505,10 +1556,8 @@ def shows(name, scenario):
 
 def measure_screens(screens, apps, server, stage, window):
     """Every app's rounds on every screen, `screens` holding each screen's
-    arguments: one app at a time under the host lock, on all the screens it
-    draws, so CI jobs on the host take the lock between apps and a run waits
-    for them once an app, not once a screen. The run's entry for each
-    screen."""
+    arguments: one app at a time, on all the screens it draws, in turns of the
+    host lock (`in_host_turns`). The run's entry for each screen."""
     first = screens[0]
     for args in screens:
         skipped = [name for name in apps if not shows(name, args.scenario)]
@@ -1518,14 +1567,13 @@ def measure_screens(screens, apps, server, stage, window):
     max_idle = getattr(first, 'max_idle', MAX_IDLE_OTHERS)
     max_idle_wait = getattr(first, 'max_idle_wait', MAX_IDLE_WAIT_S)
     for round_index in range(first.rounds):
-        for name in apps:
-            with host_lock(getattr(first, 'host_lock', False)):
-                idle, idle_waited = quiet_idle(max_idle, max_idle_wait)
-                print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
-                for args, screen in found:
-                    if shows(name, args.scenario):
-                        idle, idle_waited = measure_starts(name, args, server, stage, round_index, idle,
-                                                           idle_waited, screen)
+        for name in in_host_turns(apps, getattr(first, 'host_lock', False)):
+            idle, idle_waited = quiet_idle(max_idle, max_idle_wait)
+            print(f'round {round_index + 1} {name}: the machine idles at {idle:.2f} cores', flush=True)
+            for args, screen in found:
+                if shows(name, args.scenario):
+                    idle, idle_waited = measure_starts(name, args, server, stage, round_index, idle,
+                                                       idle_waited, screen)
     return [screen_entry(args, apps, screen, window) for args, screen in found]
 
 

@@ -438,7 +438,6 @@ impl GpuRenderer {
             },
             TEXT_GLYPH_ATLAS_MIN_SIZE,
         );
-        landings::configure_glass_material_folds();
 
         #[cfg(not(target_arch = "wasm32"))]
         let (device_cache, pipeline_cache, records, recorder, first_screen) =
@@ -557,7 +556,7 @@ impl GpuRenderer {
             sampled_targets: SampledTargets::default(),
             scene_pass: cache.scene_pass(composition_format),
             depth_gate,
-            text: TextResources::new(text_glyph_atlas, copy_free),
+            text: TextResources::new(text_glyph_atlas, copy_free, init.font_hinting),
             viewport_uniforms: ViewportUniforms::default(),
             run_store,
             retained_chunks: crate::retained_pass::RetainedPassCache::default(),
@@ -1491,7 +1490,7 @@ fn window_draws(draws: &mut Vec<RunDrawCall>, start: usize, window: &std::ops::R
     draws.truncate(kept);
 }
 
-mod blend_modes;
+pub(crate) mod blend_modes;
 pub(crate) use blend_modes::{blend_state_for_mode, supported_blend_mode};
 pub(crate) mod clip_scissor;
 mod glyph_draws;

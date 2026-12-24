@@ -20,13 +20,15 @@ from pathlib import Path
 
 import versions
 
-# What a run's `first_frame_s` reads, in its protocol. 3 = the first present
-# from the page's first picture of the app on (`PERF_SCRIPT`). Before it a page
+# What a run's `first_frame_s` reads, in its protocol. 4 = the first present
+# from the page's first picture of the app on (`PERF_SCRIPT`). 3 = the same,
+# but a frame counted as a picture too when it cleared the canvas after its
+# draws, which Cranpose does while a pipeline is missing. Before it a page
 # counted from the app's `PERF first_frame` line, which comes before the
 # picture. 2 = on Linux, a program counts from the first present the X server
 # completed on its windows that shows more than one color, or its first such
 # change when it had no present; before it from its own line.
-FIRST_FRAME_READER_VERSION = 3
+FIRST_FRAME_READER_VERSION = 4
 
 # Every app reports through the console, whatever its framework calls it:
 # `log::info!`, `print`, `println`. The wrapped methods still print there.
@@ -83,26 +85,26 @@ PERF_SCRIPT = """\
       }).observe({type: 'paint', buffered: true});
     }).observe(document.documentElement);
   };
-  // Until a page's first picture, the draws of each task and whether they
-  // reach a canvas of the page. WebGL: a draw into the canvas's own
-  // framebuffer, or one into another that the task then copies there. WebGPU:
-  // a draw submitted in a task that took the canvas's texture. A worker's
-  // picture: the bitmap handed to the canvas. A clear is no draw. A canvas
-  // with fewer pixels than its box shows a stretched piece of the app: Slint
-  // draws two frames before it sizes the canvas.
-  var drawTargets = new WeakMap(), drew = false, texture = null, reached = null, inTask = false;
+  // Until a page's first picture, the images that hold a draw since their last
+  // clear, and the canvas of the page that such an image reached in this task.
+  // An image is a texture, a renderbuffer or, for the framebuffer of a WebGL
+  // canvas, its context. A copy of an image with a draw holds it too. A
+  // worker's picture is the bitmap handed to the canvas. A canvas with fewer
+  // pixels than its box shows a stretched piece of the app: Slint draws two
+  // frames before it sizes the canvas.
+  var drawn = new WeakSet(), shown = null, reached = null, inTask = false;
   var endOfTask = function () {
     var picture = said !== null && reached !== null &&
       reached.width + 1 >= reached.clientWidth && reached.height + 1 >= reached.clientHeight;
-    drew = inTask = false;
-    texture = reached = null;
+    inTask = false;
+    reached = shown = null;
     if (!picture) return;
     unhook.forEach(function (restore) { restore(); });
     var at = performance.now();
     firstPicture(at);
     sayPresented(at, at);
   };
-  var hook = function (type, names, before) {
+  var hook = function (type, names, before, after) {
     if (!type) return;
     names.forEach(function (name) {
       var original = type.prototype[name];
@@ -112,32 +114,80 @@ PERF_SCRIPT = """\
           inTask = true;
           Promise.resolve().then(endOfTask);
         }
-        before(this, arguments);
-        return original.apply(this, arguments);
+        if (before) before(this, arguments);
+        var made = original.apply(this, arguments);
+        if (after) after(this, arguments, made);
+        return made;
       };
       unhook.push(function () { type.prototype[name] = original; });
     });
   };
+  // WebGL. 0x8CA8 is READ_FRAMEBUFFER, 0x8CA9 DRAW_FRAMEBUFFER, and a bind to
+  // FRAMEBUFFER is one to both. 0x8CE0 is COLOR_ATTACHMENT0.
+  var bound = {0x8CA8: new WeakMap(), 0x8CA9: new WeakMap()}, attached = new WeakMap();
+  var image = function (gl, target) {
+    var framebuffer = bound[target].get(gl);
+    return framebuffer ? attached.get(framebuffer) || framebuffer : gl;
+  };
+  var paint = function (gl) {
+    drawn.add(image(gl, 0x8CA9));
+    if (image(gl, 0x8CA9) === gl && gl.canvas.isConnected) reached = gl.canvas;
+  };
+  var clear = function (gl) {
+    if (gl.isEnabled(gl.SCISSOR_TEST)) return;
+    drawn.delete(image(gl, 0x8CA9));
+    if (image(gl, 0x8CA9) === gl && reached === gl.canvas) reached = null;
+  };
   [window.WebGLRenderingContext, window.WebGL2RenderingContext].forEach(function (type) {
-    var showsCanvas = function (gl) { return !drawTargets.get(gl) && gl.canvas.isConnected; };
-    hook(type, ['bindFramebuffer'], function (gl, bound) {
-      if (bound[0] !== 0x8CA8) drawTargets.set(gl, bound[1]);  // Not READ_FRAMEBUFFER.
+    hook(type, ['bindFramebuffer'], function (gl, args) {
+      if (args[0] !== 0x8CA9) bound[0x8CA8].set(gl, args[1]);
+      if (args[0] !== 0x8CA8) bound[0x8CA9].set(gl, args[1]);
     });
-    hook(type, ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'],
-         function (gl) {
-           drew = true;
-           if (showsCanvas(gl)) reached = gl.canvas;
-         });
-    hook(type, ['blitFramebuffer'], function (gl) { if (drew && showsCanvas(gl)) reached = gl.canvas; });
+    hook(type, ['framebufferTexture2D', 'framebufferRenderbuffer', 'framebufferTextureLayer'], function (gl, args) {
+      var framebuffer = bound[args[0] === 0x8CA8 ? 0x8CA8 : 0x8CA9].get(gl);
+      // Every call but framebufferTextureLayer names a kind before the image.
+      var made = typeof args[2] === 'number' ? args[3] : args[2];
+      if (args[1] !== 0x8CE0 || !framebuffer) return;
+      if (made) attached.set(framebuffer, made);
+      else attached.delete(framebuffer);
+    });
+    hook(type, ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'], paint);
+    hook(type, ['clear'], function (gl, args) { if (args[0] & gl.COLOR_BUFFER_BIT) clear(gl); });
+    hook(type, ['clearBufferfv'], function (gl, args) { if (args[0] === gl.COLOR && args[1] === 0) clear(gl); });
+    hook(type, ['blitFramebuffer'], function (gl, args) {
+      if (args[8] & gl.COLOR_BUFFER_BIT && drawn.has(image(gl, 0x8CA8))) paint(gl);
+    });
   });
-  hook(window.GPUCanvasContext, ['getCurrentTexture'], function (context) {
-    if (context.canvas.isConnected) texture = context.canvas;
+  // WebGPU. The last submit of a task decides what the canvas shows: Cranpose
+  // draws the texts of a frame, finds a pipeline missing and clears the canvas.
+  var viewed = new WeakMap(), targets = new WeakMap();
+  hook(window.GPUCanvasContext, ['getCurrentTexture'], null, function (context, _, texture) {
+    if (context.canvas.isConnected) shown = {canvas: context.canvas, texture: texture};
   });
-  [window.GPURenderPassEncoder, window.GPURenderBundleEncoder].forEach(function (type) {
-    hook(type, ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect'], function () { drew = true; });
+  hook(window.GPUTexture, ['createView'], null, function (texture, _, view) { viewed.set(view, texture); });
+  hook(window.GPUCommandEncoder, ['beginRenderPass'], null, function (_, args, pass) {
+    var images = [];
+    Array.from(args[0].colorAttachments).forEach(function (attachment) {
+      if (!attachment) return;
+      var texture = viewed.get(attachment.view) || attachment.view;
+      if (attachment.loadOp === 'clear') drawn.delete(texture);
+      images.push(texture);
+      if (!attachment.resolveTarget) return;
+      var resolved = viewed.get(attachment.resolveTarget) || attachment.resolveTarget;
+      if (drawn.has(texture)) drawn.add(resolved);
+      else drawn.delete(resolved);
+      images.push(resolved);
+    });
+    targets.set(pass, images);
   });
-  hook(window.GPURenderPassEncoder, ['executeBundles'], function () { drew = true; });
-  hook(window.GPUQueue, ['submit'], function () { if (drew && texture) reached = texture; });
+  hook(window.GPURenderPassEncoder, ['draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect', 'executeBundles'],
+       function (pass) { (targets.get(pass) || []).forEach(function (texture) { drawn.add(texture); }); });
+  hook(window.GPUCommandEncoder, ['copyTextureToTexture'], function (_, args) {
+    if (drawn.has(args[0].texture)) drawn.add(args[1].texture);
+  });
+  hook(window.GPUQueue, ['submit'], function () {
+    if (shown) reached = drawn.has(shown.texture) ? shown.canvas : null;
+  });
   hook(window.ImageBitmapRenderingContext, ['transferFromImageBitmap'], function (context) {
     if (context.canvas.isConnected) reached = context.canvas;
   });

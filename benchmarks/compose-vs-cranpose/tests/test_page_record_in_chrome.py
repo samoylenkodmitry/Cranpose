@@ -102,11 +102,14 @@ ready.then(function () {
 </script></body></html>"""
 # Each case's near miss shows nothing of the app, so its picture is the first.
 PICTURE_CASES = {
-    'a WebGL draw to the canvas, after a clear': """
+    'a WebGL draw to the canvas, after a clear and a draw that a clear covers': """
       var gl = canvas.getContext('webgl');
       program(gl);
       gl.drawArrays(gl.POINTS, 0, 1);  // A placeholder, before the line.
-      almost = function () { gl.clear(gl.COLOR_BUFFER_BIT); };
+      almost = function () {
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        setTimeout(function () { picture(); gl.clear(gl.COLOR_BUFFER_BIT); }, 50);
+      };
       picture = function () { gl.drawArrays(gl.POINTS, 0, 1); };""",
     'a WebGL draw to the whole canvas, after one to a canvas smaller than its box': """
       canvas.style.width = canvas.style.height = '100px';
@@ -114,23 +117,27 @@ PICTURE_CASES = {
       program(gl);
       almost = function () { gl.drawArrays(gl.POINTS, 0, 1); };
       picture = function () { canvas.width = canvas.height = 100; almost(); };""",
-    'a WebGL2 copy to the canvas, after a draw to a target of its own': """
+    'a WebGL2 copy to the canvas, after a draw to a target of its own and a copy of the cleared target': """
       var gl = canvas.getContext('webgl2');
       program(gl);
       var aside = gl.createFramebuffer(), color = gl.createRenderbuffer();
       gl.bindRenderbuffer(gl.RENDERBUFFER, color);
       gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 64, 64);
-      almost = function () {
+      var draw = function () {
         gl.bindFramebuffer(gl.FRAMEBUFFER, aside);
         gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
         gl.drawArrays(gl.POINTS, 0, 1);
       };
-      picture = function () {
-        almost();
+      var copy = function () {
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
         gl.blitFramebuffer(0, 0, 64, 64, 0, 0, 64, 64, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-      };""",
-    'a WebGPU draw to the canvas, after a clear of it and a draw to a target of its own': """
+      };
+      almost = function () {
+        draw();
+        setTimeout(function () { draw(); gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 1]); copy(); }, 50);
+      };
+      picture = function () { draw(); copy(); };""",
+    'a WebGPU draw to the canvas, after a clear, a draw to another target and a draw that a submit clears': """
       var context = canvas.getContext('webgpu'), device, pipeline;
       var pass = function (texture, draws) {
         var encoder = device.createCommandEncoder();
@@ -156,6 +163,11 @@ PICTURE_CASES = {
         setTimeout(function () {
           pass(device.createTexture({size: [64, 64], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT}), true);
         }, 50);
+        setTimeout(function () {
+          var texture = context.getCurrentTexture();
+          pass(texture, true);
+          pass(texture, false);
+        }, 100);
       };
       picture = function () { pass(context.getCurrentTexture(), true); };""",
     'a WebGL draw in a frame after the resize that logs the line, as egui draws': """

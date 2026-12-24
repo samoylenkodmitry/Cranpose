@@ -47,10 +47,7 @@ fn material_shader() -> RuntimeShader {
 
 /// How `shader`'s draw was served.
 fn draw(cache: &mut ShaderPipelineCache, shader: &RuntimeShader) -> ShaderPipelineFit {
-    cache
-        .get_or_create(shader, shader.draw_specialization(0))
-        .expect("valid shader")
-        .1
+    cache.get_or_create(shader).expect("valid shader").1
 }
 
 fn builds(cache: &ShaderPipelineCache) -> (usize, usize) {
@@ -98,15 +95,13 @@ fn a_shader_is_asked_its_position_independence_once() {
 
 /// Whether `shader` draws now; when it does not, it asks for its pipeline.
 fn ready(cache: &mut ShaderPipelineCache, shader: &RuntimeShader) -> bool {
-    cache.ready_to_draw(shader, shader.draw_specialization(0))
+    cache.ready_to_draw(shader)
 }
 
 /// Builds `shader`'s general pipeline: the unspecialized draw.
 fn build_general(cache: &mut ShaderPipelineCache, shader: &RuntimeShader) {
     let general = RuntimeShader::new(shader.source());
-    cache
-        .get_or_create(&general, general.draw_specialization(0))
-        .expect("valid general shader");
+    cache.get_or_create(&general).expect("valid general shader");
 }
 
 /// The general draws a material several times slower than its own
@@ -160,25 +155,20 @@ fn a_first_screens_shared_stand_in_draws_its_materials_before_their_own() {
     let materials = [0.0, 1.0].map(|green| two_flag_material(text, green));
     let records: Vec<ShaderPipelineRecord> = materials
         .iter()
-        .map(|shader| {
-            let specialization = shader.draw_specialization(0);
-            ShaderPipelineRecord {
-                source: shader.source_hash(),
-                overrides: specialization.overrides_hash(),
-                constants: specialization
-                    .overrides()
-                    .iter()
-                    .map(|&(name, value)| (name.to_owned(), value))
-                    .collect(),
-            }
+        .map(|shader| ShaderPipelineRecord {
+            source: shader.source_hash(),
+            overrides: shader.overrides_hash(),
+            constants: shader
+                .overrides()
+                .iter()
+                .map(|&(name, value)| (name.to_owned(), value))
+                .collect(),
         })
         .collect();
     let refs: Vec<_> = records.iter().collect();
     cache.warm_first_screen(&refs, &[text]);
     for shader in &materials {
-        let (_, fit) = cache
-            .get_or_create(shader, shader.draw_specialization(0))
-            .expect("valid shader");
+        let (_, fit) = cache.get_or_create(shader).expect("valid shader");
         assert_eq!(
             fit,
             ShaderPipelineFit::Fallback,
@@ -191,7 +181,7 @@ fn a_first_screens_shared_stand_in_draws_its_materials_before_their_own() {
         "one shared pipeline: neither material's own nor the general"
     );
     for shader in &materials {
-        let own = cache.key(shader, shader.draw_specialization(0));
+        let own = cache.key(shader);
         assert!(
             !cache.pipelines.contains_key(&own),
             "a covered material's own pipeline waits for the first frame to be drawn"
@@ -243,7 +233,7 @@ fn a_warmed_general_pipeline_is_ready_before_its_first_draw() {
     cache.warm(&shader);
     cache.warm(&shader);
     let deadline = Instant::now() + SETTLE;
-    while !cache.ready(cache.key(&shader, shader.draw_specialization(0))) {
+    while !cache.ready(cache.key(&shader)) {
         assert!(Instant::now() < deadline, "the warm-up never finished");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -290,24 +280,12 @@ fn an_invalid_shader_is_validated_once() {
     let mut cache = cache(&device, PipelineCompiler::spawn(wgpu::Backend::Vulkan));
     let mut shader = RuntimeShader::new("this is not wgsl");
     shader.set_override("RED", 1.0);
-    assert!(
-        cache
-            .get_or_create(&shader, shader.draw_specialization(0))
-            .is_none()
-    );
-    assert!(
-        cache
-            .get_or_create(&shader, shader.draw_specialization(0))
-            .is_none()
-    );
+    assert!(cache.get_or_create(&shader).is_none());
+    assert!(cache.get_or_create(&shader).is_none());
     // a later frame's draw of another override knows the source is invalid
     cache.end_frame();
     shader.set_override("RED", 0.0);
-    assert!(
-        cache
-            .get_or_create(&shader, shader.draw_specialization(0))
-            .is_none()
-    );
+    assert!(cache.get_or_create(&shader).is_none());
     assert_eq!(
         builds(&cache),
         (1, 0),

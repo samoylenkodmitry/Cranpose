@@ -14,8 +14,20 @@ use super::{
 };
 use crate::{
     pending_pipelines::{PendingKind, PendingPipeline},
+    pipeline_compiler::CompileLane,
     render::PassDepth,
 };
+
+// The programs with which an effect draws its shaders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShaderPrograms {
+    Own,
+    // Its own too. Until they are built, the effect's node has a last look to
+    // draw.
+    OwnAfterLastLook,
+    // The ones that the effect's node drew last, which are ready.
+    OfLastLook,
+}
 
 #[expect(
     clippy::multiple_inherent_impl,
@@ -30,7 +42,7 @@ impl EffectRenderer {
         device: &wgpu::Device,
         composite: crate::render::scene_families::LayerComposite,
     ) {
-        use crate::{pipeline_compiler::CompileLane, render::scene_families::LayerComposite};
+        use crate::render::scene_families::LayerComposite;
 
         let (lane, depth) = (CompileLane::WarmUp, PassDepth::Off);
         drop(match composite {
@@ -53,15 +65,20 @@ impl EffectRenderer {
     pub(crate) fn effect_ready_or_pending(
         &mut self,
         device: &wgpu::Device,
-        effect: &RenderEffect,
-        layer_pixels: u64,
+        (effect, programs): (&RenderEffect, ShaderPrograms),
         source_size: (u32, u32),
         missing: &mut impl FnMut(PendingPipeline),
     ) -> bool {
         match effect {
             RenderEffect::Shader { shader } => {
-                let specialization = shader.draw_specialization(layer_pixels);
-                let mut ready = match self.shader_cache.missing_to_draw(shader, specialization) {
+                let lane = match programs {
+                    ShaderPrograms::Own => Some(CompileLane::Demanded),
+                    ShaderPrograms::OwnAfterLastLook => Some(CompileLane::Covered),
+                    ShaderPrograms::OfLastLook => None,
+                };
+                let missing_program =
+                    lane.and_then(|lane| self.shader_cache.missing_to_draw(shader, lane));
+                let mut ready = match missing_program {
                     Some(pending) => {
                         missing(pending);
                         false
@@ -103,14 +120,9 @@ impl EffectRenderer {
             }
             RenderEffect::Chain { first, second } => {
                 let first =
-                    self.effect_ready_or_pending(device, first, layer_pixels, source_size, missing);
-                let second = self.effect_ready_or_pending(
-                    device,
-                    second,
-                    layer_pixels,
-                    source_size,
-                    missing,
-                );
+                    self.effect_ready_or_pending(device, (first, programs), source_size, missing);
+                let second =
+                    self.effect_ready_or_pending(device, (second, programs), source_size, missing);
                 first & second
             }
         }

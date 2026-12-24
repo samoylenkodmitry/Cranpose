@@ -65,7 +65,7 @@ impl GpuRenderer {
     /// what those frames drew and kept, the layers and the blurred shadows.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn background_pipelines_landed(&mut self) {
-        self.pipelines.compiler.note_landing();
+        self.pipelines.compiler.read_landed(&self.device);
     }
 
     // The stand-ins drawn so far: a layer drawn while the mark moved may
@@ -213,22 +213,6 @@ impl GpuRenderer {
         let due = self.layer_cache.fills.due()?;
         Some(due.saturating_duration_since(Instant::now()))
     }
-}
-
-pub(super) fn configure_glass_material_folds() {
-    if cranpose_core::DIAGNOSTICS.glass_material_folds.equals("1") {
-        cranpose_ui_graphics::set_glass_material_folds(true);
-    } else if cranpose_core::DIAGNOSTICS.glass_material_folds.equals("0") {
-        cranpose_ui_graphics::set_glass_material_folds(false);
-    }
-    log::info!(
-        "[gpu-init] liquid glass material folds {}",
-        if cranpose_ui_graphics::glass_material_folds_enabled() {
-            "on: a pipeline per material's feature set"
-        } else {
-            "off: one pipeline per blend mode"
-        }
-    );
 }
 
 #[expect(

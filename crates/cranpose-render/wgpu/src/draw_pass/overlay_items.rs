@@ -6,7 +6,9 @@ use super::{Batch, GlyphLane, Item, PassPrep, PassScratch, SegmentRun};
 use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::InstantDraw,
-    render::{GlyphDrawCmd, GpuRenderer, scissor_rect_for_rect, supported_blend_mode},
+    render::{
+        GlyphDrawCmd, GpuRenderer, blend_modes::supported_layer_blend_mode, scissor_rect_for_rect,
+    },
     rrect_shadow::{ShadowInstance, append_shadow_instances, rrect_shadow_bounds},
     scene::TextDraw,
 };
@@ -39,7 +41,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             unreachable!("an image run starts at an image");
         };
         let image = run.segment.scene.image(*index);
-        if supported_blend_mode(image.blend_mode) != BlendMode::SrcOver {
+        if supported_layer_blend_mode(image.blend_mode) != BlendMode::SrcOver {
             self.flush(renderer, run.binding, scratch);
             return self.image_run(renderer, items, run, scratch);
         }
@@ -84,10 +86,10 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             unreachable!("image run starts at an image");
         };
         let scene = run.segment.scene;
-        let blend_mode = supported_blend_mode(scene.image(*first).blend_mode);
+        let blend_mode = supported_layer_blend_mode(scene.image(*first).blend_mode);
         let mark = scratch.image_mark();
         while let Some(&Item::Image(index)) = items.peek() {
-            if supported_blend_mode(scene.image(index).blend_mode) != blend_mode {
+            if supported_layer_blend_mode(scene.image(index).blend_mode) != blend_mode {
                 break;
             }
             items.next();

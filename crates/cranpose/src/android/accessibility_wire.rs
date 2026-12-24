@@ -188,12 +188,12 @@ fn encode_record(
     record.number(
         details
             .collection
-            .map_or(0, |collection| count(collection.rows)),
+            .map_or(0, |collection| collection_count(collection.rows)),
     );
     record.number(
         details
             .collection
-            .map_or(0, |collection| count(collection.columns)),
+            .map_or(0, |collection| collection_count(collection.columns)),
     );
     record.number(i32::from(changed));
     record.number(element.collection_item.map_or(-1, item_row));
@@ -294,6 +294,11 @@ fn scroll_parent_ids(elements: &[AccessibilityElement], ids: &[i32]) -> Vec<i32>
 /// A collection's size as the host's `int` holds it.
 fn count(value: usize) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+// Android's `CollectionInfo` names a count that nobody can tell -1.
+fn collection_count(value: Option<usize>) -> i32 {
+    value.map_or(-1, count)
 }
 
 fn item_row(item: CollectionItem) -> i32 {

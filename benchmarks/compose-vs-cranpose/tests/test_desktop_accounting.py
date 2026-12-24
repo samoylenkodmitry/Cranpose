@@ -424,7 +424,7 @@ class DesktopRoundsTest(unittest.TestCase):
         )
         self.assertNotIn('attempts', browser_index['scenarios']['gauntlet']['starts']['second'])
 
-    def test_the_exclusive_host_lock_blocks_ci_during_a_subject_and_releases_between_subjects(self):
+    def test_the_exclusive_host_lock_blocks_ci_during_a_turn_and_releases_between_turns(self):
         with tempfile.TemporaryDirectory(prefix='cranpose-desktop-lock-') as folder:
             root = Path(folder)
             entered = root / 'shared-entered'
@@ -458,6 +458,7 @@ class DesktopRoundsTest(unittest.TestCase):
                         patch.object(desktop, 'wait_for_program_checks', lambda stage: 0.0), \
                         patch.object(desktop, 'idle_others', return_value=0.4), \
                         patch.object(desktop, 'HOST_LOCK_YIELD_S', 0.5), \
+                        patch.object(desktop, 'HOST_LOCK_TURN_S', 0.0), \
                         patch.object(desktop.subprocess, 'run', return_value=SimpleNamespace(stdout='Apple M3 Pro')):
                     desktop.run(args, ['egui', 'fyne'], 'page', root / 'stage')
             finally:
@@ -467,7 +468,7 @@ class DesktopRoundsTest(unittest.TestCase):
             self.assertFalse(seen_by_subject['during_egui'], 'shared CI overlapped egui')
             self.assertTrue(seen_by_subject['during_fyne'], 'shared CI did not pass between egui and fyne')
 
-    def test_ci_waits_for_an_app_on_all_its_screens_and_takes_the_host_lock_between_apps(self):
+    def test_ci_waits_for_a_turn_of_apps_on_all_their_screens_and_takes_the_host_lock_after_it(self):
         with tempfile.TemporaryDirectory(prefix='cranpose-desktop-lock-') as folder:
             root = Path(folder)
             entered = root / 'shared-entered'
@@ -481,6 +482,9 @@ class DesktopRoundsTest(unittest.TestCase):
                     children.append(child)
                     self.assertTrue(queued, 'shared CI took the host lock during egui')
                 seen.setdefault((name, args.scenario), entered.exists())
+                if name == 'fyne':
+                    # The time of the turn is over.
+                    desktop.HOST_LOCK_TURN_S = 0.0
                 return {'fps': 30.0, 'frames': 90, 'run_s': 3.0, 'first_frame_s': 0.4,
                         'frame_ms': [400.0, 416.7, 433.3], 'fps_by_second': [15.0, 30.0, 30.0],
                         'interval_p50_ms': 16.7, 'interval_p99_ms': 20.0, 'cpu_cores': 1.0,
@@ -499,17 +503,19 @@ class DesktopRoundsTest(unittest.TestCase):
                         patch.object(desktop, 'wait_for_program_checks', lambda stage: 0.0), \
                         patch.object(desktop, 'idle_others', return_value=0.4), \
                         patch.object(desktop, 'HOST_LOCK_YIELD_S', 0.5), \
+                        patch.object(desktop, 'HOST_LOCK_TURN_S', 300.0), \
                         patch.object(desktop.subprocess, 'run', return_value=SimpleNamespace(stdout='Apple M3 Pro')):
-                    report = desktop.run(args, ['egui', 'fyne'], 'page', root / 'stage')
+                    report = desktop.run(args, ['egui', 'fyne', 'slint'], 'page', root / 'stage')
             finally:
                 for child in children:
                     output, _ = child.communicate(timeout=5)
                     self.assertEqual(child.returncode, 0, output)
             self.assertEqual(seen, {('egui', 'gauntlet'): False, ('egui', 'wall'): False,
-                                    ('fyne', 'gauntlet'): True, ('fyne', 'wall'): True},
-                             'CI passes between apps, not between the screens of one app')
+                                    ('fyne', 'gauntlet'): False, ('fyne', 'wall'): False,
+                                    ('slint', 'gauntlet'): True, ('slint', 'wall'): True},
+                             'CI passes between turns, not between the apps of one')
             self.assertEqual([{leg['subject'] for leg in screen['legs']} for screen in report['scenarios']],
-                             [{'egui', 'fyne'}] * 2)
+                             [{'egui', 'fyne', 'slint'}] * 2)
 
     def test_every_frame_time_from_the_launch_is_kept_in_the_run(self):
         _, scenario = self.rounds([24.0, 26.0])

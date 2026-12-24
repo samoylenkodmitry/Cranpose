@@ -196,16 +196,17 @@ fn bounded_multi_surface_kept_pixels_persist_and_reuse_on_relaunch() {
 }
 
 fn make_swapchain_catchup_scene(width: u32, height: u32) -> LayerNode {
-    // Cover the window > 2x so `keeps_copy` routes swapchain catch-up images
-    // through the composition target (`Repaint::Nothing`, 1 copy pass).
-    let mut children: Vec<_> = (0..130)
+    // More items than an image that catches up may draw again, so the catch-up
+    // images copy the composition target (`Repaint::Nothing`, 1 copy pass).
+    let (columns, rows) = (40, 14);
+    let mut children: Vec<_> = (0..columns * rows)
         .map(|i| {
             support::solid_rect(
                 Rect {
-                    x: (i % 16) as f32 * 8.0,
-                    y: (i / 16) as f32 * 6.0,
-                    width: 6.0,
-                    height: 4.0,
+                    x: (i % columns) as f32 * 4.0,
+                    y: (i / columns) as f32 * 4.5,
+                    width: 3.0,
+                    height: 3.0,
                 },
                 Color(0.1, 0.12, 0.15 + (i % 4) as f32 * 0.05, 1.0),
             )

@@ -130,9 +130,6 @@ pub struct Diagnostics {
     /// `CRANPOSE_FRAME_STAGE_TELEMETRY_MS`: logs the shell's frame stages
     /// over this many milliseconds.
     pub frame_stage_telemetry_ms: Diagnostic,
-    /// `CRANPOSE_GLASS_MATERIAL_FOLDS`: `1` or `0` forces the glass
-    /// material folds on or off.
-    pub glass_material_folds: Diagnostic,
     /// `CRANPOSE_GPU_FENCE_PROFILE`: profiles GPU fences.
     pub gpu_fence_profile: Diagnostic,
     /// `CRANPOSE_GPU_PASS_TIMING`: times GPU passes with timestamp queries.
@@ -264,7 +261,6 @@ pub static DIAGNOSTICS: Diagnostics = Diagnostics {
     encode_delay_ms: Diagnostic::new("CRANPOSE_ENCODE_DELAY_MS"),
     frame_stage_telemetry: Diagnostic::new("CRANPOSE_FRAME_STAGE_TELEMETRY"),
     frame_stage_telemetry_ms: Diagnostic::new("CRANPOSE_FRAME_STAGE_TELEMETRY_MS"),
-    glass_material_folds: Diagnostic::new("CRANPOSE_GLASS_MATERIAL_FOLDS"),
     gpu_fence_profile: Diagnostic::new("CRANPOSE_GPU_FENCE_PROFILE"),
     gpu_pass_timing: Diagnostic::new("CRANPOSE_GPU_PASS_TIMING"),
     gpu_shadow_cache_diag: Diagnostic::new("CRANPOSE_GPU_SHADOW_CACHE_DIAG"),

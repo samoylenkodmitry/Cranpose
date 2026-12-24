@@ -913,6 +913,11 @@ public class CranposeActivity extends NativeActivity {
             return role == 3 || role == 14;
         }
 
+        /** A list or a grid. Zero rows and columns mean none, -1 a count nobody can tell. */
+        boolean isCollection() {
+            return collectionRows != 0 || collectionColumns != 0;
+        }
+
         /** A container a reader walks into rather than stops on, named by its role. */
         boolean isNamedContainer() {
             return role == 10 || role == 18 || role == 19 || role == 21 || role == 22 || role == 24;
@@ -1226,8 +1231,8 @@ public class CranposeActivity extends NativeActivity {
             } else {
                 info.setParent(host);
             }
-            boolean container = element.scrollable || element.collectionRows > 0
-                    || element.collectionColumns > 0 || element.isNamedContainer();
+            boolean container = element.scrollable || element.isCollection()
+                    || element.isNamedContainer();
             int[] children = childIds.get(element.id);
             if (children != null) {
                 for (int child : children) info.addChild(host, child);
@@ -1250,7 +1255,7 @@ public class CranposeActivity extends NativeActivity {
             if (element.scrollToIndex && Build.VERSION.SDK_INT >= 23) {
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_TO_POSITION);
             }
-            if (element.collectionRows > 0 || element.collectionColumns > 0) {
+            if (element.isCollection()) {
                 info.setCollectionInfo(AccessibilityNodeInfo.CollectionInfo.obtain(
                         element.collectionRows, element.collectionColumns, false));
             }
