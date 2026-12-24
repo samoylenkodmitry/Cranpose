@@ -147,6 +147,7 @@ mod scene_budgets;
 mod scene_depth;
 mod scene_recycler;
 mod scene_scroll_invariance;
+mod scene_stand_ins;
 mod scenes_after_a_large_frame;
 mod scroll_content_growth;
 mod scroll_translate_pixels;

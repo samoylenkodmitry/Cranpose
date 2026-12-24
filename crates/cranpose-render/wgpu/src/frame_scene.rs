@@ -15,15 +15,14 @@ use cranpose_ui_graphics::{
 };
 
 use super::{
-    CompositeSource, DeviceRect, Event, FrameExecutor, LayerPass, SurfacePlan, SurfaceRender,
-    composites_nothing, draws_nothing,
+    DeviceRect, Event, FrameExecutor, LayerPass, SurfacePlan, SurfaceRender, composites_nothing,
+    draws_nothing,
 };
 use crate::{
     collect::{ChildLayer, MeshChild, SceneDraw},
     draw_pass::SourceContent,
     frame_graph::{FrameCommandRecorder, UploadAllocatorId},
     offscreen::OffscreenTarget,
-    pending_pipelines::RetainedPixels,
     scene_pass::{
         SceneMeshBuffers, ScenePage, ScenePipeline, ShadedVariant, SoftShadowMode, SpaceShading,
         SurfaceShading, VolumeVariant, scene_scissor, scene_shaded_uniform_spec,
@@ -32,6 +31,8 @@ use crate::{
     },
 };
 
+#[path = "frame_scene_flat.rs"]
+mod flat;
 #[path = "frame_portal.rs"]
 mod portals;
 #[path = "frame_scene_prepass.rs"]
@@ -48,7 +49,7 @@ use self::{
         prepare_shadow_resources, shadow_steps, soft_mask_layout, step_is_empty, step_may_draw,
         writes_soft_mask,
     },
-    target::{SceneTarget, glass_backdrop, intersect_scissor, source_region},
+    target::{SceneTarget, glass_backdrop, intersect_scissor, solid_texel_render, source_region},
 };
 
 /// The surfaces of a scene that draw together, in the order the phases
@@ -576,6 +577,9 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         drop(render_pass);
         self.recorder.record_pass();
         pass.pending.extend(target.composite(resolved));
+        let surfaces = (draws, &*soft_plans, shadow);
+        pass.pending
+            .extend(flat::stand_ins((steps, drew), surfaces, target.page));
         Some(drew)
     }
 
@@ -971,25 +975,4 @@ fn encode_scene_step(
         (device, backdrop),
     );
     true
-}
-
-fn solid_texel_render(texture: Rc<OffscreenTarget>) -> SurfaceRender {
-    SurfaceRender {
-        source: CompositeSource {
-            texture,
-            content: SourceContent::Transient,
-        },
-        rect: DeviceRect {
-            x: 0.0,
-            y: 0.0,
-            width: 1.0,
-            height: 1.0,
-        },
-        scale: 1.0,
-        grid_dest: None,
-        region: None,
-        pixels: RetainedPixels::Final,
-        // A mesh samples its surface through its texture coordinates.
-        flat: false,
-    }
 }

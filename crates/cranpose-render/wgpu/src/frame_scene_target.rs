@@ -27,8 +27,8 @@ use cranpose_ui_graphics::{
 
 use super::{
     super::{
-        DeviceRect, FrameExecutor, LayerPass, SurfaceRender, composite_z, draw_op_z,
-        filtered_ops_in_range, is_transparent_clear,
+        CompositeSource, DeviceRect, FrameExecutor, LayerPass, SurfaceRender, composite_z,
+        draw_op_z, filtered_ops_in_range, is_transparent_clear,
     },
     PendingMesh, PreparedSurface, ScenePhase, StepPipeline,
     prepass::StepShadow,
@@ -39,6 +39,7 @@ use crate::{
     effect_renderer::CompositeSampleMode,
     frame_graph::FrameCommandRecorder,
     offscreen::OffscreenTarget,
+    pending_pipelines::RetainedPixels,
     scene_pass::{ScenePage, ScenePipeline, VolumeVariant, scene_scissor},
 };
 
@@ -540,6 +541,27 @@ pub(super) fn glass_backdrop(
         covered = Some(covered.map_or(reach, |covered| covered.union(reach)));
     }
     covered.map(DeviceRect::snap_out)
+}
+
+pub(super) fn solid_texel_render(texture: Rc<OffscreenTarget>) -> SurfaceRender {
+    SurfaceRender {
+        source: CompositeSource {
+            texture,
+            content: SourceContent::Transient,
+        },
+        rect: DeviceRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        },
+        scale: 1.0,
+        grid_dest: None,
+        region: None,
+        pixels: RetainedPixels::Final,
+        // A mesh samples its surface through its texture coordinates.
+        flat: false,
+    }
 }
 
 // The texels of `content`, in the surface's local coordinates, within the
