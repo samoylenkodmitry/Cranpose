@@ -5,9 +5,9 @@ use cranpose_ui_graphics::GraphicsLayer;
 use super::{
     AbsOrigin, Inherited, LowerContext, ParentOrigin, TranslateAncestorContext,
     inline_leaf::retext_kept_inline,
+    kept_children::{KeptChild, PlacedChild},
     node_layer::{GeometryPublish, children_window_clip},
     placing_transform, publish_retained_window_geometry, text_node,
-    translate_layer::PlacedChild,
 };
 use crate::{
     NodeUpdate,
@@ -137,21 +137,6 @@ pub(super) fn translate_retained_child(
         content_offset,
     );
     store.set_placement(layer, position, transform);
-}
-
-// What a translated container does with the layer of a previous child it
-// places.
-#[derive(Clone, Copy)]
-pub(super) enum KeptChild {
-    // The walk beneath the container brings the layer up to date.
-    Left,
-    // The layer follows the child's placement: the child was not dirty, it
-    // only moved, which this step settles, or its layer properties or
-    // draws changed, which the walk beneath settles.
-    Moved,
-    // The child, a label kept for new text or a new size, writes its text
-    // into the layer where it now lies.
-    Retexted,
 }
 
 // Brings a child a translated container keeps to its placement among the

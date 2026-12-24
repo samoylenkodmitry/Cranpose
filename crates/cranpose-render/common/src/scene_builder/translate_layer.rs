@@ -2,18 +2,19 @@
 // place: the layer keeps the child records that stay, moves them, and
 // builds only the children that enter.
 
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
-use cranpose_ui::{LayoutNode, ModifierNodeSlices, Point, Rect, Size, widgets::LayoutState};
+use cranpose_ui::{ModifierNodeSlices, Point, Size, widgets::LayoutState};
 
 use super::{
-    DrawTarget, GraphChanges, GroupPaint, Inherited, KeptChild, OwnDraws, ParentOrigin,
-    PlacedGeometry, SnapshotNodeData, TranslateAncestorContext, TranslateGeometry,
-    WrapperPlacement, Wrapping, clear_wrapper_draws, collect_wrapper_chain, hit_test_from_slices,
+    DrawTarget, GraphChanges, GroupPaint, Inherited, OwnDraws, ParentOrigin, SnapshotNodeData,
+    TranslateAncestorContext, TranslateGeometry, WrapperPlacement, Wrapping, clear_wrapper_draws,
+    collect_wrapper_chain, hit_test_from_slices,
+    kept_children::TranslateChildrenScratch,
     layer_and_node_bounds, layer_identity, modifier_slices_have_origin_sinks,
     owned_leaf::LeafOwnership,
-    placed_geometry_in, placing_transform, read_node_data, read_node_data_with_applier,
+    placing_transform, read_node_data, read_node_data_with_applier,
     retained_wrapper_matches_layout, set_bounds, shaped_graphics_layer,
     shaped_outer_graphics_layer,
     text_node::{draws_text_alone, translate_leaf_text},
@@ -430,12 +431,6 @@ pub(super) fn translated_container(
     Some(TranslatedContainer { node_id, resized })
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum OldChild {
-    Record(Item),
-    Owned(usize),
-}
-
 #[derive(Default)]
 pub(crate) struct TranslateScratch {
     pub(super) prep: TranslatePrepScratch,
@@ -446,131 +441,6 @@ pub(crate) struct TranslateScratch {
 pub(super) struct TranslatePrepScratch {
     pub(super) branch: PreparedMixedBranch,
     wrapper_chain: Option<WrapperChain>,
-}
-
-#[derive(Default)]
-pub(super) struct TranslateChildrenScratch {
-    pub(super) placed_fresh: Vec<PlacedChild>,
-    // Whether a child of `placed_fresh` enters or is a kept label that takes
-    // its text again: slices the store has not seen.
-    pub(super) fresh_slices: bool,
-    pub(super) old_ids: Vec<NodeId>,
-    pub(super) old_index_by_id: HashMap<NodeId, usize>,
-    pub(super) old_children: Vec<OldChild>,
-    pub(super) kept_old: Vec<bool>,
-    pub(super) leaving_owned_nodes: Vec<NodeId>,
-}
-
-pub(super) struct PlacedChild {
-    pub(super) id: NodeId,
-    pub(super) geometry: PlacedGeometry,
-    pub(super) old_index: Option<usize>,
-    pub(super) kept: KeptChild,
-}
-
-pub(super) fn collect_placed_fresh(
-    applier: &MemoryApplier,
-    fresh_children: super::SnapshotChildren<'_>,
-    placed_fresh: &mut Vec<PlacedChild>,
-) {
-    placed_fresh.clear();
-    let mut layouts = applier.typed_nodes::<LayoutNode>();
-    fresh_children.for_each(|id| {
-        if let Some(geometry) = placed_geometry_in(&mut layouts, applier, id) {
-            placed_fresh.push(PlacedChild {
-                id,
-                geometry,
-                old_index: None,
-                kept: KeptChild::Left,
-            });
-        }
-    });
-}
-
-pub(super) fn classify_kept_child(
-    placed: &mut PlacedChild,
-    old_rect: Rect,
-    text_alone: &dyn Fn() -> bool,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-) -> Option<bool> {
-    let fits = Rect::from_size(placed.geometry.size) == old_rect;
-    placed.kept = match dirty_nodes.get_mut(&placed.id) {
-        None if !fits => return None,
-        None => KeptChild::Moved,
-        Some(kind @ (NodeUpdate::Moved | NodeUpdate::MovedLayer)) if !fits => {
-            *kind = NodeUpdate::Content;
-            KeptChild::Left
-        }
-        Some(NodeUpdate::Moved) => {
-            dirty_nodes.remove(&placed.id);
-            KeptChild::Moved
-        }
-        // The child moves with the others; the walk beneath the container
-        // then gives it its new layer properties or draws where it now lies.
-        Some(NodeUpdate::Layer | NodeUpdate::Draws) if fits => KeptChild::Moved,
-        Some(NodeUpdate::Content) if text_alone() => KeptChild::Retexted,
-        Some(_) => KeptChild::Left,
-    };
-    Some(matches!(placed.kept, KeptChild::Retexted))
-}
-
-#[inline(never)]
-pub(super) fn match_child_ids(
-    old_ids: &[NodeId],
-    placed_fresh: &mut [PlacedChild],
-    old_index_by_id: &mut HashMap<NodeId, usize>,
-) {
-    let unchanged = old_ids.len() == placed_fresh.len()
-        && old_ids
-            .iter()
-            .zip(placed_fresh.iter())
-            .all(|(&old_id, placed)| old_id == placed.id);
-    if unchanged {
-        for (index, placed) in placed_fresh.iter_mut().enumerate() {
-            placed.old_index = Some(index);
-        }
-        return;
-    }
-    let (mut lowest, mut highest) = (NodeId(usize::MAX), NodeId(0));
-    for &id in old_ids {
-        lowest = lowest.min(id);
-        highest = highest.max(id);
-    }
-    match_old_children(old_ids, lowest..=highest, placed_fresh, old_index_by_id);
-}
-
-const MATCH_SEARCHES: usize = 16;
-
-fn match_old_children(
-    old_ids: &[NodeId],
-    old_id_range: RangeInclusive<NodeId>,
-    placed_fresh: &mut [PlacedChild],
-    old_index_by_id: &mut HashMap<NodeId, usize>,
-) {
-    let mut cursor = 0;
-    let mut searches = 0;
-    let mut mapped = false;
-    for placed in placed_fresh {
-        let old_index = if old_ids.get(cursor) == Some(&placed.id) {
-            Some(cursor)
-        } else if !old_id_range.contains(&placed.id) {
-            None
-        } else if searches < MATCH_SEARCHES {
-            searches += 1;
-            old_ids.iter().position(|&id| id == placed.id)
-        } else {
-            if !mapped {
-                old_index_by_id.clear();
-                old_index_by_id.extend(old_ids.iter().enumerate().map(|(index, &id)| (id, index)));
-                mapped = true;
-            }
-            old_index_by_id.get(&placed.id).copied()
-        };
-        if let Some(index) = old_index {
-            cursor = index + 1;
-        }
-        placed.old_index = old_index;
-    }
 }
 
 // The items of a container a translate step parts: the children its own
