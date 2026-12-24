@@ -552,6 +552,7 @@ fn compile_in_memory_apple(
                     metal_binary_archive: has_binary_archive,
                     position_independent: shader.position_independent,
                     sizes_input: shader.sizes_input,
+                    operations: shader.operations,
                 },
             )
         })
@@ -596,6 +597,7 @@ fn compile_in_memory_spirv(
                     metal_binary_archive: false,
                     position_independent: shader.position_independent,
                     sizes_input: shader.sizes_input,
+                    operations: shader.operations,
                 },
             ))
         })
@@ -645,6 +647,7 @@ fn compile_in_memory_web_wgsl(
                     metal_binary_archive: false,
                     position_independent: shader.position_independent,
                     sizes_input: shader.sizes_input,
+                    operations: shader.operations,
                 },
             ))
         })
@@ -673,6 +676,7 @@ fn compile_in_memory_wgsl_only(
                     metal_binary_archive: false,
                     position_independent: shader.position_independent,
                     sizes_input: shader.sizes_input,
+                    operations: shader.operations,
                 },
             )
         })

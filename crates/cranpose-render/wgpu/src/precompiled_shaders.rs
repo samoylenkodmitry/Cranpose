@@ -82,6 +82,7 @@ pub(crate) fn lookup_precompiled_facts(
     let from = |pre: &PrecompiledShader| crate::shader_cache::ModuleFacts {
         position_independent: pre.position_independent,
         sizes_input: pre.sizes_input,
+        operations: pre.operations,
     };
     if let Some(pre) = shader_attached {
         return Some(from(pre));

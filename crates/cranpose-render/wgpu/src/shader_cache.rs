@@ -259,6 +259,7 @@ impl ShaderPipelineCache {
             entry.facts.get_or_insert(ModuleFacts {
                 position_independent: pre.position_independent,
                 sizes_input: pre.sizes_input,
+                operations: pre.operations,
             });
         }
         let constants = if key.overrides == 0 {

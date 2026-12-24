@@ -12,6 +12,7 @@ mod facts;
 mod flatten;
 mod fold;
 mod operands;
+mod operations;
 mod shade_alpha;
 mod trusted_backdrop;
 
@@ -27,6 +28,7 @@ pub use app_shader_slot::{check_app_shader, enable_app_shaders};
 pub use facts::{fragment_position_independent, queries_input_size};
 pub use flatten::{Unsupported, flatten};
 pub use fold::fold;
+pub use operations::fragment_operations;
 pub use trusted_backdrop::{
     TrustedBackdropShaderFacts, TrustedBackdropWgslError, TrustedBackdropWgslLimits,
     validate_trusted_backdrop_module,

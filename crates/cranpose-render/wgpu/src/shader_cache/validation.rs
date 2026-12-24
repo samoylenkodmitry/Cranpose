@@ -136,6 +136,8 @@ pub(crate) struct ModuleFacts {
     pub(crate) position_independent: bool,
     // it asks `textureDimensions` of its input texture
     pub(crate) sizes_input: bool,
+    // about how many operations its fragment stage runs for one pixel
+    pub(crate) operations: u64,
 }
 
 pub(crate) struct RuntimeShaderModule {
@@ -204,6 +206,7 @@ pub(super) fn create_runtime_shader_module(
     let facts = ModuleFacts {
         position_independent: checked.facts.position_independent,
         sizes_input: checked.facts.sizes_input,
+        operations: checked.facts.operations,
     };
     crate::render::pipeline_builds::record_runtime_module_fallback();
     Some(RuntimeShaderModule {

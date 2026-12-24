@@ -4,6 +4,7 @@ use naga::ShaderStage;
 
 use crate::{
     facts::{fragment_position_independent, queries_input_size},
+    operations::fragment_operations,
     shade_alpha::shade_preserves_alpha,
 };
 
@@ -48,6 +49,9 @@ pub struct AppShaderFacts {
     pub position_independent: bool,
     /// Whether the shader asks for the size of its input texture.
     pub sizes_input: bool,
+    /// About how many operations the fragment stage runs for one pixel, as
+    /// [`fragment_operations`] counts them.
+    pub operations: u64,
     /// Whether a shaded surface is as opaque as its content.
     pub preserves_alpha: bool,
 }
@@ -160,6 +164,7 @@ impl AppShader {
         let facts = AppShaderFacts {
             position_independent: effect && fragment_position_independent(&module, &info, fragment),
             sizes_input: effect && queries_input_size(&module),
+            operations: fragment_operations(&module, &info, fragment),
             preserves_alpha: kind == AppShaderKind::ShadedSurface && shade_preserves_alpha(&module),
         };
         Ok(Self {
