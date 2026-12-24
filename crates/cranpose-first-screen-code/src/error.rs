@@ -1,3 +1,4 @@
+use wasm_encoder::reencode;
 use wasmparser::BinaryReaderError;
 
 /// Why a module stays as it is.
@@ -14,7 +15,19 @@ pub enum Error {
     /// The module is not valid wasm.
     #[error("the module is not valid: {0}")]
     Module(#[from] BinaryReaderError),
+    /// The module holds what this crate cannot write again.
+    #[error("the module cannot be written again: {0}")]
+    Unwritable(String),
     /// The module written is not valid wasm.
-    #[error("the module with its branches moved is not valid: {0}")]
-    Moved(BinaryReaderError),
+    #[error("the module written is not valid: {0}")]
+    Written(BinaryReaderError),
+}
+
+impl From<reencode::Error> for Error {
+    fn from(error: reencode::Error) -> Self {
+        match error {
+            reencode::Error::ParseError(error) => Self::Module(error),
+            error => Self::Unwritable(error.to_string()),
+        }
+    }
 }

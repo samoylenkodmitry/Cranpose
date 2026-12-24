@@ -16,9 +16,11 @@ workspace = true
 
 [dependencies]
 thiserror = "2.0.21"
+wasm-encoder = { version = "0.259.0", default-features = false, features = ["std", "wasmparser"] }
 wasmparser = { version = "0.259.0", default-features = false, features = ["std", "validate", "features", "simd"] }
 
 [dev-dependencies]
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 tempfile = "3.27.0"
 tinywasm = { version = "0.11.0", default-features = false, features = ["std", "parser", "validate"] }
 wat = { version = "~1.259.0", default-features = false }

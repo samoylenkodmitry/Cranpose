@@ -1,6 +1,7 @@
 # What the page of one text downloads (crates/cranpose/tests/one-text-web), the
 # least that a web application of Cranpose carries. `just web-one-text-page`
-# builds it with the web demo's profile, without wasm-opt, and compares.
+# builds it with the web demo's profile, without wasm-opt, orders its functions
+# as `just web` does (scripts/web/order_functions.sh) and compares.
 #
 # `bytes` and `gzip` are the sizes of its wasm file. `slack` is the percentage
 # that each may grow before the check fails: a small change moves the size by
