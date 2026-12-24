@@ -12,7 +12,8 @@ use cranpose_render_wgpu::{
 };
 use effect_layers_bench::{
     EffectLayersSpec, FirstFrameMode, FootprintSnapshot, FramePhase, LaunchMetadata, LaunchTracker,
-    SettleState, StepMemory, StepOutcome, init_effect_shell, record_wgpu_step, step_outcome,
+    ReuseState, SettleState, StepMemory, StepOutcome, init_effect_shell, record_wgpu_step,
+    step_outcome,
 };
 
 fn stale_drawn_stats(
@@ -386,6 +387,45 @@ struct LiveTestHarness {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     phys_size: (u32, u32),
+}
+
+// Draws `frames`, each settled or not and with its hits of kept layers.
+fn reuse_over(frames: &[(bool, u32)]) -> (ReuseState, Result<(), &'static str>) {
+    let mut reuse = ReuseState::default();
+    let result = frames.iter().try_for_each(|&(settled, hits)| {
+        let mut stats = stale_drawn_stats(14, 0, hits, 28);
+        stats.shape_pipeline_fallback_draws = u32::from(!settled);
+        reuse.advance(StepOutcome::Presented, Some(&stats))
+    });
+    (reuse, result)
+}
+
+#[test]
+fn reuse_frames_wait_for_the_pipelines_that_a_final_picture_still_compiles() {
+    let landing = [(false, 42), (false, 42), (true, 0), (true, 42), (true, 42)];
+    let (reuse, result) = reuse_over(&landing);
+    assert_eq!((reuse.is_done(), result), (false, Ok(())));
+    let (reuse, result) = reuse_over(&[&landing[..], &[(true, 42)]].concat());
+    assert_eq!((reuse.is_done(), result), (true, Ok(())));
+}
+
+#[test]
+fn reuse_frames_fail_when_a_pipeline_never_lands() {
+    let frames = vec![(false, 42); ReuseState::MAX_FRAMES as usize];
+    assert_eq!(reuse_over(&frames[1..]).1, Ok(()));
+    assert_eq!(reuse_over(&frames).1, Err("reuse frames did not settle"));
+}
+
+#[test]
+fn reuse_frames_fail_when_a_settled_one_loses_its_pipelines_or_its_layers() {
+    assert_eq!(
+        reuse_over(&[(true, 42), (false, 42)]).1,
+        Err("settled reuse frames lost pipeline readiness")
+    );
+    assert_eq!(
+        reuse_over(&[(true, 0), (true, 42), (true, 0)]).1,
+        Err("settled reuse frames read no kept layer")
+    );
 }
 
 fn open_live_test_harness() -> Option<LiveTestHarness> {
