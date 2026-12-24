@@ -243,9 +243,14 @@ impl LifetimeTracker {
 
         let maybe_submission_index = submission.as_ref().map(|s| s.index);
 
-        submission
-            .map_or(&mut self.ready_to_map, |a| &mut a.mapped)
-            .push(buffer.clone());
+        if let Some(a) = submission {
+            a.mapped.push(buffer.clone());
+        } else {
+            if self.ready_to_map.capacity() == 0 {
+                self.ready_to_map.reserve_exact(16);
+            }
+            self.ready_to_map.push(buffer.clone());
+        }
 
         maybe_submission_index
     }
@@ -337,6 +342,9 @@ impl LifetimeTracker {
 
         let mut work_done_closures: SmallVec<_> = self.work_done_closures.drain(..).collect();
         for a in self.active.drain(..done_count) {
+            if !a.mapped.is_empty() && self.ready_to_map.capacity() == 0 {
+                self.ready_to_map.reserve_exact(a.mapped.len().max(16));
+            }
             self.ready_to_map.extend(a.mapped);
             self.ready_to_compact.extend(a.compact_read_back);
             for encoder in a.encoders {
