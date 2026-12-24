@@ -309,4 +309,47 @@ class NativeGestureMotionTests: ReferenceUITests {
             app.terminate()
         }
     }
+
+    // The panel of a color well in its three modes.
+    func testColorPanelLight() throws { try colorPanel("light") }
+    func testColorPanelDark() throws { try colorPanel("dark") }
+
+    private func colorPanel(_ scheme: String) throws {
+        let app = launch("color-well", scheme: scheme, recording: false)
+        try press(201, 451, for: 0.06, settle: 1)
+        for (index, mode) in ["Grid", "Spectrum", "Sliders"].enumerated() {
+            let part = app.buttons[mode].firstMatch
+            XCTAssertTrue(part.waitForExistence(timeout: 10))
+            if index > 0 { part.tap() }
+            Thread.sleep(forTimeInterval: 1)
+            capture("color-panel-\(mode.lowercased())-\(scheme)", app: app)
+        }
+        app.terminate()
+    }
+
+    // What each mode shows once a person picked a color there.
+    func testColorPanelPicks() throws {
+        let app = launch("color-well", scheme: "light", recording: false)
+        try press(201, 451, for: 0.06, settle: 1)
+        for mode in ["Grid", "Spectrum", "Sliders"] {
+            let part = app.buttons[mode].firstMatch
+            XCTAssertTrue(part.waitForExistence(timeout: 10))
+            part.tap()
+            Thread.sleep(forTimeInterval: 0.6)
+            switch mode {
+            case "Grid":
+                try press(245, 511, for: 0.06, settle: 0.6)
+            case "Spectrum":
+                capture("color-picked-spectrum-before", app: app)
+                try press(290, 430, for: 0.06, settle: 0.6)
+            default:
+                capture("color-picked-sliders-before", app: app)
+                try press(160, 385, for: 0.06, settle: 0.6)
+                try press(120, 699, for: 0.06, settle: 0.6)
+                try press(361, 773, for: 0.06, settle: 0.6)
+            }
+            capture("color-picked-\(mode.lowercased())", app: app)
+        }
+        app.terminate()
+    }
 }
