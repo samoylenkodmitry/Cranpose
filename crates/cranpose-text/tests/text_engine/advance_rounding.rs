@@ -38,6 +38,7 @@ fn with_input<R>(asked: Text, read: impl FnOnce(&LayoutInput<'_>) -> R) -> R {
     read(&LayoutInput {
         text: asked.text,
         spans: &spans,
+        placeholders: None,
         paragraph: &ParagraphStyle::default(),
         lengths: ParagraphLengths {
             grid: asked.grid,

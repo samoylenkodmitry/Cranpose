@@ -1192,23 +1192,23 @@ fn LazyColumnImpl(
     content: LazyListContentHandle,
 ) -> NodeId {
     let (composed_density, direction) = (crate::density::density(), crate::layout_direction());
+    let density = composed_density.density();
     let padding = resolve_content_padding(
         spec.content_padding,
         Axis::Vertical,
         spec.reverse_layout,
         direction,
-        composed_density.density(),
+        density,
     );
     let config = LazyListLayoutConfig {
         measure: LazyListMeasureConfig {
+            density,
             axis: Axis::Vertical,
             is_rtl: direction.is_rtl(),
             reverse_layout: spec.reverse_layout,
             before_content_padding: padding.before,
             after_content_padding: padding.after,
-            spacing: spec
-                .vertical_arrangement
-                .spacing(composed_density.density()),
+            spacing: spec.vertical_arrangement.spacing(density),
             beyond_bounds_item_count: spec.beyond_bounds_item_count,
             vertical_arrangement: Some(spec.vertical_arrangement),
             horizontal_arrangement: None,
@@ -1246,6 +1246,7 @@ fn LazyRowImpl(
     content: LazyListContentHandle,
 ) -> NodeId {
     let composed_density = crate::density::density();
+    let density = composed_density.density();
     let direction = crate::layout_direction();
     let is_rtl = direction.is_rtl();
     let reverse_scrolling = spec.reverse_layout ^ is_rtl;
@@ -1254,18 +1255,17 @@ fn LazyRowImpl(
         Axis::Horizontal,
         spec.reverse_layout,
         direction,
-        composed_density.density(),
+        density,
     );
     let config = LazyListLayoutConfig {
         measure: LazyListMeasureConfig {
+            density,
             axis: Axis::Horizontal,
             is_rtl,
             reverse_layout: spec.reverse_layout,
             before_content_padding: padding.before,
             after_content_padding: padding.after,
-            spacing: spec
-                .horizontal_arrangement
-                .spacing(composed_density.density()),
+            spacing: spec.horizontal_arrangement.spacing(density),
             beyond_bounds_item_count: spec.beyond_bounds_item_count,
             vertical_arrangement: None,
             horizontal_arrangement: Some(spec.horizontal_arrangement),

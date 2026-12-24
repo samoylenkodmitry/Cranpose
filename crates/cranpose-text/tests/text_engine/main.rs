@@ -3,6 +3,7 @@
 #[cfg(feature = "whole-advances")]
 mod advance_rounding;
 mod default_tracking;
+mod even_lines;
 mod font_family_resolver;
 mod font_feature;
 mod fonts;

@@ -1009,6 +1009,7 @@ test-features-ui:
     cargo test --profile ci -p cranpose-text --features whole-advances --test text_engine advance_rounding
     cargo test --profile ci -p cranpose-ui --features whole-advances --test integration static_text_advances
     cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/whole-advances,cranpose-ui/whole-advances -- -D warnings
+    cargo test --profile ci -p cranpose-text --features japanese-phrase-line-breaks --test text_engine line_break
 
 test-features-platform:
     # The pixel host alone builds the scene store without window damage.
@@ -1304,9 +1305,19 @@ web variant="all": _disk-guard
     esac
     scripts/ci/with_host_lock.sh --shared apps/desktop-demo/build-web.sh "${args[@]}"
 
-# Build the starter template for web, the way the publish canary does.
+# Build the starter template for web from the published crates.
 web-isolated:
     apps/isolated-demo/build-web.sh
+
+# Build the starter template for web and check in headless Chrome that it draws
+# its texts.
+web-isolated-check output: web-isolated
+    #!/usr/bin/env bash
+    set -euo pipefail
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/web-isolated.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    cp -R apps/isolated-demo/index.html apps/isolated-demo/pkg "$stage"
+    python3 scripts/a11y/web_robot.py --check page-text --site "$stage" --output {{quote(output)}}
 
 test-web-accessibility url:
     node scripts/a11y/web-page-check.mjs {{quote(url)}}
@@ -1403,7 +1414,8 @@ web-effects-check output: _disk-guard
 
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
-# floated into another window while the original page is hidden.
+# floated into another window while the original page is hidden. The demo names
+# no font, so its page also shows that text then draws in the embedded face.
 web-combined-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1412,6 +1424,7 @@ web-combined-check output: _disk-guard
     cp apps/coroflow-demo/web/index.html "$stage/index.html"
     just _web-page apps/coroflow-demo/web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check combined-floating --site "$stage" --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check page-text --site "$stage" --output {{quote(output / "text")}}
 
 # Build the standalone two-renderer WebGPU probe and verify independent per-renderer
 # submit validation pools and error recovery on one shared browser GPUDevice. The

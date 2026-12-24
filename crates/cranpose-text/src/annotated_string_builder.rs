@@ -3,27 +3,22 @@ use std::ops::Range;
 use crate::{
     ParagraphStyle, SpanStyle,
     annotated_string::{
-        AnnotatedString, LinkAnnotation, LinkKey, RangeStyle, RenderString, StringAnnotation,
-        count_overlapping_ranges,
+        AnnotatedString, INLINE_CONTENT_TAG, LinkAnnotation, LinkKey, RangeStyle, RenderString,
+        StringAnnotation, count_overlapping_ranges,
     },
+    multi_paragraph::MultiParagraph,
+    render_body::{OwnParagraphs, RenderExtras},
 };
 
 /// A builder to construct `AnnotatedString`.
 #[derive(Debug, Default, Clone)]
 pub struct Builder {
     text: String,
-    span_styles: Vec<MutableRange<SpanStyle>>,
-    paragraph_styles: Vec<MutableRange<ParagraphStyle>>,
-    string_annotations: Vec<MutableRange<StringAnnotation>>,
-    link_annotations: Vec<MutableRange<LinkAnnotation>>,
+    span_styles: Vec<RangeStyle<SpanStyle>>,
+    paragraphs: Option<Box<OwnParagraphs>>,
+    string_annotations: Vec<RangeStyle<StringAnnotation>>,
+    link_annotations: Vec<RangeStyle<LinkAnnotation>>,
     style_stack: smallvec::SmallVec<[StyleStackRecord; 4]>,
-}
-
-#[derive(Debug, Clone)]
-struct MutableRange<T> {
-    item: T,
-    start: usize,
-    end: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,19 +70,8 @@ pub(crate) fn clamp_subsequence_range(text: &str, range: Range<usize>) -> Range<
     start..end
 }
 
-// The ranges a builder collected, each from its start to its end.
-fn finished_ranges<T>(ranges: Vec<MutableRange<T>>) -> Vec<RangeStyle<T>> {
-    ranges
-        .into_iter()
-        .map(|range| RangeStyle {
-            item: range.item,
-            range: range.start..range.end,
-        })
-        .collect()
-}
-
 fn append_clipped_ranges<T: Clone>(
-    target: &mut Vec<MutableRange<T>>,
+    target: &mut Vec<RangeStyle<T>>,
     source: &[RangeStyle<T>],
     source_range: Range<usize>,
     target_offset: usize,
@@ -101,10 +85,10 @@ fn append_clipped_ranges<T: Clone>(
         let intersection_start = style.range.start.max(source_range.start);
         let intersection_end = style.range.end.min(source_range.end);
         if intersection_start < intersection_end {
-            target.push(MutableRange {
+            let shift = |offset: usize| offset - source_range.start + target_offset;
+            target.push(RangeStyle {
                 item: style.item.clone(),
-                start: (intersection_start - source_range.start) + target_offset,
-                end: (intersection_end - source_range.start) + target_offset,
+                range: shift(intersection_start)..shift(intersection_end),
             });
         }
     }
@@ -159,12 +143,23 @@ impl Builder {
             range.clone(),
             target_offset,
         );
-        append_clipped_ranges(
-            &mut self.paragraph_styles,
-            annotated.paragraph_styles(),
-            range.clone(),
-            target_offset,
-        );
+        if let Some(own) = annotated.render_string().own_paragraphs() {
+            let paragraphs = self
+                .paragraphs
+                .get_or_insert_with(|| OwnParagraphs::laid_out_by(own.layout));
+            append_clipped_ranges(
+                &mut paragraphs.styles,
+                &own.styles,
+                range.clone(),
+                target_offset,
+            );
+            append_clipped_ranges(
+                &mut paragraphs.placeholders,
+                &own.placeholders,
+                range.clone(),
+                target_offset,
+            );
+        }
         append_clipped_ranges(
             &mut self.string_annotations,
             annotated.string_annotations(),
@@ -181,10 +176,10 @@ impl Builder {
             let start = link.range.start.max(range.start);
             let end = link.range.end.min(range.end);
             if start < end {
-                self.link_annotations.push(MutableRange {
+                let shift = |offset: usize| offset - range.start + target_offset;
+                self.link_annotations.push(RangeStyle {
                     item: link.item,
-                    start: start - range.start + target_offset,
-                    end: end - range.start + target_offset,
+                    range: shift(start)..shift(end),
                 });
             }
         }
@@ -193,17 +188,16 @@ impl Builder {
 
     #[inline]
     fn push_open_range<T>(
-        ranges: &mut Vec<MutableRange<T>>,
+        ranges: &mut Vec<RangeStyle<T>>,
         stack: &mut smallvec::SmallVec<[StyleStackRecord; 4]>,
         style_type: StyleType,
         start: usize,
         item: T,
     ) {
         let index = ranges.len();
-        ranges.push(MutableRange {
+        ranges.push(RangeStyle {
             item,
-            start,
-            end: usize::MAX,
+            range: start..usize::MAX,
         });
         stack.push(StyleStackRecord::new(style_type, index));
     }
@@ -225,7 +219,10 @@ impl Builder {
     /// Applies the given `ParagraphStyle` to any appended text until a corresponding `pop` is called.
     pub fn push_paragraph_style(mut self, style: ParagraphStyle) -> Self {
         Self::push_open_range(
-            &mut self.paragraph_styles,
+            &mut self
+                .paragraphs
+                .get_or_insert_with(|| OwnParagraphs::laid_out_by(MultiParagraph::STACKED))
+                .styles,
             &mut self.style_stack,
             StyleType::Paragraph,
             self.text.len(),
@@ -250,6 +247,25 @@ impl Builder {
             item,
         );
         self
+    }
+
+    /// Leaves room for the inline content `id` of a text widget, which
+    /// `alternate_text` stands for where the widget has no such content and
+    /// for a screen reader. Compose's `appendInlineContent`, whose alternate
+    /// text is U+FFFD unless a caller gives another.
+    ///
+    /// # Panics
+    ///
+    /// When `alternate_text` is empty, as the content would have no place in
+    /// the text.
+    pub fn append_inline_content(self, id: &str, alternate_text: &str) -> Self {
+        assert!(
+            !alternate_text.is_empty(),
+            "the alternate text of inline content holds a character"
+        );
+        self.push_string_annotation(INLINE_CONTENT_TAG, id)
+            .append(alternate_text)
+            .pop()
     }
 
     /// Pushes a [`LinkAnnotation`] covering subsequent appended text.
@@ -291,10 +307,14 @@ impl Builder {
         let end = self.text.len();
         let index = record.index();
         match record.style_type() {
-            StyleType::Span => self.span_styles[index].end = end,
-            StyleType::Paragraph => self.paragraph_styles[index].end = end,
-            StyleType::StringAnnotation => self.string_annotations[index].end = end,
-            StyleType::LinkAnnotation => self.link_annotations[index].end = end,
+            StyleType::Span => self.span_styles[index].range.end = end,
+            StyleType::Paragraph => {
+                if let Some(paragraphs) = &mut self.paragraphs {
+                    paragraphs.styles[index].range.end = end;
+                }
+            }
+            StyleType::StringAnnotation => self.string_annotations[index].range.end = end,
+            StyleType::LinkAnnotation => self.link_annotations[index].range.end = end,
         }
     }
 
@@ -324,16 +344,18 @@ impl Builder {
                         LinkKey::Clickable(tag)
                     }
                 },
-                range: link.start..link.end,
+                range: link.range,
             })
             .collect();
         AnnotatedString::of_parts(
             RenderString::from_parts(
                 self.text,
-                finished_ranges(self.span_styles),
-                finished_ranges(self.paragraph_styles),
-                finished_ranges(self.string_annotations),
-                links,
+                RenderExtras {
+                    span_styles: self.span_styles,
+                    string_annotations: self.string_annotations,
+                    links,
+                    paragraphs: self.paragraphs.filter(|own| !own.is_empty()),
+                },
             ),
             handlers,
         )
@@ -342,11 +364,7 @@ impl Builder {
     /// Applies `style` to the bytes of the text in `range`, as Compose's
     /// `addStyle(style, start, end)`.
     pub fn add_style(mut self, style: SpanStyle, range: Range<usize>) -> Self {
-        self.span_styles.push(MutableRange {
-            item: style,
-            start: range.start,
-            end: range.end,
-        });
+        self.span_styles.push(RangeStyle { item: style, range });
         self
     }
 }

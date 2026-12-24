@@ -7,7 +7,7 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_liquid::prelude::*;
 use cranpose_testing::create_headless_robot_test;
 use cranpose_ui::{
-    Key, KeyEvent, Modifier, Size, execute_draw_commands,
+    Key, KeyEvent, Modifier, PointerSource, Size, execute_draw_commands,
     widgets::{Column, ColumnSpec},
 };
 use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Rect};
@@ -123,4 +123,99 @@ fn a_focused_field_shows_a_caret_in_the_accent_color() {
         caret.y > 120.0 && caret.y + caret.height < 154.0,
         "{caret:?}"
     );
+}
+
+// The targets under `(x, y)` that are smaller than a field, topmost first.
+fn small_targets(robot: &mut Robot, x: f32, y: f32) -> Vec<Rect> {
+    let targets = robot.shell_mut().scene().hit_targets();
+    let rects = targets.iter().rev().map(|target| target.rect);
+    rects
+        .filter(|rect| rect.contains(x, y) && rect.width < 100.0)
+        .collect()
+}
+
+fn caret_menu(robot: &mut Robot) -> bool {
+    robot.find_by_text("Select all").exists()
+}
+
+#[test]
+fn a_tap_shows_no_handle_and_a_tap_on_the_caret_opens_its_menu() {
+    // At the start of the text of the editor and of the field under it.
+    for (x, y, line_bottom) in [(6.0, 20.0, 31.0), (8.0, 137.0, 150.0)] {
+        let (mut robot, state, accent) = screen("Ada");
+        robot.shell_mut().set_pointer_source(PointerSource::Touch);
+        tap(&mut robot, x, y);
+        robot.wait_for_motion();
+        let caret = caret(&mut robot, accent).expect("a caret");
+        assert_eq!(
+            small_targets(&mut robot, caret.x, line_bottom + 10.0),
+            Vec::new(),
+            "a handle hangs under the caret at {caret:?}"
+        );
+        assert!(
+            !caret_menu(&mut robot),
+            "the first tap only puts the caret there"
+        );
+
+        // Later than a double tap.
+        robot.advance_time(1_000_000_000);
+        tap(&mut robot, x, y);
+        robot.wait_for_motion();
+        assert!(caret_menu(&mut robot), "a tap on the caret opens the menu");
+        robot.advance_time(1_000_000_000);
+        tap(&mut robot, x, y);
+        robot.wait_for_motion();
+        assert!(!caret_menu(&mut robot), "the next tap closes it");
+        assert!(state.selection().collapsed());
+    }
+}
+
+// The empty field of the screen, whose caret can only stand at its start, after
+// one tap by `source` in it.
+fn focused_empty_field(source: PointerSource) -> Robot {
+    let (mut robot, ..) = screen("");
+    robot.shell_mut().set_pointer_source(source);
+    tap(&mut robot, 8.0, 137.0);
+    robot.wait_for_motion();
+    robot.advance_time(1_000_000_000);
+    robot
+}
+
+fn slide_away_and_back(robot: &mut Robot) {
+    for y in [127.0, 107.0, 127.0, 137.0] {
+        robot.mouse_move(8.0, y);
+        robot.wait_for_idle();
+    }
+    robot.mouse_up();
+}
+
+fn rest_a_second(robot: &mut Robot) {
+    for _ in 0..10 {
+        robot.advance_time(100_000_000);
+    }
+    robot.mouse_up();
+}
+
+fn cancel(robot: &mut Robot) {
+    robot.shell_mut().cancel_gesture();
+}
+
+#[test]
+fn a_press_that_is_no_tap_opens_no_menu_of_the_caret() {
+    for end in [slide_away_and_back, rest_a_second, cancel] {
+        let mut robot = focused_empty_field(PointerSource::Touch);
+        robot.mouse_move(8.0, 137.0);
+        robot.mouse_down();
+        end(&mut robot);
+        robot.wait_for_motion();
+        assert!(!caret_menu(&mut robot));
+    }
+}
+
+#[test]
+fn a_click_on_the_caret_opens_no_menu_for_fingers() {
+    let mut robot = focused_empty_field(PointerSource::Mouse);
+    tap(&mut robot, 8.0, 137.0);
+    robot.wait_for_motion();
+    assert!(!caret_menu(&mut robot));
 }

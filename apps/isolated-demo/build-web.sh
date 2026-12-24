@@ -66,7 +66,21 @@ fi
 rm -f "$SCRIPT_DIR/pkg/first_screen_glsl.txt" "$SCRIPT_DIR/pkg/first_screen_webgpu.json"
 REPO_ROOT="$SCRIPT_DIR/../.."
 RECORD_HELPER="$REPO_ROOT/scripts/web/record_and_rebuild_first_screen.sh"
-if [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" != "0" ] && [ -x "$RECORD_HELPER" ]; then
+
+# The helpers fill in the scripts that this checkout's Cranpose puts into a
+# page. The release that this app uses can be an older one with other scripts.
+uses_cranpose_of_this_checkout() {
+    local manifest
+    manifest=$(cargo metadata --format-version 1 --filter-platform wasm32-unknown-unknown |
+        node -p 'JSON.parse(fs.readFileSync(0)).packages.find(({ name }) => name === "cranpose").manifest_path')
+    diff -rq "$(dirname "$manifest")/src/web" "$REPO_ROOT/crates/cranpose/src/web" > /dev/null
+}
+
+if [ "${CRANPOSE_WEB_RECORD_FIRST_SCREEN:-1}" = "0" ] || [ ! -x "$RECORD_HELPER" ]; then
+    :
+elif ! uses_cranpose_of_this_checkout; then
+    echo "The app's Cranpose is not this checkout's: the build records no first screen."
+else
     "$RECORD_HELPER" \
         "$REPO_ROOT" \
         "$SCRIPT_DIR" \

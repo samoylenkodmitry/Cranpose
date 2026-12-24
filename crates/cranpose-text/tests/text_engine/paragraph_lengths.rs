@@ -4,7 +4,7 @@ use cranpose_text::{
     TextLayoutOptions, TextLayouter, TextUnit,
 };
 
-use crate::fonts::{ARABIC_VF, ROBOTO, span, typeface};
+use crate::fonts::{ARABIC_VF, ROBOTO, plain_input, span, typeface};
 
 const TEXT: &str = "The quick brown fox jumps over the lazy dog";
 
@@ -23,13 +23,10 @@ fn layout(
     }];
     TextLayouter::default().layout(
         &LayoutInput {
-            text,
-            spans: &spans,
             paragraph,
             lengths,
-            min_width: 0.0,
             max_width: width,
-            options: TextLayoutOptions::default(),
+            ..plain_input(text, &spans)
         },
         resolver,
     )
@@ -241,6 +238,7 @@ fn mixed_sizes(mode: LineHeightMode, trim: LineHeightTrim) -> TextLayout {
         &LayoutInput {
             text,
             spans: &spans,
+            placeholders: None,
             paragraph: &paragraph,
             lengths: ParagraphLengths {
                 line_height: Some(24.0),

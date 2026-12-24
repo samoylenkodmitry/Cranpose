@@ -6,6 +6,7 @@ use crate::{
     bidi_level::BidiLevel,
     index_range::IndexRange,
     line_flags::LineFlags,
+    paragraph::TextAlign,
     text_layout::{LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
 };
@@ -520,6 +521,29 @@ impl BodyLines {
         }
     }
 
+    // Notes how each line aligns in its own paragraph, for lines that are not
+    // in the compact form.
+    pub(crate) fn set_aligns(&mut self, own: &[TextAlign]) {
+        let set = |(line, own): (&mut LayoutLine, &TextAlign)| line.flags.set_align(*own);
+        match self {
+            Self::Empty { .. } | Self::Single { .. } | Self::SingleExtra { .. } => {}
+            Self::Small { small, .. } => small.lines.iter_mut().zip(own).for_each(set),
+            Self::Large { large, .. } => match &mut large.storage {
+                LargeStorage::Paired(pairs) => {
+                    let lines = pairs.iter_mut().map(|(line, _)| line);
+                    lines.zip(own).for_each(set);
+                }
+                LargeStorage::PairedTwo(pairs) => {
+                    let lines = pairs.iter_mut().map(|(line, _)| line);
+                    lines.zip(own).for_each(set);
+                }
+                LargeStorage::Separate { lines, .. } => {
+                    lines.iter_mut().zip(own).for_each(set);
+                }
+            },
+        }
+    }
+
     #[inline]
     pub(crate) fn line_and_runs_mut(
         &mut self,
@@ -761,6 +785,20 @@ impl BuiltLines {
                 self.lines[index - 1].flags.note_paragraph_goes_on();
             }
         }
+    }
+
+    // The width of the widest line where the spaces of justified lines shrink
+    // to keep them within `width`.
+    pub(crate) fn widest_shrunk(&self, width: f32) -> f32 {
+        let shown = |line: &LayoutLine| {
+            let most = if line.flags.stretches() {
+                width
+            } else {
+                f32::INFINITY
+            };
+            (line.width + line.indent).min(most)
+        };
+        self.lines.iter().map(shown).fold(0.0, f32::max)
     }
 
     pub(crate) fn store_into(&self, dst: &mut BodyLines, ctx: SingleLineContext) {

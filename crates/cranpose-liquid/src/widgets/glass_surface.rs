@@ -71,6 +71,17 @@ pub(crate) fn menu_material(foreground: Color, radius: f32) -> Glass {
         .pane_blur_radius(72.0)
 }
 
+// The glass of an alert and of a popover: a menu's with a wider shadow, which
+// leaves 0.2 levels to native's on a white screen.
+pub(crate) fn dialog_material(foreground: Color, radius: f32) -> Glass {
+    menu_material(foreground, radius).shadow_style(GlassShadow::new(
+        Color::BLACK.with_alpha(0.287),
+        86.0,
+        8.0,
+        -50.0,
+    ))
+}
+
 // The glass of a floating sheet with corners of `radius`, fitted to the medium
 // sheet of iOS 27 over the dimmed screen.
 pub(crate) fn sheet_material(foreground: Color, radius: f32) -> Glass {

@@ -14,11 +14,15 @@ pub(crate) struct AnalyzedShader {
 
 impl AnalyzedShader {
     // Names the file that the writer `format` makes of this module. Two modules
-    // of one source with the same constants differ by their entry points.
+    // of one source with the same constants differ by their entry points, and
+    // two versions of naga or of the passes write one module in two ways.
     pub(crate) fn file_key(&self, format: &str) -> u64 {
         let mut key = format!(
-            "{format}:{:016x}:{:016x}",
-            self.source_hash, self.overrides_hash
+            "{format}:{:x}:{:x}:{:016x}:{:016x}",
+            naga::SOURCE_KEY,
+            cranpose_shader_passes::SOURCE_KEY,
+            self.source_hash,
+            self.overrides_hash
         );
         for entry in &self.module.entry_points {
             key.push(':');

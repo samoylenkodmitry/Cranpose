@@ -39,6 +39,19 @@ pub enum LiquidMenuPlacement {
     AtPoint,
 }
 
+/// The order in which a [`super::LiquidMenu`] lists its rows.
+///
+/// SwiftUI's `MenuOrder`; UIKit's `UIContextMenuConfiguration.ElementOrder`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiquidMenuOrder {
+    /// The first row stands closest to the control that opened the menu, so a
+    /// menu that opens up lists its rows from the bottom.
+    #[default]
+    Priority,
+    /// The first row stands on top.
+    Fixed,
+}
+
 // Where menus and lifted previews may stand in the popup viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct MenuArea(PopupArea);
@@ -56,13 +69,19 @@ impl MenuArea {
     }
 }
 
+// The way in which the sections of a menu and their rows list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowDirection {
+    Down,
+    Up,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct MenuPlacement {
     pub(super) bounds: Rect,
     // The menu grows from its bottom edge.
     pub(super) grows_up: bool,
-    // The rows list from the bottom edge.
-    pub(super) rows_up: bool,
+    pub(super) rows: RowDirection,
     // The rectangle the morph starts from, in window coordinates.
     pub(super) source: Rect,
 }
@@ -80,8 +99,8 @@ impl LiquidMenuPlacement {
         self,
         anchor: Rect,
         area: Option<MenuArea>,
-        width: f32,
-        height: f32,
+        order: LiquidMenuOrder,
+        Size { width, height }: Size,
     ) -> MenuPlacement {
         let popup_area = area.map(|area| area.0);
         let width = popup_area.map_or(width, |area| width.min(area.bounds.width.max(1.0)));
@@ -93,7 +112,11 @@ impl LiquidMenuPlacement {
                 MenuPlacement {
                     bounds: placed.bounds,
                     grows_up: opens_up,
-                    rows_up: opens_up,
+                    rows: if opens_up && order == LiquidMenuOrder::Priority {
+                        RowDirection::Up
+                    } else {
+                        RowDirection::Down
+                    },
                     source: anchor,
                 }
             }
@@ -118,7 +141,7 @@ impl LiquidMenuPlacement {
                 MenuPlacement {
                     bounds: placed.bounds,
                     grows_up,
-                    rows_up: false,
+                    rows: RowDirection::Down,
                     source: Rect {
                         x: placed.bounds.x + (width - BESIDE_SOURCE) * 0.5,
                         y: edge - BESIDE_SOURCE * 0.5,
@@ -132,7 +155,7 @@ impl LiquidMenuPlacement {
                 MenuPlacement {
                     bounds: placed.bounds,
                     grows_up: placed.side == PopupSide::Above,
-                    rows_up: false,
+                    rows: RowDirection::Down,
                     source: Rect {
                         x: anchor.x - BESIDE_SOURCE * 0.5,
                         y: anchor.y - BESIDE_SOURCE * 0.5,

@@ -1405,7 +1405,7 @@ impl ResolvedGlass {
             .map_or(0.0, |values| (-values[1]).max(0.0));
         let visible_shadow = dynamic_shadow && shadow.color.a() > 0.0;
         let shadow_reach = if visible_shadow {
-            shadow.radius + shadow.offset_y.abs() + shadow.spread.max(0.0)
+            (shadow.radius + shadow.spread).max(0.0) + shadow.offset_y.abs()
         } else {
             0.0
         }

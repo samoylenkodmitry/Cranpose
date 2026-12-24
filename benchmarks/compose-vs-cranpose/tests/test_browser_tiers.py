@@ -51,7 +51,7 @@ class BrowserTiersTest(unittest.TestCase):
                     patch.object(frameworks, 'measure_run', measure_run):
                 frameworks.main()
             run = json.loads((output / 'frameworks.json').read_text())
-        self.assertEqual(run['protocol']['first_frame_reader'], 3)
+        self.assertEqual(run['protocol']['first_frame_reader'], frameworks.FIRST_FRAME_READER_VERSION)
         self.assertEqual([(scenario['scenario'], scenario['extras']) for scenario in run['scenarios']],
                          [('gauntlet', 'tier 8, in Chrome'), ('gauntlet-tier-10', 'tier 10, in Chrome')])
         self.assertEqual(sorted(set(measured)),

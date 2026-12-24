@@ -1048,6 +1048,7 @@ dependencies = [
  "cranpose-ui-graphics",
  "smallvec",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
@@ -1148,6 +1149,7 @@ dependencies = [
  "cranpose-ui-graphics",
  "foldhash",
  "harfrust",
+ "icu_locale_core",
  "icu_properties",
  "icu_segmenter",
  "read-fonts",

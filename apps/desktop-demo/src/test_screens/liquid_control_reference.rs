@@ -351,10 +351,15 @@ fn ReferencePopover() {
 fn ReferenceContainer(control: Control, initial: f32) {
     if control == Control::Alert {
         LiquidAlertDialog(
+            true,
             || {},
             "Delete Photo?",
             "This photo will be deleted from all your devices.",
             |scope| {
+                // Value 2 stacks three actions.
+                if initial == 2.0 {
+                    scope.action("Archive", LiquidAlertRole::Default, || {});
+                }
                 scope.action("Delete", LiquidAlertRole::Destructive, || {});
                 scope.action("Cancel", LiquidAlertRole::Cancel, || {});
             },

@@ -252,27 +252,34 @@ fn the_title_opens_wheels_that_turn_the_month() {
     for gone in ["Next month", "Thursday, October 1, 2026"] {
         assert!(!open.iter().any(|label| label == gone), "{open:?}");
     }
-    // Up by two rows: December.
-    let bounds = crate::reader::node(&mut screen.robot, "Month").target_bounds();
-    let x = bounds.x + bounds.width / 2.0;
-    let middle = bounds.y + bounds.height / 2.0;
-    let shell = screen.robot.shell_mut();
-    shell.set_cursor_at_time(x, middle, Some(0));
-    shell.pointer_pressed_at_time(Some(0));
-    for step in 1..=10_i64 {
-        shell.set_cursor_at_time(x, middle - step as f32 * 7.0, Some(step * 30));
-        shell.update();
+    // Up by two rows: December. The months turn on past it, the year stays.
+    for (start_ms, month) in [(0, 12), (2000, 2)] {
+        let bounds = crate::reader::node(&mut screen.robot, "Month").target_bounds();
+        let x = bounds.x + bounds.width / 2.0;
+        let middle = bounds.y + bounds.height / 2.0;
+        let shell = screen.robot.shell_mut();
+        shell.set_cursor_at_time(x, middle, Some(start_ms));
+        shell.pointer_pressed_at_time(Some(start_ms));
+        for step in 1..=10_i64 {
+            shell.set_cursor_at_time(x, middle - step as f32 * 7.0, Some(start_ms + step * 30));
+            shell.update();
+        }
+        shell.pointer_released_at_time(Some(start_ms + 800));
+        screen.robot.wait_for_motion();
+        assert_eq!(screen.state().displayed_month(), (2026, month));
     }
-    shell.pointer_released_at_time(Some(800));
-    screen.robot.wait_for_motion();
-    assert_eq!(screen.state().displayed_month(), (2026, 12));
-    screen.tap("December 2026");
+    assert_eq!(
+        wheel(&mut screen, "Month").as_deref(),
+        Some("February"),
+        "a reader hears the month in the middle"
+    );
+    screen.tap("February 2026");
     screen.robot.wait_for_motion();
     let closed = labels(&mut screen);
     assert!(
         closed
             .iter()
-            .any(|label| label == "Friday, December 25, 2026"),
+            .any(|label| label == "Friday, February 27, 2026"),
         "{closed:?}"
     );
 }

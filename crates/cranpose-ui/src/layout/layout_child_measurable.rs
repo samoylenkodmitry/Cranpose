@@ -9,7 +9,9 @@ use cranpose_ui_layout::{
     Constraints, ConstraintsHold, FlexParentData, MeasurableList, Measurables, ParentData,
 };
 
-use super::{LayoutBuilderState, ModifierChainInputs, core::Placeable};
+use super::{
+    LayoutBuilderState, ModifierChainInputs, alignment_line_reads::lines_of_node, core::Placeable,
+};
 use crate::{
     modifier::Size,
     widgets::nodes::{IntrinsicKind, LayoutParts},
@@ -119,7 +121,7 @@ impl MeasurableList for ChildMeasurableList<'_> {
         let record = parts.record();
         record.set_measured_this_pass(true);
         Placeable::value(measured.size.width, measured.size.height, record.child_id())
-            .with_alignment_lines(measured.alignment_lines)
+            .with_alignment_lines_from(lines_of_node)
     }
 
     fn measured_hold(&self, index: usize) -> Option<(Size, ConstraintsHold)> {

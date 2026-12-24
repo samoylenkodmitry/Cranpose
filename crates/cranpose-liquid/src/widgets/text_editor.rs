@@ -8,7 +8,7 @@ use cranpose_ui::{
     text::TextUnit,
     widgets::{
         BasicTextFieldOptions, BasicTextFieldWithOptions, BoxWithConstraints,
-        BoxWithConstraintsScope, LazyColumn, LazyColumnSpec,
+        BoxWithConstraintsScope, CaretHandle, LazyColumn, LazyColumnSpec,
     },
 };
 use cranpose_ui_graphics::Brush;
@@ -38,6 +38,7 @@ pub fn LiquidTextEditor(modifier: Modifier, state: TextFieldState, label: &str) 
     let options = BasicTextFieldOptions {
         text_style,
         cursor_color: colors.accent,
+        caret_handle: CaretHandle::Hidden,
         ..BasicTextFieldOptions::default()
     };
     let label = label.to_owned();

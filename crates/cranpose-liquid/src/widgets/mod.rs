@@ -6,6 +6,7 @@ mod bottom_sheet;
 mod button;
 mod calendar_text;
 mod card;
+mod card_motion;
 mod checkbox;
 mod chevron;
 mod chip;
@@ -31,9 +32,12 @@ mod lens_motion;
 mod menu;
 mod menu_gesture;
 mod menu_growth;
+mod menu_item;
 mod menu_morph;
 mod menu_placement;
 mod menu_row;
+mod menu_surface;
+mod menu_trigger;
 mod nav_bar;
 mod page_control;
 mod pop_up_button;
@@ -65,6 +69,7 @@ mod toggle;
 mod toolbar;
 mod tooltip;
 mod vibrancy;
+mod vibrant_ink;
 mod wheel;
 mod wheel_picker;
 
@@ -96,13 +101,13 @@ pub use glass_icon_button_group::{
 pub use glass_surface::GlassSurface;
 #[cfg(feature = "localization")]
 pub use language_picker::LiquidLanguagePicker;
-pub use menu::{
-    LiquidDropdownMenu, LiquidDropdownMenuSpec, LiquidMenu, LiquidMenuAbsorbedIconButton,
-    LiquidMenuAbsorbedSource, LiquidMenuIconButton, LiquidMenuItem, LiquidMenuScope,
-    LiquidMenuSpec,
-};
+pub use menu::{LiquidDropdownMenu, LiquidDropdownMenuSpec, LiquidMenu, LiquidMenuSpec};
 pub use menu_gesture::{LiquidMenuGesture, liquid_menu_trigger_input, rememberLiquidMenuGesture};
-pub use menu_placement::LiquidMenuPlacement;
+pub use menu_item::{LiquidMenuItem, LiquidMenuScope};
+pub use menu_placement::{LiquidMenuOrder, LiquidMenuPlacement};
+pub use menu_trigger::{
+    LiquidMenuAbsorbedIconButton, LiquidMenuAbsorbedSource, LiquidMenuIconButton,
+};
 pub use nav_bar::{LiquidNavBar, LiquidNavBarSpec, liquid_nav_bar_expanded_height};
 pub use page_control::LiquidPageControl;
 pub use pop_up_button::LiquidPopUpButton;

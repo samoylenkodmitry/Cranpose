@@ -277,7 +277,7 @@ impl AppSettings {
         if faces.is_empty() {
             match (self.default_face)() {
                 Some(face) => faces.push(face),
-                None => log::error!("no text font loaded; text will not draw"),
+                None => log::error!("no font, no text: leave with_fonts out"),
             }
         }
         log::info!(
@@ -370,10 +370,8 @@ impl AppSettings {
 /// ```no_run
 /// use cranpose::{AppFonts, AppLauncher};
 ///
-/// static FONTS: &[&[u8]] = &[];
-///
-/// fn launcher() -> AppLauncher<AppFonts> {
-///     AppLauncher::new().with_title("My App").with_fonts(FONTS)
+/// fn launcher(fonts: &'static [&'static [u8]]) -> AppLauncher<AppFonts> {
+///     AppLauncher::new().with_title("My App").with_fonts(fonts)
 /// }
 /// ```
 pub struct AppLauncher<Fonts: LauncherFonts = DefaultFont> {
@@ -578,7 +576,9 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
         self
     }
 
-    /// Set fonts to use for text rendering, in place of the embedded face.
+    /// Set fonts to use for text rendering, in place of the embedded face. An
+    /// app that passes no font here and names none elsewhere draws no text:
+    /// leave the call out for the embedded face.
     ///
     /// # Arguments
     ///
@@ -587,12 +587,10 @@ impl<Fonts: LauncherFonts> AppLauncher<Fonts> {
     /// # Example
     ///
     /// ```no_run
+    /// # macro_rules! include_bytes { ($path:literal) => { &[] } }
     /// use cranpose::AppLauncher;
     ///
-    /// // In specialized environments, you might include bytes:
-    /// // static REGULAR: &[u8] = include_bytes!("../assets/MyFont.ttf");
-    /// static DUMMY_FONT: &[u8] = &[];
-    /// static FONTS: &[&[u8]] = &[DUMMY_FONT];
+    /// static FONTS: &[&[u8]] = &[include_bytes!("../assets/MyFont.ttf")];
     ///
     /// AppLauncher::new().with_fonts(FONTS);
     /// ```

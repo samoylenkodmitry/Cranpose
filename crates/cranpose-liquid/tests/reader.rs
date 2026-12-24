@@ -198,6 +198,18 @@ pub(crate) fn layers_over(robot: &mut Robot, label: &str) -> Option<LayersOver> 
     within(root, label)
 }
 
+// The share of its way that a spring has gone after `seconds`. `response` is the
+// time of a full turn without damping.
+pub(crate) fn spring_share(damping: f32, response: f32, seconds: f32) -> f32 {
+    let speed = std::f32::consts::TAU / response * seconds;
+    if damping >= 1.0 {
+        return 1.0 - (1.0 + speed) * (-speed).exp();
+    }
+    let slowed = (1.0 - damping * damping).sqrt();
+    let swing = speed * slowed;
+    1.0 - (-damping * speed).exp() * (swing.cos() + damping / slowed * swing.sin())
+}
+
 pub(crate) fn is_about(length: f32, expected: f32) -> bool {
     (length - expected).abs() < 0.01
 }

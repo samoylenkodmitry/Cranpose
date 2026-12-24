@@ -2,7 +2,7 @@
 
 use cranpose_core::MemoryApplier;
 
-use super::live_layout_node::live_layout_node;
+use super::live_layout_node::live_layout_node_cold as live_layout_node;
 use crate::render_state::AppContext;
 
 // Keeps for the scene phase every node `pass` found placed and left

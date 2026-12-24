@@ -8,7 +8,6 @@ use crate::{
     layout_options::TextLayoutOptions,
     line_breaker::{BreakOpportunity, BrokenLine, Wrapping},
     line_text::LineText,
-    paragraph::LineBreak,
     text_layout::WidthRange,
 };
 
@@ -41,10 +40,7 @@ pub(crate) fn wrapped_hold(
     if !options.soft_wrap {
         return Some(WidthRange::ALL);
     }
-    if !matches!(
-        input.paragraph.line_break,
-        LineBreak::Simple | LineBreak::Unspecified
-    ) {
+    if input.paragraph.line_break.evens_lines() {
         return None;
     }
     let shown = if lines.len() > options.max_lines {

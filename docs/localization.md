@@ -102,7 +102,10 @@ licenses in `cranpose-fonts`.
 
 Chinese and Japanese lines wrap between characters, but a line never starts
 with closing punctuation or a small kana and never ends with opening
-punctuation. Korean wraps at its spaces. Thai, Lao, Khmer and Burmese put no
+punctuation. Korean wraps between syllables. With `LineBreak::HEADING`, or any
+line break whose `word_break` is `WordBreak::Phrase`, Korean wraps at its
+spaces. Japanese then wraps between phrases when the app enables
+`japanese-phrase-line-breaks`. Thai, Lao, Khmer and Burmese put no
 space between words. Enable `southeast-asian-line-breaks` so their lines wrap
 between words, which ICU's dictionaries find; without it they wrap where the
 line runs out. In every script a line keeps a combining mark with the letter

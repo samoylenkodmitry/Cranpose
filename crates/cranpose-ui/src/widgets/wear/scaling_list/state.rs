@@ -16,6 +16,7 @@ use cranpose_ui_graphics::Point;
 use super::{IndicatorState, ItemHeights, WearScalingItemInfo, WearScalingLayoutInfo};
 use crate::{
     composable,
+    held_scroll::{HeldScroll, ScrollGoal},
     round_scaling_list::CentreAnchor,
     round_scroll_indicator::{ScalingList, ThumbLength},
 };
@@ -33,16 +34,17 @@ pub struct WearScalingListState {
 }
 
 pub(super) struct WearScalingListInner {
-    pub(super) layout: Rc<RefCell<WearScalingLayoutInfo>>,
-    pub(super) items: Rc<RefCell<Vec<WearScalingItemInfo>>>,
-    pub(super) heights: Rc<RefCell<ItemHeights>>,
-    pub(super) indicator: Rc<RefCell<IndicatorState>>,
+    pub(super) layout: RefCell<WearScalingLayoutInfo>,
+    pub(super) items: RefCell<Vec<WearScalingItemInfo>>,
+    pub(super) heights: RefCell<ItemHeights>,
+    pub(super) indicator: RefCell<IndicatorState>,
     scroll_animation: RefCell<Option<FrameCallbackRegistration>>,
     // The fling of a swipe that moves the list now and how to stop it.
     fling: RefCell<RunningScroll>,
+    pub(super) held_scroll: HeldScroll,
     pub(super) summary: MutableState<WearScalingListSummary>,
     // Who read the layout, the items, the heights or the indicator.
-    pub(super) readers: Rc<LayoutReaders>,
+    pub(super) readers: LayoutReaders,
 }
 
 /// The observable part of a scaling list's layout.
@@ -92,6 +94,9 @@ impl WearScalingListState {
     /// Sets the anchor, which item sits on the center line and how far it is offset from it. This
     /// scrolls the list.
     pub fn set_anchor(&self, anchor: CentreAnchor) {
+        if let Some(inner) = self.inner.try_get() {
+            inner.held_scroll.clear();
+        }
         self.anchor.set(anchor);
     }
 
@@ -144,6 +149,9 @@ impl WearScalingListState {
     /// The re-anchoring matters: leaving the index alone and letting the offset
     /// grow works until the anchored item scrolls off, after which the ramp is
     /// computed from an item nobody can see.
+    ///
+    /// The list moves by whole device pixels and to its ends. The rest of a
+    /// distance waits for the next one.
     pub fn scroll_by(&self, delta: f32) -> f32 {
         if !delta.is_finite() {
             return 0.0;
@@ -158,12 +166,15 @@ impl WearScalingListState {
         let info = *inner.layout.borrow();
         let available_before = info.scrolled();
         let available_after = (info.travel() - available_before).max(0.0);
-        let applied = delta.clamp(-available_before, available_after);
-        if applied == 0.0 {
-            return 0.0;
+        let held = inner.held_scroll.delta();
+        let applied = (held + delta).clamp(-available_before, available_after);
+        let goal = ScrollGoal::of(applied, (-available_before, available_after));
+        let moved = inner.held_scroll.whole_pixels(applied, goal);
+        if moved == 0.0 {
+            return applied - held;
         }
         let items = inner.items.borrow();
-        let target = info.viewport * 0.5 + applied;
+        let target = info.viewport * 0.5 + moved;
         let next = items
             .iter()
             .min_by(|left, right| {
@@ -172,15 +183,15 @@ impl WearScalingListState {
                     .total_cmp(&(right.centre - target).abs())
             })
             .map_or_else(
-                || re_anchor(anchor, applied, info),
+                || re_anchor(anchor, moved, info),
                 |item| CentreAnchor {
                     index: item.index,
-                    offset: info.viewport * 0.5 - item.centre + applied,
+                    offset: info.viewport * 0.5 - item.centre + moved,
                 },
             );
         drop(items);
-        self.set_anchor(next);
-        applied
+        self.anchor.set(next);
+        applied - held
     }
 
     /// Scrolls by `delta` layout points, as [`Self::scroll_by`] does, and returns the distance
@@ -276,13 +287,13 @@ impl WearScalingListState {
             .find(|item| item.index == index)
             .copied()
         {
-            return item.centre - offset - centre_line;
+            return item.centre - offset - centre_line - inner.held_scroll.delta();
         }
 
         let anchor = self.anchor.get_non_reactive();
         let heights = inner.heights.borrow();
         let spacing_free = signed_span(&heights, anchor.index, index);
-        spacing_free - anchor.offset - offset
+        spacing_free - anchor.offset - offset - inner.held_scroll.delta()
     }
 
     /// Whether `index` is a row this list has. Observed as
@@ -445,17 +456,18 @@ pub fn rememberWearScalingListState(initial: CentreAnchor) -> WearScalingListSta
             .expect("rememberWearScalingListState requires an active runtime");
         RuntimeCell::with_runtime(
             WearScalingListInner {
-                layout: Rc::new(RefCell::new(WearScalingLayoutInfo::default())),
-                items: Rc::new(RefCell::new(Vec::new())),
-                heights: Rc::new(RefCell::new(ItemHeights::default())),
-                indicator: Rc::new(RefCell::new(IndicatorState::default())),
+                layout: RefCell::default(),
+                items: RefCell::default(),
+                heights: RefCell::default(),
+                indicator: RefCell::default(),
                 scroll_animation: RefCell::new(None),
                 fling: RefCell::new(RunningScroll::default()),
+                held_scroll: HeldScroll::default(),
                 summary: MutableState::with_runtime(
                     WearScalingListSummary::default(),
                     runtime.clone(),
                 ),
-                readers: Rc::new(LayoutReaders::new()),
+                readers: LayoutReaders::new(),
             },
             runtime,
         )

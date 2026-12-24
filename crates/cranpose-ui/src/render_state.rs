@@ -112,15 +112,15 @@ impl RenderState {
     fn new_with_density(density: f32) -> Self {
         let density_bits = normalize_density(density).to_bits();
         Self {
-            layout_repasses: RefCell::new(DirtyNodeSet::new()),
-            measure_repasses: RefCell::new(DirtyNodeSet::new()),
-            draw_repasses: RefCell::new(DirtyNodeSet::new()),
-            layer_property_repasses: RefCell::new(DirtyNodeSet::new()),
-            modifier_slice_repasses: RefCell::new(DirtyNodeSet::new()),
+            layout_repasses: RefCell::new(DirtyNodeSet::default()),
+            measure_repasses: RefCell::new(DirtyNodeSet::default()),
+            draw_repasses: RefCell::new(DirtyNodeSet::default()),
+            layer_property_repasses: RefCell::new(DirtyNodeSet::default()),
+            modifier_slice_repasses: RefCell::new(DirtyNodeSet::default()),
             geometry_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             moved_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             geometry_notes_mode: Cell::new(0),
-            z_order_changes: RefCell::new(DirtyNodeSet::new()),
+            z_order_changes: RefCell::new(DirtyNodeSet::default()),
             render_invalidated: Cell::new(false),
             pointer_invalidated: Cell::new(false),
             focus_invalidated: Cell::new(false),
@@ -372,10 +372,7 @@ impl AppContext {
     /// Appends the nodes whose z index changed since the last call to
     /// `output`, as [`append_z_order_changes`] does in the current context.
     pub fn append_z_order_changes(&self, output: &mut Vec<NodeId>) {
-        let mut changes = self.state.z_order_changes.borrow_mut();
-        if !changes.dirty_nodes.is_empty() {
-            output.extend(changes.dirty_nodes.drain());
-        }
+        self.state.z_order_changes.borrow_mut().append_taken(output);
     }
 
     /// Moves the nodes waiting for a graphics-layer property update into

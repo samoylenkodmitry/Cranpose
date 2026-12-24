@@ -62,6 +62,7 @@ fn lay_out_instances(
             let input = LayoutInput {
                 text,
                 spans: &spans,
+                placeholders: None,
                 paragraph: &paragraph,
                 lengths: ParagraphLengths::default(),
                 min_width: 0.0,
@@ -108,6 +109,7 @@ fn layout_takes(
     let input = LayoutInput {
         text,
         spans: &spans,
+        placeholders: None,
         paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,

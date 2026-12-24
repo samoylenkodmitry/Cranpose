@@ -19,6 +19,8 @@ const OVERFLOW_CUSTOM: u8 = 5;
 #[derive(Clone, Debug, Default)]
 struct PreparedTextRare {
     custom_overflow: Option<(TextOverflow, f32)>,
+    // What the sizes of a text that shrank to fit are multiplied by.
+    factor: Option<f32>,
     layout_handle: OnceCell<TextLayoutHandle>,
 }
 
@@ -38,7 +40,7 @@ fn pack_overflow(overflow: TextOverflow, max_height: f32) -> (u8, OnceCell<Box<P
     }
     let rare = OnceCell::from(Box::new(PreparedTextRare {
         custom_overflow: Some((overflow, max_height)),
-        layout_handle: OnceCell::new(),
+        ..PreparedTextRare::default()
     }));
     (OVERFLOW_CUSTOM, rare)
 }
@@ -90,6 +92,20 @@ impl PreparedTextLayout {
             visual_style: style,
             layout,
         }
+    }
+
+    // This layout, whose sizes are `factor` of what its text asks for.
+    pub(super) fn scaled_by(mut self, factor: f32) -> Self {
+        let mut rare = self.rare.take().unwrap_or_default();
+        rare.factor = Some(factor);
+        self.rare = OnceCell::from(rare);
+        self
+    }
+
+    // What the sizes that the text asks for are multiplied by.
+    pub(super) fn factor(&self) -> f32 {
+        let rare = self.rare.get();
+        rare.and_then(|rare| rare.factor).unwrap_or(1.0)
     }
 
     // Takes `text` in `style`, which its layout holds laid out already, in
@@ -281,10 +297,11 @@ impl PreparedTextLayout {
         let rare = self
             .rare
             .get()
-            .and_then(|rare| rare.custom_overflow)
-            .map_or_else(OnceCell::new, |custom| {
+            .filter(|rare| rare.custom_overflow.is_some() || rare.factor.is_some())
+            .map_or_else(OnceCell::new, |rare| {
                 OnceCell::from(Box::new(PreparedTextRare {
-                    custom_overflow: Some(custom),
+                    custom_overflow: rare.custom_overflow,
+                    factor: rare.factor,
                     layout_handle: OnceCell::new(),
                 }))
             });

@@ -3,7 +3,10 @@ use cranpose_macros::composable;
 use cranpose_ui::{
     Modifier,
     text::{SpanStyle, TextStyle},
-    widgets::{BasicTextFieldDecorated, BasicTextFieldOptions, Box, BoxSpec, Row, RowSpec, Text},
+    widgets::{
+        BasicTextFieldDecorated, BasicTextFieldOptions, Box, BoxSpec, CaretHandle, Row, RowSpec,
+        Text,
+    },
 };
 use cranpose_ui_graphics::Color;
 use cranpose_ui_layout::{Alignment, VerticalAlignment};
@@ -99,6 +102,7 @@ pub fn LiquidSearchField(modifier: Modifier, state: TextFieldState, spec: Liquid
             .content_description(placeholder.clone()),
         BasicTextFieldOptions {
             text_style: field_style,
+            caret_handle: CaretHandle::Hidden,
             ..BasicTextFieldOptions::default()
         },
         move |inner| {

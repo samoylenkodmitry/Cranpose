@@ -1,9 +1,6 @@
 //! Generic Layout widget and SubcomposeLayout
 
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::{NodeId, SlotId};
 use cranpose_foundation::NodeCapabilities;
@@ -289,9 +286,10 @@ impl NodeModifier for Modifier {
 // What an emit did with its layout node.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Emitted {
-    // The node was there: it takes the modifier, the policy and the
-    // environment, unless it holds them already.
-    Kept,
+    // The node was there and updated in place, and holds children.
+    KeptWithChildren,
+    // The node was there and updated in place, and holds no children.
+    KeptEmpty,
     // The emit made the node, which holds them already and no children.
     Made,
     // A node made as `Made` is, whose chain reads modifier locals: it takes
@@ -311,39 +309,49 @@ fn emit_layout_node(
     environment: LayoutEnvironment,
 ) -> (NodeId, Vec<cranpose_core::ProvidedValue>, HeldChildren) {
     let provided = modifier.provided_locals();
-    let emitted = Cell::new(Emitted::Kept);
-    let fill = |node: &mut LayoutNode, shell| {
-        node.fill(policy.held(), environment, shell);
-        modifier.fill_modifier(node);
-        let reads_locals = node
-            .modifier_capabilities()
-            .contains(NodeCapabilities::MODIFIER_LOCALS);
-        emitted.set(if reads_locals {
-            Emitted::MadeReadingLocals
-        } else {
-            Emitted::Made
-        });
-    };
-    let id = composer.emit_recyclable_node(LayoutNode::bare_shell, fill);
-    if emitted.get() == Emitted::Made {
-        return (id, provided, HeldChildren::Made);
-    }
-    let holds_children = composer
-        .with_node_mut(id, |node: &mut LayoutNode| {
-            modifier.set_on(node);
-            policy.update(node);
-            node.set_density(environment.density);
-            node.set_layout_direction(environment.direction);
-            !node.children.is_empty()
-        })
-        .unwrap_or_else(|err| {
-            debug_assert!(false, "failed to update Layout node: {err}");
-            true
-        });
-    let held = match (emitted.get(), holds_children) {
-        (Emitted::MadeReadingLocals, _) => HeldChildren::Made,
-        (Emitted::Kept | Emitted::Made, true) => HeldChildren::Some,
-        (Emitted::Kept | Emitted::Made, false) => HeldChildren::None,
+    let (id, emitted) = composer.emit_recyclable_node_with(
+        LayoutNode::bare_shell,
+        |node: &mut LayoutNode, emit| match emit {
+            cranpose_core::RecyclableEmit::Reused => {
+                modifier.set_on(node);
+                policy.update(node);
+                node.set_density(environment.density);
+                node.set_layout_direction(environment.direction);
+                if node.children.is_empty() {
+                    Emitted::KeptEmpty
+                } else {
+                    Emitted::KeptWithChildren
+                }
+            }
+            cranpose_core::RecyclableEmit::New(shell) => {
+                node.fill(policy.held(), environment, shell);
+                modifier.fill_modifier(node);
+                if node
+                    .modifier_capabilities()
+                    .contains(NodeCapabilities::MODIFIER_LOCALS)
+                {
+                    Emitted::MadeReadingLocals
+                } else {
+                    Emitted::Made
+                }
+            }
+        },
+    );
+    let held = match emitted {
+        Emitted::KeptWithChildren => HeldChildren::Some,
+        Emitted::KeptEmpty => HeldChildren::None,
+        Emitted::Made => HeldChildren::Made,
+        Emitted::MadeReadingLocals => {
+            if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
+                modifier.set_on(node);
+                policy.update(node);
+                node.set_density(environment.density);
+                node.set_layout_direction(environment.direction);
+            }) {
+                debug_assert!(false, "failed to update Layout node: {err}");
+            }
+            HeldChildren::Made
+        }
     };
     (id, provided, held)
 }
