@@ -50,6 +50,12 @@ pub(crate) struct EmittedNode {
     pub(crate) mounted_under: Option<NodeId>,
 }
 
+#[derive(Clone, Copy)]
+enum FreshBoxedDest {
+    HighId,
+    Dense(Option<NodeId>),
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "typed slab ops in own module"
@@ -66,16 +72,24 @@ impl MemoryApplier {
     ) -> (EmittedNode, R) {
         let stable_id = self.state.alloc_fresh_stable_id();
         if stable_id >= Self::HIGH_ID_THRESHOLD {
-            let mut node = Box::write(Box::new_uninit(), init(&mut state));
-            let outcome = prepare(state, &mut node, stable_id);
-            return (self.finish_fresh_high_id(stable_id, node), outcome);
+            return self.alloc_fresh_boxed_fallback(
+                state,
+                init,
+                prepare,
+                stable_id,
+                FreshBoxedDest::HighId,
+            );
         }
         let mount = mount_parent.filter(|&parent| parent != stable_id);
         let mut virtuality = NodeVirtuality::Concrete;
         let Some((slab_id, slab)) = self.state.slabs.slab_mut_or_create::<N>(tier) else {
-            let mut node = Box::write(Box::new_uninit(), init(&mut state));
-            let outcome = prepare(state, &mut node, stable_id);
-            return (self.finish_fresh_boxed(stable_id, node, mount), outcome);
+            return self.alloc_fresh_boxed_fallback(
+                state,
+                init,
+                prepare,
+                stable_id,
+                FreshBoxedDest::Dense(mount),
+            );
         };
         let (index, outcome) = slab.alloc_with(state, init, |state, node| {
             let outcome = prepare(state, node, stable_id);
@@ -95,6 +109,25 @@ impl MemoryApplier {
             },
             outcome,
         )
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn alloc_fresh_boxed_fallback<N: Node + 'static, S, R>(
+        &mut self,
+        mut state: S,
+        init: impl FnOnce(&mut S) -> N,
+        prepare: impl FnOnce(S, &mut N, NodeId) -> R,
+        stable_id: NodeId,
+        dest: FreshBoxedDest,
+    ) -> (EmittedNode, R) {
+        let mut node = Box::write(Box::new_uninit(), init(&mut state));
+        let outcome = prepare(state, &mut node, stable_id);
+        let emitted = match dest {
+            FreshBoxedDest::HighId => self.finish_fresh_high_id(stable_id, node),
+            FreshBoxedDest::Dense(mount) => self.finish_fresh_boxed(stable_id, node, mount),
+        };
+        (emitted, outcome)
     }
 
     #[cold]
@@ -132,7 +165,6 @@ impl MemoryApplier {
     // Creates a fresh node of concrete type `N` directly inside `TypedSlab<N>`
     // with no per-node `Box` allocation, optionally mounting it in place under
     // `mount_parent`.
-    #[inline]
     pub(crate) fn create_typed<N: Node + 'static>(
         &mut self,
         init: impl FnOnce() -> N,
@@ -155,6 +187,15 @@ impl MemoryApplier {
         &mut self,
         init: impl FnOnce() -> N,
     ) -> NodeId {
+        let mut init = Some(init);
+        self.create_virtual_typed_dyn::<N>(&mut || take_once(&mut init)())
+    }
+
+    #[inline(never)]
+    fn create_virtual_typed_dyn<N: Node + 'static>(
+        &mut self,
+        init: &mut dyn FnMut() -> N,
+    ) -> NodeId {
         self.alloc_fresh_typed::<N, (), ()>(
             (),
             |()| init(),
@@ -171,12 +212,12 @@ impl MemoryApplier {
 
     // Emits a recyclable node of concrete type `N`, reusing a pooled shell in
     // place when available or constructing directly inside `TypedSlab<N>`.
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
     pub(crate) fn emit_recyclable_typed<N: Node + 'static, S, R>(
         &mut self,
-        state: S,
+        mut state: S,
         init: impl FnOnce(&mut S) -> N,
-        on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
+        mut on_new: impl FnOnce(S, &mut N, RecyclableShell) -> R,
         mount_parent: Option<NodeId>,
     ) -> (EmittedNode, R) {
         let key = TypeId::of::<N>();
@@ -191,21 +232,20 @@ impl MemoryApplier {
             }
         };
         if let Some(pooled) = taken {
-            let mut state = Some(state);
-            let mut on_new = Some(on_new);
+            let mut pooled_state = Some(state);
+            let mut pooled_on_new = Some(on_new);
             let mut outcome = None;
             if let Some(emitted) = self.emit_pooled_typed(key, pooled, &mut |node, shell| {
-                outcome = Some(take_once(&mut on_new)(take_once(&mut state), node, shell));
+                outcome = Some(take_once(&mut pooled_on_new)(
+                    take_once(&mut pooled_state),
+                    node,
+                    shell,
+                ));
             }) {
                 return (emitted, take_once(&mut outcome));
             }
-            return self.alloc_fresh_typed(
-                take_once(&mut state),
-                init,
-                |state, node, _| take_once(&mut on_new)(state, node, RecyclableShell::Fresh),
-                mount_parent,
-                SlabTier::Primary,
-            );
+            state = take_once(&mut pooled_state);
+            on_new = take_once(&mut pooled_on_new);
         }
         self.alloc_fresh_typed(
             state,
