@@ -416,6 +416,17 @@ public final class CranposeTextInput {
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
+        /**
+         * No rectangle, so that Android does not pan the window to the view.
+         * The app scrolls its field above the keyboard itself. A pan moves the
+         * touches and not the native surface: a finger would then act far from
+         * the place it touches.
+         */
+        @Override
+        public void getFocusedRect(Rect rect) {
+            rect.setEmpty();
+        }
+
         @TargetApi(Build.VERSION_CODES.O)
         @Override
         public int getAutofillType() {
