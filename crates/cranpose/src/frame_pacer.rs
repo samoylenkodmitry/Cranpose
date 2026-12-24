@@ -17,28 +17,28 @@
 //! ahead start a vsync later instead, which costs nothing.
 //!
 //! How deep the queue is meant to be depends on the frames. A loop that
-//! cannot keep up with the display needs frames to overlap; such a loop
-//! runs unpaced, starting frames as soon as the renderer takes them. A loop that
-//! can keep up shows a full observation window without missing a refresh.
-//! A launch is paced with at most two frames queued until the display shows
-//! a full window without a missed refresh, and with two for a while after
-//! it. It fills the queue to two only while its window holds a missed
-//! refresh. A queue is filled by starting frames a vsync ahead, or two: the
-//! first of them starts right after the frame before it, with the time of the
-//! next vsync, so an animation goes on at its pace. It runs unpaced once enough refreshes were missed. When an
-//! unpaced loop that keeps up kept at least two frames behind the shown one,
-//! it is paced with two frames queued. When it left the queue shallow, it is paced with one
-//! at once: the display itself misses a refresh now and then, which leaves
-//! one more frame queued behind every later one, and only a paced loop
-//! drains it. A loop at two frames queued goes to one once the display shows
-//! that its frames keep more than a period to spare, or after a while. One
-//! gets frames to the screen soonest, but leaves nothing to show when a
-//! frame runs late, which the display reports as a vsync no new frame
-//! reached. Missed vsyncs move the loop up a level: a few of them from one
-//! frame queued, which Compose's own renderer holds through far more, and
-//! many from two, which only a loop that cannot keep up misses. After a
-//! while the loop tries the level below again, and waits four times as long
-//! before the next try when that try fails soon.
+//! cannot keep up with the display needs frames to overlap; such a loop runs
+//! unpaced, starting frames as soon as the renderer takes them. A loop that
+//! can keep up shows a full observation window without missing a refresh. A
+//! launch is paced with at most two frames queued until the display shows a
+//! full window without a missed refresh, and with two for a while after it.
+//! It fills the queue to two only while its window holds a missed refresh. A
+//! queue is filled by starting frames a vsync ahead, or two: the first of
+//! them starts right after the frame before it, with the time of the next
+//! vsync, so an animation goes on at its pace. A launch that missed enough
+//! refreshes runs unpaced. When an unpaced loop that keeps up kept at least
+//! two frames behind the shown one, it is paced with two frames queued. When
+//! it left the queue shallow, it is paced with one at once: the display
+//! itself misses a refresh now and then, which leaves one more frame queued
+//! behind every later one, and only a paced loop drains it. A loop at two
+//! frames queued goes to one once the display shows that its frames keep more
+//! than a period to spare, or after a while. One gets frames to the screen
+//! soonest, but leaves nothing to show when a frame runs late, which the
+//! display reports as a vsync no new frame reached. Missed vsyncs move the
+//! loop up a level: a few of them from one frame queued, which Compose's own
+//! renderer holds through far more, and many from two, which only a loop that
+//! cannot keep up misses. After a while the loop tries the level below again,
+//! and waits four times as long before the next try when that try fails soon.
 //!
 //! A paced frame starts on its slot's vsync. A sooner start can bring a frame
 //! to the screen a refresh sooner, but then it takes the time that the frame
@@ -416,6 +416,9 @@ impl FramePacer {
         self.depths.push(queued_behind);
         let gap = self.last_shown_ns.map(|previous| shown_ns - previous);
         self.last_shown_ns = Some(shown_ns);
+        if gap.is_some_and(|gap| gap > vsync_period_ns * SHOWN_FRESH_VSYNCS) {
+            self.vsyncs_ahead = 0;
+        }
         let Some(stage) = self.stage else {
             self.enter(Level::Buffered, shown_ns, None);
             return;
@@ -438,16 +441,20 @@ impl FramePacer {
         }) {
             self.rise(stage, shown_ns);
         }
-        self.hold_two(shown_ns, vsync_period_ns);
+        self.hold_depth(shown_ns, vsync_period_ns);
     }
 
-    // Starts frames a vsync further ahead once a queue meant to hold two held
-    // fewer behind the last frames, and a vsync less once it held more. A
-    // launch goes ahead only while its window holds a missed vsync: a late
-    // frame took one out of the queue, and the next late frame needs it there.
-    // A launch that missed none shows its frames sooner without.
-    fn hold_two(&mut self, shown_ns: i64, vsync_period_ns: i64) {
-        let Some(stage) = self.stage.filter(|stage| stage.level == Level::Buffered) else {
+    // Moves the start of the frames a vsync later once the last frames all had
+    // more queued behind them than the level aims for, and a vsync sooner once
+    // a queue meant to hold two held fewer. A launch goes ahead only while its
+    // window holds a missed vsync: a late frame took one out of the queue, and
+    // the next late frame needs it there. A launch that missed none shows its
+    // frames sooner without.
+    fn hold_depth(&mut self, shown_ns: i64, vsync_period_ns: i64) {
+        let Some((stage, depth)) = self
+            .stage
+            .and_then(|stage| Some((stage, stage.level.depth()?)))
+        else {
             return;
         };
         let settling = self
@@ -456,19 +463,22 @@ impl FramePacer {
         if settling {
             return;
         }
-        let fills = !stage.launching() || self.misses.iter().any(|missed| *missed);
-        let ahead = if self.queue_deeper_than(BUFFERED_DEPTH, HISTORY) {
-            (self.vsyncs_ahead - 1).max(0)
-        } else if fills && self.queue_shorter_than(BUFFERED_DEPTH, HISTORY) {
-            (self.vsyncs_ahead + 1).min(i64::from(BUFFERED_DEPTH))
+        let fills = depth == BUFFERED_DEPTH
+            && (!stage.launching() || self.misses.iter().any(|missed| *missed));
+        if self.vsyncs_ahead > 0 && self.queue_deeper_than(depth, HISTORY) {
+            self.vsyncs_ahead -= 1;
+            // This takes a frame out of the queue, as giving up a slot does.
+            self.last_skip_ns = Some(shown_ns);
+        } else if fills
+            && self.vsyncs_ahead < i64::from(BUFFERED_DEPTH)
+            && self.queue_shorter_than(BUFFERED_DEPTH, HISTORY)
+        {
+            self.vsyncs_ahead += 1;
         } else {
-            self.vsyncs_ahead
-        };
-        if ahead != self.vsyncs_ahead {
-            self.vsyncs_ahead = ahead;
-            self.moved_ns = Some(shown_ns);
-            self.depths.clear();
+            return;
         }
+        self.moved_ns = Some(shown_ns);
+        self.depths.clear();
     }
 
     /// Records how early the display could have taken a frame shown with
@@ -544,7 +554,7 @@ impl FramePacer {
             since_ns: now_ns,
             until_ns,
         });
-        if level != Level::Buffered {
+        if level == Level::Unpaced {
             self.vsyncs_ahead = 0;
         }
         self.misses.clear();

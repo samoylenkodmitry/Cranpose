@@ -698,22 +698,39 @@ const REPORTS: [i64; 2] = [2_000_000, 35_000_000];
 fn a_launch_whose_frames_grew_longer_holds_two_queued_and_keeps_the_pace_of_its_animation() {
     for report in REPORTS {
         let mut app = launch_that_slows_down(report);
-        let mut shown = app.refreshes(50);
+        let mut shown = app.refreshes(28);
         let depths = behind(&shown);
         assert!(
             depths[..4].contains(&1),
             "longer frames leave one: {depths:?}"
         );
-        assert_eq!(depths[12..], [2; 38], "{depths:?}");
+        assert_eq!(depths[12..], [2; 16], "{depths:?}");
+        shown.extend(app.refreshes(72));
+        assert_eq!(
+            app.pacer.current_level(),
+            Some(Level::Shallow),
+            "a launch that kept up for a window and has room holds one"
+        );
+        let depths = behind(&shown);
+        assert_eq!(depths[80..], [1; 20], "{depths:?}");
+        assert_eq!(steps(&shown), [1; 99], "each refresh shows the next vsync");
+    }
+}
+
+#[test]
+fn a_launch_whose_frames_grew_shorter_again_holds_two_queued() {
+    for report in REPORTS {
+        let mut app = launch_that_slows_down(report);
+        app.refreshes(14);
         app.work = 8_000_000;
-        shown.extend(app.refreshes(50));
+        let shown = app.refreshes(20);
         let depths = behind(&shown);
         assert!(
-            depths[50..60].contains(&3),
-            "shorter ones leave three: {depths:?}"
+            depths[..4].contains(&3),
+            "shorter frames leave three: {depths:?}"
         );
-        assert_eq!(depths[70..], [2; 30], "{depths:?}");
-        assert_eq!(steps(&shown), [1; 99], "each refresh shows the next vsync");
+        assert_eq!(depths[12..16], [2; 4], "{depths:?}");
+        assert_eq!(steps(&shown), [1; 19], "each refresh shows the next vsync");
     }
 }
 
