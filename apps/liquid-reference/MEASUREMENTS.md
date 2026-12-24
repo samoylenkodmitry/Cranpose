@@ -650,7 +650,11 @@ The share of sharp content that fits native best differs between the bars, by le
 
 The shares in dark lie 0 to 0.03 above these. The bar style takes their middle. Without that share, the bars differ by 0 to 0.25 more over the rows below the status bar.
 
-The remaining difference is the shape of the blur, in every style. Native's frost over the stripes is no single Gaussian: beside a narrow blur of a sigma of 3.5 to 5 points it holds a wide one of about 30, and it reads lighter in light and darker in dark than their sum. The pane of the Liquid glass has these parts too. A least squares fit of that model to native's rows leaves 1.5 levels in light and 0.35 in dark for the hard frost, where one Gaussian leaves 5.3 and 3.2. Issue #2393 holds that fit. The simulator drew these pictures, and a phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
+The remaining difference is the shape of the blur, in every style. Native's frost over the stripes is a sum of two Gaussians. The narrow one has a sigma of about 3 points and the wide one of about 28. In light each channel moves part of the way to the wide blur where that is lighter. The pane of the Liquid glass has these parts too.
+
+A renderer that drew the wide blur as a small picture and mixed it into each blurred level brought the automatic style from 1.303 to 0.999 in light, the hard one from 0.733 to 0.408 and the navigation bar from 2.992 to 2.004. On the Mate 20 X the page under a bar then took 7.4% more GPU cycles a frame, with a picture of half the size 4.5%. The read of the picture alone takes 3.1%. The limit was 3%, so every style keeps its one blur. The commits are on the branch `dsamoylenko/cranpose/main/liquid-edge-tail`.
+
+The simulator drew these pictures. A phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
 
 ## Sheet, refresh and date picker, native, 2026-11-18
 
@@ -675,7 +679,7 @@ The remaining difference is the shape of the blur, in every style. Native's fros
 
 `LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand on native's rows, one pixel (0.33 points) further left. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.15 (light) and 0.17 (dark) over y 180 to 600, all of it on the edges of the labels.
 
-`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there, and ours keeps its corners.
+`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there. Ours keeps its card on purpose, so a section looks the same at every width.
 
 ## Scroll edge effect on iOS 27.2, 2026-12-23
 
