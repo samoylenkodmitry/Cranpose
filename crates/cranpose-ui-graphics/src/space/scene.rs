@@ -5,6 +5,7 @@ use super::{
     math::{Mat4, Vec3},
     mesh::{Mesh, MeshHit},
     mesh_painter::MeshPainter,
+    shader_preludes,
 };
 use crate::{Color, Point, Rect, Size, app_wgsl::enable_app_wgsl, transform::ProjectiveTransform};
 
@@ -461,6 +462,7 @@ impl Shaded {
     /// The material of `shader`, which reads `params`.
     pub fn new(shader: Arc<str>, params: [f32; Self::PARAMS]) -> Self {
         enable_app_wgsl();
+        shader_preludes::link_shaded();
         Self { shader, params }
     }
 }
@@ -507,6 +509,7 @@ impl Volume {
     /// The material of `shader`, which reads `params`.
     pub fn new(shader: Arc<str>, params: [f32; Self::PARAMS]) -> Self {
         enable_app_wgsl();
+        shader_preludes::link_volume();
         Self { shader, params }
     }
 }

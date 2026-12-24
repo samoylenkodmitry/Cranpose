@@ -11,7 +11,6 @@ fn attributes_a_control_loses_are_removed_and_listener_attributes_stay() {
     let mut was = AccessibilityElement {
         node_id: NodeId(3),
         label: "Name".into(),
-        value: Some("Ada".into()),
         role: AccessibilityRole::TextField,
         enabled: false,
         focusable: true,
@@ -19,6 +18,7 @@ fn attributes_a_control_loses_are_removed_and_listener_attributes_stay() {
         ..Default::default()
     };
     was.update_details(|details| {
+        details.value = Some("Ada".into());
         details.text_selection = Some((3, 3));
         details.state_description = Some("Required".into());
     });

@@ -94,6 +94,10 @@ else
         "$SCRIPT_DIR/target/first-screen" \
         "$SCRIPT_DIR/pkg/isolated_demo_bg.wasm"
 fi
+ORDER_HELPER="$REPO_ROOT/scripts/web/order_functions.sh"
+if [ -x "$ORDER_HELPER" ]; then
+    "$ORDER_HELPER" "$REPO_ROOT" "$SCRIPT_DIR/pkg/isolated_demo_bg.wasm"
+fi
 
 if [ -f "pkg/isolated_demo_bg.wasm" ]; then
     SIZE=$(du -h pkg/isolated_demo_bg.wasm | cut -f1)

@@ -3978,42 +3978,6 @@ LiquidTextMenu(
 );
 ```
 
-#### TextSelectionMenu
-
-Connect the standard selection actions to the editor. The editor owns clipboard access and the selected range.
-
-```rust
-#[composable]
-fn EditorSelectionMenu(
-    anchor: MenuAnchor,
-    copy: impl Fn() + 'static,
-    cut: impl Fn() + 'static,
-    paste: impl Fn() + 'static,
-    select_all: impl Fn() + 'static,
-) {
-    TextSelectionMenu(anchor, true, true, true, copy, cut, paste, select_all);
-}
-```
-
-#### CaretActionMenu
-
-Expose paste, select-all, undo and redo for a collapsed selection.
-
-```rust
-#[composable]
-fn EditorCaretMenu(
-    anchor: MenuAnchor,
-    paste: impl Fn() + 'static,
-    select_all: impl Fn() + 'static,
-    undo: impl Fn() + 'static,
-    redo: impl Fn() + 'static,
-) {
-    CaretActionMenu(
-        anchor, true, true, true, true, paste, select_all, undo, redo,
-    );
-}
-```
-
 ## Liquid components
 
 Liquid provides a theme and controls for glass interfaces in the style of Apple's.

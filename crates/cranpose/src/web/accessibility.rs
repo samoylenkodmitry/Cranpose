@@ -160,8 +160,8 @@ pub(crate) fn on_live_tree(
 /// counts. The same ends go on the node, so the selection listener can tell
 /// a move the app made from one the reader made.
 fn apply_field_text(node: &HtmlElement, element: &AccessibilityElement) -> Result<(), JsValue> {
-    let (Some(value), Some((anchor, focus))) = (&element.value, element.details().text_selection)
-    else {
+    let details = element.details();
+    let (Some(value), Some((anchor, focus))) = (&details.value, details.text_selection) else {
         return Ok(());
     };
     apply_editor_text(node, value, anchor, focus)
@@ -593,7 +593,7 @@ impl MirrorEntry {
             button.set_attribute("data-cranpose-action", &index.to_string())?;
             button.set_attribute("data-cranpose-action-named", &named.to_string())?;
             button.set_attribute("data-cranpose-action-node", &id.to_string())?;
-            if let Some(key) = element.canvas_key {
+            if let Some(key) = element.canvas_key() {
                 button.set_attribute("data-cranpose-canvas", &key.to_string())?;
             } else {
                 button.remove_attribute("data-cranpose-canvas")?;
@@ -1128,15 +1128,15 @@ impl Mirror {
         if passwords.peek().is_none() {
             return Ok(());
         }
-        let Some(tree) = shell.semantics_tree() else {
+        let Some(root) = shell.semantics_tree().map(cranpose_ui::SemanticsTree::root) else {
             return Ok(());
         };
         let fields = self.text_input.fields.borrow();
         for element in passwords {
             if let Some(node) = fields.get(&element.node_id)
-                && let Some(field) =
-                    accessibility::find_semantics_node(tree.root(), element.node_id)
-                && let (Some(text), Some(selection)) = (&field.text, field.details().text_selection)
+                && let Some(field) = accessibility::find_semantics_node(root, element.node_id)
+                && let details = field.details()
+                && let (Some(text), Some(selection)) = (&details.text, details.text_selection)
             {
                 apply_editor_text(node, text, selection.start, selection.end)?;
             }
@@ -1160,7 +1160,7 @@ impl Mirror {
         let parents: HashMap<_, _> = ids
             .iter()
             .zip(elements)
-            .filter(|(_, element)| element.canvas_key.is_none())
+            .filter(|(_, element)| element.canvas_key().is_none())
             .map(|(id, element)| (element.node_id, *id))
             .collect();
         // The nodes of controls that left go first.

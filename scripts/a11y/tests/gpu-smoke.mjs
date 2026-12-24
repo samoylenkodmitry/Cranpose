@@ -24,7 +24,10 @@ import {
     waitForFirstFrameCommitStats,
 } from "../first-frame-commit.mjs";
 import { FIRST_SCREEN_LINKS_PROBE, firstScreenLinkErrors, firstScreenLinks } from "../first-screen-links.mjs";
-import { DEVICE_REFUSAL, FIRST_SCREEN_RECORDS_PROBE, FIRST_STARTS, firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe } from "../first-screen-objects.mjs";
+import {
+    DEVICE_REFUSAL, FIRST_SCREEN_RECORDS_PROBE, FIRST_STARTS, NO_DEVICE,
+    firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe,
+} from "../first-screen-objects.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -643,21 +646,22 @@ async function firstFrameCommitsBeforeFrameOne() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
-// Opens the page with `probe` in it and checks what `read` finds there.
-async function firstScreenAheadOfTheApp(page, probe, read) {
+// Opens the page with `probe` in it and checks what `read` finds there. The
+// console may hold what `expected` matches.
+async function firstScreenAheadOfTheApp(page, probe, read, { expected = /^$/, pageBackend = backend } = {}) {
     logStep(page);
     const start = cdp.logs.length;
     const errors = [];
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: probe });
     let found = {};
     try {
-        await open("", backend);
+        await open("", pageBackend);
         found = await read(errors);
         await leave();
     } finally {
         await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     }
-    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line) && !line.includes(DEVICE_REFUSAL)));
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line) && !expected.test(line)));
     results.push({ page, errors, console: cdp.logs.slice(start) });
     const summary = Object.entries(found).map(([name, value]) => `${name}=${Array.isArray(value) ? value.length : value}`).join(" ");
     console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} ${page} ${summary}`);
@@ -683,11 +687,29 @@ async function leaveRecordsOfAnotherScreen() {
 
 async function firstScreenObjectsAheadOfTheApp(firstStart) {
     if (firstStart === "updated") await leaveRecordsOfAnotherScreen();
+    const start = cdp.logs.length;
+    const late = firstStart === "lost-late";
     await firstScreenAheadOfTheApp(`(first-screen-objects${firstStart && `-${firstStart}`})`, firstScreenObjectsProbe(firstStart), async errors => {
+        if (late) {
+            await cdp.until("window.__firstScreenObjects.devices === 2");
+            await waitForSettledFrame(backend, { minQueues: 2 });
+            if (!cdp.logs.slice(start).some(line => line.includes(RECOVERED))) errors.push("the page does not tell of its lost device");
+        }
         const objects = await firstScreenObjects(cdp);
         errors.push(...firstScreenObjectErrors(objects, firstStart));
         return objects;
-    });
+    }, { expected: late ? EXPECTED_LOSS : new RegExp(DEVICE_REFUSAL) });
+}
+
+// An app that draws on WebGL, as no WebGPU device opens, leaves the browser's
+// functions as they were.
+async function firstScreenObjectsWithoutADevice() {
+    await firstScreenAheadOfTheApp(`(first-screen-objects-${NO_DEVICE})`, firstScreenObjectsProbe(NO_DEVICE), async errors => {
+        const objects = await firstScreenObjects(cdp);
+        errors.push(...objects.answered.map(name => `the page still answers ${name}`));
+        return objects;
+    }, { expected: new RegExp(DEVICE_REFUSAL), pageBackend: "auto" });
+    await cdp.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "local_storage" });
 }
 
 async function pressCounts() {
@@ -1592,7 +1614,8 @@ async function textSelectionMenuAndLoupe() {
     const beforeDot = (await cdp.send("Page.captureScreenshot", { format: "png", clip: dotClip })).data;
     const pressX = Math.round(rect.left + 28);
     const pressY = Math.round(rect.top + rect.height * 0.5);
-    const copyBtn = `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === 'Copy')`;
+    const item = label => `[...document.querySelectorAll('[data-cranpose-node]')].find(n => (n.getAttribute('aria-label') || n.textContent || '').trim() === '${label}')`;
+    const copyBtn = item("Copy");
     // A long press on "Type here..." selects a word, and its end opens LiquidTextMenu.
     // Hold the touch until the field shows the selection, so slow frames cannot lift it too early.
     const selected = `(document.querySelector('${fieldSel}').getAttribute('data-cranpose-selection') || '0:0')
@@ -1691,13 +1714,34 @@ async function textSelectionMenuAndLoupe() {
             }
         }
     }
+    // A right click opens the menu of the field and not that of the browser. It
+    // goes past the text, clear of the handles of the touched selection.
+    const clickX = Math.round(rect.left + rect.width - 16);
+    const click = async (button, buttons) => {
+        for (const [type, held] of [["mousePressed", buttons], ["mouseReleased", 0]]) {
+            await cdp.send("Input.dispatchMouseEvent", { type, x: clickX, y: pressY, button, buttons: held, clickCount: 1 });
+        }
+    };
+    let clickMenu = false;
+    let step = "a left click did not collapse the selection";
+    try {
+        await click("left", 1);
+        await cdp.until(`!(${copyBtn})`, 4000);
+        step = "a right click did not open the menu alone";
+        await cdp.evaluate(`addEventListener("contextmenu", event => { globalThis.browserMenu = !event.defaultPrevented; })`);
+        await click("right", 2);
+        await cdp.until(`!!(${item("Select all")}) && globalThis.browserMenu === false`, 4000);
+        clickMenu = true;
+    } catch {
+        errors.push(`Basic text field: ${step}, browserMenu=${await cdp.evaluate("globalThis.browserMenu")}`);
+    }
     await waitForSettledFrame(backend);
     await leave();
     const lines = cdp.logs.slice(start);
     errors.push(...lines.filter(line => FAILURE.test(line)));
     results.push({ page: "(text-selection-menu-loupe)", errors, console: lines });
     const dotInfo = handleDot ? ` dot=(${handleDot.x},${handleDot.y},${handleDot.count}px)` : "";
-    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (text-selection-menu-loupe) menuOpened=${menuOpened} loupeDragged=${loupeDragged}${dotInfo}`);
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (text-selection-menu-loupe) menuOpened=${menuOpened} loupeDragged=${loupeDragged} clickMenu=${clickMenu}${dotInfo}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
@@ -1738,6 +1782,7 @@ try {
     await explainerScrollInvariant();
     if (backend === "webgpu") {
         for (const firstStart of FIRST_STARTS) await firstScreenObjectsAheadOfTheApp(firstStart);
+        await firstScreenObjectsWithoutADevice();
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
         for (const storage of Object.keys(STORAGE)) await corePipelineFailureFallsBackToWebGl(storage);
