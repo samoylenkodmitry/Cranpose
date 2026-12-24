@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc, Barrier,
+        Arc, Barrier, LazyLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -13,10 +13,12 @@ use cranpose_render_wgpu::pipeline_disk_cache::{
 use cranpose_ui_graphics::{Color, RUNTIME_SHADER_PRELUDE_WGSL, RenderEffect, RuntimeShader};
 
 static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
+// One for all tests, which run beside each other, as an app has one.
+static INSTANCE: LazyLock<wgpu::Instance> =
+    LazyLock::new(|| wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()));
 
 fn open_context() -> Option<GpuContext> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let adapter = pollster::block_on(INSTANCE.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         compatible_surface: None,
         force_fallback_adapter: false,
@@ -30,7 +32,7 @@ fn open_context() -> Option<GpuContext> {
     }))
     .ok()?;
     Some(GpuContext {
-        instance,
+        instance: INSTANCE.clone(),
         adapter,
         device: Arc::new(device),
         queue: Arc::new(queue),
