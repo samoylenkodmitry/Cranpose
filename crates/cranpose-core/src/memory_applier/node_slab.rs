@@ -82,16 +82,6 @@ fn write_empty_slot<N>(slot: &mut Option<N>, init: impl FnOnce() -> N) -> &mut N
     slot.as_mut().expect("just initialized slot")
 }
 
-struct PendingSlot<'a, N>(&'a mut Option<N>);
-
-impl<N> Drop for PendingSlot<'_, N> {
-    #[cold]
-    #[inline(never)]
-    fn drop(&mut self) {
-        *self.0 = None;
-    }
-}
-
 struct ReservedSlabSlot<'a, N: Node + 'static> {
     slab: &'a mut TypedSlab<N>,
     index: u32,
@@ -131,45 +121,32 @@ impl<N: Node + 'static> TypedSlab<N> {
         init: impl FnOnce() -> N,
         after: impl FnOnce(&mut N),
     ) -> u32 {
-        if let Some(&index) = self.free_slots.last() {
-            let idx = index as usize;
-            let chunk_index = idx / SLAB_CHUNK_LEN;
-            let offset = idx % SLAB_CHUNK_LEN;
-            let slot = if let Some(chunk) = self.chunks.get_mut(chunk_index) {
-                &mut chunk[offset]
-            } else {
-                &mut self.first_small[offset]
-            };
-            let pending = PendingSlot(slot);
-            let node = write_empty_slot(pending.0, init);
-            after(node);
-            std::mem::forget(pending);
-            self.free_slots.pop();
+        let index = self.reserve_slot_index();
+        let mut guard = ReservedSlabSlot { slab: self, index };
+        let node = write_empty_slot(guard.slot_mut(), init);
+        after(node);
+        guard.commit()
+    }
+
+    #[inline]
+    fn reserve_slot_index(&mut self) -> u32 {
+        if let Some(index) = self.free_slots.pop() {
+            let chunk_index = (index as usize) / SLAB_CHUNK_LEN;
             self.meta[chunk_index].occupied += 1;
             return index;
         }
-
         if let Some(chunk_index) = self.active_chunk
             && chunk_index < self.chunks.len()
         {
             let offset = usize::from(self.meta[chunk_index].cursor);
             if offset < SLAB_CHUNK_LEN {
-                let pending = PendingSlot(&mut self.chunks[chunk_index][offset]);
-                let node = write_empty_slot(pending.0, init);
-                after(node);
-                std::mem::forget(pending);
                 self.meta[chunk_index].cursor += 1;
                 self.meta[chunk_index].occupied += 1;
                 return u32::try_from(chunk_index * SLAB_CHUNK_LEN + offset)
                     .expect("slab slot overflow");
             }
         }
-
-        let index = self.alloc_fresh_slot_slow();
-        let mut guard = ReservedSlabSlot { slab: self, index };
-        let node = write_empty_slot(guard.slot_mut(), init);
-        after(node);
-        guard.commit()
+        self.alloc_fresh_slot_slow()
     }
 
     #[cold]

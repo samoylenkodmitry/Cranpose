@@ -55,7 +55,7 @@ impl Node for CustomKeyLeaf {
     }
 }
 
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
+fn panic_message(payload: &(dyn Any + Send)) -> String {
     if let Some(msg) = payload.downcast_ref::<&str>() {
         (*msg).to_string()
     } else if let Some(msg) = payload.downcast_ref::<String>() {
@@ -203,7 +203,10 @@ fn typed_slab_lend_survives_compact_on_unwind() {
         });
     }));
     let payload = unwound.expect_err("closure panic must unwind");
-    assert_eq!(panic_message(payload), "unwind after compact while lent");
+    assert_eq!(
+        panic_message(payload.as_ref()),
+        "unwind after compact while lent"
+    );
     assert_eq!(
         applier.typed_ref::<Leaf>(a).map(|node| node.0),
         Some(10),
@@ -441,12 +444,11 @@ fn reused_recyclable_configure_panics_naming_non_reentrant_contract() {
         let pass = Rc::clone(pass);
         composition.render(Key(1), move || {
             with_current_composer(|composer| {
-                let _ =
-                    composer.emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
-                        if emit == RecyclableEmit::Reused && pass.get() > 0 {
-                            let _ = composer.emit_node(|| Leaf(42));
-                        }
-                    });
+                composer.emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
+                    if emit == RecyclableEmit::Reused && pass.get() > 0 {
+                        composer.emit_node(|| Leaf(42));
+                    }
+                });
             });
         })
     };
@@ -455,10 +457,10 @@ fn reused_recyclable_configure_panics_naming_non_reentrant_contract() {
     pass.set(1);
 
     let unwound = catch_unwind(AssertUnwindSafe(|| {
-        let _ = run_pass(&mut composition, &pass);
+        drop(run_pass(&mut composition, &pass));
     }));
     let payload = unwound.expect_err("reentrant emit inside Reused configure must panic");
-    let message = panic_message(payload);
+    let message = panic_message(payload.as_ref());
     assert!(
         message.contains("cannot compose or reenter the applier"),
         "reentrant borrow panic must name the non-reentrant callback contract, got: {message:?}"
@@ -488,7 +490,7 @@ fn recyclable_configure_returns_action_and_composes_again_after_borrow() {
                                 follow_up.set(follow_up.get() + 1);
                             })
                             .expect("follow-up applier borrow succeeds after configure returns");
-                        let _ = composer.with_group(Key(2), |_| composer.emit_node(|| Leaf(7)));
+                        composer.with_group(Key(2), |_| composer.emit_node(|| Leaf(7)));
                     }
                 });
             })
@@ -512,10 +514,10 @@ fn panic_in_fresh_configure_frees_slab_payload_on_unwind() {
     let fresh_drops_in = Rc::clone(&fresh_drops);
 
     let fresh_unwound = catch_unwind(AssertUnwindSafe(|| {
-        let _ = composition.render(Key(1), move || {
+        drop(composition.render(Key(1), move || {
             let drops = Rc::clone(&fresh_drops_in);
             with_current_composer(|composer| {
-                let _ = composer.emit_recyclable_node_with(
+                composer.emit_recyclable_node_with(
                     move || RecyclableLeaf {
                         unmounts: None,
                         drops: Some(drops),
@@ -526,10 +528,10 @@ fn panic_in_fresh_configure_frees_slab_payload_on_unwind() {
                     },
                 );
             });
-        });
+        }));
     }));
     let payload = fresh_unwound.expect_err("fresh configure panic must unwind");
-    assert_eq!(panic_message(payload), "fresh configure boom");
+    assert_eq!(panic_message(payload.as_ref()), "fresh configure boom");
     assert_eq!(
         fresh_drops.get(),
         1,
@@ -574,18 +576,17 @@ fn panic_in_pooled_configure_frees_slab_payload_on_unwind() {
     }
 
     let pooled_unwound = catch_unwind(AssertUnwindSafe(|| {
-        let _ = composition.render(Key(3), move || {
+        drop(composition.render(Key(3), move || {
             with_current_composer(|composer| {
-                let _ =
-                    composer.emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
-                        assert_eq!(emit, RecyclableEmit::New(RecyclableShell::Pooled));
-                        panic!("pooled configure boom");
-                    });
+                composer.emit_recyclable_node_with(RecyclableLeaf::default, |_node, emit| {
+                    assert_eq!(emit, RecyclableEmit::New(RecyclableShell::Pooled));
+                    panic!("pooled configure boom");
+                });
             });
-        });
+        }));
     }));
     let payload = pooled_unwound.expect_err("pooled configure panic must unwind");
-    assert_eq!(panic_message(payload), "pooled configure boom");
+    assert_eq!(panic_message(payload.as_ref()), "pooled configure boom");
     assert_eq!(
         pooled_drops.get(),
         1,
