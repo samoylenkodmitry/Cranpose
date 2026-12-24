@@ -7,6 +7,7 @@
 
 use std::fmt::Write;
 
+use cranpose_core::collections::map::HashSet;
 use cranpose_services::{SaveableScope, Saver};
 
 use super::{BackStack, Entry};
@@ -49,21 +50,22 @@ pub(super) fn decode<R>(
             raw.push((id, route));
             rest = tail;
         }
-        let entries = readable_prefix(&raw, next_id, saver, saveables);
+        let entries = Reader::new(next_id, saver, saveables).readable_prefix(&raw);
         return stack(next_id, entries, Vec::new(), saveables);
     }
     let rest = saved.strip_prefix(VERSION)?.strip_prefix(' ')?;
     let (next_id, rest) = rest.split_once(' ')?;
     let next_id: u64 = next_id.parse().ok()?;
     let (raw, mut rest) = entries(rest)?;
-    let main = readable_prefix(&raw, next_id, saver, saveables);
+    let mut reader = Reader::new(next_id, saver, saveables);
+    let main = reader.readable_prefix(&raw);
     let (count, tail) = number(rest)?;
     rest = tail;
     let mut segments = Vec::new();
     for _ in 0..count {
         let (raw, tail) = entries(rest)?;
         rest = tail;
-        let segment = readable_prefix(&raw, next_id, saver, saveables);
+        let segment = reader.readable_prefix(&raw);
         if !segment.is_empty() && segment.len() == raw.len() {
             segments.push(segment);
         }
@@ -85,23 +87,39 @@ fn stack<R>(
     })
 }
 
-/// The entries of `raw` up to the first one whose route cannot be read or
-/// whose id is out of order.
-fn readable_prefix<R>(
-    raw: &[(u64, &str)],
+struct Reader<'a, R> {
     next_id: u64,
-    saver: &Saver<R>,
-    saveables: &SaveableScope,
-) -> Vec<Entry<R>> {
-    let mut entries: Vec<Entry<R>> = Vec::with_capacity(raw.len());
-    for &(id, route) in raw {
-        let in_order = id < next_id && entries.last().is_none_or(|last| last.id < id);
-        let Some(route) = saver.restore(route).filter(|_| in_order) else {
-            break;
-        };
-        entries.push(Entry::new(id, route, saveables));
+    saver: &'a Saver<R>,
+    saveables: &'a SaveableScope,
+    seen: HashSet<u64>,
+}
+
+impl<'a, R> Reader<'a, R> {
+    fn new(next_id: u64, saver: &'a Saver<R>, saveables: &'a SaveableScope) -> Self {
+        Self {
+            next_id,
+            saver,
+            saveables,
+            seen: HashSet::default(),
+        }
     }
-    entries
+
+    // The entries of `raw` up to the first one whose route cannot be read or
+    // whose id no visit has or another one has already. The ids need not
+    // rise: a kept segment comes back above newer entries.
+    fn readable_prefix(&mut self, raw: &[(u64, &str)]) -> Vec<Entry<R>> {
+        let mut entries = Vec::with_capacity(raw.len());
+        for &(id, route) in raw {
+            let Some(route) = self.saver.restore(route) else {
+                break;
+            };
+            if id >= self.next_id || !self.seen.insert(id) {
+                break;
+            }
+            entries.push(Entry::new(id, route, self.saveables));
+        }
+        entries
+    }
 }
 
 /// A counted list of entries at the start of `saved`, and what follows.

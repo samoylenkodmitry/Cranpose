@@ -176,9 +176,10 @@ pub fn layer_scale_y(layer: &GraphicsLayer) -> f32 {
     layer.scale * layer.scale_y
 }
 
-/// Returns the smaller of the layer's horizontal and vertical scales.
+/// Returns the smaller of the layer's horizontal and vertical scales, as a
+/// size: a mirrored axis has a negative scale, and its size stays positive.
 pub fn layer_uniform_scale(layer: &GraphicsLayer) -> f32 {
-    layer_scale_x(layer).min(layer_scale_y(layer))
+    layer_scale_x(layer).abs().min(layer_scale_y(layer).abs())
 }
 
 #[doc(hidden)]
@@ -301,12 +302,7 @@ fn apply_layer_to_point(point: [f32; 2], pivot: (f32, f32), layer: &GraphicsLaye
 /// Transforms a rectangle's four corners through scale, rotation and perspective.
 #[inline]
 pub fn apply_layer_to_quad(rect: Rect, layer_bounds: Rect, layer: &GraphicsLayer) -> [[f32; 2]; 4] {
-    let quad = [
-        [rect.x, rect.y],
-        [rect.x + rect.width, rect.y],
-        [rect.x, rect.y + rect.height],
-        [rect.x + rect.width, rect.y + rect.height],
-    ];
+    let quad = rect_corners(rect);
     if layer_affine_is_identity(layer) && !layer_has_rotation(layer) {
         return quad;
     }
@@ -314,30 +310,55 @@ pub fn apply_layer_to_quad(rect: Rect, layer_bounds: Rect, layer: &GraphicsLayer
     quad.map(|point| apply_layer_to_point(point, pivot, layer))
 }
 
-/// Returns the axis-aligned bounds after the complete layer transform.
+/// The axis-aligned bounds of the four corners of `rect`: each size is the
+/// distance between two corners, with the rounding of their positions.
+///
+/// ```
+/// use cranpose_ui_graphics::{Rect, layer_transform::corner_bounds};
+///
+/// let rect = Rect {
+///     x: 4.0,
+///     y: 2.0,
+///     width: 10.0,
+///     height: 6.0,
+/// };
+/// assert_eq!(corner_bounds(rect), rect);
+/// ```
 #[inline]
-pub fn apply_layer_to_rect(rect: Rect, layer_bounds: Rect, layer: &GraphicsLayer) -> Rect {
+pub fn corner_bounds(rect: Rect) -> Rect {
     let Rect {
         x,
         y,
         width,
         height,
     } = rect;
-    // A layer that leaves the corners where they are bounds them as
-    // `quad_bounds` would, from the far corner, for a finite rect that
-    // does not run backwards.
-    if layer_affine_is_identity(layer)
-        && !layer_has_rotation(layer)
-        && width >= 0.0
-        && height >= 0.0
-        && crate::float::all_finite([x, y, width, height])
-    {
+    // The bounds from the far corner are those of `quad_bounds` for a finite
+    // rect that does not run backwards.
+    if width >= 0.0 && height >= 0.0 && crate::float::all_finite([x, y, width, height]) {
         return Rect {
             x,
             y,
             width: (x + width) - x,
             height: (y + height) - y,
         };
+    }
+    quad_bounds(rect_corners(rect))
+}
+
+fn rect_corners(rect: Rect) -> [[f32; 2]; 4] {
+    [
+        [rect.x, rect.y],
+        [rect.x + rect.width, rect.y],
+        [rect.x, rect.y + rect.height],
+        [rect.x + rect.width, rect.y + rect.height],
+    ]
+}
+
+/// Returns the axis-aligned bounds after the complete layer transform.
+#[inline]
+pub fn apply_layer_to_rect(rect: Rect, layer_bounds: Rect, layer: &GraphicsLayer) -> Rect {
+    if layer_affine_is_identity(layer) && !layer_has_rotation(layer) {
+        return corner_bounds(rect);
     }
     quad_bounds(apply_layer_to_quad(rect, layer_bounds, layer))
 }

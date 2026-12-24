@@ -89,7 +89,6 @@ fn push_text(out: &mut SceneBank, text: &TextPrimitiveNode, content: &ContentCon
         out,
         text,
         TextPlacement {
-            bounds: layer_bounds,
             text_rect,
             layer: local_layer,
             clip: text_clip,

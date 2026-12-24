@@ -11,9 +11,10 @@ use cranpose_testing::{
     robot::{RobotTestRule, TestRenderer},
 };
 use cranpose_ui::{
-    Box, BoxSpec, Column, ColumnSpec, IntrinsicSize, LayoutModifierMeasureResult, Modifier, Row,
-    RowSpec, Size,
+    Box, BoxSpec, BoxWithConstraints, Column, ColumnSpec, IntrinsicSize, Layout,
+    LayoutModifierMeasureResult, MeasureResult, Modifier, Placement, Row, RowSpec, Size,
 };
+use cranpose_ui_layout::{Constraints, Measurables, MeasurePolicy, MeasureScope};
 
 // A modifier that adds `extra` around its content's height, half above.
 fn taller(modifier: Modifier, extra: impl Fn() -> f32 + 'static) -> Modifier {
@@ -81,4 +82,113 @@ fn an_intrinsic_height_runs_the_closure_on_the_content_intrinsic_height() {
         Some(40.0),
         "the row is as high as the content and the 10 the closure adds"
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HiddenChild {
+    // A modifier measured the content twice, and only the first measure saw
+    // the child.
+    SeenByTheFirstMeasure,
+    Measured,
+}
+
+// A layout of two children, the second at 20 while the constraints are wide.
+#[derive(Clone, Copy, PartialEq)]
+struct Shelf(HiddenChild);
+
+impl MeasurePolicy for Shelf {
+    fn measure(
+        &self,
+        _: &dyn MeasureScope,
+        children: Measurables<'_>,
+        constraints: Constraints,
+    ) -> MeasureResult {
+        let wide = constraints.max_width >= 80.0;
+        let loose = Constraints::loose(constraints.max_width, constraints.max_height);
+        let mut placements = Vec::new();
+        for (index, child) in children.iter().enumerate() {
+            if index == 0 || wide {
+                let placeable = child.measure(loose);
+                placements.push(Placement::new(
+                    placeable.node_id(),
+                    20.0 * index as f32,
+                    0.0,
+                    0.0,
+                ));
+            } else if matches!(self.0, HiddenChild::Measured) {
+                child.measure(loose);
+            }
+        }
+        let (width, height) = constraints.constrain(40.0, 20.0);
+        MeasureResult::new(Size::new(width, height), placements)
+    }
+
+    fn min_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+        40.0
+    }
+
+    fn max_intrinsic_width(&self, _: Measurables<'_>, _: f32) -> f32 {
+        40.0
+    }
+
+    fn min_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+        20.0
+    }
+
+    fn max_intrinsic_height(&self, _: Measurables<'_>, _: f32) -> f32 {
+        20.0
+    }
+}
+
+// Measures the content under wide constraints while `wide` holds, and under
+// narrow ones, after wide ones if `hidden` says so, while it does not.
+fn wide_or_narrow(hidden: HiddenChild, wide: MutableState<bool>) -> Modifier {
+    Modifier::empty().layout(move |_, content, _| {
+        if wide.get() || matches!(hidden, HiddenChild::SeenByTheFirstMeasure) {
+            content.measure(Constraints::loose(100.0, 20.0));
+        }
+        if !wide.get() {
+            content.measure(Constraints::loose(40.0, 20.0));
+        }
+        LayoutModifierMeasureResult::with_size(Size::new(100.0, 20.0))
+    })
+}
+
+#[test]
+fn a_child_that_the_last_measure_does_not_place_leaves_the_screen() {
+    for hidden in [HiddenChild::SeenByTheFirstMeasure, HiddenChild::Measured] {
+        for subcomposed in [false, true] {
+            let slot: Rc<Cell<Option<MutableState<bool>>>> = Rc::default();
+            let installed = Rc::clone(&slot);
+            let mut robot = create_headless_robot_test(200, 100, move || {
+                let wide = rememberMutableStateOf(|| true);
+                installed.set(Some(wide));
+                Layout(wide_or_narrow(hidden, wide), Shelf(hidden), move || {
+                    let size = Modifier::empty().size(Size::new(10.0, 10.0));
+                    tagged_box("first", size.clone());
+                    if subcomposed {
+                        BoxWithConstraints(size.test_tag("second"), |_| {
+                            tagged_box("inside", Modifier::empty().size(Size::new(5.0, 5.0)));
+                        });
+                    } else {
+                        Box(size.test_tag("second"), BoxSpec::default(), || {
+                            tagged_box("inside", Modifier::empty().size(Size::new(5.0, 5.0)));
+                        });
+                    }
+                });
+            });
+            let wide = slot.take().expect("composed");
+            let case = format!("{hidden:?}, subcomposed: {subcomposed}");
+            for shown in [true, false, true, false] {
+                wide.set(shown);
+                robot.wait_for_idle();
+                let expected = shown.then_some(20.0);
+                for tag in ["second", "inside"] {
+                    let left = robot.find_by_tag(tag).bounds().map(|bounds| bounds.x);
+                    assert_eq!(left, expected, "{tag} while shown is {shown}, {case}");
+                }
+                assert_eq!(top(&mut robot, "first"), Some(0.0), "{case}");
+            }
+        }
+    }
 }

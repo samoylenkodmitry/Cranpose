@@ -7,6 +7,8 @@ use cranpose_ui::widgets::{
 };
 use cranpose_ui_graphics::{Point, Rect, Size};
 
+use super::menu_growth::MenuGrowth;
+
 // Menus and lifted previews keep this far inside the safe area.
 const MARGIN: f32 = 16.0;
 // A menu beside its anchor grows out of a capsule this wide and tall at its
@@ -66,6 +68,14 @@ pub(super) struct MenuPlacement {
 }
 
 impl LiquidMenuPlacement {
+    // How the menu opens there: a context menu grows as a whole.
+    pub(super) fn growth(self) -> MenuGrowth {
+        match self {
+            Self::OverAnchor => MenuGrowth::Morph,
+            Self::BesideAnchor { .. } | Self::AtPoint => MenuGrowth::Whole,
+        }
+    }
+
     pub(super) fn place(
         self,
         anchor: Rect,

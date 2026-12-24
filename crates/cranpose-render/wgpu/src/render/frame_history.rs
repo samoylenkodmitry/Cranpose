@@ -88,7 +88,9 @@ impl FrameHistory {
         {
             self.drain_skips = 0;
         }
-        if self.warmup_frames > 0 {
+        if drawn_again_at_landing(stats) {
+            self.warmup_frames = 0;
+        } else if self.warmup_frames > 0 {
             self.warmup_frames -= 1;
         } else if needs_warmup_frame(stats) {
             self.warmup_frames = CACHE_MISS_WARMUP_FRAMES;
@@ -183,6 +185,16 @@ fn log_frame_stats_telemetry(stats: &FrameStats) {
         stats.isolated_layer_renders.get(),
         stats.draw_calls.get(),
     );
+}
+
+// Whether a page draws this frame again once the pipelines of its placeholders
+// land. That frame fills the caches. One before it would show this picture a
+// second time, and its own pipelines would land apart from these.
+fn drawn_again_at_landing(stats: &FrameStats) -> bool {
+    cfg!(target_arch = "wasm32")
+        && (stats.placeholder_draws.get() > 0
+            || stats.instant_draws.get() > 0
+            || stats.kept_stand_in_pixels.get() > 0)
 }
 
 fn needs_warmup_frame(stats: &FrameStats) -> bool {

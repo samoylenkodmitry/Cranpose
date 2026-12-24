@@ -13,18 +13,17 @@ pub(crate) fn follow(canvas: &HtmlCanvasElement) {
     crate::thread_state::with(|state| *state.web.frame_canvas.borrow_mut() = Some(canvas.clone()));
 }
 
+/// The canvas the app draws into, once there is one.
+pub(crate) fn canvas() -> Option<HtmlCanvasElement> {
+    crate::thread_state::with(|state| state.web.frame_canvas.borrow().clone())
+}
+
 /// The window the canvas is in now, or the page's before there is a canvas.
 pub(crate) fn window() -> Option<Window> {
-    crate::thread_state::with(|state| {
-        state
-            .web
-            .frame_canvas
-            .borrow()
-            .as_ref()
-            .and_then(|canvas| canvas.owner_document())
-            .and_then(|document| document.default_view())
-    })
-    .or_else(web_sys::window)
+    canvas()
+        .and_then(|canvas| canvas.owner_document())
+        .and_then(|document| document.default_view())
+        .or_else(web_sys::window)
 }
 
 /// Whether a frame already asked for will come to `current`: it was asked of
