@@ -1,7 +1,5 @@
 // Writes the Rust source of a bundle: a constant for each entry and the lookups.
 
-use std::path::Path;
-
 use cranpose_ui_graphics::FxHashSet;
 
 use crate::{
@@ -152,18 +150,9 @@ pub(crate) fn emit_wgsl_only_rs(analyzed: &[AnalyzedShader]) -> GeneratedBundle 
 }
 
 fn facts_entries(analyzed: &[AnalyzedShader]) -> impl Iterator<Item = GeneratedEntry> + use<'_> {
-    const FACTS: PrecompiledExpr<'_> = PrecompiledExpr {
-        vertex_entry: "fullscreen_vs",
-        fragment_entry: "effect_fs",
-        metallib: "None",
-        spirv: "None",
-        wgsl: "None",
-        library_hash: 0,
-        metal_binary_archive: false,
-    };
     analyzed
         .iter()
-        .map(|shader| generated_entry(shader, &FACTS))
+        .map(|shader| fullscreen_entry(shader, ["None"; 2], 0))
 }
 
 pub(crate) fn emit_metallib_rs(
@@ -210,69 +199,68 @@ pub(crate) fn emit_metallib_rs(
     GeneratedBundle { code, entries }
 }
 
-#[derive(Clone, Copy)]
-enum PayloadField {
-    SpirV,
-    WebWgsl,
+// The words that an external compiler wrote, for the backend that reads them.
+pub(crate) fn plain_words(bytes: &str) -> String {
+    format!("cranpose_ui_graphics::PrecompiledWords::Plain(std::borrow::Cow::Borrowed({bytes}))")
 }
 
-fn emit_per_shader_rs(
-    analyzed: &[AnalyzedShader],
-    files: &[Option<(&Path, u64)>],
-    payload: PayloadField,
-) -> GeneratedBundle {
-    let include_macro = match payload {
-        PayloadField::SpirV => "include_bytes!",
-        PayloadField::WebWgsl => "include_str!",
+// The words in the file that `spirv::SpirvEntry` names.
+pub(crate) fn packed_words(bytes: &str) -> String {
+    format!("cranpose_ui_graphics::PrecompiledWords::Packed(std::borrow::Cow::Borrowed({bytes}))")
+}
+
+fn fullscreen_entry(
+    shader: &AnalyzedShader,
+    [spirv, wgsl]: [&str; 2],
+    library_hash: u64,
+) -> GeneratedEntry {
+    let fields = PrecompiledExpr {
+        vertex_entry: "fullscreen_vs",
+        fragment_entry: "effect_fs",
+        metallib: "None",
+        spirv,
+        wgsl,
+        library_hash,
+        metal_binary_archive: false,
     };
-    let entries = analyzed
-        .iter()
-        .zip(files)
-        .map(|(shader, file)| {
-            let expr = file.map(|(path, _)| {
-                format!(
-                    "Some(std::borrow::Cow::Borrowed({include_macro}({:?})))",
-                    path.to_string_lossy()
-                )
-            });
-            let (spirv, wgsl) = match (payload, expr.as_deref()) {
-                (PayloadField::SpirV, Some(expr)) => (expr, "None"),
-                (PayloadField::WebWgsl, Some(expr)) => ("None", expr),
-                (_, None) => ("None", "None"),
-            };
-            let fields = PrecompiledExpr {
-                vertex_entry: "fullscreen_vs",
-                fragment_entry: "effect_fs",
-                metallib: "None",
-                spirv,
-                wgsl,
-                library_hash: file.map_or(0, |(_, hash)| hash),
-                metal_binary_archive: false,
-            };
-            generated_entry(shader, &fields)
-        })
-        .collect();
-    GeneratedBundle::without_archive(entries)
+    generated_entry(shader, &fields)
 }
 
 pub(crate) fn emit_spirv_rs(
     analyzed: &[AnalyzedShader],
     entries: &[spirv::SpirvEntry],
 ) -> GeneratedBundle {
-    let files: Vec<Option<(&Path, u64)>> = entries
+    let entries = analyzed
         .iter()
-        .map(|e| Some((e.path.as_path(), e.library_hash)))
+        .zip(entries)
+        .map(|(shader, entry)| {
+            let path = entry.packed_path.to_string_lossy();
+            let words = packed_words(&format!("include_bytes!({path:?})"));
+            fullscreen_entry(
+                shader,
+                [&format!("Some({words})"), "None"],
+                entry.library_hash,
+            )
+        })
         .collect();
-    emit_per_shader_rs(analyzed, &files, PayloadField::SpirV)
+    GeneratedBundle::without_archive(entries)
 }
 
 pub(crate) fn emit_web_wgsl_rs(
     analyzed: &[AnalyzedShader],
     entries: &[Option<wgsl::WebWgslEntry>],
 ) -> GeneratedBundle {
-    let files: Vec<Option<(&Path, u64)>> = entries
+    let entries = analyzed
         .iter()
-        .map(|entry| entry.as_ref().map(|e| (e.path.as_path(), e.library_hash)))
+        .zip(entries)
+        .map(|(shader, entry)| match entry {
+            Some(entry) => {
+                let path = entry.path.to_string_lossy();
+                let text = format!("Some(std::borrow::Cow::Borrowed(include_str!({path:?})))");
+                fullscreen_entry(shader, ["None", &text], entry.library_hash)
+            }
+            None => fullscreen_entry(shader, ["None"; 2], 0),
+        })
         .collect();
-    emit_per_shader_rs(analyzed, &files, PayloadField::WebWgsl)
+    GeneratedBundle::without_archive(entries)
 }
