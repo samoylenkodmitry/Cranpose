@@ -652,10 +652,14 @@ impl SelectionGesture {
         })
     }
 
-    pub(crate) fn on_down(self: &Rc<Self>, event: &crate::PointerEvent) {
+    // Takes the keys and the focus and closes the menu for a new selection.
+    fn begin(&self) {
         self.registrar.activate();
         crate::text_field_focus::clear_focus();
         self.menu_open.set(false);
+    }
+
+    pub(crate) fn on_down(self: &Rc<Self>, event: &crate::PointerEvent) {
         let touch = event.source.is_touch_like();
         let point = self.window_point(event);
         let mut press = Press {
@@ -665,11 +669,11 @@ impl SelectionGesture {
             released_to_scroll: false,
         };
         if touch {
-            self.registrar.set_selection(None);
             self.press.set(Some(press));
             self.arm_long_press();
             return;
         }
+        self.begin();
         let uptime = event.uptime();
         let count = self.taps.count_at(uptime, point);
         self.taps.record(uptime, point, count);
@@ -718,12 +722,22 @@ impl SelectionGesture {
 
     pub(crate) fn on_up(&self) {
         self.cancel_long_press();
-        let press = self.press.take();
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        if press.touch && press.unit.is_none() {
+            // The tap of a finger ends the selection. The drag of one scrolls.
+            if !press.released_to_scroll {
+                self.begin();
+                self.registrar.set_selection(None);
+            }
+            return;
+        }
         let selected = self
             .registrar
             .selection()
             .is_some_and(|selection| selection.anchor != selection.focus);
-        if press.is_some_and(|press| press.touch && press.unit.is_some()) && selected {
+        if press.touch && selected {
             self.menu_open.set(true);
         }
     }
@@ -763,6 +777,7 @@ impl SelectionGesture {
             self.arm_long_press();
             return;
         }
+        self.begin();
         press.unit = self
             .registrar
             .edge_at(press.start)

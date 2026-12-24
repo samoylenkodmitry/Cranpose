@@ -1,3 +1,5 @@
+// robot-class: parallel. It prints times and rates and asserts none.
+
 use std::time::Duration;
 
 use cranpose::AppLauncher;

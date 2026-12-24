@@ -10,9 +10,10 @@ use cranpose_foundation::{
 };
 
 use crate::{
-    modifier::collect_modifier_slices,
+    modifier::{Size, collect_modifier_slices},
     text::{SpanStyle, TextStyle, TextUnit},
-    text_field_modifier_node::{TextFieldElement, TextFieldModifierNode},
+    text_field_modifier_node::{TextFieldElement, TextFieldModifierNode, intersect_rect},
+    text_field_pan::Followed,
 };
 
 fn with_test_runtime<T>(f: impl FnOnce() -> T) -> T {
@@ -20,10 +21,7 @@ fn with_test_runtime<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-fn record(
-    command: &crate::DrawCommand,
-    size: crate::modifier::Size,
-) -> Vec<cranpose_ui_graphics::DrawPrimitive> {
+fn record(command: &crate::DrawCommand, size: Size) -> Vec<cranpose_ui_graphics::DrawPrimitive> {
     use cranpose_ui_graphics::DrawScope as _;
     let mut recording = cranpose_ui_graphics::CommandRecording::default();
     let mut scope = crate::draw::command_draw_scope(size, &mut recording);
@@ -147,7 +145,7 @@ fn cursor_x_position_matches_text_width() {
 
         let slices = collect_modifier_slices(&chain);
 
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 200.0,
             height: 40.0,
         };
@@ -192,7 +190,7 @@ fn cursor_at_start_for_empty_text() {
         let chain = focused_text_field_chain(state, style);
 
         let slices = collect_modifier_slices(&chain);
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 200.0,
             height: 40.0,
         };
@@ -237,7 +235,7 @@ fn selection_draw_command_created_when_selected() {
             "Expected selection/cursor draw command"
         );
 
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 200.0,
             height: 40.0,
         };
@@ -275,7 +273,7 @@ fn cursor_y_position_at_zero_without_padding() {
         let chain = focused_text_field_chain(state, style);
 
         let slices = collect_modifier_slices(&chain);
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 200.0,
             height: 40.0,
         };
@@ -306,8 +304,6 @@ fn cursor_y_position_at_zero_without_padding() {
         );
     });
 }
-
-use crate::text_field_modifier_node::{compute_horizontal_scroll_offset, intersect_rect};
 
 const CURSOR_WIDTH: f32 = 2.0;
 const LONG_TEXT: &str = "The quick brown fox jumps over the lazy dog and keeps on running";
@@ -379,7 +375,7 @@ fn tap_count_selects_cursor_word_and_line() {
 
 fn run_field_draw(
     chain: &ModifierNodeChain,
-    size: crate::modifier::Size,
+    size: Size,
 ) -> Vec<cranpose_ui_graphics::DrawPrimitive> {
     let slices = collect_modifier_slices(chain);
     let draw_commands = slices.draw_commands();
@@ -388,6 +384,21 @@ fn run_field_draw(
         .iter()
         .flat_map(|command| record(command, size))
         .collect()
+}
+
+fn compute_horizontal_scroll_offset(
+    current: f32,
+    cursor_x: f32,
+    text_width: f32,
+    viewport_width: f32,
+) -> f32 {
+    Followed {
+        caret: cursor_x,
+        caret_length: CURSOR_WIDTH,
+        text: text_width + CURSOR_WIDTH,
+        field: viewport_width,
+    }
+    .offset_from(current)
 }
 
 #[test]
@@ -496,7 +507,7 @@ fn single_line_field_pans_to_keep_cursor_visible() {
         let style = TextStyle::default();
         let text_width =
             crate::text::measure_text(&crate::text::AnnotatedString::from(LONG_TEXT), &style).width;
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 80.0,
             height: 40.0,
         };
@@ -536,7 +547,7 @@ fn single_line_field_pans_to_keep_cursor_visible() {
         let node = chain
             .node::<TextFieldModifierNode>(0)
             .expect("text field node");
-        let offset = node.scroll_offset();
+        let offset = node.scroll_offset().x;
         assert!(
             (offset - (text_width + CURSOR_WIDTH - size.width)).abs() < 0.5,
             "pan offset {offset} must scroll the text end into view"
@@ -549,7 +560,7 @@ fn single_line_field_pans_back_when_cursor_moves_to_start() {
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
         let style = TextStyle::default();
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 80.0,
             height: 40.0,
         };
@@ -561,7 +572,7 @@ fn single_line_field_pans_back_when_cursor_moves_to_start() {
             let node = chain
                 .node::<TextFieldModifierNode>(0)
                 .expect("text field node");
-            assert!(node.scroll_offset() > 0.0, "expected initial pan");
+            assert!(node.scroll_offset().x > 0.0, "expected initial pan");
         }
 
         state.edit(cranpose_foundation::text::TextFieldBuffer::place_cursor_at_start);
@@ -587,7 +598,7 @@ fn single_line_field_pans_back_when_cursor_moves_to_start() {
         let node = chain
             .node::<TextFieldModifierNode>(0)
             .expect("text field node");
-        assert_eq!(node.scroll_offset(), 0.0, "pan must return to zero");
+        assert_eq!(node.scroll_offset().x, 0.0, "pan must return to zero");
     });
 }
 
@@ -596,7 +607,7 @@ fn selection_primitives_clipped_to_field_bounds() {
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
         let style = TextStyle::default();
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 80.0,
             height: 40.0,
         };
@@ -623,7 +634,7 @@ fn selection_primitives_clipped_to_field_bounds() {
 }
 
 #[test]
-fn only_single_line_fields_expose_pan_resolver() {
+fn only_a_text_longer_than_its_field_pans_it() {
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
         let style = TextStyle::default();
@@ -632,15 +643,17 @@ fn only_single_line_fields_expose_pan_resolver() {
         let single_slices = collect_modifier_slices(&single);
         let resolver = single_slices
             .text_pan_resolver()
-            .expect("single-line field exposes a pan resolver");
-        let offset = resolver(80.0);
-        assert!(offset > 0.0, "long text must pan, got {offset}");
+            .expect("a field exposes a pan resolver");
+        let offset = resolver(Size::new(80.0, 20.0)).expect("a single line pans");
+        assert!(offset.x > 0.0, "long text must pan, got {offset:?}");
 
         let multi = focused_text_field_chain(TextFieldState::new(LONG_TEXT), style);
         let multi_slices = collect_modifier_slices(&multi);
         assert!(
-            multi_slices.text_pan_resolver().is_none(),
-            "multi-line fields must not pan horizontally"
+            multi_slices
+                .text_pan_resolver()
+                .is_some_and(|resolver| resolver(Size::new(80.0, 20.0)).is_none()),
+            "a text of several lines that fits must not pan"
         );
     });
 }
@@ -669,7 +682,7 @@ fn a_reader_can_hand_a_text_field_its_text() {
 fn drawn_marks(text: &str, selection: TextRange) -> [Vec<cranpose_ui_graphics::Rect>; 2] {
     let state = TextFieldState::with_selection(text, selection);
     let chain = focused_text_field_chain(state, TextStyle::default());
-    let size = crate::modifier::Size {
+    let size = Size {
         width: 400.0,
         height: 400.0,
     };

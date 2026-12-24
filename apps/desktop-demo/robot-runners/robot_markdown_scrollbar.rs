@@ -1,3 +1,5 @@
+// robot-class: parallel. It prints times and rates and asserts none.
+
 use crate::markdown_scroll_drag;
 
 use std::{fs, sync::Arc, time::Duration};

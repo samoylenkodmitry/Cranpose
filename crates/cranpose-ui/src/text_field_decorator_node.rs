@@ -19,9 +19,8 @@ use cranpose_foundation::{
 use crate::{
     focus_dispatch::FocusTargetHandle,
     text::TextStyle,
-    text_field_modifier_node::{
-        TextFieldFocusBridge, TextFieldModifierNode, TextFieldRefs, merge_text_field_semantics,
-    },
+    text_field_modifier_node::{TextFieldFocusBridge, TextFieldRefs, merge_text_field_semantics},
+    text_field_pointer::FieldPointer,
 };
 
 /// Element of a decoration box whose inner field shares `refs`.
@@ -54,13 +53,14 @@ impl TextFieldDecoratorElement {
     /// The field's own pointer handler, fed each event at the position it
     /// has in the inner field, whose window transform layout publishes.
     fn pointer_handler(&self) -> Rc<dyn Fn(PointerEvent)> {
-        let field = TextFieldModifierNode::create_handler(
-            self.state,
-            self.refs.clone(),
-            self.line_limits,
-            self.style.clone(),
-            self.modal_depth,
-        );
+        let field = FieldPointer {
+            state: self.state,
+            refs: self.refs.clone(),
+            line_limits: self.line_limits,
+            style: self.style.clone(),
+            modal_depth: self.modal_depth,
+        }
+        .handler();
         let field_window = Rc::clone(&self.refs.window);
         Rc::new(move |event: PointerEvent| {
             if let Some(inverse) = field_window.get().local_to_window.inverse() {

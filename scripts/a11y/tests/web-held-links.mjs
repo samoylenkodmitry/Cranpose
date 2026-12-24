@@ -8,6 +8,14 @@
 // compile: such a page answers no input. The page must still come to the picture that it draws with
 // links in the background, so no stand-in may stay. A layer that rests draws
 // from its kept copy after some frames, which moves a channel by 1 at most.
+//
+// A click on the first glass of the page opens a screen that loads: some of its
+// glasses come some frames after the others, and a row is gone before its
+// programs are built. Few programs draw them all until each has its
+// own, so the screen comes to its whole picture after few programs of glasses.
+// The next start of the page knows all of them and builds no program in their
+// place. So does a start that opens on that screen at once, although it reads what
+// it knows after its first frame.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,13 +29,24 @@ const COMPILE_MS = 40;
 // The page links this many programs after its first frame at least: with fewer
 // this check would tell nothing.
 const LINKS_BEHIND_FIRST_FRAME = 10;
+// A program takes this long on the screen behind the click, which leaves the time
+// for a picture after each.
+const SLOW_COMPILE_MS = 400;
+const LATER_SCREEN = "index.html?glass-first";
+const LATER_SCREEN_IN_FRAME_LOOP = "index.html?glass-first-in-frame-loop";
+const LATER_SCREEN_AT_ONCE = "index.html?later-screen";
+// The screen is whole after this many programs of glasses at most.
+const GLASSES_BEFORE_WHOLE_SCREEN = 5;
+// A program that draws several glasses holds this much code at most, against the
+// largest program of one glass.
+const SHARED_GROWTH = 1.05;
 const ANSWERS = [
     "getProgramParameter", "getShaderParameter", "getProgramInfoLog", "getUniformBlockIndex", "getUniformLocation",
     "getError", "readPixels", "getBufferSubData", "checkFramebufferStatus", "clientWaitSync",
 ];
 const PAGE_SETUP = `
     Object.defineProperty(Navigator.prototype, "gpu", { get() { return undefined; } });
-    window.links = { framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, waits: [] };
+    window.links = { framesDrawn: 0, sent: 0, sentInFirstFrame: 0, read: 0, glasses: 0, glassCodes: [], waits: [] };
     const ask = window.requestAnimationFrame;
     window.requestAnimationFrame = callback => ask.call(window, time => {
         callback(time);
@@ -35,14 +54,27 @@ const PAGE_SETUP = `
     });
     const gl = WebGL2RenderingContext.prototype;
     const { linkProgram, getProgramParameter } = gl;
-    gl.linkProgram = function (program) { links.sent++; return linkProgram.call(this, program); };
+    const glasses = new Set();
+    gl.linkProgram = function (program) {
+        links.sent++;
+        const sources = this.getAttachedShaders(program).map(shader => this.getShaderSource(shader));
+        const glass = sources.find(source => source.includes("CP_GLASS"));
+        if (glass) {
+            glasses.add(program);
+            links.glassCodes.push(glass.length);
+        }
+        return linkProgram.call(this, program);
+    };
     gl.getProgramParameter = function (program, name) {
-        if (name === gl.LINK_STATUS) links.read++;
+        if (name === gl.LINK_STATUS) {
+            links.read++;
+            links.glasses += Number(glasses.delete(program));
+        }
         return getProgramParameter.call(this, program, name);
     };
 `;
 const DRAWS = ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"];
-const compilesAt = when => `
+const compilesAt = (when, milliseconds = COMPILE_MS) => `
     const { getExtension, getSupportedExtensions, fenceSync, getSyncParameter } = gl;
     const parallel = "KHR_parallel_shader_compile";
     gl.getExtension = function (name) { return name === parallel ? null : getExtension.call(this, name); };
@@ -52,7 +84,7 @@ const compilesAt = when => `
     let compiled = 0, used;
     const uncompiled = new Set();
     const compile = program => {
-        if (uncompiled.delete(program)) compiled = Math.max(performance.now(), compiled) + ${COMPILE_MS};
+        if (uncompiled.delete(program)) compiled = Math.max(performance.now(), compiled) + ${milliseconds};
     };
     const { linkProgram: link, useProgram } = gl;
     gl.linkProgram = function (program) {
@@ -70,7 +102,7 @@ const compilesAt = when => `
         gl[name] = function (...values) {
             const wait = compiled - performance.now();
             if (wait > 0) {
-                if (links.framesDrawn > 0) links.waits.push(name + " waits " + wait.toFixed(1) + " ms");
+                if (links.framesDrawn > 0) links.waits.push({ name, milliseconds: wait, glasses: glasses.size });
                 while (performance.now() < compiled);
             }
             return answer.apply(this, values);
@@ -100,34 +132,57 @@ const difference = (cdp, ...pictures) => cdp.evaluate(`(async () => {
     return one.length === other.length ? one.reduce((most, value, at) => Math.max(most, Math.abs(value - other[at])), 0) : 255;
 })()`);
 
-// Opens the page at `address` after `setup` and hands back its picture once it
-// read every link it sent and sends no more, with what it noted and the
-// picture's distance from `whole`.
-async function open(address, setup, picture, whole) {
+async function start(cdp, address) {
+    await cdp.send("Page.navigate", { url: new URL(address, url).href });
+    await cdp.until("window.links?.framesDrawn > 0 && window.effects !== undefined");
+}
+
+// Opens the page at `address` after `setup` and hands back what `look` reads from it.
+async function open(address, setup, look) {
     const { cdp, close } = await launchChrome(["--window-size=400,800", ...GPU_FLAGS], output);
     try {
         await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: PAGE_SETUP + setup });
-        await cdp.send("Page.navigate", { url: new URL(address, url).href });
-        await cdp.until("window.links?.framesDrawn > 0 && window.effects !== undefined");
-        let noted = {}, before;
-        do {
-            before = noted.sent;
-            await wait(1000);
-            noted = await cdp.evaluate("links");
-        } while (noted.sent !== before || noted.read < noted.sent);
-        const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
-        writeFileSync(join(output, picture), Buffer.from(data, "base64"));
+        await start(cdp, address);
+        const seen = await look(cdp);
         assert.deepEqual(cdp.logs.filter(line => /error|panicked|exception|fell back/i.test(line)), []);
-        return { ...noted, data, apart: whole && await difference(cdp, data, whole) };
+        return seen;
     } finally {
         await close();
     }
 }
 
-const whole = await open("index.html", "", "whole.png");
+// What the page noted once it read every link it sent and sends no more. It
+// runs `each` until then.
+async function settled(cdp, each = () => wait(1000)) {
+    let noted = {}, before;
+    do {
+        before = noted.sent;
+        const from = performance.now();
+        do {
+            await each();
+            noted = await cdp.evaluate("links");
+        } while (performance.now() - from < 1000);
+    } while (noted.sent !== before || noted.read < noted.sent);
+    return noted;
+}
+
+async function picture(cdp, name) {
+    const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
+    writeFileSync(join(output, name), Buffer.from(data, "base64"));
+    return data;
+}
+
+// The page's picture at rest, with what it noted and the picture's distance from
+// `whole`.
+const atRest = (name, whole) => async cdp => {
+    const noted = await settled(cdp), data = await picture(cdp, name);
+    return { ...noted, data, apart: whole && await difference(cdp, data, whole) };
+};
+
+const whole = await open("index.html", "", atRest("whole.png"));
 for (const when of ["link", "draw"]) {
     for (const [name, address] of [["still", "index.html"], ["frame-loop", "index.html?frame-loop"]]) {
-        const held = await open(address, compilesAt(when), `${name}-${when}.png`, whole.data);
+        const held = await open(address, compilesAt(when), atRest(`${name}-${when}.png`, whole.data));
         const behind = held.sent - held.sentInFirstFrame, page = `${name}, compiles at the ${when}`;
         assert.ok(behind >= LINKS_BEHIND_FIRST_FRAME, `${page}: ${behind} links after the first frame`);
         assert.deepEqual(held.waits, [], `${page}: the page waits for compiles after its first frame`);
@@ -135,3 +190,62 @@ for (const when of ["link", "draw"]) {
         console.log(`ok   (web-held-links) ${page}: no wait for ${behind} programs after the first frame`);
     }
 }
+
+// A picture of the page and the programs of glasses that it shows. A program that
+// lands meanwhile asks for another picture. On a machine too slow for that the
+// program does not count.
+async function countedPicture(cdp, name) {
+    let data, before, after, tries = 3;
+    do {
+        before = (await cdp.evaluate("links")).glasses;
+        data = await picture(cdp, name);
+        after = (await cdp.evaluate("links")).glasses;
+    } while (after !== before && --tries > 0);
+    return { data, glasses: before };
+}
+
+// Clicks for the later screen and hands back after how many programs of glasses
+// it was whole, with what the page noted from its start until it came to rest.
+async function laterScreen(cdp, name) {
+    const { glasses: before } = await cdp.evaluate("links"), shots = [];
+    for (const type of ["mousePressed", "mouseReleased"]) {
+        await cdp.send("Input.dispatchMouseEvent", { type, x: 90, y: 45, button: "left", clickCount: 1 });
+    }
+    const noted = await settled(cdp, async () => {
+        const { data, glasses } = await countedPicture(cdp, `${name}.png`);
+        if (data !== shots.at(-1)?.data) shots.push({ data, glasses: glasses - before });
+    });
+    let first = shots.length - 1;
+    while (first > 0 && await difference(cdp, shots[first - 1].data, shots.at(-1).data) <= 1) first--;
+    writeFileSync(join(output, `${name}-first-whole.png`), Buffer.from(shots[first].data, "base64"));
+    assert.deepEqual(noted.waits.filter(wait => wait.glasses > 0), [], `${name}: the page waits for a glass`);
+    return { ...noted, whole: shots[first].glasses, data: shots.at(-1).data };
+}
+
+const laterWhole = await open(LATER_SCREEN, compilesAt("link", SLOW_COMPILE_MS), async cdp => {
+    await settled(cdp);
+    const first = await laterScreen(cdp, "later-screen");
+    assert.ok(first.whole <= GLASSES_BEFORE_WHOLE_SCREEN, `the later screen is whole after ${first.whole} programs of glasses`);
+    console.log(`ok   (web-held-links) a later screen: whole after ${first.whole} of ${first.glasses} programs of glasses`);
+    // The page knows the programs of both screens now, so its next start builds
+    // no program that draws in place of them.
+    await start(cdp, LATER_SCREEN);
+    const second = await laterScreen(cdp, "second-start");
+    assert.ok(second.glasses < first.glasses, `the second start builds ${second.glasses} programs of glasses, the first ${first.glasses}`);
+    // A frame waits as long as one program takes.
+    const [shared, own] = [first, second].map(({ glassCodes }) => Math.max(...glassCodes));
+    assert.ok(shared <= own * SHARED_GROWTH, `a program of several glasses holds ${shared} bytes, the largest of one ${own}`);
+    console.log(`ok   (web-held-links) the second start: ${second.glasses} programs of glasses, the largest of ${own} bytes in place of ${shared}`);
+    await start(cdp, LATER_SCREEN_AT_ONCE);
+    const { glassCodes } = await settled(cdp), unknown = glassCodes.filter(code => !second.glassCodes.includes(code));
+    assert.ok(glassCodes.length > 1, "a start on the later screen builds programs of glasses");
+    assert.deepEqual(unknown, [], "a start on the later screen builds a program of several glasses that it knows");
+    console.log(`ok   (web-held-links) a start on the later screen: ${glassCodes.length} programs of glasses, each known`);
+    return first.data;
+});
+await open(LATER_SCREEN_IN_FRAME_LOOP, compilesAt("link"), async cdp => {
+    await settled(cdp);
+    const { data } = await laterScreen(cdp, "frame-loop-later-screen"), apart = await difference(cdp, data, laterWhole);
+    assert.ok(apart <= 1, `the later screen of a frame loop rests on another picture, ${apart} apart, see ${output}`);
+    console.log("ok   (web-held-links) a later screen in a frame loop: the same picture");
+});

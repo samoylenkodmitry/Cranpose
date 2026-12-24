@@ -50,6 +50,7 @@ model with every comparison because frame capacity varies by device.
 | `deep` | The same width animation over 40 levels nested inside one another, each with a row of wrapping chips. | 40 levels × 6 chips | Deep relayout |
 | `deep_layer` | `deep`, with every level in a static rotated graphics layer. | 40 levels × 6 chips | Relayout under nested layers |
 | `charts` | A grid of charts drawn from a frame index, read in the draw phase only. Each chart fills the band between two series that cross, draws a gauge (a track ring and the arc of its value), strokes both series (one with round joins) and strokes a dashed target line. The Cranpose and Compose apps alone draw it. | 28 charts × 200 points | Path fills, strokes and dashes |
+| `flings` | A lazy grid or a staggered grid of a million small cards takes a fling each second, or a pager of them turns a page each second. A fling follows one curve in both apps. The Cranpose and Compose apps alone draw it. | 4 columns, 6000 dp/s | Items that enter and leave during a fling |
 | `workspace` | GPUI trading workspace: quote subscriptions, watchlist, chart, order book, trades and statistics. | 200 symbols, 16 hidden subscriptions | Text updates, clipping, scrolling and hover |
 | `gauntlet` | Every stage at once (below). Advances a frame index each frame, never wall time. | tier 5 | Composition, layout, intrinsics, text, images, paths, shadows, layers |
 | `wall` | The still wall (below): thousands of tiles that never change, a clock line whose text changes and a cursor outline that moves. Desktop and browser apps. | tier 20 | What a frame costs when almost nothing on the screen changes |
@@ -67,6 +68,9 @@ Knobs:
 - `grid` and `grid_layer`: `--ei rows` and `--ei cols`;
 - `deep` and `deep_layer`: `--ei depth` and `--ei chips`;
 - `charts`: `--ei charts` and `--ei points` (default 12 charts of 100 points);
+- `flings`: `--es mode grid`, `staggered` or `pager` (default `grid`), `--ei fcols`,
+  `--ef speed` for the speed at which a fling starts, and `--ei rows` for the
+  lines of cards on a page of the pager;
 - `workspace`: `--es mode quotes`, `scroll` or `hover` (default `quotes`);
 - `--ez still true` holds the feed still, or starts the workspace at tick zero
   with its stream, automatic scrolling and synthetic hover stopped;
@@ -566,7 +570,10 @@ In a round each app starts twice: first with its data cleared, as its install
 leaves it, then a second time. Every leg is one launch measured from its start
 command for 10 s (`--run`), the same span for every app, and keeps the frames
 of every second from the launch; the dashboard charts those seconds for every
-framework, the first starts and the second starts apart. A slow app runs the
+framework, the first starts and the second starts apart. Clearing the data can
+make the Mi TV Stick's file system write a checkpoint. An app that creates its
+first folder meanwhile waits for it, whatever its framework: 0.4 to 1.8 s in
+five of 32 traced starts, before the code of the app ran. A slow app runs the
 whole span too, on every harness: `ab.py` and `frameworks.py` on the phones,
 `desktop.py` on the Mac and `linux.py` measure every app for the same ten
 seconds, and an app that failed a start is tried again at the next. In Chrome a first start begins with

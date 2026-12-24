@@ -221,7 +221,7 @@ fn a_layer_shadow_draws_skias_ambient_then_spot_pass() {
         RasterLayerBounds::from_transformed_bounds(bounds, bounds),
         bounds,
         None,
-        light,
+        (light, &LayerPaint::NONE),
     );
 
     let geometry = layer_shadow_geometry(

@@ -2,7 +2,9 @@ use cranpose_render_common::{
     graph::{DrawRunNode, LayerNode, PrimitiveEntry, PrimitiveNode, PrimitivePhase, RenderNode},
     scene_store::SceneStore,
 };
-use cranpose_ui_graphics::{DrawPrimitive, LayerShape, RenderEffect, RoundedCornerShape, Size};
+use cranpose_ui_graphics::{
+    CompositingStrategy, DrawPrimitive, LayerShape, RenderEffect, RoundedCornerShape, Size,
+};
 
 use super::{
     layer_motion::{ANIMATED_RASTER_STEPS_PER_OCTAVE, animated_raster_scale},
@@ -156,6 +158,7 @@ fn walk_settings<'a>(light: &'a WalkLight<'a>) -> WalkSettings<'a> {
         update: SceneUpdate::default(),
         in_space: false,
         shown: None,
+        paint: &GraphicsLayer::DEFAULT,
         retained: None,
     }
 }

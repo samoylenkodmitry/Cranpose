@@ -4,6 +4,8 @@
 // the headline paints its letters again, the button takes a fresh coat
 // under the pointer, and a click on it scrolls the article to the next
 // section.
+//
+// robot-class: parallel. It waits for frames and asserts no time.
 
 use std::path::Path;
 
@@ -60,9 +62,11 @@ pub(crate) fn main() {
 // each frame measured is a screenshot's.
 fn lean_lamp(robot: &Robot, shots: &Path, rest: &RobotScreenshot) {
     let stage_pixels = u64::from(rest.width * rest.height);
-    // The renderer keeps the painting once it has held still for a frame
-    // or two.
-    for _ in 0..2 {
+    // The renderer keeps the picture of the strokes once two frames have shown
+    // the same ones, so the first moves after the page came may paint them.
+    for x in [0.4, 0.5, 0.6] {
+        move_to(robot, WIDTH * x, HEIGHT * 0.3);
+        render_frames(robot, 2);
         shot(robot);
     }
     // None of the places is over the button, which a pointer paints anew.

@@ -23,7 +23,7 @@ use std::{
 };
 
 use cranpose_animation::{Animatable, AnimationSpec, AnimationType, Easing};
-use cranpose_core::{SideEffect, remember, with_current_composer};
+use cranpose_core::{remember, with_current_composer};
 use cranpose_foundation::PointerEventKind;
 use cranpose_ui_graphics::{
     GraphicsLayer, LayerShape, Point, Rect, RoundedCornerShape, Size, liquid_menu_glass_effect,
@@ -155,21 +155,14 @@ impl std::fmt::Debug for TextMenuItem {
     }
 }
 
-/// Builds the consuming tap gesture for a menu button: it swallows the press,
-/// any moves, and the release. It fires `action` when the finger lifts after
-/// a press that started on this button, or when an already-active continuous
-/// press slides onto this button and lifts. Every event is consumed so the
-/// gesture can never fall through to the text field beneath the overlay.
-/// Keyed by the button label so recomposition reuses the running gesture task.
-pub(crate) fn menu_item_pointer_input(
-    label: &str,
-    action: Rc<dyn Fn()>,
-    continuous_press: Rc<Cell<bool>>,
-) -> Modifier {
+// The tap gesture of a menu button: a press on the button and its lift run
+// `action`. Every event is consumed, so the gesture never falls through to the
+// text field beneath the overlay. The label is the key, so recomposition keeps
+// the running gesture task.
+pub(crate) fn menu_item_pointer_input(label: &str, action: Rc<dyn Fn()>) -> Modifier {
     let key = label.to_string();
     Modifier::empty().pointer_input(key, move |scope: PointerInputScope| {
         let action = Rc::clone(&action);
-        let continuous_press = Rc::clone(&continuous_press);
         async move {
             scope
                 .await_pointer_event_scope(|await_scope| async move {
@@ -185,7 +178,7 @@ pub(crate) fn menu_item_pointer_input(
                                 event.consume();
                             }
                             PointerEventKind::Up => {
-                                if pressed || continuous_press.get() {
+                                if pressed {
                                     action();
                                 }
                                 pressed = false;
@@ -260,33 +253,6 @@ fn item_width(label: &str, style: &TextStyle) -> f32 {
     measure_text(&AnnotatedString::from(label), style).width + 2.0 * ITEM_PADDING
 }
 
-/// Page-relative index of the item under a live slide point, walking the
-/// same measured cell widths the Row lays out (6dp of vertical grace above
-/// and below the capsule).
-fn slide_item_at(
-    point: Point,
-    origin_x: f32,
-    origin_y: f32,
-    page_items: &[TextMenuItem],
-    style: &TextStyle,
-) -> Option<usize> {
-    if point.y < origin_y - 6.0 || point.y > origin_y + MENU_HEIGHT + 6.0 {
-        return None;
-    }
-    let mut cursor = origin_x;
-    for (index, item) in page_items.iter().enumerate() {
-        if index > 0 {
-            cursor += SEPARATOR_WIDTH;
-        }
-        let width = item_width(&item.label, style);
-        if point.x >= cursor && point.x < cursor + width {
-            return Some(index);
-        }
-        cursor += width;
-    }
-    None
-}
-
 /// Splits `items` into pages that fit `max_width`, appending the chevron
 /// disc's width to any page that is followed by more items. Every page holds
 /// at least one item.
@@ -336,8 +302,6 @@ struct MenuMotion {
     was_visible: Cell<bool>,
     page: Cell<usize>,
     disc_pressed: Rc<Cell<bool>>,
-    slide_hover: Cell<Option<usize>>,
-    slide_live: Rc<Cell<bool>>,
 }
 
 /// Where a text edit menu belongs, in window coordinates: centred on
@@ -409,12 +373,7 @@ impl MenuAnchor {
 ///   fading).
 /// * `items` — the actions.
 #[composable]
-pub fn LiquidTextMenu(
-    anchor: MenuAnchor,
-    visible: bool,
-    live_point: Option<Point>,
-    items: Vec<TextMenuItem>,
-) {
+pub fn LiquidTextMenu(anchor: MenuAnchor, visible: bool, items: Vec<TextMenuItem>) {
     let motion = remember(|| {
         let runtime = with_current_composer(|composer| composer.runtime_handle());
         Rc::new(MenuMotion {
@@ -422,8 +381,6 @@ pub fn LiquidTextMenu(
             was_visible: Cell::new(false),
             page: Cell::new(0),
             disc_pressed: Rc::new(Cell::new(false)),
-            slide_hover: Cell::new(None),
-            slide_live: Rc::new(Cell::new(false)),
         })
     })
     .with(Rc::clone);
@@ -487,26 +444,6 @@ pub fn LiquidTextMenu(
     let density = crate::current_density();
     let page_items: Vec<TextMenuItem> = page.iter().map(|&i| items[i].clone()).collect();
 
-    let slide_hover = match live_point {
-        Some(point) => {
-            motion.slide_live.set(true);
-            let hover = slide_item_at(point, x, y, &page_items, &style);
-            motion.slide_hover.set(hover);
-            hover
-        }
-        None => {
-            let hover = motion.slide_hover.take();
-            if motion.slide_live.replace(false) {
-                if let Some(index) = hover {
-                    if let Some(item) = page_items.get(index) {
-                        let action = Rc::clone(&item.action);
-                        SideEffect(move || action());
-                    }
-                }
-            }
-            None
-        }
-    };
     let disc_pressed = Rc::clone(&motion.disc_pressed);
     let page_count = pages.len();
     let motion_for_disc = Rc::clone(&motion);
@@ -566,28 +503,13 @@ pub fn LiquidTextMenu(
                                     || {},
                                 );
                             }
-                            let slide_hovered = slide_hover == Some(index);
                             Text(
                                 item.label.clone(),
                                 Modifier::empty()
                                     .padding_each(ITEM_PADDING, 0.0, ITEM_PADDING, 2.0)
-                                    .draw_behind(move |scope| {
-                                        if slide_hovered {
-                                            let hover = if on_light {
-                                                Color(0.0, 0.0, 0.0, 0.08)
-                                            } else {
-                                                Color(1.0, 1.0, 1.0, 0.10)
-                                            };
-                                            scope.draw_round_rect(
-                                                cranpose_ui_graphics::Brush::solid(hover),
-                                                cranpose_ui_graphics::CornerRadii::uniform(10.0),
-                                            );
-                                        }
-                                    })
                                     .then(menu_item_pointer_input(
                                         &item.label,
                                         Rc::clone(&item.action),
-                                        Rc::clone(&motion.slide_live),
                                     )),
                                 menu_text_style(on_light),
                             );
@@ -647,7 +569,6 @@ pub fn LiquidTextMenu(
 pub fn TextSelectionMenu(
     anchor: MenuAnchor,
     visible: bool,
-    live_point: Option<Point>,
     can_copy: bool,
     can_paste: bool,
     on_copy: impl Fn() + 'static,
@@ -661,7 +582,7 @@ pub fn TextSelectionMenu(
         items.push(TextMenuItem::new(crate::UiString::Cut.resolve(), on_cut));
     }
     append_edit_actions(&mut items, can_paste, on_paste, on_select_all);
-    LiquidTextMenu(anchor, visible, live_point, items);
+    LiquidTextMenu(anchor, visible, items);
 }
 
 #[track_caller]
@@ -710,7 +631,7 @@ pub fn CaretActionMenu(
     if can_redo {
         items.push(TextMenuItem::new(crate::UiString::Redo.resolve(), on_redo));
     }
-    LiquidTextMenu(anchor, visible, None, items);
+    LiquidTextMenu(anchor, visible, items);
 }
 
 #[cfg(test)]

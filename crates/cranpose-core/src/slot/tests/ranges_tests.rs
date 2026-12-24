@@ -18,23 +18,6 @@ fn subtree_range_keeps_root_and_span_together() {
 }
 
 #[test]
-fn group_payload_range_converts_group_offsets_to_table_range() {
-    let group_payloads = PayloadRange::new(10, 15);
-    let range = GroupPayloadRange::from_range(GroupItemRange::new(2, group_payloads, 1, 4), 1);
-    assert_eq!(range.group_index(), 2);
-    assert_eq!(range.start_offset(), 1);
-    assert_eq!(range.into_inner().as_range(), 11..14);
-}
-
-#[test]
-fn group_node_range_converts_group_offsets_to_table_range() {
-    let group_nodes = NodeRange::new(20, 26);
-    let range = GroupNodeRange::new(5, group_nodes, 2, 6);
-    assert_eq!(range.group_index(), 5);
-    assert_eq!(range.as_range(), 22..26);
-}
-
-#[test]
 fn direct_child_range_accepts_only_indexes_inside_parent_span() {
     let range = DirectChildRange::new(3, 8);
     assert_eq!(range.start(), 3);

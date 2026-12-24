@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Installs the pinned stable and nightly toolchains with the components CI
-# uses. A toolchain that already has them is left alone, so a job never asks
-# static.rust-lang.org for a channel it holds: one failed download there once
-# failed every Mac job of a merge (cd56ae67e, 2026-12-18). An install that
-# fails is tried again.
+# uses. The arguments name more components for the nightly. A toolchain that
+# already has them is left alone, so a job never asks static.rust-lang.org for a
+# channel it holds: one failed download there once failed every Mac job of a
+# merge (cd56ae67e, 2026-12-18). An install that fails is tried again.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 stable="$(sed -n 's/^channel = "\(.*\)"/\1/p' "$SCRIPT_DIR/../../rust-toolchain.toml")"
@@ -43,4 +43,4 @@ ensure() {
 }
 
 ensure "$stable" clippy rustfmt rust-src
-ensure "$nightly" rustfmt rust-src
+ensure "$nightly" rustfmt rust-src "$@"

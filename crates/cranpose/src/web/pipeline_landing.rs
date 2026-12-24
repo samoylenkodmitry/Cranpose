@@ -289,6 +289,11 @@ impl PipelineLanding {
     fn build_first_screen(&self, renderer: &mut WgpuRenderer, surface_size: (u32, u32)) -> bool {
         let cached_first = self.cached_first_screen.borrow();
         let embedded = self.embedded_first_screen();
+        // The records of an earlier start stand for its first screen, and the
+        // page compiled the embedded one already.
+        if !cached_first.is_empty() && super::first_screen_webgpu::answers() {
+            renderer.build_first_screen_pipelines(&embedded, surface_size);
+        }
         let records: Cow<'_, [u8]> = if cached_first.is_empty() {
             embedded
         } else if embedded.is_empty() {

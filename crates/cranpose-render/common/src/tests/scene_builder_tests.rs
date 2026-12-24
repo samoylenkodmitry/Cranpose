@@ -2097,7 +2097,6 @@ fn appending_empty_draw_commands_preserves_existing_nodes_and_command_identity()
             target: DrawTarget {
                 size: Size::default(),
                 motion_context_animated: false,
-                paint: None,
             },
         };
         append_draw_nodes(
@@ -3987,10 +3986,13 @@ fn text_field_pan_shifts_glyphs_and_clips_to_field_bounds() {
         );
     });
     let (_, panned) = first_text(field.root()).expect("the field draws its text");
-    let pan_offset = field
+    let resolver = field
         .slices(|slices| slices.text_pan_resolver().is_some())
         .text_pan_resolver()
-        .expect("a single-line field pans")(field_width);
+        .expect("a text field pans");
+    let pan_offset = resolver(Size::new(field_width, 20.0))
+        .expect("a single line pans")
+        .x;
 
     assert!(
         pan_offset > 0.0,

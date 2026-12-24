@@ -8,11 +8,10 @@ use cranpose_render_common::{
 use cranpose_ui::{Brush, text::TextMotion};
 use cranpose_ui_graphics::{Color, Size};
 
-use super::*;
+use super::{reach::point_in_resolved_rounded_rect, *};
 use crate::{
     pixel::BytePaint,
     scene::{ImageDraw, ImagePlace, TextDraw},
-    style::point_in_resolved_rounded_rect,
     text_draws::text_draw,
 };
 

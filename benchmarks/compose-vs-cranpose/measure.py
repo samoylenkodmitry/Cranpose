@@ -151,6 +151,8 @@ HEAVY = {
     # The default scenarios leave it out, as the Cranpose and Compose apps
     # alone hold it; `--scenarios charts` runs it.
     'charts': '--ei charts 28 --ei points 200',
+    # As `charts`; `--extra '--es mode staggered'` or `pager` picks another list.
+    'flings': '--es mode grid --ei fcols 4 --ef speed 6000',
     # gpui-fast's trading workspace, 16 quotes every 16 ms.
     'workspace': '--es mode quotes',
     # Every stage at once; the tier is calibrated per device (README).

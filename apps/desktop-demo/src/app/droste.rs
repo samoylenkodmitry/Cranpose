@@ -6,6 +6,7 @@ mod brass_plate;
 mod cartouche;
 mod copies;
 mod fall;
+mod focus;
 mod frame_shadow;
 mod gallery;
 mod glaze;
@@ -34,6 +35,7 @@ mod tableau;
 mod tile;
 mod trace;
 mod view;
+mod visit;
 mod wall;
 mod wind_slider;
 

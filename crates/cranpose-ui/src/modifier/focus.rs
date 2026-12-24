@@ -9,6 +9,7 @@ use cranpose_foundation::{
     DelegatableNode, FocusNode, FocusState, ModifierNode, ModifierNodeContext, ModifierNodeElement,
     NodeCapabilities, NodeState, impl_focus_node,
 };
+use smallvec::SmallVec;
 
 use super::Modifier;
 use crate::{
@@ -284,7 +285,7 @@ impl std::fmt::Display for FocusRequestError {
 
 impl std::error::Error for FocusRequestError {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct FocusRequesterBinding {
     app_context: AppContextId,
     node_id: NodeId,
@@ -309,7 +310,10 @@ struct FocusRequesterBinding {
 /// ```
 #[derive(Clone, Default)]
 pub struct FocusRequester {
-    binding: Rc<Cell<Option<FocusRequesterBinding>>>,
+    // The nodes that carry the requester, in the order they came. A content
+    // that composes anew under another key brings its node before the old one
+    // leaves.
+    bindings: Rc<RefCell<SmallVec<[FocusRequesterBinding; 1]>>>,
 }
 
 impl FocusRequester {
@@ -324,23 +328,37 @@ impl FocusRequester {
     /// See [`FocusRequestError`] for the two predictable ways this can fail
     /// instead of moving focus.
     pub fn request_focus(&self) -> Result<(), FocusRequestError> {
-        let Some(binding) = self.binding.get() else {
-            return Err(FocusRequestError::NotAttached);
-        };
-        match focus_dispatch::request_focus_for(binding.app_context, binding.node_id) {
-            Some(true) => Ok(()),
-            Some(false) => Err(FocusRequestError::NoFocusTarget),
-            None => Err(FocusRequestError::NotAttached),
+        // The request runs callbacks of the app, which may bind other nodes.
+        let bindings = self.bindings.borrow().clone();
+        let mut failure = FocusRequestError::NotAttached;
+        for binding in bindings {
+            match focus_dispatch::request_focus_for(binding.app_context, binding.node_id) {
+                Some(true) => return Ok(()),
+                Some(false) => failure = FocusRequestError::NoFocusTarget,
+                None => {}
+            }
         }
+        Err(failure)
     }
 
-    /// The node this requester is attached to, if attached.
+    /// The node this requester is attached to, if attached: of several, the
+    /// one it was attached to first.
     pub fn node_id(&self) -> Option<NodeId> {
-        self.binding.get().map(|binding| binding.node_id)
+        self.bindings
+            .borrow()
+            .first()
+            .map(|binding| binding.node_id)
     }
 
-    fn bind(&self, binding: Option<FocusRequesterBinding>) {
-        self.binding.set(binding);
+    fn bind(&self, binding: FocusRequesterBinding) {
+        self.bindings.borrow_mut().push(binding);
+    }
+
+    fn unbind(&self, binding: FocusRequesterBinding) {
+        let mut bindings = self.bindings.borrow_mut();
+        if let Some(at) = bindings.iter().position(|held| *held == binding) {
+            bindings.remove(at);
+        }
     }
 
     fn binding_here(node_id: Option<NodeId>) -> Option<FocusRequesterBinding> {
@@ -362,6 +380,7 @@ impl std::fmt::Debug for FocusRequester {
 pub(crate) struct FocusRequesterNode {
     state: NodeState,
     requester: FocusRequester,
+    bound: Option<FocusRequesterBinding>,
 }
 
 impl FocusRequesterNode {
@@ -369,6 +388,7 @@ impl FocusRequesterNode {
         Self {
             state: NodeState::new(),
             requester,
+            bound: None,
         }
     }
 }
@@ -381,12 +401,16 @@ impl DelegatableNode for FocusRequesterNode {
 
 impl ModifierNode for FocusRequesterNode {
     fn on_attach(&mut self, context: &mut dyn ModifierNodeContext) {
-        self.requester
-            .bind(FocusRequester::binding_here(context.node_id()));
+        self.bound = FocusRequester::binding_here(context.node_id());
+        if let Some(bound) = self.bound {
+            self.requester.bind(bound);
+        }
     }
 
     fn on_detach(&mut self) {
-        self.requester.bind(None);
+        if let Some(bound) = self.bound.take() {
+            self.requester.unbind(bound);
+        }
     }
 }
 
@@ -409,7 +433,7 @@ impl std::fmt::Debug for FocusRequesterElement {
 
 impl PartialEq for FocusRequesterElement {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.requester.binding, &other.requester.binding)
+        Rc::ptr_eq(&self.requester.bindings, &other.requester.bindings)
     }
 }
 
@@ -417,7 +441,7 @@ impl Eq for FocusRequesterElement {}
 
 impl Hash for FocusRequesterElement {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        Rc::as_ptr(&self.requester.binding).hash(state);
+        Rc::as_ptr(&self.requester.bindings).hash(state);
     }
 }
 
@@ -429,10 +453,12 @@ impl ModifierNodeElement for FocusRequesterElement {
     }
 
     fn update(&self, node: &mut Self::Node) {
-        if !Rc::ptr_eq(&node.requester.binding, &self.requester.binding) {
-            let bound = node.requester.binding.get();
-            node.requester.bind(None);
-            node.requester = self.requester.clone();
+        if Rc::ptr_eq(&node.requester.bindings, &self.requester.bindings) {
+            return;
+        }
+        let left = std::mem::replace(&mut node.requester, self.requester.clone());
+        if let Some(bound) = node.bound {
+            left.unbind(bound);
             node.requester.bind(bound);
         }
     }
