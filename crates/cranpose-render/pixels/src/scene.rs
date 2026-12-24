@@ -405,7 +405,6 @@ pub(crate) enum Subtree<'a> {
 }
 
 impl<'a> Subtree<'a> {
-    // The node `child`, an item of a record, draws, when it draws one.
     // The subtree of `record`, a child record of a layer.
     pub(crate) fn of_record(record: LayerRef<'a>) -> Self {
         match record.kind() {
@@ -414,6 +413,7 @@ impl<'a> Subtree<'a> {
         }
     }
 
+    // The node `child`, an item of a record, draws, when it draws one.
     pub(crate) fn of_child(child: RecordItem<'a>) -> Option<Self> {
         match child {
             RecordItem::Layer(layer) => Some(Self::Layer(layer)),
