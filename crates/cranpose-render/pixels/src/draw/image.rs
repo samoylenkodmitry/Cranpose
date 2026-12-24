@@ -85,7 +85,7 @@ pub(super) fn draw_image<P: Pixel>(
                 (point.y - image.y) / image.height,
             );
             if sample[3] > 0.0 {
-                dst.blend_paint(&P::paint(sample, draw.blend_mode), 1.0, diagnostics);
+                dst.blend_paint(&P::paint(sample, draw.blend_mode, diagnostics), 1.0);
             }
         }
     }
@@ -228,7 +228,7 @@ fn draw_straight<P: Pixel>(
             for (dst, sample) in pixels.iter_mut().zip(samples) {
                 let sample = ink.finish(sample);
                 if sample[3] > 0.0 {
-                    dst.blend_paint(&P::paint(sample, ink.blend_mode), 1.0, diagnostics);
+                    dst.blend_paint(&P::paint(sample, ink.blend_mode, diagnostics), 1.0);
                 }
             }
         }
@@ -351,7 +351,7 @@ fn blend_rgba_row<P: Pixel>(
             255 => *dst = P::opaque(rgba),
             _ => {
                 let sample = rgba.map(|channel| UNIT[usize::from(channel)]);
-                dst.blend_paint(&P::paint(sample, BlendMode::SrcOver), 1.0, diagnostics);
+                dst.blend_paint(&P::paint(sample, BlendMode::SrcOver, diagnostics), 1.0);
             }
         }
     }

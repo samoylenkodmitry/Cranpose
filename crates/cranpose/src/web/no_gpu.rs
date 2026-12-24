@@ -66,6 +66,11 @@ export function showStartupError(canvas, pref, rawWebgpu, rawWebgl2) {
         const action = "Reload without ?backend=gl to let Cranpose start on WebGPU.";
         summary = `${lead} ${action}`;
         paragraphs = [lead, action];
+    } else if (pref === "auto" && webgl2 === "ok") {
+        const lead = `WebGPU failed in this browser (${gpuReason(webgpu)}), though WebGL2 is available.`;
+        const action = "Open this page with ?backend=gl to let Cranpose start on WebGL2.";
+        summary = `${lead} ${action}`;
+        paragraphs = [lead, action];
     } else {
         const lead = `This browser did not provide WebGPU (${gpuReason(webgpu)}) or WebGL2 (${glReason(webgl2)}).`;
         summary = lead;

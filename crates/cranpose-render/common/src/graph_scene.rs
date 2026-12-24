@@ -738,7 +738,8 @@ impl Scene {
         root: NodeId,
         updates: SceneUpdates<'_>,
     ) -> bool {
-        let report = crate::scene_builder::update_from_applier(applier, &mut self.store, updates);
+        let report =
+            crate::scene_builder::update_from_applier(applier, &mut self.store, root, updates);
         if updates.is_empty() || !report.applied() {
             self.rebuild(applier, root);
             return false;

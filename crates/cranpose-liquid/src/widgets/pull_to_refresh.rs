@@ -86,7 +86,10 @@ fn unstretched(travel: f32, viewport: f32) -> f32 {
     if over <= 0.0 {
         return travel;
     }
-    REFRESHING_TRAVEL + viewport / STRETCH * (1.0 / (1.0 - over / viewport) - 1.0)
+    // A viewport that got shorter on the way can end above the list.
+    let viewport = viewport.max(1.0);
+    let share = (over / viewport).min(0.9);
+    REFRESHING_TRAVEL + viewport / STRETCH * (1.0 / (1.0 - share) - 1.0)
 }
 
 // The color of the wheel. A refresh that the app starts first shows all spokes
@@ -193,7 +196,8 @@ impl Pull {
         }
         let mut motion = glide();
         if refreshing {
-            let start = if self.activated.get() {
+            // The app starts any refresh after the first of a pull.
+            let start = if self.activated.get() && self.turning.get().is_none() {
                 motion = rebound();
                 Start::Pull
             } else {

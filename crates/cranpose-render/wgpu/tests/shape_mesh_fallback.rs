@@ -7,7 +7,7 @@ use cranpose_render_common::{
     Renderer,
     graph::{CachePolicy, DrawRunNode, LayerNode, PrimitivePhase, ProjectiveTransform, RenderNode},
 };
-use cranpose_render_wgpu::RenderStatsSnapshot;
+use cranpose_render_wgpu::{CompileHoldGuard, RenderStatsSnapshot};
 use cranpose_ui_graphics::{
     Brush, Color, DrawScope, DrawScopeDefault, GraphicsLayer, LayerShape, Point, Rect,
     RoundedCornerShape, Size, Stroke, StrokeCap, StrokeJoin,
@@ -98,8 +98,11 @@ fn many_shapes(scope: &mut DrawScopeDefault) {
 fn first_and_landed(graph: &LayerNode) -> (Vec<u8>, RenderStatsSnapshot, Vec<u8>) {
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
     support::prime_mesh_fallback(&mut renderer, SIZE);
+    // A loaded machine may compile a pipeline before the frame draws.
+    let hold = CompileHoldGuard::install();
     let first = capture(&mut renderer, graph);
     let stats = renderer.last_frame_stats().expect("frame statistics");
+    drop(hold);
     let landed = support::capture_settled(&mut renderer, |renderer| {
         renderer.scene_mut().describe(graph);
         renderer

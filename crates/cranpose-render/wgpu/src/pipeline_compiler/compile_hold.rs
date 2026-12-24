@@ -1,6 +1,6 @@
 use std::sync::{Condvar, Mutex, PoisonError};
 
-/// Where a [`CompileHoldGuard`] holds a background build.
+/// Where a [`CompileHoldGuard`] holds a background build or a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompileHoldPoint {
     /// Before the build of a pipeline.
@@ -12,6 +12,8 @@ pub enum CompileHoldPoint {
     Landing,
     /// Before the build of a shape pipeline.
     Shape,
+    /// In a frame that stood in for pipelines, before it waits for them.
+    FrameEnd,
 }
 
 struct Gate {
@@ -44,6 +46,7 @@ static BUILDS: Gate = Gate::new();
 static FOLDS: Gate = Gate::new();
 static LANDINGS: Gate = Gate::new();
 static SHAPES: Gate = Gate::new();
+static FRAME_ENDS: Gate = Gate::new();
 
 impl CompileHoldPoint {
     fn gate(self) -> &'static Gate {
@@ -52,11 +55,11 @@ impl CompileHoldPoint {
             Self::Fold => &FOLDS,
             Self::Landing => &LANDINGS,
             Self::Shape => &SHAPES,
+            Self::FrameEnd => &FRAME_ENDS,
         }
     }
 
-    // Waits, on a background compiler thread at this point, while a guard
-    // holds it.
+    // Waits, on a thread at this point, while a guard holds it.
     pub(crate) fn wait(self) {
         let gate = self.gate();
         let mut stopped = false;
@@ -92,7 +95,7 @@ impl CompileHoldGuard {
         Self::install_at(CompileHoldPoint::Build, usize::MAX)
     }
 
-    /// Holds the next `threads` compiler threads that reach `point` until
+    /// Holds the next `threads` threads that reach `point` until
     /// this guard is dropped, and lets every other one pass.
     pub fn install_at(point: CompileHoldPoint, threads: usize) -> Self {
         let gate = point.gate();
@@ -105,7 +108,7 @@ impl CompileHoldGuard {
         }
     }
 
-    /// How many background builds waited on a hold since this guard was
+    /// How many builds or frames waited on a hold since this guard was
     /// installed.
     pub fn held_builds(&self) -> u64 {
         let state = &self.gate.state;

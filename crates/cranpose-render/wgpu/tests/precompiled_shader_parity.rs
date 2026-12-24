@@ -715,22 +715,18 @@ fn precompiled_webgpu_folded_wgsl_matches_runtime_wgsl_pixels() {
     let dir = parity_test_dir("web_wgsl_parity");
     let mut bundle =
         RuntimeShaderBundle::new("web_wgsl_parity").with_target(PrecompileTarget::WebWgsl);
-    bundle.add_framework_webgpu_folded_shaders();
+    let reference_shader = liquid_glass_test_shader(true, width, height);
+    bundle.add_specialized(
+        "glass",
+        cranpose_ui_graphics::LIQUID_GLASS_WGSL,
+        reference_shader.overrides(),
+    );
     let compiled = bundle
         .compile_in_memory_bundle(&dir)
         .expect("emit pre-folded WebGPU WGSL");
     drop(std::fs::remove_dir_all(&dir));
-
-    let reference_shader = liquid_glass_test_shader(true, width, height);
-    let (_, _, _, folded_pre) = compiled
-        .variants
-        .iter()
-        .find(|(_, source_hash, overrides_hash, _)| {
-            *source_hash == reference_shader.source_hash()
-                && *overrides_hash == reference_shader.overrides_hash()
-        })
-        .expect("folded default Liquid Glass preset must exist in WebWgsl bundle");
-    let folded_wgsl = folded_pre
+    let folded_wgsl = compiled.variants[0]
+        .3
         .wgsl
         .as_deref()
         .expect("WebWgsl variant must include folded WGSL text");

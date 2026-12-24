@@ -67,31 +67,33 @@ fn a_text_sprite_key_changes_with_each_setting_of_its_draw() {
         },
         ..TextStyle::default()
     };
-    assert_eq!(text_key(text_draw()), text_key(text_draw()));
+    // The draws share one layout, as each layout has an id of its own.
+    let draw = text_draw();
+    assert_eq!(text_key(draw.clone()), text_key(draw.clone()));
     assert_distinct(&[
-        text_key(text_draw()),
+        text_key(draw.clone()),
         text_key(TextDraw {
             rect: Rect {
                 width: 81.0,
-                ..text_draw().rect
+                ..draw.rect
             },
-            ..text_draw()
+            ..draw.clone()
         }),
         text_key(TextDraw {
             snap_anchor: Some(Point::new(0.25, 0.5)),
-            ..text_draw()
+            ..draw.clone()
         }),
         text_key(TextDraw {
             text: Arc::clone(AnnotatedString::from("73 bpm").render_string()),
-            ..text_draw()
+            ..draw.clone()
         }),
         text_key(TextDraw {
             color: Color(1.0, 1.0, 1.0, 0.5),
-            ..text_draw()
+            ..draw.clone()
         }),
         text_key(TextDraw {
             text_style: bold.into(),
-            ..text_draw()
+            ..draw.clone()
         }),
         text_key(TextDraw {
             scale: 2.0,
@@ -110,7 +112,7 @@ fn a_text_sprite_key_changes_with_each_setting_of_its_draw() {
         }),
         text_key(TextDraw {
             scale: 3.0,
-            ..text_draw()
+            ..draw.clone()
         }),
         text_key(TextDraw {
             clip: Some(Rect {
@@ -119,7 +121,7 @@ fn a_text_sprite_key_changes_with_each_setting_of_its_draw() {
                 width: 40.0,
                 height: 20.0,
             }),
-            ..text_draw()
+            ..draw
         }),
     ]);
 }

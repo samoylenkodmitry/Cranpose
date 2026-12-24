@@ -13,6 +13,7 @@ use cranpose_ui_graphics::{Color, GraphicsLayer, Point, Rect, RenderEffect};
 
 use super::{
     menu_gesture::{LiquidMenuGesture, rememberLiquidMenuGesture, trigger_input},
+    menu_growth::{MenuPhase, rememberMenuPhase},
     menu_morph::{
         MenuMotion, MenuShape, menu_absorbed_shape_presence, menu_absorbed_visual_phase,
         menu_content_alpha, menu_content_blur, menu_content_progress, menu_content_scale,
@@ -351,8 +352,6 @@ impl LiquidMenuSpec {
 const MENU_WIDTH: f32 = 250.0;
 const MENU_SHADOW_PAD: f32 = 48.0;
 const MENU_RADIUS: f32 = 32.0;
-const MENU_GROW_STIFFNESS: f32 = 62.0;
-const MENU_REVEAL_STIFFNESS: f32 = 26.0;
 const ANCHOR_OVERLAP: f32 = 0.0;
 const MENU_CONTENT_INSET_Y: f32 = 10.0;
 const MENU_TRIGGER_GLASS_CUTOFF: f32 = 0.05;
@@ -523,7 +522,6 @@ pub fn LiquidMenu(
     content: impl FnOnce(&LiquidMenuScope),
 ) {
     let items = Rc::new(collect_entries(content));
-    let motion = MenuMotion::of(expanded);
     let area = MenuArea::current();
     let visible = remember(|| mutableStateOf(false)).with(|s| *s);
     if expanded && !visible.get_non_reactive() {
@@ -593,29 +591,15 @@ pub fn LiquidMenu(
         });
     }
 
-    let grow = cranpose_animation::animate_float_as_state_with_initial(
-        0.0,
-        if expanded { 1.0 } else { 0.0 },
-        if expanded {
-            cranpose_animation::spring(0.78, MENU_GROW_STIFFNESS)
-        } else {
-            cranpose_animation::AnimationType::Tween(cranpose_animation::AnimationSpec::linear(205))
-        },
-        "menu-grow",
-    );
-    let reveal_anim = cranpose_animation::animate_float_as_state_with_initial(
-        0.0,
-        if expanded { 1.0 } else { 0.0 },
-        if expanded {
-            cranpose_animation::spring(1.0, MENU_REVEAL_STIFFNESS)
-        } else {
-            cranpose_animation::spring(1.0, 900.0)
-        },
-        "menu-reveal",
-    );
-    let appear = grow.get().max(0.0);
-    let reveal = reveal_anim.get().clamp(0.0, 1.0);
-    if !expanded && appear < 0.02 {
+    let phase = rememberMenuPhase(MenuMotion::of(expanded), spec.placement.growth());
+    let MenuPhase {
+        motion,
+        appear,
+        reveal,
+        grow,
+        ..
+    } = phase;
+    if phase.gone {
         visible.set(false);
         SideEffect(move || gesture.close_menu());
         return;
@@ -678,6 +662,12 @@ pub fn LiquidMenu(
                 .collect();
             let morph_size = node_size;
             let glass = super::glass_surface::menu_material(colors.label, MENU_RADIUS);
+            let node = Rect {
+                x: node_origin.x,
+                y: node_origin.y,
+                width: menu_width + MENU_SHADOW_PAD * 2.0,
+                height: node_size.get().height,
+            };
             let resize_from = Rc::clone(&resize_from_h);
             let glow_point: Rc<Cell<Option<(f32, f32)>>> =
                 remember(|| Rc::new(Cell::new(None))).with(Rc::clone);
@@ -692,6 +682,7 @@ pub fn LiquidMenu(
                 .role(SemanticsWidgetRole::Menu)
                 .pane_title("Menu")
                 .report_size_state(node_size)
+                .then(phase.growth(anchor, node))
                 .glass_effect_with(glass, move || {
                     let glow_touch = glow_for_glass
                         .get()

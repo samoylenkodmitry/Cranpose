@@ -7,7 +7,7 @@ use web_time::Instant;
 
 use crate::{
     AppShell, DevOptions, FrameUpdateResult, PAUSABLE_BUDGET, RootId, RootSurface, ShellApp,
-    display_scale, fps_monitor, shell_frame, surface, surface::TextInputRoutes,
+    display_scale, fps_monitor, shell_frame, surface::TextInputRoutes,
 };
 
 #[expect(clippy::multiple_inherent_impl, reason = "one file per shell concern")]
@@ -138,7 +138,7 @@ where
                 buffer_size,
                 viewport,
             )],
-            routing_scratch: surface::SurfaceRoutingScratch::default(),
+            routing_scratch: shell_frame::SurfaceRoutingScratch::default(),
             pending_dirty_nodes: Vec::new(),
             pending_lane_nodes: Vec::new(),
             geometry_scene_nodes: cranpose_ui::GeometrySceneNodes::default(),

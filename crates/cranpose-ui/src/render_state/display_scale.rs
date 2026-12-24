@@ -15,10 +15,7 @@ pub(super) fn publish_active_app_context(context: &AppContext) {
         cells
             .active_font_scale_curve
             .set(context.state.font_scale.get());
-        cells
-            .active_text_scale_fingerprint
-            .set(context.state.text_scale_fingerprint.get());
-        cells.active_text_generation.set(context.text.generation());
+        cells.active_text_stamp.set(context.state.text_stamp.get());
         cells
             .active_host_scale_epoch
             .set(cells.active_host_scale_epoch.get().wrapping_add(1));
@@ -71,12 +68,26 @@ pub(super) fn clear_active_app_context_if(
     }
 }
 
-pub(super) fn sync_active_text_generation(context: &AppContext) {
+// Has every text of `context` laid out anew, for new fonts.
+pub(super) fn restamp_text(context: &AppContext) {
+    context.state.text_stamp.set(next_text_stamp());
     crate::thread_state::cells(|cells| {
         if cells.active_app_context_id.get() == context.id.0.get() {
-            cells.active_text_generation.set(context.text.generation());
+            cells.active_text_stamp.set(context.state.text_stamp.get());
         }
     });
+}
+
+// A stamp for the density, font scale and fonts that an app context takes. A
+// context asks for one when they change and not in a frame, so the count comes
+// back to the stamp of a layout after 2^32 changes: 414 days of a new scale in
+// each frame at 120 frames a second.
+pub(super) fn next_text_stamp() -> u32 {
+    crate::thread_state::cells(|cells| {
+        let stamp = cells.last_text_stamp.get().wrapping_add(1);
+        cells.last_text_stamp.set(stamp);
+        stamp
+    })
 }
 
 #[inline]
@@ -128,26 +139,7 @@ impl AppContext {
         context.state.font_scale.set(curve);
         context.state.font_scale_identity.set(curve.is_identity());
         context
-            .state
-            .text_scale_fingerprint
-            .set(text_scale_fingerprint(
-                context.state.density_bits.get(),
-                curve,
-            ));
-        context
     }
-}
-
-pub(super) fn default_text_scale(density_bits: u32) -> (crate::font_scale::FontScaleCurve, u32) {
-    let curve = crate::font_scale::FontScaleCurve::linear(1.0);
-    (curve, text_scale_fingerprint(density_bits, curve))
-}
-
-pub(super) fn text_scale_fingerprint(
-    density_bits: u32,
-    curve: crate::font_scale::FontScaleCurve,
-) -> u32 {
-    density_bits.wrapping_mul(16_777_619) ^ curve.fingerprint()
 }
 
 pub(super) fn normalize_density(density: f32) -> f32 {
@@ -193,17 +185,23 @@ pub fn set_density(density: f32) {
     with_render_state(|state| {
         let old_bits = state.density_bits.replace(new_bits);
         if old_bits != new_bits {
-            let fp = text_scale_fingerprint(new_bits, state.font_scale.get());
-            state.text_scale_fingerprint.set(fp);
-            state.layout_invalidated.set(true);
-            crate::thread_state::cells(|cells| {
-                cells.active_density_bits.set(new_bits);
-                cells.active_text_scale_fingerprint.set(fp);
-                cells
-                    .active_host_scale_epoch
-                    .set(cells.active_host_scale_epoch.get().wrapping_add(1));
-            });
+            apply_scale(state);
         }
+    });
+}
+
+// Puts the density and the font scale of `state`, one of which changed, in
+// force: every size resolves and every text lays out anew.
+fn apply_scale(state: &super::RenderState) {
+    state.text_stamp.set(next_text_stamp());
+    state.layout_invalidated.set(true);
+    crate::thread_state::cells(|cells| {
+        cells.active_density_bits.set(state.density_bits.get());
+        cells.active_font_scale_curve.set(state.font_scale.get());
+        cells.active_text_stamp.set(state.text_stamp.get());
+        cells
+            .active_host_scale_epoch
+            .set(cells.active_host_scale_epoch.get().wrapping_add(1));
     });
 }
 
@@ -271,26 +269,16 @@ pub(super) fn prune_app_context_stack(
     None
 }
 
-// What a prepared text layout is valid for: the text service's generation
-// and the display density + font scale curve's fingerprint, read in one app
-// context access.
+// The stamp of the fonts, the density and the font scale in force.
 #[inline]
-pub(crate) fn text_layout_stamp() -> (u64, u32) {
-    if let Some(stamp) = crate::thread_state::cells(|cells| {
-        (cells.active_app_context_id.get() != 0).then(|| {
-            (
-                cells.active_text_generation.get(),
-                cells.active_text_scale_fingerprint.get(),
-            )
-        })
-    }) {
-        return stamp;
-    }
-    let context = require_current_app_context("text layout stamp access");
-    (
-        context.text.generation(),
-        context.state.text_scale_fingerprint.get(),
-    )
+pub(crate) fn text_layout_stamp() -> u32 {
+    crate::thread_state::cells(|cells| {
+        (cells.active_app_context_id.get() != 0).then(|| cells.active_text_stamp.get())
+    })
+    .unwrap_or_else(|| {
+        let context = require_current_app_context("text layout stamp access");
+        context.state.text_stamp.get()
+    })
 }
 
 pub(crate) fn with_text_service_and_host_density<R>(
@@ -347,16 +335,7 @@ pub fn set_font_scale_curve(curve: crate::font_scale::FontScaleCurve) {
         if state.font_scale.get() != curve {
             state.font_scale.set(curve);
             state.font_scale_identity.set(curve.is_identity());
-            let fp = text_scale_fingerprint(state.density_bits.get(), curve);
-            state.text_scale_fingerprint.set(fp);
-            state.layout_invalidated.set(true);
-            crate::thread_state::cells(|cells| {
-                cells.active_font_scale_curve.set(curve);
-                cells.active_text_scale_fingerprint.set(fp);
-                cells
-                    .active_host_scale_epoch
-                    .set(cells.active_host_scale_epoch.get().wrapping_add(1));
-            });
+            apply_scale(state);
         }
     });
 }

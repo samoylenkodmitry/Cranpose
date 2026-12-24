@@ -27,8 +27,8 @@ use cranpose_ui::{
 };
 
 use crate::reader::{
-    FRAME_NANOS, Log, Robot, hold, liquid_screen, long_press_action, middle, node, nodes, slide,
-    tap, tap_node,
+    FRAME_NANOS, Log, Robot, hold, layers_over, liquid_screen, long_press_action, middle, node,
+    nodes, slide, tap, tap_node,
 };
 
 const TILE: Size = Size {
@@ -739,4 +739,109 @@ fn a_menu_that_fits_on_neither_side_of_the_focused_content_keeps_inside_the_wind
         copy.y,
         delete.y + delete.height
     );
+}
+
+// How wide the tile shows, in points. A finger that lifts early taps it.
+fn tile_width(robot: &mut Robot) -> f32 {
+    let tile = ["Taps 0", "Taps 1"]
+        .into_iter()
+        .find_map(|label| layers_over(robot, label));
+    let to_window = tile.expect("the tile").to_window;
+    let x = |at| to_window.map_point(Point::new(at, 0.0)).x;
+    x(TILE.width) - x(0.0)
+}
+
+fn frames(robot: &mut Robot, millis: u64) {
+    for _ in 0..(millis * 1_000_000).div_ceil(FRAME_NANOS) {
+        robot.advance_time(FRAME_NANOS);
+    }
+}
+
+// Native's tile, by milliseconds since the touch went down.
+const NATIVE_GROWTH: [(u64, f32); 5] = [
+    (170, 160.0),
+    (302, 163.7),
+    (418, 167.7),
+    (585, 171.3),
+    (701, 173.3),
+];
+
+#[test]
+fn a_held_tile_grows_before_its_menu_opens_and_goes_on_from_there() {
+    let (mut robot, _) = tile(Layout::default());
+    robot.mouse_move(200.0, 400.0);
+    robot.mouse_down();
+    let start = robot.frame_time_nanos();
+    for (at, width) in NATIVE_GROWTH {
+        while robot.frame_time_nanos() - start < at * 1_000_000 {
+            robot.advance_time(FRAME_NANOS);
+        }
+        let grown = tile_width(&mut robot);
+        // Ours shows the first frame after that time.
+        assert!((grown - width).abs() < 1.4, "{grown} at {at} ms");
+    }
+    let mut width = tile_width(&mut robot);
+    for _ in 0..18 {
+        robot.advance_time(FRAME_NANOS);
+        let grown = tile_width(&mut robot);
+        assert!(grown >= width - 0.01, "{grown} after {width}");
+        width = grown;
+    }
+    assert!((width - 184.0).abs() < 0.8, "{width} once the menu is open");
+}
+
+#[test]
+fn a_tile_goes_back_when_the_finger_leaves_before_the_menu_opens() {
+    for slides in [false, true] {
+        let (mut robot, _) = tile(Layout::default());
+        robot.mouse_move(200.0, 400.0);
+        robot.mouse_down();
+        frames(&mut robot, 500);
+        assert!(tile_width(&mut robot) > 168.0);
+        if slides {
+            slide(
+                &mut robot,
+                Point::new(200.0, 400.0),
+                Point::new(200.0, 440.0),
+            );
+        } else {
+            robot.mouse_up();
+        }
+        frames(&mut robot, 600);
+        assert_eq!(tile_width(&mut robot), TILE.width);
+        assert_eq!(shown(&mut robot, "Copy"), 0);
+    }
+}
+
+#[test]
+fn a_short_press_does_not_grow_the_tile() {
+    let (mut robot, _) = tile(Layout::default());
+    robot.mouse_move(200.0, 400.0);
+    robot.mouse_down();
+    frames(&mut robot, 150);
+    robot.mouse_up();
+    for _ in 0..20 {
+        robot.advance_time(FRAME_NANOS);
+        let to_window = layers_over(&mut robot, "Taps 1").map(|over| over.scale);
+        assert!(to_window.is_none_or(|scale| (scale - 1.0).abs() < 1e-4));
+    }
+}
+
+#[test]
+fn a_closing_menu_takes_the_dim_and_the_lift_back_as_native_does() {
+    let (mut robot, _) = tile(Layout::default());
+    long_press(&mut robot, 200.0, 400.0);
+    robot.mouse_move(20.0, 780.0);
+    robot.mouse_down();
+    robot.mouse_up();
+    // Native's screen, as a share of its dim, by milliseconds since the menu
+    // began to close.
+    let start = robot.frame_time_nanos();
+    for (at, left) in [(84, 0.5), (150, 0.19), (217, 0.07)] {
+        while robot.frame_time_nanos() - start < at * 1_000_000 {
+            robot.advance_time(FRAME_NANOS);
+        }
+        let share = (tile_width(&mut robot) - TILE.width) / 24.0;
+        assert!((share - left).abs() < 0.08, "{share} after {at} ms");
+    }
 }
