@@ -1,10 +1,14 @@
 //! Drawing images: placed where their snap and transform put them, sampled
 //! nearest or linear, with their source rect, colour filter and alpha.
 
-use cranpose_render_common::graph_scene::RenderDiagnostics;
-use cranpose_ui_graphics::{BlendMode, Point, Rect, whole};
+use std::array::from_fn;
 
-use super::{ClipBounds, Target, UNIT, clip_rect_to_bounds, snap_delta_for_anchor};
+use cranpose_render_common::graph_scene::RenderDiagnostics;
+use cranpose_ui_graphics::{
+    BlendMode, ColorFilter, ImageBitmap, ImagePixelFormat, ImageSampling, Point, Rect, whole,
+};
+
+use super::{ClipBounds, Target, UNIT, clip_rect_to_bounds, opaque_bytes, snap_delta_for_anchor};
 use crate::{
     pixel::Pixel,
     scene::{ImageDraw, ImagePlace},
@@ -46,41 +50,186 @@ pub(super) fn draw_image<P: Pixel>(
     if try_draw_aligned_rgba8(target, rect, clip_bounds, draw, sampler.source, diagnostics) {
         return;
     }
+    let ImagePlace::Turned(transform) = &draw.place else {
+        let part =
+            |pixel: i32, start: f32, len: f32| ((pixel as f32 + 0.5 - start) / len).clamp(0.0, 1.0);
+        draw_straight(
+            target,
+            clip_bounds,
+            &sampler.ink,
+            |px| sampler.column(part(px, rect.x, rect.width)),
+            |py| sampler.row(part(py, rect.y, rect.height)),
+            diagnostics,
+        );
+        return;
+    };
     // A turned image is read back through its transform: each pixel's
     // centre lands somewhere in its rect, or outside it.
-    let to_image = match &draw.place {
-        ImagePlace::Turned(transform) => match transform.inverse() {
-            Some(inverse) => Some(inverse),
-            None => return,
-        },
-        _ => None,
+    let Some(inverse) = transform.inverse() else {
+        return;
     };
     let image = draw.rect;
-    let local = |x: f32, y: f32| match to_image {
-        Some(inverse) => {
-            let point = inverse.map_point_in_front(Point::new(x, y))?;
-            image.contains(point.x, point.y).then(|| {
-                (
-                    (point.x - image.x) / image.width,
-                    (point.y - image.y) / image.height,
-                )
-            })
-        }
-        None => Some((
-            ((x - rect.x) / rect.width).clamp(0.0, 1.0),
-            ((y - rect.y) / rect.height).clamp(0.0, 1.0),
-        )),
-    };
     for py in clip_bounds.min_y..clip_bounds.max_y {
         let sample_y = py as f32 + 0.5;
         let row = target.row(py, clip_bounds.min_x, clip_bounds.max_x);
         for (px, dst) in (clip_bounds.min_x..).zip(row) {
-            let Some((u, v)) = local(px as f32 + 0.5, sample_y) else {
+            let Some(point) = inverse.map_point_in_front(Point::new(px as f32 + 0.5, sample_y))
+            else {
                 continue;
             };
-            let sample = sampler.sample(u, v);
+            if !image.contains(point.x, point.y) {
+                continue;
+            }
+            let sample = sampler.sample(
+                (point.x - image.x) / image.width,
+                (point.y - image.y) / image.height,
+            );
             if sample[3] > 0.0 {
                 dst.blend_paint(&P::paint(sample, draw.blend_mode), 1.0, diagnostics);
+            }
+        }
+    }
+}
+
+// The two texels a device pixel reads along one axis, and the share of the
+// second one. A nearest sample reads one texel twice.
+#[derive(Clone, Copy, Default)]
+struct Reach {
+    first: u32,
+    second: u32,
+    share: f32,
+}
+
+impl Reach {
+    fn sampled(at: f32, len: u32, sampling: ImageSampling) -> Self {
+        match sampling {
+            ImageSampling::Nearest => {
+                let texel = (whole::floor(at) as i32).clamp(0, len as i32 - 1) as u32;
+                Self {
+                    first: texel,
+                    second: texel,
+                    share: 0.0,
+                }
+            }
+            ImageSampling::Linear => Self::linear(at - 0.5, len),
+        }
+    }
+
+    fn linear(at: f32, len: u32) -> Self {
+        let at = at.clamp(0.0, len.saturating_sub(1) as f32);
+        let floor = whole::floor(at);
+        let first = (floor as i32).clamp(0, len as i32 - 1) as u32;
+        Self {
+            first,
+            second: (first + 1).min(len - 1),
+            share: at - floor,
+        }
+    }
+}
+
+fn mix(first: f32, second: f32, share: f32) -> f32 {
+    first + (second - first) * share
+}
+
+// The pixels of an image and what a draw does with each colour it reads there.
+struct ImageInk<'a> {
+    image: &'a ImageBitmap,
+    color_filter: Option<&'a ColorFilter>,
+    alpha: f32,
+    blend_mode: BlendMode,
+}
+
+impl ImageInk<'_> {
+    // Every pixel it covers takes the bytes of the image alone.
+    fn is_opaque(&self) -> bool {
+        self.image.is_opaque()
+            && self.alpha >= 1.0
+            && self.color_filter.is_none()
+            && self.blend_mode == BlendMode::SrcOver
+    }
+
+    fn finish(&self, mut sample: [f32; 4]) -> [f32; 4] {
+        if let Some(filter) = self.color_filter {
+            sample = filter.apply_rgba(sample);
+        }
+        sample[3] *= self.alpha.clamp(0.0, 1.0);
+        sample
+    }
+
+    fn read_row(&self, row: u32, columns: &[Reach], out: &mut TileRow) {
+        let width = self.image.width() as usize;
+        let start = row as usize * width;
+        if self.image.format() == ImagePixelFormat::Rgba8 {
+            let texels = &self.image.pixels().as_chunks::<4>().0[start..start + width];
+            mix_columns(|column| texels[column], columns, out);
+        } else {
+            mix_columns(
+                |column| self.image.rgba8_pixel(start + column),
+                columns,
+                out,
+            );
+        }
+    }
+}
+
+fn mix_columns(texel: impl Fn(usize) -> [u8; 4], columns: &[Reach], out: &mut TileRow) {
+    for (column, out) in columns.iter().zip(out) {
+        let first = texel(column.first as usize).map(|channel| UNIT[usize::from(channel)]);
+        let second = texel(column.second as usize).map(|channel| UNIT[usize::from(channel)]);
+        *out = from_fn(|channel| mix(first[channel], second[channel], column.share));
+    }
+}
+
+const TILE: usize = 64;
+type TileRow = [[f32; 4]; TILE];
+
+// A column reads the same texels in every row, and neighbouring rows of an
+// enlarged image read the same texel rows, so both are worked out once a tile.
+fn draw_straight<P: Pixel>(
+    target: &mut Target<'_, P>,
+    clip_bounds: ClipBounds,
+    ink: &ImageInk<'_>,
+    along_x: impl Fn(i32) -> Reach,
+    along_y: impl Fn(i32) -> Reach,
+    diagnostics: &RenderDiagnostics,
+) {
+    let opaque = ink.is_opaque();
+    let mut columns = [Reach::default(); TILE];
+    let mut rows: [(Option<u32>, TileRow); 2] = [(None, [[0.0; 4]; TILE]); 2];
+    for min_x in (clip_bounds.min_x..clip_bounds.max_x).step_by(TILE) {
+        let max_x = clip_bounds.max_x.min(min_x + TILE as i32);
+        let columns = &mut columns[..(max_x - min_x) as usize];
+        for (px, column) in (min_x..).zip(columns.iter_mut()) {
+            *column = along_x(px);
+        }
+        rows[0].0 = None;
+        rows[1].0 = None;
+        for py in clip_bounds.min_y..clip_bounds.max_y {
+            let reach = along_y(py);
+            if rows[0].0 != Some(reach.first) {
+                rows.swap(0, 1);
+            }
+            for (row, texel_row) in rows.iter_mut().zip([reach.first, reach.second]) {
+                if row.0 != Some(texel_row) {
+                    row.0 = Some(texel_row);
+                    ink.read_row(texel_row, columns, &mut row.1);
+                }
+            }
+            let samples = rows[0].1.iter().zip(&rows[1].1).map(|(top, bottom)| {
+                from_fn(|channel| mix(top[channel], bottom[channel], reach.share))
+            });
+            let pixels = target.row(py, min_x, max_x);
+            if opaque {
+                for (dst, sample) in pixels.iter_mut().zip(samples) {
+                    *dst = P::opaque(opaque_bytes(sample));
+                }
+                continue;
+            }
+            for (dst, sample) in pixels.iter_mut().zip(samples) {
+                let sample = ink.finish(sample);
+                if sample[3] > 0.0 {
+                    dst.blend_paint(&P::paint(sample, ink.blend_mode), 1.0, diagnostics);
+                }
             }
         }
     }
@@ -130,7 +279,7 @@ fn is_aligned_rgba_eligible(draw: &ImageDraw) -> bool {
         && draw.color_filter.is_none()
         && draw.alpha >= 1.0
         && draw.blend_mode == BlendMode::SrcOver
-        && draw.image.format() == cranpose_ui_graphics::ImagePixelFormat::Rgba8
+        && draw.image.format() == ImagePixelFormat::Rgba8
 }
 
 fn source_within_image(src: [i32; 4], width: u32, height: u32) -> bool {
@@ -247,88 +396,65 @@ fn try_draw_aligned_rgba8<P: Pixel>(
 /// Reads an image's pixels at a place within its rect, with its sampling,
 /// source rect, colour filter and alpha applied.
 struct ImageSampler<'a> {
-    draw: &'a ImageDraw,
+    ink: ImageInk<'a>,
     source: Rect,
+    sampling: ImageSampling,
 }
 
 impl<'a> ImageSampler<'a> {
     /// `None` for an image with no pixels of its own to read.
     fn of(draw: &'a ImageDraw) -> Option<Self> {
         let (width, height) = (draw.image.width(), draw.image.height());
-        if width == 0
-            || height == 0
-            || draw.image.format() == cranpose_ui_graphics::ImagePixelFormat::External
-        {
+        if width == 0 || height == 0 || draw.image.format() == ImagePixelFormat::External {
             return None;
         }
-        let source = draw.src_rect.unwrap_or(Rect {
-            x: 0.0,
-            y: 0.0,
-            width: width as f32,
-            height: height as f32,
-        });
-        Some(Self { draw, source })
+        Some(Self {
+            ink: ImageInk {
+                image: &draw.image,
+                color_filter: draw.color_filter.as_ref(),
+                alpha: draw.alpha,
+                blend_mode: draw.blend_mode,
+            },
+            source: draw.src_rect.unwrap_or(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: width as f32,
+                height: height as f32,
+            }),
+            sampling: draw.sampling,
+        })
+    }
+
+    // The texels at `u`, a fraction of the rect's width.
+    fn column(&self, u: f32) -> Reach {
+        let at = self.source.x + u * self.source.width;
+        Reach::sampled(at, self.ink.image.width(), self.sampling)
+    }
+
+    // The texels at `v`, a fraction of the rect's height.
+    fn row(&self, v: f32) -> Reach {
+        let at = self.source.y + v * self.source.height;
+        Reach::sampled(at, self.ink.image.height(), self.sampling)
     }
 
     /// The colour at `u`, `v`, the fractions of the rect's width and height.
     fn sample(&self, u: f32, v: f32) -> [f32; 4] {
-        let Self { draw, source } = self;
-        let image = &draw.image;
-        let x = source.x + u * source.width;
-        let y = source.y + v * source.height;
-        let mut sample = match draw.sampling {
-            cranpose_ui_graphics::ImageSampling::Nearest => {
-                let src_x = (whole::floor(x) as i32).clamp(0, image.width() as i32 - 1);
-                let src_y = (whole::floor(y) as i32).clamp(0, image.height() as i32 - 1);
-                sample_image_nearest(image, src_x as u32, src_y as u32)
-            }
-            cranpose_ui_graphics::ImageSampling::Linear => {
-                sample_image_linear(image, x - 0.5, y - 0.5)
-            }
+        let (column, row) = (self.column(u), self.row(v));
+        let image = self.ink.image;
+        let texel = |x: u32, y: u32| {
+            image
+                .rgba8_pixel(y as usize * image.width() as usize + x as usize)
+                .map(|channel| UNIT[usize::from(channel)])
         };
-        if let Some(filter) = &draw.color_filter {
-            sample = filter.apply_rgba(sample);
-        }
-        sample[3] *= draw.alpha.clamp(0.0, 1.0);
-        sample
+        let across = |y: u32| -> [f32; 4] {
+            let (first, second) = (texel(column.first, y), texel(column.second, y));
+            from_fn(|channel| mix(first[channel], second[channel], column.share))
+        };
+        let (top, bottom) = (across(row.first), across(row.second));
+        self.ink.finish(from_fn(|channel| {
+            mix(top[channel], bottom[channel], row.share)
+        }))
     }
-}
-
-fn sample_image_nearest(
-    image: &cranpose_ui_graphics::ImageBitmap,
-    src_x: u32,
-    src_y: u32,
-) -> [f32; 4] {
-    image
-        .rgba8_pixel(src_y as usize * image.width() as usize + src_x as usize)
-        .map(|channel| UNIT[usize::from(channel)])
-}
-
-fn sample_image_linear(image: &cranpose_ui_graphics::ImageBitmap, x: f32, y: f32) -> [f32; 4] {
-    let img_width = image.width();
-    let img_height = image.height();
-    let x = x.clamp(0.0, img_width.saturating_sub(1) as f32);
-    let y = y.clamp(0.0, img_height.saturating_sub(1) as f32);
-    let x0 = whole::floor(x);
-    let y0 = whole::floor(y);
-    let tx = x - x0;
-    let ty = y - y0;
-    let x0 = (x0 as i32).clamp(0, img_width as i32 - 1) as u32;
-    let y0 = (y0 as i32).clamp(0, img_height as i32 - 1) as u32;
-    let x1 = (x0 + 1).min(img_width - 1);
-    let y1 = (y0 + 1).min(img_height - 1);
-    let top_left = sample_image_nearest(image, x0, y0);
-    let top_right = sample_image_nearest(image, x1, y0);
-    let bottom_left = sample_image_nearest(image, x0, y1);
-    let bottom_right = sample_image_nearest(image, x1, y1);
-
-    let mut out = [0.0; 4];
-    for channel in 0..4 {
-        let top = top_left[channel] + (top_right[channel] - top_left[channel]) * tx;
-        let bottom = bottom_left[channel] + (bottom_right[channel] - bottom_left[channel]) * tx;
-        out[channel] = top + (bottom - top) * ty;
-    }
-    out
 }
 
 /// Draws `image`, the size of `rect`, at a rect between whole pixels: each
@@ -337,18 +463,20 @@ pub(super) fn blit_image_between_pixels<P: Pixel>(
     target: &mut Target<'_, P>,
     rect: Rect,
     clip_bounds: ClipBounds,
-    image: &cranpose_ui_graphics::ImageBitmap,
+    image: &ImageBitmap,
     diagnostics: &RenderDiagnostics,
 ) {
-    for py in clip_bounds.min_y..clip_bounds.max_y {
-        let image_y = py as f32 - rect.y;
-        let row = target.row(py, clip_bounds.min_x, clip_bounds.max_x);
-        for (px, dst) in (clip_bounds.min_x..).zip(row) {
-            let src = sample_image_linear(image, px as f32 - rect.x, image_y);
-            if src[3] <= 0.0 {
-                continue;
-            }
-            dst.blend_paint(&P::paint(src, BlendMode::SrcOver), 1.0, diagnostics);
-        }
-    }
+    draw_straight(
+        target,
+        clip_bounds,
+        &ImageInk {
+            image,
+            color_filter: None,
+            alpha: 1.0,
+            blend_mode: BlendMode::SrcOver,
+        },
+        |px| Reach::linear(px as f32 - rect.x, image.width()),
+        |py| Reach::linear(py as f32 - rect.y, image.height()),
+        diagnostics,
+    );
 }
