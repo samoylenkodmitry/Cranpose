@@ -65,9 +65,15 @@ pub(super) fn rememberCaretMenu(field: TextFieldState) -> CaretMenu {
     CaretMenu { field, open, caret }
 }
 
-// Shows `menu` at `anchor` while it is open. A drag of the caret hides it.
+// Shows `menu` of the field of `controller` at `anchor` while it is open. A
+// drag of the caret hides it.
 #[composable(no_skip)]
-pub(super) fn ShowCaretMenu(menu: CaretMenu, anchor: MenuAnchor, visible: bool) {
+pub(super) fn ShowCaretMenu(
+    controller: TextFieldHandleController,
+    menu: CaretMenu,
+    anchor: MenuAnchor,
+    visible: bool,
+) {
     let CaretMenu { field, open, .. } = menu;
     if !open.value() {
         return;
@@ -78,14 +84,10 @@ pub(super) fn ShowCaretMenu(menu: CaretMenu, anchor: MenuAnchor, visible: bool) 
         clipboard_can_paste(),
         field.can_undo(),
         field.can_redo(),
-        move || {
-            clipboard_paste_into_focus();
-            open.set(false);
-        },
-        move || {
+        controller.menu_action(open, clipboard_paste_into_focus),
+        controller.menu_action(open, || {
             dispatch_select_all();
-            open.set(false);
-        },
+        }),
         move || {
             field.undo();
             crate::request_render_invalidation();

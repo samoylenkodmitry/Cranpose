@@ -151,6 +151,24 @@ impl TextFieldHandleController {
         focused.as_ref().is_some_and(|focused| *focused.borrow())
     }
 
+    // What an entry of the field's menu does: `action`, which acts on the
+    // field that holds the focus, and closes the menu that `open` shows. The
+    // menu shows until the frame after its field lost the focus: a press on it
+    // before that frame would reach another field.
+    pub(crate) fn menu_action(
+        &self,
+        open: MutableState<bool>,
+        action: fn(),
+    ) -> impl Fn() + 'static {
+        let controller = self.clone();
+        move || {
+            if controller.field_holds_focus() {
+                action();
+                open.set(false);
+            }
+        }
+    }
+
     // Maps the field's coordinates to the window as the scene last placed
     // the field: in a scene update, where that update placed it.
     pub(crate) fn local_to_window_now(&self) -> Option<ProjectiveTransform> {
