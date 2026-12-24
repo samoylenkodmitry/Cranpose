@@ -261,6 +261,10 @@ impl<F: FnMut() + 'static> IosApp<F> {
         let Some(adapter) = self.gpu.as_ref().map(|gpu| &gpu.adapter) else {
             return;
         };
+        // The next device gets the memory that the last one held.
+        if let Some(shell) = self.shell.as_mut() {
+            shell.renderer().release_gpu();
+        }
         let (device, queue) =
             match pollster::block_on(adapter.request_device(&ios_device_descriptor(adapter))) {
                 Ok(pair) => pair,
