@@ -79,6 +79,17 @@ impl Grid {
         })
     }
 
+    fn horizontal(spec: LazyHorizontalStaggeredGridSpec, lengths: &'static [f32]) -> Self {
+        Self::composed(LayoutDirection::Ltr, move |grid, composed| {
+            LazyHorizontalStaggeredGrid(
+                Modifier::empty().size_points(WIDTH, HEIGHT),
+                grid,
+                spec.clone(),
+                |scope| add_items(scope, lengths, &[], Axis::Horizontal, composed),
+            );
+        })
+    }
+
     fn composed(
         direction: LayoutDirection,
         grid: impl Fn(LazyStaggeredGridState, &Rc<RefCell<BTreeSet<usize>>>) + 'static,
@@ -235,17 +246,10 @@ fn a_right_to_left_grid_starts_its_lanes_at_the_right() {
 
 #[test]
 fn a_horizontal_grid_fills_rows_of_their_own_widths() {
-    let composed = Rc::new(RefCell::new(BTreeSet::new()));
-    let noted = Rc::clone(&composed);
-    let mut grid = Grid::composed(LayoutDirection::Ltr, move |grid, _| {
-        let noted = Rc::clone(&noted);
-        LazyHorizontalStaggeredGrid(
-            Modifier::empty().size_points(WIDTH, HEIGHT),
-            grid,
-            LazyHorizontalStaggeredGridSpec::new(GridCells::Fixed(2)),
-            move |scope| add_items(scope, &[120.0, 60.0, 60.0], &[], Axis::Horizontal, &noted),
-        );
-    });
+    let mut grid = Grid::horizontal(
+        LazyHorizontalStaggeredGridSpec::new(GridCells::Fixed(2)),
+        &[120.0, 60.0, 60.0],
+    );
     let at = |grid: &mut Grid, index: usize| {
         grid.bounds(&format!("item {index}"))
             .map(|bounds| (bounds.x, bounds.y, bounds.height))
@@ -396,4 +400,33 @@ fn an_item_in_the_start_padding_is_not_the_first_visible() {
         (2, 10.0),
         "item 2 is the first to end past the padding, 10 above its edge"
     );
+}
+
+/// What the grid tells a screen reader: its rows and columns, and how many
+/// items it takes an index of.
+fn told(grid: &mut Grid) -> (Option<usize>, Option<usize>, Option<usize>) {
+    let tree = grid.shell.semantics_tree().expect("semantics");
+    let node = find_semantics_node(tree.root(), &|node| node.details().collection.is_some())
+        .expect("a grid is a collection");
+    let details = node.details();
+    let collection = details.collection.expect("found by it");
+    let jump = details.scroll_to_index.as_ref().expect("takes an index");
+    (collection.rows, collection.columns, jump.count())
+}
+
+#[test]
+fn a_grid_tells_a_screen_reader_its_lanes_and_that_it_cannot_count_its_lines() {
+    let mut vertical = Grid::vertical(
+        LazyVerticalStaggeredGridSpec::new(GridCells::Fixed(3)),
+        &VARIED,
+        &[],
+        LayoutDirection::Ltr,
+    );
+    assert_eq!(told(&mut vertical), (None, Some(3), Some(300)));
+
+    let mut horizontal = Grid::horizontal(
+        LazyHorizontalStaggeredGridSpec::new(GridCells::Fixed(2)),
+        &VARIED,
+    );
+    assert_eq!(told(&mut horizontal), (Some(2), None, Some(300)));
 }

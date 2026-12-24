@@ -159,17 +159,16 @@ fn reaches_out(extents: &GlyphExtents<f32>, advance: f32, (ascent, descent): (f3
 // line of `faces`, above and below the line's baseline, as `line_extent`
 // gives their ascent and descent.
 pub(crate) fn line_band(pieces: &[Piece], faces: &[Typeface]) -> FontExtent {
-    pieces
-        .iter()
-        .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
-            let (top, bottom) = faces[piece.face].glyph_inks().band;
-            let shift = piece.baseline_shift;
-            FontExtent::new(
-                line.ascent.max(top * piece.scale + shift.max(0.0)),
-                line.descent.max(-bottom * piece.scale - shift.min(0.0)),
-                0.0,
-            )
-        })
+    pieces.iter().fold(FontExtent::NONE, |line, piece| {
+        let (top, bottom) = faces[piece.face].glyph_inks().band;
+        let shift = piece.baseline_shift;
+        FontExtent::new(
+            line.ascent.max(top * piece.advances.scale + shift.max(0.0)),
+            line.descent
+                .max(-bottom * piece.advances.scale - shift.min(0.0)),
+            0.0,
+        )
+    })
 }
 
 // The box around the ink that the glyphs of `layout` put past the visible

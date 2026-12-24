@@ -59,8 +59,6 @@ pub(super) struct RenderPhaseDirtyDiagnostics<'a> {
     pub(super) draw_repass_pending: bool,
     pub(super) draw_dirty_nodes: usize,
     pub(super) layer_property_nodes: usize,
-    pub(super) layout_dirty_nodes: usize,
-    pub(super) moved_nodes: usize,
     pub(super) structural_dirty_nodes: usize,
     pub(super) scene_updates: usize,
     pub(super) dirty_node_ids: Option<String>,
@@ -81,8 +79,6 @@ pub(super) fn log_render_phase_dirty_diagnostics(diagnostics: RenderPhaseDirtyDi
         draw_repass_pending,
         draw_dirty_nodes,
         layer_property_nodes,
-        layout_dirty_nodes,
-        moved_nodes,
         structural_dirty_nodes,
         scene_updates,
         dirty_node_ids,
@@ -92,11 +88,11 @@ pub(super) fn log_render_phase_dirty_diagnostics(diagnostics: RenderPhaseDirtyDi
     } = diagnostics;
     if let Some(dirty_node_ids) = dirty_node_ids {
         log::warn!(
-            "[render-phase-dirty] path={path} render_dirty={render_dirty} pointer_dirty={pointer_dirty} scene_dirty={scene_dirty} draw_repass_pending={draw_repass_pending} draw_dirty_nodes={draw_dirty_nodes} layer_property_nodes={layer_property_nodes} layout_dirty_nodes={layout_dirty_nodes} moved_nodes={moved_nodes} structural_dirty_nodes={structural_dirty_nodes} scene_updates={scene_updates} render_only_dirty={render_only_dirty} recomposed_this_frame={recomposed_this_frame} ids={dirty_node_ids}",
+            "[render-phase-dirty] path={path} render_dirty={render_dirty} pointer_dirty={pointer_dirty} scene_dirty={scene_dirty} draw_repass_pending={draw_repass_pending} draw_dirty_nodes={draw_dirty_nodes} layer_property_nodes={layer_property_nodes} structural_dirty_nodes={structural_dirty_nodes} scene_updates={scene_updates} render_only_dirty={render_only_dirty} recomposed_this_frame={recomposed_this_frame} ids={dirty_node_ids}",
         );
     } else {
         log::warn!(
-            "[render-phase-dirty] path={path} render_dirty={render_dirty} pointer_dirty={pointer_dirty} scene_dirty={scene_dirty} draw_repass_pending={draw_repass_pending} draw_dirty_nodes={draw_dirty_nodes} layer_property_nodes={layer_property_nodes} layout_dirty_nodes={layout_dirty_nodes} moved_nodes={moved_nodes} structural_dirty_nodes={structural_dirty_nodes} scene_updates={scene_updates} render_only_dirty={render_only_dirty} recomposed_this_frame={recomposed_this_frame}",
+            "[render-phase-dirty] path={path} render_dirty={render_dirty} pointer_dirty={pointer_dirty} scene_dirty={scene_dirty} draw_repass_pending={draw_repass_pending} draw_dirty_nodes={draw_dirty_nodes} layer_property_nodes={layer_property_nodes} structural_dirty_nodes={structural_dirty_nodes} scene_updates={scene_updates} render_only_dirty={render_only_dirty} recomposed_this_frame={recomposed_this_frame}",
         );
     }
 }

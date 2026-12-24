@@ -12,6 +12,26 @@ pub(crate) struct AnalyzedShader {
     pub(crate) sizes_input: bool,
 }
 
+impl AnalyzedShader {
+    // Names the file that the writer `format` makes of this module. Two modules
+    // of one source with the same constants differ by their entry points, and
+    // two versions of naga or of the passes write one module in two ways.
+    pub(crate) fn file_key(&self, format: &str) -> u64 {
+        let mut key = format!(
+            "{format}:{:x}:{:x}:{:016x}:{:016x}",
+            naga::SOURCE_KEY,
+            cranpose_shader_passes::SOURCE_KEY,
+            self.source_hash,
+            self.overrides_hash
+        );
+        for entry in &self.module.entry_points {
+            key.push(':');
+            key.push_str(&entry.name);
+        }
+        fnv1a_bytes(key.as_bytes())
+    }
+}
+
 pub(crate) fn canonicalize_overrides(constants: &[(&str, f64)]) -> (Vec<(String, f64)>, u64) {
     if constants.is_empty() {
         return (Vec::new(), 0);

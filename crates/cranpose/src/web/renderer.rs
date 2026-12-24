@@ -3,6 +3,7 @@ use cranpose_render_common::{
     Renderer, RendererCapabilities, SceneUpdates, graph_scene::Scene, scene_store,
 };
 use cranpose_ui_graphics::Size;
+use web_time::Instant;
 
 #[cfg(feature = "renderer-wgpu")]
 pub(crate) type WebRendererError = cranpose_render_wgpu::WgpuRendererError;
@@ -168,8 +169,8 @@ impl Renderer for WebRenderer {
         delegate_renderer!(self, r => r.end_unchanged_frame());
     }
 
-    fn build_while_idle(&mut self) -> bool {
-        delegate_renderer!(self, r => r.build_while_idle())
+    fn build_while_idle(&mut self, deadline: Instant) -> bool {
+        delegate_renderer!(self, r => r.build_while_idle(deadline))
     }
 
     fn needs_frame_warmup(&self) -> bool {

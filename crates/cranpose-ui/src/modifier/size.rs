@@ -111,7 +111,8 @@ impl Modifier {
     ///
     /// The incoming measurement constraints will not override this value. If the content
     /// chooses a size that does not satisfy the incoming constraints, the parent layout
-    /// will be reported a size coerced in the constraints.
+    /// will be reported a size coerced in the constraints, and the content stands centered
+    /// on that size. Put [`Modifier::wrap_content_size`] before it to align it otherwise.
     ///
     /// Matches Kotlin: `Modifier.requiredSize(size: Dp)`
     pub fn required_size(self, size: Size) -> Self {
@@ -126,6 +127,7 @@ impl Modifier {
 
     /// Declare the width of the content to be exactly `width`, ignoring
     /// incoming constraints; the height follows them.
+    /// Content that breaks them is centered, as with [`Modifier::required_size`].
     ///
     /// Matches Kotlin: `Modifier.requiredWidth(width: Dp)`
     pub fn required_width(self, width: f32) -> Self {
@@ -140,6 +142,7 @@ impl Modifier {
 
     /// Declare the height of the content to be exactly `height`, ignoring
     /// incoming constraints; the width follows them.
+    /// Content that breaks them is centered, as with [`Modifier::required_size`].
     ///
     /// Matches Kotlin: `Modifier.requiredHeight(height: Dp)`
     pub fn required_height(self, height: f32) -> Self {

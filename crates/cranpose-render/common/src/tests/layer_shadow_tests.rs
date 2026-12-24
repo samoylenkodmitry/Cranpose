@@ -256,8 +256,10 @@ fn the_falloff_reads_skias_table() {
 }
 
 #[test]
-fn a_light_seen_from_a_moved_and_scaled_space_keeps_its_place() {
-    let local = LIGHT.in_space(40.0, 20.0, 2.0);
+fn a_light_seen_from_a_moved_and_scaled_layer_keeps_its_place() {
+    let layer =
+        ProjectiveTransform::from_rows([[2.0, 0.0, 40.0], [0.0, 2.0, 20.0], [0.0, 0.0, 1.0]]);
+    let local = LIGHT.seen_from(layer, 2.0);
     assert_close(local.x, 30.0, "x");
     assert_close(local.y, -10.0, "y");
     assert_close(local.z, 250.0, "z");
@@ -282,6 +284,7 @@ fn round_shadow(
         umbra_inset: umbra,
         distance_correction: umbra / 4.0,
         hole,
+        turn: ShadowTurn::NONE,
     }
 }
 

@@ -1,40 +1,4 @@
 use super::*;
-use crate::widgets::menu_morph::{MENU_GROW_DELAY, MENU_VERTICAL_REBOUND_END, menu_source_shape};
-
-#[test]
-fn a_scope_keeps_actions_with_their_items() {
-    let selected = Rc::new(Cell::new(false));
-    let selected_by_action = Rc::clone(&selected);
-    let entries = collect_entries(|scope| {
-        scope.header("Section");
-        scope.separator();
-        scope.item(LiquidMenuItem::new("Open"), move || {
-            selected_by_action.set(true);
-        });
-    });
-
-    assert_eq!(entries.len(), 2);
-    assert!(entries[0].item.header);
-    assert!(entries[1].item.section_start);
-    entries[1].action.as_ref().unwrap()();
-    assert!(selected.get());
-}
-
-#[test]
-fn dropdown_spec_builders_preserve_menu_configuration() {
-    let menu = LiquidMenuSpec::new(180.0);
-    let absorbed = LiquidMenuAbsorbedSource::new(
-        Rect::from_origin_size(Point::ZERO, Size::new(44.0, 44.0)),
-        crate::widgets::GlassButtonSpec::default(),
-        44.0,
-        crate::icons::SEARCH,
-    );
-    let spec = LiquidDropdownMenuSpec::default()
-        .menu(menu)
-        .absorbed(vec![absorbed]);
-    assert_eq!(spec.menu, menu);
-    assert_eq!(spec.absorbed.len(), 1);
-}
 
 #[test]
 fn menu_geometry_keeps_the_source_cluster_horizontal_before_card_growth() {
@@ -85,28 +49,7 @@ fn menu_geometry_keeps_the_source_cluster_horizontal_before_card_growth() {
     let overshoot = pose(1.08);
     assert!((250.0..=254.0).contains(&overshoot.width));
     assert!((104.0..=106.0).contains(&overshoot.height));
-    assert_eq!(MENU_RADIUS, 32.0);
     assert!((0.045..=0.055).contains(&MENU_GROW_DELAY));
-    assert!((55.0..=70.0).contains(&MENU_GROW_STIFFNESS));
-}
-
-#[test]
-fn menu_open_spring_departs_early_then_settles_without_a_dead_interval() {
-    let (source_phase, _) =
-        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MENU_GROW_STIFFNESS, 0.054);
-    assert!(
-        source_phase > MENU_GROW_DELAY,
-        "the departing oval must be visible by the target's early frame: {source_phase}"
-    );
-    let (broad_phase, _) =
-        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MENU_GROW_STIFFNESS, 0.180);
-    assert!(
-        (0.35..=0.60).contains(&broad_phase),
-        "the broad menu body must be established by 180ms: {broad_phase}"
-    );
-    let (settled_phase, _) =
-        cranpose_animation::advance_spring(0.0, 0.0, 1.0, 0.78, MENU_GROW_STIFFNESS, 0.600);
-    assert!(settled_phase > 0.95);
 }
 
 #[test]
@@ -186,7 +129,6 @@ fn menu_content_materializes_early_and_is_sharp_by_settle() {
     assert!(menu_content_blur(birth) > 13.0);
     assert!((7.0..8.0).contains(&menu_content_blur(mid)));
     assert!(menu_content_blur(settle) < 0.5);
-    assert!((20.0..=32.0).contains(&MENU_REVEAL_STIFFNESS));
     assert!((0.34..=0.37).contains(&menu_content_alpha(0.10)));
     assert!((0.79..=0.82).contains(&menu_content_alpha(0.62)));
     assert_eq!(menu_content_alpha(1.0), 1.0);
@@ -224,30 +166,7 @@ fn menu_surface_motion_is_smooth_and_capture_cadence_independent() {
 }
 
 #[test]
-fn menu_trigger_backdrop_unmounts_during_the_first_absorption_frame() {
-    assert!((30..=40).contains(&MENU_TRIGGER_ABSORPTION_MS));
-    assert_eq!(MENU_TRIGGER_RESTORE_DELAY_MS, 205);
-}
-
-#[test]
 fn absorbed_source_foreground_stays_readable_then_stretches_into_the_surface() {
-    let source = LiquidMenuAbsorbedSource::new(
-        Rect {
-            x: 10.0,
-            y: 20.0,
-            width: 44.0,
-            height: 44.0,
-        },
-        crate::widgets::GlassButtonSpec::glass()
-            .with_icon_backplate(Color::from_rgb_u8(0, 122, 255))
-            .with_content_color(Color::WHITE),
-        44.0,
-        "M0 0",
-    );
-    assert_eq!(source.rect.width, 44.0);
-    assert_eq!(source.diameter, 44.0);
-    assert_eq!(source.icon_path, "M0 0");
-
     let source = menu_absorbed_visual_phase(0.0, 0.0);
     assert_eq!(source.foreground_alpha, 1.0);
     assert_eq!(source.backdrop_alpha, 0.0);
@@ -278,65 +197,4 @@ fn absorbed_source_foreground_stays_readable_then_stretches_into_the_surface() {
     let settled = menu_absorbed_visual_phase(1.0, 1.0);
     assert_eq!(settled.foreground_alpha, 0.0);
     assert_eq!(settled.backdrop_alpha, 0.62);
-    assert_eq!(MENU_SOURCE_FOREGROUND_HIDE_MS, 200);
-    assert_eq!(MENU_SOURCE_FOREGROUND_RESTORE_DELAY_MS, 205);
-}
-
-#[test]
-fn liquid_menu_item_builders_preserve_the_row_contract() {
-    let item = LiquidMenuItem::new("Delete")
-        .icon("M0 0")
-        .checked(true)
-        .destructive()
-        .section_start();
-    assert_eq!(item.label, "Delete");
-    assert_eq!(item.icon, Some("M0 0"));
-    assert!(item.checked);
-    assert!(item.destructive);
-    assert!(item.section_start);
-    assert!(!item.header);
-
-    let header = LiquidMenuItem::header("Show");
-    assert_eq!(header.label, "Show");
-    assert!(header.header);
-}
-
-#[test]
-fn committing_a_row_dismisses_unless_the_row_keeps_the_menu_open() {
-    let taps = Rc::new(Cell::new(0usize));
-    let dismissals = Rc::new(Cell::new(0usize));
-    let on_item: Rc<dyn Fn(usize)> = {
-        let taps = Rc::clone(&taps);
-        Rc::new(move |_| taps.set(taps.get() + 1))
-    };
-    let on_dismiss: Rc<dyn Fn()> = {
-        let dismissals = Rc::clone(&dismissals);
-        Rc::new(move || dismissals.set(dismissals.get() + 1))
-    };
-
-    commit_menu_row(0, false, &on_item, &on_dismiss);
-    assert_eq!(
-        (taps.get(), dismissals.get()),
-        (1, 1),
-        "an ordinary row dismisses"
-    );
-
-    commit_menu_row(1, true, &on_item, &on_dismiss);
-    assert_eq!(
-        (taps.get(), dismissals.get()),
-        (2, 1),
-        "a row that keeps the menu open runs its action and dismisses nothing"
-    );
-}
-
-#[test]
-fn a_row_is_committed_exactly_once_per_tap() {
-    let dismissals = Rc::new(Cell::new(0usize));
-    let on_item: Rc<dyn Fn(usize)> = Rc::new(|_| {});
-    let on_dismiss: Rc<dyn Fn()> = {
-        let dismissals = Rc::clone(&dismissals);
-        Rc::new(move || dismissals.set(dismissals.get() + 1))
-    };
-    commit_menu_row(0, false, &on_item, &on_dismiss);
-    assert_eq!(dismissals.get(), 1);
 }

@@ -9,10 +9,10 @@ use cranpose_ui::{
     LayoutNode, MeasureLayoutOptions, SubcomposeLayoutNode, request_render_invalidation,
 };
 
-use super::{Composed, FrameStages, LaidOut};
+use super::{Composed, FrameStages, LaidOut, dirty_routing::route_geometry_scene_nodes};
 use crate::{
     AppShell,
-    surface::{RootSurface, SceneRecords, route_geometry_scene_nodes},
+    surface::{RootSurface, SceneRecords},
 };
 
 // Names as reshaped the node each scene draws an unplaced node within: drawn
@@ -232,16 +232,15 @@ where
         // layers below it, so the nodes the pass reshaped or moved go to the
         // scene too: a padding that grew moves its node's children although
         // no child moved in its parent.
-        let scoped = (has_scoped_repasses && !global)
-            .then_some(&self.pending_lane_nodes)
-            .into_iter()
-            .flatten()
-            .copied();
+        let asked: &[NodeId] = match has_scoped_repasses && !global {
+            true => &self.pending_lane_nodes,
+            false => &[],
+        };
         route_geometry_scene_nodes(
             &mut self.app,
             &mut self.surfaces,
-            scoped.chain(self.geometry_scene_nodes.reshaped.iter().copied()),
-            &self.geometry_scene_nodes.moved,
+            asked,
+            &self.geometry_scene_nodes,
             &mut self.routing_scratch,
         );
     }

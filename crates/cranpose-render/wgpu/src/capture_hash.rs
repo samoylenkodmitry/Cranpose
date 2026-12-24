@@ -337,6 +337,8 @@ fn hash_rrect_shadow<H: Hasher>(
         window,
         state,
     );
+    hash_f32_for_cache(shadow.turn.cos, state);
+    hash_f32_for_cache(shadow.turn.sin, state);
     let hole = shadow
         .hole
         .map_or([0.0, -1.0], |hole| [hole.inset, hole.radius]);

@@ -42,13 +42,13 @@ impl AnvFastClear {
         if rects.is_empty() {
             return PreClearToken(false);
         }
+        let slice = rects.as_slice();
         let mut raw = [[0u32; 4]; MAX_PRE_CLEAR_RECTS];
-        let len = rects.len().min(MAX_PRE_CLEAR_RECTS);
-        for (dst, rect) in raw[..len].iter_mut().zip(rects) {
+        for (dst, &rect) in raw.iter_mut().zip(slice) {
             let (x, y, w, h) = rect.scissor();
             *dst = [x, y, w, h];
         }
-        crate::anv_hal::arm_pass_clear_rects(device, &raw[..len]);
+        crate::anv_hal::arm_pass_clear_rects(device, &raw[..slice.len()]);
         PreClearToken(true)
     }
 

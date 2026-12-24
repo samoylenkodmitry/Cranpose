@@ -86,7 +86,7 @@ background compile pacing, non-blocking GL link polling, the WebGPU feature
 name table and the `ray-tracing` feature below and requires them.
 `cranpose-wgpu` also tracks lost configuration failures on `CoreSurface` and exposes `Device::current_allocated_bytes`, `PipelineCache::has_unsaved_data` and `TextureView::format`, which a frame checks before it draws straight into a caller's view.
 `cranpose-naga` carries `SOURCE_KEY`, which names its code in the caches of
-translated shaders, the SPIR-V opcode message, the `hit-objects` feature, the GLSL without temporaries read once, and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
+translated shaders, the SPIR-V opcode message, the `hit-objects` feature, the GLSL without temporaries read once, one SPIR-V variable for a built-in that several entry points of a stage take (the Adreno 650 links no stage of a module with two), and the non-generic `glsl::write_string` / `ResolveContext::resolve_dyn` / shared vector constant-evaluation helpers below; `cranpose-wgpu-naga-bridge` only requires it.
 
 | fork | upstream |
 | --- | --- |
@@ -229,6 +229,16 @@ browser checks the GLSL. Cranpose's build writes the templates
 the gauntlet's content came 1.95 and 2.09 s after navigation with naga,
 1.74 and 1.73 s with the templates, and its frames are the same to the
 pixel.
+
+### WGSL comment lines name the code that a constant rules out
+
+A WebGPU browser folds a pipeline's constants after it read and checked the
+whole module. Tint and the driver behind it then spend most of a glass
+program's compile on code that the constants rule out. `wgpu_hal::kept_wgsl`
+takes that code out of a WGSL text before the browser gets it. The text marks
+it with `//#if`, `//#endif` and `//#define` lines, which `cranpose-gl-templates`
+writes and the reader of the GLSL templates reads. To every other reader they
+are comments.
 
 ### GLSL has no temporary for a value it reads once
 
@@ -749,9 +759,11 @@ it on Chrome WebGPU.
 
 On WebGPU, `RenderPipeline::await_ready` marks an unfinished background
 pipeline as left out so renderers can draw placeholder stubs instead of
-blocking or blanking, and `Device::serializes_background_compiles` /
-`Device::when_background_compiles_idle` let serialized WebGPU browsers
-(WebKit) pace `createRenderPipelineAsync` one compile at a time. On WebGL2,
+blocking or blanking. `Device::read_program_links` counts the pipelines that
+compile in the background and the ones that settled since the last call.
+`Device::when_background_compile_settles` resolves at the next settled one. A
+page paces `createRenderPipelineAsync` with both, one compile at a time where
+`Device::serializes_background_compiles` (WebKit) and a few elsewhere. On WebGL2,
 `wgpu-hal` detects `KHR_parallel_shader_compile`, polls
 `COMPLETION_STATUS_KHR` without stalling `GL_LINK_STATUS`, and exposes
 non-blocking `Device::poll_program_links` through `wgpu-core` and `wgpu`.

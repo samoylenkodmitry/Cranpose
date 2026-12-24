@@ -10,7 +10,10 @@ use cranpose_testing::{
     PlacedSemanticsNode, RobotTestRule, TestRenderer, create_headless_robot_test,
     placed_semantics_from_shell,
 };
-use cranpose_ui::Modifier;
+use cranpose_ui::{Modifier, execute_draw_commands};
+use cranpose_ui_graphics::DrawPrimitive;
+
+use crate::reader::boxes;
 
 const FRUITS: [&str; 7] = [
     "Apple", "Banana", "Cherry", "Grape", "Lemon", "Mango", "Orange",
@@ -84,13 +87,49 @@ fn the_wheel_reads_its_option_and_reports_nothing_at_rest() {
     );
 }
 
+// The smallest and the largest size in which `robot` draws `label`.
+fn size_range(robot: &mut RobotTestRule<TestRenderer>, label: &str) -> (f32, f32) {
+    let sizes = boxes(robot, |node| {
+        let commands = node.node_data.modifier_slices().draw_commands();
+        execute_draw_commands(commands, node.rect.size())
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                DrawPrimitive::Text(text) if text.text.as_ref() == label => {
+                    Some(text.style.font_size)
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    assert!(!sizes.is_empty(), "no text {label}");
+    sizes
+        .into_iter()
+        .fold((f32::MAX, 0.0), |(low, high), size| {
+            (size.min(low), size.max(high))
+        })
+}
+
+#[test]
+fn the_lens_of_a_time_picker_alone_enlarges_its_rows() {
+    let mut wheel = screen(3);
+    assert_eq!(size_range(&mut wheel.robot, "Grape"), (21.0, 21.0));
+    let mut time = create_headless_robot_test(360, 300, || {
+        LiquidTheme(LiquidThemeSpec::default(), || {
+            let state = rememberLiquidTimePickerState(10, 42, Some(true));
+            LiquidTimePicker(state, Modifier::empty());
+        });
+    });
+    time.wait_for_idle();
+    assert_eq!(size_range(&mut time, "42"), (21.0, 23.5));
+}
+
 #[test]
 fn a_drag_selects_the_option_the_wheel_rests_on() {
     let mut screen = screen(3);
     let bounds = screen.wheel().target_bounds();
     let x = bounds.x + bounds.width / 2.0;
     let middle = bounds.y + bounds.height / 2.0;
-    // Up by two 32 point rows and a bit, slowly, with a rest before the
+    // Up by two rows and a bit, slowly, with a rest before the
     // release.
     let shell = screen.robot.shell_mut();
     shell.set_cursor_at_time(x, middle, Some(0));
@@ -104,6 +143,38 @@ fn a_drag_selects_the_option_the_wheel_rests_on() {
     assert_eq!(screen.selected.get(), 5);
     assert_eq!(screen.showing().as_deref(), Some("Mango"));
     assert_eq!(screen.reported.get(), 1, "one rest reports once");
+}
+
+// A finger goes up by 5.5 points in each frame for `steps` frames and lifts on
+// the way, at 344 points a second. A free fling of it goes on by 167 points.
+fn fling(screen: &mut Screen, steps: i64) {
+    let bounds = screen.wheel().target_bounds();
+    let x = bounds.x + bounds.width / 2.0;
+    let middle = bounds.y + bounds.height / 2.0;
+    let shell = screen.robot.shell_mut();
+    shell.set_cursor_at_time(x, middle, Some(0));
+    shell.pointer_pressed_at_time(Some(0));
+    for step in 1..=steps {
+        shell.set_cursor_at_time(x, middle - step as f32 * 5.5, Some(step * 16));
+        shell.update();
+    }
+    shell.pointer_released_at_time(Some(steps * 16));
+}
+
+#[test]
+fn a_fling_turns_the_wheel_by_every_row_that_it_passes() {
+    let mut screen = screen(0);
+    fling(&mut screen, 5);
+    for _ in 0..30 {
+        screen.robot.advance_time(16_666_667);
+    }
+    let halfway = screen.showing();
+    screen.robot.wait_for_motion();
+    // 27 points under the finger and 167 more are 6 rows.
+    assert_eq!(screen.showing().as_deref(), Some("Orange"));
+    assert_eq!(screen.reported.get(), 1, "one rest reports once");
+    // A fling loses its speed by a rate of 2 a second.
+    assert_eq!(halfway.as_deref(), Some("Lemon"));
 }
 
 #[test]

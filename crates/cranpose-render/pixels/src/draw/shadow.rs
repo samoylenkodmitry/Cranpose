@@ -73,6 +73,7 @@ pub(super) fn draw_shadow<P: Pixel>(
         BrushSampler::new(&draw.brush, draw.brush_area.translate(snap.x, snap.y)),
         draw.snap_anchor.map_or_default(snapped_anchor_origin),
         draw.blend_mode,
+        diagnostics,
     );
     // Rows alike in what their y gives the coverage take the same coverage
     // at every x: a band of columns computes it for the first of them only.
@@ -93,14 +94,14 @@ pub(super) fn draw_shadow<P: Pixel>(
             }
             match (band, solid) {
                 (BandCoverage::Empty, _) => {}
-                (BandCoverage::Uniform(coverage), Some([red, green, blue, alpha])) => {
+                (BandCoverage::Uniform(coverage), Some(color)) => {
                     let bits = coverage.to_bits();
                     if !matches!(uniform_cache, Some((seen, _, _)) if seen == bits) {
-                        let color = [red, green, blue, alpha * coverage];
-                        uniform_cache = Some((bits, P::paint(color, draw.blend_mode), None));
+                        let paint = P::paint(color, draw.blend_mode, diagnostics);
+                        uniform_cache = Some((bits, P::covering(paint, coverage), None));
                     }
                     if let Some((_, uniform, table)) = uniform_cache.as_mut() {
-                        P::blend_run(target.row(py, start, end), *uniform, table, diagnostics);
+                        P::blend_run(target.row(py, start, end), *uniform, table);
                     }
                 }
                 _ => {

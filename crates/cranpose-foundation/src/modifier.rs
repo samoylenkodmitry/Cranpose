@@ -21,6 +21,7 @@ mod node_state;
 mod scroll_axis_range;
 mod semantics_configuration;
 mod semantics_node;
+mod semantics_scroll_to_index;
 mod semantics_sources;
 
 pub use any_element::*;
@@ -32,6 +33,7 @@ pub use node_state::NodeState;
 pub use scroll_axis_range::ScrollAxisRange;
 pub use semantics_configuration::{SemanticsConfiguration, SemanticsSpec};
 pub use semantics_node::{SemanticsNode, SemanticsReach};
+pub use semantics_scroll_to_index::SemanticsScrollToIndex;
 pub use semantics_sources::SemanticsSources;
 
 /// Identifies which part of the rendering pipeline should be invalidated
@@ -339,12 +341,12 @@ pub trait LayoutModifierNode: ModifierNode {
         })
     }
 
-    /// The incoming constraints the last measure of this node, which gave
-    /// `size` under `constraints`, holds for: every constraints inside give
-    /// the same result. `wrapped` is what the content this node wraps
-    /// measured. `None`, the default, holds for `constraints` alone; a node
-    /// that tells must give the range its own measure keeps its result and
-    /// hands its content constraints that `wrapped` holds for.
+    /// The incoming constraints for which the last measure of this node holds,
+    /// which gave `size` under `constraints`: every constraints inside give the
+    /// same result and keep `size` within them. `wrapped` is the hold of the
+    /// content. `None`, the default, holds for `constraints` alone. A node that
+    /// tells gives the range in which its own measure keeps its result and its
+    /// content gets constraints for which `wrapped` holds.
     fn measure_hold(
         &self,
         _density: f32,
@@ -654,13 +656,17 @@ impl ProgressBarRangeInfo {
 }
 
 /// How many rows and columns a list holds, so a screen reader can say
-/// "list, 12 items" as its cursor enters. Compose's `CollectionInfo`.
+/// "list, 12 items" as its cursor enters. Compose's `CollectionInfo`, with
+/// `None` for a count of -1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CollectionInfo {
-    /// The number of rows the collection holds. A plain list reports its item count here.
-    pub rows: usize,
-    /// The number of columns the collection holds. A plain list reports 1.
-    pub columns: usize,
+    /// The number of rows the collection holds, or `None` when nobody can
+    /// tell it, as in a vertical staggered grid. A plain list reports its item
+    /// count here.
+    pub rows: Option<usize>,
+    /// The number of columns the collection holds, or `None` when nobody can
+    /// tell it, as in a horizontal staggered grid. A plain list reports 1.
+    pub columns: Option<usize>,
 }
 
 /// What a container does when a screen reader pages it, e.g. TalkBack's
@@ -702,46 +708,6 @@ impl PartialEq for SemanticsScrollBy {
 }
 
 impl Eq for SemanticsScrollBy {}
-
-/// What a list does when a screen reader asks for the row at an index, e.g. a
-/// TalkBack scroll-to-position action.
-///
-/// This is Compose's `SemanticsActions.ScrollToIndex`. The index counts rows
-/// from zero, and the answer says whether the list moved.
-#[derive(Clone)]
-pub struct SemanticsScrollToIndex {
-    handler: Rc<dyn Fn(usize) -> bool>,
-}
-
-impl SemanticsScrollToIndex {
-    /// Wraps `handler`, which receives a row index counted from zero and returns whether the list
-    /// moved.
-    pub fn new(handler: impl Fn(usize) -> bool + 'static) -> Self {
-        Self {
-            handler: Rc::new(handler),
-        }
-    }
-
-    /// Runs the handler for the row at `index`, counted from zero. Returns whether the list moved.
-    pub fn invoke(&self, index: usize) -> bool {
-        (self.handler)(index)
-    }
-}
-
-impl fmt::Debug for SemanticsScrollToIndex {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SemanticsScrollToIndex")
-            .finish_non_exhaustive()
-    }
-}
-
-impl PartialEq for SemanticsScrollToIndex {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for SemanticsScrollToIndex {}
 
 /// What a control does when a screen reader moves its value, e.g. a VoiceOver
 /// swipe up or a TalkBack set-progress action.

@@ -51,6 +51,7 @@ mod lazy_list_scope;
 mod lazy_list_state;
 mod lazy_staggered_grid_measure;
 mod nearest_range;
+mod pending_scroll;
 mod scroll_position_resolver;
 mod viewport;
 

@@ -5,9 +5,16 @@
 
 use std::ops::Range;
 
-use cranpose_ui_graphics::{Color, CornerRadii, GraphicsLayer, Rect, RoundedCornerShape};
+use cranpose_ui_graphics::{
+    Color, CornerRadii, GraphicsLayer, Point, Rect, RoundedCornerShape,
+    transform::ProjectiveTransform,
+};
 
 use crate::layer_transform::layer_uniform_scale;
+
+mod turn;
+
+pub use turn::{ShadowTurn, turned_layer_shadow};
 
 const MIN_LAYER_SHADOW_SCALE: f32 = 0.1;
 /// The share of a shadow color's alpha each pass keeps: Android's
@@ -37,6 +44,15 @@ pub enum ShadowRamp {
     Elevation,
     /// As a Gaussian blur ramps the edge of a shape.
     Blur,
+}
+
+impl ShadowRamp {
+    fn falloff(self, at: f32) -> f32 {
+        match self {
+            Self::Elevation => shadow_falloff(at),
+            Self::Blur => blurred_edge(at),
+        }
+    }
 }
 
 /// The light elevation shadows are cast by, in the units and coordinates the
@@ -74,13 +90,26 @@ impl ShadowLight {
         }
     }
 
-    /// The same light seen from a space whose origin sits at `origin` in
-    /// this one and whose units are `scale` of this one's.
-    pub fn in_space(self, origin_x: f32, origin_y: f32, scale: f32) -> Self {
+    /// The same light seen from a layer that `to_outer` places in this space
+    /// and whose units are `scale` of this one's. The light keeps its place
+    /// over the window when the layer mirrors or turns. Matches Skia's
+    /// `SkShadowUtils`, which maps the light through the inverse of the
+    /// canvas's matrix.
+    pub fn seen_from(self, to_outer: ProjectiveTransform, scale: f32) -> Self {
         let scale = scale.max(MIN_LAYER_SHADOW_SCALE);
+        let origin = to_outer.map_point(Point::default());
+        let (x, y) = (self.x - origin.x, self.y - origin.y);
+        // How far the light lies along an axis of the layer, in its units.
+        let along = |axis_x: f32, axis_y: f32| {
+            let size = (axis_x * axis_x + axis_y * axis_y)
+                .sqrt()
+                .max(f32::MIN_POSITIVE);
+            (x * (axis_x / size) + y * (axis_y / size)) / size.max(MIN_LAYER_SHADOW_SCALE)
+        };
+        let [[a, b, _], [c, d, _], _] = to_outer.matrix();
         Self {
-            x: (self.x - origin_x) / scale,
-            y: (self.y - origin_y) / scale,
+            x: along(a, c),
+            y: along(b, d),
             z: self.z / scale,
             radius: self.radius / scale,
             pixels_per_unit: self.pixels_per_unit * scale,
@@ -107,6 +136,9 @@ pub struct ShadowRRect {
     pub distance_correction: f32,
     /// The part an opaque caster covers, which the shadow leaves undrawn.
     pub hole: Option<ShadowHole>,
+    /// How far all of it is turned about the middle of `bounds`.
+    /// A turned shadow has no hole.
+    pub turn: ShadowTurn,
 }
 
 /// The round rect inside a shadow that it leaves undrawn: `bounds` of the
@@ -152,6 +184,7 @@ impl ShadowRRect {
             umbra_inset,
             distance_correction: umbra_inset / blur,
             hole: hole.filter(|hole| hole.inset < half_side),
+            turn: ShadowTurn::NONE,
         })
     }
 
@@ -198,6 +231,7 @@ impl ShadowRRect {
                 inset: hole.inset * scale,
                 radius: hole.radius * scale,
             }),
+            turn: self.turn,
         }
     }
 
@@ -207,6 +241,34 @@ impl ShadowRRect {
             bounds: self.bounds.translate(dx, dy),
             ..self
         }
+    }
+
+    // This upright shadow turned by `turn` about `about`, a point beside its
+    // own middle.
+    fn turned_about(self, about: Point, turn: ShadowTurn) -> Self {
+        let from = turn::middle(self.bounds);
+        let to = turn.after(from, about);
+        Self {
+            turn,
+            ..self.translated(to.x - from.x, to.y - from.y)
+        }
+    }
+
+    /// The upright rect that holds all of the shadow.
+    pub fn covered(&self) -> Rect {
+        self.turn.box_around(self.bounds)
+    }
+
+    // Where the point `x`, `y` lies in the shadow as it stands before its
+    // turn.
+    fn before_turn(&self, x: f32, y: f32) -> (f32, f32) {
+        if self.turn == ShadowTurn::NONE {
+            return (x, y);
+        }
+        let point = self
+            .turn
+            .before(Point::new(x, y), turn::middle(self.bounds));
+        (point.x, point.y)
     }
 
     /// The rect the hole spans, when there is one.
@@ -223,6 +285,11 @@ impl ShadowRRect {
     /// at the offset Skia's mesh interpolates there, zero outside the shadow
     /// and in its hole.
     pub fn coverage(&self, x: f32, y: f32) -> f32 {
+        self.ramped_coverage(x, y, ShadowRamp::Elevation)
+    }
+
+    fn ramped_coverage(&self, x: f32, y: f32, ramp: ShadowRamp) -> f32 {
+        let (x, y) = self.before_turn(x, y);
         let bounds = self.bounds;
         let right_edge = bounds.x + bounds.width;
         let bottom_edge = bounds.y + bounds.height;
@@ -234,7 +301,7 @@ impl ShadowRRect {
         }
         let (along, from_left) = self.along(x);
         let (across, from_top) = self.across(y);
-        shadow_falloff(self.ramp_at((along, from_left), (across, from_top)))
+        ramp.falloff(self.ramp_at((along, from_left), (across, from_top)))
     }
 
     /// How much of the shadow's color, ramped as `ramp` says, the centres of
@@ -242,6 +309,12 @@ impl ShadowRRect {
     /// `out`: columns alike in what their x gives the coverage, as the
     /// umbra's middle is, compute it once.
     pub fn row_coverage(&self, columns: Range<i32>, y: f32, ramp: ShadowRamp, out: &mut [f32]) {
+        if self.turn != ShadowTurn::NONE {
+            for (slot, column) in out.iter_mut().zip(columns) {
+                *slot = self.ramped_coverage(column as f32 + 0.5, y, ramp);
+            }
+            return;
+        }
         let bounds = self.bounds;
         let right_edge = bounds.x + bounds.width;
         let bottom_edge = bounds.y + bounds.height;
@@ -259,11 +332,7 @@ impl ShadowRRect {
             *slot = match last {
                 Some((seen, coverage)) if seen == key => coverage,
                 _ => {
-                    let at = self.ramp_at((along, from_left), across);
-                    let coverage = match ramp {
-                        ShadowRamp::Elevation => shadow_falloff(at),
-                        ShadowRamp::Blur => blurred_edge(at),
-                    };
+                    let coverage = ramp.falloff(self.ramp_at((along, from_left), across));
                     last = Some((key, coverage));
                     coverage
                 }
@@ -336,6 +405,7 @@ impl ShadowRRect {
             across: across.to_bits(),
             upper,
             hole,
+            turned: (self.turn != ShadowTurn::NONE).then(|| y.to_bits()),
         }
     }
 }
@@ -349,6 +419,8 @@ pub struct ShadowRowKey {
     across: u32,
     upper: bool,
     hole: HoleRow,
+    // The row itself in a turned shadow, whose rows all differ, by its bits.
+    turned: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -516,88 +588,114 @@ pub fn layer_shadow_geometry(
     caster: Option<RoundedCornerShape>,
     light: ShadowLight,
 ) -> LayerShadowGeometry {
-    if layer.shadow_elevation <= 0.0 {
-        return LayerShadowGeometry::default();
+    Caster {
+        bounds: transformed_bounds,
+        radii: caster.map_or([0.0; 4], |shape| corner_radii(shape.radii())),
+        height: shadow_height(layer),
+        covers_its_shadow: caster_occludes(layer),
     }
+    .shadow(layer, light)
+}
 
-    let height = shadow_height(layer);
-    let caster_alpha = layer.alpha.clamp(0.0, 1.0);
-    let radii = caster.map_or([0.0; 4], |shape| corner_radii(shape.radii()));
-    let occludes = caster_occludes(layer);
-    let pixels_per_unit = light.pixels_per_unit.max(f32::EPSILON);
+// What casts an elevation shadow: an upright round rect `height` above the
+// window, which hides the middle of its shadow or not.
+struct Caster {
+    bounds: Rect,
+    radii: [f32; 4],
+    height: f32,
+    covers_its_shadow: bool,
+}
 
-    // The ambient shadow reaches half the height past the caster, its
-    // penumbra widened by the height in pixels.
-    let reach = (height * 0.5).min(MAX_AMBIENT_REACH_PIXELS / pixels_per_unit);
-    let ambient_outer = outset(transformed_bounds, reach);
-    let ambient = pass_color(
-        layer.ambient_shadow_color,
-        AMBIENT_SHADOW_ALPHA,
-        caster_alpha,
-    )
-    .and_then(|color| {
-        let blur = reach * (1.0 + height * pixels_per_unit / 128.0);
-        let inset = if occludes { reach } else { ambient_outer.width };
-        ShadowRRect::new(
-            ambient_outer,
-            [
-                radii[0] + reach,
-                radii[1] + reach,
-                radii[2] + reach,
-                radii[3] + reach,
-            ],
-            blur,
-            inset,
+impl Caster {
+    // The shadow in the colors of `layer`.
+    fn shadow(self, layer: &GraphicsLayer, light: ShadowLight) -> LayerShadowGeometry {
+        let Self {
+            bounds: transformed_bounds,
+            radii,
+            height,
+            covers_its_shadow: occludes,
+        } = self;
+        if layer.shadow_elevation <= 0.0 {
+            return LayerShadowGeometry::default();
+        }
+
+        let caster_alpha = layer.alpha.clamp(0.0, 1.0);
+        let pixels_per_unit = light.pixels_per_unit.max(f32::EPSILON);
+
+        // The ambient shadow reaches half the height past the caster, its
+        // penumbra widened by the height in pixels.
+        let reach = (height * 0.5).min(MAX_AMBIENT_REACH_PIXELS / pixels_per_unit);
+        let ambient_outer = outset(transformed_bounds, reach);
+        let ambient = pass_color(
+            layer.ambient_shadow_color,
+            AMBIENT_SHADOW_ALPHA,
+            caster_alpha,
         )
-        .map(|shadow| (shadow, color))
-    });
-
-    // The spot shadow is the caster projected from the light onto the
-    // plane below it: every point moves away from the light by the height's
-    // share of the light's, and the penumbra is the light's radius times it.
-    let depth = light.z - height;
-    let z_ratio = if depth > f32::EPSILON {
-        (height / depth).clamp(0.0, 0.95)
-    } else {
-        0.95
-    };
-    let spot_scale = 1.0 + z_ratio;
-    let spot_blur = light.radius * z_ratio;
-    let projected = Rect {
-        x: transformed_bounds.x + z_ratio * (transformed_bounds.x - light.x),
-        y: transformed_bounds.y + z_ratio * (transformed_bounds.y - light.y),
-        width: transformed_bounds.width * spot_scale,
-        height: transformed_bounds.height * spot_scale,
-    };
-    let spot =
-        pass_color(layer.spot_shadow_color, SPOT_SHADOW_ALPHA, caster_alpha).and_then(|color| {
-            let caster_radius = radii.into_iter().fold(0.0, f32::max);
-            let inset = spot_blur
-                + if occludes {
-                    spot_blur.max(spot_stray(
-                        transformed_bounds,
-                        projected,
-                        caster_radius,
-                        caster_radius * spot_scale,
-                    ))
-                } else {
-                    projected.width
-                };
+        .and_then(|color| {
+            let blur = reach * (1.0 + height * pixels_per_unit / 128.0);
+            let inset = if occludes { reach } else { ambient_outer.width };
             ShadowRRect::new(
-                outset(projected, spot_blur),
+                ambient_outer,
                 [
-                    radii[0] * spot_scale + spot_blur,
-                    radii[1] * spot_scale + spot_blur,
-                    radii[2] * spot_scale + spot_blur,
-                    radii[3] * spot_scale + spot_blur,
+                    radii[0] + reach,
+                    radii[1] + reach,
+                    radii[2] + reach,
+                    radii[3] + reach,
                 ],
-                2.0 * spot_blur,
+                blur,
                 inset,
             )
             .map(|shadow| (shadow, color))
         });
 
-    LayerShadowGeometry { ambient, spot }
+        // The spot shadow is the caster projected from the light onto the
+        // plane below it: every point moves away from the light by the height's
+        // share of the light's, and the penumbra is the light's radius times it.
+        let depth = light.z - height;
+        let z_ratio = if depth > f32::EPSILON {
+            (height / depth).clamp(0.0, 0.95)
+        } else {
+            0.95
+        };
+        let spot_scale = 1.0 + z_ratio;
+        let spot_blur = light.radius * z_ratio;
+        let projected = Rect {
+            x: transformed_bounds.x + z_ratio * (transformed_bounds.x - light.x),
+            y: transformed_bounds.y + z_ratio * (transformed_bounds.y - light.y),
+            width: transformed_bounds.width * spot_scale,
+            height: transformed_bounds.height * spot_scale,
+        };
+        let spot = pass_color(layer.spot_shadow_color, SPOT_SHADOW_ALPHA, caster_alpha).and_then(
+            |color| {
+                let caster_radius = radii.into_iter().fold(0.0, f32::max);
+                let inset = spot_blur
+                    + if occludes {
+                        spot_blur.max(spot_stray(
+                            transformed_bounds,
+                            projected,
+                            caster_radius,
+                            caster_radius * spot_scale,
+                        ))
+                    } else {
+                        projected.width
+                    };
+                ShadowRRect::new(
+                    outset(projected, spot_blur),
+                    [
+                        radii[0] * spot_scale + spot_blur,
+                        radii[1] * spot_scale + spot_blur,
+                        radii[2] * spot_scale + spot_blur,
+                        radii[3] * spot_scale + spot_blur,
+                    ],
+                    2.0 * spot_blur,
+                    inset,
+                )
+                .map(|shadow| (shadow, color))
+            },
+        );
+
+        LayerShadowGeometry { ambient, spot }
+    }
 }
 
 #[cfg(test)]

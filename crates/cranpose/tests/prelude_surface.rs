@@ -144,8 +144,7 @@ fn runtime_shader_settings_are_named_from_the_prelude_alone() {
     let placeholder: Option<ShaderPlaceholder> = shader.placeholder();
     let shape: Option<PlaceholderShape> = placeholder.and_then(|placeholder| placeholder.shape);
     assert!(shape.is_none());
-    let specialization: DrawSpecialization<'_> = shader.draw_specialization(0);
-    assert!(specialization.overrides().is_empty());
+    assert!(shader.overrides().is_empty());
     assert!(matches!(
         BlurredEdgeTreatment::UNBOUNDED.tile_mode(),
         TileMode::Decal

@@ -204,7 +204,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
                 return Some(EffectOutcome::Composite(Some(composite)));
             }
             let cache_key = surface_effect_cache_key(child, surface, effect, layer_rect);
-            if self.should_bake_foreground_shader(surface, shader, layer_rect, cache_key) {
+            if self.should_bake_foreground_shader(surface, shader, cache_key) {
                 shaders.push(ShaderWorkItem::from_surface(
                     work_index,
                     shader,
@@ -226,7 +226,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ) {
             return tail.map(|composite| EffectOutcome::Composite(Some(composite)));
         }
-        if !self.effect_draws_now(effect, layer_rect, size) {
+        if !self.effect_draws_now(effect, size) {
             let source = surface.source.clone();
             let waiting = self.finish_surface_composite((root, item), source, Some(effect));
             return Some(EffectOutcome::Composite(waiting));

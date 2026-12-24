@@ -586,6 +586,78 @@ fn kept_frames_match_full_redraws_while_several_subtrees_splice_in_one_update() 
     kept_frames_match_full_redraws(1.5, SplicedSiblings);
 }
 
+// A box that takes its next color each frame. The still box inside it holds
+// a bar that comes and goes.
+#[composable]
+fn HeldBar(step: MutableState<u32>, salt: u32) {
+    let n = step.value();
+    Box(
+        Modifier::empty()
+            .offset(salt as f32 * 44.0, 10.0)
+            .width(40.0)
+            .height(30.0)
+            .background(color(n, salt)),
+        BoxSpec::default(),
+        move || {
+            Box(
+                Modifier::empty()
+                    .width(36.0)
+                    .height(20.0)
+                    .background(color(1, salt)),
+                BoxSpec::default(),
+                move || {
+                    let n = step.value();
+                    if !(n + salt).is_multiple_of(3) {
+                        Box(
+                            Modifier::empty()
+                                .width(10.0 + ((n + salt) % 4) as f32 * 6.0)
+                                .height(12.0)
+                                .background(color(n / 2, salt + 7)),
+                            BoxSpec::default(),
+                            || {},
+                        );
+                    }
+                },
+            );
+        },
+    );
+}
+
+// Two boxes in a still box before two that lie nearer the root: the scene
+// updates the near ones first, so the subtrees to push come out of the order
+// they draw in.
+#[composable]
+fn SplicedDepths(captured: Step) {
+    let step = rememberMutableStateOf(|| 0u32);
+    *captured.borrow_mut() = Some(step);
+    Box(
+        Modifier::empty().fill_max_size(),
+        BoxSpec::default(),
+        move || {
+            Box(
+                Modifier::empty()
+                    .offset(0.0, 60.0)
+                    .width(200.0)
+                    .height(60.0)
+                    .background(color(0, 90)),
+                BoxSpec::default(),
+                move || {
+                    HeldBar(step, 0);
+                    HeldBar(step, 1);
+                },
+            );
+            HeldBar(step, 2);
+            HeldBar(step, 3);
+        },
+    );
+}
+
+#[test]
+fn kept_frames_match_full_redraws_while_subtrees_at_two_depths_splice() {
+    kept_frames_match_full_redraws(1.0, SplicedDepths);
+    kept_frames_match_full_redraws(1.5, SplicedDepths);
+}
+
 // Content that moves between a parent that shifts and stretches it and a
 // parent that fades it, in updates that also put a sibling before it, take
 // one away, and give a keyed box's place to a box of another key.

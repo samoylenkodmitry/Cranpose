@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use cranpose_animation::{animate_float_as_state_with_initial, spring};
-use cranpose_core::{SideEffect, State, derivedStateOf, rememberMutableStateOf};
+use cranpose_animation::spring;
+use cranpose_core::rememberMutableStateOf;
 use cranpose_macros::composable;
 use cranpose_ui::{
     Modifier, Rect, Size,
@@ -15,22 +15,25 @@ use cranpose_ui::{
 use cranpose_ui_graphics::{Color, EdgeInsets, GraphicsLayer, Point, TransformOrigin};
 use cranpose_ui_layout::Alignment;
 
-use super::alert_dialog;
+use super::{
+    card_motion::{CardGoal, CardMotion, rememberCardMotion},
+    glass_surface::dialog_material,
+};
 use crate::{
     glass_morph::{GlassMorph, GlassTail, GlassTailEdge},
-    material::{Glass, GlassDynamics, GlassShadow, LiquidModifierExt},
+    material::{GlassDynamics, LiquidModifierExt},
     theme::liquid_colors,
 };
 
 // The iOS 27 popover, measured on the simulator at 3x: a card with corners
-// of 34 points and a tail 13 points high whose sides run at 45 degrees, its
-// tip rounded by 2 points and its base curved into the card over 2 points.
+// of 34 points and a tail 13 points high, its tip rounded by 8/3 points and its
+// base joined to the card by arcs of 25/3 points.
 // The card sits beside a control when it fits there, centred on it, else
 // above it, else below it.
 const CARD_RADIUS: f32 = 34.0;
 const TAIL_HEIGHT: f32 = 13.0;
-const TAIL_TIP_RADIUS: f32 = 2.0;
-const TAIL_GLUE: f32 = 2.0;
+const TAIL_TIP_RADIUS: f32 = 8.0 / 3.0;
+const TAIL_BASE_RADIUS: f32 = 25.0 / 3.0;
 // The space the card keeps from the window's safe edges.
 const EDGE: f32 = 8.0;
 // The card grows from the tip of its tail and shrinks back into it, as opaque
@@ -59,7 +62,7 @@ pub fn LiquidPopover<A>(
 {
     let on_dismiss: Rc<dyn Fn(DismissReason)> = Rc::new(move |_| on_dismiss_request());
     let anchor = PopoverAnchor(modifier, anchor_content);
-    if let Some(motion) = rememberCardMotion(presented) {
+    if let Some(motion) = rememberPopoverMotion(presented) {
         PopoverCard(anchor, motion, on_dismiss, Rc::new(content));
     }
 }
@@ -76,42 +79,13 @@ pub(super) fn PopoverAnchor(modifier: Modifier, anchor_content: impl FnMut() + '
     anchor.get()
 }
 
-// How much of a card is there.
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct CardMotion {
-    // The share of its size that the card has.
-    size: State<f32>,
-    // Whether the card shrinks on its way out. It takes no input then.
-    pub(super) closing: bool,
-}
-
-// The motion of a card, `None` while there is no card. The card stays until it
-// shrank to nothing.
+// The motion of a popover.
 #[composable(no_skip)]
-pub(super) fn rememberCardMotion(presented: bool) -> Option<CardMotion> {
-    let there = rememberMutableStateOf(|| false);
-    let (target, damping) = if presented {
-        (1.0, OPENING_DAMPING)
+pub(super) fn rememberPopoverMotion(presented: bool) -> Option<CardMotion> {
+    rememberCardMotion(if presented {
+        CardGoal::Shown(spring(OPENING_DAMPING, MOTION_STIFFNESS))
     } else {
-        (0.0, CLOSING_DAMPING)
-    };
-    let size = animate_float_as_state_with_initial(
-        0.0,
-        target,
-        spring(damping, MOTION_STIFFNESS),
-        "liquid-popover",
-    );
-    let shrunk = derivedStateOf(move || size.get() <= 0.0).get();
-    SideEffect(move || {
-        if presented {
-            there.set(true);
-        } else if shrunk {
-            there.set(false);
-        }
-    });
-    (presented || there.get()).then_some(CardMotion {
-        size,
-        closing: !presented,
+        CardGoal::Gone(spring(CLOSING_DAMPING, MOTION_STIFFNESS))
     })
 }
 
@@ -120,7 +94,7 @@ pub(super) fn rememberCardMotion(presented: bool) -> Option<CardMotion> {
 #[composable(no_skip)]
 pub(super) fn PopoverCard(
     anchor: Rect,
-    CardMotion { size, closing }: CardMotion,
+    CardMotion { shown, closing }: CardMotion,
     on_dismiss: Rc<dyn Fn(DismissReason)>,
     content: Rc<dyn Fn()>,
 ) {
@@ -134,7 +108,7 @@ pub(super) fn PopoverCard(
         offset: Point::new(placement.node.x, placement.node.y),
         ..DialogSpec::default()
     };
-    let shown = card.width > 0.0 && card.height > 0.0;
+    let measured_card = card.width > 0.0 && card.height > 0.0;
     DialogWithScrim(
         spec,
         Color::TRANSPARENT,
@@ -145,56 +119,55 @@ pub(super) fn PopoverCard(
         },
         move || {
             let content = Rc::clone(&content);
+            let label = liquid_colors().label;
             let (left, top, right, bottom) = placement.tail_space();
             Box(
-                Modifier::empty()
-                    .graphics_layer(move || {
-                        let size = if shown { size.value().max(0.0) } else { 0.0 };
-                        GraphicsLayer {
-                            alpha: size.min(1.0),
-                            scale: size,
-                            transform_origin: placement.tail_origin(),
-                            ..Default::default()
-                        }
-                    })
-                    .glass_effect_with(card_material().no_clip(), move || placement.dynamics())
-                    .padding_each(left, top, right, bottom),
+                Modifier::empty().graphics_layer(move || {
+                    let size = if measured_card {
+                        shown.value().max(0.0)
+                    } else {
+                        0.0
+                    };
+                    GraphicsLayer {
+                        alpha: size.min(1.0),
+                        scale: size,
+                        transform_origin: placement.tail_origin(),
+                        ..Default::default()
+                    }
+                }),
                 BoxSpec::default(),
                 move || {
                     let content = Rc::clone(&content);
+                    // The glass lies beside the content and not around it, so the
+                    // content draws straight on it without a layer of its own.
                     Box(
-                        Modifier::empty().report_size_state(measured),
+                        Modifier::empty()
+                            .size(Size::new(placement.node.width, placement.node.height))
+                            .glass_effect_with(dialog_material(label, CARD_RADIUS), move || {
+                                placement.dynamics()
+                            }),
                         BoxSpec::default(),
-                        move || content(),
+                        || {},
+                    );
+                    Box(
+                        Modifier::empty().padding_each(left, top, right, bottom),
+                        BoxSpec::default(),
+                        move || {
+                            let content = Rc::clone(&content);
+                            Box(
+                                Modifier::empty()
+                                    .report_size_state(measured)
+                                    .rounded_corners(CARD_RADIUS)
+                                    .clip_to_bounds(),
+                                BoxSpec::default(),
+                                move || content(),
+                            );
+                        },
                     );
                 },
             );
         },
     );
-}
-
-// The card's face, fitted to the native popover over the checkerboard: the
-// alert's face with saturation 2.2, the backdrop blurred by 24 points under
-// white at 65% in light mode, or by 32 points under gray 74 at 43.5% in dark
-// mode, which keeps 32 over black; a shadow wider and fainter than the
-// alert's.
-fn card_material() -> Glass {
-    let colors = liquid_colors();
-    let (blur, tint) = if colors.is_dark {
-        (32.0, Color::from_rgba_u8(74, 74, 74, 111))
-    } else {
-        (24.0, Color::from_rgba_u8(255, 255, 255, 166))
-    };
-    alert_dialog::card_material(&colors)
-        .blur_radius(blur)
-        .tint(tint)
-        .saturation(2.2)
-        .shadow_style(GlassShadow::new(
-            Color::BLACK.with_alpha(0.13),
-            44.0,
-            8.0,
-            1.5,
-        ))
 }
 
 // Where the card and its tail go: the glass node in window coordinates, the
@@ -260,7 +233,7 @@ impl PopoverPlacement {
                 edge,
                 height: TAIL_HEIGHT,
                 tip_radius: TAIL_TIP_RADIUS,
-                glue: TAIL_GLUE,
+                base_radius: TAIL_BASE_RADIUS,
             },
         }
     }

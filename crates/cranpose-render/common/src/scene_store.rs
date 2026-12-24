@@ -26,6 +26,8 @@ mod record_seed;
 mod recordings;
 mod records;
 mod shape_chunks;
+mod shape_ref;
+mod side_record;
 mod slab;
 #[cfg(feature = "layer-tree")]
 mod spec;
@@ -54,18 +56,21 @@ use node_records::NodeRecords;
 pub use overlay_layer::OverlayLayer;
 pub use owned_leaves::OwnedLeaf;
 use owned_leaves::OwnedLeaves;
-pub(crate) use owned_leaves::{NodeLocation, OwnedLeafFlags, OwnedLeafRef};
+pub(crate) use owned_leaves::{DrawnAs, NodeLocation, OwnedLeafFlags, OwnedLeafRef};
 pub use placement::Placement;
 pub use reach::{BLUR_PIXEL_SLACK, Extent, Reach, ShadowCaster};
 pub use record_seed::RecordSeed;
 pub(crate) use records::{
-    GeoRecord, GraphicsLayerId, PropsId, RecordNode, TransformId, TreeRecord, WarmRecord,
+    GeoRecord, GraphicsLayerId, PropsId, RecordNode, RowStates, SideId, TransformId, TreeRecord,
+    WarmRecord,
 };
 #[cfg(feature = "window-damage")]
-pub(crate) use records::{OwnReachState, ReachState, ReachStates};
+pub(crate) use records::{OwnReachState, ReachState};
 pub use records::{RecordFlags, RecordKind};
 use shape_chunks::ShapeChunks;
-pub use shape_chunks::{ShapeRef, ShapeRun};
+pub use shape_chunks::ShapeRun;
+pub use shape_ref::{RecordedShapes, ShapeRef};
+use side_record::SideRecord;
 pub(crate) use slab::{ChunkedSlab, Slab};
 pub use store::{SceneStore, SceneVersion};
 pub(crate) use translated_write::TranslatedWrite;

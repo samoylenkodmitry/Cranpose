@@ -2,10 +2,11 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{
+    glyph_reach::InkSpread,
     graph::{ProjectiveTransform, TextPrimitiveNode},
     graph_scene::RenderDiagnostics,
     layer_composition::folded_layer_alpha,
-    layer_shadow::ShadowLight,
+    layer_shadow::{ShadowLight, turned_layer_shadow},
     layer_transform::{apply_layer_affine_to_rect, apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerEntry, LayerRef, SceneStore},
@@ -26,7 +27,7 @@ use crate::{
         apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color,
         compose_color_filters,
     },
-    surface::scales_and_moves,
+    surface::{SurfacePlacement, scales_and_moves},
 };
 
 fn graphics_layer_supports_rigid_snap(layer: &GraphicsLayer) -> bool {
@@ -86,7 +87,7 @@ struct RasterTraversalContext<'a> {
     inherited_translated_snap_anchor: Option<Point>,
     inherited_translated_content_context: bool,
     diagnostics: &'a RenderDiagnostics,
-    light: LightSource,
+    light: &'a WalkLight<'a>,
     same_as_before: bool,
     text: &'a TextRaster,
     surface_root: bool,
@@ -197,10 +198,51 @@ fn push_text_style_draws(
     node: &TextPrimitiveNode,
     placement: TextPlacement<'_>,
 ) {
+    let paint = node.paint();
+    if paint.plain {
+        push_glyphs(
+            scene,
+            node,
+            placement,
+            (paint.color, node.text_style.clone(), paint.spread),
+        );
+    } else {
+        push_decorated_text(scene, node, placement);
+    }
+}
+
+// The glyphs of `node` in `color` and `style`, with ink up to `spread` past
+// their outlines. They take the layer's paint where their colors resolve. The
+// paint reaches the colors of the style and the spans as well as this one.
+fn push_glyphs(
+    scene: &mut RasterScene,
+    node: &TextPrimitiveNode,
+    placement: TextPlacement<'_>,
+    (color, style, spread): (Color, SharedTextStyle, InkSpread),
+) {
+    scene.push_text(TextDraw {
+        rect: apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
+        snap_anchor: None,
+        text: Arc::clone(&node.render_text),
+        layout: node.layout.clone(),
+        color: color.srgb_8bit(),
+        layer_paint: TextDraw::layer_paint_of(placement.layer),
+        text_style: style,
+        spread,
+        scale: layer_uniform_scale(placement.layer),
+        ink: GlyphInk::Painted,
+        clip: placement.clip,
+    });
+}
+
+fn push_decorated_text(
+    scene: &mut RasterScene,
+    node: &TextPrimitiveNode,
+    placement: TextPlacement<'_>,
+) {
     let (rect, node_layer, text_clip) = (placement.bounds, placement.layer, placement.clip);
     let (text, text_style, layout) = (&node.render_text, &node.text_style, &node.layout);
     let text_rect = placement.text_rect;
-    let transformed_text_rect = apply_layer_to_rect(text_rect, rect, node_layer);
     // A line or a box of the text, in layout pixels, where the node draws it.
     let placed = |part: Rect| {
         apply_layer_to_rect(part.translate(text_rect.x, text_rect.y), rect, node_layer)
@@ -218,10 +260,6 @@ fn push_text_style_draws(
 
     let text_color =
         resolve_text_color_without_gradient_fallback(text_style, Color(1.0, 1.0, 1.0, 1.0));
-    // The glyphs take the layer's paint where their colors resolve. The paint
-    // reaches the colors of the style and the spans as well as this one.
-    let layer_paint = TextDraw::layer_paint_of(node_layer);
-    let glyph_color = text_color.srgb_8bit();
     // The glyphs draw without the shadow and with the brush in the layer's
     // geometry; a style with neither is shared as it is.
     let transformed_text_style =
@@ -253,6 +291,7 @@ fn push_text_style_draws(
             layout: layout.clone(),
             color: Color::TRANSPARENT,
             layer_paint: None,
+            spread: InkSpread::of_text(&shadow_text_style, text.span_styles(), layout),
             text_style: SharedTextStyle::new(shadow_text_style),
             scale: layer_uniform_scale(node_layer),
             ink: GlyphInk::Hidden,
@@ -260,18 +299,13 @@ fn push_text_style_draws(
         });
     }
 
-    scene.push_text(TextDraw {
-        rect: transformed_text_rect,
-        snap_anchor: None,
-        text: Arc::clone(text),
-        layout: layout.clone(),
-        color: glyph_color,
-        layer_paint,
-        text_style: transformed_text_style,
-        scale: layer_uniform_scale(node_layer),
-        ink: GlyphInk::Painted,
-        clip: text_clip,
-    });
+    let spread = InkSpread::of_text(&transformed_text_style, text.span_styles(), layout);
+    push_glyphs(
+        scene,
+        node,
+        placement,
+        (text_color, transformed_text_style, spread),
+    );
 
     visit_text_lines(
         layout,
@@ -316,13 +350,12 @@ use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of};
 pub(crate) use draw_child::push_draw_primitive;
 use draw_child::{render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
-use layer_shadow::push_layer_shadow;
+use layer_shadow::{push_layer_shadow, push_shadow_passes};
 use layer_surface::{LayerPixels, push_layer_surface};
 use space::push_seen_surfaces;
 
 // What the window's shadow light comes from: the root's size in device
-// pixels and the scale. A walk works the light out only for a layer that
-// casts a shadow.
+// pixels and the scale.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct LightSource {
     width: f32,
@@ -339,9 +372,33 @@ impl LightSource {
             scale,
         }
     }
+}
 
-    fn light(self) -> ShadowLight {
-        ShadowLight::for_window(self.width, self.height, self.scale, 1.0)
+// The window's shadow light as a walk sees it. The walk works it out only for
+// a layer that casts a shadow.
+enum WalkLight<'a> {
+    // A walk over the window's own pixels.
+    Window(LightSource),
+    // The walk of a layer that lands in the walk of another light as a surface.
+    Surface(&'a Self, &'a SurfacePlacement),
+}
+
+impl WalkLight<'_> {
+    fn seen(&self) -> ShadowLight {
+        match self {
+            Self::Window(source) => {
+                ShadowLight::for_window(source.width, source.height, source.scale, 1.0)
+            }
+            Self::Surface(outer, placement) => outer.seen().seen_from(placement.to_outer(), 1.0),
+        }
+    }
+
+    // The scale of the scene.
+    fn scale(&self) -> f32 {
+        match self {
+            Self::Window(source) => source.scale,
+            Self::Surface(outer, _) => outer.scale(),
+        }
     }
 }
 
@@ -376,7 +433,7 @@ pub(crate) fn fill_raster_scene(
             inherited_translated_snap_anchor: None,
             inherited_translated_content_context: false,
             diagnostics,
-            light,
+            light: &WalkLight::Window(light),
             same_as_before: previous.is_some_and(|old| old.start == scene.start),
             text,
             surface_root: false,
@@ -532,7 +589,7 @@ fn push_layer_underlays(
     mapping: &RasterLayerMapping<'_>,
     transform: &ProjectiveTransform,
     (parent_visual_clip, visual_clip): (Option<Rect>, Option<Rect>),
-    light: LightSource,
+    light: &WalkLight<'_>,
 ) {
     push_layer_shadow_of(scene, layer, mapping, transform, parent_visual_clip, light);
     push_backdrop_blur_of(scene, layer, mapping, visual_clip);
@@ -544,7 +601,7 @@ fn push_layer_shadow_of(
     mapping: &RasterLayerMapping<'_>,
     transform: &ProjectiveTransform,
     parent_visual_clip: Option<Rect>,
-    light: LightSource,
+    light: &WalkLight<'_>,
 ) {
     let graphics_layer = layer.graphics_layer();
     if graphics_layer.shadow_elevation <= 0.0 {
@@ -556,6 +613,13 @@ fn push_layer_shadow_of(
             .shadow_clip()
             .map(|clip| transform.bounds_for_rect(clip)),
     );
+    let light = light.seen();
+    if let Some(turned) =
+        turned_layer_shadow(graphics_layer, layer.local_bounds(), *transform, light)
+    {
+        push_shadow_passes(scene, turned, shadow_clip);
+        return;
+    }
     let shadow_layer = GraphicsLayer {
         alpha: graphics_layer.alpha,
         scale_x: mapping.scale_x,
@@ -573,7 +637,7 @@ fn push_layer_shadow_of(
         mapping.layer_bounds,
         mapping.transformed_bounds,
         shadow_clip,
-        light.light(),
+        light,
     );
 }
 

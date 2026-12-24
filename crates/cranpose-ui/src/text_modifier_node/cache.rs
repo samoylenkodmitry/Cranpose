@@ -8,8 +8,7 @@ use crate::{
     text::{AnnotatedString, PreparedTextLayout},
 };
 
-// The fonts and the display scale a layout was laid out with: the low halves
-// of the text service's generation and of the scale's fingerprint.
+// The fonts and the display scale a layout was laid out with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LayoutStamp(u32);
 
@@ -17,10 +16,7 @@ impl LayoutStamp {
     // Those in force now.
     #[inline]
     pub(super) fn now() -> Self {
-        let (text_generation, font_scale_fingerprint) = crate::render_state::text_layout_stamp();
-        let gen16 = (text_generation & 0xffff) as u32;
-        let fp16 = (font_scale_fingerprint ^ (font_scale_fingerprint >> 16)) & 0xffff;
-        Self(gen16 | (fp16 << 16))
+        Self(crate::render_state::text_layout_stamp())
     }
 }
 

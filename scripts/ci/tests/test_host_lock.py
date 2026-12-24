@@ -324,6 +324,23 @@ class HostLockProcesses(unittest.TestCase):
         self.assert_success(second)
         self.assertTrue(entered.exists())
 
+    def test_a_measurement_outside_ci_does_not_wait_behind_a_job_of_ci(self):
+        outside = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        for label, real_flock in self.available_backends():
+            with self.subTest(backend=label):
+                self.select_backend(real_flock)
+                entered = self.root / f"entered-{label}"
+                job, release = self.holder("--shared")
+                refused = self.start("--exclusive", TOUCH, entered, env=dict(outside, PATH=self.env["PATH"]))
+                output, _ = refused.communicate(timeout=PATIENCE_SECS)
+                self.assertEqual(refused.returncode, 75, output)
+                self.assertFalse(entered.exists(), "The measurement ran beside the job")
+                self.assert_success(self.start("--shared", ""))
+                release.touch()
+                self.assert_success(job)
+                self.assert_success(self.start("--exclusive", TOUCH, entered, env=dict(outside, PATH=self.env["PATH"])))
+                self.assertTrue(entered.exists())
+
     def test_builds_that_arrive_later_do_not_pass_a_waiting_measurement(self):
         for label, real_flock in self.available_backends():
             with self.subTest(backend=label):
@@ -491,6 +508,45 @@ class HostLockProcesses(unittest.TestCase):
         order, output = self.run_robot_suite("settle()", overlaps=True)
         self.assertLess(order.index("job"), order.index("end robot_lock_a"), output)
         self.assertLess(order.index("end robot_lock_a"), order.index("start robot_lock_b"), output)
+
+    def test_a_robot_suite_that_waits_for_the_host_does_not_count_as_a_job_that_works(self):
+        fixture = self.robot_fixture("Instant::now()", "robot_lock_a")
+        robot = fixture / "target/robot/examples/robot"
+        robot.parent.mkdir(parents=True)
+        started, release = self.root / "robot-started", self.root / "robot-release"
+        robot.write_text(f"#!/bin/sh\ntouch '{started}'\nwhile [ ! -e '{release}' ]; do sleep 0.02; done\n")
+        robot.chmod(0o755)
+        self.env.update(CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_KEEP_FAILURE_RESULTS="0")
+        for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET"):
+            self.env.pop(name, None)
+        outside = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+
+        def a_job_of_ci_works():
+            with open(f"{self.env['CRANPOSE_HOST_LOCK_FILE']}.ci", "w") as mark:
+                try:
+                    fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+            return False
+
+        build_release = self.root / "build-release"
+        build = self.start("--shared", "import sys, time; from pathlib import Path\nprint('the build works', flush=True)\n"
+                           "while not Path(sys.argv[1]).exists(): time.sleep(0.02)", build_release, env=outside)
+        self.wait_line(build, "the build works")
+        suite = self.spawn([fixture / "run_robot_test.sh", "--skip-build", "--classes", "serial"], cwd=fixture)
+        self.wait_line(suite, "waiting for the exclusive")
+        self.assertFalse(a_job_of_ci_works(), "The suite slows the build for which it waits")
+        # Behind the suite it would hold back the jobs of CI until the suite ends.
+        measurement = self.start("--exclusive", "", env=outside)
+        self.wait_line(measurement, "waiting behind another measurement")
+        build_release.touch()
+        self.assert_success(build)
+        self.wait_file(started)
+        self.assertTrue(a_job_of_ci_works())
+        output, _ = measurement.communicate(timeout=PATIENCE_SECS)
+        self.assertEqual(measurement.returncode, 75, output)
+        release.touch()
+        self.assert_success(suite)
 
     def test_a_robot_suite_that_cannot_take_the_host_back_fails(self):
         order, output = self.run_robot_suite("Instant::now()", gives_back=False)
@@ -1131,6 +1187,8 @@ class HostLockProcesses(unittest.TestCase):
                 worker_code, info, unused, unused, ready, int(sig or signal.SIGTERM),
             )
             self.wait_file(ready)
+            # The worker can be ready before the launcher has written its pid.
+            self.wait_until(lambda: worker_pid_file.exists() and worker_pid_file.read_text())
             worker_pid = int(worker_pid_file.read_text().strip())
             self.assert_lock_held()
             queued = self.start_queued_exclusive(queued_entered)

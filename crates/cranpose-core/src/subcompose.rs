@@ -14,10 +14,12 @@ use crate::{
     CallbackHolder, NodeId, RecomposeScope, SlotTable, SlotsHost, collections::map::HashMap,
 };
 
+mod active_slots;
 mod reuse_pool;
 mod slot_record;
 mod slot_reuse_policy;
 
+use active_slots::ActiveSlots;
 use reuse_pool::ReusePool;
 use slot_record::{RetainedCaptureKey, SlotRecord};
 pub use slot_reuse_policy::{
@@ -87,14 +89,13 @@ impl SubcomposeDisposal {
 pub struct SubcomposeState {
     slots: HashMap<SlotId, SlotRecord>,
     node_to_slot: HashMap<NodeId, SlotId>,
-    active_order: Vec<SlotId>,
+    active: ActiveSlots,
     /// The running pass, counted from one: a slot activated in it has it as
     /// its `active_pass`.
     pass: u64,
     pool: ReusePool,
     precomposed_nodes: HashMap<SlotId, Vec<NodeId>>,
     policy: Box<dyn SlotReusePolicy>,
-    pub(crate) current_index: usize,
     pub(crate) reusable_count: usize,
     pub(crate) precomposed_count: usize,
     last_slot_reused: Option<bool>,
@@ -109,11 +110,10 @@ impl fmt::Debug for SubcomposeState {
         f.debug_struct("SubcomposeState")
             .field("slots_count", &self.slots.len())
             .field("node_to_slot", &self.node_to_slot)
-            .field("active_order", &self.active_order)
+            .field("active", &self.active)
             .field("reusable_by_type_count", &self.pool.type_count())
             .field("reusable_untyped_count", &self.pool.untyped_len())
             .field("precomposed_nodes", &self.precomposed_nodes)
-            .field("current_index", &self.current_index)
             .field("reusable_count", &self.reusable_count)
             .field("precomposed_count", &self.precomposed_count)
             .finish()
@@ -132,12 +132,11 @@ impl SubcomposeState {
         Self {
             slots: HashMap::default(),
             node_to_slot: HashMap::default(),
-            active_order: Vec::new(),
+            active: ActiveSlots::default(),
             pass: 1,
             pool: ReusePool::new(),
             precomposed_nodes: HashMap::default(),
             policy,
-            current_index: 0,
             reusable_count: 0,
             precomposed_count: 0,
             last_slot_reused: None,
@@ -226,19 +225,19 @@ impl SubcomposeState {
     /// Call this before subcomposing the current frame so the state can
     /// track which slots are active and dispose the inactive ones later.
     pub fn begin_pass(&mut self) {
-        self.current_index = 0;
+        self.active.move_cursor(0);
         self.pass += 1;
     }
 
     /// Returns the current active slot cursor for the in-progress pass.
     pub fn active_slot_cursor(&self) -> usize {
-        self.current_index
+        self.active.cursor()
     }
 
     /// Restores the active slot cursor for work that should not become part of
     /// the rendered active set, such as lazy-list prefetch measurement.
     pub fn restore_active_slot_cursor(&mut self, cursor: usize) {
-        self.current_index = cursor.min(self.active_order.len());
+        self.active.move_cursor(cursor);
     }
 
     /// Moves an active slot out of the rendered set and into the reusable pool.
@@ -258,16 +257,22 @@ impl SubcomposeState {
         &mut self,
         mut predicate: impl FnMut(SlotId) -> bool,
     ) -> SubcomposeDisposal {
-        let slots: Vec<_> = self
-            .active_order
-            .iter()
-            .copied()
-            .filter(|slot| !self.slot_active_in_pass(*slot))
-            .filter(|slot| predicate(*slot))
-            .collect();
+        let (records, pass) = (&self.slots, self.pass);
+        let mut slots: SmallVec<[SlotId; 16]> = SmallVec::new();
+        self.active.retain_rest(|slot| {
+            let stays = !predicate(slot)
+                || records
+                    .get(&slot)
+                    .is_some_and(|record| record.active_pass == pass);
+            if !stays {
+                slots.push(slot);
+            }
+            stays
+        });
         let mut disposed = SubcomposeDisposal::default();
         for slot in slots {
-            disposed.append(self.recycle_active_slot(slot));
+            self.move_slot_to_reusable(slot, false);
+            disposed.append(self.enforce_reusable_pool_limits());
         }
         disposed
     }
@@ -277,16 +282,8 @@ impl SubcomposeState {
         slot_id: SlotId,
         allow_exact_reactivation: bool,
     ) -> SubcomposeDisposal {
-        let Some(position) = self
-            .active_order
-            .iter()
-            .position(|candidate| *candidate == slot_id)
-        else {
+        if !self.active.remove(slot_id) {
             return SubcomposeDisposal::default();
-        };
-        self.active_order.remove(position);
-        if position < self.current_index {
-            self.current_index = self.current_index.saturating_sub(1);
         }
         self.move_slot_to_reusable(slot_id, allow_exact_reactivation);
         self.enforce_reusable_pool_limits()
@@ -295,7 +292,7 @@ impl SubcomposeState {
     /// Finishes a subcompose pass, disposing slots that were not used.
     #[inline]
     pub fn finish_pass(&mut self) -> SubcomposeDisposal {
-        let mut disposed = self.dispose_or_reuse_starting_from_index(self.current_index);
+        let mut disposed = self.dispose_or_reuse_starting_from_index(self.active.cursor());
         for (slot, node_id) in self.pool.end_pass() {
             self.dispose_reusable_node(slot, node_id, &mut disposed);
         }
@@ -326,7 +323,7 @@ impl SubcomposeState {
     /// as it is. A measure pass that keeps the slots of the last one checks
     /// them in that order without starting a pass.
     pub fn kept_slot_nodes_at(&self, position: usize, slot_id: SlotId) -> Option<&[NodeId]> {
-        if self.active_order.get(position) != Some(&slot_id) {
+        if self.active.as_slice().get(position) != Some(&slot_id) {
             return None;
         }
         let record = self.slots.get(&slot_id)?;
@@ -338,7 +335,7 @@ impl SubcomposeState {
 
     /// The active slots, in the order the last pass activated them.
     pub fn active_slots(&self) -> &[SlotId] {
-        &self.active_order
+        self.active.as_slice()
     }
 
     #[doc(hidden)]
@@ -350,7 +347,7 @@ impl SubcomposeState {
     }
 
     fn activate_current_active_slot_at_cursor(&mut self, slot_id: SlotId) -> bool {
-        if self.active_order.get(self.current_index) != Some(&slot_id) {
+        if !self.active.is_at_cursor(slot_id) {
             return false;
         }
         let pass = self.pass;
@@ -368,7 +365,7 @@ impl SubcomposeState {
         record.live = true;
         record.active_pass = pass;
         self.last_slot_reused = Some(true);
-        self.current_index += 1;
+        self.active.step();
         true
     }
 
@@ -415,10 +412,7 @@ impl SubcomposeState {
     /// or waiting in the reuse pool to be reactivated as it was. Returns
     /// whether it came from the pool.
     fn reactivate_exact_slot(&mut self, slot_id: SlotId) -> Option<bool> {
-        let active_position = self
-            .active_order
-            .iter()
-            .position(|candidate| *candidate == slot_id);
+        let active_position = self.active.position(slot_id);
         let record = self.slots.get(&slot_id)?;
         if active_position.is_none() && !record.exact_reactivation || record.has_invalid_scopes() {
             return None;
@@ -588,15 +582,7 @@ impl SubcomposeState {
         record.active_pass = pass;
         record.exact_reactivation = false;
 
-        if let Some(position) = self.active_order.iter().position(|slot| *slot == slot_id) {
-            if position < self.current_index {
-                return;
-            }
-            self.active_order.remove(position);
-        }
-        let insert_at = self.current_index.min(self.active_order.len());
-        self.active_order.insert(insert_at, slot_id);
-        self.current_index += 1;
+        self.active.place(slot_id);
     }
 
     /// Stores a precomposed node for the provided slot. Precomposed nodes stay
@@ -716,26 +702,22 @@ impl SubcomposeState {
         &mut self,
         start_index: usize,
     ) -> SubcomposeDisposal {
-        if start_index >= self.active_order.len() {
+        if start_index >= self.active_slots_count() {
             return SubcomposeDisposal::default();
         }
 
         let retain = self
             .policy
-            .get_slots_to_retain(&self.active_order[start_index..]);
+            .get_slots_to_retain(&self.active.as_slice()[start_index..]);
         let mut retained = Vec::new();
-        while self.active_order.len() > start_index {
-            let Some(slot) = self.active_order.pop() else {
-                break;
-            };
+        while let Some(slot) = self.active.pop_past(start_index) {
             if retain.contains(&slot) {
                 retained.push(slot);
                 continue;
             }
             self.move_slot_to_reusable(slot, false);
         }
-        retained.reverse();
-        self.active_order.extend(retained);
+        self.active.extend(retained.into_iter().rev());
 
         self.enforce_reusable_pool_limits()
     }
@@ -825,7 +807,7 @@ impl SubcomposeState {
     /// This reflects the slots that were activated via `register_active()` during
     /// the current measurement pass.
     pub fn active_slots_count(&self) -> usize {
-        self.active_order.len()
+        self.active.as_slice().len()
     }
 
     /// Returns the number of reusable slots in the pool.

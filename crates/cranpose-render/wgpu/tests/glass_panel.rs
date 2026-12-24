@@ -148,27 +148,25 @@ fn tint(frame: &CapturedFrame, depth: usize) -> i32 {
     i32::from(frame.pixels[index + 2]) - i32::from(frame.pixels[index])
 }
 
-fn panel_run(folds: Option<bool>) -> PageRun {
-    PageRun {
-        page: PanelPage,
-        toggle: None,
-        folds,
-    }
-}
+const GENERAL: &str = "CRANPOSE_NO_SHADER_SPECIALIZATION";
 
 #[test]
 fn the_color_beside_a_panel_tints_its_edge_the_most() {
-    let runs = capture_page_pair(FRAME, panel_run(None), panel_run(Some(false)));
-    let Some(((folded, _), (unfolded, _))) = runs else {
+    let run = |toggle| PageRun {
+        page: PanelPage,
+        toggle,
+    };
+    let runs = capture_page_pair(FRAME, run(None), run(Some(GENERAL)));
+    let Some(((own, _), (general, _))) = runs else {
         return;
     };
     assert_specialization_parity(
-        "a panel with folding off and on",
+        "a panel at rest with its own pipeline and with the general one",
         FRAME.0,
-        &folded.pixels,
-        &unfolded.pixels,
+        &own.pixels,
+        &general.pixels,
     );
-    let tints = [3, 8, 16, 32, 56].map(|depth| tint(&folded, depth));
+    let tints = [3, 8, 16, 32, 56].map(|depth| tint(&own, depth));
     println!("tints {tints:?}");
     assert!(
         tints.is_sorted_by(|near, far| near > far),
@@ -177,19 +175,14 @@ fn the_color_beside_a_panel_tints_its_edge_the_most() {
 }
 
 #[test]
-fn a_panel_draws_the_same_with_its_own_pipeline_and_the_general_one() {
-    let pages: [(&str, fn()); 3] = [
-        ("a panel at rest", PanelPage),
+fn a_moving_panel_draws_the_same_with_its_own_pipeline_and_the_general_one() {
+    let pages: [(&str, fn()); 2] = [
         ("a panel that opens", OpeningPanelPage),
         ("a panel that settles", SettlingPanelPage),
     ];
     for (panel, page) in pages {
-        let run = |toggle| PageRun {
-            page,
-            toggle,
-            folds: None,
-        };
-        let general = run(Some("CRANPOSE_NO_SHADER_SPECIALIZATION"));
+        let run = |toggle| PageRun { page, toggle };
+        let general = run(Some(GENERAL));
         let Some(((own, stats), (general, _))) = capture_page_pair(FRAME, run(None), general)
         else {
             return;

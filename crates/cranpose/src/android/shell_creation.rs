@@ -1,10 +1,19 @@
-use std::{num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, num::NonZeroU32, rc::Rc, sync::Arc, time::Duration};
 
 use cranpose_app_shell::{AppShell, DisplayScale, default_root_key};
 use cranpose_render_wgpu::{FreshFillLimit, WgpuRenderer};
+use cranpose_ui::text::AdvanceRounding;
 
-use super::event_loop::{GpuResources, ShellInputs, android_platform_env};
-use crate::frame_pacer::FrameStartMode;
+use super::{
+    event_loop::{GpuResources, android_platform_env},
+    frame_driver::AndroidFrameDriver,
+};
+use crate::{
+    android_host_window::AndroidHostWindowRegistry,
+    app_launcher::AppSettings,
+    frame_pacer::{FramePacer, FrameStartMode},
+    gpu_context::GpuContextSlot,
+};
 
 // Allows a full screen of cached or warmed offscreen shader layers to batch
 // into a single atlas pass on Android GPUs without frame-by-frame popping,
@@ -16,6 +25,19 @@ pub(super) const ANDROID_FRESH_FILL_LIMIT: Option<FreshFillLimit> = Some(FreshFi
     span: Duration::from_millis(200),
     idle_bytes: 48 * 1024 * 1024,
 });
+
+// What an app shell on Android is built from: the app, its content, the GPU
+// context that the content reads, the app's settings, the frame driver, the
+// registry of host windows and whether frames present on their own thread.
+pub(super) struct ShellInputs<'a, F> {
+    pub(super) app: &'a android_activity::AndroidApp,
+    pub(super) content: &'a Rc<RefCell<F>>,
+    pub(super) gpu: &'a GpuContextSlot,
+    pub(super) settings: &'a AppSettings,
+    pub(super) frame_driver: &'a AndroidFrameDriver,
+    pub(super) host_window_registry: &'a Rc<AndroidHostWindowRegistry>,
+    pub(super) present_thread: bool,
+}
 
 pub(super) fn create<F: FnMut() + 'static>(
     renderer: WgpuRenderer,
@@ -47,7 +69,8 @@ pub(super) fn create<F: FnMut() + 'static>(
                 },
                 (width, height),
                 (width as f32 / density, height as f32 / density),
-                DisplayScale::with_curve(density, initial_font_scale),
+                DisplayScale::with_curve(density, initial_font_scale)
+                    .with_static_text_advances(static_text_advances(inputs.app)),
             )
         },
     );
@@ -63,10 +86,27 @@ pub(super) fn create<F: FnMut() + 'static>(
     shell
 }
 
+// What Android rounds in the text of a `TextView` and of Compose's
+// `TextMotion.Static`: Minikin takes whole-pixel advances from the font, and
+// up to Android 10 rounds the letter spacing too.
+fn static_text_advances(app: &android_activity::AndroidApp) -> AdvanceRounding {
+    const ANDROID_10: i32 = 29;
+    // `AndroidApp::sdk_version` links a system call that Android 8 brought,
+    // so an app for older devices does not link.
+    let api = app.config().sdk_version();
+    let rounding = if api <= ANDROID_10 {
+        AdvanceRounding::GlyphsAndSpacing
+    } else {
+        AdvanceRounding::Glyphs
+    };
+    log::info!("[android-text] API {api}: static text rounds {rounding:?}");
+    rounding
+}
+
 // Gives the composition the device in use, so a replaced device reaches it, and has a shell that
 // exists draw its content again with it.
 pub(super) fn share_gpu_context(
-    shared: &crate::gpu_context::GpuContextSlot,
+    shared: &GpuContextSlot,
     instance: &wgpu::Instance,
     resources: &GpuResources,
     shell: Option<&mut AppShell<WgpuRenderer>>,
@@ -109,11 +149,8 @@ pub(super) fn note_initial_shell_created(
 fn dispatch_vsync_if_ready(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
-    registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
-    (driver, pacer): (
-        &super::frame_driver::AndroidFrameDriver,
-        &crate::frame_pacer::FramePacer,
-    ),
+    registry: &Rc<AndroidHostWindowRegistry>,
+    (driver, pacer): (&AndroidFrameDriver, &FramePacer),
     mode: FrameStartMode,
 ) {
     if resources.has_surface() && mode == FrameStartMode::Regular {
@@ -136,10 +173,7 @@ pub(super) fn update_shell_frame(
 pub(super) fn finish_initial_present(
     result: AndroidPresentResult,
     mode: &mut FrameStartMode,
-    (driver, pacer): (
-        &super::frame_driver::AndroidFrameDriver,
-        &crate::frame_pacer::FramePacer,
-    ),
+    (driver, pacer): (&AndroidFrameDriver, &FramePacer),
     shell: &AppShell<WgpuRenderer>,
 ) {
     if result == AndroidPresentResult::Presented && *mode == FrameStartMode::Initial {
@@ -151,9 +185,9 @@ pub(super) fn finish_initial_present(
 pub(super) fn begin_android_frame(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
-    registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
-    driver: &super::frame_driver::AndroidFrameDriver,
-    pacer: &mut crate::frame_pacer::FramePacer,
+    registry: &Rc<AndroidHostWindowRegistry>,
+    driver: &AndroidFrameDriver,
+    pacer: &mut FramePacer,
     mode: FrameStartMode,
 ) -> (bool, bool) {
     dispatch_vsync_if_ready(resources, shell, registry, (driver, pacer), mode);
@@ -163,7 +197,7 @@ pub(super) fn begin_android_frame(
 fn start_pending_frame(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
-    pacer: &mut crate::frame_pacer::FramePacer,
+    pacer: &mut FramePacer,
     mode: FrameStartMode,
 ) -> (bool, bool) {
     let on_screen = resources.has_surface();
@@ -185,7 +219,7 @@ fn start_pending_frame(
 
 pub(super) fn publish_to_present_thread(
     shell: &mut AppShell<WgpuRenderer>,
-    frame_pacer: &mut crate::frame_pacer::FramePacer,
+    frame_pacer: &mut FramePacer,
     frame_telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     frame_timings: &mut super::frame_telemetry::FrameTimings,
     pending_present_timings: &mut Vec<(u64, super::frame_telemetry::FrameTimings)>,

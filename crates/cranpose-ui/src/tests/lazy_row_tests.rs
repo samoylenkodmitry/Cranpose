@@ -431,5 +431,5 @@ fn a_reader_hears_how_many_items_a_lazy_row_holds() {
     let collection = config
         .collection
         .expect("a lazy row says how many items it holds");
-    assert_eq!((collection.rows, collection.columns), (1, 80));
+    assert_eq!((collection.rows, collection.columns), (Some(1), Some(80)));
 }

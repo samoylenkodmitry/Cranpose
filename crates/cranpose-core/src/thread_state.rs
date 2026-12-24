@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    CommandQueue, ComposerCore, HotOrigin, Key,
+    ComposerCore, HotOrigin, Key, PassCommands,
     collections::{FixedHashMap, FixedHashSet, fixed_hash_map, fixed_hash_set},
     runtime::{DeferredStateRelease, RuntimeHandle, RuntimeId, StateHandleLease},
     snapshot_id_set::SnapshotId,
@@ -169,7 +169,7 @@ pub(crate) struct RuntimeThreadState {
     pub(crate) state_teardown_depth: Cell<usize>,
     pub(crate) deferred_state_releases: RefCell<Vec<DeferredStateRelease>>,
     pub(crate) current_composer: RefCell<Option<Rc<ComposerCore>>>,
-    pub(crate) spare_commands: RefCell<Vec<CommandQueue>>,
+    pub(crate) spare_commands: RefCell<Vec<PassCommands>>,
     pub(crate) spare_composer_stacks: Cell<Option<crate::composer::ComposerStacks>>,
     // Slot writer states between passes, which the hosts on the thread
     // share: a state per host would hold as much for each item of a lazy

@@ -191,7 +191,7 @@ pub use {
 pub use {
     next_backend::{InlineAdoption, NextBackend},
     present_observer::PresentObserver,
-    present_thread::PresentThread,
+    present_thread::{PresentThread, SurfaceHeld},
 };
 
 /// Why a [`WgpuRenderer`] call failed.
@@ -223,6 +223,7 @@ pub struct WgpuRenderer {
     #[cfg(target_arch = "wasm32")]
     on_submit_settled: Option<std::rc::Rc<dyn Fn()>>,
     atlas_viewport: gpu_target::AtlasViewportConfig,
+    font_hinting: cranpose_text::FontHinting,
     // The texture that `render_kept_texture` drew into last.
     kept_texture: Option<wgpu::Texture>,
     // The backend made ready to take the frames over, and the present
@@ -265,6 +266,7 @@ impl WgpuRenderer {
             #[cfg(target_arch = "wasm32")]
             on_submit_settled: None,
             atlas_viewport: gpu_target::AtlasViewportConfig::default(),
+            font_hinting: cranpose_text::FontHinting::None,
             kept_texture: None,
             #[cfg(not(target_arch = "wasm32"))]
             next: next_backend::Next::None,
@@ -289,6 +291,12 @@ impl WgpuRenderer {
     /// may set a viewport larger than the atlas attachment.
     pub fn set_atlas_viewport_bounds(&mut self, bounds: Option<AtlasViewportBounds>) {
         self.atlas_viewport.bounds = bounds;
+    }
+
+    /// Chooses how later `init_gpu` calls hint the glyphs of text of
+    /// `TextMotion::Static`. A renderer starts with `FontHinting::None`.
+    pub fn set_font_hinting(&mut self, hinting: cranpose_text::FontHinting) {
+        self.font_hinting = hinting;
     }
 
     fn sync_gpu_renderer(&self) -> Option<&GpuRenderer> {
@@ -381,12 +389,16 @@ impl WgpuRenderer {
         renderer_epoch: u64,
         pipeline_compilation: PipelineCompilation,
     ) -> gpu_target::GpuRendererInit {
-        target.renderer_init(
+        let init = target.renderer_init(
             renderer_epoch,
             pipeline_compilation,
             self.on_device_lost.clone(),
             self.atlas_viewport,
-        )
+        );
+        gpu_target::GpuRendererInit {
+            font_hinting: self.font_hinting,
+            ..init
+        }
     }
 
     /// [`init_gpu`][Self::init_gpu] for the threaded present runtime

@@ -124,7 +124,7 @@ jobs:
             exit 1
           fi
           if [ "$RUN_IT" = "true" ]; then
-            xvfb-run -a -s "-screen 0 1280x800x24" just robot-one "$EXAMPLE_NAME"
+            scripts/ci/with_private_display.sh 1280x800x24 just robot-one "$EXAMPLE_NAME"
           else
             just robot-build
           fi

@@ -1,12 +1,12 @@
-//! Internal gate-by-use registry for built-in runtime shader sources, WebGPU
-//! pre-folded variants, and WebGL GLSL templates.
+//! Internal gate-by-use registry for built-in runtime shader sources and WebGL
+//! GLSL templates.
 
 use std::sync::{
     Mutex, PoisonError,
     atomic::{AtomicUsize, Ordering},
 };
 
-use crate::{FrameworkShader, PrecompiledShader};
+use crate::FrameworkShader;
 
 #[cfg(all(target_arch = "wasm32", feature = "web-gpu-shaders"))]
 mod gl_templates {
@@ -104,9 +104,6 @@ pub struct RuntimeGlslTemplate {
     pub clip_distance_count: u32,
 }
 
-/// Lookup function returning a precompiled variant for `(source_hash, overrides_hash)`.
-pub type PrecompiledVariantProvider = fn(u64, u64) -> Option<PrecompiledShader>;
-
 struct RegisteredGlTemplates {
     name: &'static str,
     source_hash: u64,
@@ -117,20 +114,8 @@ struct RegisteredGlTemplates {
 static SOURCES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static SOURCE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-static PRECOMPILED_PROVIDERS: Mutex<Vec<PrecompiledVariantProvider>> = Mutex::new(Vec::new());
-static PRECOMPILED_PROVIDER_COUNT: AtomicUsize = AtomicUsize::new(0);
-
 static GL_TEMPLATES: Mutex<Vec<RegisteredGlTemplates>> = Mutex::new(Vec::new());
 static GL_TEMPLATE_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-/// Runs `register` only when a web GPU renderer (`web-gpu-shaders`) is linked.
-#[inline]
-pub fn register_web_gpu_shader(register: impl FnOnce()) {
-    #[cfg(feature = "web-gpu-shaders")]
-    register();
-    #[cfg(not(feature = "web-gpu-shaders"))]
-    drop(register);
-}
 
 /// Registers a built-in runtime shader WGSL source for warm-up and pending first-screen flushes.
 pub fn register_runtime_shader_source(source: &'static str) {
@@ -158,40 +143,6 @@ pub fn registered_runtime_shader_sources() -> Vec<&'static str> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
-}
-
-/// Registers a precompiled runtime shader provider (such as pre-folded WebGPU presets).
-pub fn register_runtime_precompiled_provider(provider: PrecompiledVariantProvider) {
-    let mut providers = PRECOMPILED_PROVIDERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if !providers
-        .iter()
-        .any(|&existing| existing as usize == provider as usize)
-    {
-        providers.push(provider);
-        PRECOMPILED_PROVIDER_COUNT.store(providers.len(), Ordering::Release);
-    }
-}
-
-/// Looks up `(source_hash, overrides_hash)` across all registered precompiled shader providers.
-pub fn lookup_registered_precompiled(
-    source_hash: u64,
-    overrides_hash: u64,
-) -> Option<PrecompiledShader> {
-    if PRECOMPILED_PROVIDER_COUNT.load(Ordering::Acquire) == 0 {
-        return None;
-    }
-    let provider_at = |index: usize| {
-        PRECOMPILED_PROVIDERS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(index)
-            .copied()
-    };
-    (0..)
-        .map_while(provider_at)
-        .find_map(|provider| provider(source_hash, overrides_hash))
 }
 
 /// Registers build-time WebGL GLSL templates for one built-in runtime shader.

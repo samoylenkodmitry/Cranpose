@@ -26,7 +26,7 @@ comparison below is not a claim of complete behavioral parity.
 
 Nightly CI runs [benchmarks/layout-parity](../benchmarks/layout-parity/README.md)
 against Jetpack Compose Desktop (`1.12.2`) on a single-screen 20-zone layout
-atlas (`1760x980` dp, 462 tagged nodes) at `1.0x` and `1.75x` density. The suite
+atlas (`1760x980` dp, 468 tagged nodes) at `1.0x` and `1.75x` density. The suite
 also runs 20 Cranpose and 8 Compose behavioral stress scenarios covering scroll
 detachment, modifier permutations, lazy container nesting, RTL/LTR flipping, and
 viewport resizing.
@@ -40,10 +40,10 @@ the entry is removed from `divergences.toml` and from the table below.
 
 Current counts (`0.5` dp tolerance):
 
-- `1.0x`: 431/462 common nodes pass (`93.3%`, all 431 exact within `0.01` dp),
+- `1.0x`: 437/468 common nodes pass (`93.4%`, all 437 exact within `0.01` dp),
   0 non-finite bounds, 0 nodes absent from Cranpose, 31 expected text-metric
   divergences, 0 unexpected divergences.
-- `1.75x`: 438/462 common nodes pass (`94.8%`, 406 exact), 0 non-finite bounds,
+- `1.75x`: 444/468 common nodes pass (`94.9%`, 412 exact), 0 non-finite bounds,
   0 nodes absent from Cranpose, 24 expected text-metric divergences, 0
   unexpected divergences.
 - Stress suite: Compose `8/8` pass. Cranpose `20/20` pass.
@@ -632,7 +632,7 @@ Sampled against Compose's `androidx.compose.ui`/`foundation-layout`:
 | `Dialog` closes on Escape (desktop) and on the back gesture (Android) | `Dialog` closes on Escape through `AppShell::dismiss_top_modal`, on the back gesture, and on a VoiceOver two-finger scrub | Implemented | One modal stack takes all three; `BackHandler` sits under it for the app's own back handling. |
 | `semantics { verticalScrollAxisRange = ScrollAxisRange(...) }`, `horizontalScrollAxisRange`, `scrollBy { x, y -> }` | `config.vertical_scroll`, `config.horizontal_scroll`, `config.scroll_by` | Implemented | Same `value`, `maxValue` and `reverseScrolling` fields. `verticalScroll`, `horizontalScroll`, `LazyColumn` and `LazyRow` declare them on their own; a reader pages the container around its cursor by nine tenths of the viewport. |
 | `semantics { scrollToIndex { index -> ... } }` (`SemanticsActions.ScrollToIndex`), and `indexForKey` beside it | `Modifier::scroll_to_index(\|index\| ..)`, `config.scroll_to_index` | Implemented, one half needed | `LazyColumn` and `LazyRow` declare it on their own, so a reader reaches row 300 of 500 at once instead of paging fifty times. Android gets `ACTION_SCROLL_TO_POSITION` with a row or column argument, and reaches any row. accesskit 0.24.1 has no scroll-to-index action, so the list publishes its scroll range in rows and takes `SetScrollOffset` as a row number; that reaches any row too. UIKit and ARIA have neither, so VoiceOver gets "first row" and "last row" in the actions rotor of every row, and the web mirror answers Home and End: the two ends, not an arbitrary row. Compose's `indexForKey` has no twin: it turns an app's item key into a row number for the test finder, and no reader on any platform asks for it. |
-| `semantics { collectionInfo = CollectionInfo(rowCount, columnCount) }` | `config.collection` | Implemented | `LazyColumn` and `LazyRow` declare the count on their own. TalkBack reads "list, N items" as its cursor enters; accesskit gives the container the list role. |
+| `semantics { collectionInfo = CollectionInfo(rowCount, columnCount) }` | `config.collection` | Implemented | `LazyColumn` and `LazyRow` declare the count on their own. A lazy grid declares its lines and the cells across them. A staggered grid declares its lanes and gives `None` for the other count, which Android gets as -1. TalkBack reads "list, N items" as its cursor enters; accesskit gives the container the list role. |
 | `View.announceForAccessibility(text)` (what Compose on Android reaches for; no multiplatform API) | `local_announcer()`, `Announcer::announce`, `announce_assertive` | Implemented | One call on all four platforms: `UIAccessibilityAnnouncementNotification`, `announceForAccessibility`, an `aria-live` region, and an accesskit live node. |
 | `Icon(imageVector, contentDescription)`, `Image(painter, contentDescription)` -- the name is a required argument, `null` means decoration | `Icon(path, content_description, size, color)` in `cranpose-ui` and in `cranpose-liquid`; `Image(painter, content_description, ..)` | Implemented | `Image` already asked. `Icon` had a short form that answered `None` for the writer, and the liquid `Icon` could not carry a name at all; both now ask, and `None` says the icon is decoration. Compose asks at these two widgets and no others, and neither does Cranpose. |
 | Coil's `AsyncImage(model = url)` / `rememberAsyncImagePainter` | `AsyncImage(ImageRequest::new(url), ..)`, which decodes at the size of its box, and `rememberAsyncImage(request)` returning `State<ImageLoadState>`, with `ImageLoader` (`image-loading` feature) | Implemented | Not Compose itself: Coil, which Compose apps use. Decodes off the UI thread at the requested size; memory cache by decoded bytes, disk cache with a size limit; one download per image; a request nobody waits for stops. PNG, JPEG, WebP and GIF (first frame). |

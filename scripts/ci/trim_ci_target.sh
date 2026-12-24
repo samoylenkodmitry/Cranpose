@@ -11,19 +11,17 @@
 # Cargo.lock either: on 2026-12-23 the `debug` of one runner, built every day,
 # held 123 GB. What goes comes back from sccache.
 #
+# TARGET needs no CACHEDIR.TAG: cargo writes one only into a target it makes
+# itself, and the scripts of CI make theirs before cargo runs.
+#
 # usage: trim_ci_target.sh TARGET DAYS MAX_MB
 set -euo pipefail
 
 target="${1:?usage: trim_ci_target.sh TARGET DAYS MAX_MB}"
 days="${2:?usage: trim_ci_target.sh TARGET DAYS MAX_MB}"
 max_kb=$((${3:?usage: trim_ci_target.sh TARGET DAYS MAX_MB} * 1024))
-readonly CACHEDIR_SIGNATURE='Signature: 8a477f597d28d172789f06886806bc55'
 
 [ -d "$target" ] || exit 0
-if ! grep -qF "$CACHEDIR_SIGNATURE" "$target/CACHEDIR.TAG" 2>/dev/null; then
-    echo "trim_ci_target: $target carries no cargo cache tag; left alone" >&2
-    exit 0
-fi
 
 # A profile directory holds what one cargo profile built for one target
 # triple: TARGET/<profile> or TARGET/<triple>/<profile>.

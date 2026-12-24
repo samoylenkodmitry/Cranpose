@@ -159,6 +159,7 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
             free_page(directory, page_index, &mut self.pages, &mut self.spare);
             if directory.occupied == 0 {
                 self.directories[directory_index] = None;
+                trim_trailing_none(&mut self.directories);
             }
         }
     }
@@ -185,7 +186,8 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
     }
 
     /// Stores a non-vacant `value` at `id`, allocating its page if it has none.
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub fn insert_held(&mut self, id: usize, value: T) {
         debug_assert!(
             !value.is_vacant(),
@@ -233,7 +235,15 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
 
     /// Makes vacant every held entry for which `keep` says no, freeing the
     /// pages that empty.
+    #[inline]
     pub fn retain(&mut self, mut keep: impl FnMut(usize, &T) -> bool) {
+        self.retain_dyn(&mut keep);
+    }
+
+    #[inline(never)]
+    fn retain_dyn(&mut self, keep: &mut dyn FnMut(usize, &T) -> bool) {
+        let page_bits = PAGE.trailing_zeros();
+        let dir_shift = page_bits + DIRECTORY.trailing_zeros();
         for directory_index in 0..self.directories.len() {
             let Some(directory) = self.directories[directory_index].as_deref_mut() else {
                 continue;
@@ -242,9 +252,7 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
                 let Some(page) = directory.pages[page_index].as_deref_mut() else {
                     continue;
                 };
-                let page_bits = PAGE.trailing_zeros();
-                let base = (directory_index << (page_bits + DIRECTORY.trailing_zeros()))
-                    | (page_index << page_bits);
+                let base = (directory_index << dir_shift) | (page_index << page_bits);
                 for (offset, entry) in page.entries.iter_mut().enumerate() {
                     if entry.is_vacant() || keep(base | offset, entry) {
                         continue;
@@ -261,6 +269,55 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
                 self.directories[directory_index] = None;
             }
         }
+        trim_trailing_none(&mut self.directories);
+    }
+
+    #[inline]
+    pub(crate) fn for_each_held(&self, mut visit: impl FnMut(usize, &T)) {
+        self.for_each_held_dyn(&mut visit);
+    }
+
+    #[inline(never)]
+    fn for_each_held_dyn(&self, visit: &mut dyn FnMut(usize, &T)) {
+        let page_bits = PAGE.trailing_zeros();
+        let dir_shift = page_bits + DIRECTORY.trailing_zeros();
+        for (directory_index, dir_slot) in self.directories.iter().enumerate() {
+            let Some(directory) = dir_slot.as_deref() else {
+                continue;
+            };
+            for (page_index, page_slot) in directory.pages.iter().enumerate() {
+                let Some(page) = page_slot.as_deref() else {
+                    continue;
+                };
+                let base = (directory_index << dir_shift) | (page_index << page_bits);
+                for (offset, entry) in page.entries.iter().enumerate() {
+                    if !entry.is_vacant() {
+                        visit(base | offset, entry);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn for_each_held_mut(&mut self, mut visit: impl FnMut(usize, &mut T)) {
+        let page_bits = PAGE.trailing_zeros();
+        let dir_shift = page_bits + DIRECTORY.trailing_zeros();
+        for (directory_index, dir_slot) in self.directories.iter_mut().enumerate() {
+            let Some(directory) = dir_slot.as_deref_mut() else {
+                continue;
+            };
+            for (page_index, page_slot) in directory.pages.iter_mut().enumerate() {
+                let Some(page) = page_slot.as_deref_mut() else {
+                    continue;
+                };
+                let base = (directory_index << dir_shift) | (page_index << page_bits);
+                for (offset, entry) in page.entries.iter_mut().enumerate() {
+                    if !entry.is_vacant() {
+                        visit(base | offset, entry);
+                    }
+                }
+            }
+        }
     }
 
     /// The entries that hold a value.
@@ -271,6 +328,15 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
     /// The ids the allocated pages can hold.
     pub fn capacity(&self) -> usize {
         self.pages * PAGE
+    }
+}
+
+fn trim_trailing_none<T>(slots: &mut Vec<Option<T>>) {
+    while slots.last().is_some_and(Option::is_none) {
+        slots.pop();
+    }
+    if slots.is_empty() {
+        slots.shrink_to_fit();
     }
 }
 

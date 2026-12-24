@@ -86,7 +86,7 @@ fn a_wrapped_paragraph_holds_the_widths_that_keep_its_breaks_and_aligns_to_them_
         TextAlign::End,
         TextAlign::Justify,
     ] {
-        let style = paragraph(align, LineBreak::Simple);
+        let style = paragraph(align, LineBreak::SIMPLE);
 
         let (held, first_not) = held_widths(
             &resolver,
@@ -127,7 +127,7 @@ fn a_wrapped_paragraph_holds_the_widths_that_keep_its_breaks_and_aligns_to_them_
 #[test]
 fn an_end_ellipsis_holds_the_widths_that_cut_its_line_at_the_same_cluster() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let style = paragraph(TextAlign::Start, LineBreak::Simple);
+    let style = paragraph(TextAlign::Start, LineBreak::SIMPLE);
     let options = TextLayoutOptions {
         overflow: TextOverflow::Ellipsis,
         max_lines: 1,
@@ -149,7 +149,7 @@ fn an_end_ellipsis_holds_the_widths_that_cut_its_line_at_the_same_cluster() {
 #[test]
 fn text_that_does_not_wrap_holds_every_width() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let style = paragraph(TextAlign::Center, LineBreak::Simple);
+    let style = paragraph(TextAlign::Center, LineBreak::SIMPLE);
     let options = TextLayoutOptions {
         soft_wrap: false,
         ..TextLayoutOptions::default()
@@ -169,7 +169,7 @@ fn text_that_does_not_wrap_holds_every_width() {
 #[test]
 fn a_line_that_fits_by_an_ellipsis_it_does_not_show_holds_no_narrower_width() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let style = paragraph(TextAlign::Start, LineBreak::Simple);
+    let style = paragraph(TextAlign::Start, LineBreak::SIMPLE);
     let options = TextLayoutOptions {
         soft_wrap: false,
         overflow: TextOverflow::Ellipsis,
@@ -193,7 +193,7 @@ fn a_line_that_fits_by_an_ellipsis_it_does_not_show_holds_no_narrower_width() {
 #[test]
 fn even_breaking_holds_no_other_width() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let style = paragraph(TextAlign::Start, LineBreak::Paragraph);
+    let style = paragraph(TextAlign::Start, LineBreak::PARAGRAPH);
 
     let laid = lay_out_with(
         &resolver,
@@ -209,7 +209,7 @@ fn even_breaking_holds_no_other_width() {
 #[test]
 fn an_indented_line_with_an_end_ellipsis_keeps_within_the_width() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let style = paragraph(TextAlign::Start, LineBreak::Simple);
+    let style = paragraph(TextAlign::Start, LineBreak::SIMPLE);
     let options = TextLayoutOptions {
         overflow: TextOverflow::Ellipsis,
         max_lines: 1,
@@ -228,13 +228,13 @@ fn an_indented_line_with_an_end_ellipsis_keeps_within_the_width() {
     assert!(laid.line_right(0) <= 150.0, "{}", laid.line_right(0));
 }
 
-#[cfg(feature = "hyphenation-embedded")]
+#[cfg(feature = "hyphenation")]
 #[test]
 fn hyphenated_lines_hold_the_widths_that_keep_their_hyphenation_points() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
     let style = ParagraphStyle {
         hyphens: cranpose_text::Hyphens::Auto,
-        ..paragraph(TextAlign::Start, LineBreak::Simple)
+        ..paragraph(TextAlign::Start, LineBreak::SIMPLE)
     };
     let mut changes = 0;
     let mut from = 40.0;
@@ -259,7 +259,7 @@ fn hyphenated_lines_hold_the_widths_that_keep_their_hyphenation_points() {
 #[test]
 fn a_layout_aligned_without_moving_a_glyph_keeps_its_id() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let start = paragraph(TextAlign::Start, LineBreak::Simple);
+    let start = paragraph(TextAlign::Start, LineBreak::SIMPLE);
     let mut laid = lay_out_with(
         &resolver,
         "hello world",
@@ -289,7 +289,7 @@ fn a_layout_aligned_without_moving_a_glyph_keeps_its_id() {
 #[test]
 fn lines_past_the_max_lines_hold_no_width() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let style = paragraph(TextAlign::Start, LineBreak::Simple);
+    let style = paragraph(TextAlign::Start, LineBreak::SIMPLE);
     let lengths = ParagraphLengths::default();
     for overflow in [TextOverflow::Clip, TextOverflow::Ellipsis] {
         let options = TextLayoutOptions {
@@ -336,7 +336,7 @@ fn lay_out_card(
     width: f32,
     options: TextLayoutOptions,
 ) -> TextLayout {
-    let style = paragraph(TextAlign::Start, LineBreak::Simple);
+    let style = paragraph(TextAlign::Start, LineBreak::SIMPLE);
     lay_out_between(
         resolver,
         (CARD, size),

@@ -10,7 +10,10 @@ use cranpose_ui::{
     widgets::{Column, ColumnSpec, Text},
 };
 
-use crate::reader::{FRAME_NANOS, Robot, boxes, layers_over, middle, node, nodes, tap, tap_node};
+use crate::{
+    held_controls::stepper,
+    reader::{FRAME_NANOS, Robot, boxes, layers_over, middle, node, nodes, tap, tap_node},
+};
 
 fn robot(content: impl FnMut() + 'static) -> Robot {
     let fonts = TextFonts::from_fonts_or_default(&[include_bytes!(
@@ -29,20 +32,7 @@ type Slot<T> = Rc<Cell<Option<MutableState<T>>>>;
 
 #[test]
 fn a_stepper_steps_within_its_range_and_disables_the_bound_it_reached() {
-    let slot: Slot<f32> = Rc::default();
-    let captured = Rc::clone(&slot);
-    let mut robot = robot(move || {
-        let value = rememberMutableStateOf(|| 0.8_f32);
-        captured.set(Some(value));
-        LiquidStepper(
-            Modifier::empty(),
-            value.get(),
-            0.0..=1.0,
-            0.1,
-            move |next| value.set(next),
-        );
-    });
-    let value = slot.take().expect("the composition remembered the value");
+    let (mut robot, value) = stepper(0.8);
     tap_node(&mut robot, "Increment");
     assert!((value.get() - 0.9).abs() < 1e-4, "{}", value.get());
     tap_node(&mut robot, "Increment");

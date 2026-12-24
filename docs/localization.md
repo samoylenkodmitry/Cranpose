@@ -94,6 +94,21 @@ Formatting preserves a requested region even when messages use a broader
 language catalog. Percent input is a ratio; currency formatting changes the
 presentation, never the amount or currency.
 
+The formatters link ICU4X's data of every locale. An app that names its
+languages links less: ICU4X's `icu4x-datagen` writes the data of the locales
+the app lists, and a build with `ICU4X_DATA_DIR` set takes that data in place
+of its own.
+
+```console
+cargo install icu4x-datagen
+icu4x-datagen --markers all --locales en de ja --format baked --out icu_data
+ICU4X_DATA_DIR=$PWD/icu_data cargo build --release
+```
+
+Text layout reads its line break and character tables from the same directory,
+so keep `--markers all`. [ICU4X's guide](https://github.com/unicode-org/icu4x/blob/main/tutorials/data-management.md)
+describes the tool.
+
 Enable `localized-arabic`, `localized-devanagari`, or `localized-cjk` only for
 the fonts the application needs. Register the corresponding `ARABIC_FONT_PACK`,
 `DEVANAGARI_FONT_PACK`, or `CJK_FONT_PACK` with `AppLauncher::with_font_pack`.
@@ -102,7 +117,10 @@ licenses in `cranpose-fonts`.
 
 Chinese and Japanese lines wrap between characters, but a line never starts
 with closing punctuation or a small kana and never ends with opening
-punctuation. Korean wraps at its spaces. Thai, Lao, Khmer and Burmese put no
+punctuation. Korean wraps between syllables. With `LineBreak::HEADING`, or any
+line break whose `word_break` is `WordBreak::Phrase`, Korean wraps at its
+spaces. Japanese then wraps between phrases when the app enables
+`japanese-phrase-line-breaks`. Thai, Lao, Khmer and Burmese put no
 space between words. Enable `southeast-asian-line-breaks` so their lines wrap
 between words, which ICU's dictionaries find; without it they wrap where the
 line runs out. In every script a line keeps a combining mark with the letter
@@ -116,6 +134,21 @@ or that declares the language's code page and no other Han one. Text that asks
 for a font family draws in that family while it has the characters. The
 language of a text is the one of its `ProvideLocalization`, or the first of
 its style's `LocaleList`.
+
+Enable `text-hyphenation` to hyphenate text that asks for `Hyphens.Auto`, and
+name the languages the app supports in its root composable:
+
+```rust
+use cranpose_ui::text::{hyphenation_dictionaries, set_hyphenation_dictionaries};
+
+set_hyphenation_dictionaries(&[
+    hyphenation_dictionaries::ENGLISH_US,
+    hyphenation_dictionaries::GERMAN_1996,
+]);
+```
+
+The app holds the patterns of the languages it names and of no others. Text in
+another language does not hyphenate.
 
 An app can also download a font instead of embedding it, for example only
 for the users who pick a language that needs it. Enable `installed-fonts`

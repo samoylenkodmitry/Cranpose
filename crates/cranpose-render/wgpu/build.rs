@@ -9,8 +9,8 @@
 //!   `MTLBinaryArchive`) or optimized SPIR-V (Vulkan) for built-in framework
 //!   runtime shaders and any shaders listed in `CRANPOSE_SHADER_MANIFEST` /
 //!   captured in `CRANPOSE_FIRST_SCREEN_PIPELINES`.
-//! - On web (`wasm32`): pre-folded, compacted WGSL for specialized Liquid Glass
-//!   presets and manifest runtime shaders so WebGPU compilers parse less code.
+//! - On web (`wasm32`): pre-folded, compacted WGSL for manifest runtime shaders
+//!   so WebGPU compilers parse less code.
 //!
 //! Writes `OUT_DIR/framework_fixed_shaders.rs` and
 //! `OUT_DIR/manifest_fixed_shaders.rs`:
@@ -107,8 +107,6 @@ fn build_framework_bundles(
 ) {
     let mut bundle = RuntimeShaderBundle::new("framework_runtime_shaders");
     if is_wasm {
-        // WebGPU pre-folded Liquid Glass presets are emitted by `cranpose-liquid`
-        // and registered on first use so apps without Liquid Glass dead-strip them.
         bundle = bundle.with_target(PrecompileTarget::WebWgsl);
     } else {
         let arch_refs: Vec<&str> = apple_gpu_archs.iter().map(String::as_str).collect();

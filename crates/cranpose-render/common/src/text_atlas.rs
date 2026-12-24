@@ -133,7 +133,7 @@ pub fn collect_solid_text_atlas_run(
         return Some(ink);
     }
     let mut paints = SpanPaints::default();
-    paints.fill(request);
+    paints.fill(request, glyph_cache.hinting(request.motion()));
     if request.motion() != TextMotion::Static
         || (cfg!(feature = "color-glyphs")
             && request.layout.typefaces().iter().any(Typeface::is_color))

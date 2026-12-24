@@ -343,6 +343,12 @@ impl<'a> LayerRef<'a> {
             .unwrap_or(&GraphicsLayer::DEFAULT)
     }
 
+    // Whether the record's graphics layer lies in 3D.
+    #[inline]
+    pub(crate) fn in_space(self) -> bool {
+        self.store.in_space(self.id)
+    }
+
     /// Whether the record cuts its content to its local bounds.
     #[inline]
     pub fn clip_to_bounds(self) -> bool {
@@ -445,7 +451,7 @@ impl<'a> LayerRef<'a> {
             return Reach::Unknown;
         }
         let index = self.id.index();
-        let states = self.store.tree[index].reach_state;
+        let states = self.store.tree[index].states;
         if !states.own_valid() {
             return super::reach::own_items_reach(self).within(self.visual_clip_rect());
         }

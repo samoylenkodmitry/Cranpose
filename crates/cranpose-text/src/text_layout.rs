@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use cranpose_ui_graphics::Rect;
+use cranpose_ui_graphics::{Rect, whole};
 
 use crate::{
     bidi_level::BidiLevel,
@@ -16,7 +16,9 @@ use crate::{
     laid_glyphs::RunGlyphs,
     layout_body::LayoutBody,
     line_flags::LineFlags,
+    line_runs::font_extent,
     paragraph::TextAlign,
+    placeholder_box::PlaceholderBox,
     shaped_glyphs::GlyphOffset,
     synthesized_style::SynthesizedStyle,
     typeface::Typeface,
@@ -41,6 +43,7 @@ pub struct TextLayout {
     // Kept beside the body, so the paint of a text that asks none does not
     // load the body.
     synthesizes: bool,
+    has_glyphs: bool,
     id: u32,
 }
 
@@ -98,6 +101,14 @@ impl WidthRange {
         min: f32::NEG_INFINITY,
         max: f32::INFINITY,
     };
+
+    // The range of the widths that are `width` less.
+    pub(crate) fn less(self, width: f32) -> Self {
+        Self {
+            min: self.min - width,
+            max: self.max - width,
+        }
+    }
 
     // Narrows the range to the widths from `min` up to `max`.
     pub(crate) fn narrow(&mut self, min: f32, max: f32) {
@@ -442,6 +453,7 @@ impl TextLayout {
         body.set_ink_reach(ink_reach);
         body.set_synthesized(synthesized);
         self.synthesizes = synthesized != SynthesizedStyle::default();
+        self.has_glyphs = body.glyphs.len() > 0;
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
         body.glyph_reach = glyph_reach(body, ink_reach);
@@ -603,6 +615,12 @@ impl TextLayout {
     /// The typefaces the glyphs come from.
     pub fn typefaces(&self) -> &[Typeface] {
         self.body.faces()
+    }
+
+    /// Whether the text has a glyph to draw. An empty text has none.
+    #[inline]
+    pub fn has_glyphs(&self) -> bool {
+        self.has_glyphs
     }
 
     /// The bold and the italic the glyphs ask of faces that lack them, which
@@ -855,6 +873,30 @@ impl TextLayout {
                 push_span(rects, (&line, width), span);
             }
         }
+    }
+
+    // Where the placeholder of `held` whose text starts at `offset` sits, for a
+    // layout on a grid of `grid` device pixels a pixel; `None` where the line
+    // limit or an ellipsis cuts it off.
+    pub(crate) fn placeholder_rect(
+        &self,
+        offset: usize,
+        held: &PlaceholderBox,
+        grid: f32,
+    ) -> Option<Rect> {
+        let index = self.line_for_offset(offset);
+        let (line, runs) = (self.body.line(index), self.body.line_runs(index));
+        let run = runs
+            .iter()
+            .find(|run| run.text.start() == offset && run.text.end() > offset)?;
+        let (_, face) = self.body.run_glyphs(run);
+        let extent = font_extent(face, run.scale(face));
+        Some(Rect {
+            x: line.left + run.left(),
+            y: held.top_in_line((line.top, line.baseline, line.bottom), extent, grid),
+            width: held.width,
+            height: whole::ceil(held.height * grid) / grid,
+        })
     }
 
     // The caret x of `offset` inside `run`, from the line's left edge.

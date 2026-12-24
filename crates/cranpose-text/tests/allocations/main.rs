@@ -21,7 +21,7 @@ fn layouts_stay_within_their_storage() {
     the_plans_of_many_instances_stay_within_their_bytes();
     a_page_of_many_instances_stops_making_plans();
     a_font_the_app_drops_gives_its_file_back();
-    #[cfg(feature = "hyphenation-embedded")]
+    #[cfg(feature = "hyphenation")]
     hyphenation_takes_no_storage_for_a_word();
 }
 
@@ -62,6 +62,7 @@ fn lay_out_instances(
             let input = LayoutInput {
                 text,
                 spans: &spans,
+                placeholders: None,
                 paragraph: &paragraph,
                 lengths: ParagraphLengths::default(),
                 min_width: 0.0,
@@ -108,6 +109,7 @@ fn layout_takes(
     let input = LayoutInput {
         text,
         spans: &spans,
+        placeholders: None,
         paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,
@@ -215,10 +217,11 @@ fn a_font_the_app_drops_gives_its_file_back() {
     assert!(-left >= file, "{left} bytes left of a file of {file}");
 }
 
-#[cfg(feature = "hyphenation-embedded")]
+#[cfg(feature = "hyphenation")]
 fn hyphenation_takes_no_storage_for_a_word() {
     let words = ["Understanding", "international", "CHARACTERISTICS", "Übung"];
     let mut hyphenator = cranpose_text::Hyphenator::default();
+    hyphenator.set_dictionaries(cranpose_text::hyphenation_dictionaries::ALL);
     let mut points = Vec::with_capacity(64);
     let mut hyphenate = || {
         for word in words {

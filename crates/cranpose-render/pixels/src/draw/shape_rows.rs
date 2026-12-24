@@ -104,7 +104,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
         let (whole, (start, end)) = rows.whole();
         for py in whole {
             let pixels = self.target.row(py, start, end);
-            P::blend_run(pixels, paint, &mut table, self.diagnostics);
+            P::blend_run(pixels, paint, &mut table);
         }
         for py in rows.cut() {
             let row = rows.row(py);
@@ -273,6 +273,7 @@ impl<P: Pixel> ShapeRows<'_, '_, P> {
             BrushSampler::new(&draw.brush, rect),
             dither_origin,
             draw.blend_mode,
+            diagnostics,
         );
         let opaque = opaque.map(P::opaque);
         let settles = clip_bounds.within(SETTLED_COORDINATES);
@@ -434,10 +435,15 @@ impl<'a, P: Pixel> ShapePaint<'a, P> {
         brush: BrushSampler<'a>,
         dither_origin: Point,
         blend_mode: BlendMode,
+        diagnostics: &RenderDiagnostics,
     ) -> Self {
-        let solid = brush
-            .is_solid()
-            .then(|| P::paint(color_to_rgba(brush.color_at(Point::default())), blend_mode));
+        let solid = brush.is_solid().then(|| {
+            P::paint(
+                color_to_rgba(brush.color_at(Point::default())),
+                blend_mode,
+                diagnostics,
+            )
+        });
         Self {
             solid,
             brush,
@@ -457,20 +463,20 @@ impl<'a, P: Pixel> ShapePaint<'a, P> {
         diagnostics: &RenderDiagnostics,
     ) {
         match &self.solid {
-            Some(paint) => dst.blend_paint(paint, coverage, diagnostics),
-            None => dst.blend_paint(&self.sampled(center), coverage, diagnostics),
+            Some(paint) => dst.blend_paint(paint, coverage),
+            None => dst.blend_paint(&self.sampled(center, diagnostics), coverage),
         }
     }
 
     // The brush's paint at the pixel centred at `center`.
-    fn sampled(&self, center: Point) -> P::Paint {
+    fn sampled(&self, center: Point, diagnostics: &RenderDiagnostics) -> P::Paint {
         let sample = match P::GRADIENT {
             GradientColors::Dithered => {
                 sample_brush_rgba(&self.brush, center.x, center.y, self.dither_origin)
             }
             GradientColors::Plain => color_to_rgba(self.brush.color_at(center)),
         };
-        P::paint(sample, self.blend_mode)
+        P::paint(sample, self.blend_mode, diagnostics)
     }
 }
 

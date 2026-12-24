@@ -38,6 +38,12 @@ impl SceneSwapBarrier {
                 .iter()
                 .all(crate::pending_pipelines::PendingPipeline::pipeline_landed)
     }
+
+    fn has_landed(&self) -> bool {
+        self.deps
+            .iter()
+            .any(crate::pending_pipelines::PendingPipeline::pipeline_landed)
+    }
 }
 
 // Tells a renderer that drew a placeholder when a pipeline lands, so it
@@ -125,6 +131,11 @@ impl Landing {
         self.hold_mode.load(Ordering::Acquire) == HOLD_EFFECTS
     }
 
+    #[inline]
+    pub(crate) fn holds_slots(&self) -> bool {
+        self.hold_mode.load(Ordering::Acquire) != HOLD_NONE
+    }
+
     pub(crate) fn holds_slot(&self, slot_addr: usize) -> bool {
         match self.hold_mode.load(Ordering::Acquire) {
             HOLD_NONE => false,
@@ -210,9 +221,14 @@ impl Landing {
         if barrier.is_satisfied() {
             return Some(LANDING_LANDED);
         }
-        none_left.then(|| match self.lost.load(Ordering::Acquire) {
-            0 => LANDING_LANDED,
-            _ => LANDING_NONE_LEFT,
+        none_left.then(|| {
+            // A build can land beside a lost one while the frame that stood in
+            // for both still ends. That one gets its frame.
+            if self.lost.load(Ordering::Acquire) == 0 || barrier.has_landed() {
+                LANDING_LANDED
+            } else {
+                LANDING_NONE_LEFT
+            }
         })
     }
 

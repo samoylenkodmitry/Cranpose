@@ -37,9 +37,11 @@ mod simplify;
 mod template_code;
 mod transform;
 mod unread;
+mod wgsl_lines;
 mod written;
 
 pub use first_screen::first_screen_glsl;
 pub use generate::{Generated, MacroKind, Template, generate, module_templates};
 pub use rust_source::{rust_source, rust_source_graphics, write_wasm_graphics_templates};
+pub use wgsl_lines::wgsl_with_lines;
 pub use written::{BlockBinding, TextureBinding, compact};

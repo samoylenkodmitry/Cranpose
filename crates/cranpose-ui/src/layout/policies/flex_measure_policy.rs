@@ -160,6 +160,14 @@ impl From<VerticalAlignment> for CrossAxisAlignment {
     }
 }
 
+// Out of line: a row aligns few of its children by their baselines, and the
+// read of one would keep the placement of the others from its loop.
+#[cold]
+#[inline(never)]
+fn first_baseline(placeable: &cranpose_ui_layout::Placeable) -> Option<f32> {
+    placeable.alignment_lines().first_baseline()
+}
+
 impl FlexMeasurePolicy {
     /// A flex layout along `axis` on the device pixel grid of `density`.
     pub fn new(
@@ -439,7 +447,7 @@ impl FlexMeasurePolicy {
             main += self.get_main_axis_size(placeable.width(), placeable.height());
             if self.axis == Axis::Horizontal
                 && data.row_baseline
-                && let Some(baseline) = placeable.alignment_lines().first_baseline()
+                && let Some(baseline) = first_baseline(placeable)
             {
                 before = before.max(baseline);
                 after = after.max(placeable.height() - baseline);
@@ -684,10 +692,7 @@ impl FlexMeasurePolicy {
         before_baseline: f32,
     ) -> f32 {
         if self.axis == Axis::Horizontal && parent_data.row_baseline {
-            return placeable
-                .alignment_lines()
-                .first_baseline()
-                .map_or(0.0, |baseline| before_baseline - baseline);
+            return first_baseline(placeable).map_or(0.0, |baseline| before_baseline - baseline);
         }
         let alignment = match self.axis {
             Axis::Horizontal => parent_data
@@ -761,6 +766,7 @@ enum ChildIntrinsic {
 }
 
 impl ChildIntrinsic {
+    #[inline]
     fn of(self, measurable: MeasurableRef<'_>, available: f32) -> f32 {
         match self {
             Self::MinWidth => measurable.min_intrinsic_width(available),

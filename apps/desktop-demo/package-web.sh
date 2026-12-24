@@ -13,6 +13,9 @@ CPU_WASM_FILE="$CPU_DIR/desktop_app_bg.wasm"
 # The exact GLSL of the first screen's WebGL stages, which a release built
 # with first-screen records fetches beside its wasm.
 GLSL_FILE="$PACKAGE_DIR/first_screen_glsl.txt"
+# The WebGPU objects of the first screen, which such a release creates ahead of
+# its wasm.
+WEBGPU_FILE="$PACKAGE_DIR/first_screen_webgpu.json"
 # The page's icons: the source drawing, and the 180 pixel picture iOS takes for
 # a home screen shortcut, the same one the iOS app shows.
 FAVICON_FILE="$SCRIPT_DIR/assets/icon/icon.svg"
@@ -84,6 +87,9 @@ if [ -d "$PACKAGE_DIR/snippets" ]; then
 fi
 if [ -f "$GLSL_FILE" ]; then
     cp "$GLSL_FILE" "$bundle_dir/first_screen_glsl.txt"
+fi
+if [ -f "$WEBGPU_FILE" ]; then
+    cp "$WEBGPU_FILE" "$bundle_dir/first_screen_webgpu.json"
 fi
 
 cpu_bundle_relative=""

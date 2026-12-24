@@ -391,3 +391,19 @@ fn a_refresh_of_the_app_starts_with_the_full_wheel() {
     assert!((lights[7] - 195.0).abs() < 6.0, "{lights:?}");
     assert!((lights[0] - 121.0).abs() < 6.0, "{lights:?}");
 }
+
+#[test]
+fn a_refresh_of_the_app_after_a_pull_starts_with_the_full_wheel() {
+    let mut list = pulled_list();
+    list.pull_to(175.0);
+    list.robot.mouse_up();
+    frames(&mut list.robot, 60);
+    list.refreshing.set(false);
+    frames(&mut list.robot, 60);
+    assert!(list.spokes().is_empty());
+    list.refreshing.set(true);
+    frames(&mut list.robot, 19);
+    let lights = list.lights();
+    assert_eq!(lights.len(), 8);
+    assert!(lights.iter().all(|light| *light > 200.0), "{lights:?}");
+}

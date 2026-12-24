@@ -19,7 +19,7 @@ pub const fn runtime_shader_source_hash(source: &str) -> u64 {
     hash
 }
 
-/// The hash [`crate::DrawSpecialization::overrides_hash`] gives a non-empty
+/// The hash [`crate::RuntimeShader::overrides_hash`] gives a non-empty
 /// override set, its overrides in name order.
 pub fn runtime_shader_overrides_hash<'a>(
     overrides: impl IntoIterator<Item = (&'a str, f64)>,

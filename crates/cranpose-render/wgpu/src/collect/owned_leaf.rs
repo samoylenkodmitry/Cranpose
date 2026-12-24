@@ -10,10 +10,7 @@ use super::{
     rigid_snap::{ContentMotion, content_needs_rigid_snap, rigid_snap_anchor},
     shown::{Drawn, culled, outside_clip, record_drawn, record_hidden},
 };
-use crate::{
-    scene::{ContentContext, SnapAnchor},
-    scenes::SceneWriter,
-};
+use crate::{scene::ContentContext, scenes::SceneWriter};
 
 #[inline(never)]
 pub(super) fn collect_owned_leaf(
@@ -50,7 +47,7 @@ pub(super) fn collect_owned_leaf(
     let translated = child_context.translated;
     let anchor = child_context.snap_anchor.or_else(|| {
         (translated || (allow_rigid_snap && pixel_sensitive))
-            .then(|| SnapAnchor::rigid(Point::new(leaf_bounds.x, leaf_bounds.y)))
+            .then(|| rigid_snap_anchor(leaf_bounds))
     });
     let leaf_content = ContentContext {
         layer_bounds: leaf_bounds,
@@ -101,15 +98,11 @@ pub(super) fn collect_inline(
     }
     record_drawn(inline, context, Drawn::LeafAt(offset), out);
     let translated = context.translated;
-    let rigid = || rigid_snap_anchor(bounds, &GraphicsLayer::DEFAULT);
-    let inherited = context
-        .snap_anchor
-        .or_else(|| translated.then(rigid).flatten());
-    let anchor = inherited.or_else(|| {
-        ((translated || !inline.motion_context_animated())
-            && content_needs_rigid_snap(inline, ContentMotion::from(translated)))
-        .then(rigid)
-        .flatten()
+    let anchor = context.snap_anchor.or_else(|| {
+        (translated
+            || !inline.motion_context_animated()
+                && content_needs_rigid_snap(inline, ContentMotion::Still))
+        .then(|| rigid_snap_anchor(bounds))
     });
     let content = ContentContext {
         layer_bounds: bounds,

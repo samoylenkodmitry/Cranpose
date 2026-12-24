@@ -127,6 +127,17 @@ fn write_wasm_gl_templates(out: &Path) -> io::Result<()> {
     }
     let shaders_dir = out.join("shaders");
     let prelude = fs::read_to_string(shaders_dir.join("runtime_shader_prelude.wgsl"))?;
+    let glass_files = ["glass_geometry.wgsl", "liquid_glass.wgsl"];
+    let glass = glass_files
+        .iter()
+        .map(|name| fs::read_to_string(shaders_dir.join(name)))
+        .collect::<io::Result<Vec<_>>>()?;
+    let glass: Vec<&str> = glass.iter().map(String::as_str).collect();
+    let marked =
+        cranpose_gl_templates::wgsl_with_lines(&prelude, &glass).map_err(io::Error::other)?;
+    for (name, text) in glass_files.iter().zip(marked) {
+        fs::write(shaders_dir.join(name), text)?;
+    }
     let assemble = |parts: &[&str]| -> io::Result<String> {
         let mut combined = prelude.clone();
         for part in parts {
@@ -134,7 +145,7 @@ fn write_wasm_gl_templates(out: &Path) -> io::Result<()> {
         }
         Ok(combined)
     };
-    let liquid_glass = assemble(&["glass_geometry.wgsl", "liquid_glass.wgsl"])?;
+    let liquid_glass = assemble(&glass_files)?;
     let gradient_blur = assemble(&["gradient_blur.wgsl"])?;
     let gradient_cut_mask = assemble(&["runtime_shader_region.wgsl", "gradient_cut_mask.wgsl"])?;
     let rounded_alpha_mask = assemble(&["runtime_shader_region.wgsl", "rounded_alpha_mask.wgsl"])?;

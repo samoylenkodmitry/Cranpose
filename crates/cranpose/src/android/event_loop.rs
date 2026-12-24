@@ -30,7 +30,7 @@ use super::{
     overlay_window,
     pipeline_cache::keep_pipeline_cache,
     shell_creation::{
-        AndroidPresentResult, begin_android_frame, finish_initial_present,
+        AndroidPresentResult, ShellInputs, begin_android_frame, finish_initial_present,
         note_initial_shell_created, publish_to_present_thread, share_gpu_context,
         update_shell_frame,
     },
@@ -38,6 +38,7 @@ use super::{
     text_input,
 };
 use crate::{
+    accessibility_publish_policy::AccessibilityPublishPolicy,
     android_host_window,
     app_launcher::{AndroidGpuBackend, AppSettings},
     frame_pacer::{FramePacer, FrameStartMode},
@@ -475,22 +476,6 @@ fn init_gpu_threaded_for_android(
         .map_err(|error| AndroidSurfaceError::PresentRuntime(format!("{error:?}")))
 }
 
-/// Opens a new device when the one in use was lost, on the window the old
-/// one drew to, and hands it to the renderer: the composition, its state and
-/// its input stay. When devices keep getting lost without a frame, the
-/// activity finishes.
-// What an app shell on Android is built from: its content, the GPU context
-// that the content reads, the app's settings, the frame driver, the registry
-// of host windows and whether frames present on their own thread.
-pub(super) struct ShellInputs<'a, F> {
-    pub(super) content: &'a Rc<RefCell<F>>,
-    pub(super) gpu: &'a crate::gpu_context::GpuContextSlot,
-    pub(super) settings: &'a AppSettings,
-    frame_driver: &'a AndroidFrameDriver,
-    pub(super) host_window_registry: &'a Rc<android_host_window::AndroidHostWindowRegistry>,
-    present_thread: bool,
-}
-
 // The window rendering starts on, its size in pixels and the display's
 // density.
 #[derive(Clone)]
@@ -501,6 +486,10 @@ struct WindowTarget {
     density: f32,
 }
 
+// Opens a new device when the one in use was lost, on the window the old
+// one drew to, and hands it to the renderer: the composition, its state and
+// its input stay. When devices keep getting lost without a frame, the
+// activity finishes.
 fn recover_lost_device<F>(
     app: &android_activity::AndroidApp,
     (device_loss, device_loss_drill, drained): (
@@ -529,26 +518,22 @@ fn recover_lost_device<F>(
         RecoveryStep::Recover => {}
     }
     // Without a window the next one opens a device of its own.
-    let Some(lost) = gpu_resources.as_mut() else {
+    let Some(mut lost) = gpu_resources.take() else {
         return;
     };
-    let lost_device = Arc::clone(&lost.device);
-    let window = lost.native_window.clone();
-    let (width, height) = (lost.config.width, lost.config.height);
-    drop_android_surface(gpu_resources, app_shell, inputs.present_thread);
+    lost.surface = None;
     if let Some(shell) = app_shell.as_mut() {
         shell.renderer().drain_present_returns();
     }
-    super::device::invalidate_shared_gpu(&lost_device);
-    *gpu_resources = None;
-    let Some(window) = window else {
+    super::device::invalidate_shared_gpu(&lost.device);
+    let Some(window) = lost.native_window.clone() else {
         return;
     };
     let density = get_display_density(app);
     let window = WindowTarget {
         window,
-        width,
-        height,
+        width: lost.config.width,
+        height: lost.config.height,
         density,
     };
     match initialize_android_rendering_with_backend_fallback(
@@ -563,7 +548,15 @@ fn recover_lost_device<F>(
             log::warn!("[gpu-device] opened a new device after the last one was lost");
             *gpu_resources = Some(resources);
         }
-        Err(error) => log::error!("[gpu-device] no new device after a loss: {error}"),
+        Err(error) => {
+            log::error!("[gpu-device] no new device after a loss: {error}");
+            if matches!(error, AndroidSurfaceError::WindowHeld(_)) {
+                // The next pass of the loop tries again; each try counts.
+                *gpu_resources = Some(lost);
+                device_loss.report_loss();
+                super::services::wake_native_loop();
+            }
+        }
     }
 }
 
@@ -616,8 +609,15 @@ where
 {
     let (frame_driver, present_thread) = (inputs.frame_driver, inputs.present_thread);
     let (width, height, density) = (window.width, window.height, window.density);
-    let mut setup =
-        create_android_gpu_resources(ctx, existing_resources, window.window, width, height)?;
+    let renderer = app_shell.as_mut().map(AppShell::renderer);
+    let mut setup = create_android_gpu_resources(
+        ctx,
+        existing_resources,
+        renderer,
+        window.window,
+        width,
+        height,
+    )?;
     let instance = ctx.instance();
     share_gpu_context(inputs.gpu, instance, &setup.resources, app_shell.as_mut());
 
@@ -895,8 +895,7 @@ pub fn run(
     let mut overlay_events = Vec::new();
     let mut accessibility_wire = super::accessibility_wire::AccessibilityWire::default();
     let mut accessibility_watch = crate::accessibility::TreeWatch::default();
-    let mut accessibility_policy =
-        crate::accessibility_publish_policy::AccessibilityPublishPolicy::new();
+    let mut accessibility_policy = AccessibilityPublishPolicy::new();
 
     log::info!("Starting Compose Android Application");
 
@@ -908,6 +907,7 @@ pub fn run(
     super::accessibility::set_waker(app.create_waker());
     let host_window_registry = Rc::new(android_host_window::AndroidHostWindowRegistry::default());
     let shell_inputs = ShellInputs {
+        app: &app,
         content: &content,
         gpu: &crate::gpu_context::GpuContextSlot::replaceable(None),
         settings: &settings,

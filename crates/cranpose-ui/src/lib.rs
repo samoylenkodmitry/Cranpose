@@ -53,6 +53,7 @@ mod draw;
 mod draw_block;
 mod environment_locals;
 mod eye;
+mod finger_taps;
 pub mod fling_animation;
 mod focus_dispatch;
 /// Moving focus between focus targets, as `LocalFocusManager` does in Compose.
@@ -63,6 +64,7 @@ pub mod focus_order;
 mod focus_within;
 pub mod font_scale;
 mod gesture_velocity;
+mod held_scroll;
 mod indication;
 mod interaction;
 mod key_event;
@@ -152,12 +154,11 @@ pub use cranpose_foundation::{
 pub use cranpose_ui_graphics::space;
 pub use cranpose_ui_graphics::{
     BlurredEdgeTreatment, ColorFilter, CursorIcon, CustomPointerIcon, DashPathEffect, Dp,
-    DrawScope, DrawSpecialization, DrawStyle, DrawTextStyle, DrawTransform, ExternalTexture,
-    ImageBitmap, ImageBitmapError, ImagePixelFormat, ImageSampling, MemoryHeadroom, Path,
-    PlaceholderShape, PointerIcon, PointerIconError, PrecompiledShader, RuntimeShaderUniformError,
-    ShaderPlaceholder, Stroke, StrokeCap, StrokeJoin, SubstrateSpec, TextMeasurement,
-    TextVerticalAlign, TileMode, WindowCoordinates, glass_material_folds_enabled,
-    set_glass_material_folds,
+    DrawScope, DrawStyle, DrawTextStyle, DrawTransform, ExternalTexture, ImageBitmap,
+    ImageBitmapError, ImagePixelFormat, ImageSampling, MemoryHeadroom, Path, PlaceholderShape,
+    PointerIcon, PointerIconError, PrecompiledShader, RuntimeShaderUniformError, ShaderPlaceholder,
+    Stroke, StrokeCap, StrokeJoin, SubstrateSpec, TextMeasurement, TextVerticalAlign, TileMode,
+    WindowCoordinates,
 };
 pub use cranpose_ui_layout::{
     AlignmentLines, Axis, IntrinsicSize, LayoutModifierMeasureResult, Measurement,
@@ -276,9 +277,9 @@ pub use primitives::{
     BasicTextFieldDecorationScope, BasicTextFieldOptions, BasicTextFieldWithOptions,
     BasicTextWithOptions, BitmapPainter, BitmapRegionPainter, Box, BoxScope, BoxSpec,
     BoxWithConstraints, BoxWithConstraintsScope, BoxWithConstraintsScopeImpl, Button, ButtonSpec,
-    Canvas, Column, ColumnSpec, ContentScale, ContentSeek, ContentTransform, Crossfade,
-    DEFAULT_ALPHA, EnterTransition, ExitTransition, ForEach, HorizontalPager, Image, Layout,
-    LayoutNode, PageSize, PagerFling, PagerSpec, PagerState, Painter, Row, RowSpec,
+    Canvas, CaretHandle, Column, ColumnSpec, ContentScale, ContentSeek, ContentTransform,
+    Crossfade, DEFAULT_ALPHA, EnterTransition, ExitTransition, ForEach, HorizontalPager, Image,
+    Layout, LayoutNode, PageSize, PagerFling, PagerSpec, PagerState, Painter, Row, RowSpec,
     SecureTextFieldOptions, SeekableAnimatedContent, SeekableCrossfade, SharedBounds,
     SharedElement, SharedTransitionLayout, SizeTransform, SlideDirection, SnapPosition, Spacer,
     SubcomposeLayout, SvgPainter, SvgPainterError, Text, TextObfuscationMode, TextWithOptions,
@@ -343,6 +344,7 @@ pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors
 pub use unhandled_keys::{UnhandledKeyEvents, dispatch_unhandled_key_event};
 pub use widgets::{
     clickable_text::ClickableText,
+    inline_text_content::{BasicTextWithInlineContent, InlineTextContent},
     lazy_list::{
         GridCells, LazyColumn, LazyColumnSpec, LazyGridState, LazyHorizontalGrid,
         LazyHorizontalGridSpec, LazyHorizontalStaggeredGrid, LazyHorizontalStaggeredGridSpec,

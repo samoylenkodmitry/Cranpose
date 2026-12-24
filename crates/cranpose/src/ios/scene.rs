@@ -125,29 +125,22 @@ pub(crate) fn hold_window(window: Arc<dyn Window>) {
     super::host::hold_window(window);
 }
 
+// The scene and the window come in either order, so both call this.
 fn link() {
-    if MainThreadMarker::new().is_none() {
+    let Some((window, scene)) = crate::thread_state::with(|state| {
+        let window = state.ios.window.borrow().clone()?;
+        Some((window, state.ios.window_scene.borrow().clone()))
+    }) else {
         return;
-    }
-    let linked = crate::thread_state::with(|state| {
-        let scene_borrow = state.ios.window_scene.borrow();
-        let Some(scene) = scene_borrow.as_ref() else {
-            return false;
-        };
-        let window_borrow = state.ios.window.borrow();
-        let Some(window) = window_borrow.as_ref() else {
-            return false;
-        };
-        if window.windowScene().is_none() {
-            window.setWindowScene(Some(scene));
-            window.makeKeyAndVisible();
-            return true;
-        }
-        false
-    });
-    if linked {
+    };
+    if let Some(scene) = scene
+        && window.windowScene().is_none()
+    {
+        window.setWindowScene(Some(&scene));
+        window.makeKeyAndVisible();
         // Winit creates and shows its UIWindow before UIKit connects the
         // UIWindowScene, so earlier status bar updates reached no scene.
         super::host::refresh_system_bar_icons();
     }
+    super::hardware_keys::listen_in(&window);
 }

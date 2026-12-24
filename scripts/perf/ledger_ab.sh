@@ -33,7 +33,7 @@ echo "ledger_ab: run $run, $base to $head" >&2
 # The watch also ends with an error when its connection does, so the run itself
 # tells how it ended.
 until verdict="$(gh run view "$run" --json conclusion --jq .conclusion)" && [ -n "$verdict" ]; do
-    gh run watch "$run" --interval 30 > /dev/null || sleep "${LEDGER_AB_RETRY_SECS:-30}"
+    gh run watch "$run" --interval 90 > /dev/null || sleep "${LEDGER_AB_RETRY_SECS:-90}"
 done
 if [ "$verdict" != success ]; then
     gh run view "$run" --log-failed | tail -40 >&2

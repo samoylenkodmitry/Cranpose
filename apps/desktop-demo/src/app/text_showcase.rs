@@ -445,7 +445,7 @@ pub(crate) fn TextShowcaseTab() {
                                             trim: LineHeightTrim::Both,
                                             mode: LineHeightMode::Minimum,
                                         }),
-                                        line_break: LineBreak::Paragraph,
+                                        line_break: LineBreak::PARAGRAPH,
                                         hyphens: Hyphens::Auto,
                                         text_motion: Some(TextMotion::Animated),
                                         ..Default::default()
@@ -481,7 +481,7 @@ pub(crate) fn TextShowcaseTab() {
                                                 ..Default::default()
                                             },
                                             paragraph_style: ParagraphStyle {
-                                                line_break: LineBreak::Paragraph,
+                                                line_break: LineBreak::PARAGRAPH,
                                                 hyphens: Hyphens::Auto,
                                                 ..Default::default()
                                             },
@@ -508,7 +508,7 @@ pub(crate) fn TextShowcaseTab() {
                                                 ..Default::default()
                                             },
                                             paragraph_style: ParagraphStyle {
-                                                line_break: LineBreak::Paragraph,
+                                                line_break: LineBreak::PARAGRAPH,
                                                 hyphens: Hyphens::Auto,
                                                 ..Default::default()
                                             },
@@ -535,7 +535,7 @@ pub(crate) fn TextShowcaseTab() {
                                                 ..Default::default()
                                             },
                                             paragraph_style: ParagraphStyle {
-                                                line_break: LineBreak::Paragraph,
+                                                line_break: LineBreak::PARAGRAPH,
                                                 hyphens: Hyphens::Auto,
                                                 ..Default::default()
                                             },
@@ -623,7 +623,7 @@ pub(crate) fn TextShowcaseTab() {
                         text_align: TextAlign::Start,
                         text_direction: TextDirection::ContentOrLtr,
                         line_height: TextUnit::Em(1.25),
-                        line_break: LineBreak::Heading,
+                        line_break: LineBreak::HEADING,
                         hyphens: Hyphens::Auto,
                         text_motion: Some(TextMotion::Animated),
                         ..Default::default()

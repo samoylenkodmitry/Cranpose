@@ -90,9 +90,9 @@ impl Rect {
         }
     }
 
-    /// Whether the point `(x, y)` lies inside the rectangle, edges included.
+    /// Whether the point `(x, y)` lies inside the rectangle, its left and top edges included.
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        x >= self.x && y >= self.y && x <= self.x + self.width && y <= self.y + self.height
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }
 
     /// Whether the rect covers no area, so nothing clipped to it can paint.

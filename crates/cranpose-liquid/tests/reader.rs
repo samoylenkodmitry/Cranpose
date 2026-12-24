@@ -13,7 +13,7 @@ use cranpose_ui::{
     LayoutBox, Point, SemanticsCustomAction, SemanticsLongClick, SemanticsNode,
     execute_draw_commands,
 };
-use cranpose_ui_graphics::{DrawPrimitive, ProjectiveTransform, Rect};
+use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, ProjectiveTransform, Rect};
 
 pub(crate) type Robot = RobotTestRule<TestRenderer>;
 
@@ -145,6 +145,27 @@ pub(crate) fn boxes<T>(robot: &mut Robot, mut found: impl FnMut(&LayoutBox) -> V
     })
 }
 
+// The filled round rectangles over `at` in the window with their colors, from
+// the bottom to the top.
+pub(crate) fn capsules_at(robot: &mut Robot, at: Point) -> Vec<(Rect, Color)> {
+    boxes(robot, |node| {
+        let commands = node.node_data.modifier_slices().draw_commands();
+        execute_draw_commands(commands, node.rect.size())
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                DrawPrimitive::RoundRect {
+                    rect,
+                    brush: Brush::Solid(color),
+                    stroke: None,
+                    ..
+                } => Some((rect.translate(node.rect.x, node.rect.y), color)),
+                _ => None,
+            })
+            .filter(|(rect, _)| rect.contains(at.x, at.y))
+            .collect()
+    })
+}
+
 // What the layers over a text make of it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LayersOver {
@@ -175,6 +196,18 @@ pub(crate) fn layers_over(robot: &mut Robot, label: &str) -> Option<LayersOver> 
     }
     let root = robot.shell_mut().scene().root_layer().expect("a scene");
     within(root, label)
+}
+
+// The share of its way that a spring has gone after `seconds`. `response` is the
+// time of a full turn without damping.
+pub(crate) fn spring_share(damping: f32, response: f32, seconds: f32) -> f32 {
+    let speed = std::f32::consts::TAU / response * seconds;
+    if damping >= 1.0 {
+        return 1.0 - (1.0 + speed) * (-speed).exp();
+    }
+    let slowed = (1.0 - damping * damping).sqrt();
+    let swing = speed * slowed;
+    1.0 - (-damping * speed).exp() * (swing.cos() + damping / slowed * swing.sin())
 }
 
 pub(crate) fn is_about(length: f32, expected: f32) -> bool {

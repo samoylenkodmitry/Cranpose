@@ -1,16 +1,16 @@
-use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
+use cranpose_core::{MemoryApplier, RecordId};
 use cranpose_ui::{ModifierNodeSlices, Point, Rect};
 use cranpose_ui_graphics::GraphicsLayer;
 
 use super::{
     AbsOrigin, Inherited, LowerContext, ParentOrigin, TranslateAncestorContext,
+    dirty_nodes::DirtyNodes,
     inline_leaf::retext_kept_inline,
+    kept_children::{KeptChild, PlacedChild},
     node_layer::{GeometryPublish, children_window_clip},
     placing_transform, publish_retained_window_geometry, text_node,
-    translate_layer::PlacedChild,
 };
 use crate::{
-    NodeUpdate,
     layer_transform::laid_out_transform_to_window,
     scene_store::{LayerRef, RecordKind, SceneStore},
 };
@@ -139,21 +139,6 @@ pub(super) fn translate_retained_child(
     store.set_placement(layer, position, transform);
 }
 
-// What a translated container does with the layer of a previous child it
-// places.
-#[derive(Clone, Copy)]
-pub(super) enum KeptChild {
-    // The walk beneath the container brings the layer up to date.
-    Left,
-    // The layer follows the child's placement: the child was not dirty, it
-    // only moved, which this step settles, or its layer properties or
-    // draws changed, which the walk beneath settles.
-    Moved,
-    // The child, a label kept for new text or a new size, writes its text
-    // into the layer where it now lies.
-    Retexted,
-}
-
 // Brings a child a translated container keeps to its placement among the
 // container's `children`, as `placed.kept` says. A subtree that publishes
 // window origins publishes them again from where it now lies. Inline: most
@@ -165,7 +150,7 @@ pub(super) fn move_kept_child(
     record: RecordId,
     placed: &PlacedChild,
     children: &TranslateAncestorContext<'_>,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
 ) {
     let position = placed.geometry.position;
     match placed.kept {
@@ -212,7 +197,7 @@ fn write_kept_label(
     record: RecordId,
     placed: &PlacedChild,
     children: &TranslateAncestorContext<'_>,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
 ) {
     let written = match store.layer(record).kind() {
         RecordKind::Leaf => {
@@ -224,6 +209,6 @@ fn write_kept_label(
         }
     };
     if written {
-        dirty_nodes.remove(&placed.id);
+        dirty_nodes.take(placed.id);
     }
 }

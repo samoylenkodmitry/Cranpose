@@ -33,11 +33,10 @@ impl Screen {
     }
 }
 
-pub(crate) fn create_app() -> AppLauncher<AppFonts> {
+pub(crate) fn create_app() -> AppLauncher {
     AppLauncher::new()
         .with_title(TITLE)
         .with_size(900, 600)
-        .with_fonts(crate::fonts::DEMO_FONTS)
         .with_fps_counter(true)
 }
 

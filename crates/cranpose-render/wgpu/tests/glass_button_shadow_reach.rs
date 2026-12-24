@@ -1,6 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use cranpose_liquid::{Glass, GlassButton, GlassButtonSpec, LiquidTheme, LiquidThemeSpec};
+use cranpose_liquid::{
+    Glass, GlassButton, GlassButtonSpec, GlassShadow, LiquidModifierExt, LiquidShape, LiquidTheme,
+    LiquidThemeSpec,
+};
+use cranpose_render_wgpu::CapturedFrame;
 use support::page::*;
 
 use crate::support;
@@ -59,4 +63,60 @@ fn a_glass_buttons_own_shadow_reaches_past_its_box() {
          {outside_differing} pixels outside it differ by at most {outside_max_delta} levels, so \
          the composite cut the shadow at the button's rectangle"
     );
+}
+
+const CARD: [f32; 4] = [60.0, 40.0, 200.0, 80.0];
+const CARD_BOTTOM: u32 = 120;
+
+// A card whose glass draws a shadow of 24 points around it.
+#[composable]
+fn CardPage() {
+    LiquidTheme(LiquidThemeSpec::default(), || {
+        FramePage(FRAME_WIDTH, FRAME_HEIGHT, Color::WHITE, || {
+            let glass = Glass::regular()
+                .shape(LiquidShape::RoundedRect(20.0))
+                .shadow_style(GlassShadow::new(Color::BLACK, 24.0, 0.0, 0.0))
+                .no_clip();
+            Box(
+                rect_modifier(CARD).glass_effect(glass),
+                BoxSpec::default(),
+                || {},
+            );
+        });
+    });
+}
+
+fn capture_card(density: u32) -> Option<CapturedFrame> {
+    let (_lock, renderer) = support::headless_renderer_parts().ok()?;
+    let key = cranpose_core::location_key(file!(), line!(), column!());
+    let mut shell = cranpose_app_shell::AppShell::new(renderer, key, CardPage);
+    let (width, height) = (FRAME_WIDTH * density, FRAME_HEIGHT * density);
+    shell.set_density(density as f32);
+    shell.set_viewport(FRAME_WIDTH as f32, FRAME_HEIGHT as f32);
+    shell.set_buffer_size(width, height);
+    shell.update();
+    shell.update();
+    Some(support::settle(|| {
+        let (frame, stats) = support::warm_shell_frame(&mut shell, width, height);
+        (stats, frame)
+    }))
+}
+
+#[test]
+fn the_shadow_of_a_card_is_as_wide_at_every_density() {
+    let (Some(once), Some(thrice)) = (capture_card(1), capture_card(3)) else {
+        return;
+    };
+    let red =
+        |frame: &CapturedFrame, x: u32, y: u32| frame.pixels[((y * frame.width + x) * 4) as usize];
+    for below in [2, 6, 10, 14, 18] {
+        let y = CARD_BOTTOM + below;
+        let one = red(&once, FRAME_WIDTH / 2, y);
+        let three = red(&thrice, FRAME_WIDTH * 3 / 2 + 1, y * 3 + 1);
+        assert!(one < 250, "the shadow reaches {below} points down: {one}");
+        assert!(
+            one.abs_diff(three) <= 4,
+            "{below} points under the card: {one} at one pixel a point, {three} at three"
+        );
+    }
 }

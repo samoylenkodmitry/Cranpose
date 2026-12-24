@@ -70,7 +70,7 @@ pub(crate) struct ShadowShape {
 impl ShadowShape {
     pub(crate) fn bounds(&self) -> Rect {
         match self.part {
-            ShadowPart::Whole | ShadowPart::Outside(_) => self.blurred.bounds,
+            ShadowPart::Whole | ShadowPart::Outside(_) => self.blurred.covered(),
             ShadowPart::LeftOf(shape) => shape.rect,
         }
     }
@@ -138,7 +138,7 @@ impl ShadowDraw {
                 part: ShadowPart::Whole,
             },
             brush: Brush::Solid(color),
-            brush_area: shadow.bounds,
+            brush_area: shadow.covered(),
             blend_mode: BlendMode::SrcOver,
             snap_anchor: None,
             clip,

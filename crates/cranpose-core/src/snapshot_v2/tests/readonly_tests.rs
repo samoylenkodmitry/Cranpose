@@ -32,7 +32,7 @@ fn test_readonly_snapshot_no_pending_changes() {
 fn test_readonly_snapshot_enter() {
     let snapshot = ReadonlySnapshot::new(SnapshotId(1), SnapshotIdSet::new(), None);
 
-    set_current_snapshot(None);
+    replace_current_snapshot(None);
     assert!(current_snapshot().is_none());
 
     snapshot.enter(|| {

@@ -1340,6 +1340,7 @@ impl ResolvedGlass {
         &self,
         shader: &mut RuntimeShader,
         dynamics: &GlassDynamics,
+        density: f32,
         activity: f32,
     ) -> (f32, f32) {
         let dynamic_shadow = !self.clip && self.shadow;
@@ -1355,17 +1356,15 @@ impl ResolvedGlass {
                     self.shadow_spread,
                 )
             });
-        shader.set_float(
+        // A glass that covers its node takes pixels, a morph takes points.
+        let point = dynamics.morph.as_ref().map_or(density, |_| 1.0);
+        shader.set_float4(
             102,
-            if dynamic_shadow {
-                shadow.color.a()
-            } else {
-                0.0
-            },
+            shadow.color.a() * f32::from(dynamic_shadow),
+            shadow.radius * point,
+            shadow.offset_y * point,
+            shadow.spread * point,
         );
-        shader.set_float(103, shadow.radius);
-        shader.set_float(104, shadow.offset_y);
-        shader.set_float(105, shadow.spread);
         shader.set_float4(
             cranpose_ui_graphics::GLASS_SHADOW_COLOR_UNIFORM,
             shadow.color.r(),
@@ -1386,14 +1385,14 @@ impl ResolvedGlass {
             );
             shader.set_float4(
                 cranpose_ui_graphics::GLASS_RING_SHADOW_UNIFORM + 4,
-                ring.radius,
-                ring.offset_y,
-                width,
+                ring.radius * point,
+                ring.offset_y * point,
+                width * point,
                 1.0,
             );
             shader.set_float(
                 cranpose_ui_graphics::GLASS_RING_SHADOW_UNIFORM + 8,
-                ring.spread,
+                ring.spread * point,
             );
         }
         let ring_reach = ring_shadow.map_or(0.0, |(ring, width)| {
@@ -1406,7 +1405,7 @@ impl ResolvedGlass {
             .map_or(0.0, |values| (-values[1]).max(0.0));
         let visible_shadow = dynamic_shadow && shadow.color.a() > 0.0;
         let shadow_reach = if visible_shadow {
-            shadow.radius + shadow.offset_y.abs() + shadow.spread.max(0.0)
+            (shadow.radius + shadow.spread).max(0.0) + shadow.offset_y.abs()
         } else {
             0.0
         }
@@ -1541,7 +1540,7 @@ impl ResolvedGlass {
         let (shadow_reach, shadow_offset) = if content_mask {
             (0.0, 0.0)
         } else {
-            self.set_shadow_uniforms(&mut shader, dynamics, activity)
+            self.set_shadow_uniforms(&mut shader, dynamics, density, activity)
         };
         let morph_pad = dynamics.morph.as_ref().map_or(0.0, GlassMorph::field_reach);
         if content_mask {
@@ -1786,7 +1785,7 @@ fn cached_glass_layers<T: Clone>(
     separate_content: bool,
     assemble: impl Fn(GraphicsLayer) -> T,
 ) -> impl Fn(f32, GlassDynamics) -> T {
-    crate::web_shaders::register_liquid_glass();
+    cranpose_ui_graphics::runtime_shader_registry::LIQUID_GLASS.register();
     let cached = RefCell::new(None::<CachedGlassLayer<T>>);
     move |density, dynamics| {
         let direction = glass_light_direction();

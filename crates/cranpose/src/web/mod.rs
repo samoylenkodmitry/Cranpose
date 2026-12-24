@@ -20,6 +20,8 @@ pub(crate) mod canvas_watch;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod clipboard;
 #[cfg(target_arch = "wasm32")]
+mod context_click;
+#[cfg(target_arch = "wasm32")]
 pub(crate) mod cursor;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
 pub(crate) mod device_loss;
@@ -31,6 +33,8 @@ pub(crate) mod drop;
 pub(crate) mod event_loop;
 #[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
 mod first_screen_glsl;
+#[cfg(all(target_arch = "wasm32", feature = "renderer-wgpu"))]
+mod first_screen_webgpu;
 pub(crate) mod floating_window;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod frame_host;

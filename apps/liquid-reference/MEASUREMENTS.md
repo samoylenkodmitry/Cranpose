@@ -382,6 +382,8 @@ The 41-state static comparison of main `7171d6b33` gives the per-case mean RGB d
 
 The native segmented tap leaves the lens in place while the finger is down on another segment and dims that segment's label to about 65% over 150 ms. On release, the lens lifts and travels there; a spring of ω 14.4 rad/s and damping ratio 0.86 fits its center with 3.2 pt RMS over a 200 pt travel. Cranpose moved the lens under the finger at touch-down. It now dims the label, keeps the lens, then lifts it for the minimum lift on the way. The tab bar keeps moving its lens on touch-down, as the iOS tab bar does.
 
+`NativeSliderTapMotionTests` and `NativeSliderTrackTapMotionTests` tap the slider for 100 ms on its thumb and on its track. The tap on the track moves nothing and lifts no lens. The tap on the thumb lifts the lens with the springs of the toggle and holds it for the same time. The time from the start of the lift to the start of the release, from a fit of those springs to the width in each display frame of iOS 27.2, is 201 and 228 ms for the slider, 225 ms for the toggle, 207 and 222 ms for the segmented control. The display of the simulator shows a frame each 16.7 ms, so one hold of 225 ms fits all five. The lift starts between 6 ms before and 28 ms after the time of the touch itself, and between 13 ms before and 10 ms after the app received it. An animation that starts at the receipt of a touch, as in Cranpose, lies within that spread.
+
 The iOS touch router had no sample time, so drag velocity on iOS came from frame times. A gesture recognizer on winit's view now records `UITouch.timestamp` for every touch before the view takes it. The forward slider capture settles with its fill ending at 277.67 pt, against 276.67 natively; before the change it stopped at 273.67. The reversed holdout path settles at 173.67 pt in both apps, where this file earlier recorded 0.49645 against 0.469973.
 
 The renderer dropped a layer's color filter on text with its own span color: the segmented label dim reached the scene, never the pixels. `text_layer_color_filter` reproduces it with black text under a half-alpha modulation and a red tint.
@@ -442,6 +444,8 @@ The gauge's label gap was 2/3 point short, which moved its track 1/3 point up ac
 
 ## Wheel, pop-up and color well, 2026-11-18
 
+This section describes the wheel of UIKit. The note on the wheels under "Motion of the standard controls, native" holds the one of SwiftUI and the numbers of iOS 27.2.
+
 iOS draws a picker wheel twice. Rows outside the band sit on a cylinder seen in perspective, in the label color at 36%, which falls to nothing between 50 and 108 points from the middle. Inside a lens 34 points tall the same rows lie flat, larger and opaque, so a row crossing the lens edge changes size and color at that edge. A UIKit wheel held half a row off rest shows both halves of one label at once. Both layers turn together at a 32 point pitch.
 
 A fixture whose seven rows all read "Grape" fixed the cylinder: one least-squares fit of the row offsets, heights and widths gives radius 93 and camera distance 1340. Outer labels are 21 points and lens labels 23.5. The band behind the lens is 30 points tall with 13 point corners, 9 points in from the picker's sides, in the quaternary fill: (116, 116, 128) at 8% light and (118, 118, 128) at 18% dark.
@@ -473,27 +477,41 @@ SwiftUI's `ControlGroup` outside a toolbar draws one capsule 32 points tall in t
 
 `ContentUnavailableView` sets its title and description in the 20 point title 3 size at the regular weight, the title in the label color and the description centered in the secondary label color, then its actions 89/3 points under the description. Its borderless action reads at 15 points in the accent color. The title's cap top sits at y 406 and the action's at 485.67 in a view 320 points wide centered in the safe area. `LiquidContentUnavailableView` places the action to the pixel; each line is about 3% wider than native, as the reference binary keeps the spacing of optical size 17. Its states differ by 0.88 to 2.55.
 
-## Alert, native, 2026-11-18
+A view with a symbol sets the title in bold. The `photo` symbol takes 46.33 by 36 points in the secondary label color. The title's cap top stands 83.2 points under the top of the symbol.
 
-SwiftUI's `.alert` with a destructive and a cancel button, on the iOS 27 simulator at 3x. The alert dims the window with black at 20% (white reads 204). Its card is 320 points wide and 170.33 tall, from y 365.67 to 536 in dark mode, with corners that curve over about 34 points. Its face reads 32 over black and 235 over the dimmed white. The title "Delete Photo?" is 17 points semibold, its ink from y 390.67 and 31 points in from the card's left edge. The message runs in two lines of 15 points, 20 points apart, in the secondary label color, from y 417.67. The two buttons are capsules 126 points wide and 47 tall, 22 points apart and 22.67 points in from the card's sides, their tops at y 473.33 and their bottoms 15.67 points above the card's. Their fill reads 60 over the dark face and 206 over the light one. The cancel button sits on the left in the accent color; the destructive one on the right in red.
+## Alert, native, 2026-12-24
 
-The confirmation dialog shows as a popover from its source view, with a tail under its card: the title, the message and one destructive capsule. Its cancel action has no button; a tap outside cancels.
+SwiftUI's `.alert` with a destructive and a cancel button on the iOS 27.2 simulator at 3x (`alerts-27.2` and `motion-dialogs` of the evidence folder). The alert dims the window with black at 20% in light mode and at 48% in dark mode. Its card is 320 points wide and 172 tall, in the middle of the safe area, with continuous corners of about 34 points. The title is 17 points semibold and starts 30 points in from the left edge. The message has lines of 15 points, 20 points apart, in the secondary label color. The two buttons are capsules 140 points wide and 48 tall, 8 points apart, 16 points in from the sides and the bottom. Their labels are 17 points medium. The cancel button is on the left in the accent color, the destructive one on the right in red. Three actions stand in a column, 8 points apart, each 288 points wide.
 
-## Popover and confirmation dialog, native, 2026-11-18
+The glass is that of a menu. A capsule takes 31 levels from each channel of a light face and adds 28 to each channel of a dark one, over any screen. The shadow is a Gaussian with a sigma of 15 to 16 points and an opacity of 0.10 to 0.11, 8 points down. It is wider than a menu's.
 
-SwiftUI's `.confirmationDialog` on the iOS 27 simulator at 3x presents a popover from its source view and adds no scrim: the backdrop outside the card reads as before. The card is 240 points wide and 172.33 tall with corners of 34 points. Its tail is 13 points high with sides at 45 degrees, a tip rounded by about 2 points and a base that curves into the card over about 2 points; that outline fits the dark capture within a pixel in every row. The title's frame starts 30 points in from the card's left edge and 22 points below its top, the message's frame 50 points below its top. The Delete capsule is 208 by 48 points, 16 points in from the card's sides and its bottom. The cancel action has no button. Readers find a dismiss region over the screen behind.
+## Popover and confirmation dialog, native, 2026-12-24
+
+SwiftUI's `.confirmationDialog` presents a popover from its source view and adds no scrim. The card is 240 points wide and 172 tall with corners of 34 points and the glass, the shadow and the capsules of an alert. The one capsule is 208 by 48 points, 16 points in from the sides and the bottom. The cancel action has no button. Readers find a dismiss region over the screen behind.
+
+The tail is 13 points high. Each side is a line that stands 0.92 across for each point along the axis. The tip has a radius of 2.67 points, and an arc of 8.33 points joins each side to the card. This outline fits native's within 0.38 pixels.
 
 Three sources fix the placement. A 300 by 44 source in the centre puts the card above it, the tail pointing down at the middle of the source's top edge. A 44 point source 24 points from the left edge puts the card right of it with the tail pointing left, the card centred on the source vertically. The same source 24 points from the right edge puts the card left of it. A side wins over above when the card fits beside the source.
 
-The face reads 254 over white and 32 over black. The Delete capsule reads 223 over the light face and 60 over the dark one. A model of the face over the checkerboard (a Gaussian blur, saturation about luma, then the tint) fits native with a blur of sigma 11 points, saturation 2.2 and white at 65% in light mode, and with sigma 16 points, saturation 2 and gray 80 at 40% in dark mode. The same model recovers the alert material's own settings from the twin's capture, where a blur radius of 12 points gives sigma 5.5. The shadow fades over about 45 points below the card and 28 points above it. The light card has a dark rim two pixels wide; the dark card has no side rim and a bright band along its top.
+## Liquid alert, popover and confirmation dialog, 2026-12-24
 
-## Liquid alert, 2026-11-18
+`LiquidAlertDialog` and `LiquidPopover` draw the menu's glass with the wider shadow. The glass shader takes the tail as a part of the card's outline (`GlassTail`), so the lens, the rim and the shadow follow it. The content of a popover lies on the glass and not in it, so that a capsule adds its light to the face. In dark mode the capsules draw with `BlendMode::Plus`, in light mode with black at 14%, which leaves at most 4 levels to native's 31.
 
-`LiquidAlertDialog` draws regular glass with its lift and face lighting off and without the adaptive frost, whose local exposure correction brought the checkerboard's detail back into the face. A model of the face (a Gaussian blur, saturation about luma, then the tint, behind the scrim) fits native over the checkerboard with a blur of sigma 11 points and saturation 1.8 under white at 64% in light mode, and sigma 13 points under gray 133 at 24% in dark mode, which keeps 32 over black. The renderer's blur takes sigma as half the radius, so the material blurs by 22 and 26 points. The face reads 236.7 over the dimmed white (native 236.1) and 32.0 over black (native 31.9); over the checkerboard its spread is 1.70 and 1.48 (native 1.46 and 1.21, 4.13 and 5.15 before the refit). The scrim is black at 20% in light mode and 48% in dark mode; both match native. Every edge of the card, the title, both message lines and the buttons lands on native's row. The solid states differ by 3.5 and 4.2 and the checkerboard ones by 5.8 and 6.3 (8.6 and 9.5 before). The rest is the rim, the shadow, the button fill and the destructive ink: native fills each capsule with a vibrant blend, about plus 28 in dark mode and times 0.88 in light mode, and draws "Delete" in (235, 42, 45) in light mode and (255, 98, 100) in dark mode.
+The mean RGB difference against native over the whole width, y 330 to 570 points for the alert and 230 to 480 for the confirmation dialog:
 
-## Liquid popover and confirmation dialog, 2026-11-18
+| State | Light | Dark |
+| --- | --- | --- |
+| Alert over the checkerboard | 2.59 | 2.21 |
+| Alert over a flat screen | 1.72 | 1.31 |
+| Alert with three actions | 1.86 | 1.01 |
+| Confirmation over the checkerboard | 2.28 | 3.30 |
+| Confirmation over a flat screen | 1.54 | 1.18 |
 
-`LiquidConfirmationDialog` builds on `LiquidPopover`: a modal card with no scrim, placed by the rule above. The glass shader draws the tail in the card's distance field as a `GlassTail` of the morph, so the face, the rim and the shadow wrap it. In all three placements the Delete capsule lands on native's frame, (97, 352) 208 by 48 points for the centred source. The face is the alert's with saturation 2.2: a blur of 24 points under white at 65% in light mode, and of 32 points under gray 74 at 43.5% in dark mode, which keeps 32 over black. Over the checkerboard it reads (230.9, 225.8, 214.1) with a spread of 1.65 against native's (233.9, 224.6, 212.3) and 1.75 in light mode, and (136.2, 129.4, 110.6) with 0.99 against (129.8, 126.7, 111.0) and 0.72 in dark mode. Inside native's popover frame grown by 45 points the states differ by 2.7 to 3.1 (dark solid), 4.9 to 5.2 (light solid), 5.9 to 6.2 (light checkerboard) and 7.9 to 8.2 (dark checkerboard). The capsule's vibrant fill accounts for the most: Liquid draws gray at 20%, 26 levels off over the dark checkerboard. The text's antialiasing, the destructive ink and the rims account for the rest.
+These things differ:
+
+- The corners are arcs of a circle. Native's are continuous.
+- The message is the secondary label color of the theme. Native's adds light in dark mode and is dimmer over a black screen, 107 against 154.
+- The destructive ink is right over a white and a black screen. Over a bright screen in dark mode native's is lighter.
 
 The tail costs a glass without one nothing: the general pipeline leaves it out like every folded one, and the folded pipeline without a tail keeps main's 1,530 optimized SPIR-V instructions. A tailed material takes a pipeline of its own, 2,133 instructions folded.
 
@@ -505,9 +523,19 @@ Adjacent image items share one capsule. One is a circle of 48 points, two take 1
 
 ## Liquid toolbar, 2026-11-18
 
-`LiquidToolbar` lays the capsules out by that rule; its icons split their capsule equally. A text item is a glass button with the toolbar's height and padding, so it presses like one. Against native over 4 variants, 2 schemes and 2 backdrops, the text and prominent variants differ by 0.46 to 2.60 and the icon variants by 3.06 to 5.67. Liquid's filled Material glyphs explain the icon variants; native draws outline SF Symbols. The light capsules also lack native's gray rim.
+`LiquidToolbar` lays the capsules out by that rule; its icons split their capsule equally. A text item is a glass button with the toolbar's height and padding, so it presses like one. Against native over 4 variants, 2 schemes and 2 backdrops, the text and prominent variants differ by 0.46 to 2.60 and the icon variants, then with filled Material glyphs, by 3.06 to 5.67. `icons::SHARE_OUTLINE`, `TRASH_OUTLINE`, `FOLDER_OUTLINE` and `PLUS_OUTLINE` now follow the outlines of the SF Symbols. Native spaces its icons by their widths, so our share icon stands 1.3 points to the right of native's and the trash icon 0.3 points to the left. The light capsules also lack native's gray rim.
 
 The dark prominent fill now keeps the accent at full strength over a dark backdrop. It was 65% of the accent, (0, 94, 166). The dark prominent button moves from 2.06 to 0.13 against native, and the dark prominent toolbar item reads 0.46. The filter chip, whose selected glass is the prominent one, differs by 0.12 to 0.34 over its eight states; the dark selected chip reads 0.12.
+
+## Toolbar under a finger, 2026-12-23
+
+`testToolbarPress` holds a finger on the first icon of a pair for 0.8 seconds, slides it to the second one and lifts it, then holds one on a text item, on iOS 27.2.
+
+- A capsule grows as a whole by 16 points in its width and by the same share in its height, the pair of icons as a text item: the pair from 105 by 48 to 121 by 55.7, Edit from 62.3 to 78.3. A press on one icon lifts the other with it.
+- A light of the finger lies over the whole capsule, over its glass and its ink. The black ink under the finger reads 106. The ink of the icon 54 points away reads 46. The light follows the finger along the capsule: after the slide the second icon reads 94 and the first 70.
+- The capsule is back at its size 0.12 seconds after the lift and swings by 1 point past it. The light fades in 0.5 seconds.
+
+The icons of a `LiquidToolbar` press so too, with the glass and the light of its text items. The action of the icon on which the finger went down runs at the lift, as long as the finger is within 70 points of the capsule. No capture shows which icon runs in native after a slide.
 
 ## Swipe actions, native, 2026-11-18
 
@@ -515,7 +543,24 @@ A plain `UITableView` row 300 by 44 points, its trailing actions Delete (destruc
 
 ## Liquid swipe actions, 2026-11-18
 
-`LiquidSwipeActions` lays the pills out by that rule and moves its content with `Modifier::anchored_draggable`, Compose's anchored drag: a release faster than 125 points a second goes to the next anchor in its direction, a slower one to the closest. The pills ride in from their edge with the content. Against native over the open trailing and leading states, 2 schemes and 2 backdrops, the eight states differ by 0.12 to 0.24, and every pill edge lands within a third of a point. The drag phase, the release thresholds, the full swipe and what closes an open row are not captured yet.
+`LiquidSwipeActions` lays the pills out by that rule and moves its content with `Modifier::anchored_draggable`, Compose's anchored drag: a release faster than 125 points a second goes to the next anchor in its direction, a slower one to the closest. Against native over the open trailing and leading states, 2 schemes and 2 backdrops, the eight states differ by 0.12 to 0.24, and every pill edge lands within a third of a point. What closes an open row besides a tap and a swipe is not captured yet.
+
+## Swipe actions in motion, native, 2026-12-23
+
+`testSwipeRow` and `testFullSwipe` drag the row on the iPhone 17 Pro simulator with iOS 27.2, at 60 frames a second. `testSwipeRow` runs with `performsFirstActionWithFullSwipe` off, `testFullSwipe` with it on. The offset below is the way of the content from its rest.
+
+- The content follows the finger one to one after a slop of about 25 points. A release moves it on a spring with a rate of 12.8 a second, a stiffness of 164, and a damping ratio of 1.0.
+- The pills stay in their places while the content uncovers them. A pill whose place the content uncovered by a share `s` has the opacity `(s - 0.48) / 0.51`. Its size goes to `(s - 0.4) / 0.6` on a spring with a rate of 22.7 and a damping ratio of 0.8.
+- A release takes all pills of the row in or out together: the size on a spring with a rate of 13 and a damping ratio of 0.70, the opacity with 13.5 and 1.05.
+- Without a full swipe the content moves by 0.27 of the finger past the open row. The pills grow about their middles, labels and all: with the content 179.7 points aside, where the open row has 156, a pill is 1.107 times its size. The gaps share the rest evenly.
+- With a full swipe the content follows the finger past the open row. The first pill grows by that way toward the content and keeps its label in its middle. The other pill moves with the content. Its opacity is 0.56 as the content passes the open row and 0.47 when it is 40 points further.
+- At a finger offset of 214 points of 300 the first action arms. The content goes 55 points ahead of the finger within 0.1 seconds, and the label moves to the end of the pill beside the content. The other pill fades to 0.3. From there the content moves by 0.3 of the finger.
+- A finger that comes back below that offset disarms the action. The content keeps the 55 points until the finger lifts.
+- A lift with the action armed runs the action and closes the row.
+
+## Liquid swipe actions in motion, 2026-12-23
+
+`LiquidSwipeActions` takes these numbers. A row runs its first action after a full swipe, as SwiftUI's `swipeActions` does, unless its scope calls `allows_full_swipe(false)`. The anchored drag moves on the spring of the row, `AnchoredDraggableState::with_snap_animation_spec`, and `Modifier::anchored_draggable_with_fling_behavior` hands the release to the row. The slop is Cranpose's touch slop and not the 25 points of UIKit.
 
 ## Context menu, native, 2026-11-18
 
@@ -534,7 +579,10 @@ A plain `UITableView` row 300 by 44 points, its trailing actions Delete (destruc
 These numbers come from recordings of the iPhone 17 Pro simulator on iOS 27.2, with the touch times of the app beside the video. The recordings, the touch traces and `menu_motion.py` lie in `/Users/s/Cranpose-evidence/liquid-ios27`.
 
 - The tile starts to grow 170 to 190 ms after the touch goes down. It is 160 points wide at rest, 163.7 at 300 ms, 169.5 at 500 ms and 173 at 700 ms.
-- The menu opens 735 to 757 ms after the touch goes down, in four recordings. The tile then reaches 184 points and the screen its full dim within 200 ms.
+- The menu opens 735 to 757 ms after the touch goes down, in four recordings. The tile then reaches 184 points and the screen its full dim within 200 ms. Both follow a critically damped spring with a stiffness of about 850: 53 % of the way after 61 ms, 88 % after 140 ms.
+- The menu grows out of the lower edge of the tile as a whole, its rows with it. It is at 0.79 of its size after about 33 ms, at 0.86 after 67, at 0.95 after 100 and at 0.99 after 133.
+- A touch outside closes the menu as it goes down. The dim is at half after 100 ms, at 0.19 after 167 and at 0.06 after 233. That is a spring with a stiffness of about 400. The tile shrinks with it.
+- The tile shows through for 100 ms as the menu opens and closes: native blends a picture of the tile into the tile. Ours moves the tile itself and stays opaque.
 - The finger that opened the menu moves over its rows. A gray capsule marks the row below the finger and moves from row to row.
 - A lift outside the menu, on a disabled row or without a slide leaves the menu open.
 - No capture shows the lift that runs an action. The synthesized touch of XCTest marks the row below it and leaves the menu open at its lift.
@@ -543,7 +591,7 @@ These numbers come from recordings of the iPhone 17 Pro simulator on iOS 27.2, w
 
 `LiquidContextMenu` lifts its content by that rule, and `LiquidContextMenuWithPreview` lifts a preview of its own. A long press moves the content into an overlay, so it keeps its state, and dims the screen. `LiquidMenu` opens beside it under `LiquidMenuPlacement::BesideAnchor`, 16 points away. In all five variants the twin's lifted tile and preview land on native's pixels, and every menu edge lands within a third of a point of native's.
 
-The menu opens after 750 ms, native's time. The press that opened it keeps the menu's rows below it: a slide of more than 12 points chooses a row, and the lift runs it.
+The tile grows under the finger by native's curve, from 180 ms after the touch to 1.095 times its size at 750 ms. A lift, a slide or a scroll before that takes it back. The menu opens after 750 ms, native's time. The tile and the dim go on from there by native's two springs. The menu grows out of the middle of the tile with them: at the share `p` of the way it has `0.27 + 0.73 p` of its size and the opacity `p`. The press that opened it keeps the menu's rows below it: a slide of more than 12 points chooses a row, and the lift runs it.
 
 The menu's glass mixes two blurs of the backdrop, as the sheet's does: one of a sigma of 6 points and, to 60%, one of 36. The wide blur stays in place under the refraction, so the blue of the lifted tile is strongest at the menu's edge. A blur that follows the refraction puts the blue 8 points below the edge. Blue minus red under the middle of the lifted tile, over the solid backdrop:
 
@@ -614,7 +662,11 @@ The share of sharp content that fits native best differs between the bars, by le
 
 The shares in dark lie 0 to 0.03 above these. The bar style takes their middle. Without that share, the bars differ by 0 to 0.25 more over the rows below the status bar.
 
-The remaining difference is the shape of the blur, in every style. Native's frost over the stripes is no single Gaussian: beside a narrow blur of a sigma of 3.5 to 5 points it holds a wide one of about 30, and it reads lighter in light and darker in dark than their sum. The pane of the Liquid glass has these parts too. A least squares fit of that model to native's rows leaves 1.5 levels in light and 0.35 in dark for the hard frost, where one Gaussian leaves 5.3 and 3.2. Issue #2393 holds that fit. The simulator drew these pictures, and a phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
+The remaining difference is the shape of the blur, in every style. Native's frost over the stripes is a sum of two Gaussians. The narrow one has a sigma of about 3 points and the wide one of about 28. In light each channel moves part of the way to the wide blur where that is lighter. The pane of the Liquid glass has these parts too.
+
+A renderer that drew the wide blur as a small picture and mixed it into each blurred level brought the automatic style from 1.303 to 0.999 in light, the hard one from 0.733 to 0.408 and the navigation bar from 2.992 to 2.004. On the Mate 20 X the page under a bar then took 7.4% more GPU cycles a frame, with a picture of half the size 4.5%. The read of the picture alone takes 3.1%. The limit was 3%, so every style keeps its one blur. The commits are on the branch `dsamoylenko/cranpose/main/liquid-edge-tail`.
+
+The simulator drew these pictures. A phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
 
 ## Sheet, refresh and date picker, native, 2026-11-18
 
@@ -639,7 +691,7 @@ The remaining difference is the shape of the blur, in every style. Native's fros
 
 `LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand on native's rows, one pixel (0.33 points) further left. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.15 (light) and 0.17 (dark) over y 180 to 600, all of it on the edges of the labels.
 
-`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there, and ours keeps its corners.
+`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there. Ours keeps its card on purpose, so a section looks the same at every width.
 
 ## Scroll edge effect on iOS 27.2, 2026-12-23
 
@@ -655,6 +707,16 @@ The same cases on iOS 27.2 read as on 27.0, but for two:
 - Spinner: both sizes turn in 800 ms by 16 steps of half a spoke.
 - Disclosure group: the row and its chevron drop to 20% as the finger lands. The angle of the chevron, the place of the row's label and the height of the group follow one critically damped spring of 0.5 seconds. The content is uncovered from its top and does not fade. When the group closes the content is gone at once.
 - Popover: the card grows from the tip of its tail and is as opaque as it is large. A spring with a response of 0.35 seconds fits both ways, with a damping of 0.8 on the way in and 0.9 on the way out. The rest is 0.0067 of the size at most.
+- Alert: with `p` for a critically damped spring of stiffness 522, the card has the scale 1.2 - 0.2 p and the opacity p. The screen behind it dims by 20% of p. It closes on the same spring without a change of size. The fill of a held action grows by 19 levels in light and falls by 14.5 in dark, from 30 to 120 ms after the touch. The card grows by 1.3% while a finger holds an action.
+- Confirmation dialog: it grows from the tip of its tail and shrinks into it as the popover does.
+- Stepper: the half under the finger changes at once. Each channel loses 20 levels in light and 16.5 in dark. A lift within half a second steps once. A held half steps every half second. After the fifth step it steps every fifth of a second, so the tenth step comes at 3.5 seconds. The lift then adds no step. A half that reaches its bound dims under the finger.
+- Control group: a press shows the pill of a segmented control in the part under the finger. The pill lies 2 points inside the part. It fades in and grows from 0.9 of its size on a critically damped spring with a response of 0.2 seconds. It is gone 240 ms after the touch, also under a finger that stays. The label is semibold under the pill.
+- Page control: about 180 ms after a touch a capsule of 108.33 by 25.67 points appears behind five dots. It blurs the backdrop with a sigma of about 30 points, raises its saturation and tints it. The other dots take the label color at a quarter. The capsule goes within 100 ms of the lift. A sliding finger turns a page for each pitch of the dots.
+- Wheels: a fit of the cap tops and the baselines gives a cylinder of radius 93 for each of them. A finger changes nothing but the turn. The wheel of SwiftUI's `Picker` has 30.6 points from row to row and a lens 32 points tall. Its labels have 21 points inside the lens and outside it, so a row changes only its color at the edge. `UIPickerView`, the time picker and the open wheels of the date picker keep 32 points from row to row and the lens of 34 points with labels of 23.5. The band of both is a capsule as tall as the lens, 9 points in from the sides. The capitals stand 0.07 points above the middle of their row, in the lens of the time picker 0.29. A line box of San Francisco centered on the row puts them 0.36 and 0.75 points below it.
+- The wheels of the months, the hours and the minutes turn on past their ends. The year of a date picker stays. On a 12-hour clock the wheel of the day's halves turns as the hours pass 12, while the finger still holds them.
+- Pop-up button: a tap opens a menu 250 points wide with rows 42 points tall. The menu has one edge in common with the frame of the button, which is 34.33 points tall and reaches 12 points past the label and the chevrons. Near the bottom of the screen the menu opens up from the lower edge of the button. The options keep their order from the top. A row under the finger gets the highlight of the pull-down menu. The menu closes as the finger lifts.
+- Text field: focus changes the caret alone. The caret is 2 points wide and 22 points tall with round ends, in the accent color. It blinks in a cycle of one second: on for 0.5 seconds, out in four steps by 0.65 seconds, back in four steps from 0.85 seconds.
+- Text editor: the system background with square corners. Body text starts 5 points from the left and 8 points from the top. Its lines stand 22 points apart.
 - Pull to refresh, the list: it follows the finger for 60 points. From there it stretches as a scroll view does, by `h * (1 - 1 / (0.55 * x / h + 1))` for `x` points of the finger and a view `h` points high. A released list loses 14.3% of its distance each frame, 9.26 a second. After the refresh it goes back in 0.3 seconds with an even start and end.
 - Pull to refresh, the wheel: its middle stays 30 points under the top of the list's view. A pull lights the spokes clockwise. With `a` for the first spoke, spoke `k` has `a * (1 - k * (1 - a))`. `a` is a smoothstep of the travel from 9 to 174 points. The fit leaves 1.8 levels of 144.
 - At a travel of 174 points the refresh starts, while the finger is still down. The full wheel then makes half a turn on a critically damped spring with a rate of 2.76 a second. On the same curve it fades into the turning wheel, whose head moves by a spoke every 125 ms. Each spoke behind the head is fainter by a seventh. The head has all of its light in a list that refreshes from the start and 56% after a pull, for the 1.6 seconds of the recording.
@@ -670,6 +732,9 @@ The controls run these laws. The track of the toggle draws the off color under t
 
 - Native's lens stays wide and pale as it falls. It blurs the track that it covers. Ours shrinks with a sharp edge.
 - The first frame of an animation shows its start, so each motion begins one frame later than a native one.
+- The card of an alert keeps its size under a finger.
+- The capsule of the page control blurs and tints the backdrop without more saturation.
+- The caret is a rectangle that is on for half a second and off for half a second. A fade would draw eight more frames a second while the screen rests.
 - A finger that lands on a list on its way back does not stop it. The list follows from where it is as soon as the drag starts.
 
 ## Liquid refresh, 2026-12-23

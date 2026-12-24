@@ -200,7 +200,7 @@ impl LazyStaggeredGridState {
                 lanes: Rc::clone(&self.lanes),
             })),
             measure_viewport: measure_staggered_viewport_entry,
-            wrap_scroll_modifier: None,
+            wrap_scroll_modifier: Some(super::grid::grid_semantics),
         }
     }
 }
@@ -212,6 +212,14 @@ pub(super) struct StaggeredLayout {
     spacing: f32,
     cross_padding_sum: f32,
     lanes: Rc<RefCell<StaggeredLanes>>,
+}
+
+impl StaggeredLayout {
+    // The lanes of the latest measure pass; none ran yet for `None`.
+    pub(super) fn lane_count(&self) -> Option<usize> {
+        let lanes = self.lanes.borrow().count();
+        (lanes > 0).then_some(lanes)
+    }
 }
 
 impl PartialEq for StaggeredLayout {

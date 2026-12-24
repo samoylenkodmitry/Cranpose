@@ -68,6 +68,7 @@ pub(super) fn trim(store: &mut SceneStore) -> bool {
     store.props.trim_growth_slack();
     store.graphics_layers.trim_growth_slack();
     store.transforms.trim_growth_slack();
+    store.sides.trim_growth_slack();
     store.draws.trim_growth_slack();
     store.texts.trim_growth_slack();
     store.runs.trim_growth_slack();
@@ -81,6 +82,7 @@ fn cut_free_tails(store: &mut SceneStore) {
     store.props.cut_free_tail();
     store.graphics_layers.cut_free_tail();
     store.transforms.cut_free_tail();
+    store.sides.cut_free_tail();
     store.draws.cut_free_tail();
     store.texts.cut_free_tail();
     store.runs.cut_free_tail();

@@ -23,6 +23,12 @@ on:
   schedule:
     - cron: '30 1 * * *'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Measure only on this machine, when a night left it out"
+        type: choice
+        default: all
+        options: [all, macm3]
 
 # Each job grants only the permissions its publish or PR step needs.
 permissions:
@@ -256,7 +262,7 @@ jobs:
   esp32:
     name: firmware on ${{ matrix.board }}
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && inputs.platform != 'macm3'
     strategy:
       fail-fast: false
       matrix:
@@ -311,7 +317,7 @@ jobs:
   cranpose-apks:
     name: Cranpose APKs and the release against main on Mate 20 X
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && inputs.platform != 'macm3'
     runs-on: device-mate
     timeout-minutes: 120
     outputs:
@@ -392,7 +398,7 @@ jobs:
     name: frameworks and Chrome on Mate 20 X
     needs: [decide, build, cranpose-apks]
     if: >-
-      !cancelled() && needs.decide.outputs.run == 'true' &&
+      !cancelled() && needs.decide.outputs.run == 'true' && inputs.platform != 'macm3' &&
       (needs.build.outputs.apks == 'success' || needs.build.outputs.browser == 'success')
     runs-on: device-mate
     timeout-minutes: 120

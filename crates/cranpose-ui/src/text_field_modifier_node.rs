@@ -16,6 +16,7 @@ use cranpose_ui_graphics::{Brush, Color, Point, WindowCoordinates};
 use cranpose_ui_layout::ceil_to_px;
 
 use crate::{
+    finger_taps::FingerTaps,
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
     text_field_lines::FieldLines,
     text_field_presentation::{PresentationCache, TextFieldLayoutHandle},
@@ -217,6 +218,7 @@ pub(crate) struct TextFieldRefs {
     pub content_origin: Rc<RefCell<crate::modifier::CoordinatorRect>>,
     pub drag_anchor: Rc<Cell<Option<crate::text_selection::SelectionAnchor>>>,
     pub taps: Rc<crate::tap_counter::TapCounter>,
+    pub(crate) finger_taps: Rc<FingerTaps>,
     pub node_id: Rc<Cell<Option<cranpose_core::NodeId>>>,
     /// The node focus and semantics know the field by: the decoration box
     /// around a decorated field, else the field's own node.
@@ -253,6 +255,7 @@ impl TextFieldRefs {
             content_origin: Rc::default(),
             drag_anchor: Rc::new(Cell::new(None)),
             taps: Rc::default(),
+            finger_taps: Rc::default(),
             node_id: Rc::new(Cell::new(None::<cranpose_core::NodeId>)),
             focus_node: Rc::new(Cell::new(None::<cranpose_core::NodeId>)),
             scroll_offset: Rc::new(Cell::new(0.0_f32)),
@@ -473,6 +476,8 @@ impl TextFieldModifierNode {
             let content = refs.content_origin.borrow().origin();
             let click_x = (event.position.x - content.x + refs.scroll_offset.get()).max(0.0);
             let click_y = (event.position.y - content.y).max(0.0);
+            let claimed = refs.gesture_claimed.get();
+            refs.finger_taps.handle_event(&event, claimed);
 
             match event.kind {
                 PointerEventKind::Down => {
@@ -517,7 +522,7 @@ impl TextFieldModifierNode {
                         }
                         crate::request_render_invalidation();
                     }
-                    if refs.gesture_claimed.get() {
+                    if claimed {
                         event.consume();
                         return;
                     }
@@ -532,16 +537,8 @@ impl TextFieldModifierNode {
                         event.consume();
                     }
                 }
-                PointerEventKind::Up => {
+                PointerEventKind::Up | PointerEventKind::Cancel => {
                     refs.drag_anchor.set(None);
-                    refs.press_track.set(None);
-                    refs.gesture_claimed.set(false);
-                    if let Some(node_id) = refs.node_id.get() {
-                        crate::schedule_draw_repass(node_id);
-                    }
-                    crate::request_render_invalidation();
-                }
-                PointerEventKind::Cancel => {
                     refs.press_track.set(None);
                     refs.gesture_claimed.set(false);
                     if let Some(node_id) = refs.node_id.get() {
@@ -924,7 +921,7 @@ impl DrawModifierNode for TextFieldModifierNode {
                 }
             }
 
-            if selection.collapsed() && crate::cursor_animation::is_cursor_visible() {
+            if crate::cursor_animation::draws_caret(!selection.collapsed()) {
                 let pos = presentation.to_shown(selection.start);
                 let lines = FieldLines::of(&presentation.shown, &style, measured_wrap_width.get());
                 let caret = lines.caret(pos, crate::text_selection::LineAffinity::Upstream);

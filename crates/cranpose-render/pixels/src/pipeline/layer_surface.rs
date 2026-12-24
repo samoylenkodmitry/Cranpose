@@ -6,7 +6,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{ImageBitmap, Rect};
 
-use super::{ContentStyle, RasterTraversalContext, push_layer_items};
+use super::{ContentStyle, RasterTraversalContext, WalkLight, push_layer_items};
 use crate::{
     scene::{RasterScene, Subtree},
     surface::{SurfacePlacement, rasterize_surface},
@@ -33,6 +33,7 @@ pub(super) fn push_layer_surface(
         width: placement.width,
         height: placement.height,
         content_style: &content_style,
+        light: &WalkLight::Surface(context.light, &placement),
         in_space: context.in_space,
     };
     if let Some(image) = drawn.of(layer, context) {
@@ -53,6 +54,7 @@ pub(super) struct LayerPixels<'a> {
     pub width: u32,
     pub height: u32,
     pub content_style: &'a ContentStyle,
+    pub light: &'a WalkLight<'a>,
     // Whether the layer lies in a scene's space.
     pub in_space: bool,
 }
@@ -83,7 +85,7 @@ impl LayerPixels<'_> {
                 inherited_translated_snap_anchor: None,
                 inherited_translated_content_context: false,
                 diagnostics: context.diagnostics,
-                light: context.light,
+                light: self.light,
                 same_as_before: false,
                 text: context.text,
                 surface_root: true,

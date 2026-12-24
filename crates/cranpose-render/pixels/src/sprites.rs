@@ -45,8 +45,8 @@ pub mod field {
     /// The quad: x, y, width, height.
     pub const FRAME: usize = 0;
     /// What the quad holds ([`super::SpriteKind`]), the texture it shows
-    /// (0 for none), how it blends (0 source over, 1 destination out) and its
-    /// brush (0 solid, 1 linear, 2 radial, 3 sweep).
+    /// (0 for none), how it blends (0 source over, 1 destination out, 2 plus)
+    /// and its brush (0 solid, 1 linear, 2 radial, 3 sweep).
     pub const KIND: usize = 4;
     /// The geometry, by kind. A texture: the rect the whole texture covers.
     /// A fill or a stroke: the rect. An arc: centre x and y, inner and outer
@@ -345,6 +345,7 @@ fn tile_code(tile_mode: TileMode) -> f32 {
 fn shape_sprite(draw: &DrawShape, screen: ClipBounds) -> Option<[f32; SPRITE_FLOATS]> {
     let blend = match draw.blend_mode {
         BlendMode::DstOut => 1.0,
+        BlendMode::Plus => 2.0,
         _ => 0.0,
     };
     let placed = place_shape(draw)?;
@@ -653,11 +654,12 @@ fn rasterize_text(draw: &TextDraw, text: &TextRaster) -> Option<(Rect, Vec<u8>)>
     Some((rect, pixels))
 }
 
-// A text's draw: its numbers, and the render hashes of its string and style,
-// which hash every setting that changes how the text looks, as the
-// renderers' text caches key on them. Formatting the draw for its `Debug`
-// form took about half of a watch frame's instructions. Every field is named,
-// so a new one does not build until it is hashed here too.
+// A text's draw: its numbers, the id of its layout, which its glyphs go by, and
+// the render hashes of its string and style, which hash every setting that
+// changes how the text looks, as the renderers' text caches key on them.
+// Formatting the draw for its `Debug` form took about half of a watch frame's
+// instructions. Every field is named, so a new one does not build until it is
+// hashed here too.
 fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
     let TextDraw {
         rect,
@@ -668,12 +670,14 @@ fn hash_text(hasher: &mut FxHasher, draw: &TextDraw) {
         color,
         layer_paint: _,
         text_style,
+        spread: _,
         scale,
         clip,
     } = draw;
     hasher.write_u8(b't');
     hash_rect(hasher, *rect);
     hash_floats(hasher, &[layout.width(), layout.height()]);
+    hasher.write_u32(layout.id());
     hasher.write_u8(u8::from(
         *ink == cranpose_render_common::text_raster::GlyphInk::Hidden,
     ));
@@ -698,6 +702,7 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
                         umbra_inset,
                         distance_correction,
                         hole,
+                        turn,
                     },
                 ramp,
                 part,
@@ -711,7 +716,10 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
     hasher.write_u8(b's');
     hash_rect(hasher, *bounds);
     hash_floats(hasher, radii);
-    hash_floats(hasher, &[*umbra_inset, *distance_correction]);
+    hash_floats(
+        hasher,
+        &[*umbra_inset, *distance_correction, turn.cos, turn.sin],
+    );
     match hole {
         Some(ShadowHole { inset, radius }) => {
             hasher.write_u8(1);

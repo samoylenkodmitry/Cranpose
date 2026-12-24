@@ -5,7 +5,8 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     DrawPrimitive, GraphicsLayer, LayerShape, Point, RecordLane, Rect, RenderEffect,
-    ShadowPrimitive, expand_rect, is_liquid_glass_content_mask, primitive_coverage_rect,
+    RoundedCornerShape, ShadowPrimitive, expand_rect, is_liquid_glass_content_mask,
+    primitive_coverage_rect,
 };
 
 use super::{AFFINE_TOLERANCE, RasterScale, direct_translation};
@@ -16,20 +17,14 @@ pub(super) fn rounded_clip_for_layer(
     layer: LayerRef<'_>,
     graphics_layer: &GraphicsLayer,
 ) -> Option<LayerRoundedClip> {
-    if !graphics_layer.clip {
-        return None;
+    match graphics_layer.shape {
+        LayerShape::Rounded(shape) if graphics_layer.clip => rounded_clip_of(layer, &shape),
+        _ => None,
     }
-    rounded_clip_of(layer, graphics_layer)
 }
 
 #[inline(never)]
-fn rounded_clip_of(
-    layer: LayerRef<'_>,
-    graphics_layer: &GraphicsLayer,
-) -> Option<LayerRoundedClip> {
-    let LayerShape::Rounded(shape) = graphics_layer.shape else {
-        return None;
-    };
+fn rounded_clip_of(layer: LayerRef<'_>, shape: &RoundedCornerShape) -> Option<LayerRoundedClip> {
     let bounds = layer.local_bounds();
     let radii = shape.resolve(bounds.width, bounds.height);
     let radii = [
@@ -130,7 +125,28 @@ impl RoundedClipCorners {
     }
 }
 
-pub(super) fn content_admits_rounded_clip(
+// What cuts the content of a layer at the corners of its rounded clip.
+pub(super) enum CornerCut {
+    // The content stays clear of the corners.
+    Nothing,
+    // The shapes, each rounded at this radius.
+    Shapes(f32),
+    // A mask over the layer's surface.
+    Mask,
+}
+
+pub(super) fn corner_cut(
+    layer: LayerRef<'_>,
+    clip: LayerRoundedClip,
+    raster_scale: RasterScale,
+) -> CornerCut {
+    if content_admits_rounded_clip(layer, clip, raster_scale) {
+        return CornerCut::Nothing;
+    }
+    content_takes_rounded_clip(layer, clip, raster_scale).map_or(CornerCut::Mask, CornerCut::Shapes)
+}
+
+fn content_admits_rounded_clip(
     layer: LayerRef<'_>,
     clip: LayerRoundedClip,
     raster_scale: RasterScale,
@@ -257,7 +273,7 @@ fn node_admits_corners(
 /// and images drawn straight under that clip. Text, shadows, layers that
 /// composite and anything under a clip of its own stay out of the corners,
 /// which the rect clip alone then leaves whole.
-pub(super) fn content_takes_rounded_clip(
+fn content_takes_rounded_clip(
     layer: LayerRef<'_>,
     clip: LayerRoundedClip,
     raster_scale: RasterScale,

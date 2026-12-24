@@ -6,7 +6,10 @@ use std::{hash::Hash, sync::Arc};
 
 use ab_glyph_rasterizer::{Rasterizer, point};
 use cranpose_core::collections::{bounded_lru::BoundedLruCache, recent_slots::RecentSlots};
-use cranpose_text::{GlyphId, GlyphOutline, OutlineSegment, OutlineTransform, Typeface};
+use cranpose_text::{
+    FontHinting, GlyphId, GlyphOutline, OutlineSegment, OutlineTransform, Typeface,
+};
+use cranpose_ui::text::TextMotion;
 #[cfg(feature = "color-glyphs")]
 use cranpose_ui_graphics::Color;
 use cranpose_ui_graphics::whole;
@@ -31,7 +34,13 @@ pub struct GlyphRaster {
     pub embolden: f32,
     /// How far right a unit of height moves the outline, 0 for none.
     pub skew: f32,
+    /// How the outline moves onto the grid of pixels.
+    pub hinting: FontHinting,
 }
+
+// The sign of a size, which no size has, in the key of a hinted glyph.
+#[cfg(feature = "font-hinting")]
+const HINTED: u32 = 1 << 31;
 
 /// Identifies one glyph mask: the face, the glyph, its size and how it is
 /// drawn.
@@ -41,7 +50,8 @@ pub struct GlyphMaskKey {
     pub font_hash: u64,
     /// The glyph.
     pub glyph_id: u32,
-    /// Bits of the size in device pixels per em.
+    /// Bits of the size in device pixels per em, negative for a glyph whose
+    /// outline moves onto the grid of pixels.
     pub size_bits: u32,
     /// Bits of the stroke width, 0 for a filled glyph.
     pub stroke_bits: u32,
@@ -58,7 +68,11 @@ impl GlyphMaskKey {
         Self {
             font_hash: typeface.content_hash(),
             glyph_id: glyph.0,
-            size_bits: size.to_bits(),
+            size_bits: match raster.hinting {
+                FontHinting::None => size.to_bits(),
+                #[cfg(feature = "font-hinting")]
+                FontHinting::Slight => size.to_bits() | HINTED,
+            },
             stroke_bits: raster.stroke.map_or(0, f32::to_bits),
             embolden_bits: raster.embolden.to_bits(),
             skew_bits: raster.skew.to_bits(),
@@ -77,16 +91,25 @@ impl GlyphMaskKey {
         GlyphId(self.glyph_id)
     }
 
-    fn size(&self) -> f32 {
-        f32::from_bits(self.size_bits)
-    }
-
     fn raster(&self) -> GlyphRaster {
         GlyphRaster {
             stroke: (self.stroke_bits != 0).then(|| f32::from_bits(self.stroke_bits)),
             embolden: f32::from_bits(self.embolden_bits),
             skew: f32::from_bits(self.skew_bits),
+            #[cfg(feature = "font-hinting")]
+            hinting: if self.size_bits & HINTED == 0 {
+                FontHinting::None
+            } else {
+                FontHinting::Slight
+            },
+            #[cfg(not(feature = "font-hinting"))]
+            hinting: FontHinting::None,
         }
+    }
+
+    // Device pixels per em.
+    fn size(&self) -> f32 {
+        f32::from_bits(self.size_bits).abs()
     }
 
     /// Whether the glyph is filled with no synthesis, as a glyph atlas holds it.
@@ -174,6 +197,7 @@ pub fn rasterize_glyph(
     let transform = OutlineTransform {
         size,
         skew: raster.skew,
+        hinting: raster.hinting,
         ..OutlineTransform::default()
     };
     let outline = GlyphOutline::of(typeface, glyph, transform)?;
@@ -455,6 +479,8 @@ pub struct GlyphMaskCache {
     // the first one.
     recent: Option<Box<RecentPlacements>>,
     rasterizer: Rasterizer,
+    // How the masks of text that does not move are hinted.
+    static_hinting: FontHinting,
     lookups: u64,
     misses: u64,
 }
@@ -468,6 +494,7 @@ impl GlyphMaskCache {
             colored: None,
             recent: None,
             rasterizer: Rasterizer::new(0, 0),
+            static_hinting: FontHinting::None,
             lookups: 0,
             misses: 0,
         }
@@ -479,6 +506,22 @@ impl GlyphMaskCache {
     pub fn with_most_bytes(mut self, bytes: usize) -> Self {
         self.masks.most_bytes = bytes;
         self
+    }
+
+    /// The cache whose glyphs of text that does not move draw with `hinting`.
+    #[must_use]
+    pub fn with_static_hinting(mut self, hinting: FontHinting) -> Self {
+        self.static_hinting = hinting;
+        self
+    }
+
+    // How the glyphs of a text in `motion` are hinted: the outlines of a text
+    // that moves or scales keep their shape, as in Compose.
+    pub(crate) fn hinting(&self, motion: TextMotion) -> FontHinting {
+        match motion {
+            TextMotion::Static => self.static_hinting,
+            TextMotion::Animated => FontHinting::None,
+        }
     }
 
     /// Current counters.

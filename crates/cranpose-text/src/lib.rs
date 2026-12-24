@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod advance_scale;
 /// Styled text: spans, links and string annotations.
 pub mod annotated_string;
 mod annotated_string_builder;
@@ -7,6 +8,7 @@ mod ascii_breaks;
 /// The embedding levels of the Unicode bidirectional algorithm.
 pub mod bidi_level;
 mod body_lines;
+mod break_finder;
 mod break_leads;
 mod cluster_widths;
 mod coverage;
@@ -21,6 +23,7 @@ mod font_fallback;
 pub mod font_family_resolver;
 /// OpenType feature settings, Compose's `fontFeatureSettings`.
 pub mod font_feature;
+mod font_hinting;
 /// Glyph indices.
 pub mod glyph_id;
 mod glyph_ink;
@@ -30,31 +33,45 @@ mod glyph_scratch;
 mod han_forms;
 #[cfg(feature = "hyphenation")]
 mod hyphen_breaks;
+/// The hyphenation patterns of each language, for the languages an app names
+/// to [`Hyphenator::set_dictionaries`].
+#[cfg(feature = "hyphenation")]
+pub mod hyphenation_dictionaries;
 #[cfg(feature = "hyphenation")]
 pub mod hyphenator;
 mod index_range;
 /// Splitting text into the items a shaper takes.
 pub mod itemizer;
 mod laid_glyphs;
+mod language_tag;
 mod layout_body;
 /// A paragraph to lay out and the lengths of its style.
 pub mod layout_input;
 /// Options that limit lines, control wrapping and choose the overflow behavior.
 pub mod layout_options;
+mod line_balancer;
 pub mod line_box;
+mod line_break;
 mod line_breaker;
 mod line_flags;
 mod line_hold;
 mod line_runs;
 mod line_text;
+/// Paragraphs in styles of their own, one below another.
+pub mod multi_paragraph;
 /// Paragraph settings: alignment, direction, line breaking, hyphenation and indent.
 pub mod paragraph;
 mod paragraph_intrinsics;
 mod paragraph_measures;
+mod paragraph_placeholders;
+/// Room left in a line of text for content that is not text.
+pub mod placeholder;
+mod placeholder_box;
 mod plain_chars;
 mod plain_glyphs;
 mod plain_kerning;
 mod render_body;
+mod replaced_text;
 /// What texts gave up, kept for the texts that change next.
 pub mod retired;
 /// Writing systems and the script runs of text.
@@ -99,19 +116,23 @@ pub use font::{
 };
 pub use font_family_resolver::{FontFamilyResolver, FontRequest};
 pub use font_feature::{FontFeature, FontFeatureSettings, font_feature_settings};
+pub use font_hinting::FontHinting;
 pub use glyph_id::GlyphId;
 pub use glyph_outline::{GlyphOutline, OutlineSegment, OutlineTransform};
 #[cfg(feature = "hyphenation")]
-pub use hyphenator::{HyphenationError, Hyphenator};
+pub use hyphenator::{HyphenationDictionary, HyphenationError, Hyphenator};
 pub use itemizer::{Itemizer, TextItem};
-pub use layout_input::{LayoutInput, ParagraphLengths};
+pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox, line_box, paragraph_line_box};
+pub use line_break::{LineBreak, LineBreakStrategy, LineBreakStrictness, WordBreak};
+pub use multi_paragraph::{MultiParagraph, MultiParagraphInput, ParagraphInput};
 pub use paragraph::{
-    Hyphens, LineBreak, ResolvedTextDirection, TextAlign, TextDirection, TextIndent,
-    resolve_text_direction,
+    Hyphens, ResolvedTextDirection, TextAlign, TextDirection, TextIndent, resolve_text_direction,
 };
 pub use paragraph_intrinsics::ParagraphIntrinsics;
+pub use paragraph_placeholders::ParagraphPlaceholders;
+pub use placeholder::{Placeholder, PlaceholderVerticalAlign};
 pub use retired::Retired;
 pub use script::Script;
 pub use shaped_glyphs::{GlyphOffset, ShapedGlyph, ShapedGlyphs};

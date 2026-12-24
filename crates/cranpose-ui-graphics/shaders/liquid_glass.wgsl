@@ -707,24 +707,43 @@ struct GlassScene {
     strain_axis: vec2<f32>,
     strain_along: f32,
     strain_across: f32,
-    tail_center: vec2<f32>,
-    tail_u: vec2<f32>,
-    tail_v: vec2<f32>,
-    tail_half: f32,
+    tail_tip: vec2<f32>,
+    tail_axis: vec2<f32>,
+    tail_foot: vec2<f32>,
+    tail_reach: f32,
     tail_radius: f32,
-    tail_glue: f32,
 }
 
-// A popover's tail: a square turned 45 degrees about `tail_center`, its
-// half side `tail_half` and its corners rounded by `tail_radius`. `tail_u`
-// and `tail_v` are its sides' directions, so one corner points along the
-// tail's axis.
-fn tail_distance(scene: GlassScene, coord: vec2<f32>) -> f32 {
-    let p = coord - scene.tail_center;
-    return sd_round_rect(
-        vec2<f32>(dot(p, scene.tail_u), dot(p, scene.tail_v)),
-        vec2<f32>(scene.tail_half),
-        scene.tail_radius,
+// The direction of a tail's side: across its axis and back along it.
+const TAIL_SIDE: vec2<f32> = vec2<f32>(0.6771, 0.7359);
+
+// The distance to a card with a popover's tail, where `card` is the one to the
+// card alone. The tail is a wedge with a round tip. An arc about `tail_foot`
+// (across the axis and back from the tip) joins each side to the card's edge.
+// In the sector of the arc the shape's nearest point lies on the arc, also far
+// inside the card, so the lens bends around the foot without a crease. Where
+// another edge of the card is nearer, the card alone counts.
+fn with_tail(scene: GlassScene, coord: vec2<f32>, card: f32) -> f32 {
+    let p = coord - scene.tail_tip;
+    let across = abs(dot(p, vec2<f32>(-scene.tail_axis.y, scene.tail_axis.x)));
+    let back = -dot(p, scene.tail_axis);
+    let from_tip = vec2<f32>(across, back - scene.tail_radius);
+    let wedge = select(
+        dot(from_tip, vec2<f32>(TAIL_SIDE.y, -TAIL_SIDE.x)),
+        length(from_tip),
+        dot(from_tip, TAIL_SIDE) < 0.0,
+    );
+    let from_foot = vec2<f32>(across, back) - scene.tail_foot;
+    let tails_edge = scene.tail_reach - back;
+    let behind = select(
+        card,
+        card + from_foot.y - length(from_foot),
+        (from_foot.x < 0.0) & (card < tails_edge + 0.5),
+    );
+    return select(
+        behind,
+        min(card, wedge - scene.tail_radius),
+        dot(from_foot, TAIL_SIDE) <= 0.0,
     );
 }
 
@@ -756,8 +775,8 @@ fn scene_sdf(scene: GlassScene, p_a: vec2<f32>) -> f32 {
         strain_along,
         strain_across,
     );
-    if !GLASS_TAIL_OFF & (scene.tail_half > 0.0) {
-        d = smin(d, tail_distance(scene, coord), scene.tail_glue);
+    if !GLASS_TAIL_OFF & (scene.tail_reach > 0.0) {
+        d = with_tail(scene, coord, d);
     }
     // The flag gates the loop as well as zeroing its count: a GLSL compiler
     // pays for the loop at each of this function's dozen inlined calls
@@ -1029,19 +1048,18 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
 
     // SDF distance from combined scene (negative = inside)
     let p = coord - center;
-    // Float 84 is the tail's reach (0 for none), 85 its tip radius and 86
-    // its glue; 76..79 hold its tip and the unit axis toward the tip. The
-    // square's centre sits the reach behind the tip, and the tip radius
-    // leaves its half side short of the reach by the rounding.
+    // Float 84 is the tail's reach (0 for none), 85 its tip radius and 86 the
+    // radius of the arcs at its base; 76..79 hold its tip and the unit axis
+    // toward the tip. An arc's centre lies its radius past the card's edge and
+    // from the tail's side.
     let tail_reach = select(get_float(84u), 0.0, GLASS_TAIL_OFF) * s;
     let tail_radius = get_float(85u) * s;
-    let tail_axis = get_vec2(78u);
-    let tail_across = vec2<f32>(-tail_axis.y, tail_axis.x);
-    let tail_half = select(0.0, (tail_reach - tail_radius) * 0.70710678 + tail_radius, tail_reach > 0.0);
+    let base_radius = get_float(86u) * s;
+    let foot_back = tail_reach - base_radius;
+    let foot_across = (base_radius + foot_back * TAIL_SIDE.x + tail_radius * (1.0 - TAIL_SIDE.x)) / TAIL_SIDE.y;
     let scene = GlassScene(center, half_size, corner_radius, shape_count, dp_scale, s,
         glue, wobble_amp, wobble_phase, bulge_amp, bulge_dir, strain_axis, strain_along, strain_across,
-        get_vec2(76u) * dp_scale - tail_axis * tail_reach, (tail_axis + tail_across) * 0.70710678,
-        (tail_axis - tail_across) * 0.70710678, tail_half, tail_radius, get_float(86u) * s);
+        get_vec2(76u) * dp_scale, get_vec2(78u), vec2<f32>(foot_across, foot_back), tail_reach, tail_radius);
     let d = scene_sdf(scene, p);
     let key_fill_height = select(get_float(135u), 0.0, GLASS_KEY_FILL_OFF) * select(max(get_float(99u), 1.0), optical_scale, get_float(141u) > 0.5);
     let key_fill = (GLASS_KEY_FILL_MODE == 1)

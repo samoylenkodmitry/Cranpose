@@ -151,9 +151,9 @@ fn density_and_font_scale_do_not_require_an_active_composer() {
     let error = RefCell::new(None);
     let density = crate::density::Density::new(2.5, 1.75);
 
-    let scope = SubcomposeMeasureScopeImpl::new(SubcomposeMeasureScopeInit {
+    let scope = SubcomposeMeasureScopeImpl {
         composer,
-        density,
+        density_scope: crate::density::DensityMeasureScope::new(density),
         state: &mut state,
         constraints: Constraints::tight(0.0, 0.0),
         measurer: Box::new(|child_id, _constraints| SubcomposePlaceable::value(0.0, 0.0, child_id)),
@@ -161,8 +161,11 @@ fn density_and_font_scale_do_not_require_an_active_composer() {
         error: &error,
         parent_handle,
         root_id,
-        scratch: MeasureScratch::default(),
-    });
+        scratch: &mut MeasureScratch::default(),
+        pending_commands_applied: false,
+        #[cfg(debug_assertions)]
+        shadow_stash: None,
+    };
 
     assert!(
         cranpose_core::composer_context::current_composer().is_none(),

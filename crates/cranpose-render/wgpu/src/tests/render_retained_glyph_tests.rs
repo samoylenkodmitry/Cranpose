@@ -50,6 +50,7 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
             adapter_downlevel: wgpu::DownlevelFlags::empty(),
         },
         atlas_viewport: crate::gpu_target::AtlasViewportConfig::default(),
+        font_hinting: cranpose_text::FontHinting::None,
         renderer_epoch: 0,
         pipeline_compilation: crate::PipelineCompilation::Inline,
         #[cfg(not(target_arch = "wasm32"))]

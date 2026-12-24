@@ -31,6 +31,7 @@ pub(crate) enum Control {
     Gauge,
     Disclosure,
     TextField,
+    TextEditor,
     PageIndicator,
     Wheel,
     WheelSame,
@@ -74,6 +75,7 @@ const NAMES: &[(&str, Control)] = &[
     ("gauge", Control::Gauge),
     ("disclosure", Control::Disclosure),
     ("text-field", Control::TextField),
+    ("text-editor", Control::TextEditor),
     ("page-control", Control::PageIndicator),
     ("wheel", Control::Wheel),
     ("wheel-same", Control::WheelSame),
@@ -199,6 +201,7 @@ fn ControlContent(control: Control, initial: f32, activations: cranpose::Mutable
         | Control::Gauge
         | Control::Disclosure
         | Control::TextField
+        | Control::TextEditor
         | Control::PageIndicator => ReferenceStandard(control, initial),
         Control::Wheel
         | Control::WheelSame
@@ -207,12 +210,12 @@ fn ControlContent(control: Control, initial: f32, activations: cranpose::Mutable
         | Control::PopUp
         | Control::ColorWell => ReferencePicker(control, initial),
         Control::Unavailable | Control::Group | Control::Alert => {
-            ReferenceContainer(control);
+            ReferenceContainer(control, initial);
         }
         Control::Confirmation => ReferenceConfirmation(initial as usize),
         Control::Popover => ReferencePopover(),
         Control::Toolbar => ReferenceToolbar(initial as usize),
-        Control::SwipeActions => ReferenceSwipeActions(),
+        Control::SwipeActions => ReferenceSwipeActions(initial == 1.0),
         Control::ContextMenu => ReferenceContextMenu(initial as usize),
         Control::ScrollEdge => ReferenceScrollEdge(initial as usize),
         Control::Sheet => ReferenceSheet(initial as usize == 1),
@@ -261,6 +264,7 @@ fn ReferenceStandard(control: Control, initial: f32) {
             },
         ),
         Control::TextField => ReferenceTextField(initial == 1.0),
+        Control::TextEditor => ReferenceTextEditor(initial == 1.0),
         Control::PageIndicator => {
             Box(
                 Modifier::empty().width(300.0),
@@ -344,13 +348,18 @@ fn ReferencePopover() {
 
 // The containers of other controls, as the native app shows them.
 #[composable]
-fn ReferenceContainer(control: Control) {
+fn ReferenceContainer(control: Control, initial: f32) {
     if control == Control::Alert {
         LiquidAlertDialog(
+            true,
             || {},
             "Delete Photo?",
             "This photo will be deleted from all your devices.",
             |scope| {
+                // Value 2 stacks three actions.
+                if initial == 2.0 {
+                    scope.action("Archive", LiquidAlertRole::Default, || {});
+                }
                 scope.action("Delete", LiquidAlertRole::Destructive, || {});
                 scope.action("Cancel", LiquidAlertRole::Cancel, || {});
             },
@@ -366,6 +375,8 @@ fn ReferenceContainer(control: Control) {
     }
     LiquidContentUnavailableView(
         Modifier::empty().width(320.0),
+        // Value 1 has a symbol above its title.
+        (initial == 1.0).then_some(icons::PHOTO),
         "No Photos",
         "Photos you take appear here.",
         || {
@@ -440,6 +451,22 @@ fn ReferenceTextField(filled: bool) {
     let state = cranpose::remember(|| cranpose_foundation::text::TextFieldState::new(text))
         .with(|state| *state);
     LiquidTextField(Modifier::empty().width(300.0), state, "Name");
+}
+
+#[composable]
+fn ReferenceTextEditor(filled: bool) {
+    let text = if filled {
+        "Ada Lovelace wrote the first program for a machine.\nIt was never built."
+    } else {
+        ""
+    };
+    let state = cranpose::remember(|| cranpose_foundation::text::TextFieldState::new(text))
+        .with(|state| *state);
+    LiquidTextEditor(
+        Modifier::empty().size(Size::new(300.0, 120.0)),
+        state,
+        "Note",
+    );
 }
 
 fn centered_body() -> cranpose::text::TextStyle {
@@ -632,18 +659,18 @@ fn ReferenceToolbar(variant: usize) {
                     toolbar.prominent_button("Done", || {});
                 }
                 2 => {
-                    toolbar.icon_button(icons::SHARE, "Share", || {});
-                    toolbar.icon_button(icons::TRASH, "Delete", || {});
+                    toolbar.icon_button(icons::SHARE_OUTLINE, "Share", || {});
+                    toolbar.icon_button(icons::TRASH_OUTLINE, "Delete", || {});
                     toolbar.flexible_space();
-                    toolbar.icon_button(icons::PLUS, "Add", || {});
+                    toolbar.icon_button(icons::PLUS_OUTLINE, "Add", || {});
                 }
                 3 => {
-                    toolbar.icon_button(icons::SHARE, "Share", || {});
-                    toolbar.icon_button(icons::TRASH, "Delete", || {});
-                    toolbar.icon_button(icons::FOLDER, "Move", || {});
+                    toolbar.icon_button(icons::SHARE_OUTLINE, "Share", || {});
+                    toolbar.icon_button(icons::TRASH_OUTLINE, "Delete", || {});
+                    toolbar.icon_button(icons::FOLDER_OUTLINE, "Move", || {});
                     toolbar.flexible_space();
                     toolbar.button("Edit", || {});
-                    toolbar.icon_button(icons::PLUS, "Add", || {});
+                    toolbar.icon_button(icons::PLUS_OUTLINE, "Add", || {});
                 }
                 _ => {
                     toolbar.button("Edit", || {});
