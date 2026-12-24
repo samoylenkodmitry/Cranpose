@@ -10,15 +10,12 @@
 
 use std::cell::Cell;
 
-use cranpose_foundation::{PLAIN_WORDS_MAX, PlainLayoutFns, PrepareAt};
+use cranpose_foundation::{PLAIN_WORDS_MAX, PrepareAt};
 
 use super::{CoordinatorNode, DirectLayoutKind, Found, Source};
-use crate::{
-    modifier::{
-        Point, Size,
-        coordinator_rect::{decode_inset_q16, encode_inset_q16},
-    },
-    modifier_nodes::{FillElement, PaddingElement, SizeElement},
+use crate::modifier::{
+    Point, Size,
+    coordinator_rect::{decode_inset_q16, encode_inset_q16},
 };
 
 const SIZE_ENFORCE_INCOMING: u32 = 1 << 4;
@@ -500,17 +497,6 @@ impl DirectPair {
 
     pub(in crate::layout) fn sync_measured_from(&self, nodes: &[CoordinatorNode; 2]) {
         self.inner_measured_size.set(nodes[1].measured_size.get());
-    }
-
-    pub(in crate::layout) fn layout_fns(kind: DirectLayoutKind) -> &'static PlainLayoutFns {
-        static SIZE_FNS: PlainLayoutFns = PlainLayoutFns::of::<SizeElement>();
-        static PADDING_FNS: PlainLayoutFns = PlainLayoutFns::of::<PaddingElement>();
-        static FILL_FNS: PlainLayoutFns = PlainLayoutFns::of::<FillElement>();
-        match kind {
-            DirectLayoutKind::Size => &SIZE_FNS,
-            DirectLayoutKind::Padding => &PADDING_FNS,
-            _ => &FILL_FNS,
-        }
     }
 }
 
