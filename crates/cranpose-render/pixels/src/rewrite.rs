@@ -15,7 +15,7 @@ use crate::{
     damage::{self, ItemReach, PairChange, add_changed_pair, add_changed_runs},
     draw::{ClipBounds, RenderItem},
     pipeline::UpdatedReach,
-    scene::{ItemCounts, PassedDown, RasterScene, SubtreeItems},
+    scene::{Inherited, ItemCounts, PassedDown, RasterScene, SubtreeItems},
     scene_item::SceneItem,
     shift::Shift,
 };
@@ -263,13 +263,13 @@ impl Rewrite {
         self.spilled_at.is_none() && self.next.passed_down == entry
     }
 
-    // Meets the record of `changes` where the subtree opens its next one,
-    // with `same_as_before` when its parent passed it down what it did.
+    // Meets the record of `changes`, which takes `inherited` from above, where
+    // the subtree opens its next one.
     pub(crate) fn meet(
         &mut self,
         records: &[SubtreeItems],
         changes: RecordChanges,
-        same_as_before: bool,
+        inherited: Inherited,
     ) -> Met {
         if self.spilled_at.is_some() || self.next.records >= self.stop.records {
             return Met::Pushes(None);
@@ -278,7 +278,7 @@ impl Rewrite {
         if old.changes.record() != changes.record() {
             return Met::Pushes(None);
         }
-        if same_as_before
+        if inherited == Inherited::Same
             && old.changes.same_subtree(changes)
             && old.changes.same_place(changes)
             && old.start == self.next.items

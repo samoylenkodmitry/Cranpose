@@ -22,7 +22,7 @@ use crate::{
     damage::expand_for_backdrop_blurs,
     draw::{ClipBounds, TextRaster},
     rewrite::Rewrite,
-    scene::{PassedDown, RasterScene, Subtree},
+    scene::{Inherited, PassedDown, RasterScene, Subtree},
 };
 
 mod frame_shift;
@@ -437,7 +437,7 @@ impl<'a> Repush<'a> {
             diagnostics: self.diagnostics,
             light: self.light,
             // What the parent passed down is what the scene holds of it.
-            same_as_before: true,
+            inherited: Inherited::Same,
             text: self.text,
             surface_root: false,
             // A scene draws its surfaces out of the graph's order, so the

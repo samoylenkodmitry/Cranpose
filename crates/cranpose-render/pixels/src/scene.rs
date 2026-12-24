@@ -347,6 +347,14 @@ pub(crate) struct SubtreeExtent {
     pub passed_down: usize,
 }
 
+// What a subtree takes from the layers above it, against what it took when it
+// pushed last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inherited {
+    Same,
+    Changed,
+}
+
 #[derive(Clone)]
 pub(crate) struct PassedDown {
     pub transform: ProjectiveTransform,
@@ -380,12 +388,12 @@ impl PassedDown {
     // container passed down before. Those that hold still then stay, and with
     // them a node that the clip cut away when they pushed: a container that
     // was no frame becomes none before all its children push again.
-    pub(crate) fn keeps_children_of(&mut self, held: Option<&Self>) -> bool {
+    pub(crate) fn against(&mut self, held: Option<&Self>) -> Inherited {
         let Some(held) = held.filter(|held| self.same_for_children(held)) else {
-            return false;
+            return Inherited::Changed;
         };
         self.framed &= held.framed;
-        true
+        Inherited::Same
     }
 }
 
@@ -626,9 +634,9 @@ impl RasterScene {
 
     // Meets `subtree` in the subtree being rewritten, if one is.
     #[inline]
-    pub(crate) fn meet(&mut self, subtree: Subtree<'_>, same_as_before: bool) -> Option<Met> {
+    pub(crate) fn meet(&mut self, subtree: Subtree<'_>, inherited: Inherited) -> Option<Met> {
         let rewrite = self.rewrite.as_deref_mut()?;
-        Some(rewrite.meet(&self.subtrees, subtree.changes(), same_as_before))
+        Some(rewrite.meet(&self.subtrees, subtree.changes(), inherited))
     }
 
     // What the rewritten record passed down before, the entry at `entry`,
