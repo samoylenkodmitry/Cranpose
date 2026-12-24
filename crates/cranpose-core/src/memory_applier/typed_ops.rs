@@ -64,7 +64,7 @@ impl MemoryApplier {
     #[inline]
     fn alloc_fresh_typed<N: Node + 'static, S, R>(
         &mut self,
-        mut state: S,
+        state: S,
         init: impl FnOnce(&mut S) -> N,
         prepare: impl FnOnce(S, &mut N, NodeId) -> R,
         mount_parent: Option<NodeId>,
