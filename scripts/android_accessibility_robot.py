@@ -7,11 +7,13 @@ import re
 from android_robot_device import locked_device
 
 
+# CranposeWebViewTabTest loads a page from the network: `just test-webview-android` runs it.
 TEST_CLASSES = [f'com.compose_rs.demo.{name}' for name in [
     'CranposeAccessibilityNavigationTest',
     'CranposeAccessibilityAuditTest',
     'CranposeAccessibilityParserTest',
     'CranposeAccessibilityInteractionTest',
+    'CranposeActivityKeepScreenOnTest',
     'CranposeNightModeTest',
     'CranposeGpuDeviceLossTest']]
 
