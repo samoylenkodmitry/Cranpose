@@ -60,8 +60,9 @@ struct RenderState {
     /// Whether `font_scale` leaves every size as it is, read by every text
     /// measured instead of the curve.
     font_scale_identity: Cell<bool>,
-    // Combined fingerprint of `density_bits` and `font_scale`.
-    text_scale_fingerprint: Cell<u32>,
+    // Names the density, the font scale and the fonts in force: a text layout
+    // holds while the stamp in force is the one it was laid out at.
+    text_stamp: Cell<u32>,
 }
 
 #[doc(hidden)]
@@ -110,7 +111,6 @@ pub(crate) struct AppContextId(std::num::NonZeroU16);
 impl RenderState {
     fn new_with_density(density: f32) -> Self {
         let density_bits = normalize_density(density).to_bits();
-        let (font_scale, stamp) = display_scale::default_text_scale(density_bits);
         Self {
             layout_repasses: RefCell::new(DirtyNodeSet::new()),
             measure_repasses: RefCell::new(DirtyNodeSet::new()),
@@ -126,9 +126,9 @@ impl RenderState {
             focus_invalidated: Cell::new(false),
             layout_invalidated: Cell::new(false),
             density_bits: Cell::new(density_bits),
-            font_scale: Cell::new(font_scale),
+            font_scale: Cell::new(crate::font_scale::FontScaleCurve::linear(1.0)),
             font_scale_identity: Cell::new(true),
-            text_scale_fingerprint: Cell::new(stamp),
+            text_stamp: Cell::new(display_scale::next_text_stamp()),
         }
     }
 }
@@ -244,7 +244,7 @@ impl AppContext {
     /// Lays this app's text out with `fonts` from now on.
     pub fn set_text_fonts(&self, fonts: cranpose_text::FontFamilyResolver) {
         self.text.set_fonts(fonts);
-        display_scale::sync_active_text_generation(self);
+        display_scale::restamp_text(self);
         self.invalidate_layout_caches();
         self.state.layout_invalidated.set(true);
         self.state.render_invalidated.set(true);
