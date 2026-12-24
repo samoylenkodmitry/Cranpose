@@ -228,7 +228,7 @@ fn an_indented_line_with_an_end_ellipsis_keeps_within_the_width() {
     assert!(laid.line_right(0) <= 150.0, "{}", laid.line_right(0));
 }
 
-#[cfg(feature = "hyphenation-embedded")]
+#[cfg(feature = "hyphenation")]
 #[test]
 fn hyphenated_lines_hold_the_widths_that_keep_their_hyphenation_points() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);

@@ -57,10 +57,8 @@ southeast-asian-line-breaks = ["cranpose-text/southeast-asian-line-breaks"]
 # Static text that advances by whole pixels, as Android lays it out.
 whole-advances = ["cranpose-text/whole-advances"]
 japanese-phrase-line-breaks = ["cranpose-text/japanese-phrase-line-breaks"]
-# `Hyphens.Auto` with the dictionaries an app registers.
+# `Hyphens.Auto` with the dictionaries of the languages an app names.
 text-hyphenation = ["cranpose-text/hyphenation"]
-# `Hyphens.Auto` with the dictionaries of every language built in.
-text-hyphenation-embedded = ["text-hyphenation", "cranpose-text/hyphenation-embedded"]
 
 [dev-dependencies]
 # Integration tests lay text out with Cranpose Test Mono.

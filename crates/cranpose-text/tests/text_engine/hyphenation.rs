@@ -1,10 +1,20 @@
 use cranpose_text::{
-    FontFamily, FontFamilyResolver, GlyphId, HyphenationError, Hyphenator, Hyphens, LayoutInput,
-    LineBreak, ParagraphLengths, ParagraphStyle, TextLayout, TextLayoutOptions, TextLayouter,
-    Typeface,
+    FontFamily, FontFamilyResolver, GlyphId, HyphenationDictionary, HyphenationError, Hyphenator,
+    Hyphens, LayoutInput, LineBreak, ParagraphLengths, ParagraphStyle, TextLayout,
+    TextLayoutOptions, TextLayouter, Typeface, hyphenation_dictionaries,
 };
 
-use crate::fonts::{DEJAVU, ROBOTO, line_texts, span, typeface};
+use crate::fonts::{DEJAVU, ROBOTO, layouter, line_texts, span, typeface};
+
+// The file that an app would register for American English.
+const ENGLISH: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/en-us.hyphenation"));
+
+// A hyphenator of every language.
+fn hyphenator() -> Hyphenator {
+    let mut hyphenator = Hyphenator::default();
+    hyphenator.set_dictionaries(hyphenation_dictionaries::ALL);
+    hyphenator
+}
 
 // Lays `text` out in Roboto at 16 pixels in the language `language`, with
 // `hyphens` and `line_break`, `width` wide.
@@ -23,7 +33,7 @@ fn layout(
         line_break,
         ..ParagraphStyle::default()
     };
-    TextLayouter::default().layout(
+    layouter().layout(
         &LayoutInput {
             text,
             spans: &spans,
@@ -230,7 +240,7 @@ fn a_line_ends_inside_a_kannada_word_with_nothing_to_show_it() {
 
     let laid = layout(&resolver, word, AUTO, Some("kn"), width);
     let mut points = Vec::new();
-    Hyphenator::default().break_points(Some("kn"), word, &mut points);
+    hyphenator().break_points(Some("kn"), word, &mut points);
 
     assert!(points.contains(&laid.line_end(0)), "{points:?}");
     assert_ne!(last_glyph(&laid, 0), hyphen);
@@ -289,7 +299,7 @@ fn a_relayout_at_a_wider_width_hyphenates_only_the_words_wider_than_its_lines() 
         max_width,
         options: TextLayoutOptions::default(),
     };
-    let mut layouter = TextLayouter::default();
+    let mut layouter = layouter();
     let narrow = layouter.layout(&input(unbroken(&resolver, "understand")), &resolver);
     assert_eq!(line_texts(&narrow, text), ["a ", "under", "standing"]);
 
@@ -297,6 +307,60 @@ fn a_relayout_at_a_wider_width_hyphenates_only_the_words_wider_than_its_lines() 
     let relaid = layouter.relayout(&input(wide), &resolver, &narrow);
 
     assert_eq!(line_texts(&relaid, text), ["a ", "understanding"]);
+}
+
+#[test]
+fn only_the_languages_an_app_names_hyphenate() {
+    let mut hyphenator = Hyphenator::default();
+    let mut breaks_in = |languages: &'static [HyphenationDictionary]| {
+        hyphenator.set_dictionaries(languages);
+        ["en-US", "de-AT", "pl"].map(|locale| {
+            let mut points = Vec::new();
+            hyphenator.break_points(Some(locale), "administration", &mut points);
+            !points.is_empty()
+        })
+    };
+
+    assert_eq!(breaks_in(&[]), [false, false, false]);
+    assert_eq!(
+        breaks_in(&[hyphenation_dictionaries::GERMAN_1996]),
+        [false, true, false]
+    );
+    assert_eq!(breaks_in(hyphenation_dictionaries::ALL), [true, true, true]);
+}
+
+#[test]
+fn a_registered_dictionary_stays_when_an_app_names_its_languages() {
+    let mut hyphenator = Hyphenator::default();
+    hyphenator
+        .register_dictionary("en-US", &mut { ENGLISH })
+        .expect("the patterns of American English");
+    let mut breaks_in = |languages: &'static [HyphenationDictionary]| {
+        hyphenator.set_dictionaries(languages);
+        ["en-US", "de-AT"].map(|locale| {
+            let mut points = Vec::new();
+            hyphenator.break_points(Some(locale), "administration", &mut points);
+            !points.is_empty()
+        })
+    };
+
+    assert_eq!(
+        breaks_in(&[hyphenation_dictionaries::GERMAN_1996]),
+        [true, true]
+    );
+    assert_eq!(breaks_in(&[]), [true, false]);
+}
+
+#[test]
+fn the_same_languages_from_another_list_change_nothing() {
+    static HOME: [HyphenationDictionary; 1] = [hyphenation_dictionaries::GERMAN_1996];
+    static SETTINGS: [HyphenationDictionary; 1] = [hyphenation_dictionaries::GERMAN_1996];
+    let mut hyphenator = Hyphenator::default();
+
+    assert!(hyphenator.set_dictionaries(&HOME));
+    assert!(!hyphenator.set_dictionaries(&SETTINGS));
+    assert!(!hyphenator.set_dictionaries(&HOME));
+    assert!(hyphenator.set_dictionaries(&[hyphenation_dictionaries::ENGLISH_US]));
 }
 
 #[test]
@@ -314,7 +378,7 @@ fn a_dictionary_for_a_locale_without_patterns_is_refused() {
 
 #[test]
 fn a_word_breaks_at_the_same_letters_in_every_case() {
-    let mut hyphenator = Hyphenator::default();
+    let mut hyphenator = hyphenator();
     let mut letters_before = |locale, word: &str| -> Vec<usize> {
         let mut points = Vec::new();
         hyphenator.break_points(Some(locale), word, &mut points);
@@ -347,7 +411,7 @@ fn a_word_breaks_at_the_same_letters_in_every_case() {
 fn a_word_with_soft_hyphens_breaks_at_them_alone() {
     let mut points = Vec::new();
 
-    Hyphenator::default().break_points(None, "un\u{ad}derstanding", &mut points);
+    hyphenator().break_points(None, "un\u{ad}derstanding", &mut points);
 
     assert_eq!(points, ["un".len()]);
 }
@@ -355,7 +419,7 @@ fn a_word_with_soft_hyphens_breaks_at_them_alone() {
 #[test]
 fn a_word_too_short_for_its_language_does_not_break() {
     let mut points = Vec::new();
-    let mut hyphenator = Hyphenator::default();
+    let mut hyphenator = hyphenator();
 
     for word in ["", "a", "over"] {
         hyphenator.break_points(None, word, &mut points);

@@ -18,14 +18,21 @@ pub enum HyphenationError {
     },
 }
 
-/// Hyphenation dictionaries by language, for `Hyphens.Auto`. A dictionary
-/// the app registers comes first; with the `hyphenation-embedded` feature,
-/// the one built in for a language loads the first time text in it
-/// hyphenates.
+/// The hyphenation patterns of one language, compiled into an app that names
+/// its constant in [`hyphenation_dictionaries`](crate::hyphenation_dictionaries).
+#[derive(Clone, Copy, Debug)]
+pub struct HyphenationDictionary {
+    pub(crate) language: Language,
+    pub(crate) patterns: &'static [u8],
+}
+
+/// Hyphenation dictionaries by language, for `Hyphens.Auto`: those compiled
+/// into the app, each read the first time text in its language hyphenates,
+/// and those the app registers, which come first.
 #[derive(Default)]
 pub struct Hyphenator {
-    // `None` for a language with no dictionary, so it is looked for once.
-    dictionaries: Vec<(Language, Option<Standard>)>,
+    compiled: &'static [HyphenationDictionary],
+    dictionaries: Vec<(Language, Dictionary)>,
     // The locale tags met and the index of the dictionary of each, `None` for
     // a tag of no language: every word of a text asks for its tag.
     tags: Vec<(String, Option<usize>)>,
@@ -34,7 +41,40 @@ pub struct Hyphenator {
 
 const KEPT_TAGS: usize = 16;
 
+// What a language hyphenates by.
+enum Dictionary {
+    Registered(Standard),
+    Compiled(Standard),
+    // Neither registered nor compiled in, so it is looked for once.
+    Missing,
+}
+
+impl Dictionary {
+    fn patterns(&self) -> Option<&Standard> {
+        match self {
+            Self::Registered(patterns) | Self::Compiled(patterns) => Some(patterns),
+            Self::Missing => None,
+        }
+    }
+}
+
 impl Hyphenator {
+    /// Hyphenates text in the languages of `dictionaries`, in those of the
+    /// registered dictionaries and in no other from now on. Returns whether
+    /// `dictionaries` names other languages than before.
+    pub fn set_dictionaries(&mut self, dictionaries: &'static [HyphenationDictionary]) -> bool {
+        // One constant list may have an address for each place that names it.
+        let changed = !std::ptr::eq(self.compiled, dictionaries)
+            && !languages(self.compiled).eq(languages(dictionaries));
+        if changed {
+            self.compiled = dictionaries;
+            self.dictionaries
+                .retain(|(_, dictionary)| matches!(dictionary, Dictionary::Registered(_)));
+            self.tags.clear();
+        }
+        changed
+    }
+
     /// Registers the dictionary for the BCP 47 tag `locale` read from
     /// `reader`, in place of an earlier one.
     pub fn register_dictionary(
@@ -50,8 +90,11 @@ impl Hyphenator {
                 message: error.to_string(),
             }
         })?;
-        let index = self.dictionary(language);
-        self.dictionaries[index].1 = Some(dictionary);
+        let dictionary = Dictionary::Registered(dictionary);
+        match self.known(language) {
+            Some(index) => self.dictionaries[index].1 = dictionary,
+            None => self.dictionaries.push((language, dictionary)),
+        }
         Ok(())
     }
 
@@ -71,16 +114,16 @@ impl Hyphenator {
 
     /// Appends the byte offsets inside `word` where it may end a line with a
     /// hyphen, ascending, by the dictionary of the BCP 47 tag `locale`,
-    /// American English when there is none. Appends none when no dictionary
-    /// of that language is registered or built in.
+    /// American English when there is none. Appends none when there is no
+    /// dictionary of that language.
     pub fn break_points(&mut self, locale: Option<&str>, word: &str, points: &mut Vec<usize>) {
         let locale = locale.unwrap_or_default();
         let index = match self.tags.iter().find(|(tag, _)| tag == locale) {
             Some(&(_, index)) => index,
             None => self.look_up(locale),
         };
-        if let Some((_, Some(dictionary))) = index.map(|index| &self.dictionaries[index]) {
-            self.word.break_points(dictionary, word, points);
+        if let Some(patterns) = index.and_then(|index| self.dictionaries[index].1.patterns()) {
+            self.word.break_points(patterns, word, points);
         }
     }
 
@@ -95,18 +138,31 @@ impl Hyphenator {
         index
     }
 
-    // The index of the dictionary of `language`, the one built in when none
-    // was registered.
-    fn dictionary(&mut self, language: Language) -> usize {
-        let known = self
-            .dictionaries
+    fn known(&self, language: Language) -> Option<usize> {
+        self.dictionaries
             .iter()
-            .position(|(known, _)| *known == language);
-        known.unwrap_or_else(|| {
-            self.dictionaries.push((language, embedded(language)));
+            .position(|(known, _)| *known == language)
+    }
+
+    // The index of the dictionary of `language`, the one compiled in when
+    // none was registered.
+    fn dictionary(&mut self, language: Language) -> usize {
+        self.known(language).unwrap_or_else(|| {
+            let compiled = self.compiled.iter().find(|one| one.language == language);
+            let read = |one: &HyphenationDictionary| {
+                Standard::from_reader(language, &mut { one.patterns }).ok()
+            };
+            let dictionary = compiled
+                .and_then(read)
+                .map_or(Dictionary::Missing, Dictionary::Compiled);
+            self.dictionaries.push((language, dictionary));
             self.dictionaries.len() - 1
         })
     }
+}
+
+fn languages(dictionaries: &[HyphenationDictionary]) -> impl Iterator<Item = Language> {
+    dictionaries.iter().map(|dictionary| dictionary.language)
 }
 
 // A soft hyphen: a word that holds one breaks at its soft hyphens alone.
@@ -229,16 +285,6 @@ const DOT: char = '.';
 fn lowercase_of(ch: char) -> impl Iterator<Item = char> {
     ch.to_lowercase()
         .take(if ch == 'İ' { 1 } else { usize::MAX })
-}
-
-#[cfg(feature = "hyphenation-embedded")]
-fn embedded(language: Language) -> Option<Standard> {
-    Standard::from_embedded(language).ok()
-}
-
-#[cfg(not(feature = "hyphenation-embedded"))]
-fn embedded(_language: Language) -> Option<Standard> {
-    None
 }
 
 // The patterns' language of the BCP 47 tag `locale`: the tag itself when the
