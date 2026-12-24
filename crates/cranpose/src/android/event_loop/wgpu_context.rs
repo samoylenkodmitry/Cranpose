@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
+use cranpose_render_wgpu::WgpuRenderer;
 use ndk::native_window::NativeWindow;
 
 use super::{AndroidGpuSetup, GpuResources, create_android_surface_config};
@@ -41,9 +42,15 @@ impl AndroidWgpuContext {
     }
 }
 
+// How long the open of a new device waits for the surface of the last one. A
+// present thread that draws a frame drops it after that frame; one that hangs
+// in a lost driver never does.
+const WINDOW_RELEASE_LIMIT: Duration = Duration::from_millis(500);
+
 pub(super) fn create_android_gpu_resources(
     wgpu_context: &mut AndroidWgpuContext,
     existing_resources: Option<GpuResources>,
+    renderer: Option<&mut WgpuRenderer>,
     native_window: NativeWindow,
     width: u32,
     height: u32,
@@ -71,6 +78,11 @@ pub(super) fn create_android_gpu_resources(
         }
     }
 
+    // A window takes one surface at a time, and the present thread of the
+    // last device may still hold the one on this window.
+    if let Some(thread) = renderer.and_then(WgpuRenderer::present_thread) {
+        thread.free_window(WINDOW_RELEASE_LIMIT)?;
+    }
     let (gpu, surface) = crate::android::device::acquire_shared_gpu(
         wgpu_context.backend,
         wgpu_context.instance.take(),
