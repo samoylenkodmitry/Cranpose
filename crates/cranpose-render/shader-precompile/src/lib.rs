@@ -251,13 +251,6 @@ impl RuntimeShaderBundle {
         self
     }
 
-    /// Adds only the folded specialized Liquid Glass presets whose dead-code
-    /// folding substantially shrinks WGSL for WebGPU targets.
-    pub fn add_framework_webgpu_folded_shaders(&mut self) -> &mut Self {
-        framework::add_framework_webgpu_folded_shaders(self);
-        self
-    }
-
     fn analyze_all(&self) -> Result<Vec<analyze::AnalyzedShader>, String> {
         self.shaders
             .iter()
