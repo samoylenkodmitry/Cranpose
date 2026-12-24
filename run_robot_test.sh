@@ -429,7 +429,7 @@ robot_example_needs_wayland_compositor() {
 # the affected tests before they pay for a build and a multi-second present
 # timeout only to fail with that opaque message.
 #
-# Xvfb (what CI's `xvfb-run` gives every robot example) has no DPMS
+# Xvfb (what CI gives every robot example) has no DPMS
 # extension, so `xset q` there prints no "Monitor is ..." line at all and
 # this probe reports presentable — CI behavior is unchanged by this check.
 robot_display_can_present() {
