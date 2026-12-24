@@ -1048,6 +1048,7 @@ dependencies = [
  "cranpose-ui-graphics",
  "smallvec",
  "thiserror 2.0.21",
+ "web-time",
 ]
 
 [[package]]
