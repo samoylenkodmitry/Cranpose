@@ -15,7 +15,7 @@ use super::{
     DynTexture, DynTextureView,
 };
 
-pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
+pub trait DynCommandEncoder: DynResource {
     /// Dynamic version of [CommandEncoder::begin_encoding]
     unsafe fn begin_encoding(&mut self, label: Label) -> Result<(), DeviceError>;
 

@@ -97,22 +97,54 @@ impl<R: DynResource + ?Sized> DynResourceExt for R {
     }
 }
 
-pub trait DynAccelerationStructure: DynResource + fmt::Debug {}
-pub trait DynBindGroup: DynResource + fmt::Debug {}
-pub trait DynBindGroupLayout: DynResource + fmt::Debug {}
-pub trait DynBuffer: DynResource + fmt::Debug {}
-pub trait DynCommandBuffer: DynResource + fmt::Debug {}
-pub trait DynFence: DynResource + fmt::Debug {}
-pub trait DynPipelineCache: DynResource + fmt::Debug {}
-pub trait DynPipelineLayout: DynResource + fmt::Debug {}
-pub trait DynQuerySet: DynResource + fmt::Debug {}
-pub trait DynRenderPipeline: DynResource + fmt::Debug {}
-pub trait DynRayTracingPipeline: DynResource + fmt::Debug {}
-pub trait DynSampler: DynResource + fmt::Debug {}
-pub trait DynShaderModule: DynResource + fmt::Debug {}
-pub trait DynSurfaceTexture:
-    DynResource + core::borrow::Borrow<dyn DynTexture> + fmt::Debug
-{
+/// `{:?}` of a resource behind one of these traits prints the name of the trait.
+/// The table of each backend's type would otherwise hold the derived `Debug` of
+/// the type and of all below it, and an app carries that code.
+macro_rules! debug_by_name {
+    ($($resource:ident),* $(,)?) => {$(
+        impl fmt::Debug for dyn $resource {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(stringify!($resource))
+            }
+        }
+    )*};
+}
+
+debug_by_name!(
+    DynAccelerationStructure,
+    DynBindGroup,
+    DynBindGroupLayout,
+    DynBuffer,
+    DynCommandBuffer,
+    DynCommandEncoder,
+    DynComputePipeline,
+    DynFence,
+    DynPipelineCache,
+    DynPipelineLayout,
+    DynQuerySet,
+    DynRayTracingPipeline,
+    DynRenderPipeline,
+    DynSampler,
+    DynShaderModule,
+    DynSurfaceTexture,
+    DynTexture,
+    DynTextureView,
+);
+
+pub trait DynAccelerationStructure: DynResource {}
+pub trait DynBindGroup: DynResource {}
+pub trait DynBindGroupLayout: DynResource {}
+pub trait DynBuffer: DynResource {}
+pub trait DynCommandBuffer: DynResource {}
+pub trait DynFence: DynResource {}
+pub trait DynPipelineCache: DynResource {}
+pub trait DynPipelineLayout: DynResource {}
+pub trait DynQuerySet: DynResource {}
+pub trait DynRenderPipeline: DynResource {}
+pub trait DynRayTracingPipeline: DynResource {}
+pub trait DynSampler: DynResource {}
+pub trait DynShaderModule: DynResource {}
+pub trait DynSurfaceTexture: DynResource + core::borrow::Borrow<dyn DynTexture> {
     /// Which of the surface's presentable images this texture is: the same
     /// value each time the surface hands that image out again, until it is
     /// configured anew. `None` where the backend cannot tell its images
@@ -127,8 +159,8 @@ pub trait DynSurfaceTexture:
         false
     }
 }
-pub trait DynTexture: DynResource + fmt::Debug {}
-pub trait DynTextureView: DynResource + fmt::Debug {}
+pub trait DynTexture: DynResource {}
+pub trait DynTextureView: DynResource {}
 
 impl<'a, S> BufferBinding<'a, dyn DynBuffer, S> {
     pub fn expect_downcast<B: DynBuffer>(self) -> BufferBinding<'a, B, S> {
