@@ -979,6 +979,51 @@ fn frames_that_the_compositor_holds_count_as_queued() {
     }
 }
 
+// Runs a second at two frames queued, every frame with `queued_behind` presents
+// behind it and `spare_ns` until the first start is given up and `shorter_ns`
+// from then on. Returns how many were given up.
+fn starts_given_up(queued_behind: usize, spare_ns: i64, shorter_ns: i64) -> (i64, FramePacer) {
+    let mut pacer = buffered();
+    let mut given_up = 0;
+    let mut vsync = margin_run(&mut pacer, STUFFED, 1, spare_ns);
+    for _ in 0..60 {
+        let spare = if given_up == 0 { spare_ns } else { shorter_ns };
+        let mut frame = displayed(vsync, spare);
+        frame.present.queued_behind = queued_behind;
+        pacer.record_displayed(&frame, VSYNC);
+        given_up += i64::from(!begin_at(&mut pacer, vsync));
+        vsync += VSYNC;
+    }
+    (given_up, pacer)
+}
+
+// The Mi TV Stick after a second start: three presents queue behind each frame,
+// which keeps 25 ms with a frame less in the queue too. That one only waited
+// for the GPU.
+#[test]
+fn a_frame_that_only_waits_for_the_gpu_leaves_the_queue() {
+    let spare = VSYNC * 3 / 2;
+    let (given_up, pacer) = starts_given_up(3, spare, spare);
+    assert_eq!(given_up, 1, "one queue shorter by a frame is tried");
+    assert_eq!(slot_opens_before(&pacer, STUFFED + 61 * VSYNC), 1);
+
+    assert_eq!(
+        starts_given_up(2, spare, spare).0,
+        0,
+        "two behind are meant"
+    );
+}
+
+#[test]
+fn a_queue_that_leaves_less_than_a_period_when_shorter_is_filled_again() {
+    let (given_up, pacer) = starts_given_up(3, VSYNC * 3 / 2, VSYNC / 2);
+    assert_eq!(given_up, 1);
+    assert!(
+        slot_opens_before(&pacer, STUFFED + 61 * VSYNC) > 1,
+        "frames start vsyncs ahead"
+    );
+}
+
 // Frames that wait about two periods behind the shown one are three queued now
 // and then. A drain would leave most of them less than a period.
 #[test]

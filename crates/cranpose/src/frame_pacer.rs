@@ -355,6 +355,10 @@ pub(crate) enum VsyncWake {
 pub(crate) struct FramePacer {
     started_slot_ns: Option<i64>,
     depths: Vec<u32>,
+    // Frames in a row with more than [`BUFFERED_DEPTH`] presents queued behind
+    // them, and whether the loop drained a queue since it was last unpaced.
+    long_queues: usize,
+    tried_shorter: bool,
     last_shown_ns: Option<i64>,
     last_skip_ns: Option<i64>,
     // How many vsyncs ahead of their own frames start to hold two queued, and
@@ -381,6 +385,8 @@ impl Default for FramePacer {
         Self {
             started_slot_ns: None,
             depths: Vec::with_capacity(FULL_HISTORY),
+            long_queues: 0,
+            tried_shorter: false,
             last_shown_ns: None,
             last_skip_ns: None,
             vsyncs_ahead: 0,
@@ -405,6 +411,8 @@ impl FramePacer {
             .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns));
         let spare_ns = frame.spare_ns(vsync_period_ns);
         let depth = queue_depth(spare_ns - head_start_ns, vsync_period_ns);
+        let long = frame.present.queued_behind > BUFFERED_DEPTH as usize;
+        self.long_queues = if long { self.long_queues + 1 } else { 0 };
         self.record_shown(frame.shown_ns, depth, vsync_period_ns);
         self.record_spare(frame.shown_ns, spare_ns, depth, vsync_period_ns);
     }
@@ -490,6 +498,7 @@ impl FramePacer {
             self.vsyncs_ahead -= 1;
             // This takes a frame out of the queue, as giving up a slot does.
             self.last_skip_ns = Some(shown_ns);
+            self.tried_shorter = true;
         } else if depth == BUFFERED_DEPTH
             && self.vsyncs_ahead < i64::from(BUFFERED_DEPTH)
             && self.queue_shorter_than(BUFFERED_DEPTH, HISTORY)
@@ -592,6 +601,7 @@ impl FramePacer {
         });
         if level == Level::Unpaced {
             self.vsyncs_ahead = 0;
+            self.tried_shorter = false;
         }
         self.misses.clear();
         self.margins.clear();
@@ -692,13 +702,17 @@ impl FramePacer {
     }
 
     // Whether the queue held more than the `depth` it is meant to hold for long
-    // enough to drain it.
+    // enough to drain it. A queue of two whose frames more presents followed
+    // may hold one that only waits for the GPU: a shorter one is tried once,
+    // and filled again when it leaves the frames less time.
     fn overfull(&self, depth: u32) -> bool {
-        let history = match depth {
-            BUFFERED_DEPTH => FULL_HISTORY,
-            _ => HISTORY,
-        };
-        self.queue_deeper_than(depth, history)
+        match depth {
+            BUFFERED_DEPTH => {
+                self.queue_deeper_than(depth, FULL_HISTORY)
+                    || (!self.tried_shorter && self.long_queues >= FULL_HISTORY)
+            }
+            _ => self.queue_deeper_than(depth, HISTORY),
+        }
     }
 
     fn queue_shorter_than(&self, depth: u32, frames: usize) -> bool {
@@ -863,6 +877,7 @@ impl FramePacer {
             return false;
         }
         self.last_skip_ns = Some(now_ns);
+        self.tried_shorter = true;
         self.depths.clear();
         true
     }
