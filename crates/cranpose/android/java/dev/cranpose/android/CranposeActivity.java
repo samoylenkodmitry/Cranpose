@@ -253,6 +253,8 @@ public class CranposeActivity extends NativeActivity {
 
     private long pendingToken;
     private CranposeAccessibilityProvider cranposeAccessibilityProvider;
+    private final CranposeAccessibilityUpdates cranposeAccessibilityUpdates =
+            new CranposeAccessibilityUpdates();
     private CranposeCamera cranposeCamera;
     private boolean cranposeCameraRequested;
     private boolean cranposeCameraPermissionPending;
@@ -465,6 +467,11 @@ public class CranposeActivity extends NativeActivity {
     private static native void nativeOnAccessibilityTreeLost();
     /** A reader read the tree the provider holds, once a tree, or acted on it. */
     private static native void nativeOnAccessibilityRead();
+    /**
+     * Asks the app for its whole tree and waits until it queued one, for
+     * {@code boundMs} at most.
+     */
+    private static native void nativeAwaitAccessibilityTree(int boundMs);
 
     private static native void nativeOnAccessibilityStateChanged(boolean enabled);
     private static native void nativeOnScreenReaderStateChanged(boolean running);
@@ -479,7 +486,8 @@ public class CranposeActivity extends NativeActivity {
     /**
      * Mirrors {@link AccessibilityManager}'s state into the native frame loop,
      * which skips the whole semantics snapshot/encode/publish pipeline while
-     * no assistive technology is running.
+     * no assistive technology is running. The host gets its provider as soon
+     * as a service runs, so that the first read finds it.
      */
     private void trackAccessibilityState() {
         AccessibilityManager manager =
@@ -487,13 +495,17 @@ public class CranposeActivity extends NativeActivity {
         if (manager == null) {
             return;
         }
-        cranposeAccessibilityStateListener =
-                CranposeActivity::nativeOnAccessibilityStateChanged;
+        cranposeAccessibilityStateListener = this::onAccessibilityState;
         manager.addAccessibilityStateChangeListener(cranposeAccessibilityStateListener);
-        nativeOnAccessibilityStateChanged(manager.isEnabled());
+        onAccessibilityState(manager.isEnabled());
         cranposeScreenReaderListener = CranposeActivity::nativeOnScreenReaderStateChanged;
         manager.addTouchExplorationStateChangeListener(cranposeScreenReaderListener);
         nativeOnScreenReaderStateChanged(manager.isTouchExplorationEnabled());
+    }
+
+    private void onAccessibilityState(boolean enabled) {
+        if (enabled) cranposeAccessibilityProvider();
+        nativeOnAccessibilityStateChanged(enabled);
     }
 
     /**
@@ -526,26 +538,9 @@ public class CranposeActivity extends NativeActivity {
         runOnUiThread(() -> getWindow().getDecorView().announceForAccessibility(text));
     }
 
-    /**
-     * The array the app writes its accessibility updates into, kept from one
-     * update to the next while the UI thread is done reading it: a new array
-     * for every update was garbage that the Java heap of a foreground process
-     * keeps resident.
-     */
-    private byte[] accessibilityBuffer;
-    /** Whether the UI thread has yet to read the update in the kept array. */
-    private volatile boolean accessibilityBufferQueued;
-
-    /**
-     * An array of at least {@code length} bytes for the next update: the kept
-     * one, unless the UI thread has yet to read the update before.
-     */
+    /** An array of at least {@code length} bytes for the app's next update. */
     public byte[] cranposeAccessibilityBuffer(int length) {
-        if (accessibilityBufferQueued) return new byte[length];
-        if (accessibilityBuffer == null || accessibilityBuffer.length < length) {
-            accessibilityBuffer = new byte[length + length / 4];
-        }
-        return accessibilityBuffer;
+        return cranposeAccessibilityUpdates.buffer(length);
     }
 
     /**
@@ -555,48 +550,50 @@ public class CranposeActivity extends NativeActivity {
      * order, then the count of move numbers and {@code id, left, top, right,
      * bottom} runs for the controls that only moved, then the records of the
      * controls that are new or say something else; every other control keeps
-     * what it had.
+     * what it had. An update that is not {@code whole} holds the focused
+     * control alone: no service has read the tree yet.
      */
-    public void cranposeUpdateAccessibilityElements(byte[] update, int length) {
-        boolean kept = update == accessibilityBuffer;
-        if (kept) accessibilityBufferQueued = true;
+    public void cranposeUpdateAccessibilityElements(byte[] update, int length, boolean whole) {
+        cranposeAccessibilityUpdates.add(update, length, whole);
         // Read inside the posted task: the caller is the native frame loop,
         // whose budget the reading must not consume; the UI thread is idle in
         // this architecture.
-        runOnUiThread(() -> {
+        runOnUiThread(() -> cranposeAccessibilityProvider().readUpdates());
+    }
+
+    /** The provider of the virtual views, made with the first call. */
+    private CranposeAccessibilityProvider cranposeAccessibilityProvider() {
+        if (cranposeAccessibilityProvider == null) {
             View host = getWindow().getDecorView();
-            if (cranposeAccessibilityProvider == null) {
-                host.postDelayed(CranposeActivity::collectStartupGarbage,
-                        ACCESSIBILITY_STARTUP_GC_DELAY_MS);
-                cranposeAccessibilityProvider = new CranposeAccessibilityProvider(host);
-                host.setFocusable(true);
-                host.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-                host.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-                    @Override
-                    public AccessibilityNodeProvider getAccessibilityNodeProvider(View ignored) {
-                        return cranposeAccessibilityProvider;
-                    }
-                });
-            }
-            boolean complete;
-            try {
-                complete = cranposeAccessibilityProvider.update(update, length);
-            } finally {
-                if (kept) accessibilityBufferQueued = false;
-            }
-            if (!complete) nativeOnAccessibilityTreeLost();
-        });
+            cranposeAccessibilityProvider =
+                    new CranposeAccessibilityProvider(host, cranposeAccessibilityUpdates);
+            host.setFocusable(true);
+            host.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            host.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override
+                public AccessibilityNodeProvider getAccessibilityNodeProvider(View ignored) {
+                    return cranposeAccessibilityProvider;
+                }
+            });
+        }
+        return cranposeAccessibilityProvider;
     }
 
     /**
-     * How long after the accessibility bridge first publishes its tree the
-     * Java heap is collected once. Mirroring the tree is this host's one
+     * How long after the accessibility bridge first publishes its whole tree
+     * the Java heap is collected once. Mirroring the tree is this host's one
      * stream of Java allocation, and the heap it grows to by then stays
      * resident in a foreground process: on the Mate 20 X, workspace quotes
      * held 22 MB of Java heap PSS at 30 s with 1.5 MB live, and one
      * collection brought it to 2 MB for the rest of the run.
      */
     private static final long ACCESSIBILITY_STARTUP_GC_DELAY_MS = 3000;
+
+    /**
+     * How long a service's first read waits for the app's tree. Android gives
+     * the service 5 seconds for a read and the app 5 seconds for a touch.
+     */
+    private static final int ACCESSIBILITY_TREE_BOUND_MS = 500;
 
     private static void collectStartupGarbage() {
         new Thread(Runtime.getRuntime()::gc, "cranpose-heap-gc").start();
@@ -874,7 +871,16 @@ public class CranposeActivity extends NativeActivity {
     private static final class CranposeAccessibilityProvider extends AccessibilityNodeProvider {
         private static final int HOST_ID = View.NO_ID;
         private final View host;
+        private final CranposeAccessibilityUpdates queued;
         private ArrayList<CranposeAccessibilityElement> elements = new ArrayList<>();
+        /** Whether {@link #elements} hold the whole tree, or the focused control alone. */
+        private boolean whole;
+        private boolean wasWhole;
+        /**
+         * Whether an event is on its way: the view root reads the control that
+         * takes accessibility focus, and that is no read of a service.
+         */
+        private boolean sending;
         private int focusedId = HOST_ID;
         /**
          * Whether a read of, or an action on, the tree the provider holds was
@@ -925,8 +931,37 @@ public class CranposeActivity extends NativeActivity {
             }
         }
 
-        CranposeAccessibilityProvider(View host) {
+        CranposeAccessibilityProvider(View host, CranposeAccessibilityUpdates queued) {
             this.host = host;
+            this.queued = queued;
+        }
+
+        /** Takes in the updates that the app has queued. */
+        void readUpdates() {
+            boolean complete = true;
+            for (CranposeAccessibilityUpdates.Update next = queued.next(); next != null;
+                    next = queued.next()) {
+                try {
+                    complete &= update(next.message, next.length, next.whole);
+                } finally {
+                    queued.read(next);
+                }
+            }
+            if (!complete) nativeOnAccessibilityTreeLost();
+        }
+
+        /**
+         * Gets the whole tree for a service that reads while this host holds
+         * the focused control alone. When the app does not answer in time, the
+         * service finds the host without controls and the tree follows with
+         * an event, after which services read again.
+         */
+        private void wantWholeTree() {
+            if (whole || sending) return;
+            readUpdates();
+            if (whole) return;
+            nativeAwaitAccessibilityTree(ACCESSIBILITY_TREE_BOUND_MS);
+            readUpdates();
         }
 
         /**
@@ -937,7 +972,7 @@ public class CranposeActivity extends NativeActivity {
          * control here or the update is cut short, so the app sends every
          * record again.
          */
-        boolean update(byte[] update, int length) {
+        boolean update(byte[] update, int length, boolean whole) {
             // byId holds the tree the reader has; the resent controls are
             // read over theirs in it, and indexing the next tree rebuilds it.
             for (CranposeAccessibilityElement element : elements) element.changed = false;
@@ -982,6 +1017,12 @@ public class CranposeActivity extends NativeActivity {
                 if (element.update != updates && spare.size() < next.size()) spare.add(element);
             }
             nextElements = elements;
+            this.whole = whole;
+            if (whole && !wasWhole) {
+                wasWhole = true;
+                host.postDelayed(CranposeActivity::collectStartupGarbage,
+                        ACCESSIBILITY_STARTUP_GC_DELAY_MS);
+            }
             setElements(next);
             return complete;
         }
@@ -1118,6 +1159,8 @@ public class CranposeActivity extends NativeActivity {
         }
 
         private void noteRead() {
+            if (sending) return;
+            wantWholeTree();
             if (!readReported) noteUse();
         }
 
@@ -1166,6 +1209,7 @@ public class CranposeActivity extends NativeActivity {
                         corner[0] + host.getWidth(), corner[1] + host.getHeight()));
                 info.setEnabled(host.isEnabled());
                 info.setVisibleToUser(host.isShown());
+                if (!whole) return info;
                 for (CranposeAccessibilityElement element : elements) {
                     if (element.scrollParent < 0) info.addChild(host, element.id);
                 }
@@ -1327,6 +1371,7 @@ public class CranposeActivity extends NativeActivity {
 
         @Override
         public boolean performAction(int virtualViewId, int action, Bundle arguments) {
+            wantWholeTree();
             noteUse();
             CranposeAccessibilityElement element = find(virtualViewId);
             if (element == null) return false;
@@ -1632,7 +1677,12 @@ public class CranposeActivity extends NativeActivity {
             } else {
                 event.setSource(host, id);
             }
-            host.getParent().requestSendAccessibilityEvent(host, event);
+            sending = true;
+            try {
+                host.getParent().requestSendAccessibilityEvent(host, event);
+            } finally {
+                sending = false;
+            }
         }
     }
 

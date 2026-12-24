@@ -161,6 +161,8 @@ pub(crate) mod purchases;
 mod raw_device;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 mod reader_requests;
+#[cfg(all(feature = "renderer-wgpu", any(test, target_os = "android")))]
+mod reader_tree;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod screen_capture;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
@@ -171,6 +173,8 @@ mod shell_creation;
 pub(crate) mod surface;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod text_input;
+#[cfg(any(test, all(feature = "renderer-wgpu", target_os = "android")))]
+mod tree_request;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]
 pub(crate) mod vsync;
 #[cfg(all(feature = "renderer-wgpu", target_os = "android"))]

@@ -15,6 +15,17 @@ use cranpose_ui::{
 mod details;
 #[path = "accessibility_identity.rs"]
 mod identity;
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(
+        test,
+        feature = "desktop-shell",
+        all(feature = "android", target_os = "android"),
+        all(feature = "ios", target_os = "ios")
+    )
+))]
+#[path = "accessibility_watch.rs"]
+mod watch;
 #[path = "accessibility_window_bounds.rs"]
 mod window_bounds;
 pub(crate) use details::AccessibilityDetails;
@@ -30,6 +41,16 @@ pub(crate) use identity::AccessibilitySnapshot;
     cranpose_web_runtime
 ))]
 pub(crate) use identity::Replaced;
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(
+        test,
+        feature = "desktop-shell",
+        all(feature = "android", target_os = "android"),
+        all(feature = "ios", target_os = "ios")
+    )
+))]
+pub(crate) use watch::TreeWatch;
 use window_bounds::WindowBounds;
 
 #[cfg(any(
@@ -438,57 +459,6 @@ impl Default for AccessibilityElement {
     }
 }
 
-#[cfg(any(
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios")
-))]
-#[derive(Default)]
-pub(crate) struct TreeWatch {
-    revision: Option<u64>,
-    focus: Option<NodeId>,
-    edits: u64,
-}
-
-#[cfg(any(
-    all(feature = "desktop-shell", feature = "renderer-wgpu"),
-    all(feature = "android", feature = "renderer-wgpu", target_os = "android"),
-    all(feature = "ios", feature = "renderer-wgpu", target_os = "ios")
-))]
-impl TreeWatch {
-    pub(crate) fn forget(&mut self) {
-        self.revision = None;
-    }
-
-    pub(crate) fn elements_due<R>(
-        &mut self,
-        shell: &mut AppShell<R>,
-        policy: &mut crate::accessibility_publish_policy::AccessibilityPublishPolicy,
-        now: web_time::Instant,
-        at_once: bool,
-        published: &mut AccessibilitySnapshot,
-    ) -> Option<Vec<AccessibilityElement>>
-    where
-        R: Renderer,
-        R::Error: Debug,
-    {
-        let (focus, edits) = shell.app_context().enter(|| {
-            (
-                cranpose_ui::active_focus_target(),
-                cranpose_ui::text_field_focus::edit_count(),
-            )
-        });
-        let at_once = at_once || focus != self.focus || edits != self.edits;
-        let changed = self.revision != Some(shell.semantics_snapshot_revision());
-        if !policy.try_publish_change(now, changed, at_once) {
-            return None;
-        }
-        self.focus = focus;
-        self.edits = edits;
-        snapshot_if_changed(shell, &mut self.revision, published)
-    }
-}
-
 #[cfg_attr(test, allow(dead_code, reason = "platform runtimes call it"))]
 pub(crate) fn snapshot_if_changed<R>(
     shell: &mut AppShell<R>,
@@ -532,6 +502,26 @@ where
     let elements = projection.finish();
     #[cfg(debug_assertions)]
     assert_same_elements(&elements, &project_semantics(root, &bounds));
+    elements
+}
+
+/// The focused control as a reader finds it, without the tree around it.
+#[cfg(all(
+    feature = "renderer-wgpu",
+    any(test, all(feature = "android", target_os = "android"))
+))]
+fn focused_elements<R>(shell: &AppShell<R>) -> Vec<AccessibilityElement>
+where
+    R: Renderer,
+    R::Error: Debug,
+{
+    let Some(focused) = shell.focused_semantics() else {
+        return Vec::new();
+    };
+    let root = focused.root();
+    let mut elements =
+        project_semantics(root, &window_bounds::of_node(shell.scene(), root.node_id));
+    elements.retain(|element| element.node_id == root.node_id);
     elements
 }
 
