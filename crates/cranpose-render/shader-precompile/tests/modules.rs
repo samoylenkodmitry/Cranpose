@@ -82,6 +82,37 @@ fn compiles_all_framework_fixed_modules_and_compute_to_spirv() {
     );
 }
 
+// Two programs of one source with the same constants differ by their entry
+// points alone. The second one is built where the first one's files lie.
+#[test]
+fn programs_of_one_source_keep_their_own_entry_points() {
+    const SOURCE: &str = "
+@fragment fn first_fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }
+@fragment fn second_fs() -> @location(0) vec4<f32> { return vec4<f32>(0.5); }
+";
+    for target in [PrecompileTarget::VulkanSpirV, PrecompileTarget::WebWgsl] {
+        let out = temp_dir("entries");
+        for entry in ["first_fs", "second_fs"] {
+            let mut bundle = ShaderModuleBundle::new("entries").with_target(target);
+            bundle.add_specialized_entries(entry, SOURCE, &[], &[entry]);
+            let compiled = bundle.compile_in_memory(&out).expect("one program");
+            let module = &compiled[0];
+            let program = module
+                .spirv
+                .as_deref()
+                .or_else(|| module.wgsl.as_deref().map(str::as_bytes))
+                .expect("a program in either format");
+            assert!(
+                program
+                    .windows(entry.len())
+                    .any(|part| part == entry.as_bytes()),
+                "the program of `{entry}` holds another entry point, {target:?}"
+            );
+        }
+        drop(fs::remove_dir_all(&out));
+    }
+}
+
 #[test]
 fn compiles_all_framework_fixed_modules_to_web_wgsl() {
     let out = temp_dir("web_wgsl");
