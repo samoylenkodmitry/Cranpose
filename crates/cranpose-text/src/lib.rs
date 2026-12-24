@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod advance_scale;
 /// Styled text: spans, links and string annotations.
 pub mod annotated_string;
 mod annotated_string_builder;
@@ -104,7 +105,7 @@ pub use glyph_outline::{GlyphOutline, OutlineSegment, OutlineTransform};
 #[cfg(feature = "hyphenation")]
 pub use hyphenator::{HyphenationError, Hyphenator};
 pub use itemizer::{Itemizer, TextItem};
-pub use layout_input::{LayoutInput, ParagraphLengths};
+pub use layout_input::{AdvanceRounding, LayoutInput, ParagraphLengths};
 pub use layout_options::{TextLayoutOptions, TextOptions, TextOverflow};
 pub use line_box::{FontExtent, LineBox, line_box, paragraph_line_box};
 pub use paragraph::{

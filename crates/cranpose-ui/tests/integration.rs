@@ -50,6 +50,8 @@ mod semantics_hint;
 mod semantics_recorder_tree;
 mod shadow_api_integration;
 mod static_density_integration;
+#[cfg(feature = "whole-advances")]
+mod static_text_advances;
 mod subcompose_disposal;
 mod subcomposed_parents;
 mod subcomposed_recompose_order;

@@ -99,6 +99,14 @@ impl WidthRange {
         max: f32::INFINITY,
     };
 
+    // The range of the widths that are `width` less.
+    pub(crate) fn less(self, width: f32) -> Self {
+        Self {
+            min: self.min - width,
+            max: self.max - width,
+        }
+    }
+
     // Narrows the range to the widths from `min` up to `max`.
     pub(crate) fn narrow(&mut self, min: f32, max: f32) {
         self.min = self.min.max(min);

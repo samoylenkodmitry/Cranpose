@@ -2,7 +2,7 @@ use std::{cell::RefCell, fmt::Debug, rc::Rc};
 
 use cranpose_render_common::Renderer;
 use cranpose_runtime_std::StdRuntime;
-use cranpose_ui::AppContext;
+use cranpose_ui::{AppContext, text::AdvanceRounding};
 
 use crate::AppShell;
 
@@ -44,14 +44,15 @@ impl ShellInitContext {
                 AppContext::new_with_density(density, Some(runtime.runtime_handle())),
                 density,
             ),
-            InitialScale::Display(scale) => (
-                AppContext::new_with_display_scale(
+            InitialScale::Display(scale) => {
+                let app_context = AppContext::new_with_display_scale(
                     scale.density,
                     scale.font_scale,
                     Some(runtime.runtime_handle()),
-                ),
-                scale.density,
-            ),
+                );
+                app_context.set_static_text_advances(scale.static_text_advances);
+                (app_context, scale.density)
+            }
         };
         Self {
             runtime,
@@ -70,6 +71,9 @@ pub struct DisplayScale {
     /// Conversion from scale-independent pixels (`Sp`) to density-independent
     /// pixels (`Dp`).
     pub font_scale: cranpose_ui::FontScaleCurve,
+    /// Which advances of text that does not move round to whole pixels, as
+    /// the platform's own text does.
+    pub static_text_advances: AdvanceRounding,
 }
 
 impl DisplayScale {
@@ -79,6 +83,7 @@ impl DisplayScale {
         Self {
             density,
             font_scale: cranpose_ui::FontScaleCurve::linear(font_scale),
+            static_text_advances: AdvanceRounding::None,
         }
     }
 
@@ -87,6 +92,16 @@ impl DisplayScale {
         Self {
             density,
             font_scale,
+            static_text_advances: AdvanceRounding::None,
+        }
+    }
+
+    /// This scale with the advances of text that does not move rounded as
+    /// `advances` says.
+    pub const fn with_static_text_advances(self, advances: AdvanceRounding) -> Self {
+        Self {
+            static_text_advances: advances,
+            ..self
         }
     }
 }

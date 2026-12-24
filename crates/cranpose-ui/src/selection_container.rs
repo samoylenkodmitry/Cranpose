@@ -24,7 +24,8 @@ use crate::{
     text::{
         AnnotatedString, PreparedTextLayout, SharedTextStyle, TextLayoutOptions,
         layout_cache::CacheAdmission,
-        measure::{SharedText, TextFrame, prepare_shared},
+        measure::{SharedText, prepare_shared},
+        text_frame::TextFrame,
     },
     text_selection::{
         SelectionAnchor, SelectionGranularity, granularity_boundaries, tap_selection_granularity,
