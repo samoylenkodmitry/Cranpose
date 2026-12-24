@@ -63,12 +63,10 @@ impl Composer {
         on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
         let mut skip = 0;
-        let mut unused = (state, on_reuse);
         loop {
             let Some(found) =
                 self.with_slot_session_mut(|slots| slots.peek_node_record_by_source(source, skip))
             else {
-                let (state, _) = unused;
                 return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
                     insert_node(state, applier, mount_parent)
                 });
@@ -81,28 +79,28 @@ impl Composer {
             {
                 self.pop_stale_root_parent();
             }
-            let reused = with_typed_matching_generation::<N, _, _>(
-                &mut *applier,
-                id,
-                found.generation,
-                unused,
-                |(state, on_reuse), typed| {
-                    if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
-                        self.trace_reused_node::<N>(id);
-                    }
-                    let parent = self.attach_reused_node(id, typed);
-                    (on_reuse(state, typed), parent)
-                },
-            );
-            drop(applier);
-            let (result, parent) = match reused {
-                Ok(reused) => reused,
-                Err(given_back) => {
-                    unused = given_back;
-                    skip += 1;
-                    continue;
-                }
+            let node = if let Some(memory) = applier.as_memory_applier_mut() {
+                memory
+                    .typed_mut_with_generation::<N>(id)
+                    .and_then(|(node, generation)| (generation == found.generation).then_some(node))
+            } else if applier.node_generation(id) == found.generation {
+                applier
+                    .get_mut(id)
+                    .ok()
+                    .and_then(|node| node.as_any_mut().downcast_mut::<N>())
+            } else {
+                None
             };
+            let Some(node) = node else {
+                skip += 1;
+                continue;
+            };
+            if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
+                self.trace_reused_node::<N>(id);
+            }
+            let parent = self.attach_reused_node(id, node);
+            let result = on_reuse(state, node);
+            drop(applier);
             let parent_id = match parent {
                 ReusedParent::Attached(parent_id) => parent_id,
                 ReusedParent::WithoutFrame(existing_parent) => {
@@ -787,35 +785,6 @@ impl Composer {
 
     pub(crate) fn set_root(&self, node: Option<NodeId>) {
         self.core.root.set(node);
-    }
-}
-
-// Runs `f` with `input` on the node `id`, if it is an `N` of the generation
-// expected. Gives `input` back otherwise. `f` has one call here, so it stays in
-// line.
-#[inline]
-fn with_typed_matching_generation<N: Node + 'static, S, R>(
-    applier: &mut dyn Applier,
-    id: NodeId,
-    expected_generation: u32,
-    input: S,
-    f: impl FnOnce(S, &mut N) -> R,
-) -> Result<R, S> {
-    let node = if let Some(memory) = applier.as_memory_applier_mut() {
-        memory
-            .typed_mut_with_generation::<N>(id)
-            .and_then(|(node, generation)| (generation == expected_generation).then_some(node))
-    } else if applier.node_generation(id) == expected_generation {
-        applier
-            .get_mut(id)
-            .ok()
-            .and_then(|node| node.as_any_mut().downcast_mut::<N>())
-    } else {
-        None
-    };
-    match node {
-        Some(node) => Ok(f(input, node)),
-        None => Err(input),
     }
 }
 

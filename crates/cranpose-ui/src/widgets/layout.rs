@@ -305,9 +305,9 @@ fn fill_layout_node(
     shell: cranpose_core::RecyclableShell,
     modifier: &mut dyn NodeModifier,
     policy: &dyn PolicyUpdate,
-    environment: LayoutEnvironment,
+    environment: &LayoutEnvironment,
 ) -> Emitted {
-    node.fill(policy.held(), environment, shell);
+    node.fill(policy.held(), *environment, shell);
     modifier.fill_modifier(node);
     if node
         .modifier_capabilities()
@@ -346,7 +346,7 @@ fn emit_layout_node(
                 }
             }
             cranpose_core::RecyclableEmit::New(shell) => {
-                fill_layout_node(node, shell, modifier, policy, environment)
+                fill_layout_node(node, shell, modifier, policy, &environment)
             }
         },
     );
