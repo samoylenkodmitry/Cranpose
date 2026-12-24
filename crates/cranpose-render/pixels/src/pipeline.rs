@@ -741,6 +741,9 @@ struct PlacedLayer<'a> {
     translated_snap_anchor: Option<Point>,
 }
 
+// Inlined into its one caller, whose second half it is. A call of its own
+// hands over all that the first half worked out, once a layer.
+#[inline(always)]
 fn push_layer_entries(
     layer: LayerRef<'_>,
     scene: &mut RasterScene,
