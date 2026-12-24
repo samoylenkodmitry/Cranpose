@@ -71,7 +71,11 @@ fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-pub(crate) fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
+// How far the glyphs of `body`, in the places its lines now take, reach, as
+// `TextLayout::glyph_reach` gives it; `reach` tells whether a glyph may put
+// ink past its advance or its typeface's lines.
+#[inline]
+fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
     let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
@@ -83,24 +87,6 @@ pub(crate) fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
         return lines;
     }
     find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
-}
-
-#[cold]
-#[inline(never)]
-pub(crate) fn glyph_reach_from_band(body: &LayoutBody, (y, height): (f32, f32)) -> Rect {
-    let (left, right) = body.lines_reach();
-    let lines = Rect {
-        x: left,
-        y: 0.0,
-        width: right - left,
-        height: 0.0,
-    };
-    lines.union(Rect {
-        x: left,
-        y,
-        width: right - left,
-        height,
-    })
 }
 
 // Widths from `min` up to but not including `max`.
@@ -470,6 +456,7 @@ impl TextLayout {
         self.has_glyphs = body.glyphs.len() > 0;
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
+        body.glyph_reach = glyph_reach(body, ink_reach);
         self.id = next_id();
     }
 

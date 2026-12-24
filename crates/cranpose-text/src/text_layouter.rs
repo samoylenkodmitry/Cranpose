@@ -9,7 +9,7 @@ use crate::{
     break_finder::find_breaks,
     ellipsis_at::{ELLIPSIS, EllipsisAt, EllipsisCut, ellipsis_at, take_rest_of_paragraph},
     font_family_resolver::FontFamilyResolver,
-    glyph_ink::{InkReach, short_line_reach},
+    glyph_ink::{InkReach, line_band},
     glyph_scratch::GlyphScratch,
     index_range::narrow,
     itemizer::{Itemizer, TextItem},
@@ -37,7 +37,7 @@ use crate::{
         shape_item, spaced_width,
     },
     shaper::Shaper,
-    text_layout::{LayoutLine, TextLayout, WidthRange, glyph_reach, glyph_reach_from_band},
+    text_layout::{LayoutLine, TextLayout, WidthRange},
     typeface::Typeface,
 };
 #[cfg(feature = "hyphenation")]
@@ -66,7 +66,6 @@ pub struct TextLayouter {
     line_box: LastLineBox,
     pending_hold: Option<WidthRange>,
     pending_shaped: usize,
-    single_line_band: Option<(f32, f32)>,
     #[cfg(feature = "hyphenation")]
     hyphens: HyphenBreaks,
 }
@@ -120,7 +119,7 @@ impl TextLayouter {
             body.set_faces(faces);
             let width = self.fill(input, resolver, shaped, body);
             body.give_back_room();
-            (width, self.finish_glyph_reach(body))
+            (width, self.shaper.take_ink_reach())
         });
         layout
     }
@@ -140,25 +139,8 @@ impl TextLayouter {
             body.set_faces(faces);
             let width = self.fill(input, resolver, None, body);
             body.give_back_room();
-            (width, self.finish_glyph_reach(body))
+            (width, self.shaper.take_ink_reach())
         });
-    }
-
-    #[inline]
-    fn finish_glyph_reach(
-        &mut self,
-        layout: &mut LayoutBody,
-    ) -> (InkReach, crate::synthesized_style::SynthesizedStyle) {
-        let (ink, synthesized) = self.shaper.take_ink_reach();
-        if ink == InkReach::Lines
-            && let Some(band) = self.single_line_band.take()
-            && !layout.glyphs.has_offsets()
-        {
-            layout.glyph_reach = glyph_reach_from_band(layout, band);
-        } else {
-            layout.glyph_reach = glyph_reach(layout, ink);
-        }
-        (ink, synthesized)
     }
 
     // Lays the items just shaped of `input` out into `layout`, with what
@@ -174,7 +156,6 @@ impl TextLayouter {
     ) -> f32 {
         let options = input.options.normalized();
         (self.pending_shaped, self.pending_hold) = (self.glyphs.len(), None);
-        self.single_line_band = None;
         layout.glyphs = shaped
             .and_then(|shaped| shaped.body().shaped_glyphs())
             .cloned()
@@ -679,26 +660,9 @@ impl TextLayouter {
             flags: edges.flags,
         });
         layout.widest = layout.widest.max(width + line.indent);
+        let band = || line_band(&self.pieces, layout.faces());
         let height = bottom.layout - top.layout;
-        let base_in_line = baseline - top.layout;
-        let reach = if base_in_line < extent.ascent || height - base_in_line < extent.descent {
-            let single_line = (edges.first
-                && edges.last
-                && input.placeholders.is_none()
-                && self.shaper.ink_reach() == InkReach::Within)
-                .then_some((input.lengths.min_height, grid));
-            let (reach, band) = short_line_reach(
-                &self.pieces,
-                layout.faces(),
-                (baseline, top.layout, bottom.layout),
-                extent,
-                single_line,
-            );
-            self.single_line_band = band;
-            reach
-        } else {
-            InkReach::Within
-        };
+        let reach = InkReach::of_line(baseline - top.layout, height, (extent, band));
         (bottom, reach)
     }
 

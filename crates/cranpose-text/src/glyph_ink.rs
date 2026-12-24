@@ -171,69 +171,6 @@ pub(crate) fn line_band(pieces: &[Piece], faces: &[Typeface]) -> FontExtent {
     })
 }
 
-#[cold]
-#[inline(never)]
-pub(crate) fn short_line_reach(
-    pieces: &[Piece],
-    faces: &[Typeface],
-    (baseline, top, bottom): (f32, f32, f32),
-    extent: FontExtent,
-    single_line: Option<(f32, f32)>,
-) -> (InkReach, Option<(f32, f32)>) {
-    if let Some((min_height, grid)) = single_line {
-        let body_height = if min_height > bottom {
-            cranpose_ui_graphics::whole::round(min_height * grid) / grid
-        } else {
-            bottom
-        };
-        return single_line_band_past(pieces, faces, baseline, body_height);
-    }
-    let band = || line_band(pieces, faces);
-    (
-        InkReach::of_line(baseline - top, bottom - top, (extent, band)),
-        None,
-    )
-}
-
-// How the ink of a single line's pieces reaches past `0.0..body_height`
-// when no glyph leaves its typeface's ASCII band and no glyph is moved off
-// its pen: matches `PastInk::add_run` without rebuilding runs or `GlyphRun`s.
-fn single_line_band_past(
-    pieces: &[Piece],
-    faces: &[Typeface],
-    baseline: f32,
-    body_height: f32,
-) -> (InkReach, Option<(f32, f32)>) {
-    let mut band: Option<(f32, f32)> = None;
-    for piece in pieces {
-        let inks = faces[piece.face].glyph_inks();
-        let scale = piece.advances.scale;
-        let base = baseline - piece.baseline_shift;
-        let cuts = |(top, bottom): (f32, f32)| {
-            base - top * scale < 0.0 || base - bottom * scale > body_height
-        };
-        if cuts((inks.ascent, inks.descent)) && cuts(inks.band) {
-            let (top, bottom) = inks.band;
-            let y = base - top * scale;
-            let height = (top - bottom) * scale;
-            if y < 0.0 || y + height > body_height {
-                band = Some(match band {
-                    None => (y, height),
-                    Some((cur_y, cur_height)) => {
-                        let min_y = cur_y.min(y);
-                        let max_bottom = (cur_y + cur_height).max(y + height);
-                        (min_y, max_bottom - min_y)
-                    }
-                });
-            }
-        }
-    }
-    match band {
-        Some(band) => (InkReach::Lines, Some(band)),
-        None => (InkReach::Within, None),
-    }
-}
-
 // The box around the ink that the glyphs of `layout` put past the visible
 // text of its lines, which reaches from `left` to `right`, or past the
 // layout's box; `None` when every glyph's ink lies within them. A glyph
@@ -251,6 +188,13 @@ pub(crate) fn find_ink_past_lines(
     lines: (f32, f32),
     reach: InkReach,
 ) -> Option<Rect> {
+    if reach == InkReach::Lines
+        && !body.glyphs.has_offsets()
+        && let Some(single) = body.lines.single()
+        && let Some(face) = body.first_face()
+    {
+        return single_line_band_past(face, single.size, single.baseline, body.height, lines);
+    }
     let mut past = PastInk {
         lines,
         height: body.height,
@@ -265,6 +209,35 @@ pub(crate) fn find_ink_past_lines(
         }
     }
     past.ink
+}
+
+#[inline]
+fn single_line_band_past(
+    face: &Typeface,
+    size: f32,
+    baseline: f32,
+    body_height: f32,
+    (left, right): (f32, f32),
+) -> Option<Rect> {
+    let inks = face.glyph_inks();
+    let scale = size / f32::from(face.units_per_em());
+    let cuts = |(top, bottom): (f32, f32)| {
+        baseline - top * scale < 0.0 || baseline - bottom * scale > body_height
+    };
+    if cuts((inks.ascent, inks.descent)) && cuts(inks.band) {
+        let (top, bottom) = inks.band;
+        let y = baseline - top * scale;
+        let height = (top - bottom) * scale;
+        if y < 0.0 || y + height > body_height {
+            return Some(Rect {
+                x: left,
+                y,
+                width: right - left,
+                height,
+            });
+        }
+    }
+    None
 }
 
 // The ink the glyphs of a layout put past the visible text of its lines,
