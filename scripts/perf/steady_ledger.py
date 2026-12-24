@@ -25,6 +25,10 @@ from collections import Counter, deque, namedtuple
 METRICS = ("malloc", "realloc", "live", "copied", "realloc_bytes")
 LABELS = ("malloc", "realloc", "live", "copied B", "realloc B")
 GROUP = "group:"
+# The bytes of the start's blocks that the program still holds at its end, a
+# node: all of them, and by the group of the call that made each block.
+HELD = "held"
+HELD_GROUP = HELD + ":"
 BYTES = ("copied", "realloc_bytes")
 # The most `malloc` calls one counted frame made, a value of the steady rows
 # alone: a burst every few frames passes it and hides in the mean.
@@ -33,12 +37,16 @@ COLUMNS = METRICS + (PEAK,)
 COLUMN_LABELS = LABELS + ("peak",)
 
 
+def in_bytes(metric):
+    return metric in BYTES or metric == HELD or metric.startswith(HELD_GROUP)
+
+
 def tolerance(metric):
     # The budget file rounds calls to 0.01 and bytes to 1; callgrind counts
     # the same code alike from run to run.
     if metric == INSTRUCTIONS:
         return 0
-    return 0.5 if metric in BYTES else 0.005
+    return 0.5 if in_bytes(metric) else 0.005
 
 
 # The share of a budget that copied bytes may move by beyond their spread:
@@ -226,10 +234,11 @@ def site(frames, tree):
     return None
 
 
-def group_calls(path, groups, tree):
-    """Allocator calls of the start in the DHAT heap profile at PATH by
-    group; calls whose site no group names count as `other`."""
-    calls = Counter()
+def group_sums(path, groups, tree):
+    """The allocator calls of the start in the DHAT heap profile at PATH by
+    group, and the bytes of their blocks that the program holds at its end;
+    a call whose site no group names counts as `other`."""
+    calls, held = Counter(), Counter()
     placed = 0
     for frames, point, whole in points(path, START):
         if not whole:
@@ -239,10 +248,11 @@ def group_calls(path, groups, tree):
         name = next((name for name, (_, patterns) in groups.items()
                      if any(pattern.search(where or "") for pattern in patterns)), "other")
         calls[name] += point["tbk"]
+        held[name] += point["eb"]
     if not placed:
         raise SystemExit(f"steady_ledger: no allocation of {path} has a frame in {tree}: "
                          "the build's source paths differ from the tree's")
-    return calls
+    return calls, held
 
 
 # The instructions that an A/B counts under callgrind; the nightly does not.
@@ -412,9 +422,12 @@ def rows(run, frames, start_row, groups_path, tree):
             out.extend((f"{row}-start", metric, values[metric] / nodes) for metric in METRICS
                        if metric in values)
             groups = load_groups(groups_path)
-            calls = group_calls(f"{base}.heap.json", groups, tree)
+            calls, held = group_sums(f"{base}.heap.json", groups, tree)
             for name in list(groups) + ["other"]:
                 out.append((f"{row}-start", GROUP + name, calls[name] / nodes))
+            out.append((f"{row}-start", HELD, held.total() / nodes))
+            for name in list(groups) + ["other"]:
+                out.append((f"{row}-start", HELD_GROUP + name, held[name] / nodes))
     return out + instruction_rows(run, frames, start_row)
 
 
@@ -440,7 +453,7 @@ def cell(metric, values):
     if metric not in values:
         return "-"
     value = values[metric]
-    return f"{value:.0f}" if metric in BYTES or metric == PEAK else f"{value:.2f}"
+    return f"{value:.0f}" if in_bytes(metric) or metric == PEAK else f"{value:.2f}"
 
 
 def header():
@@ -453,6 +466,13 @@ def group_line(row, values, groups, extra=lambda name: ""):
         target = f" [{groups[name][0]:g}]" if name in groups else ""
         parts.append(f"{name} {values.get(GROUP + name, 0):.2f}{target}{extra(name)}")
     return f"{row} by group, calls a node [target]: " + "  ".join(parts)
+
+
+def held_line(row, values, groups, extra=lambda metric: ""):
+    parts = [f"{name} {values.get(HELD_GROUP + name, 0):.0f}{extra(HELD_GROUP + name)}"
+             for name in list(groups) + ["other"]]
+    return (f"{row} holds {values.get(HELD, 0):.0f}{extra(HELD)} bytes a node at its end: "
+            + "  ".join(parts))
 
 
 def compare(rows_path, budget_path, groups_path, phased):
@@ -484,6 +504,8 @@ def compare(rows_path, budget_path, groups_path, phased):
               + f"   {verdict}")
         if any(metric.startswith(GROUP) for metric in values):
             print("  " + group_line(row, values, groups))
+        if HELD in values:
+            print("  " + held_line(row, values, groups))
     for row, metrics in budget.items():
         # Only an A/B counts instructions; their budget gives an A/B a spread.
         missing = [metric for metric in metrics
@@ -504,7 +526,7 @@ def spread(paths):
             seen.setdefault((row, metric), []).append(float(value))
     for (row, metric), values in seen.items():
         high, low = max(values), min(values)
-        if metric in BYTES:
+        if in_bytes(metric):
             print(f"{row:<16} {metric:<20} {high:>12.0f} {high - low:>10.0f}")
         else:
             print(f"{row:<16} {metric:<20} {high:>12.2f} {high - low:>10.2f}")
@@ -543,6 +565,11 @@ def diff(budget_path, groups_path, base_path, head_path):
                 delta, past = change(row, GROUP + name)
                 return f" ({delta:+.2f}{'*' if past else ''})"
             print("  " + group_line(row, values, groups, extra))
+        if HELD in values and HELD in base.get(row, {}):
+            def held_extra(metric):
+                delta, past = change(row, metric)
+                return f" ({delta:+.0f}{'*' if past else ''})"
+            print("  " + held_line(row, values, groups, held_extra))
     measured = [row for row, values in head.items() if INSTRUCTIONS in values]
     if measured:
         print("instructions (callgrind), a frame; the start a node; * marks any change,")
