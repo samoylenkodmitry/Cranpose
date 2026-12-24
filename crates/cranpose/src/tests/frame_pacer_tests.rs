@@ -32,7 +32,7 @@ fn shallow() -> FramePacer {
         pacer.level(STUFFED + FIRST_HOLD_NS, VSYNC),
         Some(Level::Shallow)
     );
-    pacer.record_shown(SETTLED, 1, VSYNC);
+    pacer.record_shown(SETTLED, Queued::exactly(1), VSYNC);
     pacer
 }
 
@@ -49,7 +49,7 @@ fn unpaced() -> (FramePacer, i64) {
 /// the last.
 fn shown_run(pacer: &mut FramePacer, start: i64, count: i64, queued_behind: u32) -> i64 {
     for frame in 0..count {
-        pacer.record_shown(start + frame * VSYNC, queued_behind, VSYNC);
+        pacer.record_shown(start + frame * VSYNC, Queued::exactly(queued_behind), VSYNC);
     }
     start + count * VSYNC
 }
@@ -57,9 +57,9 @@ fn shown_run(pacer: &mut FramePacer, start: i64, count: i64, queued_behind: u32)
 /// Records one frame shown at `start`, then `misses` more two vsyncs apart,
 /// and returns when the last was shown.
 fn missed_run(pacer: &mut FramePacer, start: i64, misses: i64) -> i64 {
-    pacer.record_shown(start, 1, VSYNC);
+    pacer.record_shown(start, Queued::exactly(1), VSYNC);
     for miss in 1..=misses {
-        pacer.record_shown(start + 2 * VSYNC * miss, 1, VSYNC);
+        pacer.record_shown(start + 2 * VSYNC * miss, Queued::exactly(1), VSYNC);
     }
     start + 2 * VSYNC * misses
 }
@@ -83,7 +83,7 @@ fn frames_start_unpaced_until_the_display_reports_one() {
         "an unpaced loop starts each frame as soon as the renderer can take it"
     );
     assert!(pacer.begin_frame(VSYNC + VSYNC / 2, VSYNC, VSYNC));
-    pacer.record_shown(VSYNC, 2, VSYNC);
+    pacer.record_shown(VSYNC, Queued::exactly(2), VSYNC);
     assert_eq!(level(&mut pacer, VSYNC), Some(Level::Buffered));
     assert!(begin_at(&mut pacer, 2 * VSYNC));
     assert!(!pacer.begin_frame(2 * VSYNC + VSYNC / 2, 2 * VSYNC, VSYNC));
@@ -102,7 +102,7 @@ fn kept_up_run(
     (from..from + vsyncs)
         .map(|vsync| {
             let now = vsync * period_ns;
-            pacer.record_shown(now, queued, period_ns);
+            pacer.record_shown(now, Queued::exactly(queued), period_ns);
             queued -= 1;
             for wake in [100_000, period_ns / 2] {
                 queued += u32::from(queued < 3 && pacer.begin_frame(now + wake, now, period_ns));
@@ -154,7 +154,7 @@ fn a_display_at_90_or_120_hz_gets_one_frame_a_vsync_at_every_level() {
 
         let mut now = (settled + 63) * period_ns;
         now += 2 * period_ns;
-        pacer.record_shown(now, 1, period_ns);
+        pacer.record_shown(now, Queued::exactly(1), period_ns);
         assert_eq!(
             pacer.current_level(),
             Some(Level::Buffered),
@@ -224,12 +224,12 @@ fn a_frame_the_display_adds_to_a_shallow_queue_is_drained_after_the_hold() {
     assert_eq!(pacer.current_level(), Some(Level::Shallow));
     let mut now = now + VSYNC;
     for _ in 0..=FIRST_HOLD_NS / VSYNC {
-        pacer.record_shown(now, 2, VSYNC);
+        pacer.record_shown(now, Queued::exactly(2), VSYNC);
         assert!(begin_at(&mut pacer, now));
         assert_eq!(pacer.current_level(), Some(Level::Buffered));
         now += VSYNC;
     }
-    pacer.record_shown(now, 2, VSYNC);
+    pacer.record_shown(now, Queued::exactly(2), VSYNC);
     assert!(!begin_at(&mut pacer, now), "the slot is given up");
     assert_eq!(pacer.current_level(), Some(Level::Shallow));
 }
@@ -264,7 +264,7 @@ fn a_swapchain_capped_at_two_queued_frames_can_drain_to_one() {
     );
     assert!(!begin_at(&mut pacer, shallow_at));
     assert_eq!(pacer.current_level(), Some(Level::Shallow));
-    pacer.record_shown(shallow_at + VSYNC, 1, VSYNC);
+    pacer.record_shown(shallow_at + VSYNC, Queued::exactly(1), VSYNC);
     assert!(begin_at(&mut pacer, shallow_at + VSYNC));
     assert!(!pacer.begin_frame(shallow_at + VSYNC * 3 / 2, shallow_at + VSYNC, VSYNC));
 }
@@ -279,7 +279,7 @@ fn a_slow_loop_runs_unpaced_even_when_its_swapchain_stays_full() {
             let mut pacer = FramePacer::default();
             for frame in 1..256 {
                 let now = frame * periods * VSYNC;
-                pacer.record_shown(now, depth, VSYNC);
+                pacer.record_shown(now, Queued::exactly(depth), VSYNC);
                 if frame > BUFFERED_MISSES {
                     assert!(begin_at(&mut pacer, now));
                     assert!(pacer.begin_frame(now + VSYNC / 2, now, VSYNC));
@@ -299,7 +299,7 @@ fn a_launch_late_now_and_then_keeps_two_frames_queued() {
         let mut now = VSYNC;
         for frame in 0..256 {
             now += if frame % 20 == 0 { periods } else { 1 } * VSYNC;
-            pacer.record_shown(now, 2, VSYNC);
+            pacer.record_shown(now, Queued::exactly(2), VSYNC);
             assert!(begin_at(&mut pacer, now));
             assert!(!pacer.begin_frame(now + VSYNC / 2, now, VSYNC));
             assert_eq!(pacer.current_level(), Some(Level::Buffered));
@@ -533,8 +533,16 @@ impl AnimatedApp {
             frame.queued <= refresh - TAKEN_BEFORE_NS && frame.ready <= refresh - READY_BEFORE_NS
         });
         let margin = shown.map(|frame| refresh - TAKEN_BEFORE_NS - frame.ready);
-        self.unheard
-            .extend(margin.map(|margin| displayed(refresh, margin)));
+        let behind = self.made.iter().filter(|frame| frame.queued < refresh);
+        let queued_behind = behind.count();
+        self.unheard.extend(shown.map(|frame| DisplayedFrame {
+            shown_ns: refresh,
+            present: ShownPresent {
+                queued_behind,
+                present_returned_ns: frame.queued,
+            },
+            margin_ns: refresh - TAKEN_BEFORE_NS - frame.ready,
+        }));
         Refresh {
             shown: shown.map(|frame| frame.time),
             waited: margin.map(|margin| margin.div_euclid(VSYNC)),
@@ -1157,67 +1165,75 @@ fn a_margin_near_the_bound_keeps_the_start_it_has() {
     assert_eq!(level(&mut pacer, vsync), Some(Level::Shallow));
 }
 
-// What a frame on the vsync at one queued keeps when an early start in a queue
-// shorter by one would leave it exactly the room that it needs.
-const ROOM_FOR_EARLY_NS: i64 = VSYNC - VSYNC * EARLY_START_TENTHS / 10 + SHALLOW_ROOM_NS;
+/// The same frames with two more presents behind each of them.
+fn waiting_run(pacer: &mut FramePacer, start: i64, count: i64, margin_ns: i64) -> i64 {
+    for frame in 0..count {
+        let mut shown = displayed(start + frame * VSYNC, margin_ns);
+        shown.present.queued_behind = 2;
+        pacer.record_displayed(&shown, VSYNC);
+    }
+    start + count * VSYNC
+}
 
-// The Mi TV Stick after its launch: frames on the vsync keep 15 ms, just less
-// than the period that would show them a refresh sooner.
+// The Mi TV Stick after its launch: frames on the vsync keep 8 to 14 ms, less
+// than a period, and take two and a half from their present to the screen.
 #[test]
-fn frames_that_keep_their_time_early_in_a_shorter_queue_drain_it() {
+fn frames_that_take_two_periods_to_the_screen_start_early_in_a_shorter_queue() {
     let mut pacer = shallow();
-    let vsync = margin_run(&mut pacer, SETTLED + VSYNC, 60, ROOM_FOR_EARLY_NS - 1);
+    let vsync = waiting_run(&mut pacer, SETTLED + VSYNC, DRAIN_FRAMES - 1, 8_000_000);
     assert!(begin_at(&mut pacer, vsync));
     assert_eq!(pacer.current_level(), Some(Level::Shallow));
 
-    let vsync = margin_run(&mut pacer, vsync, DRAIN_FRAMES, ROOM_FOR_EARLY_NS);
+    let vsync = waiting_run(&mut pacer, vsync, 1, 8_000_000);
     assert!(!begin_at(&mut pacer, vsync), "the queue drains by a frame");
     assert_eq!(pacer.current_level(), Some(Level::Early));
 
-    let vsync = one_queued_run(&mut pacer, vsync, 2 * ROOM_FRAMES, SHALLOW_ROOM_NS);
+    let vsync = one_queued_run(&mut pacer, vsync, 2 * ROOM_FRAMES, -4_000_000);
     assert_eq!(pacer.current_level(), Some(Level::Early));
     assert_eq!(slot_opens_before(&pacer, vsync + VSYNC), 6);
 }
 
 #[test]
 fn a_miss_of_early_frames_holds_the_vsync_before_they_start_early_again() {
-    // All would start early: the first as they are, the others with a frame less
-    // in the queue. On the vsync that would leave the last too little.
-    let too_little = SHALLOW_ROOM_NS - 1;
-    for kept in [too_little, ROOM_FOR_EARLY_NS, VSYNC + too_little] {
+    // On the vsync a shorter queue would leave the last ones just too little.
+    for kept in [8_000_000, VSYNC + SHALLOW_ROOM_NS - 1] {
         let mut pacer = shallow();
-        let vsync = margin_run(&mut pacer, SETTLED + VSYNC, ROOM_FRAMES, kept);
+        let vsync = waiting_run(&mut pacer, SETTLED + VSYNC, DRAIN_FRAMES, kept);
         assert_eq!(level(&mut pacer, vsync), Some(Level::Early));
 
+        // The late frame leaves the later ones a period longer in the queue.
         let mut missed = missed_run(&mut pacer, vsync, 1);
         for hold in [FIRST_HOLD_NS, 4 * FIRST_HOLD_NS] {
             assert_eq!(level(&mut pacer, missed), Some(Level::Shallow));
-            let vsync = margin_run(&mut pacer, missed + VSYNC, hold / VSYNC - 1, kept);
+            let vsync = waiting_run(&mut pacer, missed + VSYNC, hold / VSYNC - 1, kept);
             assert!(begin_at(&mut pacer, vsync), "the queue stays as it is");
             assert_eq!(pacer.current_level(), Some(Level::Shallow));
 
-            let vsync = margin_run(&mut pacer, vsync, DRAIN_FRAMES + 1, kept);
+            let vsync = waiting_run(&mut pacer, vsync, DRAIN_FRAMES + 1, kept);
             assert_eq!(level(&mut pacer, vsync), Some(Level::Early));
             missed = missed_run(&mut pacer, vsync, 1);
         }
     }
 }
 
-// A frame that starts sooner is ready sooner too, so its margin grows without
-// another frame in the queue.
+// The Mi TV Stick in a launch whose compositor takes 21 ms: the GPU's work ends
+// 16 ms after the present, so the time after it says nothing about a frame held.
 #[test]
-fn an_early_start_does_not_drain_the_queue() {
-    let mut pacer = shallow();
-    let vsync = one_queued_run(&mut pacer, SETTLED + VSYNC, ROOM_FRAMES, -4_000_000);
-    let room = VSYNC + SHALLOW_ROOM_NS;
-    let vsync = margin_run(&mut pacer, vsync, DRAIN_FRAMES, room - 1);
-    assert!(begin_at(&mut pacer, vsync), "{:?}", pacer.current_level());
-
-    let vsync = margin_run(&mut pacer, vsync, DRAIN_FRAMES, room);
-    assert!(
-        !begin_at(&mut pacer, vsync),
-        "a frame that keeps its time a period later waits behind another"
-    );
+fn frames_that_the_compositor_may_have_held_neither_fill_nor_drain_a_queue_of_two() {
+    for margin in [VSYNC - 1_000_000, VSYNC + 1_000_000] {
+        let mut pacer = buffered();
+        let mut vsync = margin_run(&mut pacer, STUFFED, 1, VSYNC);
+        assert!(begin_at(&mut pacer, vsync));
+        let opens = slot_opens_before(&pacer, vsync + VSYNC);
+        for _ in 0..120 {
+            let mut shown = displayed(vsync, margin);
+            shown.present.present_returned_ns -= 37_000_000;
+            pacer.record_displayed(&shown, VSYNC);
+            vsync += VSYNC;
+            assert!(begin_at(&mut pacer, vsync), "no slot is given up");
+            assert_eq!(slot_opens_before(&pacer, vsync + VSYNC), opens);
+        }
+    }
 }
 
 #[test]
@@ -1339,7 +1355,7 @@ fn the_current_level_reports_the_level_without_stepping_it() {
         "no level before a frame is shown"
     );
 
-    pacer.record_shown(0, 3, VSYNC);
+    pacer.record_shown(0, Queued::exactly(3), VSYNC);
     assert_eq!(pacer.current_level(), Some(Level::Buffered));
 
     let mut pacer = buffered();
