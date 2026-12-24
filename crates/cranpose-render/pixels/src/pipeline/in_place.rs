@@ -17,7 +17,8 @@ use cranpose_render_common::{
 
 use super::{LightSource, RasterTraversalContext, WalkLight, populate_draws_from_graph};
 use crate::{
-    damage::{expand_for_backdrop_blurs, merge_areas},
+    area_join::merge_areas,
+    damage::expand_for_backdrop_blurs,
     draw::{ClipBounds, TextRaster},
     rewrite::Rewrite,
     scene::{PassedDown, RasterScene, Subtree},

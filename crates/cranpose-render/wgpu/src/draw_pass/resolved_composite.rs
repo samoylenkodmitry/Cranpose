@@ -107,6 +107,8 @@ pub(crate) enum ResolvedCompositeKind {
         inverse: [[f32; 3]; 3],
         alpha: f32,
         blend_mode: BlendMode,
+        // The layer's rounded clip in the pixels of its surface.
+        rounded_mask: Option<RoundedCompositeMask>,
         sample_mode: CompositeSampleMode,
         source_region: Option<(f32, f32, f32, f32)>,
     },

@@ -198,7 +198,7 @@ SECTIONS
     *(.literal._RNvNtCs*_22cranpose_render_pixels4draw19clip_rect_to_window* .text._RNvNtCs*_22cranpose_render_pixels4draw19clip_rect_to_window*)
     *(.literal._RNvNtCs*_22cranpose_render_pixels6damage11edge_strips* .text._RNvNtCs*_22cranpose_render_pixels6damage11edge_strips*)
     *(.literal._RNvNtCs*_22cranpose_render_pixels6damage16add_changed_pair* .text._RNvNtCs*_22cranpose_render_pixels6damage16add_changed_pair*)
-    *(.literal._RNvNtCs*_22cranpose_render_pixels6damage8add_area* .text._RNvNtCs*_22cranpose_render_pixels6damage8add_area*)
+    *(.literal._RNvNtCs*_22cranpose_render_pixels9area_join8add_area* .text._RNvNtCs*_22cranpose_render_pixels9area_join8add_area*)
     *(.literal._RNvNtCs*_22cranpose_render_pixels8pipeline25populate_draws_from_graph* .text._RNvNtCs*_22cranpose_render_pixels8pipeline25populate_draws_from_graph*)
     *(.literal._RNvNtNtCs*_11cranpose_ui4text7measure14prepare_shared* .text._RNvNtNtCs*_11cranpose_ui4text7measure14prepare_shared*)
     *(.literal._RNvNtNtCs*_13cranpose_core5state15readable_record35readable_record_for_active_snapshot* .text._RNvNtNtCs*_13cranpose_core5state15readable_record35readable_record_for_active_snapshot*)

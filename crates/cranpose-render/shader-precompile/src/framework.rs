@@ -19,16 +19,21 @@ pub(crate) fn add_framework_runtime_shaders(bundle: &mut RuntimeShaderBundle) {
         ("liquid_tab_lighting", LIQUID_TAB_LIGHTING_WGSL),
         ("liquid_floating_lighting", LIQUID_FLOATING_LIGHTING_WGSL),
         ("gpu_text_brush_effect", GPU_TEXT_BRUSH_EFFECT_WGSL),
+    ] {
+        bundle.add(name, wgsl);
+    }
+
+    // Each draw of these sets the constants of its text. The constants of a
+    // glass come from its look, which the app chooses.
+    for (name, wgsl) in [
         ("liquid_vibrancy_default", LIQUID_VIBRANCY_WGSL),
         (
             "liquid_control_content_default",
             LIQUID_CONTROL_CONTENT_WGSL,
         ),
-        // The constants of a glass come from its look, which the app chooses.
-        // Every glass reads the facts of the whole text from here.
         ("liquid_glass_general", LIQUID_GLASS_WGSL),
     ] {
-        bundle.add(name, wgsl);
+        bundle.add_facts(name, wgsl);
     }
 
     for (name, wgsl, constant) in [

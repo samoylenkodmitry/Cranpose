@@ -260,14 +260,19 @@ impl ShaderModuleBundle {
             );
         }
 
-        for (name, value) in [
-            ("PROJECTIVE_BLIT_FILTERED", 0.0),
-            ("PROJECTIVE_BLIT_TEXELS", 1.0),
+        for (name, texels, rounded) in [
+            ("PROJECTIVE_BLIT_FILTERED", 0.0, 0.0),
+            ("PROJECTIVE_BLIT_TEXELS", 1.0, 0.0),
+            ("PROJECTIVE_BLIT_FILTERED_ROUNDED", 0.0, 1.0),
+            ("PROJECTIVE_BLIT_TEXELS_ROUNDED", 1.0, 1.0),
         ] {
             self.add_specialized(
                 name,
                 framework_shaders::PROJECTIVE_BLIT_WGSL,
-                &[("PROJECTIVE_TEXELS", value)],
+                &[
+                    ("PROJECTIVE_TEXELS", texels),
+                    ("PROJECTIVE_ROUNDED", rounded),
+                ],
             );
         }
 
