@@ -1505,6 +1505,7 @@ web-backends: web
     just web-music-check "$run/site" "$run/music"
     just web-touch-scroll-check "$run/site" "$run/touch-scroll"
     just web-boot-check "$run/site" "$run/boot"
+    just web-pages-build
     just web-combined-check "$run/combined"
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"
