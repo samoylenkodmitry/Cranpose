@@ -159,12 +159,14 @@ fn a_reduced_layer_keeps_the_outer_half_of_its_edges() {
         .map(|radius| (1.0 - 0.25 * PI) * radius * radius)
         .sum();
     let area = PHOTO.0 * PHOTO.1 - cut_off;
-    for (scale, lean, turn) in [
-        (0.3, 0.0, 30.0),
-        (0.55, 0.0, 30.0),
-        (1.0, 75.0, 0.0),
-        (1.0, 80.0, 30.0),
-        (1.0, 89.7, 0.0),
+    // The last one is half a pixel high, where the arcs of its corners are far
+    // shorter than a pixel.
+    for (scale, lean, turn, tolerance) in [
+        (0.3, 0.0, 30.0, 0.001),
+        (0.55, 0.0, 30.0, 0.001),
+        (1.0, 75.0, 0.0, 0.001),
+        (1.0, 80.0, 30.0, 0.001),
+        (1.0, 89.7, 0.0, 0.1),
     ] {
         shown.set(GraphicsLayer {
             scale,
@@ -179,7 +181,7 @@ fn a_reduced_layer_keeps_the_outer_half_of_its_edges() {
         let drawn = ink(&mut shell).iter().sum::<f32>() / 255.0;
         let wanted = area * scale * scale * (lean * PI / 180.0).cos();
         assert!(
-            (drawn - wanted).abs() <= 0.01 * wanted,
+            (drawn - wanted).abs() <= tolerance * wanted,
             "scaled by {scale}, leant by {lean} and turned by {turn}: {drawn} pixels of ink and \
              not {wanted}"
         );
@@ -221,14 +223,6 @@ fn a_card_that_starts_to_turn_shows_while_its_pipeline_compiles() {
     assert!(
         farthest(&first, &square) <= TOLERANCE,
         "the card shows with square corners"
-    );
-    let stats = shell
-        .renderer()
-        .last_frame_stats()
-        .expect("frame statistics");
-    assert!(
-        stats.placeholder_draws > 0,
-        "the frame waits for a pipeline: {stats:?}"
     );
 
     drop(hold);

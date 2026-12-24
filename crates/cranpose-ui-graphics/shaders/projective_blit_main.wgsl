@@ -65,11 +65,18 @@ fn projective_blit_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 
     let source_x = dot(blit.inverse_row0.xyz, p) / denom;
     let source_y = dot(blit.inverse_row1.xyz, p) / denom;
+    let at = vec2<f32>(source_x, source_y);
+    var source_pos = at;
     var share = blit.alpha.x;
     if (PROJECTIVE_ROUNDED) {
-        // The clip cuts the pixels past the surface too: there the ones along
-        // a straight edge show a part of it, in the colors of its last texels.
-        let at = vec2<f32>(source_x, source_y);
+        // The clip cuts the pixels past the surface too. Those along a straight
+        // edge show the last texels that the layer covers whole: the content
+        // leaves a part of the texel in which the layer ends clear.
+        source_pos = clamp(
+            at,
+            ceil(blit.mask_rect.xy - 0.02) + 0.5,
+            floor(blit.mask_rect.xy + blit.mask_rect.zw + 0.02) - 0.5,
+        );
         let across = vec2<f32>(blit.inverse_row0.x, blit.inverse_row1.x) - at * blit.inverse_row2.x;
         let down = vec2<f32>(blit.inverse_row0.y, blit.inverse_row1.y) - at * blit.inverse_row2.y;
         share *= projective_clip(at, across / denom, down / denom);
@@ -86,7 +93,7 @@ fn projective_blit_fs(input: VertexOutput) -> @location(0) vec4<f32> {
             }
         }
         let origin = vec2<i32>(select(vec2<f32>(0.0), blit.source_region.xy, in_region));
-        return projective_texels(vec2<f32>(source_x, source_y), origin, extent) * share;
+        return projective_texels(source_pos, origin, extent) * share;
     }
     if (!PROJECTIVE_ROUNDED) {
         if (source_x < 0.0 || source_y < 0.0 || source_x > blit.source_size.x || source_y > blit.source_size.y) {
@@ -94,6 +101,5 @@ fn projective_blit_fs(input: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    let source_pos = vec2<f32>(source_x, source_y);
     return composite_sample(source_pos, blit.source_size, blit.sampling.x) * share;
 }
