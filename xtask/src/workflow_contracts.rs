@@ -11,7 +11,7 @@ const FINALIZED_TAG: &str = "${{ needs.create-release.outputs.tag }}";
 const NIGHTLY_GATE: &str = "needs.decide.outputs.run == 'true'";
 const NIGHTLY_DECIDE: &str = "nightly-decide.yml";
 // The workflows a samarch-1 crontab dispatches beside their GitHub schedule.
-const NIGHT_BOARDS: [&str; 3] = ["nightly.yml", "perf-nightly.yml", "perf-linux.yml"];
+const NIGHT_BOARDS: [&str; 2] = ["nightly.yml", "perf-nightly.yml"];
 // scripts/ci/pr_budget_test.sh reads these exact conditions as "no normal pull
 // request waits for this job".
 const NOT_ON_PULL_REQUESTS: &str = "github.event_name != 'pull_request'";
