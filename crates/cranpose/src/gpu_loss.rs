@@ -251,14 +251,18 @@ pub(crate) struct LossDrill {
     all(feature = "ios", target_os = "ios")
 ))]
 impl LossDrill {
-    /// The drill the launch asks for, which loses the device through `lose`.
-    pub(crate) fn from_launch_args(lose: impl FnOnce() -> DeviceLostHandler) -> Self {
-        let asked = cranpose_services::is_debuggable()
+    /// Whether the launch of a debuggable build asks for the drill.
+    pub(crate) fn asked() -> bool {
+        cranpose_services::is_debuggable()
             && cranpose_services::launch_args()
                 .boolean("cranpose_lose_gpu_device")
-                .unwrap_or(false);
+                .unwrap_or(false)
+    }
+
+    /// The drill the launch asks for, which loses the device through `lose`.
+    pub(crate) fn from_launch_args(lose: impl FnOnce() -> DeviceLostHandler) -> Self {
         Self {
-            lose: asked.then(lose),
+            lose: Self::asked().then(lose),
         }
     }
 

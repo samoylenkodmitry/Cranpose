@@ -870,12 +870,12 @@ pub fn run(
 
     keep_pipeline_cache(&app);
 
+    super::services::register_all(&app, &settings);
+
     let present_thread = super::present_thread::presents_on_thread();
     if present_thread {
         log::info!("[present-runtime] threaded present enabled");
     }
-
-    super::services::register_all(&app, &settings);
 
     read_android_configuration(&app);
 

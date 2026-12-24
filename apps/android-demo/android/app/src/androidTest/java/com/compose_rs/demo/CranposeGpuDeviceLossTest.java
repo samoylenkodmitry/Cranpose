@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 import static org.junit.Assert.assertTrue;
 
@@ -40,25 +41,32 @@ public final class CranposeGpuDeviceLossTest {
                 (instrumentation.getTargetContext().getApplicationInfo().flags
                         & ApplicationInfo.FLAG_DEBUGGABLE) != 0);
         UiAutomation automation = instrumentation.getUiAutomation();
-        shell(automation, "logcat -c");
+        String sinceLaunch = logSinceNow();
         Intent intent = new Intent(instrumentation.getTargetContext(), CranposeActivity.class)
                 .putExtra("tab", "animations")
                 .putExtra("cranpose_lose_gpu_device", true);
         try (ActivityScenario<CranposeActivity> scenario = ActivityScenario.launch(intent)) {
             scenario.onActivity(activity -> activity.cranposeSetKeepScreenOn(true));
-            assertTrue("the drill lost no device within a frame",
-                    awaitLog(automation, "[gpu-device] the drill lost the device within a frame"));
+            assertTrue("the drill lost no device within a frame", awaitLog(automation, sinceLaunch,
+                    "[gpu-device] the drill lost the device within a frame"));
             assertTrue("the app opened no new device",
-                    awaitLog(automation, "[gpu-device] opened a new device"));
+                    awaitLog(automation, sinceLaunch, "[gpu-device] opened a new device"));
             assertTrue("the page stands still after its device was lost",
                     awaitMotion(automation));
         }
     }
 
-    private static boolean awaitLog(UiAutomation automation, String line) throws IOException {
+    // The command that prints what the device logs from now on.
+    private static String logSinceNow() {
+        long now = System.currentTimeMillis();
+        return String.format(Locale.ROOT, "logcat -d -T %d.%03d", now / 1000, now % 1000);
+    }
+
+    private static boolean awaitLog(UiAutomation automation, String log, String line)
+            throws IOException {
         long deadline = SystemClock.uptimeMillis() + LOSS_TIMEOUT_MS;
         while (SystemClock.uptimeMillis() < deadline) {
-            if (shell(automation, "logcat -d").contains(line)) {
+            if (shell(automation, log).contains(line)) {
                 return true;
             }
             SystemClock.sleep(200);
