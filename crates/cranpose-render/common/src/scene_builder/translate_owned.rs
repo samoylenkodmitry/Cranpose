@@ -35,7 +35,7 @@ fn demotes_a_leaf(
     scratch: &TranslateChildrenScratch,
 ) -> bool {
     let mut placed = scratch.placed_fresh.iter();
-    !scratch.settled && placed.any(|placed| demotes(applier, store, placed, ownership))
+    scratch.records_changed && placed.any(|placed| demotes(applier, store, placed, ownership))
 }
 
 fn demotes(
@@ -44,7 +44,7 @@ fn demotes(
     placed: &PlacedChild,
     ownership: LeafOwnership,
 ) -> bool {
-    let Some(OldChild::Record(item)) = placed.old_child() else {
+    let Some(OldChild::Record(item)) = placed.old else {
         return false;
     };
     placed.kept != KeptChild::Moved
@@ -62,11 +62,11 @@ fn try_update_kept_owned_in_place(
 ) -> (bool, bool) {
     let mut mutated = false;
     let mut all_ok = true;
-    if scratch.settled {
+    if !scratch.leaves_changed {
         return (all_ok, mutated);
     }
     for placed in &mut scratch.placed_fresh {
-        let Some(OldChild::Owned(leaf)) = placed.old_child() else {
+        let Some(OldChild::Owned(leaf)) = placed.old else {
             continue;
         };
         let idx = leaf as usize;
@@ -131,7 +131,7 @@ fn move_kept_children_in_place(
 ) -> bool {
     let mut owned_moved = false;
     for placed in &scratch.placed_fresh {
-        match placed.old_child() {
+        match placed.old {
             None => {}
             Some(OldChild::Record(item)) => {
                 if let Some(record) = item.as_child() {
@@ -387,7 +387,7 @@ fn reconcile_mixed_children(
     let mut owned_mutated = false;
     let child_lower = LowerContext::beneath(children, store);
     for placed in &scratch.placed_fresh {
-        let Some(old_child) = placed.old_child() else {
+        let Some(old_child) = placed.old else {
             lower_and_track_child(
                 applier,
                 store,

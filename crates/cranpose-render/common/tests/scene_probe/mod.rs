@@ -4,6 +4,7 @@
 use cranpose_core::{MemoryApplier, NodeId};
 use cranpose_render_common::{
     RenderScene,
+    graph::ProjectiveTransform,
     graph_scene::Scene,
     scene_store::{ItemRef, LayerRef},
 };
@@ -126,6 +127,69 @@ pub(crate) fn fresh_graph(composition: &mut TestComposition, root: NodeId) -> Sc
         assert!(scene.root_layer().is_some(), "fresh scene");
         scene
     })
+}
+
+// Each node the scene draws, whether it draws through a layer of its own or
+// in its parent's, where it lands in the window, and each rectangle and text
+// it paints there.
+pub(crate) fn picture(graph: &Scene) -> Vec<String> {
+    fn items(layer: LayerRef<'_>, transform: ProjectiveTransform, out: &mut Vec<String>) {
+        for item in layer.items() {
+            match item {
+                ItemRef::Layer(layer) => walk_layer(layer, transform, out),
+                ItemRef::Leaf(leaf) => {
+                    let transform = leaf.transform_to_parent().then(transform);
+                    out.push(format!(
+                        "inline {:?} at {:?}",
+                        leaf.node_id(),
+                        transform.bounds_for_rect(leaf.node_rect())
+                    ));
+                    items(leaf, transform, out);
+                }
+                ItemRef::Run(run) => rect_lines(run.primitives(), transform, out),
+                ItemRef::Shape(shape) => rect_lines(shape.primitives(), transform, out),
+                ItemRef::Text(text) => {
+                    out.push(format!(
+                        "text {} at {:?}",
+                        text.render_text.text(),
+                        transform.bounds_for_rect(text.rect)
+                    ));
+                }
+                ItemRef::Draw(_) => {}
+            }
+        }
+    }
+    fn rect_lines(
+        primitives: impl Iterator<Item = DrawPrimitive>,
+        transform: ProjectiveTransform,
+        out: &mut Vec<String>,
+    ) {
+        for primitive in primitives {
+            if let DrawPrimitive::Rect { rect, brush, .. } = primitive {
+                out.push(format!(
+                    "rect {:?} {brush:?}",
+                    transform.bounds_for_rect(rect)
+                ));
+            }
+        }
+    }
+    fn walk_layer(layer: LayerRef<'_>, parent: ProjectiveTransform, out: &mut Vec<String>) {
+        let transform = layer.transform_to_parent().then(parent);
+        out.push(format!(
+            "layer {:?} at {:?} alpha {}",
+            layer.node_id(),
+            transform.bounds_for_rect(layer.node_rect()),
+            layer.opacity()
+        ));
+        items(layer, transform, out);
+    }
+    let mut out = Vec::new();
+    walk_layer(
+        graph.root_layer().expect("a scene"),
+        ProjectiveTransform::identity(),
+        &mut out,
+    );
+    out
 }
 
 // Every solid rectangle color `scene` paints, in draw order.

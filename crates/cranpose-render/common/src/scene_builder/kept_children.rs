@@ -1,7 +1,7 @@
 // The children of a container in a translate step: each child its node
 // places now, paired with what the container held of it before the step.
 
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
 use cranpose_ui::{LayoutNode, Rect};
@@ -23,13 +23,6 @@ pub(super) enum OldChild {
     Owned(u32),
 }
 
-// A child held before the step and its index among them all.
-#[derive(Clone, Copy)]
-struct OldPlace {
-    index: usize,
-    child: OldChild,
-}
-
 // What a translated container does with the layer of a previous child it
 // places.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,15 +42,8 @@ pub(super) struct PlacedChild {
     pub(super) id: NodeId,
     pub(super) geometry: PlacedGeometry,
     // `None` for a child that enters.
-    old: Option<OldPlace>,
+    pub(super) old: Option<OldChild>,
     pub(super) kept: KeptChild,
-}
-
-impl PlacedChild {
-    #[inline]
-    pub(super) fn old_child(&self) -> Option<OldChild> {
-        self.old.map(|old| old.child)
-    }
 }
 
 #[derive(Default)]
@@ -67,14 +53,14 @@ pub(super) struct TranslateChildrenScratch {
     // its text again: slices the store has not seen.
     pub(super) fresh_slices: bool,
     // Whether the container places all the children it held, in their order,
-    // and no others. The lists below are filled for the other steps alone.
+    // and no others.
     pub(super) in_order: bool,
-    // Whether every child the container held asks no more than a move.
-    pub(super) settled: bool,
-    pub(super) old_children: Vec<OldChild>,
-    old_ids: Vec<NodeId>,
-    old_index_by_id: HashMap<NodeId, usize>,
-    kept_old: Vec<bool>,
+    // Whether a kept record, and whether a kept owned leaf, asks for more
+    // than a move.
+    pub(super) records_changed: bool,
+    pub(super) leaves_changed: bool,
+    // Every child the container held, once they are out of order.
+    held: HeldIndex,
     pub(super) leaving_owned_nodes: Vec<NodeId>,
 }
 
@@ -89,82 +75,131 @@ impl TranslateChildrenScratch {
         fresh_children: SnapshotChildren<'_>,
         dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
     ) -> Option<()> {
-        self.fresh_slices = false;
-        self.settled = true;
         collect_placed_fresh(applier, fresh_children, &mut self.placed_fresh);
         let held = HeldChildren::of(store, container);
-        let mut old = held.in_range(children_range.clone());
-        let mut paired = 0;
-        for placed in &mut self.placed_fresh {
-            let next = old.next();
-            let Some(child) = next.filter(|&child| held.node(child) == Some(placed.id)) else {
-                break;
-            };
-            placed.old = Some(OldPlace {
-                index: paired,
-                child,
-            });
-            placed.kept = held.kept(child, placed, dirty_nodes)?;
-            self.fresh_slices |= placed.kept == KeptChild::Retexted;
-            self.settled &= placed.kept == KeptChild::Moved;
-            paired += 1;
-        }
-        self.in_order = paired == self.placed_fresh.len() && old.next().is_none();
-        if self.in_order {
-            return Some(());
-        }
-        self.pair_out_of_order(held, children_range, paired, dirty_nodes)
-    }
-
-    // Pairs the placed children past the first `paired`, which came in their
-    // old order. Out of line: most steps keep the order.
-    #[inline(never)]
-    fn pair_out_of_order(
-        &mut self,
-        held: HeldChildren<'_>,
-        children_range: Range<usize>,
-        paired: usize,
-        dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    ) -> Option<()> {
-        self.old_children.clear();
-        self.old_children.extend(held.in_range(children_range));
-        self.old_ids.clear();
-        let (mut lowest, mut highest) = (NodeId(usize::MAX), NodeId(0));
-        for &child in &self.old_children {
-            let id = held.node(child)?;
-            lowest = lowest.min(id);
-            highest = highest.max(id);
-            self.old_ids.push(id);
-        }
-        let entering = &mut self.placed_fresh[paired..];
-        let old = (&self.old_children[..], &self.old_ids[..], lowest..=highest);
-        match_old_children(old, paired, entering, &mut self.old_index_by_id);
-        for placed in entering {
-            let Some(child) = placed.old_child() else {
-                self.fresh_slices = true;
+        let mut next = held.in_range(children_range.clone());
+        let mut fresh_slices = false;
+        let mut in_order = true;
+        let mut records_changed = false;
+        let mut leaves_changed = false;
+        for (index, placed) in self.placed_fresh.iter_mut().enumerate() {
+            let mut old = None;
+            if in_order {
+                old = next.next().filter(|&child| held.is(child, placed.id));
+                if old.is_none() {
+                    in_order = false;
+                    self.held.fill(held, children_range.clone(), index)?;
+                }
+            }
+            if !in_order {
+                old = self.held.find(placed.id);
+            }
+            let Some(child) = old else {
+                fresh_slices = true;
                 continue;
             };
+            placed.old = old;
             placed.kept = held.kept(child, placed, dirty_nodes)?;
-            self.fresh_slices |= placed.kept == KeptChild::Retexted;
+            if placed.kept != KeptChild::Moved {
+                fresh_slices |= placed.kept == KeptChild::Retexted;
+                match child {
+                    OldChild::Record(_) => records_changed = true,
+                    OldChild::Owned(_) => leaves_changed = true,
+                }
+            }
         }
+        if in_order && next.next().is_some() {
+            in_order = false;
+            self.held
+                .fill(held, children_range, self.placed_fresh.len())?;
+        }
+        self.fresh_slices = fresh_slices;
+        self.in_order = in_order;
+        self.records_changed = records_changed;
+        self.leaves_changed = leaves_changed;
         Some(())
     }
 
-    // The children the container held that its node places no more. None left
-    // while they came in order.
-    pub(super) fn leaving(&mut self) -> impl Iterator<Item = OldChild> {
-        self.kept_old.clear();
-        if !self.in_order {
-            self.kept_old.resize(self.old_children.len(), false);
-            for old in self.placed_fresh.iter().filter_map(|placed| placed.old) {
-                self.kept_old[old.index] = true;
-            }
-        }
-        let kept = self.kept_old.iter();
-        self.old_children
-            .iter()
-            .zip(kept)
+    // The children the container held that its node places no more.
+    pub(super) fn leaving(&self) -> impl Iterator<Item = OldChild> {
+        let held = if self.in_order {
+            0
+        } else {
+            self.held.children.len()
+        };
+        let children = self.held.children[..held].iter();
+        children
+            .zip(&self.held.kept)
             .filter_map(|(&child, &kept)| (!kept).then_some(child))
+    }
+}
+
+const MATCH_SEARCHES: usize = 16;
+
+// The children a container held, found by their nodes in the order the node
+// places them now.
+#[derive(Default)]
+struct HeldIndex {
+    children: Vec<OldChild>,
+    ids: Vec<NodeId>,
+    // Whether the node still places each of them.
+    kept: Vec<bool>,
+    // The smallest and the largest of `ids`: most children that enter are
+    // newer than both.
+    lowest: NodeId,
+    highest: NodeId,
+    // Where the next child is looked for first.
+    cursor: usize,
+    searches: usize,
+    // Filled past `MATCH_SEARCHES` searches.
+    index_by_id: HashMap<NodeId, usize>,
+}
+
+impl HeldIndex {
+    // Takes in the children `held` has in `range`, the first `paired` of
+    // which came in order. `None` when one of them has no node.
+    #[inline(never)]
+    fn fill(&mut self, held: HeldChildren<'_>, range: Range<usize>, paired: usize) -> Option<()> {
+        self.children.clear();
+        self.children.extend(held.in_range(range));
+        self.ids.clear();
+        self.lowest = NodeId(usize::MAX);
+        self.highest = NodeId(0);
+        for &child in &self.children {
+            let id = held.node(child)?;
+            self.lowest = self.lowest.min(id);
+            self.highest = self.highest.max(id);
+            self.ids.push(id);
+        }
+        self.kept.clear();
+        self.kept.resize(paired, true);
+        self.kept.resize(self.children.len(), false);
+        self.cursor = paired;
+        self.searches = 0;
+        self.index_by_id.clear();
+        Some(())
+    }
+
+    // The child of the node `id`, which stays; `None` for one that enters.
+    #[inline(never)]
+    fn find(&mut self, id: NodeId) -> Option<OldChild> {
+        let index = if self.ids.get(self.cursor) == Some(&id) {
+            self.cursor
+        } else if id < self.lowest || id > self.highest {
+            return None;
+        } else if self.searches < MATCH_SEARCHES {
+            self.searches += 1;
+            self.ids.iter().position(|&held| held == id)?
+        } else {
+            if self.index_by_id.is_empty() {
+                let ids = self.ids.iter().enumerate();
+                self.index_by_id.extend(ids.map(|(index, &id)| (id, index)));
+            }
+            *self.index_by_id.get(&id)?
+        };
+        self.cursor = index + 1;
+        self.kept[index] = true;
+        Some(self.children[index])
     }
 }
 
@@ -200,6 +235,12 @@ impl<'a> HeldChildren<'a> {
             OldChild::Record(item) => child_identity(self.store, item),
             OldChild::Owned(leaf) => Some(self.leaves[leaf as usize].node_id()),
         }
+    }
+
+    // Whether `child` is the child of the node `id`.
+    #[inline]
+    fn is(self, child: OldChild, id: NodeId) -> bool {
+        self.node(child) == Some(id)
     }
 
     // The rect the child's node took before the step.
@@ -301,43 +342,4 @@ fn collect_placed_fresh(
             });
         }
     });
-}
-
-const MATCH_SEARCHES: usize = 16;
-
-// Gives each child of `entering` its place among `old_children`, which have
-// the ids `old_ids`, all in `old_id_range`: the children before `entering`
-// took the first `cursor` of them.
-fn match_old_children(
-    (old_children, old_ids, old_id_range): (&[OldChild], &[NodeId], RangeInclusive<NodeId>),
-    mut cursor: usize,
-    entering: &mut [PlacedChild],
-    old_index_by_id: &mut HashMap<NodeId, usize>,
-) {
-    let mut searches = 0;
-    let mut mapped = false;
-    for placed in entering {
-        let old_index = if old_ids.get(cursor) == Some(&placed.id) {
-            Some(cursor)
-        } else if !old_id_range.contains(&placed.id) {
-            None
-        } else if searches < MATCH_SEARCHES {
-            searches += 1;
-            old_ids.iter().position(|&id| id == placed.id)
-        } else {
-            if !mapped {
-                old_index_by_id.clear();
-                old_index_by_id.extend(old_ids.iter().enumerate().map(|(index, &id)| (id, index)));
-                mapped = true;
-            }
-            old_index_by_id.get(&placed.id).copied()
-        };
-        if let Some(index) = old_index {
-            cursor = index + 1;
-        }
-        placed.old = old_index.map(|index| OldPlace {
-            index,
-            child: old_children[index],
-        });
-    }
 }
