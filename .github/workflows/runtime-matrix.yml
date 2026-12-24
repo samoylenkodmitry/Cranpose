@@ -90,7 +90,7 @@ jobs:
 
       - name: Firefox keyboard checks
         if: ${{ !cancelled() }}
-        run: xvfb-run -a just test-web-ime firefox "$RUNNER_TEMP/site" "$RUNNER_TEMP/web-results/firefox"
+        run: scripts/ci/with_private_display.sh 1280x1024x24 just test-web-ime firefox "$RUNNER_TEMP/site" "$RUNNER_TEMP/web-results/firefox"
 
       - name: Keep the browser reports
         if: always()
@@ -433,11 +433,16 @@ jobs:
         run: |
           tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/ios-app.tar"
           just robot-accessibility-ios "$RUNNER_TEMP/CranposeDemo.app" "$RUNNER_TEMP/ios"
+      - name: Pointer robot (iPad)
+        if: ${{ !cancelled() }}
+        run: just robot-accessibility-ios "$RUNNER_TEMP/CranposeDemo.app" "$RUNNER_TEMP/ios-pointer" pointer
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: runtime-ios
-          path: ${{ runner.temp }}/ios
+          path: |
+            ${{ runner.temp }}/ios
+            ${{ runner.temp }}/ios-pointer
           if-no-files-found: ignore
 
   # What ran on this tree and on which builds: each job's result, passed,

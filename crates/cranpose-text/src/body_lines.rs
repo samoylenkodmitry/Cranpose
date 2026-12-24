@@ -5,12 +5,11 @@ use smallvec::SmallVec;
 use crate::{
     bidi_level::BidiLevel,
     index_range::IndexRange,
+    line_flags::LineFlags,
+    paragraph::TextAlign,
     text_layout::{LayoutLine, LineRun, WidthRange},
     typeface::Typeface,
 };
-
-const SINGLE_ELLIPSIZED: u8 = 1 << 0;
-const SINGLE_ENDS_PARAGRAPH: u8 = 1 << 1;
 
 // Cold per-body fields that are absent or derivable for single-line unwrapped
 // layouts, stored inline inside `SmallManyLines`, `LargeLines`, or
@@ -50,13 +49,13 @@ pub(crate) struct SingleLineContext {
 // justification stretch: 24 B total in `BodyLines`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SingleLineRun {
-    size: f32,
-    baseline: f32,
+    pub(crate) size: f32,
+    pub(crate) baseline: f32,
     pub(crate) left: f32,
     text_end: u16,
     visible_end: u16,
     level: BidiLevel,
-    flags: u8,
+    flags: LineFlags,
 }
 
 fn is_compact_line(line: &LayoutLine, ctx: SingleLineContext) -> bool {
@@ -91,13 +90,6 @@ impl SingleLineRun {
         if !is_compact_line(&line, ctx) || !is_compact_run(&line, &run, ctx) {
             return None;
         }
-        let mut flags = 0u8;
-        if line.ellipsized {
-            flags |= SINGLE_ELLIPSIZED;
-        }
-        if line.ends_paragraph {
-            flags |= SINGLE_ENDS_PARAGRAPH;
-        }
         Some(Self {
             size: run.size,
             baseline: line.baseline,
@@ -105,7 +97,7 @@ impl SingleLineRun {
             text_end,
             visible_end,
             level: line.level,
-            flags,
+            flags: line.flags,
         })
     }
 
@@ -123,8 +115,7 @@ impl SingleLineRun {
             width: widest,
             stretch: 0.0,
             level: self.level,
-            ellipsized: (self.flags & SINGLE_ELLIPSIZED) != 0,
-            ends_paragraph: (self.flags & SINGLE_ENDS_PARAGRAPH) != 0,
+            flags: self.flags,
         }
     }
 
@@ -462,6 +453,26 @@ impl BodyLines {
         }
     }
 
+    // The baseline of line `index`, read where it is: a line copied for one
+    // field costs more than the field.
+    #[inline]
+    pub(crate) fn baseline(&self, index: usize) -> f32 {
+        match self {
+            Self::Single { single, .. } => single.baseline,
+            Self::Small { small, .. } => small.lines[index].baseline,
+            _ => self.line(index, 0.0, 0.0).baseline,
+        }
+    }
+
+    // The baselines of the first and the last line.
+    #[inline]
+    pub(crate) fn baselines(&self) -> (f32, f32) {
+        match self {
+            Self::Single { single, .. } => (single.baseline, single.baseline),
+            _ => (self.baseline(0), self.baseline(self.len() - 1)),
+        }
+    }
+
     #[inline]
     pub(crate) fn line_runs(&self, index: usize, ctx: SingleLineContext) -> RunSlice<'_> {
         match self {
@@ -506,6 +517,29 @@ impl BodyLines {
                 LargeStorage::Paired(pairs) => pairs.iter().any(|(line, _)| pred(line)),
                 LargeStorage::PairedTwo(pairs) => pairs.iter().any(|(line, _)| pred(line)),
                 LargeStorage::Separate { lines, .. } => lines.iter().any(pred),
+            },
+        }
+    }
+
+    // Notes how each line aligns in its own paragraph, for lines that are not
+    // in the compact form.
+    pub(crate) fn set_aligns(&mut self, own: &[TextAlign]) {
+        let set = |(line, own): (&mut LayoutLine, &TextAlign)| line.flags.set_align(*own);
+        match self {
+            Self::Empty { .. } | Self::Single { .. } | Self::SingleExtra { .. } => {}
+            Self::Small { small, .. } => small.lines.iter_mut().zip(own).for_each(set),
+            Self::Large { large, .. } => match &mut large.storage {
+                LargeStorage::Paired(pairs) => {
+                    let lines = pairs.iter_mut().map(|(line, _)| line);
+                    lines.zip(own).for_each(set);
+                }
+                LargeStorage::PairedTwo(pairs) => {
+                    let lines = pairs.iter_mut().map(|(line, _)| line);
+                    lines.zip(own).for_each(set);
+                }
+                LargeStorage::Separate { lines, .. } => {
+                    lines.iter_mut().zip(own).for_each(set);
+                }
             },
         }
     }
@@ -746,10 +780,25 @@ impl BuiltLines {
 
     pub(crate) fn mark_paragraph_ends(&mut self, text: &str) {
         for index in 1..self.lines.len() {
-            let starts =
-                crate::line_breaker::starts_paragraph(text, self.lines[index].text.start());
-            self.lines[index - 1].ends_paragraph = starts;
+            let start = self.lines[index].text.start();
+            if !crate::line_breaker::starts_paragraph(text, start) {
+                self.lines[index - 1].flags.note_paragraph_goes_on();
+            }
         }
+    }
+
+    // The width of the widest line where the spaces of justified lines shrink
+    // to keep them within `width`.
+    pub(crate) fn widest_shrunk(&self, width: f32) -> f32 {
+        let shown = |line: &LayoutLine| {
+            let most = if line.flags.stretches() {
+                width
+            } else {
+                f32::INFINITY
+            };
+            (line.width + line.indent).min(most)
+        };
+        self.lines.iter().map(shown).fold(0.0, f32::max)
     }
 
     pub(crate) fn store_into(&self, dst: &mut BodyLines, ctx: SingleLineContext) {

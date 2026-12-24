@@ -8,7 +8,9 @@ use std::{mem::size_of, ops::Range};
 use cranpose_core::{NodeId, RecordId, RecordRef, collections::growth_slack::GrowthSlack};
 use cranpose_ui::{Point, Rect, Size};
 
-use super::{Item, RecordEvent, SceneStore, Span, SpanPool, node_records::LookupTarget};
+use super::{
+    Item, RecordEvent, RecordKind, SceneStore, Span, SpanPool, node_records::LookupTarget,
+};
 
 const LEN_MASK: u16 = 0x3FFF;
 const PIXEL_SENSITIVE_BIT: u16 = 1 << 14;
@@ -187,6 +189,15 @@ pub(crate) enum NodeLocation {
     OwnedLeaf(OwnedLeafRef),
 }
 
+// What the store draws a layout node as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawnAs {
+    // With no node beneath it: a leaf record or an owned leaf.
+    Leaf,
+    // A record that may hold others, in the record `parent`.
+    Container { parent: RecordId },
+}
+
 #[derive(Clone, Copy, Default)]
 struct ParentLeaves {
     span: Span,
@@ -320,6 +331,7 @@ impl OwnedLeaves {
 impl SceneStore {
     // Locates `node`: either its own record row or a generation-checked slot in
     // its parent record's owned-leaf span.
+    #[inline]
     pub(crate) fn locate(&self, node: NodeId) -> Option<NodeLocation> {
         match self.node_records.slot(node)? {
             LookupTarget::Record(record) => Some(NodeLocation::Record(record)),
@@ -337,9 +349,25 @@ impl SceneStore {
         }
     }
 
-    // Whether the store currently draws `node`, either as its own record or as
-    // a simple leaf owned by its parent.
+    // `None` for a node the store does not draw and for the root's.
     #[inline]
+    pub(crate) fn drawn_as(&self, node: NodeId) -> Option<DrawnAs> {
+        match self.node_records.slot(node)? {
+            LookupTarget::Owned { .. } => Some(DrawnAs::Leaf),
+            LookupTarget::Record(record) => {
+                let row = &self.tree[record.index()];
+                if row.kind == RecordKind::Leaf {
+                    return Some(DrawnAs::Leaf);
+                }
+                row.parent.map(|parent| DrawnAs::Container { parent })
+            }
+        }
+    }
+
+    // Whether the store currently draws `node`, either as its own record or as
+    // a simple leaf owned by its parent. Out of line: a caller that wants no
+    // more than the answer holds no copy of the search.
+    #[inline(never)]
     pub(crate) fn has_node(&self, node: NodeId) -> bool {
         self.locate(node).is_some()
     }

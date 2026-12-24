@@ -673,7 +673,7 @@ fn layout_modifier_measure_invalidations_mark_only_the_requested_flag() {
         measure_without_semantics(&mut composition, root_id);
         let mut semantics_tree = None;
         cranpose_ui::layout::update_semantics_tree_from_applier(
-            &mut composition.applier_mut(),
+            &composition.applier_handle(),
             root_id,
             &mut semantics_tree,
         )

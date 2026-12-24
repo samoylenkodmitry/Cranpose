@@ -8,7 +8,7 @@ pub(crate) fn LoadMoreNearEnd(state: LazyListState, load_more: impl Fn() + 'stat
     // Reading the first visible item subscribes this to the list's scrolling.
     let _ = state.first_visible_item_index();
     let (near, count) = state
-        .with_layout_info(|info| (near_end(info), info.total_items_count))
+        .with_layout_info_non_reactive(|info| (near_end(info), info.total_items_count))
         .unwrap_or((false, 0));
     LaunchedEffect((near, count), async move |_| {
         if near {

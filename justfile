@@ -344,11 +344,10 @@ clippy-release: _disk-guard
 clippy-svg:
     cargo clippy -p cranpose-ui --features svg --all-targets -- -D warnings
 
-# Lint the embedded hyphenation dictionary. `text-hyphenation-embedded` is
-# off by default and no crate in the workspace ever turns it on, so
-# `just clippy` never builds the dictionary-backed path.
+# Lint hyphenation. `text-hyphenation` is off by default and no crate in the
+# workspace ever turns it on, so `just clippy` never builds it.
 clippy-hyphenation:
-    cargo clippy -p cranpose-ui --features text-hyphenation-embedded --all-targets -- -D warnings
+    cargo clippy -p cranpose-ui --features text-hyphenation --all-targets -- -D warnings
 
 # Lint the robot runners, which `just clippy` cannot reach.
 #
@@ -1002,15 +1001,25 @@ test-features-ui:
     cargo test --profile ci -p cranpose-core --features host-timers --test integration host_timers
     cargo clippy -p cranpose-core --all-targets --features host-timers -- -D warnings
     cargo test --profile ci -p cranpose-ui --features svg
-    cargo test --profile ci -p cranpose-ui --features text-hyphenation-embedded
-    cargo test --profile ci -p cranpose-text --features hyphenation-embedded --test text_engine --test allocations hyphenation
-    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation-embedded,cranpose-ui/text-hyphenation-embedded -- -D warnings
+    cargo test --profile ci -p cranpose-ui --features text-hyphenation
+    cargo test --profile ci -p cranpose-text --features hyphenation --test text_engine --test allocations hyphenation
+    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/hyphenation,cranpose-ui/text-hyphenation -- -D warnings
     cargo test --profile ci -p cranpose-ui --features southeast-asian-line-breaks --test integration thai_line_breaks
     cargo clippy -p cranpose-ui --all-targets --features southeast-asian-line-breaks -- -D warnings
+    cargo test --profile ci -p cranpose-text --features whole-advances --test text_engine advance_rounding
+    cargo test --profile ci -p cranpose-ui --features whole-advances --test integration static_text_advances
+    cargo clippy -p cranpose-text -p cranpose-ui --all-targets --features cranpose-text/whole-advances,cranpose-ui/whole-advances -- -D warnings
+    cargo test --profile ci -p cranpose-text --features japanese-phrase-line-breaks --test text_engine line_break
 
 test-features-platform:
     # The pixel host alone builds the scene store without window damage.
     cargo test --profile ci -p cranpose-render-pixels
+    cargo test --profile ci -p cranpose-render-common --features color-glyphs --test integration color_glyphs
+    cargo test --profile ci -p cranpose-render-wgpu --features color-glyphs --test integration text_images_in_a_list
+    cargo clippy -p cranpose-render-common --all-targets --features color-glyphs -- -D warnings
+    cargo test --profile ci -p cranpose-render-common --features font-hinting --test integration font_hinting
+    cargo test --profile ci -p cranpose-render-wgpu --features font-hinting --test integration font_hinting
+    cargo clippy -p cranpose-text -p cranpose-render-common -p cranpose-render-wgpu --all-targets --features cranpose-text/font-hinting,cranpose-render-common/font-hinting,cranpose-render-wgpu/font-hinting -- -D warnings
     cargo test --profile ci -p cranpose-render-pixels --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo test --profile ci -p cranpose-render-wgpu --features installed-fonts,cranpose-app-shell/installed-fonts --test installed_fonts
     cargo clippy -p cranpose-render-pixels -p cranpose-render-wgpu --all-targets --features cranpose-render-pixels/installed-fonts,cranpose-render-wgpu/installed-fonts,cranpose-app-shell/installed-fonts -- -D warnings
@@ -1081,6 +1090,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/ci/tests/test_content_times.py
     python3 scripts/ci/tests/test_in_parallel.py
     python3 scripts/ci/tests/test_with_github_curl_auth.py
+    python3 scripts/ci/tests/test_run_mac_runner.py
     python3 benchmarks/layout-parity/tests/test_compare.py
     scripts/ci/clippy_budget_test.sh
     scripts/ci/source_budgets_test.sh
@@ -1102,6 +1112,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf_report_test.py
     python3 scripts/native_bindings_test.py
     scripts/perf/steady_ledger_test.sh
+    scripts/perf/ledger_ab_test.sh
     scripts/perf/minimal_submit_gate_test.sh
     python3 benchmarks/compose-vs-cranpose/tests/test_surfaceflinger_report.py
     python3 benchmarks/compose-vs-cranpose/tests/test_clock_samples.py
@@ -1136,6 +1147,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/perf/tests/test_publish.py
     python3 scripts/perf/release_tag_test.py
     python3 scripts/perf/nightly_test.py
+    python3 scripts/perf/adreno_start_test.py
     python3 scripts/perf/report_test.py
     python3 scripts/perf/propose_versions_test.py
     COMMANDS
@@ -1296,9 +1308,19 @@ web variant="all": _disk-guard
     esac
     scripts/ci/with_host_lock.sh --shared apps/desktop-demo/build-web.sh "${args[@]}"
 
-# Build the starter template for web, the way the publish canary does.
+# Build the starter template for web from the published crates.
 web-isolated:
     apps/isolated-demo/build-web.sh
+
+# Build the starter template for web and check in headless Chrome that it draws
+# its texts.
+web-isolated-check output: web-isolated
+    #!/usr/bin/env bash
+    set -euo pipefail
+    stage="$(mktemp -d "${TMPDIR:-/tmp}/web-isolated.XXXXXX")"
+    trap 'rm -rf "$stage"' EXIT
+    cp -R apps/isolated-demo/index.html apps/isolated-demo/pkg "$stage"
+    python3 scripts/a11y/web_robot.py --check page-text --site "$stage" --output {{quote(output)}}
 
 test-web-accessibility url:
     node scripts/a11y/web-page-check.mjs {{quote(url)}}
@@ -1379,7 +1401,9 @@ web-one-text-page: _disk-guard
     scripts/ci/one_text_page.py "$stage/pkg" scripts/perf/one_text_page_budget.txt
 
 # Build a page of the framework's effects without a shader of its own and check
-# in headless Chrome that WebGL draws each from the GLSL that the build wrote.
+# in headless Chrome that WebGL draws each from the GLSL that the build wrote,
+# without a wait where a program holds the browser's GPU process as it compiles,
+# and that WebGPU compiles a few programs at once at most.
 web-effects-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1388,10 +1412,13 @@ web-effects-check output: _disk-guard
     cp crates/cranpose/tests/effects-web/index.html "$stage/index.html"
     just _web-page crates/cranpose/tests/effects-web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check web-effects --site "$stage" --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check web-held-links --site "$stage" --output {{quote(output / "held-links")}}
+    python3 scripts/a11y/web_robot.py --check web-held-pipelines --site "$stage" --output {{quote(output / "held-pipelines")}}
 
 # Build the combined-bundle Coroflow web demo (WebGPU + CPU in one module) and
 # check that a post-probe GPU failure swaps the canvas and keeps drawing when
-# floated into another window while the original page is hidden.
+# floated into another window while the original page is hidden. The demo names
+# no font, so its page also shows that text then draws in the embedded face.
 web-combined-check output: _disk-guard
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1400,6 +1427,7 @@ web-combined-check output: _disk-guard
     cp apps/coroflow-demo/web/index.html "$stage/index.html"
     just _web-page apps/coroflow-demo/web "$stage/pkg"
     python3 scripts/a11y/web_robot.py --check combined-floating --site "$stage" --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check page-text --site "$stage" --output {{quote(output / "text")}}
 
 # Build the standalone two-renderer WebGPU probe and verify independent per-renderer
 # submit validation pools and error recovery on one shared browser GPUDevice. The
@@ -1427,9 +1455,12 @@ web-services-check output: _disk-guard
     python3 scripts/a11y/web_robot.py --check web-services --site "$stage" --output {{quote(output)}}
 
 # Kill a script that started headless Chrome with SIGKILL, as a CI cancel does.
-# Check that its Chrome exits as well.
+# Check that its Chrome exits as well. Check too that the recording of a page's
+# first screen starts a Chrome that failed again, and what a build does without
+# a recording.
 web-chrome-lifeline:
     node scripts/a11y/tests/chrome-lifeline.mjs
+    node scripts/a11y/tests/first-screen-recording.mjs
 
 # Build and package the web demo, then open every page on WebGPU and on WebGL2,
 # play the Music tab and open the page without WebAssembly and without scripts.
@@ -1447,6 +1478,7 @@ web-backends: web
     just web-shared-device-check "$run/shared-device"
     just web-services-check "$run/services"
     just web-effects-check "$run/effects"
+    just web-isolated-check "$run/isolated"
     just web-chrome-lifeline
 
 test-web-ime-webdriver endpoint browser url output *args:
@@ -1471,7 +1503,7 @@ robot-accessibility-macos binary output:
     target/a11y-python/bin/python scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
 
 robot-accessibility-linux binary output:
-    scripts/ci/with_host_lock.sh --exclusive dbus-run-session -- scripts/a11y/linux_a11y_bus.sh xvfb-run -a python3 scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
+    scripts/ci/with_host_lock.sh --exclusive dbus-run-session -- scripts/a11y/linux_a11y_bus.sh scripts/ci/with_private_display.sh 1280x1024x24 python3 scripts/a11y/desktop_robot.py --binary {{quote(binary)}} --output {{quote(output)}}
 
 # Runtime robots for the Linux desktop under Xvfb: the menu bar the shell
 # draws in the window and `WindowMenuBar`, windows that let go of their
@@ -1482,19 +1514,19 @@ robot-accessibility-linux binary output:
 robot-runtime-linux: _disk-guard
     cargo build --locked --profile ci -p desktop-app --features robot-app --example robot
     for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_focus_loss robot_press_during_slow_frame robot_secure_unicode_input robot_navigation_restoration; do \
-        dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" target/ci/examples/robot "$runner" || exit 1; \
+        dbus-run-session -- scripts/ci/with_private_display.sh 1280x800x24 target/ci/examples/robot "$runner" || exit 1; \
     done
     for runner in robot_window_opens_on_top robot_drag_over_new_window; do \
-        dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" scripts/ci/with_window_manager.sh target/ci/examples/robot "$runner" || exit 1; \
+        dbus-run-session -- scripts/ci/with_private_display.sh 1280x800x24 scripts/ci/with_window_manager.sh target/ci/examples/robot "$runner" || exit 1; \
     done
 
 # Runtime robots for the macOS desktop, from a prebuilt robot binary: the
-# native menu bar and `WindowMenuBar`, windows that let go of their surfaces
-# when they leave the composition, a drag over which a new window takes the
-# focus, secure and Unicode text input, navigation that restores a covered
-# screen, and recovery from a lost GPU device.
+# native menu bar and `WindowMenuBar`, a click with Control held, windows that
+# let go of their surfaces when they leave the composition, a drag over which a
+# new window takes the focus, secure and Unicode text input, navigation that
+# restores a covered screen, and recovery from a lost GPU device.
 robot-runtime-macos binary:
-    for runner in robot_desktop_menus robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_new_window robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
+    for runner in robot_desktop_menus robot_control_click robot_application_presence robot_global_shortcut robot_shortcut_over_own_window robot_screens robot_window_menu_bar robot_window_release robot_drag_over_new_window robot_secure_unicode_input robot_navigation_restoration robot_gpu_device_loss; do \
         echo "robot: $runner"; \
         {{quote(binary)}} "$runner" || exit 1; \
     done
@@ -1656,8 +1688,8 @@ ios-run-coroflow:
       INFO_PLIST=apps/coroflow-demo/ios/Info.plist BUNDLE_ID=io.cranpose.coroflow \
       apps/ios-demo/ios/run-sim.sh
 
-robot-accessibility-ios app output:
-    python3 scripts/a11y/ios_robot.py --app {{quote(app)}} --output {{quote(output)}}
+robot-accessibility-ios app output suite="touch":
+    python3 scripts/a11y/ios_robot.py --app {{quote(app)}} --output {{quote(output)}} --suite {{quote(suite)}}
 
 liquid-reference-build destination="generic/platform=iOS Simulator":
     xcodebuild -project apps/liquid-reference/LiquidReference.xcodeproj -scheme LiquidReference -configuration Release -destination '{{destination}}' -derivedDataPath target/liquid-reference build
@@ -1769,7 +1801,7 @@ test-android-surface-contract:
 # CI's GPU half of the robot suite.
 robot-gpu classes="all":
     ROBOT_PRIVATE_DISPLAY_SCREEN=1280x800x24 \
-      xvfb-run -a -s "-screen 0 1280x800x24" ./run_robot_test.sh \
+      scripts/ci/with_private_display.sh 1280x800x24 ./run_robot_test.sh \
       --classes {{classes}} \
       --skip robot_underline_screenshot \
       --skip robot_text_strikeout_presented \
@@ -1789,7 +1821,7 @@ robot-gpu-measured: (robot-gpu "serial")
 # CI's software-present half: exactly the four captures excluded above.
 robot-captures classes="all":
     WGPU_BACKEND=gl LIBGL_ALWAYS_SOFTWARE=1 ROBOT_PRIVATE_DISPLAY_SCREEN=1600x1200x24 \
-      xvfb-run -a -s "-screen 0 1600x1200x24" ./run_robot_test.sh \
+      scripts/ci/with_private_display.sh 1600x1200x24 ./run_robot_test.sh \
       --classes {{classes}} \
       --example robot_underline_screenshot \
       --example robot_text_strikeout_presented \
@@ -1833,11 +1865,11 @@ vulkan-sync:
 # where winit frees a cursor's server image when a window drops its copy, and
 # an app that draws on a server without DRI3.
 x11:
-    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
-    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
-    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
-    env -u WAYLAND_DISPLAY xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
-    xvfb-run -a cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,embedded-default-font --lib x11_tests -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-menus,renderer-wgpu --test x11_cursor -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-shell,renderer-wgpu --test x11_cursor -- --include-ignored
+    env -u WAYLAND_DISPLAY scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-wayland,renderer-wgpu --test x11_cursor -- --include-ignored
+    scripts/ci/with_private_display.sh 1280x1024x24 cargo test --profile ci -p cranpose --no-default-features --features desktop-x11,renderer-wgpu,robot --test x11_software_present -- --include-ignored
 
 # Render the liquid-glass cheatsheet montages.
 cheatsheets:
@@ -1998,6 +2030,10 @@ perf-mi-tv output apks:
 # Compare the latest release with main on the attached Android device.
 perf-nightly serial output apks="":
     python3 scripts/perf/nightly.py --serial {{quote(serial)}} --output {{quote(output)}} {{if apks == "" { "" } else { "--apks " + quote(apks) }}}
+
+# One first start of `apk` on the Adreno tablet: red on a lost device or no frame.
+perf-adreno-start serial apk:
+    python3 scripts/perf/adreno_start.py --serial {{quote(serial)}} --apk {{quote(apk)}}
 
 # Every framework's app on the phone: the builds in `apks` (APP.apk, from
 # benchmarks/compose-vs-cranpose/build_apps.sh) beside Cranpose's latest

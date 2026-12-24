@@ -12,7 +12,9 @@ use super::{
     async_runtime_example,
     backrooms::BackroomsTab,
     bench_tab::{BenchScreen, BenchTab},
-    composition_local_example, counter_app,
+    composition_local_example,
+    controls_ui::ControlsUiTab,
+    counter_app,
     demo_tab::local_active_tab,
     documentation, file_picker_tab,
     floating_windows::FloatingWindowsTab,
@@ -36,7 +38,7 @@ use super::{
     wear,
     web_fetch::web_fetch_example,
     xkcd::xkcd_tab,
-    ControlsUiTab, DemoTab, HackerNewsTab, StartupSelection, WszTab, WszTabState, DEMO_TAB_INFO,
+    DemoTab, HackerNewsTab, StartupSelection, WszTab, WszTabState, DEMO_TAB_INFO,
 };
 
 #[composable]
@@ -98,6 +100,7 @@ const fn is_scene_tab(tab: DemoTab) -> bool {
             | DemoTab::Tv
             | DemoTab::Music
             | DemoTab::Explainer
+            | DemoTab::Droste
             | DemoTab::VideoPlayground
     )
 }
@@ -199,6 +202,7 @@ fn render_scene_tab(active: DemoTab) {
         DemoTab::Tv => super::tv::TvTab(),
         DemoTab::Music => super::music::MusicTab(),
         DemoTab::Explainer => super::explainer::ExplainerTab(),
+        DemoTab::Droste => super::droste::DrosteTab(),
         DemoTab::VideoPlayground => {
             #[cfg(feature = "video")]
             super::video_playground::VideoPlaygroundTab();

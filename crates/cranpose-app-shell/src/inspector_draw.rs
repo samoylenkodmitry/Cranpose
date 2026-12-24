@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use cranpose_core::NodeId;
 use cranpose_render_common::{
     graph::{DrawPrimitiveNode, PrimitiveNode, TextPrimitiveNode},
@@ -97,7 +95,7 @@ impl Canvas {
                     rect,
                     render_text: prepared.render_text(),
                     layout: prepared.layout.clone(),
-                    text_style: Arc::clone(&prepared.visual_style),
+                    text_style: prepared.visual_style.clone(),
                     font_size,
                     overflow: TextOverflow::Clip,
                     clip: Some(rect),

@@ -934,13 +934,17 @@ fn spawn_worker_thread(name: &str, role: WorkerRole, pool: &Arc<Pool>) -> std::i
                     let started = (pool.max_warm_ups > INITIAL_WARM_UPS
                         && !pool.expanded_warm_ups.load(Ordering::Relaxed))
                     .then(web_time::Instant::now);
-                    let _in_flight = FinishInFlight { pool: &pool };
+                    let mut in_flight = FinishInFlight {
+                        pool: &pool,
+                        built: false,
+                    };
                     #[cfg(feature = "test-support")]
                     super::CompileHoldPoint::Build.wait();
                     crate::apple_pool::drain_after(job);
                     if started.is_some_and(|t| t.elapsed() >= SLOW_COMPILE_EXPAND) {
                         pool.expand_warm_ups();
                     }
+                    in_flight.built = true;
                     pool.landing.after_build();
                 }
                 NextStep::Exit => break,

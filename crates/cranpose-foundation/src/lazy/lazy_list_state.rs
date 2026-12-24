@@ -7,6 +7,7 @@
 //!   - `first_visible_item_index`, `first_visible_item_scroll_offset`
 //!   - `can_scroll_forward`, `can_scroll_backward`
 //!   - `stats` (items_in_use, items_in_pool)
+//! - The layout info stays in inner state, and `LayoutReaders` wakes who read it
 //! - Non-reactive internals (caches, callbacks, scroll window, diagnostic counters) are in inner state
 
 use std::{cell::RefCell, rc::Rc};
@@ -14,14 +15,17 @@ use std::{cell::RefCell, rc::Rc};
 use cranpose_core::{MutableState, NodeId, RuntimeCell, StateId, collections::map::HashMap};
 use cranpose_macros::composable;
 
-use super::diagnostics;
-use crate::{RunningScroll, ScrollId, ScrollStop};
+use super::{
+    diagnostics,
+    lazy_list_layout_info::{LazyListItemInfo, LazyListLayoutInfo, continuous_snap_anchor_offset},
+    pending_scroll::PendingScroll,
+};
+use crate::{LayoutReaders, RunningScroll, ScrollId, ScrollStop};
 
 mod scroll_position;
 
 pub use scroll_position::LazyListScrollPosition;
 
-const MAX_PENDING_SCROLL_DELTA: f32 = 2000.0;
 const ITEM_SIZE_CACHE_CAPACITY: usize = 8192;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,17 +63,17 @@ pub struct LazyLayoutStats {
 ///
 /// This type is `Copy`, so it can be passed to multiple closures without explicit `.clone()` calls.
 ///
-/// # Reactive Properties (read during composition triggers recomposition)
+/// # Reactive Properties (a composable or a draw that reads one runs again when it changes)
 /// - `first_visible_item_index()` - index of first visible item
 /// - `first_visible_item_scroll_offset()` - scroll offset within first item
 /// - `can_scroll_forward()` - whether more items exist below/right
 /// - `can_scroll_backward()` - whether more items exist above/left
 /// - `stats()` - lifecycle statistics (`items_in_use`, `items_in_pool`)
+/// - `layout_info()` - the visible items and the viewport, which change on every scrolled frame
 ///
 /// # Non-Reactive Properties
 /// - `stats().total_composed` - total items composed (diagnostic)
 /// - `stats().reuse_count` - items reused from pool (diagnostic)
-/// - `layout_info()` - detailed layout information
 ///
 /// # Example
 ///
@@ -87,6 +91,7 @@ pub struct LazyListState {
     scroll_position: LazyListScrollPosition,
     can_scroll_forward_state: MutableState<bool>,
     can_scroll_backward_state: MutableState<bool>,
+    total_items_state: MutableState<usize>,
     stats_state: MutableState<LazyLayoutStats>,
     scroll_in_progress_state: MutableState<bool>,
     dragged_state: MutableState<bool>,
@@ -113,7 +118,7 @@ struct CachedItemSize {
 pub type LazySettlePolicy = Rc<dyn Fn(f32, f32) -> f32>;
 
 struct LazyListStateInner {
-    scroll_to_be_consumed: f32,
+    pending_scroll: PendingScroll,
     settle_policy: Option<LazySettlePolicy>,
     /// The scroll that moves the list now and how to stop it.
     running_scroll: RunningScroll,
@@ -126,6 +131,7 @@ struct LazyListStateInner {
     pending_scroll_to_index: Option<(usize, f32)>,
 
     layout_info: LazyListLayoutInfo,
+    layout_readers: LayoutReaders,
     /// The visible items of the layout info before the last, cleared, which
     /// the next measure pass fills.
     spare_items_info: Vec<LazyListItemInfo>,
@@ -208,17 +214,19 @@ impl LazyListState {
             ),
             can_scroll_forward_state: cranpose_core::mutableStateOf(false),
             can_scroll_backward_state: cranpose_core::mutableStateOf(false),
+            total_items_state: cranpose_core::mutableStateOf(0),
             stats_state: cranpose_core::mutableStateOf(LazyLayoutStats::default()),
             scroll_in_progress_state: cranpose_core::mutableStateOf(false),
             dragged_state: cranpose_core::mutableStateOf(false),
             inner: RuntimeCell::new(RefCell::new(LazyListStateInner {
-                scroll_to_be_consumed: 0.0,
+                pending_scroll: PendingScroll::default(),
                 settle_policy: None,
                 running_scroll: RunningScroll::default(),
                 gesture_scrolling: false,
                 scroll_start: None,
                 pending_scroll_to_index: None,
                 layout_info: LazyListLayoutInfo::default(),
+                layout_readers: LayoutReaders::new(),
                 spare_items_info: Vec::new(),
                 current_can_scroll_forward: false,
                 current_can_scroll_backward: false,
@@ -266,15 +274,22 @@ impl LazyListState {
         self.scroll_position.index()
     }
 
-    /// How many items the list holds, as of its last measure.
+    /// How many items the list holds, as of its last measure. A composable or a draw that
+    /// reads it runs again when the count changes, and not on every scrolled frame as a
+    /// reader of [`Self::layout_info`] does.
     pub fn total_items_count(&self) -> usize {
-        self.inner
-            .with(|cell| cell.borrow().layout_info.total_items_count)
+        self.total_items_state.try_value().unwrap_or(0)
+    }
+
+    /// How many items the list holds, without a subscription.
+    pub fn total_items_count_non_reactive(&self) -> usize {
+        self.with_layout_info_non_reactive(|info| info.total_items_count)
+            .unwrap_or(0)
     }
 
     /// Returns the first visible item index without subscribing the current composition scope.
     ///
-    /// Use this from draw/input/diagnostic code that needs the latest position but must not
+    /// Use this from input or diagnostic code that needs the latest position but must not
     /// recompose when the scroll position changes.
     pub fn first_visible_item_index_non_reactive(&self) -> usize {
         self.scroll_position.current_index()
@@ -291,7 +306,7 @@ impl LazyListState {
 
     /// Returns the first visible item scroll offset without subscribing the current composition scope.
     ///
-    /// Use this from draw/input/diagnostic code that needs the latest position but must not
+    /// Use this from input or diagnostic code that needs the latest position but must not
     /// recompose when the scroll position changes.
     pub fn first_visible_item_scroll_offset_non_reactive(&self) -> f32 {
         self.scroll_position.current_scroll_offset()
@@ -308,7 +323,11 @@ impl LazyListState {
         ]
     }
 
-    /// Returns the layout info from the last measure pass.
+    /// Returns the layout info from the last measure pass: Compose's `layoutInfo`.
+    ///
+    /// A composable or a draw that reads it runs again when a measure changes it, which is
+    /// every frame of a scroll. A composable that needs only a fact of it reads that in a
+    /// [`cranpose_core::derivedStateOf`].
     pub fn layout_info(&self) -> LazyListLayoutInfo {
         self.with_layout_info(LazyListLayoutInfo::clone)
             .unwrap_or_default()
@@ -316,8 +335,22 @@ impl LazyListState {
 
     /// Reads the layout info from the last measure pass in place, without
     /// the copy of the visible items that [`Self::layout_info`] makes.
-    /// `None` once the state is gone.
+    /// Observed as [`Self::layout_info`]. `None` once the state is gone.
     pub fn with_layout_info<R>(&self, read: impl FnOnce(&LazyListLayoutInfo) -> R) -> Option<R> {
+        self.inner.try_with(|cell| {
+            let inner = cell.borrow();
+            inner.layout_readers.observe();
+            read(&inner.layout_info)
+        })
+    }
+
+    /// Reads the layout info in place as [`Self::with_layout_info`] does, without a
+    /// subscription: for a measure, a gesture and an animation, and for a composable that
+    /// runs again for another reason.
+    pub fn with_layout_info_non_reactive<R>(
+        &self,
+        read: impl FnOnce(&LazyListLayoutInfo) -> R,
+    ) -> Option<R> {
         self.inner.try_with(|cell| read(&cell.borrow().layout_info))
     }
 
@@ -424,11 +457,15 @@ impl LazyListState {
         Some(id)
     }
 
-    /// Forgets the scroll `id` once it ended on its own.
+    /// Forgets the scroll `id` once it ended on its own. The list then goes
+    /// the rest of its way, however short.
     pub fn end_scroll_animation(&self, id: ScrollId) {
-        let _ = self
-            .inner
-            .try_with(|cell| cell.borrow_mut().running_scroll.end(id));
+        self.inner.try_with(|cell| {
+            cell.borrow_mut().running_scroll.end(id);
+            if cell.borrow().pending_scroll.waits() {
+                Self::run_invalidate_callbacks(cell);
+            }
+        });
         self.refresh_scroll_in_progress();
     }
 
@@ -527,7 +564,7 @@ impl LazyListState {
             let mut inner = cell.borrow_mut();
             inner.pending_scroll_to_index = Some((index, scroll_offset));
             // The jump replaces the scroll deltas that have not been applied.
-            inner.scroll_to_be_consumed = 0.0;
+            inner.pending_scroll.take();
         });
 
         self.scroll_position
@@ -561,61 +598,25 @@ impl LazyListState {
             && ((pushing_forward && !can_scroll_forward)
                 || (pushing_backward && !can_scroll_backward));
 
-        if blocked_by_bounds {
-            let should_invalidate = {
-                let mut inner = cell.borrow_mut();
-                let pending_before = inner.scroll_to_be_consumed;
-                if pending_before.abs() > 0.001 && pending_before.signum() == delta.signum() {
-                    inner.scroll_to_be_consumed = 0.0;
-                }
-                if diagnostics::telemetry_enabled() {
-                    log::warn!(
-                        "[lazy-measure-telemetry] dispatch_scroll_delta blocked_by_bounds delta={:.2} pending_before={:.2} pending_after={:.2}",
-                        delta,
-                        pending_before,
-                        inner.scroll_to_be_consumed
-                    );
-                }
-                (inner.scroll_to_be_consumed - pending_before).abs() > 0.001
-            };
-            if should_invalidate {
-                Self::run_invalidate_callbacks(&cell);
-            }
-            return 0.0;
-        }
-
-        let should_invalidate = {
-            let mut inner = cell.borrow_mut();
-            let pending_before = inner.scroll_to_be_consumed;
-            let pending = inner.scroll_to_be_consumed;
-            let reverse_input =
-                pending.abs() > 0.001 && delta.abs() > 0.001 && pending.signum() != delta.signum();
-            if reverse_input {
-                if diagnostics::telemetry_enabled() {
-                    log::warn!(
-                        "[lazy-measure-telemetry] dispatch_scroll_delta direction_change pending={pending:.2} new_delta={delta:.2}"
-                    );
-                }
-                inner.scroll_to_be_consumed = delta;
+        let (pending_before, pending, measures) = {
+            let pending_scroll = &mut cell.borrow_mut().pending_scroll;
+            let before = pending_scroll.delta();
+            let measures = if blocked_by_bounds {
+                pending_scroll.stop_at_edge(delta)
             } else {
-                inner.scroll_to_be_consumed += delta;
-            }
-            inner.scroll_to_be_consumed = inner
-                .scroll_to_be_consumed
-                .clamp(-MAX_PENDING_SCROLL_DELTA, MAX_PENDING_SCROLL_DELTA);
-            if diagnostics::telemetry_enabled() {
-                log::warn!(
-                    "[lazy-measure-telemetry] dispatch_scroll_delta delta={:.2} pending={:.2}",
-                    delta,
-                    inner.scroll_to_be_consumed
-                );
-            }
-            (inner.scroll_to_be_consumed - pending_before).abs() > 0.001
+                pending_scroll.add(delta)
+            };
+            (before, pending_scroll.delta(), measures)
         };
-        if should_invalidate {
+        if diagnostics::telemetry_enabled() {
+            log::warn!(
+                "[lazy-measure-telemetry] dispatch_scroll_delta delta={delta:.2} blocked_by_bounds={blocked_by_bounds} pending_before={pending_before:.2} pending_after={pending:.2}"
+            );
+        }
+        if measures {
             Self::run_invalidate_callbacks(&cell);
         }
-        delta
+        if blocked_by_bounds { 0.0 } else { delta }
     }
 
     /// Peeks at the pending scroll delta without consuming it.
@@ -626,7 +627,7 @@ impl LazyListState {
     /// - Variable height items where scroll offset changes without index change
     pub fn peek_scroll_delta(&self) -> f32 {
         self.inner
-            .try_with(|cell| cell.borrow().scroll_to_be_consumed)
+            .try_with(|cell| cell.borrow().pending_scroll.delta())
             .unwrap_or(0.0)
     }
 
@@ -643,7 +644,7 @@ impl LazyListState {
             self.inner
                 .try_with(|cell| {
                     let inner = cell.borrow();
-                    let pending_scroll_delta = inner.scroll_to_be_consumed;
+                    let pending_scroll_delta = inner.pending_scroll.delta();
                     let window_scroll_delta = if pending_scroll_delta.abs() > 0.001 {
                         pending_scroll_delta
                     } else if inner.hold_scroll_window {
@@ -679,11 +680,17 @@ impl LazyListState {
             let mut inner = cell.borrow_mut();
             inner.pending_scroll_to_index = None;
             inner.hold_scroll_window = false;
-            let pending_scroll_delta = std::mem::take(&mut inner.scroll_to_be_consumed);
+            let pending_scroll_delta = inner.pending_scroll.take();
             if pending_scroll_delta.abs() > 0.001 {
                 inner.last_scroll_delta = pending_scroll_delta;
             }
         });
+    }
+
+    // For the list's own pixels, below which a scroll moves nothing.
+    pub(crate) fn set_density(&self, density: f32) {
+        self.inner
+            .try_with(|cell| cell.borrow_mut().pending_scroll.set_density(density));
     }
 
     pub(crate) fn next_measure_cycle_id(&self) -> u64 {
@@ -784,10 +791,23 @@ impl LazyListState {
             .flatten()
     }
 
-    /// Returns the running average of measured item sizes.
+    /// Half a device pixel in layout pixels, zero before the first measure.
+    /// Scrolls wait until they add up to more.
+    pub fn half_pixel(&self) -> f32 {
+        self.inner
+            .try_with(|cell| cell.borrow().pending_scroll.half_pixel())
+            .unwrap_or(0.0)
+    }
+
+    /// Returns the running average of measured item sizes. Observed as
+    /// [`Self::layout_info`]: only an item that comes into view changes it.
     pub fn average_item_size(&self) -> f32 {
         self.inner
-            .try_with(|cell| cell.borrow().average_item_size)
+            .try_with(|cell| {
+                let inner = cell.borrow();
+                inner.layout_readers.observe();
+                inner.average_item_size
+            })
             .unwrap_or(super::DEFAULT_ITEM_SIZE_ESTIMATE)
     }
 
@@ -851,13 +871,31 @@ impl LazyListState {
     }
 
     pub(crate) fn update_layout_info(&self, mut info: LazyListLayoutInfo) {
-        self.inner.try_with(|cell| {
+        let total_items = info.total_items_count;
+        let changes = self.inner.try_with(|cell| {
             let mut inner = cell.borrow_mut();
+            let counted = inner.layout_info.total_items_count != total_items;
             info.snap_anchor_offset = continuous_snap_anchor_offset(&inner.layout_info, &info);
+            // A composable that reads the info and composes the list again
+            // measures it at the same info, and must not run once more.
+            let changed = inner.layout_readers.is_read() && inner.layout_info != info;
             let mut spare = std::mem::replace(&mut inner.layout_info, info).visible_items_info;
             spare.clear();
             inner.spare_items_info = spare;
+            let change = changed
+                .then(|| inner.layout_readers.take_change())
+                .flatten();
+            (counted, change)
         });
+        let Some((counted, change)) = changes else {
+            return;
+        };
+        if counted {
+            self.total_items_state.set(total_items);
+        }
+        if let Some(change) = change {
+            change.set(());
+        }
     }
 
     /// An empty list for the next layout info's visible items, which keeps
@@ -873,10 +911,7 @@ impl LazyListState {
     /// When called during composition, this creates a reactive subscription
     /// so that changes will trigger recomposition.
     pub fn can_scroll_forward(&self) -> bool {
-        if !self.can_scroll_forward_state.is_alive() {
-            return false;
-        }
-        self.can_scroll_forward_state.subscribe_current_scope_only();
+        let _written = self.can_scroll_forward_state.try_value_subscribed();
         self.can_scroll_forward_non_reactive()
     }
 
@@ -895,11 +930,7 @@ impl LazyListState {
     /// When called during composition, this creates a reactive subscription
     /// so that changes will trigger recomposition.
     pub fn can_scroll_backward(&self) -> bool {
-        if !self.can_scroll_backward_state.is_alive() {
-            return false;
-        }
-        self.can_scroll_backward_state
-            .subscribe_current_scope_only();
+        let _written = self.can_scroll_backward_state.try_value_subscribed();
         self.can_scroll_backward_non_reactive()
     }
 
@@ -1030,93 +1061,6 @@ impl LazyListState {
         for callback in callbacks {
             callback();
         }
-    }
-}
-
-/// Information about the currently visible items in a lazy list.
-#[derive(Clone, Default, Debug)]
-pub struct LazyListLayoutInfo {
-    /// Information about each visible item.
-    pub visible_items_info: Vec<LazyListItemInfo>,
-
-    /// Total number of items in the list.
-    pub total_items_count: usize,
-
-    /// Raw viewport size reported by parent constraints (before infinite fallback).
-    pub raw_viewport_size: f32,
-
-    /// Whether the viewport was treated as infinite/unbounded.
-    pub is_infinite_viewport: bool,
-
-    /// Size of the viewport in the main axis.
-    pub viewport_size: f32,
-
-    /// Where the viewport starts from the start padding's edge: Compose's `viewportStartOffset`.
-    pub viewport_start_offset: f32,
-
-    /// Where the viewport ends from the start padding's edge: Compose's `viewportEndOffset`.
-    pub viewport_end_offset: f32,
-
-    /// Content padding before the first item.
-    pub before_content_padding: f32,
-
-    /// Content padding after the last item.
-    pub after_content_padding: f32,
-
-    /// The space between two items — Compose's `mainAxisItemSpacing`.
-    pub main_axis_item_spacing: f32,
-
-    /// Continuous main-axis visual offset used to snap translated lazy-list content.
-    pub snap_anchor_offset: f32,
-
-    /// Whether item offsets are placed from the end edge of the viewport.
-    pub reverse_layout: bool,
-}
-
-/// Information about a single visible item in a lazy list.
-#[derive(Clone, Debug)]
-pub struct LazyListItemInfo {
-    /// Index of the item in the data source.
-    pub index: usize,
-
-    /// Key of the item.
-    pub key: u64,
-
-    /// Offset of the item from the start padding's edge, negative in it.
-    pub offset: f32,
-
-    /// Size of the item in the main axis.
-    pub size: f32,
-}
-
-fn continuous_snap_anchor_offset(
-    previous: &LazyListLayoutInfo,
-    current: &LazyListLayoutInfo,
-) -> f32 {
-    let Some(first_current) = current.visible_items_info.first() else {
-        return 0.0;
-    };
-
-    for current_item in &current.visible_items_info {
-        if let Some(previous_item) = previous
-            .visible_items_info
-            .iter()
-            .find(|item| item.key == current_item.key)
-        {
-            let previous_offset = snap_anchor_item_offset(previous, previous_item);
-            let current_offset = snap_anchor_item_offset(current, current_item);
-            return previous.snap_anchor_offset + current_offset - previous_offset;
-        }
-    }
-
-    snap_anchor_item_offset(current, first_current)
-}
-
-fn snap_anchor_item_offset(info: &LazyListLayoutInfo, item: &LazyListItemInfo) -> f32 {
-    if info.reverse_layout {
-        info.viewport_size + info.viewport_start_offset - item.offset - item.size
-    } else {
-        item.offset - info.viewport_start_offset
     }
 }
 

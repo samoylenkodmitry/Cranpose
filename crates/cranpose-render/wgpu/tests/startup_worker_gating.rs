@@ -7,7 +7,7 @@ use std::{
 
 use cranpose_render_common::{Renderer, graph::LayerNode};
 use cranpose_render_wgpu::{
-    GpuMemoryBudget, GpuTarget, PublishOutcome, TestImages, WgpuRenderer,
+    CompileHoldGuard, GpuMemoryBudget, GpuTarget, PublishOutcome, TestImages, WgpuRenderer,
     background_compile_threads, optional_device_features, pipelines_created_off_frame,
 };
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, DrawPrimitive, Rect, Stroke};
@@ -269,4 +269,34 @@ fn threaded_startup_workers_defer_until_placeholder_or_progress_across_all_route
         true,
         UnblockTrigger::HeadlessPacket,
     );
+}
+
+// A first start compiles its two stand-ins, the triangles of shapes and the
+// instant pipeline, before any other pipeline. A driver that compiles one
+// pipeline at a time then has both ready for the first frame.
+#[test]
+fn a_first_start_builds_nothing_beside_its_two_stand_ins() {
+    let _lock = support::gpu_test_lock();
+    let files = CacheFiles::new();
+    let _cache = files.select("worker-gating-stand-ins.bin");
+    let hold = CompileHoldGuard::install();
+    // Every frame of an sRGB target needs the output conversion, which a
+    // launch builds beside the stand-ins. This target needs none.
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let Ok(renderer) = support::headless_renderer_compiling_in_background_for_beside_locked(format)
+    else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while hold.held_builds() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "both stand-ins must start to build"
+        );
+        support::pause(Duration::from_millis(5));
+    }
+    support::pause(Duration::from_millis(100));
+    assert_eq!(hold.held_builds(), 2, "a third build started beside them");
+    drop(hold);
+    drop(renderer);
 }

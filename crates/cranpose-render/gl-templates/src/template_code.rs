@@ -8,7 +8,7 @@ use crate::{
     analysis::Analysis,
     condition::Condition,
     definitions::Definitions,
-    directives::{Directive, MARKER},
+    directives::{Directive, MARKER, marker_index},
     generate::MacroKind,
 };
 
@@ -21,7 +21,7 @@ const SENTINEL: u32 = 0xC0DE_0000;
 pub(crate) struct OverrideMacro {
     pub(crate) name: String,
     pub(crate) kind: MacroKind,
-    default: Option<String>,
+    pub(crate) default: Option<String>,
     index: usize,
     /// Set by the pipeline: its default is a literal. A constant the shader
     /// derives from others is its definition, in `#if` and in code alike.
@@ -193,11 +193,7 @@ impl Code<'_> {
             skip_function(rest);
             return Ok(());
         }
-        if let Some(index) = trimmed
-            .strip_prefix(MARKER.0)
-            .and_then(|tail| tail.strip_suffix(&format!("{}();", MARKER.1)))
-            .and_then(|digits| digits.parse::<usize>().ok())
-        {
+        if let Some(index) = marker_index(trimmed) {
             let (directive, _) = directives
                 .get(index)
                 .ok_or_else(|| format!("a marker {index} without a directive"))?;

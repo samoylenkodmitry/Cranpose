@@ -57,6 +57,7 @@ fn render_collapsed_handles(direct_manipulation: bool) -> crate::renderer::Recor
                 state,
                 TextStyle::default(),
                 controller,
+                CaretHandle::Shown,
                 Color(0.0, 0.478, 1.0, 1.0),
                 false,
             );
@@ -118,6 +119,7 @@ fn render_range_menu(direct_manipulation: bool) -> crate::renderer::RecordedRend
                 state,
                 TextStyle::default(),
                 controller,
+                CaretHandle::Shown,
                 Color(0.0, 0.478, 1.0, 1.0),
                 false,
             );
@@ -192,6 +194,7 @@ fn render_range_menu_subcomposed(
                         state,
                         TextStyle::default(),
                         controller,
+                        CaretHandle::Shown,
                         Color(0.0, 0.478, 1.0, 1.0),
                         false,
                     );
@@ -277,6 +280,7 @@ fn render_range_menu_lazy_column(
                             state,
                             TextStyle::default(),
                             controller,
+                            CaretHandle::Shown,
                             Color(0.0, 0.478, 1.0, 1.0),
                             false,
                         );
@@ -613,7 +617,11 @@ fn render_caret_action_menu(
 ) -> crate::renderer::RecordedRenderScene {
     use cranpose_ui_graphics::Size;
 
-    use crate::{layout::LayoutEngine, renderer::HeadlessRenderer, widgets::PopupHost};
+    use crate::{
+        layout::LayoutEngine,
+        renderer::HeadlessRenderer,
+        widgets::{CaretActionMenu, PopupHost},
+    };
 
     let mut composition = Composition::new(MemoryApplier::new());
     let key = location_key(file!(), line!(), column!());

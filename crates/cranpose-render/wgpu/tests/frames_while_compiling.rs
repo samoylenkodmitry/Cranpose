@@ -75,7 +75,7 @@ fn page_with_tilted_card_and(more: Vec<RenderNode>) -> LayerNode {
 }
 
 /// A pane drawn by a shader no other test draws, red while it compiles.
-fn shader_pane() -> RenderNode {
+pub(crate) fn shader_pane() -> RenderNode {
     let mut shader = RuntimeShader::new(&format!(
         "{RUNTIME_SHADER_PRELUDE_WGSL}
          // a pane beside a kept card {}
@@ -164,7 +164,9 @@ fn built_where_needed_settled(before: Option<&LayerNode>, graph: &LayerNode) -> 
 fn landed(before: Option<&LayerNode>, graph: &LayerNode) -> Vec<u8> {
     let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
     let first = before.unwrap_or(graph);
+    let hold = cranpose_render_wgpu::CompileHoldGuard::install();
     support::capture_graph(&mut renderer, first, WIDTH, HEIGHT);
+    drop(hold);
     let stats = renderer.last_frame_stats().expect("frame statistics");
     assert!(
         !stats.pipelines_settled(),

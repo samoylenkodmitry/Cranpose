@@ -17,7 +17,6 @@ type ShapeSlotKey = (wgpu::TextureFormat, RunBufferMode, ShapePipelineKey);
 pub(crate) struct SharedDevicePipelines {
     fixed: Mutex<FxHashMap<FixedPipelineKey, LazyGpuResource<wgpu::RenderPipeline>>>,
     shapes: Mutex<FxHashMap<ShapeSlotKey, Arc<OnceLock<wgpu::RenderPipeline>>>>,
-    output_converters: Mutex<FxHashMap<wgpu::TextureFormat, LazyGpuResource<wgpu::RenderPipeline>>>,
     arc_trig_fill: Mutex<FxHashMap<RunBufferMode, LazyGpuResource<wgpu::ComputePipeline>>>,
     instant_bindings: Arc<OnceLock<InstantBindings>>,
 }
@@ -47,20 +46,6 @@ impl SharedDevicePipelines {
                 .entry((format, mode, key))
                 .or_insert_with(|| Arc::new(OnceLock::new())),
         )
-    }
-
-    pub(crate) fn output_converter(
-        &self,
-        format: wgpu::TextureFormat,
-    ) -> LazyGpuResource<wgpu::RenderPipeline> {
-        let mut converters = self
-            .output_converters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        converters
-            .entry(format)
-            .or_insert_with(|| LazyGpuResource::new("output-conversion"))
-            .clone()
     }
 
     pub(crate) fn arc_trig_fill(

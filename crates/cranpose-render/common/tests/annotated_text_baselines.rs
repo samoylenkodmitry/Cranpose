@@ -266,7 +266,8 @@ fn render(prepared: &PreparedTextLayout) -> (ImageBitmap, Vec<(AtlasGlyph, Glyph
     let glyphs = glyphs
         .into_iter()
         .map(|glyph| {
-            let mask = cache.cached(&glyph.key).expect("a collected mask").clone();
+            let mask = cache.mask_under(&glyph.key, prepared.layout.typefaces());
+            let mask = mask.expect("a collected mask").clone();
             (glyph, mask)
         })
         .collect();

@@ -97,6 +97,8 @@ fn the_content_hash_tells_fonts_and_instances_apart() {
         registered(FontWeight::NORMAL, &[]).content_hash(),
         registered(FontWeight::BOLD, &[]).content_hash()
     );
+    let owned = Typeface::from_bytes(bytes(ROBOTO).to_vec()).expect("the font loads from a copy");
+    assert_eq!(typeface(ROBOTO).content_hash(), owned.content_hash());
 }
 
 #[test]

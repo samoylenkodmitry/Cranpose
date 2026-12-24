@@ -862,7 +862,7 @@ fn pointer_input_scope_size_is_filled_by_the_layout_pass() {
         let applier = composition.applier_handle();
         applier.borrow().set_runtime_handle(handle);
         crate::measure_layout(&applier, root, size).expect("layout measurement");
-        crate::build_layout_tree_from_applier(&mut applier.borrow(), root)
+        crate::build_layout_tree_from_applier(&applier, root)
             .expect("layout tree build")
             .expect("layout tree present");
         applier.borrow().clear_runtime_handle();
@@ -1170,61 +1170,6 @@ fn custom_layout_modifier_works_through_retained_chain() {
 
     let intrinsic_width = node.min_intrinsic_width(&measurable, 100.0, 1.0);
     assert_eq!(intrinsic_width, 120.0);
-}
-
-#[test]
-fn draw_command_updates_on_closure_change() {
-    let _app_context = crate::render_state::app_context_test_scope();
-    use cranpose_ui_graphics::Size;
-
-    use crate::draw::DrawCommand;
-
-    let mut chain = ModifierNodeChain::new();
-    let mut context = BasicModifierNodeContext::new();
-    let executed = Rc::new(Cell::new(0));
-
-    let executed_1 = Rc::clone(&executed);
-    let element_1 = modifier_element(DrawCommandElement::new(DrawCommand::Behind(Rc::new(
-        move |_scope: &mut cranpose_ui_graphics::DrawScopeDefault| {
-            executed_1.set(executed_1.get() + 1);
-        },
-    ))));
-
-    let executed_2 = Rc::clone(&executed);
-    let element_2 = modifier_element(DrawCommandElement::new(DrawCommand::Behind(Rc::new(
-        move |_scope: &mut cranpose_ui_graphics::DrawScopeDefault| {
-            executed_2.set(executed_2.get() + 10);
-        },
-    ))));
-
-    chain.update_from_slice(&[element_1], &mut context);
-
-    {
-        let node = chain.node::<DrawCommandNode>(0).unwrap();
-        if let DrawCommand::Behind(ref func) = node.commands()[0] {
-            func(&mut crate::draw::command_draw_scope(
-                Size::ZERO,
-                &mut cranpose_ui_graphics::CommandRecording::default(),
-            ));
-        }
-    }
-    assert_eq!(executed.get(), 1);
-
-    executed.set(0);
-    chain.update_from_slice(&[element_2], &mut context);
-
-    let node = chain.node::<DrawCommandNode>(0).unwrap();
-    if let DrawCommand::Behind(ref func) = node.commands()[0] {
-        func(&mut crate::draw::command_draw_scope(
-            Size::ZERO,
-            &mut cranpose_ui_graphics::CommandRecording::default(),
-        ));
-    }
-    assert_eq!(
-        executed.get(),
-        10,
-        "Node should have updated to the new closure"
-    );
 }
 
 #[test]

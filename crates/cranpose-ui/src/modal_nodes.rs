@@ -10,11 +10,12 @@
 
 use std::cell::{Cell, RefCell};
 
-use cranpose_core::{Applier, MemoryApplier, Node, NodeId};
-use cranpose_foundation::SemanticsReach;
+use cranpose_core::{ApplierHandle, MemoryApplier, Node, NodeId};
 use smallvec::SmallVec;
 
-use crate::{subcompose_layout::SubcomposeLayoutNode, widgets::nodes::LayoutNode};
+use crate::{
+    layout::BorrowedTree, subcompose_layout::SubcomposeLayoutNode, widgets::nodes::LayoutNode,
+};
 
 /// One app context's modal nodes.
 #[derive(Default)]
@@ -29,7 +30,7 @@ pub(crate) struct ModalNodes {
 impl ModalNodes {
     /// [`crate::render_state::AppContext::modal_node_may_be_live`] of the
     /// context that holds these nodes.
-    pub(crate) fn may_be_live(&self, applier: &mut MemoryApplier, count: bool) -> bool {
+    pub(crate) fn may_be_live(&self, applier: &ApplierHandle<MemoryApplier>, count: bool) -> bool {
         if !count {
             self.set_counting(false);
             return true;
@@ -38,11 +39,12 @@ impl ModalNodes {
             self.settle(applier);
         } else {
             self.set_counting(true);
-            applier.for_each_node_mut(|node| {
-                if let Some((id, reach)) = node_reach(node) {
-                    self.mark(id, reach.is_modal);
-                }
-            });
+            let mut tree = BorrowedTree::of(applier);
+            let mut ids = Vec::new();
+            tree.for_each_node_mut(|node| ids.extend(layout_node_id(node)));
+            for id in ids {
+                self.mark(id, modal_at(&mut tree, id));
+            }
         }
         !self.modal.borrow().is_empty()
     }
@@ -77,19 +79,20 @@ impl ModalNodes {
     /// Reads the reach of every node queued since the last settle, and drops
     /// the modal nodes that left the applier. No borrow is held while a
     /// closure runs.
-    fn settle(&self, applier: &mut MemoryApplier) {
+    fn settle(&self, applier: &ApplierHandle<MemoryApplier>) {
+        let mut tree = BorrowedTree::of(applier);
         loop {
             let Some(id) = self.changed.borrow_mut().pop() else {
                 break;
             };
-            self.mark(id, modal_at(applier, id));
+            self.mark(id, modal_at(&mut tree, id));
         }
         let mut index = 0;
         loop {
             let Some(id) = self.modal.borrow().get(index).copied() else {
                 break;
             };
-            if modal_at(applier, id) {
+            if modal_at(&mut tree, id) {
                 index += 1;
             } else {
                 self.modal.borrow_mut().swap_remove(index);
@@ -98,29 +101,24 @@ impl ModalNodes {
     }
 }
 
-/// Whether the node `applier` holds under `id` is a modal layout node.
-fn modal_at(applier: &mut MemoryApplier, id: NodeId) -> bool {
-    applier
-        .get_mut(id)
-        .ok()
-        .and_then(node_reach)
-        .is_some_and(|(node_id, reach)| node_id == id && reach.is_modal)
+/// Whether the node that `tree` holds under `id` is a modal layout node.
+fn modal_at(tree: &mut BorrowedTree<'_>, id: NodeId) -> bool {
+    tree.reach_of(id).is_some_and(|reach| reach.is_modal)
+}
+
+/// The id of a layout node, or `None` for any other node.
+fn layout_node_id(node: &mut dyn Node) -> Option<NodeId> {
+    let node = node.as_any_mut();
+    if let Some(layout) = node.downcast_ref::<LayoutNode>() {
+        return layout.node_id();
+    }
+    node.downcast_ref::<SubcomposeLayoutNode>()?.id()
 }
 
 impl Drop for ModalNodes {
     fn drop(&mut self) {
         self.set_counting(false);
     }
-}
-
-/// A layout node's id and reach, or `None` for any other node.
-fn node_reach(node: &mut dyn Node) -> Option<(NodeId, SemanticsReach)> {
-    let node = node.as_any_mut();
-    if let Some(layout) = node.downcast_ref::<LayoutNode>() {
-        return Some((layout.node_id()?, layout.semantics_reach()));
-    }
-    let subcompose = node.downcast_ref::<SubcomposeLayoutNode>()?;
-    Some((subcompose.id()?, subcompose.semantics_reach()))
 }
 
 /// Queues `node` for the modal count after its semantics may have changed:

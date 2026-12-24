@@ -455,7 +455,7 @@ impl SegmentLens {
     // The lens node, centered on the selected cell, with its offset.
     fn node_modifier(&self) -> Modifier {
         let (cell, node) = (self.cell, self.node);
-        Modifier::empty().required_size(node).offset(
+        super::control_lens::lens_node(node).offset(
             (cell.width - node.width) * 0.5,
             (cell.height - node.height) * 0.5,
         )

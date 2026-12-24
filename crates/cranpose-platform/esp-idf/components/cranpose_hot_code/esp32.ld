@@ -88,7 +88,7 @@ SECTIONS
     *(.literal._RNvNtCs*_13cranpose_core11concurrency19next_alarm_deadline* .text._RNvNtCs*_13cranpose_core11concurrency19next_alarm_deadline*)
     *(.literal._RNvNtCs*_13cranpose_core11snapshot_v216current_snapshot* .text._RNvNtCs*_13cranpose_core11snapshot_v216current_snapshot*)
     *(.literal._RNvNtCs*_13cranpose_core11snapshot_v222notify_apply_observers* .text._RNvNtCs*_13cranpose_core11snapshot_v222notify_apply_observers*)
-    *(.literal._RNvNtCs*_13cranpose_core11snapshot_v227current_snapshot_reads_into* .text._RNvNtCs*_13cranpose_core11snapshot_v227current_snapshot_reads_into*)
+    *(.literal._RNvNtCs*_13cranpose_core11snapshot_v220snapshot_around_pass* .text._RNvNtCs*_13cranpose_core11snapshot_v220snapshot_around_pass*)
     *(.literal._RNvNtCs*_13cranpose_core11snapshot_v250take_transparent_observer_mutable_snapshot_reusing* .text._RNvNtCs*_13cranpose_core11snapshot_v250take_transparent_observer_mutable_snapshot_reusing*)
     *(.literal._RNvNtCs*_13cranpose_core16composer_context16current_composer* .text._RNvNtCs*_13cranpose_core16composer_context16current_composer*)
     *(.literal._RNvNtCs*_13cranpose_core16snapshot_pinning22lowest_pinned_snapshot* .text._RNvNtCs*_13cranpose_core16snapshot_pinning22lowest_pinned_snapshot*)

@@ -75,7 +75,7 @@ function firstScreen(bytes) {
         skip(2 * number() + 1);
         return glsl;
     };
-    if (!text().startsWith("cranpose-first-screen-glsl/2/")) return { canvas: "", programs: [] };
+    if (!text().startsWith("cranpose-first-screen-glsl/3/")) return { canvas: "", programs: [] };
     const canvas = text();
     const programs = [];
     for (let count = number(); count > 0; count--) {

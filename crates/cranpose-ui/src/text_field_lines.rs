@@ -1,0 +1,113 @@
+// Where the lines of a field's text, as layout breaks and places them, put its
+// carets and its ranges, in the text's own coordinates.
+
+use std::{ops::Range, rc::Rc};
+
+use cranpose_ui_graphics::Rect;
+
+use crate::{
+    text::{AnnotatedString, PreparedTextLayout, TextLayoutOptions, TextStyle},
+    text_selection::LineAffinity,
+};
+
+pub(crate) struct FieldLines {
+    prepared: Rc<PreparedTextLayout>,
+    // The height of a line in the font of the field's style, and the part of
+    // it the font covers: its top from the baseline, and its height.
+    font_line: f32,
+    font_top: f32,
+    font_height: f32,
+}
+
+impl FieldLines {
+    // The lines of `text` in `style` wrapped to `wrap_width`, if any.
+    pub(crate) fn of(text: &AnnotatedString, style: &TextStyle, wrap_width: Option<f32>) -> Self {
+        let prepared =
+            crate::text::prepare_text_layout(text, style, TextLayoutOptions::default(), wrap_width);
+        let (font_line, baseline) = crate::text::text_line_box(style).map_or_else(
+            || (prepared.metrics().line_height, 0.0),
+            |line| (line.height, line.first_baseline()),
+        );
+        let (top, font_height) = crate::text::glyph_line_box(style, font_line);
+        Self {
+            prepared,
+            font_line,
+            font_top: top - baseline,
+            font_height,
+        }
+    }
+
+    pub(crate) fn line_count(&self) -> usize {
+        self.prepared.layout.line_count()
+    }
+
+    // The line the caret at `offset` sits on.
+    pub(crate) fn line_at(&self, offset: usize, affinity: LineAffinity) -> usize {
+        let layout = &self.prepared.layout;
+        let line = layout.line_for_offset(offset);
+        let wraps_here = line > 0
+            && layout.line_start(line) == offset
+            && self.line_range(line - 1).end == offset;
+        match affinity {
+            LineAffinity::Upstream if wraps_here => line - 1,
+            LineAffinity::Upstream | LineAffinity::Downstream => line,
+        }
+    }
+
+    // The text of `line`, without its line break.
+    pub(crate) fn line_range(&self, line: usize) -> Range<usize> {
+        self.prepared.line_range(line)
+    }
+
+    // The caret at `offset`, `affinity` choosing its line where one wraps: a
+    // rectangle of no width.
+    pub(crate) fn caret(&self, offset: usize, affinity: LineAffinity) -> Rect {
+        let line = self.line_at(offset, affinity);
+        let (y, height) = self.covered(line);
+        Rect {
+            x: self
+                .prepared
+                .layout
+                .horizontal_position_on_line(line, offset),
+            y,
+            width: 0.0,
+            height,
+        }
+    }
+
+    // The rectangles that highlight `range`, line by line.
+    pub(crate) fn range_rects(&self, range: Range<usize>) -> Vec<Rect> {
+        let layout = &self.prepared.layout;
+        let mut rects = Vec::new();
+        layout.selection_rects(range.start, range.end, &mut rects);
+        for rect in &mut rects {
+            let middle = rect.y + rect.height / 2.0;
+            (rect.y, rect.height) = self.covered(layout.line_for_vertical_position(middle));
+        }
+        rects
+    }
+
+    // The offset nearest to `x` on `line`.
+    pub(crate) fn offset_at(&self, line: usize, x: f32) -> usize {
+        let layout = &self.prepared.layout;
+        let middle = (layout.line_top(line) + layout.line_bottom(line)) / 2.0;
+        let range = self.line_range(line);
+        layout
+            .offset_for_position(x, middle)
+            .clamp(range.start, range.end)
+    }
+
+    // The part of `line` a caret and a highlight cover, as its top and its
+    // height: the font of the field's style on the line's baseline, or the
+    // whole line where a taller font of another script made it higher.
+    fn covered(&self, line: usize) -> (f32, f32) {
+        const ROUNDING: f32 = 0.01;
+        let layout = &self.prepared.layout;
+        let top = layout.line_top(line);
+        let height = layout.line_bottom(line) - top;
+        if height > self.font_line + ROUNDING {
+            return (top, height);
+        }
+        (layout.line_baseline(line) + self.font_top, self.font_height)
+    }
+}

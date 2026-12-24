@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_ui_graphics::{Rect, Size};
-use cranpose_ui_layout::{Constraints, ConstraintsHold, Placement};
+use cranpose_ui_layout::{AlignmentLines, Constraints, ConstraintsHold, Placement};
 
 use super::{LayoutCells, NodeCache};
 use crate::{
@@ -85,11 +85,10 @@ impl LayoutParts {
         parts: &Rc<Self>,
         policy: StoredMeasurePolicy,
     ) -> Result<(), StoredMeasurePolicy> {
-        let mut runtime_state = parts.runtime_state.borrow_mut();
-        if Rc::weak_count(parts) != runtime_state.own_parts_handles() {
+        if Rc::weak_count(parts) != 0 {
             return Err(policy);
         }
-        runtime_state.refill(policy)?;
+        parts.runtime_state.borrow_mut().refill(policy);
         parts.cache.start_over();
         parts.layout_state.start_over();
         Ok(())
@@ -114,6 +113,10 @@ impl LayoutParts {
         self.cache.held_measurement(self.layout_state.size())
     }
 
+    pub(crate) fn hold_all_lines(&self, lines: AlignmentLines) {
+        self.cache.hold_all_lines(lines, self.layout_state.size());
+    }
+
     #[inline]
     pub(crate) fn cached_measurement(&self, constraints: Constraints) -> Option<MeasuredNode> {
         self.cache
@@ -129,6 +132,10 @@ impl LayoutParts {
     #[inline]
     pub(crate) fn held_size_and_hold(&self) -> Option<(Size, ConstraintsHold)> {
         self.cache.held_size_and_hold(self.layout_state.size())
+    }
+
+    pub(crate) fn forget_held_constraints(&self) -> bool {
+        self.cache.forget_held_constraints(self.layout_state.size())
     }
 
     #[inline]
@@ -149,8 +156,8 @@ impl LayoutParts {
         self.layout_state.set_size(node_id, size, context);
     }
 
-    // Clears the placed flag of node `node_id`, whose parts these are, at the
-    // start of a layout pass.
+    // Clears the placed flag of node `node_id`, whose parts these are: it
+    // leaves the scene unless this pass places it again.
     #[cfg_attr(not(target_os = "espidf"), inline)]
     pub(crate) fn clear_placed(&self, node_id: Option<NodeId>, context: &AppContext) {
         self.layout_state.clear_placed(node_id, context);
@@ -171,11 +178,9 @@ impl LayoutParts {
     // `node_size`, as `CoordinatorRect` names it; `None` before layout placed
     // it.
     pub(crate) fn placed_coordinator_rect(&self, ordinal: usize, node_size: Size) -> Option<Rect> {
-        self.runtime_state.borrow().placed_coordinator_rect(
-            ordinal,
-            node_size,
-            self.layout_state.content_offset(),
-        )
+        self.runtime_state
+            .borrow()
+            .placed_coordinator_rect(ordinal, node_size, || self.layout_state.content_offset())
     }
 }
 

@@ -92,9 +92,15 @@ pub struct TextFieldStateInner {
     undo_stack: VecDeque<TextFieldValue>,
     redo_stack: VecDeque<TextFieldValue>,
     desired_x: Cell<Option<f32>>,
-    text_revision: Cell<u64>,
     last_edit_time: Cell<Option<web_time::Instant>>,
     pending_undo_snapshot: RefCell<Option<TextFieldValue>>,
+}
+
+// Which way the edit history can go now.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct HistorySteps {
+    undo: bool,
+    redo: bool,
 }
 
 struct EditGuard<'a> {
@@ -152,6 +158,8 @@ pub struct TextFieldState {
     pub inner: RuntimeCell<RefCell<TextFieldStateInner>>,
 
     value: MutableState<TextFieldValue>,
+    text_revision: MutableState<u64>,
+    history: MutableState<HistorySteps>,
 }
 
 impl std::fmt::Debug for TextFieldState {
@@ -168,32 +176,17 @@ impl std::fmt::Debug for TextFieldState {
 impl TextFieldState {
     /// Creates a new text field state with the given initial text.
     pub fn new(initial_text: impl Into<String>) -> Self {
-        let initial_value = TextFieldValue::new(initial_text);
-        let runtime = cranpose_core::current_runtime_handle()
-            .expect("TextFieldState::new requires an active runtime");
-        Self {
-            inner: RuntimeCell::with_runtime(
-                RefCell::new(TextFieldStateInner {
-                    is_editing: false,
-                    listeners: Vec::new(),
-                    undo_stack: VecDeque::new(),
-                    redo_stack: VecDeque::new(),
-                    desired_x: Cell::new(None),
-                    text_revision: Cell::new(0),
-                    last_edit_time: Cell::new(None),
-                    pending_undo_snapshot: RefCell::new(None),
-                }),
-                runtime.clone(),
-            ),
-            value: MutableState::with_runtime(initial_value, runtime),
-        }
+        Self::holding(TextFieldValue::new(initial_text))
     }
 
     /// Creates a state with initial text and selection.
     pub fn with_selection(initial_text: impl Into<String>, selection: TextRange) -> Self {
-        let initial_value = TextFieldValue::with_selection(initial_text, selection);
+        Self::holding(TextFieldValue::with_selection(initial_text, selection))
+    }
+
+    fn holding(value: TextFieldValue) -> Self {
         let runtime = cranpose_core::current_runtime_handle()
-            .expect("TextFieldState::with_selection requires an active runtime");
+            .expect("a TextFieldState requires an active runtime");
         Self {
             inner: RuntimeCell::with_runtime(
                 RefCell::new(TextFieldStateInner {
@@ -202,13 +195,14 @@ impl TextFieldState {
                     undo_stack: VecDeque::new(),
                     redo_stack: VecDeque::new(),
                     desired_x: Cell::new(None),
-                    text_revision: Cell::new(0),
                     last_edit_time: Cell::new(None),
                     pending_undo_snapshot: RefCell::new(None),
                 }),
                 runtime.clone(),
             ),
-            value: MutableState::with_runtime(initial_value, runtime),
+            value: MutableState::with_runtime(value, runtime.clone()),
+            text_revision: MutableState::with_runtime(0, runtime.clone()),
+            history: MutableState::with_runtime(HistorySteps::default(), runtime),
         }
     }
 
@@ -224,7 +218,8 @@ impl TextFieldState {
     }
 
     /// Where up and down arrows keep the caret: its x within its line, in
-    /// layout pixels, from before the first of a run of vertical moves.
+    /// layout pixels, from before the first of a run of vertical moves. It
+    /// serves the keyboard, and no change of it reaches a reader.
     pub fn desired_x(&self) -> Option<f32> {
         self.inner().borrow().desired_x.get()
     }
@@ -237,17 +232,28 @@ impl TextFieldState {
 
     /// Counts the changes to the text: it differs after each one, so a
     /// reader that keeps something built from the text knows when to build
-    /// it again without comparing the text.
+    /// it again without comparing the text. A composable, a measure or a draw
+    /// that reads it runs again after a change to the text.
     pub fn text_revision(&self) -> u64 {
-        self.inner().borrow().text_revision.get()
+        self.text_revision.get()
     }
 
+    // Runs once `value` holds the new text and the history its new steps.
     fn note_text_change(&self) {
+        self.text_revision
+            .set(self.text_revision.get_non_reactive().wrapping_add(1));
         let inner = self.inner();
-        let inner = inner.borrow();
-        inner
-            .text_revision
-            .set(inner.text_revision.get().wrapping_add(1));
+        let steps = {
+            let inner = inner.borrow();
+            HistorySteps {
+                undo: !inner.undo_stack.is_empty()
+                    || inner.pending_undo_snapshot.borrow().is_some(),
+                redo: !inner.redo_stack.is_empty(),
+            }
+        };
+        if self.history.get_non_reactive() != steps {
+            self.history.set(steps);
+        }
     }
 
     /// Reads the text in place through `f`, which must not edit this state.
@@ -317,14 +323,15 @@ impl TextFieldState {
         self.value.set(new_value);
     }
 
-    /// Returns true if undo is available.
+    /// Returns true if undo is available. A composable or a draw that reads it runs again
+    /// when that changes.
     pub fn can_undo(&self) -> bool {
-        !self.inner().borrow().undo_stack.is_empty()
+        self.history.get().undo
     }
 
-    /// Returns true if redo is available.
+    /// Returns true if redo is available. Observed as [`Self::can_undo`].
     pub fn can_redo(&self) -> bool {
-        !self.inner().borrow().redo_stack.is_empty()
+        self.history.get().redo
     }
 
     /// Undoes the last edit.

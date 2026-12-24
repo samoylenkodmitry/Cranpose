@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use crate::{
+    advance_scale::{AdvanceScale, round_advances},
     bidi_level::BidiLevel,
     itemizer::TextItem,
     layout_input::LayoutInput,
@@ -8,7 +9,6 @@ use crate::{
     shaped_glyphs::{ShapedGlyph, ShapedGlyphs},
     shaper::Shaper,
     shaping_span::ShapingSpan,
-    text_layout::font_units,
     typeface::Typeface,
 };
 
@@ -48,12 +48,33 @@ pub(crate) struct Piece {
     pub(crate) text: Range<usize>,
     pub(crate) glyphs: Range<usize>,
     pub(crate) face: usize,
-    pub(crate) size: f32,
-    pub(crate) scale: f32,
+    pub(crate) advances: AdvanceScale,
     pub(crate) spacing: f32,
     pub(crate) baseline_shift: f32,
     pub(crate) level: BidiLevel,
     pub(crate) width: f32,
+}
+
+// Shapes `item` of `text` in its span of `input` with `context` around it,
+// adding its glyphs to `glyphs`, their advances rounded as `input` asks.
+pub(crate) fn shape_item(
+    shaper: &mut Shaper,
+    input: &LayoutInput<'_>,
+    item: &TextItem<'_>,
+    (text, context): (&str, Range<usize>),
+    glyphs: &mut ShapedGlyphs,
+) {
+    let start = glyphs.len();
+    let span = &input.spans[item.span];
+    let moved = shaper.shape_run(text, item, span, context, glyphs);
+    if input.lengths.advances.rounds_glyphs() {
+        let font = shaper.font(item.typeface, span);
+        // A feature the text asks for can move the glyphs by a space too.
+        let space = item.typeface.space().filter(|_| span.features.is_empty());
+        let scale = AdvanceScale::of(input, item.span, item.typeface);
+        let glyphs = &mut glyphs.glyphs_mut()[start..];
+        round_advances((input, span.size), (font, moved), scale, space, glyphs);
+    }
 }
 
 // The index of the item that holds `offset`.
@@ -61,9 +82,14 @@ pub(crate) fn item_at(items: &[ShapedItem], offset: usize) -> usize {
     items.partition_point(|item| item.text.end <= offset)
 }
 
-// The hyphen Android draws after a hyphenated line in `face`: U+2010, or
-// the hyphen-minus in a face without it.
-pub(crate) fn hyphen(face: &Typeface) -> &'static str {
+// The hyphen Android draws after a hyphenated line of `script` in `face`: the
+// script's own or U+2010, or the hyphen-minus in a face without them.
+pub(crate) fn hyphen(face: &Typeface, script: Script) -> &'static str {
+    if let Some(own) = script.own_hyphen()
+        && own.chars().all(|ch| face.covers(ch))
+    {
+        return own;
+    }
     if face.covers('\u{2010}') {
         "\u{2010}"
     } else {
@@ -82,9 +108,9 @@ pub(crate) fn shape_inserted(
     glyphs: &mut ShapedGlyphs,
 ) -> f32 {
     let start = glyphs.len();
-    let span = &input.spans[item.span];
-    shaper.shape(inserted, item, span, 0..inserted.len(), glyphs);
-    spaced_width(&glyphs[start..], scale(span, item.typeface), 0.0)
+    shape_item(shaper, input, item, (inserted, 0..inserted.len()), glyphs);
+    let scale = AdvanceScale::of(input, item.span, item.typeface);
+    spaced_width(&glyphs[start..], scale, 0.0)
 }
 
 // Gives the glyphs of an ellipsis or a hyphen the text offset it stands at.
@@ -96,15 +122,15 @@ pub(crate) fn set_cluster(glyphs: &mut [ShapedGlyph], offset: usize) {
 }
 
 // The glyphs of `sub` of `item` inside `part` of a line, among `glyphs` in
-// `faces`: a slice of the item's glyphs, or `sub` shaped again without the
-// text outside `part`, added to `glyphs`, when the item's shapes change
-// across an edge of `part` inside it.
+// `faces`: a slice of the item's glyphs, or `sub` shaped again with the text
+// of `context` alone around it, added to `glyphs`, when the item's shapes
+// change across an edge of `part` inside it.
 pub(crate) fn part_glyphs(
     shaper: &mut Shaper,
     input: &LayoutInput<'_>,
     item: &ShapedItem,
     sub: Range<usize>,
-    part: Range<usize>,
+    (part, context): (Range<usize>, &Range<usize>),
     faces: &[Typeface],
     glyphs: &mut ShapedGlyphs,
 ) -> Range<usize> {
@@ -118,18 +144,27 @@ pub(crate) fn part_glyphs(
         (sub.start == part.start && part.start > item.text.start && cut_unsafe(part.start))
             || (sub.end == part.end && part.end < item.text.end && cut_unsafe(part.end));
     if !cut_inside {
-        let (low, high) = if item.level.is_rtl() {
-            (
-                own.partition_point(|glyph| glyph.text_offset() >= sub.end),
-                own.partition_point(|glyph| glyph.text_offset() >= sub.start),
-            )
-        } else {
-            (
-                own.partition_point(|glyph| glyph.text_offset() < sub.start),
-                own.partition_point(|glyph| glyph.text_offset() < sub.end),
-            )
+        let rtl = item.level.is_rtl();
+        // How many of the item's glyphs are of the text before `offset`: most
+        // lines start or end where an item does, which needs no search.
+        let before = |offset: usize| {
+            if offset <= item.text.start {
+                0
+            } else if offset >= item.text.end {
+                own.len()
+            } else if rtl {
+                own.len() - own.partition_point(|glyph| glyph.text_offset() >= offset)
+            } else {
+                own.partition_point(|glyph| glyph.text_offset() < offset)
+            }
         };
-        return item.glyphs.start + low..item.glyphs.start + high;
+        let (first, last) = (before(sub.start), before(sub.end));
+        let Range { start, end } = item.glyphs;
+        return if rtl {
+            end - last..end - first
+        } else {
+            start + first..start + last
+        };
     }
     let start = glyphs.len();
     let reshaped = TextItem {
@@ -140,11 +175,18 @@ pub(crate) fn part_glyphs(
         typeface: &faces[item.face],
         span: item.span,
     };
-    shaper.shape(input.text, &reshaped, &input.spans[item.span], part, glyphs);
+    shape_item(
+        shaper,
+        input,
+        &reshaped,
+        (input.text, context.clone()),
+        glyphs,
+    );
     start..glyphs.len()
 }
 
 // The index of `face` in `faces`, added when missing.
+#[inline]
 pub(crate) fn face_index(
     faces: &mut crate::small_one::SmallOneWord<Typeface>,
     face: &Typeface,
@@ -159,10 +201,10 @@ pub(crate) fn face_index(
 }
 
 // The width of `glyphs` at `scale`, each of their clusters `spacing` wider.
-pub(crate) fn spaced_width(glyphs: &[ShapedGlyph], scale: f32, spacing: f32) -> f32 {
-    let width = glyphs.iter().fold(0.0, |width, glyph| {
-        width + font_units(glyph.advance) * scale
-    });
+pub(crate) fn spaced_width(glyphs: &[ShapedGlyph], scale: AdvanceScale, spacing: f32) -> f32 {
+    let width = glyphs
+        .iter()
+        .fold(0.0, |width, glyph| width + scale.pixels(glyph.advance));
     // Most text has no spacing, which adds nothing whatever the clusters.
     if spacing == 0.0 {
         return width;

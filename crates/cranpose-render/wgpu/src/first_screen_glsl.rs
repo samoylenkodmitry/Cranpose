@@ -33,7 +33,7 @@ pub enum FirstScreenGlslError {
     InUse,
 }
 
-const HEADER: &str = "cranpose-first-screen-glsl/2/";
+const HEADER: &str = "cranpose-first-screen-glsl/3/";
 
 static PROGRAMS: OnceLock<Vec<Program>> = OnceLock::new();
 

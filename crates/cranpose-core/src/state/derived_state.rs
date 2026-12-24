@@ -1,5 +1,5 @@
-//! The state `derivedStateOf` keeps: the value it derives and how it derives
-//! it again.
+//! The state a `derivedStateOf` in a composition's body keeps: the value it
+//! derives and how it derives it again.
 
 use std::{
     cell::{Cell, RefCell},
@@ -9,8 +9,6 @@ use std::{
 use super::{OwnedMutableState, State};
 use crate::{RecomposeScope, RecomposeScopeInner, RuntimeHandle, StateId, runtime};
 
-/// The value `derivedStateOf` derives, kept in a state cell its readers
-/// subscribe to.
 pub(crate) struct DerivedState<T: Clone + PartialEq + 'static> {
     core: Rc<DerivedCore<T>>,
 }
@@ -18,18 +16,12 @@ pub(crate) struct DerivedState<T: Clone + PartialEq + 'static> {
 struct DerivedCore<T: Clone + PartialEq + 'static> {
     compute: RefCell<Rc<dyn Fn() -> T>>,
     state: OwnedMutableState<T>,
-    /// The scope whose recomposition derives the value: the states the
-    /// derivation reads invalidate it.
     derivation: Weak<RecomposeScopeInner>,
-    /// A read derives the value right now, so a read inside the derivation
-    /// takes the last value.
+    // A read inside the derivation takes the last value.
     refreshing: Cell<bool>,
 }
 
 impl<T: Clone + PartialEq + 'static> DerivedState<T> {
-    /// A derived state whose value `compute` derives, again whenever
-    /// `derivation` recomposes and before a read once a state it read
-    /// changed.
     pub(crate) fn new(
         runtime: RuntimeHandle,
         compute: Rc<dyn Fn() -> T>,
@@ -45,7 +37,7 @@ impl<T: Clone + PartialEq + 'static> DerivedState<T> {
         let cell = core.state.handle();
         let refresh: Weak<dyn runtime::DerivedRefresh> = Rc::downgrade(&core) as Weak<_>;
         runtime::with_state_arena_by_id(cell.runtime_id, |arena| {
-            arena.register_derived(cell.id, refresh);
+            arena.register_derived(cell.id, runtime::DerivedOwner::Slot(refresh));
         });
         Self { core }
     }
@@ -58,8 +50,6 @@ impl<T: Clone + PartialEq + 'static> DerivedState<T> {
         self.core.derive();
     }
 
-    /// The recompose callback of the derivation's scope, which derives the
-    /// value again from this state without reading a slot.
     pub(crate) fn rerun(&self) -> impl FnMut(&crate::Composer) + use<T> {
         let core = Rc::downgrade(&self.core);
         move |_| {
@@ -69,7 +59,6 @@ impl<T: Clone + PartialEq + 'static> DerivedState<T> {
         }
     }
 
-    /// The view readers read the value through.
     pub(crate) fn state(&self) -> State<T> {
         self.core.state.as_state().of_derived()
     }

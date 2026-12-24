@@ -51,6 +51,7 @@ fn a_content_unavailable_view_reads_its_message_and_composes_its_actions() {
             let counter = Rc::clone(&counter);
             LiquidContentUnavailableView(
                 Modifier::empty().width(320.0),
+                None,
                 "No Photos",
                 "Photos you take appear here.",
                 move || {
@@ -83,4 +84,28 @@ fn a_content_unavailable_view_reads_its_message_and_composes_its_actions() {
     );
     robot.wait_for_idle();
     assert_eq!(taps.get(), 1);
+}
+
+// The place of the title under a view that starts at the top of the window.
+fn title_top(symbol: Option<&'static str>) -> f32 {
+    let mut robot = create_headless_robot_test(400, 400, move || {
+        LiquidTheme(LiquidThemeSpec::default(), move || {
+            LiquidContentUnavailableView(
+                Modifier::empty().width(320.0),
+                symbol,
+                "No Photos",
+                "Photos you take appear here.",
+                || {},
+            );
+        });
+    });
+    robot.shell_mut().set_semantics_enabled(true);
+    robot.wait_for_idle();
+    node(&mut robot, "No Photos").layout_bounds.y
+}
+
+#[test]
+fn a_symbol_stands_above_the_title() {
+    let lower = title_top(Some(icons::PHOTO)) - title_top(None);
+    assert!((lower - 59.0).abs() < 0.1, "the title moved by {lower}");
 }

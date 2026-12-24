@@ -1,25 +1,21 @@
-use std::{any::Any, rc::Rc};
+use std::rc::Rc;
 
-use cranpose_core::{
-    MemoryApplier, NodeId, RecordId,
-    collections::{growth_slack::GrowthSlack, map::HashMap},
-};
-use cranpose_ui::{ModifierNodeSlices, ModifierSlicesRef, Point, Rect, SubcomposeLayoutNode};
+use cranpose_core::{MemoryApplier, NodeId, RecordId};
+use cranpose_ui::{ModifierNodeSlices, ModifierSlicesRef, Point, Rect};
 
 use crate::{
     NodeUpdate, SceneUpdates,
     graph::ProjectiveTransform,
     layer_transform::layer_transform_to_parent,
     scene_store::{
-        HeadKind, Item, LayerHead, LayerRef, MotionState, OwnDrawsStamp, RecordFlags, RecordKind,
-        SceneStore,
+        HeadKind, Item, LayerHead, LayerRef, MotionState, RecordFlags, RecordKind, SceneStore,
     },
 };
 
+mod dirty_nodes;
+pub(crate) use dirty_nodes::DirtyNodes;
 mod dirty_records;
-use dirty_records::{
-    DirtyPlace, forget_dirty_node, remove_dirty_descendants, update_dirty_records,
-};
+use dirty_records::{forget_dirty_node, remove_dirty_descendants, update_dirty_records};
 mod draw_recording;
 #[cfg(feature = "layer-tree")]
 pub(crate) use draw_recording::draw_command_items;
@@ -34,6 +30,7 @@ pub(crate) use hit_graph::HitGraphState;
 use hit_graph::rebuild_tracking_hits;
 mod inline_leaf;
 use inline_leaf::update_dirty_inline;
+mod kept_children;
 mod layer_shape;
 use layer_shape::{shaped_graphics_layer, shaped_outer_graphics_layer};
 mod node_data;
@@ -56,15 +53,16 @@ use parent_origin::ParentOrigin;
 mod text_node;
 mod translate_geometry;
 use translate_geometry::{
-    KeptChild, TranslateGeometry, move_kept_child, publish_node_geometry, translate_retained_child,
+    TranslateGeometry, move_kept_child, publish_node_geometry, translate_retained_child,
 };
 mod translate_layer;
 mod translate_owned;
+mod undrawn_nodes;
 pub(crate) use translate_layer::TranslateScratch;
 use translate_layer::{
-    ItemParts, TranslatedContainer, translate_tracking_hits, translated_container,
-    write_own_content_around_children,
+    ItemParts, translate_tracking_hits, translated_container, write_own_content_around_children,
 };
+use undrawn_nodes::update_nodes_without_record;
 
 #[derive(Clone, Copy)]
 struct SlicesView<'a> {
@@ -176,30 +174,12 @@ impl GraphUpdateReport {
     }
 }
 
-// The room an update keeps its dirty nodes in, which the next update on the
-// thread takes again.
-#[derive(Default)]
-pub(crate) struct DirtyRoom {
-    nodes: HashMap<NodeId, NodeUpdate>,
-    order: Vec<DirtyPlace>,
-    ancestors: Vec<NodeId>,
-}
-
-impl DirtyRoom {
-    // Gives back the room a burst of dirty nodes took.
-    fn trim(&mut self) {
-        self.nodes.trim_growth_slack();
-        self.order.trim_growth_slack();
-        self.ancestors.trim_growth_slack();
-    }
-}
-
 // Gives back the room the updates of the thread took for their dirty nodes.
-pub(crate) fn trim_dirty_room() {
+pub(crate) fn trim_dirty_nodes() {
     crate::thread_state::with(|state| {
-        if let Some(mut room) = state.dirty_node_scratch.take() {
-            room.trim();
-            state.dirty_node_scratch.set(Some(room));
+        if let Some(mut dirty) = state.dirty_nodes.take() {
+            dirty.trim();
+            state.dirty_nodes.set(Some(dirty));
         }
     });
 }
@@ -235,14 +215,16 @@ pub(crate) fn rebuild_from_applier(
     true
 }
 
-// Applies `updates` to `store` in place, and reports whether the hit targets
-// must be collected again or why the store must be built again.
+// Applies `updates` of the tree of `root` to `store` in place, and reports
+// whether the hit targets must be collected again or why the store must be
+// built again.
 pub(crate) fn update_from_applier(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
+    root: NodeId,
     updates: SceneUpdates<'_>,
 ) -> GraphUpdateReport {
-    let report = update_from_applier_inner(applier, store, updates);
+    let report = update_from_applier_inner(applier, store, root, updates);
     if !updates.is_empty() && report.applied() {
         store.finish_update();
     }
@@ -251,25 +233,17 @@ pub(crate) fn update_from_applier(
 
 // Returns a move when a node's layer change merged into new content: its
 // layer is lowered again, which keeps no record of where it lay.
-fn dirty_node_updates(
-    updates: SceneUpdates<'_>,
-    dirty: &mut HashMap<NodeId, NodeUpdate>,
-) -> GraphChanges {
-    dirty.clear();
-    dirty.reserve(updates.len());
+fn name_dirty_nodes(updates: SceneUpdates<'_>, dirty: &mut DirtyNodes) -> GraphChanges {
+    dirty.clear(updates.len());
     let mut changes = GraphChanges::default();
     for &(id, update) in updates {
-        dirty
-            .entry(id)
-            .and_modify(|kind| {
-                let merged = kind.merge(update);
-                if merged == NodeUpdate::Content && (changes_layer(*kind) || changes_layer(update))
-                {
-                    changes = GraphChanges::Moves;
-                }
-                *kind = merged;
-            })
-            .or_insert(update);
+        if let Some(Some(held)) = dirty.name(id, update).map(Option::as_mut) {
+            let merged = held.merge(update);
+            if merged == NodeUpdate::Content && (changes_layer(*held) || changes_layer(update)) {
+                changes = GraphChanges::Moves;
+            }
+            *held = merged;
+        }
     }
     changes
 }
@@ -281,6 +255,7 @@ fn changes_layer(update: NodeUpdate) -> bool {
 fn update_from_applier_inner(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
+    root: NodeId,
     updates: SceneUpdates<'_>,
 ) -> GraphUpdateReport {
     if updates.is_empty() {
@@ -288,68 +263,38 @@ fn update_from_applier_inner(
     }
     store.begin_update();
 
-    // The room of the frame before keeps its storage for this one.
-    let mut room =
-        crate::thread_state::with(|state| state.dirty_node_scratch.take()).unwrap_or_default();
-    let merged = dirty_node_updates(updates, &mut room.nodes);
-    let mut report = update_dirty_nodes(applier, store, &mut room);
+    // The nodes of the frame before leave their storage to this one.
+    let mut dirty = crate::thread_state::with(|state| state.dirty_nodes.take()).unwrap_or_default();
+    let merged = name_dirty_nodes(updates, &mut dirty);
+    let mut report = update_dirty_nodes(applier, store, root, &mut dirty);
     report.layers_moved |= merged.contains(GraphChanges::Moves);
-    room.nodes.clear();
-    crate::thread_state::with(|state| state.dirty_node_scratch.set(Some(room)));
+    crate::thread_state::with(|state| state.dirty_nodes.set(Some(dirty)));
     report
 }
 
 fn update_dirty_nodes(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    room: &mut DirtyRoom,
+    root: NodeId,
+    dirty: &mut DirtyNodes,
 ) -> GraphUpdateReport {
-    let DirtyRoom {
-        nodes,
-        order,
-        ancestors,
-        ..
-    } = room;
-    let mut changes = match update_named_nodes(applier, store, nodes, order) {
+    let mut changes = match update_named_nodes(applier, store, dirty) {
         Ok(changes) => changes,
         Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
     };
-    if !nodes.is_empty() {
-        changes |= match update_nodes_without_record(applier, store, nodes, (order, ancestors)) {
+    if !dirty.all_taken() {
+        changes |= match update_nodes_without_record(applier, store, root, dirty) {
             Ok(changes) => changes,
             Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
         };
     }
     if !store.window_followers.is_empty() {
-        changes |= match update_window_followers(applier, store, nodes, order) {
+        changes |= match update_window_followers(applier, store, dirty) {
             Ok(changes) => changes,
             Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
         };
     }
     GraphUpdateReport::patched(changes)
-}
-
-// Lowers each of `nodes`, which the store holds no record of, as of a node
-// placed again, with the nearest node above it that the store draws. Out of
-// line in a page: few updates name such a node.
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn update_nodes_without_record(
-    applier: &mut MemoryApplier,
-    store: &mut SceneStore,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
-    (order, ancestors): (&mut Vec<DirtyPlace>, &mut Vec<NodeId>),
-) -> Result<GraphChanges, GraphRebuildReason> {
-    name_drawn_ancestors(applier, store, nodes, ancestors);
-    if nodes.is_empty() {
-        return Ok(GraphChanges::default());
-    }
-    let changes = update_named_nodes(applier, store, nodes, order)?;
-    nodes.retain(|&node, _| is_drawn(applier, node));
-    if nodes.is_empty() {
-        Ok(changes)
-    } else {
-        Err(GraphRebuildReason::UnmatchedDirtyNodes(nodes.len()))
-    }
 }
 
 // Reads again the layers of the nodes that follow where other nodes are in
@@ -360,8 +305,7 @@ fn update_nodes_without_record(
 fn update_window_followers(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut Vec<DirtyPlace>,
+    dirty: &mut DirtyNodes,
 ) -> Result<GraphChanges, GraphRebuildReason> {
     let mut followers = std::mem::take(&mut store.window_followers);
     followers.each_kept(
@@ -370,47 +314,44 @@ fn update_window_followers(
                 && read_node_data(applier, node, |data| data.modifier_slices.follows_window())
                     .unwrap_or(false)
         },
-        |node| {
-            nodes.insert(node, NodeUpdate::Layer);
-        },
+        |node| dirty.insert(node, NodeUpdate::Layer),
     );
     store.window_followers = followers;
-    update_named_nodes(applier, store, nodes, order)
+    update_named_nodes(applier, store, dirty)
 }
 
-// Updates the root and the records of the nodes in `nodes`, taking each node
-// it updates out of `nodes`.
+// Updates the root and the records of the nodes in `dirty`, taking the update
+// of each.
 fn update_named_nodes(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut Vec<DirtyPlace>,
+    dirty: &mut DirtyNodes,
 ) -> Result<GraphChanges, GraphRebuildReason> {
     let root = store
         .root()
         .ok_or(GraphRebuildReason::RootLayerUnavailable)?;
     let mut changes = GraphChanges::default();
     if let Some(root_id) = layer_identity(store.layer(root))
-        && let Some(kind) = nodes.remove(&root_id)
+        && let Some(kind) = dirty.take(root_id)
     {
-        changes = update_dirty_root(applier, store, nodes, (root, root_id, kind))?;
-        if nodes.is_empty() {
+        changes = update_dirty_root(applier, store, dirty, (root, root_id, kind))?;
+        if dirty.all_taken() {
             return Ok(changes);
         }
     }
-    let records = update_dirty_records(applier, store, nodes, order)
+    let records = update_dirty_records(applier, store, dirty)
         .ok_or(GraphRebuildReason::DirtyLayerUnavailable)?;
     Ok(changes | records)
 }
 
 // Updates the root, `kind` its update: a retained root layer takes it in
 // place, any other root is lowered again with every node beneath it, which
-// leaves no node in `nodes`. Out of line: most frames leave the root alone.
+// leaves no node in `dirty`. Out of line: most frames leave the root alone.
 #[inline(never)]
 fn update_dirty_root(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty: &mut DirtyNodes,
     (root, root_id, kind): (RecordId, NodeId, NodeUpdate),
 ) -> Result<GraphChanges, GraphRebuildReason> {
     let ancestors = TranslateAncestorContext {
@@ -423,7 +364,7 @@ fn update_dirty_root(
         return Ok(GraphChanges::default());
     }
     if let Some(changes) =
-        try_update_retained_layer(applier, store, root, nodes, kind, Level::Root, ancestors)
+        try_update_retained_layer(applier, store, root, dirty, kind, Level::Root, ancestors)
     {
         return Ok(changes);
     }
@@ -433,83 +374,8 @@ fn update_dirty_root(
     })
     .ok_or(GraphRebuildReason::RootLayerUnavailable)?;
     store.note_content_change(root);
-    nodes.clear();
+    dirty.clear(0);
     Ok(GraphChanges::hits(hit_graph_dirty))
-}
-
-// Names in place of each node in `nodes` that the store holds no record of
-// the nearest node above it that the store draws, with new content, and
-// drops those a subcompose node above keeps inactive, which draw nothing.
-// `ancestors` is room for the nodes named.
-fn name_drawn_ancestors(
-    applier: &mut MemoryApplier,
-    store: &SceneStore,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
-    ancestors: &mut Vec<NodeId>,
-) {
-    ancestors.clear();
-    nodes.retain(|&node, _| {
-        if store.has_node(node) {
-            return true;
-        }
-        match climb(applier, node, |above| store.has_node(above)) {
-            ClimbEnd::Stop(ancestor) => {
-                ancestors.push(ancestor);
-                false
-            }
-            ClimbEnd::Inactive => false,
-            ClimbEnd::Top => true,
-        }
-    });
-    for &ancestor in ancestors.iter() {
-        nodes.insert(ancestor, NodeUpdate::Content);
-    }
-}
-
-fn is_drawn(applier: &MemoryApplier, node: NodeId) -> bool {
-    !matches!(climb(applier, node, |_| false), ClimbEnd::Inactive)
-}
-
-// Where a climb from a node through the nodes above it ended.
-enum ClimbEnd {
-    // At the node the climb's `stop` picked.
-    Stop(NodeId),
-    // Under a subcompose node that keeps the node the climb came from among
-    // its inactive children.
-    Inactive,
-    // Past the top.
-    Top,
-}
-
-// Climbs from `node` through the nodes above it that are not virtual, up to
-// the first that `stop` picks.
-fn climb(applier: &MemoryApplier, node: NodeId, stop: impl Fn(NodeId) -> bool) -> ClimbEnd {
-    let mut child = node;
-    let mut current = node;
-    while let Some(parent) = applier
-        .get_ref(current)
-        .ok()
-        .and_then(cranpose_core::Node::parent)
-    {
-        let Ok(parent_node) = applier.get_ref(parent) else {
-            return ClimbEnd::Top;
-        };
-        current = parent;
-        if parent_node.is_virtual() {
-            continue;
-        }
-        let parent_node: &dyn Any = parent_node;
-        if let Some(subcompose) = parent_node.downcast_ref::<SubcomposeLayoutNode>()
-            && !subcompose.with_active_children(|children| children.contains(&child))
-        {
-            return ClimbEnd::Inactive;
-        }
-        if stop(parent) {
-            return ClimbEnd::Stop(parent);
-        }
-        child = parent;
-    }
-    ClimbEnd::Top
 }
 
 // What the records above a layer pass to it, besides where they lie.
@@ -552,7 +418,7 @@ fn try_update_retained_layer(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     layer: RecordId,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     kind: NodeUpdate,
     level: Level,
     ancestors: TranslateAncestorContext<'_>,
@@ -602,19 +468,17 @@ fn redraw_retained_layer(
         if !retained_layer_matches_layout(layer, &data, placement, Wrapping::Bare, kept) {
             return false;
         }
-        if translated_container(
+        let Some(translated) = translated_container(
             store,
             container,
             &data.layout_state,
             &data.modifier_slices,
             inherited,
             Wrapping::Bare,
-        )
-        .is_none()
-        {
+        ) else {
             return false;
-        }
-        let before_own = OwnDrawsStamp::of(store.layer(container));
+        };
+        let before_own = translated.own_draws(store.layer(container), || true);
         let mut parts = ItemParts::of(store, container);
         let old_before_len = parts.children_start();
         let mut list = store.lists.take();
@@ -637,9 +501,7 @@ fn redraw_retained_layer(
         own.finish(store);
         store.lists.give(list);
         parts.give_back(store);
-        if before_own.changed(store.layer(container)) {
-            store.note_content_change(container);
-        }
+        store.note_redraw(container, before_own);
         true
     })
     .unwrap_or(false)
@@ -925,7 +787,7 @@ fn publish_content_geometry(
         });
     }
     for child in layer.children() {
-        if child.has_origin_sinks() && child.graphics_layer().space.is_none() {
+        if child.has_origin_sinks() && !child.in_space() {
             publish_content_geometry(applier, child, child.transform_to_parent().then(to_window));
         }
     }

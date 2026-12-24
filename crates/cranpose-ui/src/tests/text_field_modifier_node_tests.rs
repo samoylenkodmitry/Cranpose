@@ -24,11 +24,12 @@ fn text_field_node_creation() {
 #[test]
 fn selection_rects_follow_wrapped_visual_lines() {
     let _app_context = crate::render_state::app_context_test_scope();
-    let text = "aaaaa\nbb";
+    let text = crate::text::AnnotatedString::from("aaaaa\nbb");
     let style = TextStyle::default();
-    let line_height = 10.0_f32;
+    let line_height = crate::text::measure_text(&text, &style).line_height;
+    let lines = FieldLines::of(&text, &style, Some(30.0));
 
-    let rects = range_visual_line_rects(text, &style, Some(30.0), 0.0, line_height, 6..8);
+    let rects = lines.range_rects(6..8);
     assert_eq!(rects.len(), 1, "one visual line touched, got {rects:?}");
     assert_eq!(
         rects[0].y,
@@ -37,7 +38,7 @@ fn selection_rects_follow_wrapped_visual_lines() {
     );
     assert!(rects[0].width > 0.0);
 
-    let spanning = range_visual_line_rects(text, &style, Some(30.0), 0.0, line_height, 0..5);
+    let spanning = lines.range_rects(0..5);
     assert_eq!(spanning.len(), 2, "wrapped line spans two visual rows");
     assert_eq!(spanning[0].y, 0.0);
     assert_eq!(spanning[1].y, line_height);
@@ -455,14 +456,12 @@ fn multiline_field_measures_wrapped_height() {
             "default fields are multi-line"
         );
 
-        let natural = node.measure_text_content(None);
-        let wrapped = node.measure_text_content(node.wrap_width(20.0));
+        let natural = node.intrinsic_height(f32::INFINITY, 1.0);
+        let wrapped = node.intrinsic_height(20.0, 1.0);
 
         assert!(
-            wrapped.height > natural.height,
-            "wrapped multi-line height {} must exceed the single-line height {}",
-            wrapped.height,
-            natural.height
+            wrapped > natural,
+            "wrapped multi-line height {wrapped} must exceed the single-line height {natural}"
         );
     });
 }

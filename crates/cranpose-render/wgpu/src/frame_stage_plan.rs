@@ -16,11 +16,12 @@ use super::{
     capture::CaptureScratch,
     capture_hasher,
     direct_page::{self, DirectPageSource},
-    mean_capture_rect, substrate_size,
+    mean_capture_rect,
 };
 use crate::{
     capture_hash::{hash_capture_composites, hash_capture_ops},
     draw_pass::ResolvedComposite,
+    effect_renderer::CaptureSubstrates,
     offscreen::OffscreenTarget,
 };
 
@@ -193,6 +194,10 @@ impl StageLayout {
                     1u8.hash(&mut hasher);
                     radius_px.to_bits().hash(&mut hasher);
                 }
+                SubstrateSpec::WideBlur { radius_px } => {
+                    3u8.hash(&mut hasher);
+                    radius_px.to_bits().hash(&mut hasher);
+                }
             }
             planned.size.hash(&mut hasher);
             planned.atlas_slot.hash(&mut hasher);
@@ -329,9 +334,12 @@ pub(super) fn target_blended_gradient_blur_levels<'a>(
     let levels = shader.substrates();
     (cranpose_ui_graphics::is_gradient_blur_shader(shader)
         && !levels.is_empty()
-        && levels
-            .iter()
-            .all(|spec| matches!(spec, SubstrateSpec::Blur { .. })))
+        && levels.iter().all(|spec| {
+            matches!(
+                spec,
+                SubstrateSpec::Blur { .. } | SubstrateSpec::WideBlur { .. }
+            )
+        }))
     .then_some(levels)
 }
 
@@ -446,9 +454,13 @@ impl StagePlanScratch {
                 continue;
             }
             let batched = item.batched.expect("a placed item is batched");
-            let in_atlas = batched.blur().is_none();
-            for spec in batched.substrates() {
-                let size = substrate_size(*spec, item.capture_rect.pixel_size());
+            let before = batched.blur();
+            let in_atlas = before.is_none();
+            let capture = item.capture_rect.pixel_size();
+            for (spec, sizes) in
+                CaptureSubstrates::new(batched.substrates(), before, capture).iter()
+            {
+                let size = sizes.picture;
                 let atlas_slot = if in_atlas {
                     let Some(slot) = self
                         .packer
@@ -462,11 +474,11 @@ impl StagePlanScratch {
                     None
                 };
                 substrates[index].push(PlannedSubstrate {
-                    spec: *spec,
+                    spec,
                     size,
                     work_size: match spec {
                         SubstrateSpec::Mean => (1, mean_capture_rect(item).pixel_size().1),
-                        _ => size,
+                        _ => sizes.scratch,
                     },
                     atlas_slot,
                 });

@@ -296,17 +296,16 @@ fn first_job_queued_starts_first_worker_off_frame_and_builds_recorded_screen() {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-fn start_threaded_offscreen(
+fn start_threaded_beside_locked(
     width: u32,
     height: u32,
 ) -> Option<(
-    std::sync::MutexGuard<'static, ()>,
     cranpose_render_wgpu::WgpuRenderer,
     std::sync::mpsc::Receiver<()>,
 )> {
-    let Ok((lock, mut renderer, target)) =
-        crate::present_runtime_contract::threaded_parts(wgpu::TextureFormat::Bgra8UnormSrgb)
-    else {
+    let Ok((mut renderer, target)) = crate::present_runtime_contract::threaded_parts_beside_locked(
+        wgpu::TextureFormat::Bgra8UnormSrgb,
+    ) else {
         return None;
     };
     let (wake_tx, wake_rx) = std::sync::mpsc::channel();
@@ -342,7 +341,7 @@ fn start_threaded_offscreen(
         "no frame returns before the first one"
     );
     support::settle_startup_warm_ups(&mut renderer);
-    Some((lock, renderer, wake_rx))
+    Some((renderer, wake_rx))
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
@@ -380,10 +379,11 @@ fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
     };
     use cranpose_ui_graphics::CompositingStrategy;
 
+    let _lock = support::gpu_test_lock();
     // Row 3a (threaded): demand on `cranpose-present` with zero live workers
     // leaves the job pending without spawning until UI `drain_present_returns`
     // starts the sole first worker with no extra host call.
-    if let Some((_lock, mut threaded, wake_rx)) = start_threaded_offscreen(64, 64) {
+    if let Some((mut threaded, wake_rx)) = start_threaded_beside_locked(64, 64) {
         support::wait_for_background_compiler_idle();
         let shader_t = unique_solid_shader("threaded-in-frame", [0.0, 0.8, 0.4]);
         let page_t =
@@ -409,7 +409,6 @@ fn demand_during_frame_and_spread_demand_never_spawn_on_render_thread() {
         threaded.shutdown_present_runtime();
     }
 
-    let _lock = support::gpu_test_lock();
     let cache = support::TempCacheToggle::new("in-frame-spread.bin");
     let mut renderer =
         support::LockedRenderer::compiling_in_background_beside_locked().expect("GPU required");
@@ -843,9 +842,10 @@ fn worker_spawn_failure_keeps_compiles_off_render_thread_when_first_worker_is_ru
 fn persistence_dirty_activates_watcher_off_frame_and_writes_after_quiet() {
     use cranpose_render_wgpu::{PublishOutcome, pipeline_disk_cache::QuietClock};
 
+    let _lock = support::gpu_test_lock();
     let clock = QuietClock::install();
     let cache = support::TempCacheToggle::new("persist-dirty-bg.bin");
-    let Some((_lock, mut renderer, wake_rx)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
+    let Some((mut renderer, wake_rx)) = start_threaded_beside_locked(WIDTH, HEIGHT) else {
         return;
     };
     renderer.scene_mut().describe(&text_page());
@@ -1059,8 +1059,9 @@ fn renderer_drop_skips_unstarted_jobs_and_flushes_dirty_dormant_cache() {
     ) {
         return;
     }
+    let _lock = support::gpu_test_lock();
     let cache = support::TempCacheToggle::new("drop-unstarted.bin");
-    let Some((_lock, mut renderer, wake_rx)) = start_threaded_offscreen(64, 64) else {
+    let Some((mut renderer, wake_rx)) = start_threaded_beside_locked(64, 64) else {
         return;
     };
     support::wait_for_background_compiler_idle();
@@ -1200,7 +1201,8 @@ fn concurrent_spawn_failure_during_threaded_insertion_keeps_live_job_off_render_
     ) {
         return;
     }
-    let Some((_lock, mut renderer, wake_rx)) = start_threaded_offscreen(64, 64) else {
+    let _lock = support::gpu_test_lock();
+    let Some((mut renderer, wake_rx)) = start_threaded_beside_locked(64, 64) else {
         return;
     };
     support::wait_for_background_compiler_idle();
@@ -1302,13 +1304,11 @@ fn concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_re
     ) {
         return;
     }
+    let _lock = support::gpu_test_lock();
     let _cache = support::TempCacheToggle::new("threaded-fixed-race.bin");
-    {
-        let _lock = support::gpu_test_lock();
-        seed_first_screen_without_text();
-    }
+    seed_first_screen_without_text();
     let text_jobs = {
-        let Some((_lock, mut probe, probe_wake)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
+        let Some((mut probe, probe_wake)) = start_threaded_beside_locked(WIDTH, HEIGHT) else {
             return;
         };
         probe.scene_mut().describe(&text_page());
@@ -1328,11 +1328,8 @@ fn concurrent_spawn_failure_during_threaded_fixed_pipeline_keeps_live_job_off_re
         // stand-in draws included, and the next launch builds them ahead.
         // Each round starts after a first screen with no text, so the text
         // page queues them live.
-        {
-            let _lock = support::gpu_test_lock();
-            seed_first_screen_without_text();
-        }
-        let Some((_lock, mut fixed_r, fixed_wake)) = start_threaded_offscreen(WIDTH, HEIGHT) else {
+        seed_first_screen_without_text();
+        let Some((mut fixed_r, fixed_wake)) = start_threaded_beside_locked(WIDTH, HEIGHT) else {
             return;
         };
         let trigger = unique_solid_shader("fixed-race-trigger", [0.2, 0.3, 0.4]);

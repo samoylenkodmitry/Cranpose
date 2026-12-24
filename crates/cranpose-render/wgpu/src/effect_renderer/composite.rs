@@ -154,7 +154,7 @@ impl EffectRenderer {
         &self,
         mode: BlendMode,
         pipeline: &FixedPipeline,
-        job: impl FnOnce() -> FixedPipelineJob,
+        job: impl Fn() -> FixedPipelineJob,
     ) -> Option<crate::instant_triangles::LayerStandIn> {
         use crate::pending_pipelines::{PendingKind, PendingPipeline};
         let own = pipeline.ready_or_queue(&self.compiler, self.adapter_backend, job);

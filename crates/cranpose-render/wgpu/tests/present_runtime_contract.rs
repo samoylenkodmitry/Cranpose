@@ -93,8 +93,14 @@ pub(crate) fn threaded_parts(
     surface_format: wgpu::TextureFormat,
 ) -> Result<(MutexGuard<'static, ()>, WgpuRenderer, GpuTarget), String> {
     let lock = support::gpu_test_lock();
+    let (renderer, target) = threaded_parts_beside_locked(surface_format)?;
+    Ok((lock, renderer, target))
+}
+
+pub(crate) fn threaded_parts_beside_locked(
+    surface_format: wgpu::TextureFormat,
+) -> Result<(WgpuRenderer, GpuTarget), String> {
     Ok((
-        lock,
         WgpuRenderer::new(&[support::TEST_FONT]),
         gpu_target(surface_format)?,
     ))

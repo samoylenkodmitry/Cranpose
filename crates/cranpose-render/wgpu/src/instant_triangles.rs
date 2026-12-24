@@ -20,7 +20,7 @@
 
 use std::ops::Range;
 
-use cranpose_render_common::layer_shadow::ShadowRRect;
+use cranpose_render_common::layer_shadow::{ShadowRRect, ShadowTurn};
 use cranpose_ui_graphics::BlendMode;
 
 use crate::{
@@ -98,8 +98,6 @@ pub(crate) enum InstantTexels {
     Premultiplied,
     // No texel: the vertex colour alone, as a shadow's.
     Solid,
-    // An alpha mask written straight without premultiplying RGB (for `Src`).
-    CoverageStraight,
 }
 
 // The instant pipelines and what their draws bind beside their own. On wasm32
@@ -111,6 +109,8 @@ mod pipelines {
         sync::{Arc, OnceLock},
     };
 
+    use cranpose_ui_graphics::framework_shaders::{INSTANT_WGSL_HASH, instant_wgsl};
+
     use super::{InstantBlend, InstantStandIn, InstantTexels};
     use crate::{
         fixed_pipeline::{FixedPipeline, FixedPipelineJob},
@@ -118,32 +118,8 @@ mod pipelines {
         shared_shader::{ShaderCode, SharedShader},
     };
 
-    const INSTANT_FS_WGSL: &str = r"
-    // Mode values: 0 = straight premultiplied; 1 = mask premultiplied;
-    // 2 = sampled unscaled; 3 = solid vertex colour; 4 = mask unscaled.
-    @group(2) @binding(0)
-    var<uniform> instant_texels: vec4<u32>;
-
-    @fragment
-    fn instant_fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-        let mode = instant_texels.x;
-        let uv = clamp(input.uv, input.uv_bounds.xy, input.uv_bounds.zw);
-        let sampled = textureSampleLevel(image_texture, image_sampler, uv, 0.0);
-        var texel = select(sampled, vec4<f32>(1.0, 1.0, 1.0, sampled.r), (mode == 1u) | (mode == 4u));
-        texel = select(texel, vec4<f32>(1.0), mode == 3u);
-        let color = texel * input.color;
-        return vec4<f32>(color.rgb * select(color.a, 1.0, (mode == 2u) | (mode == 4u)), color.a);
-    }
-    ";
-
-    fn instant_wgsl() -> Cow<'static, str> {
-        Cow::Owned(format!(
-            "{}{INSTANT_FS_WGSL}",
-            cranpose_ui_graphics::framework_shaders::IMAGE_WGSL
-        ))
-    }
-
-    const INSTANT: ShaderCode = ShaderCode::wgsl(instant_wgsl);
+    const INSTANT: ShaderCode =
+        ShaderCode::static_wgsl(|| Cow::Owned(instant_wgsl()), INSTANT_WGSL_HASH);
 
     const INSTANT_PIPELINES: [&str; 6] = [
         "instant",
@@ -154,12 +130,11 @@ mod pipelines {
         "instant/dst-out/depth",
     ];
 
-    const TEXELS: [InstantTexels; 5] = [
+    const TEXELS: [InstantTexels; 4] = [
         InstantTexels::Straight,
         InstantTexels::Coverage,
         InstantTexels::Premultiplied,
         InstantTexels::Solid,
-        InstantTexels::CoverageStraight,
     ];
 
     fn slot(depth: PassDepth, blend: InstantBlend) -> usize {
@@ -167,7 +142,7 @@ mod pipelines {
     }
 
     pub(crate) struct InstantBindings {
-        texels: [wgpu::BindGroup; 5],
+        texels: [wgpu::BindGroup; 4],
         untextured: wgpu::BindGroup,
     }
 
@@ -387,7 +362,7 @@ pub(crate) use pipelines::InstantPipelines;
 #[derive(Clone, Copy)]
 pub(crate) struct InstantStandIn<'a> {
     pipeline: &'a wgpu::RenderPipeline,
-    texels: &'a [wgpu::BindGroup; 5],
+    texels: &'a [wgpu::BindGroup; 4],
     untextured: &'a wgpu::BindGroup,
 }
 
@@ -677,7 +652,8 @@ impl InstantTriangles {
 
     // Lays the shadow parts `parts` gives, each a rect of the shadow it
     // falls in and that shadow's colour: a grid over the rect (see
-    // `grid_lines`), each corner taking the shadow's coverage there.
+    // `grid_lines`, and `even_lines` for a turned shadow), each corner taking
+    // the shadow's coverage there.
     pub(crate) fn lay_shadows(
         &mut self,
         parts: impl Iterator<Item = ([f32; 4], ShadowRRect, [f32; 4])>,
@@ -690,20 +666,25 @@ impl InstantTriangles {
             ..
         } = self;
         for (rect, shadow, color) in parts {
-            let bounds = shadow.bounds;
-            let hole = shadow.hole.map_or(-1.0, |hole| hole.inset);
-            grid_lines(
-                xs,
-                (rect[0], rect[2]),
-                (bounds.x, bounds.x + bounds.width),
-                (shadow.umbra_inset, hole),
-            );
-            grid_lines(
-                ys,
-                (rect[1], rect[3]),
-                (bounds.y, bounds.y + bounds.height),
-                (shadow.umbra_inset, hole),
-            );
+            if shadow.turn == ShadowTurn::NONE {
+                let bounds = shadow.bounds;
+                let hole = shadow.hole.map_or(-1.0, |hole| hole.inset);
+                grid_lines(
+                    xs,
+                    (rect[0], rect[2]),
+                    (bounds.x, bounds.x + bounds.width),
+                    (shadow.umbra_inset, hole),
+                );
+                grid_lines(
+                    ys,
+                    (rect[1], rect[3]),
+                    (bounds.y, bounds.y + bounds.height),
+                    (shadow.umbra_inset, hole),
+                );
+            } else {
+                even_lines(xs, (rect[0], rect[2]));
+                even_lines(ys, (rect[1], rect[3]));
+            }
             let first = index(vertices.len());
             for &y in ys.iter() {
                 for &x in xs.iter() {
@@ -784,6 +765,15 @@ impl LayerTexels {
 // `u32::MAX`.
 fn index(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+// The grid lines across `span` of a part of a turned shadow, whose edges run
+// along neither axis: the falloff bends between them everywhere.
+fn even_lines(lines: &mut Vec<f32>, (from, to): (f32, f32)) {
+    const STEPS: u8 = 16;
+    let step = (to - from) / f32::from(STEPS);
+    lines.clear();
+    lines.extend((0..=STEPS).map(|line| from + step * f32::from(line)));
 }
 
 // The grid lines across `span` of a shadow part that spans `edges` of its

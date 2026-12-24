@@ -27,12 +27,14 @@
 //! style that asks for no line height gets the font's own ascent + descent, as
 //! Compose's does, so a single line of it is exactly as tall as its font.
 
-use std::cell::Cell;
-
 use cranpose_ui_graphics::whole;
 
-use crate::style::{
-    LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim, ParagraphStyle, TextStyle,
+use crate::{
+    line_text::LineEdges,
+    style::{
+        LineHeightAlignment, LineHeightMode, LineHeightStyle, LineHeightTrim, ParagraphStyle,
+        TextStyle,
+    },
 };
 
 /// A resolved line box: how far apart a paragraph's baselines are, where the
@@ -95,6 +97,13 @@ pub struct FontExtent {
 }
 
 impl FontExtent {
+    // The extent of no text.
+    pub(crate) const NONE: Self = Self {
+        ascent: 0.0,
+        descent: 0.0,
+        line_gap: 0.0,
+    };
+
     /// Creates an extent from `ascent`, `descent` and `line_gap`, all in the same unit.
     pub fn new(ascent: f32, descent: f32, line_gap: f32) -> Self {
         Self {
@@ -102,6 +111,19 @@ impl FontExtent {
             descent,
             line_gap,
         }
+    }
+
+    // The extent of a line of this one that holds text of `face`, `shift`
+    // above its baseline. Text shifted up reaches higher above the baseline,
+    // and text shifted down lower, as Android widens a run's metrics by its
+    // shift.
+    #[inline]
+    pub(crate) fn holding(self, face: Self, shift: f32) -> Self {
+        Self::new(
+            self.ascent.max(face.ascent + shift.max(0.0)),
+            self.descent.max(face.descent - shift.min(0.0)),
+            self.line_gap.max(face.line_gap),
+        )
     }
 
     /// Ascent plus descent — the height the font needs with no leading at all.
@@ -204,6 +226,13 @@ impl LineBoxInputs {
         }
     }
 
+    // Whether each line is worked out for its own fonts. A text that asks a
+    // line height takes the first line's for every line, unless its mode asks
+    // each line's own.
+    fn for_each_line(&self) -> bool {
+        self.asked.is_nan() || self.style.mode == LineHeightMode::PerLine
+    }
+
     // Out of line: the layouter takes most line boxes from `LastLineBox`.
     #[inline(never)]
     fn pixels(self) -> LinePixels {
@@ -232,17 +261,20 @@ impl LineBoxInputs {
 // style: most lines of a paragraph, and the line of a text laid out again
 // each frame, as a number that changes, need no rounding of their own.
 #[derive(Default)]
-pub(crate) struct LastLineBox(Cell<Option<(LineBoxInputs, LinePixels)>>);
+pub(crate) struct LastLineBox(Option<(LineBoxInputs, LinePixels)>);
 
 impl LastLineBox {
-    pub(crate) fn of(&self, inputs: LineBoxInputs) -> LinePixels {
-        if let Some((kept, pixels)) = self.0.get()
-            && kept.same(&inputs)
+    // The box of the line of `inputs` at `edges`. A line after the first
+    // takes the box of the line before it, unless each line of the text is
+    // worked out for itself.
+    pub(crate) fn of(&mut self, inputs: LineBoxInputs, edges: &LineEdges) -> LinePixels {
+        if let Some((kept, pixels)) = &self.0
+            && (kept.same(&inputs) || !(edges.first || inputs.for_each_line()))
         {
-            return pixels;
+            return *pixels;
         }
         let pixels = inputs.pixels();
-        self.0.set(Some((inputs, pixels)));
+        self.0 = Some((inputs, pixels));
         pixels
     }
 }
@@ -287,7 +319,7 @@ fn aosp_line_pixels(
 
     let height = match style.mode {
         LineHeightMode::Fixed | LineHeightMode::Tight => asked,
-        LineHeightMode::Minimum => asked.max(natural),
+        LineHeightMode::Minimum | LineHeightMode::PerLine => asked.max(natural),
     }
     .max(1.0);
 

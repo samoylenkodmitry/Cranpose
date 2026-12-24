@@ -2,7 +2,8 @@ use std::{ops::Range, rc::Rc};
 
 use cranpose_core::NodeId;
 use cranpose_ui::{
-    GraphicsLayer, ModifierNodeSlices, Rect, TextOverflow, TextStyle, text::RenderString,
+    GraphicsLayer, ModifierNodeSlices, Rect, TextOverflow,
+    text::{RenderString, SharedTextStyle},
 };
 pub use cranpose_ui_graphics::transform::{FrontPolygon, ProjectiveTransform, quad_bounds};
 use cranpose_ui_graphics::{CommandRecording, DrawPlacement, DrawPrimitive, RecordingSummary};
@@ -213,7 +214,7 @@ pub struct TextPrimitiveSpec {
     pub layout: cranpose_text::TextLayout,
     /// Shared so every frame's draws of this text hand over the same style
     /// instead of copying it.
-    pub text_style: std::sync::Arc<TextStyle>,
+    pub text_style: SharedTextStyle,
     /// Resolved font size in logical pixels.
     pub font_size: f32,
     /// How the text was laid out to handle text that does not fit.
@@ -238,7 +239,7 @@ pub struct TextPrimitiveNode {
     pub layout: cranpose_text::TextLayout,
     /// Shared so every frame's draws of this text hand over the same style
     /// instead of copying it.
-    pub text_style: std::sync::Arc<TextStyle>,
+    pub text_style: SharedTextStyle,
     /// What a renderer reads of `text_style` and `render_text`'s spans to draw the
     /// glyphs, so that drawing a plain text does not load the style.
     pub paint: TextPaintCache,
@@ -453,7 +454,6 @@ impl TextPrimitiveNode {
         self.paint.get_or(|| {
             TextPaint::of(
                 &self.text_style,
-                self.text_style.render_hash(),
                 self.render_text.span_styles(),
                 (self.font_size(), &self.layout),
             )

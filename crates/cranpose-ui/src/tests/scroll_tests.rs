@@ -1844,6 +1844,63 @@ fn fling_release_is_retargeted_by_settle_policy() {
 }
 
 #[test]
+fn a_fling_that_a_policy_moves_a_little_rests_on_its_target() {
+    let _app_context = crate::render_state::app_context_test_scope();
+    let runtime = Runtime::new(Arc::new(DefaultScheduler));
+    let scroll_state = ScrollState::new(0.0);
+    measure_scroll_max(scroll_state, 10_000.0);
+    let target = Rc::new(Cell::new(0.0f32));
+    let chosen = Rc::clone(&target);
+    scroll_state.set_settle_policy(Some(Rc::new(move |proposed, _velocity| {
+        chosen.set((proposed / 97.0).ceil() * 97.0);
+        chosen.get()
+    })));
+    let (handler, _chain) =
+        pointer_handler_for(Modifier::empty().vertical_scroll(scroll_state, false));
+
+    handler(timed_pointer_event(PointerEventKind::Down, 0.0, 400.0, 0));
+    for step in 1..=12i64 {
+        let y = 400.0 - step as f32 * 8.0;
+        handler(timed_pointer_event(
+            PointerEventKind::Move,
+            0.0,
+            y,
+            step * 8,
+        ));
+    }
+    handler(timed_pointer_event(PointerEventKind::Up, 0.0, 304.0, 96));
+    assert!(
+        target.get() > 400.0,
+        "a fling and no drag: {}",
+        target.get()
+    );
+
+    let mut last = scroll_state.value_non_reactive();
+    let mut steps = Vec::new();
+    for frame in 0..600u64 {
+        runtime.handle().drain_frame_callbacks(frame * 16_000_000);
+        let now = scroll_state.value_non_reactive();
+        steps.push(now - last);
+        last = now;
+    }
+    assert!(
+        (last - target.get()).abs() < 0.001,
+        "{last} in place of {}",
+        target.get()
+    );
+    // The first frame starts the clock. A spring would speed up first. Steps
+    // under half a pixel wait until they add up, so the end comes in jerks.
+    let end = steps.iter().rposition(|&step| step > 1.0).expect("a move");
+    assert!(
+        steps[2..end]
+            .windows(2)
+            .all(|pair| pair[1] <= pair[0] + 0.01),
+        "the fling only slows down: {:?}",
+        &steps[..12]
+    );
+}
+
+#[test]
 fn wheel_idle_inside_settle_band_snaps_to_policy_edge() {
     let _app_context = crate::render_state::app_context_test_scope();
     let runtime = Runtime::new(Arc::new(DefaultScheduler));

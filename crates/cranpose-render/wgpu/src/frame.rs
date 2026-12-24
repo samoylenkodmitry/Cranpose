@@ -25,9 +25,9 @@ use crate::{
         ResolvedCompositeKind, SegmentLayout, SourceContent,
     },
     effect_renderer::{
-        BlurRegion, BlurSpec, CompositeSampleMode, EffectReads, EffectScratchTargetProvider,
-        EffectTarget, RoundedCompositeMask, SubstrateAverage, SubstrateRegion, SubstrateRegions,
-        blur_scratch_size, substrate_scratch_size,
+        BlurInput, BlurRegion, BlurSpec, CompositeSampleMode, EffectReads,
+        EffectScratchTargetProvider, EffectTarget, RoundedCompositeMask, SubstrateAverage,
+        SubstrateRegion, SubstrateRegions, blur_scratch_size,
     },
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
@@ -37,7 +37,7 @@ use crate::{
     opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, page_fill_color},
     pending_pipelines::RetainedPixels,
     render::{GpuRenderer, admission_gate::AdmissionGate},
-    scene::{BackdropLayer, DrawOp, DrawOpKind, EffectLayer, LayerRoundedClip, draw_op_z},
+    scene::{BackdropLayer, DrawOp, EffectLayer, LayerRoundedClip, draw_op_z},
     scenes::SceneView,
     scissor::scissor_in_target,
 };
@@ -1363,6 +1363,7 @@ fn stage_blur_regions(
             dest: scratch,
             blur: *blur,
             read: member_read_texels(&items[index], placement, scale),
+            input: BlurInput::shared_with(view.substrates(index).iter().map(|s| s.spec)),
         });
     }
     Ok(())
@@ -1387,11 +1388,11 @@ fn mean_source_region(item: &PendingBackdrop<'_>, placement: AtlasPlacement) -> 
 }
 
 fn stage_substrate_regions(
-    members: &[(usize, AtlasPlacement)],
     items: &[PendingBackdrop<'_>],
     view: &AtlasView<'_>,
     scale: f32,
     ablate: bool,
+    blurred: &[Option<TexelRect>],
     sinks: SideRegionSinks<'_>,
     member_regions: &mut Vec<SubstrateRegions>,
 ) -> Result<(), String> {
@@ -1402,10 +1403,11 @@ fn stage_substrate_regions(
         average_slots,
         keep_in_result,
     } = sinks;
-    member_regions.resize(members.len(), [None; MAX_SUBSTRATES]);
-    for (member, (index, placement)) in members.iter().enumerate() {
+    member_regions.resize(view.members.len(), [None; MAX_SUBSTRATES]);
+    for (member, (index, placement)) in view.members.iter().enumerate() {
         let (source_width, source_height) = items[*index].capture_rect.pixel_size();
         let source = (placement.x, placement.y, source_width, source_height);
+        let mut averaged_slot = blurred[member];
         for (order, planned) in view.substrates(*index).iter().enumerate() {
             if ablate {
                 member_regions[member][order] = Some(region_tuple(source));
@@ -1441,13 +1443,22 @@ fn stage_substrate_regions(
                     });
                     average_slots.push(slot);
                 }
-                SubstrateSpec::Blur { radius_px } => {
+                SubstrateSpec::Blur { radius_px } | SubstrateSpec::WideBlur { radius_px } => {
+                    let input = match (planned.spec, averaged_slot) {
+                        (SubstrateSpec::WideBlur { .. }, Some(slot)) => BlurInput::AverageOf(slot),
+                        (_, Some(_)) => BlurInput::Source,
+                        (_, None) => {
+                            BlurInput::shared_with(view.substrates(*index).iter().map(|s| s.spec))
+                        }
+                    };
+                    averaged_slot.get_or_insert(scratch);
                     regions.push(BlurRegion {
                         source,
                         scratch,
-                        dest: scratch,
+                        dest: (scratch.0, scratch.1, width, height),
                         blur: BlurSpec::uniform(radius_px, TileMode::Clamp),
                         read,
+                        input,
                     });
                     region_slots.push(slot);
                 }
@@ -1478,7 +1489,7 @@ fn direct_side_slots(
     if direct {
         for (region, slot) in regions.iter_mut().zip(region_slots) {
             let [x, y] = slot.expect("every blur region has its atlas slot");
-            region.dest = (x, y, region.scratch.2, region.scratch.3);
+            region.dest = (x, y, region.dest.2, region.dest.3);
         }
         for (mean, slot) in averaged.iter_mut().zip(average_slots) {
             let [x, y] = slot.expect("every mean has its atlas slot");
@@ -1504,7 +1515,7 @@ fn record_side_result_copies(
                 source_origin: [region.scratch.0, region.scratch.1],
                 dest: atlas,
                 dest_origin: *dest_origin,
-                size: [region.scratch.2, region.scratch.3],
+                size: [region.dest.2, region.dest.3],
             });
         }
     }
@@ -1527,18 +1538,6 @@ fn record_side_result_copies(
 
 fn region_tuple((x, y, width, height): TexelRect) -> (f32, f32, f32, f32) {
     (x as f32, y as f32, width as f32, height as f32)
-}
-
-/// The texels a substrate of a capture occupies: a block average keeps one
-/// texel per block, a blur its scratch size.
-fn substrate_size(spec: SubstrateSpec, (width, height): (u32, u32)) -> (u32, u32) {
-    match spec {
-        SubstrateSpec::Mean => (1, 1),
-        SubstrateSpec::Average { block } => {
-            (width.div_ceil(block).max(1), height.div_ceil(block).max(1))
-        }
-        SubstrateSpec::Blur { radius_px } => substrate_scratch_size(radius_px, width, height),
-    }
 }
 
 /// A substrate a stage packs for one of its shader members: its size, and
@@ -2397,7 +2396,7 @@ impl<'r, 'c, C: FrameCommandRecorder> FrameExecutor<'r, 'c, C> {
         let waiting = effect
             .effect
             .as_ref()
-            .filter(|pending| !self.effect_draws_now(pending, layer_pixel_rect, size));
+            .filter(|pending| !self.effect_draws_now(pending, size));
         let result = match &effect.effect {
             Some(render_effect) if waiting.is_none() => self.apply_effect(
                 &texture,
@@ -2787,63 +2786,6 @@ fn clipped(rect: Rect, clip: Option<Rect>) -> Option<Rect> {
     }
 }
 
-pub(crate) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
-    let mut bounds = None;
-    for op in layer.draw_ops() {
-        let rect = match op.kind() {
-            DrawOpKind::Run(index) => {
-                let run = layer.run(index);
-                clipped(run.bounds, run.placement.clip())
-            }
-            DrawOpKind::Image(index) => {
-                let image = layer.image(index);
-                clipped(quad_bounds(image.quad), image.clip)
-            }
-            DrawOpKind::Text(index) => {
-                let text = layer.text(index);
-                clipped(text.rect, text.clip())
-            }
-            DrawOpKind::RRectShadow(index) => {
-                crate::rrect_shadow::rrect_shadow_bounds(layer.rrect_shadow(index), scale)
-            }
-            DrawOpKind::RetainedChunk(index) => Some(layer.retained_chunk(index).bounds),
-            DrawOpKind::Shadow(index) => {
-                let shadow = layer.shadow_draw(index);
-                let mut shadow_bounds = None;
-                if let Some(run) = &shadow.shapes {
-                    shadow_bounds = union_rect(shadow_bounds, Some(run.bounds));
-                }
-                for text in &shadow.texts {
-                    shadow_bounds = union_rect(shadow_bounds, Some(text.rect));
-                }
-                shadow_bounds.and_then(|rect| {
-                    let m = cranpose_render_common::geometry::blur_reach(shadow.blur_radius, scale);
-                    let grown = Rect {
-                        x: rect.x - m,
-                        y: rect.y - m,
-                        width: rect.width + m * 2.0,
-                        height: rect.height + m * 2.0,
-                    };
-                    clipped(grown, shadow.clip)
-                })
-            }
-        };
-        bounds = union_rect(bounds, rect);
-    }
-    for effect in layer.effect_layers() {
-        bounds = union_rect(bounds, clipped(effect.rect, effect.clip));
-    }
-    for backdrop in layer.backdrop_layers() {
-        bounds = union_rect(bounds, clipped(backdrop.rect, backdrop.clip));
-    }
-    for child in layer.children() {
-        let surface_rect = child_surface_rect((layer, child), scale).unwrap_or(child.local_bounds);
-        let child_bounds = child.transform.bounds_for_rect(surface_rect);
-        bounds = union_rect(bounds, clipped(child_bounds, child.clip));
-    }
-    bounds
-}
-
 #[path = "frame_direct_page.rs"]
 mod direct_page;
 
@@ -2861,7 +2803,7 @@ mod probe;
 
 #[path = "frame_surface_plan.rs"]
 mod surface_plan;
-use surface_plan::{SurfacePlan, child_surface_rect};
+use surface_plan::{SurfacePlan, child_surface_rect, scene_bounds};
 
 #[path = "frame_atlas.rs"]
 mod surface_atlas;

@@ -105,7 +105,12 @@ build_bench() {
         cd "$root"
         export CARGO_PROFILE_BENCH_DEBUG=line-tables-only
         export CARGO_PROFILE_BENCH_STRIP=none
-        fatlto cargo bench -p desktop-app --bench wall_full_repaint --no-run \
+        # With the package's feature `desktop` cargo also builds the desktop-app
+        # binary, and all crates again for its other panic strategy. These are
+        # the default features without it, so the bench links the same code.
+        fatlto "$root/scripts/ci/with_host_lock.sh" --shared \
+            cargo bench -p desktop-app --bench wall_full_repaint --no-run --no-default-features \
+            --features renderer-wgpu,webview,video,localization,cranpose/desktop,cranpose-audio/cpal-backend,cranpose-services/http-native \
             --message-format=json-render-diagnostics
     ) > "$json"
     local exe

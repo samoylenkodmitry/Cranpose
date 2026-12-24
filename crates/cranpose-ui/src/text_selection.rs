@@ -209,44 +209,6 @@ pub enum LineAffinity {
     Downstream,
 }
 
-/// Given the source byte ranges of the **visual** (wrapped) lines and a caret
-/// byte `offset`, returns the `(visual_line_index, line_start_byte)` the caret
-/// sits on.
-///
-/// The caret belongs to the last visual line whose start is at or before
-/// `offset`, except at a shared soft-wrap boundary where `affinity` decides
-/// (see [`LineAffinity`]):
-/// * a caret in the middle of a visual line resolves to that line;
-/// * a caret at the very end of the text sits on the last visual line.
-///
-/// This is the wrap-aware replacement for counting logical `\n` lines: without
-/// it, a caret on a wrapped line's second visual line is drawn on the first (and
-/// its x runs off the right edge), even though typing and the magnifier place it
-/// correctly. Returns `(0, 0)` when there are no ranges.
-pub fn caret_visual_line(
-    ranges: &[std::ops::Range<usize>],
-    offset: usize,
-    affinity: LineAffinity,
-) -> (usize, usize) {
-    let mut result = (0usize, 0usize);
-    for (index, range) in ranges.iter().enumerate() {
-        if range.start <= offset {
-            if affinity == LineAffinity::Upstream
-                && index > 0
-                && range.start == offset
-                && ranges[index - 1].end == offset
-                && ranges[index - 1].start < offset
-            {
-                break;
-            }
-            result = (index, range.start);
-        } else {
-            break;
-        }
-    }
-    result
-}
-
 /// Downward travel that follows with the original finger-to-handle offset
 /// before the visibility drift starts.
 pub const GRAB_DIRECT_FOLLOW_DISTANCE: f32 = 8.0;

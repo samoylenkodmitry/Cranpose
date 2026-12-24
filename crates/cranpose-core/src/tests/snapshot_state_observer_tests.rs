@@ -370,30 +370,26 @@ fn with_no_observations_skips_reads() {
     observer.stop();
 }
 
+fn observe_pass<R>(observer: &SnapshotStateObserver, pass: impl FnOnce() -> R) -> R {
+    observer.observe_reads(TestScope("pass"), |_| {}, pass)
+}
+
 #[test]
-fn recycled_observation_refreshes_snapshot_state() {
+fn a_later_pass_reads_the_snapshot_around_it() {
     let _guard = reset_runtime_for_tests();
     let state = SnapshotMutableState::new_in_rc(0, Rc::new(NeverEqual));
     let observer = SnapshotStateObserver::new(|callback| callback());
-    let mut allocation = None;
     for value in 1..=3 {
         let parent = take_mutable_snapshot(None, None);
         parent.enter(|| {
             state.set(value);
-            let expected = crate::snapshot_v2::current_snapshot().unwrap();
-            observer.inner.run_with_read_observer(|| {
-                let crate::snapshot_v2::AnySnapshot::TransparentMutable(current) =
-                    crate::snapshot_v2::current_snapshot().unwrap()
-                else {
-                    panic!("expected an observation snapshot");
-                };
-                assert_eq!(current.snapshot_id(), expected.snapshot_id());
-                assert_eq!(current.invalid(), expected.invalid());
+            let around = crate::snapshot_v2::current_snapshot().unwrap();
+            observe_pass(&observer, || {
+                let current = crate::snapshot_v2::current_snapshot().unwrap();
+                assert_eq!(current.snapshot_id(), around.snapshot_id());
+                assert_eq!(current.invalid(), around.invalid());
                 assert!(!current.is_disposed());
-                assert!(!current.has_pending_changes());
                 assert_eq!(state.get(), value);
-                let address = Rc::as_ptr(&current) as usize;
-                assert_eq!(*allocation.get_or_insert(address), address);
             });
         });
         parent.apply().check();
@@ -401,46 +397,31 @@ fn recycled_observation_refreshes_snapshot_state() {
 }
 
 #[test]
-fn recycled_observation_preserves_escaped_snapshots() {
+fn a_snapshot_that_outlives_its_pass_stays_disposed() {
     let _guard = reset_runtime_for_tests();
     let observer = SnapshotStateObserver::new(|callback| callback());
-    let escaped = observer
-        .inner
-        .run_with_read_observer(|| crate::snapshot_v2::current_snapshot().unwrap());
+    let escaped = observe_pass(&observer, || {
+        crate::snapshot_v2::current_snapshot().unwrap()
+    });
     let id = escaped.snapshot_id();
-    observer.inner.run_with_read_observer(|| {
-        let current = crate::snapshot_v2::current_snapshot().unwrap();
-        let crate::snapshot_v2::AnySnapshot::TransparentMutable(escaped) = &escaped else {
-            panic!("expected an observation snapshot");
-        };
-        assert!(!current.is_same_transparent(escaped));
+    observe_pass(&observer, || {
+        assert!(
+            !crate::snapshot_v2::current_snapshot()
+                .unwrap()
+                .is_disposed()
+        );
         assert_eq!(escaped.snapshot_id(), id);
         assert!(escaped.is_disposed());
-    });
-    let weak = observer.inner.run_with_read_observer(|| {
-        let crate::snapshot_v2::AnySnapshot::TransparentMutable(current) =
-            crate::snapshot_v2::current_snapshot().unwrap()
-        else {
-            panic!("expected an observation snapshot");
-        };
-        Rc::downgrade(&current)
-    });
-    assert!(weak.upgrade().is_none());
-    observer.inner.run_with_read_observer(|| {
-        assert!(weak.upgrade().is_none());
     });
 }
 
 #[test]
-fn recycled_observation_does_not_retain_written_state() {
+fn an_observer_does_not_retain_the_state_that_its_pass_wrote() {
     let _guard = reset_runtime_for_tests();
     let observer = SnapshotStateObserver::new(|callback| callback());
     let state = SnapshotMutableState::new_in_rc(0, Rc::new(NeverEqual));
     let owners = Rc::strong_count(&state);
-    observer.inner.run_with_read_observer(|| {
-        let current = crate::snapshot_v2::current_snapshot().unwrap();
-        current.record_write(Rc::<SnapshotMutableState<i32>>::clone(&state));
-    });
+    observe_pass(&observer, || state.set(1));
     assert_eq!(Rc::strong_count(&state), owners);
 }
 

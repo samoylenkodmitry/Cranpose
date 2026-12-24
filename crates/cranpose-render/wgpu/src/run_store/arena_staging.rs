@@ -6,8 +6,9 @@ use cranpose_ui_graphics::{
 use super::{
     BRUSH_CHUNK, DrawnSegment, PLACEMENT_CHUNK, PlacementData, RECORD_CHUNK, RunBufferMode,
     RunDrawCall, STOP_CHUNK,
-    occlusion_cut::{OcclusionCut, joined_vertices},
+    occlusion_cut::OcclusionCut,
     painted_stops,
+    record_frame::{frame_strokes, frames_strokes, joined_vertices},
 };
 use crate::{
     idle_pool::{RecentPeak, note_vec_len, shrink_vec_to_peak},
@@ -146,8 +147,9 @@ impl ArenaStaging {
             && self.placements.len() < PLACEMENT_CHUNK
     }
 
-    // Adds a draw of the records just laid under `placement`, then cuts what
-    // they hide of the fills laid before them.
+    // Adds a draw of the records just laid under `placement`, draws its
+    // strokes as frames, then cuts what its fills hide of those laid before
+    // them.
     #[inline]
     pub(super) fn push_draw(
         &mut self,
@@ -166,6 +168,14 @@ impl ArenaStaging {
             self.draws.push(RunDrawCall::new(segment));
         }
         let placement_data = &self.placements[placement as usize];
+        if frames_strokes(segment, placement_data) && !self.cut.left_out {
+            frame_strokes(
+                (&mut self.bodies, &self.curves, placement_data),
+                segment,
+                self.draws.last_mut().expect("the segment's draw"),
+                (fill_tracking == FillTracking::On).then_some(&mut self.fill),
+            );
+        }
         if let Some(first) = self
             .cut
             .first_eligible(&self.bodies, placement_data, segment)

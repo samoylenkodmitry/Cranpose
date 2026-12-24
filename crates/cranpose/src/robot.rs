@@ -478,8 +478,8 @@ impl Robot {
         self.recv_ack()
     }
 
-    /// Dispatch a sequence of mouse wheel / trackpad scroll deltas, advancing
-    /// only after each caused frame is presented.
+    /// Scrolls by the wheel `count` times, each once the last one is on screen
+    /// (headless: laid out), until nothing consumes a step.
     pub fn mouse_scroll_sequence_and_wait_for_frames(
         &self,
         delta_x: f32,

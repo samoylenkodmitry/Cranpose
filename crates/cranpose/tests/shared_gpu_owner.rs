@@ -1,6 +1,9 @@
-use std::sync::{
-    Arc, Barrier,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use cranpose::{AppSettings, GpuContext, GuestView, ProcessGpuOwner, prelude::*};
@@ -75,8 +78,15 @@ fn render_guest_shader(gpu: &GpuContext, source: &'static str) {
         texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let _: bool = guest.update();
+    // As a host does: the pipelines of the first frame build in the background
+    // and end with the view, which wants frames until it drew with them.
+    let deadline = Instant::now() + Duration::from_secs(30);
     guest.draw(&texture, &view).expect("guest view draw");
+    while guest.frame_schedule().needs_frame {
+        assert!(Instant::now() < deadline, "the view never came to rest");
+        std::thread::sleep(Duration::from_millis(2));
+        guest.draw(&texture, &view).expect("guest view draw");
+    }
 }
 
 #[test]

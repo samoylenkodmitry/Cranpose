@@ -675,3 +675,57 @@ fn with_vertices_texture_plane_matches_fresh_mesh_bit_for_bit() {
     assert_eq!(derived_plane, fresh_plane);
     assert_eq!(derived.indices_id(), base.indices_id());
 }
+
+// The mesh again with each texture coordinate moved by `place`.
+fn with_uvs(mesh: &Mesh, place: impl Fn([f32; 2]) -> [f32; 2]) -> Mesh {
+    let uvs = mesh.uvs().iter().copied().map(place).collect();
+    Mesh::new(
+        mesh.positions().to_vec(),
+        uvs,
+        None,
+        mesh.indices().to_vec(),
+    )
+    .expect("the mesh keeps its shape")
+}
+
+#[test]
+fn a_search_for_many_texture_places_finds_what_a_search_for_each_finds() {
+    let sheet = || curved_grid_mesh(21, 15, 30.0);
+    let shapes: [(&str, &dyn Fn() -> Mesh); 5] = [
+        ("a sheet", &sheet),
+        ("a sphere with seams", &|| Mesh::sphere(24, 12)),
+        ("a texture past its edges", &|| {
+            with_uvs(&sheet(), |[u, v]| [u * 2.5 - 0.7, v * 1.6 - 0.3])
+        }),
+        ("a folded texture, whose first triangle shows", &|| {
+            with_uvs(&sheet(), |[u, v]| [(2.0 * u - 1.0).abs(), v])
+        }),
+        ("faces that each show the whole texture", &|| {
+            with_uvs(&sheet(), |[u, v]| {
+                [(u * 20.0).round() % 2.0, (v * 14.0).round() % 2.0]
+            })
+        }),
+    ];
+    let places: Vec<[f32; 2]> = (0..23_u16)
+        .flat_map(|row| {
+            (0..23_u16).map(move |column| {
+                [
+                    f32::from(column) / 20.0 - 0.05,
+                    f32::from(row) / 20.0 - 0.05,
+                ]
+            })
+        })
+        .collect();
+    for (name, shape) in shapes {
+        let mut together = vec![None; places.len()];
+        shape().points_at(&places, &mut together);
+        let alone = shape();
+        for (place, found) in places.iter().zip(&together) {
+            assert_eq!(*found, alone.point_at(*place), "{name} at {place:?}");
+        }
+        assert!(
+            together.iter().flatten().count() > places.len() / 4,
+            "{name}"
+        );
+    }
+}

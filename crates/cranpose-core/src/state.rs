@@ -1118,7 +1118,7 @@ impl<T: Clone + 'static> State<T> {
     }
 
     /// The view a derived state hands out of its cell.
-    fn of_derived(self) -> Self {
+    pub(crate) fn of_derived(self) -> Self {
         Self {
             derived: true,
             ..self
@@ -1380,15 +1380,6 @@ impl<T: Clone + 'static> MutableState<T> {
     #[doc(hidden)]
     pub fn runtime_state_id(&self) -> StateId {
         self.state_id()
-    }
-
-    #[doc(hidden)]
-    pub fn subscribe_current_scope_only(&self) {
-        self.subscribe_current_scope();
-    }
-
-    fn subscribe_current_scope(&self) {
-        self.with_inner(MutableStateInner::register_current_scope);
     }
 
     #[cfg(test)]

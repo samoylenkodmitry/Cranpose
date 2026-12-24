@@ -4,6 +4,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     Color, GraphicsLayer, Rect, RenderEffect, RuntimeShader, liquid_glass_runtime_effect,
+    set_glass_optical_projection,
 };
 
 use crate::{shared_test_support, support};
@@ -256,10 +257,10 @@ fn assert_native_spectral_profile(
             let index = u32(floor(select(input.uv.y * size.y, input.uv.x * size.x, {horizontal})));
             let measured = fields[min(index, 41u)];
             let scene = GlassScene(vec2<f32>(0.0), size, 0.0, 0u, vec2<f32>(1.0), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec2<f32>(1.0, 0.0), 1.0, 1.0,
-                vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0, 0.0);
+                vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
             let field = EdgeLensRay(scene, vec2<f32>(0.0), size, measured.x, 112.24138, 1.0, 1.0, vec2<f32>(0.0), measured.yz, 0.0);
             let spectrum = edge_spectrum(field.lens_refraction, 4.09435, 1.0);
-            let dispersed = sample_chromatic_edge_lens(region_map(), input.uv, size, field, spectrum);
+            let dispersed = sample_chromatic_edge_lens(map_of(region_extent()), input.uv, size, field, spectrum);
             let source_color = textureSampleLevel(input_texture, input_sampler, input.uv, 0.0).rgb;
             let opacity = spectral_presence(spectrum, field.distance);
             return vec4<f32>(mix(source_color, dispersed, opacity), 1.0);
@@ -632,15 +633,19 @@ fn surface_refraction_specialization_preserves_pixels() {
     );
 }
 
-fn configure_glass_folds(effect: &mut RenderEffect, enabled: bool) {
+// Takes every constant from the programs of `effect`, so its uniforms alone say
+// what it draws.
+fn clear_glass_constants(effect: &mut RenderEffect) {
     match effect {
         RenderEffect::Shader { shader } => {
             let shader = std::sync::Arc::make_mut(shader);
-            cranpose_ui_graphics::specialize_liquid_glass_with_folds(shader, enabled);
+            while let Some(&(name, _)) = shader.overrides().first() {
+                shader.clear_override(name);
+            }
         }
         RenderEffect::Chain { first, second } => {
-            configure_glass_folds(std::sync::Arc::make_mut(first), enabled);
-            configure_glass_folds(std::sync::Arc::make_mut(second), enabled);
+            clear_glass_constants(std::sync::Arc::make_mut(first));
+            clear_glass_constants(std::sync::Arc::make_mut(second));
         }
         _ => panic!("expected a glass shader chain"),
     }
@@ -677,7 +682,7 @@ fn resting_edge_lens_matches_its_explicit_optical_stages() {
         shader.set_float(130, 2.0);
         shader.set_float(131, reach);
         shader.set_float(111, activity);
-        shader.set_float2(168, projection.0, projection.1);
+        set_glass_optical_projection(&mut shader, projection);
         shader.set_float2(172, 4.0, 1.0);
         shader.set_input_padding(padding);
         let stage = |index: u8| {
@@ -747,7 +752,9 @@ fn exterior_lens(reach: f32, specialized: bool, recolor: bool) -> LayerNode {
         shader.set_float4(124, 0.0, 0.5, 1.0, 1.0);
     }
     let mut effect = liquid_glass_runtime_effect(shader);
-    configure_glass_folds(&mut effect, specialized);
+    if !specialized {
+        clear_glass_constants(&mut effect);
+    }
     lens.graphics_layer.backdrop_effect = Some(effect);
     let face = support::solid_rect(
         Rect {
@@ -1003,7 +1010,7 @@ fn changing_glass_modes_keeps_specialized_and_general_pixels_equal() {
     ] {
         specialized.set_float(130, mode);
         specialized.set_float(112, f32::from(mask));
-        cranpose_ui_graphics::specialize_liquid_glass_with_folds(&mut specialized, true);
+        cranpose_ui_graphics::specialize_liquid_glass(&mut specialized);
         let mut general = specialized.clone();
         while let Some(&(name, _)) = general.overrides().first() {
             general.clear_override(name);

@@ -110,11 +110,14 @@ class HostLockProcesses(unittest.TestCase):
         output, _ = self.start("--exclusive", "").communicate(timeout=PATIENCE_SECS)
         self.assertIn(f"took the exclusive lock on {named[0]} ", output)
 
-    def wait_file(self, path):
+    def wait_until(self, holds, message=None):
         deadline = time.monotonic() + PATIENCE_SECS
-        while not path.exists() and time.monotonic() < deadline:
+        while not holds() and time.monotonic() < deadline:
             time.sleep(0.02)
-        self.assertTrue(path.exists(), f"Command never created {path.name}")
+        self.assertTrue(holds(), message)
+
+    def wait_file(self, path):
+        self.wait_until(path.exists, f"Command never created {path.name}")
 
     def wait_line(self, child, text):
         """Reads the output of the child up to that text."""
@@ -190,28 +193,41 @@ class HostLockProcesses(unittest.TestCase):
             ["bash", "-c", '. "$0"; . "$1"; echo "$WORKER_SLICE"', COMMON, WRAPPER.parent / "worker_share.sh"],
             capture_output=True, text=True, check=True).stdout.strip()
         name = real_name.replace(".slice", f"{os.getpid()}.slice")
-        self.env.update(PATH=os.environ["PATH"], CRANPOSE_WORKER_SLICE=name)
+        holders = name.replace(".slice", "first.slice")
+        # The watch of a holder is slow after it set the limits, as on a busy host.
+        slow = self.root / "slow"
+        slow.mkdir()
+        (slow / "systemctl").write_text(
+            "#!/usr/bin/env bash\n"
+            f'{shutil.which("systemctl")} "$@"; status=$?\n'
+            f'[[ "$*" != *set-property*{holders}* ]] || ! grep -qe --watch "/proc/$PPID/cmdline" || sleep 0.5\n'
+            "exit $status\n")
+        (slow / "systemctl").chmod(0o755)
+        self.env.update(PATH=f'{slow}:{os.environ["PATH"]}', CRANPOSE_WORKER_SLICE=name)
         self.env.pop("XDG_RUNTIME_DIR")
+        # A runner that is a system service has no XDG_RUNTIME_DIR.
+        user_bus = dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}")
         for action in ("revert", "stop"):
-            self.addCleanup(subprocess.run, ["systemctl", "--user", action, name], capture_output=True, check=False)
+            self.addCleanup(
+                subprocess.run, ["systemctl", "--user", action, name, holders], env=user_bus, capture_output=True, check=False)
         worker_env = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
         ci_env = dict(self.env, GITHUB_ACTIONS="true")
 
-        def limit():
-            return (user_services / name / "cpu.max").read_text().split()[0]
+        def limit(slice_name=name):
+            return (user_services / slice_name / "cpu.max").read_text().split()[0]
 
-        def works(env):
+        def works(env, *wrapped):
             tag = len(self.children)
             ready, release = self.root / f"works-{tag}", self.root / f"stop-{tag}"
-            child = self.start(
-                "--shared",
+            child = self.spawn([
+                WRAPPER, "--shared", *wrapped, sys.executable, "-c",
                 "from pathlib import Path; import sys, time\n"
                 "group = Path('/proc/self/cgroup').read_text()\n"
                 "Path(sys.argv[1] + '.new').write_text(sys.argv[3] + group)\n"
                 "Path(sys.argv[1] + '.new').rename(sys.argv[1])\n"
                 "while not Path(sys.argv[2]).exists(): time.sleep(0.02)",
-                ready, release, "$HOME ", env=env,
-            )
+                ready, release, "$HOME ",
+            ], env=env)
             self.wait_file(ready)
             return child, release, ready.read_text()
 
@@ -222,15 +238,6 @@ class HostLockProcesses(unittest.TestCase):
         beside_the_runners = int((user_services / "app.slice" / "cpu.weight").read_text())
         self.assertLess(int((user_services / name / "cpu.weight").read_text()), beside_the_runners / 5)
 
-        def weight(seen):
-            group = seen.split("::", 1)[1].strip().lstrip("/")
-            return int((Path("/sys/fs/cgroup") / group / "cpu.weight").read_text())
-
-        first, stop_first, seen_first = works(dict(worker_env, CRANPOSE_WORKER_FIRST="1"))
-        self.assertIn(name, seen_first)
-        self.assertGreater(weight(seen_first), 5 * weight(seen))
-        stop_first.touch()
-        self.assert_success(first)
         jobs = [works(ci_env), works(ci_env)]
         for job, stop_job, seen in jobs:
             self.assertNotIn(name, seen)
@@ -238,6 +245,43 @@ class HostLockProcesses(unittest.TestCase):
             stop_job.touch()
             self.assert_success(job)
         self.assertEqual(limit(), "max")
+
+        # A worker that got the lock for which others wait: it and the others
+        # together have what the others had alone, until it ends.
+        def assert_holder_gets_the_larger_part(share):
+            def holds():
+                parts = limit(holders), limit()
+                return "max" not in parts and int(parts[0]) > int(parts[1]) and sum(map(int, parts)) == share
+
+            self.wait_until(holds)
+
+        for end in ("its command ends", "it is killed"):
+            with self.subTest(end=end):
+                job, stop_job, _ = works(ci_env)
+                share = int(limit())
+                holder, stop_holder, seen = works(
+                    worker_env, "env", "CRANPOSE_WORKER_FIRST=1", WRAPPER, "--shared")
+                self.assertIn(holders, seen)
+                assert_holder_gets_the_larger_part(share)
+                # A checkout from before the holder's slice gives the others all.
+                subprocess.run(["systemctl", "--user", "set-property", "--runtime", name, f"CPUQuota={share // 1000}%"],
+                               env=user_bus, check=True)
+                assert_holder_gets_the_larger_part(share)
+                stop_job.touch()
+                self.assert_success(job)
+                self.assertEqual((limit(), limit(holders)), ("max", "max"))
+                job, stop_job, _ = works(ci_env)
+                assert_holder_gets_the_larger_part(share)
+                if end == "it is killed":
+                    for pid in self.process_tree(holder.pid):
+                        os.kill(pid, signal.SIGKILL)
+                    holder.wait(timeout=PATIENCE_SECS)
+                else:
+                    stop_holder.touch()
+                    self.assert_success(holder)
+                self.wait_until(lambda: int(limit()) == share)
+                stop_job.touch()
+                self.assert_success(job)
         stop_worker.touch()
         self.assert_success(worker)
 
@@ -279,6 +323,23 @@ class HostLockProcesses(unittest.TestCase):
         self.assert_success(first)
         self.assert_success(second)
         self.assertTrue(entered.exists())
+
+    def test_a_measurement_outside_ci_does_not_wait_behind_a_job_of_ci(self):
+        outside = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+        for label, real_flock in self.available_backends():
+            with self.subTest(backend=label):
+                self.select_backend(real_flock)
+                entered = self.root / f"entered-{label}"
+                job, release = self.holder("--shared")
+                refused = self.start("--exclusive", TOUCH, entered, env=dict(outside, PATH=self.env["PATH"]))
+                output, _ = refused.communicate(timeout=PATIENCE_SECS)
+                self.assertEqual(refused.returncode, 75, output)
+                self.assertFalse(entered.exists(), "The measurement ran beside the job")
+                self.assert_success(self.start("--shared", ""))
+                release.touch()
+                self.assert_success(job)
+                self.assert_success(self.start("--exclusive", TOUCH, entered, env=dict(outside, PATH=self.env["PATH"])))
+                self.assertTrue(entered.exists())
 
     def test_builds_that_arrive_later_do_not_pass_a_waiting_measurement(self):
         for label, real_flock in self.available_backends():
@@ -447,6 +508,45 @@ class HostLockProcesses(unittest.TestCase):
         order, output = self.run_robot_suite("settle()", overlaps=True)
         self.assertLess(order.index("job"), order.index("end robot_lock_a"), output)
         self.assertLess(order.index("end robot_lock_a"), order.index("start robot_lock_b"), output)
+
+    def test_a_robot_suite_that_waits_for_the_host_does_not_count_as_a_job_that_works(self):
+        fixture = self.robot_fixture("Instant::now()", "robot_lock_a")
+        robot = fixture / "target/robot/examples/robot"
+        robot.parent.mkdir(parents=True)
+        started, release = self.root / "robot-started", self.root / "robot-release"
+        robot.write_text(f"#!/bin/sh\ntouch '{started}'\nwhile [ ! -e '{release}' ]; do sleep 0.02; done\n")
+        robot.chmod(0o755)
+        self.env.update(CRANPOSE_HOST_QUIET_GUARD="0", CRANPOSE_ROBOT_KEEP_FAILURE_RESULTS="0")
+        for name in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET"):
+            self.env.pop(name, None)
+        outside = {key: value for key, value in self.env.items() if key != "GITHUB_ACTIONS"}
+
+        def a_job_of_ci_works():
+            with open(f"{self.env['CRANPOSE_HOST_LOCK_FILE']}.ci", "w") as mark:
+                try:
+                    fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+            return False
+
+        build_release = self.root / "build-release"
+        build = self.start("--shared", "import sys, time; from pathlib import Path\nprint('the build works', flush=True)\n"
+                           "while not Path(sys.argv[1]).exists(): time.sleep(0.02)", build_release, env=outside)
+        self.wait_line(build, "the build works")
+        suite = self.spawn([fixture / "run_robot_test.sh", "--skip-build", "--classes", "serial"], cwd=fixture)
+        self.wait_line(suite, "waiting for the exclusive")
+        self.assertFalse(a_job_of_ci_works(), "The suite slows the build for which it waits")
+        # Behind the suite it would hold back the jobs of CI until the suite ends.
+        measurement = self.start("--exclusive", "", env=outside)
+        self.wait_line(measurement, "waiting behind another measurement")
+        build_release.touch()
+        self.assert_success(build)
+        self.wait_file(started)
+        self.assertTrue(a_job_of_ci_works())
+        output, _ = measurement.communicate(timeout=PATIENCE_SECS)
+        self.assertEqual(measurement.returncode, 75, output)
+        release.touch()
+        self.assert_success(suite)
 
     def test_a_robot_suite_that_cannot_take_the_host_back_fails(self):
         order, output = self.run_robot_suite("Instant::now()", gives_back=False)
@@ -1087,6 +1187,8 @@ class HostLockProcesses(unittest.TestCase):
                 worker_code, info, unused, unused, ready, int(sig or signal.SIGTERM),
             )
             self.wait_file(ready)
+            # The worker can be ready before the launcher has written its pid.
+            self.wait_until(lambda: worker_pid_file.exists() and worker_pid_file.read_text())
             worker_pid = int(worker_pid_file.read_text().strip())
             self.assert_lock_held()
             queued = self.start_queued_exclusive(queued_entered)

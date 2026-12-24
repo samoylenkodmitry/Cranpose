@@ -21,33 +21,34 @@ impl DeferredParentDataDrop {
     }
 }
 
-pub(super) enum ParentDataWrite {
-    Insert(SharedParentData),
-    Replace(SharedParentData),
-    Remove,
+#[inline(never)]
+pub(super) fn insert_parent_data_entry(key: usize, data: SharedParentData) {
+    crate::thread_state::with(|s| {
+        s.child_parent_data.borrow_mut().insert(key, data);
+    });
 }
 
 #[inline(never)]
-pub(super) fn write_parent_data_entry(key: usize, op: ParentDataWrite) -> Option<SharedParentData> {
+pub(super) fn replace_parent_data_entry(
+    key: usize,
+    data: SharedParentData,
+) -> Option<SharedParentData> {
     crate::thread_state::with(|s| {
         let mut map = s.child_parent_data.borrow_mut();
-        match op {
-            ParentDataWrite::Insert(data) => {
-                map.insert(key, data);
-                None
+        if let Some(existing) = map.get_mut(&key) {
+            if existing.same(&data) {
+                return None;
             }
-            ParentDataWrite::Replace(data) => {
-                if let Some(existing) = map.get_mut(&key) {
-                    if existing.same(&data) {
-                        return None;
-                    }
-                    return Some(std::mem::replace(existing, data));
-                }
-                map.insert(key, data)
-            }
-            ParentDataWrite::Remove => map.remove(&key),
+            return Some(std::mem::replace(existing, data));
         }
+        map.insert(key, data)
     })
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn remove_parent_data_entry(key: usize) -> Option<SharedParentData> {
+    crate::thread_state::with(|s| s.child_parent_data.borrow_mut().remove(&key))
 }
 
 enum DroppedBatchOp {

@@ -25,6 +25,9 @@ site "strict comparison" clippy::float_cmp src/lib.rs $((9 + ${moved:-0})) "c ==
 if [ -n "${THIRD_SITE:-}" ]; then
   site "strict comparison" clippy::float_cmp src/lib.rs 14 "$THIRD_SITE"
 fi
+if [ -n "${REF_OPTION_SITE:-}" ]; then
+  site "reference to an option" clippy::ref_option src/lib.rs 20
+fi
 if [ -n "${EXTRA_WARNING:-}" ]; then
   site "unused variable" unused_variables src/lib.rs 12
 fi
@@ -71,6 +74,12 @@ THIRD_SITE="e == f" expect "a third site fails after a run that passed" 1
 names "it alone is named, not the ones it moved" "src/lib.rs:14:1 "
 THIRD_SITE="a == b" expect "a third site with the text of a known one fails too" 1
 names "one site of that text is named" "src/lib.rs:14:1 "
+rm -r "$workdir/repo/target"
+
+printf '"clippy::ref_option" = 0\n' >> "$budget_file"
+REF_OPTION_SITE=1 expect "a site of another lint fails" 1
+THIRD_SITE="e == f" expect "a third site fails after a run that failed for another lint" 1
+names "it alone is named again" "src/lib.rs:14:1 "
 rm -r "$workdir/repo/target"
 
 budget 1

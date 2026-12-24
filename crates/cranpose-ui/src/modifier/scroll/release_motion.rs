@@ -9,6 +9,7 @@ use super::{
     FlingAnimation, MIN_FLING_VELOCITY, ScrollGestureDetector, ScrollMotionContext,
     SettleAnimation, SpringParams, fling_rest_position, set_last_fling_velocity,
 };
+use crate::fling_animation::FlingCourse;
 
 impl ScrollGestureDetector {
     pub(super) fn on_up(&self, event: &PointerEvent) -> bool {
@@ -102,9 +103,13 @@ impl ScrollGestureDetector {
         if has_overscroll {
             self.start_overscroll_settle(-fling_velocity);
         } else if let Some(target) = settle_target {
-            self.start_settle_animation(target, fling_velocity);
+            let from = self.scroll_target.current_offset();
+            match FlingCourse::to(target, from, fling_velocity).filter(|_| start_fling) {
+                Some(course) => self.start_fling_animation(fling_velocity, course),
+                None => self.start_settle_animation(target, fling_velocity),
+            }
         } else if start_fling {
-            self.start_fling_animation(fling_velocity);
+            self.start_free_fling(fling_velocity);
         } else {
             self.motion_context.set_active(false);
         }
@@ -124,7 +129,12 @@ impl ScrollGestureDetector {
         ((target - proposed).abs() > 0.5).then_some(target)
     }
 
-    fn start_fling_animation(&self, fling_velocity: f32) {
+    fn start_free_fling(&self, fling_velocity: f32) {
+        let from = self.scroll_target.current_offset();
+        self.start_fling_animation(fling_velocity, FlingCourse::free(from, fling_velocity));
+    }
+
+    fn start_fling_animation(&self, fling_velocity: f32, course: FlingCourse) {
         let Some(runtime) = current_runtime_handle() else {
             self.motion_context.set_active(false);
             return;
@@ -142,7 +152,8 @@ impl ScrollGestureDetector {
         let detector_for_end = self.clone_for_watcher();
         let overscroll_for_fling = self.overscroll.clone();
 
-        fling.start_fling(
+        fling.start_course(
+            course,
             initial_value,
             fling_velocity,
             move |delta| {
@@ -255,7 +266,7 @@ impl ScrollGestureDetector {
                 let current = overscroll_for_end.offset();
                 overscroll_for_end.apply_settle_delta(-current);
                 if end.hit_boundary && end.velocity.abs() > MIN_FLING_VELOCITY {
-                    detector_for_end.start_fling_animation(-end.velocity);
+                    detector_for_end.start_free_fling(-end.velocity);
                 } else {
                     detector_for_end.update_motion_active(&motion_context);
                 }

@@ -17,7 +17,10 @@ pub use crate::pipeline_persist::QuietClock;
 pub(crate) use crate::pipeline_persist::{PersistWatcher, note_change, spawn_persist_watcher};
 #[cfg(feature = "test-support")]
 pub use crate::pipeline_recorder::FirstScreenClock;
-use crate::pipeline_records::{self, PipelineRecords, Recorded, ShaderPipelineRecord};
+use crate::{
+    cache_folder::FileStamp,
+    pipeline_records::{self, PipelineRecords, Recorded, ShaderPipelineRecord},
+};
 
 static WHOLE_READS: AtomicU64 = AtomicU64::new(0);
 static PRECOMPILED_MODULES_CREATED: AtomicU64 = AtomicU64::new(0);
@@ -84,6 +87,8 @@ pub(crate) const BUILD_KEY_LEN: usize = 8;
 pub(crate) struct Loaded {
     pub(crate) cache: Option<wgpu::PipelineCache>,
     pub(crate) records: Arc<PipelineRecords>,
+    // The file as it was when `records` were read.
+    pub(crate) seen: Option<FileStamp>,
     pub(crate) build_key: [u8; BUILD_KEY_LEN],
     /// Whether another build wrote the records: an update, whose compiled
     /// pipelines are gone.
@@ -118,6 +123,7 @@ impl FirstScreenPipelines {
 pub(crate) fn load(device: &wgpu::Device) -> Loaded {
     let build_key = build_key(&device.adapter_info());
     let path = file_path();
+    let seen = path.as_deref().and_then(FileStamp::of);
     let file = path.as_deref().and_then(|path| match std::fs::read(path) {
         Ok(bytes) => {
             note_whole_read();
@@ -153,6 +159,7 @@ pub(crate) fn load(device: &wgpu::Device) -> Loaded {
         first_screen,
         cache: cache.map(|(cache, _)| cache),
         records: Arc::new(contents.map_or_default(Contents::into_records)),
+        seen,
         build_key,
         updated,
     }

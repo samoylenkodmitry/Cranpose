@@ -1,7 +1,7 @@
 //! [`SelectionContainer`] and [`DisableSelection`]: read-only text a person
 //! can select and copy.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc};
 
 use cranpose_core::{
     CompositionLocal, CompositionLocalProvider, DisposableEffect, remember, rememberMutableStateOf,
@@ -16,7 +16,7 @@ use crate::{
     selection_container::{
         SelectableGeometry, SelectionGesture, SelectionRegistrar, TextSelection,
     },
-    text::{AnnotatedString, TextLayoutOptions, TextStyle},
+    text::{AnnotatedString, SharedTextStyle, TextLayoutOptions},
     widgets::{Box, BoxSpec, LiquidTextMenu, MenuAnchor, TextMenuItem},
 };
 
@@ -166,7 +166,7 @@ pub fn DisableSelection(content: impl FnOnce()) {
 pub(crate) fn selectable_text(
     registrar: SelectionRegistrar,
     text: AnnotatedString,
-    style: Arc<TextStyle>,
+    style: SharedTextStyle,
     options: TextLayoutOptions,
 ) -> Modifier {
     let key = {

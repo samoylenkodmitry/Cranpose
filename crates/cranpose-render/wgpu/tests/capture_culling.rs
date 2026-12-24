@@ -84,7 +84,7 @@ fn straddling_page() -> Vec<RenderNode> {
                     node_id: NodeId(7),
                     rect: rect(GLASS.x - 40.0, GLASS.y + 20.0, 90.0, 24.0),
                     render_text: cranpose_ui::text::shared_plain_render_string("Straddle"),
-                    text_style: std::sync::Arc::new(text_style),
+                    text_style: cranpose_ui::text::SharedTextStyle::new(text_style),
                     font_size: 18.0,
                     overflow: TextLayoutOptions::default().overflow,
                     clip: None,

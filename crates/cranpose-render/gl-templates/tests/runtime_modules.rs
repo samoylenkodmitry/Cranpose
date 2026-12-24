@@ -52,3 +52,62 @@ fn runtime_modules_generate_webgl_templates_and_exact_first_screen_glsl() {
     assert!(exact.contains("LIQUID_GLASS|fullscreen_vs|effect_fs|"));
     assert!(exact.contains("LIQUID_VIBRANCY|fullscreen_vs|effect_fs|"));
 }
+
+// Naga's locals in `line`, each with whether its type stands before it.
+fn locals(line: &str) -> impl Iterator<Item = (&str, bool)> {
+    line.match_indices("local_").filter_map(|(start, head)| {
+        let digits = start + head.len();
+        let end = line
+            .get(digits..)?
+            .find(|c: char| !c.is_ascii_digit())
+            .map_or(line.len(), |length| digits + length);
+        let before = line.get(..start)?;
+        let declares = ["bool ", "int ", "uint ", "float "]
+            .iter()
+            .any(|scalar| before.ends_with(scalar))
+            || before
+                .strip_suffix(' ')
+                .is_some_and(|before| before.ends_with(['2', '3', '4']));
+        (end > digits).then_some((line.get(start..end)?, declares))
+    })
+}
+
+// The first line of `glsl` that reads a local outside the block that declares
+// it.
+fn read_out_of_scope(glsl: &str) -> Option<&str> {
+    let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
+    glsl.lines().find(|line| {
+        for (local, declares) in locals(line) {
+            if declares {
+                blocks.last_mut().expect("a block").push(local);
+            } else if !blocks.iter().flatten().any(|known| *known == local) {
+                return true;
+            }
+        }
+        for byte in line.bytes() {
+            match byte {
+                b'{' => blocks.push(Vec::new()),
+                b'}' => drop(blocks.pop()),
+                _ => {}
+            }
+        }
+        false
+    })
+}
+
+#[test]
+fn a_constant_that_decides_a_branch_leaves_its_locals_in_scope() {
+    for (name, source) in RUNTIME_MODULES {
+        let constants = source
+            .lines()
+            .filter_map(|line| line.strip_prefix("override ")?.split_once(": "));
+        for (constant, rest) in constants {
+            for value in if rest.starts_with("i32") { 0..4 } else { 1..2 } {
+                let program = format!("1x1|app|{name}|fullscreen_vs|effect_fs|{constant}={value}");
+                let glsl = first_screen_glsl(&RUNTIME_MODULES, SOURCES_KEY, &program)
+                    .unwrap_or_else(|error| panic!("{program}: {error}"));
+                assert_eq!(read_out_of_scope(&glsl), None, "{program}");
+            }
+        }
+    }
+}

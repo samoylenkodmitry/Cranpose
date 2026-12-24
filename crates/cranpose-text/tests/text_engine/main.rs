@@ -1,12 +1,15 @@
 // The text engine on the repository's fonts.
 
+#[cfg(feature = "whole-advances")]
+mod advance_rounding;
 mod default_tracking;
+mod even_lines;
 mod font_family_resolver;
 mod font_feature;
 mod fonts;
 mod glyph_outline;
 mod harfrust_oracle;
-#[cfg(feature = "hyphenation-embedded")]
+#[cfg(feature = "hyphenation")]
 mod hyphenation;
 mod intrinsics;
 mod itemizer;

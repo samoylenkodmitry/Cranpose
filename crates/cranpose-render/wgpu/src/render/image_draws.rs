@@ -13,7 +13,7 @@ use crate::{
         snap_delta_for_anchor, translate_quad,
     },
     idle_pool::FrameScratch,
-    instant_triangles::{InstantBlend, InstantTexels},
+    instant_triangles::InstantTexels,
     rect_to_quad,
     scene::ImageDraw,
     shared_shader::SharedShader,
@@ -380,12 +380,11 @@ pub(crate) struct ImageVariant {
 
 impl ImageVariant {
     // How the instant pipeline reads the image while this variant compiles.
-    pub(super) fn texels(self, blend: InstantBlend) -> InstantTexels {
-        match (self.alpha_mask, blend == InstantBlend::Src) {
-            (false, false) => InstantTexels::Straight,
-            (true, false) => InstantTexels::Coverage,
-            (false, true) => InstantTexels::Premultiplied,
-            (true, true) => InstantTexels::CoverageStraight,
+    pub(super) fn texels(self) -> InstantTexels {
+        if self.alpha_mask {
+            InstantTexels::Coverage
+        } else {
+            InstantTexels::Straight
         }
     }
 }

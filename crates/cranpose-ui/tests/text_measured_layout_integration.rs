@@ -215,13 +215,10 @@ fn a_text_that_changes_in_place_names_each_new_string_to_semantics() {
         while composition.process_invalid_scopes().expect("text change") {}
         let _ = layout_composition(&mut composition, Size::new(300.0, 300.0));
         let root = composition.root().expect("composition root");
-        let handle = composition.runtime_handle();
-        let mut applier = composition.applier_mut();
-        applier.set_runtime_handle(handle);
-        let tree = build_semantics_tree_from_applier(&mut applier, root)
+        let tree = composition
+            .with_runtime_applier(|applier| build_semantics_tree_from_applier(applier, root))
             .expect("semantics")
             .expect("a semantics tree");
-        applier.clear_runtime_handle();
         let mut texts = Vec::new();
         semantics_texts(tree.root(), &mut texts);
         assert_eq!(texts, [text, "static"], "{text}");

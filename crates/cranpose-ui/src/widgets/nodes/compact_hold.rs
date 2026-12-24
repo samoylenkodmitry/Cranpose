@@ -39,6 +39,16 @@ impl CompactMin {
             Self::ExactConstraintMin => BoundRange::exactly(min),
         }
     }
+
+    // Whether the range `unpack` makes contains `value`.
+    #[inline]
+    fn contains(self, value: f32, min: f32, size: f32) -> bool {
+        match self {
+            Self::UpToSize => value <= size,
+            Self::ExactSize => is(value, size),
+            Self::ExactConstraintMin => is(value, min),
+        }
+    }
 }
 
 // One axis `max` bound encoded with at most one extra `f32`.
@@ -89,6 +99,18 @@ impl CompactMaxKind {
             },
             Self::ExactVal => BoundRange::exactly(val),
             Self::ExactMax => BoundRange::exactly(max),
+        }
+    }
+
+    // Whether the range `unpack` makes contains `value`.
+    #[inline]
+    fn contains(self, value: f32, max: f32, size: f32, val: f32) -> bool {
+        match self {
+            Self::FromSize => size <= value,
+            Self::FromVal => val <= value,
+            Self::SizeToVal => size <= value && value <= val,
+            Self::ExactVal => is(value, val),
+            Self::ExactMax => is(value, max),
         }
     }
 }
@@ -183,6 +205,32 @@ impl CompactAxisSpec {
             }
         }
     }
+
+    // Whether the hold `unpack` makes contains `query`: compared as the kind
+    // tells, with no hold built.
+    #[inline]
+    fn contains(self, (min, max): AxisBounds, size: f32, query: AxisBounds) -> bool {
+        match self.kind {
+            MIN_UP_TO_VAL_FROM_SIZE => query.0 <= self.val && size <= query.1,
+            MIN_UP_TO_VAL_EXACT_MAX => query.0 <= self.val && is(query.1, max),
+            MIN_EXACT_VAL_FROM_SIZE => is(query.0, self.val) && size <= query.1,
+            MIN_EXACT_VAL_EXACT_MAX => is(query.0, self.val) && is(query.1, max),
+            kind => {
+                CompactMin::from_bits(kind & 3).contains(query.0, min, size)
+                    && CompactMaxKind::from_bits((kind >> 2) & 7)
+                        .contains(query.1, max, size, self.val)
+            }
+        }
+    }
+}
+
+// The constraints of one axis, `min` and `max`.
+type AxisBounds = (f32, f32);
+
+// Whether the range that holds `bound` alone contains `value`.
+#[inline]
+fn is(value: f32, bound: f32) -> bool {
+    BoundRange::exactly(bound).contains(value)
 }
 
 // Compact encoding of `Option<ConstraintsHold>` relative to `constraints` and
@@ -403,52 +451,38 @@ impl CompactHold {
         size: crate::modifier::Size,
         query: Constraints,
     ) -> bool {
-        self.width(constraints, size.width)
-            .is_some_and(|width| width.contains(query.min_width, query.max_width))
-            && self
-                .height(constraints, size.height)
-                .is_some_and(|height| height.contains(query.min_height, query.max_height))
+        let width = (constraints.min_width, constraints.max_width);
+        let height = (constraints.min_height, constraints.max_height);
+        self.width_contains(width, size.width, (query.min_width, query.max_width))
+            && self.height_contains(height, size.height, (query.min_height, query.max_height))
     }
 
-    // The axes one at a time, for `contains`. `unpack_for_size` keeps one
-    // match for both: these two in its place cost 4 instructions a node at
-    // the start of the still wall.
     #[inline]
-    fn width(&self, constraints: Constraints, size: f32) -> Option<AxisHold> {
+    fn width_contains(&self, axis: AxisBounds, size: f32, query: AxisBounds) -> bool {
         match *self {
-            Self::None => None,
+            Self::None => false,
             Self::Compact {
-                width_kind,
-                width_val,
+                width_kind: kind,
+                width_val: val,
                 ..
             }
             | Self::BoundedHeight {
-                width_kind,
-                width_val,
+                width_kind: kind,
+                width_val: val,
                 ..
-            } => Some(
-                CompactAxisSpec {
-                    kind: width_kind,
-                    val: width_val,
-                }
-                .unpack(constraints.min_width, constraints.max_width, size),
-            ),
-            Self::BoundedWidth { min, max, .. } => Some(AxisHold {
-                min: min.unpack(constraints.min_width, size),
-                max,
-            }),
-            Self::PaddedWidth { min_high, max, .. } => Some(AxisHold {
-                min: BoundRange::up_to(min_high),
-                max,
-            }),
-            Self::General(ref hold) => Some(hold.width),
+            } => CompactAxisSpec { kind, val }.contains(axis, size, query),
+            Self::BoundedWidth { min, max, .. } => {
+                min.contains(query.0, axis.0, size) && max.contains(query.1)
+            }
+            Self::PaddedWidth { min_high, max, .. } => query.0 <= min_high && max.contains(query.1),
+            Self::General(ref hold) => hold.width.contains(query.0, query.1),
         }
     }
 
     #[inline]
-    fn height(&self, constraints: Constraints, size: f32) -> Option<AxisHold> {
+    fn height_contains(&self, axis: AxisBounds, size: f32, query: AxisBounds) -> bool {
         let (kind, val) = match *self {
-            Self::None => return None,
+            Self::None => return false,
             Self::Compact {
                 height_kind,
                 height_val,
@@ -461,17 +495,10 @@ impl CompactHold {
             } => (height_kind, height_val),
             Self::PaddedWidth { height_kind, .. } => (height_kind, 0.0),
             Self::BoundedHeight { min, max, .. } => {
-                return Some(AxisHold {
-                    min: min.unpack(constraints.min_height, size),
-                    max,
-                });
+                return min.contains(query.0, axis.0, size) && max.contains(query.1);
             }
-            Self::General(ref hold) => return Some(hold.height),
+            Self::General(ref hold) => return hold.height.contains(query.0, query.1),
         };
-        Some(CompactAxisSpec { kind, val }.unpack(
-            constraints.min_height,
-            constraints.max_height,
-            size,
-        ))
+        CompactAxisSpec { kind, val }.contains(axis, size, query)
     }
 }

@@ -595,8 +595,8 @@ release (`cranpose-release`, once a release draws the gauntlet) and main.
    It builds the Android and browser apps first. The Android runner downloads
    those artifacts while macm3 builds and measures the desktop apps. The Android release comparison reuses the Cranpose APK pair when available.
    The M3 Pro uses tier 16 for Gauntlet, tier 20 for Still Wall and tier 17 for Patchwork.
-   The desktop and Chrome measurements hold the host lock for one app at a
-   time, on all its screens, and run in jobs of their own. The build
+   The desktop and Chrome measurements hold the host lock for about seven
+   minutes of apps at a time and run in jobs of their own. The build
    cache reuses apps with matching sources and toolchains. A failed build
    retries its previous pin. The nightly proposes working updates in
    `perf/framework-versions`.
@@ -817,6 +817,15 @@ that slides in or the Dock's animation moves the display for a second or two,
 so a read above 5 is followed by another one. A report keeps both states under
 `display` with every ambient read, and each leg the rate and the longest gap of
 its display's link.
+
+A still window of FrameCount lies over the windows of the owner's apps in every
+leg and every ambient read (`--cover`), so an animated picture in one of them
+does not move the display. The app under test opens above it. The cover takes
+no focus and no mouse input, and it closes with the leg, or when `desktop.py`
+ends, killed or not. [display_cover.swift](tests/display_cover.swift) checks
+this on the benchmark Mac. Whatever moves above the cover still stops the run.
+A leg whose window another window hides fails: macOS stops the frames of a
+window that nobody can see.
 
 The static probe ignores mouse input. The [ambient cursor test](tests/ambient_cursor.swift)
 checks the redraw rate with the pointer resting over the probe on the benchmark Mac.
@@ -1072,8 +1081,9 @@ or below the 200 Hz display refresh rate. The protocol names each setting's
 screens and the display's mode by xrandr, and the dashboard shows both. The
 recipe and `.github/workflows/perf-linux.yml` measure each launch for 10 s from
 its start with vsync every night, the same span for every app, and the dashboard
-names it. The harness takes samarch-1's host lock for one app at a time, on all
-its screens, so CI jobs on the host take it between apps. Every
+names it. The harness takes samarch-1's host lock for about seven minutes of
+apps at a time, each on all its screens, so CI jobs on the host take it between
+those turns. It takes the pictures beside CI jobs after the last app. Every
 toolkit draws at a scale of 1, so each window
 is 1280 x 820 pixels whatever DPI the X server's resources name: the harness
 gives each toolkit its own switch (`SCALE_ONE`), and before each leg it turns

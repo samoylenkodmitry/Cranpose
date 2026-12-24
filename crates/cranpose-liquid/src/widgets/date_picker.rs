@@ -6,8 +6,9 @@ use cranpose_animation::{animateFloatAsState, spring};
 use cranpose_core::{MutableState, mutableStateOf, remember, rememberMutableStateOf};
 use cranpose_macros::composable;
 use cranpose_ui::{
-    Alignment, GraphicsLayer, LinearArrangement, Modifier, Point, SemanticsConfiguration,
-    SemanticsExpand, SemanticsWidgetRole, Size, TextStyle, UiString, VerticalAlignment,
+    Alignment, GraphicsLayer, HorizontalAlignment, Indication, LinearArrangement, Modifier, Point,
+    SemanticsConfiguration, SemanticsExpand, SemanticsWidgetRole, Size, TextStyle, UiString,
+    VerticalAlignment,
     text::{FontWeight, TextAlign},
     widgets::{
         AnimatedVisibility, Box, BoxSpec, Column, ColumnSpec, Crossfade, Row, RowSpec, Text,
@@ -19,7 +20,10 @@ use cranpose_ui_graphics::{Brush, Color, DrawScope};
 use super::{
     calendar_text::{CalendarText, rememberCalendarText},
     chevron::{Chevron, ChevronTip},
-    wheel_picker::LiquidWheelPicker,
+    wheel::{
+        PICKER_HEIGHT, WheelAlign, WheelRows, WheelStyle, WheelTurns, draw_band, lens_label_width,
+    },
+    wheel_picker::SelectionWheel,
 };
 use crate::theme::{liquid_colors, liquid_typography};
 
@@ -179,6 +183,18 @@ const WEEKDAYS_HEIGHT: f32 = 29.0;
 const WEEKDAYS_TOP: f32 = 11.6;
 const CELL_HEIGHT: f32 = 133.0 / 3.0;
 const DOT_RADIUS: f32 = 22.0;
+// The wheels of the months and the years take the place of five weeks. The names
+// of the months start at the left edge of their wheel, which is as wide as the
+// longest of them and a space.
+const WHEELS_HEIGHT: f32 = WEEKDAYS_HEIGHT + 5.0 * CELL_HEIGHT;
+const WHEELS_MARGIN: f32 = 19.0 / 3.0;
+const WHEELS_GAP: f32 = 5.0;
+const MONTHS: WheelAlign = WheelAlign::Start {
+    outer: 3.8,
+    lens: 0.0,
+};
+const MONTH_WHEEL_SPACE: f32 = 20.5;
+const YEAR_WIDTH: f32 = 75.0;
 // The years that the wheel offers, those of Compose's `DatePicker`; it grows
 // to hold the shown year.
 const YEARS: std::ops::RangeInclusive<i32> = 1900..=2100;
@@ -241,7 +257,9 @@ fn Header(state: LiquidDatePickerState, title: String, choosing_month: MutableSt
                 Modifier::empty()
                     .weight(1.0)
                     .fill_max_height()
-                    .clickable(move |_| choosing_month.set(!choosing))
+                    .clickable_with_indication(Indication::NONE, move |_| {
+                        choosing_month.set(!choosing);
+                    })
                     .semantics(move |config: &mut SemanticsConfiguration| {
                         config.role = Some(SemanticsWidgetRole::Button);
                         let action = SemanticsExpand::new(move || {
@@ -303,7 +321,7 @@ fn MonthButton(state: LiquidDatePickerState, tip: ChevronTip) {
     Box(
         Modifier::empty()
             .size(Size::new(44.0, HEADER_HEIGHT))
-            .clickable(move |_| {
+            .clickable_with_indication(Indication::NONE, move |_| {
                 let (year, month) = shift_month(state.displayed_month(), step);
                 state.show_month(year, month);
             })
@@ -405,44 +423,61 @@ fn WeekdayNames(names: Vec<String>) {
     );
 }
 
-// Wheels of the months and the years, which turn the shown month.
+// Wheels of the months and the years, which turn the shown month, with one band
+// behind both.
 #[composable]
 fn MonthWheels(state: LiquidDatePickerState, months: Vec<String>) {
     let (year, month) = state.displayed_month();
     let first_year = year.min(*YEARS.start());
-    let years: Vec<String> = (first_year..=year.max(*YEARS.end()))
+    let years: Rc<[String]> = (first_year..=year.max(*YEARS.end()))
         .map(|year| year.to_string())
         .collect();
+    let months: Rc<[String]> = months.into();
     let (month_name, year_name) = (UiString::Month.resolve(), UiString::Year.resolve());
+    let month_width = lens_label_width(&months, WheelStyle::Time) + MONTH_WHEEL_SPACE;
+    let band = liquid_colors().quaternary_fill;
     Row(
         Modifier::empty()
             .fill_max_width()
-            .padding_horizontal(GRID_MARGIN),
-        RowSpec::default(),
+            .padding_symmetric(WHEELS_MARGIN, (WHEELS_HEIGHT - PICKER_HEIGHT) * 0.5)
+            .height(PICKER_HEIGHT)
+            .draw_behind(move |scope| draw_band(scope, WheelStyle::Time, band)),
+        RowSpec::default().horizontal_arrangement(LinearArrangement::spaced_by_aligned(
+            WHEELS_GAP,
+            HorizontalAlignment::CenterHorizontally,
+        )),
         move || {
-            let months: Vec<&str> = months.iter().map(String::as_str).collect();
-            LiquidWheelPicker(
-                Modifier::empty().weight(1.0),
-                &month_name,
-                &months,
+            SelectionWheel(
+                Modifier::empty().width(month_width),
+                month_name.clone(),
+                WheelRows {
+                    labels: Rc::clone(&months),
+                    turns: WheelTurns::endless(months.len()),
+                },
                 usize::from(month - 1),
                 move |index| {
                     if let Some(month) = (1..=12).nth(index) {
                         state.show_month(state.displayed_month().0, month);
                     }
                 },
+                WheelStyle::Time,
+                MONTHS,
             );
-            let years: Vec<&str> = years.iter().map(String::as_str).collect();
-            LiquidWheelPicker(
-                Modifier::empty().weight(1.0),
-                &year_name,
-                &years,
+            SelectionWheel(
+                Modifier::empty().width(YEAR_WIDTH),
+                year_name.clone(),
+                WheelRows {
+                    labels: Rc::clone(&years),
+                    turns: WheelTurns::once(years.len()),
+                },
                 (first_year..year).count(),
                 move |index| {
                     if let Some(year) = (first_year..).nth(index) {
                         state.show_month(year, state.displayed_month().1);
                     }
                 },
+                WheelStyle::Time,
+                WheelAlign::Center,
             );
         },
     );

@@ -273,7 +273,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             return;
         }
         let pixels = u64::from(width) * u64::from(height);
-        if !self.shader_draws_or_paces(effect, shader, place.layer_pixel_rect, place.size, pixels) {
+        if !self.shader_draws_or_paces(effect, shader, place.size, pixels) {
             // Lock in the waiting placeholder for top-level nodes too so a
             // pipeline finishing mid-frame waits for the next batched pass.
             let placeholder = self.shader_placeholder(child, shader, place);
@@ -397,7 +397,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         shader: &Arc<RuntimeShader>,
         place: &ShaderPlace,
     ) -> Option<ResolvedComposite> {
-        if !self.effect_draws_now(effect, place.layer_pixel_rect, place.size) {
+        if !self.effect_draws_now(effect, place.size) {
             return self.shader_placeholder(child, shader, place);
         }
         let ShaderPlacement::Grid(dest) = place.placement else {
@@ -609,7 +609,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
             }
             return;
         }
-        if !self.effect_draws_now(effect, place.layer_pixel_rect, place.size) {
+        if !self.effect_draws_now(effect, place.size) {
             let placeholder = self.shader_placeholder(child, shader, place);
             record_shader_only_outcome(node, placeholder, resolved, nested_slot);
             return;

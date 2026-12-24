@@ -1,7 +1,7 @@
 //! A laid-out text's glyphs rasterized into pixels: an image of the text's
 //! own, or a renderer's pixels painted over directly.
 
-use cranpose_text::TextLayout;
+use cranpose_text::{FontHinting, TextLayout};
 use cranpose_ui::{
     Color,
     text::{TextMotion, TextStyle},
@@ -135,7 +135,7 @@ pub fn rasterize_text(
         return None;
     }
     let mut paints = SpanPaints::default();
-    paints.fill(request);
+    paints.fill(request, hinting_in(&glyph_cache, request));
     let solid = request.ink == GlyphInk::Painted
         && paints.all(|paint| paint.solid_color().is_some() && paint.shadow.is_none());
     let width = whole::to_i32(whole::ceil(request.rect.width)).max(1);
@@ -163,7 +163,7 @@ pub fn paint_text(
         return true;
     }
     let mut paints = SpanPaints::default();
-    paints.fill(request);
+    paints.fill(request, hinting_in(&glyph_cache, request));
     if request.motion() != TextMotion::Static
         || request.ink == GlyphInk::Hidden
         || !paints.all(|paint| paint.solid_color().is_some() && paint.shadow.is_none())
@@ -172,6 +172,17 @@ pub fn paint_text(
     }
     paint_glyphs(request, &paints, glyph_cache, &mut TextCanvas::over(window));
     true
+}
+
+// How `glyph_cache` hints the glyphs of `request`; a cache of the call's own
+// hints none.
+fn hinting_in(
+    glyph_cache: &Option<&mut GlyphMaskCache>,
+    request: TextRasterRequest<'_>,
+) -> FontHinting {
+    glyph_cache
+        .as_ref()
+        .map_or(FontHinting::None, |cache| cache.hinting(request.motion()))
 }
 
 // Paints each glyph of `request` over `canvas`, which covers
@@ -228,14 +239,24 @@ fn paint_glyphs<'a>(
         origin_offset(request.origin, Point::new(rect.x, rect.y), motion)
     };
     visit_placed_glyphs(request.layout, paints, scale, |glyph| {
-        let Some(mask) = cache.mask(glyph.typeface, glyph.glyph, glyph.size, glyph.raster) else {
+        let (x, y) = (glyph.x + offset_x, glyph.y + offset_y);
+        #[cfg(feature = "color-glyphs")]
+        if glyph.typeface.is_color()
+            && let Some(colored) = cache.colored(&glyph)
+        {
+            let placed = PlacedMask::at(&colored.mask, x, y);
+            if overlaps(placed, area, margin(glyph.paint)) {
+                let paint = canvas_paint(glyph.paint);
+                let opacity = glyph.paint.text_color.3 * ink;
+                let layer = (opacity, request.layer_paint);
+                canvas.paint_colors((placed, &colored.colors), &paint, layer);
+            }
+            return;
+        }
+        let Some(mask) = cache.mask_of(glyph.key, glyph.typeface) else {
             return;
         };
-        let placed = PlacedMask {
-            mask,
-            x: glyph.x + offset_x + mask.left,
-            y: glyph.y + offset_y + mask.top,
-        };
+        let placed = PlacedMask::at(mask, x, y);
         let (_, paint, margin) = match &last {
             Some(found) if std::ptr::eq(found.0, glyph.paint) => found,
             _ => &*last.insert((glyph.paint, canvas_paint(glyph.paint), margin(glyph.paint))),

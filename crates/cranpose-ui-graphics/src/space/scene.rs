@@ -4,6 +4,7 @@ use super::{
     eye::EyePlace,
     math::{Mat4, Vec3},
     mesh::{Mesh, MeshHit},
+    mesh_painter::MeshPainter,
 };
 use crate::{Color, Point, Rect, Size, app_wgsl::enable_app_wgsl, transform::ProjectiveTransform};
 
@@ -683,6 +684,7 @@ impl MeshSurfaces {
     /// The content on `owner`, which places the layer, and on each of
     /// `more`.
     pub fn new(owner: MeshSurface, more: Vec<MeshSurface>) -> Self {
+        MeshPainter::link();
         Self { owner, more }
     }
 

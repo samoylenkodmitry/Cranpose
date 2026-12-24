@@ -216,6 +216,7 @@ fn test_draw(
         records,
         occluders,
         kinds: 0,
+        arc_trig: ArcTrig::Written,
     })
 }
 
@@ -483,7 +484,7 @@ fn arena_wants(
         arena_key,
         &mut wanted,
     );
-    (taken, wanted.drain().collect())
+    (taken, wanted.keys().collect())
 }
 
 #[test]

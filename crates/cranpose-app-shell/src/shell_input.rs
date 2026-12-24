@@ -1,4 +1,4 @@
-use cranpose_ui::FocusDirection;
+use cranpose_ui::{FocusDirection, layout::node_semantics_from_applier};
 
 use super::*;
 
@@ -221,6 +221,8 @@ where
         }
         let mut delivered_capture_paths = Vec::new();
         let (app, surface) = self.parts();
+        let tracker = &mut surface.hit_path_tracker;
+        tracker.note_event(&event);
         let mut applier = app.composition.applier_mut();
         for hit in hits {
             let node_id = hit.node_id();
@@ -238,13 +240,11 @@ where
             }
         }
 
-        surface
-            .hit_path_tracker
-            .add_hit_path(pointer, delivered_capture_paths);
+        tracker.add_hit_path(pointer, delivered_capture_paths);
         log::trace!(
             target: "cranpose::input",
             "press cached_hit_path={:?}",
-            surface.hit_path_tracker.get_path(pointer),
+            tracker.get_path(pointer),
         );
         true
     }
@@ -1149,17 +1149,8 @@ where
         else {
             return false;
         };
-        let mut applier = self.shell.app.composition.applier_mut();
-        applier
-            .with_node::<LayoutNode, _>(field, |node| node.semantics_configuration())
-            .or_else(|_| {
-                applier.with_node::<SubcomposeLayoutNode, _>(field, |node| {
-                    node.semantics_configuration()
-                })
-            })
-            .ok()
-            .flatten()
-            .is_some_and(|config| config.password)
+        let applier = self.shell.app.composition.applier_handle();
+        node_semantics_from_applier(&applier, field).is_some_and(|config| config.password)
     }
 
     /// Clears text-field focus (used by platform IME actions such as

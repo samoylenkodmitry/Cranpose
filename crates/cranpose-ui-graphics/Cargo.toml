@@ -53,5 +53,9 @@ name = "integration"
 path = "tests/integration.rs"
 
 [[bench]]
+name = "mesh_points_at"
+harness = false
+
+[[bench]]
 name = "mesh_texture_plane"
 harness = false

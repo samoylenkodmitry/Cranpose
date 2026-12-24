@@ -74,13 +74,10 @@ fn swipe_to_dismiss_renders_content_inside_lazy_column_item() {
         .measure_layout(root, VIEWPORT)
         .expect("layout measurement");
 
-    let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    let tree = build_layout_tree_from_applier(&mut applier, root)
+    let tree = composition
+        .with_runtime_applier(|applier| build_layout_tree_from_applier(applier, root))
         .expect("layout tree build")
         .expect("layout tree present");
-    applier.clear_runtime_handle();
 
     let texts = layout_texts(&tree);
     assert!(
@@ -97,13 +94,10 @@ fn swipe_to_dismiss_exposes_semantics_inside_lazy_column_item() {
         .measure_layout(root, VIEWPORT)
         .expect("layout measurement");
 
-    let handle = composition.runtime_handle();
-    let mut applier = composition.applier_mut();
-    applier.set_runtime_handle(handle);
-    let tree = build_semantics_tree_from_applier(&mut applier, root)
+    let tree = composition
+        .with_runtime_applier(|applier| build_semantics_tree_from_applier(applier, root))
         .expect("semantics tree build")
         .expect("semantics tree present");
-    applier.clear_runtime_handle();
 
     let descriptions = semantics_descriptions(&tree);
     assert!(

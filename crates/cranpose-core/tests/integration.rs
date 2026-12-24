@@ -5,6 +5,7 @@ mod computed_locals;
 mod computed_state;
 mod deferred_parent_retention;
 mod derived_state_closure;
+mod derived_state_owner;
 mod derived_state_return;
 mod disposal_batch;
 mod effect_cancellation;
@@ -23,9 +24,11 @@ mod movable_lifetime;
 mod nested_context;
 mod node_marks;
 mod node_sources;
+mod ordered_nodes;
 #[path = "support/ordered_parent.rs"]
 mod ordered_parent;
 mod parked_gap_cursor;
+mod parts_that_come_and_go;
 mod pausable_content;
 mod process_ids;
 mod recompose_ancestors_first;
@@ -44,6 +47,7 @@ mod snapshot_runtime_thread_isolation;
 mod stage_times;
 mod state_hooks;
 mod static_locals;
+mod subcomposition_commands;
 mod subtree_inserts;
 mod task_wakes;
 #[path = "support/tracked_parent.rs"]

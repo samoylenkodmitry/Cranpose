@@ -18,6 +18,7 @@ use crate::{
 
 pub(crate) mod blur;
 mod image;
+mod mesh;
 mod reach;
 mod row_runs;
 mod shadow;
@@ -34,6 +35,9 @@ use text::{draw_text, is_static_text, rasterize_text_part, text_raster_rect};
 
 /// Glyph masks a renderer keeps between frames.
 const GLYPH_MASKS: usize = 256;
+// The coverage bytes they hold. All 256 masks of 14 to 16 dp text take 140 KB
+// at a density of 3; of a title at 171 pixels they would take 2.1 MB.
+const GLYPH_MASK_BYTES: usize = 512 * 1024;
 
 /// What drawing text needs: the fonts the app's text lays out with, and the
 /// masks of the glyphs drawn before, so a text that changes rasterizes only
@@ -47,15 +51,12 @@ impl TextRaster {
     pub(crate) fn new(fonts: TextFonts) -> Self {
         Self {
             fonts,
-            glyphs: std::cell::RefCell::new(GlyphMaskCache::with_capacity_at_least_one(
-                GLYPH_MASKS,
-            )),
+            glyphs: std::cell::RefCell::new(
+                GlyphMaskCache::with_capacity_at_least_one(GLYPH_MASKS)
+                    .with_most_bytes(GLYPH_MASK_BYTES),
+            ),
         }
     }
-}
-
-fn is_blend_mode_supported(mode: BlendMode) -> bool {
-    matches!(mode, BlendMode::SrcOver | BlendMode::DstOut)
 }
 
 fn snapped_anchor_origin(anchor: Point) -> Point {
@@ -121,7 +122,7 @@ impl<P: Pixel> Target<'_, P> {
 
 /// `UNIT[c]` is `c as f32 / 255.0`, worked out at build time, so a byte
 /// channel becomes a float without a division per pixel.
-static UNIT: [f32; 256] = {
+pub(crate) static UNIT: [f32; 256] = {
     let mut table = [0.0; 256];
     let mut channel = 0;
     while channel < 256 {
@@ -460,9 +461,9 @@ fn blend_row<P: Pixel>(
     diagnostics: &RenderDiagnostics,
 ) {
     if color[3] > 0.0 {
-        let paint = P::paint(color, blend_mode);
+        let paint = P::paint(color, blend_mode, diagnostics);
         for dst in target.row(py, start, end) {
-            dst.blend_paint(&paint, 1.0, diagnostics);
+            dst.blend_paint(&paint, 1.0);
         }
     }
 }
@@ -605,7 +606,7 @@ fn draw_shape<P: Pixel>(
 }
 
 /// The bytes an opaque solid colour leaves on a pixel it covers fully,
-/// whatever was there: what `blend_pixel` works out for it.
+/// whatever was there: what `BytePaint` works out for it.
 fn opaque_solid_bytes(brush: &Brush, blend_mode: BlendMode) -> Option<[u8; 4]> {
     let Brush::Solid(color) = brush else {
         return None;
@@ -709,64 +710,8 @@ pub(crate) fn unit_byte(unit: f32) -> u8 {
 }
 
 // The bytes an opaque `src` leaves on any pixel under `SrcOver`.
-fn opaque_bytes(src: [f32; 4]) -> [u8; 4] {
+pub(crate) fn opaque_bytes(src: [f32; 4]) -> [u8; 4] {
     [unit_byte(src[0]), unit_byte(src[1]), unit_byte(src[2]), 255]
-}
-
-pub(crate) fn blend_pixel(
-    dst: &mut [u8; 4],
-    src: [f32; 4],
-    blend_mode: BlendMode,
-    diagnostics: &RenderDiagnostics,
-) {
-    let resolved_blend_mode = if is_blend_mode_supported(blend_mode) {
-        blend_mode
-    } else {
-        if diagnostics.claim_warning_once("pixels.unsupported-blend-mode") {
-            log::warn!(
-                "Pixels renderer currently supports BlendMode::SrcOver and BlendMode::DstOut; falling back to SrcOver for unsupported modes"
-            );
-        }
-        BlendMode::SrcOver
-    };
-
-    let src_alpha = src[3].clamp(0.0, 1.0);
-    if src_alpha <= 0.0 {
-        return;
-    }
-    // An opaque source over anything is the source: the same bytes the
-    // blend below works out, without reading the destination.
-    if src_alpha >= 1.0 && resolved_blend_mode != BlendMode::DstOut {
-        *dst = opaque_bytes(src);
-        return;
-    }
-    let [dst_r, dst_g, dst_b, dst_a] = dst.map(|channel| UNIT[usize::from(channel)]);
-
-    let (out_r, out_g, out_b, out_a) = match resolved_blend_mode {
-        BlendMode::DstOut => {
-            let keep = 1.0 - src_alpha;
-            (dst_r * keep, dst_g * keep, dst_b * keep, dst_a * keep)
-        }
-        BlendMode::SrcOver => (
-            src[0].clamp(0.0, 1.0) * src_alpha + dst_r * (1.0 - src_alpha),
-            src[1].clamp(0.0, 1.0) * src_alpha + dst_g * (1.0 - src_alpha),
-            src[2].clamp(0.0, 1.0) * src_alpha + dst_b * (1.0 - src_alpha),
-            src_alpha + dst_a * (1.0 - src_alpha),
-        ),
-        _ => (
-            src[0].clamp(0.0, 1.0) * src_alpha + dst_r * (1.0 - src_alpha),
-            src[1].clamp(0.0, 1.0) * src_alpha + dst_g * (1.0 - src_alpha),
-            src[2].clamp(0.0, 1.0) * src_alpha + dst_b * (1.0 - src_alpha),
-            src_alpha + dst_a * (1.0 - src_alpha),
-        ),
-    };
-
-    *dst = [
-        unit_byte(out_r),
-        unit_byte(out_g),
-        unit_byte(out_b),
-        unit_byte(out_a),
-    ];
 }
 
 #[cfg(test)]

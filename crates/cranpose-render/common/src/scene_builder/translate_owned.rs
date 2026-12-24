@@ -5,152 +5,73 @@
 
 use std::ops::Range;
 
-use cranpose_core::{MemoryApplier, NodeId, RecordId, collections::map::HashMap};
-use cranpose_ui::Rect;
+use cranpose_core::{MemoryApplier, NodeId, RecordId};
 
 use super::{
-    KeptChild, LowerContext, TranslateAncestorContext, TranslateGeometry, child_identity,
-    forget_dirty_node, move_kept_child,
+    LowerContext, TranslateAncestorContext, TranslateGeometry,
+    dirty_nodes::DirtyNodes,
+    forget_dirty_node,
+    kept_children::{HeldChildren, KeptChild, OldChild, PlacedChild, TranslateChildrenScratch},
+    move_kept_child,
     owned_leaf::{
         ChildSink, LeafOwnership, OwnedLeafUpdate, can_demote_leaf, lower_child_into,
         move_kept_owned_leaf, retext_kept_owned_leaf, update_owned_leaf_slot,
     },
-    text_node,
     translate_layer::{
-        ItemParts, OldChild, PlacedChild, SlicesWrite, TranslateChildrenScratch, TranslateInputs,
-        TranslateScratch, apply_translated_container_placement, children_item_range,
-        classify_kept_child, collect_placed_fresh, finish_kept_children_layer,
-        finish_translated_layer, match_child_ids, publish_translated_geometry_for,
+        ItemParts, SlicesWrite, TranslateInputs, TranslateScratch, TranslatedContainer,
+        apply_translated_container_placement, finish_kept_children_layer, finish_translated_layer,
+        publish_translated_geometry_for,
     },
 };
 use crate::{
     NodeUpdate,
-    scene_store::{Item, ItemKind, OwnDrawsStamp, OwnedLeaf, RecordKind, SceneStore},
+    scene_store::{Item, OwnDrawsStamp, OwnedLeaf, SceneStore},
 };
 
-fn fill_old_children(
-    items: &[Item],
-    old_owned: &[OwnedLeaf],
-    children_range: Range<usize>,
-    out: &mut Vec<OldChild>,
-) {
-    out.clear();
-    let mut pos = children_range.start;
-    let end = children_range.end;
-    let mut leaf_cursor = 0usize;
-    while pos < end {
-        while leaf_cursor < old_owned.len() && old_owned[leaf_cursor].item_start() == pos {
-            out.push(OldChild::Owned(leaf_cursor));
-            pos += old_owned[leaf_cursor].item_len();
-            leaf_cursor += 1;
-        }
-        if pos < end {
-            out.push(OldChild::Record(items[pos]));
-            pos += 1;
-        }
-    }
-    while leaf_cursor < old_owned.len() {
-        out.push(OldChild::Owned(leaf_cursor));
-        leaf_cursor += 1;
-    }
-}
-
-fn old_child_identity(
-    store: &SceneStore,
-    old_owned: &[OwnedLeaf],
-    child: OldChild,
-) -> Option<NodeId> {
-    match child {
-        OldChild::Record(item) => child_identity(store, item),
-        OldChild::Owned(idx) => Some(old_owned[idx].node_id()),
-    }
-}
-
-fn old_child_fit(
-    store: &SceneStore,
-    items: &[Item],
-    old_owned: &[OwnedLeaf],
-    old_child: OldChild,
-) -> Option<(Rect, bool)> {
-    match old_child {
-        OldChild::Record(item) => {
-            let child = item.as_child()?;
-            let layer = store.layer(child);
-            let text_alone = match layer.kind() {
-                RecordKind::Leaf => text_node::text_alone(store.items(child)),
-                RecordKind::Layer | RecordKind::Wrapper | RecordKind::DrawGroup => {
-                    text_node::draws_text_alone(store, child)
-                }
-            };
-            Some((layer.node_rect(), text_alone))
-        }
-        OldChild::Owned(idx) => {
-            let leaf = old_owned[idx];
-            let text_alone =
-                leaf.item_len() == 1 && items[leaf.item_start()].kind() == ItemKind::Text;
-            Some((leaf.node_rect(), text_alone))
-        }
-    }
-}
-
-fn classify_mixed_child(
-    store: &SceneStore,
-    items: &[Item],
-    old_owned: &[OwnedLeaf],
-    old_child: OldChild,
-    placed: &mut PlacedChild,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-) -> Option<bool> {
-    let (old_rect, text_alone) = old_child_fit(store, items, old_owned, old_child)?;
-    classify_kept_child(placed, old_rect, &|| text_alone, dirty_nodes)
-}
-
-fn children_kept_in_order(
+// Whether a child the step keeps as a record of its own became one the
+// container can own.
+fn demotes_a_leaf(
     applier: &mut MemoryApplier,
     store: &SceneStore,
     ownership: LeafOwnership,
     scratch: &TranslateChildrenScratch,
 ) -> bool {
-    if scratch.placed_fresh.len() != scratch.old_children.len() {
+    let mut placed = scratch.placed_fresh.iter();
+    scratch.may_demote && placed.any(|placed| demotes(applier, store, placed, ownership))
+}
+
+fn demotes(
+    applier: &mut MemoryApplier,
+    store: &SceneStore,
+    placed: &PlacedChild,
+    ownership: LeafOwnership,
+) -> bool {
+    let Some(OldChild::Record(item)) = placed.old else {
         return false;
-    }
-    scratch
-        .placed_fresh
-        .iter()
-        .enumerate()
-        .all(|(index, placed)| {
-            if placed.old_index != Some(index) {
-                return false;
-            }
-            match scratch.old_children[index] {
-                OldChild::Record(item) => {
-                    !(matches!(placed.kept, KeptChild::Left | KeptChild::Retexted)
-                        && item.as_child().is_some_and(|record| {
-                            can_demote_leaf(applier, store, record, placed.id, ownership)
-                        }))
-                }
-                OldChild::Owned(_) => true,
-            }
-        })
+    };
+    placed.kept != KeptChild::Moved
+        && item
+            .as_child()
+            .is_some_and(|record| can_demote_leaf(applier, store, record, placed.id, ownership))
 }
 
 fn try_update_kept_owned_in_place(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     (container, ownership): (RecordId, LeafOwnership),
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     scratch: &mut TranslateChildrenScratch,
 ) -> (bool, bool) {
     let mut mutated = false;
     let mut all_ok = true;
-    for (&old_child, placed) in scratch
-        .old_children
-        .iter()
-        .zip(scratch.placed_fresh.iter_mut())
-    {
-        let OldChild::Owned(idx) = old_child else {
+    if !scratch.leaves_changed {
+        return (all_ok, mutated);
+    }
+    for placed in &mut scratch.placed_fresh {
+        let Some(OldChild::Owned(leaf)) = placed.old else {
             continue;
         };
+        let idx = leaf as usize;
         match placed.kept {
             KeptChild::Moved => continue,
             KeptChild::Retexted => {
@@ -163,7 +84,7 @@ fn try_update_kept_owned_in_place(
                     leaf.item_start(),
                 ) {
                     store.update_owned_leaf(container, idx, updated);
-                    dirty_nodes.remove(&placed.id);
+                    dirty_nodes.take(placed.id);
                     placed.kept = KeptChild::Moved;
                     mutated = true;
                 } else {
@@ -174,8 +95,8 @@ fn try_update_kept_owned_in_place(
             KeptChild::Left => {
                 let leaf = store.owned_leaves(container)[idx];
                 let kind = dirty_nodes
-                    .get(&placed.id)
-                    .copied()
+                    .update_of(placed.id)
+                    .and_then(|update| *update)
                     .unwrap_or(NodeUpdate::Content);
                 match update_owned_leaf_slot(
                     applier,
@@ -184,11 +105,11 @@ fn try_update_kept_owned_in_place(
                     (placed.id, kind, ownership),
                 ) {
                     Some(OwnedLeafUpdate::Unchanged) => {
-                        dirty_nodes.remove(&placed.id);
+                        dirty_nodes.take(placed.id);
                         placed.kept = KeptChild::Moved;
                     }
                     Some(OwnedLeafUpdate::Updated) => {
-                        dirty_nodes.remove(&placed.id);
+                        dirty_nodes.take(placed.id);
                         placed.kept = KeptChild::Moved;
                         mutated = true;
                     }
@@ -207,18 +128,20 @@ fn move_kept_children_in_place(
     store: &mut SceneStore,
     container: RecordId,
     children: &TranslateAncestorContext<'_>,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     scratch: &TranslateChildrenScratch,
 ) -> bool {
     let mut owned_moved = false;
-    for (&old_child, placed) in scratch.old_children.iter().zip(&scratch.placed_fresh) {
-        match old_child {
-            OldChild::Record(item) => {
+    for placed in &scratch.placed_fresh {
+        match placed.old {
+            None => {}
+            Some(OldChild::Record(item)) => {
                 if let Some(record) = item.as_child() {
                     move_kept_child(applier, store, record, placed, children, dirty_nodes);
                 }
             }
-            OldChild::Owned(idx) => {
+            Some(OldChild::Owned(leaf)) => {
+                let idx = leaf as usize;
                 let leaf = store.owned_leaves(container)[idx];
                 if leaf.origin() != placed.geometry.position {
                     store.update_owned_leaf(
@@ -241,8 +164,27 @@ pub(super) struct PreparedMixedBranch {
     pub(super) before_own: OwnDrawsStamp,
     pub(super) size: cranpose_ui::Size,
     pub(super) geometry: TranslateGeometry,
+    // Whether the step gave the container another content offset.
+    pub(super) content_moved: bool,
     // Whether the node draws anything of its own around its children.
     pub(super) own_draws: bool,
+}
+
+impl PreparedMixedBranch {
+    // Whether `children`, which the container keeps in order, take a place
+    // from it: a child that lies where it lay takes none from an unmoved
+    // container beneath which no node reads its origin.
+    fn places(&self, children: &TranslateChildrenScratch) -> bool {
+        children.moves || self.content_moved || self.geometry.child_abs().is_some()
+    }
+
+    // Whether the step leaves `children` as they are.
+    pub(super) fn leaves_alone(&self, children: &TranslateChildrenScratch) -> bool {
+        children.in_order
+            && !children.may_demote
+            && !children.leaves_changed
+            && !self.places(children)
+    }
 }
 
 pub(super) enum ReconciledMixedBranch {
@@ -265,20 +207,25 @@ pub(super) fn prepare_mixed_branch(
     applier: &MemoryApplier,
     store: &mut SceneStore,
     (container, ownership): (RecordId, LeafOwnership),
-    before_own: OwnDrawsStamp,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    translated: TranslatedContainer,
+    dirty_nodes: &mut DirtyNodes,
     scratch: &mut TranslateScratch,
     inputs: TranslateInputs<'_, '_>,
 ) -> Option<SlicesWrite> {
-    let old_range = children_item_range(store, container);
-    translated_children_mixed(
+    let held = HeldChildren::of(store, container);
+    let old_range = held.range();
+    let slices = inputs.modifier_slices;
+    let own_draws = !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
+        || slices.has_text();
+    let before_own = translated.own_draws(store.layer(container), || {
+        own_draws || old_range.len() != held.items.len()
+    });
+    scratch.children.pair(
         applier,
-        store,
-        container,
+        held,
         old_range.clone(),
-        dirty_nodes,
         inputs.fresh_children,
-        &mut scratch.children,
+        dirty_nodes,
     )?;
     let branch = &mut scratch.prep.branch;
     publish_translated_geometry_for(
@@ -288,20 +235,18 @@ pub(super) fn prepare_mixed_branch(
         inputs,
         &mut branch.geometry,
     );
-    store.set_content_offset(container, branch.geometry.content_offset);
+    branch.content_moved = store.set_content_offset(container, branch.geometry.content_offset);
     apply_translated_container_placement(
         store,
         container,
         inputs.layout_state,
         inputs.ancestors.inherited.parent_content_offset,
     );
-    let slices = inputs.modifier_slices;
     branch.ownership = ownership;
     branch.old_range = old_range;
     branch.before_own = before_own;
     branch.size = inputs.layout_state.size();
-    branch.own_draws = !slices.draw_commands()[slices.outer_draw_command_count()..].is_empty()
-        || slices.has_text();
+    branch.own_draws = own_draws;
     Some(SlicesWrite::of(store, container, slices))
 }
 
@@ -313,29 +258,32 @@ pub(super) fn reconcile_mixed_branch(
     store: &mut SceneStore,
     container: RecordId,
     prepared: &PreparedMixedBranch,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     scratch: &mut TranslateChildrenScratch,
 ) -> ReconciledMixedBranch {
     let children = prepared.geometry.children_context(store.layer(container));
+    let ownership = prepared.ownership;
     let mut owned_mutated = false;
-    if children_kept_in_order(applier, store, prepared.ownership, scratch) {
+    if scratch.in_order && !demotes_a_leaf(applier, store, ownership, scratch) {
         let (all_ok, updated) = try_update_kept_owned_in_place(
             applier,
             store,
-            (container, prepared.ownership),
+            (container, ownership),
             dirty_nodes,
             scratch,
         );
         owned_mutated = updated;
         if all_ok {
-            owned_mutated |= move_kept_children_in_place(
-                applier,
-                store,
-                container,
-                &children,
-                dirty_nodes,
-                scratch,
-            );
+            if prepared.places(scratch) {
+                owned_mutated |= move_kept_children_in_place(
+                    applier,
+                    store,
+                    container,
+                    &children,
+                    dirty_nodes,
+                    scratch,
+                );
+            }
             return ReconciledMixedBranch::KeptInOrder {
                 old_range: prepared.old_range.clone(),
                 owned_mutated,
@@ -348,7 +296,7 @@ pub(super) fn reconcile_mixed_branch(
     owned_mutated |= reconcile_mixed_children(
         applier,
         store,
-        (container, prepared.ownership),
+        (container, ownership),
         (&mut parts, &mut list, &mut new_owned),
         dirty_nodes,
         scratch,
@@ -406,7 +354,7 @@ pub(super) fn finish_mixed_branch(
                 (parts, list, new_owned, leaving_owned_nodes),
             );
             if owned_changed || *owned_mutated {
-                store.note_content_change(container);
+                store.note_rewrite(container, prepared.before_own);
             }
             true
         }
@@ -430,48 +378,9 @@ pub(super) fn finish_kept_in_order(
         (own_slices, prepared.size, slices_write, prepared.before_own),
     );
     if done && owned_mutated {
-        store.note_content_change(container);
+        store.note_rewrite(container, prepared.before_own);
     }
     done
-}
-
-fn translated_children_mixed(
-    applier: &MemoryApplier,
-    store: &SceneStore,
-    container: RecordId,
-    children_range: Range<usize>,
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
-    fresh_children: super::SnapshotChildren<'_>,
-    scratch: &mut TranslateChildrenScratch,
-) -> Option<()> {
-    let items = store.items(container);
-    let old_owned = store.owned_leaves(container);
-    fill_old_children(items, old_owned, children_range, &mut scratch.old_children);
-    let placed_fresh = &mut scratch.placed_fresh;
-    collect_placed_fresh(applier, fresh_children, placed_fresh);
-    let old_ids = &mut scratch.old_ids;
-    old_ids.clear();
-    for &child in &scratch.old_children {
-        old_ids.push(old_child_identity(store, old_owned, child)?);
-    }
-    match_child_ids(old_ids, placed_fresh, &mut scratch.old_index_by_id);
-    let mut fresh_slices = false;
-    for placed in placed_fresh.iter_mut() {
-        let Some(old_index) = placed.old_index else {
-            fresh_slices = true;
-            continue;
-        };
-        fresh_slices |= classify_mixed_child(
-            store,
-            items,
-            old_owned,
-            scratch.old_children[old_index],
-            placed,
-            dirty_nodes,
-        )?;
-    }
-    scratch.fresh_slices = fresh_slices;
-    Some(())
 }
 
 fn reconcile_mixed_children(
@@ -479,30 +388,20 @@ fn reconcile_mixed_children(
     store: &mut SceneStore,
     (container, ownership): (RecordId, LeafOwnership),
     (parts, list, new_owned): (&mut ItemParts, &mut Vec<Item>, &mut Vec<OwnedLeaf>),
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     scratch: &mut TranslateChildrenScratch,
     children: TranslateAncestorContext<'_>,
 ) -> bool {
     scratch.leaving_owned_nodes.clear();
-    scratch.kept_old.clear();
-    scratch.kept_old.resize(scratch.old_children.len(), false);
-    for placed in &scratch.placed_fresh {
-        if let Some(old_index) = placed.old_index {
-            scratch.kept_old[old_index] = true;
-        }
-    }
-    for (index, &old_child) in scratch.old_children.iter().enumerate() {
-        if scratch.kept_old[index] {
-            continue;
-        }
+    for &old_child in &scratch.leaving {
         match old_child {
             OldChild::Record(item) => {
                 forget_dirty_node(store, item, dirty_nodes);
                 parts.push_leaving_item(item);
             }
-            OldChild::Owned(idx) => {
-                let leaf = parts.old_owned()[idx];
-                dirty_nodes.remove(&leaf.node_id());
+            OldChild::Owned(leaf) => {
+                let leaf = parts.old_owned()[leaf as usize];
+                dirty_nodes.take(leaf.node_id());
                 scratch.leaving_owned_nodes.push(leaf.node_id());
                 parts.push_leaving_range(leaf.item_range());
             }
@@ -511,7 +410,7 @@ fn reconcile_mixed_children(
     let mut owned_mutated = false;
     let child_lower = LowerContext::beneath(children, store);
     for placed in &scratch.placed_fresh {
-        let Some(old_index) = placed.old_index else {
+        let Some(old_child) = placed.old else {
             lower_and_track_child(
                 applier,
                 store,
@@ -523,13 +422,9 @@ fn reconcile_mixed_children(
             );
             continue;
         };
-        match scratch.old_children[old_index] {
+        match old_child {
             OldChild::Record(item) => {
-                if matches!(placed.kept, KeptChild::Left | KeptChild::Retexted)
-                    && item.as_child().is_some_and(|record| {
-                        can_demote_leaf(applier, store, record, placed.id, ownership)
-                    })
-                {
+                if scratch.may_demote && demotes(applier, store, placed, ownership) {
                     parts.push_leaving_item(item);
                     lower_and_track_child(
                         applier,
@@ -547,11 +442,11 @@ fn reconcile_mixed_children(
                     list.push(item);
                 }
             }
-            OldChild::Owned(idx) => {
+            OldChild::Owned(leaf) => {
                 owned_mutated |= reconcile_kept_owned(
                     applier,
                     store,
-                    (container, ownership, idx),
+                    (container, ownership, leaf as usize),
                     placed,
                     (parts, list, new_owned),
                     dirty_nodes,
@@ -570,7 +465,7 @@ fn lower_and_track_child(
     node_id: NodeId,
     child_lower: LowerContext,
     (list, new_owned): (&mut Vec<Item>, &mut Vec<OwnedLeaf>),
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
 ) {
     if let Some(item) = lower_child_into(
         applier,
@@ -593,7 +488,7 @@ fn lower_and_track_child(
         }
         forget_dirty_node(store, item, dirty_nodes);
     } else {
-        dirty_nodes.remove(&node_id);
+        dirty_nodes.take(node_id);
     }
 }
 
@@ -603,7 +498,7 @@ fn reconcile_kept_owned(
     (container, ownership, idx): (RecordId, LeafOwnership, usize),
     placed: &PlacedChild,
     (parts, list, new_owned): (&mut ItemParts, &mut Vec<Item>, &mut Vec<OwnedLeaf>),
-    dirty_nodes: &mut HashMap<NodeId, NodeUpdate>,
+    dirty_nodes: &mut DirtyNodes,
     child_lower: LowerContext,
 ) -> bool {
     let old_leaf = parts.old_owned()[idx];
@@ -619,7 +514,7 @@ fn reconcile_kept_owned(
         )
         .inspect(|_| {
             list.push(parts.all_items()[old_range.start]);
-            dirty_nodes.remove(&placed.id);
+            dirty_nodes.take(placed.id);
             mutated = true;
         }),
         KeptChild::Moved => move_kept_owned_leaf(

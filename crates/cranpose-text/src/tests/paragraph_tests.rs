@@ -41,13 +41,6 @@ fn resolve_text_direction_uses_content_for_unspecified() {
 }
 
 #[test]
-fn line_break_take_or_else_uses_fallback_for_unspecified() {
-    let value = LineBreak::Unspecified.take_or_else(|| LineBreak::Simple);
-    assert_eq!(value, LineBreak::Simple);
-    assert!(LineBreak::Simple.is_specified());
-}
-
-#[test]
 fn hyphens_take_or_else_uses_fallback_for_unspecified() {
     let value = Hyphens::Unspecified.take_or_else(|| Hyphens::None);
     assert_eq!(value, Hyphens::None);
@@ -142,6 +135,28 @@ fn content_direction_keeps_neutral_fallback_and_explicit_direction() {
     for text in ["Latin", "שלום", "\u{200f}", "\u{2067}שלום\u{2069}"] {
         assert_eq!(TextDirection::Ltr.resolve(text), ResolvedTextDirection::Ltr);
         assert_eq!(TextDirection::Rtl.resolve(text), ResolvedTextDirection::Rtl);
+    }
+}
+
+#[test]
+fn the_first_letter_behind_many_digits_gives_the_direction() {
+    for digits in 0..=70 {
+        for (letters, expected) in [
+            ("Latin שלום", ResolvedTextDirection::Ltr),
+            ("שלום Latin", ResolvedTextDirection::Rtl),
+        ] {
+            let text = format!("{}{letters}", "7".repeat(digits));
+            assert_eq!(
+                TextDirection::Content.resolve(&text),
+                expected,
+                "{digits} digits before {letters:?}"
+            );
+        }
+        assert_eq!(
+            TextDirection::ContentOrRtl.resolve(&"7".repeat(digits)),
+            ResolvedTextDirection::Rtl,
+            "{digits} digits"
+        );
     }
 }
 

@@ -51,7 +51,15 @@ struct StateArenaInner {
     cells: Vec<StateArenaSlot>,
     free: Vec<u32>,
     /// The derived states among the cells, by slot.
-    derived: HashMap<u32, Weak<dyn DerivedRefresh>>,
+    derived: HashMap<u32, DerivedOwner>,
+}
+
+/// Who keeps the derivation of a derived state.
+pub(crate) enum DerivedOwner {
+    /// The slot of the composition that derives it.
+    Slot(Weak<dyn DerivedRefresh>),
+    /// The state itself, which releases it.
+    State(Rc<dyn DerivedRefresh>),
 }
 
 /// A derived state that brings its value up to date before a read.
@@ -214,7 +222,8 @@ impl StateArena {
     }
 
     pub(crate) fn release(&self, id: StateId) {
-        let cell = {
+        // Both drop after the borrow: what they hold can release other states.
+        let released = {
             let mut inner = self.inner.borrow_mut();
             let Some(slot) = inner.cells.get_mut(id.slot_index()) else {
                 return;
@@ -225,21 +234,22 @@ impl StateArena {
             slot.lease = None;
             slot.watcher_cell = None;
             let cell = slot.cell.take();
+            let mut derivation = None;
             if cell.is_some() {
                 inner.free.push(id.slot());
                 if !inner.derived.is_empty() {
-                    inner.derived.remove(&id.slot());
+                    derivation = inner.derived.remove(&id.slot());
                 }
             }
-            cell
+            (derivation, cell)
         };
-        drop(cell);
+        drop(released);
     }
 
-    /// Makes `refresh` what brings the derived state `id` up to date before
-    /// each read, until the state is released.
-    pub(crate) fn register_derived(&self, id: StateId, refresh: Weak<dyn DerivedRefresh>) {
-        self.inner.borrow_mut().derived.insert(id.slot(), refresh);
+    /// Makes the derivation of `owner` what brings the derived state `id` up
+    /// to date before each read, until the state is released.
+    pub(crate) fn register_derived(&self, id: StateId, owner: DerivedOwner) {
+        self.inner.borrow_mut().derived.insert(id.slot(), owner);
     }
 
     /// Brings the derived state `id` up to date before a read; see
@@ -253,7 +263,10 @@ impl StateArena {
                 .get(id.slot_index())
                 .filter(|cell| cell.generation == id.generation())
                 .and_then(|_| inner.derived.get(&id.slot()))
-                .and_then(Weak::upgrade)
+                .and_then(|owner| match owner {
+                    DerivedOwner::Slot(refresh) => refresh.upgrade(),
+                    DerivedOwner::State(refresh) => Some(Rc::clone(refresh)),
+                })
         };
         if let Some(refresh) = refresh {
             refresh.refresh();

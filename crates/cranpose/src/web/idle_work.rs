@@ -28,8 +28,10 @@ const TIMEOUT_IDLE_BUDGET: Duration = Duration::from_millis(12);
 // GPU process to link the last one looks again, as Chrome's longest idle
 // period comes again.
 const TIMEOUT_BUILD_POLL_MS: i32 = 50;
-// Shorter poll while placeholders wait for a parallel GL link to finish.
-const TIMEOUT_DEMANDED_POLL_MS: i32 = 16;
+// The longest wait for that look while the page rests on placeholders, in
+// every browser: Chrome gave a page no idle period for 510 ms while its GPU
+// process linked on a Mate 20 X.
+const DEMANDED_POLL_MS: u8 = 8;
 
 #[derive(Clone, Copy)]
 enum IdleResume {
@@ -88,8 +90,9 @@ impl IdleWork {
         }
     }
 
-    // Asks the browser for its next idle period. `false` where it has no
-    // idle callbacks.
+    // Asks the browser for its next idle period, or for `DEMANDED_POLL_MS`
+    // from now at the latest while the page rests on placeholders. `false`
+    // where it has no idle callbacks.
     fn ask_idle_period(self: &Rc<Self>, window: &web_sys::Window) -> bool {
         let this = Rc::clone(self);
         let idle = Closure::once_into_js(move |deadline: web_sys::IdleDeadline| {
@@ -109,7 +112,14 @@ impl IdleWork {
                 this.queued.set(false);
             }
         });
-        window.request_idle_callback(idle.unchecked_ref()).is_ok()
+        let asked = if self.rests_on_placeholders() {
+            let latest = web_sys::IdleRequestOptions::new();
+            latest.set_timeout(DEMANDED_POLL_MS.into());
+            window.request_idle_callback_with_options(idle.unchecked_ref(), &latest)
+        } else {
+            window.request_idle_callback(idle.unchecked_ref())
+        };
+        asked.is_ok()
     }
 
     // Runs the work from a timeout `delay_ms` from now, the passes until
@@ -129,8 +139,8 @@ impl IdleWork {
                     return;
                 }
                 if let Some(window) = super::frame_host::window() {
-                    let delay_ms = if this.awaits_pipelines() {
-                        TIMEOUT_DEMANDED_POLL_MS
+                    let delay_ms = if this.rests_on_placeholders() {
+                        DEMANDED_POLL_MS.into()
                     } else {
                         TIMEOUT_BUILD_POLL_MS
                     };
@@ -165,7 +175,7 @@ impl IdleWork {
         // A frame asked for since runs first, and its end asks again.
         let builds_wait = self.stands_still.get()
             && !self.frame_pending.get()
-            && app.renderer().build_while_idle();
+            && app.renderer().build_while_idle(deadline);
         if app.renderer().needs_frame_warmup() {
             (self.request_frame)();
             self.stands_still.set(false);
@@ -176,7 +186,7 @@ impl IdleWork {
     }
 
     // Waits on in-flight WebGPU background compiles so the next idle step runs
-    // as soon as the browser finishes instead of polling on a timer.
+    // as soon as the browser finishes one instead of polling on a timer.
     fn wait_for_background_compiles(self: &Rc<Self>, resume: IdleResume) -> bool {
         #[cfg(feature = "renderer-wgpu")]
         if let Some(future) = self.app.upgrade().and_then(|app| {
@@ -184,7 +194,7 @@ impl IdleWork {
             app.renderer()
                 .as_wgpu()?
                 .try_device()?
-                .when_background_compiles_idle()
+                .when_background_compile_settles()
         }) {
             let this = Rc::clone(self);
             wasm_bindgen_futures::spawn_local(async move {
@@ -209,11 +219,12 @@ impl IdleWork {
         false
     }
 
-    fn awaits_pipelines(&self) -> bool {
-        self.app.upgrade().is_some_and(|app| {
-            app.try_borrow_mut()
-                .is_ok_and(|mut app| app.renderer().awaits_pipelines())
-        })
+    fn rests_on_placeholders(&self) -> bool {
+        self.stands_still.get()
+            && self.app.upgrade().is_some_and(|app| {
+                app.try_borrow_mut()
+                    .is_ok_and(|mut app| app.renderer().awaits_pipelines())
+            })
     }
 
     fn has_prefetch_work(&self) -> bool {

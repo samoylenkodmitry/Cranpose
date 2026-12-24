@@ -1,11 +1,13 @@
 use std::sync::{
-    Mutex, OnceLock,
+    Mutex, MutexGuard, OnceLock,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 
 const LANDING_IDLE: u8 = 0;
 const LANDING_AWAITING: u8 = 1;
 const LANDING_LANDED: u8 = 2;
+// Awaiting, with no build left: a panic ended the one the frame waits for.
+const LANDING_NONE_LEFT: u8 = 3;
 
 const HOLD_NONE: u8 = 0;
 const HOLD_SLOTS: u8 = 1;
@@ -21,8 +23,8 @@ enum BarrierRelease {
 
 struct SceneSwapBarrier {
     deps: Vec<crate::pending_pipelines::PendingPipeline>,
-    // Sorted unique `Arc::as_ptr` addresses of `deps` held back until every
-    // pipeline in the scene's batch is ready to swap in together.
+    // The sorted unique `PendingPipeline::held_slot` of `deps`, held back
+    // until every pipeline in the scene's batch is ready.
     held_slots: Vec<usize>,
     live_epoch: u64,
 }
@@ -36,6 +38,12 @@ impl SceneSwapBarrier {
                 .iter()
                 .all(crate::pending_pipelines::PendingPipeline::pipeline_landed)
     }
+
+    fn has_landed(&self) -> bool {
+        self.deps
+            .iter()
+            .any(crate::pending_pipelines::PendingPipeline::pipeline_landed)
+    }
 }
 
 // Tells a renderer that drew a placeholder when a pipeline lands, so it
@@ -44,7 +52,9 @@ impl SceneSwapBarrier {
 pub(crate) struct Landing {
     pub(super) queued: AtomicU64,
     built: AtomicU64,
-    // Single-atomic state machine (IDLE -> AWAITING -> LANDED -> IDLE) so
+    // Those of `built` that a panic ended. They left no pipeline.
+    lost: AtomicU64,
+    // Single-atomic state machine (IDLE -> AWAITING or NONE_LEFT -> LANDED -> IDLE) so
     // clearing an await cannot race with a concurrent completion setting landed.
     state: AtomicU8,
     hold_mode: AtomicU8,
@@ -56,9 +66,11 @@ pub(crate) struct Landing {
 }
 
 impl Landing {
-    // The pipelines the background threads have built.
+    // The pipelines the background threads have built. The load is `SeqCst` for
+    // `await_barrier`: a processor may do it ahead of the store to
+    // `barrier_active` otherwise, and miss the build that did not see that store.
     pub(crate) fn built(&self) -> u64 {
-        self.built.load(Ordering::Acquire)
+        self.built.load(Ordering::SeqCst)
     }
 
     // The landing count visible to frame damage and cache invalidation: frozen
@@ -77,6 +89,17 @@ impl Landing {
     // Whether a queued pipeline has not been built yet.
     pub(crate) fn in_flight(&self) -> bool {
         self.queued.load(Ordering::Acquire) != self.built()
+    }
+
+    // Whether a frame drawn now may still stand in for a queued pipeline. The
+    // thread that builds the last one counts it before it lets the scene go.
+    pub(crate) fn unsettled(&self) -> bool {
+        self.in_flight() || self.barrier_active()
+    }
+
+    // Whether the last frame waits for nothing but builds that a panic ended.
+    pub(crate) fn waits_in_vain(&self) -> bool {
+        self.state.load(Ordering::Acquire) == LANDING_NONE_LEFT
     }
 
     pub(crate) fn barrier_active(&self) -> bool {
@@ -108,6 +131,11 @@ impl Landing {
         self.hold_mode.load(Ordering::Acquire) == HOLD_EFFECTS
     }
 
+    #[inline]
+    pub(crate) fn holds_slots(&self) -> bool {
+        self.hold_mode.load(Ordering::Acquire) != HOLD_NONE
+    }
+
     pub(crate) fn holds_slot(&self, slot_addr: usize) -> bool {
         match self.hold_mode.load(Ordering::Acquire) {
             HOLD_NONE => false,
@@ -121,9 +149,10 @@ impl Landing {
         }
     }
 
-    // Holds the scene on its stand-ins until every compiling pipeline in `deps`
-    // finishes (or cancels / drains), then releases the whole set atomically
-    // at one frame boundary.
+    // Lets no landing wake the host or age kept pixels until every compiling
+    // pipeline in `deps` finishes (or cancels / drains), then counts them as
+    // one. Draws `deps` left out wait for that too and appear together; draws
+    // that stood in take their own pipeline in the first frame that finds it.
     pub(crate) fn await_barrier(
         &self,
         mut deps: Vec<crate::pending_pipelines::PendingPipeline>,
@@ -150,24 +179,22 @@ impl Landing {
         }
         let mut held_slots: Vec<usize> = deps
             .iter()
-            .filter_map(crate::pending_pipelines::PendingPipeline::slot_addr)
+            .filter_map(crate::pending_pipelines::PendingPipeline::held_slot)
             .collect();
         held_slots.sort_unstable();
         held_slots.dedup();
-        let next_hold = HOLD_SLOTS;
+        let next_hold = if held_slots.is_empty() {
+            HOLD_NONE
+        } else {
+            HOLD_SLOTS
+        };
         let barrier = SceneSwapBarrier {
             deps,
             held_slots,
             live_epoch,
         };
-        let already_ready = barrier.is_satisfied() || !self.in_flight();
-        if already_ready {
-            *guard = None;
-            self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
-            self.barrier_releases.fetch_add(1, Ordering::SeqCst);
-            self.barrier_active.store(false, Ordering::SeqCst);
-            drop(guard);
-            self.state.store(LANDING_LANDED, Ordering::SeqCst);
+        if let Some(state) = self.state_after(&barrier) {
+            self.settle(guard, state);
             return;
         }
         if !was_active {
@@ -179,17 +206,43 @@ impl Landing {
         self.state.store(LANDING_AWAITING, Ordering::SeqCst);
         // Re-check after publishing `barrier_active` and `LANDING_AWAITING`
         // (`SeqCst` pairs with `complete_inner` on the worker thread).
-        let now_ready = guard
-            .as_ref()
-            .is_none_or(|b| b.is_satisfied() || !self.in_flight());
-        if now_ready {
-            *guard = None;
-            self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
-            self.barrier_releases.fetch_add(1, Ordering::SeqCst);
-            self.barrier_active.store(false, Ordering::SeqCst);
-            drop(guard);
-            self.state.store(LANDING_LANDED, Ordering::SeqCst);
+        match guard.as_ref().and_then(|barrier| self.state_after(barrier)) {
+            Some(state) => self.settle(guard, state),
+            None => drop(guard),
         }
+    }
+
+    // The state a frame ends in when no build is left to wait for. Another
+    // frame would draw the same after a build that a panic ended, so it is due
+    // only when some later build lands.
+    fn state_after(&self, barrier: &SceneSwapBarrier) -> Option<u8> {
+        // Read ahead of the slots: a build fills its slot before it counts.
+        let none_left = !self.in_flight();
+        if barrier.is_satisfied() {
+            return Some(LANDING_LANDED);
+        }
+        none_left.then(|| {
+            // A build can land beside a lost one while the frame that stood in
+            // for both still ends. That one gets its frame.
+            if self.lost.load(Ordering::Acquire) == 0 || barrier.has_landed() {
+                LANDING_LANDED
+            } else {
+                LANDING_NONE_LEFT
+            }
+        })
+    }
+
+    // Releases the barrier, and only then says how the wait ended.
+    fn settle(&self, barrier: MutexGuard<'_, Option<SceneSwapBarrier>>, state: u8) {
+        self.release(barrier);
+        self.state.store(state, Ordering::SeqCst);
+    }
+
+    fn release(&self, mut barrier: MutexGuard<'_, Option<SceneSwapBarrier>>) {
+        *barrier = None;
+        self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
+        self.barrier_releases.fetch_add(1, Ordering::SeqCst);
+        self.barrier_active.store(false, Ordering::SeqCst);
     }
 
     // Waits for the next pipeline to land: a frame drew a placeholder.
@@ -198,12 +251,11 @@ impl Landing {
     pub(crate) fn await_since(&self, since: u64) {
         self.clear_barrier_only();
         // SeqCst pairs with `complete_inner` across `built` and `state`.
-        let _armed = self.state.compare_exchange(
-            LANDING_IDLE,
-            LANDING_AWAITING,
-            Ordering::SeqCst,
-            Ordering::Acquire,
-        );
+        let _armed = self
+            .state
+            .try_update(Ordering::SeqCst, Ordering::Acquire, |state| {
+                matches!(state, LANDING_IDLE | LANDING_NONE_LEFT).then_some(LANDING_AWAITING)
+            });
         if self.visible_built() != since {
             let _landed = self.state.compare_exchange(
                 LANDING_AWAITING,
@@ -266,6 +318,12 @@ impl Landing {
         self.complete(1);
     }
 
+    // A panic ended the build.
+    pub(super) fn after_lost_build(&self) {
+        self.lost.fetch_add(1, Ordering::SeqCst);
+        self.complete(1);
+    }
+
     pub(super) fn abandon_without_wake(&self, count: usize) -> bool {
         count > 0 && self.complete_inner(count as u64, BarrierRelease::Force)
     }
@@ -278,8 +336,10 @@ impl Landing {
 
     fn complete_inner(&self, count: u64, release: BarrierRelease) -> bool {
         let built = self.built.fetch_add(count, Ordering::SeqCst) + count;
+        #[cfg(feature = "test-support")]
+        super::CompileHoldPoint::Landing.wait();
         if self.barrier_active.load(Ordering::SeqCst) {
-            let mut guard = self
+            let guard = self
                 .barrier
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -291,20 +351,13 @@ impl Landing {
                 {
                     return false;
                 }
-                *guard = None;
-                self.hold_mode.store(HOLD_NONE, Ordering::SeqCst);
-                self.barrier_releases.fetch_add(1, Ordering::SeqCst);
-                self.barrier_active.store(false, Ordering::SeqCst);
+                self.release(guard);
             }
-            drop(guard);
         }
         self.state
-            .compare_exchange(
-                LANDING_AWAITING,
-                LANDING_LANDED,
-                Ordering::SeqCst,
-                Ordering::Acquire,
-            )
+            .try_update(Ordering::SeqCst, Ordering::Acquire, |state| {
+                matches!(state, LANDING_AWAITING | LANDING_NONE_LEFT).then_some(LANDING_LANDED)
+            })
             .is_ok()
     }
 

@@ -96,7 +96,7 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{MutableState, NodeId, remember};
+use cranpose_core::{NodeId, remember};
 use cranpose_foundation::lazy::LazyItems;
 use cranpose_ui_graphics::{CompositingStrategy, Point, Rect, Size};
 use cranpose_ui_layout::{
@@ -106,11 +106,14 @@ use cranpose_ui_layout::{
 mod indicator;
 mod input;
 mod item_heights;
+mod placed_rows;
 mod state;
 mod window;
 use indicator::IndicatorState;
 use input::wear_scaling_list_input;
 use item_heights::ItemHeights;
+use placed_rows::PlacedRows;
+use state::WearScalingListInner;
 pub use state::{WearScalingListState, WearScalingListSummary, rememberWearScalingListState};
 #[cfg(test)]
 use state::{re_anchor, signed_span};
@@ -623,29 +626,18 @@ pub fn WearScalingLazyColumnNode(
         changed
     };
 
-    let policy: Rc<SubcomposeMeasurePolicy> = remember({
-        let inner = state.inner();
-        let layout = Rc::clone(&inner.layout);
-        let items = Rc::clone(&inner.items);
-        let heights = Rc::clone(&inner.heights);
-        let indicator = Rc::clone(&inner.indicator);
+    let policy: Rc<SubcomposeMeasurePolicy> = remember(move || {
         let outputs = WearScalingMeasureOutputs {
             transforms,
-            layout,
-            items,
-            heights,
-            indicator,
-            summary: inner.summary,
+            list: state.inner(),
             window: Cell::default(),
         };
-        move || {
-            let policy: Rc<SubcomposeMeasurePolicy> = Rc::new(
-                move |scope: &mut SubcomposeMeasureScopeImpl<'_>, constraints: Constraints| {
-                    measure_wear_scaling_list(scope, constraints, &inputs.borrow(), &outputs)
-                },
-            );
-            policy
-        }
+        let policy: Rc<SubcomposeMeasurePolicy> = Rc::new(
+            move |scope: &mut SubcomposeMeasureScopeImpl<'_>, constraints: Constraints| {
+                measure_wear_scaling_list(scope, constraints, &inputs.borrow(), &outputs)
+            },
+        );
+        policy
     })
     .with(|policy| Rc::clone(policy));
 
@@ -683,18 +675,17 @@ pub fn WearScalingLazyColumnNode(
 
 struct WearScalingMeasureOutputs {
     transforms: Rc<RefCell<Vec<WearItemTransform>>>,
-    layout: Rc<RefCell<WearScalingLayoutInfo>>,
-    items: Rc<RefCell<Vec<WearScalingItemInfo>>>,
-    heights: Rc<RefCell<ItemHeights>>,
-    indicator: Rc<RefCell<IndicatorState>>,
-    summary: MutableState<WearScalingListSummary>,
+    list: Rc<WearScalingListInner>,
     // The rows of the last measure, kept for the next one.
     window: Cell<Window>,
 }
 
 impl WearScalingMeasureOutputs {
-    fn publish(&self, info: WearScalingLayoutInfo) {
-        *self.layout.borrow_mut() = info;
+    // `rows_changed` says whether a placed row differs from the one that the
+    // last measure left in its place.
+    fn publish(&self, info: WearScalingLayoutInfo, rows_changed: bool) {
+        let list = &self.list;
+        let before = list.layout.replace(info);
         let travel = info.travel();
         let scrolled = info.scrolled();
         let summary = WearScalingListSummary {
@@ -703,9 +694,31 @@ impl WearScalingMeasureOutputs {
             can_scroll_forward: travel - scrolled > SCROLL_EPSILON,
             can_scroll_backward: scrolled > SCROLL_EPSILON,
         };
-        if self.summary.get_non_reactive() != summary {
-            self.summary.set(summary);
+        if list.summary.get_non_reactive() != summary {
+            list.summary.set(summary);
         }
+        if (rows_changed || before != info)
+            && let Some(change) = list.readers.take_change()
+        {
+            change.set(());
+        }
+    }
+
+    // The density of a measure, which the list's short scrolls go by.
+    fn density_of(&self, scope: &SubcomposeMeasureScopeImpl<'_>) -> f32 {
+        let density = scope.density();
+        self.list.held_scroll.set_density(density);
+        density
+    }
+
+    fn publish_empty(&self, viewport: f32) {
+        self.list.items.borrow_mut().clear();
+        self.list.indicator.borrow_mut().clear();
+        let info = WearScalingLayoutInfo {
+            viewport,
+            ..WearScalingLayoutInfo::default()
+        };
+        self.publish(info, false);
     }
 }
 
@@ -720,16 +733,16 @@ fn measure_wear_scaling_list(
     inputs: &WearScalingListInputs,
     outputs: &WearScalingMeasureOutputs,
 ) -> MeasureResult {
-    let WearScalingMeasureOutputs {
-        transforms,
+    let transforms = &outputs.transforms;
+    let WearScalingListInner {
         items,
         heights,
         indicator,
         ..
-    } = outputs;
+    } = &*outputs.list;
     let spec = inputs.spec;
     let top_aligned = spec.auto_centering.is_none();
-    let scale = scope.density();
+    let scale = outputs.density_of(scope);
     let density = Density::new(scale, 1.0);
     let width = if constraints.max_width.is_finite() {
         constraints.max_width
@@ -759,13 +772,7 @@ fn measure_wear_scaling_list(
     heights.borrow_mut().resize(count);
 
     if count == 0 {
-        items.borrow_mut().clear();
-        outputs.publish(WearScalingLayoutInfo {
-            item_count: 0,
-            viewport,
-            ..WearScalingLayoutInfo::default()
-        });
-        indicator.borrow_mut().clear();
+        outputs.publish_empty(viewport);
         return scope.layout_with_placement_builder(width, viewport, Vec::clear);
     }
 
@@ -867,12 +874,11 @@ fn measure_wear_scaling_list(
 
     let composed = window.rows.len();
     let left = density.dp(spec.content_padding.physical(inputs.direction).left);
-    let mut visible = 0usize;
-    let result = {
+    let (result, visible, rows_changed) = {
         let handles = transforms.borrow();
-        let mut placed_items = items.borrow_mut();
-        placed_items.clear();
-        scope.layout_with_placement_builder(width, viewport, |placements| {
+        let mut items = items.borrow_mut();
+        let mut placed = PlacedRows::over(&mut items);
+        let result = scope.layout_with_placement_builder(width, viewport, |placements| {
             placements.clear();
             for item in &window.rows {
                 let row = item.placed;
@@ -885,8 +891,7 @@ fn measure_wear_scaling_list(
                 if row.top >= viewport || row.top + row.height <= 0.0 {
                     continue;
                 }
-                visible += 1;
-                placed_items.push(WearScalingItemInfo {
+                placed.push(WearScalingItemInfo {
                     index: item.index,
                     bounds: Rect {
                         x: left + item_width * (1.0 - row.scale) * 0.5,
@@ -904,7 +909,9 @@ fn measure_wear_scaling_list(
                     placements.push(Placement::new(node_id, x, row.top + offset, 0.0));
                 }
             }
-        })
+        });
+        let (visible, changed) = placed.finish();
+        (result, visible, changed)
     };
 
     let known = heights.borrow();
@@ -918,7 +925,7 @@ fn measure_wear_scaling_list(
         .sum();
     let first_top = anchored_top - before;
     let last_bottom = anchored_top + anchored_height + after;
-    outputs.publish(WearScalingLayoutInfo {
+    let info = WearScalingLayoutInfo {
         item_count: count,
         viewport,
         first_centre: first_top + known.height_of(0) * 0.5,
@@ -926,7 +933,8 @@ fn measure_wear_scaling_list(
         content: last_bottom - first_top,
         visible,
         composed,
-    });
+    };
+    outputs.publish(info, rows_changed);
     outputs.window.set(window);
 
     result

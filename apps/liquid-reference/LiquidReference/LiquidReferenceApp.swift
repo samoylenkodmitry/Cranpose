@@ -108,6 +108,7 @@ private struct ReferenceControl: View {
     @State private var selection = Int(ProcessInfo.processInfo.environment["REFERENCE_VALUE"] ?? "0") ?? 0
     @State private var checked = ProcessInfo.processInfo.environment["REFERENCE_VALUE"] == "1"
     @State private var activations = 0
+    @State private var presented = false
     @State private var text = ProcessInfo.processInfo.environment["REFERENCE_TEXT"] ?? ""
     private let environment = ProcessInfo.processInfo.environment
 
@@ -149,7 +150,9 @@ private struct ReferenceControl: View {
             Slider(value: $value).frame(width: 300).accessibilityIdentifier("reference-slider")
                 .onChange(of: value, initial: true) { _, current in trace.controlValue = current }
         case "toggle":
-            Toggle("Enabled", isOn: $checked).labelsHidden().accessibilityIdentifier("reference-toggle")
+            // The value "kept" is an owner that keeps the switch off.
+            Toggle("Enabled", isOn: environment["REFERENCE_VALUE"] == "kept" ? .constant(false) : $checked)
+                .labelsHidden().accessibilityIdentifier("reference-toggle")
         case "segmented":
             Picker("Scope", selection: $selection) {
                 Text("All").tag(0)
@@ -197,6 +200,10 @@ private struct ReferenceControl: View {
                     Button("Delete", role: .destructive) {}
                 }
             }.buttonStyle(.glass)
+        case "text-editor":
+            TextEditor(text: $text).frame(width: 300, height: 120)
+                .accessibilityIdentifier("reference-text-editor")
+                .onAppear { if value == 1 { text = "Ada Lovelace wrote the first program for a machine.\nIt was never built." } }
         case "stepper":
             Stepper("Quantity", value: $value, in: 0...1, step: 0.1).labelsHidden()
                 .accessibilityIdentifier("reference-stepper")
@@ -245,8 +252,9 @@ private struct ReferenceControl: View {
             ColorPicker("Color", selection: .constant(ReferenceChoices.colors[selection % ReferenceChoices.colors.count]))
                 .labelsHidden().accessibilityIdentifier("reference-color-well")
         case "alert":
-            Color.clear.frame(width: 300, height: 44)
-                .alert("Delete Photo?", isPresented: .constant(true)) {
+            // Value 1 shows the alert after a tap on the middle of the screen.
+            Color.clear.frame(width: 300, height: 44).contentShape(.rect).onTapGesture { presented = true }
+                .alert("Delete Photo?", isPresented: selection == 1 ? $presented : .constant(true)) {
                     Button("Delete", role: .destructive) {}
                     Button("Cancel", role: .cancel) {}
                 } message: {
@@ -254,20 +262,23 @@ private struct ReferenceControl: View {
                 }
         case "confirmation":
             // Value 0 centres a 300 by 44 source; 1 puts a 44 by 44 source near
-            // the top-left corner and 2 near the bottom-right one.
+            // the top-left corner and 2 near the bottom-right one. Value 3 shows
+            // the dialog of a centred 44 by 44 source after a tap on it.
             Color.clear.frame(width: selection == 0 ? 300 : 44, height: 44)
-                .confirmationDialog("Delete Photo?", isPresented: .constant(true), titleVisibility: .visible) {
+                .contentShape(.rect).onTapGesture { presented = true }
+                .confirmationDialog("Delete Photo?", isPresented: selection == 3 ? $presented : .constant(true), titleVisibility: .visible) {
                     Button("Delete", role: .destructive) {}
                     Button("Cancel", role: .cancel) {}
                 } message: {
                     Text("This photo will be deleted from all your devices.")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: [Alignment.center, .topLeading, .bottomTrailing][min(selection, 2)])
+                       alignment: [Alignment.center, .topLeading, .bottomTrailing, .center][min(selection, 3)])
                 .padding(.horizontal, selection == 0 ? 0 : 24).padding(.vertical, selection == 0 ? 0 : 100)
         case "unavailable":
+            // Value 1 has a symbol above its title.
             ContentUnavailableView {
-                Text("No Photos")
+                if selection == 1 { Label("No Photos", systemImage: "photo") } else { Text("No Photos") }
             } description: {
                 Text("Photos you take appear here.")
             } actions: {
@@ -649,9 +660,11 @@ private struct ReferenceRefresh: UIViewRepresentable {
 
 // A list row with Flag and a destructive Delete at its trailing edge and Pin
 // at its leading edge. A full swipe only opens the row, so a test's drag
-// shows the actions instead of running one.
+// shows the actions instead of running one. With the value "1" it runs the
+// first action.
 private struct ReferenceSwipeRow: UIViewRepresentable {
     final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
+        private let fullSwipe = ProcessInfo.processInfo.environment["REFERENCE_VALUE"] == "1"
         func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
         func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
@@ -666,7 +679,7 @@ private struct ReferenceSwipeRow: UIViewRepresentable {
             let flag = UIContextualAction(style: .normal, title: "Flag") { _, _, done in done(false) }
             flag.backgroundColor = .systemOrange
             let configuration = UISwipeActionsConfiguration(actions: [delete, flag])
-            configuration.performsFirstActionWithFullSwipe = false
+            configuration.performsFirstActionWithFullSwipe = fullSwipe
             return configuration
         }
         func tableView(
@@ -675,7 +688,7 @@ private struct ReferenceSwipeRow: UIViewRepresentable {
             let pin = UIContextualAction(style: .normal, title: "Pin") { _, _, done in done(false) }
             pin.backgroundColor = .systemBlue
             let configuration = UISwipeActionsConfiguration(actions: [pin])
-            configuration.performsFirstActionWithFullSwipe = false
+            configuration.performsFirstActionWithFullSwipe = fullSwipe
             return configuration
         }
     }

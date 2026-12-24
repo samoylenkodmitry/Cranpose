@@ -1,6 +1,11 @@
+#![expect(
+    clippy::multiple_inherent_impl,
+    reason = "the runtime's task entry points live with the task they queue"
+)]
+
 use std::rc::Rc;
 
-use super::RuntimeHandle;
+use super::{Runtime, RuntimeHandle, RuntimeInner};
 
 // Work queued for the runtime thread: a closure that runs once, or a task
 // its owner keeps and queues again without allocating.
@@ -18,10 +23,35 @@ impl UiTask {
     }
 }
 
-#[expect(
-    clippy::multiple_inherent_impl,
-    reason = "the runtime's task entry points live with the task they queue"
-)]
+impl RuntimeInner {
+    #[inline(never)]
+    fn run_waiting_tasks(&self) {
+        let waiting = self.local_tasks.borrow().len();
+        for _ in 0..waiting {
+            // A task that drains the queue itself leaves fewer.
+            let Some(task) = self.local_tasks.borrow_mut().pop_front() else {
+                break;
+            };
+            task.run();
+        }
+        self.clear_needs_frame_if_idle();
+    }
+}
+
+impl Runtime {
+    /// Runs the UI tasks that wait now, each once. A task that one of them
+    /// queues waits for the next [`RuntimeHandle::drain_ui`].
+    ///
+    /// A frame calls this between its layout and its drawing: a draw that
+    /// reads a state the layout wrote hears of the write before it draws.
+    #[inline]
+    pub fn run_waiting_ui_tasks(&self) {
+        if !self.inner.local_tasks.borrow().is_empty() {
+            self.inner.run_waiting_tasks();
+        }
+    }
+}
+
 impl RuntimeHandle {
     /// Schedules work that must run on the runtime thread.
     ///

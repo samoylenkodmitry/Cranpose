@@ -1,6 +1,8 @@
 //! Which draw read which state: a draw scope's reads, observed while it
 //! records, schedule the redraw of its node when the state changes.
 
+use std::hash::{Hash, Hasher};
+
 use cranpose_core::{NodeId, RuntimeHandle, SnapshotStateObserver, current_runtime_handle};
 
 use super::{
@@ -14,7 +16,7 @@ pub(crate) fn schedule_layer_property_repass(node_id: NodeId) {
     schedule_layer_property_repass_in_context(&context, node_id);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DrawObservationScope {
     node_id: NodeId,
     modifier_index: usize,
@@ -22,7 +24,15 @@ pub(crate) struct DrawObservationScope {
     kind: DrawObservationKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// The node alone: the observer then finds every scope of a node in one lookup
+// once the node leaves. A node holds a few.
+impl Hash for DrawObservationScope {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.node_id.hash(state);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrawObservationKind {
     Content,
     LayerProperties,
@@ -108,18 +118,19 @@ pub fn request_current_draw_redraw() {
     request_render_invalidation();
 }
 
-pub(crate) fn clear_draw_observations_for_node(node_id: NodeId) {
+/// Removes the draw observations of `nodes`.
+pub fn clear_draw_observations(nodes: impl IntoIterator<Item = NodeId>) {
     with_draw_observer(|observer| {
-        observer.clear_if(|scope| {
-            scope
-                .downcast_ref::<DrawObservationScope>()
-                .is_some_and(|scope| scope.node_id == node_id)
-        });
+        for node_id in nodes {
+            observer.clear_like(&DrawObservationScope::new(node_id, 0, 0), |scope| {
+                scope.node_id == node_id
+            });
+        }
     });
 }
 
-/// Removes the draw observations of the nodes `retire` picks: nodes no scene
-/// draws any more.
+/// Removes the draw observations of the nodes `retire` picks among all: the
+/// caller cannot name them.
 pub fn retire_draw_observations(retire: impl Fn(NodeId) -> bool) {
     with_draw_observer(|observer| {
         observer.clear_if(|scope| {

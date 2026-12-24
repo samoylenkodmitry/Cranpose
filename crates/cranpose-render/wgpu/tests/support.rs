@@ -7,6 +7,8 @@ use cranpose_ui_graphics::DrawPlacement;
 pub(crate) mod device;
 #[path = "support/heavy_page.rs"]
 pub(crate) mod heavy_page;
+#[path = "support/page_pair.rs"]
+pub(crate) mod page_pair;
 
 use std::{
     ops::{Deref, DerefMut},
@@ -83,19 +85,12 @@ impl log::Log for StderrWarnings {
 
 static STDERR_WARNINGS: StderrWarnings = StderrWarnings;
 
-/// Takes the GPU for one test, with per-material glass folds on.
-///
-/// The folds ship on Android and nowhere else, and the parity suites are
-/// what hold them byte-identical to the plain shader, so every renderer
-/// test runs them whatever the platform. A test of the plain path turns
-/// them off itself, under this lock, and puts them back.
+/// Takes the GPU for one test.
 pub(crate) fn lock_gpu_test() -> MutexGuard<'static, ()> {
     if log::set_logger(&STDERR_WARNINGS).is_ok() {
         log::set_max_level(log::LevelFilter::Warn);
     }
-    let lock = GPU_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    cranpose_ui_graphics::set_glass_material_folds(true);
-    lock
+    GPU_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) struct LockedRenderer {
@@ -1496,7 +1491,7 @@ pub(crate) fn text_node(node_id: usize, text: &str, rect: Rect, font_size: f32) 
                     node_id: NodeId(node_id),
                     rect,
                     render_text: cranpose_ui::text::shared_plain_render_string(text),
-                    text_style: std::sync::Arc::new(style),
+                    text_style: cranpose_ui::text::SharedTextStyle::new(style),
                     font_size,
                     overflow: cranpose_ui::TextLayoutOptions::default().overflow,
                     clip: None,
@@ -2112,22 +2107,6 @@ pub(crate) mod glass_page {
             )));
         }
         page_graph(FRAME_WIDTH, FRAME_HEIGHT, children)
-    }
-
-    pub(crate) struct GlassFolds(bool);
-
-    impl GlassFolds {
-        pub(crate) fn set(folds: bool) -> Self {
-            let restore = Self(cranpose_ui_graphics::glass_material_folds_enabled());
-            cranpose_ui_graphics::set_glass_material_folds(folds);
-            restore
-        }
-    }
-
-    impl Drop for GlassFolds {
-        fn drop(&mut self) {
-            cranpose_ui_graphics::set_glass_material_folds(self.0);
-        }
     }
 
     pub(crate) fn glass_shader() -> RenderEffect {

@@ -40,6 +40,8 @@ mod arrow_focus;
 mod background_draw;
 pub mod bring_into_view;
 mod bring_into_view_spec;
+#[doc(hidden)]
+pub mod captures;
 pub mod clipboard_session;
 mod configuration;
 mod cursor_animation;
@@ -48,8 +50,10 @@ pub mod density;
 mod dirty_node_queue;
 pub mod draggable;
 mod draw;
+mod draw_block;
 mod environment_locals;
 mod eye;
+mod finger_taps;
 pub mod fling_animation;
 mod focus_dispatch;
 /// Moving focus between focus targets, as `LocalFocusManager` does in Compose.
@@ -60,6 +64,7 @@ pub mod focus_order;
 mod focus_within;
 pub mod font_scale;
 mod gesture_velocity;
+mod held_scroll;
 mod indication;
 mod interaction;
 mod key_event;
@@ -105,6 +110,7 @@ pub mod text_field_focus;
 mod text_field_handle_controller;
 mod text_field_handler;
 mod text_field_input;
+mod text_field_lines;
 mod text_field_modifier_node;
 mod text_field_presentation;
 pub mod text_input_session;
@@ -148,12 +154,11 @@ pub use cranpose_foundation::{
 pub use cranpose_ui_graphics::space;
 pub use cranpose_ui_graphics::{
     BlurredEdgeTreatment, ColorFilter, CursorIcon, CustomPointerIcon, DashPathEffect, Dp,
-    DrawScope, DrawSpecialization, DrawStyle, DrawTextStyle, DrawTransform, ExternalTexture,
-    ImageBitmap, ImageBitmapError, ImagePixelFormat, ImageSampling, MemoryHeadroom, Path,
-    PlaceholderShape, PointerIcon, PointerIconError, PrecompiledShader, RuntimeShaderUniformError,
-    ShaderPlaceholder, Stroke, StrokeCap, StrokeJoin, SubstrateSpec, TextMeasurement,
-    TextVerticalAlign, TileMode, WindowCoordinates, glass_material_folds_enabled,
-    set_glass_material_folds,
+    DrawScope, DrawStyle, DrawTextStyle, DrawTransform, ExternalTexture, ImageBitmap,
+    ImageBitmapError, ImagePixelFormat, ImageSampling, MemoryHeadroom, Path, PlaceholderShape,
+    PointerIcon, PointerIconError, PrecompiledShader, RuntimeShaderUniformError, ShaderPlaceholder,
+    Stroke, StrokeCap, StrokeJoin, SubstrateSpec, TextMeasurement, TextVerticalAlign, TileMode,
+    WindowCoordinates,
 };
 pub use cranpose_ui_layout::{
     AlignmentLines, Axis, IntrinsicSize, LayoutModifierMeasureResult, Measurement,
@@ -237,18 +242,18 @@ pub use modifier::{
     BlendMode, Brush, Color, CompositingStrategy, CornerRadii, DpOffset, DragAfterLongPress,
     DragAndDropEvent, DragAndDropOutcome, DragAndDropPayload, DragAndDropPoint, DragAndDropSource,
     DragAndDropSourceElement, DragAndDropSourceNode, DragAndDropState, DragAndDropTarget,
-    DragAndDropTargetElement, DragAndDropTargetNode, EdgeInsets, FocusDirection, FocusRequestError,
-    FocusRequester, GlassMaterial, GraphicsLayer, KeyEventRoute, LayerShape, Modifier,
-    ModifierLocalKey, ModifierLocalReadScope, ModifierNodeSlices, ModifierNodeSlicesDebugStats,
-    ModifierSlicesRef, OuterLayerSlice, Point, PointerButton, PointerButtons, PointerEvent,
-    PointerEventKind, PointerInputScope, PointerSource, Rect, RenderEffect, ResolvedBackground,
-    ResolvedModifiers, RotaryInputModifierNode, RotaryScrollEvent, RoundedCornerShape,
-    RuntimeShader, SemanticsRequester, Shadow, ShadowScope, Size, SliceTextRef, TransformOrigin,
-    WindowRootDescriptor, WindowRootElement, WindowRootEntry, WindowRootNode, WindowRootRegistry,
-    WindowRootRoutingScratch, collect_modifier_slices, collect_semantics_from_modifier,
-    collect_slices_from_modifier, is_window_root, nearest_window_root, nearest_window_roots,
-    nearest_window_roots_into, window_roots, window_roots_revision, z_index_in_use,
-    z_index_modifier_in_use,
+    DragAndDropTargetElement, DragAndDropTargetNode, DrawnText, EdgeInsets, FocusDirection,
+    FocusRequestError, FocusRequester, GlassMaterial, GraphicsLayer, KeyEventRoute, LayerShape,
+    Modifier, ModifierLocalKey, ModifierLocalReadScope, ModifierNodeSlices,
+    ModifierNodeSlicesDebugStats, ModifierSlicesRef, OuterLayerSlice, Point, PointerButton,
+    PointerButtons, PointerEvent, PointerEventKind, PointerInputScope, PointerSource, Rect,
+    RenderEffect, ResolvedBackground, ResolvedModifiers, RotaryInputModifierNode,
+    RotaryScrollEvent, RoundedCornerShape, RuntimeShader, SemanticsRequester, Shadow, ShadowScope,
+    Size, SliceTextRef, TransformOrigin, WindowRootDescriptor, WindowRootElement, WindowRootEntry,
+    WindowRootNode, WindowRootRegistry, WindowRootRoutingScratch, collect_modifier_slices,
+    collect_semantics_from_modifier, collect_slices_from_modifier, is_window_root,
+    nearest_window_root, nearest_window_roots, nearest_window_roots_into, window_roots,
+    window_roots_revision, z_index_in_use, z_index_modifier_in_use,
 };
 #[cfg(feature = "test-helpers")]
 pub use modifier::{last_fling_velocity, reset_last_fling_velocity};
@@ -272,9 +277,9 @@ pub use primitives::{
     BasicTextFieldDecorationScope, BasicTextFieldOptions, BasicTextFieldWithOptions,
     BasicTextWithOptions, BitmapPainter, BitmapRegionPainter, Box, BoxScope, BoxSpec,
     BoxWithConstraints, BoxWithConstraintsScope, BoxWithConstraintsScopeImpl, Button, ButtonSpec,
-    Canvas, Column, ColumnSpec, ContentScale, ContentSeek, ContentTransform, Crossfade,
-    DEFAULT_ALPHA, EnterTransition, ExitTransition, ForEach, HorizontalPager, Image, Layout,
-    LayoutNode, PageSize, PagerFling, PagerSpec, PagerState, Painter, Row, RowSpec,
+    Canvas, CaretHandle, Column, ColumnSpec, ContentScale, ContentSeek, ContentTransform,
+    Crossfade, DEFAULT_ALPHA, EnterTransition, ExitTransition, ForEach, HorizontalPager, Image,
+    Layout, LayoutNode, PageSize, PagerFling, PagerSpec, PagerState, Painter, Row, RowSpec,
     SecureTextFieldOptions, SeekableAnimatedContent, SeekableCrossfade, SharedBounds,
     SharedElement, SharedTransitionLayout, SizeTransform, SlideDirection, SnapPosition, Spacer,
     SubcomposeLayout, SvgPainter, SvgPainterError, Text, TextObfuscationMode, TextWithOptions,
@@ -296,11 +301,11 @@ pub use render_state::{
 #[doc(hidden)]
 pub use render_state::{
     GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode, PointerClaim, PointerClaimKind,
-    append_z_order_changes, clear_transient_scroll_motion_contexts, debug_last_fling_velocity,
-    debug_reset_last_fling_velocity, has_current_app_context, has_pending_draw_repasses,
-    has_pending_layer_property_repasses, has_pending_layout_repasses, has_pending_measure_repasses,
-    peek_focus_invalidation, peek_layout_invalidation, peek_pointer_invalidation,
-    peek_render_invalidation, pending_layout_repass_nodes_snapshot,
+    append_z_order_changes, clear_draw_observations, clear_transient_scroll_motion_contexts,
+    debug_last_fling_velocity, debug_reset_last_fling_velocity, has_current_app_context,
+    has_pending_draw_repasses, has_pending_layer_property_repasses, has_pending_layout_repasses,
+    has_pending_measure_repasses, peek_focus_invalidation, peek_layout_invalidation,
+    peek_pointer_invalidation, peek_render_invalidation, pending_layout_repass_nodes_snapshot,
     pending_measure_repass_nodes_snapshot, request_current_draw_redraw, request_focus_invalidation,
     request_layout_invalidation, request_pointer_invalidation, request_render_invalidation,
     retire_draw_observations, schedule_draw_repass, schedule_layout_repass,
@@ -339,6 +344,7 @@ pub use text_selection_colors::{TextSelectionColors, local_text_selection_colors
 pub use unhandled_keys::{UnhandledKeyEvents, dispatch_unhandled_key_event};
 pub use widgets::{
     clickable_text::ClickableText,
+    inline_text_content::{BasicTextWithInlineContent, InlineTextContent},
     lazy_list::{
         GridCells, LazyColumn, LazyColumnSpec, LazyGridState, LazyHorizontalGrid,
         LazyHorizontalGridSpec, LazyHorizontalStaggeredGrid, LazyHorizontalStaggeredGridSpec,
@@ -530,6 +536,10 @@ pub fn run_test_composition(build: impl FnMut() + 'static) -> TestComposition {
 }
 
 pub use cranpose_core::MutableState as SnapshotState;
+
+#[cfg(test)]
+#[path = "tests/hosted_applier.rs"]
+mod hosted_applier;
 
 #[cfg(test)]
 #[path = "tests/anchor_async_tests.rs"]

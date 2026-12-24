@@ -363,6 +363,7 @@ fn apply_child_diff(
     }
     composer.pop_parent();
     let mut commands = composer.take_commands();
+    let commands = commands.queue_mut();
     drop(composer);
     teardown_composer(slots, applier, slots_host, applier_host);
     commands.apply(applier).expect("apply diff command");

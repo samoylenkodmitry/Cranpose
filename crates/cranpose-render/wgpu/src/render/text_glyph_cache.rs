@@ -6,7 +6,8 @@ use std::{
 
 use cranpose_core::{collections::bounded_lru::BoundedLruCache, hash::default as default_hash};
 use cranpose_render_common::text_atlas::{AtlasGlyph, RunInk};
-use cranpose_ui_graphics::{ImageBitmap, Rect};
+use cranpose_text::Typeface;
+use cranpose_ui_graphics::Rect;
 
 use super::{
     DrawSpace, GlyphAtlasEntry, GlyphDrawCmd, GlyphExtent, GlyphInstance, GlyphInstances,
@@ -28,9 +29,12 @@ use crate::{
     scene::TextDraw,
 };
 
-pub(super) const MAX_TEXT_IMAGE_CACHE_ITEMS: usize = 1024;
-
 pub(super) const MAX_TEXT_GLYPH_MASK_CACHE_ITEMS: usize = 8192;
+
+// The coverage bytes they hold: every pixel of a 4K screen. All 8192 masks of
+// 16 dp text take 5.7 MB at a density of 3 and 0.7 MB at 1; of a title at
+// 171 pixels they would take 68 MB.
+pub(super) const MAX_TEXT_GLYPH_MASK_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// The fewest text runs the run cache holds. It holds twice the runs the
 /// last frame drew when that is more, so a frame never evicts runs the next
@@ -43,6 +47,8 @@ pub(super) const MIN_TEXT_GLYPH_RUN_CACHE_ITEMS: usize = 1024;
 pub(super) const DIRECT_ADMIT_TEXT_GLYPH_RUNS: usize = 2048;
 
 pub(super) const RECENT_GLYPH_RUN_KEYS_SLOTS: usize = 8192;
+
+pub(super) const OUTGROWN_GLYPH_RUNS_SLOTS: usize = 16;
 
 pub(super) const MAX_TEXT_GLYPH_GPU_RUN_CACHE_ITEMS: usize = 1024;
 
@@ -67,13 +73,6 @@ pub(super) const RETAINED_TEXT_GLYPH_RUN_MIN_QUADS: usize = 64;
 
 fn text_atlas_fallback_diag_enabled() -> bool {
     cranpose_core::DIAGNOSTICS.text_atlas_fallback_diag.is_set()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct TextImageCacheKey(pub(super) u64);
-
-pub(super) struct CachedTextImage {
-    pub(super) image: ImageBitmap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -211,6 +210,14 @@ pub(super) struct TextGlyphRunDraw<'a> {
     pub(super) raster_rect: Rect,
     pub(super) run_key: TextGlyphRunCacheKey,
     pub(super) run: TextGlyphRunLookup,
+}
+
+/// A run whose glyphs the atlas takes: its key, and the typefaces that draw
+/// the masks which have left the mask cache.
+#[derive(Clone, Copy)]
+pub(super) struct RunToPlace<'a> {
+    pub(super) key: TextGlyphRunCacheKey,
+    pub(super) typefaces: &'a [Typeface],
 }
 
 /// Logs why a text fell back from the glyph atlas, when
@@ -770,15 +777,24 @@ pub(super) fn collected_fits_u16(glyphs: &[AtlasGlyph]) -> bool {
         .all(|glyph| u16::try_from(glyph.width).is_ok() && u16::try_from(glyph.height).is_ok())
 }
 
+// The part of `text_draw`'s raster rect to rasterize: its glyphs' reach. Of a
+// static text larger than `viewport` it is the part that `clip` shows, its
+// glyphs outside skipped. A smaller one takes one image for as long as it
+// scrolls over the edge of the clip.
 pub(super) fn text_image_raster_rect(
     text_draw: &TextDraw,
     raster_rect: Rect,
     clip: Option<Rect>,
+    viewport: ViewportUniformParams,
     root_scale: f32,
 ) -> Rect {
     let raster_rect = text_draw.glyph_reach(raster_rect, text_draw.scale() * root_scale);
+    let (width, height) = (viewport.width as f32, viewport.height as f32);
+    let longest = width.max(height);
+    let fits = raster_rect.width.max(raster_rect.height) <= longest
+        && raster_rect.width * raster_rect.height <= width * height;
     match clip {
-        Some(clip) if text_draw.static_motion() => {
+        Some(clip) if text_draw.static_motion() && !fits => {
             let device_clip = Rect {
                 x: (clip.x * root_scale).floor(),
                 y: (clip.y * root_scale).floor(),

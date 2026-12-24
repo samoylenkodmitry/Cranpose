@@ -3,6 +3,8 @@
 
 /// Source-over blending of straight-alpha byte pixels.
 pub mod byte_blend;
+#[cfg(feature = "color-glyphs")]
+mod color_glyph;
 /// Debug switches read from environment variables, with programmatic overrides.
 pub mod dev_overlay;
 mod left_nodes;
@@ -82,6 +84,7 @@ use cranpose_core::MemoryApplier;
 use cranpose_foundation::nodes::input::PointerEvent;
 pub use cranpose_ui_graphics::Brush;
 use cranpose_ui_graphics::Size;
+use web_time::Instant;
 
 /// What changed in a node since the scene last drew it, and so how the scene
 /// updates what it drew for that node.
@@ -459,10 +462,15 @@ pub trait Renderer {
 
     /// Runs one step of the pipeline builds that wait for a frame, where frames run them (a WebGL
     /// page links one program at a frame's end), while the app draws none: a page that stands
-    /// still still builds what its next touch draws. Returns whether builds still wait.
+    /// still still builds what its next touch draws. Where several may build at once, a step starts
+    /// the first of them, then others until `deadline`. Returns whether builds still wait.
     ///
     /// The platform calls this in its idle periods while it has no frame to draw.
-    fn build_while_idle(&mut self) -> bool {
+    #[expect(
+        unused_variables,
+        reason = "a renderer without waiting builds has none to start"
+    )]
+    fn build_while_idle(&mut self, deadline: Instant) -> bool {
         false
     }
 

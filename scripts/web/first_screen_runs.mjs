@@ -8,6 +8,21 @@ import { GPU_FLAGS, launchChrome } from "../a11y/chrome.mjs";
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
 
+// A loaded host can keep Chrome from answering in time.
+const TRIES = 3;
+
+async function withTries(name, run) {
+    for (let tries = 1; ; tries++) {
+        try {
+            return await run();
+        } catch (error) {
+            const failure = `${name}, try ${tries} of ${TRIES}: ${error.message || error}`;
+            if (tries === TRIES) throw new Error(failure, { cause: error });
+            console.log(failure);
+        }
+    }
+}
+
 // The viewports a first screen is recorded at: a phone's, with its user
 // agent, and a desktop window's.
 const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
@@ -25,8 +40,9 @@ const viewports = ([phone = "", desktop = "", desktopGl = desktop]) => [
 // the phone, the desktop and the desktop on WebGL, as `name=value&...`.
 // `served` turns a file's bytes into the ones the page gets, and `script` runs
 // in the page before its own. Calls `recorded` with the page's CDP session and
-// the run's name once the first screen is recorded. Chrome's own output of the
-// last run goes to PROFILE/chrome.log.
+// the run's name once the first screen is recorded. A run that fails starts
+// again, with a call of its own. Chrome's own output of the last run goes to
+// PROFILE/chrome.log.
 export async function recordFirstScreens({ site, page, profile, queries = [], served = body => body, script = "" }, recorded) {
     const server = createServer(async (request, response) => {
         const path = normalize(decodeURIComponent(new URL(request.url, "http://localhost").pathname));
@@ -55,7 +71,7 @@ export async function recordFirstScreens({ site, page, profile, queries = [], se
             gl.searchParams.set("backend", "gl");
             return [[viewport, gl], [viewport, own]];
         };
-        for (const [viewport, url] of viewports(queries).flatMap(urls)) {
+        const record = async (name, viewport, url) => {
             const { cdp, close } = await launchChrome([`--window-size=${viewport.width},${viewport.height}`, ...GPU_FLAGS], profile);
             try {
                 const { userAgent, query, glQuery, ...metrics } = viewport;
@@ -64,10 +80,14 @@ export async function recordFirstScreens({ site, page, profile, queries = [], se
                 await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: `globalThis.__cranposeRecordFirstScreen = true;\n${script}` });
                 await cdp.send("Page.navigate", { url: url.href });
                 await cdp.until("globalThis.__cranposeFirstScreenPipelines !== undefined");
-                await recorded(cdp, `${viewport.width}x${viewport.height} ${url.search || "(own backend)"}`);
+                await recorded(cdp, name);
             } finally {
                 await close();
             }
+        };
+        for (const [viewport, url] of viewports(queries).flatMap(urls)) {
+            const name = `${viewport.width}x${viewport.height} ${url.search || "(own backend)"}`;
+            await withTries(name, () => record(name, viewport, url));
         }
     } finally {
         server.close();

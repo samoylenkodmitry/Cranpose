@@ -6,8 +6,9 @@ use std::rc::Rc;
 use cranpose_core::{MemoryApplier, NodeError, NodeId};
 
 use super::{
-    MeasuredNode,
-    live_layout_node::{LiveLayoutNode, live_layout_node},
+    MeasuredNode, OwnSize,
+    borrowed_tree::BorrowedTree,
+    live_layout_node::{LiveLayoutNode, live_layout_node_cold as live_layout_node},
 };
 use crate::{
     modifier::Point, subcompose_layout::SubcomposeLayoutNode, widgets::nodes::LayoutParts,
@@ -88,22 +89,41 @@ impl PlacedChildren {
     // for a child that holds none, as a node of another kind measures.
     pub(super) fn visit(
         &self,
-        applier: &mut MemoryApplier,
-        mut visit: impl FnMut(&mut MemoryApplier, NodeId, Point, &MeasuredNode) -> Result<(), NodeError>,
+        tree: &mut BorrowedTree<'_>,
+        mut visit: impl FnMut(
+            &mut BorrowedTree<'_>,
+            NodeId,
+            Point,
+            &MeasuredNode,
+        ) -> Result<(), NodeError>,
     ) -> Result<(), NodeError> {
         let mut index = 0;
-        while let Some((child, offset)) = self.get(applier, index) {
+        while let Some((child, offset)) = self.get(tree, index) {
             index += 1;
             let Some(offset) = offset else {
                 continue;
             };
             let held =
-                live_layout_node(applier, child).and_then(|node| node.parts().held_measurement());
-            match held {
-                Some(held) => visit(applier, child, offset, &held)?,
-                None => visit(applier, child, offset, &MeasuredNode::default())?,
-            }
+                live_layout_node(tree, child).and_then(|node| node.parts().held_measurement());
+            let held = held.map(|held| with_own_size(tree, child, held));
+            visit(tree, child, offset, &held.unwrap_or_default())?;
         }
         Ok(())
+    }
+}
+
+// The measurement of `node` with the size of the node itself, which its bounds
+// show.
+pub(super) fn with_own_size(
+    applier: &MemoryApplier,
+    node: NodeId,
+    measured: MeasuredNode,
+) -> MeasuredNode {
+    match (measured.own_size, live_layout_node(applier, node)) {
+        (OwnSize::InLayoutState, Some(live)) => MeasuredNode {
+            size: live.parts().layout_state().size(),
+            ..measured
+        },
+        _ => measured,
     }
 }

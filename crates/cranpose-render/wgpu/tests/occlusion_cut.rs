@@ -1,5 +1,6 @@
 // A fill that a later opaque fill of its pass hides in part draws only the
 // frame around the hidden part. A fill that one hides whole draws nothing.
+// A stroke draws only the frame around the hole inside its inner edge.
 // The cut must change no pixel: every scene here draws the same with it and
 // with it left out (`CRANPOSE_ABLATE=occlusion_cut`), with the depth
 // pre-pass of opaque interiors and without it, as GL draws.
@@ -11,7 +12,7 @@ use cranpose_render_common::{
 };
 use cranpose_ui_graphics::{
     Brush, Color, CornerRadii, DrawPrimitive, GraphicsLayer, LayerShape, Rect, RenderEffect,
-    RoundedCornerShape, Stroke,
+    RoundedCornerShape, Stroke, StrokeJoin,
 };
 
 use crate::{shared_test_support, support, support::round_rect_fill as fill};
@@ -67,10 +68,10 @@ struct Pair {
     whole: Capture,
 }
 
-fn capture(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> Capture {
+fn capture(renderer: &mut support::LockedRenderer, graph: &LayerNode, scale: f32) -> Capture {
     renderer.scene_mut().describe(graph);
     let frame = renderer
-        .capture_frame(FRAME, FRAME)
+        .capture_frame_with_scale(FRAME, FRAME, scale)
         .expect("capture should succeed");
     let stats = renderer.last_frame_stats().expect("stats");
     assert!(
@@ -83,10 +84,10 @@ fn capture(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> Capture
     }
 }
 
-fn pair(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> Pair {
-    let cut = capture(renderer, graph);
+fn pair(renderer: &mut support::LockedRenderer, graph: &LayerNode, scale: f32) -> Pair {
+    let cut = capture(renderer, graph, scale);
     set_debug_toggle(ABLATE, Some("occlusion_cut"));
-    let whole = capture(renderer, graph);
+    let whole = capture(renderer, graph, scale);
     set_debug_toggle(ABLATE, None);
     Pair { cut, whole }
 }
@@ -94,7 +95,11 @@ fn pair(renderer: &mut support::LockedRenderer, graph: &LayerNode) -> Pair {
 // `graph` drawn with the cut and without it, first with the depth pre-pass
 // and then without it.
 fn pairs(graph: impl Fn() -> LayerNode) -> Option<[Pair; 2]> {
-    let mut renderer = match support::headless_renderer() {
+    pairs_at(wgpu::Limits::default(), 1.0, graph)
+}
+
+fn pairs_at(limits: wgpu::Limits, scale: f32, graph: impl Fn() -> LayerNode) -> Option<[Pair; 2]> {
+    let mut renderer = match support::headless_renderer_with_limits(limits) {
         Ok(renderer) => renderer,
         Err(err) => {
             eprintln!("skipping occlusion cut: {err}");
@@ -103,9 +108,9 @@ fn pairs(graph: impl Fn() -> LayerNode) -> Option<[Pair; 2]> {
     };
     let graph = graph();
     set_debug_toggle(GPU_STATS, Some("1"));
-    let with_depth = pair(&mut renderer, &graph);
+    let with_depth = pair(&mut renderer, &graph, scale);
     set_debug_toggle(NO_INTERIORS_FIRST, Some("1"));
-    let without_depth = pair(&mut renderer, &graph);
+    let without_depth = pair(&mut renderer, &graph, scale);
     set_debug_toggle(NO_INTERIORS_FIRST, None);
     set_debug_toggle(GPU_STATS, None);
     // The renderer's lock spans the resets: the toggles are process-wide.
@@ -275,13 +280,7 @@ fn an_opaque_fill_under_a_rounded_clip_hides_nothing() {
 
 #[test]
 fn a_turned_fill_neither_hides_nor_draws_as_a_frame() {
-    let turned = |children: Vec<RenderNode>| {
-        layer(
-            GraphicsLayer::default(),
-            support::turned_about_centre(rect(0.0, 0.0, FRAME as f32, FRAME as f32), 7.0),
-            children,
-        )
-    };
+    let turned = |children| turned_under(7.0, children);
     let over_turned = || {
         page(vec![
             turned(vec![fill(rect(30.0, 30.0, 140.0, 140.0), RED, 4.0, None)]),
@@ -594,4 +593,176 @@ fn large_stroke_after_small_fills_matches_pixels_with_gpu_stats_off() {
         [220, 40, 40],
         "the large stroke draws unchanged with stats off"
     );
+}
+
+fn stroked(area: Rect, brush: Brush, radii: CornerRadii, stroke: Stroke) -> DrawPrimitive {
+    DrawPrimitive::RoundRect {
+        rect: area,
+        brush,
+        radii,
+        stroke: Some(stroke),
+    }
+}
+
+fn border(area: Rect, radius: f32, width: f32) -> RenderNode {
+    support::draw_node(
+        stroked(
+            area,
+            Brush::solid(Color(0.9, 0.9, 0.2, 0.5)),
+            CornerRadii::uniform(radius),
+            Stroke::new(width),
+        ),
+        None,
+    )
+}
+
+fn turned_under(degrees: f32, children: Vec<RenderNode>) -> RenderNode {
+    layer(
+        GraphicsLayer::default(),
+        support::turned_about_centre(rect(0.0, 0.0, FRAME as f32, FRAME as f32), degrees),
+        children,
+    )
+}
+
+// Translucent strokes of every join, at fractional positions, over a
+// gradient: a pixel drawn twice or left out by a frame shows.
+fn strokes(side: f32) -> LayerNode {
+    let radii = [
+        CornerRadii::uniform(0.0),
+        CornerRadii::uniform(side * 0.04),
+        CornerRadii {
+            top_left: side * 0.12,
+            top_right: 0.0,
+            bottom_right: side * 0.03,
+            bottom_left: side * 0.2,
+        },
+        CornerRadii::uniform(side),
+    ];
+    let joins = [StrokeJoin::Miter, StrokeJoin::Round, StrokeJoin::Bevel];
+    let widths = [0.4, 1.0, 2.5, side * 0.05];
+    let mut children = vec![support::draw_node(
+        DrawPrimitive::Rect {
+            rect: rect(0.0, 0.0, side, side),
+            brush: Brush::linear_gradient(vec![RED, BLUE]),
+            stroke: None,
+        },
+        None,
+    )];
+    for index in 0..24 {
+        let at = index as f32;
+        let area = rect(
+            side * 0.021 * (at % 7.0) + 0.13 * at,
+            side * 0.017 * (at % 5.0) + 0.29 * at,
+            side * (0.45 + 0.017 * at),
+            side * (0.8 - 0.025 * at),
+        );
+        let stroke =
+            Stroke::new(widths[index % widths.len()]).with_join(joins[index % joins.len()]);
+        let brush = Brush::solid(Color(0.2 + 0.03 * at, 0.9 - 0.03 * at, 0.4, 0.55));
+        let clip = (index % 6 == 5).then(|| rect(side * 0.1, side * 0.2, side * 0.5, side * 0.31));
+        children.push(support::draw_node(
+            stroked(area, brush, radii[index % radii.len()], stroke),
+            clip,
+        ));
+    }
+    page(children)
+}
+
+// On a device with storage buffers and on one without them, as WebGL is.
+#[test]
+fn strokes_draw_as_frames_with_the_same_pixels_at_every_scale() {
+    let without_storage = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: 0,
+        ..wgpu::Limits::default()
+    };
+    for limits in [wgpu::Limits::default(), without_storage] {
+        for scale in [0.5, 1.0, 1.37, 3.0] {
+            let side = FRAME as f32 / scale;
+            let Some(pairs) = pairs_at(limits.clone(), scale, || strokes(side)) else {
+                return;
+            };
+            assert_cut(&pairs);
+        }
+    }
+}
+
+#[test]
+fn a_stroke_under_a_rounded_clip_draws_as_a_frame() {
+    let graph = || {
+        page(vec![
+            fill(rect(0.0, 0.0, 200.0, 200.0), BLUE, 0.0, None),
+            layer(
+                GraphicsLayer {
+                    clip: true,
+                    shape: LayerShape::Rounded(RoundedCornerShape::uniform(40.0)),
+                    ..GraphicsLayer::default()
+                },
+                ProjectiveTransform::identity(),
+                vec![
+                    border(rect(0.5, 0.5, 199.0, 199.0), 40.0, 1.0),
+                    border(rect(-20.0, 30.25, 180.0, 90.5), 8.0, 3.0),
+                ],
+            ),
+        ])
+    };
+    let Some(pairs) = pairs(graph) else {
+        return;
+    };
+    assert_cut(&pairs);
+}
+
+// The crafted loss: thin borders, one inside the other. Their quads fill the
+// frame many times over, their strokes a few rows of it.
+#[test]
+fn nested_thin_borders_shade_little_more_than_their_strokes() {
+    let graph = || {
+        page(
+            (0..24)
+                .map(|level| {
+                    let inset = 2.0 + 2.0 * level as f32;
+                    let side = FRAME as f32 - 2.0 * inset;
+                    border(rect(inset, inset, side, side), 6.0, 1.0)
+                })
+                .collect(),
+        )
+    };
+    let Some(pairs) = pairs(graph) else {
+        return;
+    };
+    assert_cut(&pairs);
+    for pair in &pairs {
+        assert!(
+            pair.cut.fill_pixels * 8 < pair.whole.fill_pixels,
+            "the frames shade {} pixels, the whole quads {}",
+            pair.cut.fill_pixels,
+            pair.whole.fill_pixels
+        );
+    }
+}
+
+// A small hole costs more vertices than it saves pixels. A turned stroke
+// shades from an interpolated position. A gradient stroke's program is not
+// the one that the frame's proof holds for.
+#[test]
+fn small_turned_and_gradient_strokes_keep_their_quads() {
+    let graph = || {
+        page(vec![
+            fill(rect(0.0, 0.0, 200.0, 200.0), BLUE, 0.0, None),
+            border(rect(10.0, 10.0, 14.0, 14.0), 2.0, 1.0),
+            turned_under(7.0, vec![border(rect(60.0, 40.0, 90.0, 120.0), 8.0, 1.0)]),
+            support::draw_node(
+                stroked(
+                    rect(20.0, 40.0, 160.0, 140.0),
+                    Brush::linear_gradient(vec![GREEN, RED]),
+                    CornerRadii::uniform(12.0),
+                    Stroke::new(2.0),
+                ),
+                None,
+            ),
+        ])
+    };
+    let Some(pairs) = pairs(graph) else {
+        return;
+    };
+    assert_whole(&pairs);
 }

@@ -106,7 +106,6 @@ apps/isolated-demo/
 │   ├── lib.rs          # Android and web platform entry points
 │   ├── app.rs          # Root composable: nav state, theme state, shell
 │   ├── theme.rs        # Palette and text-style helpers
-│   ├── fonts.rs        # Font bundle (empty: uses the embedded fallback)
 │   └── screens/        # One module per screen; add new screens here
 │       ├── home.rs
 │       ├── tasks.rs

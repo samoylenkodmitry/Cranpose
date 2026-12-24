@@ -41,7 +41,7 @@ fn push_text_style_draws_for_test(
         rect,
         render_text: prepared.render_text(),
         layout: prepared.layout.clone(),
-        text_style: Arc::new(text_style.clone()),
+        text_style: text_style.clone().into(),
         font_size: 14.0,
         overflow: TextLayoutOptions::default().overflow,
         clip,

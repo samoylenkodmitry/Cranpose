@@ -9,9 +9,10 @@ use cranpose_ui::{
 use super::{
     alert_dialog::{
         AlertAction, LiquidAlertRole, LiquidAlertScope, StackedActions, collect_actions,
-        text_styles,
+        take_input, text_styles,
     },
-    popover::{PopoverAnchor, PopoverCard},
+    card_motion::CardMotion,
+    popover::{PopoverAnchor, PopoverCard, rememberPopoverMotion},
 };
 
 // The iOS 27 confirmation dialog on iPhone, measured on the simulator at 3x:
@@ -46,12 +47,17 @@ pub fn LiquidConfirmationDialog<A>(
     A: FnMut() + 'static,
 {
     let anchor = PopoverAnchor(modifier, anchor_content);
-    if presented {
-        ConfirmationCard(
-            anchor,
-            Rc::new(on_dismiss_request),
-            (title.to_owned(), message.to_owned()),
+    if let Some(motion) = rememberPopoverMotion(presented) {
+        let (actions, on_dismiss) = take_input(
+            motion,
             collect_actions(actions),
+            Rc::new(on_dismiss_request),
+        );
+        ConfirmationCard(
+            (anchor, motion),
+            on_dismiss,
+            (title.to_owned(), message.to_owned()),
+            actions,
         );
     }
 }
@@ -60,7 +66,7 @@ pub fn LiquidConfirmationDialog<A>(
 // one, which a dismissal runs.
 #[composable(no_skip)]
 fn ConfirmationCard(
-    anchor: Rect,
+    (anchor, motion): (Rect, CardMotion),
     on_dismiss: Rc<dyn Fn()>,
     (title, message): (String, String),
     actions: Vec<AlertAction>,
@@ -103,5 +109,5 @@ fn ConfirmationCard(
             },
         );
     };
-    PopoverCard(anchor, dismiss, Rc::new(content));
+    PopoverCard(anchor, motion, dismiss, Rc::new(content));
 }

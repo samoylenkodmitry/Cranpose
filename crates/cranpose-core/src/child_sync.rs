@@ -1,22 +1,21 @@
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, ChildList, Command, DeferredChildCleanup, DirtyBubble, DisposalBatch, NodeError,
-    NodeId, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, build_child_positions, collections::map::HashMap,
-    insert_child_into_diff_state, move_child_in_diff_state,
+    Applier, ChildList, ChildPlace, Command, DeferredChildCleanup, DirtyBubble, DisposalBatch,
+    NodeError, NodeId, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, build_child_positions,
+    collections::map::HashMap, insert_child_into_diff_state, move_child_in_diff_state,
 };
 
 pub(crate) fn attach_child_at(
     applier: &mut dyn Applier,
     parent_id: NodeId,
     child_id: NodeId,
-    insert_index: Option<usize>,
+    place: ChildPlace,
     bubble: DirtyBubble,
 ) {
-    if insert_child_with_reparenting(applier, parent_id, child_id) {
-        if let Some(target) = insert_index {
-            move_attached_child_left_to(applier, parent_id, child_id, target);
-        }
+    let inserted = insert_child_with_reparenting(applier, parent_id, child_id);
+    let moved = place.take_by(applier, parent_id, child_id);
+    if inserted || moved {
         bubble.apply(applier, parent_id);
     } else if let Ok(child) = applier.get_mut(child_id) {
         let dirty_bubble = DirtyBubble {
@@ -25,24 +24,6 @@ pub(crate) fn attach_child_at(
             semantics: false,
         };
         dirty_bubble.apply_to_ancestors(applier, child_id);
-    }
-}
-
-fn move_attached_child_left_to(
-    applier: &mut dyn Applier,
-    parent_id: NodeId,
-    child_id: NodeId,
-    target: usize,
-) {
-    let Ok(parent_node) = applier.get_mut(parent_id) else {
-        return;
-    };
-    let Some(current_index) = parent_node.owned_child_index(child_id) else {
-        return;
-    };
-    if target < current_index {
-        parent_node.move_child(current_index, target);
-        note_structural_move(parent_id, current_index, target);
     }
 }
 

@@ -222,6 +222,10 @@ fn index(offset: u32) -> Option<usize> {
 }
 
 impl PlainKerning {
+    pub(crate) fn bytes(&self) -> usize {
+        size_of_val(&*self.subtables)
+    }
+
     // Kerning by `subtables`, in the order HarfBuzz tries them.
     pub(crate) fn new(subtables: Vec<KernSubtable>) -> Self {
         Self {

@@ -17,7 +17,7 @@ use cranpose_shader_precompile::{
 };
 use cranpose_ui_graphics::{
     GLASS_BLUR_RADIUS_UNIFORM, LIQUID_GLASS_WGSL, RUNTIME_SHADER_PRELUDE_WGSL, RuntimeShader,
-    runtime_shader_overrides_hash, runtime_shader_source_hash, specialize_liquid_glass_with_folds,
+    runtime_shader_overrides_hash, runtime_shader_source_hash, specialize_liquid_glass,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -118,7 +118,7 @@ fn write_sample_manifest_fixture(dir: &std::path::Path) -> (PathBuf, PathBuf, u6
     let glass_hash = runtime_shader_source_hash(LIQUID_GLASS_WGSL);
     let mut glass_shader = RuntimeShader::new(LIQUID_GLASS_WGSL);
     glass_shader.set_float(GLASS_BLUR_RADIUS_UNIFORM, 2.0);
-    specialize_liquid_glass_with_folds(&mut glass_shader, true);
+    specialize_liquid_glass(&mut glass_shader);
     let unknown_hash = 0xdead_beef_cafe_babe_u64;
 
     let mut records = encode_cpf2(&[

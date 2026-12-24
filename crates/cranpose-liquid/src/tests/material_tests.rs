@@ -1,3 +1,5 @@
+use cranpose_ui_graphics::GLASS_OPTICAL_PROJECTION_UNIFORM;
+
 use super::*;
 use crate::GlassDeformation;
 
@@ -41,12 +43,9 @@ fn pane_tint_preserves_the_sharp_source_at_every_percentage() {
         let RenderEffect::Shader { shader } = effect else {
             panic!("the sharp backdrop must not be destroyed by a preceding blur");
         };
+        assert_eq!(shader.uniforms()[GLASS_PANE_BLEND_UNIFORM], 24.0);
         assert_eq!(
-            shader.uniforms()[cranpose_ui_graphics::GLASS_PANE_BLEND_UNIFORM],
-            24.0
-        );
-        assert_eq!(
-            shader.uniforms()[cranpose_ui_graphics::GLASS_PANE_BLEND_UNIFORM + 1],
+            shader.uniforms()[GLASS_PANE_BLEND_UNIFORM + 1],
             percent / 100.0
         );
         assert_eq!(
@@ -58,29 +57,36 @@ fn pane_tint_preserves_the_sharp_source_at_every_percentage() {
 
 #[test]
 fn a_pane_blurs_its_transmitted_image_only_when_asked() {
-    let pane = |radius| {
+    let pane = |radius, activity| {
+        let dynamics = GlassDynamics {
+            activity: Some(activity),
+            ..GlassDynamics::default()
+        };
         Glass::regular()
             .adaptive_frost(Color::BLACK, 0.0)
             .tint_amount(GlassTintAmount::from_percent(50.0).expect("valid percentage"))
             .pane_blur_radius(56.0)
             .pane_image_blur_radius(radius)
-            .backdrop_effect(&light_colors(), 3.0, GlassDynamics::default())
+            .backdrop_effect(&light_colors(), 3.0, dynamics)
     };
-    assert!(matches!(pane(0.0), RenderEffect::Shader { .. }));
-    let RenderEffect::Chain { first, second } = pane(12.0) else {
-        panic!("the image of the pane is blurred before the glass");
-    };
-    let RenderEffect::Blur { radius_x, .. } = first.as_ref() else {
-        panic!("the image of the pane is blurred before the glass");
-    };
-    assert_eq!(*radius_x, 36.0);
-    let RenderEffect::Shader { shader } = second.as_ref() else {
-        panic!("the glass follows the blur");
-    };
-    assert_eq!(
-        shader.substrates(),
-        &[cranpose_ui_graphics::SubstrateSpec::Blur { radius_px: 168.0 }]
-    );
+    assert!(matches!(pane(0.0, 1.0), RenderEffect::Shader { .. }));
+    // A forming surface has the blurs of the finished one.
+    for activity in [0.1, 1.0] {
+        let RenderEffect::Chain { first, second } = pane(12.0, activity) else {
+            panic!("the image of the pane is blurred before the glass");
+        };
+        let RenderEffect::Blur { radius_x, .. } = first.as_ref() else {
+            panic!("the image of the pane is blurred before the glass");
+        };
+        assert_eq!(*radius_x, 36.0);
+        let RenderEffect::Shader { shader } = second.as_ref() else {
+            panic!("the glass follows the blur");
+        };
+        assert_eq!(
+            shader.substrates(),
+            &[cranpose_ui_graphics::SubstrateSpec::WideBlur { radius_px: 168.0 }]
+        );
+    }
 }
 
 fn light_colors() -> LiquidColors {
@@ -154,7 +160,7 @@ fn optical_projection_validates_scales_and_projects_output_support() {
         assert_eq!(
             &shader.uniforms()
                 [GLASS_OPTICAL_PROJECTION_UNIFORM..GLASS_OPTICAL_PROJECTION_UNIFORM + 2],
-            &[1.0, 1.0]
+            &[0.0, 0.0]
         );
         assert_eq!(shader.output_support(), base.output_support());
     }
@@ -163,7 +169,7 @@ fn optical_projection_validates_scales_and_projects_output_support() {
     assert_eq!(
         &projected.uniforms()
             [GLASS_OPTICAL_PROJECTION_UNIFORM..GLASS_OPTICAL_PROJECTION_UNIFORM + 2],
-        &[1.2, 0.8]
+        &[1.0 / 1.2 - 1.0, 1.0 / 0.8 - 1.0]
     );
     let a = base.output_support().unwrap();
     let b = projected.output_support().unwrap();
@@ -442,7 +448,7 @@ fn template_specialization_follows_each_materials_dispersion_and_activity() {
                 ..GlassDynamics::default()
             },
         ));
-        cranpose_ui_graphics::specialize_liquid_glass_with_folds(&mut shader, true);
+        specialize_liquid_glass(&mut shader);
         assert_eq!(
             shader.uniforms()[GLASS_DISPERSION_UNIFORM],
             dispersion * activity
@@ -1754,7 +1760,7 @@ fn a_morphing_glass_declares_its_output_support_around_its_shapes_and_their_reac
         .expect("a morphing glass declares its support");
     let shape_reach = (230.0 + 20.0) - (140.0 + 60.0);
     let shadow_reach =
-        resolved.shadow_radius + resolved.shadow_offset_y.abs() + resolved.shadow_spread.max(0.0);
+        (resolved.shadow_radius + resolved.shadow_spread).max(0.0) + resolved.shadow_offset_y.abs();
     let field_reach = 3.0 * 2.0 + 8.0 + shape_reach + 40.0 + shadow_reach + 4.0;
     let smallest_strain = 0.8;
     let reach = field_reach / smallest_strain;

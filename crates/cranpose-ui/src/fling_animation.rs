@@ -8,7 +8,7 @@ use std::{
 };
 
 use cranpose_animation::{
-    ExponentialDecaySpec, FloatDecayAnimationSpec, IOS_DECELERATION_RATE_NORMAL,
+    ExponentialDecaySpec, FloatDecayAnimationSpec, IOS_DECELERATION_RATE_NORMAL, Spring,
 };
 use cranpose_core::{
     RuntimeHandle,
@@ -99,7 +99,7 @@ struct FlingAnimationState {
     last_value: Cell<f32>,
     initial_velocity: f32,
     start_frame_time_nanos: Cell<Option<u64>>,
-    decay_spec: ExponentialDecaySpec,
+    course: FlingCourse,
     registration: Option<FrameCallbackRegistration>,
     // The run's frame callback keeps a handle to it: a stop during the
     // callback's scroll ends the run.
@@ -120,20 +120,18 @@ impl FlingAnimationState {
 
         let play_time_nanos = frame_time_nanos.saturating_sub(start_time) as i64;
 
-        let new_value = self.decay_spec.get_value_from_nanos(
-            play_time_nanos,
-            self.initial_value,
-            self.initial_velocity,
-        );
+        let decay = &self.course.decay;
+        let is_finished =
+            play_time_nanos >= decay.get_duration_nanos(self.initial_value, self.initial_velocity);
+        let new_value = if is_finished {
+            self.course.rest
+        } else {
+            decay.get_value_from_nanos(play_time_nanos, self.initial_value, self.initial_velocity)
+        };
 
         let last = self.last_value.get();
         let delta = new_value - last;
         self.last_value.set(new_value);
-
-        let is_finished = play_time_nanos
-            >= self
-                .decay_spec
-                .get_duration_nanos(self.initial_value, self.initial_velocity);
 
         if is_finished {
             self.is_running.set(false);
@@ -172,6 +170,22 @@ impl FlingAnimation {
         F: Fn(f32) -> f32 + 'static,
         G: FnOnce() + 'static,
     {
+        let free = FlingCourse::free(initial_value, velocity);
+        self.start_course(free, initial_value, velocity, on_scroll, on_end);
+    }
+
+    // `start_fling` that slows down and rests as `course` says.
+    pub(crate) fn start_course<F, G>(
+        &self,
+        course: FlingCourse,
+        initial_value: f32,
+        velocity: f32,
+        on_scroll: F,
+        on_end: G,
+    ) where
+        F: Fn(f32) -> f32 + 'static,
+        G: FnOnce() + 'static,
+    {
         self.cancel();
 
         if velocity.abs() < MIN_FLING_VELOCITY {
@@ -179,14 +193,12 @@ impl FlingAnimation {
             return;
         }
 
-        let decay_spec = ExponentialDecaySpec::new(IOS_DECELERATION_RATE_NORMAL);
-
         let anim_state = FlingAnimationState {
             initial_value,
             last_value: Cell::new(initial_value),
             initial_velocity: velocity,
             start_frame_time_nanos: Cell::new(None),
-            decay_spec,
+            course,
             registration: None,
             is_running: Rc::new(Cell::new(true)),
         };
@@ -240,6 +252,40 @@ pub fn fling_rest_position(initial_value: f32, velocity: f32) -> f32 {
     spec.get_target_value(initial_value, velocity)
 }
 
+// A settle policy that keeps the way of a fling within this factor of a free
+// one's leaves it a fling.
+const RETARGETED_WAY: f32 = 2.0;
+
+// How a fling slows down and where it rests.
+#[derive(Clone, Copy)]
+pub(crate) struct FlingCourse {
+    decay: ExponentialDecaySpec,
+    rest: f32,
+}
+
+impl FlingCourse {
+    // The course of a fling from `from` that nothing changes.
+    pub(crate) fn free(from: f32, velocity: f32) -> Self {
+        Self {
+            decay: ExponentialDecaySpec::default(),
+            rest: fling_rest_position(from, velocity),
+        }
+    }
+
+    // The course that rests at `target`, as a `UIScrollView` takes it with a
+    // changed `targetContentOffset`: the velocity starts as it is and falls
+    // faster or slower. `None` for a way that no fling takes.
+    pub(crate) fn to(target: f32, from: f32, velocity: f32) -> Option<Self> {
+        let free = fling_rest_position(0.0, velocity);
+        let part = (target - from) / free;
+        let is_fling = free != 0.0 && (1.0 / RETARGETED_WAY..=RETARGETED_WAY).contains(&part);
+        is_fling.then(|| Self {
+            decay: ExponentialDecaySpec::new(IOS_DECELERATION_RATE_NORMAL.powf(1.0 / part)),
+            rest: target,
+        })
+    }
+}
+
 /// Damped-spring parameters for a [`SettleAnimation`]. `advance_spring_displacement`
 /// already generalizes over damping ratio, so the two settle use cases in
 /// this crate share one scheduler and differ only in these two numbers.
@@ -259,6 +305,13 @@ impl SpringParams {
     pub const SETTLE_POLICY: Self = Self {
         stiffness: 300.0,
         damping_ratio: 1.0,
+    };
+
+    // Compose's `spring()` without arguments, which `animateScrollBy`,
+    // `animateScrollToItem` and `animateScrollToPage` take.
+    pub(crate) const SCROLL_TO: Self = Self {
+        stiffness: Spring::StiffnessMedium,
+        damping_ratio: Spring::DampingRatioNoBouncy,
     };
 
     /// Overscroll bounce-back: the spring a scroll container's rubber-banded
@@ -286,6 +339,7 @@ struct SettleAnimationState {
     displacement: Cell<f32>,
     velocity: Cell<f32>,
     params: SpringParams,
+    rest_within: f32,
     last_frame_time_nanos: Cell<Option<u64>>,
     registration: Option<FrameCallbackRegistration>,
     // The run's frame callback keeps a handle to it: a stop during the
@@ -313,8 +367,9 @@ impl SettleAnimationState {
                 dt.max(0.0),
             );
 
-        let is_finished = next_displacement.abs() < SETTLE_REST_DISTANCE
-            && next_velocity.abs() < SETTLE_REST_VELOCITY;
+        let distance = next_displacement.abs();
+        let is_finished = distance < self.rest_within
+            || (distance < SETTLE_REST_DISTANCE && next_velocity.abs() < SETTLE_REST_VELOCITY);
         if is_finished {
             next_displacement = 0.0;
             self.is_running.set(false);
@@ -339,6 +394,9 @@ pub struct SettleAnimation {
     state: Rc<RefCell<Option<SettleAnimationState>>>,
     frame_clock: FrameClock,
     params: SpringParams,
+    // The distance to the target from which a run ends, however fast it is.
+    // Zero for a spring that may pass its target.
+    rest_within: f32,
 }
 
 impl SettleAnimation {
@@ -349,6 +407,14 @@ impl SettleAnimation {
             state: Rc::new(RefCell::new(None)),
             frame_clock: runtime.frame_clock(),
             params,
+            rest_within: 0.0,
+        }
+    }
+
+    pub(crate) fn resting_within(self, distance: f32) -> Self {
+        Self {
+            rest_within: distance,
+            ..self
         }
     }
 
@@ -368,6 +434,7 @@ impl SettleAnimation {
             displacement: Cell::new(initial_value - target),
             velocity: Cell::new(initial_velocity),
             params: self.params,
+            rest_within: self.rest_within,
             last_frame_time_nanos: Cell::new(None),
             registration: None,
             is_running: Rc::new(Cell::new(true)),
@@ -378,6 +445,14 @@ impl SettleAnimation {
             on_scroll,
             on_end,
         );
+    }
+
+    // Puts the target of a running settle `distance` from where it stands. The
+    // speed stays.
+    pub(crate) fn aim(&self, distance: f32) {
+        if let Some(run) = self.state.borrow().as_ref() {
+            run.displacement.set(-distance);
+        }
     }
 
     /// Stops a running settle at once and drops its frame callback. The end callback does not run.
@@ -402,7 +477,7 @@ impl Clone for SettleAnimation {
         Self {
             state: Rc::clone(&self.state),
             frame_clock: self.frame_clock.clone(),
-            params: self.params,
+            ..*self
         }
     }
 }

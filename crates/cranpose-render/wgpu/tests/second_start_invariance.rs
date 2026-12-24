@@ -1,6 +1,8 @@
 use std::{fs, path::Path, time::Duration};
 
-use cranpose_liquid::{Glass, GlassDynamics, GlassFaceTone, LiquidColors, LiquidShape};
+use cranpose_liquid::{
+    Glass, GlassDynamics, GlassFaceTone, GlassTintAmount, LiquidColors, LiquidShape,
+};
 use cranpose_render_common::{
     Renderer,
     graph::{CachePolicy, LayerNode, ProjectiveTransform, RenderNode},
@@ -14,11 +16,7 @@ use cranpose_ui_graphics::{
     ShaderPlaceholder, ShadowPrimitive, Size, Stroke,
 };
 
-use crate::{
-    pipeline_cache_lifecycle::CacheFiles,
-    shared_test_support,
-    support::{self, glass_page::GlassFolds},
-};
+use crate::{pipeline_cache_lifecycle::CacheFiles, shared_test_support, support};
 
 pub(crate) const WIDTH: u32 = 340;
 pub(crate) const HEIGHT: u32 = 280;
@@ -96,9 +94,8 @@ fn offscreen_effect_card(
     })
 }
 
-fn large_flat_glass_pane() -> RenderNode {
-    let colors = LiquidColors::dark(Color::from_rgb_u8(120, 140, 255));
-    let effect = Glass::regular()
+fn large_flat_glass() -> Glass {
+    Glass::regular()
         .shape(LiquidShape::RoundedRect(12.0))
         .no_clip()
         .shadow(false)
@@ -114,7 +111,11 @@ fn large_flat_glass_pane() -> RenderNode {
         .adaptive_frost(Color::WHITE, 0.0)
         .edge_refraction(4.0)
         .highlight(0.0)
-        .backdrop_effect(&colors, 1.0, GlassDynamics::default());
+}
+
+fn glass_node(glass: &Glass) -> RenderNode {
+    let colors = LiquidColors::dark(Color::from_rgb_u8(120, 140, 255));
+    let effect = glass.backdrop_effect(&colors, 1.0, GlassDynamics::default());
     RenderNode::Layer(Box::new(shared_test_support::layer_node(
         Rect::from_size(Size::new(300.0, 190.0)),
         ProjectiveTransform::translation(20.0, 76.0),
@@ -167,7 +168,7 @@ fn multi_pipeline_scene() -> LayerNode {
         Color(0.35, 0.72, 0.52, 1.0),
         "Shader",
     ));
-    children.push(large_flat_glass_pane());
+    children.push(glass_node(&large_flat_glass()));
     support::page_graph(WIDTH, HEIGHT, children)
 }
 
@@ -280,7 +281,6 @@ pub(crate) fn built_in_shape_and_blur_scene() -> LayerNode {
 #[test]
 fn cached_second_start_never_compiles_on_frame0_and_settles_identically() {
     let _lock = support::gpu_test_lock();
-    let _folds = GlassFolds::set(true);
     let scene = multi_pipeline_scene();
     let files = CacheFiles::new();
     let cache = files.select("second-start-cached.bin");
@@ -636,7 +636,6 @@ fn run_compiled_relaunch_order(
 #[test]
 fn compiled_second_start_never_compiles_on_frame0_and_swaps_in_atomically() {
     let _lock = support::gpu_test_lock();
-    let _folds = GlassFolds::set(true);
     let scene = multi_pipeline_scene();
     let files = CacheFiles::new();
     let cache = files.select("second-start-compiled.bin");
@@ -820,8 +819,10 @@ fn wide_drop_shadow(cutout: bool) -> RenderNode {
 }
 
 // A launch leaves an effect out while its blur compiles. The blit that draws the
-// blur's result lands with it, so the next frame draws the effect whole and no
-// further frame redraws the scene.
+// blur's result lands with it, and so does the shape that cuts a shadow's hole:
+// the next frame draws the effect whole, waits for no build of its own and
+// leaves no further frame to redraw the scene. The first frame comes before the
+// builds that the renderer starts with land, or after.
 #[test]
 fn a_left_out_blur_is_drawn_whole_by_the_frame_after_it_lands() {
     let _lock = support::gpu_test_lock();
@@ -835,35 +836,45 @@ fn a_left_out_blur_is_drawn_whole_by_the_frame_after_it_lands() {
         let mut children = support::striped_page(WIDTH, HEIGHT);
         children.push(left_out);
         let scene = support::page_graph(WIDTH, HEIGHT, children);
-        let device = device_without_driver_cache("left-out-blur");
-        let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
-
-        let hold = CompileHoldGuard::install();
-        let _frame0 = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
-        let stats0 = renderer.last_frame_stats().expect("frame 0 stats");
-        assert_eq!(
-            stats0.blur_passes, 0,
-            "{label}: Frame 0 must leave the blur out: {stats0:?}"
-        );
-        drop(hold);
-        assert!(renderer.wait_for_background_pipelines(Duration::from_secs(30)));
-
-        let _frame1 = support::capture_graph(&mut renderer, &scene, WIDTH, HEIGHT);
-        let stats1 = renderer.last_frame_stats().expect("frame 1 stats");
-        drop(renderer);
-        assert!(
-            stats1.blur_passes > 0,
-            "{label}: Frame 1 must draw the blur: {stats1:?}"
-        );
-        // A general shape pipeline may still draw for its specialization: its
-        // pixels are final, and only these stand-ins redraw the scene.
-        let redrawn_stand_ins = (
-            stats1.placeholder_draws,
-            stats1.instant_draws,
-            stats1.kept_stand_in_pixels,
-        );
-        assert_eq!(redrawn_stand_ins, (0, 0, 0), "{label}: {stats1:?}");
+        for renderer_landed in [false, true] {
+            assert_drawn_whole_once_landed(label, &scene, renderer_landed);
+        }
     }
+}
+
+fn assert_drawn_whole_once_landed(label: &str, scene: &LayerNode, renderer_landed: bool) {
+    let label = format!("{label}, stand-ins landed first: {renderer_landed}");
+    let landed = Duration::from_secs(30);
+    let start = (!renderer_landed).then(CompileHoldGuard::install);
+    let device = device_without_driver_cache("left-out-blur");
+    let mut renderer = support::LockedRenderer::on_device_compiling_in_background(&device);
+    assert!(
+        !renderer_landed || renderer.wait_for_background_pipelines(landed),
+        "{label}"
+    );
+
+    let hold = CompileHoldGuard::install();
+    drop(start);
+    let _frame0 = support::capture_graph(&mut renderer, scene, WIDTH, HEIGHT);
+    let stats0 = renderer.last_frame_stats().expect("frame 0 stats");
+    assert_eq!(stats0.blur_passes, 0, "{label}: {stats0:?}");
+    drop(hold);
+    assert!(renderer.wait_for_background_pipelines(landed), "{label}");
+
+    let hold = CompileHoldGuard::install();
+    let _frame1 = support::capture_graph(&mut renderer, scene, WIDTH, HEIGHT);
+    let stats1 = renderer.last_frame_stats().expect("frame 1 stats");
+    drop(hold);
+    drop(renderer);
+    assert!(stats1.blur_passes > 0, "{label}: {stats1:?}");
+    // A general shape pipeline may still draw for its specialization: its
+    // pixels are final, and only these stand-ins redraw the scene.
+    let redrawn_stand_ins = (
+        stats1.placeholder_draws,
+        stats1.instant_draws,
+        stats1.kept_stand_in_pixels,
+    );
+    assert_eq!(redrawn_stand_ins, (0, 0, 0), "{label}: {stats1:?}");
 }
 
 // Fresh installs and updated builds stay `Cold`: when background compiles are
@@ -920,15 +931,13 @@ fn cold_and_updated_starts_still_defer_uncompiled_pipelines() {
 
 // `build_first_screen_pipelines` (used on WebGPU and WebGL) must also build the
 // recorded flat-interior liquid glass pipeline ahead of Frame 0.
-#[test]
-fn first_screen_records_build_glass_interior_ahead() {
+fn assert_records_build_interior_ahead(glass: &Glass, label: &str) {
     let _lock = support::gpu_test_lock();
-    let _folds = GlassFolds::set(true);
     let clock = cranpose_render_wgpu::pipeline_disk_cache::FirstScreenClock::install();
     let earlier_device = device_without_driver_cache("glass-interior-earlier");
     let mut earlier = support::LockedRenderer::on_device(&earlier_device);
     let mut children = support::striped_page(WIDTH, HEIGHT);
-    children.push(large_flat_glass_pane());
+    children.push(glass_node(glass));
     let page = support::page_graph(WIDTH, HEIGHT, children);
     let expected = support::capture_graph(&mut earlier, &page, WIDTH, HEIGHT);
     clock.advance(Duration::from_secs(3));
@@ -937,10 +946,11 @@ fn first_screen_records_build_glass_interior_ahead() {
         .expect("first screen records after 2s window");
     drop(earlier);
     drop(earlier_device);
-    let needle = b"effect/liquid-glass-interior";
     assert!(
-        records.windows(needle.len()).any(|window| window == needle),
-        "test scene must exercise and record effect/liquid-glass-interior"
+        records
+            .windows(label.len())
+            .any(|window| window == label.as_bytes()),
+        "test scene must exercise and record {label}"
     );
 
     let later_device = device_without_driver_cache("glass-interior-later");
@@ -959,7 +969,24 @@ fn first_screen_records_build_glass_interior_ahead() {
     drop(later_device);
     assert_eq!(
         built, 0,
-        "first-screen records must build liquid-glass-interior and backdrop pipelines ahead"
+        "first-screen records must build {label} and backdrop pipelines ahead"
     );
-    assert_eq!(frame.pixels, expected.pixels);
+    assert_eq!(
+        frame.pixels, expected.pixels,
+        "the second start draws {label} as the first did"
+    );
+}
+
+#[test]
+fn first_screen_records_build_glass_interior_ahead() {
+    assert_records_build_interior_ahead(&large_flat_glass(), "effect/liquid-glass-interior");
+}
+
+#[test]
+fn first_screen_records_build_the_interior_of_a_pane_ahead() {
+    let glass = large_flat_glass()
+        .tint_amount(GlassTintAmount::from_percent(50.0).expect("a valid amount"))
+        .pane_blur_radius(24.0)
+        .surface_refraction(4.0);
+    assert_records_build_interior_ahead(&glass, "effect/liquid-glass-interior-pane");
 }

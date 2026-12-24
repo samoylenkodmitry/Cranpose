@@ -34,7 +34,7 @@ fn text_at(text: &str, span: &SpanStyle, origin: Point) -> TextPrimitiveNode {
                 height: 40.0,
             },
             render_text: std::sync::Arc::clone(AnnotatedString::from(text).render_string()),
-            text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+            text_style: cranpose_ui::text::SharedTextStyle::new(TextStyle::from_span_style(style)),
             font_size: 18.0,
             overflow: TextLayoutOptions::default().overflow,
             clip: None,

@@ -23,6 +23,12 @@ on:
   schedule:
     - cron: '30 1 * * *'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Measure only on this machine, when a night left it out"
+        type: choice
+        default: all
+        options: [all, macm3]
 
 # Each job grants only the permissions its publish or PR step needs.
 permissions:
@@ -256,7 +262,7 @@ jobs:
   esp32:
     name: firmware on ${{ matrix.board }}
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && inputs.platform != 'macm3'
     strategy:
       fail-fast: false
       matrix:
@@ -311,7 +317,7 @@ jobs:
   cranpose-apks:
     name: Cranpose APKs and the release against main on Mate 20 X
     needs: decide
-    if: needs.decide.outputs.run == 'true'
+    if: needs.decide.outputs.run == 'true' && inputs.platform != 'macm3'
     runs-on: device-mate
     timeout-minutes: 120
     outputs:
@@ -376,6 +382,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: just perf-report "$PERF_OUTPUT/run.json"
 
+      # The tablet hangs on the same Mac. Its Adreno refuses shaders that the
+      # Mali of the other devices takes.
+      - name: Start main once on the Adreno tablet
+        if: ${{ !cancelled() && steps.apks.outcome == 'success' }}
+        timeout-minutes: 10
+        run: just perf-adreno-start R52R40K1F2A "$PERF_OUTPUT/apks/cranpose.apk"
+
       - name: Keep the run
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -392,7 +405,7 @@ jobs:
     name: frameworks and Chrome on Mate 20 X
     needs: [decide, build, cranpose-apks]
     if: >-
-      !cancelled() && needs.decide.outputs.run == 'true' &&
+      !cancelled() && needs.decide.outputs.run == 'true' && inputs.platform != 'macm3' &&
       (needs.build.outputs.apks == 'success' || needs.build.outputs.browser == 'success')
     runs-on: device-mate
     timeout-minutes: 120

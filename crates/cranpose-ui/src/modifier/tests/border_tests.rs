@@ -2,18 +2,13 @@ use cranpose_ui_graphics::{CornerRadii, DrawPrimitive, DrawScope, Rect, Size, St
 
 use super::{Brush, Modifier, RoundedCornerShape};
 use crate::{
-    draw::{DrawCommand, command_draw_scope},
-    modifier::Color,
-    modifier_nodes::BorderElement,
+    draw::command_draw_scope, draw_block::DrawBlock, modifier::Color, modifier_nodes::BorderElement,
 };
 
 fn drawn(element: &BorderElement, width: f32, height: f32) -> Vec<DrawPrimitive> {
-    let DrawCommand::Overlay(draw) = element.command() else {
-        panic!("a border draws over the content");
-    };
     let mut recording = cranpose_ui_graphics::CommandRecording::default();
     let mut scope = command_draw_scope(Size::new(width, height), &mut recording);
-    draw(&mut scope);
+    element.record(&mut scope);
     scope.into_primitives()
 }
 

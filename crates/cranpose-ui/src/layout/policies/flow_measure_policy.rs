@@ -165,10 +165,13 @@ impl MeasurePolicy for FlowMeasurePolicy {
             max_height: constraints.max_height,
         };
 
-        let placeables: SmallVec<[cranpose_ui_layout::Placeable; 8]> = measurables
-            .iter()
-            .map(|measurable| measurable.measure(child_constraints))
-            .collect();
+        // Filled in place: `collect` moves the list, hundreds of bytes.
+        let mut placeables: SmallVec<[cranpose_ui_layout::Placeable; 8]> = SmallVec::new();
+        placeables.extend(
+            measurables
+                .iter()
+                .map(|measurable| measurable.measure(child_constraints)),
+        );
 
         let density = scope.density();
         let snapped = density > 0.0 && density.is_finite();

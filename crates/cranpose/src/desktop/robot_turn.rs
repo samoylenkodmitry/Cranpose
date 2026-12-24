@@ -182,12 +182,14 @@ impl RobotTurn<'_> {
             command @ (RobotCommand::WaitForIdle
             | RobotCommand::PumpFrames { .. }
             | RobotCommand::WaitForPresentFrame) => self.frames(&command),
-            command @ RobotCommand::MouseScrollAndWaitForFrame { .. } => {
-                self.scroll_and_wait(&command);
+            RobotCommand::MouseScrollAndWaitForFrame { delta_x, delta_y } => {
+                self.scroll_and_wait((delta_x, delta_y), 1);
             }
-            command @ RobotCommand::MouseScrollSequenceAndWaitForFrames { .. } => {
-                self.scroll_sequence_and_wait(&command);
-            }
+            RobotCommand::MouseScrollSequenceAndWaitForFrames {
+                delta_x,
+                delta_y,
+                count,
+            } => self.scroll_and_wait((delta_x, delta_y), count),
             command @ RobotCommand::TouchMoveAndWaitForFrame { .. } => {
                 self.touch_move_and_wait(&command);
             }
@@ -543,26 +545,7 @@ impl RobotTurn<'_> {
         }
     }
 
-    fn scroll_and_wait(&mut self, command: &RobotCommand) {
-        let RobotCommand::MouseScrollAndWaitForFrame { delta_x, delta_y } = *command else {
-            return;
-        };
-        let Some(target) = self.scroll_target(delta_x, delta_y) else {
-            return;
-        };
-        self.visual_dirty |= target.is_some();
-        self.present_or_update(target);
-    }
-
-    fn scroll_sequence_and_wait(&mut self, command: &RobotCommand) {
-        let RobotCommand::MouseScrollSequenceAndWaitForFrames {
-            delta_x,
-            delta_y,
-            count,
-        } = *command
-        else {
-            return;
-        };
+    fn scroll_and_wait(&mut self, (delta_x, delta_y): (f32, f32), count: u32) {
         if count == 0 {
             let _ = self.controller.tx.send(RobotResponse::Ok);
             return;
@@ -574,9 +557,18 @@ impl RobotTurn<'_> {
             self.controller.scroll_sequence = Some(RobotScrollSequence {
                 delta_x,
                 delta_y,
-                remaining: count.saturating_sub(1),
+                remaining: count - 1,
             });
             self.visual_dirty = true;
+        } else {
+            // A headless window presents nothing, so no present asks for the
+            // next step.
+            for _ in 1..count {
+                self.update();
+                if !self.app.pointer_scrolled(delta_x, delta_y) {
+                    break;
+                }
+            }
         }
         self.present_or_update(target);
     }
@@ -685,12 +677,15 @@ impl RobotTurn<'_> {
         match target {
             Some(target) => self.begin_pump_present_wait(target),
             None => {
-                let update_result = update_app_with_native_window_registry(self.app, self.registry);
-                *self.visible_surface_dirty =
-                    self.app.needs_redraw() || update_result.visual_changed;
+                self.update();
                 let _ = self.controller.tx.send(RobotResponse::Ok);
             }
         }
+    }
+
+    fn update(&mut self) {
+        let update_result = update_app_with_native_window_registry(self.app, self.registry);
+        *self.visible_surface_dirty = self.app.needs_redraw() || update_result.visual_changed;
     }
 
     fn present_or_ack(&mut self, target: Option<u64>) {
@@ -770,32 +765,24 @@ impl RobotTurn<'_> {
     // The present the pump waited for came: a scroll sequence takes its next
     // step, or the wait ends.
     fn end_or_step_scroll_sequence(&mut self) {
-        if let Some(mut sequence) = self.controller.scroll_sequence.take() {
-            if sequence.remaining == 0 {
-                self.controller.finish_pump_present_wait();
-                *self.visible_surface_dirty = self.app.needs_redraw();
-                let _ = self.controller.tx.send(RobotResponse::Ok);
-            } else if self
+        if let Some(mut sequence) = self.controller.scroll_sequence.take()
+            && sequence.remaining > 0
+            && self
                 .app
                 .pointer_scrolled(sequence.delta_x, sequence.delta_y)
-            {
-                sequence.remaining = sequence.remaining.saturating_sub(1);
-                self.controller.scroll_sequence = Some(sequence);
-                self.controller
-                    .begin_pump_present_wait(self.presented_frame_generation.saturating_add(1));
-                *self.visible_surface_dirty = true;
-                *self.last_frame_start_time = None;
-                request_redraw_once(self.window, &mut *self.primary_redraw_pending);
-            } else {
-                self.controller.finish_pump_present_wait();
-                *self.visible_surface_dirty = self.app.needs_redraw();
-                let _ = self.controller.tx.send(RobotResponse::Ok);
-            }
-        } else {
-            self.controller.finish_pump_present_wait();
-            *self.visible_surface_dirty = self.app.needs_redraw();
-            let _ = self.controller.tx.send(RobotResponse::Ok);
+        {
+            sequence.remaining -= 1;
+            self.controller.scroll_sequence = Some(sequence);
+            self.controller
+                .begin_pump_present_wait(self.presented_frame_generation.saturating_add(1));
+            *self.visible_surface_dirty = true;
+            *self.last_frame_start_time = None;
+            request_redraw_once(self.window, &mut *self.primary_redraw_pending);
+            return;
         }
+        self.controller.finish_pump_present_wait();
+        *self.visible_surface_dirty = self.app.needs_redraw();
+        let _ = self.controller.tx.send(RobotResponse::Ok);
     }
 
     fn serve_idle_wait(&mut self) {

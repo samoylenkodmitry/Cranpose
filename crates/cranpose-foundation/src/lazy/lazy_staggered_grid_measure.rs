@@ -14,11 +14,12 @@ use std::ops::Range;
 use smallvec::{SmallVec, smallvec};
 
 use super::{
+    lazy_list_layout_info::LazyListLayoutInfo,
     lazy_list_measure::{
         BeyondItem, LazyListMeasureConfig, MAX_UNBOUNDED_REALIZED_ITEMS, publish_without_items,
     },
     lazy_list_measured_item::{LazyListMeasureResult, LazyListMeasuredItem},
-    lazy_list_state::{LazyListLayoutInfo, LazyListState},
+    lazy_list_state::LazyListState,
 };
 
 /// The lane of an item that takes the whole line.
@@ -105,6 +106,11 @@ struct Fill {
 }
 
 impl StaggeredLanes {
+    /// How many lanes the latest measure pass filled, or 0 before the first.
+    pub fn count(&self) -> usize {
+        self.lanes
+    }
+
     /// Starts over when the lanes or the spacing between items change, and
     /// forgets the items past `items_count`.
     fn prepare(&mut self, lanes: usize, spacing: f32, items_count: usize) {
@@ -458,6 +464,7 @@ pub fn measure_lazy_staggered_grid<S: LazyStaggeredItemSource>(
     }
     let lane_count = grid.lane_offsets.len().clamp(1, usize::from(FULL_LINE) - 1);
     lanes.prepare(lane_count, config.spacing, items_count);
+    state.set_density(config.density);
     let snapshot = state.begin_measure_pass();
     let pass = Pass::new(
         items_count,

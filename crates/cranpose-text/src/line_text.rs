@@ -3,6 +3,7 @@ use std::ops::Range;
 use crate::{
     layout_input::LayoutInput,
     line_breaker::{hard_break, starts_paragraph},
+    line_flags::LineFlags,
 };
 
 // A line's text, the end of its visible text, the end of the text it draws,
@@ -35,13 +36,13 @@ impl LineDepth {
 }
 
 // Where a line stands among a layout's lines: the bottom of the line above,
-// whether it is the first and the last, and whether it shows an ellipsis.
+// whether it is the first and the last, and its flags.
 #[derive(Clone, Copy)]
 pub(crate) struct LineEdges {
     pub(crate) top: LineDepth,
     pub(crate) first: bool,
     pub(crate) last: bool,
-    pub(crate) ellipsized: bool,
+    pub(crate) flags: LineFlags,
 }
 
 // The end of the text from `start` to `end` before the hard break that ends
@@ -63,11 +64,10 @@ pub(crate) fn indent(input: &LayoutInput<'_>, offset: usize) -> f32 {
 }
 
 // The indent of the line of `text` starting at `offset`: `first` where a
-// paragraph starts, else `rest`. Out of line, so that the breaker and the
-// layouter share one copy of the test.
-#[inline(never)]
+// paragraph starts, else `rest`.
 pub(crate) fn paragraph_indent(text: &str, offset: usize, first: f32, rest: f32) -> f32 {
-    if starts_paragraph(text, offset) {
+    // Most text has no indent, so no line of it looks at the text before it.
+    if first.to_bits() != rest.to_bits() && starts_paragraph(text, offset) {
         first
     } else {
         rest

@@ -62,7 +62,7 @@ fn a_run_without_ink_and_an_inkless_glyph_add_nothing() {
 
 // The glyphs of `text` at `size` pixels, the run's ink and the cache that
 // holds their masks.
-fn collect(text: &str, size: f32) -> (Vec<AtlasGlyph>, RunInk, GlyphMaskCache) {
+fn collect(text: &str, size: f32) -> (Vec<AtlasGlyph>, RunInk, GlyphMaskCache, TextLayout) {
     let style = DrawTextStyle::new(size);
     let layout = cranpose_ui::AppContext::new().enter(|| {
         cranpose_ui::text::set_text_fonts(TextFonts::from_fonts_or_default(&[]).resolver());
@@ -85,18 +85,18 @@ fn collect(text: &str, size: f32) -> (Vec<AtlasGlyph>, RunInk, GlyphMaskCache) {
         &mut glyphs,
     )
     .expect("a solid run draws from the atlas");
-    (glyphs, ink, cache)
+    (glyphs, ink, cache, layout)
 }
 
 #[test]
 fn a_runs_ink_is_the_box_of_the_pixels_its_masks_cover() {
     for size in [3.0, 7.5, 24.0] {
-        let (glyphs, ink, mut cache) = collect("C0.L18.0 Ogy", size);
+        let (glyphs, ink, mut cache, layout) = collect("C0.L18.0 Ogy", size);
         let mut covered = RunInk::EMPTY;
         for glyph in &glyphs {
             let mask = cache
-                .cached(&glyph.key)
-                .expect("the run's masks stay cached");
+                .mask_under(&glyph.key, layout.typefaces())
+                .expect("a glyph of the run has a mask");
             let mut rows = vec![false; mask.height];
             let mut columns = vec![false; mask.width];
             for (index, &coverage) in mask.alpha.iter().enumerate() {

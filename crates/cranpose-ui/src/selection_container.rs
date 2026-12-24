@@ -11,7 +11,6 @@ use std::{
     cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
-    sync::Arc,
 };
 
 use cranpose_core::MutableState;
@@ -23,9 +22,10 @@ use cranpose_ui_graphics::{
 use crate::{
     tap_counter::TapCounter,
     text::{
-        AnnotatedString, PreparedTextLayout, TextLayoutOptions, TextStyle,
+        AnnotatedString, PreparedTextLayout, SharedTextStyle, TextLayoutOptions,
         layout_cache::CacheAdmission,
-        measure::{SharedText, TextFrame, prepare_shared},
+        measure::{SharedText, prepare_shared},
+        text_frame::TextFrame,
     },
     text_selection::{
         SelectionAnchor, SelectionGranularity, granularity_boundaries, tap_selection_granularity,
@@ -99,7 +99,7 @@ impl SelectableGeometry {
 struct Selectable {
     key: u64,
     text: AnnotatedString,
-    style: Arc<TextStyle>,
+    style: SharedTextStyle,
     options: TextLayoutOptions,
     geometry: Rc<SelectableGeometry>,
 }
@@ -115,7 +115,6 @@ impl Selectable {
         let text = SharedText {
             text: crate::text::measure::SharedTextContent::Annotated(&self.text),
             style: &self.style,
-            style_hash: self.style.render_hash(),
         };
         prepare_shared(&text, frame, CacheAdmission::First, None)
     }
@@ -137,7 +136,7 @@ impl Selectable {
 type SelectableTextBuilder = fn(
     SelectionRegistrar,
     AnnotatedString,
-    Arc<TextStyle>,
+    SharedTextStyle,
     TextLayoutOptions,
 ) -> crate::modifier::Modifier;
 
@@ -176,7 +175,7 @@ impl SelectionRegistrar {
     pub(crate) fn attach_text(
         self,
         text: AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         options: TextLayoutOptions,
     ) -> crate::modifier::Modifier {
         (self.inner.attach_text)(self, text, style, options)
@@ -194,7 +193,7 @@ impl SelectionRegistrar {
         &self,
         key: u64,
         text: AnnotatedString,
-        style: Arc<TextStyle>,
+        style: SharedTextStyle,
         options: TextLayoutOptions,
         geometry: Rc<SelectableGeometry>,
     ) {

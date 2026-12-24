@@ -33,12 +33,6 @@ impl<T, const N: usize> RecentValues<T, N> {
         Some(&self.slots[usize::from(self.order[to])])
     }
 
-    // The kept value `matches` accepts, left where it is.
-    pub(crate) fn peek(&self, matches: impl Fn(&T) -> bool) -> Option<&T> {
-        let index = self.position(matches)?;
-        Some(&self.slots[usize::from(self.order[index])])
-    }
-
     // Keeps `value` first, in the slot of the last kept one when the list is
     // full.
     pub(crate) fn keep(&mut self, value: T) -> &T {

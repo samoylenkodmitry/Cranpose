@@ -19,6 +19,8 @@ export class Cdp {
         this.pending = new Map();
         this.nextId = 0;
         this.logs = [];
+        // How long a command waits for the page's answer.
+        this.commandTimeoutMs = 15000;
     }
 
     async connect(url) {
@@ -49,13 +51,13 @@ export class Cdp {
         };
     }
 
-    send(method, params = {}, timeoutMs = 15000) {
+    send(method, params = {}) {
         const id = ++this.nextId;
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.pending.delete(id);
                 reject(new Error(method + " timed out"));
-            }, timeoutMs);
+            }, this.commandTimeoutMs);
             this.pending.set(id, {resolve, reject, timer});
             this.ws.send(JSON.stringify({id, method, params}));
         });

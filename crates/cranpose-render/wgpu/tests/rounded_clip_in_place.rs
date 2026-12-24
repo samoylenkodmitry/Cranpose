@@ -413,7 +413,9 @@ fn label_in(text: &str, size: f32, rect: Rect, clip: Option<Rect>) -> RenderNode
                 node_id: NodeId(89_101),
                 rect,
                 render_text: std::sync::Arc::clone(AnnotatedString::from(text).render_string()),
-                text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+                text_style: cranpose_ui::text::SharedTextStyle::new(TextStyle::from_span_style(
+                    style,
+                )),
                 font_size: size,
                 overflow: TextLayoutOptions::default().overflow,
                 clip,
@@ -1154,7 +1156,9 @@ fn text_shadow_node() -> RenderNode {
                     height: 20.0,
                 },
                 render_text,
-                text_style: std::sync::Arc::new(TextStyle::from_span_style(style)),
+                text_style: cranpose_ui::text::SharedTextStyle::new(TextStyle::from_span_style(
+                    style,
+                )),
                 font_size: 18.0,
                 overflow: TextLayoutOptions::default().overflow,
                 clip: None,

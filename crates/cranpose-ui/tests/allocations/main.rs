@@ -8,9 +8,10 @@ use cranpose_animation::{
 use cranpose_core::{mutableStateOf, remember};
 use cranpose_foundation::lazy::{LazyItems, LazyListScope, rememberLazyListState};
 use cranpose_ui::{
-    Constraints, Layout, LazyColumn, LazyColumnSpec, MeasureLayoutOptions, MeasureResult,
-    MemoryHeadroom, Modifier, TestComposition, Text, TextLayoutOptions, TextStyle, measure_layout,
-    measure_layout_with_options, prepare_text_layout, run_test_composition, set_memory_headroom,
+    Constraints, GeometrySceneNodes, Layout, LazyColumn, LazyColumnSpec, MeasureLayoutOptions,
+    MeasureResult, MemoryHeadroom, Modifier, TestComposition, Text, TextLayoutOptions, TextStyle,
+    measure_layout, measure_layout_with_options, prepare_text_layout, run_test_composition,
+    set_memory_headroom, take_geometry_scene_nodes_into,
     text::{AnnotatedString, SpanStyle},
     widgets::{
         box_widget::{Box, BoxSpec},
@@ -832,8 +833,8 @@ fn composing_a_wide_column_again_allocates_what_a_narrow_one_does() {
 // Allocations and reallocations a frame of the frames `counted`, after the
 // frames `warm`, of a column that shows `count` items in each frame `shows`
 // takes, under keys of that frame: a frame composes its items as new nodes,
-// removes the items of the frame before and lays the column out. The first
-// composition is frame 0.
+// removes the items of the frame before, lays the column out and hands the
+// changed nodes to the scene. The first composition is frame 0.
 fn keyed_items_allocations(
     (count, item): (usize, fn()),
     shows: fn(u32) -> bool,
@@ -858,6 +859,7 @@ fn keyed_items_allocations(
     let round = round_handle.get().expect("the round state");
     let root = composition.root().expect("a composed root");
     let handle = composition.runtime_handle();
+    let mut scene_nodes = GeometrySceneNodes::default();
     let mut frame = |index: u32| {
         round.set_value(index);
         while composition
@@ -868,6 +870,7 @@ fn keyed_items_allocations(
         applier.borrow().set_runtime_handle(handle.clone());
         measure_layout(&applier, root, Size::new(100.0, 4000.0)).expect("the column measures");
         applier.borrow().clear_runtime_handle();
+        take_geometry_scene_nodes_into(&mut scene_nodes);
         applier.borrow().end_recycle_frame();
     };
     warm.for_each(&mut frame);
@@ -915,7 +918,7 @@ fn a_frame_that_swaps_nodes_for_new_ones_allocates_nothing_for_them() {
 // twenty-four boxes that come back allocate what twelve do.
 fn nodes_made_fresh_serve_the_nodes_of_a_later_frame() {
     let regrown =
-        |count| keyed_items_allocations((count, an_empty_box), |frame| frame != 1, 1..2, 2..3);
+        |count| keyed_items_allocations((count, an_empty_box), |frame| frame != 1, 0..2, 2..3);
     let twelve = regrown(12);
     let twenty_four = regrown(24);
     println!(

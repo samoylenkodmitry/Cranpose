@@ -165,7 +165,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
             "retained chunk depth matches pass"
         );
         for draw in &chunk.subchunks[subchunk].draws {
-            self.pipelines.add(draw.key);
+            self.pipelines.add(draw.pipelines());
             self.arena_draws.push(draw.clone());
         }
         starts[subchunk] = Some(start);

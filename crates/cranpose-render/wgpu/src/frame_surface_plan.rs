@@ -1,14 +1,17 @@
 // The surface a child renders into: all its content draws, within the
 // pixel budget.
 
-use cranpose_render_common::raster_cache::{LayerRasterCacheKey, RasterScale};
-use cranpose_ui_graphics::{Point, Rect, RenderEffect};
+use cranpose_render_common::{
+    graph::quad_bounds,
+    raster_cache::{LayerRasterCacheKey, RasterScale},
+};
+use cranpose_ui_graphics::{Point, Rect, RenderEffect, expand_rect};
 
 use super::{
-    ChildLayer, CompositeSource, DeviceRect, MAX_SURFACE_PIXELS, SurfaceRender, expand_rect,
-    rendered_surface, renders_flat, scene_bounds, union_rect,
+    ChildLayer, CompositeSource, DeviceRect, MAX_SURFACE_PIXELS, SurfaceRender, clipped,
+    output_support, rendered_surface, renders_flat, union_rect,
 };
-use crate::{pending_pipelines::RetainedPixels, scenes::SceneView};
+use crate::{pending_pipelines::RetainedPixels, scene::DrawOpKind, scenes::SceneView};
 
 #[derive(Clone, Copy)]
 pub(super) struct SurfacePlan {
@@ -168,6 +171,77 @@ pub(super) fn child_surface_rect(
         surface_scale,
     );
     (rect.width > 0.0 && rect.height > 0.0).then_some(rect)
+}
+
+// What a backdrop effect over `rect` writes: the shadow that glass casts falls
+// outside of it.
+fn backdrop_output(rect: Rect, effect: &RenderEffect) -> Rect {
+    let written = expand_rect(rect, effect.output_padding());
+    output_support(effect)
+        .and_then(|support| support.translate(rect.x, rect.y).intersect(written))
+        .unwrap_or(written)
+}
+
+pub(super) fn scene_bounds(layer: SceneView<'_>, scale: f32) -> Option<Rect> {
+    let mut bounds = None;
+    for op in layer.draw_ops() {
+        let rect = match op.kind() {
+            DrawOpKind::Run(index) => {
+                let run = layer.run(index);
+                clipped(run.bounds, run.placement.clip())
+            }
+            DrawOpKind::Image(index) => {
+                let image = layer.image(index);
+                clipped(quad_bounds(image.quad), image.clip)
+            }
+            DrawOpKind::Text(index) => {
+                let text = layer.text(index);
+                clipped(text.rect, text.clip())
+            }
+            DrawOpKind::RRectShadow(index) => {
+                crate::rrect_shadow::rrect_shadow_bounds(layer.rrect_shadow(index), scale)
+            }
+            DrawOpKind::RetainedChunk(index) => Some(layer.retained_chunk(index).bounds),
+            DrawOpKind::Shadow(index) => {
+                let shadow = layer.shadow_draw(index);
+                let mut shadow_bounds = None;
+                if let Some(run) = &shadow.shapes {
+                    shadow_bounds = union_rect(shadow_bounds, Some(run.bounds));
+                }
+                for text in &shadow.texts {
+                    shadow_bounds = union_rect(shadow_bounds, Some(text.rect));
+                }
+                shadow_bounds.and_then(|rect| {
+                    let m = cranpose_render_common::geometry::blur_reach(shadow.blur_radius, scale);
+                    let grown = Rect {
+                        x: rect.x - m,
+                        y: rect.y - m,
+                        width: rect.width + m * 2.0,
+                        height: rect.height + m * 2.0,
+                    };
+                    clipped(grown, shadow.clip)
+                })
+            }
+        };
+        bounds = union_rect(bounds, rect);
+    }
+    for effect in layer.effect_layers() {
+        bounds = union_rect(bounds, clipped(effect.rect, effect.clip));
+    }
+    for backdrop in layer.backdrop_layers() {
+        let written = backdrop_output(backdrop.rect, &backdrop.effect);
+        bounds = union_rect(bounds, clipped(written, backdrop.clip));
+    }
+    for child in layer.children() {
+        let surface_rect = child_surface_rect((layer, child), scale).unwrap_or(child.local_bounds);
+        let written = layer
+            .backdrop(child)
+            .map(|effect| backdrop_output(child.local_bounds, effect));
+        let surface_rect = union_rect(Some(surface_rect), written).unwrap_or(surface_rect);
+        let child_bounds = child.transform.bounds_for_rect(surface_rect);
+        bounds = union_rect(bounds, clipped(child_bounds, child.clip));
+    }
+    bounds
 }
 
 pub(super) fn surface_pixels(rect: Rect, scale: f32) -> u64 {

@@ -8,9 +8,11 @@ use crate::{
     brush_sampling::{color_to_rgba, sample_brush_rgba},
     glyph_mask::GlyphMask,
     rgb565::{GlyphPixel, Rgb565Be, Rgb565Le},
-    text_mask_gamma::{MaskGammaCorrection, TextLuminance},
+    text_mask_gamma::{MaskGammaCorrection, TextLuminance, unit_coverage},
     text_shadow::draw_shadow_mask,
 };
+#[cfg(feature = "color-glyphs")]
+use crate::{layer_paint::LayerPaint, text_mask_gamma::unit_to_u8};
 
 /// Straight-alpha RGBA8 pixels, row by row, that a text was rasterized
 /// into: what an image of it holds, without the content hash a bitmap
@@ -60,6 +62,17 @@ pub(crate) struct PlacedMask<'a> {
     pub(crate) mask: &'a GlyphMask,
     pub(crate) x: i32,
     pub(crate) y: i32,
+}
+
+impl<'a> PlacedMask<'a> {
+    // `mask` of a glyph whose origin sits at `x`, `y`.
+    pub(crate) fn at(mask: &'a GlyphMask, x: i32, y: i32) -> Self {
+        Self {
+            mask,
+            x: x + mask.left,
+            y: y + mask.top,
+        }
+    }
 }
 
 /// What a glyph's pixels paint with: its brush, sampled across
@@ -211,6 +224,77 @@ impl<'a> TextCanvas<'a> {
         }
     }
 
+    // Paints the pixels of a color glyph, `colors` under the alpha of its
+    // mask `placed`, in `opacity` under the paint of the text's layer, over
+    // the shadow that `paint` casts.
+    #[cfg(feature = "color-glyphs")]
+    pub(crate) fn paint_colors(
+        &mut self,
+        (placed, colors): (PlacedMask<'_>, &[[u8; 3]]),
+        paint: &CanvasPaint<'_>,
+        (opacity, layer_paint): (f32, &LayerPaint),
+    ) {
+        if let CanvasPixels::Blended(pixels) = &mut self.pixels
+            && let Some(shadow) = paint.shadow
+        {
+            let area = (self.width, self.height);
+            let motion = (paint.scale, paint.static_motion);
+            draw_shadow_mask(pixels, area, placed, shadow, motion);
+        }
+        if opacity <= 0.0 {
+            return;
+        }
+        let mask = placed.mask;
+        let on_canvas = |origin: i32, at: usize| at.saturating_add_signed(origin as isize);
+        for row in canvas_span(placed.y, mask.height, self.height) {
+            for column in canvas_span(placed.x, mask.width, self.width) {
+                let at = row * mask.width + column;
+                let (Some(&alpha), Some(&[red, green, blue])) =
+                    (mask.alpha.get(at), colors.get(at))
+                else {
+                    continue;
+                };
+                if alpha == 0 {
+                    continue;
+                }
+                let color = layer_paint.color(Color(
+                    unit_coverage(red),
+                    unit_coverage(green),
+                    unit_coverage(blue),
+                    unit_coverage(alpha) * opacity,
+                ));
+                self.blend(on_canvas(placed.x, column), on_canvas(placed.y, row), color);
+            }
+        }
+    }
+
+    // Puts `color` over the pixel at `x` and `y`.
+    #[cfg(feature = "color-glyphs")]
+    fn blend(&mut self, x: usize, y: usize, color: Color) {
+        let at = y * self.width as usize + x;
+        match &mut self.pixels {
+            CanvasPixels::Solid(pixels) => {
+                if let Some(pixel) = pixels.as_chunks_mut::<4>().0.get_mut(at) {
+                    blend_src_over_u8(pixel, color_to_rgba(color));
+                }
+            }
+            CanvasPixels::Blended(pixels) => {
+                if let Some(pixel) = pixels.get_mut(at) {
+                    blend_src_over(pixel, color_to_rgba(color));
+                }
+            }
+            CanvasPixels::Window(window) => {
+                let at = y * window.stride + x;
+                let color = color_to_rgba(color).map(unit_to_u8);
+                match &mut window.pixels {
+                    TextPixelRows::Rgba(pixels) => blend_at(pixels, at, color),
+                    TextPixelRows::Rgb565Le(pixels) => blend_at(pixels, at, color),
+                    TextPixelRows::Rgb565Be(pixels) => blend_at(pixels, at, color),
+                }
+            }
+        }
+    }
+
     pub(crate) fn into_pixels(self) -> Option<TextPixels> {
         if self.width == 0 || self.height == 0 {
             return None;
@@ -232,6 +316,13 @@ impl<'a> TextCanvas<'a> {
             height: self.height,
             pixels,
         })
+    }
+}
+
+#[cfg(feature = "color-glyphs")]
+fn blend_at(pixels: &mut [impl GlyphPixel], at: usize, color: [u8; 4]) {
+    if let Some(pixel) = pixels.get_mut(at) {
+        pixel.blend_bytes(color);
     }
 }
 
@@ -414,8 +505,7 @@ fn draw_mask_glyph_solid<P>(
             }
             // At full alpha the byte is the corrected coverage itself: a
             // byte over 255 multiplied back by 255 rounds to that byte.
-            let alpha =
-                || (crate::text_mask_gamma::unit_coverage(corrected) * alpha_scale).clamp(0.0, 1.0);
+            let alpha = || (unit_coverage(corrected) * alpha_scale).clamp(0.0, 1.0);
             let alpha_u8 = if alpha_scale == 1.0 {
                 corrected
             } else {

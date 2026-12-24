@@ -66,7 +66,7 @@ where
 
 #[test]
 fn an_owned_string_reaches_the_scene_in_its_own_room() {
-    // Longer than the inline ASCII buffer so it keeps its heap room.
+    // Longer than the 24 bytes that a string holds inline, so it keeps its heap room.
     let text = String::from("owned label stored on the heap");
     let room = text.as_ptr();
     let drawn = scene_text(&mut text_composition(text));
@@ -100,10 +100,13 @@ fn an_annotated_string_reaches_the_scene_shared() {
 
 // A text whose string changes each frame, as a counter's, keeps drawing the
 // bytes of the string the app gave it, though it takes the shared block of
-// a string it showed before.
+// a string it showed before. The string is longer than the 24 bytes that one
+// holds inline.
 #[test]
 fn a_changed_string_reaches_the_scene_in_its_own_room() {
-    let given = Rc::new(Cell::new(Some(String::from("changing heap label 0"))));
+    let given = Rc::new(Cell::new(Some(String::from(
+        "a changing label stored on the heap 0",
+    ))));
     let frame: Rc<Cell<Option<MutableState<u32>>>> = Rc::default();
     let (shown, kept) = (Rc::clone(&given), Rc::clone(&frame));
     let mut composition = run_test_composition(move || {
@@ -112,19 +115,22 @@ fn a_changed_string_reaches_the_scene_in_its_own_room() {
         let count = frame.get();
         let label = shown
             .take()
-            .unwrap_or_else(|| format!("changing heap label {count}"));
+            .unwrap_or_else(|| format!("a changing label stored on the heap {count}"));
         Text(label, Modifier::empty(), TextStyle::default());
     });
     let frame = frame.get().expect("the frame state");
     for count in 1..=6 {
-        let mut text = format!("changing heap label {count}");
+        let mut text = format!("a changing label stored on the heap {count}");
         text.shrink_to_fit();
         let room = text.as_ptr();
         given.set(Some(text));
         frame.set(count);
         while composition.process_invalid_scopes().expect("recompose") {}
         let drawn = scene_text(&mut composition);
-        assert_eq!(drawn.text(), format!("changing heap label {count}"));
+        assert_eq!(
+            drawn.text(),
+            format!("a changing label stored on the heap {count}")
+        );
         assert_eq!(
             drawn.text().as_ptr(),
             room,

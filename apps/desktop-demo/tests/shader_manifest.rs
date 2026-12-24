@@ -36,9 +36,9 @@ fn shader_manifest_covers_wgsl_files_and_inline_modules() {
         }
     }
 
-    assert_eq!(wgsl_count, 29, "expected all 29 demo .wgsl files");
+    assert_eq!(wgsl_count, 34, "expected all 34 demo .wgsl files");
     assert_eq!(
-        inline_count, 12,
-        "expected all 12 inline RuntimeShader app modules"
+        inline_count, 13,
+        "expected all 13 inline RuntimeShader app modules"
     );
 }

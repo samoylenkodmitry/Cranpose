@@ -2,7 +2,7 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_macros::composable;
 use cranpose_ui::{
     Alignment, Modifier,
-    widgets::{BasicTextFieldDecorated, BasicTextFieldOptions, Box, BoxSpec, Text},
+    widgets::{BasicTextFieldDecorated, BasicTextFieldOptions, Box, BoxSpec, CaretHandle, Text},
 };
 use cranpose_ui_graphics::{Brush, Color, CornerRadii, Rect, Stroke};
 use cranpose_ui_layout::{HorizontalAlignment, VerticalAlignment};
@@ -46,6 +46,8 @@ pub fn LiquidTextField(modifier: Modifier, state: TextFieldState, placeholder: &
             .content_description(placeholder.clone()),
         BasicTextFieldOptions {
             text_style: field_style,
+            cursor_color: colors.accent,
+            caret_handle: CaretHandle::Hidden,
             line_limits: cranpose_foundation::text::TextFieldLineLimits::SingleLine,
             ..BasicTextFieldOptions::default()
         },

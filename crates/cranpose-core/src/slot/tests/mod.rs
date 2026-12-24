@@ -517,6 +517,7 @@ mod cursor_invariants;
 mod detach_restore;
 mod keyed_reorder;
 mod model;
+mod nested_model;
 mod nodes;
 mod payloads;
 mod performance;

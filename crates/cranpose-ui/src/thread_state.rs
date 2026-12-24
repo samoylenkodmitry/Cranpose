@@ -51,8 +51,8 @@ pub(crate) struct ThreadCells {
     pub(crate) active_app_context_id: Cell<u16>,
     pub(crate) active_density_bits: Cell<u32>,
     pub(crate) active_font_scale_curve: Cell<crate::font_scale::FontScaleCurve>,
-    pub(crate) active_text_scale_fingerprint: Cell<u32>,
-    pub(crate) active_text_generation: Cell<u64>,
+    pub(crate) active_text_stamp: Cell<u32>,
+    pub(crate) last_text_stamp: Cell<u32>,
     pub(crate) active_host_scale_epoch: Cell<u64>,
     pub(crate) cached_layout_env_stack_id: Cell<u64>,
     pub(crate) cached_layout_env_static_epoch: Cell<u64>,
@@ -81,8 +81,8 @@ impl ThreadCells {
             active_app_context_id: Cell::new(0),
             active_density_bits: Cell::new(1.0_f32.to_bits()),
             active_font_scale_curve: Cell::new(crate::font_scale::FontScaleCurve::linear(1.0)),
-            active_text_scale_fingerprint: Cell::new(0),
-            active_text_generation: Cell::new(0),
+            active_text_stamp: Cell::new(0),
+            last_text_stamp: Cell::new(0),
             active_host_scale_epoch: Cell::new(1),
             cached_layout_env_stack_id: Cell::new(u64::MAX),
             cached_layout_env_static_epoch: Cell::new(0),
@@ -132,13 +132,10 @@ pub(crate) struct UiThreadState {
     pub(crate) rare_chain_inner_sizes: RefCell<FixedHashMap<usize, crate::modifier::Size>>,
     pub(crate) child_parent_data: RefCell<FixedHashMap<usize, crate::modifier::SharedParentData>>,
     pub(crate) dropped_parent_data: RefCell<Vec<crate::modifier::SharedParentData>>,
-    pub(crate) child_subcompose_slots:
-        RefCell<FixedHashMap<usize, crate::subcompose_layout::SubcomposeSlot>>,
-    pub(crate) rare_text_measured_widths: RefCell<FixedHashMap<usize, (f32, f32)>>,
     pub(crate) kept_modifiers: KeptModifiers,
-    pub(crate) z_index_parent_parts:
-        RefCell<FixedHashMap<usize, Weak<crate::widgets::nodes::LayoutParts>>>,
     pub(crate) rare_chain_states: RefCell<crate::modifier::RareChainStates>,
+    // The layout pass that runs, whose nodes a read of baselines reaches.
+    pub(crate) layout_pass: RefCell<Weak<crate::layout::LayoutBuilderState>>,
 }
 
 impl UiThreadState {
@@ -171,11 +168,9 @@ impl UiThreadState {
             rare_chain_inner_sizes: RefCell::new(fixed_hash_map()),
             child_parent_data: RefCell::new(fixed_hash_map()),
             dropped_parent_data: RefCell::new(Vec::new()),
-            child_subcompose_slots: RefCell::new(fixed_hash_map()),
-            rare_text_measured_widths: RefCell::new(fixed_hash_map()),
             kept_modifiers: RefCell::new(Vec::new()),
-            z_index_parent_parts: RefCell::new(fixed_hash_map()),
             rare_chain_states: RefCell::new(crate::modifier::RareChainStates::new()),
+            layout_pass: RefCell::new(Weak::new()),
         }
     }
 }

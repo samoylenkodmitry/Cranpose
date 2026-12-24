@@ -234,7 +234,6 @@ fn start_pixels(
 
 #[cfg(feature = "renderer-wgpu")]
 struct WgpuRecoveryContext<'a> {
-    window: &'a web_sys::Window,
     settings: &'a AppSettings,
     metrics: &'a CanvasMetrics,
     #[cfg(feature = "renderer-pixels")]
@@ -262,16 +261,7 @@ async fn recover_wgpu_start_error(
                 let gl = ResolvedWebBackend::Gl {
                     webgpu: Some(webgpu_detail.clone()),
                 };
-                match wgpu_host::start(
-                    ctx.window,
-                    canvas,
-                    ctx.settings,
-                    preference,
-                    &gl,
-                    ctx.metrics,
-                )
-                .await
-                {
+                match wgpu_host::start(canvas, ctx.settings, preference, &gl, ctx.metrics).await {
                     Ok(wgpu) => return Ok(BackendStart::Wgpu(wgpu)),
                     Err(gl_error) => JsValue::from_str(&format!("error:{gl_error:?}")),
                 }
@@ -342,12 +332,10 @@ pub(super) async fn start_backend(
     match resolved {
         #[cfg(feature = "renderer-wgpu")]
         ResolvedWebBackend::WebGpu | ResolvedWebBackend::Gl { .. } => {
-            match wgpu_host::start(window, canvas, settings, preference, &resolved, &metrics).await
-            {
+            match wgpu_host::start(canvas, settings, preference, &resolved, &metrics).await {
                 Ok(wgpu) => Ok(BackendStart::Wgpu(wgpu)),
                 Err(error) => {
                     let ctx = WgpuRecoveryContext {
-                        window,
                         settings,
                         metrics: &metrics,
                         #[cfg(feature = "renderer-pixels")]

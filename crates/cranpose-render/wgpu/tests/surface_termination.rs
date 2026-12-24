@@ -10,8 +10,8 @@ use std::{
 
 use cranpose_render_common::Renderer;
 use cranpose_render_wgpu::{
-    CancelReason, FrameHold, HoldPoint, PresentOutcome, PresentThread, PublishOutcome, TestImages,
-    WgpuRenderer,
+    CancelReason, FrameHold, HoldPoint, PresentOutcome, PresentThread, PublishOutcome, SurfaceHeld,
+    TestImages, WgpuRenderer,
 };
 
 use crate::present_runtime_contract::{
@@ -187,6 +187,70 @@ fn a_present_in_flight_holds_the_window_until_it_ends() {
         outcomes(&mut renderer, 1),
         vec![(1, PresentOutcome::Presented)],
         "the present that began before the window went ends"
+    );
+    renderer.shutdown_present_runtime();
+}
+
+// A device that replaces a lost one opens its surface on the same window,
+// which takes one surface at a time.
+#[test]
+fn a_freed_window_holds_no_surface_of_the_thread() {
+    let Some((_lock, mut renderer)) = threaded_renderer() else {
+        return;
+    };
+    let hold = publish_held_frame(&mut renderer, HoldPoint::AfterAcquire);
+    let limit = Duration::from_millis(50);
+    let free_within = |renderer: &mut WgpuRenderer, limit| {
+        renderer
+            .present_thread()
+            .expect("a threaded renderer has a present thread")
+            .free_window(limit)
+    };
+    assert_eq!(
+        free_within(&mut renderer, limit),
+        Err(SurfaceHeld(limit)),
+        "a thread inside a frame still holds the surface, and the wait ends"
+    );
+    let releaser = std::thread::spawn(move || drop(hold));
+    assert_eq!(
+        free_within(&mut renderer, HELD),
+        Ok(()),
+        "the thread answers once its frame ended"
+    );
+    releaser.join().expect("the releaser ends");
+    let mut ended = Vec::new();
+    renderer.drain_present_returns_with(&mut |frame_id, _, _| ended.push(frame_id));
+    assert_eq!(ended, vec![1], "no frame is left in the surface");
+
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published,
+        "the thread takes the frame"
+    );
+    assert_eq!(
+        outcomes(&mut renderer, 1),
+        vec![(2, PresentOutcome::Cancelled(CancelReason::SurfaceEpoch))],
+        "the thread has no surface to draw into"
+    );
+    assert!(
+        renderer
+            .present_thread()
+            .is_some_and(|thread| thread.attach_offscreen_for_tests(
+                WIDTH,
+                HEIGHT,
+                TestImages::Kept(3)
+            )),
+        "the thread takes the next target"
+    );
+    assert_eq!(
+        renderer.publish_frame(WIDTH, HEIGHT),
+        PublishOutcome::Published,
+        "the thread takes the frame"
+    );
+    assert_eq!(
+        outcomes(&mut renderer, 1),
+        vec![(3, PresentOutcome::Presented)],
+        "the next surface shows its first frame"
     );
     renderer.shutdown_present_runtime();
 }

@@ -15,19 +15,19 @@ pub(crate) use crate::pending_pipelines::StandIns;
 use crate::{
     draw_pass::TrackedPass,
     fill_budget::Deferral,
+    fixed_pipeline::FixedPipelineJob,
     gpu_stats::FrameStats,
     instant_triangles::{InstantBlend, InstantBuffers, InstantDraw, InstantStandIn},
+    mesh_fallback::MeshBlend,
     pending_pipelines::{FrameLanding, PendingKind, PendingPipeline},
     pipeline_compiler::PipelineCompiler,
     rrect_shadow::create_rrect_shadow_pipeline,
-    run_store::RunDrawCall,
+    run_store::{ArcTrig, RunDrawCall},
     shaders,
     shape_pipelines::PipelineDemand,
 };
 
 pub(super) const RRECT_SHADOW_PIPELINES: [&str; 2] = ["shadow/rrect", "shadow/rrect/depth"];
-
-pub(super) const MESH_FALLBACK_PIPELINES: [&str; 2] = ["mesh/fallback", "mesh/fallback/depth"];
 
 // The shaders of images, glyphs and round rect shadows, whose pipelines
 // bind the viewport uniform and, but for shadows, a texture: `layouts`.
@@ -100,10 +100,11 @@ pub(crate) struct RendererPipelines {
     pub(crate) glyph_atlas_pipeline: [FixedPipeline; 6],
     /// Round rect shadow pipelines without and with a depth buffer.
     pub(crate) rrect_shadow_pipeline: [FixedPipeline; 2],
-    /// The pipelines shape draws take while their own compile, without and
-    /// with a depth buffer (see [`crate::mesh_fallback`]). The web's frames
-    /// build their shape pipelines, or stand one in.
-    pub(crate) mesh_pipelines: [FixedPipeline; 2],
+    /// The pipelines shape draws take while their own compile, for each
+    /// [`MeshBlend`] without and with a depth buffer (see
+    /// [`crate::mesh_fallback`]). The web's frames build their shape
+    /// pipelines, or stand one in.
+    pub(crate) mesh_pipelines: [FixedPipeline; 4],
     pub(crate) instant: Option<crate::instant_triangles::InstantPipelines>,
     pub(crate) image_shader: SharedShader,
     pub(crate) glyph_atlas_shader: SharedShader,
@@ -122,11 +123,13 @@ impl RendererPipelines {
         draws: &[RunDrawCall],
         range: std::ops::Range<usize>,
     ) -> bool {
-        draws.get(range).is_some_and(|draws| {
-            draws
-                .iter()
-                .any(|draw| self.shape_pipelines.get(draw.key).is_none())
-        })
+        draws
+            .get(range)
+            .is_some_and(|draws| draws.iter().any(|draw| !self.draws_with_own_pipeline(draw)))
+    }
+
+    fn draws_with_own_pipeline(&self, draw: &RunDrawCall) -> bool {
+        draw.arc_trig == ArcTrig::Written && self.shape_pipelines.get(draw.key).is_some()
     }
 
     /// See [`crate::WgpuRenderer::compile_pipelines_in_background`].
@@ -141,7 +144,7 @@ impl RendererPipelines {
                 && !self.device.serializes_background_compiles()
             {
                 self.queue_instant_stand_in(PassDepth::Off, InstantBlend::SrcOver);
-                self.queue_mesh_stand_in(PassDepth::Off);
+                self.queue_mesh_stand_in(PassDepth::Off, MeshBlend::Paint);
             }
         }
     }
@@ -259,8 +262,11 @@ impl RendererPipelines {
     }
 
     // The count of landings for the frame about to be built, with the
-    // specialized shape pipelines that landed since the last look counted.
+    // specialized shape pipelines and the paced WebGL build that landed since
+    // the last look counted.
     pub(crate) fn count_landings(&mut self) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        self.compiler.land_paced_build(&self.device);
         self.shape_pipelines.count_landings();
         self.landings()
     }
@@ -274,15 +280,16 @@ impl RendererPipelines {
     }
 
     pub(crate) fn ensure_run_pipelines(&mut self, pipelines: &mut PipelineDemand) {
-        let mut queued_any = false;
-        for key in pipelines.drain() {
-            queued_any |= self.shape_pipelines.ensure(key);
-            if let Some(interior) = key.interior() {
-                queued_any |= self.shape_pipelines.ensure(interior);
+        let mut queued = [false; MeshBlend::ALL.len()];
+        pipelines.take_each(|key| {
+            if self.shape_pipelines.ensure(key) {
+                queued[MeshBlend::of(key.blend_mode) as usize] = true;
             }
-        }
-        if queued_any {
-            self.queue_mesh_stand_in(PassDepth::Off);
+        });
+        for blend in MeshBlend::ALL {
+            if queued[blend as usize] {
+                self.queue_mesh_stand_in(PassDepth::Off, blend);
+            }
         }
     }
 
@@ -332,10 +339,10 @@ impl RendererPipelines {
         keys: &PipelineDemand,
         awaited: &mut Vec<Pending<wgpu::RenderPipeline>>,
     ) {
-        for key in keys.keys() {
-            self.shape_pipelines
-                .demand_with_interior(key, &mut |pending| awaited.push(pending));
-        }
+        awaited.extend(
+            keys.keys()
+                .filter_map(|key| self.shape_pipelines.demand(key)),
+        );
         let (depth, lane) = (PassDepth::On, CompileLane::Demanded);
         let aligned = self.glyph_atlas_pipeline_resource(depth, GlyphQuads::Aligned);
         awaited.extend(
@@ -345,19 +352,16 @@ impl RendererPipelines {
         );
         #[cfg(not(target_arch = "wasm32"))]
         {
-            awaited.extend(self.mesh_pipelines[PassDepth::On.index()].prefetch(
-                CompileLane::Demanded,
-                &self.compiler,
-                self.adapter_backend,
-                || {
-                    crate::mesh_fallback::mesh_pipeline_job(
-                        &self.device,
-                        self.pipeline_cache.clone(),
-                        self.composition_format,
-                        PassDepth::On,
-                    )
-                },
-            ));
+            for blend in MeshBlend::ALL {
+                if self.blends_triangles(blend) {
+                    awaited.extend(self.mesh_resource(depth, blend).prefetch(
+                        lane,
+                        &self.compiler,
+                        self.adapter_backend,
+                        || self.mesh_pipeline_job(depth, blend),
+                    ));
+                }
+            }
             if let Some(instant) = &self.instant {
                 for blend in InstantBlend::ALL {
                     if blend != InstantBlend::SrcOver
@@ -384,7 +388,11 @@ impl RendererPipelines {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.queue_mesh_stand_in(PassDepth::On);
+            for blend in MeshBlend::ALL {
+                if self.blends_triangles(blend) {
+                    self.queue_mesh_stand_in(depth, blend);
+                }
+            }
             for blend in InstantBlend::ALL {
                 let active = blend == InstantBlend::SrcOver
                     || self
@@ -442,12 +450,12 @@ impl RendererPipelines {
         &self,
         blend_mode: BlendMode,
         variant: ImageVariant,
-    ) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+    ) -> FixedPipelineJob {
         let device = Arc::clone(&self.device);
         let cache = self.pipeline_cache.clone();
         let format = self.composition_format;
         let shader = self.image_shader.clone();
-        move || {
+        Box::new(move || {
             create_image_pipeline(
                 &device,
                 cache.as_ref(),
@@ -456,7 +464,7 @@ impl RendererPipelines {
                 blend_mode,
                 variant,
             )
-        }
+        })
     }
 
     /// Queues the builds of the image pipelines `cmds` draw with that are
@@ -601,16 +609,13 @@ impl RendererPipelines {
 
     /// `pipeline` for a draw, or `None` while it compiles, noting the draw
     /// left out (see [`FixedPipeline::when_ready`]).
-    pub(super) fn ready_or_left_out<'a, J>(
+    pub(super) fn ready_or_left_out<'a>(
         &self,
         stats: &FrameStats,
         pipeline: &'a FixedPipeline,
         kind: PendingKind,
-        job: impl FnOnce() -> J,
-    ) -> Option<&'a wgpu::RenderPipeline>
-    where
-        J: FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static,
-    {
+        job: impl Fn() -> FixedPipelineJob,
+    ) -> Option<&'a wgpu::RenderPipeline> {
         let ready = pipeline.when_ready(&self.recorder, &self.compiler, self.adapter_backend, job);
         if ready.is_none() {
             self.note_placeholder(stats, PendingPipeline::fixed(pipeline, kind));
@@ -622,14 +627,14 @@ impl RendererPipelines {
         &self,
         depth: PassDepth,
         quads: GlyphQuads,
-    ) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+    ) -> FixedPipelineJob {
         let device = Arc::clone(&self.device);
         let cache = self.pipeline_cache.clone();
         let format = self.composition_format;
         let shader = self.glyph_atlas_shader.clone();
-        move || {
+        Box::new(move || {
             create_glyph_atlas_pipeline(&device, cache.as_ref(), format, &shader, (depth, quads))
-        }
+        })
     }
 
     // The glyph pipeline for `depth` and `quads`, or `None` while compiling.
@@ -667,15 +672,14 @@ impl RendererPipelines {
         ready
     }
 
-    pub(super) fn rrect_shadow_pipeline_job(
-        &self,
-        depth: PassDepth,
-    ) -> impl FnOnce() -> wgpu::RenderPipeline + CompilerSend + 'static {
+    pub(super) fn rrect_shadow_pipeline_job(&self, depth: PassDepth) -> FixedPipelineJob {
         let device = Arc::clone(&self.device);
         let cache = self.pipeline_cache.clone();
         let format = self.composition_format;
         let shader = self.rrect_shadow_shader.clone();
-        move || create_rrect_shadow_pipeline(&device, cache.as_ref(), format, &shader, depth)
+        Box::new(move || {
+            create_rrect_shadow_pipeline(&device, cache.as_ref(), format, &shader, depth)
+        })
     }
 
     pub(super) fn rrect_shadow_pipeline_ready(
@@ -711,8 +715,22 @@ impl RendererPipelines {
     /// The fallback pipeline for a pass with a depth buffer or not, once it
     /// is built; none on the web, which leaves every fallback out of its
     /// build.
-    pub(super) fn mesh_pipeline(&self, depth: PassDepth) -> Option<&wgpu::RenderPipeline> {
-        self.mesh_pipelines[depth.index()].built()
+    pub(super) fn mesh_pipeline(
+        &self,
+        depth: PassDepth,
+        blend: MeshBlend,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.mesh_resource(depth, blend).built()
+    }
+
+    // Whether passes stand in triangles at all: those that erase come after
+    // those that paint.
+    pub(super) fn draws_triangles(&self, depth: PassDepth) -> bool {
+        self.mesh_pipeline(depth, MeshBlend::Paint).is_some()
+    }
+
+    pub(super) fn mesh_resource(&self, depth: PassDepth, blend: MeshBlend) -> &FixedPipeline {
+        &self.mesh_pipelines[blend.slot(depth)]
     }
 
     // Lays out as fallback triangles the run draws of `draws` in `range`
@@ -734,14 +752,18 @@ impl RendererPipelines {
             let Some(draw) = draws.get(index) else {
                 continue;
             };
-            if self.shape_pipelines.get(draw.key).is_some() {
+            if self.draws_with_own_pipeline(draw) {
                 continue;
             }
-            let indices =
-                meshes
-                    .builder
-                    .push_records(tables, draw.records.clone(), placement, target);
-            meshes.set(index, indices);
+            let laid = meshes
+                .builder
+                .push_records(tables, draw.records.clone(), placement, target);
+            // Left out until its pipeline lands: painted over what it
+            // replaces, a translucent shape would show it.
+            if draw.key.blend_mode == BlendMode::Src && !laid.opaque {
+                continue;
+            }
+            meshes.set(index, laid.indices);
         }
     }
 
@@ -828,7 +850,7 @@ impl RendererPipelines {
     // and waits for the next pipeline to land.
     pub(crate) fn note_instant(&self, stats: &FrameStats, dep: PendingPipeline) {
         stats.instant_draws.set(stats.instant_draws.get() + 1);
-        self.await_landing(dep);
+        self.await_landing(dep.stood_in());
     }
 
     /// Notes a shape drawn as fallback triangles while its pipeline
@@ -837,23 +859,30 @@ impl RendererPipelines {
         stats
             .shape_pipeline_fallback_draws
             .set(stats.shape_pipeline_fallback_draws.get() + 1);
-        self.await_landing(dep);
+        self.await_landing(dep.stood_in());
     }
 
-    fn pending_shape(&self, key: super::ShapePipelineKey) -> PendingPipeline {
+    // What a run draw that stands in for its shape pipeline waits for: that
+    // pipeline, the fill `trig` of its arcs, or both.
+    pub(super) fn pending_run_draw(
+        &self,
+        key: super::ShapePipelineKey,
+        trig: Option<Pending<wgpu::ComputePipeline>>,
+    ) -> PendingPipeline {
+        let trig = trig.map(PendingPipeline::Trig);
+        if self.shape_pipelines.get(key).is_some()
+            && let Some(trig) = trig
+        {
+            return trig;
+        }
+        if let Some(trig) = trig {
+            self.await_landing(trig);
+        }
         self.shape_pipelines
             .pending(key)
             .map_or_else(PendingPipeline::any_landing, |pending| {
                 PendingPipeline::shape(key, pending)
             })
-    }
-
-    pub(super) fn note_shape_placeholder(&self, stats: &FrameStats, key: super::ShapePipelineKey) {
-        self.note_placeholder(stats, self.pending_shape(key));
-    }
-
-    pub(super) fn note_shape_fallback(&self, stats: &FrameStats, key: super::ShapePipelineKey) {
-        self.note_mesh_fallback(stats, self.pending_shape(key));
     }
 
     pub(super) fn note_glyph_stand_in(
@@ -888,7 +917,9 @@ impl RendererPipelines {
             if let Some(landing) = &self.landing {
                 return landing.landed()
                     || self.stand_ins.deferred.get() == Some(Deferral::NextFrame)
-                    || (self.drew_placeholder.get() && !landing.has_wake());
+                    || (self.drew_placeholder.get()
+                        && !landing.has_wake()
+                        && !landing.waits_in_vain());
             }
             self.drew_placeholder.get()
         }
@@ -904,7 +935,7 @@ impl RendererPipelines {
     pub(crate) fn awaits_pipelines(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(landing) = &self.landing {
-            return self.drew_placeholder.get() && landing.in_flight();
+            return self.drew_placeholder.get() && landing.unsettled();
         }
         self.drew_placeholder.get()
     }

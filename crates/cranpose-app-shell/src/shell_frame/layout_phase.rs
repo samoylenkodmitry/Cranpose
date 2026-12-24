@@ -9,10 +9,10 @@ use cranpose_ui::{
     LayoutNode, MeasureLayoutOptions, SubcomposeLayoutNode, request_render_invalidation,
 };
 
-use super::{Composed, FrameStages, LaidOut};
+use super::{Composed, FrameStages, LaidOut, dirty_routing::route_geometry_scene_nodes};
 use crate::{
     AppShell,
-    surface::{RootSurface, SceneRecords, route_geometry_scene_nodes},
+    surface::{RootSurface, SceneRecords},
 };
 
 // Names as reshaped the node each scene draws an unplaced node within: drawn
@@ -32,10 +32,9 @@ fn reshape_unplaced_parents<R: Renderer>(
     }
 }
 
-// The nodes waiting for a layout repass, sorted, then the others waiting for
-// a measure repass, sorted: they stay waiting.
+// Fills the empty `nodes` with those waiting for a layout repass, sorted, then
+// the others waiting for a measure repass, sorted: they stay waiting.
 fn pending_repass_nodes(context: &cranpose_ui::AppContext, nodes: &mut Vec<NodeId>) {
-    nodes.clear();
     if context.has_pending_layout_repasses() {
         context.pending_layout_repass_nodes_into(nodes);
     }
@@ -86,7 +85,10 @@ where
         let context = &self.app.app_context;
         let has_scoped_repasses =
             context.has_pending_layout_repasses() || context.has_pending_measure_repasses();
-        pending_repass_nodes(context, &mut self.pending_lane_nodes);
+        self.pending_lane_nodes.clear();
+        if has_scoped_repasses {
+            pending_repass_nodes(context, &mut self.pending_lane_nodes);
+        }
         let global_layout_invalidation = context.take_layout_invalidation();
         let force_layout_pass = self.app.force_layout_pass;
 
@@ -230,16 +232,15 @@ where
         // layers below it, so the nodes the pass reshaped or moved go to the
         // scene too: a padding that grew moves its node's children although
         // no child moved in its parent.
-        let scoped = (has_scoped_repasses && !global)
-            .then_some(&self.pending_lane_nodes)
-            .into_iter()
-            .flatten()
-            .copied();
+        let asked: &[NodeId] = match has_scoped_repasses && !global {
+            true => &self.pending_lane_nodes,
+            false => &[],
+        };
         route_geometry_scene_nodes(
             &mut self.app,
             &mut self.surfaces,
-            scoped.chain(self.geometry_scene_nodes.reshaped.iter().copied()),
-            &self.geometry_scene_nodes.moved,
+            asked,
+            &self.geometry_scene_nodes,
             &mut self.routing_scratch,
         );
     }
@@ -254,6 +255,9 @@ where
         self.run_layout_phase_in_context();
         stages.reached();
         let recomposed = composed.recomposed || self.run_post_layout_recomposition();
+        // What the layout wrote reaches the draws that read it in this frame,
+        // and nothing here lays out again.
+        self.app.composition.runtime().run_waiting_ui_tasks();
         stages.reached();
         LaidOut { recomposed }
     }

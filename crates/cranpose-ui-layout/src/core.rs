@@ -203,9 +203,8 @@ pub struct Placeable {
     width: f32,
     height: f32,
     node_id: NodeId,
-    content_offset_x: f32,
-    content_offset_y: f32,
-    alignment_lines: crate::AlignmentLines,
+    // Reads the alignment lines of the node, for whoever asks.
+    alignment_lines: Option<fn(NodeId) -> crate::AlignmentLines>,
 }
 
 impl Placeable {
@@ -215,26 +214,7 @@ impl Placeable {
             width,
             height,
             node_id,
-            content_offset_x: 0.0,
-            content_offset_y: 0.0,
-            alignment_lines: crate::AlignmentLines::default(),
-        }
-    }
-
-    /// Creates a pure-value placeable with a content offset.
-    pub fn value_with_offset(
-        width: f32,
-        height: f32,
-        node_id: NodeId,
-        content_offset: (f32, f32),
-    ) -> Self {
-        Self {
-            width,
-            height,
-            node_id,
-            content_offset_x: content_offset.0,
-            content_offset_y: content_offset.1,
-            alignment_lines: crate::AlignmentLines::default(),
+            alignment_lines: None,
         }
     }
 
@@ -253,20 +233,17 @@ impl Placeable {
         self.node_id
     }
 
-    /// Returns the accumulated content offset from the coordinator chain.
-    pub fn content_offset(&self) -> (f32, f32) {
-        (self.content_offset_x, self.content_offset_y)
-    }
-
-    /// Supplies alignment lines relative to this placeable's top edge.
-    pub fn with_alignment_lines(mut self, alignment_lines: crate::AlignmentLines) -> Self {
-        self.alignment_lines = alignment_lines;
+    /// Takes the alignment lines from `read`, given the node of this
+    /// placeable, each time somebody asks for them.
+    pub fn with_alignment_lines_from(mut self, read: fn(NodeId) -> crate::AlignmentLines) -> Self {
+        self.alignment_lines = Some(read);
         self
     }
 
     /// Returns the text baselines relative to this placeable's top edge.
     pub fn alignment_lines(&self) -> crate::AlignmentLines {
         self.alignment_lines
+            .map_or_default(|read| read(self.node_id))
     }
 }
 
@@ -319,8 +296,9 @@ pub trait MeasurePolicy: Any {
 
     /// The incoming constraints the measure that sized the layout `size`
     /// under `constraints` holds for, when the policy can tell: see
-    /// [`crate::ConstraintsHold`]. `None`, the default, holds for
-    /// `constraints` alone.
+    /// [`crate::ConstraintsHold`]. Every constraints inside must keep `size`
+    /// within them, because content that breaks its constraints is placed by
+    /// what they allow. `None`, the default, holds for `constraints` alone.
     fn measure_hold(
         &self,
         _measurables: Measurables<'_>,

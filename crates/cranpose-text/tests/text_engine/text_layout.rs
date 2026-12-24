@@ -5,7 +5,7 @@ use cranpose_text::{
 };
 
 use crate::fonts::{
-    ARABIC_VF, DEVANAGARI_VF, ROBOTO, ROBOTO_BOLD, TEST_WIDE, lay_out, span, typeface,
+    ARABIC_VF, DEVANAGARI_VF, ROBOTO, ROBOTO_BOLD, TEST_WIDE, lay_out, plain_input, span, typeface,
 };
 
 fn layout(
@@ -310,6 +310,7 @@ fn a_layout_names_the_bold_and_the_italic_its_faces_lack() {
     let input = |spans| LayoutInput {
         text,
         spans,
+        placeholders: None,
         paragraph: &paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,
@@ -425,6 +426,7 @@ fn assert_laying_out_into_one_layout_matches_new_ones(
         let layout_input = LayoutInput {
             text,
             spans: &spans,
+            placeholders: None,
             paragraph: &paragraph,
             lengths: ParagraphLengths::default(),
             min_width: 0.0,
@@ -503,18 +505,7 @@ fn a_line_grows_to_hold_text_shifted_off_its_baseline() {
                 ..span(5..10, &family, 400)
             },
         ];
-        TextLayouter::default().layout(
-            &LayoutInput {
-                text: "plainmoved",
-                spans: &spans,
-                paragraph: &ParagraphStyle::default(),
-                lengths: ParagraphLengths::default(),
-                min_width: 0.0,
-                max_width: f32::INFINITY,
-                options: TextLayoutOptions::default(),
-            },
-            &resolver,
-        )
+        TextLayouter::default().layout(&plain_input("plainmoved", &spans), &resolver)
     };
     let plain = laid_with_shift(0.0);
     let raised = laid_with_shift(6.0);
@@ -611,6 +602,7 @@ fn a_layout_from_the_glyphs_of_another_size_gives_what_a_new_one_gives() {
     let at_small = LayoutInput {
         text,
         spans: &small,
+        placeholders: None,
         paragraph: &paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,
@@ -619,6 +611,7 @@ fn a_layout_from_the_glyphs_of_another_size_gives_what_a_new_one_gives() {
     };
     let at_large = LayoutInput {
         spans: &large,
+        placeholders: None,
         ..at_small
     };
     let mut layouter = TextLayouter::default();
@@ -661,6 +654,7 @@ fn a_layout_from_the_glyphs_of_another_width_gives_what_a_new_one_gives() {
         let input = |(max_width, options)| LayoutInput {
             text,
             spans: &spans,
+            placeholders: None,
             paragraph: &paragraph,
             lengths: ParagraphLengths::default(),
             min_width: 0.0,
@@ -739,6 +733,7 @@ fn short_and_long_glyph_runs_preserve_glyph_positions_and_ink_reach_across_reuse
             let input = LayoutInput {
                 text: sample,
                 spans: &spans,
+                placeholders: None,
                 paragraph: &paragraph,
                 lengths: ParagraphLengths::default(),
                 min_width: 0.0,
@@ -779,4 +774,119 @@ fn short_and_long_glyph_runs_preserve_glyph_positions_and_ink_reach_across_reuse
             );
         }
     }
+}
+
+struct BandCase {
+    text: &'static str,
+    split: usize,
+    size: f32,
+    line_height: Option<f32>,
+    min_height: f32,
+    letter_spacing: Option<f32>,
+}
+
+impl BandCase {
+    const fn new(
+        text: &'static str,
+        split: usize,
+        size: f32,
+        line_height: Option<f32>,
+        min_height: f32,
+        letter_spacing: Option<f32>,
+    ) -> Self {
+        Self {
+            text,
+            split,
+            size,
+            line_height,
+            min_height,
+            letter_spacing,
+        }
+    }
+}
+
+#[test]
+fn single_line_short_band_reach_matches_two_run_slow_path() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let family = FontFamily::SansSerif;
+    let mut layouter = TextLayouter::default();
+    let paragraph = ParagraphStyle::default();
+    let cases = [
+        BandCase::new("00042", 2, 0.9, Some(0.9 * 1.4), 0.0, None),
+        BandCase::new("123", 1, 0.78, Some(0.78 * 1.4), 0.0, None),
+        BandCase::new("tight line", 6, 16.0, Some(8.0), 0.0, None),
+        BandCase::new("min height hides band", 11, 16.0, Some(8.0), 32.0, None),
+        BandCase::new("negative spacing", 9, 16.0, Some(8.0), 0.0, Some(-2.0)),
+    ];
+
+    let mut saw_band_past = false;
+    for case in cases {
+        let make_span = |range| ShapingSpan {
+            size: case.size,
+            letter_spacing: case.letter_spacing,
+            ..span(range, &family, 400)
+        };
+        let single_spans = [make_span(0..case.text.len())];
+        let two_spans = [
+            make_span(0..case.split),
+            make_span(case.split..case.text.len()),
+        ];
+        let lengths = ParagraphLengths {
+            line_height: case.line_height,
+            min_height: case.min_height,
+            ..ParagraphLengths::default()
+        };
+        let input = |spans| LayoutInput {
+            text: case.text,
+            spans,
+            placeholders: None,
+            paragraph: &paragraph,
+            lengths,
+            min_width: 0.0,
+            max_width: 200.0,
+            options: TextLayoutOptions::default(),
+        };
+
+        let mut fast = layouter.layout(&input(&single_spans), &resolver);
+        let mut slow = layouter.layout(&input(&two_spans), &resolver);
+        assert_eq!(fast.glyph_runs(0).count(), 1, "one run for {:?}", case.text);
+        assert_eq!(
+            slow.glyph_runs(0).count(),
+            2,
+            "two runs for {:?}",
+            case.text
+        );
+
+        let (fast_reach, slow_reach) = (fast.glyph_reach(), slow.glyph_reach());
+        if case.letter_spacing.is_none()
+            && (fast_reach.y < 0.0 || fast_reach.height > fast.height())
+        {
+            saw_band_past = true;
+        }
+        assert_eq!(fast_reach.y, slow_reach.y, "top reach for {:?}", case.text);
+        assert_eq!(
+            fast_reach.height, slow_reach.height,
+            "height reach for {:?}",
+            case.text
+        );
+
+        fast.align(200.0, 200.0, TextAlign::End);
+        slow.align(200.0, 200.0, TextAlign::End);
+        assert_eq!(
+            fast.glyph_reach().y,
+            slow.glyph_reach().y,
+            "aligned top for {:?}",
+            case.text
+        );
+        assert_eq!(
+            fast.glyph_reach().height,
+            slow.glyph_reach().height,
+            "aligned height for {:?}",
+            case.text
+        );
+    }
+    assert!(
+        saw_band_past,
+        "at least one single-run case must extend ink reach past its line box"
+    );
 }

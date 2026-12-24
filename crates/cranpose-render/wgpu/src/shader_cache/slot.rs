@@ -88,8 +88,8 @@ pub(super) struct ShaderSource {
     pub(super) precompiled: Option<Arc<PrecompiledShader>>,
     pub(super) module: Option<LazyGpuResource<Option<super::validation::RuntimeShaderModule>>>,
     pub(super) facts: Option<super::validation::ModuleFacts>,
-    #[cfg(target_arch = "wasm32")]
-    pub(super) module_ahead: bool,
+    // The compiler epoch in which a job of this source was last queued.
+    pub(super) queued_epoch: u64,
 }
 
 impl ShaderSource {
@@ -105,8 +105,7 @@ impl ShaderSource {
             precompiled,
             module: None,
             facts,
-            #[cfg(target_arch = "wasm32")]
-            module_ahead: false,
+            queued_epoch: 0,
         }
     }
 
@@ -207,19 +206,6 @@ impl PipelineCacheTarget {
             let _ = format;
             crate::scene_pass::ScenePass::default()
         }
-    }
-
-    pub(crate) fn output_converter(
-        &self,
-        device: &wgpu::Device,
-        backend: wgpu::Backend,
-        format: wgpu::TextureFormat,
-    ) -> crate::output_conversion::OutputConverter {
-        #[cfg(not(target_arch = "wasm32"))]
-        let pipeline = self.device_pipelines.output_converter(format);
-        #[cfg(target_arch = "wasm32")]
-        let pipeline = LazyGpuResource::new("output-conversion");
-        crate::output_conversion::OutputConverter::new(device, backend, format, pipeline)
     }
 
     pub(crate) fn shape_factory(
@@ -454,7 +440,7 @@ impl PipelineSlot {
 
     pub(super) fn mark_queued(&mut self, epoch: u64, lane: CompileLane) {
         self.queued_epoch = epoch;
-        if lane == CompileLane::Demanded {
+        if matches!(lane, CompileLane::Demanded | CompileLane::Covered) {
             self.demanded_epoch = epoch;
         }
     }
@@ -468,7 +454,9 @@ impl PipelineSlot {
         match compiler.warm_queue_state(queued) {
             QueueState::BuildInline => false,
             QueueState::Enqueue => true,
-            QueueState::InFlight => lane == CompileLane::Demanded && demanded != queued,
+            QueueState::InFlight => {
+                matches!(lane, CompileLane::Demanded | CompileLane::Covered) && demanded != queued
+            }
         }
     }
 }

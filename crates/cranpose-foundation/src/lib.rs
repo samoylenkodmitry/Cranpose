@@ -3,6 +3,7 @@
 
 mod bring_into_view_spec;
 pub mod gesture_constants;
+mod layout_readers;
 pub mod lazy;
 pub mod modifier;
 pub mod modifier_helpers;
@@ -16,6 +17,7 @@ pub use bring_into_view_spec::BringIntoViewSpec;
 pub use gesture_constants::{
     DRAG_THRESHOLD, MAX_FLING_VELOCITY, MINIMUM_TOUCH_TARGET_SIZE, TAP_INDICATION_DELAY_NANOS,
 };
+pub use layout_readers::LayoutReaders;
 pub use modifier::*;
 pub use nodes::input::{
     DEFAULT_ROTARY_SCROLL_FACTOR_DP, Modifiers, PointerButton, PointerButtons, PointerEvent,

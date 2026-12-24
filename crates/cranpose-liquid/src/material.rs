@@ -14,14 +14,14 @@ use cranpose_ui_graphics::{
     GLASS_FACE_RESPONSE_UNIFORM, GLASS_FACE_TONE_UNIFORM, GLASS_FOLD_DEPTH_UNIFORM,
     GLASS_INNER_SHADOW_UNIFORM, GLASS_KEY_FILL_UNIFORM, GLASS_LAYER_CLIPPED_UNIFORM,
     GLASS_LAYERED_RETURN_UNIFORM, GLASS_LIGHT_DIRECTION_UNIFORM, GLASS_MENISCUS_ABSORPTION_UNIFORM,
-    GLASS_OPTICAL_PROJECTION_UNIFORM, GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM,
-    GLASS_OPTICAL_ZOOM_UNIFORM, GLASS_PHYSICAL_REFRACTION_DEPTH_ENABLED_UNIFORM,
+    GLASS_OPTICAL_ZOOM_ANCHOR_UNIFORM, GLASS_OPTICAL_ZOOM_UNIFORM, GLASS_PANE_BLEND_UNIFORM,
+    GLASS_PANE_STILL_UNIFORM, GLASS_PHYSICAL_REFRACTION_DEPTH_ENABLED_UNIFORM,
     GLASS_PHYSICAL_REFRACTION_DEPTH_UNIFORM, GLASS_REFRACTION_CURVE_UNIFORM,
     GLASS_REFRACTION_MODE_UNIFORM, GLASS_RESTING_EDGE_SHARPNESS_UNIFORM,
     GLASS_RESTING_TINT_UNIFORM, GLASS_SPECULAR_HIGHLIGHT_UNIFORM, GLASS_TOUCH_RADIUS_UNIFORM,
     GLASS_TRANSMISSION_REFRACTION_UNIFORM, GraphicsLayer, LayerShape, PlaceholderShape, Rect,
     RenderEffect, RoundedCornerShape, RuntimeShader, TileMode, liquid_glass_placeholder,
-    liquid_glass_runtime_effect, specialize_liquid_glass,
+    liquid_glass_runtime_effect, set_glass_optical_projection, specialize_liquid_glass,
 };
 
 pub use crate::glass_contour_highlight::GlassContourHighlight;
@@ -953,7 +953,8 @@ impl Glass {
     }
 
     /// Blurs the pane's transmitted image, which is sharp without this. The
-    /// pane of a large surface, such as a sheet, lets no detail through.
+    /// pane of a large surface, such as a sheet, lets no detail through. Its
+    /// wide blur stays in place, so the colors beside the surface reach its edge.
     pub fn pane_image_blur_radius(mut self, radius: f32) -> Self {
         if radius.is_finite() && radius >= 0.0 {
             self.pane_image_blur_radius = radius;
@@ -1242,12 +1243,14 @@ impl ResolvedGlass {
         if content_mask {
             return (0.0, 0.0);
         }
-        let radius = if self.tint_amount.is_some() {
-            self.pane_image_blur_radius
-        } else {
-            self.blur_radius_dp
-        } * density
-            * activity;
+        // A pane keeps its blurs while the surface forms: a radius that grew
+        // with it would blur the capture at full size in the first frames.
+        let radius = density
+            * if self.tint_amount.is_some() {
+                self.pane_image_blur_radius
+            } else {
+                self.blur_radius_dp * activity
+            };
         if radius > WCKSRD_OPTICAL_BLUR_RADIUS_PX {
             (0.0, radius)
         } else {
@@ -1337,6 +1340,7 @@ impl ResolvedGlass {
         &self,
         shader: &mut RuntimeShader,
         dynamics: &GlassDynamics,
+        density: f32,
         activity: f32,
     ) -> (f32, f32) {
         let dynamic_shadow = !self.clip && self.shadow;
@@ -1352,17 +1356,15 @@ impl ResolvedGlass {
                     self.shadow_spread,
                 )
             });
-        shader.set_float(
+        // A glass that covers its node takes pixels, a morph takes points.
+        let point = dynamics.morph.as_ref().map_or(density, |_| 1.0);
+        shader.set_float4(
             102,
-            if dynamic_shadow {
-                shadow.color.a()
-            } else {
-                0.0
-            },
+            shadow.color.a() * f32::from(dynamic_shadow),
+            shadow.radius * point,
+            shadow.offset_y * point,
+            shadow.spread * point,
         );
-        shader.set_float(103, shadow.radius);
-        shader.set_float(104, shadow.offset_y);
-        shader.set_float(105, shadow.spread);
         shader.set_float4(
             cranpose_ui_graphics::GLASS_SHADOW_COLOR_UNIFORM,
             shadow.color.r(),
@@ -1383,14 +1385,14 @@ impl ResolvedGlass {
             );
             shader.set_float4(
                 cranpose_ui_graphics::GLASS_RING_SHADOW_UNIFORM + 4,
-                ring.radius,
-                ring.offset_y,
-                width,
+                ring.radius * point,
+                ring.offset_y * point,
+                width * point,
                 1.0,
             );
             shader.set_float(
                 cranpose_ui_graphics::GLASS_RING_SHADOW_UNIFORM + 8,
-                ring.spread,
+                ring.spread * point,
             );
         }
         let ring_reach = ring_shadow.map_or(0.0, |(ring, width)| {
@@ -1403,7 +1405,7 @@ impl ResolvedGlass {
             .map_or(0.0, |values| (-values[1]).max(0.0));
         let visible_shadow = dynamic_shadow && shadow.color.a() > 0.0;
         let shadow_reach = if visible_shadow {
-            shadow.radius + shadow.offset_y.abs() + shadow.spread.max(0.0)
+            (shadow.radius + shadow.spread).max(0.0) + shadow.offset_y.abs()
         } else {
             0.0
         }
@@ -1448,7 +1450,7 @@ impl ResolvedGlass {
             shader.set_float(6, self.shape.shader_radius_px(density));
         }
         let projection = dynamics.projection();
-        shader.set_float2(GLASS_OPTICAL_PROJECTION_UNIFORM, projection.0, projection.1);
+        set_glass_optical_projection(&mut shader, projection);
         let (refraction_mode, refraction_reach, spectrum_reach) =
             self.set_refraction_uniforms(&mut shader, dynamics, activity);
         shader.set_float(
@@ -1538,7 +1540,7 @@ impl ResolvedGlass {
         let (shadow_reach, shadow_offset) = if content_mask {
             (0.0, 0.0)
         } else {
-            self.set_shadow_uniforms(&mut shader, dynamics, activity)
+            self.set_shadow_uniforms(&mut shader, dynamics, density, activity)
         };
         let morph_pad = dynamics.morph.as_ref().map_or(0.0, GlassMorph::field_reach);
         if content_mask {
@@ -1602,14 +1604,10 @@ impl ResolvedGlass {
             set_shader_floats(shader, GLASS_FACE_TONE_UNIFORM, &values);
         }
         if let Some(amount) = self.tint_amount {
-            shader.set_float(
-                cranpose_ui_graphics::GLASS_PANE_BLEND_UNIFORM,
-                self.pane_blur_radius * density,
-            );
-            shader.set_float(
-                cranpose_ui_graphics::GLASS_PANE_BLEND_UNIFORM + 1,
-                amount.percent() / 100.0,
-            );
+            let radius = self.pane_blur_radius * density;
+            shader.set_float2(GLASS_PANE_BLEND_UNIFORM, radius, amount.percent() / 100.0);
+            let still = f32::from(self.pane_image_blur_radius > 0.0);
+            shader.set_float(GLASS_PANE_STILL_UNIFORM, still);
         }
         if !content_mask && let Some((radius, opacity)) = self.backdrop_blur {
             shader.set_float2(
@@ -1787,7 +1785,7 @@ fn cached_glass_layers<T: Clone>(
     separate_content: bool,
     assemble: impl Fn(GraphicsLayer) -> T,
 ) -> impl Fn(f32, GlassDynamics) -> T {
-    crate::web_shaders::register_liquid_glass();
+    cranpose_ui_graphics::runtime_shader_registry::LIQUID_GLASS.register();
     let cached = RefCell::new(None::<CachedGlassLayer<T>>);
     move |density, dynamics| {
         let direction = glass_light_direction();

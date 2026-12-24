@@ -3,7 +3,8 @@
 
 use cranpose_core::{MemoryApplier, NodeId};
 use cranpose_render_common::{
-    RenderScene,
+    NodeUpdate, RenderScene,
+    graph::ProjectiveTransform,
     graph_scene::Scene,
     scene_store::{ItemRef, LayerRef},
 };
@@ -80,6 +81,18 @@ pub(crate) fn update_scene(
     viewport: Size,
     scene: &mut Scene,
 ) -> Vec<NodeId> {
+    update_scene_in_order(composition, root, viewport, scene, |_| {})
+}
+
+// Updates `scene` as `update_scene` does, with the updates in the order that
+// `arrange` gives them.
+pub(crate) fn update_scene_in_order(
+    composition: &mut TestComposition,
+    root: NodeId,
+    viewport: Size,
+    scene: &mut Scene,
+    arrange: impl FnOnce(&mut [(NodeId, NodeUpdate)]),
+) -> Vec<NodeId> {
     relayout(composition, root, viewport);
     with_applier(composition, |applier| {
         let geometry = cranpose_ui::take_geometry_scene_nodes();
@@ -94,25 +107,15 @@ pub(crate) fn update_scene(
         let moved: Vec<NodeId> = geometry.moved.iter().map(|moved| moved.node).collect();
         let mut layers = Vec::new();
         cranpose_ui::take_layer_property_repass_nodes_into(&mut layers);
+        let named = |nodes: &[NodeId], update| -> Vec<_> {
+            nodes.iter().map(|&node| (node, update)).collect()
+        };
+        let mut updates = named(&content, NodeUpdate::Content);
+        updates.extend(named(&layers, NodeUpdate::Layer));
+        updates.extend(named(&moved, NodeUpdate::Moved));
+        arrange(&mut updates);
         assert!(
-            scene.update_from_applier(
-                applier,
-                root,
-                &content
-                    .iter()
-                    .map(|&id| (id, cranpose_render_common::NodeUpdate::Content))
-                    .chain(
-                        layers
-                            .iter()
-                            .map(|&id| (id, cranpose_render_common::NodeUpdate::Layer))
-                    )
-                    .chain(
-                        moved
-                            .iter()
-                            .map(|&id| (id, cranpose_render_common::NodeUpdate::Moved))
-                    )
-                    .collect::<Vec<_>>(),
-            ),
+            scene.update_from_applier(applier, root, &updates),
             "the scoped update applies"
         );
         moved
@@ -126,6 +129,69 @@ pub(crate) fn fresh_graph(composition: &mut TestComposition, root: NodeId) -> Sc
         assert!(scene.root_layer().is_some(), "fresh scene");
         scene
     })
+}
+
+// Each node the scene draws, whether it draws through a layer of its own or
+// in its parent's, where it lands in the window, and each rectangle and text
+// it paints there.
+pub(crate) fn picture(graph: &Scene) -> Vec<String> {
+    fn items(layer: LayerRef<'_>, transform: ProjectiveTransform, out: &mut Vec<String>) {
+        for item in layer.items() {
+            match item {
+                ItemRef::Layer(layer) => walk_layer(layer, transform, out),
+                ItemRef::Leaf(leaf) => {
+                    let transform = leaf.transform_to_parent().then(transform);
+                    out.push(format!(
+                        "inline {:?} at {:?}",
+                        leaf.node_id(),
+                        transform.bounds_for_rect(leaf.node_rect())
+                    ));
+                    items(leaf, transform, out);
+                }
+                ItemRef::Run(run) => rect_lines(run.primitives(), transform, out),
+                ItemRef::Shape(shape) => rect_lines(shape.primitives(), transform, out),
+                ItemRef::Text(text) => {
+                    out.push(format!(
+                        "text {} at {:?}",
+                        text.render_text.text(),
+                        transform.bounds_for_rect(text.rect)
+                    ));
+                }
+                ItemRef::Draw(_) => {}
+            }
+        }
+    }
+    fn rect_lines(
+        primitives: impl Iterator<Item = DrawPrimitive>,
+        transform: ProjectiveTransform,
+        out: &mut Vec<String>,
+    ) {
+        for primitive in primitives {
+            if let DrawPrimitive::Rect { rect, brush, .. } = primitive {
+                out.push(format!(
+                    "rect {:?} {brush:?}",
+                    transform.bounds_for_rect(rect)
+                ));
+            }
+        }
+    }
+    fn walk_layer(layer: LayerRef<'_>, parent: ProjectiveTransform, out: &mut Vec<String>) {
+        let transform = layer.transform_to_parent().then(parent);
+        out.push(format!(
+            "layer {:?} at {:?} alpha {}",
+            layer.node_id(),
+            transform.bounds_for_rect(layer.node_rect()),
+            layer.opacity()
+        ));
+        items(layer, transform, out);
+    }
+    let mut out = Vec::new();
+    walk_layer(
+        graph.root_layer().expect("a scene"),
+        ProjectiveTransform::identity(),
+        &mut out,
+    );
+    out
 }
 
 // Every solid rectangle color `scene` paints, in draw order.

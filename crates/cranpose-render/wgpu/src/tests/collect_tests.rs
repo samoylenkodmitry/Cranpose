@@ -144,10 +144,14 @@ fn phase_draw(x: f32, phase: PrimitivePhase, recorded: bool) -> RenderNode {
     }
 }
 
-fn walk_settings() -> WalkSettings<'static> {
+fn walk_light() -> WalkLight<'static> {
+    WalkLight::Window(ShadowLight::for_window(100.0, 100.0, 1.0, 1.0))
+}
+
+fn walk_settings<'a>(light: &'a WalkLight<'a>) -> WalkSettings<'a> {
     WalkSettings {
         raster_scale: RasterScale::Exact(1.0),
-        light: ShadowLight::for_window(100.0, 100.0, 1.0, 1.0),
+        light,
         wants_pixel_sensitive: false,
         update: SceneUpdate::default(),
         in_space: false,
@@ -284,6 +288,7 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                 ..Default::default()
             };
             let store = SceneStore::from_layer(&layer);
+            let light = walk_light();
             let mut scenes = FrameScenes::default();
             let mut parent = scenes.open_root();
             collect_isolated_child(
@@ -295,7 +300,7 @@ fn isolated_layers_snap_their_own_text_and_translating_text_descendants() {
                     rounding: None,
                     snap_anchor: None,
                     translated,
-                    settings: &walk_settings(),
+                    settings: &walk_settings(&light),
                     cull: None,
                 },
                 MeshChildren::new(),
@@ -493,13 +498,14 @@ fn a_rounded_layer_its_parent_clip_holds_draws_in_place_whatever_the_float_sums(
         children: vec![shapes_run(vec![white_rect(rect(0.0, 0.0, 218.33333, 4.0))])],
         ..Default::default()
     };
+    let light = walk_light();
     let panel = WalkContext {
         offset: Point::default(),
         visual_clip: Some(rect(900.0, 204.33334, 380.0, 147.66666)),
         rounding: None,
         snap_anchor: None,
         translated: false,
-        settings: &walk_settings(),
+        settings: &walk_settings(&light),
         cull: None,
     };
     assert!(matches!(
@@ -799,7 +805,7 @@ fn a_turned_layer_that_needs_a_surface_for_more_than_its_turn_keeps_it() {
         },
         GraphicsLayer {
             clip: true,
-            shape: LayerShape::Rounded(RoundedCornerShape::uniform(8.0)),
+            shape: LayerShape::Rounded(RoundedCornerShape::new(8.0, 8.0, 0.0, 0.0)),
             ..Default::default()
         },
     ] {
@@ -998,8 +1004,8 @@ fn a_row_that_may_draw_past_its_bounds_is_collected_offscreen() {
     );
 }
 
-fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, Arc<cranpose_ui::TextStyle>) {
-    let style = Arc::new(style);
+fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, cranpose_ui::text::SharedTextStyle) {
+    let style = cranpose_ui::text::SharedTextStyle::new(style);
     let text =
         crate::test_support::with_layout(cranpose_render_common::graph::TextPrimitiveNode::new(
             cranpose_render_common::graph::TextPrimitiveSpec {
@@ -1007,7 +1013,7 @@ fn text_root(style: cranpose_ui::TextStyle) -> (LayerNode, Arc<cranpose_ui::Text
                 rect: rect(0.0, 0.0, 80.0, 20.0),
                 render_text: cranpose_ui::text::shared_plain_render_string("shared"),
                 layout: Default::default(),
-                text_style: Arc::clone(&style),
+                text_style: style.clone(),
                 font_size: 14.0,
                 overflow: cranpose_ui::TextLayoutOptions::default().overflow,
                 clip: None,
@@ -1031,5 +1037,5 @@ fn a_plain_texts_draw_carries_its_nodes_style() {
     let collected = collect_layer(&root, &mut LayerMotion::default(), 1.0);
     let scene = collected.root();
     assert_eq!(scene.texts().len(), 1);
-    assert!(Arc::ptr_eq(&scene.texts()[0].text_style, &style));
+    assert!(scene.texts()[0].text_style.ptr_eq(&style));
 }

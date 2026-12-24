@@ -17,6 +17,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use cranpose_animation::SpringSpec;
 use cranpose_core::OwnedMutableState;
 
 use crate::fling_animation::{SettleAnimation, SpringParams};
@@ -171,6 +172,25 @@ impl<T: Copy + PartialEq + 'static> AnchoredDraggableState<T> {
     /// A state resting at `initial_value` among `anchors`. Its offset is
     /// `None` until the anchors hold `initial_value`.
     pub fn new(initial_value: T, anchors: DraggableAnchors<T>) -> Self {
+        Self::moved_by(initial_value, anchors, SpringParams::SETTLE_POLICY)
+    }
+
+    /// [`AnchoredDraggableState::new`] with the spring that moves the state to
+    /// an anchor: Compose's `snapAnimationSpec`. The state comes to rest once it
+    /// is a tenth of a point from the anchor and slower than 4 points a second.
+    pub fn with_snap_animation_spec(
+        initial_value: T,
+        anchors: DraggableAnchors<T>,
+        snap_animation_spec: SpringSpec,
+    ) -> Self {
+        let spring = SpringParams {
+            stiffness: snap_animation_spec.stiffness,
+            damping_ratio: snap_animation_spec.damping_ratio,
+        };
+        Self::moved_by(initial_value, anchors, spring)
+    }
+
+    fn moved_by(initial_value: T, anchors: DraggableAnchors<T>, spring: SpringParams) -> Self {
         let runtime = cranpose_core::current_runtime_handle()
             .expect("AnchoredDraggableState::new requires an active runtime");
         let offset = anchors.position_of(initial_value);
@@ -192,7 +212,7 @@ impl<T: Copy + PartialEq + 'static> AnchoredDraggableState<T> {
                 ),
                 dragging: Cell::new(false),
                 last_velocity: Cell::new(0.0),
-                settle: SettleAnimation::new(runtime, SpringParams::SETTLE_POLICY),
+                settle: SettleAnimation::new(runtime, spring),
             }),
         }
     }
@@ -311,10 +331,10 @@ impl<T: Copy + PartialEq + 'static> AnchoredDraggableState<T> {
         self.settle_to(target, 0.0);
     }
 
-    // Settles the release of a drag at `velocity`: a release faster than
-    // the threshold goes on to the next anchor its way, a slower one to the
-    // closest.
-    pub(crate) fn settle_release(&self, velocity: f32) {
+    /// Settles the state after a drag that ended at `velocity`, in logical
+    /// pixels a second: faster than 125 it goes on to the next anchor its way,
+    /// slower to the closest one. Compose's `settle`.
+    pub fn settle(&self, velocity: f32) {
         self.inner.last_velocity.set(velocity);
         let Some(offset) = self.inner.offset.get_non_reactive() else {
             return;

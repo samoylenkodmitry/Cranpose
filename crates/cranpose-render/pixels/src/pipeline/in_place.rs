@@ -14,7 +14,9 @@ use cranpose_render_common::{
     graph::ProjectiveTransform, graph_scene::RenderDiagnostics, scene_store::SceneStore,
 };
 
-use super::{ContentStyle, LightSource, RasterTraversalContext, populate_draws_from_graph};
+use super::{
+    ContentStyle, LightSource, RasterTraversalContext, WalkLight, populate_draws_from_graph,
+};
 use crate::{
     damage::{expand_for_backdrop_blurs, merge_areas},
     draw::{ClipBounds, TextRaster},
@@ -31,7 +33,7 @@ struct Repush<'a> {
     // the pushes change. It lies in `scene` while a subtree pushes.
     rewrite: &'a mut Option<Box<Rewrite>>,
     diagnostics: &'a RenderDiagnostics,
-    light: LightSource,
+    light: &'a WalkLight<'a>,
     scale: f32,
     text: &'a TextRaster,
 }
@@ -119,6 +121,7 @@ impl InPlaceUpdate<'_> {
         store.root_layer()?;
         scene.refresh_routes();
         roots.clear();
+        let mut apart = true;
         for &record in changed.records {
             let Some(id) = store.resolve(record) else {
                 continue;
@@ -133,10 +136,16 @@ impl InPlaceUpdate<'_> {
                 continue;
             }
             match push_root(scene, store, id, (roots, changed.records)) {
-                Ok(Some(root)) => add_root(roots, root),
+                Ok(Some(root)) => {
+                    apart &= roots.last().is_none_or(|last| last.end <= root.place);
+                    roots.push(root);
+                }
                 Ok(None) => {}
                 Err(Rebuild) => return None,
             }
+        }
+        if !apart {
+            set_apart(roots);
         }
         let held = if reach.len() == scene.order.len() {
             UpdatedReach::Held
@@ -153,7 +162,7 @@ impl InPlaceUpdate<'_> {
             scene,
             rewrite,
             diagnostics,
-            light,
+            light: &WalkLight::Window(light),
             scale,
             text,
         };
@@ -170,56 +179,33 @@ impl InPlaceUpdate<'_> {
     }
 }
 
-// Whether a root of `found` pushes the record at `place`: the roots lie
-// apart, in the order of their places. A store mostly names its records in
-// that order, so the last root answers for most.
-#[inline]
-fn pushed_by(found: &[PushRoot], place: usize) -> bool {
-    match found.last() {
-        None => false,
-        Some(last) if last.place <= place => place < last.end,
-        Some(_) => pushed_by_earlier(found, place),
-    }
+fn pushed_by_last(found: &[PushRoot], place: usize) -> bool {
+    found
+        .last()
+        .is_some_and(|last| last.place <= place && place < last.end)
 }
 
+// Puts `roots` in the order of their places and drops each one beneath
+// another, whose push draws it. A store mostly names its records in that
+// order, so few updates come here.
 #[cold]
 #[inline(never)]
-fn pushed_by_earlier(found: &[PushRoot], place: usize) -> bool {
-    let after = found.partition_point(|root| root.place <= place);
-    after
-        .checked_sub(1)
-        .and_then(|before| found.get(before))
-        .is_some_and(|root| place < root.end)
-}
-
-// Adds `root` to `found` where its place puts it, in place of the roots
-// beneath it: its push draws them.
-#[inline]
-fn add_root(found: &mut Vec<PushRoot>, root: PushRoot) {
-    if found.last().is_none_or(|last| last.end <= root.place) {
-        found.push(root);
-    } else {
-        add_root_between(found, root);
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn add_root_between(found: &mut Vec<PushRoot>, root: PushRoot) {
-    let at = found.partition_point(|other| other.place < root.place);
-    let beneath = found
-        .iter()
-        .skip(at)
-        .take_while(|other| other.place < root.end)
-        .count();
-    found.drain(at..at + beneath);
-    found.insert(at, root);
+fn set_apart(roots: &mut Vec<PushRoot>) {
+    roots.sort_unstable_by_key(|root| root.place);
+    let mut end = 0;
+    roots.retain(|root| {
+        let apart = end <= root.place;
+        if apart {
+            end = root.end;
+        }
+        apart
+    });
 }
 
 // The record whose subtree pushes again or shifts for the change of
-// `record`, when one does that is not beneath a root of `found`: the record
-// itself, or the nearest one above it that the scene holds and that can
-// push. `stamps` are the records the store changed.
+// `record`, when one does that is not beneath the last root of `found`: the
+// record itself, or the nearest one above it that the scene holds and that
+// can push. `stamps` are the records the store changed.
 fn push_root(
     scene: &RasterScene,
     store: &SceneStore,
@@ -245,9 +231,9 @@ fn push_root(
             asked = true;
             continue;
         }
-        // A root found for an earlier change pushes the records beneath
-        // it, this one among them.
-        if pushed_by(found, place) {
+        // The root found last pushes the records beneath it, this one among
+        // them.
+        if pushed_by_last(found, place) {
             return Ok(None);
         }
         let old = &scene.subtrees[place];

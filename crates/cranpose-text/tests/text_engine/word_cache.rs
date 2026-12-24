@@ -112,6 +112,7 @@ fn a_layouter_told_memory_is_tight_lays_text_out_as_with_ample_memory() {
     let input = LayoutInput {
         text: &text,
         spans: &spans,
+        placeholders: None,
         paragraph: &paragraph,
         lengths: ParagraphLengths::default(),
         min_width: 0.0,

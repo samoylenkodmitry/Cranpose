@@ -41,13 +41,9 @@ fn drawn<R: Renderer>(surfaces: &[RootSurface<R>], node: NodeId) -> bool {
 // Retires the draw observations of the nodes in `left` no surface draws.
 // Out of line: most frames drop no record.
 #[inline(never)]
-fn retire_undrawn<R: Renderer>(surfaces: &[RootSurface<R>], left: &mut Vec<NodeId>) {
-    left.retain(|&node| !drawn(surfaces, node));
-    if left.is_empty() {
-        return;
-    }
-    left.sort_unstable();
-    cranpose_ui::retire_draw_observations(|node| left.binary_search(&node).is_ok());
+fn retire_undrawn<R: Renderer>(surfaces: &[RootSurface<R>], left: &[NodeId]) {
+    let undrawn = left.iter().filter(|&&node| !drawn(surfaces, node));
+    cranpose_ui::clear_draw_observations(undrawn.copied());
 }
 
 // Retires the draw observations of every node no surface draws, once a

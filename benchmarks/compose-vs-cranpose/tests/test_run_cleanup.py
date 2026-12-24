@@ -68,6 +68,7 @@ class HarnessSignalCleanupTest(unittest.TestCase):
             subject = self._write_subject(root, marker)
             driver = root / 'run_desktop.py'
             driver.write_text(
+                'import contextlib\n'
                 'import sys\n'
                 'from pathlib import Path\n'
                 'from unittest.mock import patch\n'
@@ -85,6 +86,7 @@ class HarnessSignalCleanupTest(unittest.TestCase):
                 '        patch.object(desktop, "clear_app_state", lambda *_: None), \\\n'
                 f'        patch.object(desktop, "fresh_install", lambda _n, _s, _l: {str(subject)!r}), \\\n'
                 '        patch.object(desktop, "observe_display", lambda *_: ({}, [])), \\\n'
+                '        patch.object(desktop, "covered_display", contextlib.nullcontext), \\\n'
                 '        patch.object(desktop, "quiet_idle", lambda *_: (0.1, 0.0)), \\\n'
                 '        patch.object(desktop, "processes", lambda: {}), \\\n'
                 '        patch.object(desktop, "Clocks", lambda: type("C", (), {"stop": lambda self: ({}, [])})()), \\\n'

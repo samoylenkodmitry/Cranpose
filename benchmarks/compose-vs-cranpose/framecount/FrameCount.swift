@@ -24,6 +24,9 @@
 // a window that never changes on it, which is how often something other than an
 // app moves on the display (see `Frames`):
 //        open -W -n FrameCount.app --args --ambient FILE.json [--seconds S]
+// or, to keep the windows of other apps off the display while the process PID
+// runs, one still window that covers them (see `coverDisplay`):
+//        open -W -n FrameCount.app --args --cover PID --out FILE.json
 // Launched through `open`, macOS attributes the capture to FrameCount.app
 // itself, so one Screen Recording grant covers every caller.
 
@@ -46,6 +49,7 @@ struct Options {
     var display = ""
     var linkSeconds = 2.0
     var ambient = ""
+    var cover: pid_t = 0
 
     init(_ arguments: [String]) throws {
         var rest = arguments.dropFirst()[...]
@@ -60,8 +64,13 @@ struct Options {
             case "--display": display = value
             case "--link-seconds": linkSeconds = Double(value) ?? 0
             case "--ambient": ambient = value
+            case "--cover": cover = pid_t(value) ?? 0
             default: throw Failure.usage
             }
+        }
+        if cover > 0 {
+            if out.isEmpty { throw Failure.usage }
+            return
         }
         if !display.isEmpty {
             if linkSeconds <= 0 { throw Failure.usage }
@@ -94,6 +103,7 @@ enum Failure: Error, CustomStringConvertible {
     case noWindow(pid_t)
     case unwritable(String)
     case overran(Double)
+    case notCovered
 
     var description: String {
         switch self {
@@ -102,9 +112,11 @@ enum Failure: Error, CustomStringConvertible {
                 + " | --screenshot FILE.png)"
                 + " | FrameCount --display FILE.json [--link-seconds S]"
                 + " | FrameCount --ambient FILE.json [--seconds S]"
+                + " | FrameCount --cover PID --out FILE.json"
         case .noPermission: return "FrameCount has no Screen Recording permission"
         case .noWindow(let pid): return "process \(pid) shows no window"
         case .unwritable(let path): return "cannot write \(path)"
+        case .notCovered: return "another app's window stays above the cover"
         case .overran(let seconds):
             return "FrameCount stopped after \(Int(seconds)) s, \(Int(overrunSeconds)) s past its work: "
                 + "a capture call did not return"
@@ -126,7 +138,7 @@ let transitionSeconds = 1.0
 func fail(_ error: Error, report: String) -> Never {
     if !report.isEmpty {
         let failure = try? JSONSerialization.data(withJSONObject: ["error": "\(error)"])
-        try? failure?.write(to: URL(fileURLWithPath: report))
+        try? failure?.write(to: URL(fileURLWithPath: report), options: .atomic)
     }
     FileHandle.standardError.write("\(error)\n".data(using: .utf8) ?? Data())
     exit(1)
@@ -417,17 +429,52 @@ func awaitedWindow(of pid: pid_t, until: Double) async throws -> SCWindow {
     }
 }
 
+@MainActor
+func screen(of display: CGDirectDisplayID) -> NSScreen {
+    NSScreen.screens.first(where: {
+        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display
+    }) ?? NSScreen.screens[0]
+}
+
 /// A plain window the size of the gauntlet's, in the middle of `display`, shown
 /// to the window server.
 @MainActor
-func showBlankWindow(on display: CGDirectDisplayID) -> NSWindow {
-    let screen = NSScreen.screens.first(where: {
-        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display
-    }) ?? NSScreen.screens[0]
+func showProbe(on display: CGDirectDisplayID) -> NSWindow {
+    let frame = screen(of: display).frame
     let size = NSSize(width: 1280, height: 820)
-    let origin = NSPoint(x: screen.frame.midX - size.width / 2, y: screen.frame.midY - size.height / 2)
-    let blank = NSWindow(contentRect: NSRect(origin: origin, size: size), styleMask: [.titled], backing: .buffered,
-                         defer: false)
+    let origin = NSPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2)
+    return showBlankWindow(NSRect(origin: origin, size: size), styled: [.titled])
+}
+
+/// Covers the main display with one still window until the process
+/// `options.cover` ends, and says in `options.out` when it does. The windows
+/// open below it stop drawing: the window server composites no window that an
+/// opaque one covers. An app started after that opens above it.
+@MainActor
+func coverDisplay(_ options: Options) async throws {
+    let cover = showBlankWindow(screen(of: CGMainDisplayID()).frame, styled: [.borderless])
+    let deadline = CACurrentMediaTime() + ownWindowSeconds
+    // An app that gets the front back as another one ends raises its windows.
+    while topmostAppWindow() != CGWindowID(cover.windowNumber) {
+        if CACurrentMediaTime() > deadline { throw Failure.notCovered }
+        cover.orderFrontRegardless()
+        try await Task.sleep(nanoseconds: 100_000_000)
+    }
+    try Data("{\"covered\": true}".utf8).write(to: URL(fileURLWithPath: options.out), options: .atomic)
+    while kill(options.cover, 0) == 0 {
+        try await Task.sleep(nanoseconds: 500_000_000)
+    }
+}
+
+func topmostAppWindow() -> CGWindowID? {
+    let shown = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    return shown.first { $0[kCGWindowLayer as String] as? Int == 0 }?[kCGWindowNumber as String] as? CGWindowID
+}
+
+/// A plain window that never changes, shown to the window server.
+@MainActor
+func showBlankWindow(_ content: NSRect, styled style: NSWindow.StyleMask) -> NSWindow {
+    let blank = NSWindow(contentRect: content, styleMask: style, backing: .buffered, defer: false)
     blank.isReleasedWhenClosed = false
     // Mouse events can make the window server redraw the probe under a stationary pointer.
     blank.ignoresMouseEvents = true
@@ -444,7 +491,7 @@ func showBlankWindow(on display: CGDirectDisplayID) -> NSWindow {
 /// app's window does. Without it the window is composited once.
 func ambient(_ options: Options) async throws -> [String: Any] {
     let main = CGMainDisplayID()
-    let blank = await showBlankWindow(on: main)
+    let blank = await showProbe(on: main)
     defer { Task { @MainActor in blank.close() } }
     let window = try await awaitedWindow(of: ProcessInfo.processInfo.processIdentifier,
                                          until: CACurrentMediaTime() + ownWindowSeconds)
@@ -474,6 +521,19 @@ func ambient(_ options: Options) async throws -> [String: Any] {
     return ["fps": Double(moved) / span, "frames": moved, "seconds": span, "settled": settled,
             "display": describe(shownCount > 0 ? shown : main),
             "window": [window.frame.minX, window.frame.minY, window.frame.width, window.frame.height]]
+}
+
+/// The owners of the app windows that lie above `window` and cover it whole:
+/// macOS stops the frames of a window that nobody can see.
+func ownersOfWindows(hiding window: SCWindow) -> [String] {
+    let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], window.windowID) as? [[String: Any]] ?? []
+    return above.compactMap { other in
+        guard other[kCGWindowLayer as String] as? Int == window.windowLayer,
+              let bounds = other[kCGWindowBounds as String] as? [String: Any],
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), frame.contains(window.frame)
+        else { return nil }
+        return other[kCGWindowOwnerName as String] as? String ?? "another app"
+    }
 }
 
 func measure(_ options: Options) async throws -> [String: Any] {
@@ -531,6 +591,7 @@ func measure(_ options: Options) async throws -> [String: Any] {
         "interval_p99_ms": percentile(intervals, 0.99),
         "times": times,
         "composited": frames.composited().count,
+        "hidden_by": ownersOfWindows(hiding: window),
         "display": describe(shown),
         "link": linkRate(linkTicks, over: captured).merging(["nominal_hz": link?.nominalHz ?? 0]) { $1 },
     ]
@@ -547,6 +608,14 @@ do {
 } catch {
     FileHandle.standardError.write("\(error)\n".data(using: .utf8) ?? Data())
     exit(2)
+}
+if options.cover > 0 {
+    do {
+        try await coverDisplay(options)
+        exit(0)
+    } catch {
+        fail(error, report: options.report)
+    }
 }
 let limit = options.work + overrunSeconds
 DispatchQueue.global().asyncAfter(deadline: .now() + limit) {

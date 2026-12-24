@@ -1,16 +1,16 @@
 use std::rc::Rc;
 
-use cranpose_animation::{animateFloatAsState, spring};
+use cranpose_animation::{AnimationType, Easing, animateFloatAsState, spring, tween};
 use cranpose_macros::composable;
 use cranpose_ui::{
-    GraphicsLayer, Modifier, Point, SemanticsConfiguration, SemanticsExpand, SemanticsWidgetRole,
-    Size,
+    GraphicsLayer, Indication, Modifier, Point, SemanticsConfiguration, SemanticsExpand,
+    SemanticsWidgetRole, Size, rememberMutableInteractionSource,
     widgets::{
         AnimatedVisibility, Box, BoxSpec, Column, ColumnSpec, Row, RowSpec, Text,
-        expand_vertically, fade_in, fade_out, shrink_vertically,
+        expand_vertically_with, shrink_vertically_with,
     },
 };
-use cranpose_ui_graphics::{Color, DrawScope};
+use cranpose_ui_graphics::{Color, CompositingStrategy, DrawScope};
 use cranpose_ui_layout::VerticalAlignment;
 
 use super::chevron::{Chevron, ChevronTip};
@@ -34,12 +34,22 @@ const CHEVRON_FRAME_WIDTH: f32 = 32.0 / 3.0;
 // starts 1 point below it.
 const ROW_MIN_HEIGHT: f32 = 27.0;
 const CONTENT_GAP: f32 = 1.0;
+// The share of its opacity that the label row keeps under a finger.
+const PRESSED_ALPHA: f32 = 0.2;
+
+// SwiftUI's spring of half a second without a bounce, whose stiffness is the
+// square of a full turn in that time. The chevron, the height of the group and
+// the opacity of a released row follow it.
+fn motion() -> AnimationType {
+    spring(1.0, 157.91)
+}
 
 /// A label in the accent color with a chevron at the trailing edge that
 /// shows or hides `content` below it. `expanded` is owned by the caller; a
 /// tap on the label row asks `on_expanded_change` for the other state. The
-/// chevron turns and the content slides open on the iOS spring. Readers
-/// hear the label as a button that is expanded or collapsed.
+/// row dims under the finger. The chevron turns and the group grows over its
+/// content on the iOS spring; closing hides the content at once. Readers hear
+/// the label as a button that is expanded or collapsed.
 ///
 /// SwiftUI's `DisclosureGroup(label, isExpanded:)`.
 #[composable]
@@ -54,11 +64,14 @@ pub fn LiquidDisclosureGroup(
     let typography = liquid_typography();
     let mut label_style = typography.body;
     label_style.span_style.color = Some(colors.accent);
-    let turn = animateFloatAsState(
-        f32::from(expanded),
-        spring(1.0, 300.0),
-        "liquid-disclosure-chevron",
-    );
+    let turn = animateFloatAsState(f32::from(expanded), motion(), "liquid-disclosure-chevron");
+    let interaction = rememberMutableInteractionSource();
+    let (row_alpha, dimming) = if interaction.collectIsPressedAsState().get() {
+        (PRESSED_ALPHA, tween(0, Easing::LinearEasing))
+    } else {
+        (1.0, motion())
+    };
+    let row_alpha = animateFloatAsState(row_alpha, dimming, "liquid-disclosure-press");
     let chevron_color = colors.label;
     let on_expanded_change: Rc<dyn Fn(bool)> = Rc::new(on_expanded_change);
     let label = label.to_owned();
@@ -72,7 +85,9 @@ pub fn LiquidDisclosureGroup(
             Modifier::empty()
                 .fill_max_width()
                 .height_in(ROW_MIN_HEIGHT, f32::INFINITY)
-                .clickable(move |_| toggle(!expanded))
+                .graphics_layer(move || dimmed(row_alpha.value()))
+                .press_interaction_source(interaction)
+                .clickable_with_indication(Indication::NONE, move |_| toggle(!expanded))
                 .semantics(move |config: &mut SemanticsConfiguration| {
                     config.role = Some(SemanticsWidgetRole::Button);
                     let reader = Rc::clone(&reader);
@@ -106,19 +121,22 @@ pub fn LiquidDisclosureGroup(
                 );
             },
         );
-        let motion = spring(1.0, 300.0);
         AnimatedVisibility(
             expanded,
-            (expand_vertically() + fade_in()).with_animation(motion),
-            (shrink_vertically() + fade_out()).with_animation(motion),
+            expand_vertically_with(VerticalAlignment::Top, |_| 0.0).with_animation(motion()),
+            shrink_vertically_with(VerticalAlignment::Top, |_| 0.0).with_animation(motion()),
             {
                 let content = Rc::clone(&content);
                 move || {
                     let content = Rc::clone(&content);
+                    let modifier = Modifier::empty().fill_max_width();
+                    let modifier = if expanded {
+                        modifier
+                    } else {
+                        modifier.graphics_layer(|| dimmed(0.0))
+                    };
                     Box(
-                        Modifier::empty()
-                            .fill_max_width()
-                            .padding_each(0.0, CONTENT_GAP, 0.0, 0.0),
+                        modifier.padding_each(0.0, CONTENT_GAP, 0.0, 0.0),
                         BoxSpec::default(),
                         move || content(),
                     );
@@ -126,6 +144,15 @@ pub fn LiquidDisclosureGroup(
             },
         );
     });
+}
+
+// A layer whose parts do not overlap, so each of them takes the opacity itself.
+fn dimmed(alpha: f32) -> GraphicsLayer {
+    GraphicsLayer {
+        alpha,
+        compositing_strategy: CompositingStrategy::ModulateAlpha,
+        ..Default::default()
+    }
 }
 
 // A right chevron at the trailing edge of the scope, centered vertically.

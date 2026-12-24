@@ -159,17 +159,16 @@ fn reaches_out(extents: &GlyphExtents<f32>, advance: f32, (ascent, descent): (f3
 // line of `faces`, above and below the line's baseline, as `line_extent`
 // gives their ascent and descent.
 pub(crate) fn line_band(pieces: &[Piece], faces: &[Typeface]) -> FontExtent {
-    pieces
-        .iter()
-        .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
-            let (top, bottom) = faces[piece.face].glyph_inks().band;
-            let shift = piece.baseline_shift;
-            FontExtent::new(
-                line.ascent.max(top * piece.scale + shift.max(0.0)),
-                line.descent.max(-bottom * piece.scale - shift.min(0.0)),
-                0.0,
-            )
-        })
+    pieces.iter().fold(FontExtent::NONE, |line, piece| {
+        let (top, bottom) = faces[piece.face].glyph_inks().band;
+        let shift = piece.baseline_shift;
+        FontExtent::new(
+            line.ascent.max(top * piece.advances.scale + shift.max(0.0)),
+            line.descent
+                .max(-bottom * piece.advances.scale - shift.min(0.0)),
+            0.0,
+        )
+    })
 }
 
 // The box around the ink that the glyphs of `layout` put past the visible
@@ -189,6 +188,21 @@ pub(crate) fn find_ink_past_lines(
     lines: (f32, f32),
     reach: InkReach,
 ) -> Option<Rect> {
+    if reach == InkReach::Lines
+        && !body.glyphs.has_offsets()
+        && let Some(single) = body.lines.single()
+        && let Some(face) = body.first_face()
+    {
+        let scale = single.size / f32::from(face.units_per_em());
+        return run_band_past(
+            face.glyph_inks(),
+            scale,
+            (single.baseline, body.height),
+            lines,
+            false,
+        )
+        .1;
+    }
     let mut past = PastInk {
         lines,
         height: body.height,
@@ -198,11 +212,43 @@ pub(crate) fn find_ink_past_lines(
     for index in 0..body.lines.len() {
         let line = body.line(index);
         let runs = body.line_runs(index);
-        for (run, glyph_run) in runs.iter().zip(body.glyph_runs(index)) {
-            past.add_run(body, (&line, run), &glyph_run);
+        for run in runs.iter() {
+            past.add_run(body, &line, run);
         }
     }
     past.ink
+}
+
+// Whether `height` cuts `inks`'s ascent/descent around `baseline`, and the
+// ASCII ink band across `(left, right)` when `short`, `!moved`, and the band
+// reaches past `0..height`.
+fn run_band_past(
+    inks: &GlyphInks,
+    scale: f32,
+    (baseline, height): (f32, f32),
+    (left, right): (f32, f32),
+    moved: bool,
+) -> (bool, Option<Rect>) {
+    let cuts = |(top, bottom): (f32, f32)| {
+        baseline - top * scale < 0.0 || baseline - bottom * scale > height
+    };
+    let short = cuts((inks.ascent, inks.descent));
+    let band = if short && !moved && cuts(inks.band) {
+        // The glyphs inside the band ink within it, across the visible text:
+        // a box, as tracing each would cost more.
+        let (top, bottom) = inks.band;
+        let y = baseline - top * scale;
+        let band_height = (top - bottom) * scale;
+        (y < 0.0 || y + band_height > height).then_some(Rect {
+            x: left,
+            y,
+            width: right - left,
+            height: band_height,
+        })
+    } else {
+        None
+    };
+    (short, band)
 }
 
 // The ink the glyphs of a layout put past the visible text of its lines,
@@ -229,41 +275,33 @@ impl PastInk {
         }
     }
 
-    // Adds the ink of `glyph_run`, the glyphs of `run` on `line` of `body`.
-    fn add_run(
-        &mut self,
-        body: &LayoutBody,
-        (line, run): (&LayoutLine, &LineRun),
-        glyph_run: &GlyphRun<'_>,
-    ) {
-        let face = glyph_run.typeface;
+    // Adds the ink of `run` on `line` of `body`, building a `GlyphRun` only
+    // when individual glyph outlines must be traced.
+    fn add_run(&mut self, body: &LayoutBody, line: &LayoutLine, run: &LineRun) {
+        let face = &body.faces()[widen(run.face)];
         let inks = face.glyph_inks();
-        let scale = glyph_run.size / f32::from(face.units_per_em());
+        let scale = run.size / f32::from(face.units_per_em());
         let baseline = line.baseline - run.baseline_shift;
-        // Whether the box cuts the lines from `top` down to `bottom`.
-        let cuts = |(top, bottom): (f32, f32)| {
-            baseline - top * scale < 0.0 || baseline - bottom * scale > body.height
-        };
-        let short = cuts((inks.ascent, inks.descent));
         let moved = moves_glyphs(body, run);
-        if short && !moved && cuts(inks.band) {
-            // The glyphs inside the band ink within it, across the visible
-            // text: a box, as tracing each would cost more.
-            let (top, bottom) = inks.band;
-            let (left, right) = self.lines;
-            self.add(Rect {
-                x: left,
-                y: baseline - top * scale,
-                width: right - left,
-                height: (top - bottom) * scale,
-            });
+        let (short, band) = run_band_past(inks, scale, (baseline, body.height), self.lines, moved);
+        if let Some(band) = band {
+            self.add(band);
         }
         let traced = |state: u8| moved || state == OUT || (short && state == LOOSE);
         if moved
             || (self.glyphs_leave
                 && any_traced(body.glyphs.run(run.glyphs.range()), (face, inks), traced))
         {
-            self.add_outlines(glyph_run, (inks, scale), traced);
+            let glyph_run = GlyphRun {
+                typeface: face,
+                size: run.size,
+                glyphs: body.glyphs.run(run.glyphs.range()),
+                offsets: body.glyphs.offsets(run.glyphs.range()),
+                run: *run,
+                pen: line.left + run.left(),
+                baseline: line.baseline,
+            };
+            self.add_outlines(&glyph_run, (inks, scale), traced);
         }
     }
 
@@ -276,17 +314,15 @@ impl PastInk {
         traced: impl Fn(u8) -> bool,
     ) {
         let face = glyph_run.typeface;
-        for glyph in glyph_run.positions() {
-            if !traced(inks.state(face, glyph.id)) {
-                continue;
-            }
-            if let Some(outline) = face
-                .glyph_extents(glyph.id)
-                .and_then(|extents| placed_outline(&extents, glyph, scale))
+        glyph_run.for_each_position(|glyph| {
+            if traced(inks.state(face, glyph.id))
+                && let Some(outline) = face
+                    .glyph_extents(glyph.id)
+                    .and_then(|extents| placed_outline(&extents, glyph, scale))
             {
                 self.add(outline);
             }
-        }
+        });
     }
 }
 

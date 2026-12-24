@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use cranpose_render_common::{
     geometry::blur_reach_for_minimum_scale,
-    layer_shadow::{ShadowLight, layer_shadow_geometry},
+    graph::ProjectiveTransform,
+    layer_shadow::{LayerShadowGeometry, ShadowLight, layer_shadow_geometry, turned_layer_shadow},
     layer_transform::{apply_layer_to_rect, layer_uniform_scale},
 };
 use cranpose_ui_graphics::{
@@ -50,8 +51,28 @@ pub(crate) fn push_layer_shadow(
             )))
         }
     };
-    for (shadow, color) in layer_shadow_geometry(layer, transformed_bounds, caster, light).passes()
-    {
+    let geometry = layer_shadow_geometry(layer, transformed_bounds, caster, light);
+    push_shadow_passes(scene, geometry, clip);
+}
+
+// The shadow of a layer of `bounds` that `transform` places in the box
+// `placed`, turned as the layer is.
+pub(crate) fn push_isolated_layer_shadow(
+    scene: &mut SceneBank,
+    layer: &GraphicsLayer,
+    (bounds, placed): (Rect, Rect),
+    transform: ProjectiveTransform,
+    clip: Option<Rect>,
+    light: ShadowLight,
+) {
+    match turned_layer_shadow(layer, bounds, transform, light) {
+        Some(geometry) => push_shadow_passes(scene, geometry, clip),
+        None => push_layer_shadow(scene, layer, bounds, placed, clip, light),
+    }
+}
+
+fn push_shadow_passes(scene: &mut SceneBank, geometry: LayerShadowGeometry, clip: Option<Rect>) {
+    for (shadow, color) in geometry.passes() {
         scene.push_rrect_shadow(RRectShadowDraw {
             shadow,
             color,

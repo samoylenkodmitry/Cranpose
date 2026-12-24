@@ -1,8 +1,8 @@
-use cranpose_core::{MemoryApplier, NodeId};
+use cranpose_core::{ApplierHandle, MemoryApplier, NodeId};
 use cranpose_ui::{SemanticsNode, SemanticsTree};
 
 pub(crate) fn assert_matches_rebuild(
-    applier: &mut MemoryApplier,
+    applier: &ApplierHandle<MemoryApplier>,
     root: NodeId,
     kept: Option<&SemanticsTree>,
 ) {

@@ -11,8 +11,8 @@ use crate::{
 };
 
 fn may_be_live(composition: &mut TestComposition, count: bool) -> bool {
-    let mut applier = composition.applier_mut();
-    crate::render_state::with_current_modal_nodes(|nodes| nodes.may_be_live(&mut applier, count))
+    let applier = composition.applier_handle();
+    crate::render_state::with_current_modal_nodes(|nodes| nodes.may_be_live(&applier, count))
         .unwrap_or(true)
 }
 

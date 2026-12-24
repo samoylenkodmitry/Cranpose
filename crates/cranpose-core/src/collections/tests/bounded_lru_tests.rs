@@ -113,16 +113,31 @@ fn a_promoted_entry_survives_the_next_eviction() {
 #[test]
 fn find_or_insert_with_makes_a_value_only_for_a_missing_key() {
     let mut cache = cache(2);
-    assert_eq!(*cache.find_or_insert_with("a", || 1), 1);
-    assert_eq!(*cache.find_or_insert_with("b", || 2), 2);
+    assert_eq!(*cache.find_or_insert_with("a", |_| 1), 1);
+    assert_eq!(*cache.find_or_insert_with("b", |_| 2), 2);
 
     // A hit keeps the stored value and promotes it.
-    assert_eq!(*cache.find_or_insert_with("a", || unreachable!()), 1);
+    assert_eq!(*cache.find_or_insert_with("a", |_| unreachable!()), 1);
     // A miss in a full cache pushes out the least recently used entry.
-    assert_eq!(*cache.find_or_insert_with("c", || 3), 3);
+    assert_eq!(*cache.find_or_insert_with("c", |_| 3), 3);
     assert!(cache.contains(&"a"));
     assert!(!cache.contains(&"b"));
     assert_eq!(cache.len(), 2);
+}
+
+#[test]
+fn a_value_made_for_a_missing_key_can_drop_older_entries_first() {
+    let mut cache = cache(3);
+    cache.push("a", 1);
+    cache.push("b", 2);
+    let made = *cache.find_or_insert_with("c", |cache| {
+        cache.pop_lru();
+        3
+    });
+    assert_eq!(made, 3);
+    assert!(!cache.contains(&"a"));
+    assert!(cache.contains(&"b"));
+    assert!(cache.contains(&"c"));
 }
 
 #[test]

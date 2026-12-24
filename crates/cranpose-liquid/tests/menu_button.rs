@@ -12,7 +12,7 @@ use cranpose_ui::{
     widgets::{Box, BoxSpec},
 };
 
-use crate::reader::{Log, Robot, hold, liquid_screen, middle, nodes, slide, tap, tap_node};
+use crate::reader::{Log, Robot, hold, liquid_screen, middle, node, nodes, slide, tap, tap_node};
 
 const BUTTON: Rect = Rect {
     x: 340.0,
@@ -24,7 +24,17 @@ const BUTTON: Rect = Rect {
 // A round button whose menu holds List and Grid, near the top right corner of
 // a 400 by 800 window.
 fn button() -> (Robot, Log) {
-    liquid_screen(|log| {
+    button_of(|| {
+        vec![
+            (LiquidMenuItem::new("List"), "list"),
+            (LiquidMenuItem::new("Grid"), "grid"),
+        ]
+    })
+}
+
+// The same button with a menu of `rows` and what each of them logs.
+fn button_of(rows: fn() -> Vec<(LiquidMenuItem, &'static str)>) -> (Robot, Log) {
+    liquid_screen(move |log| {
         let log = Rc::clone(log);
         let open = remember(|| mutableStateOf(false)).with(|open| *open);
         let gesture = rememberLiquidMenuGesture();
@@ -52,9 +62,9 @@ fn button() -> (Robot, Log) {
             gesture,
             move || open.set(false),
             |scope| {
-                for (label, entry) in [("List", "list"), ("Grid", "grid")] {
+                for (item, entry) in rows() {
                     let log = Rc::clone(&log);
-                    scope.item(LiquidMenuItem::new(label), move || {
+                    scope.item(item, move || {
                         log.borrow_mut().push(entry);
                     });
                 }
@@ -105,4 +115,83 @@ fn a_hold_without_a_slide_leaves_the_menu_open() {
     robot.wait_for_motion();
     assert!(log.borrow().is_empty(), "no action ran");
     assert!(is_open(&mut robot), "the menu stays open");
+}
+
+fn button_with_an_accordion() -> (Robot, Log) {
+    button_of(|| {
+        vec![
+            (LiquidMenuItem::new("Sort by").keeps_open(), "sort"),
+            (LiquidMenuItem::new("Grid"), "grid"),
+        ]
+    })
+}
+
+#[test]
+fn a_row_that_keeps_the_menu_open_runs_once_a_tap() {
+    let (mut robot, log) = button_with_an_accordion();
+    tap(&mut robot, 360.0, 40.0);
+    robot.wait_for_motion();
+    for taps in 1..=2 {
+        tap_node(&mut robot, "Sort by");
+        robot.wait_for_motion();
+        assert_eq!(*log.borrow(), vec!["sort"; taps]);
+        assert!(is_open(&mut robot), "the menu stays open");
+    }
+}
+
+#[test]
+fn a_held_pointer_runs_a_row_that_keeps_the_menu_open_by_resting_on_it() {
+    let (mut robot, log) = button_with_an_accordion();
+    hold(&mut robot, 360.0, 40.0, 600);
+    robot.wait_for_motion();
+    let sort = middle(&mut robot, "Sort by");
+    slide(&mut robot, Point::new(360.0, 40.0), sort);
+    for _ in 0..6 {
+        robot.advance_time(50_000_000);
+    }
+    assert!(log.borrow().is_empty(), "300 ms are too short");
+    for _ in 0..6 {
+        robot.advance_time(50_000_000);
+    }
+    assert_eq!(*log.borrow(), ["sort"], "the rest runs the row");
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert_eq!(*log.borrow(), ["sort"], "the lift does not run it again");
+    assert!(is_open(&mut robot), "the menu stays open");
+}
+
+// The labels of a menu with a checked row stand past the columns of the check
+// and the icon, 88 points from the panel's side, on rows 42 points tall.
+#[test]
+fn a_menu_leaves_columns_for_its_checks_and_icons() {
+    let (mut robot, _) = liquid_screen(|_| {
+        LiquidMenu(
+            true,
+            BUTTON,
+            LiquidMenuSpec::default(),
+            Vec::new(),
+            rememberLiquidMenuGesture(),
+            || {},
+            |scope| {
+                for label in ["List", "Grid"] {
+                    let row = LiquidMenuItem::new(label).icon(icons::MORE_HORIZ);
+                    scope.item(row.checked(label == "Grid"), || {});
+                }
+            },
+        );
+    });
+    robot.wait_for_motion();
+    let places = ["List", "Grid"].map(|label| {
+        let row = node(&mut robot, label).target_bounds();
+        let text = robot.find_by_text(label).bounds().expect("a label");
+        (text.x - row.x, row.y, row.height)
+    });
+    for (indent, _, height) in places {
+        assert!((indent - 88.0).abs() < 0.5, "{places:?}");
+        assert!((42.0..=43.0).contains(&height), "{places:?}");
+    }
+    assert!(
+        (places[1].1 - places[0].1 - places[0].2).abs() < 0.5,
+        "{places:?}"
+    );
 }

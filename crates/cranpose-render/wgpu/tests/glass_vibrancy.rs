@@ -1009,11 +1009,7 @@ fn rendered_glass_bounds(
             return Some(transform.bounds_for_rect(layer.local_bounds()));
         }
         if u.len() > 147 && u[130] == mode && u[147] == 3.0 {
-            let projection = if u.len() > 169 && u[168] > 0.0 && u[169] > 0.0 {
-                (u[168], u[169])
-            } else {
-                (1.0, 1.0)
-            };
+            let projection = (1.0 / (1.0 + u[168]), 1.0 / (1.0 + u[169]));
             return Some(transform.bounds_for_rect(Rect {
                 x: u[2] - u[4] * projection.0 * 0.5,
                 y: u[3] - u[5] * projection.1 * 0.5,

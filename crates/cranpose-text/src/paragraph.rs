@@ -16,7 +16,8 @@ pub enum TextAlign {
     Right,
     /// Centers each line within the paragraph width.
     Center,
-    /// Justified alignment. Lines are not stretched yet; they align like `Start`.
+    /// Stretches the spaces of each line but the last of a paragraph to the
+    /// paragraph width; that last line aligns like `Start`.
     Justify,
     /// Aligns lines to the start edge: left for left-to-right text, right otherwise.
     Start,
@@ -42,24 +43,6 @@ pub enum TextDirection {
     ContentOrLtr,
     /// Like `Content`, with right-to-left as the fallback.
     ContentOrRtl,
-}
-
-/// How a paragraph is broken into lines. Compose's `LineBreak`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum LineBreak {
-    /// No strategy is set. The value comes from an enclosing style and acts like `Simple`
-    /// when no style sets it.
-    #[default]
-    Unspecified,
-    /// Fills each line with as many words as fit. Fast, and the wrap changes little while
-    /// the user edits text.
-    Simple,
-    /// Spreads the words over the lines to even out their lengths, leaving the last line
-    /// free to stay short. Costs more than `Simple`.
-    Paragraph,
-    /// Spreads the words over all lines, the last one included, for short text such as
-    /// titles. Costs more than `Simple`.
-    Heading,
 }
 
 /// Whether words may be split with a hyphen at the end of a line. Compose's `Hyphens`.
@@ -121,27 +104,21 @@ impl TextDirection {
     }
 }
 
-macro_rules! impl_unspecified_fallback {
-    ($($choice:ty),*) => {$(
-        impl $choice {
-            /// Returns true unless the value is `Unspecified`.
-            pub fn is_specified(self) -> bool {
-                !matches!(self, Self::Unspecified)
-            }
+impl Hyphens {
+    /// Returns true unless the value is `Unspecified`.
+    pub fn is_specified(self) -> bool {
+        !matches!(self, Self::Unspecified)
+    }
 
-            /// Returns `self` when it is specified, otherwise the value returned by `fallback`.
-            pub fn take_or_else(self, fallback: impl FnOnce() -> Self) -> Self {
-                if self.is_specified() {
-                    self
-                } else {
-                    fallback()
-                }
-            }
+    /// Returns `self` when it is specified, otherwise the value returned by `fallback`.
+    pub fn take_or_else(self, fallback: impl FnOnce() -> Self) -> Self {
+        if self.is_specified() {
+            self
+        } else {
+            fallback()
         }
-    )*};
+    }
 }
-
-impl_unspecified_fallback!(LineBreak, Hyphens);
 
 /// Resolves a paragraph's direction, using content with an LTR fallback when
 /// no direction is specified.
@@ -153,7 +130,13 @@ pub fn resolve_text_direction(
 }
 
 fn resolve_content_direction(text: &str, fallback: ResolvedTextDirection) -> ResolvedTextDirection {
-    for (index, byte) in text.bytes().enumerate() {
+    let bytes = text.as_bytes();
+    // Most text starts with a letter and needs no look at more.
+    let start = match bytes.first() {
+        Some(&first) if is_neutral(first) => neutral_blocks(bytes),
+        _ => 0,
+    };
+    for (index, &byte) in bytes.iter().enumerate().skip(start) {
         if byte.is_ascii_alphabetic() {
             return ResolvedTextDirection::Ltr;
         }
@@ -162,6 +145,22 @@ fn resolve_content_direction(text: &str, fallback: ResolvedTextDirection) -> Res
         }
     }
     fallback
+}
+
+// Whether `byte` is a character of no direction, such as a digit.
+fn is_neutral(byte: u8) -> bool {
+    byte.is_ascii() & !byte.is_ascii_alphabetic()
+}
+
+// How many of the first bytes of `text` stand in blocks of neutral characters.
+// No block ends early, so the compiler compares the bytes of one at once.
+fn neutral_blocks(text: &[u8]) -> usize {
+    const BLOCK: usize = 32;
+    let (blocks, _) = text.as_chunks::<BLOCK>();
+    let neutral = blocks
+        .iter()
+        .take_while(|block| block.iter().fold(true, |all, &byte| all & is_neutral(byte)));
+    neutral.count() * BLOCK
 }
 
 fn resolve_unicode_content_direction(

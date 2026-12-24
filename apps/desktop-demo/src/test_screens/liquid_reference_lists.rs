@@ -11,38 +11,42 @@ use cranpose::{
 
 use super::body;
 
-// The native fixture's list of 20 rows, refreshing from the start, below
-// the status bar as UIKit insets a table.
+// The native fixture's list of 20 rows below the status bar, as UIKit insets a
+// table. It refreshes from the start or from the first pull on.
 #[composable]
-pub(super) fn ReferenceRefresh() {
+pub(super) fn ReferenceRefresh(from_the_start: bool) {
+    let refreshing = cranpose::rememberMutableStateOf(move || from_the_start);
     let scroll = cranpose::rememberScrollState!(0.0);
     let top = local_safe_area_insets().current().top;
     LiquidPullToRefreshBox(
         Modifier::empty()
             .fill_max_size()
             .padding_each(0.0, top, 0.0, 0.0),
-        true,
+        refreshing.get(),
         "Refresh",
-        || {},
-        move || {
-            Column(
-                Modifier::empty()
-                    .fill_max_size()
-                    .vertical_scroll(scroll, false),
-                ColumnSpec::default(),
-                || {
-                    for row in 1..=20 {
-                        LiquidListRow(
-                            Modifier::empty().fill_max_width(),
-                            LiquidListRowSpec::default().with_separator(true),
-                            || {},
-                            move || {
-                                Text(format!("Row {row}"), Modifier::empty(), body());
-                            },
-                        );
-                    }
-                },
-            );
+        move || refreshing.set(true),
+        move || ReferenceRows(scroll),
+    );
+}
+
+#[composable]
+fn ReferenceRows(scroll: cranpose::ScrollState) {
+    Column(
+        Modifier::empty()
+            .fill_max_size()
+            .vertical_scroll(scroll, false),
+        ColumnSpec::default(),
+        || {
+            for row in 1..=20 {
+                LiquidListRow(
+                    Modifier::empty().fill_max_width(),
+                    LiquidListRowSpec::default().with_separator(true),
+                    || {},
+                    move || {
+                        Text(format!("Row {row}"), Modifier::empty(), body());
+                    },
+                );
+            }
         },
     );
 }
@@ -121,13 +125,15 @@ fn ReferenceContentRow(separator: bool) {
 }
 
 // A list row with Flag and a destructive Delete at its trailing edge and Pin
-// at its leading edge, as the native fixture shows them.
+// at its leading edge, as the native fixture shows them. The fixture lets a swipe
+// across the row run Delete under the value 1 alone.
 #[composable]
-pub(super) fn ReferenceSwipeActions() {
+pub(super) fn ReferenceSwipeActions(full_swipe: bool) {
     let colors = liquid_colors();
     LiquidSwipeActions(
         Modifier::empty().width(300.0).height(44.0),
         move |scope| {
+            scope.allows_full_swipe(full_swipe);
             scope.trailing("Delete", colors.destructive, || {});
             scope.trailing("Flag", colors.warning, || {});
             scope.leading("Pin", colors.accent, || {});

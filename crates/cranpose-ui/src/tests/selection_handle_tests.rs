@@ -67,6 +67,7 @@ mod long_press {
 
             let modifier: Modifier = selection_handle_pointer_input(
                 HandleKind::SelectionStart,
+                Rc::new(|| true),
                 on_drag,
                 on_drag_end,
                 on_long_press,
@@ -295,7 +296,7 @@ mod kind_restart {
         let noop_end: Rc<dyn Fn()> = Rc::new(|| {});
         let noop_lp: Rc<dyn Fn()> = Rc::new(|| {});
         let noop_tap: Rc<dyn Fn()> = Rc::new(|| {});
-        selection_handle_pointer_input(kind, on_drag, noop_end, noop_lp, noop_tap)
+        selection_handle_pointer_input(kind, Rc::new(|| true), on_drag, noop_end, noop_lp, noop_tap)
     }
 
     fn active_handler(chain: &ModifierNodeChain) -> Rc<dyn Fn(PointerEvent)> {

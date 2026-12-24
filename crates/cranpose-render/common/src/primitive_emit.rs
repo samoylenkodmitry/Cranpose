@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-use cranpose_ui::text::{AnnotatedString, TextStyle, drawn_text_style};
+use cranpose_ui::text::{AnnotatedString, SharedTextStyle, TextStyle, drawn_text_style};
 use cranpose_ui_graphics::{
     ArcGeometry, BlendMode, Brush, Color, ColorFilter, CornerRadii, DrawPrimitive, GraphicsLayer,
     ImageBitmap, ImageSampling, LineGeometry, Point, Rect, RoundedCornerShape, ShadowPrimitive,
@@ -131,9 +129,7 @@ pub struct TextDrawParams {
     /// Color that fills the glyphs.
     pub color: Color,
     /// Style the text is drawn with.
-    pub text_style: Arc<TextStyle>,
-    /// `text_style`'s render hash.
-    pub style_hash: u64,
+    pub text_style: SharedTextStyle,
     /// Font size in logical pixels, before `scale` is applied.
     pub font_size: f32,
     /// Uniform layer scale — the factor glyphs are rasterized at.
@@ -568,7 +564,7 @@ fn text_draw_params(
     if !scale.is_finite() || scale <= 0.0 {
         return None;
     }
-    let (mut text_style, mut style_hash) = drawn_text_style(&text.style);
+    let mut text_style = drawn_text_style(&text.style);
     // A gradient fills the glyphs through the style's brush, as a `Text`
     // composable's does, laid over the text's extent.
     let color = match text.brush {
@@ -580,9 +576,9 @@ fn text_draw_params(
                 .first()
                 .copied()
                 .unwrap_or(Color::TRANSPARENT);
-            let style = Arc::make_mut(&mut text_style);
+            let mut style = TextStyle::clone(&text_style);
             style.span_style.brush = Some(gradient);
-            style_hash = style.render_hash();
+            text_style = style.into();
             first
         }
     };
@@ -601,7 +597,6 @@ fn text_draw_params(
         layout,
         color,
         text_style,
-        style_hash,
         font_size: text.style.resolved_font_size(),
         scale,
         clip,

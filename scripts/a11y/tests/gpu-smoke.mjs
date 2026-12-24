@@ -2,7 +2,9 @@
 // Opens the packaged web demo on one GPU backend, visits every page it can
 // start on and fails on any GPU error, panic or blank frame.
 // - webgpu: Chrome's WGSL compiler (Tint) rejects shaders that naga accepts,
-//   and only a real WebGPU device catches those.
+//   and only a real WebGPU device catches those. A release opens its device
+//   and compiles its first screen ahead of its wasm, and the app draws on
+//   them, or on a device of its own where the page's one failed.
 // - gl: WebGL2, which phones without WebGPU use. The GL backend reads a
 //   program's link at its first draw, so a program that fails to link shows
 //   only there. A release draws its first screen with the exact GLSL beside
@@ -22,6 +24,7 @@ import {
     waitForFirstFrameCommitStats,
 } from "../first-frame-commit.mjs";
 import { FIRST_SCREEN_LINKS_PROBE, firstScreenLinkErrors, firstScreenLinks } from "../first-screen-links.mjs";
+import { DEVICE_FAULTS, DEVICE_REFUSAL, firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe } from "../first-screen-objects.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -33,7 +36,7 @@ assert.ok(url && output, "pass the URL of the packaged web demo and an output di
 // WGSL", "[Invalid RenderPipeline ...]"); the renderer logs the same errors
 // and a lost device under [gpu-device].
 const BACKENDS = {
-    webgpu: { name: "WebGPU", selected: "BrowserWebGpu", failure: /WGSL|\[Invalid \w+|WebGPU/ },
+    webgpu: { name: "WebGPU", selected: "BrowserWebGpu", failure: /WGSL|\[Invalid \w+|WebGPU|\[first-screen-webgpu\]/ },
     gl: { name: "WebGL2", selected: "Gl", failure: /did not link|GL_INVALID|WebGL: |\[first-screen-glsl\]|\[runtime-shader-fallback\]/ },
 };
 const BACKEND = BACKENDS[backend];
@@ -55,15 +58,17 @@ const LINK_SETTLE_CAP_MS = 2500;
 const POST_PIPELINE_DRAW_CAP_MS = 250;
 // Cap for flushing an active WebGPU queue before tearing down a page.
 const LEAVE_FLUSH_CAP_MS = 1000;
-// Cold first-frame ANGLE/Vulkan shader compile and readback can exceed the
-// 15 s default CDP command limit when another GPU job shares the runner.
-const SCREENSHOT_TIMEOUT_MS = 45000;
+// A page answers no command while its driver compiles. The first page after a
+// shader change finds nothing in the driver's cache, and on a loaded runner its
+// compiles outlast the default limit.
+const COLD_COMPILE_TIMEOUT_MS = 45000;
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const startedAt = Date.now();
 const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
 const logStep = label => console.log(`[+${elapsed()}] start ${label}`);
 const { cdp, close } = await launchChrome([`--window-size=${WIDTH},${HEIGHT}`, ...GPU_FLAGS], output);
+cdp.commandTimeoutMs = COLD_COMPILE_TIMEOUT_MS;
 const results = [];
 
 // Observes real pipeline compilation, frame submission/draws and WebGL2 context
@@ -259,11 +264,15 @@ async function waitForColors(file, running = true) {
     return colors;
 }
 
-async function distinctColors(file) {
+const distinctColors = file => measureScreenshot(file, "colors => new Set(colors).size");
+
+// What `measure`, the source of a function of the page's pixels, returns for a
+// screenshot of the page, which it saves as `file`.
+async function measureScreenshot(file, measure) {
     const { data } = await cdp.send("Page.captureScreenshot", {
         format: "png",
         clip: { x: 0, y: 0, width: WIDTH, height: HEIGHT, scale: 0.25 },
-    }, SCREENSHOT_TIMEOUT_MS);
+    });
     writeFileSync(join(output, file), Buffer.from(data, "base64"));
     return cdp.evaluate(`(async () => {
         const image = new Image();
@@ -272,7 +281,7 @@ async function distinctColors(file) {
         const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
         context.drawImage(image, 0, 0);
         const pixels = context.getImageData(0, 0, image.width, image.height).data;
-        return new Set(new Uint32Array(pixels.buffer)).size;
+        return (${measure})(new Uint32Array(pixels.buffer));
     })()`);
 }
 
@@ -330,10 +339,26 @@ const RECOVERED = "[gpu-device] opened a new device after the last one was lost"
 // The drill loses the device at the first frame two seconds after start.
 const LOSS_WAIT_MS = 20000;
 
-const EXPECTED_PIPELINE_FALLBACK = /WebGPU (render pipeline creation failed|core pipeline failed) \(Shape Pipeline\)/;
+const EXPECTED_PIPELINE_FALLBACK = /WebGPU (render pipeline creation failed|core pipeline failed) \(Shape Pipeline\)|WebGPU failed in this browser \(Shape Pipeline failed\)/;
 
-async function corePipelineFailureFallsBackToWebGl() {
-    logStep("(pipeline failure fallback)");
+// How a page's storage behaves while its WebGPU fails: it keeps the page's
+// choice of another backend, it is full, or the page's own script drops the
+// history entry's state on top of that.
+const STORAGE = {
+    works: "",
+    full: `Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };`,
+    lost: `Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+        history.replaceState(null, "");`,
+};
+
+// A page whose WebGPU cannot build the pipeline of every shape starts again
+// on WebGL2. One that cannot keep this choice says why it draws nothing.
+async function corePipelineFailureFallsBackToWebGl(storage) {
+    const label = `(pipeline failure fallback, storage ${storage})`;
+    const landedAs = storage === "lost"
+        ? found => found.alert.includes("Shape Pipeline failed") && found.alert.includes("?backend=gl")
+        : found => found.phase === "running" && found.backend === "gl";
+    logStep(label);
     const start = cdp.logs.length;
     const errors = [];
     const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
@@ -342,6 +367,7 @@ async function corePipelineFailureFallsBackToWebGl() {
                 window.name = "cranpose-pipeline-fallback-test";
                 try { sessionStorage.removeItem("cranpose_webgpu_pipeline_fallback"); } catch (_) {}
             }
+            ${STORAGE[storage]}
             if (typeof GPUDevice !== "undefined" && GPUDevice.prototype.createRenderPipelineAsync) {
                 const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
                 GPUDevice.prototype.createRenderPipelineAsync = function(desc) {
@@ -365,20 +391,21 @@ async function corePipelineFailureFallsBackToWebGl() {
                 landed = await cdp.evaluate(`({
                     phase: window.__cranposeAppState?.phase ?? "",
                     backend: document.getElementById("cranpose-canvas")?.getAttribute("data-cranpose-backend") ?? "",
+                    alert: document.querySelector("[data-cranpose-startup-error]")?.textContent ?? "",
                 })`);
-                if (landed.phase === "running" && landed.backend === "gl") break;
+                if (landedAs(landed)) break;
             } catch (_) {
                 // Reload replacing the WebGPU document briefly discards the JS context.
             }
             await pause(50);
         }
-        if (!landed || landed.phase !== "running" || landed.backend !== "gl") {
-            errors.push(`expected automatic fallback to WebGL2 after Shape Pipeline failure, got ${JSON.stringify(landed)}`);
+        if (!landed || !landedAs(landed)) {
+            errors.push(`the page did not leave WebGPU after the Shape Pipeline failure: ${JSON.stringify(landed)}`);
         } else {
-            await waitForSettledFrame("gl");
-            colors = await waitForColors("pipeline-fallback.png");
+            if (landed.backend === "gl") await waitForSettledFrame("gl");
+            colors = await waitForColors(`pipeline-fallback-${storage}.png`);
             if (colors < MIN_COLORS) {
-                errors.push(`after WebGL2 fallback the page drew ${colors} distinct colors`);
+                errors.push(`after the failure the page drew ${colors} distinct colors`);
             }
         }
     } finally {
@@ -393,8 +420,79 @@ async function corePipelineFailureFallsBackToWebGl() {
     }
     const lines = cdp.logs.slice(start);
     errors.push(...lines.filter(line => FAILURE.test(line) && !EXPECTED_PIPELINE_FALLBACK.test(line)));
-    results.push({ page: "(pipeline failure fallback)", colors, errors, console: lines });
-    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (pipeline failure fallback) colors=${colors}`);
+    results.push({ page: label, colors, errors, console: lines });
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} ${label} colors=${colors}`);
+    for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
+// What holds a page's start between its first read of the system theme and
+// the listener of its changes, until `__openGate` is called.
+const START_GATES = {
+    "the device opens": `
+        const ask = GPUAdapter.prototype.requestDevice;
+        GPUAdapter.prototype.requestDevice = async function(...args) {
+            await held();
+            return ask.apply(this, args);
+        };`,
+    "the listeners come": `
+        const later = window.setTimeout;
+        window.setTimeout = (callback, delay, ...args) => {
+            if (delay !== 0 || !document.querySelector("[data-cranpose-backend]")) {
+                return later.call(window, callback, delay, ...args);
+            }
+            held().then(() => callback(...args));
+            return 0;
+        };`,
+};
+
+// A person switches the system to dark colors while the page starts, right
+// before `moment`: the page shows its dark colors.
+async function themeChangesWhileThePageStarts(moment) {
+    const label = `(the theme changes before ${moment})`;
+    logStep(label);
+    const start = cdp.logs.length;
+    const errors = [];
+    const setTheme = value => cdp.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-color-scheme", value }],
+    });
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+            const gate = new Promise(resolve => { window.__openGate = resolve; });
+            const held = () => { window.__startHeld = true; return gate; };
+            ${START_GATES[moment]}
+        })()`,
+    });
+    let brightness = 0;
+    try {
+        await setTheme("light");
+        const page = new URL(url);
+        page.search = "tab=recomposition-lab";
+        page.searchParams.set("backend", "webgpu");
+        await cdp.send("Page.navigate", { url: page.href });
+        await cdp.until(`location.href === ${JSON.stringify(page.href)} && window.__startHeld === true`);
+        await setTheme("dark");
+        // The browser reports the change with its next frame.
+        await cdp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+        await cdp.evaluate("window.__openGate()");
+        await cdp.until("window.__cranposeAppState?.phase === 'running'");
+        await waitForSettledFrame("webgpu");
+        // The brightness of the page's most common color, its background.
+        brightness = await measureScreenshot(`theme-${moment.replaceAll(" ", "-")}.png`, `colors => {
+            const counts = new Map();
+            for (const color of colors) counts.set(color, (counts.get(color) ?? 0) + 1);
+            const [[color]] = [...counts].sort((a, b) => b[1] - a[1]);
+            return Math.max(color & 255, (color >> 8) & 255, (color >> 16) & 255);
+        }`);
+        if (brightness > 128) errors.push(`the page kept its light background, brightness ${brightness}`);
+    } finally {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+        await leave("webgpu");
+    }
+    const lines = cdp.logs.slice(start);
+    errors.push(...lines.filter(line => FAILURE.test(line)));
+    results.push({ page: label, colors: brightness, errors, console: lines });
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} ${label} brightness=${brightness}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
@@ -545,25 +643,41 @@ async function firstFrameCommitsBeforeFrameOne() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
-async function firstScreenLinksAheadOfTheApp() {
-    logStep("(first-screen-links)");
+// Opens the page with `probe` in it and checks what `read` finds there.
+async function firstScreenAheadOfTheApp(page, probe, read) {
+    logStep(page);
     const start = cdp.logs.length;
     const errors = [];
-    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST_SCREEN_LINKS_PROBE });
-    let summary = "";
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: probe });
+    let found = {};
     try {
         await open("", backend);
-        const links = await firstScreenLinks(cdp);
-        errors.push(...firstScreenLinkErrors(links));
-        summary = `ahead=${links.ahead} drawnWith=${links.drawnWith} deleted=${links.deleted}`;
+        found = await read(errors);
         await leave();
     } finally {
         await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     }
-    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
-    results.push({ page: "(first-screen-links)", errors, console: cdp.logs.slice(start) });
-    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (first-screen-links) ${summary}`);
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line) && !line.includes(DEVICE_REFUSAL)));
+    results.push({ page, errors, console: cdp.logs.slice(start) });
+    const summary = Object.entries(found).map(([name, value]) => `${name}=${Array.isArray(value) ? value.length : value}`).join(" ");
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} ${page} ${summary}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
+async function firstScreenLinksAheadOfTheApp() {
+    await firstScreenAheadOfTheApp("(first-screen-links)", FIRST_SCREEN_LINKS_PROBE, async errors => {
+        const links = await firstScreenLinks(cdp);
+        errors.push(...firstScreenLinkErrors(links));
+        return links;
+    });
+}
+
+async function firstScreenObjectsAheadOfTheApp(fault) {
+    await firstScreenAheadOfTheApp(`(first-screen-objects${fault && `-${fault}`})`, firstScreenObjectsProbe(fault), async errors => {
+        const objects = await firstScreenObjects(cdp);
+        errors.push(...firstScreenObjectErrors(objects, fault));
+        return objects;
+    });
 }
 
 async function pressCounts() {
@@ -639,6 +753,9 @@ async function liquidPlaceholdersWhileCompiling() {
     })()`);
     for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
         await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+        // A hand rests on a tab before it presses it. A press that comes while the
+        // hover still owes a frame hides a second frame of the opened tab.
+        if (type === "mouseMoved") await pause(100);
     }
     await pause(150);
     const stubPng = (await cdp.send("Page.captureScreenshot", { format: "png" })).data;
@@ -1603,9 +1720,11 @@ try {
     await pressCounts();
     await explainerScrollInvariant();
     if (backend === "webgpu") {
+        for (const fault of DEVICE_FAULTS) await firstScreenObjectsAheadOfTheApp(fault);
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
-        await corePipelineFailureFallsBackToWebGl();
+        for (const storage of Object.keys(STORAGE)) await corePipelineFailureFallsBackToWebGl(storage);
+        for (const moment of Object.keys(START_GATES)) await themeChangesWhileThePageStarts(moment);
     }
     if (backend === "gl") {
         await firstScreenLinksAheadOfTheApp();

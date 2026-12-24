@@ -1,9 +1,6 @@
-use cranpose_text::{
-    FontFamily, FontFamilyResolver, LayoutInput, ParagraphLengths, ParagraphStyle, ShapingSpan,
-    TextLayoutOptions, TextLayouter, Typeface,
-};
+use cranpose_text::{FontFamily, FontFamilyResolver, ShapingSpan, TextLayouter, Typeface};
 
-use crate::fonts::{NOTO_SANS_MERGED, bytes, span};
+use crate::fonts::{NOTO_SANS_MERGED, bytes, plain_input, span};
 
 // Noto Sans with a `trak` table added whose normal track spaces letters by
 // 0.024 em at 10 points.
@@ -39,18 +36,7 @@ fn width(face: &Typeface, letter_spacing: Option<f32>) -> f32 {
         letter_spacing,
         ..span(0..TEXT.len(), &family, 400)
     }];
-    let laid = TextLayouter::default().layout(
-        &LayoutInput {
-            text: TEXT,
-            spans: &spans,
-            paragraph: &ParagraphStyle::default(),
-            lengths: ParagraphLengths::default(),
-            min_width: 0.0,
-            max_width: f32::INFINITY,
-            options: TextLayoutOptions::default(),
-        },
-        &resolver,
-    );
+    let laid = TextLayouter::default().layout(&plain_input(TEXT, &spans), &resolver);
     laid.line_right(0) - laid.line_left(0)
 }
 

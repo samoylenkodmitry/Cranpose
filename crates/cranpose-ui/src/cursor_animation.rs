@@ -7,6 +7,8 @@ pub(crate) const BLINK_INTERVAL_MS: u64 = 500;
 pub(crate) struct CursorAnimationState {
     cursor_alpha: Cell<f32>,
     next_blink_time: Cell<Option<Instant>>,
+    // The field selects some of its text and draws no caret.
+    selecting: Cell<bool>,
 }
 
 impl CursorAnimationState {
@@ -16,6 +18,7 @@ impl CursorAnimationState {
         Self {
             cursor_alpha: Cell::new(1.0),
             next_blink_time: Cell::new(None),
+            selecting: Cell::new(false),
         }
     }
 
@@ -31,6 +34,7 @@ impl CursorAnimationState {
 
     pub(crate) fn start(&self) -> bool {
         let flipped = !self.is_visible();
+        self.selecting.set(false);
         self.cursor_alpha.set(1.0);
         self.next_blink_time
             .set(Some(Instant::now() + Self::BLINK_INTERVAL));
@@ -44,6 +48,15 @@ impl CursorAnimationState {
         flipped
     }
 
+    // Tells whether the focused field draws its caret now. A field that selects
+    // text asks for no frame, and the caret comes back lit.
+    pub(crate) fn draws_caret(&self, selecting: bool) -> bool {
+        if self.selecting.replace(selecting) && !selecting && self.next_blink_time.get().is_some() {
+            self.start();
+        }
+        !selecting && self.is_visible()
+    }
+
     #[cfg(test)]
     pub(crate) fn is_active(&self) -> bool {
         self.next_blink_time.get().is_some()
@@ -54,7 +67,7 @@ impl CursorAnimationState {
     }
 
     pub(crate) fn tick(&self, now: Instant) -> bool {
-        if let Some(next) = self.next_blink_time.get()
+        if let Some(next) = self.next_blink_time()
             && now >= next
         {
             let new_alpha = if self.cursor_alpha.get() > 0.5 {
@@ -70,7 +83,7 @@ impl CursorAnimationState {
     }
 
     pub(crate) fn next_blink_time(&self) -> Option<Instant> {
-        self.next_blink_time.get()
+        self.next_blink_time.get().filter(|_| !self.selecting.get())
     }
 }
 
@@ -108,6 +121,10 @@ pub(crate) fn suspend_cursor_blink() {
     if crate::render_state::with_cursor_animation(CursorAnimationState::stop) {
         invalidate_focused_caret();
     }
+}
+
+pub(crate) fn draws_caret(selecting: bool) -> bool {
+    crate::render_state::with_cursor_animation(|animation| animation.draws_caret(selecting))
 }
 
 /// Returns whether the cursor should be visible right now.

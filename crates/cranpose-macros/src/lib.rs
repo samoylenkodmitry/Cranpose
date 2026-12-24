@@ -13,6 +13,7 @@ use syn::{FnArg, Ident, ItemFn, Pat, PatType, ReturnType, Type, parse_macro_inpu
 
 mod branch_groups;
 mod callback_param;
+mod closure_captures;
 mod composable_marker;
 mod constant_modifiers;
 mod held_callback;
@@ -372,6 +373,12 @@ fn definition_key_stmt(
 /// are, so a state it or its content reads recomposes the composable that
 /// called it.
 ///
+/// A closure of `Modifier::draw_behind` or `Modifier::draw_with_content` keeps
+/// its drawing while the variables that it captures are equal, so the compiler
+/// has to know their types where the closure stands. When the type of such a
+/// variable follows only from the closure or from code after it, write the
+/// type at the variable's `let`.
+///
 /// Composables are named in CamelCase, as in Jetpack Compose, so the
 /// generated function carries `#[allow(non_snake_case)]` and callers need no
 /// lint allowance of their own.
@@ -394,7 +401,7 @@ pub fn composable(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
-    let mut func = parse_macro_input!(item as ItemFn);
+    let mut func = closure_captures::pass_closure_captures(parse_macro_input!(item as ItemFn));
 
     let mut param_info: Vec<ParamInfo> = Vec::new();
 

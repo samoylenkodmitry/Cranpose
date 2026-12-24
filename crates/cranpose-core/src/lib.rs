@@ -10,8 +10,10 @@ pub use applier::Applier;
 mod blocking;
 mod bubble_passes;
 mod callbacks;
+mod child_place;
 mod child_positions;
 mod child_sync;
+pub(crate) use child_place::ChildPlace;
 pub(crate) use child_positions::{
     build_child_positions, insert_child_into_diff_state, move_child_in_diff_state,
 };
@@ -26,8 +28,9 @@ pub(crate) use command::{
 mod command_queue;
 pub(crate) use command_queue::{
     ApplyBatchContext, BatchSubtreeMark, CHILD_LIST_INLINE, COMMAND_FLUSH_THRESHOLD, ChildList,
-    CommandQueue, DisposalBatch, SMALL_CHILD_SYNC_LINEAR_THRESHOLD, StagedRetainGuard,
-    StagedRetainScope, StagedRetainSubtree, TeardownAnchorTarget, same_weak_applier_host,
+    CommandQueue, DisposalBatch, PassCommands, SMALL_CHILD_SYNC_LINEAR_THRESHOLD,
+    StagedRetainGuard, StagedRetainScope, StagedRetainSubtree, TeardownAnchorTarget,
+    same_weak_applier_host,
 };
 #[cfg(test)]
 pub(crate) use command_queue::{CommandTag, SyncChildrenCommand};
@@ -42,6 +45,7 @@ pub use composer_context::{
 mod composition;
 mod composition_locals;
 pub(crate) use composition_locals::{LocalKey, LocalStackSnapshot};
+mod calculation_reads;
 mod computed_state;
 pub mod concurrency;
 mod debug_trace;
@@ -105,6 +109,7 @@ pub use node_id_cell::NodeIdCell;
 mod packed_node_id;
 pub use packed_node_id::PackedNodeId;
 mod node_marks;
+mod observed_derivation;
 mod phase;
 pub use phase::Phase;
 mod anchor_id;
@@ -127,7 +132,9 @@ pub use recompose_scope::{RecomposeOptions, RecomposeScope, RecomposeScopeRegist
 mod recycle_pool;
 mod recycled_node;
 use recycle_pool::{PooledNode, RecyclePool, RecyclePools};
-pub use recycled_node::{RecyclableShell, RecycleOrigin, RecycledNode, RecycledNodeInsertion};
+pub use recycled_node::{
+    RecyclableEmit, RecyclableShell, RecycleOrigin, RecycledNode, RecycledNodeInsertion,
+};
 mod retention;
 /// The runtime in which a composition runs: state cells, UI tasks, frame callbacks and the queue of
 /// invalidated scopes.

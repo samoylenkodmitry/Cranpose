@@ -2,18 +2,20 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use cranpose_core::NodeId;
 use cranpose_render_common::{
+    glyph_reach::InkSpread,
     graph::{ProjectiveTransform, TextPrimitiveNode},
     graph_scene::RenderDiagnostics,
     layer_composition::folded_layer_alpha,
-    layer_shadow::ShadowLight,
+    layer_shadow::{ShadowLight, turned_layer_shadow},
     layer_transform::{apply_layer_affine_to_rect, apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerEntry, LayerRef, SceneStore},
+    space::scene_of,
     text_decoration::{visit_text_backgrounds, visit_text_lines},
     text_paint::resolve_text_color_without_gradient_fallback,
     text_raster::GlyphInk,
 };
-use cranpose_ui::text::TextStyle;
+use cranpose_ui::text::{SharedTextStyle, TextStyle};
 use cranpose_ui_graphics::{
     BlendMode, Color, ColorFilter, GraphicsLayer, Point, Rect, RenderEffect, TransformOrigin,
 };
@@ -25,7 +27,7 @@ use crate::{
         apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color,
         compose_color_filters,
     },
-    surface::{SurfacePlacement, rasterize_surface, scales_and_moves},
+    surface::{SurfacePlacement, scales_and_moves},
 };
 
 fn graphics_layer_supports_rigid_snap(layer: &GraphicsLayer) -> bool {
@@ -85,7 +87,7 @@ struct RasterTraversalContext<'a> {
     inherited_translated_snap_anchor: Option<Point>,
     inherited_translated_content_context: bool,
     diagnostics: &'a RenderDiagnostics,
-    light: LightSource,
+    light: &'a WalkLight<'a>,
     same_as_before: bool,
     text: &'a TextRaster,
     surface_root: bool,
@@ -196,10 +198,51 @@ fn push_text_style_draws(
     node: &TextPrimitiveNode,
     placement: TextPlacement<'_>,
 ) {
+    let paint = node.paint();
+    if paint.plain {
+        push_glyphs(
+            scene,
+            node,
+            placement,
+            (paint.color, node.text_style.clone(), paint.spread),
+        );
+    } else {
+        push_decorated_text(scene, node, placement);
+    }
+}
+
+// The glyphs of `node` in `color` and `style`, with ink up to `spread` past
+// their outlines. They take the layer's paint where their colors resolve. The
+// paint reaches the colors of the style and the spans as well as this one.
+fn push_glyphs(
+    scene: &mut RasterScene,
+    node: &TextPrimitiveNode,
+    placement: TextPlacement<'_>,
+    (color, style, spread): (Color, SharedTextStyle, InkSpread),
+) {
+    scene.push_text(TextDraw {
+        rect: apply_layer_to_rect(placement.text_rect, placement.bounds, placement.layer),
+        snap_anchor: None,
+        text: Arc::clone(&node.render_text),
+        layout: node.layout.clone(),
+        color: color.srgb_8bit(),
+        layer_paint: TextDraw::layer_paint_of(placement.layer),
+        text_style: style,
+        spread,
+        scale: layer_uniform_scale(placement.layer),
+        ink: GlyphInk::Painted,
+        clip: placement.clip,
+    });
+}
+
+fn push_decorated_text(
+    scene: &mut RasterScene,
+    node: &TextPrimitiveNode,
+    placement: TextPlacement<'_>,
+) {
     let (rect, node_layer, text_clip) = (placement.bounds, placement.layer, placement.clip);
     let (text, text_style, layout) = (&node.render_text, &node.text_style, &node.layout);
     let text_rect = placement.text_rect;
-    let transformed_text_rect = apply_layer_to_rect(text_rect, rect, node_layer);
     // A line or a box of the text, in layout pixels, where the node draws it.
     let placed = |part: Rect| {
         apply_layer_to_rect(part.translate(text_rect.x, text_rect.y), rect, node_layer)
@@ -217,15 +260,11 @@ fn push_text_style_draws(
 
     let text_color =
         resolve_text_color_without_gradient_fallback(text_style, Color(1.0, 1.0, 1.0, 1.0));
-    // The glyphs take the layer's paint where their colors resolve. The paint
-    // reaches the colors of the style and the spans as well as this one.
-    let layer_paint = TextDraw::layer_paint_of(node_layer);
-    let glyph_color = text_color.srgb_8bit();
     // The glyphs draw without the shadow and with the brush in the layer's
     // geometry; a style with neither is shared as it is.
     let transformed_text_style =
         if text_style.span_style.shadow.is_none() && text_style.span_style.brush.is_none() {
-            Arc::clone(text_style)
+            text_style.clone()
         } else {
             let mut style = TextStyle::clone(text_style);
             style.span_style.shadow = None;
@@ -234,7 +273,7 @@ fn push_text_style_draws(
                 .brush
                 .clone()
                 .map(|brush| apply_layer_geometry_to_brush(brush, node_layer));
-            Arc::new(style)
+            SharedTextStyle::new(style)
         };
 
     if let Some(shadow) = text_style.span_style.shadow {
@@ -252,25 +291,21 @@ fn push_text_style_draws(
             layout: layout.clone(),
             color: Color::TRANSPARENT,
             layer_paint: None,
-            text_style: Arc::new(shadow_text_style),
+            spread: InkSpread::of_text(&shadow_text_style, text.span_styles(), layout),
+            text_style: SharedTextStyle::new(shadow_text_style),
             scale: layer_uniform_scale(node_layer),
             ink: GlyphInk::Hidden,
             clip: text_clip,
         });
     }
 
-    scene.push_text(TextDraw {
-        rect: transformed_text_rect,
-        snap_anchor: None,
-        text: Arc::clone(text),
-        layout: layout.clone(),
-        color: glyph_color,
-        layer_paint,
-        text_style: transformed_text_style,
-        scale: layer_uniform_scale(node_layer),
-        ink: GlyphInk::Painted,
-        clip: text_clip,
-    });
+    let spread = InkSpread::of_text(&transformed_text_style, text.span_styles(), layout);
+    push_glyphs(
+        scene,
+        node,
+        placement,
+        (text_color, transformed_text_style, spread),
+    );
 
     visit_text_lines(
         layout,
@@ -304,6 +339,7 @@ mod backdrop_blur;
 mod draw_child;
 mod in_place;
 mod layer_shadow;
+mod layer_surface;
 mod shape_shadow;
 mod space;
 
@@ -314,12 +350,12 @@ use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of};
 pub(crate) use draw_child::push_draw_primitive;
 use draw_child::{render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
-use layer_shadow::push_layer_shadow;
-use space::{push_seen_surfaces, spaced_layer};
+use layer_shadow::{push_layer_shadow, push_shadow_passes};
+use layer_surface::{LayerPixels, push_layer_surface};
+use space::push_seen_surfaces;
 
 // What the window's shadow light comes from: the root's size in device
-// pixels and the scale. A walk works the light out only for a layer that
-// casts a shadow.
+// pixels and the scale.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct LightSource {
     width: f32,
@@ -336,9 +372,33 @@ impl LightSource {
             scale,
         }
     }
+}
 
-    fn light(self) -> ShadowLight {
-        ShadowLight::for_window(self.width, self.height, self.scale, 1.0)
+// The window's shadow light as a walk sees it. The walk works it out only for
+// a layer that casts a shadow.
+enum WalkLight<'a> {
+    // A walk over the window's own pixels.
+    Window(LightSource),
+    // The walk of a layer that lands in the walk of another light as a surface.
+    Surface(&'a Self, &'a SurfacePlacement),
+}
+
+impl WalkLight<'_> {
+    fn seen(&self) -> ShadowLight {
+        match self {
+            Self::Window(source) => {
+                ShadowLight::for_window(source.width, source.height, source.scale, 1.0)
+            }
+            Self::Surface(outer, placement) => outer.seen().seen_from(placement.to_outer(), 1.0),
+        }
+    }
+
+    // The scale of the scene.
+    fn scale(&self) -> f32 {
+        match self {
+            Self::Window(source) => source.scale,
+            Self::Surface(outer, _) => outer.scale(),
+        }
     }
 }
 
@@ -350,6 +410,7 @@ pub(crate) fn fill_raster_scene(
     previous: Option<&RasterScene>,
     text: &TextRaster,
 ) {
+    scene.keep_pictures(previous);
     scene.clear();
     let light = LightSource::of(store, scale);
     scene.start = Some(light);
@@ -359,6 +420,7 @@ pub(crate) fn fill_raster_scene(
         pending: None,
     });
     let Some(root) = store.root_layer() else {
+        scene.pictures.clear();
         return;
     };
     populate_draws_from_graph(
@@ -371,7 +433,7 @@ pub(crate) fn fill_raster_scene(
             inherited_translated_snap_anchor: None,
             inherited_translated_content_context: false,
             diagnostics,
-            light,
+            light: &WalkLight::Window(light),
             same_as_before: previous.is_some_and(|old| old.start == scene.start),
             text,
             surface_root: false,
@@ -380,6 +442,7 @@ pub(crate) fn fill_raster_scene(
         &mut reuse,
     );
     flush_copies(&mut reuse, scene);
+    scene.pictures.clear();
 }
 
 #[derive(Clone, Copy)]
@@ -526,7 +589,7 @@ fn push_layer_underlays(
     mapping: &RasterLayerMapping<'_>,
     transform: &ProjectiveTransform,
     (parent_visual_clip, visual_clip): (Option<Rect>, Option<Rect>),
-    light: LightSource,
+    light: &WalkLight<'_>,
 ) {
     push_layer_shadow_of(scene, layer, mapping, transform, parent_visual_clip, light);
     push_backdrop_blur_of(scene, layer, mapping, visual_clip);
@@ -538,7 +601,7 @@ fn push_layer_shadow_of(
     mapping: &RasterLayerMapping<'_>,
     transform: &ProjectiveTransform,
     parent_visual_clip: Option<Rect>,
-    light: LightSource,
+    light: &WalkLight<'_>,
 ) {
     let graphics_layer = layer.graphics_layer();
     if graphics_layer.shadow_elevation <= 0.0 {
@@ -550,6 +613,13 @@ fn push_layer_shadow_of(
             .shadow_clip()
             .map(|clip| transform.bounds_for_rect(clip)),
     );
+    let light = light.seen();
+    if let Some(turned) =
+        turned_layer_shadow(graphics_layer, layer.local_bounds(), *transform, light)
+    {
+        push_shadow_passes(scene, turned, shadow_clip);
+        return;
+    }
     let shadow_layer = GraphicsLayer {
         alpha: graphics_layer.alpha,
         scale_x: mapping.scale_x,
@@ -567,7 +637,7 @@ fn push_layer_shadow_of(
         mapping.layer_bounds,
         mapping.transformed_bounds,
         shadow_clip,
-        light.light(),
+        light,
     );
 }
 
@@ -615,75 +685,6 @@ fn populate_draws_from_graph(
     scene.close_subtree(record);
     if let (Some(reuse), Some((end, _))) = (reuse.as_mut(), before) {
         reuse.cursor = end;
-    }
-}
-
-#[inline(never)]
-fn push_layer_surface(
-    layer: LayerRef<'_>,
-    scene: &mut RasterScene,
-    context: &RasterTraversalContext<'_>,
-    transform: &ProjectiveTransform,
-) {
-    let Some(placement) = SurfacePlacement::of(layer.local_bounds(), transform) else {
-        return;
-    };
-    // The walk below places the layer by its own transform first.
-    let Some(parent_transform) = layer
-        .transform_to_parent()
-        .inverse()
-        .map(|inverse| inverse.then(placement.to_surface))
-    else {
-        return;
-    };
-    // The surface takes the alpha as it lands, so its items overlap as
-    // they would in the layer's own buffer and a mask keeps its alpha.
-    let content_style = ContentStyle {
-        alpha: 1.0,
-        color_filter: context.parent_content_style.color_filter.clone(),
-    };
-    let mut items = RasterScene::new();
-    let record = items.open_subtree(Subtree::Layer(layer));
-    push_layer_items(
-        layer,
-        &mut items,
-        &RasterTraversalContext {
-            parent_transform: &parent_transform,
-            parent_content_style: &content_style,
-            parent_visual_clip: Some(Rect {
-                x: 0.0,
-                y: 0.0,
-                width: placement.width as f32,
-                height: placement.height as f32,
-            }),
-            inherited_translated_snap_anchor: None,
-            inherited_translated_content_context: false,
-            diagnostics: context.diagnostics,
-            light: context.light,
-            same_as_before: false,
-            text: context.text,
-            surface_root: true,
-            in_space: context.in_space,
-        },
-        record,
-        None,
-        &mut None,
-    );
-    items.close_subtree(record);
-    if let Some(image) = rasterize_surface(
-        &items,
-        placement.width,
-        placement.height,
-        context.diagnostics,
-        context.text,
-    ) {
-        scene.push_surface_image(
-            image,
-            placement.rect,
-            placement.to_device,
-            context.parent_visual_clip,
-            context.parent_content_style.alpha,
-        );
     }
 }
 
@@ -742,7 +743,8 @@ fn push_layer_items(
     // A scene draws the surfaces its eye sees in its own space where its
     // first child in 3D comes, far ones first: this renderer keeps no depth
     // between them, and draws a scene behind a doorway flat on its surface.
-    let (mut seen, in_space) = layer_space(layer, &transform, visual_clip, context.in_space);
+    let mut surfaces_wait = opens_scene(layer);
+    let in_space = context.in_space || surfaces_wait;
     // The outermost translated container whose content a rigid snap carries
     // may be a frame: a push that passes over a node its clip cuts away
     // ends that.
@@ -755,14 +757,10 @@ fn push_layer_items(
             continue;
         };
         if let Subtree::Layer(child_layer) = subtree {
-            if let Some(surfaces) = seen.take_if(|_| child_layer.has_space()) {
-                flush_copies(reuse, scene);
-                push_seen_surfaces(
-                    surfaces,
-                    scene,
-                    context,
-                    (&mapping.content_style, visual_clip),
-                );
+            if surfaces_wait && child_layer.has_space() {
+                surfaces_wait = false;
+                let place = (&transform, visual_clip);
+                push_seen_surfaces(layer, scene, context, place, &mapping.content_style, reuse);
             }
             if drawn_by_its_scene(child_layer, in_space) {
                 continue;
@@ -896,17 +894,9 @@ fn push_inline_items(
     }
 }
 
-fn layer_space<'a>(
-    layer: LayerRef<'a>,
-    transform: &ProjectiveTransform,
-    visual_clip: Option<Rect>,
-    in_space: bool,
-) -> (Option<Vec<(LayerRef<'a>, ProjectiveTransform)>>, bool) {
-    if layer.graphics_layer().space.is_none() {
-        return (None, in_space);
-    }
-    let (seen, opens_scene) = spaced_layer(layer, transform, visual_clip);
-    (seen, in_space || opens_scene)
+// Whether the children of `layer` lie in the space of the scene that it shows.
+fn opens_scene(layer: LayerRef<'_>) -> bool {
+    layer.graphics_layer().space.is_some() && scene_of(layer).is_some()
 }
 
 fn drawn_by_its_scene(layer: LayerRef<'_>, in_space: bool) -> bool {
@@ -916,8 +906,7 @@ fn drawn_by_its_scene(layer: LayerRef<'_>, in_space: bool) -> bool {
 // Out of line: only a walk within a scene's space reads it.
 #[inline(never)]
 fn spaced_outside_a_scene(layer: LayerRef<'_>) -> bool {
-    layer.graphics_layer().space.is_some()
-        && cranpose_render_common::space::scene_of(layer).is_none()
+    layer.graphics_layer().space.is_some() && scene_of(layer).is_none()
 }
 
 #[expect(

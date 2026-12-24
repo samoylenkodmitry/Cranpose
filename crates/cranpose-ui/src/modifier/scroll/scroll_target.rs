@@ -193,14 +193,14 @@ impl ScrollTarget for ScrollState {
     }
 
     fn can_scroll(&self) -> bool {
-        self.max_value() > 0.0
+        self.max_value_non_reactive() > 0.0
     }
 
     fn can_consume(&self, gesture_delta: f32) -> bool {
         let value = self.value_non_reactive();
         let raw = -gesture_delta;
         if raw > 0.0 {
-            value < self.max_value()
+            value < self.max_value_non_reactive()
         } else {
             value > 0.0
         }
@@ -233,17 +233,17 @@ impl ScrollTarget for LazyListState {
     fn invalidate(&self) {}
 
     fn current_offset(&self) -> f32 {
-        self.first_visible_item_scroll_offset()
+        self.first_visible_item_scroll_offset_non_reactive()
     }
 
     fn can_scroll(&self) -> bool {
-        self.total_items_count() == 0
+        self.total_items_count_non_reactive() == 0
             || self.can_scroll_forward_non_reactive()
             || self.can_scroll_backward_non_reactive()
     }
 
     fn can_consume(&self, gesture_delta: f32) -> bool {
-        if self.total_items_count() == 0 {
+        if self.total_items_count_non_reactive() == 0 {
             return true;
         }
         if gesture_delta < 0.0 {
@@ -290,31 +290,42 @@ impl ScrollTarget for DraggableState {
     }
 }
 
-impl<T: Copy + PartialEq + 'static> ScrollTarget for AnchoredDraggableState<T> {
+// An anchored drag and what its release does, where that is not
+// `AnchoredDraggableState::settle`.
+#[derive(Clone)]
+pub(super) struct AnchoredDrag<T: Copy + 'static> {
+    pub(super) state: AnchoredDraggableState<T>,
+    pub(super) fling_behavior: Option<Rc<dyn Fn(f32)>>,
+}
+
+impl<T: Copy + PartialEq + 'static> ScrollTarget for AnchoredDrag<T> {
     fn apply_delta(&self, delta: f32) -> f32 {
-        self.dispatch_raw_delta(delta)
+        self.state.dispatch_raw_delta(delta)
     }
 
     fn apply_fling_delta(&self, delta: f32) -> f32 {
-        self.dispatch_raw_delta(delta)
+        self.state.dispatch_raw_delta(delta)
     }
 
     fn invalidate(&self) {}
 
     fn current_offset(&self) -> f32 {
-        self.offset_non_reactive().unwrap_or(0.0)
+        self.state.offset_non_reactive().unwrap_or(0.0)
     }
 
     fn set_dragging(&self, dragging: bool) {
-        Self::set_dragging(self, dragging);
+        self.state.set_dragging(dragging);
     }
 
     fn stop_animation(&self) -> bool {
-        Self::stop_animation(self)
+        self.state.stop_animation()
     }
 
     fn settle_release(&self, velocity: f32) -> bool {
-        Self::settle_release(self, velocity);
+        match &self.fling_behavior {
+            Some(fling) => fling(velocity),
+            None => self.state.settle(velocity),
+        }
         true
     }
 }

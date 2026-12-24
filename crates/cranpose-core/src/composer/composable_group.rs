@@ -3,7 +3,9 @@ use std::{cell::Cell, hash::Hash, rc::Rc};
 use super::{GroupScopeEntry, PendingMovable, SlotHostPassGuard, scope_frame};
 use crate::{
     BodyRun, Composer, Key, NodeId, RecomposeOptions, RecomposeScope, RetentionMode, ScopeId,
-    SlotsHost, explicit_group_key_seed, retention::RetainKey, slot::GroupStart,
+    SlotsHost, explicit_group_key_seed,
+    retention::RetainKey,
+    slot::{GroupStart, GroupStartKind},
 };
 
 /// A group a composable call opened; [`ComposableGroup::close`] ends it
@@ -17,11 +19,19 @@ pub struct ComposableGroup<'a> {
     scope: Option<RecomposeScope>,
     pass: Option<SlotHostPassGuard>,
     runs_body: bool,
-    // Whether the group composes reused content, under which every group
-    // runs its body.
-    forces_content: bool,
+    below: BelowGroup,
     completed: bool,
     body: Cell<Body>,
+}
+
+// What an open group changes for what composes in it.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct BelowGroup {
+    // It composes reused content, under which every group runs its body.
+    forces_content: bool,
+    // It changed its place or came back: the nodes that stay in it take their
+    // places in the parent again.
+    moved: bool,
 }
 
 /// Whether a composable call's parameters changed since its body last ran,
@@ -164,8 +174,8 @@ impl Drop for ComposableGroup<'_> {
                 }
             }
         }
-        if self.forces_content {
-            self.composer.leave_forced_content();
+        if self.below != BelowGroup::default() {
+            self.composer.leave_below(self.below);
         }
         if let Some(pass) = self.pass.take()
             && self.completed
@@ -290,15 +300,35 @@ impl Composer {
         (started, placeholder_for)
     }
 
+    #[inline]
+    fn enter_moved_group(&self, kind: GroupStartKind) -> bool {
+        let moved = matches!(kind, GroupStartKind::Moved | GroupStartKind::Restored);
+        if moved {
+            let depth = &self.core.moved_depth;
+            depth.set(depth.get() + 1);
+        }
+        moved
+    }
+
+    #[inline(never)]
+    fn leave_below(&self, below: BelowGroup) {
+        if below.forces_content {
+            self.leave_forced_content();
+        }
+        if below.moved {
+            let depth = &self.core.moved_depth;
+            depth.set(depth.get().saturating_sub(1));
+        }
+    }
+
     // Opens a group; returns its scope, `None` for one whose body makes it
-    // when it first needs one, and whether it forces the groups below it to
-    // run theirs.
+    // when it first needs one, and what it changes for what composes in it.
     #[inline(never)]
     fn open_group_in_active_pass(
         &self,
         host: &Rc<SlotsHost>,
         key: crate::slot::GroupKeySeed,
-    ) -> (Option<RecomposeScope>, bool) {
+    ) -> (Option<RecomposeScope>, BelowGroup) {
         let options = self.core.pending_scope_options.take().unwrap_or_default();
         let parent_node = self.current_parent_hint();
         let GroupStart {
@@ -307,13 +337,18 @@ impl Composer {
             scope,
             kind,
         } = self.start_group(host, key, parent_node);
+        let moved = self.enter_moved_group(kind);
         if scope.is_none()
             && !key.exact
             && scope_frame::may_defer(options, kind)
             && self.defers_scopes_here()
         {
             self.push_deferred_scope((group, anchor), kind, parent_node);
-            return (None, false);
+            let below = BelowGroup {
+                forces_content: false,
+                moved,
+            };
+            return (None, below);
         }
         let scope_ref = self.scope_for_started_group(host, group, scope);
         let forces_content = self.enter_group_scope(
@@ -326,7 +361,11 @@ impl Composer {
                 parent_hint: parent_node,
             },
         );
-        (Some(scope_ref), forces_content)
+        let below = BelowGroup {
+            forces_content,
+            moved,
+        };
+        (Some(scope_ref), below)
     }
 
     #[inline(never)]
@@ -335,7 +374,7 @@ impl Composer {
         host: &Rc<SlotsHost>,
         id: Key,
         lookup: super::MovableLookup,
-    ) -> (Option<RecomposeScope>, bool, bool) {
+    ) -> (Option<RecomposeScope>, bool, BelowGroup) {
         let options = self.core.pending_scope_options.take().unwrap_or_default();
         let parent_node = self.current_parent_hint();
         let (
@@ -347,6 +386,7 @@ impl Composer {
             },
             placeholder_for,
         ) = self.start_movable_group(host, id, parent_node, lookup);
+        let moved = self.enter_moved_group(kind);
         let scope_ref = self.scope_for_started_group(host, group, scope);
         if let Some(movable_key) = placeholder_for {
             let parent_scope = {
@@ -374,7 +414,11 @@ impl Composer {
                 parent_hint: parent_node,
             },
         );
-        (Some(scope_ref), placeholder_for.is_none(), forces_content)
+        let below = BelowGroup {
+            forces_content,
+            moved,
+        };
+        (Some(scope_ref), placeholder_for.is_none(), below)
     }
 
     // Closes a group whose body ran: `store` is the scope its body made,
@@ -446,7 +490,7 @@ impl Composer {
         pass: Option<SlotHostPassGuard>,
         scope: Option<RecomposeScope>,
         runs_body: bool,
-        forces_content: bool,
+        below: BelowGroup,
     ) -> ComposableGroup<'_> {
         if let Some(scope) = &scope {
             scope.begin_reads();
@@ -457,7 +501,7 @@ impl Composer {
             scope,
             pass,
             runs_body,
-            forces_content,
+            below,
             completed: false,
             body: Cell::new(Body::Runs),
         }
@@ -466,16 +510,15 @@ impl Composer {
     #[inline(never)]
     fn open_group(&self, key: crate::slot::GroupKeySeed) -> ComposableGroup<'_> {
         let (host, pass) = self.acquire_pass_host();
-        let (scope, forces_content) = self.open_group_in_active_pass(&host, key);
-        self.finish_open_group(host, pass, scope, true, forces_content)
+        let (scope, below) = self.open_group_in_active_pass(&host, key);
+        self.finish_open_group(host, pass, scope, true, below)
     }
 
     fn open_movable_group(&self, id: Key, lookup: super::MovableLookup) -> ComposableGroup<'_> {
         super::movable::enable_movable_hooks();
         let (host, pass) = self.acquire_pass_host();
-        let (scope, runs_body, forces_content) =
-            self.open_movable_group_in_active_pass(&host, id, lookup);
-        self.finish_open_group(host, pass, scope, runs_body, forces_content)
+        let (scope, runs_body, below) = self.open_movable_group_in_active_pass(&host, id, lookup);
+        self.finish_open_group(host, pass, scope, runs_body, below)
     }
 
     #[doc(hidden)]

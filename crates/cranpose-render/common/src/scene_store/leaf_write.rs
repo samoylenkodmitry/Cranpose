@@ -154,7 +154,7 @@ impl SceneStore {
         self.geo[index].placement = placement;
         #[cfg(feature = "window-damage")]
         {
-            if let Some(entry) = self.tree[index].transform.take() {
+            if let Some(entry) = self.take_transform_id(index) {
                 self.drop_leaf_transform(index, entry.index());
                 return true;
             }
@@ -162,7 +162,7 @@ impl SceneStore {
         }
         #[cfg(not(feature = "window-damage"))]
         {
-            let transformed = self.tree[index].transform.take();
+            let transformed = self.take_transform_id(index);
             if let Some(entry) = transformed {
                 self.transforms.remove(entry.index());
             }

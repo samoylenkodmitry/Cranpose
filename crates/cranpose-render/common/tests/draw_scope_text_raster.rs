@@ -152,10 +152,43 @@ fn a_glyph_placed_after_a_full_cache_pushed_its_mask_out_finds_its_mask_again() 
     let mut cache = GlyphMaskCache::with_capacity_at_least_one(2);
     let run = collect(rect, "ABCA", &measured, &style, &mut cache);
     let last = run.last().expect("the text places glyphs");
-    assert!(
-        cache.cached(&last.key).is_some(),
-        "the cache must hold the mask of the glyph it just placed"
-    );
+    let mask = cache.mask_under(&last.key, measured.layout.typefaces());
+    assert_eq!(mask.map(|mask| mask.width), Some(last.width));
+}
+
+#[test]
+fn a_glyph_placed_after_large_masks_pushed_its_mask_out_finds_its_mask_again() {
+    let style = DrawTextStyle::new(18.0);
+    let (rect, measured) = measured_block((10.0, 10.0), "ABCA", &style);
+    let mut cache =
+        GlyphMaskCache::with_capacity_at_least_one(GLYPH_CACHE_CAPACITY).with_most_bytes(1);
+    let run = collect(rect, "ABCA", &measured, &style, &mut cache);
+    let last = run.last().expect("the text places glyphs");
+    let mask = cache.mask_under(&last.key, measured.layout.typefaces());
+    assert_eq!(mask.map(|mask| mask.width), Some(last.width));
+    assert_eq!(cache.stats().entries, 1);
+}
+
+#[test]
+fn a_title_drawn_at_every_size_keeps_the_masks_its_bytes_have_room_for() {
+    const MOST_BYTES: usize = 64 * 1024;
+    let mut cache = GlyphMaskCache::with_capacity_at_least_one(GLYPH_CACHE_CAPACITY)
+        .with_most_bytes(MOST_BYTES);
+    for size in 20_u8..120 {
+        let style = DrawTextStyle::new(f32::from(size));
+        let (rect, measured) = measured_block((0.0, 0.0), "TITLE", &style);
+        let run = collect(rect, "TITLE", &measured, &style, &mut cache);
+
+        let stats = cache.stats();
+        assert!(stats.bytes <= MOST_BYTES, "{size}: {} bytes", stats.bytes);
+        // The masks of the last title stay for its next frame.
+        for glyph in &run {
+            let mask = cache.mask_under(&glyph.key, measured.layout.typefaces());
+            assert!(mask.is_some(), "{size}");
+        }
+        assert_eq!(cache.stats().misses, stats.misses, "{size}");
+    }
+    assert!(cache.stats().bytes > MOST_BYTES / 2);
 }
 
 #[test]

@@ -139,14 +139,18 @@ fn cold_glyphs_show_before_all_runtime_shaders_compile() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
 #[test]
 fn a_relaunch_finds_the_text_pipeline_its_first_launch_drew_with_built() {
+    // Held for both launches: a test between them would leave its own records
+    // in the file.
+    let _lock = support::gpu_test_lock();
     let _cache = support::TempCacheToggle::new("relaunch-text.bin");
-    let Ok(mut first) = support::headless_renderer_compiling_in_background() else {
+    let start = support::LockedRenderer::beside_locked_compiling_in_background;
+    let Ok(mut first) = start() else {
         return;
     };
     support::capture_graph_settled(&mut first, &card_and_label(), WIDTH, HEIGHT);
     drop(first);
     support::wait_for_background_compiler_idle();
-    let mut relaunch = support::headless_renderer_compiling_in_background().expect("GPU required");
+    let mut relaunch = start().expect("GPU required");
     support::capture_graph(&mut relaunch, &page(Vec::new()), WIDTH, HEIGHT);
     support::wait_for_background_compiler_idle();
     support::capture_graph(&mut relaunch, &card_and_label(), WIDTH, HEIGHT);
@@ -169,9 +173,11 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
 }
 
 // The pipelines a launch with no record builds, past its setup's, while
-// frames draw `first` and then `scene` until nothing more lands.
+// frames draw `first` and then `scene` until nothing more lands. The caller
+// holds the GPU lock: the counters are the process's.
 fn builds_drawing(first: &LayerNode, scene: &LayerNode) -> u64 {
-    let mut renderer = support::headless_renderer_compiling_in_background().expect("GPU required");
+    let mut renderer =
+        support::LockedRenderer::beside_locked_compiling_in_background().expect("GPU required");
     support::wait_for_background_compiler_idle();
     let before = pipelines_created() + pipelines_created_off_frame();
     support::capture_graph(&mut renderer, first, WIDTH, HEIGHT);
@@ -186,6 +192,7 @@ fn builds_drawing(first: &LayerNode, scene: &LayerNode) -> u64 {
 // it in a later frame builds: the pipelines its first frame queues ahead
 // are ones the scene draws with.
 fn assert_first_scene_builds_only_what_it_draws(scene: &LayerNode) {
+    let _lock = support::gpu_test_lock();
     let first = builds_drawing(scene, scene);
     let later = builds_drawing(&page(Vec::new()), scene);
     assert_eq!(

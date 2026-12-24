@@ -4,7 +4,7 @@ use cranpose_text::{
     TextLayoutOptions, TextLayouter, TextUnit,
 };
 
-use crate::fonts::{ARABIC_VF, ROBOTO, span, typeface};
+use crate::fonts::{ARABIC_VF, ROBOTO, plain_input, span, typeface};
 
 const TEXT: &str = "The quick brown fox jumps over the lazy dog";
 
@@ -16,25 +16,6 @@ fn layout(
     width: f32,
     letter_spacing: f32,
 ) -> TextLayout {
-    let options = TextLayoutOptions::default();
-    layout_with(
-        resolver,
-        text,
-        paragraph,
-        lengths,
-        (width, letter_spacing),
-        options,
-    )
-}
-
-fn layout_with(
-    resolver: &FontFamilyResolver,
-    text: &str,
-    paragraph: &ParagraphStyle,
-    lengths: ParagraphLengths,
-    (width, letter_spacing): (f32, f32),
-    options: TextLayoutOptions,
-) -> TextLayout {
     let family = FontFamily::Default;
     let spans = [ShapingSpan {
         letter_spacing: Some(letter_spacing),
@@ -42,13 +23,10 @@ fn layout_with(
     }];
     TextLayouter::default().layout(
         &LayoutInput {
-            text,
-            spans: &spans,
             paragraph,
             lengths,
-            min_width: 0.0,
             max_width: width,
-            options,
+            ..plain_input(text, &spans)
         },
         resolver,
     )
@@ -124,22 +102,30 @@ fn trimming_takes_the_leading_off_the_first_top_and_the_last_bottom() {
 }
 
 #[test]
-fn min_lines_of_a_trimmed_text_add_whole_line_advances() {
+fn a_paragraph_is_at_least_as_tall_as_its_least_height_in_whole_pixels() {
     let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
-    let style = line_height(LineHeightTrim::Both);
-    let three = layout(&resolver, "a\na\na", &style, tall(), 120.0, 0.0);
-
-    let options = TextLayoutOptions {
-        min_lines: 3,
-        ..TextLayoutOptions::default()
+    let height = |min_height| {
+        let lengths = ParagraphLengths {
+            min_height,
+            grid: 2.0,
+            ..ParagraphLengths::default()
+        };
+        let laid = layout(
+            &resolver,
+            "a\nb",
+            &ParagraphStyle::default(),
+            lengths,
+            120.0,
+            0.0,
+        );
+        assert_eq!(laid.line_count(), 2);
+        laid.height()
     };
-    let short = layout_with(&resolver, "a", &style, tall(), (120.0, 0.0), options);
 
-    let advance = three.line_baseline(1) - three.line_baseline(0);
-    assert!((advance - 40.0).abs() < 0.01, "advance {advance}");
-    assert!((short.line_advance() - advance).abs() < 0.01);
-    let (short, three) = (short.height(), three.height());
-    assert!((short - three).abs() < 0.01, "{short} against {three}");
+    let own = height(0.0);
+    assert_eq!(height(own - 1.0), own);
+    assert_eq!(height(own + 20.2), own + 20.0);
+    assert_eq!(height(own + 20.3), own + 20.5);
 }
 
 fn line_count(laid: &TextLayout) -> f32 {
@@ -228,4 +214,104 @@ fn letter_spacing_widens_each_character_except_in_joined_scripts() {
 
     assert!((width("abc", 5.0) - width("abc", 0.0) - 15.0).abs() < 0.01);
     assert!((width("مرحبا", 5.0) - width("مرحبا", 0.0)).abs() < 0.01);
+}
+
+// "Hamburg" in 16, 48 and 16 pixels on a line each, in lines asked 24 high.
+fn mixed_sizes(mode: LineHeightMode, trim: LineHeightTrim) -> TextLayout {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO)]);
+    let family = FontFamily::Default;
+    let text = "Hamburg\nHamburg\nHamburg";
+    let spans = [(0..8, 16.0), (8..16, 48.0), (16..23, 16.0)].map(|(range, size)| ShapingSpan {
+        size,
+        ..span(range, &family, 400)
+    });
+    let paragraph = ParagraphStyle {
+        line_height: TextUnit::Sp(24.0),
+        line_height_style: Some(LineHeightStyle {
+            alignment: LineHeightAlignment::Center,
+            trim,
+            mode,
+        }),
+        ..ParagraphStyle::default()
+    };
+    TextLayouter::default().layout(
+        &LayoutInput {
+            text,
+            spans: &spans,
+            placeholders: None,
+            paragraph: &paragraph,
+            lengths: ParagraphLengths {
+                line_height: Some(24.0),
+                ..ParagraphLengths::default()
+            },
+            min_width: 0.0,
+            max_width: 400.0,
+            options: TextLayoutOptions::default(),
+        },
+        &resolver,
+    )
+}
+
+fn heights(laid: &TextLayout) -> Vec<f32> {
+    (0..laid.line_count())
+        .map(|line| laid.line_bottom(line) - laid.line_top(line))
+        .collect()
+}
+
+#[test]
+fn every_line_takes_the_height_and_baseline_of_the_first() {
+    for mode in [
+        LineHeightMode::Fixed,
+        LineHeightMode::Minimum,
+        LineHeightMode::Tight,
+    ] {
+        let laid = mixed_sizes(mode, LineHeightTrim::None);
+
+        assert_eq!(heights(&laid), [24.0; 3], "{mode:?}");
+        let first = laid.line_baseline(0);
+        for line in 0..3 {
+            let below_top = laid.line_baseline(line) - laid.line_top(line);
+            assert_eq!(below_top, first, "{mode:?} {line}");
+        }
+    }
+}
+
+#[test]
+fn a_line_worked_out_for_itself_takes_the_room_its_fonts_need() {
+    let laid = mixed_sizes(LineHeightMode::PerLine, LineHeightTrim::None);
+
+    // Roboto is 1900 units up and 500 down in an em of 2048.
+    let natural = (1900.0_f32 * 48.0 / 2048.0).round() + (500.0_f32 * 48.0 / 2048.0).round();
+    assert_eq!(heights(&laid), [24.0, natural, 24.0]);
+    let below_top = |line| laid.line_baseline(line) - laid.line_top(line);
+    assert_eq!(below_top(0), below_top(2));
+    assert_eq!(below_top(1), (1900.0_f32 * 48.0 / 2048.0).round());
+}
+
+#[test]
+fn the_last_line_worked_out_for_itself_gives_back_its_own_leading() {
+    let none = mixed_sizes(LineHeightMode::PerLine, LineHeightTrim::None);
+    let both = mixed_sizes(LineHeightMode::PerLine, LineHeightTrim::Both);
+
+    // The fonts of 16 pixels take 19 of the 24, and the odd pixel is below.
+    assert_eq!(none.line_baseline(0) - both.line_baseline(0), 2.0);
+    assert_eq!(none.height() - both.height(), 5.0);
+    assert_eq!(heights(&both)[1], heights(&none)[1]);
+}
+
+#[test]
+fn lines_with_no_asked_height_take_the_room_their_fonts_need() {
+    let resolver = FontFamilyResolver::new([typeface(ROBOTO), typeface(ARABIC_VF)]);
+    let laid = layout(
+        &resolver,
+        "abc\nسلام\nabc",
+        &ParagraphStyle::default(),
+        ParagraphLengths::default(),
+        400.0,
+        0.0,
+    );
+
+    let heights = heights(&laid);
+    assert_eq!(heights[0], heights[2]);
+    assert!(heights[1] > heights[0], "{heights:?}");
 }

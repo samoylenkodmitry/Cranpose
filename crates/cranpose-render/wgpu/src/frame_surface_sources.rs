@@ -23,7 +23,7 @@ use crate::{
         ResolvedComposite, SourceContent,
         pass_segment::{OpsSpan, PassSegmentScratch},
     },
-    effect_renderer::{BlurRegion, EffectReads},
+    effect_renderer::{BlurInput, BlurRegion, EffectReads},
     frame_graph::{
         FrameCommandRecorder, FrameTextureDescriptor, TextureRegionCopy, copy_compatible,
     },
@@ -194,6 +194,7 @@ impl BlurBatchScratch {
                 dest: rect,
                 blur: item.blur,
                 read: None,
+                input: BlurInput::Source,
             });
             self.emit.chain_members.push((i, rect));
         }
@@ -437,7 +438,7 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let layer_pixel_rect = layer_pixel_rect(child, surface.rect, surface.scale);
         let source = &surface.source.texture;
         let (width, height) = surface.pixel_size();
-        if !self.effect_draws_now(effect, layer_pixel_rect, (width, height)) {
+        if !self.effect_draws_now(effect, (width, height)) {
             return Ok(None);
         }
         let content = surface.source.content.derived(&effect.render_hash());

@@ -136,7 +136,7 @@ fn leaf_in_small_box(modifier: Modifier) -> Result<(Rect, Point), NodeError> {
             height: 400.0,
         },
     )?;
-    let tree = build_layout_tree_from_applier(&mut applier.borrow(), root)?.expect("layout");
+    let tree = build_layout_tree_from_applier(&applier, root)?.expect("layout");
     let leaf = tree.root().children.first().expect("the leaf");
     Ok((leaf.rect, leaf.content_offset))
 }

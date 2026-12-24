@@ -172,6 +172,8 @@ fn ModelLayer(loaded: Rc<LoadedModel>, layer: usize, placement: GltfPlacement) {
     let picture = loaded.model.layers[layer].clone();
     let size = Size::new(picture.size[0] as f32, picture.size[1] as f32);
     let modifier = Modifier::empty()
+        // The meshes count from the corner of the scene, also under a picture that is larger.
+        .wrap_content_size(Alignment::TOP_START, true)
         .required_size(size)
         .graphics_layer(move || {
             let draws = &loaded.layers[layer];

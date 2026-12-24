@@ -27,8 +27,7 @@ fn layout_and_semantics(composition: &mut TestComposition) {
     let root = composition.root().expect("composed root");
     composition.with_runtime_applier(|applier| {
         measure_layout(applier, root, VIEWPORT).expect("layout succeeds");
-        build_semantics_tree_from_applier(&mut applier.borrow(), root)
-            .expect("semantics tree builds");
+        build_semantics_tree_from_applier(applier, root).expect("semantics tree builds");
     });
 }
 
@@ -43,7 +42,7 @@ fn settle_composition(composition: &mut TestComposition) {
 fn pointer_handlers(composition: &mut TestComposition) -> Vec<Rc<dyn Fn(PointerEvent)>> {
     let root = composition.root().expect("composed root");
     composition.with_runtime_applier(|applier| {
-        let tree = build_layout_tree_from_applier(&mut applier.borrow(), root)
+        let tree = build_layout_tree_from_applier(applier, root)
             .expect("layout tree build")
             .expect("layout tree root");
         let mut collected = Vec::new();
@@ -270,8 +269,7 @@ fn scroll_node_measure_does_not_observe_scroll_position_in_snapshot() {
         move |_| semantics_flag.set(semantics_flag.get() + 1),
         || {
             composition.with_runtime_applier(|applier| {
-                build_semantics_tree_from_applier(&mut applier.borrow(), root)
-                    .expect("semantics tree builds");
+                build_semantics_tree_from_applier(applier, root).expect("semantics tree builds");
             });
         },
     );

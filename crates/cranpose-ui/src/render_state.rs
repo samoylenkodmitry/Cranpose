@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use cranpose_core::{MemoryApplier, NodeId, RuntimeHandle, SnapshotStateObserver};
+use cranpose_core::{ApplierHandle, MemoryApplier, NodeId, RuntimeHandle, SnapshotStateObserver};
 
 pub(crate) type ModifierChainTraceCallback =
     dyn Fn(&[crate::modifier::ModifierChainInspectorNode]) + Send + Sync + 'static;
@@ -31,10 +31,10 @@ pub(crate) use display_scale::{
     current_host_density, text_layout_stamp, with_text_service_and_host_density,
 };
 use draw_observation::new_draw_observer;
-pub(crate) use draw_observation::{
-    DrawObservationScope, clear_draw_observations_for_node, observe_draw_reads,
+pub(crate) use draw_observation::{DrawObservationScope, observe_draw_reads};
+pub use draw_observation::{
+    clear_draw_observations, request_current_draw_redraw, retire_draw_observations,
 };
-pub use draw_observation::{request_current_draw_redraw, retire_draw_observations};
 pub use geometry_scene_nodes::{GeometrySceneNodes, GeometrySceneNotesGuard, MovedSceneNode};
 use noted_scene_nodes::NotedSceneNodes;
 pub use pointer_claim::{PointerClaim, PointerClaimKind};
@@ -60,8 +60,9 @@ struct RenderState {
     /// Whether `font_scale` leaves every size as it is, read by every text
     /// measured instead of the curve.
     font_scale_identity: Cell<bool>,
-    // Combined fingerprint of `density_bits` and `font_scale`.
-    text_scale_fingerprint: Cell<u32>,
+    // Names the density, the font scale and the fonts in force: a text layout
+    // holds while the stamp in force is the one it was laid out at.
+    text_stamp: Cell<u32>,
 }
 
 #[doc(hidden)]
@@ -110,25 +111,24 @@ pub(crate) struct AppContextId(std::num::NonZeroU16);
 impl RenderState {
     fn new_with_density(density: f32) -> Self {
         let density_bits = normalize_density(density).to_bits();
-        let (font_scale, stamp) = display_scale::default_text_scale(density_bits);
         Self {
-            layout_repasses: RefCell::new(DirtyNodeSet::new()),
-            measure_repasses: RefCell::new(DirtyNodeSet::new()),
-            draw_repasses: RefCell::new(DirtyNodeSet::new()),
-            layer_property_repasses: RefCell::new(DirtyNodeSet::new()),
-            modifier_slice_repasses: RefCell::new(DirtyNodeSet::new()),
+            layout_repasses: RefCell::new(DirtyNodeSet::default()),
+            measure_repasses: RefCell::new(DirtyNodeSet::default()),
+            draw_repasses: RefCell::new(DirtyNodeSet::default()),
+            layer_property_repasses: RefCell::new(DirtyNodeSet::default()),
+            modifier_slice_repasses: RefCell::new(DirtyNodeSet::default()),
             geometry_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             moved_scene_nodes: RefCell::new(NotedSceneNodes::new()),
             geometry_notes_mode: Cell::new(0),
-            z_order_changes: RefCell::new(DirtyNodeSet::new()),
+            z_order_changes: RefCell::new(DirtyNodeSet::default()),
             render_invalidated: Cell::new(false),
             pointer_invalidated: Cell::new(false),
             focus_invalidated: Cell::new(false),
             layout_invalidated: Cell::new(false),
             density_bits: Cell::new(density_bits),
-            font_scale: Cell::new(font_scale),
+            font_scale: Cell::new(crate::font_scale::FontScaleCurve::linear(1.0)),
             font_scale_identity: Cell::new(true),
-            text_scale_fingerprint: Cell::new(stamp),
+            text_stamp: Cell::new(display_scale::next_text_stamp()),
         }
     }
 }
@@ -244,10 +244,7 @@ impl AppContext {
     /// Lays this app's text out with `fonts` from now on.
     pub fn set_text_fonts(&self, fonts: cranpose_text::FontFamilyResolver) {
         self.text.set_fonts(fonts);
-        display_scale::sync_active_text_generation(self);
-        self.invalidate_layout_caches();
-        self.state.layout_invalidated.set(true);
-        self.state.render_invalidated.set(true);
+        self.text_changed();
     }
 
     fn invalidate_layout_caches(&self) {
@@ -349,11 +346,11 @@ impl AppContext {
     /// Whether a modal node may be live in this context.
     ///
     /// While `count` holds, the context keeps its modal nodes: the first call
-    /// reads every node of `applier` once, and later calls read only the nodes
+    /// reads every node of `tree` once, and later calls read only the nodes
     /// whose semantics changed since. Without `count` nothing is kept and the
     /// answer is always `true`, leaving the caller to walk.
-    pub fn modal_node_may_be_live(&self, applier: &mut MemoryApplier, count: bool) -> bool {
-        self.modal_nodes.may_be_live(applier, count)
+    pub fn modal_node_may_be_live(&self, tree: &ApplierHandle<MemoryApplier>, count: bool) -> bool {
+        self.modal_nodes.may_be_live(tree, count)
     }
 
     /// Whether a dismissable popup is open on one of this context's hosts.
@@ -375,10 +372,7 @@ impl AppContext {
     /// Appends the nodes whose z index changed since the last call to
     /// `output`, as [`append_z_order_changes`] does in the current context.
     pub fn append_z_order_changes(&self, output: &mut Vec<NodeId>) {
-        let mut changes = self.state.z_order_changes.borrow_mut();
-        if !changes.dirty_nodes.is_empty() {
-            output.extend(changes.dirty_nodes.drain());
-        }
+        self.state.z_order_changes.borrow_mut().append_taken(output);
     }
 
     /// Moves the nodes waiting for a graphics-layer property update into

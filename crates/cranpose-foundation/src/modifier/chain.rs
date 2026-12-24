@@ -7,7 +7,7 @@ use std::{any::TypeId, cell::RefCell, rc::Rc};
 use super::{
     AnyModifierElement, DynModifierElement, ElementMaker, InvalidationKind, MAX_DELEGATE_DEPTH,
     ModifierChainIter, ModifierChainNodeRef, ModifierNode, ModifierNodeContext,
-    ModifierNodeElement, NodeCapabilities, NodeHeld, NodeMaker, NodePath,
+    ModifierNodeElement, NodeCapabilities, NodeHeld, NodeMaker, NodePath, SemanticsSources,
     any_element::TypedModifierElement, chain_node_ref::ChainPosition, modifier_element,
 };
 mod entry;
@@ -703,6 +703,16 @@ impl ModifierNodeChain {
         self.for_each_forward_matching(mask, |node_ref| {
             node_ref.with_node(|node| f(node_ref.clone(), node));
         });
+    }
+
+    /// The nodes that report semantics, for a caller to ask once it has ended
+    /// its borrow of the tree that holds this chain.
+    pub fn semantics_sources(&self) -> SemanticsSources {
+        let mut sources = SemanticsSources::default();
+        if self.has_capability(NodeCapabilities::SEMANTICS) {
+            self.entries.for_each_node(|node| sources.add(node));
+        }
+        sources
     }
 
     /// Calls `f` for every node in reverse insertion order.

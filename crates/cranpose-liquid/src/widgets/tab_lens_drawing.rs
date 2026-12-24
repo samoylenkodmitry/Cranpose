@@ -103,8 +103,7 @@ impl TabLensDrawing {
     pub(super) fn glass_modifier(self: &Rc<Self>, layer: usize) -> Modifier {
         let (node, glass) = (Rc::clone(self), Rc::clone(self));
         let node_top = self.lens.node_top;
-        Modifier::empty()
-            .required_size(self.lens.node_size)
+        super::control_lens::lens_node(self.lens.node_size)
             .graphics_layer(move || {
                 let mut layer = node.lens.layer(&node.motion);
                 layer.translation_y += node_top;

@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -10,7 +10,7 @@ use cranpose_render_common::scene_store::{ItemRef, LayerRef};
 use cranpose_testing::robot::TestRenderer;
 use cranpose_ui::{
     BasicTextFieldOptions, BasicTextFieldWithOptions, FocusRequester, Modifier, SemanticsNode,
-    SemanticsRole, Text, TextFieldState, TextStyle,
+    SemanticsRole, Text, TextFieldState, TextRange, TextStyle,
 };
 use cranpose_ui_graphics::{Brush, Color, DrawPrimitive};
 
@@ -197,15 +197,18 @@ fn contains_caret(layer: LayerRef<'_>) -> bool {
     })
 }
 
-#[test]
-fn wall_time_cursor_blink_renders_without_an_animation_callback() {
+// A field with the focus and its words.
+fn focused_field() -> (AppShell<TestRenderer>, TextFieldState) {
     let requester = FocusRequester::new();
     let content_requester = requester.clone();
+    let words = Rc::new(Cell::new(None));
+    let kept = Rc::clone(&words);
     let mut shell = AppShell::new_with_size(
         TestRenderer::default(),
         location_key(file!(), line!(), column!()),
         move || {
             let state = remember(|| TextFieldState::new("Caret")).with(|state| *state);
+            kept.set(Some(state));
             BasicTextFieldWithOptions(
                 state,
                 Modifier::empty()
@@ -227,6 +230,34 @@ fn wall_time_cursor_blink_renders_without_an_animation_callback() {
     for _ in 0..3 {
         shell.update_without_frame();
     }
+    let words = words.get().expect("the field was composed");
+    (shell, words)
+}
+
+#[test]
+fn a_selection_asks_for_no_blink_and_gives_the_caret_back() {
+    let (mut shell, words) = focused_field();
+    words.set_selection(TextRange::new(0, 5));
+    shell.update_without_frame();
+    assert_eq!(
+        shell.next_event_time(),
+        None,
+        "a field that shows no caret waits for its blink"
+    );
+    words.set_selection(TextRange::cursor(5));
+    shell.update_without_frame();
+    assert!(contains_caret(
+        shell.scene().root_layer().expect("field scene")
+    ));
+    assert!(
+        shell.next_event_time().is_some(),
+        "the caret came back without its blink"
+    );
+}
+
+#[test]
+fn wall_time_cursor_blink_renders_without_an_animation_callback() {
+    let (mut shell, _) = focused_field();
     assert!(contains_caret(
         shell.scene().root_layer().expect("field scene")
     ));

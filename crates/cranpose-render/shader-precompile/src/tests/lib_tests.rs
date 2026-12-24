@@ -21,7 +21,14 @@ fn web_wgsl_auto_mode_folds_specialized_variants_without_duplicating_plain_shade
 
     let mut bundle = RuntimeShaderBundle::new("mixed_web");
     bundle.add("plain_glass", cranpose_ui_graphics::LIQUID_GLASS_WGSL);
-    bundle.add_framework_webgpu_folded_shaders();
+    let mut glass =
+        cranpose_ui_graphics::RuntimeShader::new(cranpose_ui_graphics::LIQUID_GLASS_WGSL);
+    cranpose_ui_graphics::specialize_liquid_glass(&mut glass);
+    bundle.add_specialized(
+        "folded_glass",
+        cranpose_ui_graphics::LIQUID_GLASS_WGSL,
+        glass.overrides(),
+    );
     let analyzed = bundle.analyze_all().expect("analyze mixed bundle");
     let variants = compile_in_memory_web_wgsl(
         "mixed_web",
@@ -34,14 +41,12 @@ fn web_wgsl_auto_mode_folds_specialized_variants_without_duplicating_plain_shade
         variants[0].3.wgsl.is_none(),
         "zero-override shader must not duplicate raw WGSL under Auto"
     );
-    for (name, _, overrides, pre) in &variants[1..] {
-        assert_ne!(*overrides, 0);
-        let folded = pre
-            .wgsl
-            .as_deref()
-            .unwrap_or_else(|| panic!("specialized variant `{name}` must emit folded WGSL"));
-        assert!(folded.len() < cranpose_ui_graphics::LIQUID_GLASS_WGSL.len());
-    }
+    let folded = variants[1]
+        .3
+        .wgsl
+        .as_deref()
+        .expect("the specialized glass must emit folded WGSL");
+    assert!(folded.len() < cranpose_ui_graphics::LIQUID_GLASS_WGSL.len());
 
     drop(fs::remove_dir_all(&dir));
 }

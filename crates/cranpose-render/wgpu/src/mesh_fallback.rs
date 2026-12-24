@@ -38,80 +38,9 @@ pub(crate) struct MeshVertex {
     color: [u8; 4],
 }
 
-// The fallback triangle pipeline used while a shape pipeline compiles.
-mod pipeline {
-    use std::sync::Arc;
+mod pipeline;
 
-    use super::MeshVertex;
-    use crate::{fixed_pipeline::FixedPipelineJob, render::PassDepth};
-
-    const MESH_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
-
-    /// The creation of the fallback pipeline for targets of `format`, in a
-    /// pass with the depth pre-pass's buffer when `depth`.
-    pub(crate) fn mesh_pipeline_job(
-        device: &Arc<wgpu::Device>,
-        cache: Option<wgpu::PipelineCache>,
-        format: wgpu::TextureFormat,
-        depth: PassDepth,
-    ) -> FixedPipelineJob {
-        let device = Arc::clone(device);
-        Box::new(move || {
-            let module =
-                crate::shaders::MESH_FALLBACK.device_module(&device, "Mesh Fallback Shader");
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Mesh Fallback Layout"),
-                bind_group_layouts: &[],
-                immediate_size: 0,
-            });
-            let tag = match depth {
-                PassDepth::On => "mesh/fallback/depth",
-                PassDepth::Off => "mesh/fallback",
-            };
-            crate::render::create_render_pipeline_logged(
-                &device,
-                cache.as_ref(),
-                tag,
-                wgpu::RenderPipelineDescriptor {
-                    label: Some("Mesh Fallback Pipeline"),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some("vs_mesh"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        buffers: &[Some(wgpu::VertexBufferLayout {
-                            array_stride: size_of::<MeshVertex>() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &MESH_ATTRIBUTES,
-                        })],
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some("fs_mesh"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleStrip,
-                        strip_index_format: Some(wgpu::IndexFormat::Uint16),
-                        ..wgpu::PrimitiveState::default()
-                    },
-                    depth_stencil: depth.overlay_state(),
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                },
-            )
-        })
-    }
-}
-
-pub(crate) use pipeline::mesh_pipeline_job;
+pub(crate) use pipeline::{MESH_FALLBACK_PIPELINES, MeshBlend, mesh_pipeline_job};
 
 /// A record's layer alpha and colour filter, applied as the shape stage's
 /// `paint` applies them.
@@ -187,6 +116,14 @@ pub(crate) struct MeshBuilder {
     /// The rings of the record being laid out.
     points: Vec<Point>,
     rings: Vec<RingSpan>,
+    // Whether a record laid out since the draw began shows what lies below.
+    translucent: bool,
+}
+
+/// The triangles of one draw's records.
+pub(crate) struct LaidDraw {
+    pub(crate) indices: Range<u32>,
+    pub(crate) opaque: bool,
 }
 
 /// A ring among a record's points, all at one coverage.
@@ -351,8 +288,9 @@ impl MeshBuilder {
         records: Range<u32>,
         placement: impl Fn(&ShapeRecordBody) -> Option<MeshPlacement>,
         target: MeshTarget,
-    ) -> Range<u32> {
+    ) -> LaidDraw {
         let start = self.indices.len() as u32;
+        self.translucent = false;
         for index in records {
             let (Some(body), Some(curve)) = (
                 tables.bodies.get(index as usize),
@@ -379,7 +317,10 @@ impl MeshBuilder {
         if self.indices.len() % 2 == 1 {
             self.indices.push(RESTART);
         }
-        start..self.indices.len() as u32
+        LaidDraw {
+            indices: start..self.indices.len() as u32,
+            opaque: !self.translucent,
+        }
     }
 }
 
@@ -907,8 +848,9 @@ impl Record<'_, '_> {
         self.builder.clipped = polygon;
     }
 
-    fn vertex(&self, corner: Corner) -> MeshVertex {
+    fn vertex(&mut self, corner: Corner) -> MeshVertex {
         let mut color = paint(self.shade.at(corner.at), self.placement.paint);
+        self.builder.translucent |= color[3] < 1.0;
         color[3] *= corner.coverage.clamp(0.0, 1.0);
         let premultiplied = [
             color[0] * color[3],

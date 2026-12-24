@@ -3098,6 +3098,15 @@ impl Device {
         hal::ProgramLinks::default()
     }
 
+    /// Leaves every unread link of a GL program to [`Self::read_program_links`].
+    /// See `hal::gles::Device::defer_program_links`.
+    pub fn defer_program_links(&self) {
+        #[cfg(gles)]
+        if let Some(device) = self.raw().as_any().downcast_ref::<hal::gles::Device>() {
+            device.defer_program_links();
+        }
+    }
+
     /// Whether the GL context supports non-blocking link completion checks
     /// (`KHR_parallel_shader_compile`).
     pub fn has_parallel_shader_compile(&self) -> bool {

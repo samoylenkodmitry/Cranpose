@@ -6,9 +6,10 @@ use smallvec::SmallVec;
 
 use super::{BatchedEffect, FrameExecutor, PendingBackdrop, StandInMark, shader_tail};
 use crate::{
-    effect_renderer::CompositeSampleMode,
+    effect_renderer::{CompositeSampleMode, ShaderPrograms},
     frame_graph::FrameCommandRecorder,
     pending_pipelines::{PendingPipeline, RetainedPixels},
+    shader_cache::{LastLook, ShaderPipelineCache},
 };
 
 #[expect(
@@ -34,13 +35,20 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         }
     }
 
-    /// Whether `effect` over a `source_size` source draws a layer at
-    /// `layer_pixel_rect` without waiting for a pipeline to compile. When
-    /// it does not, what it misses is queued and the frame draws a stand-in.
+    // Whether `effect` over a `source_size` source draws without waiting for a
+    // pipeline to compile. When it does not, what it misses is queued and the
+    // frame draws a stand-in.
     pub(super) fn effect_draws_now(
         &mut self,
         effect: &RenderEffect,
-        layer_pixel_rect: [f32; 4],
+        source_size: (u32, u32),
+    ) -> bool {
+        self.effect_draws_with((effect, ShaderPrograms::Own), source_size)
+    }
+
+    fn effect_draws_with(
+        &mut self,
+        effect: (&RenderEffect, ShaderPrograms),
         source_size: (u32, u32),
     ) -> bool {
         let renderer = &mut *self.renderer;
@@ -48,7 +56,6 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         let ready = renderer.effect_renderer.effect_ready_or_pending(
             &renderer.device,
             effect,
-            crate::effect_renderer::layer_pixels(layer_pixel_rect),
             source_size,
             &mut |pending| missing.push(pending),
         );
@@ -60,12 +67,29 @@ impl<C: FrameCommandRecorder> FrameExecutor<'_, '_, C> {
         ready
     }
 
+    fn shader_cache(&mut self) -> &mut ShaderPipelineCache {
+        &mut self.renderer.effect_renderer.shader_cache
+    }
+
     pub(super) fn backdrop_draws_now(&mut self, item: &PendingBackdrop<'_>) -> bool {
-        let draws = self.effect_draws_now(
-            item.effect,
-            item.layer_pixel_rect(),
-            item.capture_rect.pixel_size(),
-        );
+        let size = item.capture_rect.pixel_size();
+        let last = item.node_id.map_or(LastLook::Unfit, |node| {
+            self.shader_cache().last_look(node, item.effect)
+        });
+        let own = if last == LastLook::Covers {
+            ShaderPrograms::OwnAfterLastLook
+        } else {
+            ShaderPrograms::Own
+        };
+        let mut draws = self.effect_draws_with((item.effect, own), size);
+        if let Some(node) = item.node_id {
+            if draws && last != LastLook::Same {
+                self.shader_cache().note_drawn_by(node, item.effect);
+            } else if !draws && last == LastLook::Covers {
+                self.shader_cache().draw_in_last_look(node, item.effect);
+                draws = self.effect_draws_with((item.effect, ShaderPrograms::OfLastLook), size);
+            }
+        }
         if !draws && let Some(sample_mode) = result_blit_sampling(item) {
             let renderer = &*self.renderer;
             renderer.effect_renderer.await_result_blit(

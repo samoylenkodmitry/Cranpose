@@ -9,7 +9,7 @@ use cranpose_core::{
 };
 use cranpose_foundation::{
     InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
-    SemanticsConfiguration,
+    SemanticsSources,
     lazy::{LazyItemRoots, SmallNodeVec},
 };
 pub use cranpose_ui_layout::{Constraints, MeasureResult, Placement};
@@ -29,7 +29,7 @@ mod retained_measure_scope;
 mod retained_slot_children;
 mod subcompose_child;
 
-pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots, SubcomposeSlot};
+pub(crate) use measure_scratch::{MeasureScratch, MeasuredChildren, MeasuredSlots};
 pub(crate) use retained_measure_scope::RetainedMeasureScope;
 pub(crate) use retained_slot_children::RetainedSlotChildren;
 pub(crate) use subcompose_child::SubcomposeChild;
@@ -133,7 +133,7 @@ pub struct SubcomposeMeasureScopeImpl<'a> {
     error: &'a RefCell<Option<NodeError>>,
     parent_handle: SubcomposeLayoutNodeHandle,
     root_id: NodeId,
-    scratch: MeasureScratch,
+    scratch: &'a mut MeasureScratch,
     pending_commands_applied: bool,
     #[cfg(debug_assertions)]
     shadow_stash: Option<(Vec<NodeId>, SmallNodeVec)>,
@@ -160,44 +160,9 @@ pub fn retained_measure_count() -> u64 {
     crate::thread_state::cells(|cells| cells.retained_measures.get())
 }
 
-struct SubcomposeMeasureScopeInit<'a> {
-    composer: Composer,
-    density: crate::density::Density,
-    state: &'a mut SubcomposeState,
-    constraints: Constraints,
-    measurer: Box<dyn FnMut(NodeId, Constraints) -> SubcomposePlaceable + 'a>,
-    retained_measure_lookup: RetainedMeasureLookup<'a>,
-    error: &'a RefCell<Option<NodeError>>,
-    parent_handle: SubcomposeLayoutNodeHandle,
-    root_id: NodeId,
-    scratch: MeasureScratch,
-}
-
-impl<'a> SubcomposeMeasureScopeImpl<'a> {
+impl SubcomposeMeasureScopeImpl<'_> {
     pub(crate) fn root_id(&self) -> NodeId {
         self.root_id
-    }
-
-    fn new(init: SubcomposeMeasureScopeInit<'a>) -> Self {
-        Self {
-            composer: init.composer,
-            density_scope: crate::density::DensityMeasureScope::new(init.density),
-            state: init.state,
-            constraints: init.constraints,
-            measurer: init.measurer,
-            retained_measure_lookup: init.retained_measure_lookup,
-            error: init.error,
-            parent_handle: init.parent_handle,
-            root_id: init.root_id,
-            scratch: init.scratch,
-            pending_commands_applied: false,
-            #[cfg(debug_assertions)]
-            shadow_stash: None,
-        }
-    }
-
-    fn into_scratch(self) -> MeasureScratch {
-        self.scratch
     }
 
     pub(crate) fn layout_with_placement_builder(
@@ -273,7 +238,7 @@ impl<'a> SubcomposeMeasureScopeImpl<'a> {
             } else {
                 let id = self
                     .composer
-                    .create_virtual_node(Box::new(LayoutNode::new_virtual()));
+                    .create_virtual_node_typed(LayoutNode::new_virtual);
                 self.parent_handle.inner.borrow_mut().children.push(id);
                 (id, false)
             };
@@ -335,89 +300,7 @@ impl<'a> SubcomposeMeasureScopeImpl<'a> {
             .into_iter()
             .collect()
     }
-}
 
-impl SubcomposeLayoutScope for SubcomposeMeasureScopeImpl<'_> {
-    fn constraints(&self) -> Constraints {
-        self.constraints
-    }
-
-    fn layout<I>(&mut self, width: f32, height: f32, placements: I) -> MeasureResult
-    where
-        I: IntoIterator<Item = Placement>,
-    {
-        self.layout_with_placement_builder(width, height, |scratch| {
-            scratch.extend(placements);
-        })
-    }
-}
-
-impl cranpose_ui_layout::MeasureScope for SubcomposeMeasureScopeImpl<'_> {
-    fn density(&self) -> f32 {
-        self.density_scope.density()
-    }
-
-    fn font_scale(&self) -> f32 {
-        self.density_scope.font_scale()
-    }
-}
-
-impl PlacedRootsScope for SubcomposeMeasureScopeImpl<'_> {
-    fn reusable_slots_count(&self) -> usize {
-        self.state.reusable_slots_count()
-    }
-
-    fn scratch(&mut self) -> &mut MeasureScratch {
-        &mut self.scratch
-    }
-}
-
-impl SubcomposeMeasureScope for SubcomposeMeasureScopeImpl<'_> {
-    fn subcompose<K, Content>(
-        &mut self,
-        slot_id: SlotId,
-        key: K,
-        content: Content,
-    ) -> Vec<SubcomposeChild>
-    where
-        K: PartialEq + 'static,
-        Content: FnMut() + 'static,
-    {
-        self.subcompose_roots(slot_id, key, content)
-            .into_iter()
-            .map(SubcomposeChild::new)
-            .collect()
-    }
-
-    fn measure(&mut self, child: SubcomposeChild, constraints: Constraints) -> SubcomposePlaceable {
-        if self.error.borrow().is_some() {
-            return SubcomposePlaceable::value(0.0, 0.0, child.node_id());
-        }
-
-        let telemetry_start = subcompose_telemetry_enabled().then(Instant::now);
-        if !self.ensure_pending_commands_applied() {
-            return SubcomposePlaceable::value(0.0, 0.0, child.node_id());
-        }
-
-        let placeable = (self.measurer)(child.node_id(), constraints);
-        if let Some(start) = telemetry_start {
-            log::warn!(
-                "[subcompose-telemetry] child={} measure_ms={:.2} size=({:.2},{:.2})",
-                child.node_id(),
-                start.elapsed().as_secs_f64() * 1000.0,
-                placeable.width(),
-                placeable.height()
-            );
-        }
-        placeable
-    }
-
-    fn node_has_no_parent(&self, node_id: NodeId) -> bool {
-        self.composer.node_has_no_parent(node_id)
-    }
-}
-
-impl SubcomposeMeasureScopeImpl<'_> {
     /// Returns the number of active slots in the subcompose state.
     ///
     /// Used by lazy layouts to report statistics about slot usage.
@@ -507,6 +390,86 @@ impl SubcomposeMeasureScopeImpl<'_> {
         }
 
         self.composer.nodes_need_relayout(children.iter().copied())
+    }
+}
+
+impl SubcomposeLayoutScope for SubcomposeMeasureScopeImpl<'_> {
+    fn constraints(&self) -> Constraints {
+        self.constraints
+    }
+
+    fn layout<I>(&mut self, width: f32, height: f32, placements: I) -> MeasureResult
+    where
+        I: IntoIterator<Item = Placement>,
+    {
+        self.layout_with_placement_builder(width, height, |scratch| {
+            scratch.extend(placements);
+        })
+    }
+}
+
+impl cranpose_ui_layout::MeasureScope for SubcomposeMeasureScopeImpl<'_> {
+    fn density(&self) -> f32 {
+        self.density_scope.density()
+    }
+
+    fn font_scale(&self) -> f32 {
+        self.density_scope.font_scale()
+    }
+}
+
+impl PlacedRootsScope for SubcomposeMeasureScopeImpl<'_> {
+    fn reusable_slots_count(&self) -> usize {
+        self.state.reusable_slots_count()
+    }
+
+    fn scratch(&mut self) -> &mut MeasureScratch {
+        self.scratch
+    }
+}
+
+impl SubcomposeMeasureScope for SubcomposeMeasureScopeImpl<'_> {
+    fn subcompose<K, Content>(
+        &mut self,
+        slot_id: SlotId,
+        key: K,
+        content: Content,
+    ) -> Vec<SubcomposeChild>
+    where
+        K: PartialEq + 'static,
+        Content: FnMut() + 'static,
+    {
+        self.subcompose_roots(slot_id, key, content)
+            .into_iter()
+            .map(SubcomposeChild::new)
+            .collect()
+    }
+
+    fn measure(&mut self, child: SubcomposeChild, constraints: Constraints) -> SubcomposePlaceable {
+        if self.error.borrow().is_some() {
+            return SubcomposePlaceable::value(0.0, 0.0, child.node_id());
+        }
+
+        let telemetry_start = subcompose_telemetry_enabled().then(Instant::now);
+        if !self.ensure_pending_commands_applied() {
+            return SubcomposePlaceable::value(0.0, 0.0, child.node_id());
+        }
+
+        let placeable = (self.measurer)(child.node_id(), constraints);
+        if let Some(start) = telemetry_start {
+            log::warn!(
+                "[subcompose-telemetry] child={} measure_ms={:.2} size=({:.2},{:.2})",
+                child.node_id(),
+                start.elapsed().as_secs_f64() * 1000.0,
+                placeable.width(),
+                placeable.height()
+            );
+        }
+        placeable
+    }
+
+    fn node_has_no_parent(&self, node_id: NodeId) -> bool {
+        self.composer.node_has_no_parent(node_id)
     }
 }
 
@@ -651,8 +614,7 @@ impl SubcomposeLayoutNode {
     }
 
     // Gives the node a policy that measures it from the slots of its last
-    // pass, which a pass tries before the measure policy. A new measure
-    // policy drops it.
+    // pass, tried before the measure policy and dropped with a new one.
     pub(crate) fn set_retained_measure_policy(&mut self, policy: Rc<RetainedMeasurePolicy>) {
         self.inner.borrow_mut().retained_measure_policy = Some(policy);
     }
@@ -763,6 +725,7 @@ impl SubcomposeLayoutNode {
     }
 
     /// Returns a clone of the current layout state.
+    #[inline]
     pub fn layout_state(&self) -> LayoutState {
         self.parts.layout_state().snapshot()
     }
@@ -781,19 +744,10 @@ impl SubcomposeLayoutNode {
         self.parts.set_size(self.id.get(), size, context);
     }
 
-    /// Clears the is_placed flag. Called at the start of a layout pass.
-    pub fn clear_placed(&self, context: &AppContext) {
-        self.parts.clear_placed(self.id.get(), context);
-    }
-
-    /// Semantics reported by this node's live modifier chain.
-    pub fn semantics_configuration(&self) -> Option<SemanticsConfiguration> {
-        crate::modifier::collect_semantics_from_chain(self.modifier_chain.chain())
-    }
-
-    /// Whether this node's modifiers make it modal or hidden.
-    pub fn semantics_reach(&self) -> cranpose_foundation::SemanticsReach {
-        crate::modifier::semantics_reach_of_chain(self.modifier_chain.chain())
+    // The modifier nodes that report this node's semantics, to ask once the
+    // borrow of the tree has ended.
+    pub(crate) fn semantics_sources(&self) -> SemanticsSources {
+        self.modifier_chain.chain().semantics_sources()
     }
 
     pub(crate) fn with_modifier_chain<R>(&self, read: impl FnOnce(&ModifierChainHandle) -> R) -> R {
@@ -1088,7 +1042,7 @@ impl cranpose_core::Node for SubcomposeLayoutNode {
             .borrow()
             .children
             .iter()
-            .position(|&id| id == child)
+            .rposition(|&id| id == child)
     }
 
     fn set_node_id(&mut self, id: NodeId) {
@@ -1239,7 +1193,7 @@ impl SubcomposeLayoutNodeHandle {
             retained_measure_lookup,
             error,
         } = callbacks;
-        let (policy, mut state, slots_host, scratch, captured_context, density) = {
+        let (policy, mut state, slots_host, mut scratch, captured_context, density) = {
             let mut inner = self.inner.borrow_mut();
             let policy = Rc::clone(&inner.measure_policy);
             let state = std::mem::take(&mut inner.state);
@@ -1258,7 +1212,6 @@ impl SubcomposeLayoutNodeHandle {
         };
         state.begin_pass();
 
-        let constraints_copy = constraints;
         let fallback_context;
         let context = if let Some(context) = captured_context.as_ref() {
             context
@@ -1266,27 +1219,29 @@ impl SubcomposeLayoutNodeHandle {
             fallback_context = CapturedCompositionContext::default();
             &fallback_context
         };
-        let ((result, scratch), _) = Composer::subcompose_measure_slot(
+        let (result, _) = Composer::subcompose_measure_slot(
             applier,
             runtime,
             &slots_host,
             node_id,
             context,
             |inner_composer| {
-                let mut scope = SubcomposeMeasureScopeImpl::new(SubcomposeMeasureScopeInit {
+                let mut scope = SubcomposeMeasureScopeImpl {
                     composer: inner_composer.clone(),
-                    density,
+                    density_scope: crate::density::DensityMeasureScope::new(density),
                     state: &mut state,
-                    constraints: constraints_copy,
+                    constraints,
                     measurer,
                     retained_measure_lookup,
                     error,
                     parent_handle: self.clone(),
                     root_id: node_id,
-                    scratch,
-                });
-                let result = (policy)(&mut scope, constraints_copy);
-                (result, scope.into_scratch())
+                    scratch: &mut scratch,
+                    pending_commands_applied: false,
+                    #[cfg(debug_assertions)]
+                    shadow_stash: None,
+                };
+                (policy)(&mut scope, constraints)
             },
         )?;
 

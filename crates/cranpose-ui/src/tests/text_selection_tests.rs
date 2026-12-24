@@ -152,40 +152,6 @@ fn selection_handle_dots_sit_on_the_correct_side_of_the_line() {
 }
 
 #[test]
-fn caret_visual_line_resolves_wrapped_visual_lines() {
-    let ranges = vec![0..5usize, 5..9, 10..12];
-
-    assert_eq!(
-        caret_visual_line(&ranges, 0, LineAffinity::Downstream),
-        (0, 0)
-    );
-    assert_eq!(
-        caret_visual_line(&ranges, 3, LineAffinity::Downstream),
-        (0, 0)
-    );
-    assert_eq!(
-        caret_visual_line(&ranges, 5, LineAffinity::Downstream),
-        (1, 5)
-    );
-    assert_eq!(
-        caret_visual_line(&ranges, 7, LineAffinity::Downstream),
-        (1, 5)
-    );
-    assert_eq!(
-        caret_visual_line(&ranges, 9, LineAffinity::Downstream),
-        (1, 5)
-    );
-    assert_eq!(
-        caret_visual_line(&ranges, 11, LineAffinity::Downstream),
-        (2, 10)
-    );
-    assert_eq!(
-        caret_visual_line(&ranges, 12, LineAffinity::Downstream),
-        (2, 10)
-    );
-}
-
-#[test]
 fn start_handle_grab_never_drifts() {
     let mut grab = HandleGrabOffset::begin_for(108.0, 100.0, false);
     assert_eq!(grab.track(108.0), 8.0);
@@ -235,45 +201,6 @@ fn grab_offset_is_cadence_independent_and_never_unwinds() {
     let mut already_visible = HandleGrabOffset::begin(deep, 0.0);
     already_visible.track(100.0);
     assert_eq!(already_visible.bias(), deep);
-}
-
-#[test]
-fn caret_visual_line_handles_empty_ranges() {
-    assert_eq!(caret_visual_line(&[], 5, LineAffinity::Upstream), (0, 0));
-    assert_eq!(caret_visual_line(&[], 5, LineAffinity::Downstream), (0, 0));
-}
-
-#[test]
-fn caret_visual_line_upstream_anchors_shared_wrap_boundary_to_upper_line() {
-    let ranges = vec![0..5usize, 5..9, 10..12];
-
-    assert_eq!(
-        caret_visual_line(&ranges, 5, LineAffinity::Upstream),
-        (0, 0)
-    );
-    assert_eq!(
-        caret_visual_line(&ranges, 5, LineAffinity::Downstream),
-        (1, 5)
-    );
-
-    assert_eq!(
-        caret_visual_line(&ranges, 3, LineAffinity::Upstream),
-        (0, 0)
-    );
-    assert_eq!(
-        caret_visual_line(&ranges, 7, LineAffinity::Upstream),
-        (1, 5)
-    );
-
-    assert_eq!(
-        caret_visual_line(&ranges, 10, LineAffinity::Upstream),
-        (2, 10)
-    );
-
-    assert_eq!(
-        caret_visual_line(&ranges, 12, LineAffinity::Upstream),
-        (2, 10)
-    );
 }
 
 #[test]

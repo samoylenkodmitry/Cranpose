@@ -10,6 +10,7 @@ use std::{
 use web_time::{Duration, Instant};
 
 use crate::{
+    cache_folder::{FileStamp, FolderBusy, FolderLock},
     pipeline_disk_cache::{
         BUILD_KEY_LEN, PERSIST_LOCK, file_header_bytes, file_path, write_atomic_parts,
     },
@@ -23,31 +24,9 @@ const PERSIST_QUIET: Duration = Duration::from_millis(500);
 // Bounded checkpoint interval while background pipeline warm-up is running so
 // compiles longer than `PERSIST_QUIET` do not dump the full cache after each job.
 const PERSIST_WARMUP_CHECKPOINT: Duration = Duration::from_secs(4);
-// Tracks same-process writes per cache path so independent devices reload and
-// merge recorded pipeline entries only when another watcher wrote the file.
-static PATH_GENERATIONS: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
-
-fn current_path_generation(path: &Path) -> u64 {
-    let entries = PATH_GENERATIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    entries
-        .iter()
-        .find_map(|(stored, generation)| (stored == path).then_some(*generation))
-        .unwrap_or(0)
-}
-
-fn bump_path_generation(path: &Path) -> u64 {
-    let mut entries = PATH_GENERATIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, generation)) = entries.iter_mut().find(|(stored, _)| stored == path) {
-        *generation += 1;
-        return *generation;
-    }
-    entries.push((path.to_path_buf(), 1));
-    1
-}
+// How often the watcher asks for the folder that another process holds before
+// it writes regardless. Android may have frozen that process.
+const HELD_FOLDER_TRIES: u32 = 8;
 
 fn merge_recorded_entries<T: Clone + PartialEq>(
     base: &[Recorded<T>],
@@ -149,15 +128,14 @@ fn file_matches_parts(path: &Path, parts: &[&[u8]]) -> bool {
 
 fn write_file(job: &mut WatcherJob) {
     let started = Instant::now();
-    let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    let disk_generation = current_path_generation(&job.path);
-    if disk_generation != job.path_generation {
+    let found = FileStamp::of(&job.path);
+    if found != job.seen {
         if let Some(disk_records) =
             crate::pipeline_disk_cache::read_records(&job.path, job.build_key)
         {
             job.previous = Arc::new(merge_records(&job.previous, disk_records));
         }
-        job.path_generation = disk_generation;
+        job.seen = found;
     }
     let cache = job.cache.as_ref();
     let path = &job.path;
@@ -217,7 +195,7 @@ fn write_file(job: &mut WatcherJob) {
     }
     match write_atomic_parts(path, &parts) {
         Ok(()) => {
-            job.path_generation = bump_path_generation(path);
+            job.seen = FileStamp::of(path);
             log::info!(
                 "[pipeline-cache] persisted {} B and {} recorded pipelines in {:.1} ms",
                 blob.len(),
@@ -606,35 +584,60 @@ struct WatcherJob {
     written: u64,
     // The recorder's revision the file was last written or found at.
     records_written: Option<u64>,
-    // Same-process write generation of `path` when last loaded or persisted.
-    path_generation: u64,
+    // `path` as `previous` was read from it or as this watcher left it.
+    seen: Option<FileStamp>,
     stopped: Arc<AtomicBool>,
 }
 
+// What a write does while another process holds the folder of the files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldFolder {
+    LeaveIt,
+    WriteAnyway,
+}
+
 impl WatcherJob {
-    // Writes the cache file, unless the driver compiled nothing since its
-    // data was read and the records are as the file keeps them: another
-    // renderer's builds of pipelines the device already holds change neither.
-    // Whether that is all: false while another process holds the folder of the
-    // stage file.
-    fn persist(&mut self) -> bool {
+    // Writes the cache files, unless the driver compiled nothing since its
+    // data was read and the records and the stages are as the files keep them:
+    // another renderer's builds of pipelines the device already holds change
+    // none. Fails while another process holds the folder.
+    fn persist(&mut self, held: HeldFolder) -> Result<(), FolderBusy> {
         #[cfg(vulkan_spirv_cache)]
-        let stages_kept = self
+        let stages = self
             .spirv_cache
-            .as_ref()
-            .is_none_or(|spirv| spirv.persist_if_dirty().is_ok());
+            .as_deref()
+            .filter(|spirv| spirv.has_new_stages());
         #[cfg(not(vulkan_spirv_cache))]
-        let stages_kept = true;
+        let stages: Option<()> = None;
         let records = self.recorder.revision();
         let unsaved = self
             .cache
             .as_ref()
             .is_some_and(wgpu::PipelineCache::has_unsaved_data);
-        if unsaved || self.records_written != Some(records) {
+        let due = unsaved || self.records_written != Some(records);
+        if !due && stages.is_none() {
+            return Ok(());
+        }
+        let _guard = PERSIST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let _folder = match (FolderLock::try_acquire(folder), held) {
+            (Err(busy), HeldFolder::LeaveIt) => return Err(busy),
+            (folder, _) => folder.ok(),
+        };
+        #[cfg(vulkan_spirv_cache)]
+        if let Some(spirv) = stages {
+            spirv.persist();
+        }
+        if due {
             write_file(self);
             self.records_written = Some(records);
         }
-        stages_kept
+        Ok(())
+    }
+
+    fn persist_at_exit(&mut self) {
+        let written = self.persist(HeldFolder::WriteAnyway);
+        debug_assert!(written.is_ok(), "an exit writes though the folder is held");
     }
 }
 
@@ -711,20 +714,32 @@ fn run_watcher(mut job: WatcherJob) {
         quiet: PERSIST_QUIET,
         checkpoint: PERSIST_WARMUP_CHECKPOINT,
     };
+    let mut tries: u32 = 0;
     loop {
         match CHANGES.wait_for_quiet(job.written, windows, &job.stopped) {
             Wake::Quiet(revision) => {
-                if job.persist() {
+                tries += 1;
+                let held = if tries < HELD_FOLDER_TRIES {
+                    HeldFolder::LeaveIt
+                } else {
+                    HeldFolder::WriteAnyway
+                };
+                let persisted = job.persist(held);
+                if persisted.is_ok() {
+                    tries = 0;
                     job.written = revision;
                 }
                 #[cfg(feature = "test-support")]
                 if let Some(clock) = quiet_clock::active() {
-                    clock.note_persisted(revision);
+                    match persisted {
+                        Ok(()) => clock.note_persisted(revision),
+                        Err(FolderBusy) => clock.note_refused(revision),
+                    }
                 }
             }
             Wake::Stopped(revision) => {
                 if revision != job.written {
-                    job.persist();
+                    job.persist_at_exit();
                 }
                 return;
             }
@@ -765,7 +780,7 @@ impl Drop for PersistWatcher {
             }
             WatcherState::Dormant(mut job) => {
                 if CHANGES.revision() != job.written {
-                    job.persist();
+                    job.persist_at_exit();
                 }
             }
             WatcherState::Spawning | WatcherState::Done => {}
@@ -776,12 +791,11 @@ impl Drop for PersistWatcher {
 pub(crate) fn spawn_persist_watcher(
     cache: Option<wgpu::PipelineCache>,
     #[cfg(vulkan_spirv_cache)] spirv_cache: Option<Arc<crate::spirv_disk_cache::SpirvStageCache>>,
-    previous: Arc<PipelineRecords>,
+    (previous, seen): (Arc<PipelineRecords>, Option<FileStamp>),
     recorder: PipelineRecorder,
     build_key: [u8; BUILD_KEY_LEN],
 ) -> Option<PersistWatcher> {
     let path = file_path()?;
-    let path_generation = current_path_generation(&path);
     let dormant = CHANGES.register_dormant(WatcherJob {
         cache,
         #[cfg(vulkan_spirv_cache)]
@@ -792,205 +806,14 @@ pub(crate) fn spawn_persist_watcher(
         build_key,
         written: 0,
         records_written: None,
-        path_generation,
+        seen,
         stopped: Arc::new(AtomicBool::new(false)),
     });
     Some(PersistWatcher { dormant })
 }
 
 #[cfg(feature = "test-support")]
-mod quiet_clock {
-    use std::sync::{Arc, Condvar, Mutex, PoisonError};
-
-    use web_time::Duration;
-
-    use super::CHANGES;
-
-    #[derive(Default)]
-    struct State {
-        waiting: Option<(u64, Duration)>,
-        checks: u64,
-        expired_through: u64,
-        persisted_through: u64,
-        persisted_count: u64,
-        released: bool,
-    }
-
-    pub(super) struct Inner {
-        state: Mutex<State>,
-        changed: Condvar,
-    }
-
-    static ACTIVE: Mutex<Option<Arc<Inner>>> = Mutex::new(None);
-
-    pub(super) fn active() -> Option<Arc<Inner>> {
-        ACTIVE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(Arc::clone)
-    }
-
-    impl Inner {
-        pub(super) fn begin_wait(&self, seen: u64, quiet: Duration) {
-            {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.waiting = Some((seen, quiet));
-            }
-            self.changed.notify_all();
-        }
-
-        pub(super) fn end_wait(&self) {
-            {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.waiting = None;
-            }
-            self.changed.notify_all();
-        }
-
-        pub(super) fn is_expired(&self, seen: u64) -> bool {
-            self.state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .expired_through
-                >= seen
-        }
-
-        pub(super) fn is_expired_or_released(&self, seen: u64) -> bool {
-            let done = {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.checks += 1;
-                state.released || state.expired_through >= seen
-            };
-            self.changed.notify_all();
-            done
-        }
-
-        pub(super) fn note_persisted(&self, revision: u64) {
-            {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.persisted_through = state.persisted_through.max(revision);
-                state.persisted_count += 1;
-            }
-            self.changed.notify_all();
-        }
-    }
-
-    /// Drives the pipeline disk cache watcher's quiet-period deadlines
-    /// deterministically in integration tests.
-    pub struct QuietClock {
-        inner: Arc<Inner>,
-    }
-
-    impl QuietClock {
-        /// Installs a controlled quiet-period clock until dropped.
-        pub fn install() -> Self {
-            let inner = Arc::new(Inner {
-                state: Mutex::new(State::default()),
-                changed: Condvar::new(),
-            });
-            *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&inner));
-            Self { inner }
-        }
-
-        /// Waits until the watcher is parked in a quiet wait covering every
-        /// change already noted, returning `(revision, requested_quiet)`.
-        pub fn wait_until_settled_quiet_wait(&self) -> (u64, Duration) {
-            let target = CHANGES.revision();
-            let waiting = self
-                .inner
-                .changed
-                .wait_while(
-                    self.inner
-                        .state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner),
-                    |state| !matches!(state.waiting, Some((rev, _)) if rev >= target),
-                )
-                .unwrap_or_else(PoisonError::into_inner)
-                .waiting;
-            waiting.expect("quiet wait revision")
-        }
-
-        /// Expires quiet deadlines up through `revision` and waits for the
-        /// watcher to observe the notification.
-        pub fn expire(&self, revision: u64) {
-            let before_checks = {
-                let mut state = self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                state.expired_through = state.expired_through.max(revision);
-                state.checks
-            };
-            {
-                let _held = CHANGES.lock();
-                CHANGES.changed.notify_all();
-            }
-            let _state = self
-                .inner
-                .changed
-                .wait_while(
-                    self.inner
-                        .state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner),
-                    |state| state.checks == before_checks && state.persisted_through < revision,
-                )
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-
-        /// Waits until the watcher finishes persisting at least `revision`.
-        pub fn wait_until_persisted(&self, revision: u64) {
-            let _state = self
-                .inner
-                .changed
-                .wait_while(
-                    self.inner
-                        .state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner),
-                    |state| state.persisted_through < revision,
-                )
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-
-        /// How many quiet-period writes completed since this clock was installed.
-        pub fn persisted_count(&self) -> u64 {
-            self.inner
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .persisted_count
-        }
-    }
-
-    impl Drop for QuietClock {
-        fn drop(&mut self) {
-            {
-                let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-                if active
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &self.inner))
-                {
-                    *active = None;
-                }
-            }
-            {
-                let mut state = self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                state.released = true;
-            }
-            self.inner.changed.notify_all();
-            let _held = CHANGES.lock();
-            CHANGES.changed.notify_all();
-        }
-    }
-}
+mod quiet_clock;
 
 #[cfg(feature = "test-support")]
 pub use quiet_clock::QuietClock;

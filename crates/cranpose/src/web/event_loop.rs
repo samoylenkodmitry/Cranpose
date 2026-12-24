@@ -203,15 +203,20 @@ fn read_initial_system_theme(
         .match_media("(prefers-color-scheme: dark)")
         .ok()
         .flatten()?;
-    let initial = if query.matches() {
-        cranpose_services::SystemTheme::Dark
-    } else {
-        cranpose_services::SystemTheme::Light
-    };
-    platform_env.set_system_theme(initial);
+    platform_env.set_system_theme(system_theme(&query));
     Some(query)
 }
 
+fn system_theme(query: &web_sys::MediaQueryList) -> cranpose_services::SystemTheme {
+    if query.matches() {
+        cranpose_services::SystemTheme::Dark
+    } else {
+        cranpose_services::SystemTheme::Light
+    }
+}
+
+// Follows the system theme from now on. A change since the page read the
+// theme arrives at once.
 fn watch_system_theme(
     query: Option<web_sys::MediaQueryList>,
     platform_env: Rc<crate::platform_env::PlatformEnvironment>,
@@ -221,21 +226,20 @@ fn watch_system_theme(
     let Some(query) = query else {
         return Ok(());
     };
-    let app_for_theme = Rc::clone(app);
-    let request_frame_for_theme = Rc::clone(request_frame);
-    let closure = Closure::wrap(Box::new(move |event: web_sys::MediaQueryListEvent| {
-        let theme = if event.matches() {
-            cranpose_services::SystemTheme::Dark
-        } else {
-            cranpose_services::SystemTheme::Light
-        };
-        if platform_env.set_system_theme(theme) {
-            app_for_theme.borrow_mut().request_root_render();
-            request_frame_for_theme();
+    let app = Rc::clone(app);
+    let request_frame = Rc::clone(request_frame);
+    let theme_source = query.clone();
+    let follow = Rc::new(move || {
+        if platform_env.set_system_theme(system_theme(&theme_source)) {
+            app.borrow_mut().request_root_render();
+            request_frame();
         }
-    }) as Box<dyn FnMut(_)>);
+    });
+    let on_change = Rc::clone(&follow);
+    let closure = Closure::wrap(Box::new(move || on_change()) as Box<dyn FnMut()>);
     query.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref())?;
     closure.forget();
+    follow();
     Ok(())
 }
 
@@ -360,7 +364,6 @@ pub async fn run(
         .ok_or_else(|| format!("canvas with id '{canvas_id}' not found"))?
         .dyn_into::<HtmlCanvasElement>()?;
 
-    let theme_query = read_initial_system_theme(&window, &platform_env);
     let scale_factor = window.device_pixel_ratio();
 
     apply_canvas_inline_styles(&canvas, &settings)?;
@@ -404,6 +407,9 @@ pub async fn run(
     // list leaves them the items beyond its viewport that its scroll does
     // not soon reach.
     cranpose_ui::set_idle_prefetch_passes(true);
+    // Read once the GPU started: the first frame then has the theme that the
+    // person chose meanwhile.
+    let theme_query = read_initial_system_theme(&window, &platform_env);
     let app = Rc::new(RefCell::new(AppShell::new_with_display_scale(
         unpacked.renderer,
         default_root_key(),

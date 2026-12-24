@@ -2,10 +2,13 @@
 // settles at the closest anchor, a fast one goes on to the next anchor in
 // its direction, the offset stays within the anchors, a vertical drag leaves
 // a horizontal state at rest, a press that stops a settle settles again
-// when it lifts, and `animate_to` and `snap_to` land on an anchor.
+// when it lifts, and `animate_to` and `snap_to` land on an anchor. A state moves
+// on the spring of its `snap_animation_spec`, and a fling behavior takes the
+// release in place of the settle.
 
 use std::{cell::RefCell, rc::Rc};
 
+use cranpose_animation::SpringSpec;
 use cranpose_app_shell::AppShell;
 use cranpose_core::{location_key, remember};
 use cranpose_testing::robot::TestRenderer;
@@ -37,6 +40,17 @@ struct Row {
 
 impl Row {
     fn new() -> Self {
+        Self::of(
+            |anchors| AnchoredDraggableState::new(Side::Closed, anchors),
+            |state| Modifier::empty().anchored_draggable(Axis::Horizontal, state),
+        )
+    }
+
+    // The row with the state that `state` makes, dragged by `drag`.
+    fn of(
+        state: impl Fn(DraggableAnchors<Side>) -> AnchoredDraggableState<Side> + 'static,
+        drag: impl Fn(AnchoredDraggableState<Side>) -> Modifier + 'static,
+    ) -> Self {
         let slot: Rc<RefCell<Option<AnchoredDraggableState<Side>>>> = Rc::default();
         let captured = Rc::clone(&slot);
         let mut shell = AppShell::new(
@@ -44,21 +58,16 @@ impl Row {
             location_key(file!(), line!(), column!()),
             move || {
                 let state = remember(|| {
-                    AnchoredDraggableState::new(
-                        Side::Closed,
-                        DraggableAnchors::new([
-                            (Side::TrailingOpen, -150.0),
-                            (Side::Closed, 0.0),
-                            (Side::LeadingOpen, 80.0),
-                        ]),
-                    )
+                    state(DraggableAnchors::new([
+                        (Side::TrailingOpen, -150.0),
+                        (Side::Closed, 0.0),
+                        (Side::LeadingOpen, 80.0),
+                    ]))
                 })
                 .with(Clone::clone);
                 *captured.borrow_mut() = Some(state.clone());
                 Box(
-                    Modifier::empty()
-                        .size_points(300.0, 60.0)
-                        .anchored_draggable(Axis::Horizontal, state),
+                    Modifier::empty().size_points(300.0, 60.0).then(drag(state)),
                     BoxSpec::default(),
                     || {},
                 );
@@ -215,4 +224,54 @@ fn a_press_that_stops_a_settle_settles_again_when_it_lifts() {
         .any(|anchor| (rest - anchor).abs() < 0.01);
     assert!(on_anchor, "it rests on an anchor: {rest}");
     assert!(!row.state.is_animation_running());
+}
+
+#[test]
+fn a_state_moves_on_its_snap_animation_spec() {
+    let offset_after = |stiffness: f32| {
+        let mut row = Row::of(
+            move |anchors| {
+                AnchoredDraggableState::with_snap_animation_spec(
+                    Side::Closed,
+                    anchors,
+                    SpringSpec::new(1.0, stiffness),
+                )
+            },
+            |state| Modifier::empty().anchored_draggable(Axis::Horizontal, state),
+        );
+        row.state.animate_to(Side::TrailingOpen);
+        row.advance(8);
+        row.state.require_offset()
+    };
+    let (soft, stiff) = (offset_after(50.0), offset_after(1_000.0));
+    assert!(
+        stiff < soft - 30.0,
+        "the stiff spring is ahead: {stiff} against {soft}"
+    );
+}
+
+#[test]
+fn a_fling_behavior_takes_the_release() {
+    let releases: Rc<RefCell<Vec<f32>>> = Rc::default();
+    let log = Rc::clone(&releases);
+    let mut row = Row::of(
+        |anchors| AnchoredDraggableState::new(Side::Closed, anchors),
+        move |state| {
+            let log = Rc::clone(&log);
+            let held = state.clone();
+            Modifier::empty().anchored_draggable_with_fling_behavior(
+                Axis::Horizontal,
+                state,
+                move |velocity| {
+                    log.borrow_mut().push(velocity);
+                    held.animate_to(Side::LeadingOpen);
+                },
+            )
+        },
+    );
+    row.drag((280.0, 30.0), (200.0, 30.0), 3, 0);
+    assert_eq!(row.state.settled_value(), Side::LeadingOpen);
+    let releases = releases.borrow();
+    assert_eq!(releases.len(), 1, "one release: {releases:?}");
+    assert!(releases[0] < -125.0, "to the left: {releases:?}");
 }

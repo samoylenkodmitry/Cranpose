@@ -78,6 +78,8 @@ mod conv;
 mod features;
 /// Contains a constant with a slice of all the reserved keywords RESERVED_KEYWORDS
 mod keywords;
+/// Finds the temporaries whose reader takes their expression
+mod moved_temporaries;
 /// Contains the [`Writer`] type.
 mod writer;
 

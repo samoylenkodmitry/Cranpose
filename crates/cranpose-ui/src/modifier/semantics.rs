@@ -7,8 +7,8 @@ use std::{
 
 use cranpose_core::NodeId;
 use cranpose_foundation::{
-    DelegatableNode, ModifierNode, ModifierNodeChain, ModifierNodeContext, ModifierNodeElement,
-    NodeCapabilities, NodeState, SemanticsConfiguration, SemanticsNode as SemanticsNodeTrait,
+    DelegatableNode, ModifierNode, ModifierNodeContext, ModifierNodeElement, NodeCapabilities,
+    NodeState, SemanticsConfiguration, SemanticsNode as SemanticsNodeTrait,
 };
 
 use super::{Modifier, ModifierChainHandle};
@@ -298,115 +298,9 @@ impl ModifierNodeElement for SemanticsElement {
     }
 }
 
-fn merge_semantics_from_node(node: &dyn ModifierNode, config: &mut SemanticsConfiguration) -> bool {
-    let mut merged = false;
-
-    if let Some(semantics) = node.as_semantics_node() {
-        semantics.merge_semantics(config);
-        merged = true;
-    }
-
-    node.for_each_delegate(&mut |delegate| {
-        if merge_semantics_from_node(delegate, config) {
-            merged = true;
-        }
-    });
-
-    merged
-}
-
-fn merge_chain_semantics(chain: &ModifierNodeChain, config: &mut SemanticsConfiguration) -> bool {
-    let mut merged = false;
-    chain.for_each_node_with_capability(NodeCapabilities::SEMANTICS, |_ref, node| {
-        if merge_semantics_from_node(node, config) {
-            merged = true;
-        }
-    });
-    merged
-}
-
-// Kept out of line so nodes without semantics avoid reserving stack space for `SemanticsConfiguration`.
-#[inline(never)]
-fn collect_semantics_present_into(
-    chain: &ModifierNodeChain,
-    slot: &mut Option<SemanticsConfiguration>,
-) -> bool {
-    let config = slot.get_or_insert_with(SemanticsConfiguration::default);
-    config.reset();
-    merge_chain_semantics(chain, config)
-}
-
-pub(crate) fn collect_semantics_into(
-    chain: &ModifierNodeChain,
-    slot: &mut Option<SemanticsConfiguration>,
-) -> bool {
-    chain.has_capability(NodeCapabilities::SEMANTICS) && collect_semantics_present_into(chain, slot)
-}
-
-#[inline(never)]
-fn collect_shared_semantics_present_into(
-    chain: &ModifierNodeChain,
-    slot: &mut Option<Rc<SemanticsConfiguration>>,
-) {
-    if let Some(existing) = slot.as_mut().and_then(Rc::get_mut) {
-        existing.reset();
-        if !merge_chain_semantics(chain, existing) {
-            *slot = None;
-        }
-        return;
-    }
-    let mut config = SemanticsConfiguration::default();
-    *slot = merge_chain_semantics(chain, &mut config).then(|| Rc::new(config));
-}
-
-pub(crate) fn collect_shared_semantics_into(
-    chain: &ModifierNodeChain,
-    slot: &mut Option<Rc<SemanticsConfiguration>>,
-) {
-    if !chain.has_capability(NodeCapabilities::SEMANTICS) {
-        *slot = None;
-        return;
-    }
-    collect_shared_semantics_present_into(chain, slot);
-}
-
-pub(crate) fn collect_semantics_from_chain(
-    chain: &ModifierNodeChain,
-) -> Option<SemanticsConfiguration> {
-    let mut slot = None;
-    if collect_semantics_into(chain, &mut slot) {
-        slot
-    } else {
-        None
-    }
-}
-
-fn reach_of_node(node: &dyn ModifierNode) -> cranpose_foundation::SemanticsReach {
-    let mut reach = node
-        .as_semantics_node()
-        .map_or_default(cranpose_foundation::SemanticsNode::reach);
-    node.for_each_delegate(&mut |delegate| {
-        reach = reach.union(reach_of_node(delegate));
-    });
-    reach
-}
-
-pub(crate) fn semantics_reach_of_chain(
-    chain: &ModifierNodeChain,
-) -> cranpose_foundation::SemanticsReach {
-    let mut reach = cranpose_foundation::SemanticsReach::default();
-    if !chain.has_capability(NodeCapabilities::SEMANTICS) {
-        return reach;
-    }
-    chain.for_each_node_with_capability(NodeCapabilities::SEMANTICS, |_ref, node| {
-        reach = reach.union(reach_of_node(node));
-    });
-    reach
-}
-
 /// Collects semantics by instantiating a temporary modifier chain from a [`Modifier`].
 pub fn collect_semantics_from_modifier(modifier: &Modifier) -> Option<SemanticsConfiguration> {
     let mut handle = ModifierChainHandle::new();
     handle.update(modifier);
-    collect_semantics_from_chain(handle.chain())
+    handle.chain().semantics_sources().configuration()
 }

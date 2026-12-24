@@ -1,7 +1,7 @@
 // A graphics layer's elevation shadow.
 
 use cranpose_render_common::{
-    layer_shadow::{ShadowLight, layer_shadow_geometry},
+    layer_shadow::{LayerShadowGeometry, ShadowLight, layer_shadow_geometry},
     layer_transform::layer_uniform_scale,
 };
 use cranpose_ui_graphics::{GraphicsLayer, LayerShape, Rect, RoundedCornerShape};
@@ -33,8 +33,16 @@ pub(super) fn push_layer_shadow(
             )))
         }
     };
-    for (shadow, color) in layer_shadow_geometry(layer, transformed_bounds, caster, light).passes()
-    {
+    let geometry = layer_shadow_geometry(layer, transformed_bounds, caster, light);
+    push_shadow_passes(scene, geometry, clip);
+}
+
+pub(super) fn push_shadow_passes(
+    scene: &mut RasterScene,
+    geometry: LayerShadowGeometry,
+    clip: Option<Rect>,
+) {
+    for (shadow, color) in geometry.passes() {
         scene.push_shadow(ShadowDraw::elevation(shadow, color, clip));
     }
 }

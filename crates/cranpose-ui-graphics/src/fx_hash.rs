@@ -85,6 +85,19 @@ fn fold(hash: u64, word: u64) -> u64 {
     (hash.rotate_left(FOLD_ROTATE) ^ word).wrapping_mul(FOLD)
 }
 
+// Fewer than eight bytes as the low bytes of a word, read without the library
+// call that copies a length known only at run time.
+#[inline]
+fn tail_word(tail: &[u8]) -> u64 {
+    if let (Some(first), Some(last)) = (tail.first_chunk(), tail.last_chunk()) {
+        let first = u64::from(u32::from_le_bytes(*first));
+        let last = u64::from(u32::from_le_bytes(*last));
+        return first | last << (8 * (tail.len() - 4));
+    }
+    tail.iter()
+        .rfold(0, |word, &byte| word << 8 | u64::from(byte))
+}
+
 impl Hasher for FxHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
@@ -100,9 +113,7 @@ impl Hasher for FxHasher {
             self.fold(u64::from_le_bytes(*chunk));
         }
         if !tail.is_empty() {
-            let mut word = [0u8; 8];
-            word[..tail.len()].copy_from_slice(tail);
-            self.fold(u64::from_le_bytes(word) ^ ((tail.len() as u64) << 56));
+            self.fold(tail_word(tail) ^ ((tail.len() as u64) << 56));
         }
     }
 

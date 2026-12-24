@@ -456,7 +456,7 @@ fn layout(composition: &mut Composition<MemoryApplier>, root: NodeId) -> Vec<[u3
         },
     )
     .expect("layout pass");
-    let tree = build_layout_tree_from_applier(&mut applier.borrow(), root)
+    let tree = build_layout_tree_from_applier(&applier, root)
         .expect("live layout tree")
         .expect("composition has a root");
     applier.borrow().clear_runtime_handle();

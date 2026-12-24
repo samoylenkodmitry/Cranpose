@@ -680,8 +680,8 @@ fn the_record_says_how_many_rows_a_list_holds() {
     let mut list = list_scrolled_to(NodeId(6), 0.0);
     list.update_details(|details| {
         details.collection = Some(cranpose_ui::CollectionInfo {
-            rows: 12,
-            columns: 1,
+            rows: Some(12),
+            columns: Some(1),
         });
     });
 
@@ -696,6 +696,30 @@ fn the_record_says_how_many_rows_a_list_holds() {
         "the list says its rows and columns"
     );
     assert_eq!((button[27], button[28]), ("0", "0"), "a button is no list");
+}
+
+#[test]
+fn the_record_gives_minus_one_for_a_count_that_a_staggered_grid_does_not_know() {
+    let counts = |rows, columns| {
+        let mut grid = list_scrolled_to(NodeId(6), 0.0);
+        grid.update_details(|details| {
+            details.collection = Some(cranpose_ui::CollectionInfo { rows, columns });
+        });
+        let payload = encode_elements(&[grid], 1.0);
+        let record: Vec<_> = payload.split('\t').collect();
+        (record[27].to_owned(), record[28].to_owned())
+    };
+
+    assert_eq!(
+        counts(None, Some(2)),
+        ("-1".to_owned(), "2".to_owned()),
+        "a grid that runs down the screen"
+    );
+    assert_eq!(
+        counts(Some(3), None),
+        ("3".to_owned(), "-1".to_owned()),
+        "a grid that runs across it"
+    );
 }
 
 #[test]

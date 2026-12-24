@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use cranpose_animation::spring;
 use cranpose_core::rememberMutableStateOf;
 use cranpose_macros::composable;
 use cranpose_ui::{
@@ -11,32 +12,41 @@ use cranpose_ui::{
     },
     window_insets,
 };
-use cranpose_ui_graphics::{Color, EdgeInsets, GraphicsLayer, Point};
+use cranpose_ui_graphics::{Color, EdgeInsets, GraphicsLayer, Point, TransformOrigin};
 use cranpose_ui_layout::Alignment;
 
-use super::alert_dialog;
+use super::{
+    card_motion::{CardGoal, CardMotion, rememberCardMotion},
+    glass_surface::dialog_material,
+};
 use crate::{
     glass_morph::{GlassMorph, GlassTail, GlassTailEdge},
-    material::{Glass, GlassDynamics, GlassShadow, LiquidModifierExt},
+    material::{GlassDynamics, LiquidModifierExt},
     theme::liquid_colors,
 };
 
 // The iOS 27 popover, measured on the simulator at 3x: a card with corners
-// of 34 points and a tail 13 points high whose sides run at 45 degrees, its
-// tip rounded by 2 points and its base curved into the card over 2 points.
+// of 34 points and a tail 13 points high, its tip rounded by 8/3 points and its
+// base joined to the card by arcs of 25/3 points.
 // The card sits beside a control when it fits there, centred on it, else
 // above it, else below it.
 const CARD_RADIUS: f32 = 34.0;
 const TAIL_HEIGHT: f32 = 13.0;
-const TAIL_TIP_RADIUS: f32 = 2.0;
-const TAIL_GLUE: f32 = 2.0;
+const TAIL_TIP_RADIUS: f32 = 8.0 / 3.0;
+const TAIL_BASE_RADIUS: f32 = 25.0 / 3.0;
 // The space the card keeps from the window's safe edges.
 const EDGE: f32 = 8.0;
+// The card grows from the tip of its tail and shrinks back into it, as opaque
+// as it is large. Both springs answer in 0.35 seconds.
+const MOTION_STIFFNESS: f32 = 322.3;
+const OPENING_DAMPING: f32 = 0.8;
+const CLOSING_DAMPING: f32 = 0.9;
 
 /// Shows `content` on a glass card while `presented`, with a tail that
 /// points at `anchor_content`. The card sits beside the anchor when it fits
 /// there, centred on it, else above it, else below it. A tap outside the
-/// card or the back gesture calls `on_dismiss_request`.
+/// card or the back gesture calls `on_dismiss_request`. The card grows from the
+/// tip of its tail and shrinks back into it.
 ///
 /// SwiftUI's `popover` presented as a popover on iPhone; UIKit's
 /// `UIPopoverPresentationController`.
@@ -52,8 +62,8 @@ pub fn LiquidPopover<A>(
 {
     let on_dismiss: Rc<dyn Fn(DismissReason)> = Rc::new(move |_| on_dismiss_request());
     let anchor = PopoverAnchor(modifier, anchor_content);
-    if presented {
-        PopoverCard(anchor, on_dismiss, Rc::new(content));
+    if let Some(motion) = rememberPopoverMotion(presented) {
+        PopoverCard(anchor, motion, on_dismiss, Rc::new(content));
     }
 }
 
@@ -69,11 +79,22 @@ pub(super) fn PopoverAnchor(modifier: Modifier, anchor_content: impl FnMut() + '
     anchor.get()
 }
 
+// The motion of a popover.
+#[composable(no_skip)]
+pub(super) fn rememberPopoverMotion(presented: bool) -> Option<CardMotion> {
+    rememberCardMotion(if presented {
+        CardGoal::Shown(spring(OPENING_DAMPING, MOTION_STIFFNESS))
+    } else {
+        CardGoal::Gone(spring(CLOSING_DAMPING, MOTION_STIFFNESS))
+    })
+}
+
 // The modal card at its place by `anchor`, its glass face and tail behind
 // `content`. The card stays transparent until its size is known.
 #[composable(no_skip)]
 pub(super) fn PopoverCard(
     anchor: Rect,
+    CardMotion { shown, closing }: CardMotion,
     on_dismiss: Rc<dyn Fn(DismissReason)>,
     content: Rc<dyn Fn()>,
 ) {
@@ -87,58 +108,66 @@ pub(super) fn PopoverCard(
         offset: Point::new(placement.node.x, placement.node.y),
         ..DialogSpec::default()
     };
-    let shown = card.width > 0.0 && card.height > 0.0;
+    let measured_card = card.width > 0.0 && card.height > 0.0;
     DialogWithScrim(
         spec,
         Color::TRANSPARENT,
-        move |reason| on_dismiss(reason),
+        move |reason| {
+            if !closing {
+                on_dismiss(reason);
+            }
+        },
         move || {
             let content = Rc::clone(&content);
+            let label = liquid_colors().label;
             let (left, top, right, bottom) = placement.tail_space();
             Box(
-                Modifier::empty()
-                    .graphics_layer(move || GraphicsLayer {
-                        alpha: if shown { 1.0 } else { 0.0 },
+                Modifier::empty().graphics_layer(move || {
+                    let size = if measured_card {
+                        shown.value().max(0.0)
+                    } else {
+                        0.0
+                    };
+                    GraphicsLayer {
+                        alpha: size.min(1.0),
+                        scale: size,
+                        transform_origin: placement.tail_origin(),
                         ..Default::default()
-                    })
-                    .glass_effect_with(card_material().no_clip(), move || placement.dynamics())
-                    .padding_each(left, top, right, bottom),
+                    }
+                }),
                 BoxSpec::default(),
                 move || {
                     let content = Rc::clone(&content);
+                    // The glass lies beside the content and not around it, so the
+                    // content draws straight on it without a layer of its own.
                     Box(
-                        Modifier::empty().report_size_state(measured),
+                        Modifier::empty()
+                            .size(Size::new(placement.node.width, placement.node.height))
+                            .glass_effect_with(dialog_material(label, CARD_RADIUS), move || {
+                                placement.dynamics()
+                            }),
                         BoxSpec::default(),
-                        move || content(),
+                        || {},
+                    );
+                    Box(
+                        Modifier::empty().padding_each(left, top, right, bottom),
+                        BoxSpec::default(),
+                        move || {
+                            let content = Rc::clone(&content);
+                            Box(
+                                Modifier::empty()
+                                    .report_size_state(measured)
+                                    .rounded_corners(CARD_RADIUS)
+                                    .clip_to_bounds(),
+                                BoxSpec::default(),
+                                move || content(),
+                            );
+                        },
                     );
                 },
             );
         },
     );
-}
-
-// The card's face, fitted to the native popover over the checkerboard: the
-// alert's face with saturation 2.2, the backdrop blurred by 24 points under
-// white at 65% in light mode, or by 32 points under gray 74 at 43.5% in dark
-// mode, which keeps 32 over black; a shadow wider and fainter than the
-// alert's.
-fn card_material() -> Glass {
-    let colors = liquid_colors();
-    let (blur, tint) = if colors.is_dark {
-        (32.0, Color::from_rgba_u8(74, 74, 74, 111))
-    } else {
-        (24.0, Color::from_rgba_u8(255, 255, 255, 166))
-    };
-    alert_dialog::card_material(&colors)
-        .blur_radius(blur)
-        .tint(tint)
-        .saturation(2.2)
-        .shadow_style(GlassShadow::new(
-            Color::BLACK.with_alpha(0.13),
-            44.0,
-            8.0,
-            1.5,
-        ))
 }
 
 // Where the card and its tail go: the glass node in window coordinates, the
@@ -204,7 +233,7 @@ impl PopoverPlacement {
                 edge,
                 height: TAIL_HEIGHT,
                 tip_radius: TAIL_TIP_RADIUS,
-                glue: TAIL_GLUE,
+                base_radius: TAIL_BASE_RADIUS,
             },
         }
     }
@@ -217,6 +246,14 @@ impl PopoverPlacement {
             GlassTailEdge::Right => (0.0, 0.0, TAIL_HEIGHT, 0.0),
             GlassTailEdge::Bottom => (0.0, 0.0, 0.0, TAIL_HEIGHT),
         }
+    }
+
+    // The tip of the tail as shares of the glass node.
+    fn tail_origin(self) -> TransformOrigin {
+        TransformOrigin::new(
+            self.tail.tip.0 / self.node.width.max(1.0),
+            self.tail.tip.1 / self.node.height.max(1.0),
+        )
     }
 
     fn dynamics(self) -> GlassDynamics {

@@ -58,8 +58,9 @@ pub(crate) struct ShapeVariant {
     kinds: u8,
     brush: Option<u8>,
     solid: bool,
-    /// How its records meet their placements' clips. Under a rounded clip, a
-    /// solid fill drawn flat has entry points of its own, the rest the general.
+    /// How its records meet their placements' clips. Under a rounded clip
+    /// fills, strokes and slices drawn flat have entry points of their own,
+    /// the rest the general.
     clip: SegmentClip,
     interior: bool,
     dither: bool,
@@ -182,27 +183,46 @@ impl ShapeVariant {
     /// The vertex and fragment entry points of this variant, for records
     /// drawn `flat` (none of them turned).
     fn entries(self, flat: bool) -> (&'static str, &'static str) {
-        let kind = self.kind().map(u32::from);
-        let fill = kind == Some(FRAGMENT_KIND_FILL);
-        let stroke = kind == Some(FRAGMENT_KIND_STROKE);
-        let rounded_solid = self.rounded() && self.solid && flat && !self.dither;
-        if rounded_solid && fill {
-            ("vs_record_rounded_fill", "fs_rounded_fill")
-        } else if rounded_solid && stroke {
-            ("vs_record_rounded_stroke", "fs_rounded_stroke")
-        } else if self.rounded() {
+        if self.solid
+            && flat
+            && let Some(entries) = self.flat_entries()
+        {
+            return entries;
+        }
+        let fill = self.kind().map(u32::from) == Some(FRAGMENT_KIND_FILL);
+        if self.rounded() {
             ("vs_record", "fs_main")
-        } else if self.solid && flat && self.kinds == TRAPEZOID_KIND {
-            SLICE_ENTRIES[usize::from(self.dither)]
-        } else if self.solid && fill && flat {
-            FLAT_FILL_ENTRIES[usize::from(self.clip == SegmentClip::Tested)]
-                [usize::from(self.dither)]
         } else if self.solid {
             ("vs_record_solid", "fs_solid")
         } else if fill && !self.ablation.material {
             ("vs_record_gradient_fill", "fs_gradient_fill")
         } else {
             ("vs_record", "fs_main")
+        }
+    }
+
+    // The entry points that draw only solid records of one kind, none of them
+    // turned, if this variant's kind has them.
+    fn flat_entries(self) -> Option<(&'static str, &'static str)> {
+        let dither = usize::from(self.dither);
+        if self.kinds == TRAPEZOID_KIND {
+            return Some(if self.rounded() {
+                ("vs_record_rounded_slice", "fs_rounded_slice")
+            } else {
+                SLICE_ENTRIES[dither]
+            });
+        }
+        match self.kind().map(u32::from) {
+            Some(FRAGMENT_KIND_FILL) if !self.rounded() => {
+                Some(FLAT_FILL_ENTRIES[usize::from(self.clip == SegmentClip::Tested)][dither])
+            }
+            Some(FRAGMENT_KIND_FILL) if !self.dither => {
+                Some(("vs_record_rounded_fill", "fs_rounded_fill"))
+            }
+            Some(FRAGMENT_KIND_STROKE) if self.rounded() && !self.dither => {
+                Some(("vs_record_rounded_stroke", "fs_rounded_stroke"))
+            }
+            _ => None,
         }
     }
 
@@ -763,6 +783,9 @@ const GENERAL_VERTEX_CONSTANTS: &[&str] = &[
 
 const SLICE_VERTEX_CONSTANTS: &[&str] = &["SHAPE_CLIPPED", "SHAPE_TIER", "SHAPE_TURNS"];
 
+const GRADIENT_SLICE_VERTEX_CONSTANTS: &[&str] =
+    &["SHAPE_CLIPPED", "SHAPE_DITHER", "SHAPE_TIER", "SHAPE_TURNS"];
+
 const INTERIOR_VERTEX_CONSTANTS: &[&str] = &[
     "DRAWS_ARCS",
     "DRAWS_BANDS",
@@ -794,6 +817,13 @@ const GENERAL_FRAGMENT_CONSTANTS: &[&str] = &[
 
 const SLICE_FRAGMENT_CONSTANTS: &[&str] = &["SHAPE_CLIPPED", "SHAPE_DISCARD", "SHAPE_FLAT"];
 
+const ROUNDED_SLICE_FRAGMENT_CONSTANTS: &[&str] = &[
+    "SHAPE_CLIPPED",
+    "SHAPE_DISCARD",
+    "SHAPE_DITHER",
+    "SHAPE_FLAT",
+];
+
 // Keeps only override constants reachable from `entry` so WebGPU backends such
 // as Safari do not reject a stage for receiving another stage's overrides.
 pub(crate) fn stage_constants<'a>(
@@ -812,13 +842,15 @@ pub(crate) fn stage_constants<'a>(
         | "vs_record_rounded_stroke"
         | "vs_record_dithered_fill"
         | "vs_record_gradient_fill" => GENERAL_VERTEX_CONSTANTS,
-        "vs_record_slice" | "vs_record_gradient_slice" => SLICE_VERTEX_CONSTANTS,
+        "vs_record_slice" => SLICE_VERTEX_CONSTANTS,
+        "vs_record_gradient_slice" | "vs_record_rounded_slice" => GRADIENT_SLICE_VERTEX_CONSTANTS,
         "vs_record_interior" => INTERIOR_VERTEX_CONSTANTS,
         "fs_main" | "fs_solid" | "fs_plain_fill" | "fs_clipped_fill" | "fs_rounded_fill"
         | "fs_rounded_stroke" | "fs_dithered_fill" | "fs_gradient_fill" => {
             GENERAL_FRAGMENT_CONSTANTS
         }
         "fs_slice" | "fs_gradient_slice" => SLICE_FRAGMENT_CONSTANTS,
+        "fs_rounded_slice" => ROUNDED_SLICE_FRAGMENT_CONSTANTS,
         "fs_interior" => &[],
         _ => return smallvec::SmallVec::from_slice(constants),
     };

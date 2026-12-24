@@ -8,6 +8,7 @@ pub mod growth_slack;
 pub mod id_pages;
 mod linked_slots;
 pub mod one_or_many;
+pub mod ordered_nodes;
 pub mod pass_aged;
 pub mod perfect_map;
 pub mod rare;

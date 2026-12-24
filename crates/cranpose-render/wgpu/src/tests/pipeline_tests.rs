@@ -74,7 +74,7 @@ fn text_node(
         rect: Rect::EMPTY,
         render_text: prepared.render_text(),
         layout: prepared.layout.clone(),
-        text_style: Arc::new(text_style.clone()),
+        text_style: SharedTextStyle::new(text_style.clone()),
         font_size,
         overflow: layout_options.overflow,
         clip: None,
@@ -82,14 +82,8 @@ fn text_node(
     })
 }
 
-fn placement(
-    bounds: Rect,
-    text_rect: Rect,
-    layer: &GraphicsLayer,
-    clip: Option<Rect>,
-) -> TextPlacement<'_> {
+fn placement(text_rect: Rect, layer: &GraphicsLayer, clip: Option<Rect>) -> TextPlacement<'_> {
     TextPlacement {
-        bounds,
         text_rect,
         layer,
         clip,
@@ -127,43 +121,6 @@ fn shape_records(
 
 fn record_rect(entry: &(cranpose_ui_graphics::ShapeRecord, Placement)) -> Rect {
     entry.1.translated_bounds(entry.0.stored_rect())
-}
-
-fn scene_bounds_for_test(scene: &mut SceneWriter<'_>) -> Option<Rect> {
-    scene.bank().flush_loose();
-    let mut bounds = None;
-    for run in scene.runs() {
-        bounds = union_rect(bounds, run.bounds);
-    }
-    for image in scene.images() {
-        bounds = union_rect(bounds, image.rect);
-    }
-    for text in scene.texts() {
-        bounds = union_rect(bounds, text.rect);
-    }
-    for shadow in scene.shadow_draws() {
-        let mut shadow_bounds = None;
-        if let Some(run) = &shadow.shapes {
-            shadow_bounds = union_rect(shadow_bounds, run.bounds);
-        }
-        for text in &shadow.texts {
-            shadow_bounds = union_rect(shadow_bounds, text.rect);
-        }
-        if let Some(shadow_bounds) = shadow_bounds {
-            let shadow_bounds =
-                expand_blurred_rect(shadow_bounds, shadow.blur_radius, 1.0, shadow.clip);
-            if let Some(shadow_bounds) = shadow_bounds {
-                bounds = union_rect(bounds, shadow_bounds);
-            }
-        }
-    }
-    for layer in scene.effect_layers() {
-        bounds = union_rect(bounds, layer.rect);
-    }
-    for layer in scene.backdrop_layers() {
-        bounds = union_rect(bounds, layer.rect);
-    }
-    bounds
 }
 
 #[test]
@@ -310,7 +267,7 @@ fn push_text_style_draws_emits_background_shadow_and_main_text() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), Some(clip)),
+        placement(rect, &GraphicsLayer::default(), Some(clip)),
     );
 
     let records = shape_records(&mut scene);
@@ -381,7 +338,7 @@ fn push_text_style_draws_hard_shadow_does_not_emit_effect_layer() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(scene.texts().len(), 1, "content text expected");
@@ -400,73 +357,6 @@ fn push_text_style_draws_hard_shadow_does_not_emit_effect_layer() {
         scene.effect_layers().is_empty(),
         "hard shadow should not allocate blur effect layer"
     );
-}
-
-#[test]
-fn estimate_text_style_draw_bounds_matches_scene_emission() {
-    let mut scenes = FrameScenes::default();
-    let mut scene = scenes.open_root();
-    let style = TextStyle {
-        span_style: cranpose_ui::SpanStyle {
-            brush: Some(Brush::linear_gradient_range(
-                vec![Color(0.2, 0.9, 1.0, 1.0), Color(1.0, 0.6, 0.4, 1.0)],
-                Point::new(0.0, 0.0),
-                Point::new(140.0, 0.0),
-            )),
-            shadow: Some(cranpose_ui::text::Shadow {
-                color: Color(0.0, 0.0, 0.0, 0.85),
-                offset: Point::new(2.5, 1.5),
-                blur_radius: 3.0,
-            }),
-            text_decoration: Some(TextDecoration::UNDERLINE),
-            baseline_shift: Some(cranpose_ui::text::BaselineShift::SUPERSCRIPT),
-            ..Default::default()
-        },
-        paragraph_style: cranpose_ui::ParagraphStyle {
-            text_motion: Some(TextMotion::Static),
-            ..Default::default()
-        },
-    };
-    let text = AnnotatedString::from("Layer text bounds");
-    let rect = Rect {
-        x: 8.25,
-        y: 12.5,
-        width: 180.0,
-        height: 30.0,
-    };
-    let clip = Some(Rect {
-        x: 0.0,
-        y: 0.0,
-        width: 140.0,
-        height: 48.0,
-    });
-
-    push_text_style_draws_for_test(
-        scene.bank(),
-        &text_node(
-            NodeId(31),
-            &text,
-            &style,
-            14.0,
-            TextLayoutOptions::default(),
-        ),
-        placement(rect, rect, &GraphicsLayer::default(), clip),
-    );
-
-    let estimated = with_test_app_context(|| {
-        estimate_text_style_draw_bounds(
-            &text_node(
-                NodeId(31),
-                &text,
-                &style,
-                14.0,
-                TextLayoutOptions::default(),
-            ),
-            placement(rect, rect, &GraphicsLayer::default(), clip),
-        )
-    });
-
-    assert_eq!(estimated, scene_bounds_for_test(&mut scene));
 }
 
 #[test]
@@ -497,7 +387,7 @@ fn push_text_style_draws_emits_decoration_shapes() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -543,7 +433,7 @@ fn push_text_style_draws_preserves_subpixel_decoration_y() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(base_rect, base_rect, &GraphicsLayer::default(), None),
+        placement(base_rect, &GraphicsLayer::default(), None),
     );
     push_text_style_draws_for_test(
         shifted_scene.bank(),
@@ -554,7 +444,7 @@ fn push_text_style_draws_preserves_subpixel_decoration_y() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(shifted_rect, shifted_rect, &GraphicsLayer::default(), None),
+        placement(shifted_rect, &GraphicsLayer::default(), None),
     );
 
     let base = shape_records(&mut base_scene);
@@ -596,7 +486,7 @@ fn push_text_style_draws_emits_multiline_decoration_shapes_per_visual_line() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     let records = shape_records(&mut scene);
@@ -651,7 +541,7 @@ fn push_text_style_draws_resolves_decoration_brush_with_span_alpha_and_layer_alp
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &layer, None),
+        placement(rect, &layer, None),
     );
 
     let records = shape_records(&mut scene);
@@ -712,12 +602,12 @@ fn push_text_style_draws_baseline_shift_offsets_decoration_y_position() {
     push_text_style_draws_for_test(
         base_scene.bank(),
         &base_node,
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
     push_text_style_draws_for_test(
         shifted_scene.bank(),
         &shifted_node,
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     let base = shape_records(&mut base_scene);
@@ -764,7 +654,7 @@ fn push_text_style_draws_applies_baseline_shift() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(scene.texts().len(), 1);
@@ -808,7 +698,7 @@ fn push_text_style_draws_non_solid_brush_contract_uses_gpu_shader_mask() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -884,7 +774,7 @@ fn push_text_style_draws_default_linear_gradient_fill_resolves_infinite_endpoint
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -941,7 +831,7 @@ fn push_text_style_draws_stroke_contract_uses_gpu_shader_mask() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -995,76 +885,6 @@ fn push_text_style_draws_stroke_contract_uses_gpu_shader_mask() {
 }
 
 #[test]
-fn push_text_style_draws_stroke_material_scales_width_with_layer_scale() {
-    let mut scenes = FrameScenes::default();
-    let mut scene = scenes.open_root();
-    let style = TextStyle {
-        span_style: cranpose_ui::SpanStyle {
-            draw_style: Some(TextDrawStyle::Stroke { width: 3.0 }),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let rect = Rect {
-        x: 8.0,
-        y: 20.0,
-        width: 180.0,
-        height: 32.0,
-    };
-    let scaled_layer = GraphicsLayer {
-        scale: 2.0,
-        ..Default::default()
-    };
-
-    push_text_style_draws_for_test(
-        scene.bank(),
-        &text_node(
-            NodeId(18),
-            &AnnotatedString::from("Scaled stroke"),
-            &style,
-            14.0,
-            TextLayoutOptions::default(),
-        ),
-        placement(rect, rect, &scaled_layer, None),
-    );
-
-    assert_eq!(
-        scene.effect_layers().len(),
-        1,
-        "expected one shader effect layer"
-    );
-    let Some(RenderEffect::Shader { shader }) = scene.effect_layers()[0].effect.as_ref() else {
-        panic!("expected runtime shader effect for scaled stroke");
-    };
-    let uniforms = shader.uniforms();
-    let uniform = |index: usize| uniforms.get(index).copied().unwrap_or(0.0);
-    let material_slot = GPU_TEXT_BRUSH_EFFECT_MATERIAL_SLOT * 4;
-    assert_eq!(uniform(material_slot), GPU_TEXT_DRAW_MODE_STROKE);
-    assert!(
-        (uniform(material_slot + 1) - 6.0).abs() < f32::EPSILON,
-        "stroke width should scale with graphics layer scale"
-    );
-    let expected_padding = stroke_effect_padding_local(6.0);
-    assert!(
-        (uniform(material_slot + 2) - expected_padding).abs() < f32::EPSILON,
-        "scaled stroke should update shader padding with scaled width"
-    );
-    let mask_rect = scene.texts()[0].rect;
-    assert!(
-        (scene.effect_layers()[0].rect.x - (mask_rect.x - expected_padding)).abs() < f32::EPSILON
-            && (scene.effect_layers()[0].rect.y - (mask_rect.y - expected_padding)).abs()
-                < f32::EPSILON
-            && (scene.effect_layers()[0].rect.width - (mask_rect.width + expected_padding * 2.0))
-                .abs()
-                < f32::EPSILON
-            && (scene.effect_layers()[0].rect.height - (mask_rect.height + expected_padding * 2.0))
-                .abs()
-                < f32::EPSILON,
-        "scaled stroke effects should expand effect bounds by scaled outline padding"
-    );
-}
-
-#[test]
 fn push_text_style_draws_gradient_stroke_contract_uses_gpu_shader_mask() {
     let mut scenes = FrameScenes::default();
     let mut scene = scenes.open_root();
@@ -1096,7 +916,7 @@ fn push_text_style_draws_gradient_stroke_contract_uses_gpu_shader_mask() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -1181,7 +1001,7 @@ fn push_text_style_draws_span_gradient_without_paint_override_uses_gpu_shader_ma
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -1269,7 +1089,7 @@ fn push_text_style_draws_span_gradient_with_paint_override_uses_gpu_shader_mask_
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     let layer = scene.close();
@@ -1376,7 +1196,7 @@ fn push_text_style_draws_adjacent_span_color_overrides_use_direct_path() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -1431,7 +1251,7 @@ fn push_text_style_draws_span_color_override_uses_direct_per_glyph_color() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -1490,7 +1310,7 @@ fn push_text_style_draws_span_alpha_override_modulates_gpu_material_alpha() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -1550,7 +1370,7 @@ fn push_text_style_draws_wrap_newline_gap_color_spans_use_direct_path() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -1621,7 +1441,7 @@ fn push_text_style_draws_mixed_bidi_wrapped_color_spans_use_direct_path() {
     push_text_style_draws_for_test(
         scene.bank(),
         &text,
-        placement(rect, rect, &GraphicsLayer::default(), None),
+        placement(rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(
@@ -1674,7 +1494,7 @@ fn push_text_style_draws_keeps_static_and_animated_text_geometry_in_scene_space(
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(base_rect, base_rect, &GraphicsLayer::default(), None),
+        placement(base_rect, &GraphicsLayer::default(), None),
     );
 
     let mut animated_scenes = FrameScenes::default();
@@ -1689,7 +1509,7 @@ fn push_text_style_draws_keeps_static_and_animated_text_geometry_in_scene_space(
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(base_rect, base_rect, &GraphicsLayer::default(), None),
+        placement(base_rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(static_scene.texts().len(), 1);
@@ -1738,7 +1558,7 @@ fn push_text_style_draws_stroke_keeps_mask_and_effect_bounds_in_scene_space() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(base_rect, base_rect, &GraphicsLayer::default(), None),
+        placement(base_rect, &GraphicsLayer::default(), None),
     );
 
     let mut animated_scenes = FrameScenes::default();
@@ -1753,7 +1573,7 @@ fn push_text_style_draws_stroke_keeps_mask_and_effect_bounds_in_scene_space() {
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(base_rect, base_rect, &GraphicsLayer::default(), None),
+        placement(base_rect, &GraphicsLayer::default(), None),
     );
 
     assert_eq!(static_scene.texts().len(), 1);
@@ -1821,7 +1641,7 @@ fn push_text_style_draws_gradient_keeps_mask_and_effect_bounds_in_scene_space() 
             14.0,
             TextLayoutOptions::default(),
         ),
-        placement(base_rect, base_rect, &GraphicsLayer::default(), None),
+        placement(base_rect, &GraphicsLayer::default(), None),
     );
 
     assert!(

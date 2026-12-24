@@ -14,7 +14,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::remember;
+use cranpose_core::{remember, rememberUpdatedState};
 use cranpose_foundation::{PointerEvent, PointerEventKind, PointerUptime};
 #[cfg(test)]
 use cranpose_ui_graphics::Rect;
@@ -254,7 +254,8 @@ fn glide_clock_nanos() -> u64 {
 /// * `shown` — whether the window point of the text edge is in sight. A
 ///   handle whose edge is out of sight, for example scrolled out of its
 ///   container or under the status bar, leaves the window until the edge
-///   comes back or a drag of the handle holds it.
+///   comes back or a drag of the handle holds it. A press that comes before
+///   the frame without the handle goes to what lies under it.
 /// * `line_height` — the line box the stem spans (up from `tip`).
 /// * `radius` / `color` — dot radius and accent fill.
 /// * `on_drag` — invoked with the current drag position (window space) on every
@@ -352,13 +353,17 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
     let box_size = shape.box_size;
 
     let held = Rc::clone(&dragging);
-    let at = move || {
+    let place: Rc<dyn Fn() -> Point> = Rc::new(move || {
         let at = to_window().map_point(tip());
         if !held.get() && !shown(at) {
             return OUT_OF_SIGHT;
         }
         Point::new((at.x - tip_in_box.x).round(), (at.y - tip_in_box.y).round())
-    };
+    });
+    // The gesture outlives a composition, and each one brings a new tip.
+    let place_now = rememberUpdatedState(Rc::clone(&place));
+    let takes_press: Rc<dyn Fn() -> bool> = Rc::new(move || (place_now.value())() != OUT_OF_SIGHT);
+    let at = move || place();
     let on_drag: Rc<dyn Fn(Point)> = {
         let dragging = Rc::clone(&dragging);
         Rc::new(move |position| {
@@ -376,6 +381,7 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
         let on_drag_end = Rc::clone(&on_drag_end);
         let on_long_press = Rc::clone(&on_long_press);
         let on_tap = Rc::clone(&on_tap);
+        let takes_press = Rc::clone(&takes_press);
         let glide_for_draw = Rc::clone(&glide_for_draw);
         Box(
             Modifier::empty()
@@ -399,6 +405,7 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
                 })
                 .then(selection_handle_pointer_input(
                     kind,
+                    Rc::clone(&takes_press),
                     Rc::clone(&on_drag),
                     Rc::clone(&on_drag_end),
                     Rc::clone(&on_long_press),
@@ -427,12 +434,14 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
 /// with the correct `on_drag` when the slot's kind changes.
 pub(crate) fn selection_handle_pointer_input(
     kind: HandleKind,
+    takes_press: Rc<dyn Fn() -> bool>,
     on_drag: Rc<dyn Fn(Point)>,
     on_drag_end: Rc<dyn Fn()>,
     on_long_press: Rc<dyn Fn()>,
     on_tap: Rc<dyn Fn()>,
 ) -> Modifier {
     Modifier::empty().pointer_input(kind, move |scope: PointerInputScope| {
+        let takes_press = Rc::clone(&takes_press);
         let on_drag = Rc::clone(&on_drag);
         let on_drag_end = Rc::clone(&on_drag_end);
         let on_long_press = Rc::clone(&on_long_press);
@@ -448,6 +457,7 @@ pub(crate) fn selection_handle_pointer_input(
                     loop {
                         let event = await_scope.await_pointer_event().await;
                         match event.kind {
+                            PointerEventKind::Down if !takes_press() => {}
                             PointerEventKind::Down => {
                                 down_time = Some(event.uptime());
                                 down_pos = event.global_position;

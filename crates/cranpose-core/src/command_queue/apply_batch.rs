@@ -26,6 +26,14 @@ pub(crate) struct ApplyBatchContext<'a> {
     pub(crate) outside_runtime: Option<&'a RuntimeHandle>,
 }
 
+impl ApplyBatchContext<'_> {
+    #[inline]
+    pub(crate) fn has_outside_updates(&self) -> bool {
+        self.outside_runtime
+            .is_some_and(RuntimeHandle::has_node_updates)
+    }
+}
+
 fn preflight_all_retained(
     applier: &mut dyn Applier,
     entries: &mut [StagedRetainEntry],
@@ -287,9 +295,7 @@ impl CommandQueue {
     #[inline]
     pub(crate) fn apply_batch(&mut self, ctx: &ApplyBatchContext<'_>) -> Result<(), NodeError> {
         let has_disposals = self.disposals.has_work();
-        let has_outside_updates = ctx
-            .outside_runtime
-            .is_some_and(RuntimeHandle::has_node_updates);
+        let has_outside_updates = ctx.has_outside_updates();
         if !has_disposals && !has_outside_updates {
             if self.tags.is_empty() {
                 return Ok(());

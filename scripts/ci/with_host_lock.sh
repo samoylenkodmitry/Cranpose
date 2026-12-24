@@ -85,6 +85,10 @@ if [[ -z "${CRANPOSE_HOST_LOCK_HELD_FILE:-}" || "${CRANPOSE_HOST_LOCK_HELD_FILE:
 fi
 if [[ "$same_lock_file" -eq 1 && ( "${CRANPOSE_HOST_LOCK_HELD:-}" == "exclusive" || ( "${CRANPOSE_HOST_LOCK_HELD:-}" == "shared" && "$mode" == "shared" ) ) ]]; then
   echo "with_host_lock: already inside the $CRANPOSE_HOST_LOCK_HELD lock; running the nested $mode command under it"
+  if [[ -n "${CRANPOSE_WORKER_FIRST:-}" && "$CRANPOSE_HOST_LOCK_HELD" == "shared" && "${GITHUB_ACTIONS:-}" != "true" ]]; then
+    holder_begins "$SCRIPT_DIR"
+    set -- "${WORKER_PREFIX[@]}" "$@"
+  fi
   exec "$@"
 fi
 
@@ -102,12 +106,24 @@ fi
 # `--shared` builds instead of the robot suite's own build step.
 enable_local_sccache
 
+# A measurement that waits holds back every later build of the host. Outside
+# CI it would stop the jobs of CI behind the one that works now.
+leave_the_host_to_ci() {
+  if [[ "${GITHUB_ACTIONS:-}" != "true" ]] && ci_works; then
+    echo "with_host_lock: a job of CI works here, so no measurement outside CI starts; run it on a quiet host" >&2
+    exit 75
+  fi
+}
+
 flock_mode="-s"
 fail_on_timeout=0
 if [[ "$mode" == "exclusive" ]]; then
+  leave_the_host_to_ci
   flock_mode="-x"
   fail_on_timeout=1
   host_capacity_turnstile_hold
+  # A job of CI may have worked again before it opened the turnstile.
+  leave_the_host_to_ci
 else
   host_capacity_shared_admission
 fi

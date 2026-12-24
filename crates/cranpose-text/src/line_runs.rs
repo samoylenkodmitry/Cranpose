@@ -4,7 +4,7 @@ use crate::{
     font_family_resolver::FontFamilyResolver,
     index_range::narrow,
     layout_body::LayoutBody,
-    layout_input::LayoutInput,
+    layout_input::{LayoutInput, ParagraphLengths},
     line_box::FontExtent,
     shaped_item::{Piece, scale},
     text_layout::LineRun,
@@ -15,6 +15,7 @@ use crate::{
 // text's left edge; returns the runs and the visible width.
 pub(crate) fn place_runs(
     pieces: &[Piece],
+    lengths: &ParagraphLengths,
     visible: usize,
     out: &mut Vec<LineRun>,
 ) -> (Range<usize>, f32) {
@@ -31,22 +32,34 @@ pub(crate) fn place_runs(
             text: piece.text.clone().into(),
             glyphs: piece.glyphs.clone().into(),
             face: narrow(piece.face),
-            size: piece.size,
+            size: piece.advances.size,
             spacing: piece.spacing,
             spaces: 0,
             word_spacing: 0.0,
             baseline_shift: piece.baseline_shift,
             level: piece.level,
-            x,
+            x: x - lengths.lead_short_of_half(piece.spacing),
             width: piece.width,
             shift: 0.0,
         });
         x += piece.width;
     }
-    for run in &mut out[first..] {
-        run.x -= visible_left.unwrap_or(0.0);
+    if let Some(left) = visible_left.filter(|&left| left != 0.0) {
+        for run in &mut out[first..] {
+            run.x -= left;
+        }
     }
     (first..out.len(), width)
+}
+
+// The extent of `face` at `scale` pixels per design unit.
+pub(crate) fn font_extent(face: &Typeface, scale: f32) -> FontExtent {
+    let metrics = face.line_metrics();
+    FontExtent::new(
+        metrics.ascent * scale,
+        -metrics.descent * scale,
+        metrics.line_gap * scale,
+    )
 }
 
 // The tallest ascent and deepest descent of the typefaces of a line's
@@ -60,14 +73,6 @@ pub(crate) fn line_extent(
     layout: &LayoutBody,
     start: usize,
 ) -> FontExtent {
-    let extent = |face: &Typeface, scale: f32| {
-        let metrics = face.line_metrics();
-        FontExtent::new(
-            metrics.ascent * scale,
-            -metrics.descent * scale,
-            metrics.line_gap * scale,
-        )
-    };
     if pieces.is_empty() {
         let span = input
             .spans
@@ -77,21 +82,20 @@ pub(crate) fn line_extent(
         return span
             .and_then(|span| {
                 let face = resolver.resolve(span.font)?;
-                Some(extent(face, scale(span, face)))
+                Some(font_extent(face, scale(span, face)))
             })
-            .unwrap_or_else(|| FontExtent::new(0.0, 0.0, 0.0));
+            .unwrap_or(FontExtent::NONE);
     }
-    // A span shifted up reaches higher above the line's baseline, and one
-    // shifted down lower, as Android widens a run's metrics by its shift.
-    pieces
-        .iter()
-        .fold(FontExtent::new(0.0, 0.0, 0.0), |line, piece| {
-            let face = extent(&layout.faces()[piece.face], piece.scale);
-            let shift = piece.baseline_shift;
-            FontExtent::new(
-                line.ascent.max(face.ascent + shift.max(0.0)),
-                line.descent.max(face.descent - shift.min(0.0)),
-                line.line_gap.max(face.line_gap),
-            )
-        })
+    if let Some(placeholders) = input.placeholders {
+        return placeholders.line_extent(input, pieces, layout);
+    }
+    pieces.iter().fold(FontExtent::NONE, |line, piece| {
+        line.holding(piece_extent(piece, layout), piece.baseline_shift)
+    })
+}
+
+// The extent of the typeface of `piece` at the size its text asks for.
+#[inline]
+pub(crate) fn piece_extent(piece: &Piece, layout: &LayoutBody) -> FontExtent {
+    font_extent(&layout.faces()[piece.face], piece.advances.of_line())
 }

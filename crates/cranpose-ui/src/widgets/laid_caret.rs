@@ -8,12 +8,13 @@ use cranpose_ui_graphics::Point;
 use crate::{
     text::{AnnotatedString, TextStyle},
     text_field_handle_controller::{TextFieldHandleController, TextFieldHandleMetrics},
+    text_field_lines::FieldLines,
     text_field_presentation::FieldPresentation,
     text_selection::LineAffinity,
 };
 
-// A caret at shown byte `offset` in text laid out at `wrap_width`: on
-// visual line `line`, `x` from the line's start. `affinity` decides the line
+// A caret at shown byte `offset` in text laid out at `wrap_width`, `x` from
+// the text's left edge, its foot at `bottom` from the text's top. `affinity` decides the line
 // at a shared soft-wrap boundary: selection ENDS, the cursor handle and the
 // loupe anchor upstream (the line the finger rides), the selection START
 // anchors downstream (the first highlighted glyph).
@@ -22,8 +23,8 @@ pub(super) struct LaidCaret {
     offset: usize,
     affinity: LineAffinity,
     wrap_width: Option<f32>,
-    line: usize,
     x: f32,
+    bottom: f32,
 }
 
 impl LaidCaret {
@@ -35,20 +36,14 @@ impl LaidCaret {
         affinity: LineAffinity,
     ) -> Self {
         let offset = offset.min(text.len());
-        let (line, line_start) = crate::text_field_modifier_node::caret_visual_line_for_offset(
-            text, style, wrap_width, offset, affinity,
-        );
-        let x = crate::text::get_cursor_x_for_offset(
-            &AnnotatedString::from(&text[line_start..offset]),
-            style,
-            offset - line_start,
-        );
+        let caret =
+            FieldLines::of(&AnnotatedString::from(text), style, wrap_width).caret(offset, affinity);
         Self {
             offset,
             affinity,
             wrap_width,
-            line,
-            x,
+            x: caret.x,
+            bottom: caret.y + caret.height,
         }
     }
 
@@ -57,10 +52,7 @@ impl LaidCaret {
     pub(super) fn tip(self, metrics: &TextFieldHandleMetrics) -> Point {
         Point {
             x: metrics.padding_left + self.x - metrics.scroll_offset,
-            y: metrics.padding_top
-                + self.line as f32 * metrics.line_height
-                + metrics.glyph_box.0
-                + metrics.glyph_box.1,
+            y: metrics.padding_top + self.bottom,
         }
     }
 }

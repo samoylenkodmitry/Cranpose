@@ -7,7 +7,8 @@ use std::rc::Rc;
 
 use cranpose_core::{MutableState, mutableStateOf, remember};
 use cranpose_foundation::lazy::{
-    LazyItems, LazyListIntervalContent, LazyListScope, LazyListState, LazySettlePolicy,
+    LazyItems, LazyListIntervalContent, LazyListLayoutInfo, LazyListScope, LazyListState,
+    LazySettlePolicy,
 };
 use cranpose_ui_layout::{Axis, LinearArrangement};
 
@@ -237,13 +238,20 @@ impl PagerState {
 
     /// The pages' geometry from the pager's last layout.
     fn geometry(&self) -> Option<PageGeometry> {
-        self.list
-            .with_layout_info(|info| {
-                let page = info.visible_items_info.first()?;
-                let extent = page.size + info.main_axis_item_spacing;
-                (extent > 0.0).then_some(PageGeometry { extent })
-            })
-            .flatten()
+        let geometry = |info: &LazyListLayoutInfo| {
+            let page = info.visible_items_info.first()?;
+            let extent = page.size + info.main_axis_item_spacing;
+            (extent > 0.0).then_some(PageGeometry { extent })
+        };
+        // The pages keep their size while a scroll moves them, and the end of
+        // the scroll wakes the reader. The layout of each frame would wake a
+        // reader of the settled page too.
+        if self.list.is_scroll_in_progress() {
+            self.list.with_layout_info_non_reactive(geometry)
+        } else {
+            self.list.with_layout_info(geometry)
+        }
+        .flatten()
     }
 }
 
@@ -297,10 +305,8 @@ fn page_settle(state: PagerState, fling: PagerFling) -> LazySettlePolicy {
                 whole
             }
         };
-        let last = state
-            .list
-            .with_layout_info(|info| info.total_items_count.saturating_sub(1))
-            .unwrap_or_default() as f32;
+        let last = state.list.total_items_count_non_reactive();
+        let last = last.saturating_sub(1) as f32;
         let target = target.clamp(0.0, last);
         state.target.set(Some(target as usize));
         target * geometry.extent - geometry.scrolled(first, 0.0)

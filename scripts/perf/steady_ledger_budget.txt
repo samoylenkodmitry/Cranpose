@@ -11,7 +11,8 @@
 # at tier 20 (composition, layout, scene and the first frame packet), the
 # same values divided by the nodes that the applier holds after it, and its
 # allocator calls a node by group (scripts/perf/steady_ledger_groups.txt).
-# `dashboard` is the ESP32 dashboard of the framebuffer bench.
+# `dashboard` is the ESP32 dashboard of the framebuffer bench, `falling_rings`
+# its wall of tiles on six ring meshes that turn and grow every frame.
 #
 # One value a line: ROW METRIC BUDGET SPREAD. The budget is the highest value
 # of three runs of one build (`steady_ledger.sh --repeats 3`), the spread the
@@ -225,7 +226,33 @@
 # runs on samarch-1 after advancing movable_content warm-up past
 # REST_BEFORE_TRIM (all 12 gave 18,953,506 Ir = 315,891.77 Ir/frame,
 # spread 0.00).
+# The borders-present rows come from three runs on samarch-1 at e5c444773,
+# where a stroke draws as the frame of quads around its hole.
+# The lowered copied, realloc and malloc budgets of movable-heavy,
+# patchwork-t17, feed, movable-lazy and subcompose-wear-scaling-scroll come
+# from the hosted A/B of the walk that takes slots out of the active list on
+# main 2c401f244.
 # row             metric                    budget     spread   (3 runs)
+# The falling_rings rows come from one hosted A/B (run 51416993471) at the
+# commit that adds them on 618b597f9; the spreads are those of dashboard,
+# without its realloc and malloc ones.
+# The lowered copied budgets of subcompose-modifiers,
+# subcompose-wear-scaling-scroll and subcompose-kept-children come from the
+# hosted A/B of the measure scope built in place on main 8dc99d3bf.
+# The equal-closures and changed-closures rows come from one hosted A/B (run
+# 51492711139) at the commit that adds them on 6b884185e; the spreads are
+# those of single-insert-kept-tail, a row of the same binary.
+# The node-sources-after-spill and subcompose-wide-children rows come from one
+# hosted A/B (run 51495362409) on 4ad903285; their instruction spreads follow
+# node-sources and subcompose-kept-children.
+# The lowered copied budgets of subcompose-modifiers, subcompose-kept-children,
+# subcompose-wide-children, subcompose-wear-scaling-scroll, movable-heavy,
+# movable-lazy, movable-context-menu, patchwork-t17, gauntlet-t12 and feed
+# come from the hosted A/B (run 51524027718) of the command queue behind a
+# pointer on main 0a8491c25.
+# The front-part and front-eight-parts rows come from one hosted A/B (run
+# 51533483038) at the commit that adds them on ab8b2edbc; the spreads are
+# those of single-insert-kept-tail, a row of the same binary.
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -248,7 +275,7 @@ wall-t20-start   instructions             11600.29       0.52
 patchwork-t17    malloc                    8180.25       0.00
 patchwork-t17    realloc                     16.70       0.00
 patchwork-t17    live                        11.82       0.00
-patchwork-t17    copied                     259382          0
+patchwork-t17    copied                     228390          0
 patchwork-t17    realloc_bytes                7145          0
 patchwork-t17    peak_malloc              13116.00       0.00
 patchwork-t17    instructions          62959488.37     760.53
@@ -261,21 +288,21 @@ gauntlet-t16     peak_malloc               6513.00       0.00
 gauntlet-t12     malloc                     563.10       1.65
 gauntlet-t12     realloc                      1.82       0.05
 gauntlet-t12     live                        78.05       3.95
-gauntlet-t12     copied                     142090        253
+gauntlet-t12     copied                     140884        253
 gauntlet-t12     realloc_bytes                3419          0
 gauntlet-t12     peak_malloc               2461.00       5.00
 gauntlet-t12     instructions          34513560.19    2078.30
 gauntlet-t12-a11y malloc                     591.24       1.65
 gauntlet-t12-a11y realloc                      2.76       0.05
 gauntlet-t12-a11y live                        77.24       3.95
-gauntlet-t12-a11y copied                     149421        253
+gauntlet-t12-a11y copied                     148215        253
 gauntlet-t12-a11y realloc_bytes                4787          0
 gauntlet-t12-a11y peak_malloc               2427.00       5.00
 gauntlet-t12-a11y instructions          34674369.10    2078.30
-feed             malloc                     240.11       0.00
+feed             malloc                     239.11       0.00
 feed             realloc                      2.02       0.00
 feed             live                         8.95       0.00
-feed             copied                      20249          0
+feed             copied                      16894          0
 feed             realloc_bytes                 849          0
 feed             peak_malloc                294.00       0.00
 feed             instructions           3494874.24     510.83
@@ -333,6 +360,12 @@ shadows-present  live                         5.78      53.52
 shadows-present  copied                     815388        381
 shadows-present  realloc_bytes               61920          0
 shadows-present  peak_malloc               1616.00       3.00
+borders-present  malloc                      81.02       0.02
+borders-present  realloc                      5.03       0.03
+borders-present  live                        -0.07       0.77
+borders-present  copied                      66987         18
+borders-present  realloc_bytes                1650          2
+borders-present  peak_malloc                 83.00       1.00
 blurs-64-present malloc                     149.03       0.00
 blurs-64-present realloc                     47.50       0.00
 blurs-64-present live                         0.22       0.00
@@ -407,21 +440,28 @@ dashboard        copied                      16465          0
 dashboard        realloc_bytes                 337          0
 dashboard        instructions           1132306.49       9.65
 dashboard-rgba   instructions           1525558.54       9.65
-movable-lazy     malloc                      54.72       0.00
+falling_rings    malloc                       1.00       0.00
+falling_rings    realloc                      0.00       0.00
+falling_rings    live                         0.00       0.00
+falling_rings    copied                       3568          0
+falling_rings    realloc_bytes                   0          0
+falling_rings    instructions          29517360.20       9.65
+falling_rings-rgba instructions        27870240.95       9.65
+movable-lazy     malloc                      53.72       0.00
 movable-lazy     realloc                      2.13       0.00
 movable-lazy     live                         0.82       0.00
-movable-lazy     copied                      19397          0
+movable-lazy     copied                      11680          0
 movable-lazy     realloc_bytes                 285          0
 movable-heavy    malloc                    1974.02       2.00
-movable-heavy    realloc                    138.00       0.00
+movable-heavy    realloc                    135.00       0.00
 movable-heavy    live                         0.00       0.00
-movable-heavy    copied                     690237       1387
-movable-heavy    realloc_bytes               20448          0
+movable-heavy    copied                     474605       1387
+movable-heavy    realloc_bytes               20224          0
 movable-heavy    instructions          18180434.99    4278.20
 movable-context-menu malloc                     139.05       0.00
 movable-context-menu realloc                  2.18       0.00
 movable-context-menu live                         2.08       0.00
-movable-context-menu copied                      19940          0
+movable-context-menu copied                      12325          0
 movable-context-menu realloc_bytes             434          0
 movable-flip     malloc                       3.00       0.00
 movable-flip     realloc                      0.00       0.00
@@ -451,6 +491,18 @@ node-sources     live                       0.00       0.00
 node-sources     copied                      144          0
 node-sources     realloc_bytes                 0          0
 node-sources     instructions         1170050.77       3.78
+node-sources-after-spill malloc               0.00       0.00
+node-sources-after-spill realloc              0.00       0.00
+node-sources-after-spill live                 0.00       0.00
+node-sources-after-spill copied                144          0
+node-sources-after-spill realloc_bytes           0          0
+node-sources-after-spill instructions    916000.00       3.78
+block-churn-2k   malloc                       6.00       0.00
+block-churn-2k   realloc                      2.00       0.00
+block-churn-2k   live                         0.00       0.00
+block-churn-2k   copied                      59216          0
+block-churn-2k   realloc_bytes                4800          0
+block-churn-2k   instructions          1059000.00      50.00
 node-sources-wide malloc                     0.00       0.00
 node-sources-wide realloc                    0.00       0.00
 node-sources-wide live                       0.00       0.00
@@ -469,10 +521,34 @@ single-insert-kept-tail live                  0.00       0.00
 single-insert-kept-tail copied               65744          0
 single-insert-kept-tail realloc_bytes            0          0
 single-insert-kept-tail instructions    1235068.05       3.78
+front-part         malloc                    7.00       0.00
+front-part         realloc                   0.00       0.00
+front-part         live                      0.00       0.00
+front-part         copied                 2100643          0
+front-part         realloc_bytes                0          0
+front-part         instructions        1533880.00       3.78
+front-eight-parts  malloc                   32.00       0.00
+front-eight-parts  realloc                   0.50       0.00
+front-eight-parts  live                      0.00       0.00
+front-eight-parts  copied                 5881350          0
+front-eight-parts  realloc_bytes              240          0
+front-eight-parts  instructions        5973212.00       3.78
+equal-closures   malloc                     512.00       0.00
+equal-closures   realloc                      0.00       0.00
+equal-closures   live                         0.00       0.00
+equal-closures   copied                        144          0
+equal-closures   realloc_bytes                   0          0
+equal-closures   instructions            621873.63       3.78
+changed-closures malloc                    1280.00       0.00
+changed-closures realloc                      0.00       0.00
+changed-closures live                         0.00       0.00
+changed-closures copied                      38552          0
+changed-closures realloc_bytes                   0          0
+changed-closures instructions           2975054.00       3.78
 subcompose-modifiers malloc                1793.00       0.00
 subcompose-modifiers realloc                  0.00       0.00
 subcompose-modifiers live                     0.00       0.00
-subcompose-modifiers copied                     980144          0
+subcompose-modifiers copied                     440496          0
 subcompose-modifiers realloc_bytes               0          0
 subcompose-modifiers instructions           2916923.60      50.00
 subcompose-lazy-rows malloc                   9.00       0.00
@@ -484,7 +560,7 @@ subcompose-lazy-rows instructions            802603.50      12.45
 subcompose-wear-scaling-scroll malloc        1193.00       0.00
 subcompose-wear-scaling-scroll realloc          0.00       0.00
 subcompose-wear-scaling-scroll live             0.00       0.00
-subcompose-wear-scaling-scroll copied                     313920          0
+subcompose-wear-scaling-scroll copied                     154752          0
 subcompose-wear-scaling-scroll realloc_bytes       0          0
 subcompose-wear-scaling-scroll instructions           2841135.64      12.00
 layout-modifier-chain malloc                  1.00       0.00
@@ -502,9 +578,15 @@ layout-growing-children instructions     1166951.23    1673.50
 subcompose-kept-children malloc             516.00       0.00
 subcompose-kept-children realloc              4.00       0.00
 subcompose-kept-children live                 0.00       0.00
-subcompose-kept-children copied                     361152          0
+subcompose-kept-children copied                     212160          0
 subcompose-kept-children realloc_bytes         480          0
 subcompose-kept-children instructions           4947676.57      57.78
+subcompose-wide-children malloc              10.00       0.00
+subcompose-wide-children realloc              0.00       0.00
+subcompose-wide-children live                 0.00       0.00
+subcompose-wide-children copied               9320          0
+subcompose-wide-children realloc_bytes           0          0
+subcompose-wide-children instructions    336300.00      57.78
 subcompose-measure-toggle malloc           320.00       0.00
 subcompose-measure-toggle realloc            0.00       0.00
 subcompose-measure-toggle live               0.00       0.00

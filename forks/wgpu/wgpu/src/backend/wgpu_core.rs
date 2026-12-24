@@ -309,6 +309,11 @@ impl CoreDevice {
         }
     }
 
+    /// Leaves every unread link of a GL program to `Self::read_program_links`.
+    pub fn defer_program_links(&self) {
+        self.wgpu_device.defer_program_links();
+    }
+
     /// Whether the GL context supports non-blocking link completion checks.
     pub fn has_parallel_shader_compile(&self) -> bool {
         self.wgpu_device.has_parallel_shader_compile()

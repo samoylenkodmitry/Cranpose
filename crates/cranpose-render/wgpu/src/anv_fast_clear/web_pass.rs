@@ -5,8 +5,6 @@
 // pre-fills those un-occluded blended rects with one unblended (`blend: None`)
 // instanced draw per cleared pass using the shared per-frame vertex ring.
 
-use smallvec::SmallVec;
-
 use super::{
     rects::{MAX_PRE_CLEAR_RECTS, collect_pre_clear_rects},
     spec::PreClearPass,
@@ -15,7 +13,7 @@ use crate::{
     GpuTarget,
     draw_pass::{PassSegments, TrackedPass},
     frame_graph::{BufferUpload, FrameCommandRecorder, UploadAllocatorSpec},
-    render::PassDepth,
+    render::{PassDepth, create_render_pipeline_logged},
 };
 
 #[repr(C)]
@@ -81,34 +79,39 @@ impl WebPreClearResources {
         let shader = crate::shaders::PRE_CLEAR.device_module(device, "ANV Pre-Clear Shader");
         let buffers = [Some(PreClearInstance::layout())];
         let build = |depth: PassDepth| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("ANV Pre-Clear Pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &buffers,
-                    compilation_options: Default::default(),
+            create_render_pipeline_logged(
+                device,
+                None,
+                "ANV pre-clear",
+                wgpu::RenderPipelineDescriptor {
+                    label: Some("ANV Pre-Clear Pipeline"),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        buffers: &buffers,
+                        compilation_options: Default::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_main"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: Default::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: depth.overlay_state(),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil: depth.overlay_state(),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+            )
         };
         Self {
             pipelines: [build(PassDepth::Off), build(PassDepth::On)],
@@ -146,9 +149,10 @@ impl WebPreClearResources {
             color.b as f32,
             color.a as f32,
         ];
-        let mut instances = SmallVec::<[PreClearInstance; MAX_PRE_CLEAR_RECTS]>::new();
+        let mut instances = [PreClearInstance::full_target(rgba); MAX_PRE_CLEAR_RECTS];
+        let mut count = 0usize;
         let mut full_target = false;
-        for rect in collected {
+        for &rect in collected.as_slice() {
             let (rx, ry, rw, rh) = rect.scissor();
             let x = rx.min(target_size.0);
             let y = ry.min(target_size.1);
@@ -161,28 +165,30 @@ impl WebPreClearResources {
                 full_target = true;
                 break;
             }
-            instances.push(PreClearInstance::from_rect([x, y, w, h], target_size, rgba));
+            if count < MAX_PRE_CLEAR_RECTS {
+                instances[count] = PreClearInstance::from_rect([x, y, w, h], target_size, rgba);
+                count += 1;
+            }
         }
         if full_target {
             *load_op = wgpu::LoadOp::Load;
-            instances.clear();
-            instances.push(PreClearInstance::full_target(rgba));
-        } else if instances.is_empty() {
+            instances[0] = PreClearInstance::full_target(rgba);
+            count = 1;
+        } else if count == 0 {
             return PreClearToken::Empty;
         }
-        let count = instances.len() as u32;
         let upload = recorder.upload_buffer(
             UploadAllocatorSpec::vertex(
                 "ANV Pre-Clear Instance Buffer",
                 size_of::<PreClearInstance>() as u64,
             ),
             device,
-            bytemuck::cast_slice(&instances),
+            bytemuck::cast_slice(&instances[..count]),
         );
         PreClearToken::Fill {
             depth: pass.depth,
             instances: upload,
-            count,
+            count: count as u32,
         }
     }
 }

@@ -5,7 +5,7 @@ use cranpose_render_common::{
     text_atlas::{AtlasGlyph, RunInk},
     text_fonts::{TextFonts, default_typeface},
 };
-use cranpose_ui::text::{TextLayoutOptions, TextStyle};
+use cranpose_ui::text::{SharedTextStyle, TextLayoutOptions, TextStyle};
 use cranpose_ui_graphics::{Color, ImageSampling, Point};
 
 use super::*;
@@ -15,8 +15,8 @@ use crate::{
     glyph_run::{RunGlyphScratch, RunGlyphs},
     render::{
         text_glyph_cache::{
-            CachedTextGlyphQuad, CachedTextGlyphRun, RunGlyphSource, TextGlyphRunCacheKey,
-            cached_text_glyph_quad,
+            CachedTextGlyphQuad, CachedTextGlyphRun, RunGlyphSource, RunToPlace,
+            TextGlyphRunCacheKey, cached_text_glyph_quad,
         },
         text_resources::TextResources,
     },
@@ -50,6 +50,7 @@ fn test_renderer() -> (std::sync::MutexGuard<'static, ()>, GpuRenderer) {
             adapter_downlevel: wgpu::DownlevelFlags::empty(),
         },
         atlas_viewport: crate::gpu_target::AtlasViewportConfig::default(),
+        font_hinting: cranpose_text::FontHinting::None,
         renderer_epoch: 0,
         pipeline_compilation: crate::PipelineCompilation::Inline,
         #[cfg(not(target_arch = "wasm32"))]
@@ -683,8 +684,7 @@ fn push_label(scene: &mut SceneBank, x: f32, color: Color, clip: Option<Rect>) {
         layout,
         color,
         layer_paint: cranpose_render_common::layer_paint::LayerPaint::NONE,
-        style_hash: style.render_hash(),
-        text_style: Arc::new(style),
+        text_style: SharedTextStyle::new(style),
         font_size: 18.0,
         scale: 1.0,
         clip,
@@ -1146,8 +1146,13 @@ fn a_glyph_placed_before_the_atlas_fills_reaches_the_atlas_its_draws_bind() {
     let DrawParts {
         text, mut upload, ..
     } = renderer.draw_parts();
+    let typefaces = [default_typeface().expect("the embedded font")];
+    let squares = RunToPlace {
+        key: TextGlyphRunCacheKey(0),
+        typefaces: &typefaces,
+    };
     let placed = text
-        .glyph_atlas_entry_for(&square, &mut upload)
+        .glyph_atlas_entry_for(&square, squares, &mut upload)
         .expect("the glyph fits");
     let mut run = test_run(0);
     // Two texels from the middle of the square, which its mask fills.
@@ -1166,7 +1171,8 @@ fn a_glyph_placed_before_the_atlas_fills_reaches_the_atlas_its_draws_bind() {
         text, mut upload, ..
     } = renderer.draw_parts();
     assert!(
-        text.glyph_atlas_entry_for(&huge, &mut upload).is_err(),
+        text.glyph_atlas_entry_for(&huge, squares, &mut upload)
+            .is_none(),
         "a glyph larger than the atlas fills it"
     );
     let target = draw_queued(&mut renderer, &mut commands);

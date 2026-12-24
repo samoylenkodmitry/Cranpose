@@ -38,19 +38,15 @@ struct RegionMap {
     offset: vec2<f32>,
     scale: vec2<f32>,
     half_texel: vec2<f32>,
-    projection: vec2<f32>,
-    anchor: vec2<f32>,
 }
 
-fn region_map() -> RegionMap {
-    let region = region_extent();
+fn map_of(region: vec4<f32>) -> RegionMap {
     let dims = max(vec2<f32>(textureDimensions(input_texture)), vec2<f32>(1.0));
-    return RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), vec2<f32>(1.0), vec2<f32>(0.0));
+    return RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)));
 }
 
 fn map_uv(map: RegionMap, local_uv: vec2<f32>) -> vec2<f32> {
-    let projected = map.anchor + (local_uv - map.anchor) * map.projection;
-    let held = clamp(projected, map.half_texel, vec2<f32>(1.0) - map.half_texel);
+    let held = clamp(local_uv, map.half_texel, vec2<f32>(1.0) - map.half_texel);
     return map.offset + held * map.scale;
 }
 
@@ -63,9 +59,7 @@ fn get_vec4(index: u32) -> vec4<f32> {
 // same texture at the blur's scratch size; zero when the renderer packed
 // none. Read through its own map, held to its texel centers.
 fn substrate_map() -> RegionMap {
-    let region = get_vec4(232u);
-    let dims = max(vec2<f32>(textureDimensions(input_texture)), vec2<f32>(1.0));
-    return RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), vec2<f32>(1.0), vec2<f32>(0.0));
+    return map_of(get_vec4(232u));
 }
 
 fn has_substrate() -> bool {
@@ -91,8 +85,6 @@ override GLASS_SCENE_SHAPES_OFF: bool = false;
 override GLASS_WOBBLE_OFF: bool = false;
 override GLASS_ELLIPSE_BLEND_OFF: bool = false;
 override GLASS_STRAIN_OFF: bool = false;
-override GLASS_PROJECTION_OFF: bool = false;
-override GLASS_ZOOM_ANCHOR_OFF: bool = false;
 override GLASS_DIRECTIONAL_REFRACTION_OFF: bool = false;
 override GLASS_TOUCH_OFF: bool = false;
 override GLASS_CONTENT_MASK_OFF: bool = false;
@@ -110,6 +102,8 @@ override GLASS_KEY_FILL_OFF: bool = false;
 override GLASS_SEPARATE_CONTENT_OFF: bool = false;
 override GLASS_TONE_CURVE_OFF: bool = false;
 override GLASS_PANE_OFF: bool = false;
+// The pane's wide blur follows the refraction. Uniform 167 holds it in place.
+override GLASS_PANE_STILL_OFF: bool = false;
 override GLASS_INSET_SHADOW_OFF: bool = false;
 override GLASS_HOLDING_OFF: bool = false;
 // A fully active material (uniform 111 at one or above) clamps to exactly
@@ -137,16 +131,8 @@ override GLASS_CONTENT_MASK_MODE: i32 = -1;
 override GLASS_KEY_FILL_MODE: i32 = -1;
 override GLASS_FACE_TONE_MODE: i32 = -1;
 
-fn fixed_or(value: f32, fixed: f32, is_fixed: bool) -> f32 {
-    return select(value, fixed, is_fixed);
-}
-
-fn fixed_or_vec2(value: vec2<f32>, fixed: vec2<f32>, is_fixed: bool) -> vec2<f32> {
-    return select(value, fixed, is_fixed);
-}
-
 fn glass_refraction_mode() -> f32 {
-    return select(fixed_or(get_float(130u), 0.0, GLASS_DIRECTIONAL_REFRACTION_OFF), f32(GLASS_REFRACTION_MODE), GLASS_REFRACTION_MODE >= 0);
+    return select(select(get_float(130u), 0.0, GLASS_DIRECTIONAL_REFRACTION_OFF), f32(GLASS_REFRACTION_MODE), GLASS_REFRACTION_MODE >= 0);
 }
 
 // SDF for rounded rectangle
@@ -361,10 +347,7 @@ fn sample_adaptive_neighborhood(
         vec2<f32>(1.0),
     );
     if (has_substrate()) {
-        var substrate = substrate_map();
-        substrate.projection = map.projection;
-        substrate.anchor = map.anchor;
-        return textureSampleLevel(input_texture, input_sampler, map_uv(substrate, center_uv), 0.0);
+        return textureSampleLevel(input_texture, input_sampler, map_uv(substrate_map(), center_uv), 0.0);
     }
     var accumulated = vec4<f32>(0.0);
     for (var x = -1; x <= 1; x = x + 1) {
@@ -701,7 +684,7 @@ fn primary_scene_distance(
         return rounded_d * min(strain_along, strain_across);
     }
     let ellipse_d = sd_ellipse_approx(strained_p, half_a);
-    return mix(rounded_d, ellipse_d, clamp(fixed_or(get_float(110u), 0.0, GLASS_ELLIPSE_BLEND_OFF), 0.0, 1.0))
+    return mix(rounded_d, ellipse_d, clamp(select(get_float(110u), 0.0, GLASS_ELLIPSE_BLEND_OFF), 0.0, 1.0))
         * min(strain_along, strain_across);
 }
 
@@ -724,24 +707,43 @@ struct GlassScene {
     strain_axis: vec2<f32>,
     strain_along: f32,
     strain_across: f32,
-    tail_center: vec2<f32>,
-    tail_u: vec2<f32>,
-    tail_v: vec2<f32>,
-    tail_half: f32,
+    tail_tip: vec2<f32>,
+    tail_axis: vec2<f32>,
+    tail_foot: vec2<f32>,
+    tail_reach: f32,
     tail_radius: f32,
-    tail_glue: f32,
 }
 
-// A popover's tail: a square turned 45 degrees about `tail_center`, its
-// half side `tail_half` and its corners rounded by `tail_radius`. `tail_u`
-// and `tail_v` are its sides' directions, so one corner points along the
-// tail's axis.
-fn tail_distance(scene: GlassScene, coord: vec2<f32>) -> f32 {
-    let p = coord - scene.tail_center;
-    return sd_round_rect(
-        vec2<f32>(dot(p, scene.tail_u), dot(p, scene.tail_v)),
-        vec2<f32>(scene.tail_half),
-        scene.tail_radius,
+// The direction of a tail's side: across its axis and back along it.
+const TAIL_SIDE: vec2<f32> = vec2<f32>(0.6771, 0.7359);
+
+// The distance to a card with a popover's tail, where `card` is the one to the
+// card alone. The tail is a wedge with a round tip. An arc about `tail_foot`
+// (across the axis and back from the tip) joins each side to the card's edge.
+// In the sector of the arc the shape's nearest point lies on the arc, also far
+// inside the card, so the lens bends around the foot without a crease. Where
+// another edge of the card is nearer, the card alone counts.
+fn with_tail(scene: GlassScene, coord: vec2<f32>, card: f32) -> f32 {
+    let p = coord - scene.tail_tip;
+    let across = abs(dot(p, vec2<f32>(-scene.tail_axis.y, scene.tail_axis.x)));
+    let back = -dot(p, scene.tail_axis);
+    let from_tip = vec2<f32>(across, back - scene.tail_radius);
+    let wedge = select(
+        dot(from_tip, vec2<f32>(TAIL_SIDE.y, -TAIL_SIDE.x)),
+        length(from_tip),
+        dot(from_tip, TAIL_SIDE) < 0.0,
+    );
+    let from_foot = vec2<f32>(across, back) - scene.tail_foot;
+    let tails_edge = scene.tail_reach - back;
+    let behind = select(
+        card,
+        card + from_foot.y - length(from_foot),
+        (from_foot.x < 0.0) & (card < tails_edge + 0.5),
+    );
+    return select(
+        behind,
+        min(card, wedge - scene.tail_radius),
+        dot(from_foot, TAIL_SIDE) <= 0.0,
     );
 }
 
@@ -768,13 +770,13 @@ fn scene_sdf(scene: GlassScene, p_a: vec2<f32>) -> f32 {
         p_a,
         half_a,
         r_a,
-        fixed_or(get_float(146u), 0.0, GLASS_CAPSULE_SMOOTHING_OFF) * s,
+        select(get_float(146u), 0.0, GLASS_CAPSULE_SMOOTHING_OFF) * s,
         strain_axis,
         strain_along,
         strain_across,
     );
-    if !GLASS_TAIL_OFF & (scene.tail_half > 0.0) {
-        d = smin(d, tail_distance(scene, coord), scene.tail_glue);
+    if !GLASS_TAIL_OFF & (scene.tail_reach > 0.0) {
+        d = with_tail(scene, coord, d);
     }
     // The flag gates the loop as well as zeroing its count: a GLSL compiler
     // pays for the loop at each of this function's dozen inlined calls
@@ -840,17 +842,17 @@ fn effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 
 // The adaptive backdrop tone curve (uniform 166) in place of tone and lift.
 fn adaptive_tone() -> bool {
-    return fixed_or(get_float(166u), 0.0, GLASS_TONE_CURVE_OFF) > 0.5;
+    return select(get_float(166u), 0.0, GLASS_TONE_CURVE_OFF) > 0.5;
 }
 
 // The pane blend amount (uniform 170); zero leaves the pane out.
 fn pane_blend() -> f32 {
-    return fixed_or(get_float(170u), 0.0, GLASS_PANE_OFF);
+    return select(get_float(170u), 0.0, GLASS_PANE_OFF);
 }
 
 fn holding_tone(distance: f32) -> f32 {
     // With no attenuation the tone is exactly one; a raised flag says so.
-    let attenuation = fixed_or(get_float(142u), 0.0, GLASS_HOLDING_OFF);
+    let attenuation = select(get_float(142u), 0.0, GLASS_HOLDING_OFF);
     if attenuation == 0.0 {
         return 1.0;
     }
@@ -916,7 +918,7 @@ fn adaptive_key_fill_color(color: vec3<f32>, curve: vec4<f32>) -> vec3<f32> {
 }
 
 fn adaptive_backdrop_tone_curve() -> vec4<f32> {
-    let has_frost = fixed_or(get_float(91u), 0.0, GLASS_ADAPTIVE_FROST_OFF) > 0.0;
+    let has_frost = select(get_float(91u), 0.0, GLASS_ADAPTIVE_FROST_OFF) > 0.0;
     let region = u[select(58u, 57u, has_frost)];
     let mean = textureLoad(input_texture, vec2<i32>(region.xy), 0);
     let luma = dot(mean.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(mean.a, 0.001);
@@ -944,13 +946,12 @@ fn transmission_tone(color: vec3<f32>, saturation: f32, contrast: f32, lift: f32
 }
 
 fn glass_fs(input: VertexOutput) -> vec4<f32> {
-    var uv = input.uv;
-    var map = region_map();
-    let tex_size = logical_extent();
+    let uv = input.uv;
+    let map = map_of(region_extent());
     let material_activity = select(clamp(get_float(111u), 0.0, 1.0), 1.0, GLASS_PARTIAL_ACTIVITY_OFF);
     let optical_stage = select(get_float(147u), f32(GLASS_OPTICAL_STAGE), GLASS_OPTICAL_STAGE >= 0);
     let intermediate_stage = optical_stage == 1.0 || optical_stage == 2.0;
-    let separate_content = fixed_or(get_float(174u), 0.0, GLASS_SEPARATE_CONTENT_OFF) > 0.5;
+    let separate_content = select(get_float(174u), 0.0, GLASS_SEPARATE_CONTENT_OFF) > 0.5;
 
     // Effect layer pixel rect injected by the renderer at uniform slot 62
     // (x_offset, y_offset, width, height) in viewport pixels.
@@ -993,13 +994,15 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         center = get_vec2(2u) * dp_scale;
         rect_size = get_vec2(4u) * dp_scale;
     }
-    let projection = fixed_or_vec2(get_vec2(168u), vec2<f32>(1.0), GLASS_PROJECTION_OFF);
-    if all(projection > vec2<f32>(0.0)) && any(projection != vec2<f32>(1.0)) {
-        map.anchor = (center + effect_rect.xy) / tex_size;
-        map.projection = projection;
-        uv = map.anchor + (uv - map.anchor) / projection;
-    }
-    let coord = uv * tex_size - effect_rect.xy;
+    // An optical projection scales the whole glass about its center. The glass
+    // is worked out at the fragment's place before the projection, and
+    // `tex_size` pixels of the glass span the region, so a ray of the backdrop
+    // grows with it. The uniform holds the inverse of the scale less one: zero
+    // leaves every value as it is, and no fragment pays for a division.
+    let spread = get_vec2(168u);
+    let extent = logical_extent();
+    let tex_size = extent + extent * spread;
+    let coord = uv * tex_size - (effect_rect.xy + (effect_rect.xy + center) * spread);
     var corner_radius = get_float(6u) * s;
     if corner_radius < 0.0 {
         // Capsule sentinel: the radius follows the smaller half-extent.
@@ -1022,21 +1025,21 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // Liquid scene: float 30 = extra shape count (shapes at 36+, 5 floats
     // each); 31 = glue radius for the smooth union; 32/33 = wobble
     // amplitude px / phase.
-    let shape_count = u32(max(fixed_or(get_float(30u), 0.0, GLASS_SCENE_SHAPES_OFF), 0.0));
+    let shape_count = u32(max(select(get_float(30u), 0.0, GLASS_SCENE_SHAPES_OFF), 0.0));
     let glue = get_float(31u) * s;
-    let wobble_amp = fixed_or(get_float(32u), 0.0, GLASS_WOBBLE_OFF) * s;
+    let wobble_amp = select(get_float(32u), 0.0, GLASS_WOBBLE_OFF) * s;
     let wobble_phase = get_float(33u);
-    let bulge_amp = fixed_or(get_float(26u), 0.0, GLASS_WOBBLE_OFF) * s;
+    let bulge_amp = select(get_float(26u), 0.0, GLASS_WOBBLE_OFF) * s;
     let bulge_dir = get_float(27u);
-    var strain_axis = fixed_or_vec2(get_vec2(106u), vec2<f32>(1.0, 0.0), GLASS_STRAIN_OFF);
+    var strain_axis = select(get_vec2(106u), vec2<f32>(1.0, 0.0), GLASS_STRAIN_OFF);
     let strain_axis_length = length(strain_axis);
     if strain_axis_length > 0.001 {
         strain_axis = strain_axis / strain_axis_length;
     } else {
         strain_axis = vec2<f32>(1.0, 0.0);
     }
-    var strain_along = fixed_or(get_float(108u), 1.0, GLASS_STRAIN_OFF);
-    var strain_across = fixed_or(get_float(109u), 1.0, GLASS_STRAIN_OFF);
+    var strain_along = select(get_float(108u), 1.0, GLASS_STRAIN_OFF);
+    var strain_across = select(get_float(109u), 1.0, GLASS_STRAIN_OFF);
     if strain_along <= 0.0 || strain_across <= 0.0 {
         strain_along = 1.0;
         strain_across = 1.0;
@@ -1045,21 +1048,20 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
 
     // SDF distance from combined scene (negative = inside)
     let p = coord - center;
-    // Float 84 is the tail's reach (0 for none), 85 its tip radius and 86
-    // its glue; 76..79 hold its tip and the unit axis toward the tip. The
-    // square's centre sits the reach behind the tip, and the tip radius
-    // leaves its half side short of the reach by the rounding.
-    let tail_reach = fixed_or(get_float(84u), 0.0, GLASS_TAIL_OFF) * s;
+    // Float 84 is the tail's reach (0 for none), 85 its tip radius and 86 the
+    // radius of the arcs at its base; 76..79 hold its tip and the unit axis
+    // toward the tip. An arc's centre lies its radius past the card's edge and
+    // from the tail's side.
+    let tail_reach = select(get_float(84u), 0.0, GLASS_TAIL_OFF) * s;
     let tail_radius = get_float(85u) * s;
-    let tail_axis = get_vec2(78u);
-    let tail_across = vec2<f32>(-tail_axis.y, tail_axis.x);
-    let tail_half = select(0.0, (tail_reach - tail_radius) * 0.70710678 + tail_radius, tail_reach > 0.0);
+    let base_radius = get_float(86u) * s;
+    let foot_back = tail_reach - base_radius;
+    let foot_across = (base_radius + foot_back * TAIL_SIDE.x + tail_radius * (1.0 - TAIL_SIDE.x)) / TAIL_SIDE.y;
     let scene = GlassScene(center, half_size, corner_radius, shape_count, dp_scale, s,
         glue, wobble_amp, wobble_phase, bulge_amp, bulge_dir, strain_axis, strain_along, strain_across,
-        get_vec2(76u) * dp_scale - tail_axis * tail_reach, (tail_axis + tail_across) * 0.70710678,
-        (tail_axis - tail_across) * 0.70710678, tail_half, tail_radius, get_float(86u) * s);
+        get_vec2(76u) * dp_scale, get_vec2(78u), vec2<f32>(foot_across, foot_back), tail_reach, tail_radius);
     let d = scene_sdf(scene, p);
-    let key_fill_height = fixed_or(get_float(135u), 0.0, GLASS_KEY_FILL_OFF) * select(max(get_float(99u), 1.0), optical_scale, get_float(141u) > 0.5);
+    let key_fill_height = select(get_float(135u), 0.0, GLASS_KEY_FILL_OFF) * select(max(get_float(99u), 1.0), optical_scale, get_float(141u) > 0.5);
     let key_fill = (GLASS_KEY_FILL_MODE == 1)
         | ((GLASS_KEY_FILL_MODE < 0) & !GLASS_KEY_FILL_OFF & (key_fill_height > 0.0));
     let dome_light = select(1.0, 0.0, key_fill);
@@ -1079,7 +1081,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         select(
             inradius * refraction_depth,
             physical_refraction_depth,
-            fixed_or(get_float(101u), 0.0, GLASS_PHYSICAL_REFRACTION_OFF) > 0.5,
+            select(get_float(101u), 0.0, GLASS_PHYSICAL_REFRACTION_OFF) > 0.5,
         ),
         0.001,
     );
@@ -1087,8 +1089,8 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // bands and their ramp, the border line, the surface rim, and the fold
     // band, each as wide as the code below makes it, plus a pixel.
     let guard_ramp = floored_band_width(lens_refraction * 0.25);
-    let guard_border_ramp = max(lens_refraction / max(mix(16.0, 8.0, clamp(fixed_or(get_float(28u), 0.0, GLASS_RIM_STYLE_OFF), 0.0, 1.0)), 1.0), MIN_LINE_WIDTH_PX);
-    let guard_fold = fixed_or(get_float(88u), 0.0, GLASS_FOLD_OFF) * optical_scale;
+    let guard_border_ramp = max(lens_refraction / max(mix(16.0, 8.0, clamp(select(get_float(28u), 0.0, GLASS_RIM_STYLE_OFF), 0.0, 1.0)), 1.0), MIN_LINE_WIDTH_PX);
+    let guard_fold = select(get_float(88u), 0.0, GLASS_FOLD_OFF) * optical_scale;
     let rim_reach = max(
         max(select(1.5 * gradient_extent + guard_ramp, 0.0, GLASS_RIM_STYLE_OFF), floored_band_width(gradient_extent)),
         max(max(edge_extent, MIN_LINE_WIDTH_PX) + guard_border_ramp, guard_fold),
@@ -1125,7 +1127,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // A morphing glass node uses this same scene SDF as the alpha mask for
     // its foreground content. Keeping the mask in this shader guarantees
     // that blurred children and the refracted backdrop share one silhouette.
-    if (GLASS_CONTENT_MASK_MODE == 1) | ((GLASS_CONTENT_MASK_MODE < 0) & (fixed_or(get_float(112u), 0.0, GLASS_CONTENT_MASK_OFF) > 0.5)) {
+    if (GLASS_CONTENT_MASK_MODE == 1) | ((GLASS_CONTENT_MASK_MODE < 0) & (select(get_float(112u), 0.0, GLASS_CONTENT_MASK_OFF) > 0.5)) {
         return textureSampleLevel(input_texture, input_sampler, map_uv(map, uv), 0.0)
             * coverage
             * material_activity;
@@ -1150,7 +1152,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     let resting_frost = plain_path * (1.0 - resting_tint.a)
         + vec4<f32>(resting_tint.rgb * resting_tint.a, resting_tint.a);
     let resting_output = resting_frost * resting_weight;
-    let shadow_strength = clamp(fixed_or(get_float(102u), 0.0, GLASS_SHADOW_OFF), 0.0, 1.0);
+    let shadow_strength = clamp(select(get_float(102u), 0.0, GLASS_SHADOW_OFF), 0.0, 1.0);
     let shadow_color = vec3<f32>(get_float(183u), get_float(184u), get_float(185u));
     var shadow_alpha = 0.0;
     if shadow_strength > 0.0 {
@@ -1173,13 +1175,13 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         return select(resting, plain_path, intermediate_stage)
             + surface_shadow * (1.0 - surface_coverage);
     }
-    let contour_height = fixed_or(get_float(196u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF) * optical_scale;
+    let contour_height = select(get_float(196u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF) * optical_scale;
     let contour_offset = get_float(197u) * optical_scale;
     let contour_band = select(0.0,
         clamp(-d - contour_offset + 0.5, 0.0, 1.0)
             * clamp(contour_offset + contour_height + d + 0.5, 0.0, 1.0),
         contour_height > 0.0);
-    let contour_alpha = contour_band * clamp(fixed_or(get_float(198u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF), 0.0, 1.0) * material_activity;
+    let contour_alpha = contour_band * clamp(select(get_float(198u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF), 0.0, 1.0) * material_activity;
     if !intermediate_stage && surface_coverage <= 0.0 && contour_alpha <= 0.0 {
         return surface_shadow;
     }
@@ -1188,10 +1190,10 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // the interior every term it feeds carries a zero band weight.
     let edge_lens = refraction_mode >= 1.5;
     let edge_reach = max(get_float(131u), 0.0) * optical_scale;
-    let specular_height = fixed_or(get_float(205u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF) * optical_scale;
+    let specular_height = select(get_float(205u), 0.0, GLASS_CONTOUR_HIGHLIGHT_OFF) * optical_scale;
     let in_specular = specular_height > 0.0 && -d < max(specular_height + 0.5, get_float(210u) * optical_scale);
-    let dispersion_strength = clamp(fixed_or(get_float(95u), 0.0, GLASS_DISPERSION_OFF), 0.0, 2.0);
-    let loupe_mode = fixed_or(get_float(80u), 0.0, GLASS_LOUPE_OFF);
+    let dispersion_strength = clamp(select(get_float(95u), 0.0, GLASS_DISPERSION_OFF), 0.0, 2.0);
+    let loupe_mode = select(get_float(80u), 0.0, GLASS_LOUPE_OFF);
     let index_spread = dispersion_strength * 0.22;
     var outward_normal = vec2<f32>(0.0);
     let needs_surface_normal = surface_refraction
@@ -1216,8 +1218,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     var contour_color = vec3<f32>(0.0);
     if contour_alpha > 0.0 {
         let axis = vec2<f32>(cos(get_float(200u)), sin(get_float(200u)));
-        let theta = acos(clamp(abs(dot(outward_normal, axis)), 0.0, 1.0));
-        let light = cos(min(theta / get_float(201u), 1.0) * 1.5707963268);
+        let light = light_lobe(outward_normal, axis, get_float(201u));
         contour_color = vec3<f32>(clamp(0.5 + 0.5 * light + get_float(199u), 0.0, 1.0));
     }
     let contour_outside = vec4<f32>(contour_color * contour_alpha, contour_alpha)
@@ -1235,7 +1236,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     //   sample = focus + p·lens_scale/m — the magnified face, the
     //   descending-branch inversion at the rim and the rim line all come
     //   from the same displacement field, with no band boundaries.
-    let rim_style = clamp(fixed_or(get_float(28u), 0.0, GLASS_RIM_STYLE_OFF), 0.0, 1.0);
+    let rim_style = clamp(select(get_float(28u), 0.0, GLASS_RIM_STYLE_OFF), 0.0, 1.0);
     var refraction_curve = get_float(94u);
     if refraction_curve <= 0.0 {
         refraction_curve = 0.25;
@@ -1283,8 +1284,8 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // it rides (the toggle thumb) — anchoring the magnification there keeps
     // the face filled by the ridden content instead of pulling in the well
     // beyond it.
-    let optical_zoom = max(fixed_or(get_float(89u), 1.0, GLASS_ZOOM_OFF), 1.0);
-    let zoom_anchor = fixed_or_vec2(get_vec2(128u), vec2<f32>(0.0), GLASS_ZOOM_ANCHOR_OFF) * dp_scale;
+    let optical_zoom = max(select(get_float(89u), 1.0, GLASS_ZOOM_OFF), 1.0);
+    let zoom_anchor = get_vec2(128u) * dp_scale;
     // Displacement that translates the image without bending the ray (the
     // loupe's focus offset — optically a flat-slab shift). Translation does
     // not disperse; only the ray-bend components built per channel below
@@ -1327,7 +1328,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // a PURE displacement — the band replays the interior mirrored toward
     // the rim, the reference toggle's "U". No color terms ride on it, so
     // white surround mirrors white and colored tracks mirror themselves.
-    let fold_depth_px = fixed_or(get_float(88u), 0.0, GLASS_FOLD_OFF) * optical_scale;
+    let fold_depth_px = select(get_float(88u), 0.0, GLASS_FOLD_OFF) * optical_scale;
     var fold_displacement = vec2<f32>(0.0);
     var fold_absorb = 0.0;
     if loupe_mode <= 0.5 && fold_depth_px > 0.0 {
@@ -1367,7 +1368,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     );
 
     // wcKSRD owns source mapping and backdrop blur.
-    let wcksrd_blur_radius = max(max(fixed_or(get_float(93u), 0.0, GLASS_OPTICAL_BLUR_OFF), 0.0), loupe_rim_softening);
+    let wcksrd_blur_radius = max(max(select(get_float(93u), 0.0, GLASS_OPTICAL_BLUR_OFF), 0.0), loupe_rim_softening);
     let transmission_field = EdgeLensRay(scene, sampling_position, half_size, d, lens_refraction, transmission_refraction, optical_zoom, zoom_anchor, outward_normal, edge_reach);
     if intermediate_stage {
         var displacement = edge_outer_displacement(transmission_field, sampling_position);
@@ -1380,8 +1381,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         var source = textureSampleLevel(input_texture, input_sampler, map_uv(map, source_uv), 0.0);
         if optical_stage == 2.0 && get_float(172u) > 0.0 {
             let region = u[58];
-            let dims = vec2<f32>(textureDimensions(input_texture));
-            let blurred_map = RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), map.projection, map.anchor);
+            let blurred_map = map_of(region);
             let blurred = textureSampleLevel(input_texture, input_sampler, map_uv(blurred_map, source_uv), 0.0);
             source = mix(source, blurred, clamp(get_float(173u), 0.0, 1.0));
         }
@@ -1427,12 +1427,11 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
         pane_path = mix(pane_path, resting_tint.rgb, resting_tint.a * (1.0 - material_activity));
     }
     if pane_blend() > 0.0 {
-        let has_frost = fixed_or(get_float(91u), 0.0, GLASS_ADAPTIVE_FROST_OFF) > 0.0;
+        let has_frost = select(get_float(91u), 0.0, GLASS_ADAPTIVE_FROST_OFF) > 0.0;
         let region = u[58u - u32(has_frost) - u32(adaptive_tone())];
-        let dims = vec2<f32>(textureDimensions(input_texture));
-        let blurred_map = RegionMap(region.xy / dims, region.zw / dims, 0.5 / max(region.zw, vec2<f32>(1.0)), map.projection, map.anchor);
-        let blurred = sample_wcksrd_path(blurred_map, uv, tex_size,
-            achromatic_displacement + base_displacement, 0.0, false).rgb;
+        let still = !GLASS_PANE_STILL_OFF & (u[41].w > 0.5);
+        let pane_displacement = select(achromatic_displacement + base_displacement, vec2<f32>(0.0), still);
+        let blurred = sample_wcksrd_path(map_of(region), uv, tex_size, pane_displacement, 0.0, false).rgb;
         let amount = get_float(171u);
         let normal = mix(pane_path, blurred, amount);
         let dark = get_float(97u) > 0.5;
@@ -1522,7 +1521,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // untouched and only glyph ink takes the color. This lives in the
     // MATERIAL: recoloring the elements instead refracts their accent
     // into smears around the bubble rim (live report).
-    let ink_recolor_strength = clamp(fixed_or(get_float(127u), 0.0, GLASS_INK_OFF), 0.0, 1.0);
+    let ink_recolor_strength = clamp(select(get_float(127u), 0.0, GLASS_INK_OFF), 0.0, 1.0);
     if ink_recolor_strength > 0.0 {
         let ink_color = vec3<f32>(get_float(124u), get_float(125u), get_float(126u));
         let transmitted_luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -1739,7 +1738,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // gradient UNDER THE FINGER — never a flat surface recolor. Saturation
     // of white is white and the light is a small screen-ish add, so bright
     // backdrops stay safe.
-    let touch_strength = clamp(fixed_or(get_float(120u), 0.0, GLASS_TOUCH_OFF), 0.0, 1.0);
+    let touch_strength = clamp(select(get_float(120u), 0.0, GLASS_TOUCH_OFF), 0.0, 1.0);
     if touch_strength > 0.0 {
         let touch_scale = select(dp_scale, vec2<f32>(optical_scale), cover_mode);
         let touch_px = vec2<f32>(get_float(118u), get_float(119u)) * touch_scale;
@@ -1763,7 +1762,7 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
     // background and its detail. A per-fragment decision classifies thin
     // light/dark backdrop glyphs as a new background polarity and inverts
     // them, even though the surrounding card already has safe contrast.
-    let adaptive_frost = clamp(fixed_or(get_float(91u), 0.0, GLASS_ADAPTIVE_FROST_OFF), 0.0, 1.0);
+    let adaptive_frost = clamp(select(get_float(91u), 0.0, GLASS_ADAPTIVE_FROST_OFF), 0.0, 1.0);
     if adaptive_frost > 0.0 {
         let foreground_luma = clamp(get_float(97u), 0.0, 1.0);
         let adaptive_sample = sample_adaptive_neighborhood(
@@ -1860,12 +1859,12 @@ fn glass_fs(input: VertexOutput) -> vec4<f32> {
 }
 fn material_tint(rgb: vec3<f32>, tint: vec4<f32>, opacity: f32) -> vec3<f32> {
     var color = tint.rgb;
-    if fixed_or(get_float(203u), 0.0, GLASS_TINT_TRANSMISSION_OFF) > 0.5 {
+    if select(get_float(203u), 0.0, GLASS_TINT_TRANSMISSION_OFF) > 0.5 {
         let luma = clamp(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
         color *= mix(get_float(202u), 1.0, luma);
     }
     let tinted = mix(rgb, color, opacity);
-    let crossfade = fixed_or(get_float(215u), 0.0, GLASS_TINT_TRANSMISSION_OFF);
+    let crossfade = select(get_float(215u), 0.0, GLASS_TINT_TRANSMISSION_OFF);
     if crossfade > 0.0 {
         let previous = get_vec4(216u);
         return mix(mix(rgb, previous.rgb, previous.a), tinted, crossfade - 1.0);
@@ -1873,12 +1872,25 @@ fn material_tint(rgb: vec3<f32>, tint: vec4<f32>, opacity: f32) -> vec3<f32> {
     return tinted;
 }
 
+// The light that a surface facing `normal` returns from two opposed lights on
+// `axis`, each `spread` radians wide: cos(min(angle / spread, 1) * pi / 2). A
+// parabola in the cosine of the angle takes its place, with the same value at
+// both ends and the same slope where the light ends: it is exact for a spread
+// of a quarter turn and stays within 0.004 for the others.
+fn light_lobe(normal: vec2<f32>, axis: vec2<f32>, spread: f32) -> f32 {
+    let end = min(spread, 1.5707963268);
+    let phase = 1.5707963268 * end / spread;
+    let level = max(cos(phase), 0.0);
+    let reach = 1.0 / (1.0 - cos(end));
+    let slope = 1.5707963268 * sin(phase) / (spread * sin(end) * reach);
+    let facing = clamp((abs(dot(normal, axis)) - cos(end)) * reach, 0.0, 1.0);
+    return level + facing * mix(slope, 1.0 - level, facing);
+}
 fn specular_reflection(d: f32, normal: vec2<f32>, height: f32, scale: f32) -> f32 {
     let axis = vec2<f32>(cos(get_float(206u)), sin(get_float(206u)));
-    let theta = acos(clamp(abs(dot(normal, axis)), 0.0, 1.0));
-    let sharp_angle = pow(max(cos(min(theta / get_float(207u), 1.0) * 1.5707963268), 0.0), get_float(208u));
+    let sharp_angle = pow(light_lobe(normal, axis, get_float(207u)), get_float(208u));
     let sharp = clamp(height + d + 0.5, 0.0, 1.0) * sharp_angle;
-    let diffuse_angle = max(cos(min(theta / get_float(211u), 1.0) * 1.5707963268), 0.0);
+    let diffuse_angle = light_lobe(normal, axis, get_float(211u));
     let inward = clamp(1.0 + d / (get_float(210u) * scale), 0.0, 1.0);
     let diffuse = clamp(get_float(209u), 0.0, 1.0) * inward * inward * inward * inward * diffuse_angle;
     return max(sharp, diffuse);

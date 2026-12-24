@@ -334,6 +334,11 @@ impl TextGlyphAtlas {
         self.size
     }
 
+    // Whether a reset makes the atlas no larger.
+    pub(super) fn is_largest(&self) -> bool {
+        self.size == self.max_size
+    }
+
     /// One texel's share of the atlas side. The side is a power of two, so
     /// this reciprocal is exact and a coordinate times it is the coordinate
     /// divided by the side: a glyph's quad takes eight of them.

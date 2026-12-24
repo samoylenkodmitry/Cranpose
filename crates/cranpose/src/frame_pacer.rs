@@ -37,12 +37,21 @@
 //! while the loop tries the level below again, and waits four times as long
 //! before the next try when that try fails soon.
 //!
-//! A paced frame starts on its slot's vsync. A start half a period sooner
-//! brings a frame to the screen a refresh sooner, but it takes that half from
-//! the time that the frame keeps before the compositor's deadline. On a Mate
-//! 20 X, whose clocks fall after the launch, the benchmark's feed keeps 10 to
-//! 11 ms on the vsync. It lost 0.46 refreshes a second with such starts and
-//! 0.05 without.
+//! A paced frame starts on its slot's vsync. A sooner start can bring a frame
+//! to the screen a refresh sooner, but then it takes the time that the frame
+//! keeps before the compositor's deadline. On a Mate 20 X, whose clocks fall
+//! after the launch, the benchmark's feed keeps 10 to 11 ms on the vsync. It
+//! lost 0.46 refreshes a second with a start half a period sooner and 0.05
+//! without.
+//!
+//! Frames that keep next to no time with one frame queued are the other case:
+//! a sooner start gives them more of it for the same refresh. They start
+//! before their vsync ([`Level::Early`]). The gauntlet on the Mi TV Stick
+//! ends its GPU work after the compositor's latch there. It lost 5 refreshes
+//! in 14 seconds on the vsync and 0.5 with the sooner start. That start never
+//! drains the queue: a frame that is queued behind the shown one only because
+//! it started early does not count. The frame clock ticks with it, so such a
+//! frame holds the content of its vsync ([`EarlyTick`]).
 //!
 //! An unpaced frame that is due starts as soon as the renderer takes it:
 //! holding it back to build it closer to when the GPU starts it brings it to
@@ -69,7 +78,7 @@ const PRESENT_LOG: usize = 16;
 const SKIP_SPACING_NS: i64 = 500_000_000;
 
 /// How early a wake may arrive and still start the slot it was for.
-const SLOT_TOLERANCE_NS: i64 = 1_000_000;
+pub(crate) const SLOT_TOLERANCE_NS: i64 = 1_000_000;
 
 /// Vsyncs after which what the display said about a frame no longer
 /// describes the queue: the display reports a frame a vsync or two after
@@ -115,6 +124,15 @@ const ROOM_WINDOW: usize = 30;
 /// missed vsync; the gauntlet at tier 12 kept 4.5-9.2 ms at two.
 const SHALLOW_ROOM_NS: i64 = 3_000_000;
 
+/// Vsyncs that frames of [`Level::Early`] start before without a callback in
+/// between: the last one tells the time of the next. A callback for each would
+/// only wake the loop a second time in every refresh.
+const FORESEEN_VSYNCS: i64 = 4;
+
+/// How long before its vsync a frame of [`Level::Early`] starts, in tenths of
+/// a period.
+const EARLY_START_TENTHS: i64 = 3;
+
 /// Recent presents by id, to count how many followed a frame into the
 /// queue before the display showed it.
 #[derive(Default)]
@@ -139,26 +157,52 @@ impl PresentLog {
             .iter()
             .position(|(present, _)| *present == id)?;
         let present_returned_ns = self.presents[position].1;
-        let behind = self
-            .presents
-            .iter()
-            .skip(position + 1)
-            .filter(|(_, presented)| *presented < shown_ns)
-            .count();
+        let mut queued_behind = 0;
+        let mut newest_behind_ns = None;
+        for &(_, presented_ns) in self.presents.iter().skip(position + 1) {
+            if presented_ns < shown_ns {
+                queued_behind += 1;
+                newest_behind_ns = Some(presented_ns);
+            }
+        }
         self.presents.drain(..=position);
         Some(ShownPresent {
-            queued_behind: u32::try_from(behind).ok()?,
+            queued_behind,
+            newest_behind_ns,
             present_returned_ns,
         })
     }
 }
 
-/// A shown present: how many later presents were queued behind it then, and
-/// when it returned.
+/// A shown present: how many later presents were queued behind it then, when
+/// the newest of those returned, and when it returned itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ShownPresent {
     pub(crate) queued_behind: u32,
+    pub(crate) newest_behind_ns: Option<i64>,
     pub(crate) present_returned_ns: i64,
+}
+
+impl ShownPresent {
+    // How many presents would have been queued behind this one, shown at
+    // `shown_ns`, had each frame started `head_start_ns` later.
+    fn queued_behind_on_vsync(&self, shown_ns: i64, head_start_ns: i64) -> u32 {
+        let only_early = self
+            .newest_behind_ns
+            .is_some_and(|returned_ns| returned_ns + head_start_ns >= shown_ns);
+        self.queued_behind - u32::from(only_early)
+    }
+}
+
+/// A frame that reached the screen at `shown_ns`, on the monotonic clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DisplayedFrame {
+    pub(crate) shown_ns: i64,
+    pub(crate) present: ShownPresent,
+    /// How long before the compositor took the frame its GPU work ended;
+    /// below zero when it ended after. The display says it for every frame
+    /// whose time on the screen it says.
+    pub(crate) margin_ns: i64,
 }
 
 /// How far ahead of the display frames run.
@@ -166,6 +210,9 @@ pub(crate) struct ShownPresent {
 pub(crate) enum Level {
     /// One frame queued behind the shown one.
     Shallow,
+    /// One too, for frames that keep next to no time that way: each starts
+    /// [`EARLY_START_TENTHS`] before its vsync.
+    Early,
     /// Two, so one late frame leaves another to show.
     Buffered,
     /// As many as the swapchain holds.
@@ -177,9 +224,17 @@ impl Level {
     /// `None` for no aim at all.
     fn depth(self) -> Option<u32> {
         match self {
-            Self::Shallow => Some(1),
+            Self::Shallow | Self::Early => Some(1),
             Self::Buffered => Some(2),
             Self::Unpaced => None,
+        }
+    }
+
+    /// How long before their vsync frames start.
+    fn head_start_ns(self, vsync_period_ns: i64) -> i64 {
+        match self {
+            Self::Early => vsync_period_ns * EARLY_START_TENTHS / 10,
+            Self::Shallow | Self::Buffered | Self::Unpaced => 0,
         }
     }
 
@@ -190,7 +245,7 @@ impl Level {
     /// at [`BUFFERED_MISSES_TO_RISE`].
     fn misses_to_rise(self) -> Option<usize> {
         match self {
-            Self::Shallow => Some(SHALLOW_MISSES_TO_RISE),
+            Self::Shallow | Self::Early => Some(SHALLOW_MISSES_TO_RISE),
             Self::Buffered => Some(BUFFERED_MISSES_TO_RISE),
             Self::Unpaced => None,
         }
@@ -199,7 +254,7 @@ impl Level {
     /// Where this level's failures are remembered, if it can fail.
     fn failure_slot(self) -> Option<usize> {
         match self {
-            Self::Shallow => Some(0),
+            Self::Shallow | Self::Early => Some(0),
             Self::Buffered => Some(1),
             Self::Unpaced => None,
         }
@@ -207,7 +262,7 @@ impl Level {
 
     fn above(self) -> Self {
         match self {
-            Self::Shallow => Self::Buffered,
+            Self::Shallow | Self::Early => Self::Buffered,
             Self::Buffered | Self::Unpaced => Self::Unpaced,
         }
     }
@@ -238,6 +293,33 @@ impl Stage {
     }
 }
 
+/// The frame clock of frames that start before their vsync: it ticks when
+/// their slot opens, with the time of the vsync to come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EarlyTick {
+    /// The tick with this time is due.
+    Due(i64),
+    /// The next tick is due at this time.
+    At(i64),
+}
+
+/// How the frames of a shell start: its first one at once, the others on the
+/// display's slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameStartMode {
+    Initial,
+    Regular,
+}
+
+/// What wakes a loop that waits for the next vsync.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VsyncWake {
+    /// The callback of the vsync, which the loop asks for.
+    Callback,
+    /// A timer at this time.
+    At(i64),
+}
+
 /// The pacing state: the slot the last frame started in, what the display
 /// said about recent frames, the level frames run at, and which levels have
 /// missed vsyncs before.
@@ -248,7 +330,8 @@ pub(crate) struct FramePacer {
     last_skip_ns: Option<i64>,
     last_extra_ns: Option<i64>,
     misses: Vec<bool>,
-    /// Present margins of frames shown at two queued, since the level began.
+    /// Present margins of the last frames shown with as many queued as the
+    /// level aims for, since it began.
     margins: Vec<i64>,
     stage: Option<Stage>,
     holds_ns: [i64; 2],
@@ -277,10 +360,25 @@ impl Default for FramePacer {
 }
 
 impl FramePacer {
+    /// Records what the display said about a frame.
+    pub(crate) fn record_displayed(&mut self, frame: &DisplayedFrame, vsync_period_ns: i64) {
+        let queued_behind = frame
+            .present
+            .queued_behind_on_vsync(frame.shown_ns, self.head_start_ns(vsync_period_ns));
+        self.record_shown(frame.shown_ns, queued_behind, vsync_period_ns);
+        self.record_margin(queued_behind, frame.margin_ns);
+    }
+
+    /// How long before their vsync frames start now.
+    fn head_start_ns(&self, vsync_period_ns: i64) -> i64 {
+        self.stage
+            .map_or(0, |stage| stage.level.head_start_ns(vsync_period_ns))
+    }
+
     /// Records what the display said about a frame: when it was shown, in
     /// nanoseconds on the clock frames start on, how many later frames were
     /// queued behind it then, and the display's refresh period.
-    pub(crate) fn record_shown(&mut self, shown_ns: i64, queued_behind: u32, vsync_period_ns: i64) {
+    fn record_shown(&mut self, shown_ns: i64, queued_behind: u32, vsync_period_ns: i64) {
         if self.depths.len() == FULL_HISTORY {
             self.depths.remove(0);
         }
@@ -312,33 +410,32 @@ impl FramePacer {
     }
 
     /// Records how early the display could have taken a frame shown with
-    /// `queued_behind` frames behind it, when it says. At two frames queued
-    /// that margin, less a period, is what one frame queued would leave.
-    pub(crate) fn record_present_margin(&mut self, queued_behind: u32, margin_ns: Option<i64>) {
-        let at_two = self
-            .stage
-            .is_some_and(|stage| stage.level == Level::Buffered)
-            && Level::Buffered.depth() == Some(queued_behind);
-        let Some(margin_ns) = margin_ns.filter(|_| at_two) else {
+    /// `queued_behind` frames behind it. At two frames queued that margin,
+    /// less a period, is what one frame queued would leave.
+    fn record_margin(&mut self, queued_behind: u32, margin_ns: i64) {
+        let aim = self.stage.and_then(|stage| stage.level.depth());
+        if aim != Some(queued_behind) {
             return;
-        };
+        }
         if self.margins.len() == ROOM_WINDOW {
             self.margins.remove(0);
         }
         self.margins.push(margin_ns);
     }
 
+    /// Whether all but the tightest tenth of [`ROOM_WINDOW`] frames kept
+    /// `room_ns`, once that many were shown at this level.
+    fn frames_keep(&self, room_ns: i64) -> Option<bool> {
+        (self.margins.len() == ROOM_WINDOW).then(|| {
+            let tight = self.margins.iter().filter(|margin| **margin < room_ns);
+            tight.count() <= ROOM_WINDOW / 10
+        })
+    }
+
     /// Whether frames at two queued kept a period and [`SHALLOW_ROOM_NS`] to
-    /// spare in all but the tightest tenth of [`ROOM_WINDOW`], while one
-    /// frame queued has not missed vsyncs before.
+    /// spare, while one frame queued has not missed vsyncs before.
     fn room_for_shallow(&self, vsync_period_ns: i64) -> bool {
-        if self.failed[0] || self.margins.len() < ROOM_WINDOW {
-            return false;
-        }
-        let mut sorted = [0_i64; ROOM_WINDOW];
-        sorted.copy_from_slice(&self.margins);
-        sorted.sort_unstable();
-        sorted[ROOM_WINDOW / 10] >= vsync_period_ns + SHALLOW_ROOM_NS
+        !self.failed[0] && self.frames_keep(vsync_period_ns + SHALLOW_ROOM_NS) == Some(true)
     }
 
     /// Whether `stage` is a try again at a level that missed vsyncs before,
@@ -366,7 +463,7 @@ impl FramePacer {
         }
         let above = stage.level.above();
         let hold = match above {
-            Level::Shallow => return,
+            Level::Shallow | Level::Early => return,
             Level::Buffered => &mut self.holds_ns[0],
             Level::Unpaced => &mut self.holds_ns[1],
         };
@@ -408,10 +505,20 @@ impl FramePacer {
         self.idle_wake_ns(now_ns).is_some()
     }
 
-    // When the wait of an idle unpaced loop ends. Any other loop wakes at the
-    // vsync callback.
-    pub(crate) fn idle_wake_ns(&self, now_ns: i64) -> Option<i64> {
+    fn idle_wake_ns(&self, now_ns: i64) -> Option<i64> {
         self.idle_until_ns.filter(|until| now_ns < *until)
+    }
+
+    // When the wait of an idle unpaced loop ends, or the next slot of frames
+    // that start before their vsync opens. Any other loop wakes at the vsync
+    // callback.
+    pub(crate) fn wake_ns(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
+        self.idle_wake_ns(now_ns).or_else(|| {
+            let head_start_ns = self.head_start_ns(vsync_period_ns);
+            next_vsync_ns(now_ns + head_start_ns, vsync_ns, vsync_period_ns)
+                .filter(|_| head_start_ns > 0)
+                .map(|slot_ns| slot_ns - head_start_ns)
+        })
     }
 
     // The level frames run at now, trying the level below once the hold is
@@ -420,13 +527,27 @@ impl FramePacer {
     // launch that kept up holds two, however shallow its queue: a paced loop
     // that needs both frames has one of them still in the making when the
     // display shows another.
+    //
+    // One frame queued starts its frames on the vsync while they keep
+    // [`SHALLOW_ROOM_NS`] that way, and early while they do not. Early frames
+    // go back to the vsync once they would keep twice that there.
     fn level(&mut self, now_ns: i64, vsync_period_ns: i64) -> Option<Level> {
         let stage = self.stage?;
         let below = match (stage.level, stage.until_ns) {
-            (Level::Shallow, _) => None,
-            (Level::Buffered, Some(until)) => (now_ns >= until
-                || self.room_for_shallow(vsync_period_ns))
-            .then_some(Level::Shallow),
+            (Level::Shallow, _) => {
+                (self.frames_keep(SHALLOW_ROOM_NS) == Some(false)).then_some(Level::Early)
+            }
+            (Level::Early, _) => {
+                let room_ns = Level::Early.head_start_ns(vsync_period_ns) + 2 * SHALLOW_ROOM_NS;
+                (self.frames_keep(room_ns) == Some(true)).then_some(Level::Shallow)
+            }
+            (Level::Buffered, Some(until)) => {
+                match self.frames_keep(vsync_period_ns + SHALLOW_ROOM_NS) {
+                    Some(false) => (now_ns >= until).then_some(Level::Early),
+                    Some(true) if !self.failed[0] => Some(Level::Shallow),
+                    Some(true) | None => (now_ns >= until).then_some(Level::Shallow),
+                }
+            }
             (Level::Buffered, None) => self.kept_up(now_ns, vsync_period_ns).then(|| {
                 if self.room_for_shallow(vsync_period_ns) {
                     Level::Shallow
@@ -517,14 +638,62 @@ impl FramePacer {
         self.open_slot(now_ns, vsync_ns, vsync_period_ns).is_some()
     }
 
-    /// The current slot's vsync, unless a frame already started in it or no
-    /// vsync is known.
-    fn open_slot(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
+    /// The tick that frames starting before their vsync take next, after the
+    /// one at `last_tick_ns`. `None` when frames start on the vsync, and once
+    /// the last vsync is too old to tell the next: its callback ticks then.
+    pub(crate) fn early_tick(
+        &self,
+        now_ns: i64,
+        last_tick_ns: Option<i64>,
+        vsync_ns: i64,
+        vsync_period_ns: i64,
+    ) -> Option<EarlyTick> {
+        let head_start_ns = self.head_start_ns(vsync_period_ns);
+        let slot_ns = self
+            .slot_ns(now_ns, vsync_ns, vsync_period_ns)
+            .filter(|slot_ns| {
+                head_start_ns > 0 && slot_ns - vsync_ns <= (FORESEEN_VSYNCS + 2) * vsync_period_ns
+            })?;
+        let ticked = last_tick_ns.is_some_and(|last| slot_ns - last <= SLOT_TOLERANCE_NS);
+        Some(if ticked {
+            EarlyTick::At(slot_ns + vsync_period_ns - head_start_ns)
+        } else {
+            EarlyTick::Due(slot_ns)
+        })
+    }
+
+    /// What wakes the loop for the next vsync: a timer while frames start
+    /// before it and the last callback is recent enough to tell it. The first
+    /// frame of a shell starts on no slot, so its loop keeps the callback.
+    pub(crate) fn vsync_wake(
+        &self,
+        now_ns: i64,
+        vsync_ns: i64,
+        vsync_period_ns: i64,
+        mode: FrameStartMode,
+    ) -> VsyncWake {
+        let foreseen = mode == FrameStartMode::Regular
+            && self.head_start_ns(vsync_period_ns) > 0
+            && now_ns - vsync_ns < FORESEEN_VSYNCS * vsync_period_ns;
+        foreseen
+            .then(|| self.wake_ns(now_ns, vsync_ns, vsync_period_ns))
+            .flatten()
+            .map_or(VsyncWake::Callback, VsyncWake::At)
+    }
+
+    /// The current slot's vsync, unless no vsync is known.
+    fn slot_ns(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
         if vsync_ns <= 0 || vsync_period_ns <= 0 {
             return None;
         }
-        let elapsed = (now_ns + SLOT_TOLERANCE_NS - vsync_ns).max(0);
-        let slot_ns = vsync_ns + elapsed / vsync_period_ns * vsync_period_ns;
+        let head_start_ns = self.head_start_ns(vsync_period_ns);
+        let elapsed = (now_ns + SLOT_TOLERANCE_NS + head_start_ns - vsync_ns).max(0);
+        Some(vsync_ns + elapsed / vsync_period_ns * vsync_period_ns)
+    }
+
+    /// The current slot's vsync, unless a frame already started in it.
+    fn open_slot(&self, now_ns: i64, vsync_ns: i64, vsync_period_ns: i64) -> Option<i64> {
+        let slot_ns = self.slot_ns(now_ns, vsync_ns, vsync_period_ns)?;
         let taken = self
             .started_slot_ns
             .is_some_and(|started| slot_ns - started < vsync_period_ns / 2);

@@ -243,18 +243,11 @@ impl RuntimeShaderBundle {
         self.add_specialized(name, shader.source(), shader.overrides())
     }
 
-    /// Adds Cranpose's built-in framework runtime shaders and their canonical
-    /// specialized variants, including Liquid Glass, vibrancy, control content,
+    /// Adds Cranpose's built-in framework runtime shaders and the variants of
+    /// them that the framework draws: Liquid Glass, vibrancy, control content,
     /// tab lighting, floating lighting, gradient masks/blur, and GPU text brush.
     pub fn add_framework_runtime_shaders(&mut self) -> &mut Self {
         framework::add_framework_runtime_shaders(self);
-        self
-    }
-
-    /// Adds only the folded specialized Liquid Glass presets whose dead-code
-    /// folding substantially shrinks WGSL for WebGPU targets.
-    pub fn add_framework_webgpu_folded_shaders(&mut self) -> &mut Self {
-        framework::add_framework_webgpu_folded_shaders(self);
         self
     }
 

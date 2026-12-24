@@ -13,6 +13,7 @@ use super::{
     *,
 };
 use crate::{
+    hosted_applier::hosted,
     layout::policies::{BoxMeasurePolicy, LeafMeasurePolicy},
     modifier::{Color, Modifier, Size},
     subcompose_layout::SubcomposeLayoutScope,
@@ -60,12 +61,9 @@ fn measure_layout_with_options(
     max_size: Size,
     options: MeasureLayoutOptions,
 ) -> Result<LayoutMeasurements, NodeError> {
-    let handle = ApplierHandle::new(std::mem::take(applier));
-    let measurements = super::measure_layout_with_options(&handle, root, max_size, options);
-    *applier = handle
-        .try_into_inner()
-        .unwrap_or_else(|(_, err)| panic!("standalone layout applier disposal failed: {err}"));
-    measurements
+    hosted(applier, |applier| {
+        super::measure_layout_with_options(applier, root, max_size, options)
+    })
 }
 
 fn measure_layout(
@@ -73,12 +71,9 @@ fn measure_layout(
     root: NodeId,
     max_size: Size,
 ) -> Result<LayoutMeasurements, NodeError> {
-    let handle = ApplierHandle::new(std::mem::take(applier));
-    let measurements = super::measure_layout(&handle, root, max_size);
-    *applier = handle
-        .try_into_inner()
-        .unwrap_or_else(|(_, err)| panic!("standalone layout applier disposal failed: {err}"));
-    measurements
+    hosted(applier, |applier| {
+        super::measure_layout(applier, root, max_size)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -2084,7 +2079,7 @@ fn parent_data_uses_resolved_layout_properties() {
     let node_id = applier.create(Box::new(layout_node));
     let context = crate::render_state::require_current_app_context("a layout test");
     let builder = LayoutBuilder::new_with_epoch(ApplierHandle::new(applier), 1, &context);
-    let children = Rc::new(LayoutChildren::empty());
+    let mut children = LayoutChildren::with_capacity(1);
     let state = builder
         .state
         .applier
@@ -2092,8 +2087,8 @@ fn parent_data_uses_resolved_layout_properties() {
         .with_node::<LayoutNode, _>(node_id, |node| {
             let parts = Rc::clone(node.layout_parts());
             let mut dropped_parent_data = DeferredParentDataDrop::default();
-            parts.bind_child(
-                node_id,
+            children.bind(
+                (0, node_id),
                 LayoutChildBinding {
                     parts: &parts,
                     layout_node: true,
@@ -2101,8 +2096,7 @@ fn parent_data_uses_resolved_layout_properties() {
                     dirty: false,
                     descendant_dirty: false,
                 },
-                (&children, None),
-                &builder.state,
+                (ChildPass::Measure, &builder.state),
                 &mut dropped_parent_data,
             );
             dropped_parent_data.finish();
@@ -2200,7 +2194,9 @@ fn reading_semantics_snapshots_keeps_the_live_requester_bound() -> Result<(), No
     assert_eq!(requester.node_id(), Some(node_id), "focus order");
     crate::focus_navigation::keyboard_focus_target(&layout, None, crate::Key::Tab, false);
     assert_eq!(requester.node_id(), Some(node_id), "keyboard navigation");
-    build_semantics_tree_from_applier(&mut applier, node_id)?;
+    hosted(&mut applier, |applier| {
+        build_semantics_tree_from_applier(applier, node_id)
+    })?;
     assert_eq!(requester.node_id(), Some(node_id), "retained semantics");
     Ok(())
 }
@@ -2235,8 +2231,10 @@ fn recycled_node_generation_reaches_every_semantics_snapshot() -> Result<(), Nod
         generation
     );
     let measured_layout = measurements.layout_tree().expect("measured layout");
-    let retained_layout =
-        build_layout_tree_from_applier(&mut applier, node_id)?.expect("retained layout");
+    let retained_layout = hosted(&mut applier, |applier| {
+        build_layout_tree_from_applier(applier, node_id)
+    })?
+    .expect("retained layout");
     for layout in [measured_layout, retained_layout] {
         assert_eq!(layout.root().node_generation, generation);
         assert_eq!(
@@ -2246,8 +2244,10 @@ fn recycled_node_generation_reaches_every_semantics_snapshot() -> Result<(), Nod
             generation
         );
     }
-    let retained_semantics =
-        build_semantics_tree_from_applier(&mut applier, node_id)?.expect("retained semantics");
+    let retained_semantics = hosted(&mut applier, |applier| {
+        build_semantics_tree_from_applier(applier, node_id)
+    })?
+    .expect("retained semantics");
     assert_eq!(retained_semantics.root().node_generation, generation);
     Ok(())
 }
@@ -3170,7 +3170,10 @@ fn window_root_subtree_is_left_out_of_the_parent_layout_tree() -> Result<(), Nod
         "the parent's layout tree leaves the window subtree out: {child_ids:?}"
     );
 
-    let tree = build_layout_tree_from_applier(&mut applier, root)?.expect("tree");
+    let tree = hosted(&mut applier, |applier| {
+        build_layout_tree_from_applier(applier, root)
+    })?
+    .expect("tree");
     let child_ids: Vec<NodeId> = tree.root().children.iter().map(|b| b.node_id).collect();
     assert_eq!(child_ids.len(), 1, "one child stays: {child_ids:?}");
     assert!(
@@ -3236,7 +3239,10 @@ fn placed_content_reads_the_layout_trees_boxes_without_building_it() -> Result<(
     let root = applier.create(Box::new(root));
     measure_layout(&mut applier, root, Size::new(100.0, 100.0))?;
 
-    let layout = build_layout_tree_from_applier(&mut applier, root)?.expect("layout");
+    let layout = hosted(&mut applier, |applier| {
+        build_layout_tree_from_applier(applier, root)
+    })?
+    .expect("layout");
     let mut expected = None;
     tree_extent(layout.root(), &mut expected);
     assert_eq!(
@@ -3278,7 +3284,10 @@ fn window_root_subtree_is_left_out_of_the_parent_semantics_tree() -> Result<(), 
         },
     )?;
 
-    let tree = build_semantics_tree_from_applier(&mut applier, root)?.expect("semantics");
+    let tree = hosted(&mut applier, |applier| {
+        build_semantics_tree_from_applier(applier, root)
+    })?
+    .expect("semantics");
     let child_ids: Vec<NodeId> = tree.root().children.iter().map(|n| n.node_id).collect();
     assert_eq!(child_ids.len(), 1, "one child stays: {child_ids:?}");
     assert!(
@@ -3335,9 +3344,14 @@ fn semantics_bounds_are_the_layout_rects_on_every_path() -> Result<(), NodeError
         .semantics_tree()
         .expect("semantics from the measured nodes")
         .clone();
-    let layout = build_layout_tree_from_applier(&mut applier, root)?.expect("layout");
-    let retained =
-        build_semantics_tree_from_applier(&mut applier, root)?.expect("semantics from the applier");
+    let layout = hosted(&mut applier, |applier| {
+        build_layout_tree_from_applier(applier, root)
+    })?
+    .expect("layout");
+    let retained = hosted(&mut applier, |applier| {
+        build_semantics_tree_from_applier(applier, root)
+    })?
+    .expect("semantics from the applier");
     let from_layout = build_semantics_tree_from_layout_tree(&layout);
 
     let mut expected = Vec::new();
@@ -3377,8 +3391,8 @@ fn semantics_from_the_applier_and_the_layout_tree_hold_the_text() -> Result<(), 
     let applier = composition.applier_handle();
     applier.borrow().set_runtime_handle(handle);
     let layout = applier.compute_layout(root, Size::new(200.0, 100.0))?;
-    let semantics = build_semantics_tree_from_applier(&mut applier.borrow(), root)?
-        .expect("semantics from the applier");
+    let semantics =
+        build_semantics_tree_from_applier(&applier, root)?.expect("semantics from the applier");
     applier.borrow().clear_runtime_handle();
 
     for (path, tree) in [
@@ -3456,7 +3470,7 @@ fn placed_z_index_flag_tracks_child_transitions_and_removal() -> Result<(), Node
 
     let z_state = z_state_holder.borrow().expect("state initialized");
     let root = composition.root().expect("a root");
-    let cases: [(&[f32], bool); 7] = [
+    let cases: [(&[f32], bool); 9] = [
         (&[0.0, 0.0], false),
         (&[2.0, 0.0], true),
         (&[2.0, 3.0], true),
@@ -3464,6 +3478,8 @@ fn placed_z_index_flag_tracks_child_transitions_and_removal() -> Result<(), Node
         (&[0.0], false),
         (&[5.0], true),
         (&[0.0], false),
+        (&[5.0], true),
+        (&[], false),
     ];
 
     for (z_values, expected) in cases {

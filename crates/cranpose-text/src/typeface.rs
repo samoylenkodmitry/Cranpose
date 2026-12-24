@@ -1,12 +1,14 @@
 use std::{
     hash::{BuildHasher, Hash, Hasher},
-    sync::{Arc, OnceLock},
+    ptr,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use foldhash::fast::FixedState;
 use read_fonts::{
     FontRef, TableProvider,
     model::{Blob, Font, Source, Variation, attribute::Style, metrics::GlyphExtents, name::NameId},
+    tables::head::Flags,
     types::{Fixed, GlyphId as FontGlyphId, Tag},
 };
 use smallvec::SmallVec;
@@ -117,6 +119,7 @@ struct Loaded {
     // declaration instanced.
     style_axes: SmallVec<[StyleAxis; 3]>,
     is_color: bool,
+    takes_whole_sizes: bool,
     // The axis positions the typeface is instanced at, sorted by tag.
     variations: Box<[([u8; 4], f32)]>,
     content_hash: u64,
@@ -143,8 +146,9 @@ impl Typeface {
     /// Reads `bytes` as a typeface no family was declared for: its weight,
     /// style and family names come from the font.
     pub fn from_bytes(bytes: impl Into<FontBytes>) -> Result<Self, TypefaceError> {
-        let font = Font::new(blob(bytes.into()), 0).ok_or(TypefaceError::InvalidFont)?;
-        let content_hash = content_hash(&font, &[]);
+        let bytes = bytes.into();
+        let content_hash = content_hash(bytes_hash(&bytes), &[]);
+        let font = Font::new(blob(bytes), 0).ok_or(TypefaceError::InvalidFont)?;
         let weight = (&font.tables())
             .os2()
             .ok()
@@ -171,6 +175,7 @@ impl Typeface {
             italic_axis,
             style_axes,
             is_color: is_color(&font),
+            takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
             variations: Box::default(),
             content_hash,
             found: Found::default(),
@@ -194,7 +199,9 @@ impl Typeface {
         bytes: impl Into<FontBytes>,
         variations: &[([u8; 4], f32)],
     ) -> Result<Self, TypefaceError> {
-        let font = Font::new(blob(bytes.into()), 0).ok_or(TypefaceError::InvalidFont)?;
+        let bytes = bytes.into();
+        let bytes_hash = bytes_hash(&bytes);
+        let font = Font::new(blob(bytes), 0).ok_or(TypefaceError::InvalidFont)?;
         let mut applied = declared_variations(&style_axes(&font), weight, style);
         for &(tag, value) in variations {
             let valid = value.is_finite()
@@ -209,7 +216,7 @@ impl Typeface {
             applied.push((tag, value));
         }
         applied.sort_unstable_by_key(|(tag, _)| *tag);
-        let content_hash = content_hash(&font, &applied);
+        let content_hash = content_hash(bytes_hash, &applied);
         let font = if applied.is_empty() {
             font
         } else {
@@ -231,6 +238,7 @@ impl Typeface {
             italic_axis: false,
             style_axes: SmallVec::new(),
             is_color: is_color(&font),
+            takes_whole_sizes: cfg!(feature = "whole-advances") && takes_whole_sizes(&font),
             variations: applied.into_boxed_slice(),
             content_hash,
             found: Found::default(),
@@ -266,6 +274,11 @@ impl Typeface {
     /// `SVG` table), as emoji fonts do.
     pub fn is_color(&self) -> bool {
         self.0.is_color
+    }
+
+    // Whether the font asks for sizes of whole device pixels alone.
+    pub(crate) fn takes_whole_sizes(&self) -> bool {
+        self.0.takes_whole_sizes
     }
 
     /// What Compose synthesizes for text in `weight` and `style` drawn with
@@ -432,18 +445,27 @@ impl Typeface {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// The font at the typeface's instance, for a renderer that draws its
+    /// color glyphs.
+    #[cfg(feature = "color-glyphs")]
+    pub fn font_model(&self) -> &Font {
+        &self.0.font
+    }
+
     // The font model at the typeface's instance.
     pub(crate) fn font(&self) -> &Font {
         &self.0.font
     }
 
     // Where `glyph` puts ink, in design units: from its `glyf` header for a
-    // simple TrueType font, otherwise as the general loader measures it.
+    // simple TrueType font, otherwise as the general loader measures it, with
+    // the colors a glyph draws.
     pub(crate) fn glyph_extents(&self, glyph: GlyphId) -> Option<GlyphExtents<f32>> {
         let id = FontGlyphId::new(glyph.0);
+        let draws_colors = cfg!(feature = "color-glyphs") && self.0.is_color;
         match self.glyf_tables() {
-            Some(tables) => simple_glyf::extents(&self.0.font, tables, id),
-            None => self.0.font.glyph_metrics().extents(id),
+            Some(tables) if !draws_colors => simple_glyf::extents(&self.0.font, tables, id),
+            _ => self.0.font.glyph_metrics().extents(id),
         }
     }
 
@@ -571,16 +593,43 @@ fn is_color(font: &Font) -> bool {
     })
 }
 
+// Whether bit 3 of the flags of the `head` table is set. It counts for
+// TrueType outlines alone, as FreeType reads it.
+fn takes_whole_sizes(font: &Font) -> bool {
+    let tables = font.tables();
+    let head = (&tables).head();
+    (&tables).glyf().is_ok()
+        && head.is_ok_and(|head| head.flags().contains(Flags::FORCE_INTEGER_PPEM))
+}
+
 // The state every hash of this module starts from, the same each run, so a
 // family key and a content hash stay put for the process's life.
 const HASH_STATE: FixedState = FixedState::with_seed(0);
 
-// A hash of the font's bytes and the axis positions it is instanced at.
-fn content_hash(font: &Font, variations: &[([u8; 4], f32)]) -> u64 {
-    let mut state = HASH_STATE.build_hasher();
-    if let Source::Blob(bytes) = font.source() {
-        bytes.as_ref().hash(&mut state);
+// The hashes of the fonts whose bytes live as long as the process. Each weight
+// of a system font is a typeface of the same megabytes, which hash once.
+static STATIC_FONT_HASHES: Mutex<Vec<(&'static [u8], u64)>> = Mutex::new(Vec::new());
+
+fn bytes_hash(bytes: &FontBytes) -> u64 {
+    let font = match bytes {
+        FontBytes::Owned(bytes) => return HASH_STATE.hash_one(bytes.as_slice()),
+        FontBytes::Static(font) => *font,
+    };
+    let mut hashes = STATIC_FONT_HASHES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, hash)) = hashes.iter().find(|(known, _)| ptr::eq(*known, font)) {
+        return *hash;
     }
+    let hash = HASH_STATE.hash_one(font);
+    hashes.push((font, hash));
+    hash
+}
+
+// Hashes the axis positions a font is instanced at after the hash of its bytes.
+fn content_hash(bytes_hash: u64, variations: &[([u8; 4], f32)]) -> u64 {
+    let mut state = HASH_STATE.build_hasher();
+    bytes_hash.hash(&mut state);
     for (tag, value) in variations {
         tag.hash(&mut state);
         value.to_bits().hash(&mut state);
