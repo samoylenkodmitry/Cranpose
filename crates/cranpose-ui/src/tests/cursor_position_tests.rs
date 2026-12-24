@@ -10,9 +10,10 @@ use cranpose_foundation::{
 };
 
 use crate::{
-    modifier::collect_modifier_slices,
+    modifier::{Size, collect_modifier_slices},
     text::{SpanStyle, TextStyle, TextUnit},
-    text_field_modifier_node::{TextFieldElement, TextFieldModifierNode},
+    text_field_modifier_node::{TextFieldElement, TextFieldModifierNode, intersect_rect},
+    text_field_pan::Followed,
 };
 
 fn with_test_runtime<T>(f: impl FnOnce() -> T) -> T {
@@ -20,10 +21,7 @@ fn with_test_runtime<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-fn record(
-    command: &crate::DrawCommand,
-    size: crate::modifier::Size,
-) -> Vec<cranpose_ui_graphics::DrawPrimitive> {
+fn record(command: &crate::DrawCommand, size: Size) -> Vec<cranpose_ui_graphics::DrawPrimitive> {
     use cranpose_ui_graphics::DrawScope as _;
     let mut recording = cranpose_ui_graphics::CommandRecording::default();
     let mut scope = crate::draw::command_draw_scope(size, &mut recording);
@@ -147,7 +145,7 @@ fn cursor_x_position_matches_text_width() {
 
         let slices = collect_modifier_slices(&chain);
 
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 200.0,
             height: 40.0,
         };
@@ -192,7 +190,7 @@ fn cursor_at_start_for_empty_text() {
         let chain = focused_text_field_chain(state, style);
 
         let slices = collect_modifier_slices(&chain);
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 200.0,
             height: 40.0,
         };
@@ -237,7 +235,7 @@ fn selection_draw_command_created_when_selected() {
             "Expected selection/cursor draw command"
         );
 
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 200.0,
             height: 40.0,
         };
@@ -275,7 +273,7 @@ fn cursor_y_position_at_zero_without_padding() {
         let chain = focused_text_field_chain(state, style);
 
         let slices = collect_modifier_slices(&chain);
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 200.0,
             height: 40.0,
         };
@@ -306,8 +304,6 @@ fn cursor_y_position_at_zero_without_padding() {
         );
     });
 }
-
-use crate::{modifier::Size, text_field_modifier_node::intersect_rect, text_field_pan::Followed};
 
 const CURSOR_WIDTH: f32 = 2.0;
 const LONG_TEXT: &str = "The quick brown fox jumps over the lazy dog and keeps on running";
@@ -379,7 +375,7 @@ fn tap_count_selects_cursor_word_and_line() {
 
 fn run_field_draw(
     chain: &ModifierNodeChain,
-    size: crate::modifier::Size,
+    size: Size,
 ) -> Vec<cranpose_ui_graphics::DrawPrimitive> {
     let slices = collect_modifier_slices(chain);
     let draw_commands = slices.draw_commands();
@@ -511,7 +507,7 @@ fn single_line_field_pans_to_keep_cursor_visible() {
         let style = TextStyle::default();
         let text_width =
             crate::text::measure_text(&crate::text::AnnotatedString::from(LONG_TEXT), &style).width;
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 80.0,
             height: 40.0,
         };
@@ -564,7 +560,7 @@ fn single_line_field_pans_back_when_cursor_moves_to_start() {
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
         let style = TextStyle::default();
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 80.0,
             height: 40.0,
         };
@@ -611,7 +607,7 @@ fn selection_primitives_clipped_to_field_bounds() {
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
         let style = TextStyle::default();
-        let size = crate::modifier::Size {
+        let size = Size {
             width: 80.0,
             height: 40.0,
         };
@@ -686,7 +682,7 @@ fn a_reader_can_hand_a_text_field_its_text() {
 fn drawn_marks(text: &str, selection: TextRange) -> [Vec<cranpose_ui_graphics::Rect>; 2] {
     let state = TextFieldState::with_selection(text, selection);
     let chain = focused_text_field_chain(state, TextStyle::default());
-    let size = crate::modifier::Size {
+    let size = Size {
         width: 400.0,
         height: 400.0,
     };
