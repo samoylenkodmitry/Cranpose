@@ -86,7 +86,6 @@ fn write_inline_content(
     let draws = DrawTarget {
         size: data.layout_state.size(),
         motion_context_animated: flags.contains(RecordFlags::MOTION_ANIMATED),
-        paint: None,
     };
     let content = NodeContent::of(record, node_id, &data.modifier_slices, draws);
     if content.write_behind(store, (list, own)) {

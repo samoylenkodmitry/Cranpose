@@ -2,6 +2,8 @@ use std::borrow::Cow;
 
 use cranpose_ui_graphics::{BlendMode, CompositingStrategy, GraphicsLayer, RenderEffect};
 
+use crate::style_shared::compose_color_filters;
+
 /// What a layer needs to be composited from its own offscreen buffer.
 #[derive(Clone)]
 pub struct LayerIsolation {
@@ -87,24 +89,60 @@ pub fn layer_for_content(
 /// alpha and no filter, as most do, lends the default layer.
 #[inline]
 pub fn local_content_layer_for(layer: &GraphicsLayer) -> Cow<'static, GraphicsLayer> {
-    if std::ptr::eq(layer, &GraphicsLayer::DEFAULT) {
+    if !paints_content(layer) {
         return Cow::Borrowed(&GraphicsLayer::DEFAULT);
     }
-    let alpha = if layer.compositing_strategy != CompositingStrategy::ModulateAlpha
+    Cow::Owned(GraphicsLayer {
+        alpha: content_alpha(layer),
+        color_filter: layer.color_filter.clone(),
+        ..GraphicsLayer::default()
+    })
+}
+
+/// Whether `layer` passes its content an alpha or a color filter.
+#[inline]
+pub fn paints_content(layer: &GraphicsLayer) -> bool {
+    !std::ptr::eq(layer, &GraphicsLayer::DEFAULT)
+        && (layer.color_filter.is_some() || content_alpha(layer) != 1.0)
+}
+
+/// The alpha that `layer` passes its content: none where its isolation takes the
+/// alpha at the composite step.
+#[inline]
+pub fn content_alpha(layer: &GraphicsLayer) -> f32 {
+    if layer.compositing_strategy != CompositingStrategy::ModulateAlpha
         && layer_requires_isolation(layer)
     {
         1.0
     } else {
         layer.alpha
-    };
-    if alpha == 1.0 && layer.color_filter.is_none() {
-        return Cow::Borrowed(&GraphicsLayer::DEFAULT);
     }
-    Cow::Owned(GraphicsLayer {
-        alpha,
-        color_filter: layer.color_filter.clone(),
-        ..GraphicsLayer::default()
-    })
+}
+
+/// The alpha and color filter that the content of `layer` takes: `layer`'s own
+/// ([`local_content_layer_for`]) and over it those of `around`, which hold for
+/// everything that the layers around `layer` draw in place.
+#[inline]
+pub fn content_layer_within<'a>(
+    layer: &GraphicsLayer,
+    around: &'a GraphicsLayer,
+) -> Cow<'a, GraphicsLayer> {
+    match local_content_layer_for(layer) {
+        Cow::Borrowed(_) => Cow::Borrowed(around),
+        Cow::Owned(own) => Cow::Owned(paint_over(own, around)),
+    }
+}
+
+/// `own` with the alpha and the color filter of `around` over its own.
+pub fn paint_over(own: GraphicsLayer, around: &GraphicsLayer) -> GraphicsLayer {
+    GraphicsLayer {
+        alpha: own.alpha * around.alpha,
+        color_filter: compose_color_filters(
+            own.color_filter.as_ref(),
+            around.color_filter.as_ref(),
+        ),
+        ..own
+    }
 }
 
 #[cfg(test)]
