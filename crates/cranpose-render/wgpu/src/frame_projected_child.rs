@@ -2,7 +2,7 @@
 //! transform, and the rounded mask of its clip.
 
 use cranpose_render_common::graph::ProjectiveTransform;
-use cranpose_ui_graphics::{Point, Rect};
+use cranpose_ui_graphics::{Point, Rect, expand_rect};
 
 use super::{CompositeSource, DeviceRect, SurfaceRender};
 use crate::{
@@ -25,11 +25,23 @@ pub(super) fn projected_child_composite(
 ) -> Option<ResolvedComposite> {
     let source_to_parent = surface_to_parent_device(surface, child.transform, snap, scale);
     let inverse = source_to_parent.inverse()?;
-    let dest = source_to_parent.front_polygon(Rect {
+    let whole = Rect {
         x: 0.0,
         y: 0.0,
         width: surface.rect.width,
         height: surface.rect.height,
+    };
+    let rounded_mask = child.rounded_clip().map(|clip| {
+        let mut mask = rounded_mask(clip, Point::default(), surface.scale);
+        mask.rect[0] -= surface.rect.x;
+        mask.rect[1] -= surface.rect.y;
+        mask
+    });
+    // The clip blends the straight edges too, over the pixels on both sides.
+    let dest = source_to_parent.front_polygon(if rounded_mask.is_some() {
+        expand_rect(whole, 1.0)
+    } else {
+        whole
     });
     if dest.is_empty() {
         return None;
@@ -46,6 +58,7 @@ pub(super) fn projected_child_composite(
             inverse: inverse.matrix(),
             alpha: child.alpha,
             blend_mode: child.blend_mode,
+            rounded_mask,
             sample_mode: if surface.region.is_some() || surface.flat {
                 CompositeSampleMode::Texels
             } else {

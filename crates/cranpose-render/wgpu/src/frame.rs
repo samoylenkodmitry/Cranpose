@@ -249,6 +249,7 @@ impl PageBase {
                     inverse,
                     alpha: 1.0,
                     blend_mode: BlendMode::SrcOver,
+                    rounded_mask: None,
                     sample_mode: CompositeSampleMode::Linear,
                     source_region: None,
                 },

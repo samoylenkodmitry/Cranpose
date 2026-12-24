@@ -1,7 +1,7 @@
 use cranpose_ui_graphics::{BlendMode, RuntimeShader};
 
 use super::{
-    BLUR_TILE_MODES, CompositeVariant, EffectRenderer,
+    BLUR_TILE_MODES, CompositeVariant, EffectRenderer, ProjectiveVariant,
     blur_pipelines::{BlurPipeline, blur_family},
 };
 use crate::{
@@ -77,8 +77,10 @@ impl EffectRenderer {
                     self.blit_pipeline_target(blend_mode, variant).0,
                     &|| self.blit_pipeline_job(device, blend_mode, variant),
                 );
+            }
+            for variant in ProjectiveVariant::all() {
                 visit(
-                    variant.depth,
+                    variant.composite.depth,
                     self.projective_pipeline_target(blend_mode, variant).0,
                     &|| self.projective_pipeline_job(device, blend_mode, variant),
                 );
