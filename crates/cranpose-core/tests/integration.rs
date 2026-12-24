@@ -28,6 +28,7 @@ mod ordered_nodes;
 #[path = "support/ordered_parent.rs"]
 mod ordered_parent;
 mod parked_gap_cursor;
+mod parts_that_come_and_go;
 mod pausable_content;
 mod process_ids;
 mod recompose_ancestors_first;
