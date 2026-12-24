@@ -1334,15 +1334,18 @@ web variant="all": _disk-guard
 web-isolated:
     CARGO_TARGET_DIR={{quote(web_isolated_target)}} apps/isolated-demo/build-web.sh
 
-# Build the starter template for web and check in headless Chrome that it draws
-# its texts.
+# Build the starter template for web and let its page ask for the module early,
+# as a packaged app does. Check in headless Chrome that the page asks once, that
+# it finds the code compiled at an earlier visit and that it draws its texts.
 web-isolated-check output: web-isolated
     #!/usr/bin/env bash
     set -euo pipefail
     stage="$(mktemp -d "${TMPDIR:-/tmp}/web-isolated.XXXXXX")"
     trap 'rm -rf "$stage"' EXIT
     cp -R apps/isolated-demo/index.html apps/isolated-demo/pkg "$stage"
+    scripts/web/request_early.sh . "$stage/index.html" "$stage/pkg/isolated_demo_bg.wasm"
     python3 scripts/a11y/web_robot.py --check page-text --site "$stage" --output {{quote(output)}}
+    python3 scripts/a11y/web_robot.py --check early-request --site "$stage" --output {{quote(output / "early-request")}}
 
 test-web-accessibility url:
     node scripts/a11y/web-page-check.mjs {{quote(url)}}
