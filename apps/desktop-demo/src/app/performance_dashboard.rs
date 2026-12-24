@@ -31,7 +31,8 @@ mod screen_pictures;
 mod subject_bars;
 mod table;
 use card_how::{
-    card_how_note, gauntlet_profile_note, nightly_how_note, provisional_note, render_note_box,
+    accessibility_note, card_how_note, gauntlet_profile_note, nightly_how_note, provisional_note,
+    render_note_box,
 };
 use focus::Focus;
 use launch_chart::{launch_lines, LaunchChart};
@@ -39,8 +40,8 @@ use methodology::{LayoutLinks, MethodologyCard};
 use metric::{Curve, Metric};
 use plot::{render_plot, Axis};
 pub use runs::{
-    LegSamples, PerfFramesLeg, PerfFramesScenario, PerfIndex, PerfProtocol, PerfRun, PerfRunFrames,
-    PerfScenario, PerfStart, PerfSubject, STARTS,
+    AccessibilityLegs, LegSamples, PerfFramesLeg, PerfFramesScenario, PerfIndex, PerfProtocol,
+    PerfRun, PerfRunFrames, PerfScenario, PerfStart, PerfSubject, STARTS,
 };
 use screen_pictures::ScreenPictures;
 use subject_bars::SubjectBars;
@@ -384,6 +385,12 @@ fn LatestNightly(
         Rc::new(move || {
             render_start_chips(palette, start);
             NightlyTable(palette, Rc::clone(&run), start.get());
+            let scenarios = run.scenarios.keys();
+            render_note_box(
+                palette,
+                2,
+                accessibility_note(palette, &run, scenarios, start.get()),
+            );
             Text(
                 "Main's median over the release's. Green: main is better; red: worse; amber: not \
              settled within four pairs of legs; ⚠: a second run confirmed it.",
@@ -836,6 +843,8 @@ fn Frameworks(palette: Palette, run: Rc<PerfRun>, source: FrameSource) {
             let active_scenario = shown_scenario(&run, &scenario.get());
             ScreenPictures(palette, Rc::clone(&run), active_scenario.clone());
             render_note_box(palette, 2, gauntlet_profile_note(&run, &active_scenario));
+            let accessibility = accessibility_note(palette, &run, [&active_scenario], start.get());
+            render_note_box(palette, 4, accessibility);
             render_mangohud_note(palette, &run);
             render_panel_note(palette, &run);
             render_note_box(palette, 3, Some(card_how_note(palette, &run)));

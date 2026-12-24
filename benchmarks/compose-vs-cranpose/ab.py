@@ -109,6 +109,10 @@ def leg_record(run, subject, order, start, attempt=1):
         'throttled': run['throttled'],
         'temperature_before': run['temperature_before'],
         'temperature_after': run['temperature_after'],
+        # Whether an accessibility service was bound, for which an app builds
+        # its accessibility tree (`measure.accessibility_bound`).
+        'accessibility_before': run['accessibility_before'],
+        'accessibility_after': run['accessibility_after'],
         # The run at each of the sampler's intervals.
         'samples': run['samples'],
         **page_fields(run.get('page'), attempt),

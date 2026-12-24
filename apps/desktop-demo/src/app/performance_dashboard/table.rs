@@ -61,11 +61,14 @@ pub(super) fn NightlyTable(palette: Palette, run: Rc<PerfRun>, start: &'static s
             }
             _ => "–".to_string(),
         };
-        let name = if entry.confirmed.is_empty() {
+        let mut name = if entry.confirmed.is_empty() {
             TableCell::new(scenario.clone(), palette.text)
         } else {
             TableCell::new(format!("{scenario} ⚠"), palette.worse)
         };
+        if !entry.accessibility.is_empty() {
+            name.under = Some("not alike, see below".to_string());
+        }
         let cells = vec![
             name,
             pair("fps"),

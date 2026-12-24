@@ -384,6 +384,10 @@ pub struct PerfStart {
     // Subjects whose legs of the start all stayed disturbed.
     #[serde(default)]
     pub disturbed: Vec<String>,
+    // Whether an accessibility service was bound in each subject's legs, in a
+    // start whose legs did not all have the same state.
+    #[serde(default)]
+    pub accessibility: BTreeMap<String, AccessibilityLegs>,
     // Attempt counts for subjects that recovered on a retry after a disturbed leg.
     #[serde(default)]
     pub attempts: BTreeMap<String, u32>,
@@ -401,6 +405,15 @@ pub struct PerfStart {
     pub cpu_drawn: BTreeMap<String, String>,
     #[serde(default)]
     pub present_mode: BTreeMap<String, String>,
+}
+
+// In which of a subject's legs an accessibility service was bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessibilityLegs {
+    Bound,
+    Unbound,
+    Both,
 }
 
 /// The starts a run measures of every subject in each round, each with its

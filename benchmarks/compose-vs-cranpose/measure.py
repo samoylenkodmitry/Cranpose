@@ -276,6 +276,9 @@ class Device:
     def temperatures(self):
         return thermal_reading(self.shell('dumpsys', 'thermalservice'))
 
+    def accessibility_bound(self):
+        return accessibility_bound(self.shell('dumpsys', 'accessibility'))
+
     def screen(self):
         """The views on the screen, as `uiautomator dump` writes them."""
         self.shell('uiautomator', 'dump', '/sdcard/window.xml', timeout=30, check=False)
@@ -306,6 +309,15 @@ def thermal_reading(text):
     reading.update({'cooling_' + name: int(value) for value, name in
                     re.findall(r'mValue=(\d+), mType=\d+, mName=(\w+)', cooling)})
     return reading
+
+
+def accessibility_bound(text):
+    """Whether `dumpsys accessibility` names a bound service, None where it has
+    no such line. An app builds its accessibility tree for a bound service,
+    which costs memory and CPU, and a service that is switched on is not bound
+    while its process is dead."""
+    services = re.findall(r'\bBound services:\{(.?)', text)
+    return any(first != '}' for first in services) if services else None
 
 
 def thermal_series(output):
@@ -1083,7 +1095,8 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     browser."""
     target = AppTarget(app) if isinstance(app, str) else app
     run_s = run_s or args.run
-    run = {'app': target.name, 'scenario': scenario, 'temperature_before': device.temperatures()}
+    run = {'app': target.name, 'scenario': scenario, 'temperature_before': device.temperatures(),
+           'accessibility_before': device.accessibility_bound()}
     extras = load_extras(scenario, args)
     run['extras'] = extras
     launched_host = time.monotonic()
@@ -1169,6 +1182,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
                 subprocess.run(['adb', '-s', device.serial, 'exec-out', 'screencap', '-p'],
                                stdout=handle, check=True, timeout=30)
     run['temperature_after'] = device.temperatures()
+    run['accessibility_after'] = device.accessibility_bound()
     target.stop(device)
     return run
 
