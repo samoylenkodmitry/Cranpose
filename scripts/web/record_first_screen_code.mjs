@@ -13,7 +13,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { recordFirstScreens } from "./first_screen_runs.mjs";
-import { embedFirstScreenWebGpu, firstScreenWebGpu, FIRST_SCREEN_WEBGPU_HOOK } from "./first_screen_webgpu.mjs";
+import { FIRST_SCREEN_WEBGPU_RECORDER, FirstScreenWebGpu } from "./first_screen_webgpu.mjs";
 
 const AFTER_FIRST_PICTURE_MS = 1500;
 const EXPORT = "__cranposeFirstScreenCode";
@@ -40,16 +40,16 @@ globalThis.${EXPORT}Marks = () => {
     for (let at = 0; at < marks.length; at += 8192) text += String.fromCharCode(...marks.subarray(at, at + 8192));
     return btoa(text);
 };
-${FIRST_SCREEN_WEBGPU_HOOK}`;
+${FIRST_SCREEN_WEBGPU_RECORDER}`;
 
 const [plain, copy] = await Promise.all([readFile(module), readFile(marked)]);
 const profile = await mkdtemp(join(tmpdir(), "first-screen-code-"));
-const screens = [];
+const objects = new FirstScreenWebGpu();
 let marks;
 try {
     await recordFirstScreens({ site, page, profile, queries, served: body => body.equals(plain) ? copy : body, script }, async (cdp, run) => {
         await new Promise(resolve => setTimeout(resolve, AFTER_FIRST_PICTURE_MS));
-        screens.push(await firstScreenWebGpu(cdp));
+        await objects.add(cdp);
         const own = Buffer.from(await cdp.evaluate(`${EXPORT}Marks()`), "base64");
         marks = marks ? marks.map((mark, at) => mark | own[at]) : own;
         console.log(`${run}: ${own.reduce((ran, mark) => ran + (mark === 1), 0)} blocks ran, ${marks.reduce((ran, mark) => ran + (mark === 1), 0)} in all runs`);
@@ -58,5 +58,5 @@ try {
     await rm(profile, { recursive: true, force: true });
 }
 await writeFile(out, marks);
-const size = await embedFirstScreenWebGpu(dirname(module), screens);
+const size = await objects.embed(dirname(module));
 console.log(size === null ? "no run drew on WebGPU" : `${size} bytes of WebGPU objects for the page to create ahead of its wasm`);
