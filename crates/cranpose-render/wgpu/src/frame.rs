@@ -7,10 +7,7 @@ use std::{
 };
 
 use cranpose_core::NodeId;
-use cranpose_render_common::{
-    graph::{ProjectiveTransform, quad_bounds},
-    raster_cache::LayerRasterCacheKey,
-};
+use cranpose_render_common::{graph::quad_bounds, raster_cache::LayerRasterCacheKey};
 use cranpose_ui_graphics::{
     BlendMode, Color, FrontPolygon, MAX_SUBSTRATES, Point, Rect, RenderEffect, RuntimeShader,
     ShaderPlaceholder, SubstrateSpec, TileMode, expand_rect,
@@ -37,7 +34,7 @@ use crate::{
     opaque_prefix::{OpaquePrefix, PageFill, PrefixContext, opaque_cover_z, page_fill_color},
     pending_pipelines::RetainedPixels,
     render::{GpuRenderer, admission_gate::AdmissionGate},
-    scene::{BackdropLayer, DrawOp, EffectLayer, LayerRoundedClip, draw_op_z},
+    scene::{BackdropLayer, DrawOp, EffectLayer, draw_op_z},
     scenes::SceneView,
     scissor::scissor_in_target,
 };
@@ -1240,50 +1237,6 @@ fn backdrop_blit(
         source_viewport,
     };
     item.slot(source).composite(kind)
-}
-
-/// A transformed child's surface projected through its transform; none
-/// when the transform cannot be inverted.
-fn projected_child_composite(
-    child: &ChildLayer,
-    z: usize,
-    source: CompositeSource,
-    surface: &SurfaceRender,
-    snap: Point,
-    scale: f32,
-    visible: DeviceRect,
-) -> Option<ResolvedComposite> {
-    let source_to_parent = surface_to_parent_device(surface, child.transform, snap, scale);
-    let inverse = source_to_parent.inverse()?;
-    let dest = source_to_parent.front_polygon(Rect {
-        x: 0.0,
-        y: 0.0,
-        width: surface.rect.width,
-        height: surface.rect.height,
-    });
-    if dest.is_empty() {
-        return None;
-    }
-    let bounds = dest.bounds();
-    Some(ResolvedComposite {
-        z_index: z,
-        source: source.texture,
-        content: source.content,
-        dest: DeviceRect::from_rect(bounds).tuple(),
-        scissor: Some(visible.tuple()),
-        kind: ResolvedCompositeKind::Projective {
-            dest,
-            inverse: inverse.matrix(),
-            alpha: child.alpha,
-            blend_mode: child.blend_mode,
-            sample_mode: if surface.region.is_some() || surface.flat {
-                CompositeSampleMode::Texels
-            } else {
-                CompositeSampleMode::Linear
-            },
-            source_region: surface.region.map(DeviceRect::tuple),
-        },
-    })
 }
 
 fn replayed_kind(
@@ -2638,50 +2591,8 @@ fn shader_tail(effect: &RenderEffect) -> Option<(Option<&RenderEffect>, &Arc<Run
     .filter(|(_, shader)| shader.substrates().is_empty())
 }
 
-/// The rounded mask of a child whose transform keeps its rounded clip
-/// axis-aligned, a uniform scale and a translation, with the radii scaled
-/// as the child is; none under a rotation or a projection, which no
-/// axis-aligned mask matches.
-fn grid_rounded_mask(child: &ChildLayer, snap: Point, scale: f32) -> Option<RoundedCompositeMask> {
-    let clip = child.rounded_clip()?;
-    let (uniform, _) = uniform_scale_translation(child.transform)?;
-    Some(rounded_mask(
-        LayerRoundedClip {
-            rect: child
-                .transform
-                .bounds_for_rect(clip.rect)
-                .translate(snap.x, snap.y),
-            radii: clip.radii.map(|radius| radius * uniform),
-        },
-        Point::default(),
-        scale,
-    ))
-}
-
-fn rounded_mask(clip: LayerRoundedClip, snap: Point, scale: f32) -> RoundedCompositeMask {
-    let rect = DeviceRect::from_logical(clip.rect.translate(snap.x, snap.y), scale);
-    RoundedCompositeMask {
-        rect: [rect.x, rect.y, rect.width, rect.height],
-        radii: clip.radii.map(|radius| radius * scale),
-    }
-}
-
 fn quad_device_bounds(quad: [[f32; 2]; 4]) -> DeviceRect {
     DeviceRect::from_rect(quad_bounds(quad))
-}
-
-/// Source pixel -> parent device pixel for a projective child surface.
-fn surface_to_parent_device(
-    surface: &SurfaceRender,
-    transform: ProjectiveTransform,
-    snap: Point,
-    scale: f32,
-) -> ProjectiveTransform {
-    ProjectiveTransform::translation(surface.rect.x, surface.rect.y)
-        .then(ProjectiveTransform::uniform_scale(1.0 / surface.scale))
-        .then(transform)
-        .then(ProjectiveTransform::translation(snap.x, snap.y))
-        .then(ProjectiveTransform::uniform_scale(scale))
 }
 
 fn filtered_ops<'a>(
@@ -2824,6 +2735,10 @@ use layer_scratch::blocked_coverage;
 
 #[path = "frame_occlusion.rs"]
 mod occlusion;
+
+#[path = "frame_projected_child.rs"]
+mod projected_child;
+use projected_child::{grid_rounded_mask, projected_child_composite, rounded_mask};
 
 #[path = "frame_flat_children.rs"]
 mod flat_children;
