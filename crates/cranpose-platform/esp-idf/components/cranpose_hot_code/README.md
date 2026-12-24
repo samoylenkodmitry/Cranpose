@@ -197,6 +197,11 @@ LIST...` names the patterns of the given list and order files that matched
 a function of the base image and match none of the other image, and exits
 with an error when it finds one.
 
+Each change loses few patterns, so the lists wear out over many of them. The
+nightly runs `just esp32-hot-code-check` after its two QEMU checks. It fails
+when more than 5% of the patterns of a file match no function of either
+image, and names them. The lists then want to be made again as above.
+
 The budget counts the functions' code; their literals take a few KB more in
 the section, 7 KB on the ES3C35P. The board profiles run without the IRAM
 list (`scripts/esp32/sdkconfig.no_hot_code`), so their samples show what the

@@ -204,6 +204,9 @@ clippy-no-atomic64:
 esp32_toolchain := "esp-1.100.0"
 esp32_demo := "apps/esp32-demo"
 esp32_elf := esp32_demo + "/target/xtensa-esp32s3-espidf/release/esp32-demo"
+# The demo's busy screen for the classic ESP32.
+esp32_busy_elf := "target/esp32-qemu-esp32/xtensa-esp32-espidf/release/esp32-demo"
+esp32_hot_code := "crates/cranpose-platform/esp-idf/components/cranpose_hot_code"
 # The fewest bytes of the main task's stack that the QEMU checks let a screen
 # leave unused. The stack sits above the heap's control block, so an overflow
 # shows as a heap fault in another function; this floor names it first.
@@ -301,7 +304,14 @@ esp32-qemu-check: esp32-build
 # main task's stack unused.
 esp32-qemu-check-esp32: _disk-guard
     . "$HOME/export-{{esp32_toolchain}}.sh" && cd {{esp32_demo}} && ESP_IDF_SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.qemu_esp32" MCU=esp32 CARGO_WORKSPACE_DIR={{justfile_directory()}}/{{esp32_demo}} CARGO_TARGET_DIR={{justfile_directory()}}/target/esp32-qemu-esp32 python3 {{justfile_directory()}}/scripts/esp32/sdk_locked.py cargo build --release --target xtensa-esp32-espidf --features workload
-    python3 scripts/esp32/qemu_run.py --chip esp32 --elf target/esp32-qemu-esp32/xtensa-esp32-espidf/release/esp32-demo --partitions {{esp32_demo}}/partitions_4mb.csv --flash-size 4mb --until "bytes never used" --until-count 3 --stack-floor {{esp32_stack_floor}} --timeout 240 --log target/esp32/qemu-esp32-workload.log
+    python3 scripts/esp32/qemu_run.py --chip esp32 --elf {{esp32_busy_elf}} --partitions {{esp32_demo}}/partitions_4mb.csv --flash-size 4mb --until "bytes never used" --until-count 3 --stack-floor {{esp32_stack_floor}} --timeout 240 --log target/esp32/qemu-esp32-workload.log
+
+# Fails when more than 5% of a hot code list's patterns name functions that
+# neither image of the two QEMU checks holds: that code runs from flash, and
+# the lists want to be made again (crates/cranpose-platform/esp-idf/
+# components/cranpose_hot_code/README.md). Run it after both checks.
+esp32-hot-code-check:
+    python3 scripts/esp32/hot_code.py --stale 5 --image {{esp32_elf}} --image {{esp32_busy_elf}} {{esp32_hot_code}}/esp32s3.ld {{esp32_hot_code}}/esp32s3.order {{esp32_hot_code}}/esp32.ld {{esp32_hot_code}}/esp32.order
 
 # Shows the demo on QEMU's virtual panel in a window.
 esp32-qemu: esp32-build
