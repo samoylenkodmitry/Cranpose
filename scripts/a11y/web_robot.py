@@ -19,6 +19,7 @@ CHECKS = {
     'touch-scroll': ('scripts/a11y/tests/touch-scroll-budget.mjs', [], 180),
     'boot': ('scripts/a11y/tests/boot-messages.mjs', [], 120),
     'combined-floating': ('scripts/a11y/tests/combined-floating-fallback.mjs', [], 120),
+    'page-text': ('scripts/a11y/tests/page-text.mjs', [], 60),
     'web-effects': ('scripts/a11y/tests/web-effects.mjs', [], 60),
     'web-held-links': ('scripts/a11y/tests/web-held-links.mjs', [], 180),
     'web-held-pipelines': ('scripts/a11y/tests/web-held-pipelines.mjs', [], 90),

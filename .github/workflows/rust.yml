@@ -492,6 +492,10 @@ jobs:
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-effects-check "$RUNNER_TEMP/effects-check"
 
+      - name: Check that the starter template draws its texts
+        if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
+        run: just web-isolated-check "$RUNNER_TEMP/isolated-check"
+
       - name: Check headless Chrome exits with the script that started it
         if: ${{ !cancelled() && steps.provision.conclusion == 'success' && steps.changes.outputs.docs_only != 'true' && steps.memo.outputs.passed != 'true' }}
         run: just web-chrome-lifeline
