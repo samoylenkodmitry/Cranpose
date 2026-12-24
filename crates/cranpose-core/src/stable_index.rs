@@ -476,20 +476,17 @@ impl StableIndex {
                 self.far.insert_held(abs_id, entry);
             }
         }
+        let mut next_far_above = usize::MAX;
         self.far.retain(|id, entry| {
             if id >= new_base && id <= new_end {
                 new_low[id - new_base] = *entry;
                 new_occupied += 1;
                 false
             } else {
+                if id > new_end && id < next_far_above {
+                    next_far_above = id;
+                }
                 true
-            }
-        });
-
-        let mut next_far_above = usize::MAX;
-        self.far.for_each_held(|id, _| {
-            if id > new_end && id < next_far_above {
-                next_far_above = id;
             }
         });
         self.low = new_low;

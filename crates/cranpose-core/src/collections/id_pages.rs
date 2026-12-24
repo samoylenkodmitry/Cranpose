@@ -231,7 +231,8 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
     }
 
     /// Stores a non-vacant `value` at `id`, allocating its page if it has none.
-    #[inline]
+    #[cold]
+    #[inline(never)]
     pub fn insert_held(&mut self, id: usize, value: T) {
         debug_assert!(
             !value.is_vacant(),
@@ -267,7 +268,13 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
 
     /// Makes vacant every held entry for which `keep` says no, freeing the
     /// pages that empty.
+    #[inline]
     pub fn retain(&mut self, mut keep: impl FnMut(usize, &T) -> bool) {
+        self.retain_dyn(&mut keep);
+    }
+
+    #[inline(never)]
+    fn retain_dyn(&mut self, keep: &mut dyn FnMut(usize, &T) -> bool) {
         let page_bits = PAGE.trailing_zeros();
         for page_index in 0..self.direct.len() {
             let Some(page) = self.direct[page_index].as_deref_mut() else {
@@ -322,7 +329,13 @@ impl<T: Vacant, const PAGE: usize, const DIRECTORY: usize> IdPages<T, PAGE, DIRE
         trim_trailing_none(&mut self.directories);
     }
 
+    #[inline]
     pub(crate) fn for_each_held(&self, mut visit: impl FnMut(usize, &T)) {
+        self.for_each_held_dyn(&mut visit);
+    }
+
+    #[inline(never)]
+    fn for_each_held_dyn(&self, visit: &mut dyn FnMut(usize, &T)) {
         let page_bits = PAGE.trailing_zeros();
         for (page_index, slot) in self.direct.iter().enumerate() {
             let Some(page) = slot.as_deref() else {

@@ -44,33 +44,55 @@ impl MemoryApplier {
         if stable_id >= Self::HIGH_ID_THRESHOLD {
             let mut node = Box::write(Box::new_uninit(), init());
             prepare(&mut node, stable_id);
-            self.insert_high_id_node(stable_id, node, RecycleOrigin::Cold);
-            return EmittedNode {
-                id: stable_id,
-                generation: self.node_generation(stable_id),
-                mounted_under: None,
-            };
+            return self.finish_fresh_high_id(stable_id, node);
         }
         let mount = mount_parent.filter(|&parent| parent != stable_id);
         let mut virtuality = NodeVirtuality::Concrete;
-        let slot = if let Some((slab_id, slab)) = self.state.slabs.slab_mut_or_create::<N>(tier) {
-            let index = slab.alloc_with(init, |node| {
-                prepare(node, stable_id);
-                virtuality = NodeVirtuality::of(node);
-                if let Some(parent) = mount {
-                    node.mount_under(parent, stable_id);
-                }
-            });
-            DenseSlot::slab(slab_id, index)
-        } else {
+        let Some((slab_id, slab)) = self.state.slabs.slab_mut_or_create::<N>(tier) else {
             let mut node = Box::write(Box::new_uninit(), init());
             prepare(&mut node, stable_id);
-            virtuality = NodeVirtuality::of(&*node);
+            return self.finish_fresh_boxed(stable_id, node, mount);
+        };
+        let index = slab.alloc_with(init, |node| {
+            prepare(node, stable_id);
+            virtuality = NodeVirtuality::of(node);
             if let Some(parent) = mount {
                 node.mount_under(parent, stable_id);
             }
-            self.state.slabs.insert_boxed(node)
-        };
+        });
+        let slot = DenseSlot::slab(slab_id, index);
+        self.attach_fresh_dense_slot(stable_id, slot, virtuality);
+        EmittedNode {
+            id: stable_id,
+            generation: 0,
+            mounted_under: mount,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_fresh_high_id(&mut self, stable_id: NodeId, node: Box<dyn Node>) -> EmittedNode {
+        self.insert_high_id_node(stable_id, node, RecycleOrigin::Cold);
+        EmittedNode {
+            id: stable_id,
+            generation: self.node_generation(stable_id),
+            mounted_under: None,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_fresh_boxed(
+        &mut self,
+        stable_id: NodeId,
+        mut node: Box<dyn Node>,
+        mount: Option<NodeId>,
+    ) -> EmittedNode {
+        let virtuality = NodeVirtuality::of(&*node);
+        if let Some(parent) = mount {
+            node.mount_under(parent, stable_id);
+        }
+        let slot = self.state.slabs.insert_boxed(node);
         self.attach_fresh_dense_slot(stable_id, slot, virtuality);
         EmittedNode {
             id: stable_id,
@@ -92,9 +114,19 @@ impl MemoryApplier {
 
     // Creates a fresh virtual node directly inside `TypedSlab<N>` and assigns
     // its `NodeId` in place with no per-node `Box` allocation.
+    #[inline]
     pub(crate) fn create_virtual_typed<N: Node + 'static>(
         &mut self,
         init: impl FnOnce() -> N,
+    ) -> NodeId {
+        let mut init = Some(init);
+        self.create_virtual_typed_dyn::<N>(&mut || init.take().expect("virtual init runs once")())
+    }
+
+    #[inline(never)]
+    fn create_virtual_typed_dyn<N: Node + 'static>(
+        &mut self,
+        init: &mut dyn FnMut() -> N,
     ) -> NodeId {
         self.alloc_fresh_typed(
             init,

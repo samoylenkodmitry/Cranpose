@@ -250,15 +250,17 @@ impl<N: Node + 'static> TypedSlab<N> {
         (slot_index, &mut self.chunks[index][0])
     }
 
+    #[cold]
+    #[inline(never)]
     fn grow_first_small(&mut self, target: usize) {
-        let mut next = Vec::with_capacity(target);
-        for slot in &mut self.first_small {
-            next.push(slot.take());
-        }
+        let mut next = std::mem::take(&mut self.first_small).into_vec();
+        next.reserve_exact(target.saturating_sub(next.len()));
         next.resize_with(target, || None);
         self.first_small = next.into_boxed_slice();
     }
 
+    #[cold]
+    #[inline(never)]
     fn promote_first_small(&mut self) {
         let mut chunk = allocated_chunk::<N>();
         for (dst, src) in chunk.iter_mut().zip(self.first_small.iter_mut()) {
