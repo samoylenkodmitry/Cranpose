@@ -42,19 +42,20 @@ pub(super) fn create_android_gpu_resources(
         }
         existing => existing,
     };
-    let known_format = existing.as_ref().map(|resources| resources.surface_format);
-    let gpu = match existing {
-        Some(resources) => resources.gpu,
-        None => device::shared_gpu(configured)?,
+    // The format for which the renderer is set up on `gpu`.
+    let (gpu, known_format) = match existing {
+        Some(resources) => (resources.gpu, Some(resources.surface_format)),
+        None => (device::shared_gpu(configured)?, None),
     };
-    let (gpu, (surface, config)) = match window_surface(&gpu, &native_window, width, height) {
-        Err(AndroidSurfaceError::NoSurfaceFormat) => {
-            let gpu = device::shared_gpu_for_window(configured, &gpu, &native_window)?;
-            let surface = window_surface(&gpu, &native_window, width, height)?;
-            (gpu, surface)
-        }
-        surface => (gpu, surface?),
-    };
+    let (gpu, known_format, (surface, config)) =
+        match window_surface(&gpu, &native_window, width, height) {
+            Err(AndroidSurfaceError::NoSurfaceFormat) => {
+                let gpu = device::shared_gpu_for_window(configured, &gpu, &native_window)?;
+                let surface = window_surface(&gpu, &native_window, width, height)?;
+                (gpu, None, surface)
+            }
+            surface => (gpu, known_format, surface?),
+        };
     let surface_format = display_surface_view_format(config.format);
 
     Ok(AndroidGpuSetup {

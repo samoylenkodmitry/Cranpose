@@ -239,3 +239,32 @@ fn a_window_opens_the_device_that_an_opening_ahead_could_not() {
         "the opening ahead failed"
     );
 }
+
+#[test]
+fn a_window_gets_another_device_in_place_of_a_valid_one_that_does_not_fit_it() {
+    static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
+    let Some(ahead) = open_ahead(&OWNER, open_context)
+        .join()
+        .expect("the opening ends")
+    else {
+        return;
+    };
+
+    // As on Android: the adapter of the open device has no format for the window.
+    OWNER.invalidate(&ahead.device);
+    let window = OWNER
+        .acquire(1, || open_context().ok_or(()))
+        .expect("a device for the window");
+    assert!(ahead.device.is_valid(), "the first device is not lost");
+    assert_ne!(
+        window, ahead,
+        "what was set up on the first device is set up again"
+    );
+
+    let keyboard = OWNER
+        .acquire(1, || -> Result<GpuContext, ()> {
+            panic!("the keyboard takes the device of the window");
+        })
+        .expect("the device of the window");
+    assert_eq!(keyboard, window, "the process draws with one device again");
+}
