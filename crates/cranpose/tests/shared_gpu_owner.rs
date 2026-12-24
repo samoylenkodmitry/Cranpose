@@ -148,3 +148,94 @@ fn process_gpu_owner_shares_one_device_recreates_on_loss_and_compiles_once() {
     assert!(Arc::ptr_eq(&replacement.device, &still_live.device));
     OWNER.invalidate(&replacement.device);
 }
+
+/// Opens the owner's device on a thread of its own, as an app does before its
+/// window comes, and returns once the opening began.
+fn open_ahead(
+    owner: &'static ProcessGpuOwner<u8>,
+    open: impl FnOnce() -> Option<GpuContext> + Send + 'static,
+) -> std::thread::JoinHandle<Option<GpuContext>> {
+    let (began, begins) = std::sync::mpsc::channel();
+    let opening = std::thread::spawn(move || {
+        owner
+            .acquire(1, || {
+                began.send(()).expect("the test waits for the opening");
+                open().ok_or(())
+            })
+            .ok()
+    });
+    begins.recv().expect("the owner asks for a device");
+    opening
+}
+
+#[test]
+fn a_window_takes_the_device_that_opens_ahead_of_it() {
+    static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
+    let Some(gpu) = open_context() else {
+        return;
+    };
+    let ahead = Arc::clone(&gpu.device);
+    let opening = open_ahead(&OWNER, move || Some(gpu));
+
+    let window = OWNER
+        .acquire(1, || -> Result<GpuContext, ()> {
+            panic!("a window that comes during the opening waits for its device");
+        })
+        .expect("the device that opened ahead");
+    assert!(
+        Arc::ptr_eq(&window.device, &ahead),
+        "the window draws with the device that opened ahead"
+    );
+    opening.join().expect("the opening ends");
+}
+
+#[test]
+fn a_device_that_no_window_took_serves_the_next_activity() {
+    static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
+    // The activity finishes before its window comes: nobody waits.
+    let Some(ahead) = open_ahead(&OWNER, open_context)
+        .join()
+        .expect("the opening ends")
+    else {
+        return;
+    };
+
+    let next = OWNER
+        .acquire(1, || -> Result<GpuContext, ()> {
+            panic!("the next activity of the process opens no second device");
+        })
+        .expect("the device that opened ahead");
+    assert!(
+        Arc::ptr_eq(&next.device, &ahead.device),
+        "both activities draw with one device"
+    );
+}
+
+#[test]
+fn a_window_opens_the_device_that_an_opening_ahead_could_not() {
+    static OWNER: ProcessGpuOwner<u8> = ProcessGpuOwner::new();
+    let Some(gpu) = open_context() else {
+        return;
+    };
+    let own = Arc::clone(&gpu.device);
+    let (fail, fails) = std::sync::mpsc::channel::<()>();
+    let opening = open_ahead(&OWNER, move || {
+        fails.recv().expect("the window comes");
+        None
+    });
+    let window = std::thread::spawn(move || OWNER.acquire(1, || Ok::<_, ()>(gpu)));
+    fail.send(()).expect("the opening waits to fail");
+
+    let window = window
+        .join()
+        .expect("the window's thread ends")
+        .expect("a device");
+    assert!(
+        Arc::ptr_eq(&window.device, &own),
+        "the window opens a device of its own"
+    );
+    assert!(
+        opening.join().expect("the opening ends").is_none(),
+        "the opening ahead failed"
+    );
+}
