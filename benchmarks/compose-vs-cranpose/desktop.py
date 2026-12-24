@@ -658,9 +658,15 @@ def display_problems(state):
     return problems
 
 
+def _open_framecount(arguments):
+    """Starts `FrameCount.app` behind the app in front: one opened to the
+    front right after the app under test can take the front from it."""
+    command = ['open', '-g', '-W', '-n', str(FRAMECOUNT), '--args', *arguments]
+    return command, subprocess.Popen(command, start_new_session=True)
+
+
 def _run_framecount(arguments, out, timeout):
-    command = ['open', '-W', '-n', str(FRAMECOUNT), '--args', *arguments]
-    process = subprocess.Popen(command, start_new_session=True)
+    command, process = _open_framecount(arguments)
     token = run_cleanup.register(lambda: run_cleanup.kill_process_group(process, match_patterns=(str(out),)))
     try:
         status = process.wait(timeout=timeout)
@@ -680,8 +686,7 @@ def covered_display():
     The apps under test open above it. It ends with this process too."""
     arguments = ['--cover', str(os.getpid())]
     pattern = f'{FRAMECOUNT}/Contents/MacOS/FrameCount {" ".join(arguments)}'
-    process = subprocess.Popen(['open', '-g', '-W', '-n', str(FRAMECOUNT), '--args', *arguments],
-                               start_new_session=True)
+    _, process = _open_framecount(arguments)
     token = run_cleanup.register(lambda: run_cleanup.kill_process_group(process, match_patterns=(pattern,)))
     try:
         yield
@@ -785,6 +790,8 @@ def framecount(pid, out, *arguments):
         if 'error' in result:
             failure = NoWindow if result['error'].endswith(' shows no window') else RuntimeError
             raise failure(f'FrameCount: {result["error"]}')
+        if hiding := result.get('hidden_by'):
+            raise RuntimeError(f'the window of process {pid} lay hidden under {", ".join(hiding)}')
         return result
     if not out.exists():
         raise RuntimeError(f'FrameCount wrote no {out.name}')

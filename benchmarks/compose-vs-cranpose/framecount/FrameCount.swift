@@ -445,12 +445,22 @@ func showProbe(on display: CGDirectDisplayID) -> NSWindow {
 /// ends. The windows open below it stop drawing: the window server composites
 /// no window that an opaque one covers. An app started later opens above it.
 @MainActor
-func coverDisplay(whileRuns pid: pid_t) async {
+func coverDisplay(whileRuns pid: pid_t) -> Never {
+    let below = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
     let cover = showBlankWindow(screen(of: CGMainDisplayID()).frame, styled: [.borderless])
-    while kill(pid, 0) == 0 {
-        try? await Task.sleep(nanoseconds: 500_000_000)
+    // An app under test that ends gives the front back to the app that had
+    // it before, whose windows macOS raises over the cover.
+    NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { activation in
+        let app = activation.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if let app, below.contains(app.processIdentifier) { cover.orderFrontRegardless() }
     }
-    cover.close()
+    Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+        if kill(pid, 0) != 0 { exit(0) }
+    }
+    NSApplication.shared.run()
+    exit(0)
 }
 
 /// A plain window that never changes, shown to the window server.
@@ -503,6 +513,19 @@ func ambient(_ options: Options) async throws -> [String: Any] {
     return ["fps": Double(moved) / span, "frames": moved, "seconds": span, "settled": settled,
             "display": describe(shownCount > 0 ? shown : main),
             "window": [window.frame.minX, window.frame.minY, window.frame.width, window.frame.height]]
+}
+
+/// The owners of the app windows that lie above `window` and cover it whole:
+/// macOS stops the frames of a window that nobody can see.
+func ownersOfWindows(hiding window: SCWindow) -> [String] {
+    let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], window.windowID) as? [[String: Any]] ?? []
+    return above.compactMap { other in
+        guard other[kCGWindowLayer as String] as? Int == window.windowLayer,
+              let bounds = other[kCGWindowBounds as String] as? [String: Any],
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), frame.contains(window.frame)
+        else { return nil }
+        return other[kCGWindowOwnerName as String] as? String ?? "another app"
+    }
 }
 
 func measure(_ options: Options) async throws -> [String: Any] {
@@ -560,6 +583,7 @@ func measure(_ options: Options) async throws -> [String: Any] {
         "interval_p99_ms": percentile(intervals, 0.99),
         "times": times,
         "composited": frames.composited().count,
+        "hidden_by": ownersOfWindows(hiding: window),
         "display": describe(shown),
         "link": linkRate(linkTicks, over: captured).merging(["nominal_hz": link?.nominalHz ?? 0]) { $1 },
     ]
@@ -578,8 +602,7 @@ do {
     exit(2)
 }
 if options.cover > 0 {
-    await coverDisplay(whileRuns: options.cover)
-    exit(0)
+    coverDisplay(whileRuns: options.cover)
 }
 let limit = options.work + overrunSeconds
 DispatchQueue.global().asyncAfter(deadline: .now() + limit) {
