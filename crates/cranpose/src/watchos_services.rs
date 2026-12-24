@@ -1,9 +1,7 @@
 #![expect(unsafe_code, reason = "Objective-C messages to watchOS frameworks")]
 
-//! The platform services of the watchOS host: the application's folders,
-//! taps, the microphone, with the `heart-rate` feature the wearer's pulse,
-//! with the `device-motion` feature the watch's rotation, and with the
-//! `wearable` feature the link to the iPhone app.
+//! The platform services of the watchOS host that every application has: its
+//! folders, the taps and what the device is.
 
 use std::{
     rc::Rc,
@@ -37,13 +35,6 @@ pub(crate) fn register() {
         crate::process_info::install();
         set_host_controller(Arc::new(WatchHost));
         set_platform_haptics(Arc::new(WatchHaptics));
-        crate::apple::microphone::register();
-        #[cfg(feature = "heart-rate")]
-        crate::watchos_heart_rate::register();
-        #[cfg(feature = "device-motion")]
-        crate::apple::device_motion::register();
-        #[cfg(feature = "wearable")]
-        crate::apple::wearable::register();
     });
 }
 

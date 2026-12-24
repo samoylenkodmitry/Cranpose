@@ -1,5 +1,3 @@
-#![expect(unsafe_code, reason = "JNI calls into CranposeScreenCapture")]
-
 //! Consent-gated screen and view capture on Android, through
 //! `CranposeScreenCapture` and `CranposeScreenCaptureService`, which an
 //! application carries only when its build script declares
@@ -17,15 +15,27 @@ use jni::{
     sys::{jint, jlong},
 };
 
-use super::jni::call_cranpose_class;
+use super::jni::{CachedClass, call_cranpose_class, natives};
+use crate::capabilities::Backend;
 
-const SCREEN_CAPTURE_CLASS: &str = "dev/cranpose/android/CranposeScreenCapture";
+static SCREEN_CAPTURE_CLASS: CachedClass = CachedClass::with_natives(
+    "dev/cranpose/android/CranposeScreenCapture",
+    natives! {
+        fn native_on_state(next_state: jint);
+        fn native_on_screenshot_ready(path: JString);
+        fn native_on_recording_ready(path: JString, started_at_ns: jlong, duration_ms: jlong);
+        fn native_on_failed(kind: jint, reason: JString);
+    },
+);
 const KIND_SCREENSHOT: jint = 0;
 const KIND_VIDEO: jint = 1;
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    set_platform_screen_capture(Arc::new(AndroidScreenCapture { app }));
-}
+#[doc(hidden)]
+pub const SCREEN_CAPTURE: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_screen_capture(Arc::new(AndroidScreenCapture { app }));
+    }
+});
 
 struct AndroidScreenCapture {
     app: android_activity::AndroidApp,
@@ -66,8 +76,8 @@ impl AndroidScreenCapture {
         ) -> jni::errors::Result<JObject<'local>>,
     ) -> Result<(), ScreenCaptureError> {
         let answer =
-            call_cranpose_class(&self.app, SCREEN_CAPTURE_CLASS, |env, activity, class| {
-                let value = call(env, activity, &class)?;
+            call_cranpose_class(&self.app, &SCREEN_CAPTURE_CLASS, |env, activity, class| {
+                let value = call(env, activity, class)?;
                 if value.is_null() {
                     return Ok(None);
                 }
@@ -103,15 +113,16 @@ impl AndroidScreenCapture {
 
 impl ScreenCapture for AndroidScreenCapture {
     fn state(&self) -> ScreenCaptureState {
-        let code = call_cranpose_class(&self.app, SCREEN_CAPTURE_CLASS, |env, _activity, class| {
-            env.call_static_method(
-                class,
-                jni_str!("cranposeScreenCaptureState"),
-                jni_sig!("()I"),
-                &[],
-            )
-            .and_then(jni::JValueOwned::i)
-        });
+        let code =
+            call_cranpose_class(&self.app, &SCREEN_CAPTURE_CLASS, |env, _activity, class| {
+                env.call_static_method(
+                    class,
+                    jni_str!("cranposeScreenCaptureState"),
+                    jni_sig!("()I"),
+                    &[],
+                )
+                .and_then(jni::JValueOwned::i)
+            });
         decode_state(code.unwrap_or(0))
     }
 
@@ -136,22 +147,12 @@ impl ScreenCapture for AndroidScreenCapture {
     }
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeScreenCapture_nativeOnState(
-    _env: EnvUnowned<'_>,
-    _class: JClass<'_>,
-    next_state: jint,
-) {
+fn native_on_state(_env: EnvUnowned<'_>, _class: JClass<'_>, next_state: jint) {
     publish_screen_capture_event(ScreenCaptureEvent::StateChanged(decode_state(next_state)));
     super::services::wake_native_loop();
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeScreenCapture_nativeOnScreenshotReady<
-    'local,
->(
+fn native_on_screenshot_ready<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -164,11 +165,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeScreenCapture_na
     super::services::wake_native_loop();
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeScreenCapture_nativeOnRecordingReady<
-    'local,
->(
+fn native_on_recording_ready<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -187,11 +184,7 @@ pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeScreenCapture_na
     super::services::wake_native_loop();
 }
 
-#[doc(hidden)]
-#[unsafe(no_mangle)]
-pub(crate) extern "system" fn Java_dev_cranpose_android_CranposeScreenCapture_nativeOnFailed<
-    'local,
->(
+fn native_on_failed<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     kind: jint,

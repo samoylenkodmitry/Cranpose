@@ -22,8 +22,8 @@ import android.util.Log;
  * screen lock allowed, so a person without a face or a fingerprint enrolled,
  * or whose finger fails, unlocks with the PIN, pattern or password. Android 9
  * and older show the confirm-credential screen of {@link KeyguardManager},
- * whose answer reaches {@code CranposeActivity#onActivityResult}, which hands
- * every result it did not ask for itself to Rust.
+ * whose answer reaches this class through
+ * {@link CranposeActivity#registerActivityResultHandler}.
  *
  * <p>Nothing here prompts on its own: Rust calls
  * {@link #cranposeDeviceAuthAuthenticate} only when the application calls
@@ -32,13 +32,14 @@ import android.util.Log;
 public final class CranposeDeviceAuth {
     private static final String TAG = "CranposeDeviceAuth";
 
-    /** The same number as {@code device_auth_wire::CONFIRM_CREDENTIAL_REQUEST}. */
-    static final int CONFIRM_CREDENTIAL_REQUEST = 0x0C9B0001;
+    private static final int CONFIRM_CREDENTIAL_REQUEST = 0x0C9B0001;
 
     static final int KIND_SUCCEEDED = 0;
     static final int KIND_ERROR = 1;
     static final int KIND_NOT_SHOWN = 2;
     static final int KIND_NO_SCREEN_LOCK = 3;
+    /** The confirm-credential screen closed; the code is its activity result. */
+    static final int KIND_CONFIRM_CREDENTIAL = 4;
 
     private static native void nativeOnDeviceAuthResult(long request, int kind, int code);
 
@@ -127,6 +128,9 @@ public final class CranposeDeviceAuth {
             nativeOnDeviceAuthResult(request, KIND_NO_SCREEN_LOCK, 0);
             return;
         }
+        CranposeActivity.registerActivityResultHandler(CONFIRM_CREDENTIAL_REQUEST,
+                (owner, result, data) ->
+                        nativeOnDeviceAuthResult(request, KIND_CONFIRM_CREDENTIAL, result));
         activity.startActivityForResult(intent, CONFIRM_CREDENTIAL_REQUEST);
     }
 }

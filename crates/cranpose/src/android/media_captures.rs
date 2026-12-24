@@ -13,9 +13,11 @@ use jni::{
     objects::{JByteArray, JObject, JString, JValue},
 };
 
-use super::jni::{call_cranpose_activity_method, call_cranpose_class};
+use super::jni::{CachedClass, call_cranpose_activity_method, call_cranpose_class};
+use crate::capabilities::Backend;
 
-const MEDIA_CAPTURES_CLASS: &str = "dev/cranpose/android/CranposeMediaCaptures";
+static MEDIA_CAPTURES_CLASS: CachedClass =
+    CachedClass::new("dev/cranpose/android/CranposeMediaCaptures");
 
 // Android runtime permissions routed to `publish_media_captures_permission`.
 pub(crate) const MEDIA_CAPTURES_PERMISSIONS: [&str; 3] = [
@@ -24,9 +26,12 @@ pub(crate) const MEDIA_CAPTURES_PERMISSIONS: [&str; 3] = [
     "android.permission.READ_EXTERNAL_STORAGE",
 ];
 
-pub(crate) fn register(app: android_activity::AndroidApp) {
-    set_platform_media_captures(Arc::new(AndroidMediaCaptures { app }));
-}
+#[doc(hidden)]
+pub const MEDIA_CAPTURES: Backend = Backend::new(|host| {
+    if let Some(app) = host.activity() {
+        set_platform_media_captures(Arc::new(AndroidMediaCaptures { app }));
+    }
+});
 
 struct AndroidMediaCaptures {
     app: android_activity::AndroidApp,
@@ -67,7 +72,7 @@ fn parse_entries(raw: &str) -> Vec<MediaCaptureEntry> {
 impl MediaCaptures for AndroidMediaCaptures {
     fn permission(&self) -> MediaCapturePermission {
         let answer =
-            call_cranpose_class(&self.app, MEDIA_CAPTURES_CLASS, |env, activity, class| {
+            call_cranpose_class(&self.app, &MEDIA_CAPTURES_CLASS, |env, activity, class| {
                 env.call_static_method(
                     class,
                     jni_str!("cranposeMediaCapturesPermission"),
@@ -91,7 +96,7 @@ impl MediaCaptures for AndroidMediaCaptures {
     fn request_permission(&self) {
         if let Err(error) = call_cranpose_activity_method(
             &self.app,
-            MEDIA_CAPTURES_CLASS,
+            &MEDIA_CAPTURES_CLASS,
             jni_str!("cranposeMediaCapturesRequestPermission"),
         ) {
             log::warn!("cranpose: media capture permission was not requested: {error}");
@@ -101,7 +106,7 @@ impl MediaCaptures for AndroidMediaCaptures {
     fn open_settings(&self) {
         if let Err(error) = call_cranpose_activity_method(
             &self.app,
-            MEDIA_CAPTURES_CLASS,
+            &MEDIA_CAPTURES_CLASS,
             jni_str!("cranposeMediaCapturesOpenSettings"),
         ) {
             log::warn!("cranpose: media capture settings did not open: {error}");
@@ -112,7 +117,7 @@ impl MediaCaptures for AndroidMediaCaptures {
         if self.permission() != MediaCapturePermission::Granted {
             return Err(MediaCaptureError::PermissionDenied);
         }
-        let raw = call_cranpose_class(&self.app, MEDIA_CAPTURES_CLASS, |env, activity, class| {
+        let raw = call_cranpose_class(&self.app, &MEDIA_CAPTURES_CLASS, |env, activity, class| {
             let value = env
                 .call_static_method(
                     class,
@@ -145,30 +150,31 @@ impl MediaCaptures for AndroidMediaCaptures {
             return Err(MediaCaptureError::PermissionDenied);
         }
         let max_len = i32::try_from(max_bytes).unwrap_or(i32::MAX);
-        let chunk = call_cranpose_class(&self.app, MEDIA_CAPTURES_CLASS, |env, activity, class| {
-            let id_str = env.new_string(id)?;
-            let id_obj: &JObject = id_str.as_ref();
-            let value = env
-                .call_static_method(
-                    class,
-                    jni_str!("cranposeReadMediaCaptureChunk"),
-                    jni_sig!("(Landroid/content/Context;Ljava/lang/String;IJI)[B"),
-                    &[
-                        JValue::Object(activity),
-                        JValue::Object(id_obj),
-                        JValue::Int(kind_code(kind)),
-                        JValue::Long(i64::try_from(offset).unwrap_or(i64::MAX)),
-                        JValue::Int(max_len),
-                    ],
-                )
-                .and_then(jni::JValueOwned::l)?;
-            if value.is_null() {
-                return Ok(None);
-            }
-            let bytes = JByteArray::cast_local(env, value)?;
-            Ok(Some(env.convert_byte_array(&bytes)?))
-        })
-        .map_err(MediaCaptureError::Io)?;
+        let chunk =
+            call_cranpose_class(&self.app, &MEDIA_CAPTURES_CLASS, |env, activity, class| {
+                let id_str = env.new_string(id)?;
+                let id_obj: &JObject = id_str.as_ref();
+                let value = env
+                    .call_static_method(
+                        class,
+                        jni_str!("cranposeReadMediaCaptureChunk"),
+                        jni_sig!("(Landroid/content/Context;Ljava/lang/String;IJI)[B"),
+                        &[
+                            JValue::Object(activity),
+                            JValue::Object(id_obj),
+                            JValue::Int(kind_code(kind)),
+                            JValue::Long(i64::try_from(offset).unwrap_or(i64::MAX)),
+                            JValue::Int(max_len),
+                        ],
+                    )
+                    .and_then(jni::JValueOwned::l)?;
+                if value.is_null() {
+                    return Ok(None);
+                }
+                let bytes = JByteArray::cast_local(env, value)?;
+                Ok(Some(env.convert_byte_array(&bytes)?))
+            })
+            .map_err(MediaCaptureError::Io)?;
         chunk.ok_or(MediaCaptureError::NotFound)
     }
 }

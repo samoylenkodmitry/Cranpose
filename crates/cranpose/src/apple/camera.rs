@@ -47,6 +47,8 @@ use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString,
 };
 
+use crate::capabilities::Backend;
+
 const PIXEL_FORMAT_32BGRA: u32 = 0x4247_5241;
 
 static FRAME_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -80,9 +82,8 @@ fn lens_slot() -> &'static Mutex<Option<String>> {
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
-pub(crate) fn register() {
-    set_platform_camera(Arc::new(AppleCamera));
-}
+#[doc(hidden)]
+pub const CAMERA: Backend = Backend::new(|_| set_platform_camera(Arc::new(AppleCamera)));
 
 struct AppleCamera;
 

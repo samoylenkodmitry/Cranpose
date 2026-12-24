@@ -57,7 +57,8 @@ pub trait MicrophoneAccess: Send + Sync {
     fn finish_recording(&self) {}
 }
 
-static PLATFORM: ServiceRegistry<dyn MicrophoneAccess> = ServiceRegistry::new();
+static PLATFORM: ServiceRegistry<dyn MicrophoneAccess> =
+    ServiceRegistry::declared("Use::microphone(\"...\")");
 
 /// Installs the platform's permission, or removes it with `None`. Platform
 /// backends call it.

@@ -473,7 +473,8 @@ pub trait Camera: Send + Sync {
 /// Shared handle to the platform camera.
 pub type CameraRef = Arc<dyn Camera>;
 
-static PLATFORM_CAMERA: ServiceRegistry<dyn Camera> = ServiceRegistry::new();
+static PLATFORM_CAMERA: ServiceRegistry<dyn Camera> =
+    ServiceRegistry::declared("Use::camera(\"...\")");
 
 /// Installs the platform camera, replacing any previous one.
 pub fn set_platform_camera(camera: CameraRef) {
