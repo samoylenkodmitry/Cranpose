@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use cranpose_core::{MemoryApplier, NodeId, RecordId};
-use cranpose_ui::{DrawnText, ModifierNodeSlices, Rect, Size, TextOverflow};
+use cranpose_ui::{DrawnText, ModifierNodeSlices, Point, Rect, Size, TextOverflow};
 
 use super::{
     SnapshotNodeData, TranslateAncestorContext, Wrapping, modifier_slices_have_origin_sinks,
@@ -207,19 +207,20 @@ impl TextPlacement {
     fn of(text: &DrawnText) -> Self {
         let (text_rect, prepared) = (text.rect, &text.layout);
         let overflow = prepared.overflow();
-        let content_width = text_rect.width;
-        let text_pan = text.pan.as_ref();
-        let pan_offset = text_pan.map_or(0.0, |resolve| resolve(content_width));
+        let pan = text
+            .pan
+            .as_ref()
+            .and_then(|resolve| resolve(text_rect.size()));
+        let moved = pan.unwrap_or(Point::ZERO);
         // The layout aligns its lines across its own width; it draws from the
         // content's corner.
         let rect = Rect {
-            x: text_rect.x - pan_offset,
-            y: text_rect.y,
+            x: text_rect.x - moved.x,
+            y: text_rect.y - moved.y,
             width: prepared.layout.width(),
             height: prepared.size().height,
         };
         let text_bounds = Rect {
-            width: content_width,
             height: text_rect.height.max(0.0),
             ..text_rect
         };
@@ -231,7 +232,7 @@ impl TextPlacement {
                 || prepared.layout.did_overflow_width()
                 || prepared.layout.did_overflow_height()
         };
-        let clip = (text_pan.is_some() || (overflow != TextOverflow::Visible && overflows()))
+        let clip = (pan.is_some() || (overflow != TextOverflow::Visible && overflows()))
             .then(|| pad_clip_rect(text_bounds));
         Self {
             rect,

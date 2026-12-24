@@ -1,80 +1,11 @@
-use std::ops::ControlFlow;
+use std::{convert::Infallible, ops::ControlFlow};
 
-use super::{
-    super::{GroupRecord, NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession},
-    SlotWriteSessionState,
+use super::super::{
+    GroupRecord, NodeRecord, NodeSlotUpdate, RootNodeIds, SlotTable, SlotWriteSession,
 };
 use crate::NodeId;
 
 impl SlotTable {
-    // Puts the records waiting in `state` of the group at `group_index`,
-    // whose open frame's node cursor stands at `node_cursor`, into its
-    // segment; false when none wait. The frame's cursor counts them past
-    // the group's records, and they are the last ones waiting.
-    pub(in crate::slot) fn join_late_nodes(
-        &mut self,
-        state: &mut SlotWriteSessionState,
-        group_index: usize,
-        node_cursor: usize,
-    ) -> bool {
-        let waiting = node_cursor.saturating_sub(self.group_node_len_at(group_index));
-        if waiting == 0 {
-            return false;
-        }
-        let waiting = waiting.min(state.late_nodes.len());
-        self.flush_pending_ancestor_spans(state);
-        self.append_group_nodes(group_index, &mut state.late_nodes, waiting);
-        true
-    }
-
-    // Puts the records waiting for every open group into its segment, for a
-    // reader of records outside the open group. Records wait only in a first
-    // composition of many nodes, so a reader seldom finds any.
-    #[inline]
-    pub(in crate::slot) fn join_all_late_nodes(&mut self, state: &mut SlotWriteSessionState) {
-        if !state.late_nodes.is_empty() {
-            self.join_late_nodes_of_open_groups(state);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn join_late_nodes_of_open_groups(&mut self, state: &mut SlotWriteSessionState) {
-        for depth in (0..state.group_stack.len()).rev() {
-            if state.late_nodes.is_empty() {
-                return;
-            }
-            let frame = &state.group_stack[depth];
-            let (anchor, index, cursor) =
-                (frame.group_anchor, frame.group_index, frame.node_cursor);
-            let Some(group_index) = self.open_group_index(anchor, index) else {
-                log::error!(
-                    "slot table dropped the waiting node records below stale group frame anchor {anchor:?}"
-                );
-                state.late_nodes.clear();
-                return;
-            };
-            self.join_late_nodes(state, group_index, cursor);
-        }
-    }
-
-    // Drops the waiting records no open frame counts, as those of a frame
-    // whose group left the table, which closed without its body's finish.
-    pub(in crate::slot) fn drop_unowned_late_nodes(&self, state: &mut SlotWriteSessionState) {
-        let owned = (0..state.group_stack.len())
-            .map(|depth| {
-                let frame = &state.group_stack[depth];
-                self.open_group_index(frame.group_anchor, frame.group_index)
-                    .map_or(0, |group_index| {
-                        frame
-                            .node_cursor
-                            .saturating_sub(self.group_node_len_at(group_index))
-                    })
-            })
-            .sum();
-        state.late_nodes.truncate(owned);
-    }
-
     pub(in crate::slot) fn subtree_root_node_ids_at(&self, group_index: usize) -> RootNodeIds {
         let mut roots = RootNodeIds::new();
         self.for_each_subtree_root_node_id_at(group_index, |id| roots.push(id));
@@ -89,17 +20,24 @@ impl SlotTable {
         group_index: usize,
         mut f: impl FnMut(NodeId),
     ) {
-        let Some(parent) = self
-            .subtree_first_record_at(group_index)
-            .map(|first| first.parent_id.get())
-        else {
+        let Some((holder, group)) = self.first_group_with_nodes_at(group_index) else {
             return;
         };
+        let Some(first) = self.nodes.get(group.node_start as usize) else {
+            return;
+        };
+        let parent = first.parent_id.get();
         #[cfg(any(test, debug_assertions))]
         self.debug_assert_roots_in_emission_order(group_index, parent);
-        let _ = self.try_for_each_root_in(group_index, parent, &mut |id| {
+        // A group with all the nodes of the subtree has all its roots.
+        let holds_all = self
+            .groups
+            .get(group_index)
+            .is_some_and(|whole| whole.subtree_node_count == group.subtree_node_count);
+        let from = if holds_all { holder } else { group_index };
+        let ControlFlow::Continue(()) = self.try_for_each_root_in(from, parent, &mut |id| {
             f(id);
-            ControlFlow::<()>::Continue(())
+            ControlFlow::<Infallible>::Continue(())
         });
     }
 
@@ -134,28 +72,32 @@ impl SlotTable {
         found
     }
 
-    /// The subtree's first record, whose parent all its roots share. `None`
-    /// when the subtree holds no nodes.
-    fn subtree_first_record_at(&self, group_index: usize) -> Option<&NodeRecord> {
-        let group = self.groups.get(group_index)?;
+    // The subtree's first record, whose parent all its roots share. `None`
+    // when the subtree holds no nodes.
+    pub(in crate::slot) fn subtree_first_record_at(
+        &self,
+        group_index: usize,
+    ) -> Option<&NodeRecord> {
+        let (_, group) = self.first_group_with_nodes_at(group_index)?;
+        self.nodes.get(group.node_start as usize)
+    }
+
+    // The first group of the subtree that has nodes of its own.
+    fn first_group_with_nodes_at(&self, group_index: usize) -> Option<(usize, &GroupRecord)> {
+        let mut index = group_index;
+        let mut group = self.groups.get(index)?;
         if group.subtree_node_count == 0 {
             return None;
         }
-        let first = self.nodes.get(group.node_start as usize);
-        if first.is_none() {
-            log::error!(
-                "slot table ignored root-node collection past node storage at group index {group_index}"
-            );
+        while !group.has_nodes() {
+            index += if group.subtree_node_count > 0 {
+                1
+            } else {
+                (group.subtree_len as usize).max(1)
+            };
+            group = self.groups.get(index)?;
         }
-        first
-    }
-
-    pub(in crate::slot) fn own_node_records(&self, group: &GroupRecord) -> &[NodeRecord] {
-        let start = group.node_start as usize;
-        start
-            .checked_add(self.group_side.node_len(group) as usize)
-            .and_then(|end| self.nodes.get(start..end))
-            .unwrap_or_default()
+        Some((index, group))
     }
 
     /// Visits the records of the subtree at `group_index` whose parent is
@@ -198,8 +140,7 @@ impl SlotTable {
                 };
                 if child.subtree_node_count > 0 {
                     let first_parent = self
-                        .nodes
-                        .get(child.node_start as usize)
+                        .subtree_first_record_at(child_index)
                         .map(|record| record.parent_id.get());
                     if first_parent == Some(parent) {
                         self.try_for_each_root_in(child_index, parent, f)?;
@@ -226,17 +167,20 @@ impl SlotTable {
         let Some(group) = self.groups.get(group_index) else {
             return;
         };
-        let start = group.node_start as usize;
-        let records = start
-            .checked_add(group.subtree_node_count as usize)
-            .and_then(|end| self.nodes.get(start..end))
-            .unwrap_or_default();
+        let end = group_index.saturating_add(group.subtree_len as usize);
+        let records = self
+            .groups
+            .get(group_index..end)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|group| self.own_node_records(group).iter().copied())
+            .collect::<Vec<_>>();
         let mut emitted = Vec::new();
-        let _ = self.try_for_each_root_in(group_index, parent, &mut |id| {
+        let ControlFlow::Continue(()) = self.try_for_each_root_in(group_index, parent, &mut |id| {
             emitted.push(id);
-            ControlFlow::<()>::Continue(())
+            ControlFlow::<Infallible>::Continue(())
         });
-        let mut stored: Vec<_> = super::super::types::root_node_ids(records).collect();
+        let mut stored: Vec<_> = super::super::types::root_node_ids(&records).collect();
         emitted.sort_unstable();
         stored.sort_unstable();
         assert_eq!(
@@ -289,7 +233,6 @@ impl SlotWriteSession<'_> {
                     source,
                     child_groups_before: ended_children,
                 },
-                &mut self.state.late_nodes,
                 super::super::table::mutation::AncestorSpans::DeferToFrame,
             ),
             None => {

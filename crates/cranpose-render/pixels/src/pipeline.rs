@@ -22,7 +22,8 @@ use cranpose_ui_graphics::{
 
 use crate::{
     draw::TextRaster,
-    scene::{ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
+    rewrite::Met,
+    scene::{Inherited, ItemCounts, PassedDown, RasterScene, Subtree, TextDraw},
     style::{apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color},
     surface::{SurfacePlacement, scales_and_moves},
 };
@@ -62,7 +63,7 @@ struct RasterTraversalContext<'a> {
     inherited_translated_content_context: bool,
     diagnostics: &'a RenderDiagnostics,
     light: &'a WalkLight<'a>,
-    same_as_before: bool,
+    inherited: Inherited,
     text: &'a TextRaster,
     surface_root: bool,
     in_space: bool,
@@ -408,7 +409,10 @@ pub(crate) fn fill_raster_scene(
             inherited_translated_content_context: false,
             diagnostics,
             light: &WalkLight::Window(light),
-            same_as_before: previous.is_some_and(|old| old.start == scene.start),
+            inherited: match previous {
+                Some(old) if old.start == scene.start => Inherited::Same,
+                _ => Inherited::Changed,
+            },
             text,
             surface_root: false,
             in_space: false,
@@ -618,7 +622,7 @@ fn populate_draws_from_graph(
     {
         // The layer's number covers its subtree, save its placement.
         let changes = subtree.changes();
-        if context.same_as_before
+        if context.inherited == Inherited::Same
             && record.changes.same_subtree(changes)
             && record.changes.same_place(changes)
         {
@@ -630,24 +634,37 @@ fn populate_draws_from_graph(
         reuse.cursor = index + 1;
         before = Some((record.end, record.passed_down));
     }
+    let mut passed_down_before = before.and_then(|(_, passed_down)| passed_down);
+    match scene.meet(subtree, context.inherited) {
+        Some(Met::Kept) => return,
+        Some(Met::Pushes(passed_down)) => passed_down_before = passed_down,
+        None => {}
+    }
+    push_subtree(subtree, scene, context, passed_down_before, reuse);
+    if let (Some(reuse), Some((end, _))) = (reuse.as_mut(), before) {
+        reuse.cursor = end;
+    }
+}
+
+// Pushes `subtree`, whose record passed down the entry `passed_down_before`
+// when it pushed before.
+fn push_subtree(
+    subtree: Subtree<'_>,
+    scene: &mut RasterScene,
+    context: &RasterTraversalContext<'_>,
+    passed_down_before: Option<usize>,
+    reuse: &mut Option<Reuse<'_>>,
+) {
     flush_copies(reuse, scene);
     let record = scene.open_subtree(subtree);
     match subtree {
-        Subtree::Layer(layer) => push_layer_items(
-            layer,
-            scene,
-            context,
-            record,
-            before.and_then(|(_, passed_down)| passed_down),
-            reuse,
-        ),
+        Subtree::Layer(layer) => {
+            push_layer_items(layer, scene, context, record, passed_down_before, reuse);
+        }
         Subtree::Inline(inline) => push_inline_items(inline, scene, context),
     }
     flush_copies(reuse, scene);
     scene.close_subtree(record);
-    if let (Some(reuse), Some((end, _))) = (reuse.as_mut(), before) {
-        reuse.cursor = end;
-    }
 }
 
 fn push_layer_items(
@@ -712,7 +729,7 @@ fn push_layer_items(
     let frame_root = is_frame_root(layer, context, translated_snap_anchor);
     let culled = frame_root.then_some(scene.culled);
     let entry_ctx = (layer, &transform, translated_snap_anchor, primitive_context);
-    let mut children_same_as_before = None;
+    let mut for_children = None;
     for entry in layer.entries() {
         let Some(subtree) = dispatch_layer_entry(entry, entry_ctx, scene, reuse) else {
             continue;
@@ -727,7 +744,7 @@ fn push_layer_items(
                 continue;
             }
         }
-        let same_as_before = *children_same_as_before.get_or_insert_with(|| {
+        let inherited = *for_children.get_or_insert_with(|| {
             note_passed_down(
                 scene,
                 record,
@@ -738,10 +755,11 @@ fn push_layer_items(
                     snap_anchor: translated_snap_anchor,
                     translated: effective_translated_content_context,
                     framed: frame_root && content_follows_offset(layer),
+                    in_space,
                 },
                 context,
                 passed_down_before,
-                reuse,
+                reuse.as_ref(),
             )
         });
         populate_draws_from_graph(
@@ -753,12 +771,10 @@ fn push_layer_items(
                 parent_visual_clip: visual_clip,
                 inherited_translated_snap_anchor: translated_snap_anchor,
                 inherited_translated_content_context: effective_translated_content_context,
-                diagnostics: context.diagnostics,
-                light: context.light,
-                same_as_before,
-                text: context.text,
+                inherited,
                 surface_root: false,
                 in_space,
+                ..*context
             },
             reuse,
         );
@@ -919,15 +935,21 @@ fn layer_snap_anchors(
 fn note_passed_down(
     scene: &mut RasterScene,
     record: usize,
-    passed_down: PassedDown,
+    mut passed_down: PassedDown,
     context: &RasterTraversalContext<'_>,
     before: Option<usize>,
-    reuse: &Option<Reuse<'_>>,
-) -> bool {
-    let same = context.same_as_before
-        && before.and_then(|at| reuse.as_ref()?.old.passed_down.get(at)) == Some(&passed_down);
+    reuse: Option<&Reuse<'_>>,
+) -> Inherited {
+    let held = before.and_then(|entry| match reuse {
+        Some(reuse) => reuse.old.passed_down.get(entry),
+        None => scene.passed_down_at(entry),
+    });
+    let inherited = match context.inherited {
+        Inherited::Same => passed_down.against(held),
+        Inherited::Changed => Inherited::Changed,
+    };
     scene.note_passed_down(record, passed_down);
-    same
+    inherited
 }
 
 #[cfg(test)]

@@ -7,12 +7,12 @@ use cranpose_foundation::text::TextFieldState;
 use cranpose_liquid::prelude::*;
 use cranpose_testing::create_headless_robot_test;
 use cranpose_ui::{
-    Key, KeyEvent, Modifier, PointerSource, Size, execute_draw_commands,
+    Key, KeyEvent, Modifier, Point, PointerSource, Size, execute_draw_commands,
     widgets::{Column, ColumnSpec},
 };
 use cranpose_ui_graphics::{Brush, Color, DrawPrimitive, Rect};
 
-use crate::reader::{Robot, boxes, node, tap};
+use crate::reader::{Robot, boxes, hold, node, slide, tap};
 
 const EDITOR: Size = Size {
     width: 300.0,
@@ -114,6 +114,28 @@ fn an_editor_scrolls_the_line_of_the_caret_into_view() {
 }
 
 #[test]
+fn a_finger_drags_the_text_of_a_longer_editor() {
+    let (mut robot, state, accent) = screen("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight");
+    robot.shell_mut().set_pointer_source(PointerSource::Touch);
+    tap(&mut robot, 20.0, 20.0);
+    robot.wait_for_motion();
+    let selection = state.selection();
+    let before = caret(&mut robot, accent).expect("a caret").y;
+
+    robot.mouse_move(20.0, 100.0);
+    robot.mouse_down();
+    slide(&mut robot, Point::new(20.0, 100.0), Point::new(20.0, 40.0));
+    robot.mouse_up();
+    robot.wait_for_motion();
+    let after = caret(&mut robot, accent).expect("a caret").y;
+    assert!(
+        before - after > 30.0,
+        "the caret went from {before} to {after}"
+    );
+    assert_eq!(state.selection(), selection, "the drag selects nothing");
+}
+
+#[test]
 fn a_focused_field_shows_a_caret_in_the_accent_color() {
     let (mut robot, _, accent) = screen("");
     tap(&mut robot, 100.0, 137.0);
@@ -189,20 +211,13 @@ fn slide_away_and_back(robot: &mut Robot) {
     robot.mouse_up();
 }
 
-fn rest_a_second(robot: &mut Robot) {
-    for _ in 0..10 {
-        robot.advance_time(100_000_000);
-    }
-    robot.mouse_up();
-}
-
 fn cancel(robot: &mut Robot) {
     robot.shell_mut().cancel_gesture();
 }
 
 #[test]
 fn a_press_that_is_no_tap_opens_no_menu_of_the_caret() {
-    for end in [slide_away_and_back, rest_a_second, cancel] {
+    for end in [slide_away_and_back, cancel] {
         let mut robot = focused_empty_field(PointerSource::Touch);
         robot.mouse_move(8.0, 137.0);
         robot.mouse_down();
@@ -210,6 +225,16 @@ fn a_press_that_is_no_tap_opens_no_menu_of_the_caret() {
         robot.wait_for_motion();
         assert!(!caret_menu(&mut robot));
     }
+}
+
+#[test]
+fn a_finger_that_rests_on_the_caret_opens_its_menu_as_it_lifts() {
+    let mut robot = focused_empty_field(PointerSource::Touch);
+    hold(&mut robot, 8.0, 137.0, 1_000);
+    assert!(!caret_menu(&mut robot));
+    robot.mouse_up();
+    robot.wait_for_motion();
+    assert!(caret_menu(&mut robot));
 }
 
 #[test]

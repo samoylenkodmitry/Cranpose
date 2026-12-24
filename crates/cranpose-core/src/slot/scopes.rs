@@ -2,6 +2,7 @@ use super::{ActiveGroupId, SlotTable, SlotWriteSession};
 use crate::RecomposeScope;
 
 impl SlotTable {
+    #[inline]
     pub(crate) fn active_group_for_scope(&self, scope: &RecomposeScope) -> Option<ActiveGroupId> {
         let group_index = self.active_group_index(scope.group_anchor())?;
         let Some(group) = self.groups.get(group_index) else {

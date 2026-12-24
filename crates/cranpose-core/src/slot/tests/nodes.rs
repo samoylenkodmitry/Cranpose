@@ -68,56 +68,6 @@ fn node_operations_with_stale_owner_anchor_do_not_panic_or_record() {
 }
 
 #[test]
-fn node_tail_range_with_corrupt_segment_start_is_empty() {
-    const GROUP_KEY: u64 = 364_005;
-
-    let mut harness = SlotHarness::new();
-
-    harness.begin_pass(SlotPassMode::Compose);
-    harness.session(|session| {
-        begin_unkeyed(session, Key(GROUP_KEY), None);
-        session.record_node_with_parent(NodeId(42), 1, None, crate::slot::BRANCH_PATH_ROOT);
-        let result = session.finish_group_body();
-        assert!(result.detached_children.is_empty());
-        session.end_group();
-    });
-    harness.finish_pass();
-
-    harness.table.groups[0].node_start = u32::MAX;
-
-    let range = harness.table.group_node_tail_range_at(0, 0);
-
-    assert!(range.is_empty());
-    assert_eq!(harness.table.total_node_count(), 1);
-}
-
-#[test]
-fn node_range_outside_current_group_segment_is_ignored() {
-    const GROUP_KEY: u64 = 364_006;
-
-    let mut harness = SlotHarness::new();
-
-    harness.begin_pass(SlotPassMode::Compose);
-    harness.session(|session| {
-        begin_unkeyed(session, Key(GROUP_KEY), None);
-        session.record_node_with_parent(NodeId(42), 1, None, crate::slot::BRANCH_PATH_ROOT);
-        let result = session.finish_group_body();
-        assert!(result.detached_children.is_empty());
-        session.end_group();
-    });
-    harness.finish_pass();
-
-    let stale_range =
-        crate::slot::ranges::GroupItemRange::new(0, crate::slot::NodeRange::new(0, 2), 0, 2);
-    let removed = harness.table.remove_group_node_range(stale_range);
-
-    assert!(removed.is_empty());
-    assert_eq!(harness.table.total_node_count(), 1);
-    assert_eq!(harness.table.group_node_record_at(0, 0).id(), NodeId(42));
-    assert_eq!(harness.table.validate(), Ok(()));
-}
-
-#[test]
 fn record_node_reports_explicit_insert_and_reuse() {
     const GROUP_KEY: u64 = 365;
 

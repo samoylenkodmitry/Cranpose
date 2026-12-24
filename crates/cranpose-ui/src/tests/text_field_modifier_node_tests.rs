@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use cranpose_core::{DefaultScheduler, NodeId, Runtime};
+use cranpose_ui_graphics::Point;
 
 use super::*;
 use crate::text::TextStyle;
@@ -8,6 +9,23 @@ use crate::text::TextStyle;
 fn with_test_runtime<T>(f: impl FnOnce() -> T) -> T {
     let _runtime = Runtime::new(Arc::new(DefaultScheduler));
     f()
+}
+
+// A press and its lift at one place.
+fn tap_at(
+    handler: &Rc<dyn Fn(PointerEvent)>,
+    source: cranpose_foundation::PointerSource,
+    at: Point,
+    time_ms: i64,
+) {
+    use cranpose_foundation::{PointerEvent, PointerEventKind};
+    for kind in [PointerEventKind::Down, PointerEventKind::Up] {
+        handler(
+            PointerEvent::new(kind, at, at)
+                .with_source(source)
+                .with_time_ms(Some(time_ms)),
+        );
+    }
 }
 
 #[test]
@@ -102,8 +120,7 @@ fn text_field_element_creates_node() {
 
 #[test]
 fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
-    use cranpose_foundation::{PointerEvent, PointerEventKind, PointerSource};
-    use cranpose_ui_graphics::Point;
+    use cranpose_foundation::PointerSource;
 
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
@@ -140,9 +157,7 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
             .expect("focused field publishes handle metrics");
         assert!(!keyboard_metrics.direct_manipulation);
 
-        handler(
-            PointerEvent::new(PointerEventKind::Down, at, at).with_source(PointerSource::Touch),
-        );
+        tap_at(&handler, PointerSource::Touch, at, 0);
         run_draw();
         let metrics = controller
             .metrics()
@@ -152,14 +167,8 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
             metrics.direct_manipulation,
             "a touch tap must expose direct-manipulation handles"
         );
-        assert!(
-            controller.press().is_some(),
-            "touch must publish the live press"
-        );
 
-        handler(
-            PointerEvent::new(PointerEventKind::Down, at, at).with_source(PointerSource::Mouse),
-        );
+        tap_at(&handler, PointerSource::Mouse, at, 1_000);
         run_draw();
         let metrics = controller
             .metrics()
@@ -168,14 +177,8 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
             metrics.direct_manipulation,
             "a mouse tap must expose the same direct-manipulation handles"
         );
-        assert!(
-            controller.press().is_some(),
-            "mouse must publish the live press"
-        );
 
-        handler(
-            PointerEvent::new(PointerEventKind::Down, at, at).with_source(PointerSource::Stylus),
-        );
+        tap_at(&handler, PointerSource::Stylus, at, 2_000);
         run_draw();
         let metrics = controller
             .metrics()
@@ -184,10 +187,6 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
             metrics.direct_manipulation,
             "a stylus contact must expose the same direct-manipulation handles"
         );
-        assert!(
-            controller.press().is_some(),
-            "stylus must publish the live press"
-        );
 
         crate::text_field_focus::clear_focus();
     });
@@ -195,8 +194,7 @@ fn every_primary_pointer_source_publishes_direct_manipulation_metrics() {
 
 #[test]
 fn double_tap_selects_the_word_under_the_finger() {
-    use cranpose_foundation::{PointerEvent, PointerEventKind, PointerSource};
-    use cranpose_ui_graphics::Point;
+    use cranpose_foundation::PointerSource;
 
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
@@ -212,11 +210,7 @@ fn double_tap_selects_the_word_under_the_finger() {
 
         let at = Point { x: 2.0, y: 8.0 };
         for time_ms in [0, 120] {
-            handler(
-                PointerEvent::new(PointerEventKind::Down, at, at)
-                    .with_source(PointerSource::Touch)
-                    .with_time_ms(Some(time_ms)),
-            );
+            tap_at(&handler, PointerSource::Touch, at, time_ms);
         }
 
         let selection = state.selection();
@@ -236,8 +230,7 @@ fn double_tap_selects_the_word_under_the_finger() {
 
 #[test]
 fn repeated_taps_escalate_word_line_paragraph_then_cycle() {
-    use cranpose_foundation::{PointerEvent, PointerEventKind, PointerSource};
-    use cranpose_ui_graphics::Point;
+    use cranpose_foundation::PointerSource;
 
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
@@ -258,13 +251,7 @@ fn repeated_taps_escalate_word_line_paragraph_then_cycle() {
             .expect("field exposes a pointer handler");
 
         let at = Point { x: 2.0, y: 4.0 };
-        let tap = |time_ms: i64| {
-            handler(
-                PointerEvent::new(PointerEventKind::Down, at, at)
-                    .with_source(PointerSource::Touch)
-                    .with_time_ms(Some(time_ms)),
-            );
-        };
+        let tap = |time_ms: i64| tap_at(&handler, PointerSource::Touch, at, time_ms);
         let selected = |state: &TextFieldState| {
             let s = state.selection();
             state.text()[s.min()..s.max()].to_string()
@@ -299,8 +286,7 @@ fn repeated_taps_escalate_word_line_paragraph_then_cycle() {
 
 #[test]
 fn single_tap_inside_selection_selects_the_word() {
-    use cranpose_foundation::{PointerEvent, PointerEventKind, PointerSource};
-    use cranpose_ui_graphics::Point;
+    use cranpose_foundation::PointerSource;
 
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
@@ -318,9 +304,7 @@ fn single_tap_inside_selection_selects_the_word() {
         assert!(!state.selection().collapsed());
 
         let at = Point { x: 2.0, y: 8.0 };
-        handler(
-            PointerEvent::new(PointerEventKind::Down, at, at).with_source(PointerSource::Touch),
-        );
+        tap_at(&handler, PointerSource::Touch, at, 0);
 
         let selection = state.selection();
         assert!(
@@ -339,8 +323,7 @@ fn single_tap_inside_selection_selects_the_word() {
 
 #[test]
 fn slow_taps_inside_selection_cycle_word_line_paragraph_by_location() {
-    use cranpose_foundation::{PointerEvent, PointerEventKind, PointerSource};
-    use cranpose_ui_graphics::Point;
+    use cranpose_foundation::PointerSource;
 
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {
@@ -367,13 +350,7 @@ fn slow_taps_inside_selection_cycle_word_line_paragraph_by_location() {
             let s = state.selection();
             state.text()[s.min()..s.max()].to_string()
         };
-        let tap = |time_ms: i64| {
-            handler(
-                PointerEvent::new(PointerEventKind::Down, at, at)
-                    .with_source(PointerSource::Touch)
-                    .with_time_ms(Some(time_ms)),
-            );
-        };
+        let tap = |time_ms: i64| tap_at(&handler, PointerSource::Touch, at, time_ms);
 
         tap(0);
         assert_eq!(
@@ -662,7 +639,6 @@ fn two_text_fields_hand_off_keyboard_focus_via_their_requesters() {
 #[test]
 fn a_mouse_double_click_keeps_the_word_through_its_release_and_a_jitter() {
     use cranpose_foundation::{PointerEvent, PointerEventKind, PointerSource};
-    use cranpose_ui_graphics::Point;
 
     let _app_context = crate::render_state::app_context_test_scope();
     with_test_runtime(|| {

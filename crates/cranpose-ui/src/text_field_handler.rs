@@ -28,7 +28,7 @@ pub(crate) struct InputRefs {
 pub(crate) struct CaretGeometryRefs {
     pub window: Rc<Cell<WindowCoordinates>>,
     pub content_origin: Rc<RefCell<crate::modifier::CoordinatorRect>>,
-    pub scroll_offset: Rc<Cell<f32>>,
+    pub pan: Rc<crate::text_field_pan::FieldPan>,
     pub wrap_width: Rc<Cell<Option<f32>>>,
     pub presentation: Rc<crate::text_field_presentation::PresentationCache>,
     pub style: TextStyle,
@@ -280,8 +280,9 @@ impl crate::text_field_focus::FocusedTextFieldHandler for TextFieldHandler {
             return None;
         }
         let content = g.content_origin.borrow().origin();
-        let base_x = content.x - g.scroll_offset.get();
-        let top = content.y;
+        let pan = g.pan.offset();
+        let base_x = content.x - pan.x;
+        let top = content.y - pan.y;
         let line_height = measure_text(&AnnotatedString::from("Ag"), &g.style).line_height;
 
         // One layout of the shown text answers every caret position.
