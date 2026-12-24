@@ -6,8 +6,10 @@ pub mod draw_scope_text;
 mod hyphenation;
 pub(crate) mod layout_cache;
 mod layout_input;
+mod layout_source;
 /// Text measurement, line wrapping and cursor hit testing.
 pub mod measure;
+mod measure_queries;
 mod prepared_text_layout;
 pub(crate) mod recent_values;
 mod returning_texts;

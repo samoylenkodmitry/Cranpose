@@ -141,22 +141,21 @@ pub(super) fn drawn_text(
 pub(super) fn text_node_from_parts(parts: &TextNodeParts) -> Option<TextPrimitiveNode> {
     let drawn = parts.drawn.as_ref()?;
     let placement = TextPlacement::of(drawn);
-    let prepared = &drawn.layout;
-    let visual_style = &prepared.visual_style;
+    let visual_style = &drawn.visual_style;
     let font_size = visual_style.resolve_font_size(cranpose_ui_graphics::DEFAULT_FONT_SIZE);
     Some(TextPrimitiveNode::new(crate::graph::TextPrimitiveSpec {
         node_id: parts.node_id,
         rect: placement.rect,
-        render_text: prepared.render_text(),
-        layout: prepared.layout.clone(),
+        render_text: Arc::clone(&drawn.text),
+        layout: drawn.layout.clone(),
         text_style: visual_style.clone(),
         font_size,
         overflow: placement.overflow,
         clip: placement.clip,
         paint: TextPaintCache::of_text(
             visual_style,
-            prepared.text.span_styles(),
-            (font_size, &prepared.layout),
+            drawn.text.span_styles(),
+            (font_size, &drawn.layout),
         ),
     }))
 }
@@ -169,13 +168,11 @@ pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &TextNodeP
     let Some(text) = parts.drawn.as_ref() else {
         return false;
     };
-    let prepared = &text.layout;
-    let same_text = Arc::ptr_eq(&drawn.render_text, &prepared.text);
-    let keeps_paint = drawn.text_style.ptr_eq(&prepared.visual_style)
+    let same_text = Arc::ptr_eq(&drawn.render_text, &text.text);
+    let keeps_paint = drawn.text_style.ptr_eq(&text.visual_style)
         && (same_text
-            || (drawn.render_text.span_styles().is_empty()
-                && prepared.text.span_styles().is_empty()))
-        && drawn.paint.suits(&prepared.layout);
+            || (drawn.render_text.span_styles().is_empty() && text.text.span_styles().is_empty()))
+        && drawn.paint.suits(&text.layout);
     if !keeps_paint {
         let Some(text) = text_node_from_parts(parts) else {
             return false;
@@ -184,13 +181,13 @@ pub(super) fn refresh_text_node(drawn: &mut TextPrimitiveNode, parts: &TextNodeP
         return true;
     }
     if !same_text {
-        drawn.render_text = prepared.render_text();
+        drawn.render_text = Arc::clone(&text.text);
     }
     let placement = TextPlacement::of(text);
     drawn.rect = placement.rect;
     drawn.set_clip(placement.clip);
     drawn.set_overflow(placement.overflow);
-    drawn.layout = prepared.layout.clone();
+    drawn.layout = text.layout.clone();
     true
 }
 
@@ -206,8 +203,8 @@ impl TextPlacement {
     // the scene takes it.
     #[inline]
     fn of(text: &DrawnText) -> Self {
-        let (text_rect, prepared) = (text.rect, &text.layout);
-        let overflow = prepared.overflow();
+        let text_rect = text.rect;
+        let overflow = text.overflow;
         let pan = text
             .pan
             .as_ref()
@@ -218,8 +215,8 @@ impl TextPlacement {
         let rect = Rect {
             x: text_rect.x - moved.x,
             y: text_rect.y - moved.y,
-            width: prepared.layout.width(),
-            height: prepared.size().height,
+            width: text.layout.width(),
+            height: text.layout.height(),
         };
         let text_bounds = Rect {
             height: text_rect.height.max(0.0),
@@ -230,8 +227,8 @@ impl TextPlacement {
         let overflows = || {
             rect.width > text_bounds.width
                 || rect.height > text_bounds.height
-                || prepared.layout.did_overflow_width()
-                || prepared.layout.did_overflow_height()
+                || text.layout.did_overflow_width()
+                || text.layout.did_overflow_height()
         };
         let clip = (pan.is_some() || (overflow != TextOverflow::Visible && overflows()))
             .then(|| pad_clip_rect(text_bounds));

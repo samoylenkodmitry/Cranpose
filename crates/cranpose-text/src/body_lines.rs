@@ -1,5 +1,6 @@
 use std::ops::Deref;
 
+use cranpose_ui_graphics::Rect;
 use smallvec::SmallVec;
 
 use crate::{
@@ -20,6 +21,8 @@ pub(crate) struct LayoutBodyExtras {
     pub(crate) line_width: Option<f32>,
     pub(crate) shaped: Option<u32>,
     pub(crate) synthesized_bold: Option<f32>,
+    pub(crate) glyph_reach: Option<Rect>,
+    pub(crate) advance: Option<f32>,
     // Typefaces when a paragraph uses two or more faces; single-face
     // paragraphs keep their face inline in `LayoutBody::first_face`.
     pub(crate) faces: Vec<Typeface>,
@@ -31,6 +34,8 @@ impl LayoutBodyExtras {
             && self.line_width.is_none()
             && self.shaped.is_none()
             && self.synthesized_bold.is_none()
+            && self.glyph_reach.is_none()
+            && self.advance.is_none()
             && self.faces.is_empty()
     }
 }

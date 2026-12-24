@@ -283,6 +283,7 @@ struct Stack {
     aligns: Vec<TextAlign>,
     // The widths at which every paragraph keeps its lines.
     hold: Option<WidthRange>,
+    advance: f32,
     synthesized: SynthesizedStyle,
 }
 
@@ -296,6 +297,7 @@ impl Stack {
             grid,
             aligns: Vec::new(),
             hold: Some(WidthRange::ALL),
+            advance: 0.0,
             synthesized: SynthesizedStyle::default(),
         }
     }
@@ -313,7 +315,7 @@ impl Stack {
             .map(|face| narrow(body.face_index(face)))
             .collect();
         if self.built.lines.is_empty() {
-            body.advance = own.advance;
+            self.advance = own.advance();
         }
         for index in 0..own.lines.len() {
             let line = own.line(index);
@@ -367,7 +369,12 @@ impl Stack {
         body: &mut LayoutBody,
     ) -> f32 {
         let lines = (self.built, self.glyphs);
-        layouter.finish_paragraphs(lines, self.hold, (whole, self.bottom.layout), body);
+        layouter.finish_paragraphs(
+            lines,
+            (self.hold, self.advance),
+            (whole, self.bottom.layout),
+            body,
+        );
         if self.aligns.iter().any(|own| *own != TextAlign::Unspecified) {
             let width = body.width_between(whole.min_width, whole.max_width);
             body.align_lines_apart(&self.aligns, width, whole.paragraph.text_align);

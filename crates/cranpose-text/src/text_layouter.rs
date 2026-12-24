@@ -66,6 +66,7 @@ pub struct TextLayouter {
     line_box: LastLineBox,
     pending_hold: Option<WidthRange>,
     pending_shaped: usize,
+    pending_advance: f32,
     #[cfg(feature = "hyphenation")]
     hyphens: HyphenBreaks,
 }
@@ -86,7 +87,19 @@ impl TextLayouter {
         resolver: &FontFamilyResolver,
         shaped: &TextLayout,
     ) -> TextLayout {
-        let shaped = (!input.lengths.advances.rounds_glyphs()).then_some(shaped);
+        let shaped = (!input.lengths.advances.rounds_glyphs()).then(|| shaped.body());
+        self.layout_taking(input, resolver, shaped)
+    }
+
+    /// Lays `input` out as [`TextLayouter::relayout`] does, reusing the shaped
+    /// glyphs of `shaped` without cloning a full [`TextLayout`].
+    pub fn relayout_from_body(
+        &mut self,
+        input: &LayoutInput<'_>,
+        resolver: &FontFamilyResolver,
+        shaped: &crate::TextLayoutBody,
+    ) -> TextLayout {
+        let shaped = (!input.lengths.advances.rounds_glyphs()).then(|| shaped.body());
         self.layout_taking(input, resolver, shaped)
     }
 
@@ -94,7 +107,7 @@ impl TextLayouter {
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
-        shaped: Option<&TextLayout>,
+        shaped: Option<&LayoutBody>,
     ) -> TextLayout {
         let mut faces = crate::small_one::SmallOneWord::new();
         self.shape(input, resolver, shaped, &mut faces);
@@ -109,7 +122,7 @@ impl TextLayouter {
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
-        shaped: Option<&TextLayout>,
+        shaped: Option<&LayoutBody>,
         faces: crate::small_one::SmallOneWord<Typeface>,
     ) -> TextLayout {
         // The body fills in its own heap storage: a body filled on the stack
@@ -151,13 +164,14 @@ impl TextLayouter {
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
-        shaped: Option<&TextLayout>,
+        shaped: Option<&LayoutBody>,
         layout: &mut LayoutBody,
     ) -> f32 {
         let options = input.options.normalized();
-        (self.pending_shaped, self.pending_hold) = (self.glyphs.len(), None);
+        (self.pending_shaped, self.pending_hold, self.pending_advance) =
+            (self.glyphs.len(), None, 0.0);
         layout.glyphs = shaped
-            .and_then(|shaped| shaped.body().shaped_glyphs())
+            .and_then(LayoutBody::shaped_glyphs)
             .cloned()
             .unwrap_or_default();
         let lengths = input.lengths;
@@ -359,11 +373,12 @@ impl TextLayouter {
     pub(crate) fn finish_paragraphs(
         &mut self,
         (built, glyphs): (BuiltLines, ShapedGlyphs),
-        hold: Option<WidthRange>,
+        (hold, advance): (Option<WidthRange>, f32),
         (input, bottom): (&LayoutInput<'_>, f32),
         layout: &mut LayoutBody,
     ) {
-        (self.pending_shaped, self.pending_hold) = (glyphs.len(), hold);
+        (self.pending_shaped, self.pending_hold, self.pending_advance) =
+            (glyphs.len(), hold, advance);
         self.built = built;
         *self.glyphs = glyphs;
         self.finish_lines(input, bottom, layout);
@@ -389,6 +404,7 @@ impl TextLayouter {
         };
         let line_ctx = layout.line_context();
         self.built.store_into(&mut layout.lines, line_ctx);
+        layout.set_advance(self.pending_advance);
         layout.set_shaped(self.pending_shaped);
         layout.set_line_width(input.lengths.whole_width(layout.widest));
         let slack = input.lengths.fit_slack();
@@ -467,7 +483,7 @@ impl TextLayouter {
         &mut self,
         input: &LayoutInput<'_>,
         resolver: &FontFamilyResolver,
-        shaped: Option<&TextLayout>,
+        shaped: Option<&LayoutBody>,
         faces: &mut crate::small_one::SmallOneWord<Typeface>,
     ) {
         self.items.clear();
@@ -478,7 +494,7 @@ impl TextLayouter {
         let text = input.text;
         let (shaper, items, glyphs) = (&mut self.shaper, &mut self.items, &mut self.glyphs);
         let direction = input.paragraph.text_direction;
-        let mut taken = shaped.map(|shaped| (shaped.body(), 0));
+        let mut taken = shaped.map(|shaped| (shaped, 0));
         self.itemizer
             .itemize(text, direction, input.spans, resolver, |item| {
                 let start = glyphs.len();
@@ -638,7 +654,7 @@ impl TextLayouter {
             0.0
         };
         if edges.first {
-            layout.advance = line_box.height / grid;
+            self.pending_advance = line_box.height / grid;
         }
         // Whole device pixels add up exactly; each edge is divided once.
         let baseline = (top.pixels + line_box.baseline - trim_top) / grid;

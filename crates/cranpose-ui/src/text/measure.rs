@@ -1,6 +1,5 @@
 use std::{
     cell::{Cell, RefCell},
-    ops::Range,
     rc::Rc,
     sync::Arc,
 };
@@ -9,25 +8,38 @@ use cranpose_core::collections::pass_aged::{IDLE_PASSES, PassAgedCache};
 #[cfg(feature = "text-hyphenation")]
 use cranpose_text::HyphenationDictionary;
 use cranpose_text::{
-    AdvanceRounding, CaretDirection, FontExtent, FontFamily, FontFamilyResolver, FontRequest,
-    FontStyle, FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString,
-    Retired, TextLayout, TextLayouter, paragraph_line_box,
+    AdvanceRounding, FontExtent, FontFamily, FontFamilyResolver, FontRequest, FontStyle,
+    FontWeight, LayoutInput, MultiParagraphInput, ParagraphIntrinsics, RenderString, Retired,
+    TextLayout, TextLayoutBody, TextLayouter, paragraph_line_box,
 };
-use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom, Point, Rect, Size};
+use cranpose_ui_graphics::{DEFAULT_FONT_SIZE, MemoryHeadroom};
 
-pub use super::prepared_text_layout::PreparedTextLayout;
 use super::{
     AnnotatedString, LineBox, SharedTextStyle,
-    layout_cache::{CacheAdmission, Cached, LayoutCache, Miss},
+    layout_cache::{CacheAdmission, Cached, CachedEntry, LayoutCache, Miss},
     layout_input::{ParagraphSpans, SharedLengths, TextUnits},
     layout_options::{TextLayoutOptions, TextOverflow},
+    layout_source::LayoutSource,
     scaled_drawing::scaled_drawing,
     short_plain_interner::{SHORT_PLAIN_MAX_BYTES, ShortPlainInterner},
     style::TextStyle,
     text_frame::TextFrame,
     text_key::TextKey,
 };
-use crate::{density::Density, font_scale::FontScaleCurve, text_layout_result::TextLayoutResult};
+pub(crate) use super::{
+    layout_source::{PreparedLayout, ShapedGlyphSource, SharedText, SharedTextContent},
+    measure_queries::{
+        min_intrinsic_text_width, offset_in_drawn_text, placeholder_rects, resolved_line_box,
+    },
+};
+pub use super::{
+    measure_queries::{
+        first_baseline, get_cursor_x_for_offset, glyph_line_box, layout_text,
+        offset_for_position_wrapped, text_line_box, wrapped_line_ranges,
+    },
+    prepared_text_layout::PreparedTextLayout,
+};
+use crate::{density::Density, font_scale::FontScaleCurve};
 
 const TEXT_INTRINSICS_CACHE_CAPACITY: usize = 1024;
 // The most retired layouts and strings kept. A layout a text gave up stays
@@ -51,107 +63,6 @@ pub struct TextMetrics {
     pub line_count: usize,
 }
 
-/// The text and style a layout is prepared from: borrowed, which the layout
-/// copies, or shared with the node that holds them.
-#[derive(Clone, Copy)]
-enum LayoutSource<'a> {
-    Borrowed {
-        text: &'a AnnotatedString,
-        style: &'a TextStyle,
-    },
-    Shared {
-        text: &'a SharedText<'a>,
-        // A layout of the text in the style at other widths, whose glyphs a
-        // new layout takes in place of shaping the text again.
-        shaped: Option<&'a TextLayout>,
-    },
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum SharedTextContent<'a> {
-    Annotated(&'a AnnotatedString),
-    Render(&'a Arc<RenderString>),
-}
-
-impl SharedTextContent<'_> {
-    #[inline]
-    fn render_string(&self) -> &RenderString {
-        match self {
-            Self::Annotated(text) => text.render_string(),
-            Self::Render(render) => render,
-        }
-    }
-}
-
-// A text and the style a node shows it in.
-pub(crate) struct SharedText<'a> {
-    pub(crate) text: SharedTextContent<'a>,
-    pub(crate) style: &'a SharedTextStyle,
-}
-
-impl LayoutSource<'_> {
-    #[inline]
-    fn render_string(&self) -> &RenderString {
-        match self {
-            Self::Borrowed { text, .. } => text.render_string(),
-            Self::Shared { text, .. } => text.text.render_string(),
-        }
-    }
-
-    fn with_annotated<R>(&self, f: impl FnOnce(&AnnotatedString) -> R) -> R {
-        match self {
-            Self::Borrowed { text, .. }
-            | Self::Shared {
-                text:
-                    SharedText {
-                        text: SharedTextContent::Annotated(text),
-                        ..
-                    },
-                ..
-            } => f(text),
-            Self::Shared {
-                text:
-                    SharedText {
-                        text: SharedTextContent::Render(render),
-                        ..
-                    },
-                ..
-            } => {
-                let annotated = AnnotatedString::from(Arc::clone(render));
-                f(&annotated)
-            }
-        }
-    }
-
-    fn style(&self) -> &TextStyle {
-        match self {
-            Self::Borrowed { style, .. } => style,
-            Self::Shared { text, .. } => text.style,
-        }
-    }
-
-    fn shared_style(&self) -> SharedTextStyle {
-        match self {
-            Self::Borrowed { style, .. } => SharedTextStyle::new((*style).clone()),
-            Self::Shared { text, .. } => text.style.clone(),
-        }
-    }
-
-    fn style_hash(&self) -> u64 {
-        match self {
-            Self::Borrowed { style, .. } => style.render_hash(),
-            Self::Shared { text, .. } => text.style.render_hash(),
-        }
-    }
-
-    fn shaped(&self) -> Option<&TextLayout> {
-        match self {
-            Self::Borrowed { .. } => None,
-            Self::Shared { shaped, .. } => *shaped,
-        }
-    }
-}
-
 /// The app's fonts and the text engine its text lays out with, and the
 /// layouts and intrinsic widths recent passes used.
 pub(crate) struct TextService {
@@ -168,6 +79,7 @@ pub(crate) struct TextService {
     // scene or packet holds any more takes a new text in its allocation and
     // in its lines' storage.
     retired: RefCell<Retired<Rc<PreparedTextLayout>>>,
+    retired_bodies: RefCell<Retired<TextLayoutBody>>,
     retired_strings: RefCell<Retired<Arc<RenderString>>>,
     // Short plain strings seen during initial node creation, shared across
     // repeated sibling texts without pinning steady-state dynamic updates.
@@ -186,6 +98,7 @@ impl TextService {
                 TEXT_INTRINSICS_CACHE_CAPACITY,
             )),
             retired: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
+            retired_bodies: RefCell::new(Retired::new(RETIRED_LAYOUTS)),
             retired_strings: RefCell::new(Retired::new(RETIRED_STRINGS)),
             plain_strings: RefCell::new(ShortPlainInterner::new()),
         }
@@ -234,6 +147,20 @@ impl TextService {
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
     ) -> Rc<PreparedTextLayout> {
+        self.prepare_layout(source, frame, (units, admission), false)
+            .into_prepared(&source, frame)
+    }
+
+    // The layout of `source` in `frame` with sizes in `units`: returns a
+    // single-pointer `TextLayoutBody` when `allow_compact` is true and the
+    // frame has no custom height limit or `ScaleDown` overflow.
+    fn prepare_layout(
+        &self,
+        source: LayoutSource<'_>,
+        frame: TextFrame,
+        (units, admission): (TextUnits, CacheAdmission),
+        allow_compact: bool,
+    ) -> PreparedLayout {
         let style = source.style();
         let key = TextKey::of_render_string(
             source.render_string(),
@@ -249,11 +176,12 @@ impl TextService {
             (key, cached)
         });
         let missed = match cached {
-            Some((_, Cached::Held(prepared))) => return prepared,
+            Some((_, Cached::Compact(body))) => return PreparedLayout::Compact(body),
+            Some((_, Cached::Held(prepared))) => return PreparedLayout::Prepared(prepared),
             Some((key, Cached::Missed(miss))) => Some((key, miss)),
             None => None,
         };
-        self.prepare_missed(source, frame, (units, admission), missed)
+        self.prepare_missed(source, frame, (units, admission), missed, allow_compact)
     }
 
     // Lays out `source` the cache did not hold and keeps it as `missed`
@@ -266,7 +194,53 @@ impl TextService {
         frame: TextFrame,
         (units, admission): (TextUnits, CacheAdmission),
         missed: Option<(TextKey, Miss)>,
-    ) -> Rc<PreparedTextLayout> {
+        allow_compact: bool,
+    ) -> PreparedLayout {
+        let can_compact = allow_compact
+            && admission != CacheAdmission::Drawn
+            && frame.max_height.to_bits() == f32::INFINITY.to_bits()
+            && frame
+                .options
+                .overflow
+                .scale_down_min_font_size_sp()
+                .is_none();
+        if can_compact {
+            let layout = self
+                .lay_out_retired_body(&source, frame, units)
+                .unwrap_or_else(|| {
+                    let style = source.style();
+                    source.with_annotated(|text| {
+                        self.layout(text, style, frame, (units, source.shaped()))
+                    })
+                });
+            match layout.into_compact_body((frame.min_width, frame.max_width)) {
+                Ok(body) => {
+                    if let Some((key, miss)) = missed {
+                        let entry = CachedEntry::Compact {
+                            min_width: frame.min_width,
+                            max_width: frame.max_width,
+                            body: body.clone(),
+                        };
+                        let let_go = self
+                            .layouts
+                            .borrow_mut()
+                            .keep(key, &entry, (miss, admission));
+                        if let Some(evicted) = let_go {
+                            self.retire_evicted(evicted);
+                        }
+                    }
+                    return PreparedLayout::Compact(body);
+                }
+                Err(layout) => {
+                    let style = source.shared_style();
+                    let prepared = source.with_annotated(|text| {
+                        Rc::new(PreparedTextLayout::new(text, style, layout, frame))
+                    });
+                    self.keep_missed_prepared(missed, &prepared, admission);
+                    return PreparedLayout::Prepared(prepared);
+                }
+            }
+        }
         let prepared = self
             .lay_out_retired(&source, frame, units)
             .unwrap_or_else(|| {
@@ -275,16 +249,33 @@ impl TextService {
                     Rc::new(self.lay_out(text, style, frame, (units, source.shaped())))
                 })
             });
+        self.keep_missed_prepared(missed, &prepared, admission);
+        PreparedLayout::Prepared(prepared)
+    }
+
+    fn keep_missed_prepared(
+        &self,
+        missed: Option<(TextKey, Miss)>,
+        prepared: &Rc<PreparedTextLayout>,
+        admission: CacheAdmission,
+    ) {
         if let Some((key, miss)) = missed {
+            let entry = CachedEntry::Prepared(Rc::clone(prepared));
             let let_go = self
                 .layouts
                 .borrow_mut()
-                .keep(key, &prepared, (miss, admission));
-            if let Some(layout) = let_go {
-                self.retire_evicted(layout);
+                .keep(key, &entry, (miss, admission));
+            if let Some(evicted) = let_go {
+                self.retire_evicted(evicted);
             }
         }
-        prepared
+    }
+
+    // Retires a compact `TextLayoutBody` and its replaced string for the next
+    // changed text.
+    pub(crate) fn retire_body(&self, text: AnnotatedString, body: TextLayoutBody) {
+        self.retired_bodies.borrow_mut().retire(body);
+        self.retired_strings.borrow_mut().retire_text(text);
     }
 
     // Keeps `text` and `layouts`, what a text that changed gave up, for the
@@ -321,17 +312,26 @@ impl TextService {
     // holds that. Out of line: few misses make the cache let go a layout
     // that nothing else holds.
     #[inline(never)]
-    fn retire_evicted(&self, mut layout: Rc<PreparedTextLayout>) {
-        let Some(free) = Rc::get_mut(&mut layout) else {
-            return;
-        };
-        let mut text = free.take_text();
-        if Arc::get_mut(&mut text).is_some() {
-            self.retired_strings
-                .borrow_mut()
-                .retire_text(AnnotatedString::from(text));
+    fn retire_evicted(&self, entry: CachedEntry) {
+        match entry {
+            CachedEntry::Compact { body, .. } => {
+                if !body.shares_lines() {
+                    self.retired_bodies.borrow_mut().retire(body);
+                }
+            }
+            CachedEntry::Prepared(mut layout) => {
+                let Some(free) = Rc::get_mut(&mut layout) else {
+                    return;
+                };
+                let mut text = free.take_text();
+                if Arc::get_mut(&mut text).is_some() {
+                    self.retired_strings
+                        .borrow_mut()
+                        .retire_text(AnnotatedString::from(text));
+                }
+                self.retired.borrow_mut().retire(layout);
+            }
         }
-        self.retired.borrow_mut().retire(layout);
     }
 
     // A plain string of `text`, in the room of a retired one nothing holds.
@@ -361,6 +361,35 @@ impl TextService {
             return self.plain_text_initial(&text);
         }
         self.plain_string(text)
+    }
+
+    // Reuses a retired unshared `TextLayoutBody` in place for a changed text,
+    // matching `lay_out_retired` with zero `Rc<PreparedTextLayout>` allocation.
+    fn lay_out_retired_body(
+        &self,
+        source: &LayoutSource<'_>,
+        frame: TextFrame,
+        units: TextUnits,
+    ) -> Option<TextLayout> {
+        if source.shaped().is_some() {
+            return None;
+        }
+        let spare = self
+            .retired_bodies
+            .borrow_mut()
+            .take(|body| !body.shares_lines())?;
+        let mut layout = TextLayout::from_owned_body(spare);
+        let style = source.style();
+        source.with_annotated(|text| {
+            if text.multi_paragraph().is_some() {
+                layout = self.layout(text, style, frame, (units, None));
+            } else {
+                self.with_input(text, style, frame, units, |layouter, input, fonts| {
+                    layouter.layout_into(input, fonts, &mut layout);
+                });
+            }
+        });
+        Some(layout)
     }
 
     // `source` laid out in the allocation of a retired layout nothing holds
@@ -402,7 +431,7 @@ impl TextService {
         text: &AnnotatedString,
         style: SharedTextStyle,
         frame: TextFrame,
-        (units, shaped): (TextUnits, Option<&TextLayout>),
+        (units, shaped): (TextUnits, Option<ShapedGlyphSource<'_>>),
     ) -> PreparedTextLayout {
         let options = frame.options.normalized();
         let Some(min_font_size_sp) = options.overflow.scale_down_min_font_size_sp() else {
@@ -421,7 +450,7 @@ impl TextService {
         text: &AnnotatedString,
         style: SharedTextStyle,
         frame: TextFrame,
-        (units, shaped): (TextUnits, Option<&TextLayout>),
+        (units, shaped): (TextUnits, Option<ShapedGlyphSource<'_>>),
         min_font_size_sp: f32,
     ) -> PreparedTextLayout {
         let options = frame.options.normalized();
@@ -451,7 +480,12 @@ impl TextService {
                 factor: units.factor * factor,
                 ..units
             };
-            self.layout(text, &style, frame, (units, Some(&full)))
+            self.layout(
+                text,
+                &style,
+                frame,
+                (units, Some(ShapedGlyphSource::Layout(&full))),
+            )
         };
         let (mut best, mut factor) = (at(min_factor), min_factor);
         if fits(&best) {
@@ -478,7 +512,7 @@ impl TextService {
         text: &AnnotatedString,
         style: &TextStyle,
         frame: TextFrame,
-        (units, shaped): (TextUnits, Option<&TextLayout>),
+        (units, shaped): (TextUnits, Option<ShapedGlyphSource<'_>>),
     ) -> TextLayout {
         if let Some(paragraphs) = text.multi_paragraph() {
             return self.with_paragraphs((text, style), frame, units, |input, layouter, fonts| {
@@ -491,7 +525,10 @@ impl TextService {
             frame,
             units,
             |layouter, input, fonts| match shaped {
-                Some(shaped) => layouter.relayout(input, fonts, shaped),
+                Some(ShapedGlyphSource::Layout(shaped)) => layouter.relayout(input, fonts, shaped),
+                Some(ShapedGlyphSource::Body(shaped)) => {
+                    layouter.relayout_from_body(input, fonts, shaped)
+                }
                 None => layouter.layout(input, fonts),
             },
         )
@@ -523,7 +560,7 @@ impl TextService {
     // placeholders of its own, as `with_input` does for any other. Out of
     // line, as most text has none.
     #[inline(never)]
-    fn with_paragraphs<R>(
+    pub(super) fn with_paragraphs<R>(
         &self,
         (text, style): (&AnnotatedString, &TextStyle),
         frame: TextFrame,
@@ -560,7 +597,7 @@ impl TextService {
     }
 
     // The intrinsic widths of `text` in `style`, with sizes in `units`.
-    fn intrinsics(
+    pub(super) fn intrinsics(
         &self,
         text: &AnnotatedString,
         style: &TextStyle,
@@ -595,7 +632,7 @@ impl TextService {
 
     // The extent of `style`'s own font with sizes in `units`: its ascent,
     // descent and line gap in pixels. `None` with no font.
-    fn extent(&self, style: &TextStyle, units: TextUnits) -> Option<FontExtent> {
+    pub(super) fn extent(&self, style: &TextStyle, units: TextUnits) -> Option<FontExtent> {
         let span = &style.span_style;
         let size = units
             .density
@@ -619,7 +656,7 @@ impl TextService {
 
     // The box of a line of `style`'s own font with sizes in `units`, before
     // any text: its advance, baseline and edges. `None` with no font.
-    fn line_box(&self, style: &TextStyle, units: TextUnits) -> Option<LineBox> {
+    pub(super) fn line_box(&self, style: &TextStyle, units: TextUnits) -> Option<LineBox> {
         let extent = self.extent(style, units)?;
         let empty = AnnotatedString::from("");
         let paragraph = ParagraphSpans::new(&empty, style, units);
@@ -659,6 +696,7 @@ impl TextService {
         self.layouts.borrow_mut().give_back(aged);
         self.intrinsics.borrow_mut().begin_pass(idle_passes, drop);
         self.retired.borrow_mut().begin_pass(idle_passes);
+        self.retired_bodies.borrow_mut().begin_pass(idle_passes);
         self.retired_strings.borrow_mut().begin_pass(idle_passes);
         self.plain_strings.borrow_mut().begin_pass();
         self.layouter.borrow_mut().begin_pass(headroom);
@@ -669,6 +707,7 @@ impl TextService {
     // rest.
     pub(crate) fn trim(&self) {
         self.retired.borrow_mut().clear();
+        self.retired_bodies.borrow_mut().clear();
         self.retired_strings.borrow_mut().clear();
         self.plain_strings.borrow_mut().clear();
         self.layouts.borrow_mut().rest();
@@ -706,7 +745,7 @@ fn default_fonts() -> FontFamilyResolver {
 }
 
 // Text sizes at the host's density and font scale.
-fn host_units() -> TextUnits {
+pub(super) fn host_units() -> TextUnits {
     TextUnits {
         density: Density::from_host(),
         factor: 1.0,
@@ -715,14 +754,14 @@ fn host_units() -> TextUnits {
 
 // Text sizes taken as stated, on the host's pixel grid: a draw scope's text
 // style has its sizes resolved already.
-fn resolved_units() -> TextUnits {
+pub(super) fn resolved_units() -> TextUnits {
     TextUnits {
         density: Density::with_curve(Density::from_host().density(), FontScaleCurve::linear(1.0)),
         factor: 1.0,
     }
 }
 
-fn prepare_borrowed(
+pub(super) fn prepare_borrowed(
     text: &AnnotatedString,
     style: &TextStyle,
     frame: TextFrame,
@@ -819,9 +858,34 @@ pub(crate) fn prepare_shared(
             factor: 1.0,
         };
         service.prepare(
+            LayoutSource::Shared {
+                text,
+                shaped: shaped.map(ShapedGlyphSource::Layout),
+            },
+            frame,
+            (units, admission),
+        )
+    })
+}
+
+// Like `prepare_shared`, returning a compact `TextLayoutBody` whenever the
+// frame needs no `PreparedTextLayout` wrapper allocation.
+pub(crate) fn prepare_shared_compact(
+    text: &SharedText<'_>,
+    frame: TextFrame,
+    admission: CacheAdmission,
+    shaped: Option<ShapedGlyphSource<'_>>,
+) -> PreparedLayout {
+    crate::render_state::with_text_service_and_host_density(|service, (scale, curve)| {
+        let units = TextUnits {
+            density: Density::with_curve(scale, curve),
+            factor: 1.0,
+        };
+        service.prepare_layout(
             LayoutSource::Shared { text, shaped },
             frame,
             (units, admission),
+            true,
         )
     })
 }
@@ -838,152 +902,6 @@ pub fn get_offset_for_position(text: &AnnotatedString, style: &TextStyle, x: f32
     )
     .layout
     .offset_for_position(x, y)
-}
-
-// The byte offset nearest `point` of `text` as a node's content of `size`
-// draws it, in the content's coordinates.
-pub(crate) fn offset_in_drawn_text(
-    text: &AnnotatedString,
-    style: &TextStyle,
-    options: TextLayoutOptions,
-    size: Size,
-    point: Point,
-) -> usize {
-    prepare_borrowed(text, style, TextFrame::drawn(size, options), host_units())
-        .layout
-        .offset_for_position(point.x, point.y)
-}
-
-// Where each placeholder of `text` sits as a node's content of `size` draws
-// the text, in the content's coordinates and in text order; `None` for one
-// the line limit or an ellipsis cuts off: Compose's `placeholderRects`.
-pub(crate) fn placeholder_rects(
-    text: &AnnotatedString,
-    style: &TextStyle,
-    options: TextLayoutOptions,
-    size: Size,
-) -> Vec<Option<Rect>> {
-    let units = host_units();
-    let frame = TextFrame::drawn(size, options);
-    let prepared = prepare_borrowed(text, style, frame, units);
-    // The room of a text that shrank to fit shrank with it.
-    let units = TextUnits {
-        factor: units.factor * prepared.factor(),
-        ..units
-    };
-    crate::render_state::with_text_service(|service| {
-        service.with_paragraphs((text, style), frame, units, |input, _, _| {
-            input.placeholder_rects(&prepared.layout)
-        })
-    })
-}
-
-/// The byte offset of the caret nearest to the point (`x`, `y`) of `text`
-/// laid out in `style` and wrapped to `wrap_width`: the hit test of every
-/// editable text's pointer path. `x` and `y` are in text space, padding and
-/// scrolling taken off.
-pub fn offset_for_position_wrapped(
-    text: &str,
-    style: &TextStyle,
-    wrap_width: Option<f32>,
-    x: f32,
-    y: f32,
-) -> usize {
-    prepare_borrowed(
-        &AnnotatedString::from(text),
-        style,
-        TextFrame::up_to(wrap_width, TextLayoutOptions::default()),
-        host_units(),
-    )
-    .layout
-    .offset_for_position(x, y)
-}
-
-/// The x of the caret at byte `offset` of `text` laid out in `style` with
-/// lines ending only at its line breaks.
-pub fn get_cursor_x_for_offset(text: &AnnotatedString, style: &TextStyle, offset: usize) -> f32 {
-    prepare_borrowed(
-        text,
-        style,
-        TextFrame::unbounded(TextLayoutOptions::default()),
-        host_units(),
-    )
-    .layout
-    .horizontal_position(offset, CaretDirection::Primary)
-}
-
-/// Lays `text` out in `style` with lines ending only at its line breaks.
-pub fn layout_text(text: &AnnotatedString, style: &TextStyle) -> TextLayoutResult {
-    prepare_borrowed(
-        text,
-        style,
-        TextFrame::unbounded(TextLayoutOptions::default()),
-        host_units(),
-    )
-    .result()
-}
-
-/// The byte range of each line of `text` laid out at `max_width` with
-/// `options`, without its line break.
-pub fn wrapped_line_ranges(
-    text: &AnnotatedString,
-    style: &TextStyle,
-    options: TextLayoutOptions,
-    max_width: Option<f32>,
-) -> Vec<Range<usize>> {
-    let prepared = prepare_borrowed(
-        text,
-        style,
-        TextFrame::up_to(max_width, options),
-        host_units(),
-    );
-    (0..prepared.layout.line_count())
-        .map(|line| prepared.line_range(line))
-        .collect()
-}
-
-/// The widest word of `text` in `style`: Compose's
-/// `ParagraphIntrinsics.minIntrinsicWidth`.
-pub(crate) fn min_intrinsic_text_width(text: &AnnotatedString, style: &TextStyle) -> f32 {
-    crate::render_state::with_text_service(|service| service.intrinsics(text, style, host_units()))
-        .min_intrinsic_width
-}
-
-/// The line box of `style`'s own font: its advance, its baseline and what a
-/// paragraph gives back at its edges. `None` with no font.
-pub fn text_line_box(style: &TextStyle) -> Option<LineBox> {
-    crate::render_state::with_text_service(|service| service.line_box(style, host_units()))
-}
-
-/// Like [`text_line_box`] with `style`'s sizes taken as stated.
-pub(crate) fn resolved_line_box(style: &TextStyle) -> Option<LineBox> {
-    crate::render_state::current_app_context()?;
-    crate::render_state::with_text_service(|service| service.line_box(style, resolved_units()))
-}
-
-/// Distance from the top of a `style` paragraph down to its first baseline.
-/// `None` with no font.
-pub fn first_baseline(style: &TextStyle) -> Option<f32> {
-    text_line_box(style).map(LineBox::first_baseline)
-}
-
-/// The glyph box `(top_offset, height)` of a `style` line inside a line
-/// `line_height` tall, where lines stack from the paragraph's top one advance
-/// apart: the font's ascent and descent under the first line's baseline. The
-/// whole line with no font.
-pub fn glyph_line_box(style: &TextStyle, line_height: f32) -> (f32, f32) {
-    let units = host_units();
-    crate::render_state::with_text_service(|service| {
-        let extent = service.extent(style, units)?;
-        let line_box = service.line_box(style, units)?;
-        Some((
-            line_box.first_baseline() - extent.ascent,
-            extent.ascent + extent.descent,
-        ))
-    })
-    .map_or((0.0, line_height), |(top, height)| {
-        (top.clamp(0.0, line_height), height.min(line_height))
-    })
 }
 
 #[cfg(test)]

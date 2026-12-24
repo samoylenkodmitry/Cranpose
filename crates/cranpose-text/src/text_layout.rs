@@ -34,17 +34,16 @@ use crate::{
 pub struct TextLayout {
     // The lines and glyphs, shared by the copies aligned at other widths
     // while their lines keep their places.
-    body: Arc<LayoutBody>,
-    width: f32,
+    pub(crate) body: Arc<LayoutBody>,
+    pub(crate) width: f32,
     // The width the lines wrap at.
-    wrap: f32,
-    did_overflow_width: bool,
+    pub(crate) wrap: f32,
+    pub(crate) did_overflow_width: bool,
     // Whether a glyph asks a bold or an italic of a face that lacks it.
     // Kept beside the body, so the paint of a text that asks none does not
     // load the body.
-    synthesizes: bool,
-    has_glyphs: bool,
-    id: u32,
+    pub(crate) synthesizes: bool,
+    pub(crate) has_glyphs: bool,
 }
 
 const _: () = assert!(
@@ -67,15 +66,18 @@ impl PartialEq for TextLayout {
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 // A new id for a layout whose glyphs or positions changed.
-fn next_id() -> u32 {
+pub(crate) fn next_id() -> u32 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed).max(1)
 }
 
-// How far the glyphs of `body`, in the places its lines now take, reach, as
-// `TextLayout::glyph_reach` gives it; `reach` tells whether a glyph may put
-// ink past its advance or its typeface's lines.
+// Updates `body`'s cached glyph reach when ink may extend past its lines;
+// clears any stale extra otherwise so common layouts stay inline.
 #[inline]
-fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
+pub(crate) fn update_glyph_reach(body: &mut LayoutBody, reach: InkReach) {
+    if !may_ink_past_lines(body, reach) {
+        body.clear_glyph_reach();
+        return;
+    }
     let (left, right) = body.lines_reach();
     let lines = Rect {
         x: left,
@@ -83,10 +85,10 @@ fn glyph_reach(body: &LayoutBody, reach: InkReach) -> Rect {
         width: right - left,
         height: 0.0,
     };
-    if !may_ink_past_lines(body, reach) {
-        return lines;
+    match find_ink_past_lines(body, (left, right), reach) {
+        Some(past) => body.set_glyph_reach(lines.union(past)),
+        None => body.clear_glyph_reach(),
     }
-    find_ink_past_lines(body, (left, right), reach).map_or(lines, |past| lines.union(past))
 }
 
 // Widths from `min` up to but not including `max`.
@@ -441,8 +443,8 @@ impl TextLayout {
         self.has_glyphs = body.glyphs.len() > 0;
         self.width = body.width_between(widths.0, widths.1);
         self.did_overflow_width = body.widest > self.width || self.width > widths.1;
-        body.glyph_reach = glyph_reach(body, ink_reach);
-        self.id = next_id();
+        update_glyph_reach(body, ink_reach);
+        body.id = next_id();
     }
 
     /// Whether another layout, a copy or one aligned at other widths, holds
@@ -461,7 +463,7 @@ impl TextLayout {
     /// or aligned again takes a new one, so a renderer keys what it drew of
     /// a layout by it; a clone keeps it.
     pub fn id(&self) -> u32 {
-        self.id
+        self.body.id
     }
 
     /// Whether the text laid out again between `min_width` and `max_width`,
@@ -563,8 +565,9 @@ impl TextLayout {
         let body = Arc::make_mut(&mut self.body);
         if body.align_lines(self.width, align) {
             // Moved across, the glyphs and the lines' heights stay.
-            body.glyph_reach = glyph_reach(body, body.ink_reach());
-            self.id = next_id();
+            let ink_reach = body.ink_reach();
+            update_glyph_reach(body, ink_reach);
+            body.id = next_id();
         }
     }
 
@@ -625,7 +628,7 @@ impl TextLayout {
     /// glyphs ink no lower than the box. A renderer joins it with the box it
     /// draws the text in.
     pub fn glyph_reach(&self) -> Rect {
-        self.body.glyph_reach
+        self.body.glyph_reach()
     }
 
     /// The box around the outlines of the glyphs, in pixels from the
@@ -635,7 +638,7 @@ impl TextLayout {
     /// the font of one gives no box for it. Found at the first call and
     /// kept with the lines, which copies of the layout share.
     pub fn outline_box(&self) -> Option<Rect> {
-        outline_box_cached(self.id, &self.body)
+        outline_box_cached(self.body.id, &self.body)
     }
 
     /// Whether the text had more lines than the line limit: Compose's
