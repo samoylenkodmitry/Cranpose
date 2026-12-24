@@ -241,7 +241,10 @@ def capture_usb(port, seconds):
     pid, fd = pty.fork()
     if pid == 0:
         os.execvp("espflash", ["espflash", "monitor", "--port", port])
-    time.sleep(1.5)
+    # The monitor reads keys once its terminal is raw: a key before that is lost.
+    deadline = time.time() + 20
+    while termios.tcgetattr(fd)[3] & termios.ICANON and time.time() < deadline:
+        time.sleep(0.05)
     os.write(fd, b"\x12")
 
     def stop():
