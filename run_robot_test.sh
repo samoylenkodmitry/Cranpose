@@ -729,9 +729,14 @@ take_exclusive_host_lock() {
     # The suite only waits now. As a job that works it would hold the builds for
     # which it waits to a part of the CPU.
     ci_work_ends
+    if measurement_leaves_host; then return 75; fi
     if ! host_capacity_turnstile_hold; then
         echo "Cannot acquire host capacity turnstile; refusing to measure the robot suite." >&2
         return 1
+    fi
+    if measurement_leaves_host; then
+        host_capacity_turnstile_release
+        return 75
     fi
     exec 9>"$HOST_CAPACITY_LOCK_FILE"
     host_capacity_flock_wait 9 -x "${CRANPOSE_HOST_LOCK_MAX_WAIT_SECS:-2700}" \
@@ -750,6 +755,13 @@ take_exclusive_host_lock() {
     # repositories' runners on the same box, so also wait for the load average
     # itself -- our own build's, and any stranger's that is still running.
     wait_for_host_quiet "the robot suite" | tee -a "$LOG_FILE"
+}
+
+# After a failed take_exclusive_host_lock with this status. A suite that left
+# the host to CI still reports the examples that ran.
+stop_without_host() {
+    [ "$1" -eq 75 ] || exit 1
+    STOPPED_EARLY=1
 }
 
 # How long the measured examples keep the host from the jobs that wait for it.
@@ -1233,7 +1245,7 @@ run_example_list() {
             # A measurement that waits goes in between two serial examples:
             # they take minutes, and every other job waits behind it.
             serial) take_shared_host_lock || exit 1 ;;
-            measured) let_waiting_jobs_in || exit 1 ;;
+            measured) let_waiting_jobs_in || { stop_without_host $?; return 0; } ;;
         esac
         RUN_EXAMPLES+=("$example")
         echo "Running $example..." | tee -a "$LOG_FILE"
@@ -1263,11 +1275,12 @@ fi
 # ran beside the fleet's builds, and only what follows needs the machine to
 # itself.
 if [ ${#MEASURED_EXAMPLES[@]} -gt 0 ] && [ "$STOPPED_EARLY" = "0" ]; then
-    if ! take_exclusive_host_lock; then
-        exit 1
+    if take_exclusive_host_lock; then
+        MEASURED_SINCE=$SECONDS
+        run_example_list measured "${MEASURED_EXAMPLES[@]}"
+    else
+        stop_without_host $?
     fi
-    MEASURED_SINCE=$SECONDS
-    run_example_list measured "${MEASURED_EXAMPLES[@]}"
 fi
 
 # Wait for all tests to complete and gather results
@@ -1342,7 +1355,12 @@ echo "Skipped (host capability): ${#CAPABILITY_SKIPPED_EXAMPLES[@]}" | tee -a "$
     echo "STOPPED_EARLY=$STOPPED_EARLY"
 } > "$SUMMARY_FILE"
 
-if [ $FAILED -eq 0 ]; then
+if [ $FAILED -eq 0 ] && [ "$STOPPED_EARLY" -eq 1 ]; then
+    echo "" | tee -a "$LOG_FILE"
+    echo "[STOPPED] $PASSED tests passed; the measured ones wait for a host without jobs of CI (--skip-build)" |
+        tee -a "$LOG_FILE"
+    exit 75
+elif [ $FAILED -eq 0 ]; then
     echo "" | tee -a "$LOG_FILE"
     echo "[OK] All $PASSED tests PASSED!" | tee -a "$LOG_FILE"
     exit 0
