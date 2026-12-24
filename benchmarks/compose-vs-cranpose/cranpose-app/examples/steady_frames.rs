@@ -211,9 +211,9 @@ impl PresentSurface {
         );
     }
 
-    fn drain_gpu(&mut self) {
-        drop(self.device.poll(wgpu::PollType::wait_indefinitely()));
-        self.drawn.fill(None);
+    fn wait_initial_pipelines(&self, shell: &mut AppShell<WgpuRenderer>) {
+        let deadline = std::time::Instant::now() + PIPELINE_SETTLE_TIMEOUT;
+        self.wait_background_pipelines(shell, deadline);
     }
 
     fn frame_settled(shell: &mut AppShell<WgpuRenderer>) -> bool {
@@ -225,50 +225,40 @@ impl PresentSurface {
     }
 
     // Waits until every frame draws with its own pipelines and no background
-    // compile is queued or running, drains in-flight GPU work once so wgpu's
-    // resource-index free lists reach full swapchain depth before measurement,
-    // and starts cyclic animated card scenarios at a fixed phase of their cycle.
+    // compile is queued or running, and starts cyclic animated card scenarios
+    // at a fixed phase of their cycle.
     fn settle_pipelines(
         &mut self,
         shell: &mut AppShell<WgpuRenderer>,
         warmup: usize,
         cycle_period: usize,
     ) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + PIPELINE_SETTLE_TIMEOUT;
         let needed = self.images.len();
         // `pipelines_settled()` can already be true while specialized shape
         // pipelines finish compiling on background threads; wait unconditionally.
         self.wait_background_pipelines(shell, deadline);
-        let mut drained = Self::frame_settled(shell);
-        if drained {
-            self.drain_gpu();
-        }
         let target_phase = if cycle_period > 1 {
             (1 + warmup + needed) % cycle_period
         } else {
             0
         };
         let mut settled = 0;
-        while !drained
-            || settled < needed
+        while settled < needed
             || (cycle_period > 1 && self.presented % cycle_period != target_phase)
         {
             self.wait_background_pipelines(shell, deadline);
             self.frame(shell);
-            if !Self::frame_settled(shell) {
-                drained = false;
-                settled = 0;
-                continue;
-            }
-            settled += 1;
-            if !drained && settled == needed {
-                self.drain_gpu();
-                drained = true;
+            if Self::frame_settled(shell) {
+                settled += 1;
+            } else {
                 settled = 0;
             }
         }
     }
 }
+
+const PIPELINE_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 // Animated card grids (`AnimatedCardGrid`) step each card's phase by `0.7` rad
 // while `2t` advances by `1/30` rad a frame, repeating every `0.7 * 30 = 21`
@@ -390,6 +380,9 @@ fn main() {
     };
     let (mut shell, mut surface) = start(window, options, semantics_every);
     let started = region.change();
+    if let Some(surface) = surface.as_ref() {
+        surface.wait_initial_pipelines(&mut shell);
+    }
     let nodes = shell.debug_runtime_leak_stats().applier_stats.nodes_len;
     for frame in 0..warmup {
         if let Some(surface) = surface.as_mut() {

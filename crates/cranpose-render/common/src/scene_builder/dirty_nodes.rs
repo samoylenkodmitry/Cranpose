@@ -23,16 +23,6 @@ pub(crate) struct DirtyNodes {
     chains: Vec<Option<NodePlace>>,
     // The node to visit next, before the chains.
     next: Option<NodePlace>,
-    // Reused scratch for grouping leaves by parent when layout and draw lanes
-    // name sibling leaves in separate waves.
-    leaves: Vec<LeafOrder>,
-}
-
-#[derive(Clone, Copy)]
-struct LeafOrder {
-    parent: usize,
-    node: NodeId,
-    place: NodePlace,
 }
 
 struct Dirt {
@@ -64,10 +54,8 @@ impl DirtyNodes {
     pub(super) fn trim(&mut self) {
         self.clear(0);
         self.chains.clear();
-        self.leaves.clear();
         self.nodes.trim_growth_slack();
         self.chains.trim_growth_slack();
-        self.leaves.trim_growth_slack();
     }
 
     // The update that `node` waits for, `None` when no update named it.
@@ -118,11 +106,10 @@ impl DirtyNodes {
     // Puts the nodes that wait in the order in which `take_next` gives them.
     // The update of a record may rewrite or drop the records beneath it, so
     // the nodes whose records lie nearest the root go first and those that
-    // hold no records beneath them go last. Leaves stay in their arrival order
-    // when their parents already appear monotonically; when separate layout
-    // and draw lanes split siblings across waves, leaves group by parent so
-    // siblings share parent lineage and emit adjacent window damage. Of
-    // several nodes, those the store does not draw stay out.
+    // hold no records beneath them go last. The nodes of a chain keep the
+    // order they came in: a layout pass and the sets of nodes to draw again
+    // name siblings together, which share what the records above them pass
+    // down. Of several nodes, those the store does not draw stay out.
     pub(super) fn sort(&mut self, store: &SceneStore) {
         self.chains.clear();
         self.next = None;
@@ -132,22 +119,13 @@ impl DirtyNodes {
         }
         self.chains.push(None);
         let mut depths = Depths::default();
-        let mut last_leaf_parent = usize::MAX;
-        let mut leaves_unordered = false;
         for place in self.nodes.places().rev() {
             let (node, dirt) = self.nodes.at_mut(place);
             if dirt.update.is_none() {
                 continue;
             }
             let chain = match store.drawn_as(node) {
-                Some(DrawnAs::Leaf { parent }) => {
-                    let parent_index = parent.index();
-                    if parent_index > last_leaf_parent {
-                        leaves_unordered = true;
-                    }
-                    last_leaf_parent = parent_index;
-                    LEAVES
-                }
+                Some(DrawnAs::Leaf) => LEAVES,
                 Some(DrawnAs::Container { parent }) => LEAVES + 1 + depths.of(store, parent),
                 None => continue,
             };
@@ -156,36 +134,7 @@ impl DirtyNodes {
             }
             dirt.next = self.chains[chain].replace(place);
         }
-        if leaves_unordered {
-            self.order_leaves(store);
-        }
         self.chains[LEAVES + 1..].reverse();
-    }
-
-    #[inline(never)]
-    fn order_leaves(&mut self, store: &SceneStore) {
-        self.leaves.clear();
-        let mut cursor = self.chains[LEAVES];
-        while let Some(place) = cursor {
-            let (node, dirt) = self.nodes.at(place);
-            cursor = dirt.next;
-            if let Some(DrawnAs::Leaf { parent }) = store.drawn_as(node) {
-                self.leaves.push(LeafOrder {
-                    parent: parent.index(),
-                    node,
-                    place,
-                });
-            }
-        }
-        self.leaves
-            .sort_unstable_by_key(|leaf| (leaf.parent, leaf.node));
-        let mut head = None;
-        for leaf in self.leaves.iter().rev() {
-            self.nodes.at_mut(leaf.place).1.next = head;
-            head = Some(leaf.place);
-        }
-        self.chains[LEAVES] = head;
-        self.leaves.clear();
     }
 
     // The next node in the order that still waits, with its update, which

@@ -159,6 +159,44 @@ fn the_picture_does_not_follow_the_order_of_the_updates() {
     draw_as_a_fresh_scene(<[_]>::reverse);
 }
 
+#[test]
+fn root_losing_its_only_child_and_changing_color_draws_new_color() {
+    for arrange in [|_: &mut [(NodeId, NodeUpdate)]| {}, <[_]>::reverse] {
+        let states: Rc<Cell<Option<(MutableState<bool>, MutableState<Color>)>>> =
+            Rc::new(Cell::new(None));
+        let slot = Rc::clone(&states);
+        let mut composition = run_test_composition(move || {
+            let show_child = cranpose_core::rememberMutableStateOf(|| true);
+            let color = cranpose_core::rememberMutableStateOf(|| Color(0.2, 0.4, 0.6, 1.0));
+            slot.set(Some((show_child, color)));
+            Box(
+                Modifier::empty().size(VIEWPORT).background(color.get()),
+                BoxSpec::default(),
+                move || {
+                    if show_child.get() {
+                        Text(
+                            "only child".to_string(),
+                            Modifier::empty(),
+                            TextStyle::default(),
+                        );
+                    }
+                },
+            );
+        });
+        let root = composition.root().expect("root");
+        let mut graph = initial_graph(&mut composition, root, VIEWPORT);
+        let (show_child, color) = states.get().expect("states");
+        show_child.set(false);
+        color.set(Color(0.9, 0.1, 0.2, 1.0));
+        update_scene_in_order(&mut composition, root, VIEWPORT, &mut graph, arrange);
+        assert_eq!(
+            picture(&graph),
+            picture(&fresh_graph(&mut composition, root)),
+            "root losing its only child while changing color draws the new color"
+        );
+    }
+}
+
 // Draws every frame with its updates in the order that `arrange` gives them.
 fn draw_as_a_fresh_scene(arrange: fn(&mut [(NodeId, NodeUpdate)])) {
     let states: Rc<Cell<Option<States>>> = Rc::new(Cell::new(None));
