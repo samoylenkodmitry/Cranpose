@@ -46,6 +46,9 @@
 //! `Multiply` that move every frame: the fills a renderer paints pixel by
 //! pixel. `SCREEN=falling_rings` shows, 320 by 480, a wall of 100 tiles that
 //! hold still on six ring meshes that turn and grow every frame.
+//! `SCREEN=plain_fills` shows, 320 by 480, 240 small fills without round
+//! corners whose heights change every frame. `SCREEN=disc_edges` shows, 320 by
+//! 480, a piece of the edge of four discs 80,000 pixels wide.
 //!
 //! `PIXELS=rgb565` draws 16-bit pixels, high byte first, as the ESP32
 //! boards' displays take them, in place of RGBA bytes.
@@ -85,12 +88,16 @@ mod changing_paths;
 mod dashboard;
 #[path = "../tests/support/deep_moves.rs"]
 mod deep_moves;
+#[path = "../tests/support/disc_edges.rs"]
+mod disc_edges;
 #[path = "../tests/support/falling_rings.rs"]
 mod falling_rings;
 #[path = "../tests/support/frame_time.rs"]
 mod frame_time;
 #[path = "../tests/support/long_scroll.rs"]
 mod long_scroll;
+#[path = "../tests/support/plain_fills.rs"]
+mod plain_fills;
 #[path = "../tests/support/radial_fills.rs"]
 mod radial_fills;
 #[path = "../tests/support/reading.rs"]
@@ -194,7 +201,8 @@ impl Bar {
 }
 
 // What the frames show: `SCREEN=dashboard`, `paths`, `moves`, `wall`,
-// `scroll`, `radial`, `falling_rings`, `shrink` or the bar.
+// `scroll`, `radial`, `falling_rings`, `plain_fills`, `disc_edges`, `shrink` or
+// the bar.
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
     Bar,
@@ -205,6 +213,8 @@ enum Shown {
     Scroll,
     Radial,
     FallingRings,
+    PlainFills,
+    DiscEdges,
     Shrink,
 }
 
@@ -218,6 +228,8 @@ impl Shown {
             Ok("scroll") => Self::Scroll,
             Ok("radial") => Self::Radial,
             Ok("falling_rings") => Self::FallingRings,
+            Ok("plain_fills") => Self::PlainFills,
+            Ok("disc_edges") => Self::DiscEdges,
             Ok("shrink") => Self::Shrink,
             _ => Self::Bar,
         }
@@ -233,6 +245,8 @@ impl Shown {
             | Self::Scroll
             | Self::Radial
             | Self::FallingRings
+            | Self::PlainFills
+            | Self::DiscEdges
             | Self::Shrink => TALL_HEIGHT,
         }
     }
@@ -588,6 +602,8 @@ fn Screen(setup: Setup) {
         Shown::Scroll => long_scroll::LongScroll("Cranpose"),
         Shown::Radial => radial_fills::RadialFills(),
         Shown::FallingRings => falling_rings::FallingRings(),
+        Shown::PlainFills => plain_fills::PlainFills(),
+        Shown::DiscEdges => disc_edges::DiscEdges(),
         Shown::Shrink => ShrinkingColumn(setup.peak_rows),
     }
 }
