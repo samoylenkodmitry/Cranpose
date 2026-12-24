@@ -2,7 +2,7 @@
 // picture of a host that redraws the changed areas alone stays the picture
 // drawn from nothing: while a line beside still tiles changes, while a layer
 // above the tiles changes what they inherit, while a neighbour that overlaps
-// a tile changes, and when a scroll brings into view a row that joined the
+// a tile changes, and when a scroll brings into view a tile that joined the
 // column where its clip cuts it away or one that lay there from the start.
 
 use std::{
@@ -16,7 +16,7 @@ use cranpose_macros::composable;
 use cranpose_render_pixels::PixelsRenderer;
 use cranpose_ui::{
     Box, BoxSpec, Column, ColumnSpec, CompositingStrategy, GraphicsLayer, Modifier, Row, RowSpec,
-    ScrollState, ScrollableState, Text, TextStyle,
+    ScrollState, Text, TextStyle,
 };
 use cranpose_ui_graphics::{Color, ColorFilter};
 
@@ -244,10 +244,10 @@ fn Overlapping(captured: Step) {
     );
 }
 
-// A column that its clip cuts after a few rows; the last rows join it later,
-// where the clip cuts them away.
+// A scrolled column that shows all it draws. A tile joins its last box later,
+// where the clip of the column cuts it away and nothing else changes.
 #[composable]
-fn GrowingScroll(captured: Step) {
+fn JoinedOutsideOfAScroll(captured: Step) {
     let step = rememberMutableStateOf(|| 0u32);
     *captured.borrow_mut() = Some(step);
     let scroll = cranpose_core::remember(|| ScrollState::new(0.0)).with(|state| *state);
@@ -255,17 +255,25 @@ fn GrowingScroll(captured: Step) {
     Column(
         Modifier::empty()
             .width(180.0)
-            .height(60.0)
+            .height(70.0)
             .vertical_scroll(scroll, false),
         ColumnSpec::default(),
         move || {
             StillRow(1);
-            Column(Modifier::empty(), ColumnSpec::default(), move || {
-                Tile(0);
-                if step.value() >= 2 {
-                    StillRow(2);
-                }
-            });
+            Box(
+                Modifier::empty().width(120.0).height(160.0),
+                BoxSpec::default(),
+                move || {
+                    Tile(0);
+                    if step.value() >= 2 {
+                        Box(
+                            Modifier::empty().offset(20.0, 70.0),
+                            BoxSpec::default(),
+                            || Tile(1),
+                        );
+                    }
+                },
+            );
         },
     );
 }
@@ -373,8 +381,8 @@ fn kept_frames_match_while_scrolling(scene: fn(Step), changes: impl Fn(u32) -> b
 }
 
 #[test]
-fn a_row_that_joined_outside_of_the_clip_shows_once_it_scrolls_into_view() {
-    kept_frames_match_while_scrolling(GrowingScroll, |step| step == 2);
+fn a_tile_that_joined_outside_of_the_clip_shows_once_it_scrolls_into_view() {
+    kept_frames_match_while_scrolling(JoinedOutsideOfAScroll, |step| step == 2);
 }
 
 #[test]
