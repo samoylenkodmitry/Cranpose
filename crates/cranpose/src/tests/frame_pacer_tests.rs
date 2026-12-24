@@ -22,7 +22,7 @@ fn buffered() -> FramePacer {
     pacer
 }
 
-/// The frames in a row that drain a queue.
+// The frames in a row that drain a queue.
 const DRAIN_FRAMES: i64 = FULL_HISTORY as i64;
 
 /// A pacer settled at one frame queued, the last frame shown at [`SETTLED`].
@@ -1165,7 +1165,7 @@ fn a_margin_near_the_bound_keeps_the_start_it_has() {
     assert_eq!(level(&mut pacer, vsync), Some(Level::Shallow));
 }
 
-/// The same frames with two more presents behind each of them.
+// The same frames with two more presents behind each of them.
 fn waiting_run(pacer: &mut FramePacer, start: i64, count: i64, margin_ns: i64) -> i64 {
     for frame in 0..count {
         let mut shown = displayed(start + frame * VSYNC, margin_ns);

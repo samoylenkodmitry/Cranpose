@@ -65,13 +65,14 @@
 //! on the vsync and 0.5 with the sooner start. The frame clock ticks with that
 //! start, so such a frame holds the content of its vsync ([`EarlyTick`]).
 //!
-//! Frames that take more than two periods from their present to the screen
-//! start early, too, in a queue shorter by one. The same gauntlet keeps 8 to 14
-//! ms on the vsync after its launch and takes 41 ms to the screen. A queue
-//! shorter by one shows it after 29 ms. Its margins then lie about zero, or
-//! below it: that device still shows such frames in time. So no margin tells
-//! beforehand whether the shorter queue works. The loop tries it, and the first
-//! miss ends the try.
+//! With one frame queued the presents behind a shown frame decide when the
+//! queue drains. More than one says that the frame took over two periods from
+//! its present to the screen. The frames then start early in a queue shorter by
+//! one. The same gauntlet keeps 8 to 14 ms on the vsync after its launch and
+//! takes 41 ms to the screen. The shorter queue shows it after 29 ms. Its
+//! margins then lie about zero, or below it: that device still shows such
+//! frames in time. So no margin tells beforehand whether the shorter queue
+//! works. The loop tries it, and the first miss ends the try.
 //!
 //! An early frame that misses its vsync leaves every later one a period longer
 //! in the queue. So the loop starts frames on the vsync again and holds that,
