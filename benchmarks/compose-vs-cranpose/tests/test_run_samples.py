@@ -69,20 +69,26 @@ class RunSamplesTest(unittest.TestCase):
 
 
 class CyclesTest(unittest.TestCase):
-    def test_the_time_of_a_process_counts_at_the_clocks_of_its_living_threads(self):
-        cycles, told = measure.cpu_cycles([
-            # 3 s in all. The living threads ran 1 s at 1 GHz on the small
-            # cores and 1 s at 2 GHz on the big ones, and an ended one the rest.
-            f'STAT {stat(10, 300)[3:]}', 'SPEED 10 cpu0 100 100000000 cpu6 100 200000000', 'TASK 10 (main) S',
+    def cycles(self, living_on_small):
+        """Of a run of 10 s whose threads still living ran `living_on_small`
+        ticks at 1 GHz on the small cores and 5 s at 2 GHz on the big ones."""
+        return measure.cpu_cycles([
+            # 9 s in all: an ended thread ran the rest.
+            f'STAT {stat(10, 900)[3:]}',
+            f'SPEED 10 cpu0 {living_on_small} {living_on_small}000000 cpu6 500 1000000000', 'TASK 10 (main) S',
             # A process too young to tell a clock counts as the others do.
             f'STAT {stat(11, 100)[3:]}', 'SPEED 11', 'T1 9.0',
             f'STAT {stat(12, 900)[3:]}', 'SPEED 12 cpu0 900 900000000',
         ], 100)
-        self.assertEqual(cycles, {'cpu0': 2e9, 'cpu6': 4e9})
-        self.assertEqual(told, 0.5)
+
+    def test_the_time_of_a_process_counts_at_the_clocks_of_its_living_threads(self):
+        self.assertEqual(self.cycles(living_on_small=300), ({'cpu0': 3.75e9, 'cpu6': 12.5e9}, 0.8))
+
+    def test_a_run_whose_clocks_are_known_for_too_little_of_its_time_has_no_cycles(self):
+        self.assertEqual(self.cycles(living_on_small=299), (None, 0.799))
 
     def test_a_kernel_that_keeps_no_clocks_has_no_cycles(self):
-        self.assertIsNone(measure.cpu_cycles([f'STAT {stat(10, 300)[3:]}', 'SPEED 10'], 100))
+        self.assertEqual(measure.cpu_cycles([f'STAT {stat(10, 300)[3:]}', 'SPEED 10'], 100), (None, None))
 
 
 if __name__ == '__main__':

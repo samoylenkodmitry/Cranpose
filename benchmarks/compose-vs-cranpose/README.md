@@ -752,8 +752,9 @@ the launch command. The report reads:
   which holds a thread's ticks at each clock. Both are read at the run's end. A
   thread that ended takes its clocks along, and its time stays in the process's.
   It counts at the mean clock of the process's living threads. `cpu_clock_told`
-  is the share of the time whose clock the kernel told, and
-  `cpu_mcycles_by_cores` splits the run's cycles by the cores that share a clock.
+  is the share of the time whose clock the kernel told. A run below 0.8 has no
+  cycles, and milliseconds judge it. `cpu_mcycles_by_cores` splits the run's
+  cycles by the cores that share a clock.
 - **Clocks:** the GPU, DDR and three CPU-cluster clocks every 0.5 s. Mali-G76
   has no GPU timestamp queries, so the GPU clock that DVFS chooses is the proxy
   for GPU load. The clock files are the Kirin 980's. Elsewhere only the GPU

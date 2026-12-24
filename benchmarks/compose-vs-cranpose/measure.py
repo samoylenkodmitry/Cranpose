@@ -358,11 +358,18 @@ def parse_snap(lines):
     return process, threads
 
 
+# The least share of a run's CPU time whose clock the kernel told that gives
+# the run cycles: below it, the mean clock of the threads still living stands for
+# too much of the time. Milliseconds then judge the run.
+LEAST_CLOCK_TOLD = 0.8
+
+
 def cpu_cycles(lines, ticks_per_s):
     """The cycles the processes of the block at the start of `lines` (as
     `parse_snap` reads it) spent since they started, by the cores that share a
-    clock, and the share of their CPU time whose clock the kernel told. None
-    where it told none.
+    clock, and the share of their CPU time whose clock the kernel told. None for
+    the cycles where that share is below `LEAST_CLOCK_TOLD`, and for both where it
+    told no clock.
 
     A process's own ticks are the time that `parse_snap` counts, so the cycles
     are of the same time as the milliseconds. Its threads tell the clocks. The
@@ -386,7 +393,7 @@ def cpu_cycles(lines, ticks_per_s):
             seen = everywhere.get(cores, (0, 0))
             everywhere[cores] = (seen[0] + ticks, seen[1] + at_khz)
     if not sum(ticks for ticks, _ in everywhere.values()):
-        return None
+        return None, None
     cycles = dict.fromkeys(sorted(everywhere), 0.0)
     told = 0
     for spent, clocks in processes:
@@ -397,7 +404,8 @@ def cpu_cycles(lines, ticks_per_s):
         for cores, (_, at_khz) in clocks.items():
             cycles[cores] += spent / ticks_per_s * at_khz * 1e3 / living
     spent = sum(ticks for ticks, _ in processes)
-    return cycles, told / spent if spent else 1.0
+    share = told / spent if spent else 1.0
+    return cycles if share >= LEAST_CLOCK_TOLD else None, share
 
 
 PENDING = 9223372036854775807
@@ -1166,7 +1174,7 @@ def measure_run(device, app, scenario, args, destination, run_s=None):
     t1 = float(next(line for line in lines if line.startswith('T1 ')).split()[1])
     whole_index = next(i for i, line in enumerate(lines) if line == 'WHOLE')
     whole_cpu, whole_threads = parse_snap(lines[whole_index + 1:])
-    cycles, clock_told = cpu_cycles(lines[whole_index + 1:], args.clock_ticks) or (None, None)
+    cycles, clock_told = cpu_cycles(lines[whole_index + 1:], args.clock_ticks)
     # The counters were read at `t1`, as close past the run's end as the
     # script reads them; the frames count up to the end itself, so every leg
     # spans `run_s` seconds from its start command.
