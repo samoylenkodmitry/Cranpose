@@ -466,14 +466,18 @@ async function runStart(startName, profileDir, options = {}) {
         const beforeCallElapsedMs = Math.max(0, performance.now() - spawnMonoMs);
         const evalJson = await cdp.evaluate(`(async () => {
             let delayedPipelines = 0;
+            const compiling = new Set();
             const delayMs = ${delayAsyncPipelinesMs};
             if (delayMs > 0 && typeof GPUDevice !== 'undefined' && GPUDevice.prototype.createRenderPipelineAsync) {
                 const origAsync = GPUDevice.prototype.createRenderPipelineAsync;
-                GPUDevice.prototype.createRenderPipelineAsync = function (...args) {
+                GPUDevice.prototype.createRenderPipelineAsync = function (descriptor) {
                     delayedPipelines += 1;
-                    const pending = origAsync.apply(this, args);
-                    return pending.then(
-                        pipeline => new Promise(resolve => setTimeout(() => resolve(pipeline), delayMs))
+                    compiling.add(descriptor);
+                    return origAsync.call(this, descriptor).then(
+                        pipeline => new Promise(resolve => setTimeout(() => {
+                            compiling.delete(descriptor);
+                            resolve(pipeline);
+                        }, delayMs))
                     );
                 };
             }
@@ -487,7 +491,11 @@ async function runStart(startName, profileDir, options = {}) {
                     ${VARIANTS},
                     ${REST_FRAMES},
                     ${spanSecs}
-                )
+                ).catch(error => {
+                    const names = Array.from(compiling, ({ label, vertex, fragment }) =>
+                        [label, vertex.entryPoint, fragment?.entryPoint].join(" "));
+                    throw new Error(\`pipelines that did not land: [\${names.join(", ")}]; \${error}\`);
+                })
                 : await mod.run_effect_launch(
                     ${JSON.stringify(SPEC.arg)},
                     ${JSON.stringify(launchStart)},

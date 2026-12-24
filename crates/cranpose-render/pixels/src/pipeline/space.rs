@@ -18,7 +18,7 @@ use super::{
     ContentStyle, LayerPixels, RasterTraversalContext, Reuse, flush_copies,
     populate_draws_from_graph,
 };
-use crate::scene::{ImageDraw, ImagePlace, RasterScene, Subtree};
+use crate::scene::{ImageDraw, ImagePlace, Inherited, RasterScene, Subtree};
 
 // Draws the surfaces of the scene that `layer` shows, which `to_device` puts
 // on the device and `visual_clip` cuts there.
@@ -101,7 +101,7 @@ pub(super) fn push_seen_surfaces(
                         inherited_translated_content_context: false,
                         diagnostics: context.diagnostics,
                         light: context.light,
-                        same_as_before: false,
+                        inherited: Inherited::Changed,
                         text: context.text,
                         surface_root: false,
                         in_space: true,

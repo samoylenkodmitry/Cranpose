@@ -8,7 +8,7 @@ use cranpose_ui_graphics::{ImageBitmap, Rect};
 
 use super::{ContentStyle, RasterTraversalContext, WalkLight, push_layer_items};
 use crate::{
-    scene::{RasterScene, Subtree},
+    scene::{Inherited, RasterScene, Subtree},
     surface::{SurfacePlacement, rasterize_surface},
 };
 
@@ -86,7 +86,7 @@ impl LayerPixels<'_> {
                 inherited_translated_content_context: false,
                 diagnostics: context.diagnostics,
                 light: self.light,
-                same_as_before: false,
+                inherited: Inherited::Changed,
                 text: context.text,
                 surface_root: true,
                 in_space: self.in_space,

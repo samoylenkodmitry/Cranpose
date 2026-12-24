@@ -14,15 +14,13 @@ use cranpose_render_common::{
     graph::ProjectiveTransform, graph_scene::RenderDiagnostics, scene_store::SceneStore,
 };
 
-use super::{
-    ContentStyle, LightSource, RasterTraversalContext, WalkLight, populate_draws_from_graph,
-};
+use super::{ContentStyle, LightSource, RasterTraversalContext, WalkLight, push_subtree};
 use crate::{
     area_join::merge_areas,
     damage::expand_for_backdrop_blurs,
     draw::{ClipBounds, TextRaster},
     rewrite::Rewrite,
-    scene::{PassedDown, RasterScene, Subtree},
+    scene::{Inherited, PassedDown, RasterScene, Subtree},
 };
 
 mod frame_shift;
@@ -367,7 +365,13 @@ impl<'a> Repush<'a> {
         if !self.scene.frames.is_empty() {
             self.forget_frames_within(place);
         }
-        self.push_again(Subtree::of_record(store.layer(record)), place, parent)
+        let culled = self.scene.culled;
+        self.push_again(Subtree::of_record(store.layer(record)), place, parent)?;
+        if self.scene.culled != culled {
+            self.scene.refresh_routes();
+            self.forget_frame_above(store, record);
+        }
+        Ok(())
     }
 
     // Where the scene holds the record now and what its parent passed down,
@@ -430,7 +434,8 @@ impl<'a> Repush<'a> {
             inherited_translated_content_context: passed.is_some_and(|passed| passed.translated),
             diagnostics: self.diagnostics,
             light: self.light,
-            same_as_before: false,
+            // What the parent passed down is what the scene holds of it.
+            inherited: Inherited::Same,
             text: self.text,
             surface_root: false,
             // A scene draws its surfaces out of the graph's order, so the
@@ -455,7 +460,8 @@ impl<'a> Repush<'a> {
             return Err(Rebuild);
         }
         self.scene.rewrite = Some(rewrite);
-        populate_draws_from_graph(subtree, self.scene, &context, &mut None);
+        let before = self.scene.subtrees[record].passed_down;
+        push_subtree(subtree, self.scene, &context, before, &mut None);
         let mut rewrite = self
             .scene
             .rewrite
