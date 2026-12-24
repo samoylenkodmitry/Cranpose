@@ -244,7 +244,9 @@ def tied_chrome(arguments, log=subprocess.DEVNULL):
         # Without the store and keychain switches Chrome on a Linux runner
         # waits for a desktop keyring and never loads a page.
         [chrome(), '--headless=new', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',
-         '--password-store=basic', '--use-mock-keychain', '--enable-unsafe-swiftshader', *arguments],
+         '--password-store=basic', '--use-mock-keychain', '--enable-unsafe-swiftshader',
+         # A killed Chrome leaves its copy of the whole app behind on a Mac.
+         '--disable-features=MacAppCodeSignClone', *arguments],
         stdout=log, stderr=subprocess.STDOUT, preexec_fn=wire, pass_fds=(3, 4))
     os.close(commands)
     os.close(replies)

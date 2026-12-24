@@ -1,3 +1,6 @@
+#[cfg(any(target_arch = "wasm32", test))]
+use crate::idle_pool::RecentPeak;
+
 const STAGING_CHUNK_BYTES: u64 = 256 * 1024;
 const SHRINK_FACTOR: u64 = 4;
 const BURST_WINDOW_FRAMES: u32 = 30;
@@ -18,12 +21,17 @@ pub(crate) struct BufferUploads {
 
 #[cfg(any(target_arch = "wasm32", test))]
 #[derive(Default)]
-pub(crate) struct QueuedWrites {
-    batched: bool,
-    bytes: Vec<u8>,
+struct QueuedWrites {
+    // The device of a page whose frames gather their writes.
+    device: Option<wgpu::Device>,
+    // The bytes that wait for their copy to the GPU. A block never grows, as it
+    // would copy what it holds: a screen's first frame writes megabytes.
+    block: Vec<u8>,
     copies: Vec<QueuedCopy>,
     buffer: Option<wgpu::Buffer>,
-    retained_workload: u64,
+    // What this frame flushed so far.
+    flushed: u64,
+    recent: RecentPeak,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -36,67 +44,25 @@ struct QueuedCopy {
 
 #[cfg(any(target_arch = "wasm32", test))]
 impl QueuedWrites {
-    pub(crate) fn stage(&mut self, destination: &wgpu::Buffer, offset: u64, bytes: &[u8]) -> u64 {
-        if bytes.is_empty() {
-            return 0;
-        }
-        let at = self.bytes.len() as u64;
-        self.bytes.extend_from_slice(bytes);
+    fn stage(&mut self, destination: &wgpu::Buffer, offset: u64, bytes: &[u8]) {
+        let at = self.block.len() as u64;
+        let len = bytes.len() as u64;
+        self.block.extend_from_slice(bytes);
         match self.copies.last_mut() {
             Some(last)
                 if last.destination == *destination
                     && last.offset + last.len == offset
                     && last.at + last.len == at =>
             {
-                last.len += bytes.len() as u64;
+                last.len += len;
             }
             _ => self.copies.push(QueuedCopy {
                 destination: destination.clone(),
                 offset,
                 at,
-                len: bytes.len() as u64,
+                len,
             }),
         }
-        bytes.len() as u64
-    }
-
-    pub(crate) fn flush(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-    ) {
-        if self.copies.is_empty() {
-            return;
-        }
-        let len = self.bytes.len() as u64;
-        let fits = self.buffer.as_ref().is_some_and(|buffer| {
-            buffer.size() >= len && len.saturating_mul(SHRINK_FACTOR) >= self.retained_workload
-        });
-        if !fits {
-            self.retained_workload = len;
-            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Frame Queued Writes"),
-                size: align_up(len, STAGING_CHUNK_BYTES),
-                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
-        }
-        self.retained_workload = self.retained_workload.max(len);
-        let Some(buffer) = self.buffer.as_ref() else {
-            return;
-        };
-        queue.write_buffer(buffer, 0, &self.bytes);
-        for copy in self.copies.drain(..) {
-            encoder.copy_buffer_to_buffer(
-                buffer,
-                copy.at,
-                &copy.destination,
-                copy.offset,
-                copy.len,
-            );
-        }
-        self.bytes.clear();
     }
 }
 
@@ -171,21 +137,76 @@ impl BufferUploads {
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(crate) fn batch_queued(&mut self, batched: bool) {
-        self.queued.batched = batched;
+    pub(crate) fn batch_queued(&mut self, device: Option<wgpu::Device>) {
+        self.queued.device = device;
+    }
+
+    // Copies the writes that the frame gathered into place, ahead of its passes.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn flush_queued(&mut self, queue: &wgpu::Queue) {
+        self.flush_block(queue);
+        let queued = &mut self.queued;
+        queued.recent.reach(std::mem::take(&mut queued.flushed));
+        queued.recent.end_frame();
+        let recent = align_up(queued.recent.value(), STAGING_CHUNK_BYTES);
+        if !(recent..=recent * 2).contains(&(queued.block.capacity() as u64)) {
+            queued.block = Vec::new();
+            queued.buffer = None;
+        }
     }
 
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(crate) fn flush_queued(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.queued.copies.is_empty() {
+    fn flush_block(&mut self, queue: &wgpu::Queue) {
+        let queued = &mut self.queued;
+        let Some(device) = &queued.device else {
+            return;
+        };
+        if queued.copies.is_empty() {
             return;
         }
-        let Self {
-            before_passes,
-            queued,
-            ..
-        } = self;
-        queued.flush(device, queue, before_passes_in(before_passes, device));
+        let len = queued.block.len() as u64;
+        queued.flushed += len;
+        let buffer = queued
+            .buffer
+            .take()
+            .filter(|buffer| buffer.size() >= len)
+            .unwrap_or_else(|| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Frame Queued Writes"),
+                    size: align_up(len, STAGING_CHUNK_BYTES),
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+        queue.write_buffer(&buffer, 0, &queued.block);
+        queued.block.clear();
+        let encoder = before_passes_in(&mut self.before_passes, device);
+        for copy in queued.copies.drain(..) {
+            encoder.copy_buffer_to_buffer(
+                &buffer,
+                copy.at,
+                &copy.destination,
+                copy.offset,
+                copy.len,
+            );
+        }
+        queued.buffer = Some(buffer);
+    }
+
+    // Opens a block with room for what recent frames wrote and a quarter more,
+    // or for as much as this frame wrote before.
+    #[cfg(any(target_arch = "wasm32", test))]
+    #[cold]
+    #[inline(never)]
+    fn open_block(&mut self, queue: &wgpu::Queue, len: usize) {
+        self.flush_block(queue);
+        let queued = &mut self.queued;
+        // The frame's submit reads the buffer of the block before.
+        queued.buffer = None;
+        let recent = queued.recent.value();
+        let room = queued.flushed.max(len as u64).max(recent + recent / 4);
+        let room = usize::try_from(align_up(room, STAGING_CHUNK_BYTES)).unwrap_or(len);
+        queued.block = Vec::with_capacity(room);
     }
 
     pub(crate) fn finish(&mut self) {
@@ -210,8 +231,9 @@ impl BufferUploads {
         self.before_passes = None;
         #[cfg(any(target_arch = "wasm32", test))]
         {
-            self.queued.bytes.clear();
+            self.queued.block.clear();
             self.queued.copies.clear();
+            self.queued.flushed = 0;
         }
         self.finish();
         self.recall();
@@ -296,13 +318,18 @@ impl BeforePassWriter for wgpu::Queue {
         offset: u64,
         bytes: &[u8],
     ) -> u64 {
-        if belt.queued.batched {
-            return belt.queued.stage(destination, offset, bytes);
-        }
         if bytes.is_empty() {
             return 0;
         }
-        self.write_buffer(destination, offset, bytes);
+        if belt.queued.device.is_none() {
+            self.write_buffer(destination, offset, bytes);
+            return bytes.len() as u64;
+        }
+        let block = &belt.queued.block;
+        if block.capacity() - block.len() < bytes.len() {
+            belt.open_block(self, bytes.len());
+        }
+        belt.queued.stage(destination, offset, bytes);
         bytes.len() as u64
     }
 }

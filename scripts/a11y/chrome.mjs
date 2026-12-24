@@ -318,7 +318,7 @@ export function createOwnedTempDir(prefix, options = {}) {
 
 // The Chrome to start, as scripts/a11y/web_robot.py finds it: CHROME, else
 // Chromium or Chrome on the PATH, else Chrome's place on a Mac.
-function chromePath() {
+export function chromePath() {
     if (process.env.CHROME) return process.env.CHROME;
     const directories = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
     for (const name of ["chromium", "google-chrome"]) {
@@ -354,6 +354,9 @@ export async function launchChrome(flags, output, options = {}) {
             `--user-data-dir=${profile}`,
             "--no-first-run",
             "--no-default-browser-check",
+            // On a Mac Chrome copies its whole app at each start, and a Chrome
+            // that a SIGKILL ends leaves the copy behind.
+            "--disable-features=MacAppCodeSignClone",
             // Without these Chrome on a Linux runner waits for a desktop keyring
             // and never loads a page.
             "--password-store=basic",

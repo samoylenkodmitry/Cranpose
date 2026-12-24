@@ -1087,6 +1087,7 @@ fn a_held_pointer_is_told_to_the_renderer_until_it_rests() {
     });
     shell.set_viewport(240.0, 120.0);
     shell.update();
+    shell.update_after_exact_interval(Duration::from_secs(1));
     assert_eq!(held.get(), 0, "no pointer is held yet");
     let told_in = |shell: &mut AppShell<HitGraphRenderer>, frames: u32| {
         let before = held.get();

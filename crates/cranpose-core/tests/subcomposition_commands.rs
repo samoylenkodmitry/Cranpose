@@ -91,26 +91,31 @@ fn a_subcomposition_composes_again_after_its_apply_failed() {
     let applier: Rc<dyn ApplierHost> = Rc::<ConcreteApplierHost<RetryApplier>>::clone(&host);
     let composer = Composer::new(slots(), applier, runtime.handle(), None);
     let local: CompositionLocal<u8> = compositionLocalOf(|| 0);
-    let own = slots();
+    let (outer, own) = (slots(), slots());
     let compose = |phase: Phase, value: u8, leaf: Option<u8>| {
         composer.enter_phase(phase);
         let mut parent = None;
-        let applied =
-            composer.with_composition_locals([local.provides(value)], Key(0), |composer| {
-                composer.subcompose_in(&own, None, |composer| {
-                    let id = composer.emit_node(OrderedParent::default);
-                    parent = Some(id);
-                    composer.push_parent(id);
-                    let leaf = leaf
-                        .map(|key| composer.with_key(&key, |composer| composer.emit_node(|| Leaf)));
-                    composer.pop_parent();
-                    (
-                        composer.phase(),
-                        composer.read_composition_local(&local),
-                        leaf,
-                    )
-                })
-            });
+        let subcomposition = |composer: &Composer| {
+            composer.subcompose_in(&own, None, |composer| {
+                let id = composer.emit_node(OrderedParent::default);
+                parent = Some(id);
+                composer.push_parent(id);
+                let leaf =
+                    leaf.map(|key| composer.with_key(&key, |composer| composer.emit_node(|| Leaf)));
+                composer.pop_parent();
+                (
+                    composer.phase(),
+                    composer.read_composition_local(&local),
+                    leaf,
+                )
+            })
+        };
+        // A pass of its own holds the slot of the provided local.
+        let applied = composer
+            .subcompose_in(&outer, None, |composer| {
+                composer.with_composition_locals([local.provides(value)], Key(0), subcomposition)
+            })
+            .expect("the pass around it");
         (parent.expect("the body ran"), applied)
     };
 

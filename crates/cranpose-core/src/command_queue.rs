@@ -13,7 +13,8 @@ pub(crate) use disposal_teardown::TeardownAnchorTarget;
 pub(crate) use pass_commands::PassCommands;
 
 use crate::{
-    Applier, Command, CommandCallback, DirtyBubble, NodeError, NodeId, sync_or_settle_children,
+    Applier, ChildPlace, Command, CommandCallback, DirtyBubble, NodeError, NodeId,
+    sync_or_settle_children,
 };
 
 pub(crate) const COMMAND_FLUSH_THRESHOLD: usize = 4096;
@@ -61,7 +62,7 @@ pub(crate) struct BubbleDirtyCommand {
 pub(crate) struct AttachChildCommand {
     pub(crate) parent_id: NodeId,
     pub(crate) child_id: NodeId,
-    pub(crate) insert_index: Option<usize>,
+    pub(crate) place: ChildPlace,
     pub(crate) bubble: DirtyBubble,
 }
 
@@ -142,13 +143,13 @@ impl CommandQueue {
             Command::AttachChild {
                 parent_id,
                 child_id,
-                insert_index,
+                place,
                 bubble,
             } => {
                 self.attach_children.push(AttachChildCommand {
                     parent_id,
                     child_id,
-                    insert_index,
+                    place,
                     bubble,
                 });
                 self.push_tag(CommandTag::AttachChild);
@@ -501,13 +502,13 @@ impl CommandPayloads<'_> {
                 let AttachChildCommand {
                     parent_id,
                     child_id,
-                    insert_index,
+                    place,
                     bubble,
                 } = next_command_payload(&mut self.attach_children, tag)?;
                 Command::AttachChild {
                     parent_id,
                     child_id,
-                    insert_index,
+                    place,
                     bubble,
                 }
                 .apply_with_cleanup(applier, cleanup)?;

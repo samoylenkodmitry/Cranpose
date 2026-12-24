@@ -29,5 +29,6 @@ if node "$REPO_ROOT/scripts/web/record_first_screen.mjs" "$SITE_DIR" "$ENTRY_HTM
         --bin cranpose-first-screen-glsl -- \
         "$RECORDED_DIR/first_screen_stages.txt" "$GLSL_OUT"
 else
-    echo "Warning: recording the first screen failed; the page builds its pipelines in its first frame"
+    "$REPO_ROOT/scripts/web/recording_failed.sh" \
+        "recording the first screen failed; the page builds its pipelines in its first frame"
 fi
