@@ -315,7 +315,8 @@ panic = "abort"
     run(['xcrun', '--sdk', sdk_name, 'swiftc', '-target', apple_target,
          '-sdk', sdk, '-O', '-parse-as-library', '-import-objc-header', root / 'Host.h',
          root / 'Host.swift', native_object, root / f'target/{target}/release/libcranpose_watchos_runner.a',
-         '-lc++', *native_libs.read_text().split(),
+         # The static library holds the whole framework.
+         '-Xlinker', '-dead_strip', '-lc++', *native_libs.read_text().split(),
          '-o', bundle / 'CranposeWatch'], env=env)
     # A companion's version must match the iPhone app's, which an app keeps
     # equal to its package version.
