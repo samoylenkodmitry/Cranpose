@@ -1,10 +1,10 @@
-use std::{any::Any, rc::Rc};
+use std::rc::Rc;
 
 use cranpose_core::{
     MemoryApplier, NodeId, RecordId,
     collections::{growth_slack::GrowthSlack, map::HashMap},
 };
-use cranpose_ui::{ModifierNodeSlices, ModifierSlicesRef, Point, Rect, SubcomposeLayoutNode};
+use cranpose_ui::{ModifierNodeSlices, ModifierSlicesRef, Point, Rect};
 
 use crate::{
     NodeUpdate, SceneUpdates,
@@ -15,10 +15,10 @@ use crate::{
     },
 };
 
+mod dirty_order;
+use dirty_order::DirtyOrder;
 mod dirty_records;
-use dirty_records::{
-    DirtyPlace, forget_dirty_node, remove_dirty_descendants, update_dirty_records,
-};
+use dirty_records::{forget_dirty_node, remove_dirty_descendants, update_dirty_records};
 mod draw_recording;
 #[cfg(feature = "layer-tree")]
 pub(crate) use draw_recording::draw_command_items;
@@ -59,10 +59,12 @@ use translate_geometry::{
 };
 mod translate_layer;
 mod translate_owned;
+mod undrawn_nodes;
 pub(crate) use translate_layer::TranslateScratch;
 use translate_layer::{
     ItemParts, translate_tracking_hits, translated_container, write_own_content_around_children,
 };
+use undrawn_nodes::update_nodes_without_record;
 
 #[derive(Clone, Copy)]
 struct SlicesView<'a> {
@@ -179,7 +181,7 @@ impl GraphUpdateReport {
 #[derive(Default)]
 pub(crate) struct DirtyRoom {
     nodes: HashMap<NodeId, NodeUpdate>,
-    order: Vec<DirtyPlace>,
+    order: DirtyOrder,
     ancestors: Vec<NodeId>,
 }
 
@@ -187,7 +189,7 @@ impl DirtyRoom {
     // Gives back the room a burst of dirty nodes took.
     fn trim(&mut self) {
         self.nodes.trim_growth_slack();
-        self.order.trim_growth_slack();
+        self.order.trim();
         self.ancestors.trim_growth_slack();
     }
 }
@@ -233,14 +235,16 @@ pub(crate) fn rebuild_from_applier(
     true
 }
 
-// Applies `updates` to `store` in place, and reports whether the hit targets
-// must be collected again or why the store must be built again.
+// Applies `updates` of the tree of `root` to `store` in place, and reports
+// whether the hit targets must be collected again or why the store must be
+// built again.
 pub(crate) fn update_from_applier(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
+    root: NodeId,
     updates: SceneUpdates<'_>,
 ) -> GraphUpdateReport {
-    let report = update_from_applier_inner(applier, store, updates);
+    let report = update_from_applier_inner(applier, store, root, updates);
     if !updates.is_empty() && report.applied() {
         store.finish_update();
     }
@@ -252,8 +256,10 @@ pub(crate) fn update_from_applier(
 fn dirty_node_updates(
     updates: SceneUpdates<'_>,
     dirty: &mut HashMap<NodeId, NodeUpdate>,
+    order: &mut DirtyOrder,
 ) -> GraphChanges {
     dirty.clear();
+    order.clear();
     dirty.reserve(updates.len());
     let mut changes = GraphChanges::default();
     for &(id, update) in updates {
@@ -267,7 +273,10 @@ fn dirty_node_updates(
                 }
                 *kind = merged;
             })
-            .or_insert(update);
+            .or_insert_with(|| {
+                order.push(id);
+                update
+            });
     }
     changes
 }
@@ -279,6 +288,7 @@ fn changes_layer(update: NodeUpdate) -> bool {
 fn update_from_applier_inner(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
+    root: NodeId,
     updates: SceneUpdates<'_>,
 ) -> GraphUpdateReport {
     if updates.is_empty() {
@@ -289,8 +299,8 @@ fn update_from_applier_inner(
     // The room of the frame before keeps its storage for this one.
     let mut room =
         crate::thread_state::with(|state| state.dirty_node_scratch.take()).unwrap_or_default();
-    let merged = dirty_node_updates(updates, &mut room.nodes);
-    let mut report = update_dirty_nodes(applier, store, &mut room);
+    let merged = dirty_node_updates(updates, &mut room.nodes, &mut room.order);
+    let mut report = update_dirty_nodes(applier, store, root, &mut room);
     report.layers_moved |= merged.contains(GraphChanges::Moves);
     room.nodes.clear();
     crate::thread_state::with(|state| state.dirty_node_scratch.set(Some(room)));
@@ -300,6 +310,7 @@ fn update_from_applier_inner(
 fn update_dirty_nodes(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
+    root: NodeId,
     room: &mut DirtyRoom,
 ) -> GraphUpdateReport {
     let DirtyRoom {
@@ -313,10 +324,11 @@ fn update_dirty_nodes(
         Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
     };
     if !nodes.is_empty() {
-        changes |= match update_nodes_without_record(applier, store, nodes, (order, ancestors)) {
-            Ok(changes) => changes,
-            Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
-        };
+        changes |=
+            match update_nodes_without_record(applier, store, root, nodes, (order, ancestors)) {
+                Ok(changes) => changes,
+                Err(reason) => return GraphUpdateReport::needs_rebuild(reason),
+            };
     }
     if !store.window_followers.is_empty() {
         changes |= match update_window_followers(applier, store, nodes, order) {
@@ -325,29 +337,6 @@ fn update_dirty_nodes(
         };
     }
     GraphUpdateReport::patched(changes)
-}
-
-// Lowers each of `nodes`, which the store holds no record of, as of a node
-// placed again, with the nearest node above it that the store draws. Out of
-// line in a page: few updates name such a node.
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn update_nodes_without_record(
-    applier: &mut MemoryApplier,
-    store: &mut SceneStore,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
-    (order, ancestors): (&mut Vec<DirtyPlace>, &mut Vec<NodeId>),
-) -> Result<GraphChanges, GraphRebuildReason> {
-    name_drawn_ancestors(applier, store, nodes, ancestors);
-    if nodes.is_empty() {
-        return Ok(GraphChanges::default());
-    }
-    let changes = update_named_nodes(applier, store, nodes, order)?;
-    nodes.retain(|&node, _| is_drawn(applier, node));
-    if nodes.is_empty() {
-        Ok(changes)
-    } else {
-        Err(GraphRebuildReason::UnmatchedDirtyNodes(nodes.len()))
-    }
 }
 
 // Reads again the layers of the nodes that follow where other nodes are in
@@ -359,7 +348,7 @@ fn update_window_followers(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut Vec<DirtyPlace>,
+    order: &mut DirtyOrder,
 ) -> Result<GraphChanges, GraphRebuildReason> {
     let mut followers = std::mem::take(&mut store.window_followers);
     followers.each_kept(
@@ -373,16 +362,17 @@ fn update_window_followers(
         },
     );
     store.window_followers = followers;
+    order.refill(nodes.keys().copied());
     update_named_nodes(applier, store, nodes, order)
 }
 
 // Updates the root and the records of the nodes in `nodes`, taking each node
-// it updates out of `nodes`.
+// it updates out of `nodes`. `order` names every node of `nodes`.
 fn update_named_nodes(
     applier: &mut MemoryApplier,
     store: &mut SceneStore,
     nodes: &mut HashMap<NodeId, NodeUpdate>,
-    order: &mut Vec<DirtyPlace>,
+    order: &mut DirtyOrder,
 ) -> Result<GraphChanges, GraphRebuildReason> {
     let root = store
         .root()
@@ -433,81 +423,6 @@ fn update_dirty_root(
     store.note_content_change(root);
     nodes.clear();
     Ok(GraphChanges::hits(hit_graph_dirty))
-}
-
-// Names in place of each node in `nodes` that the store holds no record of
-// the nearest node above it that the store draws, with new content, and
-// drops those a subcompose node above keeps inactive, which draw nothing.
-// `ancestors` is room for the nodes named.
-fn name_drawn_ancestors(
-    applier: &mut MemoryApplier,
-    store: &SceneStore,
-    nodes: &mut HashMap<NodeId, NodeUpdate>,
-    ancestors: &mut Vec<NodeId>,
-) {
-    ancestors.clear();
-    nodes.retain(|&node, _| {
-        if store.has_node(node) {
-            return true;
-        }
-        match climb(applier, node, |above| store.has_node(above)) {
-            ClimbEnd::Stop(ancestor) => {
-                ancestors.push(ancestor);
-                false
-            }
-            ClimbEnd::Inactive => false,
-            ClimbEnd::Top => true,
-        }
-    });
-    for &ancestor in ancestors.iter() {
-        nodes.insert(ancestor, NodeUpdate::Content);
-    }
-}
-
-fn is_drawn(applier: &MemoryApplier, node: NodeId) -> bool {
-    !matches!(climb(applier, node, |_| false), ClimbEnd::Inactive)
-}
-
-// Where a climb from a node through the nodes above it ended.
-enum ClimbEnd {
-    // At the node the climb's `stop` picked.
-    Stop(NodeId),
-    // Under a subcompose node that keeps the node the climb came from among
-    // its inactive children.
-    Inactive,
-    // Past the top.
-    Top,
-}
-
-// Climbs from `node` through the nodes above it that are not virtual, up to
-// the first that `stop` picks.
-fn climb(applier: &MemoryApplier, node: NodeId, stop: impl Fn(NodeId) -> bool) -> ClimbEnd {
-    let mut child = node;
-    let mut current = node;
-    while let Some(parent) = applier
-        .get_ref(current)
-        .ok()
-        .and_then(cranpose_core::Node::parent)
-    {
-        let Ok(parent_node) = applier.get_ref(parent) else {
-            return ClimbEnd::Top;
-        };
-        current = parent;
-        if parent_node.is_virtual() {
-            continue;
-        }
-        let parent_node: &dyn Any = parent_node;
-        if let Some(subcompose) = parent_node.downcast_ref::<SubcomposeLayoutNode>()
-            && !subcompose.with_active_children(|children| children.contains(&child))
-        {
-            return ClimbEnd::Inactive;
-        }
-        if stop(parent) {
-            return ClimbEnd::Stop(parent);
-        }
-        child = parent;
-    }
-    ClimbEnd::Top
 }
 
 // What the records above a layer pass to it, besides where they lie.

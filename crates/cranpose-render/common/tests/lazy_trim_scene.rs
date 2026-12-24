@@ -150,7 +150,12 @@ fn dropping_leading_keyed_lazy_rows_one_at_a_time_repaints_the_survivors() {
                 "dropping row {} told the scene phase nothing had moved",
                 count - 1
             );
-            graph.update_from_applier(
+            // The app shell hands on each node that the scene draws, also the
+            // row that the list let go since.
+            let mut drawn = Vec::new();
+            graph.node_window_bounds(&mut |node, _| drawn.push(node));
+            drawn.retain(|&node| node != root);
+            let in_place = graph.update_from_applier(
                 &mut applier.borrow(),
                 root,
                 &dirty
@@ -159,10 +164,12 @@ fn dropping_leading_keyed_lazy_rows_one_at_a_time_repaints_the_survivors() {
                     .chain(
                         moved
                             .iter()
+                            .chain(&drawn)
                             .map(|&id| (id, cranpose_render_common::NodeUpdate::Moved)),
                     )
                     .collect::<Vec<_>>(),
             );
+            assert!(in_place, "the update applies in place");
             applier.borrow().clear_runtime_handle();
         }
 

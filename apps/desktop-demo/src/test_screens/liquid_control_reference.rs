@@ -212,7 +212,7 @@ fn ControlContent(control: Control, initial: f32, activations: cranpose::Mutable
         Control::Confirmation => ReferenceConfirmation(initial as usize),
         Control::Popover => ReferencePopover(),
         Control::Toolbar => ReferenceToolbar(initial as usize),
-        Control::SwipeActions => ReferenceSwipeActions(),
+        Control::SwipeActions => ReferenceSwipeActions(initial == 1.0),
         Control::ContextMenu => ReferenceContextMenu(initial as usize),
         Control::ScrollEdge => ReferenceScrollEdge(initial as usize),
         Control::Sheet => ReferenceSheet(initial as usize == 1),
@@ -632,18 +632,18 @@ fn ReferenceToolbar(variant: usize) {
                     toolbar.prominent_button("Done", || {});
                 }
                 2 => {
-                    toolbar.icon_button(icons::SHARE, "Share", || {});
-                    toolbar.icon_button(icons::TRASH, "Delete", || {});
+                    toolbar.icon_button(icons::SHARE_OUTLINE, "Share", || {});
+                    toolbar.icon_button(icons::TRASH_OUTLINE, "Delete", || {});
                     toolbar.flexible_space();
-                    toolbar.icon_button(icons::PLUS, "Add", || {});
+                    toolbar.icon_button(icons::PLUS_OUTLINE, "Add", || {});
                 }
                 3 => {
-                    toolbar.icon_button(icons::SHARE, "Share", || {});
-                    toolbar.icon_button(icons::TRASH, "Delete", || {});
-                    toolbar.icon_button(icons::FOLDER, "Move", || {});
+                    toolbar.icon_button(icons::SHARE_OUTLINE, "Share", || {});
+                    toolbar.icon_button(icons::TRASH_OUTLINE, "Delete", || {});
+                    toolbar.icon_button(icons::FOLDER_OUTLINE, "Move", || {});
                     toolbar.flexible_space();
                     toolbar.button("Edit", || {});
-                    toolbar.icon_button(icons::PLUS, "Add", || {});
+                    toolbar.icon_button(icons::PLUS_OUTLINE, "Add", || {});
                 }
                 _ => {
                     toolbar.button("Edit", || {});
