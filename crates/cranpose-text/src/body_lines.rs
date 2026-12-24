@@ -49,8 +49,8 @@ pub(crate) struct SingleLineContext {
 // justification stretch: 24 B total in `BodyLines`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SingleLineRun {
-    size: f32,
-    baseline: f32,
+    pub(crate) size: f32,
+    pub(crate) baseline: f32,
     pub(crate) left: f32,
     text_end: u16,
     visible_end: u16,

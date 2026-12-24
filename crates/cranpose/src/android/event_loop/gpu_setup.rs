@@ -54,10 +54,14 @@ pub(super) fn create_android_gpu_resources(
     let (gpu, known_format) = match existing {
         Some(resources) => (resources.gpu, Some(resources.surface_format)),
         None => {
-            // A window takes one surface at a time, and the present thread of
-            // the last device may still hold the one on this window.
-            if let Some(thread) = renderer.and_then(WgpuRenderer::present_thread) {
-                thread.free_window(WINDOW_RELEASE_LIMIT)?;
+            if let Some(renderer) = renderer {
+                // A window takes one surface at a time, and the present thread
+                // of the last device may still hold the one on this window.
+                if let Some(thread) = renderer.present_thread() {
+                    thread.free_window(WINDOW_RELEASE_LIMIT)?;
+                }
+                // The next device gets the memory that the last one held.
+                renderer.release_gpu();
             }
             (device::shared_gpu(configured)?, None)
         }

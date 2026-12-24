@@ -462,7 +462,7 @@ fn init_gpu_threaded_for_android(
             resources.gpu_target(),
             Arc::new(frame_driver.frame_waker()),
             Some(Arc::new(super::frame_telemetry::monotonic_nanos)),
-            frame_driver.display_timing_observer(&resources.gpu.device),
+            frame_driver.present_observer(&resources.gpu.device),
         )
         .map_err(|error| AndroidSurfaceError::PresentRuntime(format!("{error:?}")))
 }
@@ -479,8 +479,7 @@ struct WindowTarget {
 
 // Opens a new device when the one in use was lost, on the window the old
 // one drew to, and hands it to the renderer: the composition, its state and
-// its input stay. When devices keep getting lost without a frame, the
-// activity finishes.
+// its input stay. When devices keep getting lost, the activity finishes.
 fn recover_lost_device<F>(
     app: &android_activity::AndroidApp,
     (device_loss, device_loss_drill, drained): (
@@ -501,7 +500,10 @@ fn recover_lost_device<F>(
     match device_loss.begin_recovery(drained) {
         RecoveryStep::Healthy => return,
         RecoveryStep::Exhausted => {
-            log::error!("[gpu-device] device keeps getting lost without a frame; finishing");
+            let driver = gpu_resources
+                .as_ref()
+                .map(|lost| lost.gpu.adapter.get_info());
+            log::error!("[gpu-device] the device keeps getting lost; finishing: {driver:?}");
             super::finish::finish_activity(app);
             return;
         }
@@ -539,7 +541,7 @@ fn recover_lost_device<F>(
         }
         Err(error) => {
             log::error!("[gpu-device] no new device after a loss: {error}");
-            if matches!(error, AndroidSurfaceError::WindowHeld(_)) {
+            if error.may_open_later() {
                 // The next pass of the loop tries again; each try counts.
                 *gpu_resources = Some(lost);
                 device_loss.report_loss();
@@ -819,12 +821,12 @@ pub fn run(
     keep_pipeline_cache(&app);
     super::device::open_ahead(settings.android_gpu_backend);
 
+    super::services::register_all(&app, &settings);
+
     let present_thread = super::present_thread::presents_on_thread();
     if present_thread {
         log::info!("[present-runtime] threaded present enabled");
     }
-
-    super::services::register_all(&app, &settings);
 
     read_android_configuration(&app);
 
@@ -875,10 +877,7 @@ pub fn run(
     let mut android_platform = AndroidPlatform::new();
     let mut current_host_window_size = Size::ZERO;
     let mut device_loss = crate::gpu_loss::LossSignal::default();
-    let mut device_loss_drill = crate::gpu_loss::LossDrill::from_launch_args(
-        &device_loss,
-        super::services::wake_native_loop,
-    );
+    let mut device_loss_drill = android_frame_driver.loss_drill(&device_loss);
     let mut initial_host_window_size = settings.initial_size_explicit.then(|| {
         Size::new(
             settings.initial_width as f32,

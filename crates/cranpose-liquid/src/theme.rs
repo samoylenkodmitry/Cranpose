@@ -11,7 +11,7 @@ use cranpose_ui_graphics::Color;
 
 use crate::{
     appearance::GlassTintAmount,
-    palette::{DEFAULT_ACCENT, LiquidPalette},
+    palette::{LIGHT_ACCENT, LiquidPalette},
 };
 
 /// Whether the theme follows the OS appearance or is pinned.
@@ -324,17 +324,26 @@ pub struct LiquidThemeSpec {
 }
 
 impl LiquidThemeSpec {
-    /// Uses generated colors with the default accent, typography and glass strength.
+    /// Uses generated colors with the blue accent of iOS 27 and default typography and glass
+    /// strength.
     pub fn system(scheme: SchemeMode) -> Self {
-        Self::system_with_accent(scheme, DEFAULT_ACCENT)
+        Self {
+            palette: LiquidPalette::System {
+                scheme,
+                accent: None,
+            },
+            ..Self::default()
+        }
     }
 
     /// Uses generated colors with an explicit accent and default typography and glass strength.
     pub fn system_with_accent(scheme: SchemeMode, accent: Color) -> Self {
         Self {
-            palette: LiquidPalette::System { scheme, accent },
-            typography: LiquidTypography::default(),
-            glass_tint_amount: GlassTintAmount::default(),
+            palette: LiquidPalette::System {
+                scheme,
+                accent: Some(accent),
+            },
+            ..Self::default()
         }
     }
 }
@@ -353,7 +362,7 @@ fn theme_local<T: Clone + PartialEq + 'static>(
 fn local_liquid_colors() -> CompositionLocal<LiquidColors> {
     theme_local(
         |locals| &locals.colors,
-        || LiquidColors::light(DEFAULT_ACCENT),
+        || LiquidColors::light(LIGHT_ACCENT),
     )
 }
 
