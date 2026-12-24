@@ -734,8 +734,10 @@ take_exclusive_host_lock() {
             | tee -a "$LOG_FILE"
         return 1
     fi
-    host_capacity_turnstile_release
+    # Before the turnstile opens: a measurement outside CI behind it looks for a
+    # job that works, and leaves.
     robot_work_begins
+    host_capacity_turnstile_release
 
     # The lock covers this fleet. It does not cover the nineteen other
     # repositories' runners on the same box, so also wait for the load average

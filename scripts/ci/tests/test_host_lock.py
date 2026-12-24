@@ -536,10 +536,15 @@ class HostLockProcesses(unittest.TestCase):
         suite = self.spawn([fixture / "run_robot_test.sh", "--skip-build", "--classes", "serial"], cwd=fixture)
         self.wait_line(suite, "waiting for the exclusive")
         self.assertFalse(a_job_of_ci_works(), "The suite slows the build for which it waits")
+        # Behind the suite it would hold back the jobs of CI until the suite ends.
+        measurement = self.start("--exclusive", "", env=outside)
+        self.wait_line(measurement, "waiting behind another measurement")
         build_release.touch()
         self.assert_success(build)
         self.wait_file(started)
         self.assertTrue(a_job_of_ci_works())
+        output, _ = measurement.communicate(timeout=PATIENCE_SECS)
+        self.assertEqual(measurement.returncode, 75, output)
         release.touch()
         self.assert_success(suite)
 
