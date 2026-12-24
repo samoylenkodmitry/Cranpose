@@ -138,7 +138,7 @@ let transitionSeconds = 1.0
 func fail(_ error: Error, report: String) -> Never {
     if !report.isEmpty {
         let failure = try? JSONSerialization.data(withJSONObject: ["error": "\(error)"])
-        try? failure?.write(to: URL(fileURLWithPath: report))
+        try? failure?.write(to: URL(fileURLWithPath: report), options: .atomic)
     }
     FileHandle.standardError.write("\(error)\n".data(using: .utf8) ?? Data())
     exit(1)
