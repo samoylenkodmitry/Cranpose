@@ -117,26 +117,34 @@ extern "C" {
 
 #[wasm_bindgen(inline_js = r#"
 const FALLBACK_KEY = "cranpose_webgpu_pipeline_fallback";
-export function webgpuPipelineFallbackFlag() {
+function storedInSession() {
     try { return sessionStorage.getItem(FALLBACK_KEY) === "1"; }
     catch (_) { return false; }
 }
-export function setWebgpuPipelineFallbackFlag() {
-    try {
-        if (sessionStorage.getItem(FALLBACK_KEY) === "1") return false;
-        sessionStorage.setItem(FALLBACK_KEY, "1");
-        return sessionStorage.getItem(FALLBACK_KEY) === "1";
-    } catch (_) {
-        return false;
+export function webgpuPipelineFallbackFlag() {
+    return storedInSession() || history.state?.[FALLBACK_KEY] === "1";
+}
+// Reloads the page with the flag set. A page without room in its session
+// storage, or without the storage, keeps the flag in its history entry, which
+// a reload opens again. A page that a reload brought back without the flag
+// loses every flag. It reloads no more.
+export function reloadWithoutWebGpu() {
+    try { sessionStorage.setItem(FALLBACK_KEY, "1"); } catch (_) {}
+    if (!storedInSession()) {
+        if (performance.getEntriesByType("navigation")[0]?.type === "reload") return false;
+        try { history.replaceState({ ...history.state, [FALLBACK_KEY]: "1" }, ""); }
+        catch (_) { return false; }
     }
+    location.reload();
+    return true;
 }
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = webgpuPipelineFallbackFlag)]
     fn webgpu_pipeline_fallback_active() -> bool;
     #[cfg(feature = "renderer-wgpu")]
-    #[wasm_bindgen(js_name = setWebgpuPipelineFallbackFlag)]
-    fn set_webgpu_pipeline_fallback_flag() -> bool;
+    #[wasm_bindgen(js_name = reloadWithoutWebGpu)]
+    fn reload_without_webgpu() -> bool;
 }
 
 #[cfg(feature = "renderer-wgpu")]
@@ -153,20 +161,23 @@ pub(super) fn is_core_webgpu_pipeline(label: &str) -> bool {
     )
 }
 
+// Leaves WebGPU, whose pipeline `pipeline_label` failed: the page reloads and
+// starts on another backend, or says why it cannot draw.
 #[cfg(feature = "renderer-wgpu")]
-pub(super) fn request_webgpu_pipeline_fallback(
-    window: &web_sys::Window,
-    pipeline_label: &str,
-) -> bool {
-    if !set_webgpu_pipeline_fallback_flag() {
-        log::error!(
-            "WebGPU core pipeline failed ({pipeline_label}); session storage unavailable for WebGL2 reload fallback"
-        );
-        return false;
+pub(super) fn leave_webgpu(pipeline_label: &str) {
+    if reload_without_webgpu() {
+        log::warn!("WebGPU core pipeline failed ({pipeline_label}); reloading without WebGPU");
+        return;
     }
-    log::warn!("WebGPU core pipeline failed ({pipeline_label}); reloading with WebGL2 fallback");
-    let _ = window.location().reload();
-    true
+    log::error!("WebGPU core pipeline failed ({pipeline_label}); the page cannot leave WebGPU");
+    if let Some(canvas) = super::frame_host::canvas() {
+        super::no_gpu::show_startup_error(
+            &canvas,
+            WebBackendPreference::Auto.query_name(),
+            &JsValue::from_str(&format!("error:{pipeline_label} failed")),
+            &raw_probe_webgl2(),
+        );
+    }
 }
 
 #[cfg(not(feature = "renderer-wgpu"))]
