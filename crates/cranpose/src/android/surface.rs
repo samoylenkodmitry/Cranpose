@@ -18,6 +18,8 @@ pub(crate) enum AndroidSurfaceError {
     NoSurfaceFormat,
     #[error("Android WGPU surface reports no supported alpha modes")]
     NoAlphaMode,
+    #[error("the window is not free for a new surface: {0}")]
+    WindowHeld(#[from] cranpose_render_wgpu::SurfaceHeld),
     #[error("failed to start Android present runtime: {0}")]
     PresentRuntime(String),
 }
