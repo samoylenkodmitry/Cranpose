@@ -774,7 +774,6 @@ dependencies = [
  "cranpose-gl-templates",
  "cranpose-macros",
  "cranpose-services",
- "cranpose-shader-precompile",
  "cranpose-ui",
  "cranpose-ui-graphics",
  "cranpose-ui-layout",
