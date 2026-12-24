@@ -60,6 +60,23 @@ impl ShapedGlyph {
         }
     }
 
+    // The glyph whose `id_bits` are `id`.
+    #[inline]
+    pub(crate) fn of_bits(id: u32, cluster: u32, advance: i32) -> Self {
+        Self {
+            id,
+            cluster,
+            advance,
+        }
+    }
+
+    // The glyph's id, with the top bit set when a line break before its cluster
+    // is unsafe.
+    #[inline]
+    pub(crate) fn id_bits(&self) -> u32 {
+        self.id
+    }
+
     // The glyph in the cluster at `cluster`.
     pub(crate) fn in_cluster(self, cluster: u32) -> Self {
         Self { cluster, ..self }

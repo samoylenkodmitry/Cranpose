@@ -48,13 +48,15 @@ impl ClusterWidths {
         glyphs: &[ShapedGlyph],
     ) {
         self.clusters.clear();
-        self.total = ClusterTotal::default();
+        // A local sum stays in registers over the glyphs of the text.
+        let mut total = ClusterTotal::default();
         each_cluster_glyph(items, input, faces, glyphs, |start, advance, spacing| {
-            let before = self.total.width;
-            if self.total.add(start, advance, spacing) {
+            let before = total.width;
+            if total.add(start, advance, spacing) {
                 self.clusters.push((start, before));
             }
         });
+        self.total = total;
         // Clusters start in text order, each once: as many as the text has
         // bytes start at every byte.
         self.dense = input.text.len() == self.clusters.len();
