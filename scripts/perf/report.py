@@ -2,10 +2,10 @@
 """Reports a night's confirmed regressions on the open regression issue.
 
 Names the commits main gained since the previous night measured it, gives
-each regressed scenario's medians on both builds, and the command that
-reproduces the comparison. The report is a comment on the open issue that
-carries the label; the first night with none open creates the issue. Nights
-without a confirmed regression report nothing.
+the figures of both builds in each regressed scenario of a phone or screen of
+an ESP32 board, and the command that reproduces the comparison. The report is
+a comment on the open issue that carries the label; the first night with none
+open creates the issue. Nights without a confirmed regression report nothing.
 Usage: report.py --run RUN_JSON (with GH_TOKEN set)
 """
 
@@ -17,6 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 DATA_BRANCH = 'perf-data'
 LABEL = 'perf-regression'
+BOARD_KIND = 'esp32-release'
 UNITS = {'fps': 'fps', 'cpu_ms_per_frame': 'ms CPU/frame', 'desired_to_present_p50_ms': 'ms to screen'}
 STARTS = {'first': 'first start after install', 'second': 'second start'}
 
@@ -33,16 +34,54 @@ def previous_main(run):
     return nights[-1]['main'] if nights else None
 
 
-def body(run):
+def gained(run):
+    """The commits since the last night, as the report's first lines say it."""
+    main, since = run['main'], previous_main(run)
+    if since is None:
+        return f'This is the first night measured; main is {main[:9]}.'
+    return (f'Main gained these commits since the last night measured it: '
+            f'[{since[:9]}...{main[:9]}](https://github.com/samoylenkodmitry/Cranpose/compare/{since}...{main}).')
+
+
+def board_body(run):
+    """The report of an ESP32 board's run, which release_ab.py writes."""
+    release, main, device = run['release'], run['main'], run['device']['ro.product.model']
+    lines = [
+        f'The nightly comparison on the {device} found main ({main[:9]}) slower than {release} on the screens '
+        f'below. {gained(run)}',
+        '',
+        f'| screen | {release}: ms a frame | main: ms a frame | change | {release}: instructions | '
+        'main: instructions |',
+        '|---|---|---|---|---|---|',
+    ]
+    for entry in run['screens']:
+        if entry['screen'] not in run['confirmed_regressions']:
+            continue
+        sides = [entry['release'], entry['main']]
+        before, after = (sum(side['frame_ms']) / len(side['frame_ms']) for side in sides)
+        times = [' '.join(f'{ms:.2f}' for ms in side['frame_ms']) for side in sides]
+        counts = [f'{min(side["instructions_k"])}K' for side in sides]
+        lines.append(f'| {entry["screen"]} | {times[0]} | {times[1]} | {(after - before) / before:+.1%} | '
+                     f'{counts[0]} | {counts[1]} |')
+    lines += [
+        '',
+        'Each time is the mean frame of one image. A side has several, whose code the linker puts at other '
+        'places. Every reading of main lies above every one of the release, by more than the images of a '
+        'side differ. Reproduce it with the board on the machine:',
+        '',
+        '```bash',
+        f'just esp32-ab {device.lower()} --unpaired {release}=$(git rev-parse {release}^{{commit}}) main={main}',
+        '```',
+    ]
+    return '\n'.join(lines)
+
+
+def phone_body(run):
     release, main = run['release'], run['main']
     names = [subject['name'] for subject in run['subjects']]
-    since = previous_main(run)
-    commits = (f'Main gained these commits since the last night measured it: '
-               f'[{since[:9]}...{main[:9]}](https://github.com/samoylenkodmitry/Cranpose/compare/{since}...{main}).'
-               if since else f'This is the first night measured; main is {main[:9]}.')
     lines = [
         f'The nightly comparison on the {run["device"]["ro.product.model"]} found main ({main[:9]}) '
-        f'slower than {release}, twice in a row, in the scenarios below. {commits}',
+        f'slower than {release}, twice in a row, in the scenarios below. {gained(run)}',
         '',
         '| scenario | start | metric | ' + f'{release} | main ({main[:9]}) | change |',
         '|---|---|---|---|---|---|',
@@ -71,6 +110,10 @@ def body(run):
     return '\n'.join(lines)
 
 
+def body(run):
+    return board_body(run) if run['kind'] == BOARD_KIND else phone_body(run)
+
+
 def open_issue():
     """The number of the oldest open regression issue, or None."""
     listed = subprocess.run(['gh', 'issue', 'list', '--label', LABEL, '--state', 'open',
@@ -96,8 +139,8 @@ def main():
     if number is not None:
         subprocess.run(['gh', 'issue', 'comment', str(number), '--body', body(run)], cwd=REPO, check=True)
         return
-    title = (f'Nightly: main {run["main"][:9]} slower than {run["release"]} on '
-             f'{", ".join(run["confirmed_regressions"])}')
+    title = (f'Nightly: main {run["main"][:9]} slower than {run["release"]} in '
+             f'{", ".join(run["confirmed_regressions"])} on {run["device"]["ro.product.model"]}')
     subprocess.run(['gh', 'issue', 'create', '--title', title, '--label', LABEL, '--body', body(run)],
                    cwd=REPO, check=True)
 

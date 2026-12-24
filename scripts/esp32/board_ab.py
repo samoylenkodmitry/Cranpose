@@ -196,6 +196,15 @@ def distinct_images(commit, elves):
         sys.exit(f"two placements of {commit[:12]} are one image: the gaps moved no code")
 
 
+def screen_count(board):
+    return 4 + 4 * LARGE_SCREENS[board]
+
+
+def run_seconds(board):
+    """How long an image takes to show each of its screens."""
+    return screen_count(board) * SCREEN_SECONDS + BOOT_SECONDS
+
+
 def run(board, port, images, elf, log, seconds):
     board_run.flash(board, port, elf, images / "p0.bootloader", images / "partitions.csv", log)
     capture = board_run.capture_usb if board_run.BOARDS[board]["console"] == "usb" else board_run.capture_uart
@@ -312,7 +321,7 @@ def main():
     args = parser.parse_args()
     if len(args.revisions) < 2:
         sys.exit("give a base and at least one revision")
-    port = args.port or board_run.one(board_run.BOARDS[args.board]["port"], "serial port")
+    port = args.port or board_run.serial_port(args.board)
     legs = [leg(revision) for revision in args.revisions]
     names = [name for name, _ in legs]
     commits = [commit for _, commit in legs]
@@ -327,17 +336,16 @@ def main():
     run_dir = pathlib.Path(run_folder.name)
     builds = {commit: build(tree, args.board, commit, args.placements, not args.no_hot_code, run_dir)
               for commit in dict.fromkeys(commits)}
-    screens = 4 + 4 * LARGE_SCREENS[args.board]
-    seconds = screens * SCREEN_SECONDS + BOOT_SECONDS
     results = {name: [] for name in names}
     with board_run.board_lock(port):
         for seed in range(args.placements):
             for name, commit in zip(names, commits):
                 images, elves, out = builds[commit]
                 log = out / f"p{seed}.log"
-                results[name].append(figures(run(args.board, port, images, elves[seed], log, seconds)))
+                results[name].append(figures(run(args.board, port, images, elves[seed], log,
+                                                 run_seconds(args.board))))
             print(f"placement {seed + 1} of {args.placements}:\n{report(results, names)}\n", flush=True)
-    lacks = incomplete(results, names, screens, args.placements)
+    lacks = incomplete(results, names, screen_count(args.board), args.placements)
     if lacks:
         sys.exit("the run decides nothing:\n" + "\n".join(lacks))
     if args.null:

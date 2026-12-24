@@ -52,9 +52,11 @@ IDF_VERSION = "v5.5.5"
 # and 2), 10^7 / ((168 + 16 + 32 * 5) * 484) = 60.06 Hz (V1.0, page 213).
 BOARDS = {
     "es3c35p": {"mcu": "esp32s3", "console": "usb", "port": "/dev/cu.usbmodem*",
+                "linux_port": "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00",
                 "baud": 921600, "flash_size": "8mb", "partitions": "partitions.csv",
                 "panel_hz": 59.90},
     "e32r35t": {"mcu": "esp32", "console": "uart", "port": "/dev/cu.usbserial-*",
+                "linux_port": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0",
                 "baud": 2000000, "flash_size": "4mb", "partitions": "partitions_4mb.csv",
                 "panel_hz": 60.06},
 }
@@ -72,6 +74,12 @@ def one(pattern, what):
     if len(found) != 1:
         sys.exit(f"{what}: {len(found)} matches for {pattern}; pass it explicitly")
     return found[0]
+
+
+def serial_port(board):
+    """The port `board` hangs on, found by the name its USB chip gives it."""
+    pattern = "linux_port" if sys.platform.startswith("linux") else "port"
+    return one(BOARDS[board][pattern], f"serial port of {board}")
 
 
 def board_lock(port):
@@ -278,7 +286,7 @@ def main():
     config = BOARDS[args.board]
     # The builds run in the apps' directories.
     args.log = args.log.resolve()
-    port = args.port or one(config["port"], "serial port")
+    port = args.port or serial_port(args.board)
     component = args.component.resolve() if args.component else None
     args.log.parent.mkdir(parents=True, exist_ok=True)
     extra = [path.resolve() for path in args.sdkconfig]

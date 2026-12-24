@@ -7,7 +7,6 @@ import os
 import re
 import selectors
 import subprocess
-import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,8 +17,6 @@ BENCH = board.ROOT / 'benchmarks/esp32'
 
 STARTS = ('first', 'second')
 SECONDS = 5
-PORTS = {'es3c35p': '/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_*-if00',
-         'e32r35t': '/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0'}
 SOURCES = {'cranpose': 'apps/esp32-demo/src/main.rs', 'lvgl': 'benchmarks/esp32/lvgl-app/main/main.c',
            'slint': 'benchmarks/esp32/slint-app/ui/dashboard.slint'}
 
@@ -132,8 +129,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     port = args.port
     if args.phase == 'measure' and not port:
-        pattern = PORTS[args.board] if sys.platform.startswith('linux') else board.BOARDS[args.board]['port']
-        port = board.one(pattern, 'board port')
+        port = board.serial_port(args.board)
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=board.ROOT, text=True).strip()
     lvgl = (board.LVGL / 'main/idf_component.yml').read_text()
     version = re.search(r'lvgl/lvgl:\s*"([^"]+)"', lvgl)[1]

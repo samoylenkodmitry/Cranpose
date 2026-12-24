@@ -10,8 +10,9 @@ name: perf nightly
 # browser apps. The Mac the Mate is attached to builds Cranpose's APKs,
 # signed by the key its earlier builds carry, and compares Cranpose main
 # with the latest release on the Mate; the Mate and the Mi TV Stick then
-# measure the same APKs, and the Mate measures Chrome. Each ESP32 board
-# builds and measures its own firmware.
+# measure the same APKs, and the Mate measures Chrome. The ESP32 boards
+# measure firmware from GitHub's machines, main's against the last release's
+# too.
 # The Performance tab reads the published results from the perf-data branch.
 
 on:
@@ -255,14 +256,50 @@ jobs:
         if: ${{ !cancelled() && needs.build.outputs.browser == 'success' }}
         run: just web-first-picture-code "$RUNNER_TEMP/first-picture-code" "$RUNNER_TEMP/gauntlet-browser/cranpose"
 
-  # Each board builds and measures its own firmware on its runner. The two
-  # boards' setups and builds take the ESP SDK lock in turn, as they share
-  # ~/.espressif; the firmware reports its own frame times, so a board
-  # measures beside builds and beside the other board.
-  esp32:
-    name: firmware on ${{ matrix.board }}
+  # The firmware reports its own frame times, so a board measures beside the
+  # jobs of samarch-1 and beside the other board. Its images come from a
+  # machine of GitHub's: on samarch-1 the two boards' builds share the ESP-IDF
+  # tools, whose lock they took in turn.
+  esp32-images:
+    name: images for ${{ matrix.board }}
     needs: decide
     if: needs.decide.outputs.run == 'true' && inputs.platform != 'macm3'
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [es3c35p, e32r35t]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      BOARD: ${{ matrix.board }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The release tags name the release that main is compared with.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/checks-machine
+        with:
+          check: clippy
+      - name: Set up the board toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build pkg-config libudev-dev python3-venv cmake flex bison gperf
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          scripts/esp32/setup.sh --boards-only
+      - name: Build the firmware of the frameworks and of the release
+        run: just perf-esp32-images "$BOARD" "$RUNNER_TEMP/esp32"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: esp32-images-${{ matrix.board }}
+          path: ${{ runner.temp }}/esp32
+          retention-days: 2
+          if-no-files-found: error
+
+  esp32:
+    name: firmware on ${{ matrix.board }}
+    needs: [decide, esp32-images]
+    if: ${{ !cancelled() && needs.decide.outputs.run == 'true' && inputs.platform != 'macm3' }}
     strategy:
       fail-fast: false
       matrix:
@@ -272,12 +309,10 @@ jobs:
           - board: e32r35t
             runner: device-e32r35t
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     permissions:
       contents: write
-    defaults:
-      run:
-        shell: ${{ github.workspace }}/scripts/ci/with_host_lock.sh --shared bash --noprofile --norc -eo pipefail {0}
+      issues: write
     env:
       BOARD: ${{ matrix.board }}
     steps:
@@ -285,28 +320,37 @@ jobs:
         with:
           persist-credentials: false
       - name: Name the board's folder
-        run: echo "ESP32_OUTPUT=$RUNNER_TEMP/esp32-$GITHUB_RUN_ID-$BOARD" >> "$GITHUB_ENV"
-      - name: Configure the board toolchain
         run: |
+          echo "ESP32_OUTPUT=$RUNNER_TEMP/esp32-$GITHUB_RUN_ID-$BOARD" >> "$GITHUB_ENV"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.cargo/bin:$PATH"
-          scripts/esp32/setup.sh --boards-only
+      - name: Fetch the board's images
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: esp32-images-${{ matrix.board }}
+          path: ${{ env.ESP32_OUTPUT }}
       - name: Measure both boots of the board's firmware
-        # Outside the job's shared lock: the recipe takes it for the build.
-        shell: bash --noprofile --norc -eo pipefail {0}
         run: just perf-esp32 "$BOARD" "$ESP32_OUTPUT"
       - name: Publish the board's run
         env:
           GH_TOKEN: ${{ github.token }}
         run: just perf-publish "$ESP32_OUTPUT/report.json"
+      - name: Compare main with the last release
+        id: release
+        if: ${{ !cancelled() }}
+        run: just perf-esp32-release "$BOARD" "$ESP32_OUTPUT/release"
+      - name: Report confirmed regressions
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: just perf-report "$ESP32_OUTPUT/release/run.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
           name: perf-esp32-${{ matrix.board }}
           path: |
-            ${{ env.ESP32_OUTPUT }}/*.log
-            ${{ env.ESP32_OUTPUT }}/*.build
-            ${{ env.ESP32_OUTPUT }}/*.json
+            ${{ env.ESP32_OUTPUT }}/**/*.log
+            ${{ env.ESP32_OUTPUT }}/**/*.build
+            ${{ env.ESP32_OUTPUT }}/**/*.json
           retention-days: 30
 
   # The Mac the Mate 20 X is attached to builds Cranpose's APKs, signed by
