@@ -518,6 +518,17 @@ median render took 2.88 and 2.98 ms a frame against 3.13 and 3.28 ms
 before (two legs each). Giving the memory back at every reset reached
 142 MiB but cost the present thread 0.2 to 0.3 ms a frame.
 
+### Vulkan command pools start with one command buffer
+
+`wgpu-hal` allocated 16 command buffers whenever a pool had none left. A
+driver may take memory for each before it records anything: the Mali-G31
+of a Mi TV Stick allocates 25,064 bytes on its heap. `wgpu-core` keeps an
+encoder with a pool of its own for each command encoder that is open or in
+flight, so a Cranpose app with one canvas held nine pools and 144 command
+buffers, 3.6 MB, of which a frame records two to four a pool. The fork
+allocates one at first and as many as the pool holds each time it runs out,
+up to 16 in one call.
+
 ### WebGPU pipelines compile in the background
 
 On the WebGPU backend `createRenderPipeline` hands the browser each
