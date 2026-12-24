@@ -122,6 +122,7 @@ use crate::{
     composable,
     density::Density,
     fling_animation::FlingAnimation,
+    held_scroll::HeldScroll,
     layout_direction::LayoutDirection,
     modifier::{GraphicsLayer, Modifier, TransformOrigin},
     round_scaling_list::{CentreAnchor, PlacedRow, ScaleAlpha, ScalingParams, place_row_with},
@@ -637,6 +638,7 @@ pub fn WearScalingLazyColumnNode(
             items,
             heights,
             indicator,
+            held_scroll: Rc::clone(&inner.held_scroll),
             summary: inner.summary,
             readers: Rc::clone(&inner.readers),
             window: Cell::default(),
@@ -690,6 +692,7 @@ struct WearScalingMeasureOutputs {
     items: Rc<RefCell<Vec<WearScalingItemInfo>>>,
     heights: Rc<RefCell<ItemHeights>>,
     indicator: Rc<RefCell<IndicatorState>>,
+    held_scroll: Rc<HeldScroll>,
     summary: MutableState<WearScalingListSummary>,
     readers: Rc<LayoutReaders>,
     // The rows of the last measure, kept for the next one.
@@ -717,6 +720,13 @@ impl WearScalingMeasureOutputs {
         {
             change.set(());
         }
+    }
+
+    // The density of a measure, which the list's short scrolls go by.
+    fn density_of(&self, scope: &SubcomposeMeasureScopeImpl<'_>) -> f32 {
+        let density = scope.density();
+        self.held_scroll.set_density(density);
+        density
     }
 
     fn publish_empty(&self, viewport: f32) {
@@ -750,7 +760,7 @@ fn measure_wear_scaling_list(
     } = outputs;
     let spec = inputs.spec;
     let top_aligned = spec.auto_centering.is_none();
-    let scale = scope.density();
+    let scale = outputs.density_of(scope);
     let density = Density::new(scale, 1.0);
     let width = if constraints.max_width.is_finite() {
         constraints.max_width

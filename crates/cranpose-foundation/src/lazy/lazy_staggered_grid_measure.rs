@@ -464,6 +464,7 @@ pub fn measure_lazy_staggered_grid<S: LazyStaggeredItemSource>(
     }
     let lane_count = grid.lane_offsets.len().clamp(1, usize::from(FULL_LINE) - 1);
     lanes.prepare(lane_count, config.spacing, items_count);
+    state.set_density(config.density);
     let snapshot = state.begin_measure_pass();
     let pass = Pass::new(
         items_count,

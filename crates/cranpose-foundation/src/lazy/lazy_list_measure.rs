@@ -32,6 +32,9 @@ const MIN_IDLE_WARM_BEYOND_BOUNDS_ITEMS: usize = 4;
 /// Configuration for lazy list measurement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LazyListMeasureConfig {
+    /// Device pixels per layout pixel. A scroll by less than half a device pixel waits for more.
+    pub density: f32,
+
     /// The axis along which the list lays out its items.
     pub axis: Axis,
     /// Whether horizontal placement resolves start from the right edge.
@@ -68,6 +71,7 @@ pub struct LazyListMeasureConfig {
 impl Default for LazyListMeasureConfig {
     fn default() -> Self {
         Self {
+            density: 1.0,
             axis: Axis::Vertical,
             is_rtl: false,
             reverse_layout: false,
@@ -365,6 +369,7 @@ where
     S: LazyItemSource,
 {
     let (raw_viewport_size, effective_viewport_size) = viewport_sizes;
+    state.set_density(config.density);
 
     let pending_scroll_delta = measure_state.pending_scroll_delta;
     let window_scroll_delta = measure_state.window_scroll_delta;

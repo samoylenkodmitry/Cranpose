@@ -50,6 +50,7 @@ fn lazy_list_placements_reuse_output_storage() {
     let item = placed_item(0, 7.0, &[NodeId(101), NodeId(102)], &[0.0, 5.0]);
     let config = LazyListLayoutConfig {
         measure: LazyListMeasureConfig {
+            density: 1.0,
             axis: Axis::Vertical,
             is_rtl: false,
             reverse_layout: false,
@@ -83,6 +84,7 @@ fn lazy_list_placements_retain_offscreen_measured_items_for_renderer_prewarm() {
 
     let config = LazyListLayoutConfig {
         measure: LazyListMeasureConfig {
+            density: 1.0,
             axis: Axis::Vertical,
             is_rtl: false,
             reverse_layout: false,

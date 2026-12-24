@@ -27,6 +27,9 @@ trait SpringTarget: Copy + 'static {
     // exactly there.
     type Landing: 'static;
 
+    // The longest way that no pixel shows, zero before the first measure.
+    fn half_pixel(self) -> f32;
+
     // Moves the content by `delta` toward the end. Returns how far it moved.
     fn move_by(self, delta: f32) -> f32;
 
@@ -40,6 +43,10 @@ trait SpringTarget: Copy + 'static {
 
 impl SpringTarget for LazyListState {
     type Landing = (usize, f32);
+
+    fn half_pixel(self) -> f32 {
+        Self::half_pixel(&self)
+    }
 
     fn move_by(self, delta: f32) -> f32 {
         -self.dispatch_scroll_delta(-delta)
@@ -60,6 +67,10 @@ impl SpringTarget for LazyListState {
 
 impl SpringTarget for ScrollState {
     type Landing = f32;
+
+    fn half_pixel(self) -> f32 {
+        Self::half_pixel(&self)
+    }
 
     fn move_by(self, delta: f32) -> f32 {
         self.dispatch_raw_delta(delta)
@@ -127,7 +138,10 @@ fn animate<S: SpringTarget>(state: S, distance: f32, land: Option<S::Landing>) {
         }
         return;
     };
-    let settle = SettleAnimation::new(runtime, SpringParams::SCROLL_TO);
+    // This spring does not pass its target, so the frame that comes as close
+    // as no pixel shows goes to the end.
+    let settle =
+        SettleAnimation::new(runtime, SpringParams::SCROLL_TO).resting_within(state.half_pixel());
     let stop = settle.clone();
     let id = state.start_run(move || stop.cancel());
     settle.start_settle(
