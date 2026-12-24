@@ -20,6 +20,7 @@ mod layout_runtime_state;
 mod layout_tree_build;
 mod live_layout_node;
 mod measure_telemetry;
+mod measured_node;
 mod modifier_chain_measure;
 mod node_semantics;
 mod placed_children;
@@ -37,7 +38,6 @@ mod unplaced_nodes;
 use std::{cell::RefCell, mem::size_of, rc::Rc};
 
 pub(crate) use apparent_size::AnsweredSizes;
-use apparent_size::Centered;
 pub(crate) use borrowed_tree::BorrowedTree;
 use cache_query::CacheQuery;
 use cranpose_core::{
@@ -47,7 +47,7 @@ use cranpose_foundation::{
     InvalidationKind, ModifierNodeContext, SemanticsConfiguration, SemanticsReach,
     SemanticsWidgetRole,
 };
-use cranpose_ui_layout::{AlignmentLines, Constraints, Measurables, MeasurePolicy};
+use cranpose_ui_layout::{Constraints, Measurables, MeasurePolicy};
 pub(crate) use frame_layout_arena::FrameLayoutArena;
 use frame_layout_arena::VecPools;
 use keep_measurement::KeptNode;
@@ -57,6 +57,7 @@ use layout_node_data::role_from_modifier_slices;
 pub(crate) use layout_runtime_state::LayoutRuntimeState;
 use layout_tree_build::build_layout_tree;
 use live_layout_node::{LiveLayoutNode, live_layout_node};
+pub(crate) use measured_node::{MeasuredNode, OwnSize};
 use placed_children::{PlacedChildren, with_own_size};
 pub use semantics_tree::{
     SemanticsAction, SemanticsCallback, SemanticsNode, SemanticsPlacement, SemanticsRole,
@@ -1121,44 +1122,6 @@ impl LayoutBuilderState {
             chain,
             pools,
         })
-    }
-}
-
-// The size of a measured node itself, beside the one that its parent sees. 32
-// bits wide, as the fields of `MeasuredNode`: a copy of it has no padding to
-// move on its own.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-#[repr(u32)]
-pub(crate) enum OwnSize {
-    #[default]
-    AsSeen,
-    // The parent sees another one: none of a window root, and the nearest one
-    // that keeps the constraints of a node that breaks them.
-    InLayoutState,
-}
-
-// What a parent sees of a node that it measured.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct MeasuredNode {
-    pub(crate) size: Size,
-    pub(crate) offset: Point,
-    pub(crate) alignment_lines: AlignmentLines,
-    pub(crate) own_size: OwnSize,
-}
-
-impl MeasuredNode {
-    // The node on the size that its parent sees.
-    fn centered(mut self, centered: Centered) -> Self {
-        self.offset.x += centered.offset.x;
-        self.offset.y += centered.offset.y;
-        self.alignment_lines = self.alignment_lines.translated(centered.offset.y);
-        self.size = centered.size;
-        self.own_size = OwnSize::InLayoutState;
-        self
-    }
-
-    pub(crate) fn size(&self) -> Size {
-        self.size
     }
 }
 
