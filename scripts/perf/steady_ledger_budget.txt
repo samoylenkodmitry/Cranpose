@@ -268,6 +268,8 @@
 # node-sources-wide, node-sources-after-spill, layout-growing-children and
 # subcompose-measure-toggle come from the hosted A/B (run 51591852904) of the
 # runs of values and nodes that keep their places, on main 380224cd8.
+# The realloc and realloc_bytes budgets of movable-context-menu come from the
+# same change on main 1833cffcf (run 51610805140).
 wall-t20         malloc                       2.02       0.00
 wall-t20         realloc                      0.13       0.00
 wall-t20         live                         0.00       0.00
@@ -495,10 +497,10 @@ movable-heavy    copied                     457717       1387
 movable-heavy    realloc_bytes                3072          0
 movable-heavy    instructions          18105532.99    4278.20
 movable-context-menu malloc                     139.05       0.00
-movable-context-menu realloc                  1.33       0.00
+movable-context-menu realloc                  0.32       0.00
 movable-context-menu live                         2.08       0.00
 movable-context-menu copied                      12325          0
-movable-context-menu realloc_bytes             306          0
+movable-context-menu realloc_bytes              46          0
 movable-flip     malloc                       3.00       0.00
 movable-flip     realloc                      0.00       0.00
 movable-flip     live                         0.00       0.00
