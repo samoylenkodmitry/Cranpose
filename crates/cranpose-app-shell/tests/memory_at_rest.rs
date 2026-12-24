@@ -221,7 +221,8 @@ fn set_viewport_after_synthetic_clock_advance_keeps_unread_scene_journal() {
             || {},
         );
     });
-    shell.update_after_exact_interval(Duration::from_millis(16));
+    // Past the time of the machine, at which the first rest began.
+    shell.update_after_frame_interval(Duration::from_millis(16));
     shell.update_after_exact_interval(Duration::from_millis(600));
     assert!(
         shell.frame_schedule().is_idle(),
@@ -268,7 +269,8 @@ fn alternating_frame_clock_and_update_without_frame_keeps_unread_scene_journal()
     });
     let dark = captured.borrow().expect("state initialized during build");
 
-    shell.update_after_exact_interval(Duration::from_millis(16));
+    // Past the time of the machine, at which the first rest began.
+    shell.update_after_frame_interval(Duration::from_millis(16));
     shell.update_after_exact_interval(Duration::from_millis(600));
     assert!(
         shell.frame_schedule().is_idle(),

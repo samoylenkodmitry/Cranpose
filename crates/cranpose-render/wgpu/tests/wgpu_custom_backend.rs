@@ -16,8 +16,8 @@ use cranpose_render_wgpu::{
 use cranpose_ui::{Box as CranposeBox, BoxSpec, Color, GraphicsLayer, Modifier};
 use cranpose_ui_graphics::{
     PrecompiledShader, PrecompiledStage, PrecompiledStageKey, PrecompiledStagePayload,
-    RenderEffect, RuntimeShader, canonical_shader_overrides_hash, framework_shaders,
-    runtime_shader_source_hash,
+    PrecompiledWords, RenderEffect, RuntimeShader, canonical_shader_overrides_hash,
+    framework_shaders, runtime_shader_source_hash,
 };
 
 const NOOP_EFFECT_WGSL: &str = r"
@@ -197,7 +197,7 @@ fn noop_backend_routes_precompiled_binary_and_wgsl_to_passthrough() {
         vertex_entry: Cow::Borrowed("fullscreen_vs"),
         fragment_entry: Cow::Borrowed("effect_fs"),
         metallib: None,
-        spirv: Some(Cow::Borrowed(fake_sass)),
+        spirv: Some(PrecompiledWords::Plain(Cow::Borrowed(fake_sass))),
         wgsl: None,
         library_hash: 0xDEAD_BEEF,
         metal_binary_archive: false,
@@ -288,7 +288,9 @@ fn noop_backend_dispatches_registered_fixed_stages_only_for_matching_compiler_an
                 PrecompiledStage {
                     compiled_entry: Cow::Borrowed(entry),
                     library_hash: 0xC0DE_0089 ^ overrides,
-                    payload: PrecompiledStagePayload::BinaryWords(Cow::Borrowed(fake_crnp)),
+                    payload: PrecompiledStagePayload::BinaryWords(PrecompiledWords::Plain(
+                        Cow::Borrowed(fake_crnp),
+                    )),
                 },
             ));
         }

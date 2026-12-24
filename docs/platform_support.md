@@ -46,7 +46,7 @@ keeps each job's result and the SHA-256 of every file the jobs kept.
 | Navigation and restoration | `robot_navigation_restoration` on Linux, Windows and macOS; the Android navigation tests. |
 | Accessibility actions | AT-SPI, UI Automation, macOS accessibility, Android and iOS accessibility tests, the web mirror in Chromium. |
 | Lifecycle | Android: the activity stops, losing its surface, and resumes. iOS: home, then the app again. Both check the state and a new frame. |
-| GPU recovery | `robot_gpu_device_loss` on macOS (two losses, then four in a row ending the app); both web backends on every push. Android and iOS: the `cranpose_lose_gpu_device` drill by hand ([capabilities](capability_parity.md)). |
+| GPU recovery | `robot_gpu_device_loss` on macOS (four losses in a row ending the app, and a count that starts again); both web backends on every push. Android: `CranposeGpuDeviceLossTest` in the emulator runs the `cranpose_lose_gpu_device` drill. iOS: the drill by hand ([capabilities](capability_parity.md)). |
 | Menus | `robot_desktop_menus` on Linux, Windows and macOS; `robot_window_menu_bar` on Linux and macOS. |
 
 Physical-device runs are recorded in

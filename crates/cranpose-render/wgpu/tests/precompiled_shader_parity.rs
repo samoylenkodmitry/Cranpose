@@ -6,7 +6,7 @@ use cranpose_ui_graphics::{
 
 use crate::{shared_test_support, support};
 
-fn parity_test_dir(tag: &str) -> std::path::PathBuf {
+pub(crate) fn parity_test_dir(tag: &str) -> std::path::PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("unix clock")

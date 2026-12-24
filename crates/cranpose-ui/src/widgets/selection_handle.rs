@@ -14,7 +14,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use cranpose_core::{remember, rememberUpdatedState};
+use cranpose_core::{Composer, remember, rememberUpdatedState, with_current_composer};
 use cranpose_foundation::{PointerEvent, PointerEventKind, PointerUptime};
 #[cfg(test)]
 use cranpose_ui_graphics::Rect;
@@ -157,7 +157,7 @@ struct GlideState {
     y: f32,
     vx: f32,
     vy: f32,
-    last_nanos: u64,
+    last_nanos: Option<u64>,
 }
 
 impl GlideState {
@@ -173,7 +173,7 @@ impl GlideState {
             y: at.y,
             vx: 0.0,
             vy: 0.0,
-            last_nanos: 0,
+            last_nanos: None,
         }
     }
 
@@ -189,9 +189,9 @@ impl GlideState {
         }
     }
 
-    // The state one draw later on the way to `tip`, and whether it still
-    // moves.
-    fn advanced(mut self, tip: Point) -> (Self, bool) {
+    // The state on the way to `tip` in the frame at `now_nanos`, and whether it
+    // still moves.
+    fn advanced(mut self, tip: Point, now_nanos: Option<u64>) -> (Self, bool) {
         let settled = self.x.is_finite()
             && (self.x - tip.x).abs() < 0.25
             && (self.y - tip.y).abs() < 0.25
@@ -200,13 +200,11 @@ impl GlideState {
         if settled {
             return (Self::resting(tip), false);
         }
-        let now_nanos = glide_clock_nanos();
-        let dt = if self.last_nanos == 0 {
-            0.0
-        } else {
-            ((now_nanos - self.last_nanos) as f32 / 1.0e9).min(0.05)
+        let last = std::mem::replace(&mut self.last_nanos, now_nanos);
+        let dt = match (now_nanos, last) {
+            (Some(now), Some(last)) => (now.saturating_sub(last) as f32 / 1.0e9).min(0.05),
+            _ => 0.0,
         };
-        self.last_nanos = now_nanos;
         if dt > 0.0 && self.x.is_finite() {
             let omega = 40.0f32;
             let decay = (-omega * dt).exp();
@@ -232,14 +230,6 @@ impl GlideState {
         let at = placed.map_point(tip);
         (drawn.x - at.x, drawn.y - at.y)
     }
-}
-
-fn glide_clock_nanos() -> u64 {
-    use std::sync::OnceLock;
-
-    use web_time::Instant;
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
 /// A finger-draggable selection/cursor handle rendered in the overlay.
@@ -341,6 +331,7 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
     let shape = handle_shape(kind, radius, line_height);
     let glide: Rc<Cell<GlideState>> =
         remember(|| Rc::new(Cell::new(GlideState::unplaced()))).with(Rc::clone);
+    let runtime = with_current_composer(Composer::runtime_handle);
     let dragging: Rc<Cell<bool>> = remember(|| Rc::new(Cell::new(false))).with(Rc::clone);
     let glide_tip = tip();
     glide.set(glide.get().toward(glide_tip, line_height));
@@ -383,6 +374,7 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
         let on_tap = Rc::clone(&on_tap);
         let takes_press = Rc::clone(&takes_press);
         let glide_for_draw = Rc::clone(&glide_for_draw);
+        let runtime = runtime.clone();
         Box(
             Modifier::empty()
                 .size(box_size)
@@ -393,7 +385,9 @@ fn render_selection_handle(spec: HandleSpec, callbacks: HandleCallbacks) {
                         }
                         return;
                     }
-                    let (state, moving) = glide_for_draw.get().advanced(glide_tip);
+                    let (state, moving) = glide_for_draw
+                        .get()
+                        .advanced(glide_tip, runtime.last_frame_time_nanos());
                     glide_for_draw.set(state);
                     if moving {
                         crate::request_current_draw_redraw();

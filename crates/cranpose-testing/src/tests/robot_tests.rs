@@ -117,3 +117,14 @@ fn robot_idle_pump_fails_loudly_when_the_shell_never_settles() {
 
     robot.wait_for_idle();
 }
+
+// A frame that the shell draws at the time of a slow machine is seconds ahead
+// of the robot's.
+#[test]
+fn a_robot_goes_on_from_a_frame_at_the_time_of_the_machine() {
+    const LATE: u64 = 3_000_000_000;
+    let mut robot = create_headless_robot_test(100, 100, || {});
+    robot.shell_mut().update_at_frame_time_nanos(LATE);
+    robot.advance_time(FRAME_NANOS);
+    assert_eq!(robot.frame_time_nanos(), LATE + FRAME_NANOS);
+}
