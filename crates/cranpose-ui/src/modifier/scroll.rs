@@ -27,9 +27,7 @@ use super::{Modifier, Point, PointerEvent, PointerEventKind, inspector_metadata}
 use crate::{
     bring_into_view_spec::current_bring_into_view_spec,
     draggable::ScrollableState,
-    fling_animation::{
-        FlingAnimation, MIN_FLING_VELOCITY, SettleAnimation, SpringParams, fling_rest_position,
-    },
+    fling_animation::{FlingAnimation, MIN_FLING_VELOCITY, SettleAnimation, fling_rest_position},
     gesture_velocity::GestureVelocity,
     render_state::schedule_modifier_slices_repass,
     scroll::{
@@ -392,11 +390,8 @@ impl ScrollGestureDetector {
                             this.detector.start_overscroll_settle(0.0);
                             return;
                         }
-                        if let Some(policy) = this.detector.scroll_target.settle_policy() {
-                            let target = policy(offset, 0.0);
-                            if (target - offset).abs() > 0.5 {
-                                this.detector.start_settle_animation(target, 0.0);
-                            }
+                        if let Some((target, spring)) = this.detector.settle_target(false, 0.0) {
+                            this.detector.start_settle_animation(target, 0.0, spring);
                         }
                         return;
                     }
