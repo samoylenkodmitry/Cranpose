@@ -50,6 +50,7 @@ mod recycled_nodes;
 mod round_scaling_list_integration;
 mod round_scroll_indicator_integration;
 mod scene_node_notes;
+mod scroll_reveal;
 mod semantics_hint;
 mod semantics_recorder_tree;
 mod shadow_api_integration;
