@@ -512,14 +512,18 @@ fn first_scene(write: fn(LeftByDraw, f32)) -> Vec<f32> {
     drawn();
 
     set_level(&mut shell, handles, 2.0);
-    assert_eq!(drawn(), [52.0]);
+    assert_eq!(drawn(), [52.0], "the writer alone draws the change");
     assert!(shell.has_pending_ui(), "the writes ask for a frame");
     shell.update();
-    assert_eq!(drawn(), [2.0, 20.0, 22.0, -22.0].repeat(2));
+    assert_eq!(
+        drawn(),
+        [2.0, 20.0, 22.0, -22.0].repeat(2),
+        "each reader draws the writes once"
+    );
 
     shell.update();
-    assert_eq!(drawn(), [0.0; 0]);
-    assert!(!shell.has_pending_ui());
+    assert_eq!(drawn(), [0.0; 0], "nothing changed since");
+    assert!(!shell.has_pending_ui(), "the scene rests");
     first
 }
 
