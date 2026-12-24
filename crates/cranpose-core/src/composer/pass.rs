@@ -320,7 +320,6 @@ impl Composer {
         if self.core.has_latched_error.get() {
             return Ok(());
         }
-        self.resolve_recompose_child_cursor();
         let mut applier = self.borrow_applier();
         self.commands_mut().apply_command_prefix(&mut *applier)
     }
