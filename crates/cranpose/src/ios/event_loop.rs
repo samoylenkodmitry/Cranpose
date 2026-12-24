@@ -846,6 +846,9 @@ fn sync_ime_with_shell(shell: &mut AppShell<WgpuRenderer>) {
             super::keyboard::ImeOp::Action => {
                 shell.on_ime_action(cranpose_ui::ImeAction::Default);
             }
+            super::keyboard::ImeOp::Key(event) => {
+                shell.on_key_event(&event);
+            }
         }
     }
     if let Some(state) = shell.ime_editor_state() {

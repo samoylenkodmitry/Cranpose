@@ -128,7 +128,7 @@ def run_tests(simulator, output, attempt):
     return result, summary
 
 
-EXPECTED_TESTS = 7
+EXPECTED_TESTS = 8
 RECOVERY_LINE = '[gpu-device] opened a new device after the last one was lost'
 LIMIT_ABORT_LINE = 'iOS launch error: the GPU device was lost and could not be replaced'
 EXPECTED_LIMIT_TEST_RECOVERIES = 6
@@ -140,7 +140,7 @@ def verify_summary(summary):
             or summary.get('skippedTests') != 0 or summary.get('expectedFailures') != 0
             or summary.get('totalTestCount') != EXPECTED_TESTS or summary.get('result') != 'Passed'):
         raise AssertionError(
-            f'{EXPECTED_TESTS} iOS accessibility, lifecycle and GPU recovery tests must execute and pass: {summary}'
+            f'{EXPECTED_TESTS} iOS accessibility, keyboard, lifecycle and GPU recovery tests must execute and pass: {summary}'
         )
 
 

@@ -155,6 +155,37 @@ final class AccessibilityRobotTests: XCTestCase {
         XCTAssertTrue(named("Edited: initial robot", in: app).waitForExistence(timeout: 5))
     }
 
+    // No app in a simulator hears `.return` and `.escape` of XCTest. It hears the
+    // signs of these keys.
+    private let returnKey = "\u{23CE}"
+    private let escapeKey = "\u{241B}"
+
+    /// Tab, Return and Escape of a keyboard work without a text field, and Tab leaves one.
+    func testKeysOfAnAttachedKeyboard() {
+        let app = launch()
+        defer { capture(app, "attached-keyboard") }
+        app.typeKey(.tab, modifierFlags: [])
+        app.typeKey(.rightArrow, modifierFlags: [])
+        let selected = NSPredicate(format: "value == %@", "checked, 3 of 3")
+        XCTAssertEqual(XCTWaiter.wait(for: [
+            XCTNSPredicateExpectation(predicate: selected, object: app.buttons["Collection"])
+        ], timeout: 5), .completed)
+        app.typeKey(.tab, modifierFlags: [])
+        app.typeKey(returnKey, modifierFlags: [])
+        XCTAssertTrue(app.buttons["Close preferences"].waitForExistence(timeout: 5))
+        app.typeKey(escapeKey, modifierFlags: [])
+        XCTAssertTrue(app.buttons["Increase"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Close preferences"].exists)
+        let notes = named("Notes", in: app)
+        notes.tap()
+        app.typeKey("q", modifierFlags: [])
+        XCTAssertTrue(named("Edited: initialq", in: app).waitForExistence(timeout: 5))
+        app.typeKey(.tab, modifierFlags: [])
+        app.typeKey("w", modifierFlags: [])
+        XCTAssertFalse(named("Edited: initialqw", in: app).waitForExistence(timeout: 2))
+        XCTAssertTrue(named("Edited: initialq", in: app).exists)
+    }
+
     func testTransientGpuErrorResumesDrawing() {
         let app = launch(screen: "gpu_recovery_robot", title: "GPU recovery robot")
         defer { capture(app, "transient-gpu-error") }
