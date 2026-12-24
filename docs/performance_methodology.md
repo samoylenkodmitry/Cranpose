@@ -89,18 +89,22 @@ Two patterns appear in every app and are not measurement logic:
      by one rule in the script that the harness adds to every page
      (`PERF_SCRIPT` in
      [`browser.py`](../benchmarks/compose-vs-cranpose/browser.py)). On a page
-     with a GPU canvas it is the first task, from the app's line on, in which a
-     draw reaches a canvas that covers its box: a WebGL draw or copy to the
-     canvas's own framebuffer, a WebGPU draw submitted with the canvas's
-     texture, or a worker's bitmap. On a page of elements and 2D canvases it is
+     with a GPU canvas it is the first task, from the app's line on, that leaves
+     a draw on a canvas that covers its box: a WebGL draw or copy to the
+     canvas's own framebuffer, a WebGPU submit whose passes drew into the
+     canvas's texture, or a worker's bitmap. A clear after the draw, or a copy
+     of a cleared image, takes it away. On a page of elements and 2D canvases it is
      the browser's first paint after the line that has content. Loading texts,
      clears and draws to other targets do not count. The script does not see a
      canvas moved to a worker with `transferControlToOffscreen`: such a page
      would have no first frame. No subject has one. `first_frame_s` is the
      first present from there on. Chrome says when it presented a frame of
      50 ms or more. The phone takes that time, as it counts every present. The
-     protocol's `first_frame_reader` is 3 for runs with this rule. Runs before
-     it counted from the app's line, on the phone up to 1.2 s before the app
+     protocol's `first_frame_reader` is 4 for runs with this rule. With 3 a
+     frame counted although a clear covered its draws. Cranpose clears such a
+     frame while a pipeline is missing, so its own first frames are too early
+     in those runs. No other app does this. Runs before 3 counted from the
+     app's line, on the phone up to 1.2 s before the app
      showed. Phone runs before 2026-12-21 counted from Chrome's first present
      of any kind.
    - On the phone a page's leg is measured once more when the page was hidden or

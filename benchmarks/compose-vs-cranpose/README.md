@@ -595,8 +595,8 @@ release (`cranpose-release`, once a release draws the gauntlet) and main.
    It builds the Android and browser apps first. The Android runner downloads
    those artifacts while macm3 builds and measures the desktop apps. The Android release comparison reuses the Cranpose APK pair when available.
    The M3 Pro uses tier 16 for Gauntlet, tier 20 for Still Wall and tier 17 for Patchwork.
-   The desktop and Chrome measurements hold the host lock for one app at a
-   time, on all its screens, and run in jobs of their own. The build
+   The desktop and Chrome measurements hold the host lock for about seven
+   minutes of apps at a time and run in jobs of their own. The build
    cache reuses apps with matching sources and toolchains. A failed build
    retries its previous pin. The nightly proposes working updates in
    `perf/framework-versions`.
@@ -1081,8 +1081,9 @@ or below the 200 Hz display refresh rate. The protocol names each setting's
 screens and the display's mode by xrandr, and the dashboard shows both. The
 recipe and `.github/workflows/perf-linux.yml` measure each launch for 10 s from
 its start with vsync every night, the same span for every app, and the dashboard
-names it. The harness takes samarch-1's host lock for one app at a time, on all
-its screens, so CI jobs on the host take it between apps. Every
+names it. The harness takes samarch-1's host lock for about seven minutes of
+apps at a time, each on all its screens, so CI jobs on the host take it between
+those turns. It takes the pictures beside CI jobs after the last app. Every
 toolkit draws at a scale of 1, so each window
 is 1280 x 820 pixels whatever DPI the X server's resources name: the harness
 gives each toolkit its own switch (`SCALE_ONE`), and before each leg it turns

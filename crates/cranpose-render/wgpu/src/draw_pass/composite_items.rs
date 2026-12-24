@@ -13,7 +13,7 @@ use crate::{
     frame_graph::FrameCommandRecorder,
     instant_triangles::{InstantBlend, InstantDraw, LayerTexels},
     pending_pipelines::PendingPipeline,
-    render::{GpuRenderer, TargetRect, supported_blend_mode},
+    render::{GpuRenderer, TargetRect, blend_modes::supported_layer_blend_mode},
     scissor::{intersect_scissors, intersect_target_rects, scissor_in_target},
 };
 
@@ -50,7 +50,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let ResolvedCompositeKind::Blit { blend_mode, .. } = &composite.kind else {
             return self.draw_held(renderer, run.binding, scratch);
         };
-        if supported_blend_mode(*blend_mode) != BlendMode::SrcOver {
+        if supported_layer_blend_mode(*blend_mode) != BlendMode::SrcOver {
             return self.draw_held(renderer, run.binding, scratch);
         }
         let offset = run.segment.offset;
@@ -117,7 +117,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     alpha: *alpha,
                     scissor,
                     rounded_mask: mask_in_target(*rounded_mask, offset),
-                    blend_mode: supported_blend_mode(*blend_mode),
+                    blend_mode: supported_layer_blend_mode(*blend_mode),
                     dest_viewport: Some(BlitDest {
                         rect: dest,
                         target: self.target_size(),
@@ -159,7 +159,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
                     dest_corners: dest.corners().len() as u32,
                     inverse: translate_inverse(*inverse, offset),
                     alpha: *alpha,
-                    blend_mode: supported_blend_mode(*blend_mode),
+                    blend_mode: supported_layer_blend_mode(*blend_mode),
                     sample_mode: *sample_mode,
                     scissor,
                     depth: place.map(crate::render::pass_order_depth),

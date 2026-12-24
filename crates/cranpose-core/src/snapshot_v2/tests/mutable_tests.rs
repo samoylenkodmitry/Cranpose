@@ -43,7 +43,7 @@ fn test_mutable_snapshot_enter() {
     let _guard = reset_runtime_for_tests();
     let snapshot = root_snapshot();
 
-    set_current_snapshot(None);
+    replace_current_snapshot(None);
     assert!(current_snapshot().is_none());
 
     snapshot.enter(|| {

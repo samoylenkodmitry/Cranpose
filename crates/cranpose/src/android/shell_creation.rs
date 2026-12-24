@@ -9,8 +9,10 @@ use super::{
     frame_driver::AndroidFrameDriver,
 };
 use crate::{
-    android_host_window::AndroidHostWindowRegistry, app_launcher::AppSettings,
-    frame_pacer::FrameStartMode, gpu_context::GpuContextSlot,
+    android_host_window::AndroidHostWindowRegistry,
+    app_launcher::AppSettings,
+    frame_pacer::{FramePacer, FrameStartMode},
+    gpu_context::GpuContextSlot,
 };
 
 // Allows a full screen of cached or warmed offscreen shader layers to batch
@@ -104,7 +106,7 @@ fn static_text_advances(app: &android_activity::AndroidApp) -> AdvanceRounding {
 // Gives the composition the device in use, so a replaced device reaches it, and has a shell that
 // exists draw its content again with it.
 pub(super) fn share_gpu_context(
-    shared: &crate::gpu_context::GpuContextSlot,
+    shared: &GpuContextSlot,
     instance: &wgpu::Instance,
     resources: &GpuResources,
     shell: Option<&mut AppShell<WgpuRenderer>>,
@@ -147,11 +149,8 @@ pub(super) fn note_initial_shell_created(
 fn dispatch_vsync_if_ready(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
-    registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
-    (driver, pacer): (
-        &super::frame_driver::AndroidFrameDriver,
-        &crate::frame_pacer::FramePacer,
-    ),
+    registry: &Rc<AndroidHostWindowRegistry>,
+    (driver, pacer): (&AndroidFrameDriver, &FramePacer),
     mode: FrameStartMode,
 ) {
     if resources.has_surface() && mode == FrameStartMode::Regular {
@@ -174,10 +173,7 @@ pub(super) fn update_shell_frame(
 pub(super) fn finish_initial_present(
     result: AndroidPresentResult,
     mode: &mut FrameStartMode,
-    (driver, pacer): (
-        &super::frame_driver::AndroidFrameDriver,
-        &crate::frame_pacer::FramePacer,
-    ),
+    (driver, pacer): (&AndroidFrameDriver, &FramePacer),
     shell: &AppShell<WgpuRenderer>,
 ) {
     if result == AndroidPresentResult::Presented && *mode == FrameStartMode::Initial {
@@ -189,9 +185,9 @@ pub(super) fn finish_initial_present(
 pub(super) fn begin_android_frame(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
-    registry: &Rc<crate::android_host_window::AndroidHostWindowRegistry>,
-    driver: &super::frame_driver::AndroidFrameDriver,
-    pacer: &mut crate::frame_pacer::FramePacer,
+    registry: &Rc<AndroidHostWindowRegistry>,
+    driver: &AndroidFrameDriver,
+    pacer: &mut FramePacer,
     mode: FrameStartMode,
 ) -> (bool, bool) {
     dispatch_vsync_if_ready(resources, shell, registry, (driver, pacer), mode);
@@ -201,7 +197,7 @@ pub(super) fn begin_android_frame(
 fn start_pending_frame(
     resources: &GpuResources,
     shell: &mut AppShell<WgpuRenderer>,
-    pacer: &mut crate::frame_pacer::FramePacer,
+    pacer: &mut FramePacer,
     mode: FrameStartMode,
 ) -> (bool, bool) {
     let on_screen = resources.has_surface();
@@ -223,7 +219,7 @@ fn start_pending_frame(
 
 pub(super) fn publish_to_present_thread(
     shell: &mut AppShell<WgpuRenderer>,
-    frame_pacer: &mut crate::frame_pacer::FramePacer,
+    frame_pacer: &mut FramePacer,
     frame_telemetry: &mut super::frame_telemetry::AndroidFrameTelemetry,
     frame_timings: &mut super::frame_telemetry::FrameTimings,
     pending_present_timings: &mut Vec<(u64, super::frame_telemetry::FrameTimings)>,

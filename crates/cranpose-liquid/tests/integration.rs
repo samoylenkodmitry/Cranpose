@@ -7,6 +7,7 @@ mod context_menu;
 mod date_picker;
 mod floating_button_interaction;
 mod glass_placeholder;
+mod held_controls;
 mod list_row;
 #[cfg(feature = "localization")]
 mod localization;
@@ -26,6 +27,7 @@ mod standard_controls;
 mod swipe_actions;
 mod tab_bar_appearance;
 mod tab_label_extents;
+mod text_editor;
 mod time_picker;
 mod toolbar;
 mod tooltip;

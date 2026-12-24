@@ -838,6 +838,7 @@ impl LayoutNode {
     }
 
     /// Returns a clone of the current layout state.
+    #[inline]
     pub fn layout_state(&self) -> LayoutState {
         self.parts.layout_state().snapshot()
     }

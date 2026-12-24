@@ -661,7 +661,7 @@ impl IosAccessibilityBridge {
                     accessibility::scroll_container_for(&self.snapshot.elements, element)
                 })
                 .and_then(|container| {
-                    let rows = accessibility::row_count(container);
+                    let rows = container.details().row_count();
                     (rows > 0).then(|| (container.node_id, if last { rows - 1 } else { 0 }))
                 })
             else {

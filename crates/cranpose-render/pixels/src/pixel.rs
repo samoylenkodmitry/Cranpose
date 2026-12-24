@@ -182,6 +182,7 @@ impl BytePaint {
             BlendMode::SrcOver => (alpha, alpha),
             BlendMode::Src => (alpha, 1.0),
             BlendMode::DstOut => (0.0, alpha),
+            BlendMode::Plus => (alpha, 0.0),
             _ => {
                 warn_of_unknown_mode(diagnostics);
                 (alpha, alpha)
@@ -205,14 +206,14 @@ impl BytePaint {
     // The color over `pixel`, of which it covers `coverage`.
     pub(crate) fn blend(&self, pixel: &mut [u8; 4], coverage: f32) {
         let hides = (self.hides * coverage).clamp(0.0, 1.0);
-        if hides <= 0.0 {
+        let lands = (self.lands * coverage).clamp(0.0, 1.0);
+        if hides <= 0.0 && lands <= 0.0 {
             return;
         }
         let [red, green, blue] = self.color;
-        let lands = (self.lands * coverage).clamp(0.0, 1.0);
         // An opaque source over anything is the source: the same bytes the
         // blend below works out, without reading the destination.
-        if lands >= 1.0 {
+        if lands >= 1.0 && hides >= 1.0 {
             *pixel = opaque_bytes([red, green, blue, 1.0]);
             return;
         }
@@ -233,7 +234,7 @@ impl BytePaint {
 fn warn_of_unknown_mode(diagnostics: &RenderDiagnostics) {
     if diagnostics.claim_warning_once("pixels.unsupported-blend-mode") {
         log::warn!(
-            "Pixels renderer currently supports BlendMode::SrcOver, BlendMode::Src and BlendMode::DstOut; falling back to SrcOver for unsupported modes"
+            "Pixels renderer currently supports BlendMode::SrcOver, BlendMode::Src, BlendMode::DstOut and BlendMode::Plus; falling back to SrcOver for unsupported modes"
         );
     }
 }

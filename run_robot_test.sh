@@ -241,6 +241,10 @@ take_shared_host_lock() {
         return 1
     fi
     host_capacity_shared_admitted
+    robot_work_begins
+}
+
+robot_work_begins() {
     if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
         ci_work_begins
     fi
@@ -425,7 +429,7 @@ robot_example_needs_wayland_compositor() {
 # the affected tests before they pay for a build and a multi-second present
 # timeout only to fail with that opaque message.
 #
-# Xvfb (what CI's `xvfb-run` gives every robot example) has no DPMS
+# Xvfb (what CI gives every robot example) has no DPMS
 # extension, so `xset q` there prints no "Monitor is ..." line at all and
 # this probe reports presentable — CI behavior is unchanged by this check.
 robot_display_can_present() {
@@ -715,6 +719,9 @@ take_exclusive_host_lock() {
         return 1
     fi
     exec 8>&-
+    # The suite only waits now. As a job that works it would hold the builds for
+    # which it waits to a part of the CPU.
+    ci_work_ends
     if ! host_capacity_turnstile_hold; then
         echo "Cannot acquire host capacity turnstile; refusing to measure the robot suite." >&2
         return 1
@@ -727,6 +734,9 @@ take_exclusive_host_lock() {
             | tee -a "$LOG_FILE"
         return 1
     fi
+    # Before the turnstile opens: a measurement outside CI behind it looks for a
+    # job that works, and leaves.
+    robot_work_begins
     host_capacity_turnstile_release
 
     # The lock covers this fleet. It does not cover the nineteen other

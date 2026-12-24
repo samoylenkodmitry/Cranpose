@@ -1,8 +1,8 @@
 // A recomposition makes the draw closures of its modifiers again. A closure
 // literal that captured the same values as before leaves what its node drew.
 // One that captured another value, or a value that cannot be compared, draws
-// again. A draw that reads what a layout or a scroll left in a state follows
-// that state, with no recomposition.
+// again. A draw that reads what a layout, a scroll or another draw left in a
+// state follows that state, with no recomposition.
 
 use std::{
     cell::{Cell, RefCell},
@@ -10,7 +10,10 @@ use std::{
 };
 
 use cranpose_app_shell::AppShell;
-use cranpose_core::{MutableState, mutableStateOf, remember};
+use cranpose_core::{
+    MutableState, State, current_runtime_handle, derivedStateOf, mutableStateOf, remember,
+    run_in_mutable_snapshot,
+};
 use cranpose_foundation::{
     lazy::{LazyItems, LazyListScope, LazyListState, rememberLazyListState},
     text::TextFieldState,
@@ -48,9 +51,18 @@ fn note_shadow(shadow: &mut ShadowScope, level: f32) {
     shadow.radius = 2.0;
 }
 
-// The levels drawn since the last call.
+// The levels drawn since the last call. A scene update draws siblings in any
+// order, so they come sorted.
 fn drawn() -> Vec<f32> {
-    DRAWN.take()
+    let mut levels = DRAWN.take();
+    levels.sort_unstable_by(f32::total_cmp);
+    levels
+}
+
+// Expected levels, written in the order of the tiles, as `drawn` gives them.
+fn sorted<const N: usize>(mut levels: [f32; N]) -> [f32; N] {
+    levels.sort_unstable_by(f32::total_cmp);
+    levels
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -170,7 +182,7 @@ fn a_closure_over_the_same_values_draws_once() {
     let (mut shell, handles) = shell_of(|handles| ComparableCaptures(handles));
     assert_eq!(
         drawn(),
-        [1.0, 2.0, 3.0, 4.0, 8.0],
+        sorted([1.0, 2.0, 3.0, 4.0, 8.0]),
         "the first frame draws each"
     );
 
@@ -181,7 +193,7 @@ fn a_closure_over_the_same_values_draws_once() {
     set_level(&mut shell, handles, 11.0);
     assert_eq!(
         drawn(),
-        [11.0, 12.0, 13.0, 14.0, 11.0],
+        sorted([11.0, 12.0, 13.0, 14.0, 11.0]),
         "each closure draws the value that it captured last"
     );
 }
@@ -217,10 +229,10 @@ fn ShadowedNames(handles: Handles) {
 #[test]
 fn a_closure_draws_the_variable_that_its_scope_names() {
     let (mut shell, handles) = shell_of(|handles| ShadowedNames(handles));
-    assert_eq!(drawn(), [20.0, 60.0, 40.0, 50.0]);
+    assert_eq!(drawn(), sorted([20.0, 60.0, 40.0, 50.0]));
 
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [21.0, 62.0, 41.0, 51.0]);
+    assert_eq!(drawn(), sorted([21.0, 62.0, 41.0, 51.0]));
 }
 
 // Nothing says that `T` can be copied or compared.
@@ -269,10 +281,10 @@ fn sign_of(point: Point) -> f32 {
 #[test]
 fn a_zero_of_the_other_sign_draws_again() {
     let (mut shell, handles) = shell_of(|handles| ZeroOfEitherSign(handles));
-    assert_eq!(drawn(), [1.0, 1.0]);
+    assert_eq!(drawn(), sorted([1.0, 1.0]));
 
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [-1.0, -1.0]);
+    assert_eq!(drawn(), sorted([-1.0, -1.0]));
 
     recompose(&mut shell, handles);
     assert_eq!(drawn(), [0.0; 0], "the zero keeps its sign");
@@ -329,10 +341,10 @@ fn a_draw_follows_the_extent_of_a_scroller() {
             Reader(handles, scroll, |held| held.state.metrics().progress());
         },
     );
-    assert_eq!(drawn(), [30.0, 40.0, 0.0]);
+    assert_eq!(drawn(), sorted([30.0, 40.0, 0.0]));
 
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [70.0, 80.0, 0.0]);
+    assert_eq!(drawn(), sorted([70.0, 80.0, 0.0]));
 
     shell.app_context().enter(|| scroll.scroll_to(35.0));
     shell.update();
@@ -377,14 +389,14 @@ fn a_draw_follows_the_layout_of_a_lazy_list() {
             shown.map_or(0.0, |index| index as f32)
         });
     });
-    assert_eq!(drawn(), [4.0, 0.0, 1.0, 1.0]);
+    assert_eq!(drawn(), sorted([4.0, 0.0, 1.0, 1.0]));
 
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [8.0, 1.0], "the count changed");
+    assert_eq!(drawn(), sorted([8.0, 1.0]), "the count changed");
 
     shell.app_context().enter(|| list.scroll_to_item(6, 0.0));
     shell.update();
-    assert_eq!(drawn(), [6.0, 0.0, 7.0]);
+    assert_eq!(drawn(), sorted([6.0, 0.0, 7.0]));
 
     set_level(&mut shell, handles, 3.0);
     assert_eq!(drawn(), [0.0; 0], "the measure left the same layout");
@@ -426,15 +438,120 @@ fn a_composable_hears_a_layout_once() {
         ForwardMark(list);
     });
     shell.update();
-    assert_eq!(drawn(), [0.0, 0.0, 20.0, -1.0], "the layout wrote both");
+    assert_eq!(
+        drawn(),
+        sorted([0.0, 0.0, 20.0, -1.0]),
+        "the layout wrote both"
+    );
 
     set_level(&mut shell, handles, 2.0);
     shell.update();
-    assert_eq!(drawn(), [20.0, 40.0, 0.0], "all rows are visible");
+    assert_eq!(drawn(), sorted([20.0, 40.0, 0.0]), "all rows are visible");
 
     shell.update();
     assert_eq!(drawn(), [0.0; 0], "the same layout wakes no one");
     assert!(!shell.needs_redraw());
+}
+
+// What one draw of a scene leaves for the draws around it.
+#[derive(Clone, Copy, PartialEq)]
+struct LeftByDraw {
+    written: MutableState<f32>,
+    applied: MutableState<f32>,
+    sum: State<f32>,
+}
+
+fn remember_left_by_draw() -> LeftByDraw {
+    remember(|| {
+        let written = mutableStateOf(0.0);
+        let applied = mutableStateOf(0.0);
+        LeftByDraw {
+            written,
+            applied,
+            sum: derivedStateOf(move || written.get() + applied.get()),
+        }
+    })
+    .with(|left| *left)
+}
+
+#[composable]
+fn ReadersOfDraw(left: LeftByDraw) {
+    Tile(tile().draw_behind(move |scope| draw_level(scope, left.written.get())));
+    Tile(tile().draw_behind(move |scope| draw_level(scope, left.applied.get())));
+    Tile(tile().draw_behind(move |scope| draw_level(scope, left.sum.get())));
+    Tile(tile().graphics_layer_block(move |layer| {
+        DRAWN.with_borrow_mut(|drawn| drawn.push(-left.sum.get()));
+        layer.alpha = 0.5;
+    }));
+}
+
+// The tile in the middle writes with `write` while it draws.
+#[composable(no_skip)]
+fn WriterAmongReaders(handles: Handles, left: LeftByDraw, write: fn(LeftByDraw, f32)) {
+    Column(Modifier::empty(), ColumnSpec::default(), move || {
+        ReadersOfDraw(left);
+        Tile(tile().draw_behind(move |scope| {
+            let level = handles.level.get();
+            write(left, level);
+            draw_level(scope, 50.0 + level);
+        }));
+        ReadersOfDraw(left);
+    });
+}
+
+fn write_here(left: LeftByDraw, level: f32) {
+    left.written.set(level);
+    run_in_mutable_snapshot(|| left.applied.set(10.0 * level))
+        .expect("no other snapshot wrote the state");
+}
+
+fn write_from_a_thread(left: LeftByDraw, level: f32) {
+    let runtime = current_runtime_handle().expect("the shell runs");
+    let ui = runtime.dispatcher();
+    std::thread::spawn(move || ui.post(move || write_here(left, level)))
+        .join()
+        .expect("the thread posts its writes");
+}
+
+// The first scene of a writer among readers, once they all followed it. The
+// next change draws the writer alone, whose writes ask for a frame that draws
+// each reader once.
+fn first_scene(write: fn(LeftByDraw, f32)) -> Vec<f32> {
+    let (mut shell, handles, _) = shell_with(remember_left_by_draw, move |handles, left| {
+        WriterAmongReaders(handles, left, write);
+    });
+    // Around the writer the order counts: the readers before it draw first.
+    let first = DRAWN.take();
+    shell.update();
+    drawn();
+
+    set_level(&mut shell, handles, 2.0);
+    assert_eq!(drawn(), [52.0], "the writer alone draws the change");
+    assert!(shell.has_pending_ui(), "the writes ask for a frame");
+    shell.update();
+    assert_eq!(
+        drawn(),
+        sorted([2.0, 20.0, 22.0, -22.0, 2.0, 20.0, 22.0, -22.0]),
+        "each reader draws the writes once"
+    );
+
+    shell.update();
+    assert_eq!(drawn(), [0.0; 0], "nothing changed since");
+    assert!(!shell.has_pending_ui(), "the scene rests");
+    first
+}
+
+#[test]
+fn a_draw_follows_what_another_draw_of_the_scene_writes() {
+    let first = first_scene(write_here);
+    assert_eq!(first[..4], [0.0; 4]);
+    assert_eq!(first[4..9], [51.0, 1.0, 10.0, 11.0, -11.0]);
+}
+
+#[test]
+fn a_scene_shows_one_value_of_a_state_that_a_thread_writes_meanwhile() {
+    let first = first_scene(write_from_a_thread);
+    assert_eq!(first[..9], [0.0, 0.0, 0.0, 0.0, 51.0, 0.0, 0.0, 0.0, 0.0]);
 }
 
 #[composable]
@@ -462,15 +579,19 @@ fn a_draw_follows_the_pages_of_a_pager() {
             Reader(handles, pager, |held| held.state.settled_page() as f32);
         },
     );
-    assert_eq!(drawn(), [0.0, 0.0, 0.0]);
+    assert_eq!(drawn(), sorted([0.0, 0.0, 0.0]));
 
     let list = pager.lazy_list_state();
     shell.app_context().enter(|| list.scroll_to_item(1, 5.0));
     shell.update();
-    assert_eq!(drawn(), [1.0, 0.25, 1.0]);
+    assert_eq!(drawn(), sorted([1.0, 0.25, 1.0]));
 
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [1.0, 0.125, 1.0], "a page is twice as wide");
+    assert_eq!(
+        drawn(),
+        sorted([1.0, 0.125, 1.0]),
+        "a page is twice as wide"
+    );
 }
 
 #[test]
@@ -479,17 +600,25 @@ fn a_draw_follows_the_history_of_a_text_field() {
         || remember(|| TextFieldState::new("ab")).with(|field| *field),
         |handles, field| {
             Reader(handles, field, |held| held.state.text_revision() as f32);
-            Reader(handles, field, |held| f32::from(held.state.can_undo()));
-            Reader(handles, field, |held| f32::from(held.state.can_redo()));
+            Reader(handles, field, |held| {
+                10.0 * f32::from(held.state.can_undo())
+            });
+            Reader(handles, field, |held| {
+                100.0 * f32::from(held.state.can_redo())
+            });
         },
     );
-    assert_eq!(drawn(), [0.0, 0.0, 0.0]);
+    assert_eq!(drawn(), sorted([0.0, 0.0, 0.0]));
 
     shell
         .app_context()
         .enter(|| field.edit(|buffer| buffer.insert("c")));
     shell.update();
-    assert_eq!(drawn(), [1.0, 1.0, 0.0], "the first edit can be undone");
+    assert_eq!(
+        drawn(),
+        sorted([1.0, 10.0, 0.0]),
+        "the first edit can be undone"
+    );
 
     shell.app_context().enter(|| field.flush_undo_group());
     shell.update();
@@ -501,7 +630,7 @@ fn a_draw_follows_the_history_of_a_text_field() {
 
     shell.app_context().enter(|| field.undo());
     shell.update();
-    assert_eq!(drawn(), [2.0, 0.0, 1.0]);
+    assert_eq!(drawn(), sorted([2.0, 0.0, 100.0]));
 }
 
 #[composable]
@@ -528,17 +657,19 @@ fn a_draw_follows_the_layout_of_a_wear_list() {
             Reader(handles, list, |held| {
                 held.state.layout_info().item_count as f32
             });
-            Reader(handles, list, |held| f32::from(held.state.contains_item(5)));
+            Reader(handles, list, |held| {
+                10.0 * f32::from(held.state.contains_item(5))
+            });
             Reader(handles, list, |held| {
                 let first = held.state.visible_items().first().map(|item| item.index);
-                f32::from(first == Some(0))
+                100.0 * f32::from(first == Some(0))
             });
         },
     );
-    assert_eq!(drawn(), [4.0, 0.0, 1.0]);
+    assert_eq!(drawn(), sorted([4.0, 0.0, 100.0]));
 
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [8.0, 1.0, 1.0]);
+    assert_eq!(drawn(), sorted([8.0, 10.0, 100.0]));
 
     let far = CentreAnchor {
         index: 6,
@@ -546,7 +677,7 @@ fn a_draw_follows_the_layout_of_a_wear_list() {
     };
     shell.app_context().enter(|| list.set_anchor(far));
     shell.update();
-    assert_eq!(drawn(), [8.0, 1.0, 0.0]);
+    assert_eq!(drawn(), sorted([8.0, 10.0, 0.0]));
 
     shell.update();
     assert_eq!(drawn(), [0.0; 0], "nothing changed");
@@ -587,11 +718,15 @@ fn a_closure_that_cannot_be_compared_draws_again() {
         let shared = SHARED.with_borrow(|shared| shared.clone().expect("the test set it"));
         HiddenCaptures(handles, shared);
     });
-    assert_eq!(drawn(), [50.0, 2.0, 3.0, 4.0]);
+    assert_eq!(drawn(), sorted([50.0, 2.0, 3.0, 4.0]));
 
     shared.set(60.0);
     recompose(&mut shell, handles);
-    assert_eq!(drawn(), [60.0, 2.0, 3.0, 4.0], "each closure draws again");
+    assert_eq!(
+        drawn(),
+        sorted([60.0, 2.0, 3.0, 4.0]),
+        "each closure draws again"
+    );
 }
 
 thread_local! {
@@ -624,7 +759,7 @@ fn PlainTile(handles: Handles) {
 #[test]
 fn a_closure_that_captures_nothing_draws_once() {
     let (mut shell, handles) = shell_of(|handles| PlainTile(handles));
-    assert_eq!(drawn(), [7.0, 8.0]);
+    assert_eq!(drawn(), sorted([7.0, 8.0]));
 
     recompose(&mut shell, handles);
     assert_eq!(drawn(), [0.0; 0], "the modifier is the same");

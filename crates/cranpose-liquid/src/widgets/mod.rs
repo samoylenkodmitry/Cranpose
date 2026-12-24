@@ -58,6 +58,7 @@ mod tab_cells;
 mod tab_flight_lens;
 mod tab_lens_drawing;
 mod tab_lighting;
+mod text_editor;
 mod text_field;
 mod time_picker;
 mod toggle;
@@ -126,6 +127,7 @@ pub use tab_bar::{
     LiquidTabBarWithAccessory, LiquidTabIcon, LiquidTabIconStyle, tab_lens_rest_width,
     tab_lens_resting_left,
 };
+pub use text_editor::LiquidTextEditor;
 pub use text_field::LiquidTextField;
 pub use time_picker::{LiquidTimePicker, LiquidTimePickerState, rememberLiquidTimePickerState};
 pub use toggle::LiquidToggle;

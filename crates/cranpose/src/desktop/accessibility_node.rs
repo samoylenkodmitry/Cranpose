@@ -257,7 +257,7 @@ fn apply_actions(node: &mut Node, element: &AccessibilityElement) {
 /// rows, and the list puts that row at the top.
 fn apply_row_offset(node: &mut Node, element: &AccessibilityElement) {
     let details = element.details();
-    let count = accessibility::row_count(element);
+    let count = details.row_count();
     if count == 0 {
         return;
     }

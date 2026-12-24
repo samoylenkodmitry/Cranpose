@@ -27,7 +27,7 @@ use crate::{
         apply_layer_geometry_to_brush, apply_layer_to_brush, apply_layer_to_color,
         compose_color_filters,
     },
-    surface::scales_and_moves,
+    surface::{SurfacePlacement, scales_and_moves},
 };
 
 fn graphics_layer_supports_rigid_snap(layer: &GraphicsLayer) -> bool {
@@ -87,7 +87,7 @@ struct RasterTraversalContext<'a> {
     inherited_translated_snap_anchor: Option<Point>,
     inherited_translated_content_context: bool,
     diagnostics: &'a RenderDiagnostics,
-    light: LightSource,
+    light: &'a WalkLight<'a>,
     same_as_before: bool,
     text: &'a TextRaster,
     surface_root: bool,
@@ -355,8 +355,7 @@ use layer_surface::{LayerPixels, push_layer_surface};
 use space::push_seen_surfaces;
 
 // What the window's shadow light comes from: the root's size in device
-// pixels and the scale. A walk works the light out only for a layer that
-// casts a shadow.
+// pixels and the scale.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct LightSource {
     width: f32,
@@ -373,9 +372,33 @@ impl LightSource {
             scale,
         }
     }
+}
 
-    fn light(self) -> ShadowLight {
-        ShadowLight::for_window(self.width, self.height, self.scale, 1.0)
+// The window's shadow light as a walk sees it. The walk works it out only for
+// a layer that casts a shadow.
+enum WalkLight<'a> {
+    // A walk over the window's own pixels.
+    Window(LightSource),
+    // The walk of a layer that lands in the walk of another light as a surface.
+    Surface(&'a Self, &'a SurfacePlacement),
+}
+
+impl WalkLight<'_> {
+    fn seen(&self) -> ShadowLight {
+        match self {
+            Self::Window(source) => {
+                ShadowLight::for_window(source.width, source.height, source.scale, 1.0)
+            }
+            Self::Surface(outer, placement) => outer.seen().seen_from(placement.to_outer(), 1.0),
+        }
+    }
+
+    // The scale of the scene.
+    fn scale(&self) -> f32 {
+        match self {
+            Self::Window(source) => source.scale,
+            Self::Surface(outer, _) => outer.scale(),
+        }
     }
 }
 
@@ -410,7 +433,7 @@ pub(crate) fn fill_raster_scene(
             inherited_translated_snap_anchor: None,
             inherited_translated_content_context: false,
             diagnostics,
-            light,
+            light: &WalkLight::Window(light),
             same_as_before: previous.is_some_and(|old| old.start == scene.start),
             text,
             surface_root: false,
@@ -566,7 +589,7 @@ fn push_layer_underlays(
     mapping: &RasterLayerMapping<'_>,
     transform: &ProjectiveTransform,
     (parent_visual_clip, visual_clip): (Option<Rect>, Option<Rect>),
-    light: LightSource,
+    light: &WalkLight<'_>,
 ) {
     push_layer_shadow_of(scene, layer, mapping, transform, parent_visual_clip, light);
     push_backdrop_blur_of(scene, layer, mapping, visual_clip);
@@ -578,7 +601,7 @@ fn push_layer_shadow_of(
     mapping: &RasterLayerMapping<'_>,
     transform: &ProjectiveTransform,
     parent_visual_clip: Option<Rect>,
-    light: LightSource,
+    light: &WalkLight<'_>,
 ) {
     let graphics_layer = layer.graphics_layer();
     if graphics_layer.shadow_elevation <= 0.0 {
@@ -607,7 +630,7 @@ fn push_layer_shadow_of(
         mapping.layer_bounds,
         mapping.transformed_bounds,
         shadow_clip,
-        light.light(),
+        light.seen(),
     );
 }
 

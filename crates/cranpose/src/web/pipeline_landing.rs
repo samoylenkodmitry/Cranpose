@@ -202,7 +202,9 @@ impl PipelineLanding {
         }
         *self.stage.borrow_mut() = Stage::Cold;
         renderer.begin_first_frame();
-        if !self.build_first_screen(renderer, surface_size) {
+        let built = self.build_first_screen(renderer, surface_size);
+        super::first_screen_webgpu::asked_for_first_screen();
+        if !built {
             return;
         }
         // Chrome sends WebGPU calls to its GPU process at a microtask

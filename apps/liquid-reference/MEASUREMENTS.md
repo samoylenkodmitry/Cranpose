@@ -382,6 +382,8 @@ The 41-state static comparison of main `7171d6b33` gives the per-case mean RGB d
 
 The native segmented tap leaves the lens in place while the finger is down on another segment and dims that segment's label to about 65% over 150 ms. On release, the lens lifts and travels there; a spring of ω 14.4 rad/s and damping ratio 0.86 fits its center with 3.2 pt RMS over a 200 pt travel. Cranpose moved the lens under the finger at touch-down. It now dims the label, keeps the lens, then lifts it for the minimum lift on the way. The tab bar keeps moving its lens on touch-down, as the iOS tab bar does.
 
+`NativeSliderTapMotionTests` and `NativeSliderTrackTapMotionTests` tap the slider for 100 ms on its thumb and on its track. The tap on the track moves nothing and lifts no lens. The tap on the thumb lifts the lens with the springs of the toggle and holds it for the same time. The time from the start of the lift to the start of the release, from a fit of those springs to the width in each display frame of iOS 27.2, is 201 and 228 ms for the slider, 225 ms for the toggle, 207 and 222 ms for the segmented control. The display of the simulator shows a frame each 16.7 ms, so one hold of 225 ms fits all five. The lift starts between 6 ms before and 28 ms after the time of the touch itself, and between 13 ms before and 10 ms after the app received it. An animation that starts at the receipt of a touch, as in Cranpose, lies within that spread.
+
 The iOS touch router had no sample time, so drag velocity on iOS came from frame times. A gesture recognizer on winit's view now records `UITouch.timestamp` for every touch before the view takes it. The forward slider capture settles with its fill ending at 277.67 pt, against 276.67 natively; before the change it stopped at 273.67. The reversed holdout path settles at 173.67 pt in both apps, where this file earlier recorded 0.49645 against 0.469973.
 
 The renderer dropped a layer's color filter on text with its own span color: the segmented label dim reached the scene, never the pixels. `text_layer_color_filter` reproduces it with black text under a half-alpha modulation and a red tint.
@@ -442,6 +444,8 @@ The gauge's label gap was 2/3 point short, which moved its track 1/3 point up ac
 
 ## Wheel, pop-up and color well, 2026-11-18
 
+This section describes the wheel of UIKit. The note on the wheels under "Motion of the standard controls, native" holds the one of SwiftUI and the numbers of iOS 27.2.
+
 iOS draws a picker wheel twice. Rows outside the band sit on a cylinder seen in perspective, in the label color at 36%, which falls to nothing between 50 and 108 points from the middle. Inside a lens 34 points tall the same rows lie flat, larger and opaque, so a row crossing the lens edge changes size and color at that edge. A UIKit wheel held half a row off rest shows both halves of one label at once. Both layers turn together at a 32 point pitch.
 
 A fixture whose seven rows all read "Grape" fixed the cylinder: one least-squares fit of the row offsets, heights and widths gives radius 93 and camera distance 1340. Outer labels are 21 points and lens labels 23.5. The band behind the lens is 30 points tall with 13 point corners, 9 points in from the picker's sides, in the quaternary fill: (116, 116, 128) at 8% light and (118, 118, 128) at 18% dark.
@@ -472,6 +476,8 @@ The remainder is glyph shape: the reference binary's font differs from native at
 SwiftUI's `ControlGroup` outside a toolbar draws one capsule 32 points tall in the tertiary fill (12% light, 24% dark), split into equal parts with no divider. Each label sits centered in its part, in the label color, at 13 points: its width and cap height are 0.889 of the same label at 15. `LiquidControlGroup` matches its text positions to the pixel; its states differ by 0.18 to 0.28.
 
 `ContentUnavailableView` sets its title and description in the 20 point title 3 size at the regular weight, the title in the label color and the description centered in the secondary label color, then its actions 89/3 points under the description. Its borderless action reads at 15 points in the accent color. The title's cap top sits at y 406 and the action's at 485.67 in a view 320 points wide centered in the safe area. `LiquidContentUnavailableView` places the action to the pixel; each line is about 3% wider than native, as the reference binary keeps the spacing of optical size 17. Its states differ by 0.88 to 2.55.
+
+A view with a symbol sets the title in bold. The `photo` symbol takes 46.33 by 36 points in the secondary label color. The title's cap top stands 83.2 points under the top of the symbol.
 
 ## Alert, native, 2026-11-18
 
@@ -644,7 +650,11 @@ The share of sharp content that fits native best differs between the bars, by le
 
 The shares in dark lie 0 to 0.03 above these. The bar style takes their middle. Without that share, the bars differ by 0 to 0.25 more over the rows below the status bar.
 
-The remaining difference is the shape of the blur, in every style. Native's frost over the stripes is no single Gaussian: beside a narrow blur of a sigma of 3.5 to 5 points it holds a wide one of about 30, and it reads lighter in light and darker in dark than their sum. The pane of the Liquid glass has these parts too. A least squares fit of that model to native's rows leaves 1.5 levels in light and 0.35 in dark for the hard frost, where one Gaussian leaves 5.3 and 3.2. Issue #2393 holds that fit. The simulator drew these pictures, and a phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
+The remaining difference is the shape of the blur, in every style. Native's frost over the stripes is a sum of two Gaussians. The narrow one has a sigma of about 3 points and the wide one of about 28. In light each channel moves part of the way to the wide blur where that is lighter. The pane of the Liquid glass has these parts too.
+
+A renderer that drew the wide blur as a small picture and mixed it into each blurred level brought the automatic style from 1.303 to 0.999 in light, the hard one from 0.733 to 0.408 and the navigation bar from 2.992 to 2.004. On the Mate 20 X the page under a bar then took 7.4% more GPU cycles a frame, with a picture of half the size 4.5%. The read of the picture alone takes 3.1%. The limit was 3%, so every style keeps its one blur. The commits are on the branch `dsamoylenko/cranpose/main/liquid-edge-tail`.
+
+The simulator drew these pictures. A phone may blur in another way: a picture of `scroll-edge` variant 6 in light from an iPhone would settle it.
 
 ## Sheet, refresh and date picker, native, 2026-11-18
 
@@ -669,7 +679,7 @@ The remaining difference is the shape of the blur, in every style. Native's fros
 
 `LiquidListRow` takes the height, the margins and the separator of the rows above, from the width that it gets. The twin's cases, rendered with San Francisco at 3x, put every separator on the rows, the columns and the color of native's, in plain and inset grouped tables of both widths and in both schemes. The labels stand on native's rows, one pixel (0.33 points) further left. The separators of the eleven widths from 320 to 402 points start and end where native's do; two of them, at 375 and 385 points, end one pixel earlier. The plain cases differ by 0.15 (light) and 0.17 (dark) over y 180 to 600, all of it on the edges of the labels.
 
-`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there, and ours keeps its corners.
+`LiquidListSection` draws the inset grouped card: flat, white or (28, 28, 30), with corners of 26 points and no shadow. Over the same region the grouped cases as wide as the screen differ by 0.15 (light) and 0.16 (dark), on the edges of the labels and by a thin line at the corners, because native's corners are continuous and ours are circular. The cases 300 points wide differ by 0.25 and 0.35: native draws no card there. Ours keeps its card on purpose, so a section looks the same at every width.
 
 ## Scroll edge effect on iOS 27.2, 2026-12-23
 
@@ -685,6 +695,12 @@ The same cases on iOS 27.2 read as on 27.0, but for two:
 - Spinner: both sizes turn in 800 ms by 16 steps of half a spoke.
 - Disclosure group: the row and its chevron drop to 20% as the finger lands. The angle of the chevron, the place of the row's label and the height of the group follow one critically damped spring of 0.5 seconds. The content is uncovered from its top and does not fade. When the group closes the content is gone at once.
 - Popover: the card grows from the tip of its tail and is as opaque as it is large. A spring with a response of 0.35 seconds fits both ways, with a damping of 0.8 on the way in and 0.9 on the way out. The rest is 0.0067 of the size at most.
+- Stepper: the half under the finger changes at once. Each channel loses 20 levels in light and 16.5 in dark. A lift within half a second steps once. A held half steps every half second. After the fifth step it steps every fifth of a second, so the tenth step comes at 3.5 seconds. The lift then adds no step. A half that reaches its bound dims under the finger.
+- Control group: a press shows the pill of a segmented control in the part under the finger. The pill lies 2 points inside the part. It fades in and grows from 0.9 of its size on a critically damped spring with a response of 0.2 seconds. It is gone 240 ms after the touch, also under a finger that stays. The label is semibold under the pill.
+- Page control: about 180 ms after a touch a capsule of 108.33 by 25.67 points appears behind five dots. It blurs the backdrop with a sigma of about 30 points, raises its saturation and tints it. The other dots take the label color at a quarter. The capsule goes within 100 ms of the lift. A sliding finger turns a page for each pitch of the dots.
+- Wheels: a fit of the cap tops and the baselines gives a cylinder of radius 93 for each of them. A finger changes nothing but the turn. The wheel of SwiftUI's `Picker` has 30.6 points from row to row and a lens 32 points tall. Its labels have 21 points inside the lens and outside it, so a row changes only its color at the edge. `UIPickerView`, the time picker and the open wheels of the date picker keep 32 points from row to row and the lens of 34 points with labels of 23.5. The band of both is a capsule as tall as the lens, 9 points in from the sides. The capitals stand 0.07 points above the middle of their row, in the lens of the time picker 0.29. A line box of San Francisco centered on the row puts them 0.36 and 0.75 points below it.
+- Text field: focus changes the caret alone. The caret is 2 points wide and 22 points tall with round ends, in the accent color. It blinks in a cycle of one second: on for 0.5 seconds, out in four steps by 0.65 seconds, back in four steps from 0.85 seconds.
+- Text editor: the system background with square corners. Body text starts 5 points from the left and 8 points from the top. Its lines stand 22 points apart.
 - Pull to refresh, the list: it follows the finger for 60 points. From there it stretches as a scroll view does, by `h * (1 - 1 / (0.55 * x / h + 1))` for `x` points of the finger and a view `h` points high. A released list loses 14.3% of its distance each frame, 9.26 a second. After the refresh it goes back in 0.3 seconds with an even start and end.
 - Pull to refresh, the wheel: its middle stays 30 points under the top of the list's view. A pull lights the spokes clockwise. With `a` for the first spoke, spoke `k` has `a * (1 - k * (1 - a))`. `a` is a smoothstep of the travel from 9 to 174 points. The fit leaves 1.8 levels of 144.
 - At a travel of 174 points the refresh starts, while the finger is still down. The full wheel then makes half a turn on a critically damped spring with a rate of 2.76 a second. On the same curve it fades into the turning wheel, whose head moves by a spoke every 125 ms. Each spoke behind the head is fainter by a seventh. The head has all of its light in a list that refreshes from the start and 56% after a pull, for the 1.6 seconds of the recording.
@@ -700,6 +716,9 @@ The controls run these laws. The track of the toggle draws the off color under t
 
 - Native's lens stays wide and pale as it falls. It blurs the track that it covers. Ours shrinks with a sharp edge.
 - The first frame of an animation shows its start, so each motion begins one frame later than a native one.
+- The wheel of the months turns on past December in the date picker of iOS. Ours ends there.
+- The capsule of the page control blurs and tints the backdrop without more saturation.
+- The caret is a rectangle that is on for half a second and off for half a second. A fade would draw eight more frames a second while the screen rests.
 - A finger that lands on a list on its way back does not stop it. The list follows from where it is as soon as the drag starts.
 
 ## Liquid refresh, 2026-12-23

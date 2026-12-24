@@ -250,6 +250,9 @@ impl PlainGlyphs {
     ) -> Option<bool> {
         let first = glyphs.len();
         let run = text.get(range.clone())?;
+        // A cluster holds its offset in 32 bits, and so do all when the last does.
+        let start = u32::try_from(range.start).ok()?;
+        u32::try_from(range.end).ok()?;
         let Self {
             busy,
             substitutes,
@@ -280,10 +283,7 @@ impl PlainGlyphs {
                 chars,
                 &read,
                 (font, pairs, kerning),
-                range.start,
-                run.bytes()
-                    .enumerate()
-                    .map(|(at, byte)| (at, char::from(byte))),
+                (start..).zip(run.bytes().map(char::from)),
                 glyphs,
             )
         } else {
@@ -291,8 +291,8 @@ impl PlainGlyphs {
                 chars,
                 &read,
                 (font, pairs, kerning),
-                range.start,
-                run.char_indices(),
+                run.char_indices()
+                    .map(|(at, ch)| (start + u32::try_from(at).unwrap_or(0), ch)),
                 glyphs,
             )
         };
@@ -304,26 +304,29 @@ impl PlainGlyphs {
     }
 }
 
+// Appends the glyphs of `iter`, the characters of a run with their offsets in
+// the text; false when one is not plain.
 #[inline]
 fn append_plain_chars(
     chars: &mut PlainChars,
     read: &impl Fn(char) -> Option<CharGlyph>,
     (font, pairs, kerning): (&Font, &[(u32, u32)], &PlainKerning),
-    range_start: usize,
-    iter: impl Iterator<Item = (usize, char)>,
+    iter: impl Iterator<Item = (u32, char)>,
     glyphs: &mut ShapedGlyphs,
 ) -> bool {
     let mut previous: Option<PlainChar> = None;
-    for (at, ch) in iter {
+    for (cluster, ch) in iter {
         let Some(plain) = chars.char(ch, read) else {
             return false;
         };
         // A glyph that starts no pair kerns with nothing after it.
-        let fit = previous
-            .filter(|before| before.pairs)
-            .map_or(PairFit::Kern(0), |before| {
-                chars.pair(before, plain, || {
-                    let pair = (u32::from(before.glyph), u32::from(plain.glyph));
+        let mut break_before = BreakBefore::Safe;
+        if let Some(before) = previous
+            && before.pairs()
+        {
+            let fit = chars.pair(before, plain).unwrap_or_else(|| {
+                chars.read_pair(before, plain, || {
+                    let pair = (u32::from(before.glyph()), u32::from(plain.glyph()));
                     if pairs.binary_search(&pair).is_ok() {
                         PairFit::Joins
                     } else {
@@ -335,27 +338,25 @@ fn append_plain_chars(
                     }
                 })
             });
-        // A pair adjustment moves the glyph before; a line break between
-        // the two would undo it.
-        let kern = match fit {
-            PairFit::Joins => return false,
-            PairFit::Kern(kern) => kern,
-        };
-        if kern != 0
-            && let Some(before) = glyphs.glyphs_mut().last_mut()
-        {
-            before.advance += kern;
+            // A pair adjustment moves the glyph before; a line break between
+            // the two would undo it.
+            match fit {
+                PairFit::Joins => return false,
+                PairFit::Kern(0) => {}
+                PairFit::Kern(kern) => {
+                    if let Some(before) = glyphs.glyphs_mut().last_mut() {
+                        before.advance += kern;
+                    }
+                    break_before = BreakBefore::Unsafe;
+                }
+            }
         }
         previous = Some(plain);
         glyphs.push_plain(ShapedGlyph::new(
-            glyph_id::GlyphId(u32::from(plain.glyph)),
-            u32::try_from(range_start + at).unwrap_or(u32::MAX),
-            i32::from(plain.advance),
-            if kern == 0 {
-                BreakBefore::Safe
-            } else {
-                BreakBefore::Unsafe
-            },
+            glyph_id::GlyphId(u32::from(plain.glyph())),
+            cluster,
+            i32::from(plain.advance()),
+            break_before,
         ));
     }
     true

@@ -320,6 +320,7 @@ impl OwnedLeaves {
 impl SceneStore {
     // Locates `node`: either its own record row or a generation-checked slot in
     // its parent record's owned-leaf span.
+    #[inline]
     pub(crate) fn locate(&self, node: NodeId) -> Option<NodeLocation> {
         match self.node_records.slot(node)? {
             LookupTarget::Record(record) => Some(NodeLocation::Record(record)),
@@ -338,8 +339,9 @@ impl SceneStore {
     }
 
     // Whether the store currently draws `node`, either as its own record or as
-    // a simple leaf owned by its parent.
-    #[inline]
+    // a simple leaf owned by its parent. Out of line: a caller that wants no
+    // more than the answer holds no copy of the search.
+    #[inline(never)]
     pub(crate) fn has_node(&self, node: NodeId) -> bool {
         self.locate(node).is_some()
     }

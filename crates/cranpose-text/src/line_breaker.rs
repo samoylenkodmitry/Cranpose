@@ -528,13 +528,13 @@ pub(crate) fn visible_end(text: &str, start: usize, end: usize) -> usize {
     let Some(part) = text.get(start..end) else {
         return end;
     };
-    // Most text ends in a visible ASCII character, which no whitespace is.
-    if part
-        .as_bytes()
-        .last()
-        .is_some_and(|&byte| byte > b' ' && byte.is_ascii())
-    {
-        return end;
+    // Most words end in a visible ASCII character, which no whitespace is, with
+    // one space behind it or none.
+    let visible = |byte: u8| byte > b' ' && byte.is_ascii();
+    match *part.as_bytes() {
+        [.., last] if visible(last) => return end,
+        [.., last, b' '] if visible(last) => return end - 1,
+        _ => {}
     }
     start + part.trim_end().len()
 }

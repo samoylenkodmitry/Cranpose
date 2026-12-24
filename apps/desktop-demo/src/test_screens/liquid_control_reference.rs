@@ -31,6 +31,7 @@ pub(crate) enum Control {
     Gauge,
     Disclosure,
     TextField,
+    TextEditor,
     PageIndicator,
     Wheel,
     WheelSame,
@@ -74,6 +75,7 @@ const NAMES: &[(&str, Control)] = &[
     ("gauge", Control::Gauge),
     ("disclosure", Control::Disclosure),
     ("text-field", Control::TextField),
+    ("text-editor", Control::TextEditor),
     ("page-control", Control::PageIndicator),
     ("wheel", Control::Wheel),
     ("wheel-same", Control::WheelSame),
@@ -199,6 +201,7 @@ fn ControlContent(control: Control, initial: f32, activations: cranpose::Mutable
         | Control::Gauge
         | Control::Disclosure
         | Control::TextField
+        | Control::TextEditor
         | Control::PageIndicator => ReferenceStandard(control, initial),
         Control::Wheel
         | Control::WheelSame
@@ -207,7 +210,7 @@ fn ControlContent(control: Control, initial: f32, activations: cranpose::Mutable
         | Control::PopUp
         | Control::ColorWell => ReferencePicker(control, initial),
         Control::Unavailable | Control::Group | Control::Alert => {
-            ReferenceContainer(control);
+            ReferenceContainer(control, initial);
         }
         Control::Confirmation => ReferenceConfirmation(initial as usize),
         Control::Popover => ReferencePopover(),
@@ -261,6 +264,7 @@ fn ReferenceStandard(control: Control, initial: f32) {
             },
         ),
         Control::TextField => ReferenceTextField(initial == 1.0),
+        Control::TextEditor => ReferenceTextEditor(initial == 1.0),
         Control::PageIndicator => {
             Box(
                 Modifier::empty().width(300.0),
@@ -344,7 +348,7 @@ fn ReferencePopover() {
 
 // The containers of other controls, as the native app shows them.
 #[composable]
-fn ReferenceContainer(control: Control) {
+fn ReferenceContainer(control: Control, initial: f32) {
     if control == Control::Alert {
         LiquidAlertDialog(
             || {},
@@ -366,6 +370,8 @@ fn ReferenceContainer(control: Control) {
     }
     LiquidContentUnavailableView(
         Modifier::empty().width(320.0),
+        // Value 1 has a symbol above its title.
+        (initial == 1.0).then_some(icons::PHOTO),
         "No Photos",
         "Photos you take appear here.",
         || {
@@ -440,6 +446,22 @@ fn ReferenceTextField(filled: bool) {
     let state = cranpose::remember(|| cranpose_foundation::text::TextFieldState::new(text))
         .with(|state| *state);
     LiquidTextField(Modifier::empty().width(300.0), state, "Name");
+}
+
+#[composable]
+fn ReferenceTextEditor(filled: bool) {
+    let text = if filled {
+        "Ada Lovelace wrote the first program for a machine.\nIt was never built."
+    } else {
+        ""
+    };
+    let state = cranpose::remember(|| cranpose_foundation::text::TextFieldState::new(text))
+        .with(|state| *state);
+    LiquidTextEditor(
+        Modifier::empty().size(Size::new(300.0, 120.0)),
+        state,
+        "Note",
+    );
 }
 
 fn centered_body() -> cranpose::text::TextStyle {

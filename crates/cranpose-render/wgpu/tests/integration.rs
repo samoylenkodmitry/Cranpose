@@ -83,6 +83,7 @@ mod kept_glass_code;
 mod last_look;
 mod layer_effect_cache;
 mod lazy_indirect_validation;
+mod lens_past_its_control;
 mod line_coverage;
 mod liquid_control_tone;
 mod liquid_modifier_order;

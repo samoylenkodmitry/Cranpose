@@ -44,7 +44,7 @@ pub(super) fn push_seen_surfaces(
         bounds,
         to_device,
         clip: visual_clip,
-        scale: context.light.scale,
+        scale: context.light.scale(),
     };
     let Some(eye) = painter.eye(&shown.camera, &place) else {
         return;
@@ -135,6 +135,7 @@ fn picture_of(
         width: frame.width,
         height: frame.height,
         content_style: &ContentStyle::PLAIN,
+        light: context.light,
         in_space: true,
     };
     let image = drawn.of(layer, context)?;

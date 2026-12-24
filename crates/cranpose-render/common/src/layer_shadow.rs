@@ -5,7 +5,10 @@
 
 use std::ops::Range;
 
-use cranpose_ui_graphics::{Color, CornerRadii, GraphicsLayer, Rect, RoundedCornerShape};
+use cranpose_ui_graphics::{
+    Color, CornerRadii, GraphicsLayer, Point, Rect, RoundedCornerShape,
+    transform::ProjectiveTransform,
+};
 
 use crate::layer_transform::layer_uniform_scale;
 
@@ -74,13 +77,26 @@ impl ShadowLight {
         }
     }
 
-    /// The same light seen from a space whose origin sits at `origin` in
-    /// this one and whose units are `scale` of this one's.
-    pub fn in_space(self, origin_x: f32, origin_y: f32, scale: f32) -> Self {
+    /// The same light seen from a layer that `to_outer` places in this space
+    /// and whose units are `scale` of this one's. The light keeps its place
+    /// over the window when the layer mirrors or turns. Matches Skia's
+    /// `SkShadowUtils`, which maps the light through the inverse of the
+    /// canvas's matrix.
+    pub fn seen_from(self, to_outer: ProjectiveTransform, scale: f32) -> Self {
         let scale = scale.max(MIN_LAYER_SHADOW_SCALE);
+        let origin = to_outer.map_point(Point::default());
+        let (x, y) = (self.x - origin.x, self.y - origin.y);
+        // How far the light lies along an axis of the layer, in its units.
+        let along = |axis_x: f32, axis_y: f32| {
+            let size = (axis_x * axis_x + axis_y * axis_y)
+                .sqrt()
+                .max(f32::MIN_POSITIVE);
+            (x * (axis_x / size) + y * (axis_y / size)) / size.max(MIN_LAYER_SHADOW_SCALE)
+        };
+        let [[a, b, _], [c, d, _], _] = to_outer.matrix();
         Self {
-            x: (self.x - origin_x) / scale,
-            y: (self.y - origin_y) / scale,
+            x: along(a, c),
+            y: along(b, d),
             z: self.z / scale,
             radius: self.radius / scale,
             pixels_per_unit: self.pixels_per_unit * scale,

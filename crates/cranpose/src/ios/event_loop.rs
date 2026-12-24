@@ -798,6 +798,7 @@ impl<F: FnMut() + 'static> ApplicationHandler for IosApp<F> {
                 if state == ElementState::Released {
                     self.touch_moved = false;
                 }
+                let button = super::touch_clock::heard(self.touch_clock.as_deref(), button);
                 if self.pointer_button(state, position, &button) {
                     window.request_redraw();
                 }
@@ -845,6 +846,9 @@ fn sync_ime_with_shell(shell: &mut AppShell<WgpuRenderer>) {
             }
             super::keyboard::ImeOp::Action => {
                 shell.on_ime_action(cranpose_ui::ImeAction::Default);
+            }
+            super::keyboard::ImeOp::Key(event) => {
+                shell.on_key_event(&event);
             }
         }
     }
