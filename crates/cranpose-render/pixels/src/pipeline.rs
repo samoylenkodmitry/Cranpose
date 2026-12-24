@@ -6,7 +6,7 @@ use cranpose_render_common::{
     graph::{ProjectiveTransform, TextPrimitiveNode},
     graph_scene::RenderDiagnostics,
     layer_composition::folded_layer_alpha,
-    layer_shadow::ShadowLight,
+    layer_shadow::{ShadowLight, turned_layer_shadow},
     layer_transform::{apply_layer_affine_to_rect, apply_layer_to_rect, layer_uniform_scale},
     primitive_emit::resolve_clip,
     scene_store::{ItemRef, LayerEntry, LayerRef, SceneStore},
@@ -350,7 +350,7 @@ use backdrop_blur::{is_backdrop_effect_supported, push_backdrop_blur_of};
 pub(crate) use draw_child::push_draw_primitive;
 use draw_child::{render_draw_child, render_owned_leaf};
 pub(crate) use in_place::{Changed, InPlaceUpdate, PushRoot, UpdatedReach};
-use layer_shadow::push_layer_shadow;
+use layer_shadow::{push_layer_shadow, push_shadow_passes};
 use layer_surface::{LayerPixels, push_layer_surface};
 use space::push_seen_surfaces;
 
@@ -613,6 +613,13 @@ fn push_layer_shadow_of(
             .shadow_clip()
             .map(|clip| transform.bounds_for_rect(clip)),
     );
+    let light = light.seen();
+    if let Some(turned) =
+        turned_layer_shadow(graphics_layer, layer.local_bounds(), *transform, light)
+    {
+        push_shadow_passes(scene, turned, shadow_clip);
+        return;
+    }
     let shadow_layer = GraphicsLayer {
         alpha: graphics_layer.alpha,
         scale_x: mapping.scale_x,
@@ -630,7 +637,7 @@ fn push_layer_shadow_of(
         mapping.layer_bounds,
         mapping.transformed_bounds,
         shadow_clip,
-        light.seen(),
+        light,
     );
 }
 

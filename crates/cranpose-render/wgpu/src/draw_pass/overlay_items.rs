@@ -176,7 +176,7 @@ impl<'s, C: FrameCommandRecorder> PassPrep<'_, 's, C> {
         let mut ahead = known_miss.unwrap_or(true);
         while let Some(&Item::RRectShadow(draw)) = items.peek() {
             items.next();
-            append_shadow_instances(draw, scale, instances);
+            append_shadow_instances(draw, (scale, run.segment.transform), instances);
             if !(clear && (asks_held || ahead && known_miss.is_none())) {
                 continue;
             }

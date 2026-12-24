@@ -805,7 +805,7 @@ fn a_turned_layer_that_needs_a_surface_for_more_than_its_turn_keeps_it() {
         },
         GraphicsLayer {
             clip: true,
-            shape: LayerShape::Rounded(RoundedCornerShape::uniform(8.0)),
+            shape: LayerShape::Rounded(RoundedCornerShape::new(8.0, 8.0, 0.0, 0.0)),
             ..Default::default()
         },
     ] {

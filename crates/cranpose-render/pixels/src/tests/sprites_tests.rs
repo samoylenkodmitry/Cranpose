@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use cranpose_core::collections::map::HashSet;
+use cranpose_render_common::layer_shadow::ShadowTurn;
 use cranpose_ui::text::{AnnotatedString, TextStyle, font::FontWeight};
 use cranpose_ui_graphics::{CornerRadii, Size};
 
@@ -40,6 +41,7 @@ fn shadow_draw() -> ShadowDraw {
         umbra_inset: 3.0,
         distance_correction: 0.5,
         hole: None,
+        turn: ShadowTurn::NONE,
     };
     ShadowDraw::elevation(shadow, Color(0.0, 0.0, 0.0, 0.3), None)
 }
@@ -148,6 +150,9 @@ fn a_shadow_sprite_key_changes_with_each_setting_of_its_draw() {
         with_shadow(|shadow| shadow.radii[2] = 5.0),
         with_shadow(|shadow| shadow.umbra_inset = 2.0),
         with_shadow(|shadow| shadow.distance_correction = 0.25),
+        with_shadow(|shadow| {
+            shadow.turn = ShadowTurn { cos: 0.0, sin: 1.0 };
+        }),
         with_shadow(|shadow| {
             shadow.hole = Some(ShadowHole {
                 inset: 1.0,

@@ -20,7 +20,7 @@
 
 use std::ops::Range;
 
-use cranpose_render_common::layer_shadow::ShadowRRect;
+use cranpose_render_common::layer_shadow::{ShadowRRect, ShadowTurn};
 use cranpose_ui_graphics::BlendMode;
 
 use crate::{
@@ -652,7 +652,8 @@ impl InstantTriangles {
 
     // Lays the shadow parts `parts` gives, each a rect of the shadow it
     // falls in and that shadow's colour: a grid over the rect (see
-    // `grid_lines`), each corner taking the shadow's coverage there.
+    // `grid_lines`, and `even_lines` for a turned shadow), each corner taking
+    // the shadow's coverage there.
     pub(crate) fn lay_shadows(
         &mut self,
         parts: impl Iterator<Item = ([f32; 4], ShadowRRect, [f32; 4])>,
@@ -665,20 +666,25 @@ impl InstantTriangles {
             ..
         } = self;
         for (rect, shadow, color) in parts {
-            let bounds = shadow.bounds;
-            let hole = shadow.hole.map_or(-1.0, |hole| hole.inset);
-            grid_lines(
-                xs,
-                (rect[0], rect[2]),
-                (bounds.x, bounds.x + bounds.width),
-                (shadow.umbra_inset, hole),
-            );
-            grid_lines(
-                ys,
-                (rect[1], rect[3]),
-                (bounds.y, bounds.y + bounds.height),
-                (shadow.umbra_inset, hole),
-            );
+            if shadow.turn == ShadowTurn::NONE {
+                let bounds = shadow.bounds;
+                let hole = shadow.hole.map_or(-1.0, |hole| hole.inset);
+                grid_lines(
+                    xs,
+                    (rect[0], rect[2]),
+                    (bounds.x, bounds.x + bounds.width),
+                    (shadow.umbra_inset, hole),
+                );
+                grid_lines(
+                    ys,
+                    (rect[1], rect[3]),
+                    (bounds.y, bounds.y + bounds.height),
+                    (shadow.umbra_inset, hole),
+                );
+            } else {
+                even_lines(xs, (rect[0], rect[2]));
+                even_lines(ys, (rect[1], rect[3]));
+            }
             let first = index(vertices.len());
             for &y in ys.iter() {
                 for &x in xs.iter() {
@@ -759,6 +765,15 @@ impl LayerTexels {
 // `u32::MAX`.
 fn index(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+// The grid lines across `span` of a part of a turned shadow, whose edges run
+// along neither axis: the falloff bends between them everywhere.
+fn even_lines(lines: &mut Vec<f32>, (from, to): (f32, f32)) {
+    const STEPS: u8 = 16;
+    let step = (to - from) / f32::from(STEPS);
+    lines.clear();
+    lines.extend((0..=STEPS).map(|line| from + step * f32::from(line)));
 }
 
 // The grid lines across `span` of a shadow part that spans `edges` of its

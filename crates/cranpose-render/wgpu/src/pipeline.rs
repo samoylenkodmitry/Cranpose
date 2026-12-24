@@ -42,7 +42,7 @@ use cranpose_render_common::{
     },
 };
 use shadows::push_shadow_primitive;
-pub(crate) use shadows::{layer_casts_shadow, push_layer_shadow};
+pub(crate) use shadows::{layer_casts_shadow, push_isolated_layer_shadow, push_layer_shadow};
 use style::{apply_layer_to_brush, apply_layer_to_color};
 use text_effect::{mask_style, push_text_effect};
 

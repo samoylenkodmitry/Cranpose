@@ -18,7 +18,7 @@ use smallvec::SmallVec;
 
 use crate::{
     frame::draws_nothing,
-    pipeline::{layer_casts_shadow, push_layer_shadow},
+    pipeline::{layer_casts_shadow, push_isolated_layer_shadow, push_layer_shadow},
     scene::{
         BackdropLayer, ClipRounding, ContentContext, LayerRoundedClip, RunDraw, SnapAnchor,
         clip_holds,
@@ -29,6 +29,7 @@ use crate::{
 
 mod backdrop_space;
 mod child_extras;
+mod isolated_rounding;
 mod layer_motion;
 mod owned_leaf;
 mod push_content;
@@ -41,6 +42,7 @@ mod space_children;
 mod walk_light;
 use backdrop_space::{push_backdrop_child, resting_glass_effects};
 pub(crate) use child_extras::{ChildExtras, ExtrasIndex};
+use isolated_rounding::{isolated_rounding, rounded_content_key};
 use layer_motion::HeldRaster;
 pub(crate) use layer_motion::LayerMotion;
 use owned_leaf::{collect_inline, collect_owned_leaf};
@@ -53,9 +55,7 @@ use rigid_snap::{
     ContentMotion, boundary_anchor, content_needs_rigid_snap, layer_has_pixel_sensitive_subtree,
     rigid_snap_anchor,
 };
-use rounded_clip_corners::{
-    content_admits_rounded_clip, content_takes_rounded_clip, rounded_clip_for_layer,
-};
+use rounded_clip_corners::{CornerCut, corner_cut, rounded_clip_for_layer};
 use shown::{
     Drawn, ShownSpace, clipped_away, culled, isolated_clipped_away, record_drawn, record_hidden,
     surface_space,
@@ -240,12 +240,12 @@ pub(crate) fn in_place_content_scale(scale: f32, raster_scale: f32) -> Option<f3
 
 /// Whether an isolated layer can draw its content straight into its parent's
 /// pass: its transform only scales evenly at its raster scale, turns and
-/// moves it, nothing else about it needs a surface, and its content draws
-/// the same under a transform.
+/// moves it, no mask or anything else about it needs a surface, and its
+/// content draws the same under a transform.
 fn can_draw_in_place<'a>(
     visit: &Visit<'_>,
     transform: ProjectiveTransform,
-    raster_scale: f32,
+    (raster_scale, masked): (f32, bool),
     content: impl FnOnce() -> SceneView<'a>,
 ) -> bool {
     similarity_scale(transform)
@@ -253,7 +253,7 @@ fn can_draw_in_place<'a>(
         .is_some()
         && !visit.layer.needs_surface_with(visit.graphics)
         && visit.graphics.backdrop_effect.is_none()
-        && rounded_clip_for_layer(visit.layer, visit.graphics).is_none()
+        && !masked
         && content_draws_in_place(content())
 }
 
@@ -288,7 +288,7 @@ fn content_draws_in_place(content: SceneView<'_>) -> bool {
         && content
             .rrect_shadows()
             .iter()
-            .all(|shadow| whole(shadow.shadow.bounds, shadow.clip))
+            .all(|shadow| whole(shadow.shadow.covered(), shadow.clip))
         && content.images().is_empty()
         && content
             .children()
@@ -349,17 +349,26 @@ fn child_placement(visit: &Visit<'_>, raster_scale: RasterScale) -> Placement {
     if layer.needs_surface_with(visit.graphics) {
         return Placement::Isolated;
     }
-    if !layer.has_graphics_layer() {
+    if !layer.has_graphics_layer() || !visit.graphics.clip {
         return Placement::Direct(translation);
     }
-    match rounded_clip_for_layer(layer, visit.graphics) {
-        Some(clip) if !content_admits_rounded_clip(layer, clip, raster_scale) => {
-            content_takes_rounded_clip(layer, clip, raster_scale)
-                .map_or(Placement::Isolated, |radius| {
-                    Placement::DirectRounded(translation, radius)
-                })
-        }
-        _ => Placement::Direct(translation),
+    clipped_placement(visit, translation, raster_scale)
+}
+
+// Out of line: the walk places every layer, and few have a clip.
+#[inline(never)]
+fn clipped_placement(
+    visit: &Visit<'_>,
+    translation: Point,
+    raster_scale: RasterScale,
+) -> Placement {
+    let Some(clip) = rounded_clip_for_layer(visit.layer, visit.graphics) else {
+        return Placement::Direct(translation);
+    };
+    match corner_cut(visit.layer, clip, raster_scale) {
+        CornerCut::Nothing => Placement::Direct(translation),
+        CornerCut::Shapes(radius) => Placement::DirectRounded(translation, radius),
+        CornerCut::Mask => Placement::Isolated,
     }
 }
 
@@ -493,19 +502,20 @@ fn content_key(layer: LayerRef<'_>, translated: bool, update: SceneUpdate) -> u6
 }
 
 // The content of the layer of `visit`, walked under `settings` from the
-// origin of a surface of its own, translated or not, into a layer beneath
-// `parent`, and whether it draws text or an image. The walk records how it
-// draws each record into the list of its parent's walk.
+// origin of a surface of its own, translated or not, its shapes cut by
+// `rounding`, into a layer beneath `parent`, and whether it draws text or an
+// image. The walk records how it draws each record into the list of its
+// parent's walk.
 fn surface_content(
     visit: &Visit<'_>,
     motion: &mut LayerMotion,
-    (settings, translated): (&WalkSettings<'_>, bool),
+    (settings, translated, rounding): (&WalkSettings<'_>, bool, Option<ClipRounding>),
     parent: &mut SceneWriter<'_>,
 ) -> (LayerIndex, bool) {
     let context = WalkContext {
         offset: Point::default(),
-        visual_clip: None,
-        rounding: None,
+        visual_clip: rounding.map(|rounding| rounding.rect),
+        rounding,
         snap_anchor: None,
         translated,
         settings,
@@ -547,6 +557,7 @@ fn isolated_child(
     if graphics.backdrop_effect.is_some() && uniform_scale_translation(to_parent).is_none() {
         raster_scale = raster_scale.within(nominal_scale, held.surface);
     }
+    let (rounding, corner_radii) = isolated_rounding(visit, transform, raster_scale);
     let content_settings = WalkSettings {
         raster_scale,
         light: &context.settings.light.within(&transform, graphics),
@@ -557,8 +568,9 @@ fn isolated_child(
         shown,
         retained: None,
     };
+    let content_place = (&content_settings, translated, rounding);
     let (content, has_pixel_sensitive_subtree) =
-        surface_content(visit, motion, (&content_settings, translated), parent);
+        surface_content(visit, motion, content_place, parent);
     let parent_bounds = transform.bounds_for_rect(visit.bounds);
     let rigid = context.translated || has_pixel_sensitive_subtree;
     let snap_anchor = context
@@ -576,15 +588,15 @@ fn isolated_child(
         HeldRaster::exact(nominal_scale)
     };
     let own_scale = held.own_scale(nominal_scale);
+    let drawn = (own_scale, corner_radii.is_some());
     let in_place =
-        mesh.is_empty() && can_draw_in_place(visit, transform, own_scale, || parent.view(content));
+        mesh.is_empty() && can_draw_in_place(visit, transform, drawn, || parent.view(content));
     let surface_scale = if in_place { own_scale } else { held.surface };
     motion.record(layer, (nominal_scale, held.drawn(in_place)), content_hash);
     let effects = resting_glass_effects(graphics, alpha, local_layer.alpha, || {
         draws_nothing(parent.view(content))
     });
     let (z_index, node_id) = (parent.bank().next_z(), layer.node_id());
-    let corner_radii = rounded_clip_for_layer(layer, graphics).map(|clip| clip.radii);
     // Built where it is pushed: a child built once and moved to either push
     // stays on the stack, and its push copies it with a memcpy.
     let child = move || ChildLayer {
@@ -598,7 +610,7 @@ fn isolated_child(
         blend_mode: graphics.blend_mode,
         snap_anchor,
         surface_scale,
-        content_hash,
+        content_hash: rounded_content_key(content_hash, rounding),
         cache_policy,
         in_place,
         content,
@@ -929,11 +941,11 @@ fn collect_isolated_child(
             context.visual_clip,
             child.clip_to_bounds().then_some(child_bounds),
         );
-        push_layer_shadow(
+        push_isolated_layer_shadow(
             out.bank(),
             visit.graphics,
-            visit.bounds,
-            child_bounds,
+            (visit.bounds, child_bounds),
+            transform,
             shadow_clip,
             context.settings.light.seen(),
         );
