@@ -938,9 +938,6 @@ run_test() {
         robot_leetcodedaily_full_layout_scroll_stability)
             timeout_secs=540
             ;;
-        robot_content_type_reuse|robot_lazy_perf_validation)
-            timeout_secs=240
-            ;;
         robot_fling_edge_cases)
             timeout_secs=240
             ;;

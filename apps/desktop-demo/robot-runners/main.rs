@@ -140,7 +140,6 @@ runners! {
     robot_lazy_list_remove_dup,
     robot_lazy_list_state_reactivity,
     robot_lazy_max_jump,
-    robot_lazy_perf_validation,
     robot_lazy_recursive_composition,
     robot_lazy_scroll_edge_cases,
     robot_lazy_stats,

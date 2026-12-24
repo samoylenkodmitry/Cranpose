@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use cranpose::{Robot, SemanticElement};
-use cranpose_testing::{find_button_in_semantics, find_in_semantics, find_text_exact};
+use cranpose_testing::{
+    find_button_in_semantics, find_in_semantics, find_text_by_prefix_in_semantics, find_text_exact,
+};
 
 use crate::robot_exit;
 
@@ -29,7 +31,7 @@ fn look_until<T>(robot: &Robot, mut found: impl FnMut() -> Option<T>) -> Option<
     })
 }
 
-fn text_bounds(robot: &Robot, text: &str) -> Option<Bounds> {
+pub(crate) fn text_bounds(robot: &Robot, text: &str) -> Option<Bounds> {
     find_in_semantics(robot, |element| find_text_exact(element, text))
 }
 
@@ -84,6 +86,51 @@ pub(crate) fn text_fields(robot: &Robot) -> Vec<Bounds> {
     }
     fields.sort_by(|a, b| a.1.total_cmp(&b.1));
     fields
+}
+
+// What the items of a list page counted of themselves.
+pub(crate) struct ItemCounts {
+    pub(crate) composes: usize,
+    pub(crate) effects: usize,
+    pub(crate) disposes: usize,
+}
+
+impl ItemCounts {
+    // The items whose effect runs.
+    pub(crate) fn alive(&self) -> usize {
+        self.effects.saturating_sub(self.disposes)
+    }
+}
+
+// Reads the counts from the page's text "`label` C=6 E=6 D=0".
+pub(crate) fn item_counts(robot: &Robot, label: &str) -> ItemCounts {
+    let counts = look_until(robot, || {
+        let (_, _, _, _, text) = find_text_by_prefix_in_semantics(robot, label)?;
+        let count = |name: &str| {
+            let mut words = text.split_whitespace();
+            words.find_map(|word| word.strip_prefix(name))?.parse().ok()
+        };
+        Some(ItemCounts {
+            composes: count("C=")?,
+            effects: count("E=")?,
+            disposes: count("D=")?,
+        })
+    });
+    let Some(counts) = counts else {
+        robot_exit::fail(robot, &format!("the page shows no counts after {label:?}"));
+    };
+    println!(
+        "  composes {}, effects {}, disposes {}",
+        counts.composes, counts.effects, counts.disposes
+    );
+    counts
+}
+
+// Drags from `from` by `by` pixels down, or up when `by` is negative.
+pub(crate) fn drag_by(robot: &Robot, (x, y): (f32, f32), by: f32) {
+    if let Err(err) = robot.drag(x, y, x, y + by) {
+        robot_exit::fail(robot, &format!("drag from ({x}, {y}) by {by}: {err}"));
+    }
 }
 
 pub(crate) fn type_text(robot: &Robot, text: &str) {
