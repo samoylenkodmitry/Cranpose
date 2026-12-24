@@ -39,6 +39,12 @@ const EXPECTED_CPU_SHA256 = readFileSync(
     "utf8",
 ).trim();
 const NO_GPU_FLAGS = ["--disable-gpu", "--disable-software-rasterizer", "--disable-webgl"];
+// Gives all frames one timestamp, as Chrome does with two frames now and then.
+const FRAMES_OF_ONE_TIME = `{
+    const ask = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = run => ask(() => run(0));
+}
+`;
 const SHOWN_LINES = `document.body.innerText.split("\\n").map(line => line.trim()).filter(Boolean)`;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -631,7 +637,7 @@ try {
             deviceScaleFactor: 1,
             mobile: false,
         });
-        await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST_FRAME_COMMIT_PROBE });
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FRAMES_OF_ONE_TIME + FIRST_FRAME_COMMIT_PROBE });
         const animUrl = new URL(url);
         animUrl.searchParams.set("tab", "gauntlet");
         animUrl.searchParams.set("backend", "cpu");

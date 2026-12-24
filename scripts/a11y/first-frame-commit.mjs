@@ -2,13 +2,21 @@
 // is committed by the first BeginMainFrame before Frame 1 overwrites the canvas.
 // Covers all three web presenters: WebGPU (drawn GPUQueue.submit), WebGL2
 // (draw* on #cranpose-canvas), and CPU 2D Canvas (putImageData).
+//
+// A frame runs every callback that was asked for before it starts, and one that
+// asks for a callback gets it in a later frame. So the order of the requests
+// tells the frames apart. Their timestamps do not: Chrome never lets the page's
+// animation clock go back, and after a task that held the main thread two
+// frames in a row can have the same one.
 export const FIRST_FRAME_COMMIT_PROBE = `(() => {
     const state = {
         inRafDepth: 0,
-        currentRafTs: null,
-        commitRafTs: null,
-        lastRafTs: null,
-        rafTicksAfterFrame0: 0,
+        asks: 0,
+        asksAtFrameStart: 0,
+        frame: 0,
+        commitFrame: null,
+        lastFrame: null,
+        framesAfterFrame0: 0,
         frame0PresentsOutsideRaf: 0,
         presentsInCommitRaf: 0,
         presentsAfterCommitRaf: 0,
@@ -20,16 +28,16 @@ export const FIRST_FRAME_COMMIT_PROBE = `(() => {
         if (state.inRafDepth === 0) {
             state.frame0PresentsOutsideRaf += 1;
             // Reset commit tracking on each outside-rAF present so startup
-            // prewarm submits before Frame 0 never latch an earlier rAF tick.
-            state.commitRafTs = null;
-            state.lastRafTs = null;
-            state.rafTicksAfterFrame0 = 0;
+            // prewarm submits before Frame 0 never latch an earlier frame.
+            state.commitFrame = null;
+            state.lastFrame = null;
+            state.framesAfterFrame0 = 0;
             state.presentsInCommitRaf = 0;
             state.presentsAfterCommitRaf = 0;
             return;
         }
         if (state.frame0PresentsOutsideRaf === 0) return;
-        if (state.currentRafTs === state.commitRafTs) {
+        if (state.frame === state.commitFrame) {
             state.presentsInCommitRaf += 1;
         } else {
             state.presentsAfterCommitRaf += 1;
@@ -38,24 +46,24 @@ export const FIRST_FRAME_COMMIT_PROBE = `(() => {
     const isAppCanvas = canvas => !!canvas && canvas.id === "cranpose-canvas";
     const origRaf = window.requestAnimationFrame.bind(window);
     window.requestAnimationFrame = function(cb) {
+        const ask = ++state.asks;
         return origRaf(function(ts) {
+            if (ask > state.asksAtFrameStart) {
+                state.frame += 1;
+                state.asksAtFrameStart = state.asks;
+            }
             if (state.frame0PresentsOutsideRaf > 0) {
-                if (state.commitRafTs === null) {
-                    state.commitRafTs = ts;
-                }
-                if (ts !== state.lastRafTs) {
-                    state.lastRafTs = ts;
-                    state.rafTicksAfterFrame0 += 1;
+                state.commitFrame ??= state.frame;
+                if (state.frame !== state.lastFrame) {
+                    state.lastFrame = state.frame;
+                    state.framesAfterFrame0 += 1;
                 }
             }
-            const prevTs = state.currentRafTs;
-            state.currentRafTs = ts;
             state.inRafDepth += 1;
             try {
                 return cb(ts);
             } finally {
                 state.inRafDepth -= 1;
-                state.currentRafTs = prevTs;
             }
         });
     };
@@ -108,7 +116,7 @@ export async function waitForFirstFrameCommitStats(cdp, timeoutMs = 15_000) {
     await cdp.until(
         `window.__cranposeAppState?.phase === 'running'
          && window.__firstFrameCommitProbe
-         && window.__firstFrameCommitProbe.rafTicksAfterFrame0 >= 3
+         && window.__firstFrameCommitProbe.framesAfterFrame0 >= 3
          && window.__firstFrameCommitProbe.presentsAfterCommitRaf > 0`,
         timeoutMs,
     );
