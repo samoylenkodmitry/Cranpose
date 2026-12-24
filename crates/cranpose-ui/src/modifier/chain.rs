@@ -50,6 +50,12 @@ pub(crate) type ModifierLocalsHandle = Rc<RefCell<ModifierLocalManager>>;
 
 use super::rare_chain_state::RareChainState;
 
+#[derive(Clone, Copy)]
+pub(crate) enum MountInvalidations {
+    Full,
+    Made,
+}
+
 pub struct ModifierChainHandle {
     chain: ModifierNodeChain,
     // A number no other chain on this thread had, taken again on each
@@ -167,6 +173,26 @@ impl ModifierChainHandle {
     /// the node has its id, at [`Self::move_to_node`].
     pub(crate) fn detached(layout_direction: crate::LayoutDirection) -> Self {
         Self::with_chain(ModifierNodeChain::detached(), layout_direction)
+    }
+
+    // A detached chain for a newly created or recycled node whose mount assigns
+    // its first revision.
+    #[inline]
+    pub(crate) fn detached_unrevised(layout_direction: crate::LayoutDirection) -> Self {
+        let mut chain = ModifierNodeChain::detached();
+        chain.set_layout_direction(layout_direction);
+        Self {
+            chain,
+            rare: None,
+            revision: 0,
+            #[cfg(feature = "inspection")]
+            inspector: None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn bump_revision(&mut self) {
+        self.revision = next_revision();
     }
 
     #[inline]
@@ -361,7 +387,6 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        self.revision = next_revision();
         if let Some(text) = text_tail.and_then(Option::take) {
             self.chain
                 .update_from_slice_with_tail(elements, text, context);
@@ -439,7 +464,6 @@ impl ModifierChainHandle {
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
         self.chain.take_changed_in_place();
-        self.revision = next_revision();
         self.chain
             .update_from_packed(&PACKED_CHAIN_CODEC, packed.to_chain_words(), context);
         #[cfg(feature = "inspection")]
@@ -468,6 +492,7 @@ impl ModifierChainHandle {
         resolver: &mut ModifierLocalAncestorResolver<'_>,
         context: &mut BasicModifierNodeContext,
     ) -> ModifierInvalidations {
+        self.bump_revision();
         if let Some(packed) = modifier.as_packed() {
             return self.update_packed(modifier, packed, resolver, context);
         }
@@ -495,6 +520,7 @@ impl ModifierChainHandle {
         &mut self,
         previous: Option<NodeId>,
         id: NodeId,
+        mode: MountInvalidations,
     ) -> ModifierInvalidations {
         if previous.is_none() && !self.chain.has_node_entries() && !self.has_pending_invalidations()
         {
@@ -502,7 +528,12 @@ impl ModifierChainHandle {
             self.chain.mark_attached_without_nodes();
             return ModifierInvalidations::new();
         }
-        let mut context = self.context(Some(id));
+        let mut context = match mode {
+            MountInvalidations::Made if previous.is_none() && self.rare.is_none() => {
+                BasicModifierNodeContext::for_made_mount(id)
+            }
+            _ => self.context(Some(id)),
+        };
         self.move_to_node(previous, &mut context);
         context.take_invalidations()
     }

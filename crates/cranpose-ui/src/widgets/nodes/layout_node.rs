@@ -3,10 +3,9 @@ use std::{
     rc::Rc,
 };
 
-use cranpose_core::{NodeId, NodeIdCell, RecyclableShell};
+use cranpose_core::{NodeId, NodeIdCell};
 use cranpose_foundation::{
-    InvalidationKind, ModifierInvalidation, ModifierInvalidations, NodeCapabilities,
-    SemanticsReach, SemanticsSources,
+    InvalidationKind, ModifierInvalidation, NodeCapabilities, SemanticsReach, SemanticsSources,
 };
 use cranpose_ui_layout::MeasurePolicy;
 
@@ -26,8 +25,7 @@ use crate::{
         nodes::{
             LayoutDirt, LayoutParts, LayoutState, NodeCache, NodeChildren,
             layout_node_registry::{
-                register_layout_node, resolve_modifier_local_from_parent_chain,
-                unregister_layout_node,
+                resolve_modifier_local_from_parent_chain, unregister_layout_node,
             },
         },
     },
@@ -173,6 +171,15 @@ impl LayoutNode {
         )
     }
 
+    // Allocates fresh layout parts out of line so `LayoutNode::fresh` stays
+    // small enough to construct directly in its slab slot with no stack copy.
+    #[inline(never)]
+    fn new_parts(
+        measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
+    ) -> Rc<LayoutParts> {
+        Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)))
+    }
+
     // Fetches the shared empty parts in one out-of-line TLS hop so
     // `new_recycled_shell` stays small enough to inline straight into a slab
     // slot with no intermediate stack copy.
@@ -204,11 +211,11 @@ impl LayoutNode {
     #[inline]
     fn new_recycled_shell(is_virtual: bool) -> Self {
         let parts = Self::default_shell_parts();
-        let shell = Self::without_modifier(
+        let shell = Self::without_modifier_with_chain(
             parts,
             crate::density::DEFAULT_DENSITY_ID,
             is_virtual,
-            LayoutEnvironment::default().direction,
+            ModifierChainHandle::detached_unrevised(LayoutEnvironment::default().direction),
         );
         shell
             .flags
@@ -216,22 +223,33 @@ impl LayoutNode {
         shell
     }
 
-    // A shell for an emit that finds none pooled to fill.
+    // A newly emitted node constructed directly in place for `measure_policy`
+    // and `environment`, skipping a temporary bare shell and its TLS parts.
     #[inline]
-    pub(crate) fn bare_shell() -> Self {
-        Self::new_recycled_shell(false)
+    pub(crate) fn fresh(
+        measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
+        environment: LayoutEnvironment,
+    ) -> Self {
+        let parts = Self::new_parts(measure_policy);
+        let density_id = crate::density::intern_density(environment.density);
+        Self::without_modifier_with_chain(
+            parts,
+            density_id,
+            false,
+            ModifierChainHandle::detached_unrevised(environment.direction),
+        )
     }
 
-    // Makes this shell, which `shell` names, the node a composition makes in
-    // `environment` with `modifier` and `measure_policy`, in the place it
-    // lies, so its box takes no new node whole. A shell holds a made node's
-    // values in every field but these. A pooled shell's parts take the node
-    // when nothing else holds them; a fresh shell shares the thread's.
-    pub(crate) fn fill(
+    // Makes this pooled shell the node a composition makes in `environment`
+    // with `measure_policy`, in the place it lies, so its box takes no new
+    // node whole. A pooled shell's parts take the node when nothing else holds
+    // them.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fill_pooled(
         &mut self,
         measure_policy: crate::widgets::held_policy::StoredMeasurePolicy,
         environment: LayoutEnvironment,
-        shell: RecyclableShell,
     ) {
         let Self {
             parts,
@@ -256,12 +274,8 @@ impl LayoutNode {
                 && (flags.get() & !FLAG_IS_VIRTUAL) == 0,
             "only a shell fills"
         );
-        let measure_policy = match shell {
-            RecyclableShell::Fresh => Err(measure_policy),
-            RecyclableShell::Pooled => LayoutParts::refill(parts, measure_policy),
-        };
-        if let Err(measure_policy) = measure_policy {
-            *parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
+        if let Err(measure_policy) = LayoutParts::refill(parts, measure_policy) {
+            *parts = Self::new_parts(measure_policy);
         }
         *density_id = crate::density::intern_density(environment.density);
         flags.set(FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW);
@@ -278,27 +292,32 @@ impl LayoutNode {
         is_virtual: bool,
         environment: LayoutEnvironment,
     ) -> Self {
-        let parts = Rc::new(LayoutParts::new(LayoutRuntimeState::new(measure_policy)));
+        let parts = Self::new_parts(measure_policy);
         let density_id = crate::density::intern_density(environment.density);
-        let mut node = Self::without_modifier(parts, density_id, is_virtual, environment.direction);
+        let mut node = Self::without_modifier_with_chain(
+            parts,
+            density_id,
+            is_virtual,
+            ModifierChainHandle::detached(environment.direction),
+        );
         node.sync_modifier_chain(&modifier, None, None, ModifierApply::Set);
         node
     }
 
-    // A node with `parts` whose chain no modifier has reached yet.
+    // A node with `parts` and `modifier_chain` that no modifier has reached yet.
     #[inline]
-    fn without_modifier(
+    fn without_modifier_with_chain(
         parts: Rc<LayoutParts>,
         density_id: u16,
         is_virtual: bool,
-        direction: cranpose_ui_layout::LayoutDirection,
+        modifier_chain: ModifierChainHandle,
     ) -> Self {
         let initial_flags =
             FLAG_NEEDS_SEMANTICS | FLAG_NEEDS_REDRAW | if is_virtual { FLAG_IS_VIRTUAL } else { 0 };
         Self {
             #[cfg(feature = "inspection")]
             source_trace: cranpose_core::source_trace::current_source_trace(),
-            modifier_chain: ModifierChainHandle::detached(direction),
+            modifier_chain,
             density_id,
             children: NodeChildren::Empty,
             flags: Cell::new(initial_flags),
@@ -422,38 +441,6 @@ impl LayoutNode {
                         self.request_focus_sync();
                     }
                 }
-            }
-        }
-    }
-
-    // Applies `invalidations`, which the chain of a node made under a parent
-    // made with it asked for as the node took its id. Such a node needs
-    // measure, draw and semantics as it is made, and the attach of its new
-    // subtree's root carries layout dirt and a structural change above it:
-    // only pointer input and focus have passes of their own to tell, and the
-    // frame a draw to request.
-    fn dispatch_made_node_invalidations(&self, invalidations: &[ModifierInvalidation]) {
-        let caps = self.modifier_capabilities();
-        for invalidation in invalidations {
-            match invalidation.kind() {
-                InvalidationKind::Draw => {
-                    if caps.contains(NodeCapabilities::DRAW)
-                        || invalidation.capabilities().contains(NodeCapabilities::DRAW)
-                    {
-                        crate::request_render_invalidation();
-                    }
-                }
-                InvalidationKind::PointerInput => {
-                    if caps.contains(NodeCapabilities::POINTER_INPUT) {
-                        self.request_pointer_pass();
-                    }
-                }
-                InvalidationKind::Focus => {
-                    if caps.contains(NodeCapabilities::FOCUS) {
-                        self.request_focus_sync();
-                    }
-                }
-                InvalidationKind::Layout | InvalidationKind::Semantics => {}
             }
         }
     }
@@ -645,43 +632,13 @@ impl LayoutNode {
 
     /// Set this node's ID (called by applier after creation).
     pub fn set_node_id(&mut self, id: NodeId) {
-        let invalidations = self.take_node_id(id);
+        let (_, invalidations) =
+            self.take_node_id_with_context(id, crate::modifier::MountInvalidations::Full);
         self.dispatch_modifier_invalidations_with_prev(
             &invalidations,
             NodeCapabilities::empty(),
             false,
         );
-    }
-
-    // Takes `id` and `parent` at once, as a node a pass made under a parent
-    // it made takes them: the registry entry holds the parent from the
-    // start, and the node joins the parent's children with no update of it.
-    fn mount_under_made_parent(&mut self, parent: NodeId, id: NodeId) {
-        self.parent.set(Some(parent));
-        self.clear_bubbling_parent_only();
-        let invalidations = self.take_node_id(id);
-        if !invalidations.is_empty() {
-            self.dispatch_made_node_invalidations(&invalidations);
-        }
-    }
-
-    // Takes `id` as the node's id: the node registers under it and its chain
-    // moves to it. Returns what the chain asks to invalidate for the move.
-    fn take_node_id(&mut self, id: NodeId) -> ModifierInvalidations {
-        let previous = self.id.replace(Some(id));
-        if let Some(existing) = previous
-            && let Some(owner_context_id) = self.owner_context_id.take()
-        {
-            unregister_layout_node(owner_context_id, existing);
-        }
-        // The new entry holds the node's parent, capabilities and modifier
-        // locals as they are now.
-        let owner_context_id = register_layout_node(id, self);
-        self.owner_context_id.set(Some(owner_context_id));
-
-        // The slices carry the node's id; they are collected again.
-        self.set_flag(FLAG_SLICES_STALE, true);
-        self.modifier_chain.move_to_node_on_mount(previous, id)
     }
 
     /// Get this node's ID.

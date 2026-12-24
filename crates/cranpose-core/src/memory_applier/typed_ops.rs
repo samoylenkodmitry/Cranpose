@@ -33,29 +33,30 @@ pub(crate) struct EmittedNode {
 )]
 impl MemoryApplier {
     #[inline]
-    fn alloc_fresh_typed<N: Node + 'static>(
+    fn alloc_fresh_typed<N: Node + 'static, R>(
         &mut self,
         init: impl FnOnce() -> N,
-        prepare: impl FnOnce(&mut N, NodeId),
+        prepare: impl FnOnce(&mut N, NodeId) -> R,
         mount_parent: Option<NodeId>,
         tier: SlabTier,
-    ) -> EmittedNode {
+    ) -> (EmittedNode, R) {
         let stable_id = self.state.next_stable_id;
         self.state.next_stable_id = self.state.next_stable_id.next();
         if stable_id >= Self::HIGH_ID_THRESHOLD {
             let mut node = Box::write(Box::new_uninit(), init());
-            prepare(&mut node, stable_id);
-            return self.finish_fresh_high_id(stable_id, node);
+            let result = prepare(&mut node, stable_id);
+            return (self.finish_fresh_high_id(stable_id, node), result);
         }
         let mount = mount_parent.filter(|&parent| parent != stable_id);
         let mut virtuality = NodeVirtuality::Concrete;
         let Some((slab_id, slab)) = self.state.slabs.slab_mut_or_create::<N>(tier) else {
             let mut node = Box::write(Box::new_uninit(), init());
-            prepare(&mut node, stable_id);
-            return self.finish_fresh_boxed(stable_id, node, mount);
+            let result = prepare(&mut node, stable_id);
+            return (self.finish_fresh_boxed(stable_id, node, mount), result);
         };
+        let mut outcome = None;
         let index = slab.alloc_with(init, |node| {
-            prepare(node, stable_id);
+            outcome = Some(prepare(node, stable_id));
             virtuality = NodeVirtuality::of(node);
             if let Some(parent) = mount {
                 node.mount_under(parent, stable_id);
@@ -63,11 +64,14 @@ impl MemoryApplier {
         });
         let slot = DenseSlot::slab(slab_id, index);
         self.attach_fresh_dense_slot(stable_id, slot, virtuality);
-        EmittedNode {
-            id: stable_id,
-            generation: 0,
-            mounted_under: mount,
-        }
+        (
+            EmittedNode {
+                id: stable_id,
+                generation: 0,
+                mounted_under: mount,
+            },
+            outcome.expect("fresh node prepare produced result"),
+        )
     }
 
     #[cold]
@@ -111,6 +115,7 @@ impl MemoryApplier {
         mount_parent: Option<NodeId>,
     ) -> EmittedNode {
         self.alloc_fresh_typed(init, |_, _| {}, mount_parent, SlabTier::Secondary)
+            .0
     }
 
     // Creates a fresh virtual node directly inside `TypedSlab<N>` and assigns
@@ -138,17 +143,18 @@ impl MemoryApplier {
             None,
             SlabTier::Primary,
         )
+        .0
         .id
     }
 
     // Emits a recyclable node of concrete type `N`, reusing a pooled shell in
     // place when available or constructing directly inside `TypedSlab<N>`.
-    pub(crate) fn emit_recyclable_typed<N: Node + 'static>(
+    pub(crate) fn emit_recyclable_typed<N: Node + 'static, R>(
         &mut self,
         init: impl FnOnce() -> N,
-        reset: impl FnOnce(&mut N, RecyclableShell),
+        reset: impl FnOnce(&mut N, RecyclableShell) -> R,
         mount_parent: Option<NodeId>,
-    ) -> EmittedNode {
+    ) -> (EmittedNode, R) {
         let key = TypeId::of::<N>();
         let taken = {
             let pool = self.state.recycle_pools.pool_mut(key);
@@ -177,12 +183,12 @@ impl MemoryApplier {
 
     #[cold]
     #[inline(never)]
-    fn emit_pooled_typed<N: Node + 'static, F: FnOnce(&mut N, RecyclableShell)>(
+    fn emit_pooled_typed<N: Node + 'static, R, F: FnOnce(&mut N, RecyclableShell) -> R>(
         &mut self,
         key: TypeId,
         pooled: crate::PooledNode,
         reset: &mut Option<F>,
-    ) -> Option<EmittedNode> {
+    ) -> Option<(EmittedNode, R)> {
         let (stable_id, shell, origin) = pooled.into_parts();
         match shell {
             PooledShell::Slab { slab, index } => {
@@ -192,16 +198,19 @@ impl MemoryApplier {
                     .slab_mut::<N>(slab)
                     .and_then(|s| s.slot_mut(index))
                 {
-                    (reset.take().expect("pooled slab reset runs once"))(
+                    let result = (reset.take().expect("pooled slab reset runs once"))(
                         typed,
                         RecyclableShell::Pooled,
                     );
                     let virtuality = NodeVirtuality::of(typed);
-                    return Some(self.finish_pooled_slab(
-                        stable_id,
-                        DenseSlot::slab(slab, index),
-                        virtuality,
-                        origin,
+                    return Some((
+                        self.finish_pooled_slab(
+                            stable_id,
+                            DenseSlot::slab(slab, index),
+                            virtuality,
+                            origin,
+                        ),
+                        result,
                     ));
                 }
                 self.discard_mismatched_pooled_shell(
@@ -213,11 +222,11 @@ impl MemoryApplier {
             }
             PooledShell::Boxed(mut boxed) => {
                 if let Some(typed) = boxed.as_any_mut().downcast_mut::<N>() {
-                    (reset.take().expect("pooled boxed reset runs once"))(
+                    let result = (reset.take().expect("pooled boxed reset runs once"))(
                         typed,
                         RecyclableShell::Pooled,
                     );
-                    return Some(self.finish_pooled_boxed(stable_id, boxed, origin));
+                    return Some((self.finish_pooled_boxed(stable_id, boxed, origin), result));
                 }
                 self.discard_mismatched_pooled_shell(key, None, std::any::type_name::<N>());
                 None
@@ -283,6 +292,7 @@ impl MemoryApplier {
         self.state.recycle_pools.pool_mut(key).note_fresh_creation();
     }
 
+    #[inline]
     pub(super) fn attach_fresh_dense_slot(
         &mut self,
         stable_id: NodeId,
