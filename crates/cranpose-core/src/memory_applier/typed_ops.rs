@@ -367,10 +367,12 @@ impl MemoryApplier {
     #[inline(never)]
     pub fn typed_mut<N: Node + 'static>(&mut self, id: NodeId) -> Option<&mut N> {
         if let Some(slot) = self.state.stable_index.low_slot(id)
-            && let Some(slab) = self.state.slabs.erased_any_mut(slot.slab_byte())
+            && self.state.slabs.has_slab(slot.slab_byte())
         {
-            return slab
-                .downcast_mut::<super::node_slab::TypedSlab<N>>()?
+            return self
+                .state
+                .slabs
+                .slab_mut::<N>(slot.slab_byte())?
                 .slot_mut(slot.index());
         }
         self.typed_mut_slow::<N>(id)
@@ -392,10 +394,12 @@ impl MemoryApplier {
         id: NodeId,
     ) -> Option<(&mut N, u32)> {
         if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id)
-            && let Some(slab) = self.state.slabs.erased_any_mut(slot.slab_byte())
+            && self.state.slabs.has_slab(slot.slab_byte())
         {
-            return slab
-                .downcast_mut::<super::node_slab::TypedSlab<N>>()?
+            return self
+                .state
+                .slabs
+                .slab_mut::<N>(slot.slab_byte())?
                 .slot_mut(slot.index())
                 .map(|node| (node, generation));
         }

@@ -15,9 +15,10 @@ const LENT_SLAB: u8 = u8::MAX - 1;
 const EMPTY_SLAB: u8 = u8::MAX;
 const MAX_SLAB_INDEX: u32 = (1 << 24) - 1;
 
-// One 4-byte location stored directly in `StableIndex`: low 8 bits hold the
-// slab id (`0..BOXED_SLAB`), `BOXED_SLAB`, `LENT_SLAB`, or `EMPTY_SLAB`; high
-// 24 bits hold the slot index inside that slab or the boxed table.
+// One 4-byte location stored directly in `StableIndex`: top 8 bits hold the
+// slab id (`0..BOXED_SLAB`), `BOXED_SLAB`, `LENT_SLAB`, or `EMPTY_SLAB`; low
+// 24 bits hold the slot index inside that slab or the boxed table so primary
+// slab (`0`) slots carry their raw index with no shift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DenseSlot(u32);
 
@@ -31,44 +32,49 @@ impl Default for DenseSlot {
 }
 
 impl DenseSlot {
-    pub(crate) const EMPTY: Self = Self(EMPTY_SLAB as u32);
-    pub(crate) const LENT: Self = Self(LENT_SLAB as u32);
+    pub(crate) const EMPTY: Self = Self((EMPTY_SLAB as u32) << 24);
+    pub(crate) const LENT: Self = Self((LENT_SLAB as u32) << 24);
 
     #[inline]
     pub(crate) const fn boxed(index: u32) -> Self {
         assert!(index <= MAX_SLAB_INDEX, "boxed slot index overflow");
-        Self((index << 8) | (BOXED_SLAB as u32))
+        Self(((BOXED_SLAB as u32) << 24) | index)
     }
 
     #[inline]
     pub(crate) const fn slab(slab: u8, index: u32) -> Self {
         debug_assert!(slab < BOXED_SLAB, "slab id collides with sentinel");
         assert!(index <= MAX_SLAB_INDEX, "slab slot index overflow");
-        Self((index << 8) | (slab as u32))
+        Self(((slab as u32) << 24) | index)
     }
 
     #[inline]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the low 8 bits of DenseSlot carry the slab tag"
-    )]
     pub(crate) const fn slab_byte(self) -> u8 {
-        self.0 as u8
+        (self.0 >> 24) as u8
+    }
+
+    #[inline]
+    pub(crate) const fn primary_index(self) -> Option<u32> {
+        if self.0 <= MAX_SLAB_INDEX {
+            Some(self.0)
+        } else {
+            None
+        }
     }
 
     #[inline]
     pub(crate) const fn is_empty(self) -> bool {
-        self.slab_byte() == EMPTY_SLAB
+        self.0 == Self::EMPTY.0
     }
 
     #[inline]
     pub(crate) const fn is_lent(self) -> bool {
-        self.slab_byte() == LENT_SLAB
+        self.0 == Self::LENT.0
     }
 
     #[inline]
     pub(crate) const fn is_live(self) -> bool {
-        self.slab_byte() <= BOXED_SLAB
+        self.0 < ((LENT_SLAB as u32) << 24)
     }
 
     #[inline]
@@ -84,7 +90,7 @@ impl DenseSlot {
 
     #[inline]
     pub(crate) const fn index(self) -> u32 {
-        self.0 >> 8
+        self.0 & MAX_SLAB_INDEX
     }
 }
 
@@ -269,12 +275,6 @@ impl<N: Node + 'static> TypedSlab<N> {
         if let Some(chunk) = self.chunks.get(idx / SLAB_CHUNK_LEN) {
             return chunk[idx % SLAB_CHUNK_LEN].as_ref();
         }
-        self.slot_ref_small(idx)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn slot_ref_small(&self, idx: usize) -> Option<&N> {
         self.first_small.get(idx)?.as_ref()
     }
 
@@ -284,12 +284,6 @@ impl<N: Node + 'static> TypedSlab<N> {
         if let Some(chunk) = self.chunks.get_mut(idx / SLAB_CHUNK_LEN) {
             return chunk[idx % SLAB_CHUNK_LEN].as_mut();
         }
-        self.slot_mut_small(idx)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn slot_mut_small(&mut self, idx: usize) -> Option<&mut N> {
         self.first_small.get_mut(idx)?.as_mut()
     }
 
@@ -402,14 +396,14 @@ impl<N: Node + 'static> TypedSlab<N> {
 
 // `Any` comes first, so a slab upcasts to `dyn Any` with no call.
 pub(crate) trait ErasedNodeSlab: Any {
-    fn node_ref_result(&self, slot: DenseSlot, id: NodeId) -> Result<&dyn Node, NodeError>;
+    fn node_ref_result(&self, index: u32, id: NodeId) -> Result<&dyn Node, NodeError>;
     fn node_ref_with_generation(
         &self,
-        slot: DenseSlot,
+        index: u32,
         id: NodeId,
         generation: u32,
     ) -> Result<(&dyn Node, u32), NodeError>;
-    fn node_mut_result(&mut self, slot: DenseSlot, id: NodeId) -> Result<&mut dyn Node, NodeError>;
+    fn node_mut_result(&mut self, index: u32, id: NodeId) -> Result<&mut dyn Node, NodeError>;
     fn node_ref(&self, index: u32) -> Option<&dyn Node>;
     // The parent of the node at `index`, in one call: a walk up the tree
     // reads it at every step.
@@ -432,8 +426,8 @@ pub(crate) trait ErasedNodeSlab: Any {
 
 impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
     #[inline]
-    fn node_ref_result(&self, slot: DenseSlot, id: NodeId) -> Result<&dyn Node, NodeError> {
-        match self.slot_ref(slot.index()) {
+    fn node_ref_result(&self, index: u32, id: NodeId) -> Result<&dyn Node, NodeError> {
+        match self.slot_ref(index) {
             Some(node) => Ok(node as &dyn Node),
             None => Err(NodeError::Missing { id }),
         }
@@ -442,19 +436,19 @@ impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
     #[inline]
     fn node_ref_with_generation(
         &self,
-        slot: DenseSlot,
+        index: u32,
         id: NodeId,
         generation: u32,
     ) -> Result<(&dyn Node, u32), NodeError> {
-        match self.slot_ref(slot.index()) {
+        match self.slot_ref(index) {
             Some(node) => Ok((node as &dyn Node, generation)),
             None => Err(NodeError::Missing { id }),
         }
     }
 
     #[inline]
-    fn node_mut_result(&mut self, slot: DenseSlot, id: NodeId) -> Result<&mut dyn Node, NodeError> {
-        match self.slot_mut(slot.index()) {
+    fn node_mut_result(&mut self, index: u32, id: NodeId) -> Result<&mut dyn Node, NodeError> {
+        match self.slot_mut(index) {
             Some(node) => Ok(node as &mut dyn Node),
             None => Err(NodeError::Missing { id }),
         }
@@ -521,24 +515,20 @@ impl<N: Node + 'static> ErasedNodeSlab for TypedSlab<N> {
 struct EmptySlab;
 
 impl ErasedNodeSlab for EmptySlab {
-    fn node_ref_result(&self, _slot: DenseSlot, id: NodeId) -> Result<&dyn Node, NodeError> {
+    fn node_ref_result(&self, _index: u32, id: NodeId) -> Result<&dyn Node, NodeError> {
         Err(NodeError::Missing { id })
     }
 
     fn node_ref_with_generation(
         &self,
-        _slot: DenseSlot,
+        _index: u32,
         id: NodeId,
         _generation: u32,
     ) -> Result<(&dyn Node, u32), NodeError> {
         Err(NodeError::Missing { id })
     }
 
-    fn node_mut_result(
-        &mut self,
-        _slot: DenseSlot,
-        id: NodeId,
-    ) -> Result<&mut dyn Node, NodeError> {
+    fn node_mut_result(&mut self, _index: u32, id: NodeId) -> Result<&mut dyn Node, NodeError> {
         Err(NodeError::Missing { id })
     }
 
@@ -700,6 +690,11 @@ impl NodeSlabs {
                 .get_mut(usize::from(slab_id - 1))
                 .map(Box::as_mut)
         }
+    }
+
+    #[inline]
+    pub(crate) fn has_slab(&self, slab_id: u8) -> bool {
+        slab_id == 0 || usize::from(slab_id - 1) < self.other_slabs.len()
     }
 
     #[inline]

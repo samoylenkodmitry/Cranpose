@@ -43,9 +43,9 @@ impl Applier for MemoryApplier {
     #[inline(never)]
     fn get_mut(&mut self, id: NodeId) -> Result<&mut dyn Node, NodeError> {
         if let Some(slot) = self.state.stable_index.low_slot(id)
-            && slot.slab_byte() == 0
+            && let Some(index) = slot.primary_index()
         {
-            return self.state.slabs.primary_mut().node_mut_result(slot, id);
+            return self.state.slabs.primary_mut().node_mut_result(index, id);
         }
         self.node_mut_slow(id)
     }

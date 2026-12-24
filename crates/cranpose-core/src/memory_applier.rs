@@ -547,11 +547,11 @@ impl MemoryApplier {
     fn prune_stable_generations(&mut self) {
         let retained_len = self.state.stable_index.live() + self.total_recycled_node_count();
         let rebase = if self.state.bubble_passes.is_idle() {
-            crate::stable_index::WindowRebase::Allowed
+            stable_index::WindowRebase::Allowed
         } else {
-            crate::stable_index::WindowRebase::Deferred
+            stable_index::WindowRebase::Deferred
         };
-        let needs_recenter = rebase == crate::stable_index::WindowRebase::Allowed
+        let needs_recenter = rebase == stable_index::WindowRebase::Allowed
             && self.state.stable_index.needs_window_recenter();
         if retained_len == self.state.stable_index.occupied() && !needs_recenter {
             return;
@@ -660,9 +660,9 @@ impl MemoryApplier {
     #[inline(never)]
     pub fn get_ref(&self, id: NodeId) -> Result<&dyn Node, NodeError> {
         if let Some(slot) = self.state.stable_index.low_slot(id)
-            && slot.slab_byte() == 0
+            && let Some(index) = slot.primary_index()
         {
-            return self.state.slabs.primary_ref().node_ref_result(slot, id);
+            return self.state.slabs.primary_ref().node_ref_result(index, id);
         }
         self.node_ref_slow(id)
     }
@@ -705,13 +705,13 @@ impl MemoryApplier {
     /// access to the tree. Returns [`NodeError::Missing`] when `id` does not name a live node.
     pub fn node_ref_with_generation(&self, id: NodeId) -> Result<(&dyn Node, u32), NodeError> {
         if let Some((slot, generation)) = self.state.stable_index.low_slot_and_generation(id)
-            && slot.slab_byte() == 0
+            && let Some(index) = slot.primary_index()
         {
             return self
                 .state
                 .slabs
                 .primary_ref()
-                .node_ref_with_generation(slot, id, generation);
+                .node_ref_with_generation(index, id, generation);
         }
         self.node_ref_with_generation_slow(id)
     }
