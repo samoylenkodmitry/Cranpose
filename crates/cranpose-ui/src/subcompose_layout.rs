@@ -651,8 +651,7 @@ impl SubcomposeLayoutNode {
     }
 
     // Gives the node a policy that measures it from the slots of its last
-    // pass, which a pass tries before the measure policy. A new measure
-    // policy drops it.
+    // pass, tried before the measure policy and dropped with a new one.
     pub(crate) fn set_retained_measure_policy(&mut self, policy: Rc<RetainedMeasurePolicy>) {
         self.inner.borrow_mut().retained_measure_policy = Some(policy);
     }
@@ -763,6 +762,7 @@ impl SubcomposeLayoutNode {
     }
 
     /// Returns a clone of the current layout state.
+    #[inline]
     pub fn layout_state(&self) -> LayoutState {
         self.parts.layout_state().snapshot()
     }
