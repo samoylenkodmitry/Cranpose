@@ -543,6 +543,9 @@ the settings of Cranpose's measured apps as recommendations:
 | R8 (`isMinifyEnabled = true`) in the Android release build type | Benchmark app | Not set |
 | `opt-level = 3` for `cranpose-wgpu` and `cranpose-naga` in `[profile.dev]` | Desktop demo | Not set |
 
+Cargo skips `lto` for a library that is `cdylib` and `rlib` at once, as the
+library of this guide is. Its Android library then links without `lto`.
+
 `release-log-info` compiles the debug and trace log calls out of release
 builds. The logger that Cranpose installs on Android prints Info and above, so
 those calls never print there. The library of the Android benchmark got 150 KB
