@@ -63,13 +63,12 @@ impl Composer {
         on_reuse: impl FnOnce(S, &mut N) -> R,
     ) -> (NodeId, R) {
         let mut skip = 0;
-        let mut state = Some(state);
-        let mut on_reuse = Some(on_reuse);
+        let mut unused = (state, on_reuse);
         loop {
             let Some(found) =
                 self.with_slot_session_mut(|slots| slots.peek_node_record_by_source(source, skip))
             else {
-                let state = state.take().expect("emit state runs once");
+                let (state, _) = unused;
                 return self.emit_new_node::<N, R>(source, |applier, mount_parent| {
                     insert_node(state, applier, mount_parent)
                 });
@@ -82,35 +81,38 @@ impl Composer {
             {
                 self.pop_stale_root_parent();
             }
-            let reused = with_typed_matching_generation::<N, _>(
+            let reused = with_typed_matching_generation::<N, _, _>(
                 &mut *applier,
                 id,
                 found.generation,
-                |typed| {
+                unused,
+                |(state, on_reuse), typed| {
                     if log::log_enabled!(target: "cranpose::compose::emit", log::Level::Trace) {
                         self.trace_reused_node::<N>(id);
                     }
                     let parent = self.attach_reused_node(id, typed);
-                    let state = state.take().expect("emit state runs once");
-                    let on_reuse = on_reuse.take().expect("emit reuse runs once");
                     (on_reuse(state, typed), parent)
                 },
             );
             drop(applier);
-            if let Some((result, parent)) = reused {
-                let parent_id = match parent {
-                    ReusedParent::Attached(parent_id) => parent_id,
-                    ReusedParent::WithoutFrame(existing_parent) => {
-                        self.attach_reused_without_parent_frame(id, existing_parent)
-                    }
-                };
-                let recorded = self.with_slot_session_mut(|slots| {
-                    slots.adopt_node_record(found, parent_id, source)
-                });
-                self.finish_adopted_slot_record(id, found.generation, recorded);
-                return (id, result);
-            }
-            skip += 1;
+            let (result, parent) = match reused {
+                Ok(reused) => reused,
+                Err(given_back) => {
+                    unused = given_back;
+                    skip += 1;
+                    continue;
+                }
+            };
+            let parent_id = match parent {
+                ReusedParent::Attached(parent_id) => parent_id,
+                ReusedParent::WithoutFrame(existing_parent) => {
+                    self.attach_reused_without_parent_frame(id, existing_parent)
+                }
+            };
+            let recorded = self
+                .with_slot_session_mut(|slots| slots.adopt_node_record(found, parent_id, source));
+            self.finish_adopted_slot_record(id, found.generation, recorded);
+            return (id, result);
         }
     }
 
@@ -788,22 +790,33 @@ impl Composer {
     }
 }
 
+// Runs `f` with `input` on the node `id`, if it is an `N` of the generation
+// expected. Gives `input` back otherwise. `f` has one call here, so it stays in
+// line.
 #[inline]
-fn with_typed_matching_generation<N: Node + 'static, R>(
+fn with_typed_matching_generation<N: Node + 'static, S, R>(
     applier: &mut dyn Applier,
     id: NodeId,
     expected_generation: u32,
-    f: impl FnOnce(&mut N) -> R,
-) -> Option<R> {
-    if let Some(memory) = applier.as_memory_applier_mut() {
-        let (node, generation) = memory.typed_mut_with_generation::<N>(id)?;
-        return (generation == expected_generation).then(|| f(node));
+    input: S,
+    f: impl FnOnce(S, &mut N) -> R,
+) -> Result<R, S> {
+    let node = if let Some(memory) = applier.as_memory_applier_mut() {
+        memory
+            .typed_mut_with_generation::<N>(id)
+            .and_then(|(node, generation)| (generation == expected_generation).then_some(node))
+    } else if applier.node_generation(id) == expected_generation {
+        applier
+            .get_mut(id)
+            .ok()
+            .and_then(|node| node.as_any_mut().downcast_mut::<N>())
+    } else {
+        None
+    };
+    match node {
+        Some(node) => Ok(f(input, node)),
+        None => Err(input),
     }
-    if applier.node_generation(id) != expected_generation {
-        return None;
-    }
-    let node = applier.get_mut(id).ok()?.as_any_mut().downcast_mut::<N>()?;
-    Some(f(node))
 }
 
 fn emit_recyclable_into_applier<N: Node + 'static>(
