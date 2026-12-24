@@ -44,7 +44,7 @@ fn outlines_draw_the_coverage_ab_glyph_draws() {
                         size,
                         x_offset: offset,
                         y_offset: offset,
-                        skew: 0.0,
+                        ..OutlineTransform::default()
                     },
                 )
                 .expect("the glyph has an outline");

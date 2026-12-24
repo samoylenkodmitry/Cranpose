@@ -29,6 +29,7 @@ hyphenation = { version = "0.8.4", default-features = false, optional = true }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data", "unicode_bidi"] }
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
 read-fonts = "0.47"
+skrifa = { version = "0.50", default-features = false, features = ["std"], optional = true }
 smallvec = "1.16"
 thiserror = "2.0.21"
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std"] }
@@ -44,6 +45,8 @@ stats_alloc = "0.1.10"
 web-time = { workspace = true }
 
 [features]
+# `FontHinting::Slight`, which moves glyph outlines onto whole rows of pixels.
+font-hinting = ["dep:skrifa"]
 # What a renderer that draws glyphs in the colors of their font reads.
 color-glyphs = []
 # Text whose glyphs advance by whole pixels, as Android's static text does.

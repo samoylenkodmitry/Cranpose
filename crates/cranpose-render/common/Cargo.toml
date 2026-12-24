@@ -55,6 +55,9 @@ installed-fonts = []
 # pictures of `CBDT` and `sbix`. Without it a color font draws its outlines in
 # the color of the text.
 color-glyphs = ["dep:read-fonts", "cranpose-text/color-glyphs", "tiny-skia/png-format"]
+# Glyph outlines that move onto whole rows of pixels, as text on Linux draws;
+# see `FontHinting` of `cranpose-text`.
+font-hinting = ["cranpose-text/font-hinting"]
 # Where each redraw changed the scene's pixels, for a journal reader that
 # follows it, such as the window damage of the wgpu renderer. Without it a
 # redraw logs no reach.

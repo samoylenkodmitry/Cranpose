@@ -22,6 +22,7 @@ mod font_fallback;
 pub mod font_family_resolver;
 /// OpenType feature settings, Compose's `fontFeatureSettings`.
 pub mod font_feature;
+mod font_hinting;
 /// Glyph indices.
 pub mod glyph_id;
 mod glyph_ink;
@@ -100,6 +101,7 @@ pub use font::{
 };
 pub use font_family_resolver::{FontFamilyResolver, FontRequest};
 pub use font_feature::{FontFeature, FontFeatureSettings, font_feature_settings};
+pub use font_hinting::FontHinting;
 pub use glyph_id::GlyphId;
 pub use glyph_outline::{GlyphOutline, OutlineSegment, OutlineTransform};
 #[cfg(feature = "hyphenation")]

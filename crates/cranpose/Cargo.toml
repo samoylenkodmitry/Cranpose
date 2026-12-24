@@ -528,6 +528,7 @@ wgpu = { workspace = true, optional = true, features = [
 ] }
 
 [target.'cfg(all(target_os = "linux", not(target_arch = "wasm32")))'.dependencies]
+cranpose-render-wgpu = { workspace = true, optional = true, features = ["font-hinting"] }
 accesskit_unix = { version = "0.24.2", default-features = false, features = ["async-io"] }
 # NetworkManager's state over the system bus (`linux_network`). The version
 # AccessKit's AT-SPI adapter already resolves.

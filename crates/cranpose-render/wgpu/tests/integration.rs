@@ -47,6 +47,7 @@ mod every_screen_pipelines;
 mod first_screen_pipelines;
 mod folded_stages;
 mod font_feature_settings_pixels;
+mod font_hinting;
 mod foreground_pass_batching;
 mod frame_driven_layer;
 mod frames_while_compiling;

@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use cranpose_text::{FontSynthesis, GlyphId, TextLayout, Typeface};
+use cranpose_text::{FontHinting, FontSynthesis, GlyphId, TextLayout, Typeface};
 use cranpose_ui::{
     Brush, Color,
     text::{
@@ -112,6 +112,7 @@ pub(crate) struct SpanPaint {
     weight: FontWeight,
     style: FontStyle,
     synthesis: FontSynthesis,
+    hinting: FontHinting,
     // The color of the text before its layer's paint, black under a gradient:
     // a color glyph draws in its opacity, and the parts of it that a font
     // leaves to the text in the color.
@@ -145,6 +146,7 @@ impl SpanPaint {
             weight: style.font_weight.unwrap_or_default(),
             style: style.font_style.unwrap_or_default(),
             synthesis: style.font_synthesis.unwrap_or(FontSynthesis::All),
+            hinting: FontHinting::None,
             #[cfg(feature = "color-glyphs")]
             text_color,
         }
@@ -194,6 +196,7 @@ impl SpanPaint {
             } else {
                 0.0
             },
+            hinting: self.hinting,
         };
         GlyphMaskKey::of(typeface, GlyphId(0), size, raster)
     }
@@ -221,13 +224,16 @@ pub(crate) struct SpanPaints {
 
 impl SpanPaints {
     // Holds the paints of `request`'s text in its style, a span's style over
-    // the text's, under the request's layer paint. The caller's list fills in
-    // place: one built here would move out whole, as the visit borrows it.
-    pub(crate) fn fill(&mut self, request: TextRasterRequest<'_>) {
+    // the text's, under the request's layer paint, their glyphs hinted as
+    // `hinting` says. The caller's list fills in place: one built here would
+    // move out whole, as the visit borrows it.
+    pub(crate) fn fill(&mut self, request: TextRasterRequest<'_>, hinting: FontHinting) {
         let paints = &mut self.paints;
         paints.clear();
         visit_span_styles(request.text, request.style, |range, merged| {
-            let paint = SpanPaint::of(merged, request.fallback_color).painted(request.layer_paint);
+            let mut paint =
+                SpanPaint::of(merged, request.fallback_color).painted(request.layer_paint);
+            paint.hinting = hinting;
             match paints.last_mut() {
                 Some((last, last_paint)) if *last_paint == paint => last.end = range.end,
                 _ => paints.push((range, paint)),

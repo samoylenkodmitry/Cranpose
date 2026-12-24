@@ -5,7 +5,7 @@ use read_fonts::{
     types::GlyphId as FontGlyphId,
 };
 
-use crate::{glyph_id::GlyphId, simple_glyf, typeface::Typeface};
+use crate::{font_hinting::FontHinting, glyph_id::GlyphId, simple_glyf, typeface::Typeface};
 
 /// A glyph's outline at one size and offset, in pixels with y growing down,
 /// ready to draw as coverage. Its box holds every pixel the outline touches,
@@ -51,38 +51,24 @@ pub struct OutlineTransform {
     /// How far right each pixel of height above the baseline moves the
     /// outline: the slant of a synthesized italic, 0.25 on Android.
     pub skew: f32,
+    /// How the outline moves onto the grid of pixels. A slanted outline keeps
+    /// its shape.
+    pub hinting: FontHinting,
 }
 
 impl GlyphOutline {
     /// The outline of `glyph` of `typeface` placed as `transform` says.
     /// `None` for a glyph with no outline, such as a space.
     pub fn of(typeface: &Typeface, glyph: GlyphId, transform: OutlineTransform) -> Option<Self> {
-        let font = typeface.font();
         let glyph = FontGlyphId::new(glyph.0);
-        // The outline comes in font units and scales in `f32`, as ab_glyph
-        // scales it, so the coverage is the one the renderers drew before.
-        let mut path = PathCollector {
-            segments: Vec::new(),
-            start: point(0.0, 0.0),
-            pen: point(0.0, 0.0),
-            offset: point(transform.x_offset, transform.y_offset),
-            scale: transform.size / f32::from(typeface.units_per_em()),
-            skew: transform.skew,
+        let mut path = match transform.hinting {
+            #[cfg(feature = "font-hinting")]
+            FontHinting::Slight if transform.skew == 0.0 => {
+                PathCollector::hinted(typeface, glyph, transform)
+                    .or_else(|| PathCollector::unhinted(typeface, glyph, transform))?
+            }
+            _ => PathCollector::unhinted(typeface, glyph, transform)?,
         };
-        let simple = typeface
-            .glyf_tables()
-            .and_then(|tables| simple_glyf::draw(font, tables, glyph, &mut path));
-        if simple.is_none() {
-            path.segments.clear();
-            font.outline_glyphs()
-                .get(glyph)?
-                .draw(
-                    &DrawOptions::new().with_ppem(None),
-                    DrawMemory::Scratch,
-                    &mut path,
-                )
-                .ok()?;
-        }
         let (min, max) = path.bounds()?;
         let (left, top) = (whole::floor(min.x), whole::floor(min.y));
         let width = pixels(whole::ceil(max.x) - left);
@@ -167,6 +153,59 @@ pub(crate) struct PathCollector {
 }
 
 impl PathCollector {
+    // No segments yet, for an outline that comes in units of `scale` pixels.
+    fn new(scale: f32, transform: OutlineTransform) -> Self {
+        Self {
+            segments: Vec::new(),
+            start: point(0.0, 0.0),
+            pen: point(0.0, 0.0),
+            offset: point(transform.x_offset, transform.y_offset),
+            scale,
+            skew: transform.skew,
+        }
+    }
+
+    // The outline of `glyph` in the shape that its font gives it.
+    fn unhinted(
+        typeface: &Typeface,
+        glyph: FontGlyphId,
+        transform: OutlineTransform,
+    ) -> Option<Self> {
+        let font = typeface.font();
+        // The outline comes in font units and scales in `f32`, as ab_glyph
+        // scales it, so the coverage is the one the renderers drew before.
+        let scale = transform.size / f32::from(typeface.units_per_em());
+        let mut path = Self::new(scale, transform);
+        let simple = typeface
+            .glyf_tables()
+            .and_then(|tables| simple_glyf::draw(font, tables, glyph, &mut path));
+        if simple.is_none() {
+            path.segments.clear();
+            font.outline_glyphs()
+                .get(glyph)?
+                .draw(
+                    &DrawOptions::new().with_ppem(None),
+                    DrawMemory::Scratch,
+                    &mut path,
+                )
+                .ok()?;
+        }
+        Some(path)
+    }
+
+    // The outline of `glyph` with its horizontal edges on whole rows, `None`
+    // for a glyph that the hinter does not draw.
+    #[cfg(feature = "font-hinting")]
+    fn hinted(
+        typeface: &Typeface,
+        glyph: FontGlyphId,
+        transform: OutlineTransform,
+    ) -> Option<Self> {
+        let mut path = Self::new(1.0, transform);
+        crate::font_hinting::draw_slight(typeface.font(), glyph, transform.size, &mut path)?;
+        Some(path)
+    }
+
     // Makes room for `segments` more pieces at once.
     pub(crate) fn reserve(&mut self, segments: usize) {
         self.segments.reserve(segments);

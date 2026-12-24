@@ -58,6 +58,7 @@ pub(crate) enum StartupWorkers {
 pub(crate) struct GpuRendererInit {
     pub(crate) target: GpuTarget,
     pub(crate) atlas_viewport: AtlasViewportConfig,
+    pub(crate) font_hinting: cranpose_text::FontHinting,
     pub(crate) renderer_epoch: u64,
     pub(crate) pipeline_compilation: crate::pipeline_compiler::PipelineCompilation,
     #[cfg(not(target_arch = "wasm32"))]
@@ -111,6 +112,7 @@ impl GpuTarget {
             ),
             target: self,
             atlas_viewport,
+            font_hinting: cranpose_text::FontHinting::None,
             renderer_epoch,
             pipeline_compilation,
             #[cfg(not(target_arch = "wasm32"))]
