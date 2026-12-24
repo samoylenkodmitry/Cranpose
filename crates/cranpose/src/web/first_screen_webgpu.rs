@@ -1,0 +1,152 @@
+// The first screen's WebGPU device and pipelines, made before the wasm runs.
+//
+// Chrome compiles nothing for a page that still loads and compiles its wasm.
+// A release leaves what its start creates on the device in
+// `first_screen_webgpu.json` beside its wasm, from the run that also records
+// its code (`scripts/web/first_screen_webgpu.mjs`). The snippet asks for the
+// adapter and the device as the browser loads the wasm-bindgen glue, and
+// creates the pipelines of the screen recorded at the size nearest the
+// canvas's. The app then asks for its own: `navigator.gpu`, the adapter and
+// the device answer those calls with the objects already made where the
+// descriptors are equal (`makes`), and pass on any other call. So the app
+// draws on the one device that the page opened. A page whose first screen
+// differs from the recorded one loses the pipelines that it does not ask for
+// and no more. The snippet asks for the features and the limits that the app
+// asked for in the recording run, as far as this adapter has them.
+//
+// The calls answer until the app has asked for its first screen
+// (`asked_for_first_screen`). The page drops a device that has less than the
+// app asks for, or that was lost before the app took it. The app then gets a
+// fresh adapter, as one that gave a device gives no other.
+//
+// Medians of the gauntlet's first picture in headless Chrome on an M3 Pro,
+// without and with this: 393 and 374 ms from a server on the same host, 477
+// and 385 ms with 100 ms more for the wasm, 880 and 712 ms with 500 ms more. A
+// second start finds its pipelines in the browser's cache and came 15 ms
+// later with this, as it reads the file. So the page keeps in `localStorage`
+// that this build compiled them, and leaves the next start alone. An adapter
+// request before the wasm made the first frame 29 ms later on a Mate 20 X,
+// whose Chrome has `navigator.gpu` and no adapter (`first_screen_glsl`): on
+// Android the page starts nothing until an earlier start found WebGPU.
+
+use wasm_bindgen::prelude::wasm_bindgen;
+
+#[wasm_bindgen(inline_js = r#"
+let __cranposeFirstScreenWebGpu = null;
+const COMPILED_KEY = "cranpose_first_screen_webgpu";
+const CREATES = ["createShaderModule", "createBindGroupLayout", "createPipelineLayout", "createRenderPipelineAsync"];
+let device = null;
+let taken = false;
+let compiled = Promise.resolve();
+function stored(key) {
+    try { return localStorage.getItem(key); } catch (_) { return null; }
+}
+function leftWebGpu() {
+    const flag = "cranpose_webgpu_pipeline_fallback";
+    try { if (sessionStorage.getItem(flag) === "1") return true; } catch (_) {}
+    return history.state?.[flag] === "1";
+}
+function startsOnWebGpu() {
+    if (!__cranposeFirstScreenWebGpu || globalThis.__cranposeRecordFirstScreen || typeof document === "undefined" || !navigator.gpu) return false;
+    if (["gl", "cpu"].includes(new URLSearchParams(location.search).get("backend")) || leftWebGpu()) return false;
+    if ((globalThis.__cranposeGpuProbe?.webgpu ?? "ok") !== "ok" || stored(COMPILED_KEY) === __cranposeFirstScreenWebGpu.build) return false;
+    const found = stored("cranpose_webgpu_probe_v1");
+    return /Android/.test(navigator.userAgent) ? found === `${navigator.userAgent}\nok` : found !== `${navigator.userAgent}\nnull`;
+}
+function answerNoMore() {
+    delete navigator.gpu?.requestAdapter;
+    if (device) for (const create of CREATES) delete device[create];
+}
+function has({ features, limits }, { requiredFeatures = [], requiredLimits = {} }) {
+    return Array.from(requiredFeatures).every((name) => features.has(name))
+        && Object.entries(requiredLimits).every(([name, value]) => (name.startsWith("min") ? limits[name] <= value : limits[name] >= value));
+}
+function open() {
+    const { features, limits } = __cranposeFirstScreenWebGpu;
+    const ask = (options) => GPU.prototype.requestAdapter.call(navigator.gpu, options);
+    const options = { powerPreference: "high-performance" };
+    let lost = false;
+    const opened = ask(options).then(async (adapter) => {
+        if (!adapter) return null;
+        device = await adapter.requestDevice({
+            label: "Main Device",
+            requiredFeatures: features.filter((name) => adapter.features.has(name)),
+            requiredLimits: Object.fromEntries(limits.map((name) => [name, adapter.limits[name]])),
+        });
+        device.lost.then(() => { lost = true; });
+        adapter.requestDevice = (asked) => {
+            delete adapter.requestDevice;
+            taken = true;
+            if (!lost && has(device, asked)) return Promise.resolve(device);
+            answerNoMore();
+            device.destroy();
+            return ask(options).then((next) => next.requestDevice(asked));
+        };
+        return adapter;
+    });
+    navigator.gpu.requestAdapter = (asked) => opened.then((adapter) => (taken || lost ? ask(asked) : adapter), () => ask(asked));
+    return opened;
+}
+function makes(create, name, key) {
+    const own = GPUDevice.prototype[create];
+    const made = new Map();
+    device[create] = (asked) => {
+        const early = made.get(key(asked));
+        if (!early) return own.call(device, asked);
+        return early instanceof Promise ? early.catch(() => own.call(device, asked)) : early;
+    };
+    return (asked) => {
+        const written = key(asked);
+        if (!made.has(written)) {
+            made.set(written, own.call(device, asked));
+            name?.(made.get(written), create + made.size);
+        }
+        return made.get(written);
+    };
+}
+function nearest({ canvas: id, screens }) {
+    const box = document.getElementById(id)?.getBoundingClientRect() ?? { width: innerWidth, height: innerHeight };
+    const away = (drawn, side) => Math.abs(Math.log(drawn / Math.max(1, side * devicePixelRatio)));
+    const distance = ({ width, height }) => away(width, box.width) + away(height, box.height);
+    return screens.reduce((best, screen) => (distance(screen) < distance(best) ? screen : best));
+}
+function compile(file) {
+    const names = new WeakMap();
+    const name = (made, text) => names.set(made, text);
+    const written = (asked) => JSON.stringify(asked, (_, value) => names.get(value) ?? value);
+    const [module, group, layout, pipeline] = [makes(CREATES[0], name, ({ code }) => code), makes(CREATES[1], name, written),
+        makes(CREATES[2], name, written), makes(CREATES[3], null, written)];
+    const stage = (asked) => ({ ...asked, module: module(file.modules[asked.module]) });
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    compiled = Promise.allSettled(nearest(file).pipelines.map((index) => {
+        const asked = file.pipelines[index];
+        const of = file.layouts[asked.layout];
+        const targets = asked.fragment.targets.map((target) => (target.format === "canvas" ? { ...target, format } : target));
+        return pipeline({
+            ...asked,
+            layout: layout({ ...of, bindGroupLayouts: of.bindGroupLayouts.map((at) => group(file.groups[at])) }),
+            vertex: stage(asked.vertex),
+            fragment: { ...stage(asked.fragment), targets },
+        });
+    }));
+}
+if (startsOnWebGpu()) {
+    const read = fetch(new URL("../../first_screen_webgpu.json", import.meta.url)).then((response) => response.json());
+    Promise.all([read, open()])
+        .then(([file, adapter]) => { if (adapter && !taken) compile(file); })
+        .catch((error) => console.warn("[first-screen-webgpu] " + error));
+}
+export function firstScreenAsked() {
+    answerNoMore();
+    if (!__cranposeFirstScreenWebGpu) return;
+    compiled.then(() => {
+        try { localStorage.setItem(COMPILED_KEY, __cranposeFirstScreenWebGpu.build); } catch (_) {}
+    });
+}
+"#)]
+extern "C" {
+    // Ends the page's answers, once the app asked for its first screen's
+    // pipelines.
+    #[wasm_bindgen(js_name = firstScreenAsked)]
+    pub(super) fn asked_for_first_screen();
+}

@@ -52,6 +52,26 @@ console.log('PERF first_frame');
 </script></body></html>"""
 
 
+# The same page in a browser that gives it no frame while the file `held` says
+# yes: a GPU process that stands still would stop the page's timers too, on a
+# busy host. The script comes before the harness's one, which is first in the
+# head.
+HELD_LOOP_PAGE = LOOP_PAGE.replace('<html>', """<html><script>
+(function () {
+  var own = window.requestAnimationFrame, held = false, waiting = [];
+  window.requestAnimationFrame = function (callback) {
+    return held ? waiting.push(callback) : own.call(window, callback);
+  };
+  setInterval(function () {
+    fetch('held', {cache: 'no-store'}).then(function (file) { return file.text(); }).then(function (text) {
+      held = text === 'yes';
+      if (!held) waiting.splice(0).forEach(function (callback) { own.call(window, callback); });
+    });
+  }, 100);
+})();
+</script>""")
+
+
 # Detached probe canvas deliberately loses its context while the connected
 # presenting canvas stays alive.
 PROBE_ONLY_PAGE = """<!doctype html>
@@ -305,7 +325,9 @@ class PageRecordInChromeTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
         (Path(folder.name) / 'app').mkdir()
-        (Path(folder.name) / 'app' / 'index.html').write_text(LOOP_PAGE)
+        (Path(folder.name) / 'app' / 'index.html').write_text(HELD_LOOP_PAGE)
+        held = Path(folder.name) / 'app' / 'held'
+        held.write_text('no')
         server = BrowserServer(Path(folder.name))
         self.addCleanup(server.server.server_close)
         self.addCleanup(server.server.shutdown)
@@ -314,23 +336,28 @@ class PageRecordInChromeTest(unittest.TestCase):
         self.addCleanup(stop_chrome, browser, pipe)
         beat = lambda: server.wait_for('PERF page beat', 30, server.mark())  # noqa: E731
         record = lambda: server.page_record(since, started, time.monotonic())  # noqa: E731
+
+        # The page's beats measure each wait, as they come late on a busy host.
+        def until(what, holds):
+            for _ in range(30):
+                if holds(found := record()):
+                    return
+                beat()
+            self.fail(f'{what}: {found}')
+
         beat()
-        [gpu] = processes(browser, 'gpu-process')
-        self.addCleanup(os.kill, gpu, signal.SIGCONT)
-        # The GPU is busy for 3 s: no frame comes, and the page's timers run.
-        os.kill(gpu, signal.SIGSTOP)
-        time.sleep(3.0)
+        # No frame comes, and the page's timers run.
+        held.write_text('yes')
+        until('the page waits for a frame', lambda found: found['waits_for_frame_since_s'] is not None
+              and found['last_beat_s'] - found['waits_for_frame_since_s'] > 1.0)
         before = record()['frame_requests']
-        self.assertGreater(record()['last_beat_s'] - record()['waits_for_frame_since_s'], 1.0)
-        os.kill(gpu, signal.SIGCONT)
-        beat()
-        beat()
-        self.assertGreater(record()['frame_requests'], before + 5, 'the frames came back')
+        held.write_text('no')
+        until('the frames come back', lambda found: found['frame_requests'] > before + 5)
         self.assertEqual((record()['stalled'], record()['hidden']), (False, False))
         # Now they stay away until the leg's end.
-        os.kill(gpu, signal.SIGSTOP)
-        time.sleep(4.0)
-        self.assertEqual((record()['stalled'], record()['hidden']), (True, False), record())
+        held.write_text('yes')
+        until('the page is stalled', lambda found: found['stalled'])
+        self.assertFalse(record()['hidden'], record())
 
     def test_the_first_frame_is_the_first_picture_from_the_line_on(self):
         for case, script in PICTURE_CASES.items():

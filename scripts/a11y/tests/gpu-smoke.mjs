@@ -2,7 +2,9 @@
 // Opens the packaged web demo on one GPU backend, visits every page it can
 // start on and fails on any GPU error, panic or blank frame.
 // - webgpu: Chrome's WGSL compiler (Tint) rejects shaders that naga accepts,
-//   and only a real WebGPU device catches those.
+//   and only a real WebGPU device catches those. A release opens its device
+//   and compiles its first screen ahead of its wasm, and the app draws on
+//   them, or on a device of its own where the page's one failed.
 // - gl: WebGL2, which phones without WebGPU use. The GL backend reads a
 //   program's link at its first draw, so a program that fails to link shows
 //   only there. A release draws its first screen with the exact GLSL beside
@@ -22,6 +24,7 @@ import {
     waitForFirstFrameCommitStats,
 } from "../first-frame-commit.mjs";
 import { FIRST_SCREEN_LINKS_PROBE, firstScreenLinkErrors, firstScreenLinks } from "../first-screen-links.mjs";
+import { DEVICE_FAULTS, DEVICE_REFUSAL, firstScreenObjectErrors, firstScreenObjects, firstScreenObjectsProbe } from "../first-screen-objects.mjs";
 
 const url = process.argv[2];
 const output = process.argv[3];
@@ -33,7 +36,7 @@ assert.ok(url && output, "pass the URL of the packaged web demo and an output di
 // WGSL", "[Invalid RenderPipeline ...]"); the renderer logs the same errors
 // and a lost device under [gpu-device].
 const BACKENDS = {
-    webgpu: { name: "WebGPU", selected: "BrowserWebGpu", failure: /WGSL|\[Invalid \w+|WebGPU/ },
+    webgpu: { name: "WebGPU", selected: "BrowserWebGpu", failure: /WGSL|\[Invalid \w+|WebGPU|\[first-screen-webgpu\]/ },
     gl: { name: "WebGL2", selected: "Gl", failure: /did not link|GL_INVALID|WebGL: |\[first-screen-glsl\]|\[runtime-shader-fallback\]/ },
 };
 const BACKEND = BACKENDS[backend];
@@ -640,25 +643,41 @@ async function firstFrameCommitsBeforeFrameOne() {
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
 }
 
-async function firstScreenLinksAheadOfTheApp() {
-    logStep("(first-screen-links)");
+// Opens the page with `probe` in it and checks what `read` finds there.
+async function firstScreenAheadOfTheApp(page, probe, read) {
+    logStep(page);
     const start = cdp.logs.length;
     const errors = [];
-    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FIRST_SCREEN_LINKS_PROBE });
-    let summary = "";
+    const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: probe });
+    let found = {};
     try {
         await open("", backend);
-        const links = await firstScreenLinks(cdp);
-        errors.push(...firstScreenLinkErrors(links));
-        summary = `ahead=${links.ahead} drawnWith=${links.drawnWith} deleted=${links.deleted}`;
+        found = await read(errors);
         await leave();
     } finally {
         await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     }
-    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line)));
-    results.push({ page: "(first-screen-links)", errors, console: cdp.logs.slice(start) });
-    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} (first-screen-links) ${summary}`);
+    errors.push(...cdp.logs.slice(start).filter(line => FAILURE.test(line) && !line.includes(DEVICE_REFUSAL)));
+    results.push({ page, errors, console: cdp.logs.slice(start) });
+    const summary = Object.entries(found).map(([name, value]) => `${name}=${Array.isArray(value) ? value.length : value}`).join(" ");
+    console.log(`[+${elapsed()}] ${errors.length ? "FAIL" : "ok  "} ${page} ${summary}`);
     for (const error of new Set(errors.map(error => error.split("\n")[0]))) console.log("     " + error);
+}
+
+async function firstScreenLinksAheadOfTheApp() {
+    await firstScreenAheadOfTheApp("(first-screen-links)", FIRST_SCREEN_LINKS_PROBE, async errors => {
+        const links = await firstScreenLinks(cdp);
+        errors.push(...firstScreenLinkErrors(links));
+        return links;
+    });
+}
+
+async function firstScreenObjectsAheadOfTheApp(fault) {
+    await firstScreenAheadOfTheApp(`(first-screen-objects${fault && `-${fault}`})`, firstScreenObjectsProbe(fault), async errors => {
+        const objects = await firstScreenObjects(cdp);
+        errors.push(...firstScreenObjectErrors(objects, fault));
+        return objects;
+    });
 }
 
 async function pressCounts() {
@@ -1701,6 +1720,7 @@ try {
     await pressCounts();
     await explainerScrollInvariant();
     if (backend === "webgpu") {
+        for (const fault of DEVICE_FAULTS) await firstScreenObjectsAheadOfTheApp(fault);
         await liquidPlaceholdersWhileCompiling();
         await deferredSubmitLifecycle();
         for (const storage of Object.keys(STORAGE)) await corePipelineFailureFallsBackToWebGl(storage);
