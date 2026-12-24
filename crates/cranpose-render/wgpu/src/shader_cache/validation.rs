@@ -119,15 +119,14 @@ fn webgl_builtin_runtime_templates(
 pub(super) fn program_code(shader: &cranpose_ui_graphics::RuntimeShader) -> Option<usize> {
     let (_, templates) =
         webgl_builtin_runtime_templates(shader.source_hash(), shader.source().len())?;
-    let mut fragments = templates
+    let fragment = templates
         .iter()
-        .filter(|template| template.stage == ShaderStage::Fragment);
-    let constants = shader
-        .overrides()
-        .iter()
-        .map(|&(name, value)| (name.to_owned(), value))
-        .collect();
-    Some(fragments.next()?.expand(&constants).ok()?.len())
+        .find(|template| template.stage == ShaderStage::Fragment)?;
+    let constant = |name: &str| {
+        let mut held = shader.overrides().iter();
+        held.find(|held| held.0 == name).map(|held| held.1)
+    };
+    Some(fragment.expand(&constant).ok()?.len())
 }
 
 // What a runtime shader's module tells of the shader.

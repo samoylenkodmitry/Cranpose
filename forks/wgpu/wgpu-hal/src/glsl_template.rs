@@ -65,15 +65,15 @@ pub struct GlslTemplate {
 }
 
 impl GlslTemplate {
-    /// The template's GLSL for a pipeline whose constants are `constants`:
+    /// The template's GLSL for a pipeline with the constants that `constant` gives:
     /// its directives worked out here, so the browser gets only the code the
     /// constants keep, with each constant the code reads defined after the
     /// `#version` line. Errors on a value a macro cannot hold and on a
     /// directive the template should not have.
-    pub fn expand(&self, constants: &naga::back::PipelineConstants) -> Result<String, String> {
+    pub fn expand(&self, constant: &dyn Fn(&str) -> Option<f64>) -> Result<String, String> {
         let mut macros = Macros::default();
         for item in self.macros {
-            if let Some(&value) = constants.get(item.constant) {
+            if let Some(value) = constant(item.constant) {
                 macros.define(item.name, Cow::Owned(macro_value(item, value)?));
             }
         }
