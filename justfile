@@ -1089,6 +1089,7 @@ test-shell-helpers: _benchmark-python ci-contract-gates
     python3 scripts/ci/tests/test_side_by_side.py
     python3 scripts/ci/tests/test_in_parallel.py
     python3 scripts/ci/tests/test_with_github_curl_auth.py
+    python3 scripts/ci/tests/test_run_mac_runner.py
     python3 benchmarks/layout-parity/tests/test_compare.py
     scripts/ci/clippy_budget_test.sh
     scripts/ci/source_budgets_test.sh
