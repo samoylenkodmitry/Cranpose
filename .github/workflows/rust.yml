@@ -56,7 +56,7 @@ permissions:
   contents: read
 
 # A newer push replaces the older run of a pull request. On main it replaces an
-# older run only while that run is young (`cancel-superseded.yml`); past ten
+# older run only while that run is young (`cancel-superseded.yml`); past four
 # minutes the run finishes, and only the newest merge waits behind it: merges
 # that came faster than a run left main without a verdict for a day.
 concurrency:
