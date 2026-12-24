@@ -1,7 +1,7 @@
 // The handle of a field's caret belongs to the field that holds the focus. It
 // takes a press before the field under it does. Once the focus left, it goes
 // with the next frame, and a press that comes before that frame reaches the
-// field.
+// field. The same holds for the caret's menu, whose press then does nothing.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -9,7 +9,8 @@ use cranpose_app_shell::PointerSource;
 use cranpose_core::remember;
 use cranpose_testing::{RobotTestRule, TestRenderer, create_headless_robot_test};
 use cranpose_ui::{
-    BasicTextField, Column, ColumnSpec, FocusRequester, Modifier, TextFieldState, TextStyle,
+    BasicTextField, Column, ColumnSpec, FocusRequester, ImeEditorState, Modifier, TextFieldState,
+    TextStyle,
     text::{AnnotatedString, measure_text},
 };
 use cranpose_ui_graphics::{Point, Rect, Size};
@@ -92,17 +93,30 @@ impl TwoFields {
         );
     }
 
-    // Presses and lifts at the handle's dot before the next frame.
     fn press_handle(&mut self) {
+        self.press(self.dot);
+    }
+
+    // Presses and lifts at `at` before the next frame.
+    fn press(&mut self, at: Point) {
         let shell = self.robot.shell_mut();
-        shell.set_cursor(self.dot.x, self.dot.y);
+        shell.set_cursor(at.x, at.y);
         shell.pointer_pressed();
         shell.pointer_released();
     }
 
     fn focused_text(&mut self) -> String {
+        self.editor().text
+    }
+
+    fn selection(&mut self) -> (usize, usize) {
+        let editor = self.editor();
+        (editor.selection_start, editor.selection_end)
+    }
+
+    fn editor(&mut self) -> ImeEditorState {
         let editor = self.robot.shell_mut().ime_editor_state();
-        editor.expect("a field holds the focus").text
+        editor.expect("a field holds the focus")
     }
 }
 
@@ -137,4 +151,24 @@ fn the_handle_of_a_focused_field_takes_the_press_before_the_field() {
             "a tap on the handle opens the caret's menu ({source:?})"
         );
     }
+}
+
+#[test]
+fn a_press_on_the_menu_of_a_field_that_lost_the_focus_leaves_the_other_field_alone() {
+    let mut fields = TwoFields::new(PointerSource::Mouse);
+    fields.press_handle();
+    fields.robot.wait_for_idle();
+    let select_all = fields.robot.find_by_text("Select all").bounds();
+    let select_all = select_all.expect("the caret's menu shows");
+    fields.focus_other();
+    let before = fields.selection();
+    fields.press(Point::new(
+        select_all.x + 0.5 * select_all.width,
+        select_all.y + 0.5 * select_all.height,
+    ));
+    assert_eq!(
+        fields.selection(),
+        before,
+        "the press selects no text of the field that has the focus now"
+    );
 }

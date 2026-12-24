@@ -702,6 +702,7 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
                         umbra_inset,
                         distance_correction,
                         hole,
+                        turn,
                     },
                 ramp,
                 part,
@@ -715,7 +716,10 @@ fn hash_shadow(hasher: &mut FxHasher, draw: &ShadowDraw) {
     hasher.write_u8(b's');
     hash_rect(hasher, *bounds);
     hash_floats(hasher, radii);
-    hash_floats(hasher, &[*umbra_inset, *distance_correction]);
+    hash_floats(
+        hasher,
+        &[*umbra_inset, *distance_correction, turn.cos, turn.sin],
+    );
     match hole {
         Some(ShadowHole { inset, radius }) => {
             hasher.write_u8(1);
