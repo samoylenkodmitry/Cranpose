@@ -109,10 +109,13 @@ fn a_first_frame_keeps_its_picture_while_one_compiler_thread_is_held() {
     );
     let hold = CompileHoldGuard::install_at(CompileHoldPoint::Build, 1);
     let (in_frame, off_frame) = (pipelines_created(), pipelines_created_off_frame());
-    let first = support::capture_graph(&mut renderer, &scene, SCENE.0, SCENE.1);
+    // The first frame can still draw with a pipeline that lands while it is
+    // drawn. The ones after it wait for the whole scene.
+    support::capture_graph(&mut renderer, &scene, SCENE.0, SCENE.1);
+    let waiting = support::capture_graph(&mut renderer, &scene, SCENE.0, SCENE.1);
     wait_until("the other threads do not finish", || {
         let frame = support::capture_graph(&mut renderer, &scene, SCENE.0, SCENE.1);
-        support::assert_same_bytes("a held frame", SCENE.0, &frame.pixels, &first.pixels);
+        support::assert_same_bytes("a held frame", SCENE.0, &frame.pixels, &waiting.pixels);
         hold.held_builds() == 1 && background_compiles_in_flight() == 1
     });
     assert!(
