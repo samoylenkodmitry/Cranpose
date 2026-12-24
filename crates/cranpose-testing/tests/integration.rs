@@ -15,6 +15,7 @@ mod dpad_text_field_test;
 mod focus_within_test;
 mod focused_field_leaves_test;
 mod frame_clock_test;
+mod handle_of_left_field_test;
 mod headless_clipboard_test;
 mod independent_pointer_test;
 mod integration_modifier_tests;

@@ -48,6 +48,7 @@ struct TextFieldHandleControllerInner {
     press_track: Cell<Option<MutableState<Option<PointerPressTrack>>>>,
     presentation: RefCell<Option<Rc<PresentationCache>>>,
     window: RefCell<Option<Rc<Cell<WindowCoordinates>>>>,
+    focused: RefCell<Option<Rc<RefCell<bool>>>>,
 }
 
 impl TextFieldHandleController {
@@ -61,6 +62,7 @@ impl TextFieldHandleController {
                 press_track: Cell::new(None),
                 presentation: RefCell::new(None),
                 window: RefCell::new(None),
+                focused: RefCell::new(None),
             }),
         }
     }
@@ -130,11 +132,19 @@ impl TextFieldHandleController {
         }
     }
 
-    // Shares the field's text as shown, and where the scene places the field
-    // in the window.
+    // Shares the field's text as shown, where the scene places the field in
+    // the window, and whether the field holds the focus.
     pub(crate) fn adopt_refs(&self, refs: &TextFieldRefs) {
         adopt(&self.inner.presentation, &refs.presentation);
         adopt(&self.inner.window, &refs.window);
+        adopt(&self.inner.focused, &refs.is_focused);
+    }
+
+    // Whether the field holds the focus now. The metrics say so only from
+    // the field's next draw on.
+    pub(crate) fn field_holds_focus(&self) -> bool {
+        let focused = self.inner.focused.borrow();
+        focused.as_ref().is_some_and(|focused| *focused.borrow())
     }
 
     // Maps the field's coordinates to the window as the scene last placed

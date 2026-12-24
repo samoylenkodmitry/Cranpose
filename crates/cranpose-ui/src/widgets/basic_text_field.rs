@@ -168,14 +168,16 @@ fn field_to_window(
 }
 
 // Whether a handle whose text edge is at the window point `at` is in sight:
-// where the field shows and below the system bar `top_inset` covers, whose
-// touches the platform keeps.
+// while the field holds the focus, where the field shows and below the system
+// bar `top_inset` covers, whose touches the platform keeps.
 fn handle_in_sight(
     controller: &TextFieldHandleController,
     top_inset: f32,
 ) -> impl Fn(Point) -> bool + 'static {
     let controller = controller.clone();
-    move |at| at.y >= top_inset && controller.shows_window_point(at)
+    move |at| {
+        controller.field_holds_focus() && at.y >= top_inset && controller.shows_window_point(at)
+    }
 }
 
 /// Maps a window-space drag position back to the nearest text byte offset in
