@@ -11,8 +11,10 @@ struct ShadowInstance {
     // The outer corner radii: top-left, top-right, bottom-right, bottom-left.
     @location(2) radii: vec4<f32>,
     // The umbra inset, the ramp's coordinate at the umbra, and the hole the
-    // pixels test: its inset and corner radius, the radius below zero when
-    // the instance's rect already leaves the hole out.
+    // pixels test: its inset and corner radius. The radius is below zero when
+    // the instance's rect already leaves the hole out: the two are then the
+    // turn of the shadow about its middle, the sine and the cosine less 3, or
+    // less 6 where the instance's rect turns with the shadow.
     @location(3) ramp: vec4<f32>,
     @location(4) color: vec4<f32>,
 }
@@ -57,10 +59,21 @@ fn rrect_shadow_vs_main(
     shadow: ShadowInstance,
 ) -> VertexOutput {
     var output: VertexOutput;
-    let position = vec2<f32>(
+    let at = vec2<f32>(
         select(shadow.draw.x, shadow.draw.z, (corner & 1u) != 0u),
         select(shadow.draw.y, shadow.draw.w, corner >= 2u),
     );
+    // The turn as the step it adds, zeros for an upright shadow, whose
+    // positions then stay as they are.
+    let rect_turns = shadow.ramp.w < -4.5;
+    let cosine = shadow.ramp.w + select(2.0, 5.0, rect_turns);
+    let turn = select(vec2<f32>(0.0), vec2<f32>(cosine, shadow.ramp.z), shadow.ramp.w < 0.0);
+    let from_rect = at - 0.5 * (shadow.draw.xy + shadow.draw.zw);
+    let turned = vec2<f32>(
+        turn.x * from_rect.x - turn.y * from_rect.y,
+        turn.x * from_rect.y + turn.y * from_rect.x,
+    );
+    let position = at + select(vec2<f32>(0.0), turned, rect_turns);
     let placed = vec2<f32>(
         uniforms.transform.x * position.x + uniforms.transform.y * position.y,
         uniforms.transform.z * position.x + uniforms.transform.w * position.y,
@@ -68,7 +81,12 @@ fn rrect_shadow_vs_main(
     let x = ((placed.x - uniforms.viewport_offset.x) / uniforms.viewport.x) * 2.0 - 1.0;
     let y = 1.0 - ((placed.y - uniforms.viewport_offset.y) / uniforms.viewport.y) * 2.0;
     output.clip_position = vec4<f32>(x, y, batch_depth(), 1.0);
-    output.local = position;
+    let from_shadow = at - 0.5 * (shadow.bounds.xy + shadow.bounds.zw);
+    let turned_back = vec2<f32>(
+        turn.x * from_shadow.x + turn.y * from_shadow.y,
+        turn.x * from_shadow.y - turn.y * from_shadow.x,
+    );
+    output.local = at + select(turned_back, vec2<f32>(0.0), rect_turns);
     output.bounds = shadow.bounds;
     output.radii = shadow.radii;
     output.ramp = shadow.ramp;

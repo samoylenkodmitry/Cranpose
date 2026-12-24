@@ -4,6 +4,8 @@
 mod lit_card;
 #[path = "../../common/tests/support/mirrored_card.rs"]
 mod mirrored_card;
+#[path = "../../common/tests/support/turned_card.rs"]
+mod turned_card;
 
 use cranpose_app_shell::AppShell;
 use cranpose_render_pixels::PixelsRenderer;
@@ -28,5 +30,21 @@ fn a_mirrored_layer_draws_and_hits_the_other_way_round() {
 fn a_card_in_a_mirrored_layer_casts_its_shadow_away_from_the_light() {
     lit_card::mirrored_card_casts_its_shadow_away_from_the_light(PixelsRenderer::new(), |shell| {
         picture(shell, lit_card::WIDTH, lit_card::HEIGHT)
+    });
+}
+
+#[test]
+fn a_card_turned_by_its_own_layer_turns_its_shadow() {
+    turned_card::turned_card_looks_as_in_a_turned_layer(
+        PixelsRenderer::new(),
+        turned_card::Content::RoundFill,
+        |shell| picture(shell, turned_card::WIDTH, turned_card::HEIGHT),
+    );
+}
+
+#[test]
+fn a_page_cuts_the_shadow_of_a_turned_card() {
+    turned_card::a_page_cuts_the_turned_card_and_its_shadow(PixelsRenderer::new(), |shell| {
+        picture(shell, turned_card::WIDTH, turned_card::HEIGHT)
     });
 }
