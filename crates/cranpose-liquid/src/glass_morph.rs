@@ -62,8 +62,8 @@ pub struct GlassMorph {
     pub tail: Option<GlassTail>,
 }
 
-/// A popover's tail: the rounded corner of a square turned 45 degrees, joined to one edge of
-/// the primary shape and pointing away from it.
+/// A popover's tail: a wedge with a round tip, joined to one edge of the primary shape by an arc on
+/// each side and pointing away from it. Its sides stand at 43 degrees to its axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlassTail {
     /// The tip, node-local, in dp.
@@ -74,8 +74,8 @@ pub struct GlassTail {
     pub height: f32,
     /// The radius in dp of the rounded tip.
     pub tip_radius: f32,
-    /// The distance in dp over which the tail curves into the edge.
-    pub glue: f32,
+    /// The radius in dp of the arcs that join its sides to the edge.
+    pub base_radius: f32,
 }
 
 /// The edge of a glass shape that a [`GlassTail`] leaves.
@@ -152,7 +152,7 @@ impl GlassMorph {
         let (px, py, pw, ph, _) = self.primary;
         let (left, top) = (px - pw * 0.5, py - ph * 0.5);
         let (right, bottom) = (px + pw * 0.5, py + ph * 0.5);
-        let mut shape_reach = self.tail.map_or(0.0, |tail| tail.height + tail.glue);
+        let mut shape_reach = self.tail.map_or(0.0, |tail| tail.height);
         for (sx, sy, sw, sh, _) in &self.shapes {
             let reach_x = ((sx + sw * 0.5) - right)
                 .max(left - (sx - sw * 0.5))
@@ -215,7 +215,7 @@ pub(crate) fn glass_morphs_match(a: &GlassMorph, b: &GlassMorph) -> bool {
                         tail.tip.1,
                         tail.height,
                         tail.tip_radius,
-                        tail.glue,
+                        tail.base_radius,
                     ]
                     .map(f32::to_bits),
                     tail.edge,
@@ -337,6 +337,6 @@ pub(crate) fn set_morph_uniforms(shader: &mut RuntimeShader, morph: &GlassMorph,
             GLASS_TAIL_UNIFORM + 1,
             tail.tip_radius.clamp(0.0, tail.height.max(0.0)),
         );
-        shader.set_float(GLASS_TAIL_UNIFORM + 2, tail.glue.max(0.0));
+        shader.set_float(GLASS_TAIL_UNIFORM + 2, tail.base_radius.max(0.0));
     }
 }
