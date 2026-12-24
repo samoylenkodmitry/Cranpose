@@ -354,6 +354,9 @@ export async function launchChrome(flags, output, options = {}) {
             `--user-data-dir=${profile}`,
             "--no-first-run",
             "--no-default-browser-check",
+            // On a Mac Chrome copies its whole app at each start, and a Chrome
+            // that a SIGKILL ends leaves the copy behind.
+            "--disable-features=MacAppCodeSignClone",
             // Without these Chrome on a Linux runner waits for a desktop keyring
             // and never loads a page.
             "--password-store=basic",
