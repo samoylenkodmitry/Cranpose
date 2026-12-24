@@ -3,10 +3,10 @@ use std::any::TypeId;
 use smallvec::SmallVec;
 
 use crate::{
-    Applier, CHILD_LIST_INLINE, ChildList, Command, Composer, DirtyBubble, MutableState, Node,
-    NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame, PassCommands,
-    RecyclableEmit, RecyclableShell, debug_scope_label, join_made_children,
-    memory_applier::EmittedNode, recompose::RecomposeChildCursor, slot::NodeSlotUpdate,
+    Applier, CHILD_LIST_INLINE, ChildList, ChildPlace, Command, Composer, DirtyBubble,
+    MutableState, Node, NodeError, NodeId, OwnedMutableState, ParentAttachMode, ParentFrame,
+    PassCommands, RecyclableEmit, RecyclableShell, debug_scope_label, join_made_children,
+    memory_applier::EmittedNode, slot::NodeSlotUpdate,
 };
 
 enum ReusedParent {
@@ -166,7 +166,7 @@ impl Composer {
                 self.queue_command(Command::AttachChild {
                     parent_id,
                     child_id: id,
-                    insert_index: None,
+                    place: ChildPlace::Last,
                     bubble: DirtyBubble::LAYOUT_AND_MEASURE,
                 });
             }
@@ -209,21 +209,24 @@ impl Composer {
                 );
                 return existing_parent;
             }
-            match existing_parent {
+            let place = match existing_parent {
+                None => Some(self.core.recompose_place.get()),
+                // The parent holds a kept node where it was before its group
+                // moved.
                 Some(existing) if existing == parent_hint => {
-                    self.skip_recompose_child();
+                    (self.core.moved_depth.get() > 0).then(|| self.core.recompose_place.get())
                 }
-                None => {
-                    let insert_index = self.next_recompose_insert_index();
-                    self.queue_command(Command::AttachChild {
-                        parent_id: parent_hint,
-                        child_id: id,
-                        insert_index,
-                        bubble: DirtyBubble::LAYOUT_AND_MEASURE,
-                    });
-                }
-                Some(_) => {}
+                Some(_) => return Some(parent_hint),
+            };
+            if let Some(place) = place {
+                self.queue_command(Command::AttachChild {
+                    parent_id: parent_hint,
+                    child_id: id,
+                    place,
+                    bubble: DirtyBubble::LAYOUT_AND_MEASURE,
+                });
             }
+            self.core.recompose_place.set(ChildPlace::After(id));
             return Some(parent_hint);
         }
 
@@ -509,28 +512,6 @@ impl Composer {
         )
     }
 
-    fn skip_recompose_child(&self) {
-        let cursor = match self.core.recompose_child_cursor.get() {
-            RecomposeChildCursor::After { first, placed } => RecomposeChildCursor::After {
-                first,
-                placed: placed + 1,
-            },
-            RecomposeChildCursor::At(index) => RecomposeChildCursor::At(index + 1),
-            RecomposeChildCursor::Unknown => return,
-        };
-        self.core.recompose_child_cursor.set(cursor);
-    }
-
-    fn next_recompose_insert_index(&self) -> Option<usize> {
-        let RecomposeChildCursor::At(index) = self.resolve_recompose_child_cursor() else {
-            return None;
-        };
-        self.core
-            .recompose_child_cursor
-            .set(RecomposeChildCursor::At(index + 1));
-        Some(index)
-    }
-
     pub(crate) fn attach_to_parent(&self, id: NodeId) {
         if self.attach_to_current_parent(id) {
             return;
@@ -586,7 +567,7 @@ impl Composer {
                     self.queue_command(Command::AttachChild {
                         parent_id,
                         child_id: id,
-                        insert_index: None,
+                        place: ChildPlace::Last,
                         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
                     });
                 }
@@ -739,7 +720,6 @@ impl Composer {
     /// This is useful during measure-time subcomposition to ensure newly created
     /// nodes are available for measurement before the full composition is committed.
     pub fn apply_pending_commands(&self) -> Result<(), NodeError> {
-        self.resolve_recompose_child_cursor();
         if let Some(err) = self.take_latched_error() {
             let host = self.active_slots_host();
             self.park_disposals_after_error(&host);
@@ -748,6 +728,7 @@ impl Composer {
         if !self.core.commands.borrow().has_work() && !self.core.runtime.has_node_updates() {
             return Ok(());
         }
+        let children_before = self.children_before_place()?;
         let mut commands = self.take_commands();
         let host = self.active_slots_host();
         let runtime_handle = self.runtime_handle();
@@ -763,6 +744,9 @@ impl Composer {
             std::mem::swap(&mut *queued, &mut commands);
         }
         drop(queued);
+        if let Some(children_before) = children_before {
+            self.place_after_disposals(&children_before);
+        }
         if result.is_err() && !host.has_active_pass() {
             host.abandon_after_apply_failure();
         }

@@ -1,13 +1,17 @@
 // `LiquidAlertDialog` through the headless robot: it reads its title and
 // message, puts the cancel action of two on the left, and runs an action and
-// then the dismiss request when the action is chosen.
+// then the dismiss request when the action is chosen. The page under it keeps
+// its scroll position when the alert closes.
 
 use std::{cell::RefCell, rc::Rc};
 
-use cranpose_core::{MutableState, rememberMutableStateOf};
+use cranpose_core::{MutableState, remember, rememberMutableStateOf};
 use cranpose_liquid::prelude::*;
 use cranpose_testing::create_headless_robot_test;
-use cranpose_ui::{SemanticsWidgetRole, execute_draw_commands};
+use cranpose_ui::{
+    Modifier, ScrollState, SemanticsWidgetRole, Size, TextStyle, execute_draw_commands,
+    widgets::{Box, BoxSpec, Column, ColumnSpec, Spacer, Text},
+};
 use cranpose_ui_graphics::{Brush, Color, DrawPrimitive};
 
 use crate::reader::{
@@ -195,4 +199,77 @@ fn a_held_action_pales_and_the_other_keeps_its_color() {
     assert_eq!(fill(&mut robot, "Delete"), rest);
     robot.mouse_up();
     robot.wait_for_motion();
+}
+
+// The pointer opens the alert from a button far down a scrolled page, so no
+// control has focus before. The page stays where it was once the alert closes,
+// also when the chosen action took its button away. The button that a screen
+// reader pressed before did not open the alert, so it gets no focus either.
+#[test]
+fn a_page_stays_scrolled_once_its_alert_closes() {
+    for choice in ["Cancel", "Delete"] {
+        let slot: Rc<RefCell<Option<ScrollState>>> = Rc::default();
+        let captured = Rc::clone(&slot);
+        let (mut robot, _) = liquid_screen(move |_| {
+            let scroll = remember(|| ScrollState::new(0.0)).with(|scroll| *scroll);
+            *captured.borrow_mut() = Some(scroll);
+            let open = rememberMutableStateOf(|| false);
+            let deleted = rememberMutableStateOf(|| false);
+            Column(
+                Modifier::empty()
+                    .fill_max_size()
+                    .vertical_scroll(scroll, false),
+                ColumnSpec::default(),
+                move || {
+                    page_button("Scan", || {});
+                    Spacer(Modifier::empty().size(Size::new(1.0, 1200.0)));
+                    if !deleted.get() {
+                        page_button("Clear", move || open.set(true));
+                    }
+                    Spacer(Modifier::empty().size(Size::new(1.0, 1200.0)));
+                },
+            );
+            LiquidAlertDialog(
+                open.get(),
+                move || open.set(false),
+                "Clear the cache?",
+                "Apps fill it again.",
+                move |scope| {
+                    scope.action("Delete", LiquidAlertRole::Destructive, move || {
+                        deleted.set(true);
+                    });
+                    scope.action("Cancel", LiquidAlertRole::Cancel, || {});
+                },
+            );
+        });
+        let scroll = slot.borrow().expect("a composed page");
+        scroll.scroll_to(900.0);
+        robot.wait_for_idle();
+        let scan = node(&mut robot, "Scan").node_id;
+        assert!(robot.shell_mut().accessibility_activate(scan, None));
+        robot.wait_for_idle();
+        tap_node(&mut robot, "Clear");
+        robot.wait_for_motion();
+        tap_node(&mut robot, choice);
+        robot.wait_for_motion();
+        assert!(
+            nodes(&mut robot)
+                .iter()
+                .all(|node| node.label.as_deref() != Some("Clear the cache?")),
+            "{choice} closes the alert"
+        );
+        assert_eq!(scroll.value_non_reactive(), 900.0, "{choice}");
+    }
+}
+
+fn page_button(label: &'static str, on_click: impl Fn() + 'static) {
+    Box(
+        Modifier::empty()
+            .size(Size::new(200.0, 48.0))
+            .clickable(move |_| on_click()),
+        BoxSpec::default(),
+        move || {
+            Text(label, Modifier::empty(), TextStyle::default());
+        },
+    );
 }

@@ -841,7 +841,7 @@ fn queued_sync_children_preserves_child_reparented_later_in_same_apply() {
     commands.push(Command::AttachChild {
         parent_id: new_parent,
         child_id: child,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
 
@@ -2437,7 +2437,7 @@ fn reattaching_a_dirty_child_still_bubbles_to_ancestors() {
     commands.push(Command::AttachChild {
         parent_id: parent,
         child_id: child,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
     commands
@@ -2465,7 +2465,7 @@ fn reattaching_a_clean_child_bubbles_nothing() {
     commands.push(Command::AttachChild {
         parent_id: parent,
         child_id: child,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
     commands
@@ -2579,7 +2579,7 @@ fn a_bubble_after_a_move_in_the_same_batch_marks_the_new_ancestors() {
     commands.push(Command::AttachChild {
         parent_id: other,
         child_id: parent,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
     commands.push(Command::BubbleDirty {
@@ -2622,7 +2622,7 @@ fn a_bubble_after_a_first_attach_in_the_same_batch_marks_the_new_ancestors() {
     commands.push(Command::AttachChild {
         parent_id: parent,
         child_id: top,
-        insert_index: None,
+        place: ChildPlace::Last,
         bubble: DirtyBubble::LAYOUT_AND_MEASURE,
     });
     commands.push(Command::BubbleDirty {
