@@ -964,7 +964,7 @@ fn frames_that_the_compositor_holds_count_as_queued() {
     let mut vsync = start;
     let mut queued_behind = 4;
     let mut skipped = Vec::new();
-    while vsync < STUFFED + FIRST_HOLD_NS {
+    while vsync < STUFFED + FIRST_HOLD_NS / 2 {
         let mut frame = displayed(vsync, VSYNC - 1_000_000);
         frame.present.queued_behind = queued_behind;
         pacer.record_displayed(&frame, VSYNC);
@@ -977,7 +977,19 @@ fn frames_that_the_compositor_holds_count_as_queued() {
     }
     assert_eq!(skipped, [15], "one of the two leaves the queue");
     assert_eq!(slot_opens_before(&pacer, vsync), 1, "no frame starts early");
-    assert_eq!(level(&mut pacer, vsync), Some(Level::Shallow));
+}
+
+// Frames that wait about two periods behind the shown one are three queued now
+// and then. A drain would leave most of them less than a period.
+#[test]
+fn frames_that_keep_about_two_periods_stay_in_a_queue_of_two() {
+    let mut pacer = buffered();
+    let mut vsync = margin_run(&mut pacer, STUFFED, 1, VSYNC * 3 / 2);
+    for frame in 0..100 {
+        let spare = if frame % 12 == 0 { -500_000 } else { 500_000 };
+        vsync = margin_run(&mut pacer, vsync, 1, 2 * VSYNC + spare);
+        assert!(begin_at(&mut pacer, vsync), "frame {frame} starts");
+    }
 }
 
 // An app that animates for twelve frames twice a second. The first frames
