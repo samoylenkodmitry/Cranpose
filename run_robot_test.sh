@@ -241,6 +241,10 @@ take_shared_host_lock() {
         return 1
     fi
     host_capacity_shared_admitted
+    robot_work_begins
+}
+
+robot_work_begins() {
     if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
         ci_work_begins
     fi
@@ -715,6 +719,9 @@ take_exclusive_host_lock() {
         return 1
     fi
     exec 8>&-
+    # The suite only waits now. As a job that works it would hold the builds for
+    # which it waits to a part of the CPU.
+    ci_work_ends
     if ! host_capacity_turnstile_hold; then
         echo "Cannot acquire host capacity turnstile; refusing to measure the robot suite." >&2
         return 1
@@ -728,6 +735,7 @@ take_exclusive_host_lock() {
         return 1
     fi
     host_capacity_turnstile_release
+    robot_work_begins
 
     # The lock covers this fleet. It does not cover the nineteen other
     # repositories' runners on the same box, so also wait for the load average
