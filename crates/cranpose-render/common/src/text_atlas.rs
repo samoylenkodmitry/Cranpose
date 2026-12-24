@@ -111,13 +111,7 @@ pub fn collect_solid_text_atlas_run(
     {
         return None;
     }
-    let mut total_glyphs = 0usize;
-    for line in 0..request.layout.line_count() {
-        for run in request.layout.glyph_runs(line) {
-            total_glyphs += run.glyph_len();
-        }
-    }
-    out.reserve(total_glyphs);
+    out.reserve(request.layout.glyph_count());
     let mut placer = glyph_cache.placer();
     visit_placed_glyphs(request.layout, &paints, request.scale, |glyph| {
         let Some(color) = glyph.paint.solid_color() else {
