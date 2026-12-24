@@ -554,6 +554,10 @@ const CALLBACK_AFTER_NS: i64 = 1_700_000;
 // What a pass of the loop takes.
 const PASS_NS: i64 = 100_000;
 
+// How much sooner than asked a timer wakes the loop: it counts whole
+// milliseconds.
+const TIMER_EARLY_NS: i64 = 300_000;
+
 // That display and the loop of an app that animates by the frame clock, from
 // its launch. The loop hears of a refresh `report` after it.
 struct AnimatedApp {
@@ -571,6 +575,9 @@ struct AnimatedApp {
     wake: i64,
     last_tick: Option<i64>,
     due: bool,
+    // Whether the app has an update to make that needs no tick, after every
+    // frame.
+    updates: bool,
     made: std::collections::VecDeque<Made>,
     unheard: std::collections::VecDeque<DisplayedFrame>,
 }
@@ -590,6 +597,7 @@ impl AnimatedApp {
             wake: i64::MAX,
             last_tick: None,
             due: false,
+            updates: false,
             made: std::collections::VecDeque::new(),
             unheard: std::collections::VecDeque::new(),
         }
@@ -633,11 +641,11 @@ impl AnimatedApp {
             self.last_tick = Some(tick);
             self.due = true;
         }
-        if self.due
+        if (self.due || self.updates)
             && self.credit_back(now).is_none()
             && self.pacer.begin_frame(now, self.vsync, VSYNC)
+            && std::mem::take(&mut self.due)
         {
-            self.due = false;
             let before = self.made.back().map_or(0, |frame| frame.queued);
             let queued = (now + self.work).max(before + 1_000_000);
             self.made.push_back(Made {
@@ -662,7 +670,7 @@ impl AnimatedApp {
     // of the next vsync where the pacer names no time.
     fn next_wake(&mut self, now: i64) -> i64 {
         let vsync = self.vsync;
-        let own = if !self.due {
+        let own = if !self.due && !self.updates {
             let tick = self.pacer.early_tick(now, self.last_tick, vsync, VSYNC);
             tick.map(|tick| match tick {
                 EarlyTick::Due(_) => now,
@@ -683,7 +691,10 @@ impl AnimatedApp {
             }
             VsyncWake::At(at) => Some(at),
         };
-        own.into_iter().chain(timer).min().unwrap_or(i64::MAX)
+        own.into_iter()
+            .chain(timer)
+            .min()
+            .map_or(i64::MAX, |at| at - TIMER_EARLY_NS)
     }
 
     // The callback of the vsync at `now`, which the loop hears if it asked.
@@ -832,6 +843,19 @@ fn a_launch_that_holds_two_queued_loses_no_refresh_to_a_blocked_loop() {
             assert_eq!(steps(&shown), [1; 8], "{shown:?}");
             assert_eq!(behind(&shown[3..]), [2; 6], "{shown:?}");
         }
+    }
+}
+
+// The timer for a slot can wake the loop right before the callback of the same
+// vsync does. A frame that starts then without a tick changes nothing, and the
+// refresh that waits for it shows no new frame.
+#[test]
+fn a_frame_that_starts_before_the_callback_of_its_vsync_has_its_tick() {
+    for report in REPORTS {
+        let mut app = launch_that_slows_down(report);
+        app.updates = true;
+        let shown = app.refreshes(28);
+        assert_eq!(steps(&shown), [1; 27], "{shown:?}");
     }
 }
 

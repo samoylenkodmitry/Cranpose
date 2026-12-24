@@ -736,7 +736,8 @@ impl FramePacer {
         let slot_ns = self
             .slot_ns(now_ns, vsync_ns, vsync_period_ns)
             .filter(|slot_ns| {
-                head_start_ns > 0 && slot_ns - vsync_ns <= (FORESEEN_VSYNCS + 2) * vsync_period_ns
+                let start_ns = slot_ns - head_start_ns - vsync_ns;
+                head_start_ns > 0 && start_ns < (FORESEEN_VSYNCS + 2) * vsync_period_ns
             })?;
         Some(
             self.slot_after(last_tick_ns, now_ns, vsync_ns, vsync_period_ns)
