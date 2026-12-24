@@ -14,6 +14,19 @@ struct AxisBounds {
     max: f32,
 }
 
+#[inline]
+fn axes(constraints: Constraints) -> (AxisBounds, AxisBounds) {
+    let width = AxisBounds {
+        min: constraints.min_width,
+        max: constraints.max_width,
+    };
+    let height = AxisBounds {
+        min: constraints.min_height,
+        max: constraints.max_height,
+    };
+    (width, height)
+}
+
 // The constraints under which a measurement was made, each axis open from
 // zero to its length or fixed at it.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -294,6 +307,42 @@ impl Values {
         };
         AxisHold { min, max }
     }
+
+    // Whether the hold that `next_axis` reads contains `query`.
+    #[inline]
+    fn next_axis_contains(
+        &mut self,
+        form: AxisForm,
+        query: AxisBounds,
+        key: AxisBounds,
+        size: f32,
+    ) -> bool {
+        // Each side takes its values, whatever the other one says.
+        let min = match form.min() {
+            MinForm::UpToSize => query.min <= size,
+            MinForm::AtKey => query.min == key.min,
+            MinForm::UpToValue => query.min <= self.next(),
+            MinForm::AtSize => query.min == size,
+            MinForm::AtValue => query.min == self.next(),
+        };
+        let max = match form.max() {
+            MaxForm::FromSize => query.max >= size,
+            MaxForm::FromValue => query.max >= self.next(),
+            MaxForm::SizeToValue => (size..=self.next()).contains(&query.max),
+            MaxForm::Between => (self.next()..=self.next()).contains(&query.max),
+            MaxForm::AtKey => query.max == key.max,
+            MaxForm::AtValue => query.max == self.next(),
+        };
+        min && max
+    }
+}
+
+// What the hold of a measurement takes to be asked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HoldForms {
+    None,
+    Sized,
+    WithValues,
 }
 
 // What the words of a measurement tell beside its key: whether it holds for
@@ -550,27 +599,35 @@ impl MeasurementWords {
         }
     }
 
-    // Whether the measurement of `size` holds for `query`.
+    // How the words tell whether the measurement holds for a query.
     #[inline]
-    pub(super) fn holds_for(self, query: Constraints, size: Size) -> bool {
+    pub(super) fn hold_forms(self) -> HoldForms {
         if !self.contents.has(Contents::HOLD) {
-            return false;
+            HoldForms::None
+        } else if AxisForm::are_sized(self.width, self.height) {
+            HoldForms::Sized
+        } else {
+            HoldForms::WithValues
         }
-        if !AxisForm::are_sized(self.width, self.height) {
-            return self.hold_of_values(size).contains(query);
-        }
-        let key = self.key();
-        let width = AxisBounds {
-            min: query.min_width,
-            max: query.max_width,
-        };
-        let height = AxisBounds {
-            min: query.min_height,
-            max: query.max_height,
-        };
+    }
+
+    // Whether the measurement of `size`, whose hold is `Sized`, holds for
+    // `query`.
+    #[inline]
+    pub(super) fn sized_hold_contains(self, query: Constraints, size: Size) -> bool {
+        let (key, (width, height)) = (self.key(), axes(query));
         self.width.sized_contains(width, key.width(), size.width)
             && self
                 .height
                 .sized_contains(height, key.height(), size.height)
+    }
+
+    // The same for a hold of any forms.
+    #[inline]
+    pub(super) fn hold_contains(self, query: Constraints, size: Size) -> bool {
+        let (key, (width, height)) = (self.key(), axes(query));
+        let mut values = self.values();
+        values.next_axis_contains(self.width, width, key.width(), size.width)
+            && values.next_axis_contains(self.height, height, key.height(), size.height)
     }
 }

@@ -8,7 +8,7 @@ use super::{
     cold_measurement::{ColdAsked, ColdMeasurement},
     intrinsic_kind::IntrinsicKind,
     layout_dirt::{DescendantDirt, LayoutDirt},
-    measurement_words::{Contents, Key, MeasurementWords},
+    measurement_words::{Contents, HoldForms, Key, MeasurementWords},
 };
 use crate::{
     layout::{MeasuredNode, OwnSize},
@@ -543,7 +543,19 @@ impl NodeCache {
         if words.contents().has(Contents::COLD) {
             return self.serves_from_cold(constraints, size);
         }
-        words.holds_for(constraints, size) || words.key().constraints() == constraints
+        let holds = match words.hold_forms() {
+            HoldForms::None => false,
+            HoldForms::Sized => words.sized_hold_contains(constraints, size),
+            HoldForms::WithValues => self.hold_contains(constraints, size),
+        };
+        holds || words.key().constraints() == constraints
+    }
+
+    // Out of line and from the cache's own words, so an ask of the others
+    // copies none of them.
+    #[inline(never)]
+    fn hold_contains(&self, constraints: Constraints, size: Size) -> bool {
+        self.words.get().hold_contains(constraints, size)
     }
 
     #[cold]

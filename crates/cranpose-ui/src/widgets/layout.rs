@@ -297,36 +297,25 @@ enum Emitted {
     MadeReadingLocals,
 }
 
-// What an emit gives its layout node.
-struct NodeInputs<'a> {
-    modifier: &'a mut dyn NodeModifier,
-    policy: &'a dyn PolicyUpdate,
+// Fills the shell that an emit made into its layout node. Out of line, so the
+// update of a node that is there already stays in line where an emit runs it.
+#[inline(never)]
+fn fill_layout_node(
+    node: &mut LayoutNode,
+    shell: cranpose_core::RecyclableShell,
+    modifier: &mut dyn NodeModifier,
+    policy: &dyn PolicyUpdate,
     environment: LayoutEnvironment,
-}
-
-impl NodeInputs<'_> {
-    #[inline]
-    fn update(&mut self, node: &mut LayoutNode) {
-        self.modifier.set_on(node);
-        self.policy.update(node);
-        node.set_density(self.environment.density);
-        node.set_layout_direction(self.environment.direction);
-    }
-
-    // Out of line, so the update of a node that is there already stays in
-    // line where an emit runs it.
-    #[inline(never)]
-    fn make(&mut self, node: &mut LayoutNode, shell: cranpose_core::RecyclableShell) -> Emitted {
-        node.fill(self.policy.held(), self.environment, shell);
-        self.modifier.fill_modifier(node);
-        if node
-            .modifier_capabilities()
-            .contains(NodeCapabilities::MODIFIER_LOCALS)
-        {
-            Emitted::MadeReadingLocals
-        } else {
-            Emitted::Made
-        }
+) -> Emitted {
+    node.fill(policy.held(), environment, shell);
+    modifier.fill_modifier(node);
+    if node
+        .modifier_capabilities()
+        .contains(NodeCapabilities::MODIFIER_LOCALS)
+    {
+        Emitted::MadeReadingLocals
+    } else {
+        Emitted::Made
     }
 }
 
@@ -342,23 +331,23 @@ fn emit_layout_node(
     environment: LayoutEnvironment,
 ) -> (NodeId, Vec<cranpose_core::ProvidedValue>, HeldChildren) {
     let provided = modifier.provided_locals();
-    let mut inputs = NodeInputs {
-        modifier,
-        policy,
-        environment,
-    };
     let (id, emitted) = composer.emit_recyclable_node_with(
         LayoutNode::bare_shell,
         |node: &mut LayoutNode, emit| match emit {
             cranpose_core::RecyclableEmit::Reused => {
-                inputs.update(node);
+                modifier.set_on(node);
+                policy.update(node);
+                node.set_density(environment.density);
+                node.set_layout_direction(environment.direction);
                 if node.children.is_empty() {
                     Emitted::KeptEmpty
                 } else {
                     Emitted::KeptWithChildren
                 }
             }
-            cranpose_core::RecyclableEmit::New(shell) => inputs.make(node, shell),
+            cranpose_core::RecyclableEmit::New(shell) => {
+                fill_layout_node(node, shell, modifier, policy, environment)
+            }
         },
     );
     let held = match emitted {
@@ -366,9 +355,12 @@ fn emit_layout_node(
         Emitted::KeptEmpty => HeldChildren::None,
         Emitted::Made => HeldChildren::Made,
         Emitted::MadeReadingLocals => {
-            if let Err(err) =
-                composer.with_node_mut(id, |node: &mut LayoutNode| inputs.update(node))
-            {
+            if let Err(err) = composer.with_node_mut(id, |node: &mut LayoutNode| {
+                modifier.set_on(node);
+                policy.update(node);
+                node.set_density(environment.density);
+                node.set_layout_direction(environment.direction);
+            }) {
                 debug_assert!(false, "failed to update Layout node: {err}");
             }
             HeldChildren::Made
