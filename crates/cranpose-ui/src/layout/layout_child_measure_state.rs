@@ -63,10 +63,21 @@ const FLAG_FORCE_REMEASURE: u32 = 1 << (FLAGS_SHIFT + 4);
 const FLAG_READ_INTRINSICS: u32 = 1 << (FLAGS_SHIFT + 5);
 const FLAG_MEASURED_THIS_PASS: u32 = 1 << (FLAGS_SHIFT + 6);
 const FLAG_HAS_IN_PARENT: u32 = 1 << (FLAGS_SHIFT + 7);
+// The parent data gives a Row or Column a filled weight of one and no more,
+// which most weights are: its read needs no table.
+const FLAG_UNIT_WEIGHT: u32 = 1 << (FLAGS_SHIFT + 8);
 const FLAG_HAS_MEASURED_CONSTRAINTS: u32 = 1 << (FLAGS_SHIFT + 9);
 const FLAG_HAS_PARENT_DATA: u32 = 1 << (FLAGS_SHIFT + 10);
 // A Row or Column reads something of the parent data.
 const FLAG_HAS_FLEX_DATA: u32 = 1 << (FLAGS_SHIFT + 11);
+
+const UNIT_WEIGHT: FlexParentData = FlexParentData {
+    weight: 1.0,
+    fill: true,
+    row_alignment: None,
+    row_baseline: false,
+    column_alignment: None,
+};
 
 // A parent's record of one child. It sits in the child's parts, as a node
 // has one parent: the parent lists the parts of its children, and reads
@@ -233,6 +244,9 @@ impl LayoutChildMeasureState {
         if !self.flag(FLAG_HAS_FLEX_DATA) {
             return FlexParentData::default();
         }
+        if self.flag(FLAG_UNIT_WEIGHT) {
+            return UNIT_WEIGHT;
+        }
         flex_parent_data_entry(self.table_key())
     }
 
@@ -288,6 +302,7 @@ impl LayoutChildMeasureState {
         };
         let flex_data = FlexParentData::from(parent_data);
         self.set_flag(FLAG_HAS_FLEX_DATA, flex_data != FlexParentData::default());
+        self.set_flag(FLAG_UNIT_WEIGHT, flex_data == UNIT_WEIGHT);
         let key = self.table_key();
         if !self.flag(FLAG_HAS_PARENT_DATA) {
             self.set_flag(FLAG_HAS_PARENT_DATA, true);
